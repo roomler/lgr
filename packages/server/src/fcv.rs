@@ -118,13 +118,36 @@ pub fn standing(state: &Result<UpdateState>, version: &str) -> Standing {
 
 /// The standing of this install, read now.
 fn standing_here(root: Option<&Root>, version: &str) -> Standing {
+    // On Linux the update helper is systemd's to start: where none runs (an image), nothing watches.
     #[cfg(target_os = "linux")]
-    if !crate::pointer::has_systemd() {
-        return Standing::Unwatched;
-    }
+    let watchable = crate::pointer::has_systemd();
+    #[cfg(not(target_os = "linux"))]
+    let watchable = true;
+    standing_of(root, watchable, version)
+}
+
+/// The standing of an install: `root` is its versioned root, if it has one, and `watchable` whether
+/// anything on this machine could watch an update. Without either nothing watches one, and the
+/// state is not even read.
+fn standing_of(root: Option<&Root>, watchable: bool, version: &str) -> Standing {
     match root {
-        None => Standing::Unwatched,
-        Some(root) => standing(&UpdateState::load(root), version),
+        Some(root) if watchable => standing(&UpdateState::load(root), version),
+        _ => Standing::Unwatched,
+    }
+}
+
+/// Whether the data may be raised now, as the routine asks it at every pass: the helper's word for
+/// the version that runs (`here`) AND a clean run of this very start, by the supervisor's own
+/// status ([`settled`]). Only the two together are [`Standing::Confirmed`]. Whatever else `here`
+/// says stands as it is: an update that is watched, an install nothing watches.
+///
+/// ⚠ `status` is awaited first and `here` is called LAST: nothing is awaited between the read of
+/// the update state and the one write that follows it in [`pass_within`].
+async fn standing_now(status: impl Future<Output = serde_json::Value>, here: impl FnOnce() -> Standing, needed: Duration) -> Standing {
+    let clean = settled(&status.await, needed);
+    match here() {
+        Standing::Confirmed => clean,
+        other => other,
     }
 }
 
@@ -294,15 +317,7 @@ pub async fn run<D: Database + Send + Sync + 'static>(sup: std::sync::Arc<crate:
     // would otherwise write a line every few seconds, each with another wording of the same error.
     let mut last: Option<std::mem::Discriminant<Outcome>> = None;
     loop {
-        let report = pass(&*db, || async {
-            // ⚠ The update state is read LAST: nothing is awaited between its read and the write.
-            let clean = settled(&sup.status_with_api().await, CLEAN);
-            match standing_here(root.as_ref(), &version) {
-                Standing::Confirmed => clean,
-                other => other,
-            }
-        })
-        .await;
+        let report = pass(&*db, || standing_now(sup.status_with_api(), || standing_here(root.as_ref(), &version), CLEAN)).await;
         let now = time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
         let since = behind_since(&note, &report, &now);
         *status.lock().unwrap() = status_of(&report, since.as_deref());
@@ -554,6 +569,62 @@ mod tests {
         assert!(matches!(settled(&serde_json::Value::Null, CLEAN), Standing::Unconfirmed(_)));
     }
 
+    /// What the routine asks at every pass, the two halves together: the helper's word for the
+    /// version that runs, and five clean minutes of this very start. ⚠ Either alone raises nothing.
+    #[tokio::test]
+    async fn a_raise_needs_the_helpers_word_and_five_clean_minutes_of_this_start() {
+        let up = |secs: u64| std::future::ready(serde_json::json!({ "uptimeSecs": secs, "api": { "ok": true, "uptimeSecs": secs } }));
+        let watched = || Standing::Unconfirmed("the update to 1.1.0 is still being watched".into());
+        // The helper's word without five clean minutes: a first install put over older data, at
+        // its first start.
+        assert!(matches!(standing_now(up(12), || Standing::Confirmed, CLEAN).await, Standing::Unconfirmed(why) if why.contains("has not run cleanly for 5 minutes")));
+        // Five clean minutes with an update in flight: what the state says stands, as it does when
+        // the start is young too.
+        assert_eq!(standing_now(up(4000), watched, CLEAN).await, watched());
+        assert_eq!(standing_now(up(12), watched, CLEAN).await, watched());
+        // Both.
+        assert_eq!(standing_now(up(300), || Standing::Confirmed, CLEAN).await, Standing::Confirmed);
+        // An install nothing watches stays one however long it has run: never raised by itself.
+        for secs in [12, 4000] {
+            assert_eq!(standing_now(up(secs), || Standing::Unwatched, CLEAN).await, Standing::Unwatched, "{secs}");
+        }
+        // ⚠ The status is awaited first, and the update state is read last.
+        let order = std::cell::RefCell::new(Vec::new());
+        let status = async {
+            order.borrow_mut().push("the status");
+            serde_json::json!({})
+        };
+        let here = || {
+            order.borrow_mut().push("the update state");
+            Standing::Confirmed
+        };
+        standing_now(status, here, CLEAN).await;
+        assert_eq!(*order.borrow(), ["the status", "the update state"]);
+    }
+
+    /// Nothing watches an update on an install with no versioned root (a hand-unpacked home), or on
+    /// a machine where nothing starts the helper (no systemd: an image). Its data is never raised by
+    /// itself, whatever an update state beside it says, and that state is not even read.
+    #[test]
+    fn an_install_with_no_versioned_root_or_no_systemd_is_unwatched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        // A state that confirms the version where an update is watched.
+        state("1.1.0", "1.1.0", None).unwrap().save(&root).unwrap();
+        assert_eq!(standing_of(Some(&root), true, "1.1.0"), Standing::Confirmed);
+        assert_eq!(standing_of(Some(&root), false, "1.1.0"), Standing::Unwatched);
+        assert_eq!(standing_of(None, true, "1.1.0"), Standing::Unwatched);
+        assert_eq!(standing_of(None, false, "1.1.0"), Standing::Unwatched);
+        // Watched, the state decides as it reads now: an update in flight, a damaged file.
+        state("1.2.0", "1.1.0", Some("1.2.0")).unwrap().save(&root).unwrap();
+        assert!(matches!(standing_of(Some(&root), true, "1.1.0"), Standing::Unconfirmed(why) if why.contains("1.2.0 is still being watched")));
+        std::fs::write(root.state_file(), "{").unwrap();
+        assert!(matches!(standing_of(Some(&root), true, "1.1.0"), Standing::Unconfirmed(why) if why.contains("cannot be read")));
+        assert_eq!(standing_of(Some(&root), false, "1.1.0"), Standing::Unwatched);
+        // This process: with no versioned root it is unwatched on every machine.
+        assert_eq!(standing_here(None, "1.1.0"), Standing::Unwatched);
+    }
+
     /// The decision table of the raise: the data's version, the binaries, the update's standing.
     #[tokio::test]
     async fn the_version_is_raised_only_behind_its_binaries_and_only_once_confirmed() {
@@ -640,7 +711,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = Root(dir.path().to_path_buf());
         std::fs::create_dir_all(root.update()).unwrap();
-        let here = |version: &'static str| { let root = root.clone(); move || std::future::ready(standing(&UpdateState::load(&root), version)) };
+        // What the routine asks at every pass (`standing_now`): the helper's state on disk, and how
+        // long this start has run cleanly. `here`: for long, so the state alone decides.
+        let asked = |version: &'static str, up: u64| {
+            let root = root.clone();
+            move || standing_now(std::future::ready(serde_json::json!({ "uptimeSecs": up, "api": { "ok": true, "uptimeSecs": up } })), move || standing_of(Some(&root), true, version), CLEAN)
+        };
+        let here = |version: &'static str| asked(version, 4000);
         // 1.0.0 (mongod 7.0) is known good, and 1.1.0 (mongod 8.0) was applied: it runs, watched.
         let good = UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() };
         let plan = crate::install::plan(&good, "1.1.0", true);
@@ -666,8 +743,11 @@ mod tests {
         // The other end: the watch is clean, and the helper writes `last_known_good`.
         crate::install::confirmed(&applied, &attempt).save(&root).unwrap();
         // ⚠ A crash right here, between the confirmation and the raise, loses nothing: nothing was
-        // remembered, so the next start's first pass reads the same two facts and raises.
+        // remembered, so the next start's first pass reads the same two facts and raises. Not before
+        // that start has run cleanly for five minutes itself: the helper's word alone raises nothing.
         let after_restart = Fake::says("8.0.4", "7.0");
+        assert!(matches!(pass_within(&after_restart, asked("1.1.0", 12), QUICK, QUICK).await.outcome, Outcome::Waiting(why) if why.contains("has not run cleanly for 5 minutes")));
+        assert_eq!((after_restart.raises(), after_restart.compatibility()), (vec![], "7.0".into()), "a young start: never written");
         assert_eq!(pass_within(&after_restart, here("1.1.0"), QUICK, QUICK).await.outcome, Outcome::Raised { from: Series(7, 0) });
         assert_eq!((after_restart.raises(), after_restart.compatibility()), (vec!["8.0".to_string()], "8.0".into()));
         assert_eq!(pass_within(&after_restart, here("1.1.0"), QUICK, QUICK).await.outcome, Outcome::Current);
