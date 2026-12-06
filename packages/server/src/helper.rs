@@ -742,7 +742,7 @@ fn compatibility_from(status: &serde_json::Value) -> crate::fcv::Data {
 /// follows a refused plan is what follows a refused downgrade, and the server stays on the version
 /// it runs. The reason is recorded as the last attempt (#952), as a refusal: the status page shows
 /// it whether or not that version is on offer (`updates::refused_of`). A package's install ends
-/// with 0 after a refusal, so that page is where its reason is read.
+/// with 0 after a refusal, which is why the status has to say it.
 fn judged(root: &Root, state: &UpdateState, version: &str, plan: Plan, data: &dyn Fn() -> crate::fcv::Data) -> Plan {
     if !matches!(plan, Plan::Attempt { .. }) {
         return plan;
@@ -1716,12 +1716,15 @@ mod tests {
             assert!(world.all_under_the_lock());
             assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
             // The lock is released, and the reason is the last attempt's (#952). An automatic update
-            // has an offer by definition, and the status shows the reason as that offer's failure.
+            // has an offer by definition, and the status shows the reason as that offer's failure,
+            // for as long as the version is offered: it is not recorded as a refusal, which the
+            // status would go on saying once the offer is gone.
             assert!(Lock::take(&root, Duration::ZERO).is_ok());
             record_attempt(&root, Some("1.2.0"), &result);
             let last = install::LastAttempt::load(&root).unwrap();
             assert_eq!(last.error.as_deref(), Some(why.as_str()));
             assert!(crate::updates::failure_for("1.2.0", Some(&last), None).is_some());
+            assert!(!last.refused && crate::updates::refused_of("1.0.0", Some(&last)).is_null());
         }
 
         // The next release, which opens the data: judged, the gate, the backup, and then the switch,

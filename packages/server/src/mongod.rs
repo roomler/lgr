@@ -544,9 +544,9 @@ mod tests {
     ///   is stopped cannot ask what the data is compatible with, and stays refused until it can.
     /// - The way such a version reaches a Windows master. The installer there stops the service
     ///   before its action runs, so a package's install cannot ask the server what its data is
-    ///   compatible with, and a bundle with another release of the database is refused by every
-    ///   package. It is switched to only by the automatic update or `update apply`, with the server
-    ///   running.
+    ///   compatible with, and no package updates a master to a bundle with another release of the
+    ///   database. It is switched to only by the automatic update or `update apply`, with the
+    ///   server running.
     /// - A first install over data that exists, which is not judged. Removing the package deletes
     ///   the versions and the update state and keeps the data. A package two releases of the
     ///   database ahead then plans a first install, and nothing asks whether its database opens

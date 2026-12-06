@@ -268,8 +268,9 @@ fn rfc3339(secs: i64) -> Option<String> {
 
 /// FR-20 P1-2: what the status says of a version that was refused because its database would not
 /// open this server's data (`updateRefused`, beside `database`): the version, when, and the reason.
-/// Unlike `failing` it needs no offer: a package's install ends well after such a refusal, and a
-/// master that reaches no update server, or has automatic updates off, is offered nothing.
+/// Unlike `failing` it needs no offer: a package's install ends with 0 after such a refusal, the
+/// version it carried need not be the one on offer, and a master that is not registered has no
+/// update status at all.
 ///
 /// Null unless the helper's last attempt was such a refusal, says why, and names a version newer
 /// than `running`, the version that runs. A version the server has moved to since, or past, is no
