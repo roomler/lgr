@@ -19,7 +19,9 @@ import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../../../tests/src/
  *   (`node-move-wizard`) moves it to the server in the browser and leaves it there. A spec that needs it on the server and finds
  *   it on the cloud moves it there first through the API, as the stack moves the second org. Nothing
  *   moves an org back to the cloud on the stand-in stack (a move back needs the server's mirror, which
- *   only a real supervisor sends), so no spec but the move's may need it on the cloud.
+ *   only a real supervisor sends), so no spec but the move's may need it on the cloud. The admin's local
+ *   password is set by `node-onprem-credentials` and left set: the sign-in on the server needs it, and
+ *   only the move's journey, which runs before it, needs it unset.
  * - `E2E_HOMED_ORG_SLUG` lives on the server: the stack moved it there through the API before
  *   Playwright started, with its admin's local password (`E2E_HOMED_LOCAL_PASSWORD`). No spec moves it.
  * A spec that changes anything else a later one reads (a cut, a registration) puts it back before it
