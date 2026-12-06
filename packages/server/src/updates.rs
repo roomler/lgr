@@ -258,6 +258,7 @@ pub fn next_try(gate: &Gate, settings: Settings, local_minutes: Option<u32>, now
 
 /// #370, #952: whether the update status holds the night's restart for libraries. Only an update
 /// that installs tonight does: its own restart runs the new libraries. A failing one never.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn holds_night_restart(update: &serde_json::Value) -> bool {
     update["state"] == "installing"
 }
@@ -283,11 +284,24 @@ pub fn refused_of(running: &str, last: Option<&LastAttempt>) -> serde_json::Valu
     }
 }
 
+/// #1062: the version a package installed while this one runs, which runs from the service's next
+/// start ([`crate::supervisor::waits_for_restart`] says it of any state: this is the package's case
+/// alone). Until that start nothing the helper does is of use: it would find the version waiting
+/// (`Verdict::AwaitsRestart`), and an offer newer still installs only once that one was watched. An
+/// attempt the helper or an operator marked is not one: with the service not running it, their
+/// switch stopped half-way, and the helper's next run brings the pointers to the state.
+pub fn installed_by_package_waiting(state: Option<&UpdateState>, running: &str) -> Option<String> {
+    let a = state?.attempting.as_ref()?;
+    (a.by == "package" && a.version != running).then(|| a.version.clone())
+}
+
 /// What one look found, for the status.
 pub struct Look<'a> {
     pub running: &'a str,
     pub supto: &'a str,
     pub auto: bool,
+    /// #1062: [`installed_by_package_waiting`].
+    pub waiting: Option<&'a str>,
     pub candidate: Option<&'a Candidate>,
     pub gate: &'a Gate,
     pub deferrals: &'a Deferrals,
@@ -300,6 +314,21 @@ pub struct Look<'a> {
 
 /// The update status (`update` in the supervisor's status, and the health frame global keeps).
 pub fn status_of(l: &Look) -> serde_json::Value {
+    // #1062: an update that waits, in the words every reader of the status knows (global keeps no
+    // state it does not know). Never `installing`: nothing installs before that start, and the night
+    // restart would wait for it in vain (`holds_night_restart`).
+    if let Some(w) = l.waiting {
+        return serde_json::json!({
+            "state": "deferred",
+            "running": l.running,
+            "supto": l.supto,
+            "available": w,
+            "reason": "installed, it runs from the server's next start",
+            "blockedWindows": 0,
+            "alarm": false,
+            "checkedAt": l.checked_at,
+        });
+    }
     let Some(c) = l.candidate else {
         return serde_json::json!({ "state": "up-to-date", "running": l.running, "supto": l.supto, "auto": l.auto, "checkedAt": l.checked_at });
     };
@@ -527,7 +556,11 @@ impl Updates {
                 continue;
             }
             let (gate, day) = self.gate_now(sup.api_control()).await;
+            // #1062: a version a package installed, waiting for the service's next start. The helper
+            // is not woken for it, nor for anything newer, and no window is counted against the tills.
+            let waiting = installed_by_package_waiting(self.root.as_ref().and_then(|r| UpdateState::load(r).ok()).as_ref(), &self.running);
             match (&candidate, &gate) {
+                _ if waiting.is_some() => {}
                 // FR-20.50: not before its declaration, whatever the gate says; nothing is counted.
                 (None, _) | (Some(Candidate { supto_waiting: Some(_), .. }), _) => {}
                 (Some(Candidate { version: v, .. }), Gate::Open) => {
@@ -572,6 +605,7 @@ impl Updates {
                 running: &self.running,
                 supto: &self.supto,
                 auto: self.settings.auto,
+                waiting: waiting.as_deref(),
                 candidate: candidate.as_ref(),
                 gate: &gate,
                 deferrals: &deferrals,
@@ -657,7 +691,35 @@ mod tests {
     }
 
     fn look<'a>(c: Option<&'a Candidate>, gate: &'a Gate, deferrals: &'a Deferrals, failure: Option<&'a LastAttempt>, next_try: Option<i64>) -> Look<'a> {
-        Look { running: "0.1.912", supto: "1", auto: true, candidate: c, gate, deferrals, failure, next_try, checked_at: "t" }
+        Look { running: "0.1.912", supto: "1", auto: true, waiting: None, candidate: c, gate, deferrals, failure, next_try, checked_at: "t" }
+    }
+
+    /// #1062: a version a package installed and the service does not run yet waits, with or without
+    /// an offer, and whatever the gate says. It never reads as installing, so the night restart is
+    /// not held for it, and global keeps it (a state it knows).
+    #[test]
+    fn a_version_a_package_installed_waits_for_the_next_start() {
+        use crate::install::Attempt;
+        let marked = |by: &str, v: &str| UpdateState { current: v.into(), last_known_good: "0.1.912".into(), attempting: Some(Attempt { version: v.into(), from: "0.1.912".into(), at: 1, by: by.into() }), ..Default::default() };
+        assert_eq!(installed_by_package_waiting(Some(&marked("package", "0.1.913")), "0.1.912").as_deref(), Some("0.1.913"));
+        // Started since: it runs, and the helper watches it.
+        assert_eq!(installed_by_package_waiting(Some(&marked("package", "0.1.913")), "0.1.913"), None);
+        // A switch of the helper's or an operator's that stopped half-way: the helper's next run
+        // finishes it, so it is still woken for.
+        assert_eq!(installed_by_package_waiting(Some(&marked("helper", "0.1.913")), "0.1.912"), None);
+        assert_eq!(installed_by_package_waiting(Some(&marked("operator", "0.1.913")), "0.1.912"), None);
+        // Nothing marked, or no state.
+        assert_eq!(installed_by_package_waiting(Some(&UpdateState { current: "0.1.912".into(), last_known_good: "0.1.912".into(), ..Default::default() }), "0.1.912"), None);
+        assert_eq!(installed_by_package_waiting(None, "0.1.912"), None);
+
+        let (offer, newer, d) = (candidate("0.1.913"), candidate("0.1.914"), Deferrals::default());
+        let busy = Gate::Closed { reason: "1 POS session(s) open".into(), busy: true };
+        for (c, gate) in [(None, &Gate::Open), (Some(&offer), &Gate::Open), (Some(&newer), &Gate::Open), (Some(&offer), &busy)] {
+            let s = status_of(&Look { waiting: Some("0.1.913"), ..look(c, gate, &d, None, None) });
+            assert_eq!((s["state"].as_str(), s["available"].as_str(), s["running"].as_str()), (Some("deferred"), Some("0.1.913"), Some("0.1.912")), "{s}");
+            assert_eq!((s["reason"].as_str(), s["blockedWindows"].as_u64(), s["alarm"].as_bool()), (Some("installed, it runs from the server's next start"), Some(0), Some(false)));
+            assert!(!holds_night_restart(&s), "nothing installs before that start: the night restart is not held for it");
+        }
     }
 
     /// #952: `failing` only for the candidate, only while nothing was tried since, and never once an

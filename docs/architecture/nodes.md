@@ -378,16 +378,32 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
     it is. 30 s is longer than a switch's own restart leaves the old process answering: on Linux
     the restart is `--no-block` and the unit is deactivating at once; on Windows it waits for the
     stop.
+  - The 30 s are one process's. A look that sees the service down, or another PID, starts them
+    again. So an operator's restart inside them is watched by that same run: the helper's start it
+    asks for merges into the one running. That holds even when the new process answers before it
+    has said its version.
   - The service's next start runs the new version and pulls the helper in, which watches it then
-    like any switch. Until then the supervisor wakes the helper at most once an hour for an offer,
-    and each wake ends the same way within 30 s.
+    like any switch. Until then the supervisor does not wake the helper, neither for this version
+    nor for any newer offer (`installed_by_package_waiting`: an attempt the package marked, for a
+    version that does not run).
+    - The helper could only find the version waiting, and nothing newer installs before it was
+      watched.
+    - The update status says `deferred`, reason "installed, it runs from the server's next start",
+      and counts no window against the tills.
+    - An attempt the helper or an operator marked is still woken for. With the service not running
+      it, their switch stopped half-way, and the helper's run brings the pointers to the state.
+  - ⚠ A service seen down for 3 minutes is a failure even when only the version before answered,
+    so an operator's stop inside the 30 s reads as one. A version that exits at its first start,
+    between two looks, is seen the same way: a refusal (exit 7 or 8) that systemd does not restart.
+    That one must be gone back from.
   - Meanwhile the status says so: `waitsForRestart` names the version the state points the service
     at when it is not the one that runs, and `lgr-server status` prints
     `update   1.0.2 is installed and waits for a restart: this is 1.0.0, …`.
   - The night restart for replaced libraries does not wait for that start (`night_restart.rs`
-    `decide`): it holds only while the helper watches the version that runs. The version before
-    restarts in place for its libraries as on any night, and the new one goes on waiting for the
-    service's next start.
+    `decide`). It holds only while the helper watches the version that runs, and the waiting
+    version's `deferred` status is no update installing tonight. The version before restarts in
+    place for its libraries as on any night, and the new one goes on waiting for the service's next
+    start.
   - Windows never gets there: the MSI stops the service before its action and starts it after, and
     `update apply` restarts it, so what answers after either is the new version.
   - ⚠ A helper from before #1062 (0.1.15 and older) still confirms on uptime alone. A .deb of the

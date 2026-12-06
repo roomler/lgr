@@ -11,8 +11,8 @@
 //!   files (the locale archive, fonts) are not code.
 //! - **When:** inside `UPDATE_WINDOW` (22:00–06:00 by default, the machine's own clock and zone), with
 //!   no till session open and no fiscal command in flight by the API's own account (the update gate's
-//!   rule), not while the update helper watches a switch or an update installs, and once a night at
-//!   most.
+//!   rule), not while the update helper watches a switch to the version that runs or an update
+//!   installs, and once a night at most.
 //! - **How:** with no privilege, because the unit runs as `lgr`, which may not ask systemd for a
 //!   restart. The children stop exactly as a service stop stops them (the API finishes a receipt in
 //!   flight), and the supervisor re-executes ITSELF, in place: `/proc/self/exe`, the version that

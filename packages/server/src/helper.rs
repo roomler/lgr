@@ -120,8 +120,11 @@ pub struct Watch {
     crash_seen: bool,
     restarts: Vec<u64>,
     down_since: Option<u64>,
-    /// Since when a supervisor that runs another version has answered (#1062).
-    elsewhere_since: Option<u64>,
+    /// Since when a supervisor that runs another version has answered, and the process it answered
+    /// from (#1062). The time is that one process's: a restart since (an operator's, which the status
+    /// asks for, after a package that restarted nothing) starts it again, because a new process
+    /// answers before it has said which version it runs.
+    elsewhere: Option<(u64, Option<u32>)>,
 }
 
 /// How long a supervisor of another version may go on answering before the watch says the version
@@ -133,7 +136,7 @@ const ANOTHER_VERSION_SECS: u64 = 30;
 
 impl Watch {
     pub fn new(expected: &str) -> Self {
-        Self { expected: expected.to_string(), last_pid: None, last_auto: None, crash_seen: false, restarts: Vec::new(), down_since: Some(0), elsewhere_since: None }
+        Self { expected: expected.to_string(), last_pid: None, last_auto: None, crash_seen: false, restarts: Vec::new(), down_since: Some(0), elsewhere: None }
     }
 
     /// `now`: seconds since the watch began.
@@ -189,18 +192,30 @@ impl Watch {
                 // has hours of clean uptime that are not this version's: neither a confirmation nor
                 // a failure, and the deadline does not run against it.
                 if h.version.as_deref() != Some(self.expected.as_str()) {
-                    let since = *self.elsewhere_since.get_or_insert(now);
+                    let since = match self.elsewhere {
+                        Some((since, pid)) if pid == observed.pid => since,
+                        _ => {
+                            self.elsewhere = Some((now, observed.pid));
+                            now
+                        }
+                    };
                     if now.saturating_sub(since) >= ANOTHER_VERSION_SECS {
                         return Verdict::AwaitsRestart { runs: h.version.unwrap_or_else(|| "a version that does not say which".into()) };
                     }
                     return Verdict::Wait;
                 }
-                self.elsewhere_since = None;
+                self.elsewhere = None;
                 if h.uptime_secs >= t.clean_secs && h.api_serving_secs.is_some_and(|s| s >= t.clean_secs) {
                     return Verdict::Confirmed;
                 }
             }
         } else {
+            // Whatever answers next is another process (#1062).
+            self.elsewhere = None;
+            // ⚠ A failure even when only another version was seen answering before it went down. An
+            // operator's stop is read as one, and so is a version that exited at its first start
+            // between two looks (a refusal systemd does not restart), and that one must be gone back
+            // from: the two look the same from here.
             let since = *self.down_since.get_or_insert(now);
             if now.saturating_sub(since) >= t.down_secs {
                 return Verdict::Failed(format!("it has not been running for {} seconds", now - since));
@@ -690,8 +705,10 @@ pub fn run(root: &Root) -> Result<()> {
                 tracing::info!(version = %attempt.version, "stopped while watching: the next start resumes it");
                 return Ok(());
             }
-            // #1062: installed by a package that restarted nothing. The state stays as it is: the
-            // service's next start runs it and starts this helper (Wants=), which watches it then.
+            // #1062: installed by a package that restarted nothing. The state stays as it is. A start
+            // of the service from here on runs it and starts this helper (Wants=), which watches it
+            // then; one made while this run still watched merged into this run, and was watched by
+            // it (the time of another version is one process's).
             Verdict::AwaitsRestart { runs } => {
                 tracing::info!(version = %attempt.version, %runs, "installed, and the server still runs the version before: it is watched from the service's next start");
                 return Ok(());
@@ -1047,7 +1064,7 @@ pub fn status(json: bool) -> Result<i32> {
         println!("previous       {}", state.previous);
     }
     if let Some(a) = &state.attempting {
-        println!("being watched  {} (goes back to {} if it fails)", a.version, a.from);
+        println!("attempt        {} (watched once the service runs it; goes back to {} if it fails)", a.version, a.from);
     }
     for f in &state.failed {
         println!("failed         {} ({})", f.version, f.reason);
@@ -1202,6 +1219,45 @@ mod tests {
         assert_eq!(w.step(8, up_linux(11, 0), healthy(2), &T), Verdict::Wait);
         assert_eq!(w.step(200, up_linux(11, 0), healthy(194), &T), Verdict::Wait);
         assert_eq!(w.step(310, up_linux(11, 0), healthy(304), &T), Verdict::Confirmed);
+    }
+
+    /// #1062: the time another version answers is one process's. An operator who restarts the
+    /// service inside it (what the status asks for) starts the version watched, in this run: that
+    /// start of the helper merged into this one. Its first answer may come before it has said its
+    /// version, and it is a new process, with a time of its own. A restart in place (the night
+    /// restart) keeps the PID: the version before still, and its time runs on.
+    #[test]
+    fn the_time_another_version_answers_is_one_processs() {
+        let before = |now: u64, version: Option<&str>| Some(Health { uptime_secs: 86_400 + now, api_serving_secs: Some(86_000 + now), version: version.map(str::to_string) });
+        let fresh = |version: Option<&str>| Some(Health { uptime_secs: 0, api_serving_secs: None, version: version.map(str::to_string) });
+        // Restarted at 10 s, down until 34 s, and the new process answers at 35 s before it says.
+        let mut w = Watch::new(V);
+        assert_eq!(w.step(0, up_linux(10, 0), before(0, Some("1.0.0")), &T), Verdict::Wait);
+        assert_eq!(w.step(9, up_linux(10, 0), before(9, Some("1.0.0")), &T), Verdict::Wait);
+        for now in [10, 20, 34] {
+            assert_eq!(w.step(now, DOWN, None, &T), Verdict::Wait, "at {now}");
+        }
+        assert_eq!(w.step(35, up_linux(11, 0), fresh(None), &T), Verdict::Wait, "a new process, not 35 s of another version");
+        assert_eq!(w.step(36, up_linux(11, 0), healthy(1), &T), Verdict::Wait);
+        assert_eq!(w.step(340, up_linux(11, 0), healthy(305), &T), Verdict::Confirmed);
+        // The same with no look seeing it down: a new PID is a new process.
+        let mut w = Watch::new(V);
+        assert_eq!(w.step(0, up_linux(10, 0), before(0, Some("1.0.0")), &T), Verdict::Wait);
+        assert_eq!(w.step(29, up_linux(10, 0), before(29, Some("1.0.0")), &T), Verdict::Wait);
+        assert_eq!(w.step(30, up_linux(11, 0), fresh(None), &T), Verdict::Wait);
+        assert_eq!(w.step(31, up_linux(11, 0), healthy(1), &T), Verdict::Wait);
+        // Re-executed in place: no answer for a moment, then the same version from the same PID.
+        let mut w = Watch::new(V);
+        assert_eq!(w.step(0, up_linux(10, 0), before(0, Some("1.0.0")), &T), Verdict::Wait);
+        assert_eq!(w.step(20, up_linux(10, 0), None, &T), Verdict::Wait);
+        assert_eq!(w.step(30, up_linux(10, 0), fresh(Some("1.0.0")), &T), Verdict::AwaitsRestart { runs: "1.0.0".into() });
+        // ⚠ Down for good after only the version before answered: a failure, on purpose. A version
+        // that exits at its first start between two looks (a refusal systemd does not restart) is
+        // seen the same way, and that one must be gone back from.
+        let mut w = Watch::new(V);
+        assert_eq!(w.step(0, up_linux(10, 0), before(0, Some("1.0.0")), &T), Verdict::Wait);
+        assert_eq!(w.step(5, DOWN, None, &T), Verdict::Wait);
+        assert!(matches!(w.step(185, DOWN, None, &T), Verdict::Failed(r) if r.contains("not been running")));
     }
 
     #[test]
