@@ -87,14 +87,17 @@ upgrade never interrupts a till in the middle of a sale: the new version runs fr
 next start. Restart it when it suits the shop: `sudo systemctl restart lgr-server`. Until then
 `lgr-server status` says `update   <new> is installed and waits for a restart: this is <old>, …`,
 and the update helper watches the new version from that start, as it watches any update: if
-the new version does not run cleanly, the helper goes back to the one before by itself. Nothing
-restarts into it for you, and no automatic update installs anything newer until it has run.
+the new version does not run cleanly, the helper goes back to the one before by itself. The server
+never restarts itself into it: any start does (a reboot, your restart, or systemd's after the
+version before stopped), and no automatic update installs anything newer until it has run.
 
 ⚠ **Upgrading from 0.1.15 or older: restart right after the install.** The update helper that
 watches the switch is the version that ran before, and before 0.1.16 it cannot tell the new version
 from the process still running. Left waiting, it can mark the new version good before it has ever
-run, and if the new version then fails at its next start, nothing goes back to the one before. The
-install prints the same reminder when it applies.
+run, and if the new version then fails at its next start, nothing goes back to the one before. Until
+that restart the version before still answers for the server, so `lgr-server status` does not say
+the new version waits, and an automatic update can still install a newer one over it. The install
+prints the same reminder when it applies.
 
 `apt remove` stops the service and removes every version and **keeps the data**.
 

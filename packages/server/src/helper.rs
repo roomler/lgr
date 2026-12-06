@@ -130,6 +130,11 @@ pub struct Watch {
 /// The first version whose helper confirms only a supervisor that runs the version watched (#1062).
 /// A helper is the last known good version's binary, so a switch from an older one is still watched
 /// the old way.
+///
+/// ⚠ Read on the release number alone, so it holds only while every 0.1.16 a machine runs was built
+/// from a commit that carries #1062. Master has said 0.1.16 since #1073, which merged before #1062's
+/// fix: a build of master from between the two calls itself 0.1.16 and has the old helper. No such
+/// build is to be released or installed.
 const WATCHES_ONLY_ITS_VERSION: &str = "0.1.16";
 
 /// How long a supervisor of another version may go on answering before the watch says the version
@@ -712,15 +717,21 @@ pub fn run(root: &Root) -> Result<()> {
                 tracing::info!(version = %attempt.version, "stopped while watching: the next start resumes it");
                 return Ok(());
             }
-            // #1062: installed by a package that restarted nothing. The state stays as it is. A start
-            // of the service from here on runs it and starts this helper (Wants=), which watches it
-            // then; one made while this run still watched merged into this run, and was watched by
-            // it (the time of another version is one process's).
+            // #1062: the version watched does not run, and the state stays as it is.
+            // - A package's attempt: the package restarted nothing, on purpose. A start of the
+            //   service from here on runs it and starts this helper (Wants=), which watches it then;
+            //   one made while this run still watched merged into this run, and was watched by it
+            //   (the time of another version is one process's).
+            // - A switch of the helper's or an operator's restarted the service itself, so its
+            //   restart was lost ([`restart_lost`]).
             Verdict::AwaitsRestart { runs } => {
+                if attempt.by == "package" {
+                    tracing::info!(version = %attempt.version, %runs, "installed by a package, and the server still runs the version before: it is watched from the service's next start");
+                    return Ok(());
+                }
                 if restart_lost(&attempt, &mut restarted, &Live)? {
                     continue;
                 }
-                tracing::info!(version = %attempt.version, %runs, by = %attempt.by, "installed, and the server still runs the version before: it is watched from the service's next start");
                 return Ok(());
             }
             Verdict::Confirmed => {
@@ -750,22 +761,34 @@ pub fn run(root: &Root) -> Result<()> {
     }
 }
 
-/// #1062: what a run does when the version it watches does not run (`Verdict::AwaitsRestart`):
-/// `true` when it restarted the service, and watches the attempt again.
-/// - A package's attempt waits for the service's next start. The package restarts nothing, on
-///   purpose, and an operator who installs one by hand restarts when they choose.
-/// - A switch of the helper's or an operator's restarts the service itself, so the version before
-///   still running means its restart was lost. On Linux that is one `systemctl --no-block restart`,
-///   which systemd refuses while its bus is away (its own re-exec, under unattended-upgrades). The
-///   pointers are already where the state says, so `reconcile` restarts nothing, and every later run
-///   would find just this. The restart is made here, at an open gate, once a run: the version before
-///   still answering after it ends the run as a package's does.
+/// #1062: what a run does when the version a switch of the helper's or an operator's marked does not
+/// run (`Verdict::AwaitsRestart`): `true` when it restarted the service, and watches the attempt
+/// again. Those switches restart the service themselves, so the version before still answering means
+/// the restart was lost. On Linux it is one `systemctl --no-block restart`, which systemd refuses
+/// while its bus is away (its own re-exec, under unattended-upgrades). The pointers are already where
+/// the state says, so `reconcile` restarts nothing, and every later run would find just this.
+/// - The restart is the switch's, made late: at an open gate, after a backup of its own, and once a
+///   run. ⚠ No backup, no switch ([`backup_now`]): the data has moved on since the switch's backup,
+///   by a day of sales when the gate was shut until the next night. The version before still
+///   answering after the restart ends the run.
+/// - The gate is the automatic update's. Where it never opens (automatic updates off, or a machine
+///   with no update context), an operator's switch waits for their own restart; `update apply`
+///   reports a restart that systemd refused.
+/// - A package's attempt is never restarted for: the package restarts nothing, on purpose.
 fn restart_lost(attempt: &Attempt, restarted: &mut bool, world: &dyn World) -> Result<bool> {
-    if !matches!(attempt.by.as_str(), "helper" | "operator") || *restarted {
+    if !matches!(attempt.by.as_str(), "helper" | "operator") {
+        return Ok(false);
+    }
+    if *restarted {
+        tracing::warn!(version = %attempt.version, by = %attempt.by, "the service still runs the version before after this run restarted it: it is watched from the service's next start");
         return Ok(false);
     }
     if let Err(reason) = world.gate() {
-        tracing::info!(version = %attempt.version, by = %attempt.by, %reason, "the switch's restart was lost: it is made at the next open gate");
+        tracing::info!(version = %attempt.version, by = %attempt.by, %reason, "the switch's restart was lost: it is made at the next open gate, or by a restart of the service");
+        return Ok(false);
+    }
+    if let Err(e) = world.backup() {
+        tracing::warn!(version = %attempt.version, by = %attempt.by, error = %format!("{e:#}"), "the switch's restart was lost, and no backup was taken: it is made at the next open gate, or by a restart of the service");
         return Ok(false);
     }
     tracing::warn!(version = %attempt.version, by = %attempt.by, "the switch's restart was lost: restarting the service now");
@@ -935,8 +958,8 @@ pub fn install_bundle(root: Option<PathBuf>, bundle: Option<PathBuf>, start: boo
 
 /// #1062: whether a package's install tells the operator to restart now. Only for an attempt it does
 /// not restart into itself, watched by a helper (the last known good version's) older than the fix.
-/// Compared on the release alone: a prerelease of the fix's version has it, since every build of
-/// that version, a TEST build's too, is made from after the fix.
+/// Compared on the release number alone ([`WATCHES_ONLY_ITS_VERSION`] says what that assumes): a
+/// prerelease or build suffix is not read.
 fn restart_advised(plan: &Plan, start: bool, last_known_good: &str) -> bool {
     let release = |v: &str| crate::version::parse(v).map(|v| (v.major, v.minor, v.patch));
     let older = matches!((release(last_known_good), release(WATCHES_ONLY_ITS_VERSION)), (Some(lkg), Some(fixed)) if lkg < fixed);
@@ -1315,30 +1338,37 @@ mod tests {
     }
 
     /// #1062: a switch of the helper's or an operator's whose restart was lost (the version before
-    /// still answers, and the pointers were already moved) is restarted at an open gate, once a run.
-    /// A package's attempt waits for the service's next start, and a closed gate makes no restart.
+    /// still answers, and the pointers were already moved) is restarted at an open gate, after a
+    /// backup of its own, once a run. A package's attempt waits for the service's next start, and a
+    /// closed gate or a backup that fails makes no restart.
     #[test]
-    fn a_switchs_lost_restart_is_made_at_an_open_gate_once_a_run() {
+    fn a_switchs_lost_restart_is_made_at_an_open_gate_after_a_backup_once_a_run() {
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let attempt = |by: &str| Attempt { version: "1.1.0".into(), from: "1.0.0".into(), at: 1, by: by.into() };
         for by in ["helper", "operator"] {
             let world = Recorded::on(&root);
             let mut restarted = false;
             assert!(restart_lost(&attempt(by), &mut restarted, &world).unwrap(), "{by}");
-            assert_eq!(world.asked(), ["gate", "restart"], "{by}");
+            assert_eq!(world.asked(), ["gate", "backup", "restart"], "{by}");
             // The version before still answers after it: the run ends.
             assert!(!restart_lost(&attempt(by), &mut restarted, &world).unwrap(), "{by}");
-            assert_eq!(world.asked(), ["gate", "restart"], "once a run: {by}");
+            assert_eq!(world.asked(), ["gate", "backup", "restart"], "once a run: {by}");
         }
-        // A package restarts nothing, on purpose, and nothing restarts into what it installed.
+        // A package restarts nothing, on purpose.
         let world = Recorded::on(&root);
         assert!(!restart_lost(&attempt("package"), &mut false, &world).unwrap());
         assert!(world.asked().is_empty(), "{:?}", world.asked());
-        // A closed gate: no restart now, and the next open one makes it.
+        // A closed gate: no backup and no restart now, and the next open one makes it.
         let world = Recorded { gate: Err("1 POS session(s) open".into()), ..Recorded::on(&root) };
         let mut restarted = false;
         assert!(!restart_lost(&attempt("helper"), &mut restarted, &world).unwrap());
         assert_eq!(world.asked(), ["gate"]);
+        assert!(!restarted);
+        // No backup, no switch: the restart waits for the next open gate too.
+        let world = Recorded { backup: Err("the disk is full".into()), ..Recorded::on(&root) };
+        let mut restarted = false;
+        assert!(!restart_lost(&attempt("helper"), &mut restarted, &world).unwrap());
+        assert_eq!(world.asked(), ["gate", "backup"]);
         assert!(!restarted);
     }
 
@@ -1351,7 +1381,7 @@ mod tests {
         assert!(restart_advised(&attempt, false, "0.1.12"));
         assert!(restart_advised(&attempt, false, "0.1.15-rc.2"));
         assert!(!restart_advised(&attempt, false, "0.1.16"), "a helper with the fix waits for the start itself");
-        assert!(!restart_advised(&attempt, false, "0.1.16-rc.1"), "a prerelease of the fix's version has it");
+        assert!(!restart_advised(&attempt, false, "0.1.16-rc.1"), "the release number alone is read");
         assert!(!restart_advised(&attempt, false, "0.1.17"));
         assert!(!restart_advised(&attempt, false, "not a version"));
         assert!(!restart_advised(&attempt, true, "0.1.15"), "--start restarts into it");

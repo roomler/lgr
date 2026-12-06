@@ -390,17 +390,25 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
       watched.
     - The update status says `deferred`, reason "installed, it runs from the server's next start",
       and counts no window against the tills.
-    - An attempt the helper or an operator marked is still woken for. With the service not running
-      it, their switch stopped half-way, and the helper's run finishes it. `reconcile` moves
-      pointers that were not moved.
+    - An attempt the helper or an operator marked is still woken for, where the automatic update
+      runs (a registered master, `UPDATE_AUTO` on, an offer). With the service not running it, their
+      switch stopped half-way, and the helper's run finishes it. `reconcile` moves pointers that
+      were not moved.
     - A switch whose restart was lost is restarted by the helper (`restart_lost`). On Linux the
       switch's restart is one `systemctl --no-block restart`, which systemd refuses while its bus is
       away. The pointers were already moved, so `reconcile` would restart nothing, and every later
       run would find the version before still answering. When the watch says so, the helper restarts
-      the service at an open gate, once a run, and watches again.
-    - Nothing restarts into a version a package installed. The package restarts nothing on purpose,
-      and the operator restarts when they choose. Until then no automatic update installs, and the
-      status says what waits.
+      the service at an open gate, after a backup of its own, once a run, and watches again.
+      - ⚠ The backup is taken again because the data has moved on since the switch's own one: by a
+        day of sales when the gate stayed shut until the next night. No backup, no switch.
+      - The gate is the automatic update's. Where it never opens (automatic updates off, or no
+        update context), an operator's switch waits for their own restart; `update apply` reports a
+        restart that systemd refused.
+    - Nothing in the server restarts the service for a version a package installed: not the
+      package, on purpose, not the helper, and not the night restart, which re-executes the version
+      that runs. A start for any other reason runs it (a reboot, an operator's restart, or
+      `Restart=always` after the version before exits), and the helper watches it from that start.
+      Until then no automatic update installs, and the status says what waits.
   - At boot the helper starts after `network-online.target`, as the service does. Started earlier,
     its watch would count the service's wait for the network as the new version down, and three
     minutes of that would fail an attempt that never ran. A version a package installed is
@@ -423,8 +431,14 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
     first version with this change, installed without a restart, is watched by that older helper,
     and can still be confirmed by the process before it. So on Linux the package's install prints
     "Restart the service now …" when the last known good version is older than 0.1.16
-    (`WATCHES_ONLY_ITS_VERSION`), and the install guide says the same. The release decides: a
-    prerelease of 0.1.16 has the fix, because no build of 0.1.16 is made from before it.
+    (`WATCHES_ONLY_ITS_VERSION`), and the install guide says the same.
+    - The release number alone decides, so it holds only while every 0.1.16 a machine runs was
+      built from a commit with the fix. Master has said 0.1.16 since #1073, which merged before
+      it: a build of master from between the two calls itself 0.1.16 and has the old helper. No
+      such build is to be released or installed.
+    - Until that restart the version before still answers for the server: `lgr-server status`
+      cannot say the new version waits, and its supervisor still wakes the older helper for a newer
+      offer, which an automatic update can install over the waiting version.
 - **What the version gone back to meets** (#980, `migration_hold.rs`, `migrations/start.ts`). The
   supervisor reads the helper's state when it builds the API's environment, and tells the API
   (`LGR_MIGRATIONS_CONTRACT`, `LGR_MIGRATIONS_FAILED_VERSIONS`, `LGR_SERVER_VERSION`):
