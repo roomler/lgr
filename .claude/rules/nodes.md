@@ -553,6 +553,12 @@ Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
 - ⚠ The .deb's postinst never starts, stops or enables anything. `packaging/linux/lgr-server.service`
   must equal `service::systemd_unit` (a Rust test holds it).
 
+- ⚠ A test that only prints a Cyrillic page passes without the font dependencies: fontconfig brings
+  DejaVu Sans by itself, first in its own list of alternative fonts. The .deb DEPENDS on
+  `fonts-dejavu-core` and `fonts-liberation` (never recommends them: `packaging/nfpm.yaml`), and the
+  release job's install test installs with `--no-install-recommends` and asks for both packages by
+  NAME before it prints.
+
 ## The mirror: capture, pages, the apply (2026-10-25, FR-20.61–20.67, plan steps P3-1, P3-2a, P3-2b)
 
 - ⚠ Documents are read and decoded with `promoteValues: false`. A JavaScript round trip turns an

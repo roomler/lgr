@@ -56,13 +56,15 @@ SPA (AC 66), a packaged script whose import graph touches `Invoice`/`POSTransact
   checks can look into. The spike stays runnable (a dispatch of its workflow, which fails when
   either form stops short) for the day one of those two sides changes.
 - The Linux package DEPENDS on `fonts-dejavu-core` and `fonts-liberation` since 2026-12-06 (they
-  were recommended). ⚠ What that changed is smaller than it sounds, and the release job's install
-  test was written twice to find out: installed without recommended packages, a clean 22.04 or 24.04
-  still gets DejaVu Sans, because fontconfig names it first in its own list of alternative fonts,
-  and a Cyrillic page printed in the right face. What such an install lacked was Liberation, and a
-  machine that already holds another font of fontconfig's list (FreeFont, URW, Noto) keeps that one
-  and prints the documents in its face. So the test asks for the two packages by name, and then
-  reads a Cyrillic page back from its PDF: the text, and an embedded DejaVu Sans or Liberation Sans.
+  were recommended). What that changed is smaller than it sounds, and the release job's install
+  test was written twice to find out.
+  ⚠ A test that only prints a Cyrillic page passes without the font dependencies: fontconfig brings
+  DejaVu Sans by itself, first in its own list of alternative fonts, so a clean 22.04 or 24.04
+  installed without recommended packages still printed the page in the right face. What such an
+  install lacked was Liberation, and a machine that already holds another font of fontconfig's list
+  (FreeFont, URW, Noto) keeps that one and prints the documents in its face. So the test asks for
+  the two packages by name, and then reads a Cyrillic page back from its PDF: the text, and an
+  embedded DejaVu Sans or Liberation Sans.
 
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
