@@ -37,6 +37,8 @@ paths = [
   "deploy:vmtest/README.md",
   "deploy:vmtest/expected-failures.txt",
   "deploy:vmtest/budgets.tsv",
+  "deploy:vmtest/lib/tools.sh",
+  "deploy:scripts/lint-shell.sh",
 ]
 
 [[shared]]
@@ -184,6 +186,7 @@ paths = [
 [blocks.B07]
 paths = [
   "deploy:vmtest/lib/shop-corp.sh",
+  "deploy:vmtest/lib/shop-corp.checks",
   "deploy:vmtest/lib/test-shop-corp.sh",
   "deploy:vmtest/lib/test-corp.sh",
   "deploy:vmtest/lib/pac/**",
@@ -194,6 +197,7 @@ paths = [
 [blocks.B09]
 paths = [
   "deploy:vmtest/lib/full/mirror.sh",
+  "deploy:vmtest/lib/full/mirror.checks",
   "deploy:vmtest/lib/full/test-mirror.sh",
   "deploy:vmtest/guest/ubuntu/full-mirror.sh",
   "lgr:packages/e2e/tests/master-people.spec.ts",
@@ -202,6 +206,7 @@ paths = [
 [blocks.B10]
 paths = [
   "deploy:vmtest/lib/full/load.sh",
+  "deploy:vmtest/lib/full/load.checks",
   "deploy:vmtest/lib/full/test-load.sh",
   "deploy:vmtest/guest/ubuntu/full-load.sh",
 ]
@@ -209,6 +214,7 @@ paths = [
 [blocks.B11]
 paths = [
   "deploy:vmtest/lib/full/moves.sh",
+  "deploy:vmtest/lib/full/moves.checks",
   "deploy:vmtest/lib/full/test-moves.sh",
   "deploy:vmtest/guest/ubuntu/full-moves.sh",
 ]
@@ -225,20 +231,29 @@ paths = [
   "deploy:vmtest/global-eph/remote-user/**",
   "deploy:vmtest/global-eph/compose.remote-user.yaml",
   "deploy:vmtest/lib/full/remote.sh",
+  "deploy:vmtest/lib/full/remote.checks",
   "deploy:vmtest/lib/full/test-remote.sh",
+]
+
+[blocks.B14]
+paths = [
+  "deploy:vmtest/lib/full/setup.checks",
 ]
 
 [blocks.B15]
 paths = [
   "deploy:vmtest/lib/two-shops.sh",
+  "deploy:vmtest/lib/two-shops.checks",
   "deploy:vmtest/lib/test-two-shops.sh",
   "deploy:vmtest/lib/restore-lost.sh",
+  "deploy:vmtest/lib/restore-lost.checks",
   "deploy:vmtest/lib/test-restore-lost.sh",
 ]
 
 [blocks.B16]
 paths = [
   "deploy:vmtest/lib/shop-prod.sh",
+  "deploy:vmtest/lib/shop-prod.checks",
   "deploy:vmtest/lib/test-shop-prod.sh",
   "deploy:vmtest/lib/prod-guard.sh",
 ]
@@ -265,6 +280,7 @@ paths = [
 [blocks.B19]
 paths = [
   "deploy:vmtest/lib/rehearsal.sh",
+  "deploy:vmtest/lib/rehearsal.checks",
   "deploy:vmtest/lib/test-rehearsal.sh",
   "lgr:docs/guides/shop-rollout.md",
 ]
