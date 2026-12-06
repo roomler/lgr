@@ -15,8 +15,8 @@ import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../../../tests/src/
  * from what the stack hands over (a fresh stack per run, here and on a lane), and a spec that needs
  * its org at one home asserts that first (`homeOf`), so a stack that handed over something else
  * fails there and not three pages later:
- * - `E2E_ORG_SLUG` lives on the cloud, and its admin has no local password. The move's journey moves
- *   it to the server in the browser and leaves it there. A spec that needs it on the server and finds
+ * - `E2E_ORG_SLUG` lives on the cloud, and its admin has no local password. The move's journey
+ *   (`node-move-wizard`) moves it to the server in the browser and leaves it there. A spec that needs it on the server and finds
  *   it on the cloud moves it there first through the API, as the stack moves the second org. Nothing
  *   moves an org back to the cloud on the stand-in stack (a move back needs the server's mirror, which
  *   only a real supervisor sends), so no spec but the move's may need it on the cloud.
@@ -110,6 +110,15 @@ export async function homeOf(session: { token: string; orgId: string }): Promise
   const r = await cloud(`/api/org/${session.orgId}/home`, { token: session.token })
   expect(r.status, `the cloud says where the org lives: ${JSON.stringify(r.json).slice(0, 200)}`).toBe(200)
   return r.json
+}
+
+/** The id of the server the project is pointed at (`E2E_NODE_NAME`), as the org's Servers page lists it. */
+export async function serverId(session: { token: string; orgId: string }): Promise<string> {
+  const r = await cloud(`/api/org/${session.orgId}/nodes`, { token: session.token })
+  expect(r.status, `the org's servers are listed: ${JSON.stringify(r.json).slice(0, 200)}`).toBe(200)
+  const ours = (r.json?.nodes ?? []).filter((n: any) => n.name === node.nodeName)
+  expect(ours, `one server named ${node.nodeName} is registered for the org`).toHaveLength(1)
+  return String(ours[0].id)
 }
 
 /**
