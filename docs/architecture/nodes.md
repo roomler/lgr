@@ -746,6 +746,13 @@ applied (the automatic update, a package, `update apply`):
       attempt marked and watches it at once (`marked_meanwhile`): a start of the service made in
       that time merged into this run, so no other run would watch what it started. That attempt
       may still wait for the service's next start (#1062).
+    - The restart the helper makes for a switch whose restart was lost (`restart_lost`, #1062)
+      keeps the same order: the gate under the lock, its backup with the lock let go, then the lock
+      again, and the restart only on the same state and at a gate still open. A state another
+      install changed meanwhile is watched instead. After a backup that failed, or a gate that
+      closed during it, the run watches once more, as without the lock. An install that still
+      holds the lock five minutes after the backup is not waited for: the run ends, and that
+      install's switch starts the helper again.
   - `update apply` exits non-zero with the reason.
   - A package (`update install-bundle`, which the MSI's action and the .deb's postinst run) prints
     the reason and does nothing more, with `--start` too, as after a refused downgrade.

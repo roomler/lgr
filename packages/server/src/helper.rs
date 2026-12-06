@@ -876,7 +876,7 @@ pub fn run(root: &Root) -> Result<()> {
                     tracing::info!(version = %attempt.version, %runs, "installed by a package, and the server still runs the version before: it is watched from the service's next start");
                     return Ok(());
                 }
-                if restart_lost(&attempt, &mut restart_tried, &Live)? {
+                if restart_lost(root, &attempt, &state, _lock, &mut restart_tried, &Live)? {
                     continue;
                 }
                 return Ok(());
@@ -909,7 +909,7 @@ pub fn run(root: &Root) -> Result<()> {
 }
 
 /// #1062: what a run does when the version a switch of the helper's or an operator's marked does not
-/// run (`Verdict::AwaitsRestart`): `true` when the run watches the attempt again. Those switches
+/// run (`Verdict::AwaitsRestart`): `true` when the run watches again. Those switches
 /// restart the service themselves, so the version before still answering means the restart was lost.
 /// On Linux it is one `systemctl --no-block restart`, which systemd refuses while its bus is away
 /// (its own re-exec, under unattended-upgrades). The pointers are already where the state says, so
@@ -917,16 +917,28 @@ pub fn run(root: &Root) -> Result<()> {
 /// - The restart is the switch's, made late: at an open gate, after a backup of its own, and tried
 ///   once a run. ⚠ No backup, no switch ([`backup_now`]): the data has moved on since the switch's
 ///   backup, by a day of sales when the gate was shut until the next night.
-/// - ⚠ The run watches again after the backup whatever it came to. The pointers name the new version
-///   already, so a start of the service during the backup (an operator's, or systemd's after the
-///   version before exited) runs it, its start of this helper merged into this run, and it ended
-///   that backup too, since it stopped the API that took it. Ended there, the new version would run
-///   with nothing watching it. With the version before still answering, the next look ends the run.
+/// - ⚠ The run watches again after the backup whatever it came to, unless another install holds
+///   the update lock past it (below). The pointers name the new version already, so a start of the
+///   service during the backup (an operator's, or systemd's after the version before exited) runs
+///   it, its start of this helper merged into this run, and it ended that backup too, since it
+///   stopped the API that took it. Ended there, the new version would run with nothing watching it.
+///   With the version before still answering, the next look ends the run.
 /// - The gate is the automatic update's. Where it never opens (automatic updates off, or a machine
 ///   with no update context), an operator's switch waits for their own restart; `update apply`
 ///   reports a restart that systemd refused.
 /// - A package's attempt is never restarted for: the package restarts nothing, on purpose.
-fn restart_lost(attempt: &Attempt, tried: &mut bool, world: &dyn World) -> Result<bool> {
+///
+/// ⚠ The update lock covers the decision and the restart, never the backup between them (#1069),
+/// as in [`switch_to_offered`]: `lock`, taken after the watch, is let go for the backup and taken
+/// again after it, and the restart is made only on the state it was decided on (`decided`).
+/// - Another install changed the state meanwhile: no restart here, and what it left is watched
+///   next. A package's install leaves the backup be; `update apply`'s restart ends it, and its
+///   switch is that one.
+/// - Another install still holds the lock five minutes after the backup: `update apply`, in a backup
+///   of its own. No restart, the run ends, and its switch starts the helper again.
+/// - No backup, or a gate that closed during it: no restart now, and the next open gate makes it.
+///   The run watches once more all the same (above).
+fn restart_lost(root: &Root, attempt: &Attempt, decided: &UpdateState, lock: Lock, tried: &mut bool, world: &dyn World) -> Result<bool> {
     if !matches!(attempt.by.as_str(), "helper" | "operator") {
         return Ok(false);
     }
@@ -939,8 +951,25 @@ fn restart_lost(attempt: &Attempt, tried: &mut bool, world: &dyn World) -> Resul
         return Ok(false);
     }
     *tried = true;
-    if let Err(e) = world.backup() {
+    // With the lock let go (#1069): a package installed meanwhile takes it at once.
+    drop(lock);
+    let backed_up = world.backup();
+    let Some(_lock) = Lock::take_within(root, AFTER_THE_BACKUP)? else {
+        tracing::info!(version = %attempt.version, by = %attempt.by, "the switch's restart was lost, and another install has held the update lock since the backup: no restart now, and its own switch is watched once it is made");
+        return Ok(false);
+    };
+    // Overtaken first, whatever the backup came to.
+    if UpdateState::load(root)? != *decided {
+        tracing::info!(version = %attempt.version, by = %attempt.by, "another install changed the update state while the backup was taken: no restart here, and what it left is watched");
+        return Ok(true);
+    }
+    if let Err(e) = backed_up {
         tracing::warn!(version = %attempt.version, by = %attempt.by, error = %format!("{e:#}"), "the switch's restart was lost, and no backup was taken: no restart now, and the version is watched once more in case the service started meanwhile");
+        return Ok(true);
+    }
+    // The gate once more: a till may have opened during the backup.
+    if let Err(reason) = world.gate() {
+        tracing::info!(version = %attempt.version, by = %attempt.by, %reason, "the switch's restart was lost, and the gate closed during the backup: no restart now, and the version is watched once more in case the service started meanwhile");
         return Ok(true);
     }
     tracing::warn!(version = %attempt.version, by = %attempt.by, "the switch's restart was lost: restarting the service now");
@@ -1515,37 +1544,65 @@ mod tests {
     /// still answers, and the pointers were already moved) is restarted at an open gate, after a
     /// backup of its own, tried once a run. A package's attempt waits for the service's next start,
     /// and a closed gate or a backup that fails makes no restart. After the backup the run watches
-    /// again whatever it came to: a start of the service during it ran the new version.
+    /// again whatever it came to: a start of the service during it ran the new version. #1069: the
+    /// backup is taken with the update lock let go, and the restart only on the state it was
+    /// decided on.
     #[test]
     fn a_switchs_lost_restart_is_made_at_an_open_gate_after_a_backup_once_a_run() {
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        let decided = UpdateState::load(&root).unwrap();
+        let lock = || Lock::take(&root, Duration::ZERO).unwrap();
         let attempt = |by: &str| Attempt { version: "1.1.0".into(), from: "1.0.0".into(), at: 1, by: by.into() };
         for by in ["helper", "operator"] {
             let world = Recorded::on(&root);
             let mut tried = false;
-            assert!(restart_lost(&attempt(by), &mut tried, &world).unwrap(), "{by}");
-            assert_eq!(world.asked(), ["gate", "backup", "restart"], "{by}");
+            assert!(restart_lost(&root, &attempt(by), &decided, lock(), &mut tried, &world).unwrap(), "{by}");
+            assert_eq!(world.asked(), ["gate", "backup", "gate", "restart"], "{by}");
+            assert_eq!(world.asked_without_the_lock(), ["backup"], "only the backup without the lock: {by}");
             // The version before still answers after it: the run ends.
-            assert!(!restart_lost(&attempt(by), &mut tried, &world).unwrap(), "{by}");
-            assert_eq!(world.asked(), ["gate", "backup", "restart"], "once a run: {by}");
+            assert!(!restart_lost(&root, &attempt(by), &decided, lock(), &mut tried, &world).unwrap(), "{by}");
+            assert_eq!(world.asked(), ["gate", "backup", "gate", "restart"], "once a run: {by}");
         }
         // A package restarts nothing, on purpose.
         let world = Recorded::on(&root);
-        assert!(!restart_lost(&attempt("package"), &mut false, &world).unwrap());
+        assert!(!restart_lost(&root, &attempt("package"), &decided, lock(), &mut false, &world).unwrap());
         assert!(world.asked().is_empty(), "{:?}", world.asked());
         // A closed gate: no backup and no restart now, and the next open one makes it.
         let world = Recorded { gate: vec![Err("1 POS session(s) open".into())], ..Recorded::on(&root) };
         let mut tried = false;
-        assert!(!restart_lost(&attempt("helper"), &mut tried, &world).unwrap());
+        assert!(!restart_lost(&root, &attempt("helper"), &decided, lock(), &mut tried, &world).unwrap());
         assert_eq!(world.asked(), ["gate"]);
         assert!(!tried, "a closed gate tries nothing");
-        // No backup, no switch: no restart. The run still watches once more, then ends.
-        let world = Recorded { backup: Err("the disk is full".into()), ..Recorded::on(&root) };
-        let mut tried = false;
-        assert!(restart_lost(&attempt("helper"), &mut tried, &world).unwrap(), "watched once more after a failed backup");
+        // No backup, no switch, and a gate that closed during the backup makes no restart either.
+        // The run still watches once more, then ends, with no second backup.
+        let failed = Recorded { backup: Err("the disk is full".into()), ..Recorded::on(&root) };
+        let closed = Recorded::on(&root).gate_says(&[Ok(()), Err("1 POS session(s) open")]);
+        for (world, asked) in [(failed, vec!["gate", "backup"]), (closed, vec!["gate", "backup", "gate"])] {
+            let mut tried = false;
+            assert!(restart_lost(&root, &attempt("helper"), &decided, lock(), &mut tried, &world).unwrap(), "watched once more: {asked:?}");
+            assert_eq!(world.asked(), asked);
+            assert!(!restart_lost(&root, &attempt("helper"), &decided, lock(), &mut tried, &world).unwrap());
+            assert_eq!(world.asked(), asked, "no second backup in the same run");
+        }
+        // Another install held the lock through the backup and past it (`update apply`, in a backup
+        // of its own): no restart, the run ends, and its switch starts the helper again.
+        let holder: std::rc::Rc<std::cell::RefCell<Option<Lock>>> = Default::default();
+        let (r, h) = (root.clone(), holder.clone());
+        let world = Recorded { during_backup: Box::new(move || *h.borrow_mut() = Some(Lock::take(&r, Duration::ZERO).unwrap())), ..Recorded::on(&root) };
+        assert!(!restart_lost(&root, &attempt("helper"), &decided, lock(), &mut false, &world).unwrap());
         assert_eq!(world.asked(), ["gate", "backup"]);
-        assert!(!restart_lost(&attempt("helper"), &mut tried, &world).unwrap());
-        assert_eq!(world.asked(), ["gate", "backup"], "no second backup in the same run");
+        drop(holder.borrow_mut().take());
+        // Another install changed the state during the backup: no restart here, and what it left is
+        // watched next. A package's install leaves the backup be; `update apply`'s restart ends it.
+        for (by, backup) in [("package", Ok(())), ("operator", Err("the supervisor stopped".to_string()))] {
+            decided.save(&root).unwrap();
+            let applied = UpdateState { current: "1.0.1".into(), attempting: Some(Attempt { version: "1.0.1".into(), from: "1.0.0".into(), at: 2, by: by.into() }), ..runs("1.0.0") };
+            let (r, a) = (root.clone(), applied.clone());
+            let world = Recorded { backup, during_backup: Box::new(move || a.save(&r).unwrap()), ..Recorded::on(&root) };
+            assert!(restart_lost(&root, &attempt("helper"), &decided, lock(), &mut false, &world).unwrap(), "{by}");
+            assert_eq!(world.asked(), ["gate", "backup", "state: 1.0.1 watched, back to 1.0.0"], "{by}");
+            assert_eq!(UpdateState::load(&root).unwrap(), applied, "{by}");
+        }
     }
 
     /// #1062: a package's install tells the operator to restart now only when the helper that
