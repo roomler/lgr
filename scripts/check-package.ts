@@ -14,22 +14,26 @@
  *   - carries a script that can write an issued document, judged from its source and everything
  *     it imports in the repository (AC 67);
  *   - was bundled with `process.env.NODE_ENV` inlined, which compiles every production guard out;
+ *   - carries the path it was built at in a bundle (`build-path`): the same commit would then
+ *     build other bytes in another directory;
  *   - is a TEST build (`testKeys`, FR-20 plan F.4.4), which trusts licence and identity keys named at
  *     run time, or does not say whether it is one. `--allow-test-keys` lets a test build through
  *     this one rule, for the field lanes' own builds.
  *
  * Prints every finding and exits 1, or exits 0 when there are none. The script check reads the
- * repository, so it runs where the package was built (CI), at the manifest's commit.
+ * repository, so it runs where the package was built (CI, or the image's build stage), at the
+ * manifest's commit.
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import {
-  CLOUD_SECRET_NAMES, ISSUED_DOCUMENT_COLLECTIONS, ISSUED_DOCUMENT_MODELS, MANIFEST, NEVER_PACKAGED, REPO_ROOT,
+  BUILD_PATH_LINE, CLOUD_SECRET_NAMES, ISSUED_DOCUMENT_COLLECTIONS, ISSUED_DOCUMENT_MODELS, MANIFEST, NEVER_PACKAGED, REPO_ROOT,
   describeFile, listFiles, type ServerManifest,
 } from './lib/server-package.ts'
 
 export interface Finding {
-  rule: 'manifest' | 'gitignored' | 'secret-file' | 'secret-name' | 'foreign-origin' | 'script' | 'node-env' | 'test-keys'
+  rule: 'manifest' | 'gitignored' | 'secret-file' | 'secret-name' | 'foreign-origin' | 'script' | 'node-env' | 'build-path' | 'test-keys'
   path: string
   detail: string
 }
@@ -158,13 +162,29 @@ export function issuedDocumentHits(script: string, repo: string = REPO_ROOT): st
 
 // ── the package ────────────────────────────────────────────────────────────────────────────────
 
-/** Package paths the repository's `.gitignore` excludes. Global and per-clone excludes are not consulted. */
+/**
+ * Package paths the repository's `.gitignore` excludes. Global and per-clone excludes are not consulted.
+ *
+ * A tree that is not a checkout (the image's build stage: it is given the commit's files, `.gitignore`
+ * among them, and never its `.git`) is read through an empty git directory made for the one call, so
+ * the rules are matched by git wherever the check runs, never by a second matcher of our own.
+ */
 export function gitIgnored(paths: string[], repo: string = REPO_ROOT): string[] {
   if (!paths.length) return []
-  const r = Bun.spawnSync(['git', '-c', 'core.excludesFile=', 'check-ignore', '--no-index', '--stdin'], {
-    cwd: repo,
-    stdin: new TextEncoder().encode(paths.join('\n') + '\n'),
-  })
+  const stdin = new TextEncoder().encode(paths.join('\n') + '\n')
+  const check = (...where: string[]) => Bun.spawnSync(['git', ...where, '-c', 'core.excludesFile=', 'check-ignore', '--no-index', '--stdin'], { cwd: repo, stdin })
+  let r: ReturnType<typeof check>
+  if (existsSync(join(repo, '.git'))) r = check()
+  else {
+    const scratch = mkdtempSync(join(tmpdir(), 'lgr-check-ignore-'))
+    try {
+      const init = Bun.spawnSync(['git', 'init', '--quiet', scratch])
+      if (init.exitCode !== 0) throw new Error(`git init failed: ${init.stderr.toString()}`)
+      r = check(`--git-dir=${join(scratch, '.git')}`, `--work-tree=${repo}`)
+    } finally {
+      rmSync(scratch, { recursive: true, force: true })
+    }
+  }
   if (r.exitCode !== 0 && r.exitCode !== 1) throw new Error(`git check-ignore failed: ${r.stderr.toString()}`)
   return r.stdout.toString().split('\n').map(s => s.trim()).filter(Boolean)
 }
@@ -239,6 +259,12 @@ export function checkPackage(dir: string, opts: { repo?: string; allowTestKeys?:
     if (!present.has(entry)) continue
     if (!readFileSync(join(dir, entry), 'utf8').includes('process.env.NODE_ENV')) {
       add('node-env', entry, 'was bundled with NODE_ENV inlined, which compiles every production guard out')
+    }
+  }
+
+  for (const path of onDisk.filter(p => /^app\/.*\.js$/.test(p))) {
+    if (BUILD_PATH_LINE.test(readFileSync(join(dir, path), 'utf8'))) {
+      add('build-path', path, 'gives a bundled module the path it was built at: the same commit builds other bytes elsewhere')
     }
   }
   return findings

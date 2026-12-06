@@ -4,7 +4,7 @@
  * is, and so the tests build a bundle exactly the way the package does.
  */
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import type { BuildConfig } from 'bun'
 
@@ -34,6 +34,23 @@ export const BUNDLE_EXTERNALS = [
 ]
 
 /**
+ * What a bundled CommonJS module reads as `__dirname`: a directory that exists nowhere.
+ *
+ * ⚠ Left alone, Bun.build writes the BUILD MACHINE's path of each such module into the bundle
+ * (`var __dirname = "/home/runner/work/…/node_modules/.bun/pino@…/lib"`: pino and thread-stream, for
+ * their worker files). The same commit then built other bytes in every directory it was built in,
+ * so the package a release carries and the one the cloud's image builds could not be held against
+ * each other; and a lookup beside that path worked on the machine that built the package and on
+ * no machine that runs it. Now it fails the same way everywhere, the build's own boot included,
+ * and names this directory when it does. `check-package.ts` refuses a bundle that still carries
+ * such a line (`build-path`).
+ */
+export const NO_BUILD_DIR = '/lgr-server-bundle-has-no-dirname'
+
+/** What Bun.build writes for a CommonJS module that was given its build path. */
+export const BUILD_PATH_LINE = /^\s*var __(?:dirname|filename) = "/m
+
+/**
  * Bun.build options for one server entry point, written to `outdir/<name>.js`.
  *
  * ⚠ `process.env.NODE_ENV` is defined as ITSELF, which keeps it a run-time read. Bun.build
@@ -48,7 +65,11 @@ export function serverBuildOptions(entry: string, outdir: string, name: string):
     target: 'bun',
     outdir,
     external: BUNDLE_EXTERNALS,
-    define: { 'process.env.NODE_ENV': 'process.env.NODE_ENV' },
+    define: {
+      'process.env.NODE_ENV': 'process.env.NODE_ENV',
+      __dirname: JSON.stringify(NO_BUILD_DIR),
+      __filename: JSON.stringify(`${NO_BUILD_DIR}/module.js`),
+    },
     // An imported file (the PDF letterhead) is copied next to the bundle that imports it.
     naming: { entry: `${name}.[ext]`, asset: '[name]-[hash].[ext]' },
     minify: false,
@@ -150,6 +171,11 @@ export interface ServerManifest {
    * keys named at run time. Never a release: `check-package.ts` refuses it.
    */
   testKeys: boolean
+  /**
+   * The SUPTO version the source implements (`config/src/supto.json`, FR-20.50). The cloud's deploy
+   * reads it from the package that runs. Absent in a package built before 2026-12.
+   */
+  supto?: string
   bun: { version: string; revision: string }
   entries: Record<string, string>
   scripts: string[]
@@ -161,6 +187,51 @@ export interface ServerManifest {
 export function isTestKeysTree(repo: string = REPO_ROOT): boolean {
   const kind = JSON.parse(readFileSync(join(repo, 'packages', 'config', 'src', 'build-kind.json'), 'utf8'))
   return kind?.testKeys === true
+}
+
+/** The SUPTO version the tree at `repo` implements (`config/src/supto.json`). */
+export function suptoVersion(repo: string = REPO_ROOT): string {
+  const version = JSON.parse(readFileSync(join(repo, 'packages', 'config', 'src', 'supto.json'), 'utf8'))?.version
+  if (typeof version !== 'string' || !version) throw new Error('packages/config/src/supto.json names no SUPTO version')
+  return version
+}
+
+export interface SourceIdentity {
+  commit: string
+  commitDate: string
+  dirty: boolean
+}
+
+/**
+ * Where the source stood: the commit, its date, and whether the tree held more than the commit.
+ *
+ * A checkout says so itself. A tree that is not one is told by whoever made it: the image's build
+ * stage is given the commit's files and never its `.git`, so the deploy script and CI pass
+ * `LGR_COMMIT`, `LGR_COMMIT_DATE` (the commit's `%cI`) and, only when they copied a clean checkout
+ * of that commit, `LGR_COMMIT_DIRTY=false`. Any other value of the last one is a dirty tree, said so.
+ *
+ * ⚠ In a checkout the three variables are not read at all: nobody talks a working tree into
+ * another commit's name.
+ */
+export function sourceIdentity(repo: string = REPO_ROOT, env: Record<string, string | undefined> = process.env): SourceIdentity {
+  if (existsSync(join(repo, '.git'))) {
+    const git = (...a: string[]): string => {
+      const r = Bun.spawnSync(['git', ...a], { cwd: repo })
+      if (r.exitCode !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr.toString()}`)
+      return r.stdout.toString().trim()
+    }
+    return { commit: git('rev-parse', 'HEAD'), commitDate: git('log', '-1', '--format=%cI'), dirty: git('status', '--porcelain').length > 0 }
+  }
+  const commit = env.LGR_COMMIT ?? ''
+  const commitDate = env.LGR_COMMIT_DATE ?? ''
+  if (!/^[0-9a-f]{40}$/.test(commit) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(commitDate)) {
+    throw new Error(
+      `${repo} is not a git checkout, so the package cannot read which commit it is built from. `
+      + 'Say so: LGR_COMMIT (the full sha) and LGR_COMMIT_DATE (`git log -1 --format=%cI`), '
+      + 'as build arguments when this is the image\'s build.',
+    )
+  }
+  return { commit, commitDate, dirty: env.LGR_COMMIT_DIRTY !== 'false' }
 }
 
 /** Every file under `dir`, as POSIX paths relative to it, sorted. */

@@ -143,9 +143,11 @@ there is, because it works when you test it.
 > ⚠ **When checking any of this, make sure you are talking to the CLUSTER database.**
 > `~/lgr/.env` on mars points at a different MongoDB (3 orgs, not 80), so
 > `scripts/configure-backup.ts --list` run from that checkout reports a different reality
-> entirely. The scripts ship inside the image — run them where the app runs:
+> entirely. The scripts ship inside the workspace image: run them in the scripts pod, which has
+> the app's environment (since FR-20 B03 the app's own image is the server package and holds no
+> `scripts/`):
 > ```bash
-> kubectl -n lgr exec deploy/lgr -- sh -c "cd /app && bun scripts/configure-backup.ts --list"
+> kubectl -n lgr exec deploy/lgr-ops -- sh -c "cd /app && bun scripts/configure-backup.ts --list"
 > ```
 
 ---

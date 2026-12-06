@@ -19,21 +19,33 @@ docker compose --profile app up -d
 | **mongo** | `mongo:7` | 27018 | MongoDB 7 (no authentication, dev only) |
 | **app** | Built from Dockerfile | 3001 | Elysia API + built UI |
 
-### Dockerfile
+### Dockerfile: three targets, two of them production's
 
-```dockerfile
-FROM oven/bun:canary-slim AS base
-ENV HOST=0.0.0.0
-ENV PORT=3001
-COPY . /app
-WORKDIR /app
-RUN bun install && cd /app/packages/ui && bun run build
-EXPOSE 3001/tcp
-WORKDIR /app/packages/api
-CMD ["bun", "run", "start"]
+The root `Dockerfile` builds three images (FR-20 B03). Its header holds the stage order and why.
+
+| Target | What it holds | Production's name | What runs from it |
+|--------|---------------|-------------------|-------------------|
+| `runtime` | The server package (`dist/lgr-server`, built and checked in the build) and the PDF browser. No workspace, no `node_modules`, no `scripts/`. Started as a master starts the package. | `registry.roomler.ai/lgr:<tag>` | The server (`deploy/lgr`) and its pods' init step, which keeps `sh`, `find` and `chown`. |
+| `ops` | The workspace: the sources, their dependencies and the built SPA. Its own command only waits. | `registry.roomler.ai/lgr-ops:<tag>`, the same tag | The nightly organisation sync (`cronjob/lgr-org-sync`) and the Jobs made from it, and the scripts pod (`deploy/lgr-ops`). |
+| `source` | `ops` started as a server from source. The default, for a build that names no target. | none | The local compose stack below. |
+
+`scripts/deploy-prod.sh` builds `runtime` and `ops` from one clean worktree, pushes both under one
+tag and bumps both entries of the deploy repository's overlay. CI's `production image` job builds
+them the same way, holds the server's image to the package file by file, and runs both as the pod
+runs them (`integration/server-image.flow.test.ts`).
+
+**Where a script runs against production.** In the scripts pod, never in the server's: the server's
+image has no sources to import, and a script's memory is not the API's to spend.
+
+```bash
+kubectl -n lgr exec -i deploy/lgr-ops -- sh -c 'cd /app/packages/db && bun -' < script.ts
+kubectl -n lgr exec -i deploy/lgr-ops -- sh -c 'cat > /tmp/x.ts && cd /app && bun /tmp/x.ts' < x.ts
 ```
 
-The production build serves the Vue 3 SPA from the Elysia API on port 3001.
+It has the server's environment, a read-only root (write to `/tmp`) and the file store read-only.
+A recipe that writes into the file store (`scripts/push-docs-to-pv.sh`) still runs in the server's
+pod with its shell and `tar`. The built SPA a deploy check greps is `/app/package/ui/web/` in the
+server's pod (it was `/app/packages/web/dist/`), and `/app/packages/web/dist/` in the scripts pod.
 
 ### Volumes
 

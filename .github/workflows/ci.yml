@@ -532,6 +532,197 @@ jobs:
           retention-days: 5
           overwrite: true
 
+  # FR-20 B03: the two images of a deploy, built as the deploy builds them (scripts/deploy-prod.sh:
+  # one Dockerfile, the targets `runtime` and `ops`, the commit as build arguments) and run as the
+  # pod runs them.
+  #
+  # ⚠ A deploy builds from the commit it is about to roll, so by then it is too late to learn that
+  # the image does not start under the pod's read-only root, holds something beside the package,
+  # or holds another package than the one its commit builds. `build` boots the package from a
+  # checkout, where the workspace lies beside it: a path that leads out of the package still
+  # resolves there, and leads nowhere only in the image.
+  #
+  # Hosted, whatever the variables say: it needs a Docker daemon, and the self-hosted runners have
+  # none. No same-tree marker (.github/actions/same-tree): its lanes are the three a gate reads.
+  image:
+    name: production image (ubuntu)
+    runs-on: ubuntu-24.04
+    # A desktop tag runs this workflow for the checks its gate names (see `on:`). This is not one.
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      SERVER_IMAGE: lgr-ci:server
+      OPS_IMAGE: lgr-ci:ops
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build the two images
+        run: |
+          commit="$(git rev-parse HEAD)"
+          args=(--build-arg "OS_REFRESH=$(date +%Y-%m)" --build-arg "LGR_COMMIT=$commit" --build-arg "LGR_COMMIT_DATE=$(git log -1 --format=%cI)" --build-arg LGR_COMMIT_DIRTY=false)
+          at=$SECONDS
+          DOCKER_BUILDKIT=1 docker build --progress=plain "${args[@]}" --target runtime -t "$SERVER_IMAGE" .
+          server=$((SECONDS - at)); at=$SECONDS
+          DOCKER_BUILDKIT=1 docker build --progress=plain "${args[@]}" --target ops -t "$OPS_IMAGE" .
+          {
+            echo "LGR_IMAGE_COMMIT=$commit"
+            echo "FIRST_SERVER=$server"
+            echo "FIRST_OPS=$((SECONDS - at))"
+          } >> "$GITHUB_ENV"
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Cache Bun install
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # The contract: the image holds the package this commit builds, file for file, the PDF browser
+      # of its lock, and nothing else (scripts/check-image.ts). The package is built again here, from
+      # this checkout, and the two manifests are compared.
+      # It is built on the image's SPA: a build of the SPA gives itself a new id every time
+      # (packages/web/vite.config.ts), so the SPA is the one part that is not built twice.
+      - name: The image holds the package this commit builds, and nothing beside it
+        run: |
+          docker create --name lgr-ci-content "$SERVER_IMAGE" >/dev/null
+          docker cp lgr-ci-content:/app "$RUNNER_TEMP/image-app"
+          docker rm lgr-ci-content >/dev/null
+          mkdir -p packages/web/dist
+          cp -a "$RUNNER_TEMP/image-app/package/ui/web/." packages/web/dist/
+          bun run build:server
+          bun run check:package
+          if ! bun scripts/check-image.ts "$RUNNER_TEMP/image-app" --against dist/lgr-server; then
+            # Say WHAT differs, so it can be chased rather than re-run.
+            bun scripts/explain-package-diff.ts "$RUNNER_TEMP/image-app/package" dist/lgr-server || true
+            exit 1
+          fi
+
+      # The mongod the boot below runs against, where the other jobs keep theirs (see `build`).
+      - name: Pin mongodb-memory-server's download directory
+        run: echo "MONGOMS_DOWNLOAD_DIR=$HOME/.cache/mongodb-binaries" >> "$GITHUB_ENV"
+
+      - name: Cache mongodb-memory-server binaries
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/mongodb-binaries
+          key: mongodb-binaries-${{ runner.os }}
+
+      # Chrome's sandbox takes a user namespace. This runner's AppArmor refuses one to a process
+      # without a profile that names it (kernel.apparmor_restrict_unprivileged_userns), which is why
+      # every other job that prints here prints unsandboxed. Lifted for this job alone, so the image
+      # prints the way it has to in the pod: sandboxed, as uid 1000, with no capability.
+      - name: Let a container take a user namespace
+        run: |
+          if sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; then
+            echo "LGR_IMAGE_CHROME_SANDBOX=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::this kernel has no such switch: the image's PDF is printed unsandboxed"
+          fi
+
+      - name: Run the two images as production runs them
+        run: |
+          bun test packages/tests/src/integration/server-image.flow.test.ts --env-file=.env.test --timeout 600000 2>&1 | tee "$RUNNER_TEMP/image-flow.log"
+          # Skipped is not passed: the file skips itself where no image is named.
+          if grep -qE '^ *[1-9][0-9]* skip' "$RUNNER_TEMP/image-flow.log"; then
+            echo "::error::the image's tests were skipped"
+            exit 1
+          fi
+        env:
+          LGR_SERVER_IMAGE: ${{ env.SERVER_IMAGE }}
+          LGR_OPS_IMAGE: ${{ env.OPS_IMAGE }}
+          # Read only where the step above could not lift the restriction.
+          PDF_CHROME_NO_SANDBOX: '1'
+
+      # What a deploy costs. The first build above is a build host's first of a month; every other
+      # deploy is this one: the commit's own layers, on everything the commit did not touch.
+      # ⚠ The steps named below have to come from the cache then. They are the minutes of a deploy
+      # (the OS libraries, the install, the SPA, the PDF browser), and unit/image-layers.test.ts
+      # can only read the order of the Dockerfile: this is the build itself.
+      - name: The next commit's build reuses what it did not touch
+        run: |
+          # The next commit: one line on the server's side, and an identity of its own.
+          echo '// the next commit' >> packages/api/src/api.ts
+          args=(--build-arg "OS_REFRESH=$(date +%Y-%m)" --build-arg "LGR_COMMIT=$(printf '%040d' 1)" --build-arg "LGR_COMMIT_DATE=$(git log -1 --format=%cI)" --build-arg LGR_COMMIT_DIRTY=false)
+          at=$SECONDS
+          DOCKER_BUILDKIT=1 docker build --progress=plain "${args[@]}" --target runtime -t lgr-ci:server-next . 2>&1 | tee "$RUNNER_TEMP/next-server.log" | tail -n 30
+          server=$((SECONDS - at)); at=$SECONDS
+          DOCKER_BUILDKIT=1 docker build --progress=plain "${args[@]}" --target ops -t lgr-ci:ops-next . 2>&1 | tee "$RUNNER_TEMP/next-ops.log" | tail -n 30
+          ops=$((SECONDS - at))
+          git checkout -- packages/api/src/api.ts
+
+          reused() { # <log> <stage> <text of its RUN step>
+            local step
+            step="$(grep -m1 -oE "^#[0-9]+ \[$2 +[0-9]+/[0-9]+\] RUN .*$3" "$1" | grep -oE '^#[0-9]+' || true)"
+            [ -n "$step" ] && grep -qxF "$step CACHED" "$1"
+          }
+          failed=0
+          for step in 'base:apt-get update' 'deps:bun install --frozen-lockfile' 'web:bun run build' 'pdf:fetch-pdf-browser' 'builder:apt-get install'; do
+            reused "$RUNNER_TEMP/next-server.log" "${step%%:*}" "${step#*:}" || { echo "::error::the server image's next build ran '${step#*:}' (stage ${step%%:*}) again"; failed=1; }
+          done
+          for step in 'base:apt-get update' 'deps:bun install --frozen-lockfile' 'web:bun run build'; do
+            reused "$RUNNER_TEMP/next-ops.log" "${step%%:*}" "${step#*:}" || { echo "::error::the workspace image's next build ran '${step#*:}' (stage ${step%%:*}) again"; failed=1; }
+          done
+
+          size() { docker image inspect "$1" --format '{{.Size}}' | awk '{ printf "%.0f MB", $1 / 1048576 }'; }
+          {
+            echo '### The images of a deploy'
+            echo
+            echo '| | the server (`runtime`) | the workspace (`ops`) |'
+            echo '|---|---|---|'
+            echo "| size | $(size "$SERVER_IMAGE") | $(size "$OPS_IMAGE") |"
+            echo "| the first build on this runner | $FIRST_SERVER s | $FIRST_OPS s |"
+            echo "| the next commit's build | $server s | $ops s |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # What a deploy pushes, and a node pulls: the layers the next commit made.
+          for image in lgr-ci:server-next lgr-ci:ops-next; do
+            echo "$image, newest layer first:"
+            docker history --format '{{.Size}}  {{.CreatedBy}}' "$image" | awk '$1 != "0B" && n++ < 4' | cut -c1-150
+          done
+          exit "$failed"
+
+      # For a pull request that changes the image's recipe: the same numbers for the recipe it
+      # replaces, on this runner, so the difference is the change's and not the runner's.
+      # A measurement, never a gate.
+      - name: The same, for the recipe this pull request replaces
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --quiet --depth 1 origin "$BASE"
+          if git diff --quiet "$BASE" HEAD -- Dockerfile .dockerignore; then
+            echo "this pull request changes neither the Dockerfile nor .dockerignore"
+            exit 0
+          fi
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE" >/dev/null
+          cd "$RUNNER_TEMP/base"
+          build() { DOCKER_BUILDKIT=1 docker build --progress=plain --build-arg "OS_REFRESH=$(date +%Y-%m)" -t "$1" . > "$RUNNER_TEMP/base-build.log" 2>&1 || { tail -n 40 "$RUNNER_TEMP/base-build.log"; return 1; }; }
+          at=$SECONDS
+          build lgr-ci:base
+          first=$((SECONDS - at))
+          echo '// the next commit' >> packages/api/src/api.ts
+          at=$SECONDS
+          build lgr-ci:base-next
+          next=$((SECONDS - at))
+          size() { docker image inspect "$1" --format '{{.Size}}' | awk '{ printf "%.0f MB", $1 / 1048576 }'; }
+          {
+            echo
+            echo "The recipe this pull request replaces, built here after the one above (so on its layers, where the two agree): $(size lgr-ci:base), first build $first s, the next commit's build $next s."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "lgr-ci:base-next, newest layer first:"
+          docker history --format '{{.Size}}  {{.CreatedBy}}' lgr-ci:base-next | awk '$1 != "0B" && n++ < 4' | cut -c1-150
+
   # FR-32.2 / FR-32.3 (#797): `tsc` over the server's packages and `vue-tsc` over the UI's, each
   # against a committed baseline that may only get shorter (scripts/typecheck.ts). Until this job
   # nothing type-checked the code: Bun runs the sources and Vite strips the types, so a type error

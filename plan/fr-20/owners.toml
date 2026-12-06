@@ -160,6 +160,10 @@ paths = [
   "lgr:scripts/check-package.ts",
   "lgr:scripts/lib/server-package.ts",
   "lgr:.claude/skills/deploy-prod/**",
+  "lgr:scripts/check-image.ts",
+  "lgr:packages/tests/src/unit/server-image.test.ts",
+  "lgr:packages/tests/src/unit/deploy-prod-images.test.ts",
+  "lgr:packages/tests/src/integration/server-image.flow.test.ts",
 ]
 
 [blocks.B04]

@@ -55,7 +55,7 @@ const copiesTheRepository = (line: string) => /^COPY\s+(?!--from=)(?:--\S+\s+)*\
 
 describe('the image is layered by how often a layer changes', () => {
   it('nothing copies the whole repository under the OS packages, the install or the SPA build', () => {
-    for (const name of ['base', 'deps', 'web']) {
+    for (const name of ['base', 'deps', 'web', 'pdf', 'builder']) {
       expect({ stage: name, copiesTheRepository: lineage(name).filter(copiesTheRepository) }).toEqual({ stage: name, copiesTheRepository: [] })
     }
   })
@@ -68,15 +68,36 @@ describe('the image is layered by how often a layer changes', () => {
     expect(stage('web').lines.some(l => /^RUN\b.*bun run build/.test(l))).toBe(true)
   })
 
-  it('the runtime adds the repository last, on top of the dependencies and the built SPA', () => {
+  // FR-20 B03: two stages take the repository. `ops` ships it (the workspace, for jobs and scripts);
+  // `package` builds the server package from it, which is all of it that `runtime` ships.
+  const steps = (lines: string[]) => lines.filter(l => /^(RUN|COPY|ADD)\b/.test(l))
+
+  it('the two stages that take the repository add it last, on top of the dependencies and the built SPA', () => {
+    for (const name of ['package', 'ops']) {
+      const copies = stage(name).lines.filter(l => l.startsWith('COPY'))
+      expect({ stage: name, copies }).toEqual({ stage: name, copies: ['COPY --from=web /app/packages/web/dist /app/packages/web/dist', 'COPY . /app'] })
+      expect({ stage: name, onTheInstall: lineage(name).includes('RUN bun install --frozen-lockfile') }).toEqual({ stage: name, onTheInstall: true })
+    }
+    // `ops` ships: below its last COPY there is only metadata, a RUN there would make a layer on every commit.
+    const ops = stage('ops')
+    expect(ops.from).toBe('deps')
+    expect(steps(ops.lines.slice(ops.lines.indexOf('COPY . /app') + 1))).toEqual([])
+    // `package` ships nothing itself: its one step after the repository is the build and its check.
+    const pkg = stage('package')
+    expect(steps(pkg.lines.slice(pkg.lines.indexOf('COPY . /app') + 1))).toEqual(['RUN bun run build:server && bun run check:package'])
+  })
+
+  it('what production serves takes nothing from the build context: the PDF browser and the package, on the OS', () => {
     const runtime = stage('runtime')
-    expect(runtime.from).toBe('deps')
-    const copies = runtime.lines.filter(l => l.startsWith('COPY'))
-    expect(copies).toEqual(['COPY --from=web /app/packages/web/dist /app/packages/web/dist', 'COPY . /app'])
-    // Below the last COPY there is only metadata: a RUN there would make a layer on every commit.
-    const after = runtime.lines.slice(runtime.lines.indexOf('COPY . /app') + 1)
-    expect(after.filter(l => /^(RUN|COPY|ADD)\b/.test(l))).toEqual([])
-    expect(all.at(-1)?.name).toBe('runtime')
+    expect(runtime.from).toBe('base')
+    // The package last: it changes with every commit, and below it there is only metadata.
+    expect(steps(runtime.lines)).toEqual(['COPY --from=pdf /pdf/chrome /app/chrome', 'COPY --from=package /app/dist/lgr-server /app/package'])
+  })
+
+  it('a build that names no target makes the workspace started from source, never what production serves', () => {
+    expect(all.at(-1)?.name).toBe('source')
+    expect(stage('source').from).toBe('ops')
+    expect(steps(stage('source').lines)).toEqual([])
   })
 
   it('the install is given every manifest and the lockfile, and nothing else', () => {
@@ -202,6 +223,13 @@ describe('the build context', () => {
     const run = [...new Set([...cut.matchAll(/\bscripts\/[\w.-]+\.ts\b/g)].map(m => m[0]))].sort()
     expect(run).toEqual(['scripts/check-web-bundle.ts', 'scripts/install-manifests.ts'])
     for (const script of run) expect({ script, leftOut: leftOut(patterns, script) }).toEqual({ script, leftOut: false })
+    // FR-20 B03: the `pdf` stage is given two files by name, and the `package` stage runs the package's
+    // build and its check on the context: their scripts, the rules git reads for the check, and the two
+    // files the manifest states (the SUPTO version, the build kind).
+    const named = stage('pdf').lines.filter(l => l.startsWith('COPY')).map(l => l.split(/\s+/)[1])
+    expect(named).toEqual(['packages/server/pdf-browser.lock.json', 'scripts/fetch-pdf-browser.ts'])
+    const read = [...named, 'scripts/build-server.ts', 'scripts/check-package.ts', 'scripts/lib/server-package.ts', '.gitignore', 'packages/config/src/supto.json', 'packages/config/src/build-kind.json']
+    for (const file of read) expect({ file, exists: existsSync(join(ROOT, file)), leftOut: leftOut(patterns, file) }).toEqual({ file, exists: true, leftOut: false })
     // The reading of the patterns itself, on paths whose answer is known.
     expect(leftOut(patterns, 'backup-diag.ts')).toBe(true)
     expect(leftOut(patterns, 'packages/web/dist/index.html')).toBe(true)
@@ -239,13 +267,16 @@ function leftOut(patterns: string[], path: string): boolean {
  * A deployment that wants development now has to say so (the root docker-compose.yml does).
  */
 describe('the image runs as production unless its deployment says otherwise', () => {
-  it('the runtime stage sets NODE_ENV=production, and nothing else sets NODE_ENV there', () => {
-    expect(stage('runtime').lines.filter(l => /\bNODE_ENV\b/.test(l))).toEqual(['ENV NODE_ENV=production'])
-    expect(all.at(-1)?.name).toBe('runtime')
+  it('each image sets NODE_ENV=production, once, and the default target has it from `ops`', () => {
+    for (const name of ['runtime', 'ops']) {
+      expect({ stage: name, nodeEnv: stage(name).lines.filter(l => /\bNODE_ENV\b/.test(l)) }).toEqual({ stage: name, nodeEnv: ['ENV NODE_ENV=production'] })
+    }
+    expect(all.at(-1)?.name).toBe('source')
+    expect(lineage('source').filter(l => /\bNODE_ENV\b/.test(l))).toEqual(['ENV NODE_ENV=production'])
   })
 
   it('no build stage sets it: `bun install` would leave out the devDependencies the SPA is built with', () => {
-    for (const name of ['base', 'src', 'deps', 'web']) {
+    for (const name of ['base', 'src', 'deps', 'web', 'pdf', 'builder', 'package']) {
       expect({ stage: name, nodeEnv: lineage(name).filter(l => /\bNODE_ENV\b/.test(l)) }).toEqual({ stage: name, nodeEnv: [] })
     }
   })

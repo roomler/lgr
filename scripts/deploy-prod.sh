@@ -9,19 +9,27 @@
 #   cd ~/lgr && git pull --ff-only && ./scripts/deploy-prod.sh
 #
 # Pipeline:
-#   ~/lgr (source)  --docker build-->  registry.roomler.ai/lgr:<tag>
-#                                          |
-#   ~/lgr-deploy (gitops) k8s/overlays/prod/kustomization.yaml  <-- newTag bump
+#   ~/lgr (source)  --docker build-->  <registry>/lgr:<tag>       what production SERVES: the server
+#                                                                 package (Dockerfile target `runtime`)
+#                                      <registry>/lgr-ops:<tag>   the WORKSPACE, for the scheduled jobs
+#                                          |                      and the scripts pod (target `ops`)
+#   ~/lgr-deploy (gitops) k8s/overlays/prod/kustomization.yaml  <-- newTag bump, both in one commit
 #                                          |  git push origin master
 #                                   ArgoCD (auto-sync, selfHeal, 60s reconcile)
 #                                          |
-#                                   namespace lgr: deploy/lgr, deploy/lgr-ocr
+#                                   namespace lgr: deploy/lgr, deploy/lgr-ops, deploy/lgr-ocr
+#
+# One build, two images, one tag (FR-20 B03). The tag is the server image's; the workspace image is
+# pushed under the same one, so the two never drift apart by a deploy.
 #
 # Usage:
 #   ./scripts/deploy-prod.sh                     # app image only (the common case)
 #   ./scripts/deploy-prod.sh --ocr               # app + OCR sidecar image
 #   ./scripts/deploy-prod.sh --ocr-only          # OCR sidecar only
 #   ./scripts/deploy-prod.sh --tag v20260727-ba367670be89   # no build: redeploy/rollback
+#                                                # (the workspace image follows only where that tag
+#                                                # has one: a tag from before 2026-12 has none, and
+#                                                # the jobs and the scripts pod then stay as they are)
 #   ./scripts/deploy-prod.sh --ocr-tag v20260726-a5beff4da7c0
 #   ./scripts/deploy-prod.sh --build-only        # build+push, no gitops bump
 #   ./scripts/deploy-prod.sh --dry-run           # print every mutating step, run none
@@ -44,8 +52,9 @@
 # or a new base image rebuilds everything: ~5 min, which is what EVERY deploy took until 2026-11.
 # Background it and poll the log file, never tmux scrollback (.claude/skills/deploy-prod/SKILL.md).
 #
-# Prints `DEPLOY_TIMING total=… prepare=… build-lgr=… push-lgr=… bump=… rollout=… smoke=…` and
-# which layers were reused, then `DEPLOY_DONE <sha> <tag>` on success, `DEPLOY_FAILED <sha>` on
+# Prints `DEPLOY_TIMING total=… prepare=… build-lgr=… push-lgr=… build-lgr-ops=… push-lgr-ops=…
+# bump=… rollout=… smoke=… rollout-ops=…` and which layers were reused (of the server image's
+# build: the workspace image's stages are the same ones), then `DEPLOY_DONE <sha> <tag>` on success, `DEPLOY_FAILED <sha>` on
 # error. ⚠ Read DEPLOY_TIMING when a deploy feels slow: a `deps=rebuilt` or `os=rebuilt` that no
 # lockfile change or new month explains means the build cache was lost, and every deploy pays the
 # full five minutes again until someone notices (nothing else would say so).
@@ -57,12 +66,14 @@ DEPLOY_REPO="${LGR_DEPLOY:-$HOME/lgr-deploy}"
 KUSTOMIZATION="$DEPLOY_REPO/k8s/overlays/prod/kustomization.yaml"
 REGISTRY="registry.roomler.ai"
 NS="lgr"
-APP_IMAGE_NAME="lgr"                          # kustomize `images[].name` for the app
+APP_IMAGE_NAME="lgr"                          # kustomize `images[].name` for the server (the package)
+OPS_IMAGE_NAME="lgr-ops"                      # ... for the workspace: the jobs and the scripts pod.
+                                              # Its repository in the registry has the same name.
 OCR_IMAGE_NAME="$REGISTRY/lgr-ocr"            # kustomize `images[].name` for the sidecar
 TAG_RE='v[0-9]{8}-[0-9a-f]{12}'
 
 DO_APP=1 DO_OCR=0 DO_BUILD=1 DO_BUMP=1 DO_PULL=1 DRY=0
-APP_TAG="" OCR_TAG="" SHA="unknown"
+APP_TAG="" OCR_TAG="" SHA="unknown" COMMIT="" COMMIT_DATE=""
 
 log()  { printf '\n\033[1;36m[deploy]\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[1;33m[deploy] WARN:\033[0m %s\n' "$*" >&2; }
@@ -105,7 +116,7 @@ while [[ $# -gt 0 ]]; do
     --build-only) DO_BUMP=0 ;;
     --no-pull)    DO_PULL=0 ;;
     --dry-run)    DRY=1 ;;
-    -h|--help)    sed -n '2,52p' "$0"; exit 0 ;;
+    -h|--help)    sed -n '2,/^# ─.*─$/p' "$0"; exit 0 ;;
     *)            die "unknown flag: $1" ;;
   esac
   shift
@@ -121,6 +132,40 @@ git -C "$SRC" worktree prune
 docker info >/dev/null 2>&1  || die "docker daemon unreachable"
 kubectl -n "$NS" get deploy "$NS" >/dev/null || die "cannot reach cluster / namespace $NS"
 
+# What the overlay gives one image now (newTag or newName); empty when it names no such image.
+image_field() {   # $1 = kustomize image name, $2 = newTag|newName
+  awk -v img="$1" -v field="$2" '
+    /^[[:space:]]*-[[:space:]]*name:[[:space:]]*/ {
+      nm = $0
+      sub(/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/, "", nm)
+      sub(/[[:space:]]*$/, "", nm)
+      inblk = (nm == img)
+      next
+    }
+    inblk && $0 ~ ("^[[:space:]]*" field ":[[:space:]]*") {
+      v = $0
+      sub("^[[:space:]]*" field ":[[:space:]]*", "", v)
+      sub(/[[:space:]]+#.*$/, "", v)
+      sub(/[[:space:]]*$/, "", v)
+      print v
+      exit
+    }
+  ' "$KUSTOMIZATION"
+}
+
+has_ops_entry() { [[ -n "$(image_field "$OPS_IMAGE_NAME" newName)" && -n "$(image_field "$OPS_IMAGE_NAME" newTag)" ]]; }
+
+# FR-20 B03: the server's image is the package, so everything that ran from the workspace in it (the
+# scheduled jobs, the scripts a person or a session runs in the pod) needs the workspace image and
+# a place in the overlay for it. Without that place a deploy would roll a server image the nightly
+# job cannot run from. Checked before anything is built. A --tag builds nothing and is judged at
+# the bump: a rollback to a tag from before the package needs no such place, and is never held.
+if [[ $DO_APP == 1 && $DO_BUMP == 1 && $DO_BUILD == 1 ]]; then
+  run git -C "$DEPLOY_REPO" pull --ff-only origin master
+  has_ops_entry \
+    || die "the overlay names no '$OPS_IMAGE_NAME' image (newName and newTag) in $KUSTOMIZATION. Production's jobs and its scripts pod run from the workspace image, which the server's no longer is: the manifests that give them one go in first (lgr-deploy), then this. Nothing was built."
+fi
+
 if [[ $DO_PULL == 1 ]]; then
   git -C "$SRC" diff --quiet && git -C "$SRC" diff --cached --quiet \
     || die "$SRC has uncommitted tracked changes — commit/stash first, or pass --no-pull"
@@ -128,6 +173,10 @@ if [[ $DO_PULL == 1 ]]; then
   run git -C "$SRC" pull --ff-only origin master
 fi
 SHA="$(git -C "$SRC" rev-parse --short HEAD)"
+# What the package's manifest and both images' labels say they were built from (the build context
+# has no .git: the Dockerfile's `package` stage is told).
+COMMIT="$(git -C "$SRC" rev-parse HEAD)"
+COMMIT_DATE="$(git -C "$SRC" log -1 --format=%cI)"
 log "Source at $SHA — $(git -C "$SRC" log -1 --pretty=%s)"
 
 # ── #926: build from the commit, never from the checkout's files ─────────────
@@ -158,9 +207,19 @@ df -h "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /)" | tail -1
 # ── FR-20.50 (P3-8c): a SUPTO version travels only once declared ─────────────
 # lgrai.app serves the cloud orgs' SUPTO and the mirrors' auditor access, so its deploys wait for a
 # declaration the way a master's updates do. Read with jq (there is no Bun here): the supto.json of
-# what is about to be built, and the pod's own copy of what runs. Not enforced while nothing is
-# declared (LGR is not on НАП's list yet); then a declared version goes, and so does a build within
-# the version that runs. A --tag redeploy builds nothing: its image passed this at its build.
+# what is about to be built, and what the pod itself says it runs (`running_supto`). Not enforced
+# while nothing is declared (LGR is not on НАП's list yet); then a declared version goes, and so
+# does a build within the version that runs. A --tag redeploy builds nothing: its image passed this
+# at its build.
+
+# The SUPTO version lgrai.app runs, from the pod: the manifest of the package it serves, or, in a pod
+# of an image from before the package (2026-12), the workspace's own file.
+running_supto() {
+  local v
+  v="$(kubectl -n "$NS" exec deploy/lgr -c lgr -- cat /app/package/server-manifest.json 2>/dev/null | jq -r '.supto // empty' 2>/dev/null || true)"
+  [[ -n "$v" ]] || v="$(kubectl -n "$NS" exec deploy/lgr -c lgr -- cat /app/packages/config/src/supto.json 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)"
+  printf '%s' "$v"
+}
 supto_gate() {
   local file="$WT/packages/config/src/supto.json" new running
   [[ -f "$file" ]] || { warn "no $file: the SUPTO gate has nothing to read"; return 0; }
@@ -173,7 +232,7 @@ supto_gate() {
     log "SUPTO version $new: declared"
     return 0
   fi
-  running="${SUPTO_RUNNING:-$(kubectl -n "$NS" exec deploy/lgr -c lgr -- cat /app/packages/config/src/supto.json 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)}"
+  running="${SUPTO_RUNNING:-$(running_supto)}"
   if [[ -n "$running" && "$running" == "$new" ]]; then
     log "SUPTO version $new: a build within the version lgrai.app runs"
     return 0
@@ -198,13 +257,15 @@ if [[ $DO_BUILD == 1 && $DO_APP == 1 ]]; then test_keys_gate; fi
 # `prune-docker-tags.sh --apply` keeps only the 2 newest local tags and trims the builder cache to
 # its budget — run BEFORE building so the push can never hit a full disk.
 
-# Which of the three slow layers this build reused, read from BuildKit's plain progress
-# (`#9 [deps 3/3] RUN bun install …` followed by `#9 CACHED`, or by `#9 DONE 33.7s`).
+# Which of the slow layers this build reused, read from BuildKit's plain progress
+# (`#9 [deps 3/3] RUN bun install …` followed by `#9 CACHED`, or by `#9 DONE 33.7s`). Each is
+# looked for in its own stage: the `builder` stage runs apt-get too, and it is not the OS layer.
 layer_report() {   # $1 = build log
-  local buildlog="$1" entry name pat n out=""
-  for entry in 'os:apt-get update' 'deps:bun install --frozen-lockfile' 'web:bun run build'; do
-    name="${entry%%:*}" pat="${entry#*:}"
-    n="$(grep -m1 -E "^#[0-9]+ \[.*\] RUN .*${pat}" "$buildlog" | sed -E 's/^#([0-9]+) .*/\1/' || true)"
+  local buildlog="$1" entry name stage pat n out=""
+  for entry in 'os:base:apt-get update' 'deps:deps:bun install --frozen-lockfile' 'web:web:bun run build' 'pdf:pdf:fetch-pdf-browser'; do
+    name="${entry%%:*}" entry="${entry#*:}"
+    stage="${entry%%:*}" pat="${entry#*:}"
+    n="$(grep -m1 -E "^#[0-9]+ \[${stage} +[0-9]+/[0-9]+\] RUN .*${pat}" "$buildlog" | sed -E 's/^#([0-9]+) .*/\1/' || true)"
     if [[ -z "$n" ]]; then out+="$name=? "
     elif grep -qE "^#$n CACHED" "$buildlog"; then out+="$name=reused "
     else out+="$name=rebuilt "; fi
@@ -212,15 +273,34 @@ layer_report() {   # $1 = build log
   printf '%s' "$out"
 }
 
-BUILT_TAG=""
-build_and_push() {   # $1 = repo suffix (lgr|lgr-ocr), $2 = dockerfile, $3… = extra build flags; sets BUILT_TAG
+# What was built is what it is about to be pushed as. The Dockerfile's default target is the
+# workspace started as a server: built without its target, that would go out under the server's
+# name. Each image also says which commit it is, and that is the commit being deployed.
+verify_built() {   # $1 = repo suffix, $2 = image
+  local want got
+  case "$1" in lgr) want=runtime ;; lgr-ops) want=ops ;; *) return 0 ;; esac
+  got="$(docker inspect -f '{{index .Config.Labels "lgr.target"}}' "$2" 2>/dev/null || true)"
+  if [[ "$got" != "$want" ]]; then
+    docker rmi "$2" >/dev/null 2>&1 || true
+    die "$2 is the Dockerfile's '${got:-unnamed}' target, not '$want': nothing was pushed"
+  fi
+  got="$(docker inspect -f '{{index .Config.Labels "lgr.commit"}}' "$2" 2>/dev/null || true)"
+  if [[ "$got" != "$COMMIT" ]]; then
+    docker rmi "$2" >/dev/null 2>&1 || true
+    die "$2 says it was built from '${got:-no commit}', not from $COMMIT: nothing was pushed"
+  fi
+}
+
+# TAG_AS: push under this tag, not one made from the image's own id (the workspace image takes the server's).
+BUILT_TAG="" TAG_AS=""
+build_and_push() {   # $1 = repo suffix (lgr|lgr-ops|lgr-ocr), $2 = dockerfile, $3… = extra build flags; sets BUILT_TAG
   local repo="$REGISTRY/$1" dockerfile="$2" tmp="$REGISTRY/$1:build-tmp" id buildlog
   local name="$1"; shift 2
   [[ -n "$WT" && -d "$WT" ]] || die "no clean worktree to build $repo from (#926)"
   log "Building $repo (dockerfile: $dockerfile)"
   if [[ $DRY == 1 ]]; then
     printf '  DRY: DOCKER_BUILDKIT=1 docker build --progress=plain %s -f %s -t %s %s\n' "$*" "$WT/$dockerfile" "$tmp" "$WT"
-    BUILT_TAG="v00000000-000000000000"; return
+    BUILT_TAG="${TAG_AS:-v00000000-000000000000}"; return
   fi
   buildlog="$(mktemp)"
   # BuildKit, said out loud: the Dockerfile's reuse is BuildKit's content-keyed COPY. Plain
@@ -231,7 +311,8 @@ build_and_push() {   # $1 = repo suffix (lgr|lgr-ocr), $2 = dockerfile, $3… = 
   phase_done "build-$name"
   id="$(docker images -q "$tmp" | head -c 12)"
   [[ -n "$id" ]] || die "build produced no image id for $tmp"
-  BUILT_TAG="v$(date +%Y%m%d)-$id"
+  verify_built "$name" "$tmp"
+  BUILT_TAG="${TAG_AS:-v$(date +%Y%m%d)-$id}"
   docker tag "$tmp" "$repo:$BUILT_TAG"
   docker tag "$tmp" "$repo:latest"
   docker rmi "$tmp" >/dev/null
@@ -245,7 +326,17 @@ if [[ $DO_BUILD == 1 ]]; then
   run "$WT/scripts/prune-docker-tags.sh" --apply
   phase_done prepare
   # OS_REFRESH: the OS packages are not pinned, so they are reinstalled once a month (Dockerfile).
-  if [[ $DO_APP == 1 ]]; then build_and_push lgr Dockerfile --build-arg "OS_REFRESH=$(date +%Y-%m)"; APP_TAG="$BUILT_TAG"; fi
+  # LGR_COMMIT*: the package names the commit it is built from, and this worktree is that commit and
+  # nothing else (#926), which is what lets it say the tree was clean.
+  # The same arguments to both targets, so the stages they share are built once: the second build
+  # adds the repository to layers the first one made or reused.
+  if [[ $DO_APP == 1 ]]; then
+    BUILD_ARGS=(--build-arg "OS_REFRESH=$(date +%Y-%m)" --build-arg "LGR_COMMIT=$COMMIT" --build-arg "LGR_COMMIT_DATE=$COMMIT_DATE" --build-arg LGR_COMMIT_DIRTY=false)
+    build_and_push lgr Dockerfile --target runtime "${BUILD_ARGS[@]}"; APP_TAG="$BUILT_TAG"
+    TAG_AS="$APP_TAG"
+    build_and_push lgr-ops Dockerfile --target ops "${BUILD_ARGS[@]}"
+    TAG_AS=""
+  fi
   if [[ $DO_OCR == 1 ]]; then build_and_push lgr-ocr Dockerfile.ocr; OCR_TAG="$BUILT_TAG"; fi
 fi
 [[ $DO_APP == 1 ]] && log "App image tag: $APP_TAG"
@@ -258,9 +349,28 @@ if [[ $DO_BUMP == 0 ]]; then
   exit 0
 fi
 
+# ── which images move ────────────────────────────────────────────────────────
+# The server's tag moves. The workspace image moves with it wherever that tag has one:
+#   - a tag this run built has both;
+#   - a --tag from before the package (2026-12) has no workspace image of its own, and neither has
+#     one the registry no longer keeps. The jobs and the scripts pod then stay on the image they
+#     have, which is complete in itself, and the deploy says so. A rollback of the server never
+#     waits for them.
+# Looked up in the registry (a read), so a --dry-run prints what the real run would do.
+OPS_FOLLOWS=0
+if [[ $DO_APP == 1 ]]; then
+  if [[ $DO_BUILD == 1 ]]; then
+    OPS_FOLLOWS=1
+  else
+    docker manifest inspect "$REGISTRY/$APP_IMAGE_NAME:$APP_TAG" >/dev/null 2>&1 \
+      || warn "$REGISTRY/$APP_IMAGE_NAME:$APP_TAG is not in the registry: the roll works only where the node still holds that image"
+    if docker manifest inspect "$REGISTRY/$OPS_IMAGE_NAME:$APP_TAG" >/dev/null 2>&1; then OPS_FOLLOWS=1; fi
+  fi
+fi
+
 # ── gitops bump ──────────────────────────────────────────────────────────────
-# The overlay lists TWO images (app + OCR sidecar), each with its own newTag.
-# A blanket `sed s|newTag:.*|...|` clobbers both → lgr-ocr ImagePullBackOff.
+# The overlay lists THREE images (the server, the workspace, the OCR sidecar), each with its own newTag.
+# A blanket `sed s|newTag:.*|...|` clobbers all of them → lgr-ocr ImagePullBackOff.
 # This edit is entry-scoped: it only rewrites the newTag inside the matching
 # `- name:` block and fails loudly if it doesn't hit exactly one line.
 bump_image_tag() {   # $1 = kustomize image name, $2 = new tag
@@ -285,6 +395,34 @@ bump_image_tag() {   # $1 = kustomize image name, $2 = new tag
     }
     END { if (hits != 1) { printf("newTag lines matched for %s: %d (want 1)\n", img, hits) > "/dev/stderr"; exit 3 } }
   ' "$KUSTOMIZATION" > "$tmp" || { rm -f "$tmp"; die "bump failed for image '$img'"; }
+  mv "$tmp" "$KUSTOMIZATION"
+}
+
+# The workspace image's entry also names its repository, and that has to move with the tag: until
+# the first deploy of a package image the entry points at the server's own repository (an image from
+# before the package IS the workspace). Same scope and the same "exactly one" as the tag.
+set_image_name() {   # $1 = kustomize image name, $2 = newName
+  local img="$1" newname="$2" tmp
+  [[ "$newname" =~ ^[A-Za-z0-9./_-]+$ ]] || die "refusing to write malformed image name '$newname'"
+  if [[ $DRY == 1 ]]; then printf '  DRY: name %s -> %s in %s\n' "$img" "$newname" "$KUSTOMIZATION"; return; fi
+  tmp="$(mktemp)"
+  awk -v img="$img" -v newname="$newname" '
+    BEGIN { inblk = 0; hits = 0 }
+    {
+      line = $0
+      if (line ~ /^[[:space:]]*-[[:space:]]*name:[[:space:]]*/) {
+        nm = line
+        sub(/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/, "", nm)
+        sub(/[[:space:]]*$/, "", nm)
+        inblk = (nm == img)
+      } else if (inblk && line ~ /^[[:space:]]*newName:[[:space:]]*/) {
+        sub(/newName:.*/, "newName: " newname, line)
+        hits++
+      }
+      print line
+    }
+    END { if (hits != 1) { printf("newName lines matched for %s: %d (want 1)\n", img, hits) > "/dev/stderr"; exit 3 } }
+  ' "$KUSTOMIZATION" > "$tmp" || { rm -f "$tmp"; die "name change failed for image '$img'"; }
   mv "$tmp" "$KUSTOMIZATION"
 }
 
@@ -315,8 +453,23 @@ bump_image_tag_env() {   # $1 = new tag
 
 log "Bumping $KUSTOMIZATION"
 run git -C "$DEPLOY_REPO" pull --ff-only origin master
-[[ $DO_APP == 1 ]] && bump_image_tag "$APP_IMAGE_NAME" "$APP_TAG"
-[[ $DO_APP == 1 ]] && bump_image_tag_env "$APP_TAG"
+if [[ $DO_APP == 1 ]]; then
+  if [[ $OPS_FOLLOWS == 1 ]] && ! has_ops_entry; then
+    die "$APP_TAG is a package image (the registry has its workspace image, $REGISTRY/$OPS_IMAGE_NAME:$APP_TAG), and the overlay names no '$OPS_IMAGE_NAME' image for the jobs and the scripts pod to run from. The manifests that add it go in first (lgr-deploy). Nothing was changed."
+  fi
+  log "Server (deploy/lgr): $(image_field "$APP_IMAGE_NAME" newName):$(image_field "$APP_IMAGE_NAME" newTag) -> $REGISTRY/$APP_IMAGE_NAME:$APP_TAG"
+  bump_image_tag "$APP_IMAGE_NAME" "$APP_TAG"
+  bump_image_tag_env "$APP_TAG"
+  if [[ $OPS_FOLLOWS == 1 ]]; then
+    log "Workspace (jobs, deploy/lgr-ops): $(image_field "$OPS_IMAGE_NAME" newName):$(image_field "$OPS_IMAGE_NAME" newTag) -> $REGISTRY/$OPS_IMAGE_NAME:$APP_TAG"
+    set_image_name "$OPS_IMAGE_NAME" "$REGISTRY/$OPS_IMAGE_NAME"
+    bump_image_tag "$OPS_IMAGE_NAME" "$APP_TAG"
+  elif ! has_ops_entry; then
+    log "No workspace image in the overlay, and $APP_TAG brings none: an image from before the package carries the workspace itself"
+  else
+    warn "Workspace (jobs, deploy/lgr-ops): STAYS on $(image_field "$OPS_IMAGE_NAME" newName):$(image_field "$OPS_IMAGE_NAME" newTag). The registry has no $REGISTRY/$OPS_IMAGE_NAME:$APP_TAG: that tag is from before the package (2026-12), or is no longer kept"
+  fi
+fi
 [[ $DO_OCR == 1 && -n "$OCR_TAG" ]] && bump_image_tag "$OCR_IMAGE_NAME" "$OCR_TAG"
 
 if [[ $DRY == 0 ]]; then
@@ -378,6 +531,15 @@ if [[ $DRY == 0 ]]; then
   smoke /app-hub 200
   smoke /api/__smoke_unknown_route__ 404
   phase_done smoke
+fi
+
+# The scripts pod, last: nothing is served from it, and it rolled beside the server (one sync), so
+# by now this only reads that it did. In a subshell, so that a failure here is said for what it is:
+# the server is deployed and answers, the jobs' image is what is wrong.
+if [[ $DO_APP == 1 && $OPS_FOLLOWS == 1 ]]; then
+  ( wait_rollout lgr-ops "$APP_TAG" ) \
+    || die "the SERVER is on $APP_TAG and answers. The scripts pod (deploy/lgr-ops) did not come up on that tag, and the scheduled jobs run from the same image. Check: kubectl -n $NS describe deploy/lgr-ops"
+  phase_done rollout-ops
 fi
 
 print_timing

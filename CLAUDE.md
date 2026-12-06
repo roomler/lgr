@@ -512,14 +512,20 @@ cd ~/lgr && git pull --ff-only origin master && ./scripts/deploy-prod.sh
 ```
 
 Manual equivalent of step 2 (prune → build → tag → push → bump → sync) is in the skill.
-⚠ The prod overlay lists **two** images (`lgr` and `registry.roomler.ai/lgr-ocr`), each with
-its own `newTag`: a blanket `sed -i "s|newTag:.*|...|"` clobbers both and breaks the OCR
-sidecar. Bump the `newTag` line inside the matching `- name:` block only, and verify both
-lines still match `newTag: v[0-9]{8}-[0-9a-f]{12}$` before committing.
+⚠ The prod overlay lists **three** images, each with its own `newTag`: `lgr` (the server: the
+Dockerfile's `runtime` target, the server package), `lgr-ops` (the workspace: its `ops` target,
+built with it under the SAME tag; the nightly org sync and the scripts pod run from it) and
+`registry.roomler.ai/lgr-ocr`. A blanket `sed -i "s|newTag:.*|...|"` clobbers them all and breaks
+the OCR sidecar. Bump the `newTag` line inside the matching `- name:` block only, and verify every
+line still matches `newTag: v[0-9]{8}-[0-9a-f]{12}$` before committing.
+⚠ **A script against production runs in `deploy/lgr-ops`, never in `deploy/lgr`** (FR-20 B03): the
+server's image has no sources, no `node_modules` and no `scripts/`
+(`kubectl -n lgr exec -i deploy/lgr-ops -- sh -c 'cd /app/packages/db && bun -' < q.js`).
+`docs/deployment.md` has the targets and the recipes.
 
 ### Disk hygiene: max 2 image tags retained locally
 
-The lgr image is ~1.7 GB (it was ~7.5 GB before FR-24's one SPA); builds once accumulated to 50+ GB and exhausted the disk on the build host (mid-push), leaving the registry with a partial image. **Always run `./scripts/prune-docker-tags.sh --apply` before building.** It keeps the two most-recently-created versioned tags (current + previous for rollback), drops everything else (`build-*`, older `vYYYYMMDD-*`, `final`/`p2-p3`/named scratch tags), runs `docker image prune -f` for the dangling layers and trims the build cache to a budget (`docker builder prune -af --keep-storage`, 20 GB unless `LGR_BUILD_CACHE_KEEP` says otherwise). Dry-run by default; pass `--apply` to actually untag.
+The server's image is ~0.8 GB and the workspace's ~1.7 GB (one image was ~7.5 GB before FR-24's one SPA); builds once accumulated to 50+ GB and exhausted the disk on the build host (mid-push), leaving the registry with a partial image. **Always run `./scripts/prune-docker-tags.sh --apply` before building.** It keeps the two most-recently-created versioned tags (current + previous for rollback), drops everything else (`build-*`, older `vYYYYMMDD-*`, `final`/`p2-p3`/named scratch tags), runs `docker image prune -f` for the dangling layers and trims the build cache to a budget (`docker builder prune -af --keep-storage`, 20 GB unless `LGR_BUILD_CACHE_KEEP` says otherwise). Dry-run by default; pass `--apply` to actually untag.
 
 ⚠ **Never `docker builder prune -af` without `--keep-storage` on the build host.** That was this script until 2026-11: it emptied the cache before every build, so nothing was ever reused, and it emptied every other project's cache on that host with it.
 

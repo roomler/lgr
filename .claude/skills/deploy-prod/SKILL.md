@@ -14,15 +14,16 @@ Windows dev box            master-node  (ssh alias `mars`)                cluste
 git push master  ─────►  ~/lgr            (source; docker build here)
                               │ docker push
                               ▼
-                         registry.roomler.ai/lgr:<tag>        (self-hosted registry v2)
+                         registry.roomler.ai/lgr:<tag>        (the server: the package, `runtime`)
+                         registry.roomler.ai/lgr-ops:<tag>    (the workspace, `ops`: same build, same tag)
                          registry.roomler.ai/lgr-ocr:<tag>    (OCR sidecar, own Deployment)
                               │
                          ~/lgr-deploy     (GitOps: k8s/overlays/prod/kustomization.yaml)
                               │ git push origin master
                               ▼
-                         ArgoCD app `lgr` ──auto-sync──►  ns lgr: deploy/lgr, deploy/lgr-ocr,
-                         (automated, prune, selfHeal,                    sts/mongodb
-                          60s reconcile, ServerSideApply)
+                         ArgoCD app `lgr` ──auto-sync──►  ns lgr: deploy/lgr, deploy/lgr-ops,
+                         (automated, prune, selfHeal,       cronjob/lgr-org-sync, deploy/lgr-ocr,
+                          60s reconcile, ServerSideApply)                sts/mongodb
 ```
 
 - **Everything runs on one host.** `mars`, `zeus`, `jupiter`, `lgr`, `lgr-deploy`, `deploy` are
@@ -31,8 +32,16 @@ git push master  ─────►  ~/lgr            (source; docker build here
 - **Non-interactive SSH**: the `mars` entry in `~/.ssh/config` uses a passphrase-protected
   putty key → headless ssh hangs. Always:
   `ssh -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519 mars`
-- **Two images, two tags.** `kustomization.yaml` has an `images:` list with `- name: lgr`
-  (app) and `- name: registry.roomler.ai/lgr-ocr` (sidecar). They are bumped independently.
+- **Three images, two tags.** `kustomization.yaml` has an `images:` list with `- name: lgr`
+  (the server: the Dockerfile's `runtime` target, the server package), `- name: lgr-ops` (the
+  workspace: its `ops` target, built with the server's and under the SAME tag; the nightly
+  `lgr-org-sync` job and the scripts pod `deploy/lgr-ops` run from it) and
+  `- name: registry.roomler.ai/lgr-ocr` (sidecar). The script moves `lgr` and `lgr-ops` together
+  (and `lgr-ops`'s `newName` to `registry.roomler.ai/lgr-ops` the first time), the sidecar on its
+  own. A build is refused while the overlay has no `lgr-ops` entry (FR-20 B03).
+- **The server's image holds no workspace** (since FR-20 B03): no sources, no `node_modules`, no
+  `scripts/`. A script runs in `deploy/lgr-ops` (see "Querying the prod DB" below); the built SPA
+  is `/app/package/ui/web/` in the server's pod.
 - **The GitOps repo is the only deploy path.** ArgoCD runs with `selfHeal: true` — a
   `kubectl set image` / `kubectl edit deploy` is reverted within ~60s. Bump the tag in git.
 - Service is NodePort `30040`; there is no Ingress. Smoke test hits `http://<nodeIP>:30040/`.
@@ -124,30 +133,46 @@ ssh -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519 mars
 cd ~/lgr && git pull --ff-only origin master
 
 ./scripts/prune-docker-tags.sh --apply                     # BEFORE building (disk safety)
-DOCKER_BUILDKIT=1 docker build --build-arg "OS_REFRESH=$(date +%Y-%m)" -t registry.roomler.ai/lgr:build-tmp .
-TAG="v$(date +%Y%m%d)-$(docker images -q registry.roomler.ai/lgr:build-tmp | head -c 12)"
-docker tag registry.roomler.ai/lgr:build-tmp registry.roomler.ai/lgr:$TAG
-docker tag registry.roomler.ai/lgr:build-tmp registry.roomler.ai/lgr:latest
-docker rmi registry.roomler.ai/lgr:build-tmp
-docker push registry.roomler.ai/lgr:$TAG && docker push registry.roomler.ai/lgr:latest
+git status --porcelain                                      # must print nothing: the build names this commit as clean
+# Both targets, with the same arguments. The package stage refuses a build that cannot name its commit.
+A=(--build-arg "OS_REFRESH=$(date +%Y-%m)" --build-arg "LGR_COMMIT=$(git rev-parse HEAD)" \
+   --build-arg "LGR_COMMIT_DATE=$(git log -1 --format=%cI)" --build-arg LGR_COMMIT_DIRTY=false)
+DOCKER_BUILDKIT=1 docker build "${A[@]}" --target runtime -t registry.roomler.ai/lgr:build-tmp .
+DOCKER_BUILDKIT=1 docker build "${A[@]}" --target ops -t registry.roomler.ai/lgr-ops:build-tmp .
+TAG="v$(date +%Y%m%d)-$(docker images -q registry.roomler.ai/lgr:build-tmp | head -c 12)"   # the server image's id
+for r in lgr lgr-ops; do
+  docker tag registry.roomler.ai/$r:build-tmp registry.roomler.ai/$r:$TAG
+  docker tag registry.roomler.ai/$r:build-tmp registry.roomler.ai/$r:latest
+  docker rmi registry.roomler.ai/$r:build-tmp
+  docker push registry.roomler.ai/$r:$TAG && docker push registry.roomler.ai/$r:latest
+done
 
 cd ~/lgr-deploy && git pull --ff-only origin master
-# TARGETED sed on the literal OLD app tag — see the clobber gotcha below
-sed -i "s|newTag: <oldAppTagLiteral>|newTag: $TAG|" k8s/overlays/prod/kustomization.yaml
-grep -E 'newTag: v[0-9]{8}-[0-9a-f]{12}$' k8s/overlays/prod/kustomization.yaml   # must print BOTH lines
+# TARGETED, never a blanket sed (see the clobber gotcha below). `lgr`, `lgr-ops` and LGR_IMAGE_TAG
+# carry the same OLD tag literal; the OCR sidecar's differs and stays.
+sed -i -e "s|newTag: <oldAppTagLiteral>\$|newTag: $TAG|" -e "s|value: <oldAppTagLiteral>\$|value: $TAG|" \
+  -e "/- name: lgr-ops\$/,/newTag:/ s|newName: .*|newName: registry.roomler.ai/lgr-ops|" k8s/overlays/prod/kustomization.yaml
+git diff                                                    # lgr newTag, lgr-ops newName + newTag, LGR_IMAGE_TAG: nothing else
+grep -cE '^ *newTag: v[0-9]{8}-[0-9a-f]{12}$' k8s/overlays/prod/kustomization.yaml   # must print 3
 git commit -am "chore(k8s): bump lgr to $TAG" && git push origin master
 
 kubectl -n argocd patch application lgr --type merge --patch '{"operation":{"sync":{}}}'
 until kubectl -n lgr get deploy lgr -o jsonpath='{..image}' | grep -q "$TAG"; do sleep 5; done
-kubectl -n lgr rollout status deploy/lgr
+kubectl -n lgr rollout status deploy/lgr && kubectl -n lgr rollout status deploy/lgr-ops
 ```
 
 ## Roll back
 
 ```bash
 git -C ~/lgr-deploy log --oneline -8 -- k8s/overlays/prod/kustomization.yaml   # previous tags
+./scripts/deploy-prod.sh --tag v20260727-5a653b935392 --dry-run    # prints the rollback, changes nothing
 ./scripts/deploy-prod.sh --tag v20260727-5a653b935392
 ```
+
+The server moves at once. `lgr-ops` (the nightly job, the scripts pod) follows only where the
+registry holds `lgr-ops:<that tag>`; a tag from before the package (2026-12) has none, and the job
+and the scripts pod then STAY on the workspace image they have, which is complete in itself. The
+dry run reads the registry and prints which of the two it will be.
 
 ⚠ **An old tag in that history is usually gone from the registry.** A weekly cron on the build
 host (`~/.local/bin/registry-retention.sh 1`, Sundays 04:00) keeps only `latest`, the single
@@ -177,6 +202,11 @@ kubectl -n lgr get pods -o wide
 kubectl -n argocd get application lgr -o jsonpath='{.status.sync.status}/{.status.health.status}{"\n"}'   # want Synced/Healthy
 NODE=$(kubectl -n lgr get pod -l app=lgr -o jsonpath='{.items[0].status.hostIP}')
 curl -s -o /dev/null -w '%{http_code}\n' http://$NODE:30040/
+# the init step ran in the server's image (0 per pod), and the nightly job runs the workspace image
+kubectl -n lgr get pod -l app=lgr -o jsonpath='{range .items[*]}{.status.initContainerStatuses[0].state.terminated.exitCode} {end}{"\n"}'
+kubectl -n lgr get cronjob lgr-org-sync -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[0].image}{"\n"}'
+# a deploy check that greps the built SPA, in the server's pod (the package's tree)
+kubectl -n lgr exec deploy/lgr -c lgr -- sh -c 'grep -rlF "<a string your change touches>" /app/package/ui/web | head -3'
 ```
 
 First request after a pod restart pays ~6s cold start (Bun JIT + Mongoose compile); ~70ms after.
@@ -196,7 +226,8 @@ First request after a pod restart pays ~6s cold start (Bun JIT + Mongoose compil
 - **The argocd CLI token on the host is expired** (`invalid session: Token is expired`), so
   `argocd app sync lgr` fails. Use the `kubectl -n argocd patch application` form, or re-login.
   Auto-sync reconciles within 60s anyway — the patch only skips the wait.
-- **Prune before building, always.** The image is ~1.7 GB; builds once filled the disk mid-push
+- **Prune before building, always.** The two images are ~0.8 GB (the server's) and ~1.7 GB (the
+  workspace's), on the same base layers; builds once filled the disk mid-push
   and left a partial image in the registry. `prune-docker-tags.sh --apply` keeps the 2 newest
   local tags and TRIMS the builder cache to a budget (20 GB). ⚠ Until 2026-11 it emptied the
   cache instead, so every build was cold, here and for every other project on the host: never
@@ -219,12 +250,25 @@ First request after a pod restart pays ~6s cold start (Bun JIT + Mongoose compil
 
 ## Querying the prod DB after a deploy
 
+In the scripts pod, `deploy/lgr-ops`, never the server's (FR-20 B03): the server's image is the
+package and has no sources, no `node_modules` and no `scripts/` to run, and a script's memory is
+not the API's to spend. The scripts pod has the server's environment (it restarts with the server's
+pods), a read-only root (write to `/tmp`) and the file store read-only.
+
 Env var is `MONGODB_URI`; `mongoose` resolves only from `/app/packages/db`. Pipe a JS file via
 stdin to dodge `$`-escaping:
 
 ```bash
-cat /tmp/q.js | kubectl -n lgr exec -i deploy/lgr -- sh -c 'cd /app/packages/db && bun -'
+cat /tmp/q.js | kubectl -n lgr exec -i deploy/lgr-ops -- sh -c 'cd /app/packages/db && bun -'
+# a file with absolute imports of the sources, run from /app
+kubectl -n lgr exec -i deploy/lgr-ops -- sh -c 'cat > /tmp/x.ts && cd /app && bun /tmp/x.ts' < x.ts
+# a script of the repository, e.g. the backup destinations
+kubectl -n lgr exec deploy/lgr-ops -- sh -c 'cd /app && bun scripts/configure-backup.ts --list'
 ```
+
+A throwaway container of production's workspace on the build host is
+`docker run --rm --entrypoint sh registry.roomler.ai/lgr-ops:<tag> -c '...'`; the same of
+`lgr:<tag>` is the package, with nothing to import.
 
 For scripts in `~/lgr` (seed/import/compare skills), port-forward instead:
 
