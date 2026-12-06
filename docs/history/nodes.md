@@ -36,6 +36,33 @@ SPA (AC 66), a packaged script whose import graph touches `Invoice`/`POSTransact
 - `bun build --compile --target=bun-windows-x64-baseline` (2026-10-24 spike): one 127 MB executable,
   booted from an empty directory, served the SPAs, signed in and printed an invoice. Chrome and the
   fonts are not in the package yet (P1).
+- The same spike on Linux (2026-12-06, `scripts/compile-spike.ts`, run by
+  `.github/workflows/compile-spike.yml` on Ubuntu 22.04 with Bun 1.4.4), this time beside the form
+  that ships, both asked the same questions from the same database, web app and PDF browser:
+
+  | | the package, under the runner's Bun | `--compile --target=bun-linux-x64-baseline` |
+  |---|---|---|
+  | Size | 107.3 MB runtime + 27.5 MB bundle | one executable, 122.3 MB |
+  | Refuses production without its signing secret | yes | yes |
+  | Health route answers after (3 starts) | 1047, 1085, 1078 ms | 1006, 948, 1003 ms |
+  | Serves the web app, signs in, prints an invoice | yes | yes |
+
+  It compiles in 1.4 s and works, started from an empty directory. **Not adopted: the decision of
+  P1-7 stands**, a pinned runtime beside an allow-listed bundle. What compiling buys is 12 MB and
+  about 80 ms of a start, and it does not make a master one file: the web app, mongod and the PDF
+  browser stand beside the executable either way. What it costs is the check a package gets today.
+  `server-manifest.json` names every file with its sha256, `check:package` reads each of them, and
+  CI rebuilds the package and compares the manifests; an executable is one file that none of those
+  checks can look into. The spike stays runnable (a dispatch of its workflow, which fails when
+  either form stops short) for the day one of those two sides changes.
+- The Linux package DEPENDS on `fonts-dejavu-core` and `fonts-liberation` since 2026-12-06 (they
+  were recommended). ⚠ What that changed is smaller than it sounds, and the release job's install
+  test was written twice to find out: installed without recommended packages, a clean 22.04 or 24.04
+  still gets DejaVu Sans, because fontconfig names it first in its own list of alternative fonts,
+  and a Cyrillic page printed in the right face. What such an install lacked was Liberation, and a
+  machine that already holds another font of fontconfig's list (FreeFont, URW, Noto) keeps that one
+  and prints the documents in its face. So the test asks for the two packages by name, and then
+  reads a Cyrillic page back from its PDF: the text, and an embedded DejaVu Sans or Liberation Sans.
 
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
