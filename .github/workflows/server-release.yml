@@ -519,6 +519,49 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # FR-20 plan step P1-2: the supervisor's own tests, on Windows. `ci.yml` runs them on Linux, and the
+  # crate has a Windows side that nothing else runs under test: the service manager, the pipe, the
+  # firewall rule, and the database's compatibility routine against the `mongod.exe` a Windows server
+  # is packaged with.
+  # - Beside `windows`, never a step of it: that job's build is the one that is signed, and no step
+  #   after its signing runs cargo.
+  # - ⚠ No `environment` and no `id-token`: it signs nothing, so it is given nothing that a signing
+  #   job is given.
+  # - `sign` needs it, so nothing is signed or published from a commit whose tests fail here.
+  windows-test:
+    needs: adopt
+    if: ${{ !cancelled() && needs.adopt.outputs.run == '' }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # The runtime's fetcher needs Bun and nothing installed.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: stable
+      # Its own cache: the key carries the job's name, so this is never the signed build's.
+      - uses: swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          workspaces: packages/server
+      # The pinned archive, checked against its sha256 as a home's is. Without a binary the tests
+      # that start a real database are skipped, and they are the ones this job is for.
+      - name: The mongod a Windows server is packaged with
+        shell: pwsh
+        run: |
+          $runtime = Join-Path $env:RUNNER_TEMP 'lgr-test-runtime'
+          bun scripts/fetch-server-runtime.ts --target windows-x64 --out $runtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $mongod = Join-Path $runtime 'bin\mongod.exe'
+          if (-not (Test-Path $mongod)) { Write-Error "no mongod at $mongod"; exit 1 }
+          "LGR_SERVER_TEST_MONGOD=$mongod" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "mongod for the tests: $mongod"
+      - name: The supervisor's tests
+        run: cargo test --locked --manifest-path packages/server/Cargo.toml
+
   # Builds and uploads; `linux-test` installs what it made, and `image` wraps its .deb, in parallel.
   linux:
     # Only `adopt`, as `windows`: it compiles while `package` builds, and waits for it below.
@@ -1029,12 +1072,13 @@ jobs:
   # or what a rehearsal's sign job signed (`adopt`). Build provenance is made HERE, by the run that
   # built the bytes, so a tag that publishes a rehearsal's artifacts attests nothing it did not build.
   sign:
-    needs: [package, windows, linux, linux-test, linux-apparmor, image]
+    needs: [package, windows, windows-test, linux, linux-test, linux-apparmor, image]
     # Every build passed, spelled out for the reason `linux-test` gives: with the implicit check a
     # skipped `adopt` would skip signing on every dispatch.
     if: >-
       ${{ !cancelled() && needs.package.outputs.sign == 'true' &&
           needs.package.result == 'success' && needs.windows.result == 'success' &&
+          needs.windows-test.result == 'success' &&
           needs.linux.result == 'success' && needs.linux-test.result == 'success' &&
           needs.linux-apparmor.result == 'success' && needs.image.result == 'success' }}
     runs-on: ubuntu-24.04

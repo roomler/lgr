@@ -38,6 +38,104 @@ test.describe('a master\'s status page', () => {
     await expect(page.locator('[data-test="pril32-copy"]')).toBeEnabled()
   })
 
+  // FR-20 plan step P1-2: the oplog's reach (FR-20.101) is on the page as a value once the oplog
+  // wraps, and the database's version stands beside what its data is compatible with. The stack is a
+  // new server, so its own status says neither: here the file says what a supervisor writes later
+  // (`status_file.rs`, `fcv.rs`).
+  test('the database history line with a value, and the database beside what its data is compatible with', async ({ page }) => {
+    const fresh = readFileSync(statusFile, 'utf8')
+    const says = (over: object) => writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), ...over, writtenAt: new Date().toISOString() }))
+    const oplog = page.locator('[data-test="server-oplog"]')
+    const database = page.locator('[data-test="server-database"]')
+    const behind = page.locator('[data-test="server-database-behind"]')
+    writeFileSync(`${statusFile}.frozen`, '')
+    try {
+      says({})
+      await masterSignIn(page)
+      await page.goto('/settings/server', { waitUntil: 'domcontentloaded' })
+      const machine = page.locator('[data-test="server-machine"]')
+      await expect(machine).toContainText('Database history', { timeout: 15000 })
+      // A new server: its oplog has not wrapped, so nothing is lost however long a capture stops.
+      await expect(oplog).toHaveText('Not full yet')
+      await expect(database).toHaveCount(0)
+
+      // Wrapped, reaching nine days back; and the data at its binaries' release.
+      says({ oplogWindowSecs: 9 * 86_400, database: { version: '7.0.30', compatibility: '7.0', binaries: '7.0', state: 'current', reason: null, error: null, behindSince: null } })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(oplog).toHaveText('9 days', { timeout: 15000 })
+      await expect(database).toHaveText('7.0.30, compatibility version 7.0')
+      await expect(behind).toHaveCount(0)
+
+      // Data that lags its binaries: both versions at once, and from the second day, why.
+      const lagging = (hours: number) => ({ database: { version: '8.0.4', compatibility: '7.0', binaries: '8.0', state: 'manual', reason: null, error: null, behindSince: new Date(Date.now() - hours * 3600_000).toISOString() } })
+      says(lagging(2))
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(database).toHaveText('8.0.4, compatibility version 7.0', { timeout: 15000 })
+      await expect(behind).toHaveCount(0)
+      says(lagging(30))
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(behind).toContainText('the data is still compatible with 7.0, and the database is 8.0', { timeout: 15000 })
+      await expect(behind).toContainText('this installation never raises it by itself')
+    } finally {
+      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), writtenAt: new Date().toISOString() }))
+      rmSync(`${statusFile}.frozen`, { force: true })
+    }
+  })
+
+  // FR-20 plan step P1-2: what the supervisor says in its own words stands in an element of its own,
+  // a refused version is said with or without an offer, and the operator's own database is named.
+  test('why the version waits, a refused version, and the operator\'s own database', async ({ page }) => {
+    const fresh = readFileSync(statusFile, 'utf8')
+    const says = (over: object) => writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), ...over, writtenAt: new Date().toISOString() }))
+    const database = page.locator('[data-test="server-database"]')
+    const behind = page.locator('[data-test="server-database-behind"]')
+    const said = page.locator('[data-test="server-database-said"]')
+    const refusedLine = page.locator('[data-test="server-update-refused"]')
+    const refusedReason = page.locator('[data-test="server-update-refused-reason"]')
+    const since = new Date(Date.now() - 30 * 3600_000).toISOString()
+    const lagging = { version: '8.0.4', compatibility: '7.0', binaries: '8.0', behindSince: since }
+    writeFileSync(`${statusFile}.frozen`, '')
+    try {
+      // Waiting, and not for a confirmation: the page says only that it is not raised, and the reason is the supervisor's.
+      says({ database: { ...lagging, state: 'waiting', reason: 'the update state cannot be read (access denied)', error: null } })
+      await masterSignIn(page)
+      await page.goto('/settings/server', { waitUntil: 'domcontentloaded' })
+      await expect(behind).toContainText('the version is not raised yet', { timeout: 15000 })
+      await expect(said).toHaveText('the update state cannot be read (access denied)')
+      await expect(refusedLine).toHaveCount(0)
+
+      // A raise that fails: the answer it got, apart from the sentence.
+      says({ database: { ...lagging, state: 'failing', reason: null, error: 'no answer within 120 s' } })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(behind).toContainText('raising it fails', { timeout: 15000 })
+      await expect(said).toHaveText('no answer within 120 s')
+
+      // The operator's own database: named, with no version and no lag.
+      says({ database: { version: null, compatibility: null, binaries: null, state: 'external', reason: null, error: null, behindSince: null } })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(database).toHaveText('The operator\'s own database: the one in the package is not used', { timeout: 15000 })
+      await expect(behind).toHaveCount(0)
+
+      // A refused version with no offer for it (a server with no link, or automatic updates off).
+      const reason = 'its database is mongod 9.0.1, which opens data compatible with 8.0 and 9.0, and this server\'s data is compatible with 7.0'
+      const updateRefused = { version: '0.9.5', at: new Date(Date.now() - 3600_000).toISOString(), reason }
+      says({ updateRefused })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(refusedLine).toContainText('0.9.5 was refused on', { timeout: 15000 })
+      await expect(refusedLine).toContainText('the server stays on 0.0.0-e2e')
+      await expect(refusedReason).toHaveText(reason)
+
+      // The update line says it already when lgrai.app offers that version: it is not said twice.
+      says({ updateRefused, update: { ...JSON.parse(fresh).update, state: 'failing', available: '0.9.5', error: `not switched to: ${reason}`, nextTryAt: null } })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(page.locator('[data-test="server-machine"]')).toContainText('0.9.5 fails to install', { timeout: 15000 })
+      await expect(refusedLine).toHaveCount(0)
+    } finally {
+      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), writtenAt: new Date().toISOString() }))
+      rmSync(`${statusFile}.frozen`, { force: true })
+    }
+  })
+
   test('a supervisor that stopped writing its status is said to have', async ({ page }) => {
     const fresh = readFileSync(statusFile, 'utf8')
     writeFileSync(`${statusFile}.frozen`, '')

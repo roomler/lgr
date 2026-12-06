@@ -203,6 +203,10 @@ pub struct Supervisor {
     releases: crate::uplink::Status,
     /// #370: what the night restart says (`night_restart.rs`).
     night_restart: crate::uplink::Status,
+    /// FR-20 P1-2: what the database says of itself, and where the raise of its compatibility
+    /// version stands (`fcv.rs`). Null until the supervised mongod has said something; with no
+    /// supervised mongod (the operator's own database) only its `state` says so: `external`.
+    database: crate::uplink::Status,
     /// #370: asked to stop and start again in place.
     reexec: tokio::sync::Notify,
     /// FR-20.18: setup applied a setting, or `setup reset` reopened it: start again in this process.
@@ -224,7 +228,7 @@ pub struct Registrar {
 
 impl Supervisor {
     pub fn new(policy: Policy) -> Self {
-        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), api_control: Mutex::new(None), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
+        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), api_control: Mutex::new(None), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
     }
 
     /// Stop everything and start again in this process, with what the configuration says now
@@ -332,6 +336,10 @@ impl Supervisor {
         self.night_restart.clone()
     }
 
+    pub fn database_status(&self) -> crate::uplink::Status {
+        self.database.clone()
+    }
+
     /// #370: stop everything as a service stop does, and start again in place (`serve` returns
     /// [`crate::night_restart::REEXEC`]).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -411,6 +419,9 @@ impl Supervisor {
             "licences": self.registrar.lock().unwrap().as_ref().map(|r| crate::licence::list(&r.data)),
             "update": self.updates.lock().unwrap().as_ref().map(|u| u.status.lock().unwrap_or_else(|p| p.into_inner()).clone()),
             "nightRestart": self.night_restart.lock().unwrap().clone(),
+            // FR-20 P1-2: mongod's version, what its data is compatible with, and where the raise stands.
+            // ⚠ The update helper reads `compatibility` here before it switches to another release.
+            "database": self.database.lock().unwrap().clone(),
             // #356: another machine claiming this server's LAN address (null off Linux).
             "addressCheck": crate::arp::status(),
         })

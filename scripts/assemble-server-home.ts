@@ -28,6 +28,46 @@ const CRT = ['msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll']
 /** Chrome for Testing's platform for each target. None for Linux ARM: that master names a browser. */
 const CHROME: Record<Target, string | null> = { 'windows-x64': 'win64', 'linux-x64': 'linux', 'linux-arm64': null }
 
+/**
+ * What a home says it is: the content of its `HOME.json`, which the supervisor and its update
+ * helper read (`HomeManifest` in `packages/server/src/install.rs`). In a bundle it is inside the
+ * signed bytes, so what it says is what counts.
+ *
+ * ⚠ The keys and their order are what every released home carries: a key is added, never renamed.
+ */
+export function homeManifest(of: {
+  version: string
+  target: Target
+  /** The package's own manifest (`server-manifest.json`): where its source stood. */
+  commit?: string
+  commitDate?: string
+  supto: string
+  lock: ReturnType<typeof readRuntimeLock>
+  /** The PDF browser's build, or null where a home carries none. */
+  chrome: string | null
+  files: number
+  bytes: number
+}) {
+  return {
+    name: 'lgr-server',
+    version: of.version,
+    target: of.target,
+    commit: of.commit,
+    commitDate: of.commitDate,
+    // FR-20.50 (P3-8c): the SUPTO version this source implements. The helper checks the offer's
+    // claim against it: inside the signed bytes, it is the one that counts.
+    supto: of.supto,
+    bun: of.lock.bun.version,
+    mongod: of.lock.mongod.version,
+    // FR-20 P1-2: the compatibility versions that mongod opens. The update helper of the version
+    // that runs refuses a bundle whose database would not open its data (`packages/server/src/fcv.rs`).
+    mongodOpens: of.lock.mongod.opens,
+    chrome: of.chrome,
+    files: of.files,
+    bytes: of.bytes,
+  }
+}
+
 function sizeOf(dir: string): { files: number; bytes: number } {
   let files = 0
   let bytes = 0
@@ -96,20 +136,16 @@ if (import.meta.main) {
   const lock = readRuntimeLock()
   const pdf = JSON.parse(readFileSync(join(ROOT, 'packages', 'server', 'pdf-browser.lock.json'), 'utf8'))
   const { files, bytes } = sizeOf(home)
-  writeFileSync(join(home, MARKER), JSON.stringify({
-    name: 'lgr-server',
+  writeFileSync(join(home, MARKER), JSON.stringify(homeManifest({
     version,
     target,
     commit: manifest.commit,
     commitDate: manifest.commitDate,
-    // FR-20.50 (P3-8c): the SUPTO version this source implements. The helper checks the offer's
-    // claim against it: inside the signed bytes, it is the one that counts.
     supto: JSON.parse(readFileSync(join(ROOT, 'packages', 'config', 'src', 'supto.json'), 'utf8')).version,
-    bun: lock.bun.version,
-    mongod: lock.mongod.version,
+    lock,
     chrome: chrome ? pdf.buildId : null,
     files: files + 1,
     bytes,
-  }, null, 2) + '\n')
+  }), null, 2) + '\n')
   console.log(`Assembled ${home}: ${target}, ${version}, ${files + 1} files, ${(bytes / 1e6).toFixed(0)} MB`)
 }

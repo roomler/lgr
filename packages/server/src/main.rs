@@ -14,6 +14,7 @@ mod config;
 mod control;
 mod desktop_releases;
 mod egress;
+mod fcv;
 mod front;
 mod helper;
 mod https;
@@ -491,7 +492,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             }
             // FR-20.98 (P3-8b): the supervisor's account, for the API's status page, every 30 s: whether
             // the uplink is up or not, since offline is when it is read most.
-            sup.add_service(tokio::spawn(status_file::run(sup.clone(), paths.data.join("state").join("status.json"), paths.data.clone(), oplog.clone(), status_file::EVERY)));
+            sup.add_service(tokio::spawn(status_file::run(sup.clone(), paths.data.join("state").join("status.json"), paths.data.clone(), oplog.clone(), install::Root::here(), updates::running_version(&paths), status_file::EVERY)));
             // #370: registered or not, a master takes the libraries a security update replaced, at night.
             #[cfg(target_os = "linux")]
             match night_settings {
@@ -516,7 +517,13 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             let mongod_plan = plan.clone();
             // The database first, ready before the API connects (FR-20.15).
             let mongo_uri = match plan {
-                None => None,
+                None => {
+                    // FR-20 P1-2: the operator's own database (`MONGODB_URI`). The status says that
+                    // none is supervised here: the routine does not run, and a bundle is not judged
+                    // against data that no version's mongod ever opens.
+                    *sup.database_status().lock().unwrap() = fcv::status_external();
+                    None
+                }
                 Some(plan) => {
                     if !mongod::wait_for_free_port(plan.port, std::time::Duration::from_secs(30)).await {
                         tracing::error!(
@@ -531,7 +538,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                     sup.add(spec);
                     sup.pending("api", "waiting for the database");
                     let mut attempt = 0u32;
-                    Some(loop {
+                    let uri = loop {
                         match mongod::bootstrap(&plan).await {
                             Ok(uri) => break uri,
                             Err(e) if e.downcast_ref::<mongod::Refused>().is_some() => {
@@ -544,7 +551,18 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                             }
                         }
-                    })
+                    };
+                    // FR-20 P1-2: the data's compatibility version, read from now on, and raised to the
+                    // binaries' only once this version is the one every later update would go back to
+                    // and this start has run cleanly for as long as an update is watched.
+                    sup.add_service(tokio::spawn(fcv::run(
+                        sup.clone(),
+                        std::sync::Arc::new(mongod::Admin::new(plan)),
+                        install::Root::here(),
+                        updates::running_version(&paths),
+                        paths.data.join("state").join("compatibility.json"),
+                    )));
+                    Some(uri)
                 }
             };
             let api = config::api_spec(&paths, mongo_uri.as_deref(), Some(&front)).map_err(config_error)?;

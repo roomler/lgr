@@ -206,11 +206,23 @@ pub fn health_frame(status: &serde_json::Value, machine: Machine, lan: Option<&s
         // #373: replaced libraries waiting for the night restart, and the alarm after seven nights of
         // open tills.
         "nightRestart": night_restart_of(&status["nightRestart"]),
+        // FR-20 P1-2: mongod's version beside what its data is compatible with, and since when it lags.
+        "database": database_of(&status["database"]),
     });
     if let Some(lan) = lan.filter(|l| l["url"].is_string() && l["caFingerprint"].is_string()) {
         frame["lan"] = serde_json::json!({ "url": lan["url"], "caFingerprint": lan["caFingerprint"] });
     }
     frame
+}
+
+/// What the health frame says of the database (`fcv.rs`): its version, what its data is compatible
+/// with, and where the raise stands. The reason and the error stay on the machine's own page. A
+/// server that supervises no database says so in `state` (`external`), with the rest null.
+fn database_of(d: &serde_json::Value) -> serde_json::Value {
+    if !d.is_object() {
+        return serde_json::Value::Null;
+    }
+    serde_json::json!({ "version": d["version"], "compatibility": d["compatibility"], "state": d["state"], "behindSince": d["behindSince"] })
 }
 
 /// What the health frame says of the address watch: whether it runs, why not, and the conflict as
@@ -750,6 +762,20 @@ mod tests {
         // Watched, no conflict, and why not when it is off.
         let off = health_frame(&serde_json::json!({ "addressCheck": { "on": false, "reason": "no file capability", "conflict": null } }), Machine::default(), None);
         assert_eq!(off["address"], serde_json::json!({ "on": false, "reason": "no file capability", "conflict": null }));
+    }
+
+    /// FR-20 P1-2: the database's version and its data's compatibility version travel in the frame;
+    /// the reason and the error, which may name a path, do not.
+    #[test]
+    fn the_health_frame_says_what_the_data_is_compatible_with() {
+        let lagging = serde_json::json!({ "database": { "version": "8.0.4", "compatibility": "7.0", "binaries": "8.0", "state": "failing", "reason": null, "error": "no answer within 120 s", "behindSince": "2026-12-01T08:00:00Z" } });
+        assert_eq!(health_frame(&lagging, Machine::default(), None)["database"], serde_json::json!({ "version": "8.0.4", "compatibility": "7.0", "state": "failing", "behindSince": "2026-12-01T08:00:00Z" }));
+        // No supervised mongod (the operator's own database): the supervisor's word for it passes through.
+        let external = serde_json::json!({ "database": crate::fcv::status_external() });
+        assert_eq!(health_frame(&external, Machine::default(), None)["database"], serde_json::json!({ "version": null, "compatibility": null, "state": "external", "behindSince": null }));
+        // Nothing said yet, or a supervisor from before the routine.
+        assert!(health_frame(&serde_json::json!({ "database": null }), Machine::default(), None)["database"].is_null());
+        assert!(health_frame(&serde_json::json!({}), Machine::default(), None)["database"].is_null());
     }
 
     #[tokio::test]
