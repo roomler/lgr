@@ -3,7 +3,8 @@ import { isAbsolute, join } from 'node:path'
 import logoFile from '../assets/logo.png' with { type: 'file' }
 
 /**
- * Letterhead logo for the printed forms — the invoice and the document-list report.
+ * Letterhead logo for every printed document that carries one: the invoicing forms, the companion
+ * documents, the stock movement and receipt sheets, the list and report exports.
  *
  * The bundled fallback is embedded as a data URI: Chromium renders the forms from a string
  * with no base URL, so a file path would not resolve, and the renderer has no reason to be
@@ -54,8 +55,27 @@ export function logoImgTag(logo: unknown): string {
   return src ? `<img class="org-logo" src="${src}" alt="" />` : ''
 }
 
+/**
+ * The box a letterhead prints in, in mm. A logo is scaled down to fit it with its proportions
+ * kept, and never up: a logo smaller than the box prints at its own size (its pixels at 96 dpi),
+ * since blowing a small image up only prints it blurred.
+ *
+ * Doubled on both sides on 2026-12-06 (it was 45 x 17 mm), so the logo prints at twice its width
+ * and twice its height, four times the area. That is exact for a logo at least as large as the new
+ * box in its tighter direction, and both logos in use were: the bundled one (480 x 197 px, bounded
+ * by the height) went from 41.4 x 17 mm to 82.9 x 34 mm. `unit/pdf-logo-size.test.ts` measures it
+ * on every form as Chrome prints it.
+ *
+ * ⚠ The letterhead box, the upload resize target and the upload byte cap move together.
+ * `LOGO_MAX_WIDTH` x `LOGO_MAX_HEIGHT` (`ui-shared/src/composables/useImageResize.ts`) covers this
+ * box at about 300 dpi, and `MAX_LOGO_BYTES` (`services/src/biz/org-logo.service.ts`) stays above
+ * the largest PNG that resize can produce (`unit/org-logo.test.ts` holds the three together).
+ */
+export const LOGO_BOX_MM = { width: 90, height: 34 } as const
+
 /** Shared letterhead styling: its own line at the top of the form, logo at the left. */
 export const LOGO_CSS = `
   .logo-bar { margin: 0 0 16px 0; }
-  img.org-logo { max-height: 17mm; max-width: 45mm; margin: 0 auto 0 0; display: block; }
+  img.org-logo { max-height: ${LOGO_BOX_MM.height}mm; max-width: ${LOGO_BOX_MM.width}mm;
+    margin: 0 auto 0 0; display: block; }
 `

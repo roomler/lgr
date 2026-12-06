@@ -293,3 +293,35 @@ markup wherever it finds it. Two locks, both in `packages/reporting/src/pdf/`:
   counts; the sheets through the markdown parser; the letterhead). ⚠ A stalled render can no
   longer be made with a server that never answers, so `pdf-render-deadline.test.ts` awaits a
   promise the page never settles.
+
+## The letterhead prints at twice its size (2026-12-06)
+
+Every printed document that carries the logo prints it at twice its width and twice its height,
+four times the area: the box in `pdf/logo.ts` (`LOGO_BOX_MM`, the `max-*` of `LOGO_CSS`) went from
+45 x 17 mm to 90 x 34 mm. One rule serves every form (the invoicing documents, the companion
+documents, the stock movement and receipt sheets, the list and report exports), so one change moved
+them all.
+
+- Exact for both logos in use: the bundled one (480 x 197 px) and the one uploaded logo
+  (296 x 200 px) are both bounded by the height, and went from 41.4 x 17 mm and 25.2 x 17 mm to
+  82.9 x 34 mm and 50.3 x 34 mm, measured in the PDFs. A logo smaller than the box still prints at
+  its own size: a `max-*` box never enlarges an image.
+- They print from the same pixels, so at about 150 dpi where they had 300: a little soft up close,
+  clean on paper. Uploading a larger original brings the full resolution back, because the resize
+  target doubled with the box (below).
+- The content starts 17 mm lower on each copy: an invoice with every statutory block now fits one
+  page up to 12 lines, where it held 15.
+- ⚠ **The letterhead box, the upload resize target and the upload byte cap move together.**
+  `LOGO_BOX_MM` is what prints. `LOGO_MAX_WIDTH` x `LOGO_MAX_HEIGHT`
+  (`ui-shared/src/composables/useImageResize.ts`, 1200 x 400) covers it at about 300 dpi.
+  `MAX_LOGO_BYTES` (`services/src/biz/org-logo.service.ts`, 2 MB) is above the largest PNG that
+  resize can produce, so a resized upload is never refused for its size. Change one, change the
+  others: `unit/org-logo.test.ts` holds the three together, and `unit/pdf-logo-size.test.ts`
+  measures the logo on every form as Chrome prints it.
+- `LOGO_CSS` is part of the invoice and companion forms whose hashes `unit/print-party-identity.test.ts`
+  pins (FR-25a's byte-for-byte guard), so changing it changes those eight hashes. Re-take them in
+  the same commit, but first put the old rule back and check that every old hash returns: that
+  proves the rule was the only change. The first CI run of this change failed on those 16 checks
+  (the local run had not included that file), and that check passed 27/27.
+- The Settings hint names the resize box from those constants (`settings.logoHint` takes `{size}`),
+  so it cannot fall behind them again. It had said 600x200.

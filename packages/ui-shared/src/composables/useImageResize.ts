@@ -6,9 +6,14 @@
  * enforces its own limits — this is a convenience, not a security boundary.
  */
 
-/** Letterhead box in the printed forms is 45mm x 17mm; 600x200 covers it at print resolution. */
-export const LOGO_MAX_WIDTH = 600
-export const LOGO_MAX_HEIGHT = 200
+/**
+ * The letterhead box in the printed forms is 90mm x 34mm (`LOGO_BOX_MM` in `reporting/src/pdf/logo.ts`);
+ * 1200x400 covers it at about 300 dpi on both sides. Doubled with the box on 2026-12-06: at 600x200 a new
+ * logo would print at half that. The server's byte cap (`MAX_LOGO_BYTES`) is sized to the largest PNG this
+ * resize can produce, so raising these means raising that too (`unit/org-logo.test.ts` holds the two together).
+ */
+export const LOGO_MAX_WIDTH = 1200
+export const LOGO_MAX_HEIGHT = 400
 
 /** Refuse absurd originals before we even decode them. */
 export const SOURCE_MAX_BYTES = 5_000_000

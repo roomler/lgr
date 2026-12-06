@@ -119,17 +119,24 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
   return rows.join('\n')
 }
 
-/** Taken from the renderers at f846390d, before FR-25a (the same under any time zone: every date is at 10:00 UTC). */
+/**
+ * Taken from the renderers at f846390d, before FR-25a (the same under any time zone: every date is at 10:00 UTC).
+ *
+ * The eight forms were re-taken on 2026-12-06, when the letterhead doubled (`LOGO_CSS`, `reporting/pdf/logo.ts`).
+ * That rule is the only difference: with the old `max-height: 17mm; max-width: 45mm` put back, every form hashes
+ * to its f846390d value again. Those values were, in this order: ec49551d…, 92549c5a…, 99d74a3a…, c9f56734…,
+ * 5f7d3ea7…, 9f57f059…, fe77da93…, 073f57cd…. The worksheets print no letterhead and keep theirs.
+ */
 const BEFORE: Record<string, string> = {
-  'invoice: sales invoice, with its place (bg)': 'ec49551d3166df080942615f324e04ea6b1f58101a980523a4479e8512e37153',
-  'invoice: sales invoice, no place (en)': '92549c5aafa3d62d21d886501f36862a4a50317c412c096eb8aed5c7b16063f2',
-  'invoice: bill (bg)': '99d74a3aefcbd375f592a448be2dd464b1eaafc8a09704bf7373d2771d5ac4f8',
-  'invoice: credit note (de)': 'c9f5673449a013184030a80780238cd1c65065a5526b54e8996880db8de481cf',
-  'invoice: draft proforma (mk)': '5f7d3ea7602050e8c2fed652c441e7e7e13b026a2ae9448e3deb007a8aef97c5',
-  'invoice: cash sale (bg)': '9f57f059092743401a278ab9a6156ad5ebba6754310ee2ef4974177ed017c937',
-  'companion: certificate (bg)': 'fe77da939126a88a0e55fe60eb43c35764ee727050e87990e27a1f9c0b376413',
+  'invoice: sales invoice, with its place (bg)': '71bd26a748b784cc6c4e53b1753bf73ce563e082dee0d43b96704028cea0d169',
+  'invoice: sales invoice, no place (en)': 'cb308c72c6ae141fe84dd629db0ec74746bed17b37fee8e13f9c888fc203968f',
+  'invoice: bill (bg)': '3582cb241fdeecc27f626a2e08f581ef1511f89e25baf72dcb736a4b4cc1ccdb',
+  'invoice: credit note (de)': 'f08d621b771f6fa463818922686d6bb15f47177c82367f4d39c122d5fd629701',
+  'invoice: draft proforma (mk)': 'ba7f34c11fe6690528f99d200f50ffb4590ee8bbe5e516a484d26b04118b6b3c',
+  'invoice: cash sale (bg)': 'd73d3dd2f934bb099879670c17b7cbd0d16c1013b1685016b30d8acc40467ed4',
+  'companion: certificate (bg)': '1b8f0ac780412cbd4e62172280c67e0491a481eb52c72d941cf31edb869cc68e',
   'sheet: certificate (bg)': 'd51cf1b8fa0e7416406ee488150af298b7d8fea6d63b617e9476d04134bb7cdb',
-  'companion: handover protocol (en)': '073f57cd55f4268ad5523cf972b2f6725589dccd0fae0ebe599bd6f6065723c1',
+  'companion: handover protocol (en)': '9bdee0152d65c0eb326c7fc22d22f35622aacacbd3d5ed795cc91e9096c3a267',
   'sheet: handover protocol (en)': '699fb60609388606190d75f8b33ce85594f0565b5ae67bd4619288eaa4fe3b07',
 }
 
