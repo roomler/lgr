@@ -127,6 +127,13 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
   const database = d && typeof d === 'object'
     ? { version: d.version ?? null, compatibility: d.compatibility ?? null, binaries: d.binaries ?? null, state: d.state ?? null, reason: d.reason ?? null, error: d.error ?? null, behindSince: d.behindSince ?? null }
     : null
+  // FR-20 P1-2: the last version the update helper refused to switch to, when, and the supervisor's
+  // own reason. Said whether or not lgrai.app offers that version: a server with no link has no
+  // offer to hang it on. Absent from a supervisor before the routine.
+  const r = sup?.updateRefused
+  const updateRefused = r && typeof r === 'object' && typeof r.version === 'string' && r.version
+    ? { version: r.version as string, at: r.at ?? null, reason: r.reason ?? null }
+    : null
   // Where desktops reach it, as the supervisor publishes it (FR-20.30): what pairing codes name.
   const lanUrl = currentLan().url ?? null
   return {
@@ -148,6 +155,7 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
           disk: sup.disk ?? null,
           oplogWindowSecs: sup.oplogWindowSecs ?? null,
           database,
+          updateRefused,
           linkLevel: sup.registration?.linkLevel ?? null,
         }
       : null,

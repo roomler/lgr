@@ -195,9 +195,33 @@ describe('a master\'s status page (P3-8b)', () => {
     // Only what the page shows crosses: nothing else the supervisor may add to it later.
     writeStatus(now, licences, { database: { ...current, somethingElse: 'x' } })
     expect((await read()).database).toEqual(current)
-    // The operator's own database: there is no supervised mongod, and nothing is said.
+    // The operator's own database: the supervisor runs none, and says so with nothing else.
+    const external = { version: null, compatibility: null, binaries: null, state: 'external', reason: null, error: null, behindSince: null }
+    writeStatus(now, licences, { database: external })
+    expect((await read()).database).toEqual(external)
+    // A supervisor from before the routine says nothing of it.
     writeStatus(now, licences, { database: null })
     expect((await read()).database).toBeNull()
+  }, 60_000)
+
+  it('a version the server refused to switch to, with or without an offer for it (P1-2)', async () => {
+    const { aId, licences } = await twoOrgs()
+    const now = new Date()
+    const read = async () => ((await serverStatus(aId, now)) as any).supervisor
+    const reason = 'its database is mongod 9.0.1, which opens data compatible with 8.0 and 9.0, and this server\'s data is compatible with 7.0'
+    const refused = { version: '0.9.5', at: '2026-12-06T10:00:00Z', reason }
+    // No link to lgrai.app, so no offer: the status has no `update` to hang the refusal on.
+    writeStatus(now, licences, { update: null, updateRefused: refused })
+    expect((await read()).updateRefused).toEqual(refused)
+    expect((await read()).update).toBeNull()
+    // Only what the page shows crosses.
+    writeStatus(now, licences, { updateRefused: { ...refused, somethingElse: 'x' } })
+    expect((await read()).updateRefused).toEqual(refused)
+    // Nothing was refused, a supervisor from before the routine, and what is not a refusal at all.
+    for (const said of [{ updateRefused: null }, {}, { updateRefused: 'yes' }, { updateRefused: { at: refused.at, reason } }, { updateRefused: { version: '', at: refused.at, reason } }]) {
+      writeStatus(now, licences, said)
+      expect((await read()).updateRefused).toBeNull()
+    }
   }, 60_000)
 
   it('says when the supervisor is not writing, and still shows the org', async () => {
