@@ -19,6 +19,10 @@
  *   and holds the two uplink sockets with a health frame, so lgrai.app sees the server live. It
  *   carries no mirror pages and no tunnel: a journey that needs those says so and skips here
  *   (`E2E_NODE_SUPERVISOR`); the field lanes run it against a real `lgr-server`.
+ * - **The server's LAN, as a person in the shop opens it** (`E2E_NODE_MASTER_URL`): HTTPS with the
+ *   run's CA, every request stamped as the supervisor's LAN ingress stamps it (`ingress.rs#stamp`),
+ *   with the credential of a till paired to the org that lives there, as the desktop's proxy adds it.
+ *   The API answers nothing else on its LAN (FR-20.32).
  *
  * Playwright gets the two addresses and the names the cells select by (`E2E_NODE_*`, `E2E_ORG_SLUG`,
  * `E2E_HOMED_*`: the contract is `tests/helpers/node.ts`), and trusts the run's CA through
@@ -32,6 +36,7 @@ import { randomBytes } from 'node:crypto'
 import { startNode, type Node } from '../../tests/src/two-node/harness'
 import { makeTestCa, type TestCa } from '../../tests/src/two-node/tls-front'
 import { makeNodeStub, nodeEnrollBody } from '../../tests/src/helpers/node-stub'
+import { enrollBody, makeDesktopStub } from '../../tests/src/helpers/desktop-stub'
 
 const ROOT = join(import.meta.dir, '..', '..', '..')
 /** A field-test slug: the only kind `seed-fieldtest.ts` writes. */
@@ -60,19 +65,24 @@ const FRONT_SECRET = randomBytes(36).toString('base64url')
 type Pipe = { target: string; headers: Record<string, string>; up?: WebSocket; queue: (string | Buffer)[] }
 
 /**
- * The cloud's HTTPS, as a browser meets lgrai.app: TLS with the run's CA, requests and WebSockets
- * passed to the plain API behind it. Unlike the harness's `tlsFront` (made for the uplink, whose
- * client is Bun), a body is asked for plain and passed on without its encoding headers: Bun hands a
- * fetched body over DECODED, and a browser told it is still gzip cannot start the app.
+ * HTTPS as a browser meets it: TLS with the run's CA, requests and WebSockets passed to the plain API
+ * behind it. Unlike the harness's `tlsFront` (made for the uplink, whose client is Bun), a body is
+ * asked for plain and passed on without its encoding headers: Bun hands a fetched body over DECODED,
+ * and a browser told it is still gzip cannot start the app.
+ *
+ * With `stamps` it is the server's LAN ingress (`packages/server/src/ingress.rs#stamp`): whatever
+ * `x-lgr-*` the client sent is dropped, and the stamps are added to every request, upgrades included.
  */
-function httpsFront(target: string, tls: TestCa) {
+function httpsFront(target: string, tls: TestCa, stamps?: () => Promise<Record<string, string>>) {
   return Bun.serve<Pipe>({
     hostname: '127.0.0.1',
     port: 0,
     tls: { cert: tls.cert, key: tls.key },
     async fetch(req, server) {
       const url = new URL(req.url)
-      const headers = new Headers(req.headers)
+      const headers = new Headers()
+      req.headers.forEach((v, k) => { if (!(stamps && k.toLowerCase().startsWith('x-lgr-'))) headers.set(k, v) })
+      if (stamps) for (const [k, v] of Object.entries(await stamps())) headers.set(k, v)
       headers.set('x-forwarded-proto', 'https')
       headers.set('accept-encoding', 'identity')
       if (req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
@@ -114,6 +124,8 @@ function httpsFront(target: string, tls: TestCa) {
 let cloud: Node | undefined
 let master: Node | undefined
 let front: ReturnType<typeof Bun.serve> | undefined
+/** The server's LAN front, for a browser in the shop. */
+let lan: ReturnType<typeof Bun.serve> | undefined
 let playwright: ReturnType<typeof Bun.spawn> | undefined
 const timers: Array<ReturnType<typeof setInterval>> = []
 const sockets: WebSocket[] = []
@@ -134,6 +146,7 @@ async function stopAll() {
   for (const s of sockets) s.close()
   playwright?.kill()
   front?.stop(true)
+  lan?.stop(true)
   await Promise.all([master?.stop().catch(() => {}), cloud?.stop().catch(() => {})])
   rmSync(scratch, { recursive: true, force: true })
 }
@@ -190,6 +203,8 @@ try {
       // What the supervisor exports for the API's own calls to the cloud (`LGR_SERVER_EXTRA_CA`).
       NODE_EXTRA_CA_CERTS: CA_FILE,
       MOVE_WORKER_MS: '2000',
+      // The people's local passwords arrive on the identity feed's tick: every 2 s here, not 30.
+      IDENTITY_FEED_INTERVAL_MS: '2000',
     },
   })
   // For the second org with the same key, as `lgr-server register` run again with another org's code.
@@ -300,7 +315,46 @@ try {
     return home.home === 'master' && home.server?.id === stub.nodeId && home.state === 'active' && home.online === true
   }, 30_000, () => `the cloud does not say ${HOMED_SLUG} lives on the server, online: ${JSON.stringify(home)}`)
 
-  console.log(`node-stack: cloud ${CLOUD_URL} (${cloud.url}), server ${master.url} (${stub.nodeId}), orgs ${SLUG} and ${HOMED_SLUG} (on the server)`)
+  // The server's LAN: every request there carries a paired till's credential (FR-20.32), so a till of
+  // the org that lives there is paired first, as in the shop. Its admin signs in through the setup
+  // console with the local password that travelled with the move, and mints the till's code.
+  const toServer = async (source: 'console' | 'lan', path: string, body?: unknown, bearer?: string) => {
+    const res = await fetch(`${master!.url}${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        'x-lgr-front': FRONT_SECRET, 'x-lgr-source': source, 'x-lgr-client-ip': '127.0.0.1',
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    const json: any = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(`the server's ${source} ${path} answered ${res.status}: ${JSON.stringify(json).slice(0, 300)}`)
+    return json
+  }
+  const onServer = await toServer('console', '/api/auth/login', { orgSlug: HOMED_SLUG, username: 'admin', password: HOMED_LOCAL_PASSWORD })
+  const till = makeDesktopStub()
+  const tillCode = await toServer('console', `/api/org/${homed.orgId}/desktops/enrollment-codes`, {}, String(onServer.token))
+  const enrolled = await toServer('lan', '/api/desktop/v1/enroll', enrollBody(till, { code: tillCode.code, name: 'E2E till' }))
+  const tillId = String(enrolled.desktopId || '')
+  if (!tillId) throw new Error(`the till did not pair with the server: ${JSON.stringify(enrolled).slice(0, 300)}`)
+  // Its credential, minted from its assertion as the shell mints it, renewed before it expires.
+  let tillToken = ''
+  let tillExpiresAt = 0
+  const tillCredential = async () => {
+    if (tillToken && Date.now() < tillExpiresAt - 120_000) return tillToken
+    const t = await toServer('lan', '/api/desktop/v1/token', { assertion: till.assertion({ sub: tillId, audience: `${master!.url}/api/desktop/v1/token` }) })
+    tillToken = String(t.accessToken)
+    tillExpiresAt = Date.parse(t.expiresAt)
+    return tillToken
+  }
+  await tillCredential()
+  lan = httpsFront(master.url, ca, async () => ({
+    'x-lgr-front': FRONT_SECRET, 'x-lgr-source': 'lan', 'x-lgr-client-ip': '127.0.0.1', 'x-lgr-desktop-token': await tillCredential(),
+  }))
+  const MASTER_URL = `https://127.0.0.1:${lan.port}`
+
+  console.log(`node-stack: cloud ${CLOUD_URL} (${cloud.url}), server ${MASTER_URL} (${master.url}, ${stub.nodeId}), orgs ${SLUG} and ${HOMED_SLUG} (on the server)`)
   playwright = Bun.spawn(['bunx', 'playwright', 'test', '--project=node', ...process.argv.slice(2)], {
     cwd: join(ROOT, 'packages', 'e2e'),
     stdio: ['ignore', 'inherit', 'inherit'],
@@ -311,6 +365,7 @@ try {
       BASE_URL: CLOUD_URL,
       NODE_EXTRA_CA_CERTS: CA_FILE,
       E2E_NODE_CLOUD_URL: CLOUD_URL,
+      E2E_NODE_MASTER_URL: MASTER_URL,
       E2E_ORG_SLUG: SLUG,
       E2E_NODE_NAME: NODE_NAME,
       E2E_NODE_ADMIN_EMAIL: EMAIL,
@@ -322,6 +377,10 @@ try {
     },
   })
   const exit = await playwright.exited
+  if (exit !== 0) {
+    // What the two said while a journey failed: the pages show only what reached them.
+    console.error(`--- cloud ---\n${cloud.log().slice(-3000)}\n--- server ---\n${master.log().slice(-3000)}`)
+  }
   await stopAll()
   process.exit(exit)
 } catch (e) {

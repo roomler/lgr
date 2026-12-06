@@ -1,19 +1,26 @@
 import { test, expect } from '@playwright/test'
-import { NO_STACK, adminSession, cloud, cloudSignIn, node } from './helpers/node'
+import { NO_SERVER_FRONT, NO_STACK, adminSession, cloud, cloudSignIn, homeOf, moveToServer, node, server } from './helpers/node'
 
 /**
  * FR-20.40: a person's local password for their org's server, set ahead of an outage on the cloud's
  * account page (`/account`): the card lists the org with its server, refuses the person's own cloud
- * password, and keeps another, which the server receives sealed.
+ * password, and keeps another, which the server receives sealed. Then, on the server's own sign-in
+ * page in the shop, that password signs its owner in and the cloud one no longer does.
  *
  * The org is `E2E_ORG_SLUG`, wherever it lives by now: the password is set on the cloud either way.
- * The stack hands its admin over without a local password, and this spec leaves the one it set: it is
- * what a person does, and what the sign-in on the server below needs (the state rule in
- * `helpers/node.ts`).
+ * The sign-in needs the org on the server: after the move's journey it is there, and alone this spec
+ * moves it there through the API first. The stack hands its admin over without a local password, and
+ * this spec leaves the one it set (the state rule in `helpers/node.ts`).
  */
 test.skip(!node.cloudUrl, NO_STACK)
 
 test.describe('a local password for the server, set on the cloud', () => {
+  // The sign-in uses the password the first test set: it does not run without it. And no retry: a
+  // second attempt would start from what the first left behind (a password set), not from the stack's.
+  test.describe.configure({ mode: 'serial', retries: 0 })
+  let local = ''
+  let orgName = ''
+
   test('the card lists the org and its server, refuses the cloud password, and keeps another', async ({ page }) => {
     test.setTimeout(120_000)
     const session = await adminSession()
@@ -55,7 +62,8 @@ test.describe('a local password for the server, set on the cloud', () => {
     })
 
     await test.step('another one is kept, and the card says since when', async () => {
-      const local = `e2e-local-${Date.now().toString(36)}`
+      local = `e2e-local-${Date.now().toString(36)}`
+      orgName = before.orgName
       await dialog.getByLabel('Local password', { exact: true }).fill(local)
       await dialog.getByLabel('Repeat the local password').fill(local)
       await save.click()
@@ -70,6 +78,66 @@ test.describe('a local password for the server, set on the cloud', () => {
     })
   })
 
-  // Waits for the server's LAN front for a browser (`E2E_NODE_MASTER_URL`), which the stand-in stack does not serve yet.
-  test.fixme('the local password signs its owner in on the server, on its LAN', async () => {})
+  test('on the server, in the shop, the local password signs its owner in and the cloud one does not', async ({ page }) => {
+    test.skip(!node.masterUrl, NO_SERVER_FRONT)
+    test.setTimeout(300_000)
+    const session = await adminSession()
+    if ((await homeOf(session)).home === 'here') await moveToServer(session)
+    const home = await homeOf(session)
+    expect(home.home, 'the org lives on the server').toBe('master')
+    expect(home.server?.name).toBe(node.nodeName)
+
+    // The server learns the password from the cloud's credential feed ("within a minute", the card
+    // says) or with the move. Asked through its API until it signs in, at a pace that stays under the
+    // server's back-off for one name from one address (five failures; a success clears them).
+    await expect.poll(async () => (await server('/api/auth/login', {
+      body: { orgSlug: node.orgSlug, username: node.email, password: local },
+    })).status, { message: 'the server holds the local password', timeout: 120_000, intervals: [15_000] }).toBe(200)
+
+    const username = page.getByRole('textbox', { name: /username/i })
+    const password = page.getByRole('textbox', { name: /password/i })
+    // Not "Sign in with LGR", which the server's page offers beside it.
+    const signIn = page.getByRole('button', { name: 'Sign In', exact: true })
+    await page.goto(`${node.masterUrl}/auth/login`, { waitUntil: 'domcontentloaded' })
+
+    // A server never holds the lgrai.app password (FR-20.40): the person's cloud one does not sign in there.
+    await test.step('the cloud password is refused on the server', async () => {
+      await username.fill(node.email)
+      await password.fill(node.password)
+      await signIn.click()
+      await expect(page.getByRole('alert').filter({ hasText: 'The username or password is not right.' })).toBeVisible({ timeout: 15_000 })
+      expect(new URL(page.url()).pathname).toBe('/auth/login')
+    })
+
+    await test.step('the local password signs the admin in, into the org, and the server takes a write', async () => {
+      await password.fill(local)
+      await signIn.click()
+      await page.waitForURL(u => u.origin === new URL(node.masterUrl).origin && !u.pathname.startsWith('/auth/'), { timeout: 30_000 })
+      // The shell names the org the server signed the admin into.
+      await expect(page.getByTestId('org-switcher')).toContainText(orgName, { timeout: 15_000 })
+      // From the page, with the session the server gave it: who it names, and a write the org's home takes.
+      const reach = await page.evaluate(async (orgId) => {
+        const token = sessionStorage.getItem('lgr_token') || localStorage.getItem('lgr_token') || ''
+        const call = async (path: string, body?: unknown) => {
+          const res = await fetch(path, {
+            method: body === undefined ? 'GET' : 'POST',
+            headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+            body: body === undefined ? undefined : JSON.stringify(body),
+            cache: 'no-store',
+          })
+          return { status: res.status, body: await res.json().catch(() => null) }
+        }
+        return {
+          me: await call('/api/auth/me'),
+          write: await call(`/api/org/${orgId}/invoicing/contact`, { type: 'customer', companyName: `E2E on the server ${Date.now().toString(36)}` }),
+        }
+      }, session.orgId)
+      expect(reach.me.status).toBe(200)
+      expect(reach.me.body?.user?.email).toBe(node.email)
+      expect(String(reach.me.body?.user?.orgId)).toBe(session.orgId)
+      expect(reach.me.body?.org?.name).toBe(orgName)
+      // The cloud refuses the same write (`org_home_elsewhere`, the move's journey): here is the org's home.
+      expect(reach.write.status, JSON.stringify(reach.write.body).slice(0, 200)).toBe(200)
+    })
+  })
 })

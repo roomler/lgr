@@ -17,7 +17,7 @@ import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../../../tests/src/
  * fails there and not three pages later:
  * - `E2E_ORG_SLUG` lives on the cloud, and its admin has no local password. The move's journey
  *   (`node-move-wizard`) moves it to the server in the browser and leaves it there. A spec that needs it on the server and finds
- *   it on the cloud moves it there first through the API, as the stack moves the second org. Nothing
+ *   it on the cloud moves it there first through the API (`moveToServer`), as the stack moves the second org. Nothing
  *   moves an org back to the cloud on the stand-in stack (a move back needs the server's mirror, which
  *   only a real supervisor sends), so no spec but the move's may need it on the cloud. The admin's local
  *   password is set by `node-onprem-credentials` and left set: the sign-in on the server needs it, and
@@ -30,7 +30,11 @@ import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../../../tests/src/
 export const node = {
   /** The cloud (lgrai.app's part), as a browser reaches it: the project's base URL. */
   cloudUrl: process.env.E2E_NODE_CLOUD_URL || '',
-  /** The shop server as a till on its LAN reaches it. */
+  /**
+   * The shop server as a person in the shop opens it: its LAN front, through a till paired with it
+   * (the API answers nothing on its LAN without one, FR-20.32). The stand-in stack pairs a till of
+   * `E2E_HOMED_ORG_SLUG` and stamps its credential on every request, as the desktop's proxy does.
+   */
   masterUrl: process.env.E2E_NODE_MASTER_URL || '',
   /** The org that lives on the cloud when the run starts. */
   orgSlug: process.env.E2E_ORG_SLUG || '',
@@ -57,6 +61,8 @@ export const node = {
 
 /** Why a spec of this project skips: nothing to run against. */
 export const NO_STACK = 'no cloud to run against: run packages/e2e/scripts/node-stack.ts, or point E2E_NODE_* at a lane'
+/** Why a step on the server's own pages skips: no front for a browser in the shop. */
+export const NO_SERVER_FRONT = 'no front of the server for a browser in the shop: E2E_NODE_MASTER_URL'
 
 type Init = { method?: string; body?: unknown; token?: string }
 
@@ -64,8 +70,17 @@ type Init = { method?: string; body?: unknown; token?: string }
  * A request to the cloud. Native fetch: Playwright's APIRequestContext mis-parses Set-Cookie
  * (`login.ts`). A cloud behind a test CA is trusted through `NODE_EXTRA_CA_CERTS`.
  */
-export async function cloud(path: string, init: Init = {}) {
-  const res = await fetch(`${node.cloudUrl}${path}`, {
+export function cloud(path: string, init: Init = {}) {
+  return call(node.cloudUrl, path, init)
+}
+
+/** A request to the server, on its LAN front (`E2E_NODE_MASTER_URL`), as a browser in the shop sends it. */
+export function server(path: string, init: Init = {}) {
+  return call(node.masterUrl, path, init)
+}
+
+async function call(base: string, path: string, init: Init) {
+  const res = await fetch(`${base}${path}`, {
     method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
     headers: {
       ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -121,6 +136,35 @@ export async function serverId(session: { token: string; orgId: string }): Promi
   const ours = (r.json?.nodes ?? []).filter((n: any) => n.name === node.nodeName)
   expect(ours, `one server named ${node.nodeName} is registered for the org`).toHaveLength(1)
   return String(ours[0].id)
+}
+
+/**
+ * The org moved to the server through the API, for a spec that needs it there and finds it on the
+ * cloud (the state rule above): as the stack moves the second org and the Servers page moves the first
+ * (FR-20.79). Its checks until they pass, the people without a local password let go without one as
+ * the person ticks them; the move, until it is done; then the cloud says the org lives on the server,
+ * online again (the change of home closes the server's bulk socket, and the supervisor reopens it).
+ */
+export async function moveToServer(session: { token: string; orgId: string }) {
+  const nodeId = await serverId(session)
+  const moves = `/api/org/${session.orgId}/moves`
+  let allowMissing: string[] = []
+  await expect.poll(async () => {
+    const r = await cloud(`${moves}/preflight`, { token: session.token, body: { nodeId, allowMissing } })
+    allowMissing = (r.json?.missingCredentials ?? []).map((m: any) => String(m.identityId))
+    return r.json?.ok === true ? 'ok' : JSON.stringify((r.json?.checks ?? []).filter((c: any) => !c.ok))
+  }, { message: 'the move checks pass', timeout: 90_000, intervals: [1_000] }).toBe('ok')
+  const started = await cloud(`${moves}/`, { token: session.token, body: { nodeId, allowMissing } })
+  expect(started.status, `the move starts: ${JSON.stringify(started.json).slice(0, 300)}`).toBe(200)
+  await expect.poll(async () => (await cloud(`${moves}/current`, { token: session.token })).json?.move?.state, {
+    message: 'the move ends', timeout: 180_000, intervals: [2_000],
+  }).toMatch(/^(done|aborted)$/)
+  const move = (await cloud(`${moves}/current`, { token: session.token })).json?.move
+  expect(move?.state, `the move ended: ${JSON.stringify(move).slice(0, 300)}`).toBe('done')
+  await expect.poll(async () => {
+    const h = await homeOf(session)
+    return `${h.home} ${h.server?.id} ${h.state} ${h.online}`
+  }, { message: 'the cloud says the org lives on the server, online', timeout: 30_000, intervals: [1_000] }).toBe(`master ${nodeId} active true`)
 }
 
 /**
