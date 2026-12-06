@@ -8,7 +8,7 @@
 // Nodes are named as the person named them: shop-host, cloud-host, storage-host, production, first-shop.
 
 export const PHASES = [
-  { name: "Code leftovers", milestone: "FR-20 · code leftovers", doneWhen: "Done when the two code boxes of the feature ticket, P0b-9 and P1-2, are ticked." },
+  { name: "Code leftovers", milestone: "FR-20 · code leftovers", doneWhen: "Done when the three code boxes of the feature ticket, P0b-9, P1-2 and P1-12, are ticked." },
   { name: "P2 closed", milestone: "FR-20 · P2 closed", doneWhen: "Done when the named global and the corporate shop are green on real machines, and a release gate carries both." },
   { name: "P3 lanes", milestone: "FR-20 · P3 lanes", doneWhen: "Done when the linked shop at Full, two shops, the lost master and the anchor are green, and a red cell files its own ticket." },
   { name: "First shop", milestone: "FR-20 · first shop on its own server", doneWhen: "Done when the first shop has traded a clean week on its own server." },
@@ -18,13 +18,14 @@ export const PHASES = [
 // The open boxes of the feature ticket, and what is really left behind each. Read from the code on 2026-12-06.
 export const BOXES = {
   "P0b-9": "The production image built from the package. The Linux packages are built: fonts become a hard dependency, and the compile spike gets its Linux run",
-  "P1-2": "The FCV routine. The pinned binaries, the oplog window and the replicated collections are built and lack only their proof",
-  "T-4": "The test domain: a real name, a public wildcard certificate by DNS-01, split-horizon DNS. Everything else of T-4 is proven",
+  "P1-2": "The FCV routine, and an oplog that keeps thirty days by itself. The pinned binaries, the window's line on the status page and the replicated collections are built and lack only their proof",
+  "P1-12": "The macOS server. The supervisor has its LaunchDaemon, its preflight and its socket. Left: switching versions under launchd, the keychain, the pins, the package with its signature and notarisation, the lane, the offer and the guide",
+  "T-4": "The test domain: a real name, a public wildcard certificate by DNS-01, split-horizon DNS. Everything else of T-4 is proven. The domain is the lab's own, bought for it",
   "T-5": "All of it: two server goldens, a proxy found by PAC that asks for a login, the lane",
   "P2-8": "T-4 and T-5, and a release gate that carries their lanes",
   "T-6": "Seventeen checks of the linked shop at Full, the remote user, and the end-to-end project they share",
-  "T-7": "Both lanes and three checks. Nothing runs on the storage host yet",
-  "T-8": "All of it: the anchor, its lane, and the guard that refuses a destructive check against production",
+  "T-7": "Both lanes and three checks. Both shops run on the shop host, and nothing of it runs on the storage host",
+  "T-8": "All of it: the anchor, its lane, and the guard that refuses a destructive check against production. The anchor is linked to production, as the home of a synthetic organisation and of no other",
   "T-9": "All of it: the isolated re-run, a ticket per condition, triage, redaction, the gate in promotion, the skill",
   "P3-9": "The rehearsal on synthetic data, then the first shop's move",
   "P4-standby": "A standby master (FR-20.102)",
@@ -37,8 +38,15 @@ export const BOXES = {
 export const OPEN = [
   ["Does the feature's ticket wait for the four options of P4?", "No. Each is a parked ticket of its own, and its box is settled by the decision to park it. The feature's ticket closes with the first shop's clean week."],
   ["May a wider run be opened: more coordinators than one, each with two workers?", "Yes, once the scaffold block is merged. From then on the ownership map keeps blocks apart, and any session may take a ticket that carries the trigger label. The queue for the shop host does not get shorter by it."],
-  ["Does the storage host get a weekly window, or one window on request?", "One on request for the first run of the two-shops lanes. A weekly one only if those lanes are to run for every release."],
-  ["The macOS installer's certificate, the feature's open question 6?", "Not in this plan. No block waits for it, and it stays open on the feature."],
+];
+
+// What the person decided since the plan was written: [the day, what, what it changed]. Each is recorded in the
+// feature's ticket as well, which is where a block's reference points.
+export const DECIDED = [
+  ["2026-12-06", "The test lab gets a domain of its own, bought for it and not under the product's. Its DNS zone is driven through a token limited to that zone.", "B05 no longer asks whether, only for the domain and the token."],
+  ["2026-12-06", "The two-shops lanes run on the shop host. No window on the storage host is asked for.", "B15 lost its second host, its window and the step that made that host fit."],
+  ["2026-12-06", "Yes to a permanent master linked to production, as the home of the synthetic field-test organisation and of no other, on the beta channel.", "B16 may start when what it starts after is merged."],
+  ["2026-12-06", "The macOS server is built within this feature and not deferred: the feature's open question 6, and its new box P1-12.", "Three new blocks: B26, B27 and B28."],
 ];
 
 const FR = "FR-20 and its implementation plan live on branch `feat/fr-20-offline`: `git show origin/feat/fr-20-offline:docs/fr/FR-20-IMPLEMENTATION-PLAN.md`";
@@ -65,7 +73,7 @@ export default [
     id: "B01",
     title: "The FCV routine, and proof of what P1-2 already has",
     phase: 0, area: "supervisor", workflow: "block", klass: "B", mix: "critical", lanes: 1, person: 10, deps: [],
-    closes: ["P1-2"],
+    boxes: ["P1-2"],
     nodes: [["shop-host:lane", 4]],
     goal: "A master never raises its database's feature compatibility version while an update could still roll back, raises it once the update is confirmed, and refuses a bundle whose database is more than one major ahead of the data. The three other leftovers of P1-2 are built already, and each gets the test that proves it.",
     tasks: [
@@ -75,7 +83,7 @@ export default [
       [0.5, "Proof of the built leftovers: a test that reads `runtime.lock.json` as `pdf-browser.lock.json` has one; a status test that feeds a real oplog window, and the master's end-to-end spec asserting the \"Database history\" line; a test that every replicated collection is created with pre- and post-images."],
       [0.5, "`docs/architecture/nodes.md`: the section \"Not built yet\" is older than the code (it still lists the updater, the tunnel and the registration code). Bring it to what is true, and describe the routine. The install guide's \"Versions and updates\" says what a refusal means."],
     ],
-    out: ["An upgrade of `mongod` to another major. Every package carries 7.0.", "A build for arm64."],
+    out: ["An upgrade of `mongod` to another major. Every package carries 7.0.", "A build for arm64.", "An oplog that keeps thirty days by itself (B25). This block proves the window that is shown, not that it is kept."],
     constraints: [
       "The supervisor owns every way in and out of the database: the routine lives there, not in a migration and not in the API.",
       "The states of an update (held, confirmed, released) are read, never changed.",
@@ -176,6 +184,167 @@ export default [
     refs: [FR + " (P0b-9: \"the Dockerfile runtime stage, built from the allow-list\")", "`Dockerfile`, `scripts/build-server.ts`, `scripts/check-package.ts`, `packages/server/packaging/docker/Dockerfile` (the master's image, the pattern to follow)", "The `deploy-prod` skill"],
   },
 
+  {
+    id: "B25",
+    title: "The oplog keeps thirty days by itself",
+    phase: 0, area: "supervisor", workflow: "block", klass: "B", mix: "contract", lanes: 1, person: 5, deps: [], after: ["B01"],
+    closes: ["P1-2"],
+    nodes: [["shop-host:lane", 3]],
+    goal: "A master's database history always reaches back at least thirty days without anyone resizing anything by hand, on a database made with the first two gigabytes as well, or the status page says why it cannot: the disk. It is the one leftover of P1-2 that was never built (FR-20.15): the window is measured and shown, and nothing raises it.",
+    tasks: [
+      [1, "The rule as a table, in a module of its own: free space on the data's disk, a floor below which the history is no longer kept past its size, and a margin between giving up and taking up again, so that a disk at the edge does not flap. It answers how many hours are kept, and why."],
+      [1, "The one sender, beside the supervisor's other admin commands: `mongod` is started with the minimum it must keep, and the supervisor changes it while it runs when the rule's answer changes. A database made with the old size comes under the rule at its next start, with no step by hand."],
+      [0.5, "What is said: the status, the health frame and the status page name the state when the thirty days are not kept, with the reason, in the four languages. The window that is measured stays the truth, and the cloud's alarm under seven days is unchanged."],
+      [0.5, "`docs/architecture/nodes.md`, the rule file and the install guide: the rule, what it costs in disk, and how a master is sized for thirty days of its writes."],
+    ],
+    out: ["Anything on the cloud's own database.", "A change to how the window is measured, or to the cloud's alarm.", "A standby master, whose own history is a question of the parked options."],
+    constraints: [
+      "The supervisor owns every way in and out of the database: the sender lives there, not in the API and not in a migration.",
+      "The history never fills the disk. Under the floor it is cut back to its size, and that is said, never silent.",
+      "Nothing is remembered that a restored disk could contradict: the rule is answered from what the machine shows at that moment.",
+      "The supervisor starts the database from one description made at boot, so a restart after a crash brings back what it was started with, whatever was sent since. Every pass holds the rule against what the database itself says, never against what was sent before.",
+      "The change keeps to a module of its own and the smallest touch of the files that B01 changes, and is brought up to B01 once that is merged.",
+      ...PRODUCT,
+    ],
+    done: [
+      ["script", "`cargo test` is green in CI with the rule's table and with a real `mongod`: a replica set made with the old size keeps entries past that size while the rule holds, and gives them up under the floor."],
+      ["script", "The suite is green with the status test that says when thirty days are not kept, and the master's end-to-end spec still finds the history line."],
+      ["verifier", "A reviewer in a fresh session, given the change and this brief, finds no path on which the history grows while the disk is under its floor, and none on which the thirty days are given up without the status saying so."],
+      ["node", "The restart and update lanes of the master are green on a test build that carries the rule, and the status page shows the history line after both."],
+    ],
+    tests: [
+      ["unit", "The table: free space, the floor, the margin, and what is kept for each."],
+      ["integration", "A real `mongod` 7.0 made with the old size: the minimum is set at start, changed while it runs, and read back."],
+      ["end to end", "The status page's history line, with the reason when the thirty days are not kept."],
+      ["node", "`master-ubuntu-update`, `master-win11-update` and the restart lanes, on a test build."],
+    ],
+    needs: ["A test build of the server, cut from the main branch by the release workflow's dispatch with test keys, once B01 and this block are merged. One run on a node serves both blocks."],
+    open: [
+      ["The database's own minimum retention, or a policy that resizes the oplog?", "The database's own. With a minimum of thirty days the oplog grows past its size by itself while its entries are younger, which is the requirement word for word, and nothing has to measure a write rate or guess a size. Its cost is that the growth has no bound of its own, so the floor on free space is what keeps a master alive."],
+      ["Where is the floor?", "The larger of ten gigabytes and a tenth of the disk, with as much again as margin before retention is taken up again. The pull request argues the numbers from the size of a shop's day."],
+    ],
+    refs: [FR + " (FR-20.15, and P1-2: \"raised before it drops under 30 days\")", "`packages/server/src/mongod.rs` (`DEFAULT_OPLOG_MB`, `OplogWindow`, `Admin`), `supervisor.rs` and `uplink.rs` (where the window is said)", "`docs/architecture/nodes.md`, `.claude/rules/nodes.md`"],
+  },
+  {
+    id: "B26",
+    title: "The macOS server: the supervisor under launchd",
+    phase: 0, area: "supervisor", workflow: "block", klass: "B", mix: "contract", lanes: 2, person: 10, deps: [], after: ["B01", "B25"],
+    boxes: ["P1-12"],
+    goal: "On macOS 13 or later on Apple silicon the supervisor installs itself as a LaunchDaemon, runs the database and the API as its own user, keeps its key where the system keeps secrets, and switches versions and goes back by the same rules as under systemd and under the Windows service manager. The crate's tests run on a Mac in CI, so the third platform cannot rot unseen.",
+    tasks: [
+      [0.5, "The survey, written into the pull request: every place of the crate that names macOS or falls through to the Unix way, what already works on a Mac (the LaunchDaemon's definition, the preflight, the place of the control socket) and what does not."],
+      [1.5, "Switching versions under launchd: pointing the service and the update helper at a version, observing what runs, restarting, stopping for a switch, and starting, waking and removing the helper. `launchctl` is called through one function that the tests replace with a double, as `systemctl` is."],
+      [1, "The node's key in the System keychain (FR-20.2), readable by the server's own code and by nobody else, with today's file as what it is moved from, once, and removed after the move is read back."],
+      [0.5, "The platform signature of an update on macOS: the bundle's code is held against the pinned signing identity before anything is unpacked, and a bundle that fails is refused (FR-20.20)."],
+      [0.5, "The uplink reads the system's own proxy settings on macOS, as it reads them on Windows."],
+      [1, "CI runs the crate's lint and tests on a macOS runner, where it only compiles the crate today. The tests against a real `mongod` run there against the macOS binary that B27 pins, and say so while it is not there yet."],
+      [0.5, "`docs/architecture/nodes.md` and the rule file: what differs on a Mac."],
+    ],
+    out: ["The package, its signature and its notarisation (B27).", "Intel Macs. The feature asks for Apple silicon and allows the other.", "A change to any rule of an update. The states and their order are what they are on the other two platforms."],
+    constraints: [
+      "The rules of an update are not rewritten for a platform. A difference is a different caller of the same rule, and the tests of the rule run on all three.",
+      "The service's user owns the data and nothing else. The LaunchDaemon's definition in the package equals what the supervisor writes, and a test holds the two together, as one does for the systemd unit.",
+      "Without a signing identity the keychain step is proven on a build that is signed ad hoc, and the pull request says what a properly signed build adds.",
+      "A macOS minute costs ten Linux ones: the job runs when the crate changed and on request, never on every push.",
+      ...PRODUCT,
+    ],
+    done: [
+      ["script", "CI runs the crate's lint and tests on a macOS runner, green, with the tests of switching under launchd against the double."],
+      ["script", "On that runner the supervisor is installed as a LaunchDaemon, starts the database and the API, answers health, and is removed again with the data kept."],
+      ["verifier", "A reviewer in a fresh session, given the change and this brief, finds no rule of an update that behaves differently on macOS than on the other two platforms, and no secret that another user of the machine can read."],
+    ],
+    tests: [
+      ["unit", "Switching under launchd against the double: every call the pointer makes, in order, for a first install, an attempt, a confirmation and the way back."],
+      ["integration", "On a macOS runner: the LaunchDaemon installed and removed, the key written to the keychain and read back by the service's user and by no other."],
+      ["contract", "The LaunchDaemon's definition in the package's sources equals what the supervisor writes."],
+    ],
+    needs: ["Nothing from another block to start. The pinned macOS binaries of B27 are needed only by the tests against a real `mongod`."],
+    open: [
+      ["The keychain, or the file as on Linux?", "The keychain, as the feature decided. The item is bound to the server's signing identity, so an update signed by the same identity reads it without a prompt. If a daemon turns out to be unable to read it without a session, the block stops and says so on this ticket: the requirement is the feature's, and a block does not drop it."],
+      ["Which macOS runner?", "The newest hosted image for Apple silicon. The crate is built for the feature's floor, macOS 13, as its deployment target, and the lane of B28 proves the oldest system a runner offers."],
+    ],
+    refs: [FR + " (D-8, FR-20.2, FR-20.20, the platform table: \"macOS 13+, arm64\", and open question 6 with its answer)", "`packages/server/src/service.rs` (`launchd_plist`, the service's user), `pointer.rs` (the two ways that exist), `node_key.rs`, `signatures.rs`, `preflight.rs`, `ipc.rs`", "The `cargo check (macos)` job of `.github/workflows/ci.yml`, and its note on when a macOS job may run"],
+  },
+  {
+    id: "B27",
+    title: "The macOS server: the pins, the home, and a signed and notarised package",
+    phase: 0, area: "build", workflow: "block", klass: "C", mix: "platform", lanes: 2, person: 20, deps: [], after: ["B01"],
+    boxes: ["P1-12"],
+    goal: "A release carries a macOS package beside the Windows and Linux ones: a home assembled from pinned parts for Apple silicon, in a `.pkg` that installs the LaunchDaemon, signed with the publisher's identity, notarised and stapled. A Mac installs it with no override, and the server that runs it can check an update bundle of the same build.",
+    tasks: [
+      [1, "The pins for macOS on Apple silicon, each by checksum: the runtime, `mongod` 7.0 and the PDF browser. The home is assembled for that target with the manifest every home has, and the package check reads it."],
+      [1.5, "The package: a `.pkg` that lays the versioned root down, installs the bundle and the LaunchDaemon through the supervisor's own commands, and never starts, stops or enables a server by itself, as the Linux package does not. Removing it keeps the data unless it is told to purge."],
+      [1.5, "Signing where the other platforms are signed, in the protected environment: every executable of the payload under the hardened runtime, with only the entitlements that the runtime's just-in-time code needs, the package with the installer identity, then notarised and stapled. A build with test keys is signed ad hoc and never sent to the notary."],
+      [0.5, "The release carries the package, its update bundle and their checksums, and the notes' table names the platform."],
+      [0.5, "The install guide's table of requirements gains the Mac: the system, the processor, the disk."],
+    ],
+    out: ["The lane that installs and updates it (B28).", "Intel Macs.", "The desktop app, which has a release and a signing of its own."],
+    constraints: [
+      "No secret of signing leaves the protected environment, and none is printed. A pull request builds with test keys.",
+      "A real signature is made only by a release rehearsal on the main branch, never on a block's branch.",
+      "What is signed is what is shipped: the checksums are taken after the last signature and after stapling.",
+      "The certificate comes from the person. No session reads another project's signing files, or writes a secret of the release environment, without his word in that session.",
+      ...PRODUCT.slice(2),
+    ],
+    done: [
+      ["script", "On a pull request the release workflow assembles the macOS home and builds the package with test keys, and the package check passes for the target."],
+      ["script", "The first release rehearsal on the main branch after the merge signs, notarises and staples the package, and the system's own assessment accepts it on a clean runner."],
+      ["person", "The installer certificate and its password are secrets of the release environment."],
+    ],
+    tests: [
+      ["static", "The package check for the target: every file of the home against its manifest."],
+      ["integration", "The package's payload listed and held against the home it was built from, on a macOS runner."],
+      ["live", "The rehearsal: the notary's answer, the staple, the system's assessment."],
+    ],
+    needs: [
+      "Only the person provides: the installer certificate for macOS packages, with its password, as two secrets of the release environment. The publisher's other secrets for Apple are there already.",
+      "The build needs neither. Everything but the second line of the checklist is done with test keys.",
+    ],
+    open: [
+      ["One package for both processors?", "No. Apple silicon only, as the feature asks. A second target is a row in the pins and a second run of the same job, on the day a shop needs it."],
+      ["Does the package start the server?", "No, as on Linux: the guide's first step after the install is the setup, which starts it. An upgrade leaves a running server to the update's own rules."],
+    ],
+    refs: [FR + " (D-8, the platform table, FR-20.20's signatures, and open question 6 with its answer)", "`packages/server/runtime.lock.json`, `scripts/fetch-server-runtime.ts`, `scripts/assemble-server-home.ts`, `scripts/fetch-pdf-browser.ts` (it knows the macOS platforms already)", "The `linux`, `windows` and `sign` jobs of `.github/workflows/server-release.yml`, and `packages/server/packaging/` (the two packages that exist)", "`.github/workflows/desktop-release.yml`, which signs, notarises and staples for macOS already"],
+  },
+  {
+    id: "B28",
+    title: "The macOS server: its lane on a real Mac, the offer and the guide",
+    phase: 0, area: "release", workflow: "block", klass: "C", mix: "platform", lanes: 2, person: 15, deps: ["B26", "B27"],
+    closes: ["P1-12"],
+    nodes: [["production:deploy", 1]],
+    goal: "The macOS package is proven the way the Windows and Linux ones are, on a real Mac in the release workflow: installed, set up, serving, printing, updated, taken back from a broken version and removed with its data kept. Production offers that build to a macOS master and to no other, and the guide tells an operator how to install it.",
+    tasks: [
+      [1.5, "A job of the release workflow on a hosted runner with Apple silicon, with the steps of the two install tests that exist: install the package, set the server up, health, an invoice with Cyrillic printed and read back, an update to a test version that is confirmed, a broken version that goes back, removal with the data kept, and an install over that data."],
+      [1, "The offer: the server's own name for its platform, and production's table of which file a platform gets. A macOS master is offered the macOS build, a master of another platform never is, and a build that a release does not carry is offered to nobody."],
+      [0.5, "The release cannot be published while the macOS job is red, and a tag adopts the job's result with the others."],
+      [0.5, "The install guide gains the Mac: install, where things are, the setup, updates, removal. The harness's page says why its matrix has no Mac: the release workflow's job is the lane."],
+      [0.5, "The roll that brings the offer to production, announced, and then one look from outside: the offer for each of the three platforms."],
+    ],
+    out: ["A Mac in the field harness. There is none among its hosts.", "Intel Macs.", "A till or a desktop on macOS, which is the desktop app's own work."],
+    constraints: [
+      "The job's steps are those of the Windows and Linux install tests, in the same order, so that the three can be read side by side.",
+      "A macOS minute costs ten Linux ones: the job runs when the server or its packaging changed and on a release, never on every push.",
+      "A roll of production is announced before it happens: it drops a till's printer link for about a minute.",
+      ...PRODUCT.slice(2),
+    ],
+    done: [
+      ["script", "On a pull request the macOS job passes with test keys: installed, updated, taken back, removed, and the data stayed."],
+      ["script", "The suite is green with the offer's test: each platform is offered its own build, and none is offered a build the release does not carry."],
+      ["script", "On the first release rehearsal on the main branch the macOS job passes with the notarised package, with no override of the system's assessment."],
+      ["node", "After the roll, production answers the offer for the three platforms as the table says."],
+    ],
+    tests: [
+      ["integration", "The offer for each platform, with a release that carries the macOS build and with one that does not."],
+      ["end to end", "The install test on a Mac: install, setup, health, print, update, the way back, removal."],
+      ["live", "The rehearsal with the notarised package, and production's offer after the roll."],
+    ],
+    needs: ["A roll of production that the person knows of. Under the standing rule it needs no further yes."],
+    open: [
+      ["Is the offer for a Mac switched on before a shop asks for one?", "Yes. The offer is per platform and reaches only a master that says it is a Mac, and the lane keeps it true from then on. A build that nobody is offered is a build that nobody tests."],
+      ["Which macOS versions does the lane prove?", "The oldest and the newest that the hosted runners offer for Apple silicon. The feature's floor, macOS 13, is held by the build's deployment target where no runner of that age exists, and the guide says which versions were run."],
+    ],
+    refs: [FR + " (D-8, the platform table, FR-20.20)", "The steps \"Install, update, roll back and uninstall the MSI\" and \"Install the .deb on Ubuntu 22.04 and 24.04\" of `.github/workflows/server-release.yml`, and its `adopt`, `sign` and `release` jobs", "`packages/services/src/biz/node/server-release.service.ts` (which file a platform gets), `packages/server/src/install.rs` (the server's name for its platform)", "`docs/guides/server-install.md`"],
+  },
   // ---- Phase 1 · P2 closed -----------------------------------------------------------------------
   {
     id: "B04",
@@ -244,20 +413,20 @@ export default [
       ["script", "The stub run passes with the domain unset, and with a test domain against a double of the issuer."],
       ["node", "The proof of the throwaway global passes on the cloud host with the real name and the public certificate."],
       ["node", "The linked shop's lane is green against the real name, and the guest holds no private authority for the front."],
-      ["person", "The domain and a DNS token for its zone are provided."],
+      ["person", "The domain is registered, its zone is at the DNS provider, and the zone's token is in its file on the cloud host."],
     ],
     tests: [
       ["integration", "Issue and renew against a double of the issuer, and a resolver that answers inside and not outside."],
       ["node", "The proof on the cloud host, and the linked shop's lane on the shop host."],
     ],
     needs: [
-      "Only the person provides: a domain that is not the product's, and a DNS token scoped to its zone. A domain costs money, so it is asked for.",
+      "Only the person provides: the domain, which he buys for the lab and which is not under the product's, with its zone at the DNS provider he chose, and a token limited to that zone. He decided this on 2026-12-06. He writes the token into one file on the cloud host himself, readable by the harness's user alone, with the one command the harness's page gives. It is never pasted into a session, a ticket or a repository.",
       "The build needs neither. Steps 1, 3 and 5 and the double of the issuer can be done before the domain exists.",
     ],
     open: [
       ["One lab name or a name per run?", "One, with one wildcard certificate, issued once and renewed. Runs are told apart by the organisation's label under it and by their port."],
       ["A name carries an address and no port. One front port for every run, or a port per run as today?", "A port per run, as today, kept in the run's addresses. The one wildcard certificate covers the names whatever the port, and two runs never share a front. One fixed port is nearer to production and is asked for again if a check turns out to need the default port."],
-      ["Which issuer client?", "`lego`, pinned by checksum like every tool of the harness. The DNS provider follows from the token the person gives."],
+      ["Which issuer client?", "`lego`, pinned by checksum like every tool of the harness, with the DNS provider the person chose for the zone."],
     ],
     refs: [FR + " (Part B.9 and the T-4 row of Part F: the test domain, its DNS and its certificate)", "`vmtest/global-eph/global-eph.sh` (`GE_LANE_DOMAIN`, `make_ca`, `LANE_NAME`), `vmtest/lib/link.sh` and `vmtest/guest/ubuntu/master.sh` (where a guest gets the name today)", HARNESS_README],
   },
@@ -531,40 +700,38 @@ export default [
     title: "T-7: two shops, and a master that is restored or lost",
     phase: 2, area: "harness", workflow: "field-lane", klass: "C", mix: "platform", lanes: 2, person: 30, deps: ["B04"],
     closes: ["T-7"],
-    nodes: [["storage-host:window", 6], ["shop-host:lane", 6], ["cloud-host:global-eph", 6]],
-    goal: "Two shops of two organisations run beside each other and neither sees the other, a master that comes back from an old backup is held until a person decides, and a master that is gone for good is replaced from the cloud's copy: two lanes say so, with the second site on another host.",
+    nodes: [["shop-host:lane", 6], ["cloud-host:global-eph", 6]],
+    goal: "Two shops of two organisations run beside each other and neither sees the other, a master that comes back from an old backup is held until a person decides, and a master that is gone for good is replaced from the cloud's copy: two lanes say so, each shop on a network of its own on the shop host.",
     tasks: [
-      [1, "The second host is made fit for the harness by the cluster repository's opt-in playbook, and the lanes take it as a parameter."],
+      [0.5, "Two shops in one run: a second network, a second master and a second organisation beside the first, with the room both need counted before the first boot."],
       [1.5, "`two-shops` with `tenant-node` (criterion 38): two masters, two organisations, one cloud. The first shop's server cannot replicate into, tunnel to or control the second's organisation, even with forged frames that a test client sends with the first's own credential."],
       [3, "`restore-and-lost`. `restore-lock` (49) and `clone` (50) exist for a master that stands alone, and run here with the master linked. `restored-merge` (36): a master restored from a backup two days old has its pages refused and is seeded again from the cloud's copy. What was deleted stays deleted, nothing is deleted from the cloud's copy, and no number is issued twice. `lost-master` (37, 51): promotion of the cloud's copy is refused without evidence and before a day has passed. After it, numbering stays frozen until the last numbers are recorded. The old master, should it return, is fenced: what it holds above the cutoff is exported and imported with an audit trail, and a number that collides becomes a credit note and a new issue."],
       [0.5, "The lanes' tests against doubles, and their regions of the stub run."],
-      [1, "The first run in an announced window, and the read of every red cell."],
+      [1, "The first run, and the read of every red cell."],
     ],
-    out: ["A run on the second host outside a window.", "A scheduled run. Whether these lanes run every week is the person's later decision."],
+    out: ["A run on the storage host. The person decided on 2026-12-06 that these lanes run on the shop host, and no window is asked for.", "A scheduled run. Whether these lanes run every week is the person's later decision."],
     constraints: [
-      "The second host carries production storage. One guest, only inside the window, and the rail that refuses anything else is proven before the first boot.",
-      "Everything of the lanes that does not need the second host is proven first on the shop host.",
+      "Two shops on one host are two networks that cannot reach each other: the run proves that before it proves anything else.",
+      "The rail that keeps the harness off the storage host is not touched.",
       ...HARNESS,
     ],
     done: [
       ["script", "The lanes' tests and the stub run pass, and the shell lint shows no new finding."],
-      ["node", "Outside a window the rail refuses a cell on the second host, and the run's log says so."],
-      ["node", "Both lanes are green in an announced window, or red only in cells that name an open ticket."],
-      ["person", "The window is announced: the feature's open question 9."],
+      ["node", "From the first shop's network nothing of the second answers, and the run's log says so before the first check."],
+      ["node", "Both lanes are green on the shop host, or red only in cells that name an open ticket."],
     ],
     tests: [
-      ["integration", "Both runners against doubles, with the second host a double as well."],
-      ["node", "Both lanes, first with both sites on the shop host, then with the second site on the storage host."],
+      ["integration", "Both runners against doubles."],
+      ["node", "Both lanes, with both shops on the shop host."],
     ],
     needs: [
-      "Only the person provides: a window on the storage host. It is the feature's open question 9, and the first shop's move waits for this block.",
-      "The shop host and the cloud host for about six hours beside it.",
+      "The shop host and the cloud host for about six hours. The first shop's move waits for this block.",
     ],
     open: [
-      ["When may the storage host be used?", "A window of six hours once a week, outside the shops' hours and outside the nightly backups. The first run needs one window. A second is needed only if the first is red."],
-      ["Can the second shop run on the shop host?", "For every check but the last proof, yes, and that is how the lanes are built and first made green. The box is ticked by the run with the second site on the other host."],
+      ["What does one host not show that two would?", "Two sites on two machines, with a real distance between them. Each shop is a guest on a network of its own, as in every other lane, and the cloud between them is the same. What the checks of this block ask (38, 36, 37, 49, 50, 51) is about organisations, pages and numbers, and none of them needs a second machine."],
+      ["Is the room on the shop host enough for two shops at once?", "Yes for two masters and their tills at the sizes the lanes use, with the anchor of B16 counted. The run asks the room check first, and waits rather than squeezes."],
     ],
-    refs: [CATALOGUE, "`vmtest/lib/host.sh` (the window rail, `host_clone`, `host_disk_revert`)", "`docs/architecture/nodes.md`, the section *A server whose database went back* and the one on promoting the cloud's copy", "The cluster repository: `playbooks/15-vmtest.yml`, `roles/vmtest-host`"],
+    refs: [CATALOGUE, "`vmtest/lib/host.sh` (`host_clone`, `host_disk_revert`, and the room check)", "`docs/architecture/nodes.md`, the section *A server whose database went back* and the one on promoting the cloud's copy", "The feature's open question 9, answered in its ticket on 2026-12-06"],
   },
   {
     id: "B16",
@@ -600,7 +767,7 @@ export default [
       ["node", "The anchor's lane, against production."],
     ],
     needs: [
-      "Only the person provides: yes to a permanent master linked to production, and to a synthetic organisation there. It is the second half of the feature's open question 9.",
+      "The person's yes, given on 2026-12-06: a permanent master linked to production, as the home of the synthetic field-test organisation and of no other, on the beta channel. It is the second half of the feature's open question 9, and the feature's ticket records it. The checklist line is ticked with his words.",
       "A released server version that production offers on the beta channel.",
     ],
     open: [
