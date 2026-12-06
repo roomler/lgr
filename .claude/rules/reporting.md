@@ -146,3 +146,13 @@ So a form carries everything inline: a remote image, font or stylesheet never lo
   counts; the sheets through the markdown parser; the letterhead). ⚠ A stalled render can no
   longer be made with a server that never answers, so `pdf-render-deadline.test.ts` awaits a
   promise the page never settles.
+
+## The letterhead prints at twice its size (2026-12-06)
+
+- ⚠ **The letterhead box, the upload resize target and the upload byte cap move together.**
+  `LOGO_BOX_MM` is what prints. `LOGO_MAX_WIDTH` x `LOGO_MAX_HEIGHT`
+  (`ui-shared/src/composables/useImageResize.ts`, 1200 x 400) covers it at about 300 dpi.
+  `MAX_LOGO_BYTES` (`services/src/biz/org-logo.service.ts`, 2 MB) is above the largest PNG that
+  resize can produce, so a resized upload is never refused for its size. Change one, change the
+  others: `unit/org-logo.test.ts` holds the three together, and `unit/pdf-logo-size.test.ts`
+  measures the logo on every form as Chrome prints it.

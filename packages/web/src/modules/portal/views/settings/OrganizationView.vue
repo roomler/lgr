@@ -98,7 +98,7 @@
                 show-size
                 @update:model-value="onLogoPicked"
               />
-              <div class="text-caption text-medium-emphasis">{{ $t('settings.logoHint') }}</div>
+              <div class="text-caption text-medium-emphasis">{{ $t('settings.logoHint', { size: logoResizeBox }) }}</div>
               <v-btn
                 v-if="logoUrl"
                 class="mt-2"
@@ -387,7 +387,7 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { can } from 'config/access'
-import { resizeImage, ImageResizeError } from 'ui-shared/composables/useImageResize'
+import { resizeImage, ImageResizeError, LOGO_MAX_WIDTH, LOGO_MAX_HEIGHT } from 'ui-shared/composables/useImageResize'
 import {
   isValidActivityCode, MAX_ACTIVITY_CODE_LENGTH, MAX_PLACE_OF_ISSUE_LENGTH, MAX_REPRESENTATIVE_LENGTH,
 } from 'config/party-identity'
@@ -417,6 +417,8 @@ const rules = {
 const logoFile = ref<File | File[] | null>(null)
 const logoUrl = ref<string>('')
 const logoBusy = ref(false)
+/** What the hint says an upload is resized to: the resize's own numbers, so the text cannot fall behind them. */
+const logoResizeBox = `${LOGO_MAX_WIDTH}x${LOGO_MAX_HEIGHT}`
 // The store's `user` is null until /auth/me runs, which does not happen on a plain page load —
 // so fall back to the JWT, which is always there. (The server enforces admin on POST/DELETE.)
 // FR-27: what the org's PUT and its logo ask (`org-settings.edit`).

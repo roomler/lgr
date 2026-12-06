@@ -11,8 +11,14 @@ import { Org, OrgLogo } from 'db/models'
  * cannot be stored and later served back from the GET endpoint.
  */
 
-/** Comfortably above a downscaled 600x200 PNG (~20-60 KB), far below the 16 MB document limit. */
-export const MAX_LOGO_BYTES = 512_000
+/**
+ * Above the largest PNG the browser's resize can produce (`LOGO_MAX_WIDTH` x `LOGO_MAX_HEIGHT` in
+ * `ui-shared/src/composables/useImageResize.ts`, 1200x400): even stored uncompressed, an RGBA image of that size is
+ * 400 x (1 + 4 x 1200) = 1 920 400 bytes plus its chunk headers, so no resized upload is ever refused for its size.
+ * A real logo is far smaller (a flat one ~50-200 KB). Far below the 16 MB document limit. Raised from 512 KB on
+ * 2026-12-06, when the resize target doubled with the printed letterhead box.
+ */
+export const MAX_LOGO_BYTES = 2_000_000
 export const MAX_LOGO_DIMENSION = 4000
 
 export type LogoMime = 'image/png' | 'image/jpeg' | 'image/webp'

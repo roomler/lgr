@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'bun:test'
+import { randomBytes } from 'node:crypto'
+import { deflateSync } from 'node:zlib'
 import {
   MAX_LOGO_BYTES,
   MAX_LOGO_DIMENSION,
@@ -8,6 +10,8 @@ import {
   sniffImageType,
   validateLogo,
 } from 'services/biz/org-logo.service'
+import { LOGO_MAX_HEIGHT, LOGO_MAX_WIDTH } from 'ui-shared/composables/useImageResize'
+import { LOGO_BOX_MM } from 'reporting/pdf/logo'
 
 // ── Minimal, header-only fixtures. The service never decodes pixels, so a valid header
 // is exactly what it reads — and building them here keeps binary blobs out of the repo.
@@ -109,6 +113,49 @@ describe('org logo — validation', () => {
 
   it('refuses absurd dimensions even when the file is small', () => {
     expect(() => validateLogo(png(MAX_LOGO_DIMENSION + 1, 10))).toThrow(/px on a side/)
+  })
+})
+
+/**
+ * A PNG as large as an image of this size can be: random pixels (nothing to compress), deflated with no compression at
+ * all, in IDAT chunks of 8 KiB (libpng's default, the smallest a common encoder writes). Only the header is valid: the
+ * service never reads past it, and the byte count is the point.
+ */
+function largestPng(width: number, height: number): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const head = Buffer.alloc(8)
+    head.writeUInt32BE(data.length, 0)
+    head.write(type, 4, 'latin1')
+    return Buffer.concat([head, data, Buffer.alloc(4)]) // the CRC is not read
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 6 // RGBA
+  const scanlines = randomBytes(height * (1 + 4 * width)) // a filter byte, then 4 bytes a pixel, on every row
+  const zlib = deflateSync(scanlines, { level: 0 })
+  const idat: Buffer[] = []
+  for (let at = 0; at < zlib.length; at += 8192) idat.push(chunk('IDAT', zlib.subarray(at, at + 8192)))
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    ...idat,
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+describe('org logo — the printed box, the upload resize and the byte cap move together', () => {
+  it('the resize keeps enough pixels for the printed letterhead box: at least 10 a millimetre (254 dpi) each way', () => {
+    expect(LOGO_MAX_WIDTH / LOGO_BOX_MM.width).toBeGreaterThanOrEqual(10)
+    expect(LOGO_MAX_HEIGHT / LOGO_BOX_MM.height).toBeGreaterThanOrEqual(10)
+  })
+
+  it('the server takes the largest PNG that resize can produce', () => {
+    const largest = largestPng(LOGO_MAX_WIDTH, LOGO_MAX_HEIGHT)
+    // Stored raw: every row's bytes plus the headers, which only ever add.
+    expect(largest.length).toBeGreaterThan(LOGO_MAX_HEIGHT * (1 + 4 * LOGO_MAX_WIDTH))
+    expect(validateLogo(largest, 'image/png')).toEqual({ mime: 'image/png', width: LOGO_MAX_WIDTH, height: LOGO_MAX_HEIGHT })
   })
 })
 
