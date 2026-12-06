@@ -30,6 +30,7 @@ mod mongod;
 mod night_restart;
 mod node_key;
 mod node_token;
+mod oplog_retention;
 mod pacing;
 mod pgp;
 mod pointer;
@@ -533,9 +534,18 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                         );
                         return Err(backoff::EXIT_CONFIG);
                     }
-                    let spec = mongod::spec(&plan).map_err(config_error)?;
+                    let mut spec = mongod::spec(&plan).map_err(config_error)?;
+                    // FR-20.15: every start keeps thirty days of writes, whatever the disk says: a crash
+                    // or `restart mongod` comes back from this spec (oplog_retention.rs says why).
+                    spec.args.extend(oplog_retention::start_args());
                     held.extend(spec.log.clone());
                     sup.add(spec);
+                    // The administrator's one client, for the two routines that ask mongod as such.
+                    let admin = std::sync::Arc::new(mongod::Admin::new(plan.clone()));
+                    // FR-20.15: held against what mongod says from its first answer on; given up while
+                    // the data's disk is short of room.
+                    let dbpath = plan.dbpath.clone();
+                    sup.add_service(tokio::spawn(oplog_retention::run(admin.clone(), move || preflight::disk_space(&dbpath))));
                     sup.pending("api", "waiting for the database");
                     let mut attempt = 0u32;
                     let uri = loop {
@@ -557,7 +567,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                     // and this start has run cleanly for as long as an update is watched.
                     sup.add_service(tokio::spawn(fcv::run(
                         sup.clone(),
-                        std::sync::Arc::new(mongod::Admin::new(plan)),
+                        admin,
                         install::Root::here(),
                         updates::running_version(&paths),
                         paths.data.join("state").join("compatibility.json"),

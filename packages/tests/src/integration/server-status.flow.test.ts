@@ -293,3 +293,41 @@ describe('the routes (P3-8b)', () => {
     expect((await call(`/org/${aId}/server/here`, adminToken)).json).toEqual({ server: false })
   }, 60_000)
 })
+
+describe('the oplog\'s thirty days (FR-20.15)', () => {
+  /** The status as `writeStatus` writes it, with the routine's object as the supervisor publishes it. */
+  async function withRetention(writtenAt: Date, licences: any[], oplogRetention: unknown) {
+    writeStatus(writtenAt, licences)
+    const file = join(root, 'state', 'status.json')
+    writeFileSync(file, JSON.stringify({ ...(await Bun.file(file).json()), oplogRetention }))
+  }
+
+  it('says whether the history keeps thirty days, and why not, beside the window that is measured', async () => {
+    const { aId, licences } = await twoOrgs()
+    const now = new Date()
+    const read = async () => ((await serverStatus(aId, now)) as any).supervisor
+    // A supervisor from before the routine, or one with no mongod of its own, says nothing of it.
+    writeStatus(now, licences)
+    expect((await read()).oplogRetention).toBeNull()
+    // Under the floor: not kept, and why, with the disk the rule read.
+    const low = { wantHours: 720, hours: 0, kept: false, reason: 'disk_low', freeBytes: 5 * 2 ** 30, totalBytes: 100 * 2 ** 30, floorBytes: 10 * 2 ** 30, resumeBytes: 20 * 2 ** 30, error: null, checkedAt: now.toISOString() }
+    await withRetention(now, licences, low)
+    expect((await read()).oplogRetention).toEqual(low)
+    // The window that is measured stays as the supervisor wrote it.
+    expect((await read()).oplogWindowSecs).toBeNull()
+    const kept = { ...low, hours: 720, kept: true, reason: null, freeBytes: 60 * 2 ** 30 }
+    await withRetention(now, licences, kept)
+    expect((await read()).oplogRetention).toEqual(kept)
+    // mongod did not answer: neither kept nor not, and the error.
+    await withRetention(now, licences, { ...low, hours: null, kept: null, reason: 'unreadable', error: 'no answer within 20 s' })
+    expect((await read()).oplogRetention).toMatchObject({ kept: null, reason: 'unreadable', error: 'no answer within 20 s' })
+    // A start mongod has not answered yet, and a change it did not take: the reason travels as the routine named it.
+    await withRetention(now, licences, { ...low, hours: null, kept: null, reason: 'checking', error: 'connection refused' })
+    expect((await read()).oplogRetention).toMatchObject({ kept: null, reason: 'checking', error: 'connection refused' })
+    await withRetention(now, licences, { ...kept, hours: 0, kept: false, reason: 'command_failed', error: 'not authorized' })
+    expect((await read()).oplogRetention).toMatchObject({ kept: false, reason: 'command_failed', error: 'not authorized' })
+    // Not an object: nothing.
+    await withRetention(now, licences, 'garbage')
+    expect((await read()).oplogRetention).toBeNull()
+  }, 60_000)
+})

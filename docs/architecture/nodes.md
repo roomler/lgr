@@ -290,6 +290,66 @@ and `…?ch=bulk` (`api/src/websocket/uplink.ts`, mounted on global only).
   that server, and the digest says how far lgrai.app's copy holds the org, the last backup on the
   server, and what waits for the internet, each line red past the threshold the Servers page uses.
 
+## The database's history: thirty days (FR-20.15)
+
+The copy on lgrai.app, its reconcile and a move read the master's oplog (FR-20.61), and a capture
+stopped longer than the oplog reaches loses its place and sends everything again. FR-20.15 asks that
+the oplog reach back at least thirty days. The supervisor holds that with mongod's own minimum
+retention, not with a size (`packages/server/src/oplog_retention.rs`):
+
+- **mongod keeps every entry younger than thirty days, whatever the oplog's size.** Every start
+  of mongod carries `--oplogMinRetentionHours 720`, whatever the disk says, and a routine reads what
+  mongod keeps now (`serverStatus().oplogTruncation`) as soon as mongod answers, then every 15
+  seconds, and sets it with `replSetResizeOplog` when the rule says otherwise. While it has never
+  read the free space, each look first reads it up to three times, five seconds apart. The oplog grows past its 2 GB cap while its entries are younger, and is cut
+  back to the cap once they are older. A database made before this comes under it at its next
+  start, with nothing resized by hand, and nothing measures a write rate or guesses a size.
+- **The disk is the bound.** That growth has no bound of its own. Below the larger of 10 GiB and a
+  tenth of the data's volume free, the routine gives the thirty days up, and mongod cuts the oplog
+  back to its 2 GB as it is next written. It takes them up again only once the larger of 20 GiB and a
+  fifth of the volume is free, so a disk at the edge does not flap. Nothing of it is remembered on
+  disk, where a restored disk could contradict it: a start begins with the minimum, and the rule
+  then reads the free space of the moment, and the space between the two lines as room.
+- **A free space that cannot be read** (a failed `statvfs` or `GetDiskFreeSpaceExW`) keeps the
+  thirty days only while a reading this run made at most 15 minutes earlier left room above the
+  floor. Past that, or with no such reading at all (a start, after three reads five seconds apart),
+  the routine gives them up and says the free space is not known. A give-up cuts the history at the next write, for good, so one failed
+  reading must not cause it; keeping them with no reading at all is the growth with no bound that
+  the floor is there to stop. The reading is held in memory only.
+- **Why every start carries the minimum.** mongod forgets a minimum set while it runs when it
+  restarts, and the supervisor restarts it (after a crash, or `lgr-server restart mongod`) from the
+  description it made at boot. Started without the minimum, its first writes would cut everything
+  past the 2 GB before the routine's next pass, while the status still said kept. Started with it, a
+  restart comes back keeping the thirty days: a give-up still due is applied again within one pass
+  (at most one pass of growth), and a restart with more than the floor free takes them up again.
+  What mongod says is the truth, not what was sent: every pass reads the value mongod has.
+- **It is said.** The supervisor's status carries `oplogRetention` (kept or not, and why: being
+  checked while mongod starts, the disk under its floor or not yet back past the margin, its free
+  space unknown, a change the database did not take, a database that did not answer), the master's
+  status page shows it on the line under the database history, and the health frame carries it as a
+  field of its own. The page shows it in red whenever something is wrong (not kept, a reason other
+  than being checked, an error), and while the window that is measured is shorter than thirty days
+  it says how far the history reaches so far, never "at least thirty days". lgrai.app stores none of
+  it: its alarm still reads the window that is measured, under seven days.
+
+**What it costs.** Thirty days of the master's writes, twice: the oplog's entries, and the
+pre-images of the captured collections (switched on for the capture with no expiry), which mongod
+keeps as long as their oplog entries. An update's oplog entry is its change; its pre-image is the
+whole document before it, so the pre-images are often the larger part. A cut gives no disk back: the
+files keep the size they reached and mongod reuses them. Giving up stops the growth; it frees
+nothing.
+
+**Why these lines.** A shop's ordinary day is in the order of ten megabytes of both (an estimate
+from its documents: an invoice of twenty lines, with its stock movement, stock levels, audit and
+journal rows, is about 0.1 MB), so thirty ordinary days are well under the 2 GB cap. What grows the
+history past it is the large day: an org moving onto the server writes its whole data once more,
+and a change to every product of a large catalogue about a hundred megabytes. The floor is what is
+left for everything else once the history stops growing: the data's own growth (10 GiB holds
+hundreds of a shop's days), a night's backup and an update being unpacked. The margin, another floor's worth,
+is larger than thirty days of a shop's writes, so a master that takes them up again does not fall
+back under the floor from its own history. A larger volume holds larger orgs, hence the shares.
+How a master is sized for it: [server-install.md](../guides/server-install.md#what-the-machine-needs-fr-2013).
+
 ## Desktop updates through the master (FR-20.56)
 
 A master keeps the desktop release for its tills, so they update with the internet down and the
@@ -386,6 +446,10 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
     Windows, so a read that overlaps the helper's save fails its rename over the file (measured: 2,570
     of 6,794 saves refused under `readFileSync`). Rust's std shares delete
     (`migration_hold.rs#reading_the_state_never_fails_the_helpers_save`).
+- **And the database's history** (FR-20.15): going back to a version from before the thirty days gives
+  them up. Its supervisor starts mongod without `--oplogMinRetentionHours` and runs no routine, so
+  the first writes cut the oplog back to its 2 GB, and everything older is gone (see
+  [the database's history](#the-databases-history-thirty-days-fr-2015)).
 - ⚠ **The service account may start the helper and nothing else** (its service DACL; the Linux unit is
   pulled in), and the helper reads nothing it acts on from the data directory, which that account may
   write (AC 59). Its view of the service's health comes over the supervisor's pipe, opened at

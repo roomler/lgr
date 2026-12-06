@@ -35,6 +35,34 @@ layer, or a live system's). Below the memory or disk floor
 it starts, and warns: a master that has run for months is not stopped at a reboot because its disk
 has 19 GB free.
 
+**Thirty days of history (FR-20.15).** The database keeps at least the last thirty days of its
+history (what the copy on lgrai.app and a move read), however much that is: the first 2 GB as
+before, and past them whatever thirty days of writes take. Size the data's disk for:
+
+- the orgs' data;
+- thirty days of their writes, twice over: the history itself, and each document as it was before a
+  change, kept as long as the history. An ordinary shop day is in the order of ten megabytes; the
+  day an org moves onto the server writes its whole data once more, and a change to every product
+  of a large catalogue about a hundred megabytes;
+- and the floor below, which stays free.
+
+Below **the larger of 10 GiB and a tenth of the disk** free, the server stops keeping the thirty days:
+the history is cut back to its newest 2 GiB as it is next written, and Settings → This server says so,
+on the line under "Database history". It keeps them again once **the larger of 20 GiB and a fifth of
+the disk** is free (a GiB is 1024³ bytes: 10 GiB is about 10.7 GB). A cut gives no space back to the disk (the database reuses it): to keep the thirty
+days, free space or give the data a larger disk. Nothing is resized by hand.
+
+The database always starts keeping the thirty days, at every start of the service and at every
+restart of the database (after a crash, or `lgr-server restart mongod`): a restart of the database
+must not cut the history before the server has looked at the disk. The server looks as soon as the
+database answers, and again every 15 seconds. Under the floor it stops keeping them again at that
+first look; with more than the floor free, a restart keeps them from then on. If the server cannot
+read how much of the disk is free, it goes on keeping the thirty days for 15 minutes after its last
+reading that left room, then stops, and the status page says the free space is not known. A server
+that cannot read it from its start tries three times, five seconds apart, and then does not keep them. A server given a database of its own
+(`MONGODB_URI` in `config/api.env`) runs no `mongod`, and leaves that database's history to whoever
+runs it.
+
 ## Check what you downloaded
 
 - **Windows:** the MSI and `lgr-server.exe` inside it are signed by **G ROX LTD** (roomler's
@@ -287,6 +315,9 @@ The packages install a version beside the others and point the service at it (FR
   is never switched to again, and an older one never at all.
   - A restart someone asks for is not a crash (an administrator's, say). It only delays the
     confirmation, which needs 5 clean minutes of one process.
+  - Going back to a version from before the [thirty days of history](#what-the-machine-needs-fr-2013)
+    gives them up: that version starts the database without them, and its first writes cut the
+    history back to its first 2 GB.
 - **Two versions stay on disk:** the one that runs and the one before it.
 - `lgr-server update status`: what runs, what is known good, what failed and what is on disk.
 - **Before every switch a backup is taken** of every org on the server, where its backups go. No

@@ -297,7 +297,7 @@ impl OplogWindow {
 
 /// FR-20 P1-2: the two admin commands of the featureCompatibilityVersion routine (`fcv.rs`), asked
 /// as the administrator. Only ever reads the secrets (`secrets` writes them when they are missing);
-/// the client is made once and kept.
+/// the client is made once and kept. FR-20.15's oplog retention asks through the same one.
 pub struct Admin {
     plan: Plan,
     client: tokio::sync::OnceCell<mongodb::Client>,
@@ -338,6 +338,33 @@ impl crate::fcv::Database for Admin {
     async fn raise(&self, to: crate::fcv::Series) -> Result<()> {
         self.admin().await?.run_command(doc! { "setFeatureCompatibilityVersion": to.to_string(), "confirm": true }).await?;
         Ok(())
+    }
+}
+
+/// FR-20.15: the oplog's minimum retention (`oplog_retention.rs`), through the same client. main.rs
+/// hands both routines one `Admin`.
+impl crate::oplog_retention::Database for Admin {
+    /// ⚠ From `serverStatus`, where the value is the one in force: `getCmdLineOpts` names only the
+    /// start's flag, and a run-time change never shows there.
+    async fn hours(&self) -> Result<f64> {
+        let status = self.admin().await?.run_command(doc! { "serverStatus": 1, "wiredTiger": 0, "metrics": 0 }).await?;
+        crate::oplog_retention::hours_in(&status)
+    }
+
+    /// ⚠ The only place in LGR that sends `replSetResizeOplog`, and `oplog_retention::pass` is its only
+    /// caller outside the tests. Without `size`: the cap the oplog was made with stays.
+    async fn set_hours(&self, hours: f64) -> Result<()> {
+        self.admin().await?.run_command(doc! { "replSetResizeOplog": 1, "minRetentionHours": hours }).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl Admin {
+    /// The tests' way to the same client, for what the routines never send (writes, the oplog's
+    /// own collection).
+    pub async fn client(&self) -> Result<mongodb::Client> {
+        Ok(self.admin().await?.client().clone())
     }
 }
 

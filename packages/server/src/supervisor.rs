@@ -414,6 +414,8 @@ impl Supervisor {
             "uplink": self.uplink.lock().unwrap().clone(),
             // #785: the mirror pump's running totals for this process (pages built, acked, resent).
             "replicationPump": crate::replication::PAGES.json(),
+            // FR-20.15: whether the oplog keeps its thirty days, and why not (`oplog_retention.rs`).
+            "oplogRetention": crate::oplog_retention::status(),
             "desktopReleases": self.releases.lock().unwrap().clone(),
             "children": children,
             "licences": self.registrar.lock().unwrap().as_ref().map(|r| crate::licence::list(&r.data)),

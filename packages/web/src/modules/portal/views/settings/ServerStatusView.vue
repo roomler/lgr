@@ -43,6 +43,16 @@
                   </dd>
                 </template>
                 <dt>{{ $t('serverStatus.oplog') }}</dt><dd data-test="server-oplog">{{ s.supervisor?.oplogWindowSecs != null ? duration(s.supervisor.oplogWindowSecs) : $t('serverStatus.oplogNotFull') }}</dd>
+                <!-- FR-20.15: whether the history keeps its thirty days, and why not (none from a supervisor before it).
+                     Red whenever something is wrong, except while it is being checked after a start.
+                     ⚠ The database's own error is English: an element of its own (`lang="en"`), never in the sentence. -->
+                <template v-if="retention">
+                  <dt>{{ $t('serverStatus.oplogRetention') }}</dt>
+                  <dd :class="retention.alarm ? 'text-error' : undefined" data-test="server-oplog-retention">
+                    <span data-test="server-oplog-retention-text">{{ retention.text }}</span>
+                    <div v-if="retention.error" class="text-caption text-medium-emphasis" lang="en" data-test="server-oplog-retention-error">{{ retention.error }}</div>
+                  </dd>
+                </template>
                 <dt>{{ $t('serverStatus.update') }}</dt><dd :class="updateAlarmed(s.supervisor?.update) || s.supervisor?.update?.suptoWaiting ? 'text-error' : undefined">{{ updateText }}</dd>
                 <!-- FR-20 P1-2: a version the server refused to switch to, with or without an offer from lgrai.app. -->
                 <template v-if="refused">
@@ -259,6 +269,42 @@ const elsewhere = ref(false)
 
 const when = (v: string) => formatDateTime(v)
 const gb = (b: number) => (b / 2 ** 30).toFixed(1)
+/**
+ * FR-20.15: whether the history keeps its thirty days, and why not, as the supervisor last held it
+ * (`oplog_retention.rs`).
+ * - Red whenever something is wrong: not kept, a reason, or an error. `checking` (the database has
+ *   not answered since the start) is not.
+ * - ⚠ Never a reach the measured window contradicts. Kept, with less than thirty days measured, the
+ *   line says how far the history reaches so far, not "at least". Given up, it names no reach at
+ *   all: a quiet master's capped history can still reach back further.
+ * - A give-up that did not take (still kept, with the disk's reason and an error) says that the
+ *   history may still grow. The database's own words are only the detail below the line.
+ */
+const retention = computed(() => {
+  const r = s.value?.supervisor?.oplogRetention
+  if (!r) return null
+  if (r.reason === 'checking') return { text: t('serverStatus.oplogRetentionChecking'), alarm: false, error: null }
+  const error: string | null = r.error || null
+  if (r.kept == null) return { text: t('serverStatus.oplogRetentionUnreadable'), alarm: true, error }
+  const days = Math.round((r.wantHours ?? 720) / 24)
+  const reach: number | null = s.value?.supervisor?.oplogWindowSecs ?? null
+  const parts = [
+    !r.kept
+      ? t('serverStatus.oplogRetentionNotKept', { days })
+      : reach != null && reach < days * 86400
+        ? t('serverStatus.oplogRetentionReached', { days, reached: duration(reach) })
+        : t('serverStatus.oplogRetentionKept', { days }),
+  ]
+  const givingUpFailed = r.kept === true && error != null && (r.reason === 'disk_low' || r.reason === 'disk_unknown')
+  // Not only under the floor: once given up it stays so until the margin, with more than the floor free.
+  if (r.reason === 'disk_low' && r.freeBytes != null && r.floorBytes != null) {
+    parts.push(t('serverStatus.oplogRetentionDiskLow', { free: gb(r.freeBytes), floor: gb(r.floorBytes), resume: gb(r.resumeBytes ?? 2 * r.floorBytes), days }))
+  }
+  if (r.reason === 'disk_unknown') parts.push(r.kept && !givingUpFailed ? t('serverStatus.oplogRetentionDiskUnknownKept', { days }) : t('serverStatus.oplogRetentionDiskUnknown'))
+  if (givingUpFailed) parts.push(t('serverStatus.oplogRetentionGiveUpFailed'))
+  if (r.reason === 'command_failed') parts.push(t('serverStatus.oplogRetentionCommandFailed'))
+  return { text: parts.join(' · '), alarm: r.kept !== true || r.reason != null || error != null, error }
+})
 
 const diskText = computed(() => {
   const d = s.value?.supervisor?.disk

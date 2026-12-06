@@ -191,6 +191,10 @@ everything at once let `mongod` go first, under the API's last writes.
   behind a migration lock, alive and serving nothing. A version whose API never answers is now
   never confirmed: it reaches the 20-minute deadline instead.
 
+- ⚠ A switch back to a version from before FR-20.15 gives up the oplog's thirty days: that version
+  starts mongod without `--oplogMinRetentionHours`, and its first writes cut the oplog back to its
+  2 GB (the oplog entry below).
+
 - The .deb's conffile `/etc/needrestart/conf.d/lgr-server.conf` tells needrestart never to restart
   lgr-server.
 
@@ -204,6 +208,57 @@ everything at once let `mongod` go first, under the API's last writes.
   27017, which another MongoDB may own), `--replSet rs0`, `--keyFile keys/mongo.keyfile`, cache
   0.5/1/2 GB by RAM (<8 / <16 / more GB), oplog 2 GB. The API is listed `pending` until the
   bootstrap returns its URI. `MONGODB_URI` in `config/api.env` means "my own database": no `mongod`.
+
+- **The oplog keeps thirty days (FR-20.15, `oplog_retention.rs`).** mongod's own minimum retention,
+  not a size: `--oplogMinRetentionHours 720` at EVERY start, whatever the disk says, and a routine
+  that holds the rule against what mongod keeps NOW (`serverStatus().oplogTruncation.oplogMinRetentionHours`,
+  absent while 0) with `replSetResizeOplog {minRetentionHours}` (no `size`: the 2 GB cap stays): its
+  first pass as soon as mongod answers, then every 15 s (5 s while mongod does not answer or did not
+  take a change). While the run has never read the free space, each pass first reads it up to three
+  times, 5 s apart (10 s more per pass, only on a disk whose free space cannot be read). Under max(10 GiB, 10 %) free on the data's volume it gives them up (0: the oplog is
+  cut back to its cap as it is next written); it takes them up again only at max(20 GiB, 20 %). It
+  asks through `mongod::Admin`, ONE `Arc` that main.rs shares with `fcv.rs`. The status carries
+  `oplogRetention` (`kept`, `reason`: `checking` | `disk_low` | `disk_unknown` | `command_failed` |
+  `unreadable`, the disk the rule read, `error`); the health frame carries it without `error`, and
+  lgrai.app keeps none of it (`sanitizeHealth` is an allow-list): its alarm under 7 days still reads
+  `oplogWindowSecs`.
+  - ⚠ mongod FORGETS a run-time minimum at a restart, and `getCmdLineOpts` names only the start's
+    flag: the live value is `serverStatus`'s, never what was sent or what the command line says.
+  - ⚠ Never make the start's flag depend on the disk. The supervisor respawns mongod (a crash,
+    `lgr-server restart mongod`) from the ONE spec made at boot: without the flag, the first writes
+    after a restart cut everything past the cap before the next pass, and the status still read
+    kept (review finding of #1068). With it, a restart comes back keeping: a give-up still due is
+    applied again within one pass, and a restart with more than the floor free takes the thirty days
+    up again (the live 720 reads as in force, and in force holds down to the floor). Never remember
+    the decision on disk: a restored disk would contradict it.
+  - ⚠ Free space that cannot be read keeps the minimum only while a reading THIS run made, at most
+    15 minutes old (`STANDS`), left room above the floor; otherwise it is given up (`disk_unknown`).
+    The reading lives in memory only, so a start whose disk cannot be read gives up at its first
+    answered pass, after `FIRST_TRIES` (3) reads `SOON` (5 s) apart (`read_disk`). A give-up cuts the
+    history at the next write, for good: one failed `statvfs` / `GetDiskFreeSpaceExW` must not do
+    it, at a start either, and keeping with no reading is unbounded growth. The run's wiring of the
+    reading into the rule is `step`, tested at exact times. `run` adds the pause it hands
+    `read_disk` (`SOON`), the clock it hands `step`, the one `Readings` it keeps across passes and
+    the sleep between passes, all pinned by a test on tokio's paused clock. ⚠ That is why the module
+    takes `Instant` from tokio, never from std: std's ignores a paused clock.
+  - ⚠ `checking` is a start mongod has not answered yet: neutral on the page, never "did not answer"
+    (`unreadable`, once it answered before). A give-up mongod refused or timed out stays `kept: true`
+    with its disk reason and `error` (the history may still grow; retried every 5 s); a raise it
+    refused with room is `command_failed`, the driver's words only in `error`. The page is red for
+    `kept !== true`, any other `reason`, or any `error`, and never says "at least" while the measured
+    `oplogWindowSecs` is under thirty days: it says how far the history reaches so far.
+  - ⚠ `disk_low` is not "under the floor": given up, it stays so until the margin, with
+    `freeBytes` over `floorBytes`. A text built on it must hold for both (the page names both lines).
+  - ⚠ Going back to a version from before FR-20.15 (the helper's switch back, `update undo`) gives
+    the thirty days up: its supervisor starts mongod without the flag and runs no routine, so the
+    first writes cut the oplog back to its 2 GB. The update helper's entry above says it too.
+  - ⚠ mongod cuts nothing a stable checkpoint has not covered (one a minute) and looks again only
+    when a write starts a new truncation marker: a test that must see a cut runs `--syncdelay 1` and
+    writes after the checkpoint.
+  - ⚠ The captured collections keep pre-images with no expiry (FR-20.61), and mongod keeps each as
+    long as its oplog entry: thirty days of oplog are thirty days of pre-images, often the larger
+    part (the whole document per update, against the oplog's delta).
+  - ⚠ A cut frees no disk: the files keep their size and are reused. Giving up stops the growth.
 
 - ⚠ The bootstrap is idempotent and crash-safe: the passwords go into `keys/mongo.env` BEFORE the
   users exist, then `replSetInitiate` + the admin user via the localhost exception, then the API's
@@ -737,6 +792,12 @@ Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
   connection's to say. `alarmsOfNodes` batches presence, homes and mirrors; the org's Servers
   list carries `alarms` (a lag only that org's) and `/admin/nodes` everyone's, with link and last
   backup (`useNodeAlarms` formats both, durations through `Intl`, ×4), and `supto_waiting` (P3-8c, below).
+  - `oplogRetention` (FR-20.15, the `mongod` entry above) rides beside `oplogWindowSecs`: in the
+    status (`status.json`, the control socket) and in the health frame, whether the oplog keeps
+    thirty days and why not (`kept`, `reason`, `hours`, `freeBytes`, `floorBytes`). lgrai.app keeps
+    none of it and raises nothing from it. ⚠ Under the minimum the oplog passes 90 % of its size
+    without cutting anything, so a master that writes that much in its first week (a large org
+    moving onto it) reads its age as its window and raises `oplog_short` until it is a week old.
 
 - **A SUPTO version travels only once declared (FR-20.50, P3-8c).** `packages/config/src/supto.json`
   holds this source's SUPTO version and the versions declared to НАП (a JSON file so the build host
