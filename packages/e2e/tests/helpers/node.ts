@@ -75,6 +75,12 @@ export const node = {
    * sockets; a lane makes the same cut on its real line, or leaves this unset and the cut's journey skips.
    */
   cutFile: process.env.E2E_NODE_CUT_FILE || '',
+  /**
+   * The address of `E2E_HOMED_ORG_SLUG` on the cloud (`https://<label>.<apex>`, no port), as a person
+   * away from the shop opens it: the cloud carries it through the server's tunnel, which only a real
+   * supervisor holds. Unset on the stand-in stack.
+   */
+  addressUrl: process.env.E2E_NODE_ADDRESS_URL || '',
 }
 
 /** Why a spec of this project skips: nothing to run against. */
@@ -141,11 +147,12 @@ export async function fillSignIn(page: Page, email: string, password: string) {
 /**
  * "Sign in with LGR" on the server's own sign-in page (FR-20.39), to the cloud's consent page: the
  * server sends the browser to the cloud, which has the person sign in there first and then comes back
- * to the page that asks them. Ends on that page, as the person meets it.
+ * to the page that asks them. Ends on that page, as the person meets it. `from` is where the person
+ * opens the server: its LAN front, or the org's address through the tunnel.
  */
-export async function serverToCloudConsent(page: Page, org: OrgAdmin) {
+export async function serverToCloudConsent(page: Page, org: OrgAdmin, from = node.masterUrl) {
   const cloudOrigin = new URL(node.cloudUrl).origin
-  await page.goto(`${node.masterUrl}/auth/login`, { waitUntil: 'domcontentloaded' })
+  await page.goto(`${from}/auth/login`, { waitUntil: 'domcontentloaded' })
   const button = page.locator('[data-test="sign-in-with-lgr"]')
   await expect(button, 'a linked server offers Sign in with LGR').toHaveText('Sign in with LGR', { timeout: 15_000 })
   await button.click()
