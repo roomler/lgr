@@ -349,6 +349,11 @@ impl World for Live {
     }
     fn gate(&self) -> std::result::Result<(), String> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("the supervisor could not be asked ({e})"))?;
+        // #1069: the gate alone, which needs no network. A supervisor that does not answer it (one
+        // from before it) is asked for its whole update context, a node token included, as before.
+        if let Some(gate) = ask_gate(&rt) {
+            return gate;
+        }
         match ask_context(&rt) {
             Some(c) if c.open => Ok(()),
             other => Err(other.map(|c| c.reason).unwrap_or_default()),
@@ -409,8 +414,8 @@ fn prune(root: &Root, state: &UpdateState) {
 
 /// FR-20.20's order: a backup first, then migrations (the new version's start), then the health
 /// check (the watch). The OLD version's API takes it, of the data the new one is about to migrate.
-/// ⚠ No backup, no switch: a version is switched to at a later chance, and downloaded again if the
-/// helper's next run has removed it meanwhile (`prune`).
+/// ⚠ No backup, no switch: the version is tried again at a later chance, and downloaded again for
+/// it, because the helper's next run removes every version the state does not keep (`prune`).
 fn backup_now(rt: &tokio::runtime::Runtime) -> Result<()> {
     let answer = rt
         .block_on(async { tokio::time::timeout(Duration::from_secs(2 * 3600 + 60), crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::BackupNow)).await })
@@ -462,6 +467,26 @@ fn ask_context(rt: &tokio::runtime::Runtime) -> Option<UpdateContext> {
         open: s["gate"]["open"].as_bool() == Some(true),
         reason: s["gate"]["reason"].as_str().unwrap_or_default().to_string(),
     })
+}
+
+/// The supervisor's update gate alone (`update-gate`, #1069): it fetches no node token, so it needs
+/// no network. `None` when the supervisor gives no answer to it, as one from before it does not.
+fn ask_gate(rt: &tokio::runtime::Runtime) -> Option<std::result::Result<(), String>> {
+    let answer = rt
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::UpdateGate)).await })
+        .ok()?
+        .ok()?;
+    gate_from(&answer)
+}
+
+/// An `update-gate` answer: open, or closed and why. `None` for a refusal, which is what a
+/// supervisor from before the request answers ("not a request"): the caller then asks the old way.
+fn gate_from(answer: &crate::ipc::Response) -> Option<std::result::Result<(), String>> {
+    if !answer.ok {
+        return None;
+    }
+    let gate = &answer.status.as_ref()?["gate"];
+    Some(if gate["open"].as_bool() == Some(true) { Ok(()) } else { Err(gate["reason"].as_str().unwrap_or_default().to_string()) })
 }
 
 /// What lgrai.app offers this machine (`GET /api/node/v1/server-release`).
@@ -561,7 +586,8 @@ fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
         return Ok(false);
     }
     *tried = Some(offer.version.clone());
-    // Installed and verified already (a window closed between its download and its switch)?
+    // Installed and verified already? Only when this run's `prune` could not remove it: a version
+    // that was not switched to is removed at the helper's next run, and downloaded again for it.
     if install::verify_home(&root.version_dir(&offer.version)).is_err() {
         let staging = root.staging();
         install::remove_tree(&staging)?;
@@ -621,12 +647,17 @@ fn current_is_whole(root: &Root, state: &UpdateState) -> bool {
 enum Switch {
     /// Made: the version is in flight, and watched next.
     Made,
-    /// Not made now, and nothing was changed: the version waits for a later chance.
+    /// Not made now, and nothing was changed. The version stays on disk only until the helper next
+    /// runs (`prune`), and a later chance downloads it again.
     NotNow,
     /// Not made: another install changed the update state while the backup was taken. What it left,
     /// its own switch most often, is watched next.
     Overtaken,
 }
+
+/// How long the automatic update waits for the update lock after its backup (#1069). Only `update
+/// apply` holds the lock through a backup of its own, and that is not waited for.
+const AFTER_THE_BACKUP: Duration = if cfg!(test) { Duration::from_secs(1) } else { Duration::from_secs(300) };
 
 /// A switch decided under the update lock, before the backup that is taken with the lock let go:
 /// the state it was decided on, and the plan made on that state.
@@ -683,8 +714,18 @@ fn after_the_backup(root: &Root, version: &str, decided: &Decided) -> Result<Aft
 /// 3. **The switch, under the lock again, only on the same decision** ([`after_the_backup`]): the
 ///    same state on disk, the same plan, the version still whole, and the gate open once more.
 ///    Then the state, the stop, the pointers and the restart.
-///    - Another install changed the state meanwhile: nothing is switched here ([`Switch::Overtaken`]).
-///      That install's own switch, if it made one, is the only one, and the helper watches it next.
+///    - Another install changed the state meanwhile: nothing is switched here ([`Switch::Overtaken`]),
+///      whether or not the backup completed. That install's own switch, if it made one, is the only
+///      one, and the helper watches it next. ⚠ `update apply`'s restart ends this backup as well:
+///      read as no more than a failed backup, its switch would run with nothing watching it, since
+///      its own start of the helper finds this run of it still going.
+///    - No backup, and the state as decided: an error (#952), and the version is tried again at a
+///      later chance.
+///    - Another install still holds the lock five minutes after the backup: only `update apply`
+///      holds it through a backup of its own. It is not waited for ([`Switch::NotNow`]): its switch
+///      starts the helper again, and that run watches it.
+///    - The gate is the supervisor's alone (`update-gate`): a network that fails after a two-hour
+///      backup closes nothing.
 fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Switch> {
     let decided = {
         let _lock = Lock::take(root, Duration::from_secs(300))?;
@@ -699,26 +740,31 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
         }
         // The gate again: a till may have opened during the download.
         if let Err(reason) = world.gate() {
-            tracing::info!(version, %reason, "installed, and switched to at the next chance");
+            tracing::info!(version, %reason, "installed, and not switched to now: a later chance downloads it again");
             return Ok(Switch::NotNow);
         }
         Decided { state, plan }
     };
-    // With the lock let go (#1069). No backup: #952, an error, so the last attempt says so, and the
-    // version is switched to at a later chance.
-    world.backup().context("not switched to: no backup was taken first")?;
-    let _lock = Lock::take(root, Duration::from_secs(300))?;
-    match after_the_backup(root, version, &decided)? {
-        AfterBackup::Holds => {}
-        AfterBackup::Overtaken => {
-            tracing::info!(version, "another install changed the update state while the backup was taken: not switched to, and what it left is watched");
-            return Ok(Switch::Overtaken);
-        }
-        AfterBackup::Lapsed(why) => anyhow::bail!("not switched to: {why}"),
+    // With the lock let go (#1069).
+    let backed_up = world.backup();
+    let Some(_lock) = Lock::take_within(root, AFTER_THE_BACKUP)? else {
+        tracing::info!(version, "another install has held the update lock since the backup: not switched to now, and its own switch is watched once it is made");
+        return Ok(Switch::NotNow);
+    };
+    // Overtaken first, whatever the backup came to.
+    let after = after_the_backup(root, version, &decided)?;
+    if after == AfterBackup::Overtaken {
+        tracing::info!(version, "another install changed the update state while the backup was taken: not switched to, and what it left is watched");
+        return Ok(Switch::Overtaken);
+    }
+    // No backup: #952, an error, so the last attempt says so.
+    backed_up.context("not switched to: no backup was taken first")?;
+    if let AfterBackup::Lapsed(why) = after {
+        anyhow::bail!("not switched to: {why}");
     }
     // The gate once more: a till may have opened during the backup.
     if let Err(reason) = world.gate() {
-        tracing::info!(version, %reason, "backed up, and switched to at the next chance");
+        tracing::info!(version, %reason, "backed up, and not switched to now: a later chance downloads it again");
         return Ok(Switch::NotNow);
     }
     let Decided { state, plan } = decided;
@@ -736,12 +782,20 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
 /// #952: what the supervisor's status reads (`update/last-attempt.json`). A failure is recorded
 /// whatever it was about (one before the offer was read names no version); a look that found
 /// nothing to try writes nothing, so the last real attempt stays said.
-fn record_attempt<T>(root: &Root, tried: Option<&str>, result: &Result<T>) {
+///
+/// ⚠ A record another install wrote while this attempt ran (`before` is the one it started with)
+/// is kept (#1069): a package refused during the backup (`judged`) ends its install in 0, and the
+/// status is the only place that says why. This attempt's outcome is the next attempt's to say.
+fn record_attempt<T>(root: &Root, tried: Option<&str>, result: &Result<T>, before: Option<&install::LastAttempt>) {
     let attempt = match (result, tried) {
         (Err(e), v) => install::LastAttempt::failed(v.unwrap_or_default(), &format!("{e:#}")),
         (Ok(_), Some(v)) => install::LastAttempt::ok(v),
         (Ok(_), None) => return,
     };
+    if install::LastAttempt::load(root).as_ref() != before {
+        tracing::info!(version = %attempt.version, "another install recorded its own attempt while this one ran: that record is kept");
+        return;
+    }
     if let Err(e) = attempt.save(root) {
         tracing::warn!(error = %format!("{e:#}"), "the update attempt could not be recorded: the supervisor's status says nothing of it");
     }
@@ -771,8 +825,9 @@ pub fn run(root: &Root) -> Result<()> {
                     // one another install made during its backup, is watched on the next turn of
                     // the loop.
                     let mut tried = None;
+                    let before = install::LastAttempt::load(root);
                     let result = try_update(root, &mut tried);
-                    record_attempt(root, tried.as_deref(), &result);
+                    record_attempt(root, tried.as_deref(), &result, before.as_ref());
                     match result {
                         Ok(true) => continue,
                         Ok(false) => return Ok(()),
@@ -1008,8 +1063,11 @@ fn on_disk_until(state: &UpdateState, version: &str) -> &'static str {
 }
 
 /// What `update install-bundle` does: the bundle installed, the plan judged, and what follows it
-/// (`package_steps`), all under the update lock. It waits for the lock ten minutes at most, which a
-/// decision or a switch never takes: no one holds the lock through a backup (#1069).
+/// (`package_steps`), all under the update lock. It waits for the lock ten minutes at most, which
+/// the automatic update's decision or switch never takes: it lets the lock go for its backup
+/// (#1069). `update apply` holds the lock through a backup of its own (`switch_by_hand`), which a
+/// package installed meanwhile waits for, and an older helper (0.1.15 and before) held it through
+/// the automatic update's backup too.
 fn install_package(root: &Root, bundle: &Path, data: &Path, start: bool, undoable: bool, world: &dyn World) -> Result<i32> {
     let _lock = Lock::take(root, Duration::from_secs(600))?;
     let installed = install::install_bundle(root, bundle)?;
@@ -2100,7 +2158,7 @@ mod tests {
             // for as long as the version is offered: it is not recorded as a refusal, which the
             // status would go on saying once the offer is gone.
             assert!(Lock::take(&root, Duration::ZERO).is_ok());
-            record_attempt(&root, Some("1.2.0"), &result);
+            record_attempt(&root, Some("1.2.0"), &result, None);
             let last = install::LastAttempt::load(&root).unwrap();
             assert_eq!(last.error.as_deref(), Some(why.as_str()));
             assert!(crate::updates::failure_for("1.2.0", Some(&last), None).is_some());
@@ -2143,6 +2201,27 @@ mod tests {
         assert!(why.starts_with("not switched to: no backup was taken first"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility", "gate", "backup"]);
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
+
+        // #1069: `update apply` during the backup. Its restart ends the backup too, and its switch,
+        // which changed the state, is the one watched next: overtaken, never a failed backup.
+        let (_dir, root) = start();
+        let applied = UpdateState { current: "1.0.1".into(), attempting: Some(Attempt { version: "1.0.1".into(), from: "1.0.0".into(), at: 1, by: "operator".into() }), ..runs("1.0.0") };
+        let (r, a) = (root.clone(), applied.clone());
+        let world = Recorded { backup: Err("the supervisor stopped".into()), during_backup: Box::new(move || a.save(&r).unwrap()), ..Recorded::on(&root).saying(Data::said("7.0")) };
+        assert_eq!(switch_to_offered(&root, "1.1.0", &world).unwrap(), Switch::Overtaken);
+        assert_eq!(world.asked(), ["data-compatibility", "gate", "backup", "state: 1.0.1 watched, back to 1.0.0"]);
+        assert_eq!(UpdateState::load(&root).unwrap(), applied);
+
+        // ... and one still in a backup of its own, holding the lock, is not waited for: not switched
+        // now, no error, and the state as it was. Its switch starts the helper again.
+        let (_dir, root) = start();
+        let holder: std::rc::Rc<std::cell::RefCell<Option<Lock>>> = Default::default();
+        let (r, h) = (root.clone(), holder.clone());
+        let world = Recorded { during_backup: Box::new(move || *h.borrow_mut() = Some(Lock::take(&r, Duration::ZERO).unwrap())), ..Recorded::on(&root).saying(Data::said("7.0")) };
+        assert_eq!(switch_to_offered(&root, "1.1.0", &world).unwrap(), Switch::NotNow);
+        assert_eq!(world.asked(), ["data-compatibility", "gate", "backup"]);
+        assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
+        assert!(holder.borrow().is_some(), "the lock was held until the end");
 
         // The version is no longer whole on disk once the backup is taken: an error, nothing is
         // switched, and the state is as it was.
@@ -2300,6 +2379,47 @@ mod tests {
             let a = UpdateState::load(&root).unwrap().attempting.expect("an attempt in flight");
             assert_eq!((a.version.as_str(), a.by.as_str()), (attempting, by), "{packaged}");
         }
+    }
+
+    /// #1069: the gate the helper asks right before a switch is the supervisor's alone, read strictly.
+    /// A refusal is what a supervisor from before the request answers, and the helper then asks the
+    /// old way (`update-context`) rather than read it as a closed gate.
+    #[test]
+    fn the_gate_alone_is_read_strictly_and_an_older_supervisor_is_asked_the_old_way() {
+        use crate::ipc::Response;
+        assert_eq!(gate_from(&Response::status(serde_json::json!({ "gate": { "open": true } }))), Some(Ok(())));
+        let closed = Response::status(serde_json::json!({ "gate": { "open": false, "reason": "1 POS session(s) open" } }));
+        assert_eq!(gate_from(&closed), Some(Err("1 POS session(s) open".to_string())));
+        // Anything but `open: true` is closed.
+        for status in [serde_json::json!({ "gate": { "open": "yes" } }), serde_json::json!({}), serde_json::json!({ "gate": null })] {
+            assert_eq!(gate_from(&Response::status(status.clone())), Some(Err(String::new())), "{status}");
+        }
+        assert_eq!(gate_from(&Response::error("not a request: unknown variant `update-gate`")), None);
+        assert_eq!(gate_from(&Response::ok()), None);
+    }
+
+    /// #1069: a record another install wrote while the automatic update ran (a package refused during
+    /// its backup, whose install ended in 0) is kept: the status is the only place that says why.
+    #[test]
+    fn a_record_another_install_wrote_during_the_attempt_is_kept() {
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        install::LastAttempt::failed("1.1.0", "global answered 503").save(&root).unwrap();
+        let before = install::LastAttempt::load(&root);
+        let refusal = install::LastAttempt::refused("1.2.0", "its database is mongod 9.0.1, and does not open this server's data");
+        refusal.save(&root).unwrap();
+        record_attempt(&root, Some("1.1.0"), &Ok::<_, anyhow::Error>(true), before.as_ref());
+        assert_eq!(install::LastAttempt::load(&root).as_ref(), Some(&refusal));
+        record_attempt(&root, Some("1.1.0"), &Err::<bool, _>(anyhow::anyhow!("not switched to: no backup was taken first")), before.as_ref());
+        assert_eq!(install::LastAttempt::load(&root).as_ref(), Some(&refusal));
+        // Nobody else wrote one: the attempt's own outcome is recorded, as always.
+        let before = install::LastAttempt::load(&root);
+        record_attempt(&root, Some("1.1.0"), &Ok::<_, anyhow::Error>(true), before.as_ref());
+        let last = install::LastAttempt::load(&root).unwrap();
+        assert_eq!((last.version.as_str(), last.error, last.refused), ("1.1.0", None, false));
+        // And with no record before it either.
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        record_attempt(&root, Some("1.1.0"), &Err::<bool, _>(anyhow::anyhow!("global answered 503")), None);
+        assert_eq!(install::LastAttempt::load(&root).unwrap().error.as_deref(), Some("global answered 503"));
     }
 
     /// FR-20 P1-2: `update apply` once its bundle is installed. ⚠ A refused version is an error, and

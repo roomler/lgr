@@ -574,7 +574,10 @@ Updates that come by themselves (plan step P1-8c, `updates.rs`, `helper.rs`, `si
 - **An attempt that failed says so** (#952). The helper writes its last attempt to
   `update/last-attempt.json` (whole: a temporary file, flushed, renamed; `install::LastAttempt`):
   `version` (empty when it failed before it read the offer), `at` (Unix seconds) and `error` (none
-  when it switched, or installed the version for the next chance). A refused download, a bundle that
+  when it switched, or did not switch now and nothing went wrong: a closed gate, or another install
+  that switched first). ⚠ A record another install wrote while the attempt ran (a package refused
+  during the helper's backup) is kept, and the attempt's own outcome is the next one's to say
+  (#1069). A refused download, a bundle that
   does not verify (size, sha256, a signature, its SUPTO version) and no backup before the switch are
   all errors there. While the last attempt failed for the version offered, and the supervisor has not
   woken the helper again since, the state is `failing` with `error`, `failedAt`, `nextTryAt` (an hour
@@ -636,9 +639,14 @@ Updates that come by themselves (plan step P1-8c, `updates.rs`, `helper.rs`, `si
   (`pre-update-backup.service.ts`: rows only, its own claim and file name so it never takes or
   overwrites a night's, mailed to nobody), written where every backup goes (the PV, the local copy,
   the off-site destinations). The switch follows under the lock again, on the same decision only
-  (below, #1069). ⚠ No backup, no switch: the version is switched to at a later chance, downloaded
-  again if the helper's next run has removed it meanwhile. `update apply` does the same, unless
-  `--no-backup` (a server that is not running); `lgr-server backup now` is the same backup, by hand.
+  (below, #1069), and after the gate once more. That last gate is the supervisor's alone (IPC
+  `update-gate`): it fetches no node token, so a network that fails after a two-hour backup closes
+  nothing. A supervisor from before it is asked for its whole `update-context` instead.
+  ⚠ No backup, no switch: the version is tried again at a later chance, and downloaded again for it,
+  because the helper's next run removes every version the state does not keep (`prune`). The same
+  holds for a version not switched to because the gate closed. `update apply` takes the backup too,
+  unless `--no-backup` (a server that is not running); `lgr-server backup now` is the same backup,
+  by hand.
 
 ### The database's compatibility version (plan step P1-2)
 
@@ -721,6 +729,18 @@ applied (the automatic update, a package, `update apply`):
     `update apply` holds the lock from its install to its switch, its backup included: let go, it
     would let the helper's next run remove the version just installed. A package installed by hand
     while an operator's `update apply` runs waits for it.
+    - ⚠ This holds once the helper that runs carries it, and the helper that runs is the last
+      known good version's binary. A helper from before it (0.1.15 and older) holds the lock
+      through its backup, and a package installed during that backup waits and fails as above.
+    - An `update apply` during the automatic update's backup ends that backup too: its restart
+      stops the API that takes it. The automatic update reads the state again under the lock
+      whether or not its backup completed, and a changed state is overtaken, not a failed backup.
+      Read as a failed backup only, `update apply`'s switch would run with nothing watching it:
+      its own start of the helper finds the helper's run still going, and on Linux both merge into
+      that one oneshot start.
+    - One that still finds the lock held five minutes after its backup, by an `update apply` in a
+      backup of its own, does not wait for it: it is not switched now, and nothing is recorded as
+      failed. That switch starts the helper again, and that run watches it.
   - `update apply` exits non-zero with the reason.
   - A package (`update install-bundle`, which the MSI's action and the .deb's postinst run) prints
     the reason and does nothing more, with `--start` too, as after a refused downgrade.

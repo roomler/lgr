@@ -550,8 +550,8 @@ pub struct LastAttempt {
     pub version: String,
     /// Unix seconds.
     pub at: i64,
-    /// What went wrong, in words; none when the attempt switched, or installed the version for the
-    /// next chance to switch.
+    /// What went wrong, in words; none when the attempt switched, or did not switch now and nothing
+    /// went wrong (a closed gate, or another install that switched first).
     pub error: Option<String>,
     /// FR-20 P1-2: the version was refused before anything was switched, because its database would
     /// not open this server's data (`fcv.rs`), and `error` is why. The status says such a refusal
@@ -701,15 +701,21 @@ pub struct Lock(#[allow(dead_code)] std::fs::File);
 
 impl Lock {
     pub fn take(root: &Root, wait: std::time::Duration) -> Result<Lock> {
+        Self::take_within(root, wait)?.with_context(|| format!("another update is in progress ({} is held)", root.update().join("lock").display()))
+    }
+
+    /// [`Lock::take`], with `None` when another holder keeps the lock past `wait`: the caller then
+    /// says what that means in its own words.
+    pub fn take_within(root: &Root, wait: std::time::Duration) -> Result<Option<Lock>> {
         readable_dir(&root.update())?;
         let path = root.update().join("lock");
         let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| format!("opening {}", path.display()))?;
         let until = std::time::Instant::now() + wait;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Lock(file)),
+                Ok(()) => return Ok(Some(Lock(file))),
                 Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(250)),
-                Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!("another update is in progress ({} is held)", path.display()),
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
                 Err(std::fs::TryLockError::Error(e)) => return Err(e).with_context(|| format!("locking {}", path.display())),
             }
         }
