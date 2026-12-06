@@ -5005,6 +5005,7 @@
     "updateNotVersioned": "Обновява се с пакета си",
     "updateSuptoWaits": "{version} чака: версия {supto} на СУПТО още не е декларирана пред НАП",
     "updateRefused": "{version} беше отказана на {when}: сървърът остава на {running}.",
+    "updateWaitsRestart": "{version} е инсталирана и чака рестарт: дотогава сървърът работи с {running}.",
     "address": "LAN адрес",
     "addressWatched": "{address}, следи се дали друга машина го заема",
     "addressOff": "не се следи: {reason}",

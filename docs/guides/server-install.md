@@ -84,7 +84,10 @@ printed documents use (Cyrillic included). It creates the `lgr` user and `/var/l
 `lgr-server-update.service` (the update helper) under `/usr/lib/systemd/system/`. ⚠ It never
 starts, stops or restarts the service itself, on install or on upgrade (roomler's rule), so an
 upgrade never interrupts a till in the middle of a sale: the new version runs from the service's
-next start. Restart it when it suits the shop: `sudo systemctl restart lgr-server`.
+next start. Restart it when it suits the shop: `sudo systemctl restart lgr-server`. Until then
+`lgr-server status` says `update   <new> is installed and waits for a restart: this is <old>, …`,
+and the update helper watches the new version from that start, as it watches any update: if
+the new version does not run cleanly, the helper goes back to the one before by itself.
 
 `apt remove` stops the service and removes every version and **keeps the data**.
 

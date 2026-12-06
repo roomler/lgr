@@ -5005,6 +5005,7 @@
     "updateNotVersioned": "Updated with its package",
     "updateSuptoWaits": "{version} waits: SUPTO version {supto} is not declared to НАП yet",
     "updateRefused": "{version} was refused on {when}: the server stays on {running}.",
+    "updateWaitsRestart": "{version} is installed and waits for a restart: the server runs {running} until then.",
     "address": "LAN address",
     "addressWatched": "{address}, watched for another machine taking it",
     "addressOff": "not watched: {reason}",

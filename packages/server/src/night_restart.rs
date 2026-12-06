@@ -178,6 +178,8 @@ pub struct Facts<'a> {
     pub last_night: Option<&'a str>,
     /// The version the update helper watches (`attempting`), if any.
     pub watching: Option<&'a str>,
+    /// The version this service runs (its home's, `homeVersion`), when the supervisor knows it.
+    pub runs: Option<&'a str>,
     /// The update gate opened tonight: the helper's switch restarts the service anyway.
     pub update_installing: bool,
     /// `/proc/self/exe` was removed: there is nothing to re-execute.
@@ -201,8 +203,13 @@ pub fn decide(f: &Facts) -> Decision {
     if f.last_night == Some(tonight) {
         return wait("restarted for libraries tonight already: waits for the next night");
     }
+    // #1062: only the version that runs is watched. One a package installed while the service runs
+    // the version before is not, until the service's next start: that version restarts in place for
+    // its libraries as on any night (it is what starts again), and the new one goes on waiting.
     if let Some(v) = f.watching {
-        return Decision::Wait(format!("waits while the update helper watches the switch to {v}"));
+        if f.runs.is_none_or(|r| r == v) {
+            return Decision::Wait(format!("waits while the update helper watches the switch to {v}"));
+        }
     }
     if f.update_installing {
         return wait("waits: an update installs tonight, and its restart runs the new libraries");
@@ -395,14 +402,17 @@ mod linux {
                 _ => (None, None),
             };
             let watching = root.as_ref().and_then(|r| UpdateState::load(r).ok()).and_then(|s| s.attempting).map(|a| a.version);
+            let said = sup.status();
+            let runs = said["homeVersion"].as_str().map(str::to_string);
             let decision = decide(&Facts {
                 settings,
                 stale: &found.libraries,
                 tonight: tonight.as_deref(),
                 last_night: last.as_ref().map(|l| l.night.as_str()),
                 watching: watching.as_deref(),
+                runs: runs.as_deref(),
                 // #952: an update that fails every night (`failing`) never holds it.
-                update_installing: crate::updates::holds_night_restart(&sup.status()["update"]),
+                update_installing: crate::updates::holds_night_restart(&said["update"]),
                 binary_gone: binary_gone(),
                 pos_open,
                 fiscal_in_flight,
@@ -529,6 +539,7 @@ mod tests {
             tonight: Some("2026-10-29"),
             last_night: Some("2026-10-28"),
             watching: None,
+            runs: Some("0.1.4"),
             update_installing: false,
             binary_gone: false,
             pos_open: Some(0),
@@ -541,11 +552,19 @@ mod tests {
         let libs = vec!["/usr/lib/x86_64-linux-gnu/libssl.so.3".to_string()];
         assert_eq!(decide(&facts(&libs)), Decision::Restart);
         assert_eq!(decide(&facts(&[])), Decision::Nothing, "nothing replaced, nothing to do, whatever the hour");
+        // #1062: a package installed 0.1.5 and the service still runs 0.1.4. Nothing watches 0.1.5
+        // until the service's next start, and 0.1.4 restarts in place for its libraries meanwhile.
+        assert_eq!(decide(&Facts { watching: Some("0.1.5"), ..facts(&libs) }), Decision::Restart);
+        match decide(&Facts { watching: Some("0.1.5"), pos_open: Some(1), ..facts(&libs) }) {
+            Decision::Busy(w) => assert!(w.contains("1 POS session(s) open"), "{w:?}"),
+            other => panic!("{other:?}: a till keeps it out whatever waits for a restart"),
+        }
         let waits = [
             (Facts { settings: Settings { enabled: false, window: (22 * 60, 6 * 60) }, ..facts(&libs) }, "NIGHT_RESTART=off"),
             (Facts { tonight: None, ..facts(&libs) }, "maintenance window, 22:00-06:00"),
             (Facts { last_night: Some("2026-10-29"), ..facts(&libs) }, "tonight already"),
-            (Facts { watching: Some("0.1.5"), ..facts(&libs) }, "watches the switch to 0.1.5"),
+            (Facts { watching: Some("0.1.5"), runs: Some("0.1.5"), ..facts(&libs) }, "watches the switch to 0.1.5"),
+            (Facts { watching: Some("0.1.5"), runs: None, ..facts(&libs) }, "watches the switch to 0.1.5"),
             (Facts { update_installing: true, ..facts(&libs) }, "an update installs tonight"),
             (Facts { binary_gone: true, ..facts(&libs) }, "files were removed"),
         ];

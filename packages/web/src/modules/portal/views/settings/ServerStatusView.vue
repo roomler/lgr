@@ -52,6 +52,11 @@
                     <div v-if="refused.reason" class="text-caption text-medium-emphasis" lang="en" data-test="server-update-refused-reason">{{ refused.reason }}</div>
                   </dd>
                 </template>
+                <!-- #1062: installed by a package that restarted nothing: it runs, and is watched, from the next start. -->
+                <template v-if="s.supervisor?.waitsForRestart">
+                  <dt></dt>
+                  <dd class="text-warning" data-test="server-update-waits-restart">{{ $t('serverStatus.updateWaitsRestart', { version: s.supervisor.waitsForRestart, running: s.supervisor.homeVersion ?? s.supervisor.version ?? '—' }) }}</dd>
+                </template>
                 <!-- #356/#380: another machine at this server's LAN address; #373: the night restart open tills keep out. -->
                 <template v-if="s.supervisor?.addressCheck">
                   <dt>{{ $t('serverStatus.address') }}</dt><dd :class="s.supervisor.addressCheck.conflict?.current ? 'text-error' : undefined" data-test="server-address">{{ addressText }}</dd>

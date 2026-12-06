@@ -224,6 +224,21 @@ describe('a master\'s status page (P3-8b)', () => {
     }
   }, 60_000)
 
+  it('a version a package installed and the service has not started yet (#1062)', async () => {
+    const { aId, licences } = await twoOrgs()
+    const now = new Date()
+    const read = async () => ((await serverStatus(aId, now)) as any).supervisor
+    writeStatus(now, licences, { version: '1.0.0', homeVersion: '1.0.0', waitsForRestart: '1.0.2' })
+    expect(await read()).toMatchObject({ version: '1.0.0', homeVersion: '1.0.0', waitsForRestart: '1.0.2' })
+    // Restarted onto it, a supervisor from before #1062, and what is not a version at all.
+    for (const said of [{ homeVersion: '1.0.2', waitsForRestart: null }, {}, { waitsForRestart: '' }, { waitsForRestart: 102 }]) {
+      writeStatus(now, licences, said)
+      expect((await read()).waitsForRestart).toBeNull()
+    }
+    writeStatus(now, licences, {})
+    expect((await read()).homeVersion).toBeNull()
+  }, 60_000)
+
   it('says when the supervisor is not writing, and still shows the org', async () => {
     const { aId, licences } = await twoOrgs()
     const now = new Date()

@@ -77,11 +77,14 @@ impl Tuning {
 }
 
 /// The supervisor's own account of itself, over its channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Health {
     pub uptime_secs: u64,
     /// How long the API has served, by its own account; `None` while it does not answer.
     pub api_serving_secs: Option<u64>,
+    /// #1062: the version of the home that answers (`homeVersion`). `None` from a supervisor that
+    /// does not say, which is one from before it.
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +92,10 @@ pub enum Verdict {
     Wait,
     Confirmed,
     Failed(String),
+    /// #1062: the supervisor that answers runs another version (`runs`), the one before: a package
+    /// moved the pointer and restarted nothing. Neither a confirmation nor a failure: the version
+    /// watched runs from the service's next start, and is watched then.
+    AwaitsRestart { runs: String },
 }
 
 /// A duration as a person reads it: whole minutes, or seconds (a tuned watch is shorter than one).
@@ -104,6 +111,8 @@ fn span(secs: u64) -> String {
 /// itself, once a second.
 #[derive(Debug)]
 pub struct Watch {
+    /// The version watched: only a supervisor that runs it confirms it (#1062).
+    expected: String,
     last_pid: Option<u32>,
     /// The OS's own count of the service's automatic restarts, when it keeps one (Linux).
     last_auto: Option<u32>,
@@ -111,11 +120,20 @@ pub struct Watch {
     crash_seen: bool,
     restarts: Vec<u64>,
     down_since: Option<u64>,
+    /// Since when a supervisor that runs another version has answered (#1062).
+    elsewhere_since: Option<u64>,
 }
 
+/// How long a supervisor of another version may go on answering before the watch says the version
+/// watched waits for a restart (#1062). A switch's own restart leaves the old process answering for
+/// a moment at most: on Linux it is `--no-block`, and systemd marks the unit deactivating as it
+/// starts the job; on Windows it waits for the stop. A package that restarted nothing leaves it
+/// answering for as long as nobody restarts the service.
+const ANOTHER_VERSION_SECS: u64 = 30;
+
 impl Watch {
-    pub fn new() -> Self {
-        Self { last_pid: None, last_auto: None, crash_seen: false, restarts: Vec::new(), down_since: Some(0) }
+    pub fn new(expected: &str) -> Self {
+        Self { expected: expected.to_string(), last_pid: None, last_auto: None, crash_seen: false, restarts: Vec::new(), down_since: Some(0), elsewhere_since: None }
     }
 
     /// `now`: seconds since the watch began.
@@ -166,6 +184,18 @@ impl Watch {
         if observed.running {
             self.down_since = None;
             if let Some(h) = health {
+                // #1062: only a supervisor that runs the version watched says anything about it. The
+                // one before, still running after a package moved the pointer and restarted nothing,
+                // has hours of clean uptime that are not this version's: neither a confirmation nor
+                // a failure, and the deadline does not run against it.
+                if h.version.as_deref() != Some(self.expected.as_str()) {
+                    let since = *self.elsewhere_since.get_or_insert(now);
+                    if now.saturating_sub(since) >= ANOTHER_VERSION_SECS {
+                        return Verdict::AwaitsRestart { runs: h.version.unwrap_or_else(|| "a version that does not say which".into()) };
+                    }
+                    return Verdict::Wait;
+                }
+                self.elsewhere_since = None;
                 if h.uptime_secs >= t.clean_secs && h.api_serving_secs.is_some_and(|s| s >= t.clean_secs) {
                     return Verdict::Confirmed;
                 }
@@ -180,12 +210,6 @@ impl Watch {
             return Verdict::Failed(format!("it did not run cleanly for {} within {}", span(t.clean_secs), span(t.deadline_secs)));
         }
         Verdict::Wait
-    }
-}
-
-impl Default for Watch {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -213,16 +237,16 @@ fn health(rt: &tokio::runtime::Runtime, endpoint: &str) -> Option<Health> {
 fn health_from(s: &serde_json::Value) -> Option<Health> {
     let api = &s["api"];
     let serving = (api["ok"] == true).then(|| api["uptimeSecs"].as_u64()).flatten();
-    Some(Health { uptime_secs: s["uptimeSecs"].as_u64()?, api_serving_secs: serving })
+    Some(Health { uptime_secs: s["uptimeSecs"].as_u64()?, api_serving_secs: serving, version: s["homeVersion"].as_str().map(str::to_string) })
 }
 
-fn watch(t: &Tuning) -> Verdict {
+fn watch(t: &Tuning, expected: &str) -> Verdict {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => return Verdict::Failed(format!("no runtime to watch with: {e}")),
     };
     let started = Instant::now();
-    let mut w = Watch::new();
+    let mut w = Watch::new(expected);
     loop {
         if STOP.load(Ordering::SeqCst) {
             return Verdict::Wait;
@@ -654,7 +678,7 @@ pub fn run(root: &Root) -> Result<()> {
             }
         };
         tracing::info!(version = %attempt.version, from = %attempt.from, by = %attempt.by, "watching an update");
-        let verdict = watch(&t);
+        let verdict = watch(&t, &attempt.version);
         let _lock = Lock::take(root, Duration::from_secs(300))?;
         let state = UpdateState::load(root)?;
         if state.attempting.as_ref() != Some(&attempt) {
@@ -664,6 +688,12 @@ pub fn run(root: &Root) -> Result<()> {
         match verdict {
             Verdict::Wait => {
                 tracing::info!(version = %attempt.version, "stopped while watching: the next start resumes it");
+                return Ok(());
+            }
+            // #1062: installed by a package that restarted nothing. The state stays as it is: the
+            // service's next start runs it and starts this helper (Wants=), which watches it then.
+            Verdict::AwaitsRestart { runs } => {
+                tracing::info!(version = %attempt.version, %runs, "installed, and the server still runs the version before: it is watched from the service's next start");
                 return Ok(());
             }
             Verdict::Confirmed => {
@@ -679,9 +709,10 @@ pub fn run(root: &Root) -> Result<()> {
                 let next = go_back(root, &state, &attempt, &reason, &Live)?;
                 drop(_lock);
                 // Confirmed running again, or said loudly: there is nothing further to go back to.
-                match watch(&Tuning { clean_secs: t.clean_secs.min(120), ..t }) {
+                match watch(&Tuning { clean_secs: t.clean_secs.min(120), ..t }, &next.current) {
                     Verdict::Confirmed => tracing::info!(version = %next.current, "switched back: the previous version runs"),
                     Verdict::Failed(r) => tracing::error!(version = %next.current, reason = %r, "switched back, and the previous version does not run either"),
+                    Verdict::AwaitsRestart { runs } => tracing::error!(version = %next.current, %runs, "switched back, and the service still runs another version"),
                     Verdict::Wait => {}
                 }
                 let _lock = Lock::take(root, Duration::from_secs(300))?;
@@ -1116,6 +1147,8 @@ mod tests {
     use pointer::Observed;
 
     const T: Tuning = Tuning { clean_secs: 300, deadline_secs: 1200, down_secs: 180, crash_limit: 3, crash_window_secs: 600 };
+    /// The version a test watches, and the one its supervisor runs unless the test says otherwise.
+    const V: &str = "1.1.0";
 
     /// Running, from an OS that says nothing about why a process ended (a systemd older than 235):
     /// every new process counts.
@@ -1136,23 +1169,55 @@ mod tests {
     /// Windows: STOP_PENDING, STOPPED with no error, START_PENDING: no crash.
     const WIN_BETWEEN: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: Some(false) };
     fn healthy(secs: u64) -> Option<Health> {
-        Some(Health { uptime_secs: secs, api_serving_secs: Some(secs) })
+        Some(Health { uptime_secs: secs, api_serving_secs: Some(secs), version: Some(V.into()) })
+    }
+
+    /// #1062: a package that moved the pointer and restarted nothing. The supervisor that answers is
+    /// still the version before, with days of clean uptime, and that is no run of the version
+    /// watched. It is neither a confirmation nor a failure, however long it lasts. Past a switch's
+    /// own restart (a moment on Linux, where it is `--no-block`) the watch says the version waits for
+    /// one. A supervisor that does not say its version is one from before #1062: never the one watched.
+    #[test]
+    fn the_version_before_still_answering_neither_confirms_nor_fails_the_one_watched() {
+        let before = |now: u64, version: Option<&str>| Some(Health { uptime_secs: 86_400 + now, api_serving_secs: Some(86_000 + now), version: version.map(str::to_string) });
+        for version in [Some("1.0.0"), None] {
+            let mut w = Watch::new(V);
+            for now in [0, 1, 10, 29] {
+                assert_eq!(w.step(now, up_linux(10, 0), before(now, version), &T), Verdict::Wait, "{version:?} at {now}");
+            }
+            let runs = version.unwrap_or("a version that does not say which").to_string();
+            assert_eq!(w.step(30, up_linux(10, 0), before(30, version), &T), Verdict::AwaitsRestart { runs });
+        }
+        // Never the deadline's failure while it answers, whatever the tuning.
+        let short = Tuning { clean_secs: 10, deadline_secs: 20, ..T };
+        let mut w = Watch::new(V);
+        for now in [0, 19, 20, 25] {
+            assert_eq!(w.step(now, up_linux(10, 0), before(now, Some("1.0.0")), &short), Verdict::Wait, "at {now}");
+        }
+        // A switch's restart: the old process answers for a moment, then the service is stopped and
+        // started on the version watched, which is watched as any is, five clean minutes of its own.
+        let mut w = Watch::new(V);
+        assert_eq!(w.step(0, up_linux(10, 0), before(0, Some("1.0.0")), &T), Verdict::Wait);
+        assert_eq!(w.step(3, DOWN, None, &T), Verdict::Wait);
+        assert_eq!(w.step(8, up_linux(11, 0), healthy(2), &T), Verdict::Wait);
+        assert_eq!(w.step(200, up_linux(11, 0), healthy(194), &T), Verdict::Wait);
+        assert_eq!(w.step(310, up_linux(11, 0), healthy(304), &T), Verdict::Confirmed);
     }
 
     #[test]
     fn five_clean_minutes_by_the_supervisors_own_account_confirm_it() {
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         assert_eq!(w.step(0, up(10), healthy(1), &T), Verdict::Wait);
         assert_eq!(w.step(200, up(10), healthy(200), &T), Verdict::Wait);
         // The supervisor up for 5 minutes and the API only just restarted: not clean yet.
-        assert_eq!(w.step(310, up(10), Some(Health { uptime_secs: 310, api_serving_secs: Some(20) }), &T), Verdict::Wait);
-        assert_eq!(w.step(320, up(10), Some(Health { uptime_secs: 320, api_serving_secs: None }), &T), Verdict::Wait);
+        assert_eq!(w.step(310, up(10), Some(Health { uptime_secs: 310, api_serving_secs: Some(20), version: Some(V.into()) }), &T), Verdict::Wait);
+        assert_eq!(w.step(320, up(10), Some(Health { uptime_secs: 320, api_serving_secs: None, version: Some(V.into()) }), &T), Verdict::Wait);
         assert_eq!(w.step(600, up(10), healthy(600), &T), Verdict::Confirmed);
     }
 
     #[test]
     fn three_restarts_in_ten_minutes_is_a_crash_loop() {
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         let mut pid = 100;
         assert_eq!(w.step(0, up(pid), None, &T), Verdict::Wait);
         for at in [60, 120] {
@@ -1165,7 +1230,7 @@ mod tests {
 
     #[test]
     fn restarts_spread_wider_than_the_window_are_not_a_loop() {
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         assert_eq!(w.step(0, up(1), None, &T), Verdict::Wait);
         assert_eq!(w.step(100, up(2), None, &T), Verdict::Wait);
         assert_eq!(w.step(500, up(3), None, &T), Verdict::Wait);
@@ -1174,7 +1239,7 @@ mod tests {
 
     #[test]
     fn the_old_process_seen_stopping_after_the_switch_is_not_a_crash() {
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         // A systemd too old to count, right after `restart --no-block`: the old PID still there, not running.
         assert_eq!(w.step(0, Observed { running: false, pid: Some(41), auto_restarts: None, crashed: None }, None, &T), Verdict::Wait);
         assert_eq!(w.step(2, up(42), None, &T), Verdict::Wait);
@@ -1187,7 +1252,7 @@ mod tests {
     /// taken back and never switched to again on that machine.
     #[test]
     fn an_orderly_restart_is_not_a_crash_on_linux() {
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         // The old process seen first, before the switch's restart has run (`--no-block`).
         assert_eq!(w.step(0, up_linux(100, 0), None, &T), Verdict::Wait);
         // The switch, then needrestart three times: new processes, and systemd's count unmoved.
@@ -1201,7 +1266,7 @@ mod tests {
 
     #[test]
     fn systemd_s_own_restarts_are_the_crash_loop_on_linux() {
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         assert_eq!(w.step(0, up_linux(100, 0), None, &T), Verdict::Wait);
         // The process dies and systemd starts it again: `NRestarts` moves, between two looks too.
         assert_eq!(w.step(60, Observed { running: false, pid: None, auto_restarts: Some(1), crashed: None }, None, &T), Verdict::Wait);
@@ -1212,7 +1277,7 @@ mod tests {
 
     #[test]
     fn an_explicit_start_resets_systemd_s_count_and_counts_nothing() {
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         assert_eq!(w.step(0, up_linux(100, 2), None, &T), Verdict::Wait, "two from before the watch are not this switch's");
         assert_eq!(w.step(10, up_linux(101, 0), None, &T), Verdict::Wait, "a manual restart resets it");
         assert_eq!(w.step(20, up_linux(102, 1), None, &T), Verdict::Wait);
@@ -1221,7 +1286,7 @@ mod tests {
 
     #[test]
     fn on_windows_a_new_process_with_no_crash_seen_is_not_a_crash() {
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         assert_eq!(w.step(0, up_win(1), None, &T), Verdict::Wait);
         // An administrator's Restart-Service, three times: over within a look, or with only its
         // stop or its start seen in between. Never STOPPED with an error.
@@ -1237,7 +1302,7 @@ mod tests {
     #[test]
     fn on_windows_a_kill_is_seen_stopped_with_an_error_and_counts() {
         // A kill: STOPPED with the SCM's 1067, for the 5, 30, then 60 s its recovery waits.
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         assert_eq!(w.step(0, up_win(1), None, &T), Verdict::Wait);
         for (at, wait, pid) in [(10, 5, 2), (50, 30, 3)] {
             for s in 0..wait {
@@ -1252,7 +1317,7 @@ mod tests {
 
     #[test]
     fn a_crash_seen_before_the_first_process_is_not_held_against_the_next() {
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         // The helper starts while the service is still stopped with an error (before the switch).
         assert_eq!(w.step(0, WIN_CRASHED, None, &T), Verdict::Wait);
         assert_eq!(w.step(2, up_win(10), None, &T), Verdict::Wait);
@@ -1275,14 +1340,14 @@ mod tests {
 
     #[test]
     fn a_service_that_stays_down_goes_back() {
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         // Exit 7 on Linux: systemd does not restart it, so nothing ever runs.
         assert_eq!(w.step(0, DOWN, None, &T), Verdict::Wait);
         assert_eq!(w.step(100, DOWN, None, &T), Verdict::Wait);
         assert!(matches!(w.step(180, DOWN, None, &T), Verdict::Failed(r) if r.contains("not been running")));
 
         // Down for a while, then up: the clock restarts.
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         assert_eq!(w.step(170, DOWN, None, &T), Verdict::Wait);
         assert_eq!(w.step(171, up(5), None, &T), Verdict::Wait);
         assert_eq!(w.step(300, DOWN, None, &T), Verdict::Wait);
@@ -1291,14 +1356,14 @@ mod tests {
     #[test]
     fn running_without_ever_being_clean_goes_back_at_the_deadline() {
         // The supervisor stays up and the API crashes over and over: the PID never changes.
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         for at in (0..1200).step_by(30) {
-            assert_eq!(w.step(at, up(7), Some(Health { uptime_secs: at, api_serving_secs: Some(3) }), &T), Verdict::Wait, "at {at}");
+            assert_eq!(w.step(at, up(7), Some(Health { uptime_secs: at, api_serving_secs: Some(3), version: Some(V.into()) }), &T), Verdict::Wait, "at {at}");
         }
-        assert!(matches!(w.step(1200, up(7), Some(Health { uptime_secs: 1200, api_serving_secs: None }), &T), Verdict::Failed(r) if r == "it did not run cleanly for 5 minutes within 20 minutes"));
+        assert!(matches!(w.step(1200, up(7), Some(Health { uptime_secs: 1200, api_serving_secs: None, version: Some(V.into()) }), &T), Verdict::Failed(r) if r == "it did not run cleanly for 5 minutes within 20 minutes"));
         // A tuned watch says seconds, never "0 minutes".
         let short = Tuning { clean_secs: 30, deadline_secs: 180, ..T };
-        assert!(matches!(Watch::new().step(180, up(7), None, &short), Verdict::Failed(r) if r == "it did not run cleanly for 30 seconds within 3 minutes"));
+        assert!(matches!(Watch::new(V).step(180, up(7), None, &short), Verdict::Failed(r) if r == "it did not run cleanly for 30 seconds within 3 minutes"));
     }
 
     #[test]
@@ -1326,6 +1391,7 @@ mod tests {
             while let Some((_, answer)) = rx.recv().await {
                 let _ = answer.send(crate::ipc::Response::status(serde_json::json!({
                     "uptimeSecs": 400,
+                    "homeVersion": "1.1.0",
                     "children": [{ "name": "mongod", "state": "running", "sinceSecs": 400 }, { "name": "api", "state": "running", "sinceSecs": 395 }],
                     "api": { "ok": true, "uptimeSecs": 390 },
                 })));
@@ -1339,7 +1405,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert_eq!(got, Some(Health { uptime_secs: 400, api_serving_secs: Some(390) }));
+        assert_eq!(got, Some(Health { uptime_secs: 400, api_serving_secs: Some(390), version: Some("1.1.0".into()) }));
     }
 
     /// The first 0.1.4 rollback lane: the API's process ran, its control socket never answered (it
@@ -1351,15 +1417,15 @@ mod tests {
             "children": [{ "name": "api", "state": "running", "sinceSecs": 395 }],
             "api": { "error": "connecting to /var/lib/lgr/run/api.sock: Connection refused" },
         });
-        assert_eq!(health_from(&alive_only), Some(Health { uptime_secs: 400, api_serving_secs: None }));
+        assert_eq!(health_from(&alive_only), Some(Health { uptime_secs: 400, api_serving_secs: None, version: None }));
         let stopping = serde_json::json!({ "uptimeSecs": 400, "api": { "ok": false, "stopping": true, "uptimeSecs": 380 } });
-        assert_eq!(health_from(&stopping), Some(Health { uptime_secs: 400, api_serving_secs: None }));
+        assert_eq!(health_from(&stopping), Some(Health { uptime_secs: 400, api_serving_secs: None, version: None }));
         let serving = serde_json::json!({ "uptimeSecs": 400, "api": { "ok": true, "uptimeSecs": 380 } });
-        assert_eq!(health_from(&serving), Some(Health { uptime_secs: 400, api_serving_secs: Some(380) }));
+        assert_eq!(health_from(&serving), Some(Health { uptime_secs: 400, api_serving_secs: Some(380), version: None }));
         // And a watch never confirms the first, however long its process runs.
-        let mut w = Watch::new();
+        let mut w = Watch::new(V);
         for at in (0..1200).step_by(60) {
-            assert_eq!(w.step(at, up(7), health_from(&serde_json::json!({ "uptimeSecs": at, "api": { "error": "refused" } })), &T), Verdict::Wait, "at {at}");
+            assert_eq!(w.step(at, up(7), health_from(&serde_json::json!({ "uptimeSecs": at, "homeVersion": V, "api": { "error": "refused" } })), &T), Verdict::Wait, "at {at}");
         }
         assert!(matches!(w.step(1200, up(7), None, &T), Verdict::Failed(r) if r.contains("did not run cleanly")));
     }

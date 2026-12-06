@@ -367,6 +367,32 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
   in 10 minutes, on 3 minutes down, or with nothing clean by 20 minutes. It runs after every switch
   (the MSI starts it; the Linux unit pulls it in at every start) and at boot, and `reconcile` makes the
   pointers agree with the state after a crash.
+- **Only the version watched confirms itself** (#1062). The supervisor's status carries
+  `homeVersion`, the version its home's `HOME.json` says it is. That is never `version`, the
+  binary's: a bundle is one binary, and its home says which version it is. The watch counts the
+  clean minutes only of a supervisor whose `homeVersion` is the attempt's.
+  - A package on Linux moves `current` and restarts nothing, so the process that answers is the
+    version before, with hours of clean uptime that say nothing of the new one. That is neither a
+    confirmation nor a failure, and the 20 minutes do not run against it.
+  - Once such a process has answered for 30 s, the helper ends its run and leaves the attempt as
+    it is. 30 s is longer than a switch's own restart leaves the old process answering: on Linux
+    the restart is `--no-block` and the unit is deactivating at once; on Windows it waits for the
+    stop.
+  - The service's next start runs the new version and pulls the helper in, which watches it then
+    like any switch. Until then the supervisor wakes the helper at most once an hour for an offer,
+    and each wake ends the same way within 30 s.
+  - Meanwhile the status says so: `waitsForRestart` names the version the state points the service
+    at when it is not the one that runs, and `lgr-server status` prints
+    `update   1.0.2 is installed and waits for a restart: this is 1.0.0, …`.
+  - The night restart for replaced libraries does not wait for that start (`night_restart.rs`
+    `decide`): it holds only while the helper watches the version that runs. The version before
+    restarts in place for its libraries as on any night, and the new one goes on waiting for the
+    service's next start.
+  - Windows never gets there: the MSI stops the service before its action and starts it after, and
+    `update apply` restarts it, so what answers after either is the new version.
+  - ⚠ A helper from before #1062 (0.1.15 and older) still confirms on uptime alone. A .deb of the
+    first version with this change, installed without a restart, is watched by that older helper,
+    and can still be confirmed by the process before it.
 - **What the version gone back to meets** (#980, `migration_hold.rs`, `migrations/start.ts`). The
   supervisor reads the helper's state when it builds the API's environment, and tells the API
   (`LGR_MIGRATIONS_CONTRACT`, `LGR_MIGRATIONS_FAILED_VERSIONS`, `LGR_SERVER_VERSION`):
@@ -529,15 +555,15 @@ data is behind, what the update state says at that moment:
 - The update state is read and never written: only the helper writes it, as root or SYSTEM.
 - The 5 clean minutes are the helper's own measure, asked again of the start that would raise: the
   supervisor up that long and the API serving that long. A version the helper watched from its
-  first start has them already. Two kinds of version are named by the state as known good before
-  they have run, and for them these minutes are what stands between their first start and a raise:
+  first start has them already. One kind of version is named by the state as known good before it
+  has run, and for it these minutes are what stands between its first start and a raise:
   - A first install is written as known good at once, so one put over older data (a reinstall, an
     update state that was lost) has only these before its data is raised.
-  - A package upgraded on Linux marks the attempt and moves `current` without a restart. The
-    process that still runs is the old version's. The helper's watch asks how long the supervisor
-    has been up and the API serving, never which version answers, so it can confirm the attempt
-    from that process, and the new version then starts unwatched and already known good. The
-    confirmation itself is tracked in #1062.
+  - A package upgraded on Linux was the second kind until #1062. It marks the attempt and moves
+    `current` without a restart, and the watch confirmed the attempt from the old version's
+    process. The watch now counts only a supervisor that runs the version watched (above), so
+    that version is watched from the start that runs it. A helper from before that change
+    still confirms the old way, and there these minutes are the only guard again.
 - The first update that carries the routine is applied and watched by a helper that does not have
   it. The new supervisor starts as the version under watch, so it reads the database and writes
   nothing, and once it is confirmed there is nothing to raise: both versions carry the same mongod.

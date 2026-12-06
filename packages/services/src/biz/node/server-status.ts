@@ -134,12 +134,17 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
   const updateRefused = r && typeof r === 'object' && typeof r.version === 'string' && r.version
     ? { version: r.version as string, at: r.at ?? null, reason: r.reason ?? null }
     : null
+  // #1062: a version installed by a package that restarted nothing. It runs, and the update helper
+  // watches it, from the service's next start. Absent from a supervisor before #1062.
+  const waitsForRestart = typeof sup?.waitsForRestart === 'string' && sup.waitsForRestart ? sup.waitsForRestart as string : null
   // Where desktops reach it, as the supervisor publishes it (FR-20.30): what pairing codes name.
   const lanUrl = currentLan().url ?? null
   return {
     supervisor: sup
       ? {
           version: sup.version ?? null,
+          // #1062: the version its home says it is, which the update helper confirms an update by.
+          homeVersion: typeof sup.homeVersion === 'string' ? sup.homeVersion : null,
           uptimeSecs: sup.uptimeSecs ?? null,
           writtenAt,
           fresh: !!writtenAt && now.getTime() - writtenAt.getTime() < STALE_MS,
@@ -156,6 +161,7 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
           oplogWindowSecs: sup.oplogWindowSecs ?? null,
           database,
           updateRefused,
+          waitsForRestart,
           linkLevel: sup.registration?.linkLevel ?? null,
         }
       : null,
