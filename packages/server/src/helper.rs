@@ -1534,7 +1534,7 @@ mod tests {
         assert!(!restart_lost(&attempt("package"), &mut false, &world).unwrap());
         assert!(world.asked().is_empty(), "{:?}", world.asked());
         // A closed gate: no backup and no restart now, and the next open one makes it.
-        let world = Recorded { gate: Err("1 POS session(s) open".into()), ..Recorded::on(&root) };
+        let world = Recorded { gate: vec![Err("1 POS session(s) open".into())], ..Recorded::on(&root) };
         let mut tried = false;
         assert!(!restart_lost(&attempt("helper"), &mut tried, &world).unwrap());
         assert_eq!(world.asked(), ["gate"]);
