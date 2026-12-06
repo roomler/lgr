@@ -122,21 +122,25 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
 /**
  * Taken from the renderers at f846390d, before FR-25a (the same under any time zone: every date is at 10:00 UTC).
  *
- * The eight forms were re-taken on 2026-12-06, when the letterhead doubled (`LOGO_CSS`, `reporting/pdf/logo.ts`).
- * That rule is the only difference: with the old `max-height: 17mm; max-width: 45mm` put back, every form hashes
- * to its f846390d value again. Those values were, in this order: ec49551d…, 92549c5a…, 99d74a3a…, c9f56734…,
- * 5f7d3ea7…, 9f57f059…, fe77da93…, 073f57cd…. The worksheets print no letterhead and keep theirs.
+ * The eight forms were re-taken twice on 2026-12-06, each time for the letterhead box (`LOGO_BOX_MM`,
+ * `reporting/pdf/logo.ts`), and each time that box was the only difference.
+ * - It doubled to 90 x 34 mm. With the old `max-height: 17mm; max-width: 45mm` put back, every form hashed to its
+ *   f846390d value again. Those were, in this order: ec49551d…, 92549c5a…, 99d74a3a…, c9f56734…, 5f7d3ea7…,
+ *   9f57f059…, fe77da93…, 073f57cd….
+ * - It then went to 75% of that, 67.5 x 25.5 mm. With 90 x 34 mm put back, every form hashed to its value from the
+ *   doubling again: 71bd26a7…, cb308c72…, 3582cb24…, f08d621b…, ba7f34c1…, d73d3dd2…, 1b8f0ac7…, 9bdee015….
+ * The worksheets print no letterhead and keep their hashes.
  */
 const BEFORE: Record<string, string> = {
-  'invoice: sales invoice, with its place (bg)': '71bd26a748b784cc6c4e53b1753bf73ce563e082dee0d43b96704028cea0d169',
-  'invoice: sales invoice, no place (en)': 'cb308c72c6ae141fe84dd629db0ec74746bed17b37fee8e13f9c888fc203968f',
-  'invoice: bill (bg)': '3582cb241fdeecc27f626a2e08f581ef1511f89e25baf72dcb736a4b4cc1ccdb',
-  'invoice: credit note (de)': 'f08d621b771f6fa463818922686d6bb15f47177c82367f4d39c122d5fd629701',
-  'invoice: draft proforma (mk)': 'ba7f34c11fe6690528f99d200f50ffb4590ee8bbe5e516a484d26b04118b6b3c',
-  'invoice: cash sale (bg)': 'd73d3dd2f934bb099879670c17b7cbd0d16c1013b1685016b30d8acc40467ed4',
-  'companion: certificate (bg)': '1b8f0ac780412cbd4e62172280c67e0491a481eb52c72d941cf31edb869cc68e',
+  'invoice: sales invoice, with its place (bg)': 'eef295cd5998c55acdb61a6c3e4340344c36041bbe603c39460930fa0585b82b',
+  'invoice: sales invoice, no place (en)': '962354ed5262571d52c3711393bf001809e2a0e92af242406b6f7dd7a4254990',
+  'invoice: bill (bg)': 'a960b73474e12f108aaa307af6ed790ac75e76c8bc9976d4f6868aa919489430',
+  'invoice: credit note (de)': '1e937d211f19498c345a51a618b272fb1bd919fe989181f34e92c3e3dd479303',
+  'invoice: draft proforma (mk)': '974803fe4faa0ed9379220caed0b4172a7f94a46679e8a0abbd4382ea5b01d73',
+  'invoice: cash sale (bg)': '1eb3bd35ded675d0d2319288c98b16aa4c736b9db925299ffc2ecc52f94f5473',
+  'companion: certificate (bg)': '878742d74a392eaba2e6f14d65e39c41a8495adc36dfbc4a235abf1ccace6166',
   'sheet: certificate (bg)': 'd51cf1b8fa0e7416406ee488150af298b7d8fea6d63b617e9476d04134bb7cdb',
-  'companion: handover protocol (en)': '9bdee0152d65c0eb326c7fc22d22f35622aacacbd3d5ed795cc91e9096c3a267',
+  'companion: handover protocol (en)': 'e4aa0b98809c1f10bcb645aa01b13f071ec0bfee27e0eecb90ef7bebd1139056',
   'sheet: handover protocol (en)': '699fb60609388606190d75f8b33ce85594f0565b5ae67bd4619288eaa4fe3b07',
 }
 

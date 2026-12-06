@@ -147,11 +147,14 @@ So a form carries everything inline: a remote image, font or stylesheet never lo
   longer be made with a server that never answers, so `pdf-render-deadline.test.ts` awaits a
   promise the page never settles.
 
-## The letterhead prints at twice its size (2026-12-06)
+## The letterhead box: 67.5 x 25.5 mm (2026-12-06)
+
+`LOGO_BOX_MM` in `pdf/logo.ts`, one rule for every printed form. It was 45 x 17 mm until 2026-12-06,
+doubled that day, then set to 75% of that.
 
 - ⚠ **The letterhead box, the upload resize target and the upload byte cap move together.**
   `LOGO_BOX_MM` is what prints. `LOGO_MAX_WIDTH` x `LOGO_MAX_HEIGHT`
-  (`ui-shared/src/composables/useImageResize.ts`, 1200 x 400) covers it at about 300 dpi.
+  (`ui-shared/src/composables/useImageResize.ts`, 1200 x 400) covers it at 300 dpi or more.
   `MAX_LOGO_BYTES` (`services/src/biz/org-logo.service.ts`, 2 MB) is above the largest PNG that
   resize can produce, so a resized upload is never refused for its size. Change one, change the
   others: `unit/org-logo.test.ts` holds the three together, and `unit/pdf-logo-size.test.ts`
@@ -161,3 +164,7 @@ So a form carries everything inline: a remote image, font or stylesheet never lo
   pins (FR-25a's byte-for-byte guard), so changing it changes those eight hashes. Re-take them in
   the same commit, but first put the old rule back and check that every old hash returns: that
   proves the rule was the only change.
+
+- A logo with an opaque white background prints a faint box on some printers: Chrome tags the
+  image sRGB, and its pure white comes out one step (254) below the paper's 255. Give a letterhead
+  a transparent background.

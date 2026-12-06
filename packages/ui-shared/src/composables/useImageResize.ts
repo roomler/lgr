@@ -7,10 +7,12 @@
  */
 
 /**
- * The letterhead box in the printed forms is 90mm x 34mm (`LOGO_BOX_MM` in `reporting/src/pdf/logo.ts`);
- * 1200x400 covers it at about 300 dpi on both sides. Doubled with the box on 2026-12-06: at 600x200 a new
- * logo would print at half that. The server's byte cap (`MAX_LOGO_BYTES`) is sized to the largest PNG this
- * resize can produce, so raising these means raising that too (`unit/org-logo.test.ts` holds the two together).
+ * The letterhead box in the printed forms is 67.5mm x 25.5mm (`LOGO_BOX_MM` in `reporting/src/pdf/logo.ts`);
+ * 1200x400 covers it at about 450 dpi across and 400 dpi down. These were doubled on 2026-12-06, when the box was
+ * 90 x 34 mm, because 600x200 would have printed a new logo at half the box's resolution. They were left as
+ * they are when the box went to 75% of that the same day: more pixels than the box needs only prints sharper.
+ * The server's byte cap (`MAX_LOGO_BYTES`) is sized to the largest PNG this resize can produce, so raising
+ * these means raising that too (`unit/org-logo.test.ts` holds the two together).
  */
 export const LOGO_MAX_WIDTH = 1200
 export const LOGO_MAX_HEIGHT = 400
