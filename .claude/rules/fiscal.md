@@ -815,9 +815,10 @@ invoice still due until the courier pays).
 - ⚠ **`bookingOf` (fenced import) answers `none` for a receipt.** As `register`, the import would dispatch
   its lines.
 
-- ⚠ 36h is from Eltrade's protocol v1.1.1 and the simulator; it has not run on a device. Neither has any
-  of the proof above: `isReceiptOpen`, the verdicts and `deviceTurn` were driven on the simulator and on
-  the Tremol driver over a fake transport.
+- ⚠ 36h ran on a fiscalized A3 on 2026-12-06, in the first receipts the till printed by #1025: three texts and
+  one name's second line, each answered on a clean status, read from the frame log and not from the paper.
+  The proof above has not run on a device: `isReceiptOpen`, the verdicts and `deviceTurn` were driven on the
+  simulator and on the Tremol driver over a fake transport.
 
 - ⚠ **`resetEventHandlers` removed nothing until FR-23** (Node reads the argument count, and the bus
   passed an explicit `undefined`), so a test file's listeners piled up between tests.

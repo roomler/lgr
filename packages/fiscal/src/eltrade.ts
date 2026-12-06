@@ -914,13 +914,13 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     // LGR's discount is "percent off"; the device's is a signed adjustment (negative = discount).
     if (discount) rest += `,${(-discount).toFixed(2)}`
     const sale = (text: string) => this.request(ELTRADE_CMD.SALE, text + rest, { prints: true, timeoutMs: TIMEOUT_MS.print })
-    // ⚠ A name's second line is the protocol's, and no unit has shown it. One that refuses it took nothing, and takes the first alone.
+    // ⚠ A name's second line is the protocol's, and a fiscalized A3 took one (2026-12-06). A unit that refuses it took nothing, and takes the first alone.
     await sale(line2 ? `${line1}\n${line2}` : line1).catch((e: unknown) => (line2 && this.refusedText(e, name) ? sale(line1) : Promise.reject(e)))
 
     const receipt = this.receipt ?? (this.receipt = { expected: 0, remaining: null, lastPaidCode: null })
     const amount = round2(Number(price.toFixed(2)) * quantity)
     receipt.expected = round2(receipt.expected + amount - (discount ? round2((amount * discount) / 100) : 0))
-    // How the article really sold, under it. ⚠ Never worth the receipt: the line is taken, and 36h has run on no unit either.
+    // How the article really sold, under it. ⚠ Never worth the receipt: the line is taken, and only one unit has shown it takes 36h.
     if (note) await this.printFiscalText(note).catch((e: unknown) => { if (!this.refusedText(e, note)) throw e })
   }
 
@@ -939,7 +939,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
    * 36h: a line of free text in the open fiscal receipt, framed in '#' like 2Ah's and cut after 46
    * characters (protocol v1.1.1, "36h (54) PRINTING A FREE FISCAL TEXT"). Refused, with the
    * not-allowed bit, when no fiscal receipt is open. ErpNet.FP's ISL drivers send comments the same
-   * way, and its Eltrade driver does not override it. ⚠ Not run on a physical device yet.
+   * way, and its Eltrade driver does not override it. A fiscalized A3 took it on 2026-12-06 (the guide, §8).
    */
   async printFiscalText(text: string): Promise<void> {
     await this.request(ELTRADE_CMD.PRINT_FISCAL_TEXT, sanitizeDeviceText(text).slice(0, FREE_TEXT_MAX), {
