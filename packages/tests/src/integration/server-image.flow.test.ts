@@ -39,7 +39,8 @@ const COMMIT = process.env.LGR_IMAGE_COMMIT ?? ''
  * refuses: so by default the print below is an unsandboxed one (PDF_CHROME_NO_SANDBOX, as in every
  * hosted job that prints). With LGR_IMAGE_CHROME_SANDBOX=1 the container runs without that
  * profile, as a pod whose manifest names none, and Chrome builds its sandbox as uid 1000 with no
- * capability: it does not start at all when it cannot, so a PDF then is a sandboxed print.
+ * capability: it does not start at all when it cannot, so a PDF then is a sandboxed print. The
+ * case on the PDF browser below holds both halves of that.
  */
 const SANDBOXED = process.env.LGR_IMAGE_CHROME_SANDBOX === '1'
 
@@ -78,16 +79,22 @@ async function runOnce(name: string, flags: string[], image: string, command: st
   }
 }
 
-/** The pod's security context and mounts (the Deployment's `lgr` container), as docker flags. */
-const AS_THE_POD = [
+/**
+ * The pod's security context and mounts (the Deployment's `lgr` container), as docker flags.
+ * `userns`: without Docker's seccomp and AppArmor profiles, as the pod runs. The cluster's kubelet
+ * gives a pod that names no seccomp profile none (its `seccompDefault` is false, read 2026-12-06),
+ * and its nodes' kernel puts no AppArmor restriction on a user namespace.
+ */
+const podFlags = (userns: boolean) => [
   '--network', 'host',
   '--user', '1000:1000', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-  ...(SANDBOXED ? ['--security-opt', 'seccomp=unconfined', '--security-opt', 'apparmor=unconfined'] : []),
+  ...(userns ? ['--security-opt', 'seccomp=unconfined', '--security-opt', 'apparmor=unconfined'] : []),
   // The pod's two emptyDirs.
   '--tmpfs', '/tmp:rw,exec,nosuid,size=1g,mode=1777',
   '--tmpfs', '/home/bun:rw,exec,nosuid,size=256m,mode=0777',
   '-v', `${UPLOADS}:/app/uploads`,
 ]
+const AS_THE_POD = podFlags(SANDBOXED)
 /** The init step's (`uploads-owner`): root, with only the two capabilities it has there. */
 const AS_THE_INIT_STEP = ['--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_READ_SEARCH', '--security-opt', 'no-new-privileges', '-v', `${UPLOADS}:/app/uploads`, '--entrypoint', '/bin/sh']
 const INIT_STEP = 'find /app/uploads \\( ! -uid 1000 -o ! -gid 1000 \\) -exec chown -h 1000:1000 {} +'
@@ -232,6 +239,29 @@ describe.skipIf(!SERVER && !OPS)('the images of a deploy, run as production runs
     const browsers = await inServer('find / -xdev \\( -name chrome -o -name chrome-headless-shell -o -name "chrome-linux*" \\) -not -path "/proc/*" 2>/dev/null | sort | tr "\\n" " "')
     expect(browsers.stdout.trim()).toBe(`/app/${IMAGE_BROWSER_DIR} /app/${IMAGE_BROWSER_DIR}/chrome-headless-shell`)
   }, 420_000)
+
+  it('its PDF browser builds its sandbox as the pod\'s user, and does not start where it cannot', async () => {
+    // The browser alone, with the server's own flag, printing one line. No `--no-sandbox`: the
+    // server passes none as uid 1000 (reporting's chromeArgs), and neither does the pod's config.
+    const print = ['-c', [
+      `/app/${IMAGE_BROWSER_DIR}/chrome-headless-shell --disable-dev-shm-usage --print-to-pdf=/tmp/p.pdf 'data:text/html,<p>sandboxed</p>' >/tmp/chrome.log 2>&1`,
+      'code=$?',
+      'if [ "$(head -c 5 /tmp/p.pdf 2>/dev/null)" = "%PDF-" ]; then echo printed; else echo "not printed, exit $code"; tail -n 3 /tmp/chrome.log; fi',
+      'if grep -q "No usable sandbox" /tmp/chrome.log; then echo "no usable sandbox"; fi',
+    ].join('; ')]
+    // Where no user namespace is given (Docker's own seccomp profile, as a pod under
+    // `RuntimeDefault` would have), it refuses: a print in this image is never silently unsandboxed.
+    const refused = await runOnce('chrome-refused', [...podFlags(false), '--entrypoint', '/bin/sh'], SERVER, print)
+    const said = lines(refused.stdout)
+    expect({ refused: !!said[0]?.startsWith('not printed'), why: said.includes('no usable sandbox') ? 'no usable sandbox' : refused.out.slice(-400) })
+      .toEqual({ refused: true, why: 'no usable sandbox' })
+    // Where one is (the pod's own context), it builds its sandbox and prints: the print the server
+    // made above was a sandboxed one. A runner that cannot give one proves only the refusal.
+    if (SANDBOXED) {
+      const sandboxed = await runOnce('chrome-sandboxed', [...podFlags(true), '--entrypoint', '/bin/sh'], SERVER, print)
+      expect(lines(sandboxed.stdout)).toEqual(['printed'])
+    }
+  }, 120_000)
 
   it('keeps what the pod\'s hooks and the recipes that stay in the server\'s pod need', async () => {
     // preStop sleeps, the document push unpacks a tar into the volume and counts, a deploy check greps the built SPA.
