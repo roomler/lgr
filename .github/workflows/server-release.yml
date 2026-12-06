@@ -650,7 +650,10 @@ jobs:
               apt-get update -qq
               # AppArmor first, as a desktop or a server has it: 4.0 on 24.04, 3.0 on 22.04 (#901).
               apt-get install -y -qq apparmor >/dev/null
-              apt-get install -y -qq /out/*.deb >/dev/null
+              # Without recommended packages: what the package DEPENDS on is all a minimal server, a
+              # preseeded install or a container is promised, so that is what must be enough. (The
+              # systemd lane below installs the usual way, with them.)
+              apt-get install -y -qq --no-install-recommends /out/*.deb >/dev/null
               # #901: the AppArmor profile of the PDF browser goes in where AppArmor 4 is, and the parser
               # reads it; nowhere else (an older AppArmor would fail on it at every boot). A container
               # loads no profile, so this proves the file, and the field lanes prove what it allows.
@@ -676,6 +679,23 @@ jobs:
               # the sandbox makes (the job below prints with it, on a real kernel).
               /opt/lgr-server/current/chrome/chrome-headless-shell --no-sandbox --disable-dev-shm-usage --print-to-pdf=/tmp/page.pdf about:blank
               test "$(head -c 4 /tmp/page.pdf)" = "%PDF"
+              # And it prints Cyrillic, in the faces the documents ask for (`reporting/pdf/house-style.ts`),
+              # from fonts this install has only because the package depends on them. Read back from the
+              # PDF itself: the text as it was given, and an embedded DejaVu Sans or Liberation Sans.
+              # Never the monospace DejaVu, which is all that fontconfig brings by itself on 24.04: with
+              # that alone an invoice prints, in a typewriter face.
+              printf "%s\n" "<!doctype html><meta charset=\"utf-8\"><body style=\"font-family: DejaVu Sans, Liberation Sans, Arial, sans-serif\">Фактура № 0000012345 Словом: сто двадесет и три евро</body>" > /tmp/cyr.html
+              /opt/lgr-server/current/chrome/chrome-headless-shell --no-sandbox --disable-dev-shm-usage --print-to-pdf=/tmp/cyr.pdf file:///tmp/cyr.html
+              fc-match "DejaVu Sans" || true
+              printed="$(pdftotext /tmp/cyr.pdf - | tr -s "[:space:]" " ")"
+              faces="$(pdffonts /tmp/cyr.pdf)"
+              echo "$faces"
+              if ! echo "$printed" | grep -q "Фактура № 0000012345 Словом: сто двадесет и три евро"; then
+                echo "the printed page does not read back as it was given: $printed"; exit 1
+              fi
+              if ! echo "$faces" | grep -Eq "(^|\+)(DejaVuSans|LiberationSans)(-[A-Za-z]+)? .* yes +(yes|no) +(yes|no) +[0-9]+ +[0-9]+ *$"; then
+                echo "the Cyrillic page was not printed with an embedded DejaVu Sans or Liberation Sans"; exit 1
+              fi
               id lgr
               test "$(stat -c "%U %a" /var/lib/lgr)" = "lgr 750"
               test "$(stat -c "%U %a" /opt/lgr-server/current/lgr-server)" = "root 755"
