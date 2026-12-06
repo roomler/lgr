@@ -290,6 +290,30 @@ The packages install a version beside the others and point the service at it (FR
 - `lgr-server update status`: what runs, what is known good, what failed and what is on disk.
 - **Before every switch a backup is taken** of every org on the server, where its backups go. No
   backup, no switch. `lgr-server backup now` takes the same one by hand.
+- **The database inside a version.** MongoDB keeps, in the data, the release that data is
+  compatible with. A newer MongoDB opens the data of the release before it, and the server raises
+  that version only once the new version is confirmed (the 5 clean minutes above): until then the
+  switch back still works, because the older database still opens the data. The server's status
+  page shows the database's version beside the data's compatibility version. Every version so far
+  carries the same MongoDB (7.0), so nothing is raised and nothing below is refused today.
+  - **A refused update** reads, in `lgr-server status` and on the status page, `fails to install:
+    not switched to: its database is mongod 9.0.1, which opens data compatible with 8.0 and 9.0,
+    and this server's data is compatible with 7.0: it is more than one release ahead ...`. The
+    server skipped a release of the database. Nothing was changed: no backup was taken, and the
+    server runs the version it ran. Install a version from in between by hand (`update apply`,
+    below), wait until it is confirmed and the status page shows the newer compatibility version,
+    and then the refused one installs.
+  - The same refusal answers a version whose database is OLDER than the data: once the data was
+    taken over by a newer MongoDB, no older one opens it.
+  - A version with another release of MongoDB is switched to only while the server runs, because
+    the running server is what says which release its data is compatible with. `update apply
+    --no-backup` on a stopped server, or a package installed while the service is stopped, is told
+    so and leaves the server on its version: start it, and install again.
+  - If the raise itself fails, the server keeps running on the newer MongoDB with the data as it
+    was, says why on the status page, and tries again every minute. Nothing else is touched.
+  - In a container nothing watches a switch, so the server never raises the version by itself
+    there, and from the second day the status page says so. Going back to the previous image keeps
+    working for as long as it is not raised.
 - The helper's log is `update/helper.log` under the install, on both systems
   (`/opt/lgr-server/update/helper.log` on Linux). `journalctl -u lgr-server-update` shows only
   when systemd started and stopped it.

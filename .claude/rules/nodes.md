@@ -288,6 +288,26 @@ authentication, and PAC off Windows.
   `egress`; never a secret), and `api`, the API's own `/status`: schedulers, `fiscalInFlight`,
   `posOpen`.
 
+- **The database's compatibility version** (plan step P1-2, `fcv.rs`; `docs/architecture/nodes.md`
+  has both decision tables). mongod's featureCompatibilityVersion is the one step of an update a
+  rollback cannot take back: raised, the version to go back to has a database that refuses its data.
+  - ⚠ `setFeatureCompatibilityVersion` is sent from ONE place (`mongod::Admin::raise`), which
+    `fcv::pass` alone calls: never from a migration, the API or a script.
+  - ⚠ It is raised only when the state reads `current == last_known_good ==` this version with
+    nothing being watched, to the release of the binaries that run. ANY attempt in flight withholds
+    it, the next version's too; so does a state that cannot be read, and an install nothing watches
+    (an image, a home that is not versioned) is never raised by itself.
+  - ⚠ Nothing is remembered between passes: that is what makes a raise safe to repeat and heals a
+    crash between `last_known_good` and the raise. `state/compatibility.json` is for the status
+    page's "since when", and no decision may read it.
+  - ⚠ A bundle is judged in all three apply paths of `helper.rs`, BEFORE the backup and before the
+    state is saved: another release of mongod must open what the data says now AND the release that
+    runs. The data's version comes from the running supervisor's status (`database.compatibility`);
+    not known means refused, never guessed. A new way to apply a version has to ask `fcv::refusal`.
+  - ⚠ A bump of `runtime.lock.json`'s mongod to another release fails the tripwire in `mongod.rs`,
+    which lists what it has to bring. `opens` in the lock travels in every `HOME.json` as
+    `mongodOpens`, and is what an OLDER helper admits or refuses the bundle by.
+
 - CI: clippy + `cargo test` on Linux, and the real-`mongod` bootstrap test runs wherever
   `LGR_SERVER_TEST_MONGOD` names a binary (mongodb-memory-server's cache has one). ⚠ Since the
   driver (rustls → `ring`) needs a C compiler for its target, clippy with `--target` from Windows no
