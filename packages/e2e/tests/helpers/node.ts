@@ -172,6 +172,8 @@ export async function homeOf(session: { token: string; orgId: string }): Promise
   server?: { id: string; name: string }
   online?: boolean
   asOf?: string | null
+  /** Legal numbering waits for the site's last numbers (a promotion leaves it so, FR-20.81). */
+  seriesFrozen?: { since: string }
 }> {
   const r = await cloud(`/api/org/${session.orgId}/home`, { token: session.token })
   expect(r.status, `the cloud says where the org lives: ${JSON.stringify(r.json).slice(0, 200)}`).toBe(200)

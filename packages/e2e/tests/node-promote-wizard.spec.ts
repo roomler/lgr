@@ -133,8 +133,16 @@ test.describe("promoting the cloud's copy when the server is gone", () => {
           await start.click()
           await expect(dialog).toBeHidden()
           await expect(page.getByText("lgrai.app's copy is the organization's home now").first()).toBeVisible({ timeout: 150_000 })
-          expect((await homeOf(session)).home).toBe('here')
-          await expect(page.locator('[data-test="numbering-locked"]')).toBeVisible({ timeout: 15_000 })
+          const home = await homeOf(session)
+          expect(home.home).toBe('here')
+          expect(home.seriesFrozen?.since, 'the cloud froze the legal series at the promotion').toBeTruthy()
+          // The lock as the cloud's page shows it: the card that asks for the site's last numbers, shown
+          // while numbering is frozen. Not the server row's chip: only the server's own report sets that,
+          // and the server is still cut off here.
+          const lastNumbers = page.locator('[data-test="last-numbers"]')
+          await expect(lastNumbers).toContainText('Legal numbering is frozen', { timeout: 15_000 })
+          await expect(lastNumbers.locator('[data-test="last-numbers-reason"]'))
+            .toHaveText("lgrai.app's copy became the organization's home when its server was lost.")
         })
       }
     } finally {
