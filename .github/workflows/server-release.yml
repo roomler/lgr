@@ -451,7 +451,7 @@ jobs:
           if ($st.current -ne $v1 -or $st.lastKnownGood -ne $v1 -or $st.attempting) { Fail "the state after the install: $($st | ConvertTo-Json -Compress)" }
           Until 'the service runs' 180 { (Get-Service LGRServer).Status -eq 'Running' }
           if (-not (ApiUp 180)) { Fail 'the API did not come up under the service' }
-          # FR-20.15: the oplog's thirty days, wired end to end on the real service and its own mongod.exe,
+          # FR-20.15, block B25: the oplog's thirty days, wired end to end on the real service and its own mongod.exe,
           # as linux-test checks them under systemd: the start's flag is on the command line of the
           # supervisor's mongod child (found by its parent, so nothing here can match itself), and the
           # routine's first pass is in the status. Kept, unless this runner's data disk is under the
@@ -828,7 +828,7 @@ jobs:
           test "$(readlink $root/current)" = "versions/$v1" || fail "current is $(readlink $root/current)"
           sudo systemctl start lgr-server
           api_up 240 || fail "the API did not come up under systemd"
-          # FR-20.15: the oplog's thirty days, wired end to end on the real supervisor and its own mongod.
+          # FR-20.15, block B25: the oplog's thirty days, wired end to end on the real supervisor and its own mongod.
           # The start's flag is on the command line of the supervisor's mongod child (found by its parent,
           # so nothing here can match itself), and the routine's first pass is in the status. Kept, unless
           # this runner's data disk is under the floor: then given up, and the status says so.
