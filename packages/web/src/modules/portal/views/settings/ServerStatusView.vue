@@ -28,6 +28,10 @@
                 <dd><v-chip v-for="c in s.supervisor?.children ?? []" :key="c.name" size="x-small" :color="c.state === 'running' ? 'success' : 'error'" variant="tonal" class="mr-1">{{ c.name }}: {{ c.state }}</v-chip></dd>
                 <dt>{{ $t('serverStatus.disk') }}</dt><dd>{{ diskText }}</dd>
                 <dt>{{ $t('serverStatus.oplog') }}</dt><dd>{{ s.supervisor?.oplogWindowSecs != null ? duration(s.supervisor.oplogWindowSecs) : $t('serverStatus.oplogNotFull') }}</dd>
+                <!-- FR-20.15: whether the history keeps its thirty days, and why not (none from a supervisor before it). -->
+                <template v-if="s.supervisor?.oplogRetention">
+                  <dt>{{ $t('serverStatus.oplogRetention') }}</dt><dd :class="s.supervisor.oplogRetention.kept === true ? undefined : 'text-error'" data-test="server-oplog-retention">{{ retentionText }}</dd>
+                </template>
                 <dt>{{ $t('serverStatus.update') }}</dt><dd :class="updateAlarmed(s.supervisor?.update) || s.supervisor?.update?.suptoWaiting ? 'text-error' : undefined">{{ updateText }}</dd>
                 <!-- #356/#380: another machine at this server's LAN address; #373: the night restart open tills keep out. -->
                 <template v-if="s.supervisor?.addressCheck">
@@ -236,6 +240,20 @@ const elsewhere = ref(false)
 
 const when = (v: string) => formatDateTime(v)
 const gb = (b: number) => (b / 2 ** 30).toFixed(1)
+// FR-20.15: whether the history keeps its thirty days, and why not, as the supervisor last held it.
+const retentionText = computed(() => {
+  const r = s.value?.supervisor?.oplogRetention
+  if (!r) return ''
+  if (r.kept == null) return [t('serverStatus.oplogRetentionUnreadable'), r.error].filter(Boolean).join(' · ')
+  const days = Math.round((r.wantHours ?? 720) / 24)
+  const parts = [t(r.kept ? 'serverStatus.oplogRetentionKept' : 'serverStatus.oplogRetentionNotKept', { days })]
+  if (r.reason === 'disk_low' && r.freeBytes != null && r.floorBytes != null) {
+    parts.push(t('serverStatus.oplogRetentionDiskLow', { free: gb(r.freeBytes), floor: gb(r.floorBytes), resume: gb(r.resumeBytes ?? 2 * r.floorBytes) }))
+  }
+  if (r.reason === 'disk_unknown') parts.push(t('serverStatus.oplogRetentionDiskUnknown'))
+  if (r.error) parts.push(r.error)
+  return parts.join(' · ')
+})
 
 const diskText = computed(() => {
   const d = s.value?.supervisor?.disk

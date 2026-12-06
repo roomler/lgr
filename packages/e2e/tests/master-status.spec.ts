@@ -51,4 +51,31 @@ test.describe('a master\'s status page', () => {
       rmSync(`${statusFile}.frozen`, { force: true })
     }
   })
+
+  test('the history line, and why thirty days of it are not kept (FR-20.15)', async ({ page }) => {
+    const fresh = readFileSync(statusFile, 'utf8')
+    writeFileSync(`${statusFile}.frozen`, '')
+    try {
+      const gib = 2 ** 30
+      const low = { wantHours: 720, hours: 0, kept: false, reason: 'disk_low', freeBytes: 5 * gib, totalBytes: 100 * gib, floorBytes: 10 * gib, resumeBytes: 20 * gib, error: null, checkedAt: new Date().toISOString() }
+      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), oplogRetention: low, writtenAt: new Date().toISOString() }))
+      await masterSignIn(page)
+      await page.goto('/settings/server', { waitUntil: 'domcontentloaded' })
+      const machine = page.locator('[data-test="server-machine"]')
+      await expect(machine).toBeVisible({ timeout: 15000 })
+      // The history line is still there, and beside it whether it keeps thirty days, and why not.
+      await expect(machine).toContainText('Database history')
+      const retention = page.locator('[data-test="server-oplog-retention"]')
+      await expect(retention).toContainText('Less than 30 days')
+      await expect(retention).toContainText('5.0 GB free on the data disk, under its floor of 10.0 GB')
+      await expect(retention).toContainText('until 20.0 GB are free')
+      // Kept: said as such, and nothing more.
+      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), oplogRetention: { ...low, hours: 720, kept: true, reason: null, freeBytes: 60 * gib }, writtenAt: new Date().toISOString() }))
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(retention).toHaveText('At least 30 days', { timeout: 15000 })
+    } finally {
+      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), writtenAt: new Date().toISOString() }))
+      rmSync(`${statusFile}.frozen`, { force: true })
+    }
+  })
 })

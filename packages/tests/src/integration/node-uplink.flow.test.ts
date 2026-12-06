@@ -20,6 +20,7 @@ import {
   setupUplinkWS,
   tickConn,
 } from '../../../api/src/websocket/uplink'
+import { nodeAlarms } from 'services/biz/node/node-alarms'
 
 /**
  * The uplink, global's side (FR-20.52, plan step P2-2a).
@@ -434,6 +435,33 @@ describe('control (P2-3a)', () => {
       expect((await call(await sign(orgAdmin, a.orgId))).status).toBe(404)
     } finally {
       ;(config.backup as any).sysAdmins = was
+    }
+  })
+})
+
+describe('a health frame that says whether the oplog keeps thirty days (FR-20.15)', () => {
+  it('is taken by this receiver with its new field, and one without it from an older master still is', async () => {
+    const frame = {
+      t: 'health', versions: { app: '0.1.15', protocol: 1 }, uptimeSecs: 12, children: [{ name: 'mongod', state: 'running', failures: 0 }],
+      disk: { freeBytes: 5 * 2 ** 30, totalBytes: 100 * 2 ** 30 }, oplogWindowSecs: 3 * 86_400, api: { ok: true },
+    }
+    const stored = async (extra: Record<string, unknown>) => {
+      const { stub, token } = await aNode()
+      const ws = await connected(await token())
+      await handleUplinkMessage(ws, JSON.stringify({ ...frame, ...extra }))
+      await handleUplinkClose(ws)
+      return (await ServerNode.findById(stub.nodeId).lean() as any)
+    }
+    const newer = await stored({ oplogRetention: { kept: false, reason: 'disk_low', hours: 0, freeBytes: 5 * 2 ** 30, floorBytes: 10 * 2 ** 30 } })
+    const older = await stored({})
+    expect(newer.health.uptimeSecs).toBe(12)
+    expect(older.health.uptimeSecs).toBe(12)
+    // Kept alike: the receiver keeps the fields it knows, and the new one is not among them.
+    expect({ ...newer.health, at: null }).toEqual({ ...older.health, at: null })
+    expect(newer.health.oplogRetention).toBeUndefined()
+    // The alarm under seven days reads the window as before, from both.
+    for (const node of [newer, older]) {
+      expect(nodeAlarms({ node, connected: { interactive: true }, mirrors: [], now: new Date() }).map(a => a.kind)).toContain('oplog_short')
     }
   })
 })

@@ -116,6 +116,16 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
           : null,
       }
     : null
+  // FR-20.15: whether the oplog keeps its thirty days, and why not, as the supervisor's routine last
+  // held it (`oplog_retention.rs`). Null from a supervisor before it, or one with no mongod of its own.
+  const ret = sup?.oplogRetention
+  const oplogRetention = ret && typeof ret === 'object'
+    ? {
+        kept: typeof ret.kept === 'boolean' ? ret.kept : null, reason: ret.reason ?? null, wantHours: ret.wantHours ?? null, hours: ret.hours ?? null,
+        freeBytes: ret.freeBytes ?? null, totalBytes: ret.totalBytes ?? null, floorBytes: ret.floorBytes ?? null, resumeBytes: ret.resumeBytes ?? null,
+        error: ret.error ?? null, checkedAt: ret.checkedAt ?? null,
+      }
+    : null
   // #370/#373: replaced system libraries the night restart waits to load, and its alarm.
   const n = sup?.nightRestart
   const nightRestart = n && typeof n === 'object' && n.pending === true
@@ -140,6 +150,7 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
           addressCheck,
           nightRestart,
           disk: sup.disk ?? null,
+          oplogRetention,
           oplogWindowSecs: sup.oplogWindowSecs ?? null,
           linkLevel: sup.registration?.linkLevel ?? null,
         }
