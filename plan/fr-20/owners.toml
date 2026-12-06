@@ -178,6 +178,7 @@ paths = [
   "deploy:vmtest/lib/full/mirror.sh",
   "deploy:vmtest/lib/full/test-mirror.sh",
   "deploy:vmtest/guest/ubuntu/full-mirror.sh",
+  "lgr:packages/e2e/tests/master-people.spec.ts",
 ]
 
 [blocks.B10]
