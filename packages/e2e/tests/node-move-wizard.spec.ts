@@ -63,7 +63,9 @@ test.describe('moving the org to its server from the Servers page', () => {
       expect(refused.json?.code).toBe('preflight_failed')
       const failing = (refused.json?.checks ?? []).filter((c: any) => !c.ok).map((c: any) => c.name)
       expect(failing, 'only the local passwords stand in the way').toEqual(['credentials'])
-      expect((await homeOf(session)).home, 'a refused move freezes nothing').toBe('here')
+      // What a freeze changes: the home's state and `moving` (the home stays `here` while a move runs).
+      const after = await homeOf(session)
+      expect(`${after.home} ${after.state} ${after.moving}`, 'a refused move freezes nothing').toBe('here active false')
     })
 
     await test.step('a move started, then aborted: the org stays on the cloud and is written again', async () => {
