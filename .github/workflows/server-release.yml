@@ -650,10 +650,23 @@ jobs:
               apt-get update -qq
               # AppArmor first, as a desktop or a server has it: 4.0 on 24.04, 3.0 on 22.04 (#901).
               apt-get install -y -qq apparmor >/dev/null
+              # Read from the package: the dpkg -s loop below cannot fail for DejaVu, which fontconfig brings anyway.
+              deb="/out/lgr-server_${VERSION}_amd64.deb"
+              depends="$(dpkg-deb -f "$deb" Depends)"
+              recommends="$(dpkg-deb -f "$deb" Recommends)"
+              echo "Depends: $depends"
+              for font in fonts-dejavu-core fonts-liberation; do
+                if ! grep -Eqx " *$font( *\([^)]*\))? *" <<< "$(tr "," "\n" <<< "$depends")"; then
+                  echo "the package does not depend on $font as a package of its own"; exit 1
+                fi
+              done
+              if [ -n "$recommends" ]; then
+                echo "the package recommends what it has to depend on: $recommends"; exit 1
+              fi
               # Without recommended packages: what the package DEPENDS on is all a minimal server, a
               # preseeded install or a container is promised, so that is what must be enough. (The
               # systemd lane below installs the usual way, with them.)
-              apt-get install -y -qq --no-install-recommends /out/*.deb >/dev/null
+              apt-get install -y -qq --no-install-recommends "$deb" >/dev/null
               # #901: the AppArmor profile of the PDF browser goes in where AppArmor 4 is, and the parser
               # reads it; nowhere else (an older AppArmor would fail on it at every boot). A container
               # loads no profile, so this proves the file, and the field lanes prove what it allows.
@@ -679,9 +692,9 @@ jobs:
               # the sandbox makes (the job below prints with it, on a real kernel).
               /opt/lgr-server/current/chrome/chrome-headless-shell --no-sandbox --disable-dev-shm-usage --print-to-pdf=/tmp/page.pdf about:blank
               test "$(head -c 4 /tmp/page.pdf)" = "%PDF"
-              # The two font packages the documents ask for (`reporting/pdf/house-style.ts`) are here
-              # because the PACKAGE depends on them. Nobody else brings Liberation. DejaVu a clean machine
-              # gets from fontconfig, as the first of a list of alternatives: one that already has
+              # The two font packages the documents ask for (`reporting/pdf/house-style.ts`), installed.
+              # Here this holds Liberation, which nobody else brings. DejaVu a clean machine gets from
+              # fontconfig either way, as the first of a list of alternatives: one that already has
               # another font of that list keeps that one, and then prints in its face.
               for font in fonts-dejavu-core fonts-liberation; do
                 if ! dpkg -s "$font" 2>/dev/null | grep -q "^Status: install ok installed"; then

@@ -555,9 +555,13 @@ Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
 
 - ⚠ A test that only prints a Cyrillic page passes without the font dependencies: fontconfig brings
   DejaVu Sans by itself, first in its own list of alternative fonts. The .deb DEPENDS on
-  `fonts-dejavu-core` and `fonts-liberation` (never recommends them: `packaging/nfpm.yaml`), and the
-  release job's install test installs with `--no-install-recommends` and asks for both packages by
-  NAME before it prints.
+  `fonts-dejavu-core` and `fonts-liberation` (never recommends them: `packaging/nfpm.yaml`). The
+  release job's clean containers install it with `--no-install-recommends`, and each check there
+  holds one thing. The package's control data, read with `dpkg-deb -f` BEFORE the install, holds
+  both names: Depends names each as a package of its own, and Recommends is empty. The `dpkg -s`
+  loop after the install holds Liberation only: it cannot fail for DejaVu there, so it never stands
+  in for the control-data read. The page read-back holds that a Cyrillic page prints with its text
+  and one of the two faces embedded.
 
 ## The mirror: capture, pages, the apply (2026-10-25, FR-20.61–20.67, plan steps P3-1, P3-2a, P3-2b)
 
