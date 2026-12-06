@@ -7,20 +7,45 @@ import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../../../tests/src/
  * `scripts/node-stack.ts` starts the stand-in (two processes behind a TLS front), and a field lane
  * points the same specs at real machines. Empty outside either, and the specs skip.
  *
- * Cells select by exact name (`E2E_ORG_SLUG`, `E2E_NODE_NAME`): the org on the cloud, and the server
- * registered for it at Full.
+ * Cells select by exact name (`E2E_ORG_SLUG`, `E2E_HOMED_ORG_SLUG`, `E2E_NODE_NAME`): two orgs, and the
+ * one server registered for both at Full.
+ *
+ * **Where the orgs live, the rule every spec holds to.** The files run in name order on one stack,
+ * and a journey may change where an org lives. So no spec counts on another having run: each starts
+ * from what the stack hands over (a fresh stack per run, here and on a lane), and a spec that needs
+ * its org at one home asserts that first (`homeOf`), so a stack that handed over something else
+ * fails there and not three pages later:
+ * - `E2E_ORG_SLUG` lives on the cloud, and its admin has no local password. The move's journey moves
+ *   it to the server in the browser and leaves it there. A spec that needs it on the server and finds
+ *   it on the cloud moves it there first through the API, as the stack moves the second org. Nothing
+ *   moves an org back to the cloud on the stand-in stack (a move back needs the server's mirror, which
+ *   only a real supervisor sends), so no spec but the move's may need it on the cloud.
+ * - `E2E_HOMED_ORG_SLUG` lives on the server: the stack moved it there through the API before
+ *   Playwright started, with its admin's local password (`E2E_HOMED_LOCAL_PASSWORD`). No spec moves it.
+ * A spec that changes anything else a later one reads (a cut, a registration) puts it back before it
+ * ends, in a `finally` or an `afterAll`.
  */
 export const node = {
   /** The cloud (lgrai.app's part), as a browser reaches it: the project's base URL. */
   cloudUrl: process.env.E2E_NODE_CLOUD_URL || '',
   /** The shop server as a till on its LAN reaches it. */
   masterUrl: process.env.E2E_NODE_MASTER_URL || '',
+  /** The org that lives on the cloud when the run starts. */
   orgSlug: process.env.E2E_ORG_SLUG || '',
-  /** The server registered for the org at Full, by its exact name on the Servers page. */
+  /** The server registered for both orgs at Full, by its exact name on the Servers page. */
   nodeName: process.env.E2E_NODE_NAME || '',
   /** The org's admin on the cloud. */
   email: process.env.E2E_NODE_ADMIN_EMAIL || '',
   password: process.env.E2E_NODE_ADMIN_PASSWORD || '',
+  /** The org that lives on the server when the run starts, and its admin. */
+  homed: {
+    orgSlug: process.env.E2E_HOMED_ORG_SLUG || '',
+    email: process.env.E2E_HOMED_ADMIN_EMAIL || '',
+    /** On the cloud. */
+    password: process.env.E2E_HOMED_ADMIN_PASSWORD || '',
+    /** On the server: the local password the admin set before the move (FR-20.40). */
+    localPassword: process.env.E2E_HOMED_LOCAL_PASSWORD || '',
+  },
   /**
    * Set where a real supervisor (`lgr-server`) runs the server: its tunnel and its mirror. The
    * stand-in stack has none, and a journey that needs one skips there.
@@ -51,20 +76,40 @@ export async function cloud(path: string, init: Init = {}) {
   return { status: res.status, json }
 }
 
+/** An org and its admin on the cloud: `node` itself, or `node.homed`. */
+export type OrgAdmin = { orgSlug: string; email: string; password: string }
+
 /** The org's admin, signed in through the API: a token and the org's id. */
-export async function adminSession(): Promise<{ token: string; orgId: string }> {
-  const r = await cloud('/api/auth/login', { body: { orgSlug: node.orgSlug, username: node.email, password: node.password } })
+export async function adminSession(org: OrgAdmin = node): Promise<{ token: string; orgId: string }> {
+  const r = await cloud('/api/auth/login', { body: { orgSlug: org.orgSlug, username: org.email, password: org.password } })
   expect(r.status, `the org's admin signs in: ${JSON.stringify(r.json).slice(0, 200)}`).toBe(200)
   return { token: String(r.json.token), orgId: String(r.json.org?.id ?? r.json.user?.orgId ?? '') }
 }
 
 /** The org's admin, through the cloud's sign-in page, as a person does it. */
-export async function cloudSignIn(page: Page) {
+export async function cloudSignIn(page: Page, org: OrgAdmin = node) {
   await page.goto('/auth/login', { waitUntil: 'domcontentloaded' })
-  await page.getByRole('textbox', { name: /username/i }).fill(node.email)
-  await page.getByRole('textbox', { name: /password/i }).fill(node.password)
+  await page.getByRole('textbox', { name: /username/i }).fill(org.email)
+  await page.getByRole('textbox', { name: /password/i }).fill(org.password)
   await page.getByRole('button', { name: /sign in/i }).click()
   await page.waitForURL(u => !u.pathname.startsWith('/auth/'), { timeout: 30000 })
+}
+
+/**
+ * Where the cloud says the org lives (`GET /org/:id/home`, what the banner above every page reads):
+ * `here` on the cloud, or `master` with the server's id and name; `moving` while a move is under way.
+ */
+export async function homeOf(session: { token: string; orgId: string }): Promise<{
+  home: 'here' | 'master' | 'global'
+  state: string
+  moving: boolean
+  server?: { id: string; name: string }
+  online?: boolean
+  asOf?: string | null
+}> {
+  const r = await cloud(`/api/org/${session.orgId}/home`, { token: session.token })
+  expect(r.status, `the cloud says where the org lives: ${JSON.stringify(r.json).slice(0, 200)}`).toBe(200)
+  return r.json
 }
 
 /**

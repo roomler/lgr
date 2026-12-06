@@ -6,19 +6,23 @@
  *   bun packages/e2e/scripts/node-stack.ts [playwright args]
  *
  * - **The cloud** is the API in its global role (`tests/src/two-node/harness.ts#startNode`) behind
- *   the harness's TLS front with a per-run CA, as lgrai.app is reached over HTTPS. It holds the
- *   synthetic field-test org (`scripts/seed-fieldtest.ts`, preset `small`), seeded through the
- *   product's own paths.
- * - **The server** is the API in its master role on its own replica set, registered for that org at
- *   Full with a code its admin minted, as `lgr-server register --code` does it.
+ *   the harness's TLS front with a per-run CA, as lgrai.app is reached over HTTPS. It holds two
+ *   synthetic field-test orgs (`scripts/seed-fieldtest.ts`, preset `small`), seeded through the
+ *   product's own paths: the one the journeys move (`E2E_ORG_SLUG`), and the one that lives on the
+ *   server when they start (`E2E_HOMED_ORG_SLUG`).
+ * - **The server** is the API in its master role on its own replica set, registered for both orgs at
+ *   Full with a code each org's admin minted, as `lgr-server register --code` does it. The second
+ *   org's admin sets a local password for it, and the org is moved there through the API (FR-20.79)
+ *   before Playwright starts: the cloud says it lives on the server, or nothing runs.
  * - **The supervisor is a stand-in.** It does what `lgr-server` does for the API and nothing more: it
  *   keeps `state/node-token.json` fresh (an assertion by the server's key, its seal key as a claim),
  *   and holds the two uplink sockets with a health frame, so lgrai.app sees the server live. It
  *   carries no mirror pages and no tunnel: a journey that needs those says so and skips here
  *   (`E2E_NODE_SUPERVISOR`); the field lanes run it against a real `lgr-server`.
  *
- * Playwright gets the two addresses and the names the cells select by (`E2E_NODE_*`, `E2E_ORG_SLUG`),
- * and trusts the run's CA through `NODE_EXTRA_CA_CERTS`. The exit code is Playwright's, and
+ * Playwright gets the two addresses and the names the cells select by (`E2E_NODE_*`, `E2E_ORG_SLUG`,
+ * `E2E_HOMED_*`: the contract is `tests/helpers/node.ts`), and trusts the run's CA through
+ * `NODE_EXTRA_CA_CERTS`. The exit code is Playwright's, and
  * everything stops whatever it says. ⚠ Loopback only: every listener here is on 127.0.0.1.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -34,6 +38,12 @@ const ROOT = join(import.meta.dir, '..', '..', '..')
 const SLUG = `lgr-fieldtest-e2e${Date.now().toString(36)}`
 const EMAIL = `admin@${SLUG}.invalid`
 const PASSWORD = `fx-${randomBytes(12).toString('hex')}`
+/** The second org, moved to the server by this script before the journeys start. */
+const HOMED_SLUG = `lgr-fieldtest-e2h${Date.now().toString(36)}`
+const HOMED_EMAIL = `admin@${HOMED_SLUG}.invalid`
+const HOMED_PASSWORD = `fx-${randomBytes(12).toString('hex')}`
+/** Its admin's local password for the server (FR-20.40): 12 characters at least, never the cloud one. */
+const HOMED_LOCAL_PASSWORD = `lp-${randomBytes(12).toString('hex')}`
 const NODE_NAME = 'E2E shop server'
 /** What the server says it runs: a release past every minimum lgrai.app holds a move to. */
 const APP_VERSION = '0.1.99'
@@ -109,6 +119,15 @@ const timers: Array<ReturnType<typeof setInterval>> = []
 const sockets: WebSocket[] = []
 let stopping = false
 
+/** `check` once a second until it holds; after `ms`, fail with what `why` says. */
+async function until(check: () => Promise<boolean>, ms: number, why: () => string) {
+  const deadline = Date.now() + ms
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(why())
+    await Bun.sleep(1000)
+  }
+}
+
 async function stopAll() {
   stopping = true
   for (const t of timers) clearInterval(t)
@@ -127,9 +146,9 @@ try {
   front = httpsFront(cloud.url, ca)
   const CLOUD_URL = `https://127.0.0.1:${front.port}`
   /** As the server calls the cloud: through the front, trusting the run's CA. */
-  const toCloud = async (path: string, body?: unknown, token?: string) => {
+  const toCloud = async (path: string, body?: unknown, token?: string, method = body === undefined ? 'GET' : 'POST') => {
     const res = await fetch(`${CLOUD_URL}${path}`, {
-      method: body === undefined ? 'GET' : 'POST',
+      method,
       headers: {
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -142,16 +161,21 @@ try {
     return json
   }
 
-  // The org: the synthetic field-test org, through the product's own paths (database, then API).
-  const seed = Bun.spawn(['bun', 'scripts/seed-fieldtest.ts', '--org', SLUG, '--preset', 'small', '--server', cloud.url, '--execute'], {
-    cwd: ROOT,
-    stdio: ['ignore', 'inherit', 'inherit'],
-    env: { ...process.env, MONGODB_URI: cloud.mongoUri, FIELDTEST_ADMIN_PASSWORD: PASSWORD },
-  })
-  if ((await seed.exited) !== 0) throw new Error('the field-test org was not seeded')
-  const admin = await toCloud('/api/auth/login', { orgSlug: SLUG, username: 'admin', password: PASSWORD })
-  const orgId = String(admin.org?.id ?? '')
-  if (!orgId) throw new Error(`the org's admin did not sign in: ${JSON.stringify(admin).slice(0, 300)}`)
+  // The orgs: synthetic field-test orgs, through the product's own paths (database, then API), side by
+  // side. Each with a seed of its own: the generator's ids follow the seed, and two orgs share a database.
+  const seedOrg = async (slug: string, seed: number, password: string) => {
+    const run = Bun.spawn(['bun', 'scripts/seed-fieldtest.ts', '--org', slug, '--seed', String(seed), '--preset', 'small', '--server', cloud!.url, '--execute'], {
+      cwd: ROOT,
+      stdio: ['ignore', 'inherit', 'inherit'],
+      env: { ...process.env, MONGODB_URI: cloud!.mongoUri, FIELDTEST_ADMIN_PASSWORD: password },
+    })
+    if ((await run.exited) !== 0) throw new Error(`the field-test org ${slug} was not seeded`)
+    const signedIn = await toCloud('/api/auth/login', { orgSlug: slug, username: 'admin', password })
+    const orgId = String(signedIn.org?.id ?? '')
+    if (!orgId) throw new Error(`${slug}'s admin did not sign in: ${JSON.stringify(signedIn).slice(0, 300)}`)
+    return { orgId, token: String(signedIn.token) }
+  }
+  const [admin, homed] = await Promise.all([seedOrg(SLUG, 1, PASSWORD), seedOrg(HOMED_SLUG, 2, HOMED_PASSWORD)])
 
   // The server, and its registration at Full with a code the org's admin minted.
   const stub = makeNodeStub()
@@ -168,11 +192,14 @@ try {
       MOVE_WORKER_MS: '2000',
     },
   })
-  const code = await toCloud(`/api/org/${orgId}/nodes/enrollment-codes`, {}, String(admin.token))
-  await toCloud('/api/node/v1/enroll', nodeEnrollBody(stub, `${CLOUD_URL}/api/node/v1/enroll`, {
-    code: code.code, name: NODE_NAME, linkLevel: 'full',
-    versions: { app: APP_VERSION, protocol: 1, supto: SUPTO },
-  }))
+  // For the second org with the same key, as `lgr-server register` run again with another org's code.
+  for (const org of [admin, homed]) {
+    const code = await toCloud(`/api/org/${org.orgId}/nodes/enrollment-codes`, {}, org.token)
+    await toCloud('/api/node/v1/enroll', nodeEnrollBody(stub, `${CLOUD_URL}/api/node/v1/enroll`, {
+      code: code.code, name: NODE_NAME, linkLevel: 'full',
+      versions: { app: APP_VERSION, protocol: 1, supto: SUPTO },
+    }))
+  }
 
   // The supervisor's token file, as `node_token.rs` keeps it: refreshed well before it expires, with
   // the seal key the API publishes once it has made one (FR-20.40) as a claim.
@@ -180,7 +207,11 @@ try {
   let expiresAt = 0
   let sealSent = false
   const refreshToken = async () => {
-    const seal = existsSync(SEAL_PUB_FILE) ? readFileSync(SEAL_PUB_FILE, 'utf8').trim() : ''
+    // `{ v: 1, seal: <key> }`, written by the API (`node-seal-key.ts#publishSealKey`): the key is the claim.
+    let seal = ''
+    try {
+      if (existsSync(SEAL_PUB_FILE)) seal = String(JSON.parse(readFileSync(SEAL_PUB_FILE, 'utf8')).seal ?? '')
+    } catch { /* half written: the next round reads it */ }
     if (token && Date.now() < expiresAt - 5 * 60_000 && (sealSent || !seal)) return
     const t = await toCloud('/api/node/v1/token', {
       assertion: stub.assertion({ sub: stub.nodeId, audience: `${CLOUD_URL}/api/node/v1/token`, ...(seal ? { claims: { seal } } : {}) }),
@@ -206,34 +237,70 @@ try {
     clock: new Date().toISOString(),
     api: { ok: true, posOpen: 0, fiscalInFlight: 0, clockTrusted: true, lastBackupAt: new Date().toISOString(), fenced: 0, outboxQueued: 0 },
   })
+  // A socket the cloud closes after its welcome is opened again a second later, as the supervisor does:
+  // the cloud closes the bulk one when an org's home changes (4410), so the welcome names it anew.
   const uplink = (ch: 'interactive' | 'bulk') => new Promise<void>((resolve, reject) => {
-    const ws = new WebSocket(`${cloud!.url.replace(/^http/, 'ws')}/api/node/v1/uplink?ch=${ch}`)
-    sockets.push(ws)
-    let welcomed = false
-    ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', v: 1, ch, bootNonce, token }))
-    ws.onmessage = (e) => {
-      const msg = JSON.parse(String(e.data))
-      if (msg.t === 'welcome' && !welcomed) {
-        welcomed = true
-        let n = 0
-        timers.push(setInterval(() => ws.send(JSON.stringify({ t: 'ping', n: n++ })), 20_000))
-        if (ch === 'interactive') {
-          ws.send(JSON.stringify(health()))
-          timers.push(setInterval(() => ws.send(JSON.stringify(health())), 25_000))
+    let first = true
+    const open = () => {
+      if (stopping) return
+      const ws = new WebSocket(`${cloud!.url.replace(/^http/, 'ws')}/api/node/v1/uplink?ch=${ch}`)
+      sockets.push(ws)
+      const own: Array<ReturnType<typeof setInterval>> = []
+      let welcomed = false
+      ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', v: 1, ch, bootNonce, token }))
+      ws.onmessage = (e) => {
+        const msg = JSON.parse(String(e.data))
+        if (msg.t === 'welcome' && !welcomed) {
+          welcomed = true
+          let n = 0
+          own.push(setInterval(() => ws.send(JSON.stringify({ t: 'ping', n: n++ })), 20_000))
+          if (ch === 'interactive') {
+            ws.send(JSON.stringify(health()))
+            own.push(setInterval(() => ws.send(JSON.stringify(health())), 25_000))
+          }
+          if (first) {
+            first = false
+            resolve()
+          }
+        } else if (msg.t === 'error') {
+          console.error(`node-stack: uplink ${ch}: ${msg.code} ${msg.message ?? ''}`)
         }
-        resolve()
-      } else if (msg.t === 'error') {
-        console.error(`node-stack: uplink ${ch}: ${msg.code} ${msg.message ?? ''}`)
+      }
+      ws.onclose = (e) => {
+        for (const t of own) clearInterval(t)
+        if (stopping) return
+        if (first) return reject(new Error(`uplink ${ch} closed before its welcome: ${e.code} ${e.reason}`))
+        console.error(`node-stack: uplink ${ch} closed (${e.code} ${e.reason}): opening it again`)
+        setTimeout(open, 1000)
       }
     }
-    ws.onclose = (e) => {
-      if (!welcomed) reject(new Error(`uplink ${ch} closed before its welcome: ${e.code} ${e.reason}`))
-      else if (!stopping) console.error(`node-stack: uplink ${ch} closed: ${e.code} ${e.reason}`)
-    }
+    open()
   })
   await Promise.all([uplink('interactive'), uplink('bulk')])
 
-  console.log(`node-stack: cloud ${CLOUD_URL} (${cloud.url}), server ${master.url} (${stub.nodeId}), org ${SLUG}`)
+  // The second org to the server. Its admin's local password first, so it travels sealed with the org
+  // and the admin can sign in there; then the move as the Servers page makes it (FR-20.79): its checks
+  // until they pass (the cloud learns the seal key with the first token after the server made one),
+  // the move, until it is done.
+  await toCloud(`/api/auth/onprem/${homed.orgId}/password`, { secret: HOMED_LOCAL_PASSWORD, currentPassword: HOMED_PASSWORD }, homed.token, 'PUT')
+  const moves = `/api/org/${homed.orgId}/moves`
+  let checks: any
+  await until(async () => (checks = await toCloud(`${moves}/preflight`, { nodeId: stub.nodeId }, homed.token)).ok === true, 90_000,
+    () => `the move's checks did not pass: ${JSON.stringify((checks?.checks ?? []).filter((c: any) => !c.ok))}`)
+  await toCloud(`${moves}/`, { nodeId: stub.nodeId }, homed.token)
+  let move: any
+  await until(async () => ['done', 'aborted'].includes((move = (await toCloud(`${moves}/current`, undefined, homed.token)).move)?.state), 180_000,
+    () => `the move did not end: ${JSON.stringify(move)}`)
+  if (move.state !== 'done') throw new Error(`the move ended ${move.state}: ${move.error}`)
+  // Proven before any browser: the cloud says the org lives on the server now, and sees the server
+  // online again (the home's change closed its bulk socket, which the uplink double opens again).
+  let home: any
+  await until(async () => {
+    home = await toCloud(`/api/org/${homed.orgId}/home`, undefined, homed.token)
+    return home.home === 'master' && home.server?.id === stub.nodeId && home.state === 'active' && home.online === true
+  }, 30_000, () => `the cloud does not say ${HOMED_SLUG} lives on the server, online: ${JSON.stringify(home)}`)
+
+  console.log(`node-stack: cloud ${CLOUD_URL} (${cloud.url}), server ${master.url} (${stub.nodeId}), orgs ${SLUG} and ${HOMED_SLUG} (on the server)`)
   playwright = Bun.spawn(['bunx', 'playwright', 'test', '--project=node', ...process.argv.slice(2)], {
     cwd: join(ROOT, 'packages', 'e2e'),
     stdio: ['ignore', 'inherit', 'inherit'],
@@ -248,6 +315,10 @@ try {
       E2E_NODE_NAME: NODE_NAME,
       E2E_NODE_ADMIN_EMAIL: EMAIL,
       E2E_NODE_ADMIN_PASSWORD: PASSWORD,
+      E2E_HOMED_ORG_SLUG: HOMED_SLUG,
+      E2E_HOMED_ADMIN_EMAIL: HOMED_EMAIL,
+      E2E_HOMED_ADMIN_PASSWORD: HOMED_PASSWORD,
+      E2E_HOMED_LOCAL_PASSWORD: HOMED_LOCAL_PASSWORD,
     },
   })
   const exit = await playwright.exited
