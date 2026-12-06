@@ -233,8 +233,10 @@ everything at once let `mongod` go first, under the API's last writes.
   - ⚠ Free space that cannot be read keeps the minimum only while a reading THIS run made, at most
     15 minutes old (`STANDS`), left room above the floor; otherwise it is given up (`disk_unknown`).
     The reading lives in memory only, so a start whose disk cannot be read gives up at its first
-    pass. A give-up cuts the history at the next write, for good: one failed `statvfs` /
-    `GetDiskFreeSpaceExW` must not do it, and keeping with no reading is unbounded growth.
+    answered pass, after `FIRST_TRIES` (3) reads `SOON` (5 s) apart (`read_disk`). A give-up cuts the
+    history at the next write, for good: one failed `statvfs` / `GetDiskFreeSpaceExW` must not do
+    it, at a start either, and keeping with no reading is unbounded growth. The run's wiring of the
+    reading into the rule is `step`, tested at exact times; `run` only adds the clock and the sleep.
   - ⚠ `checking` is a start mongod has not answered yet: neutral on the page, never "did not answer"
     (`unreadable`, once it answered before). A give-up mongod refused or timed out stays `kept: true`
     with its disk reason and `error` (the history may still grow; retried every 5 s); a raise it

@@ -46,10 +46,10 @@ before, and past them whatever thirty days of writes take. Size the data's disk 
   of a large catalogue about a hundred megabytes;
 - and the floor below, which stays free.
 
-Below **the larger of 10 GB and a tenth of the disk** free, the server stops keeping the thirty days:
+Below **the larger of 10 GiB and a tenth of the disk** free, the server stops keeping the thirty days:
 the history is cut back to its first 2 GB as it is next written, and Settings → This server says so,
-on the line under "Database history". It keeps them again once **the larger of 20 GB and a fifth of
-the disk** is free. A cut gives no space back to the disk (the database reuses it): to keep the thirty
+on the line under "Database history". It keeps them again once **the larger of 20 GiB and a fifth of
+the disk** is free (a GiB is 1024³ bytes: 10 GiB is about 10.7 GB). A cut gives no space back to the disk (the database reuses it): to keep the thirty
 days, free space or give the data a larger disk. Nothing is resized by hand.
 
 The database always starts keeping the thirty days, at every start of the service and at every
@@ -59,7 +59,7 @@ database answers, and again every 15 seconds. Under the floor it stops keeping t
 first look; with more than the floor free, a restart keeps them from then on. If the server cannot
 read how much of the disk is free, it goes on keeping the thirty days for 15 minutes after its last
 reading that left room, then stops, and the status page says the free space is not known. A server
-that cannot read it from its start does not keep them. A server given a database of its own
+that cannot read it from its start tries three times, five seconds apart, and then does not keep them. A server given a database of its own
 (`MONGODB_URI` in `config/api.env`) runs no `mongod`, and leaves that database's history to whoever
 runs it.
 

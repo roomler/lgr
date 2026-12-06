@@ -311,8 +311,8 @@ retention, not with a size (`packages/server/src/oplog_retention.rs`):
   then reads the free space of the moment, and the space between the two lines as room.
 - **A free space that cannot be read** (a failed `statvfs` or `GetDiskFreeSpaceExW`) keeps the
   thirty days only while a reading this run made at most 15 minutes earlier left room above the
-  floor. Past that, or with no such reading at all (a start), the routine gives them up and says the
-  free space is not known. A give-up cuts the history at the next write, for good, so one failed
+  floor. Past that, or with no such reading at all (a start, after three reads five seconds apart),
+  the routine gives them up and says the free space is not known. A give-up cuts the history at the next write, for good, so one failed
   reading must not cause it; keeping them with no reading at all is the growth with no bound that
   the floor is there to stop. The reading is held in memory only.
 - **Why every start carries the minimum.** mongod forgets a minimum set while it runs when it
