@@ -57,6 +57,13 @@ export const node = {
    * stand-in stack has none, and a journey that needs one skips there.
    */
   supervisor: process.env.E2E_NODE_SUPERVISOR === '1',
+  /**
+   * Set where the cloud signs "Sign in with LGR" with a key the server trusts. A server verifies the
+   * cloud's assertion only with the keys built into it (a test build also with those its lane names,
+   * `LGR_TEST_IDP_KEYS`), never with one it learned over a network: the stand-in stack runs both from
+   * the source tree, whose cloud holds no such key, so the sign-in's last step skips there.
+   */
+  idpTrusted: process.env.E2E_NODE_IDP_TRUSTED === '1',
 }
 
 /** Why a spec of this project skips: nothing to run against. */
@@ -106,10 +113,31 @@ export async function adminSession(org: OrgAdmin = node): Promise<{ token: strin
 /** The org's admin, through the cloud's sign-in page, as a person does it. */
 export async function cloudSignIn(page: Page, org: OrgAdmin = node) {
   await page.goto('/auth/login', { waitUntil: 'domcontentloaded' })
-  await page.getByRole('textbox', { name: /username/i }).fill(org.email)
-  await page.getByRole('textbox', { name: /password/i }).fill(org.password)
-  await page.getByRole('button', { name: /sign in/i }).click()
+  await fillSignIn(page, org.email, org.password)
   await page.waitForURL(u => !u.pathname.startsWith('/auth/'), { timeout: 30000 })
+}
+
+/** The sign-in page the browser is on, filled and sent: "Sign In", never the "Sign in with LGR" a server offers beside it. */
+export async function fillSignIn(page: Page, email: string, password: string) {
+  await page.getByRole('textbox', { name: /username/i }).fill(email)
+  await page.getByRole('textbox', { name: /password/i }).fill(password)
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click()
+}
+
+/**
+ * "Sign in with LGR" on the server's own sign-in page (FR-20.39), to the cloud's consent page: the
+ * server sends the browser to the cloud, which has the person sign in there first and then comes back
+ * to the page that asks them. Ends on that page, as the person meets it.
+ */
+export async function serverToCloudConsent(page: Page, org: OrgAdmin) {
+  const cloudOrigin = new URL(node.cloudUrl).origin
+  await page.goto(`${node.masterUrl}/auth/login`, { waitUntil: 'domcontentloaded' })
+  const button = page.locator('[data-test="sign-in-with-lgr"]')
+  await expect(button, 'a linked server offers Sign in with LGR').toHaveText('Sign in with LGR', { timeout: 15_000 })
+  await button.click()
+  await page.waitForURL(u => u.origin === cloudOrigin && u.pathname === '/auth/login', { timeout: 30_000 })
+  await fillSignIn(page, org.email, org.password)
+  await page.waitForURL(u => u.origin === cloudOrigin && u.pathname === '/idp/authorize', { timeout: 30_000 })
 }
 
 /**
