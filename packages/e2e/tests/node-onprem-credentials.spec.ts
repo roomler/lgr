@@ -14,6 +14,13 @@ import { NO_SERVER_FRONT, NO_STACK, adminSession, cloud, cloudSignIn, homeOf, mo
  */
 test.skip(!node.cloudUrl, NO_STACK)
 
+/**
+ * How often the server's sign-in may be asked before it holds the local password: one fewer than the
+ * refusals that lock a name from one address (`loginThrottle.perAccountAndIp` in `packages/config`,
+ * 5 within its 15-minute window, which then refuses even the right password for 15 minutes).
+ */
+const SIGN_IN_TRIES = 4
+
 test.describe('a local password for the server, set on the cloud', () => {
   // The sign-in uses the password the first test set: it does not run without it. And no retry: a
   // second attempt would start from what the first left behind (a password set), not from the stack's.
@@ -88,11 +95,17 @@ test.describe('a local password for the server, set on the cloud', () => {
     expect(home.server?.name).toBe(node.nodeName)
 
     // The server learns the password from the cloud's credential feed ("within a minute", the card
-    // says) or with the move. Asked through its API until it signs in, at a pace that stays under the
-    // server's back-off for one name from one address (five failures; a success clears them).
-    await expect.poll(async () => (await server('/api/auth/login', {
-      body: { orgSlug: node.orgSlug, username: node.email, password: local },
-    })).status, { message: 'the server holds the local password', timeout: 120_000, intervals: [15_000] }).toBe(200)
+    // says) or with the move, and only a sign-in shows that it has. Each refused sign-in counts toward
+    // the lock (a success clears the count): at most `SIGN_IN_TRIES`, 30 s apart, the feed's own tick.
+    let tries = 0
+    let answer = 0
+    await expect.poll(async () => {
+      if (tries < SIGN_IN_TRIES) {
+        tries += 1
+        answer = (await server('/api/auth/login', { body: { orgSlug: node.orgSlug, username: node.email, password: local } })).status
+      }
+      return answer
+    }, { message: `the server holds the local password (asked ${SIGN_IN_TRIES} times at most)`, timeout: 120_000, intervals: [30_000] }).toBe(200)
 
     const username = page.getByRole('textbox', { name: /username/i })
     const password = page.getByRole('textbox', { name: /password/i })
