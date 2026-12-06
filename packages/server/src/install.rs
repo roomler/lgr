@@ -553,6 +553,11 @@ pub struct LastAttempt {
     /// What went wrong, in words; none when the attempt switched, or installed the version for the
     /// next chance to switch.
     pub error: Option<String>,
+    /// FR-20 P1-2: the version was refused before anything was switched, because its database would
+    /// not open this server's data (`fcv.rs`), and `error` is why. The status says such a refusal
+    /// whether or not that version is on offer (`updates::refused_of`). A file written by a helper
+    /// from before it has no such key, and reads as no refusal.
+    pub refused: bool,
 }
 
 /// The longest error kept: an anyhow chain of a TLS failure can run long, and the status carries it.
@@ -564,7 +569,7 @@ impl LastAttempt {
     }
 
     pub fn ok(version: &str) -> Self {
-        Self { version: version.to_string(), at: now_secs(), error: None }
+        Self { version: version.to_string(), at: now_secs(), error: None, refused: false }
     }
 
     pub fn failed(version: &str, error: &str) -> Self {
@@ -572,7 +577,12 @@ impl LastAttempt {
             Some((cut, _)) => format!("{}…", &error[..cut]),
             None => error.to_string(),
         };
-        Self { version: version.to_string(), at: now_secs(), error: Some(error) }
+        Self { version: version.to_string(), at: now_secs(), error: Some(error), refused: false }
+    }
+
+    /// A version that was refused before anything was switched, and why (`helper::judged`).
+    pub fn refused(version: &str, why: &str) -> Self {
+        Self { refused: true, ..Self::failed(version, why) }
     }
 
     /// None when there is none, or it cannot be read: the status then says what it said before #952.
@@ -729,6 +739,14 @@ mod tests {
         // A later attempt that went well writes over it.
         LastAttempt::ok("0.1.913").save(&root).unwrap();
         assert_eq!(LastAttempt::load(&root).unwrap().error, None);
+        // FR-20 P1-2: a refusal is a failed attempt that says it was one, and neither of the others is.
+        let refused = LastAttempt::refused("0.2.0", "its database is mongod 9.0.1, which opens data compatible with 8.0 and 9.0");
+        refused.save(&root).unwrap();
+        assert_eq!(LastAttempt::load(&root), Some(refused.clone()));
+        assert!(refused.refused && refused.error.is_some() && !failed.refused && !LastAttempt::ok("0.2.0").refused);
+        // A file from a helper that does not know the word reads as no refusal.
+        std::fs::write(LastAttempt::file(&root), r#"{ "version": "0.2.0", "at": 1764100000, "error": "its database is mongod 9.0.1" }"#).unwrap();
+        assert_eq!(LastAttempt::load(&root).map(|a| (a.refused, a.at)), Some((false, 1_764_100_000)));
         // A long error is cut, on a character.
         let long = LastAttempt::failed("", &"я".repeat(2000));
         assert_eq!(long.error.as_ref().unwrap().chars().count(), ATTEMPT_ERROR_MAX + 1);

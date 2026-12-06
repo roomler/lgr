@@ -492,7 +492,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             }
             // FR-20.98 (P3-8b): the supervisor's account, for the API's status page, every 30 s: whether
             // the uplink is up or not, since offline is when it is read most.
-            sup.add_service(tokio::spawn(status_file::run(sup.clone(), paths.data.join("state").join("status.json"), paths.data.clone(), oplog.clone(), status_file::EVERY)));
+            sup.add_service(tokio::spawn(status_file::run(sup.clone(), paths.data.join("state").join("status.json"), paths.data.clone(), oplog.clone(), install::Root::here(), updates::running_version(&paths), status_file::EVERY)));
             // #370: registered or not, a master takes the libraries a security update replaced, at night.
             #[cfg(target_os = "linux")]
             match night_settings {

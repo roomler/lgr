@@ -740,7 +740,9 @@ fn compatibility_from(status: &serde_json::Value) -> crate::fcv::Data {
 /// FR-20 P1-2: the plan, or a refusal in its place when the version's database would not open this
 /// server's data (`fcv.rs`). Asked before a backup is taken and before the state is saved: what
 /// follows a refused plan is what follows a refused downgrade, and the server stays on the version
-/// it runs. The reason is recorded as the last attempt (#952), which the status page shows.
+/// it runs. The reason is recorded as the last attempt (#952), as a refusal: the status page shows
+/// it whether or not that version is on offer (`updates::refused_of`). A package's install ends
+/// with 0 after a refusal, so that page is where its reason is read.
 fn judged(root: &Root, state: &UpdateState, version: &str, plan: Plan, data: &dyn Fn() -> crate::fcv::Data) -> Plan {
     if !matches!(plan, Plan::Attempt { .. }) {
         return plan;
@@ -748,7 +750,7 @@ fn judged(root: &Root, state: &UpdateState, version: &str, plan: Plan, data: &dy
     match crate::fcv::refusal(root, &state.current, version, data) {
         None => plan,
         Some(why) => {
-            if let Err(e) = install::LastAttempt::failed(version, &why).save(root) {
+            if let Err(e) = install::LastAttempt::refused(version, &why).save(root) {
                 tracing::warn!(error = %format!("{e:#}"), "the refusal could not be recorded: the supervisor's status says nothing of it");
             }
             Plan::Refused(why)
@@ -1497,10 +1499,14 @@ mod tests {
         // ⚠ Nothing changed: what a refused plan applies is the state as it was, and its file is untouched.
         assert_eq!(install::apply(&state, "1.2.0", &plan, "package"), state);
         assert_eq!(on_disk(), before);
-        // The reason is the last attempt's, which the status shows for the version global offers.
+        // The reason is the last attempt's, which the status shows for the version global offers ...
         let last = install::LastAttempt::load(&root).unwrap();
         assert_eq!((last.version.as_str(), last.error.as_deref()), ("1.2.0", Some(why.as_str())));
         assert!(crate::updates::failure_for("1.2.0", Some(&last), None).is_some());
+        // ... and, recorded as a refusal, with no offer at all, for as long as an older version runs.
+        assert!(last.refused);
+        assert_eq!(crate::updates::refused_of("1.0.0", Some(&last))["reason"], why.as_str());
+        assert!(crate::updates::refused_of("1.2.0", Some(&last)).is_null());
 
         // A server that does not say what its data is compatible with: refused, never guessed.
         assert!(matches!(judged(&root, &state, "1.2.0", attempt("1.2.0"), &|| Data::NotSaid), Plan::Refused(why) if why.contains("did not say")));
@@ -1706,10 +1712,13 @@ mod tests {
             assert_eq!(world.asked(), ["data-compatibility"], "{said:?}");
             assert!(world.all_under_the_lock());
             assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
-            // The lock is released, and the reason is the last attempt's (#952), which the status shows.
+            // The lock is released, and the reason is the last attempt's (#952). An automatic update
+            // has an offer by definition, and the status shows the reason as that offer's failure.
             assert!(Lock::take(&root, Duration::ZERO).is_ok());
             record_attempt(&root, Some("1.2.0"), &result);
-            assert_eq!(install::LastAttempt::load(&root).unwrap().error.as_deref(), Some(why.as_str()));
+            let last = install::LastAttempt::load(&root).unwrap();
+            assert_eq!(last.error.as_deref(), Some(why.as_str()));
+            assert!(crate::updates::failure_for("1.2.0", Some(&last), None).is_some());
         }
 
         // The next release, which opens the data: judged, the gate, the backup, and then the switch,
@@ -1807,9 +1816,9 @@ mod tests {
         assert!(why.starts_with("1.2.0 is installed, and not switched to: its database is mongod 9.0.1"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility"]);
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
-        // The reason is recorded as the last attempt's.
+        // The reason is recorded as the last attempt's, as a refusal: the status says it with no offer.
         let last = install::LastAttempt::load(&root).unwrap();
-        assert!(last.version == "1.2.0" && why.ends_with(last.error.as_deref().unwrap()), "{last:?}");
+        assert!(last.version == "1.2.0" && last.refused && why.ends_with(last.error.as_deref().unwrap()), "{last:?}");
         // A downgrade is refused the same way, and the data's version is not asked for it.
         let world = Recorded::on(&root);
         let why = format!("{:#}", switch_by_hand(&root, "0.9.0", data, false, &world).unwrap_err());
