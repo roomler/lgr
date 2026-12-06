@@ -409,7 +409,8 @@ fn prune(root: &Root, state: &UpdateState) {
 
 /// FR-20.20's order: a backup first, then migrations (the new version's start), then the health
 /// check (the watch). The OLD version's API takes it, of the data the new one is about to migrate.
-/// ⚠ No backup, no switch: a version stays installed and is switched to at a later chance.
+/// ⚠ No backup, no switch: a version is switched to at a later chance, and downloaded again if the
+/// helper's next run has removed it meanwhile (`prune`).
 fn backup_now(rt: &tokio::runtime::Runtime) -> Result<()> {
     let answer = rt
         .block_on(async { tokio::time::timeout(Duration::from_secs(2 * 3600 + 60), crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::BackupNow)).await })
@@ -703,7 +704,8 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
         }
         Decided { state, plan }
     };
-    // #952: an error, so the last attempt says so. The version stays installed for a later chance.
+    // With the lock let go (#1069). No backup: #952, an error, so the last attempt says so, and the
+    // version is switched to at a later chance.
     world.backup().context("not switched to: no backup was taken first")?;
     let _lock = Lock::take(root, Duration::from_secs(300))?;
     match after_the_backup(root, version, &decided)? {
@@ -2124,12 +2126,11 @@ mod tests {
         // A gate that closed during the download: installed, and switched to at a later chance. One
         // that closed during the backup (a till opened): backed up, and switched to at a later
         // chance too.
-        let closed: [(&[std::result::Result<(), &str>], &[&str]); 2] =
-            [(&[Err("a till is open")], &["data-compatibility", "gate"]), (&[Ok(()), Err("a till opened")], &["data-compatibility", "gate", "backup", "gate"])];
+        let closed = [(vec![Err("a till is open")], vec!["data-compatibility", "gate"]), (vec![Ok(()), Err("a till opened")], vec!["data-compatibility", "gate", "backup", "gate"])];
         let (_dir, root) = start();
         let before = std::fs::read(root.state_file()).unwrap();
         for (gate, asked) in closed {
-            let world = Recorded::on(&root).saying(Data::said("7.0")).gate_says(gate);
+            let world = Recorded::on(&root).saying(Data::said("7.0")).gate_says(&gate);
             assert_eq!(switch_to_offered(&root, "1.1.0", &world).unwrap(), Switch::NotNow);
             assert_eq!(world.asked(), asked);
             assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
