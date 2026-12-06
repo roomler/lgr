@@ -574,8 +574,12 @@ applied (the automatic update, a package, `update apply`):
     ⚠ It exits 0 on purpose: the package IS installed. A maintainer script that fails leaves dpkg
     half-configured, and a failing action rolls a whole MSI back, for a version that is merely not
     switched to.
-  - The reason is recorded as the last attempt, and the status says it as `updateRefused` whether
-    or not lgrai.app offers that version: a server with no link shows why it stayed too.
+  - Where the reason stands afterwards depends on who asked. A package's install and `update apply`
+    record a refusal, and the status says it as `updateRefused` whether or not lgrai.app offers
+    that version: a server with no link shows why it stayed too. The automatic update's refusal is
+    its offer's failure and never a refusal on record: the update line says it (`failing`, with the
+    reason) for as long as that version is offered, and nothing goes on saying it once the offer is
+    gone.
 - The way back is never judged. The switch back after a watch that failed, the helper's reconcile at
   its start and a package's undo ask nothing of the database: a refusal cannot stand between a
   server and the version it goes back to.
@@ -594,6 +598,7 @@ reads it. lgrai.app keeps nothing of `database` yet, and raises no alarm.
 Beside it, `state/status.json` carries `updateRefused`: null, or the version, the time and the
 reason of the last attempt when that was a refusal of a version newer than the one that runs. The
 page shows it with its updates, the supervisor's own sentence set apart from the translated one.
+It is in the status file only: `lgr-server status` and the health frame do not carry it.
 
 **Not built.** Every package carries mongod 7.0, and the routine is proven on that release only. A
 pull request that pins another fails the tripwire test in `mongod.rs` until it brings the rest:
@@ -609,9 +614,20 @@ pull request that pins another fails the tripwire test in `mongod.rs` until it b
   install, nothing asks whether its database opens that data, and the service is pointed at it. The
   same bundle is refused while the state is intact and the server stopped. No running server exists
   to ask at that moment, so this needs another source for what the data is compatible with;
+- a stopped server on the operator's own database cannot say that it supervises none. A package
+  with another database release is refused there like on any stopped server, until it runs. The
+  helper would have to read `config/api.env` itself, as the supervisor does at its start;
 - a refused version is downloaded again at each retry, because what a bundle carries is known only
   from its signed bytes. The offer would have to name it, checked against those bytes as the SUPTO
   version is, so that the helper refuses before the download.
+
+Measured once, on 2026-12-06, for whoever pins the next release (a fresh small database, the
+supervisor's own arguments): mongod 8.2.6 on data that says 7.0 ended by itself after about 24 s
+with exit code 62. Its fatal line (id 20573, "Wrong mongod version") names the compatibility
+versions it starts on: 8.2, 8.1 and 8.0. By then it had rewritten ten files of the data directory
+and removed none, and in that run mongod 7.0.24 opened the data again and still said 7.0. So a
+server at 7.0 reaches 8.2 only through a version that carries 8.0, which is the "more than one
+release ahead" row of the table above.
 
 ## Licences (FR-20.55)
 
