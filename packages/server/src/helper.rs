@@ -711,19 +711,67 @@ pub fn install_bundle(root: Option<PathBuf>, bundle: Option<PathBuf>, start: boo
         Plan::Same => println!("{v} is installed and current."),
         Plan::Attempt { from } => println!("Installed {v}: the server runs it from its next start, and goes back to {from} if it fails."),
     }
-    // The attempt is marked before the pointer moves.
-    next.save(&root)?;
-    // #590: a server about to be restarted is stopped first; one left running keeps its rule.
-    if start {
-        pointer::stop_for_switch()?;
+    // What follows the plan, in order (`package_steps`): after a refusal, nothing.
+    for step in package_steps(&plan, start) {
+        match step {
+            Step::Save => next.save(&root)?,
+            Step::Stop => pointer::stop_for_switch()?,
+            Step::PointService { first } => pointer::point_service(&root, &next.current, &data, first)?,
+            Step::PointHelper => pointer::point_helper(&root, &next.last_known_good)?,
+            Step::Restart => pointer::restart()?,
+            Step::StartHelper => pointer::start_helper()?,
+        }
     }
-    pointer::point_service(&root, &next.current, &data, plan == Plan::First)?;
-    pointer::point_helper(&root, &next.last_known_good)?;
-    if start {
-        pointer::restart()?;
-        pointer::start_helper()?;
-    }
+    // ⚠ 0 after a refusal too, on purpose. The package IS installed: its version is on disk, and
+    // only the switch was refused. A maintainer script that fails leaves dpkg half-configured, and a
+    // failing action rolls a whole MSI back, for a version that is merely not switched to. The
+    // release's install test runs its refused step under `set -e` as well. `update apply` and the
+    // automatic update, which are asked to switch and nothing else, end in an error instead.
     Ok(0)
+}
+
+/// One thing `update install-bundle` does to the machine once its plan is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The state, saved: an attempt is marked before the pointer moves.
+    Save,
+    /// #590: a server about to be restarted is stopped first; one left running keeps its rule.
+    Stop,
+    PointService { first: bool },
+    PointHelper,
+    Restart,
+    StartHelper,
+}
+
+/// What `update install-bundle` does once its plan is known, in order.
+///
+/// ⚠ After a refusal, nothing, whatever refused it (a downgrade, a version that failed before, a
+/// database that would not open this server's data), and with `--start` too. The state is not
+/// saved, no pointer is written, and the server is neither stopped, restarted nor started.
+/// - The pointers are not written again, because a package's upgrade does not touch them: it
+///   replaces `installer/` (and on Linux the units, which name the `current` and `lkg` links). The
+///   services' configuration on Windows and the two links on Linux are not the package's files, so
+///   they name what they named. Written again under a running server, the service's would also add
+///   a second firewall rule on Windows (`pointer::rule_change`). Pointers that are apart from the
+///   state are the helper's to bring together (`reconcile`), at its every start.
+/// - `--start` asks to restart the service on the version just installed, and after a refusal
+///   there is none to restart on. The release's install test passes it only with a version it
+///   switches to, and installs its refused one (the version that failed) without it: nothing needs
+///   a refusal to start or stop anything, so it does neither.
+fn package_steps(plan: &Plan, start: bool) -> Vec<Step> {
+    if matches!(plan, Plan::Refused(_)) {
+        return Vec::new();
+    }
+    let mut steps = vec![Step::Save];
+    if start {
+        steps.push(Step::Stop);
+    }
+    steps.push(Step::PointService { first: *plan == Plan::First });
+    steps.push(Step::PointHelper);
+    if start {
+        steps.extend([Step::Restart, Step::StartHelper]);
+    }
+    steps
 }
 
 /// `update apply`: an update brought by hand (an air-gapped master, FR-20.20), with both of its
@@ -1260,6 +1308,30 @@ mod tests {
         assert!(extra_cas(None, Ok(None)).is_empty());
         assert!(extra_cas(None, unit("")).is_empty());
         assert_eq!(extra_cas(own("/etc/a.pem"), Err(anyhow::anyhow!("systemctl: no bus"))), own("/etc/a.pem").into_iter().collect::<Vec<_>>());
+    }
+
+    /// FR-20 P1-2: what a package's install does once its plan is known. ⚠ After a refusal, nothing:
+    /// a refused bundle that stops, restarts or starts a server, saves the state or writes a pointer
+    /// fails here, with `--start` and without it.
+    #[test]
+    fn a_refused_plan_is_followed_by_nothing_and_every_other_plan_keeps_its_order() {
+        use Step::*;
+        for refused in [Plan::Refused("its database is mongod 9.0.1, which opens data compatible with 8.0 and 9.0".into()), Plan::Refused("1.0.0 is not newer than 1.1.0: an update is never a downgrade".into())] {
+            for start in [false, true] {
+                assert_eq!(package_steps(&refused, start), Vec::<Step>::new(), "{refused:?}, --start: {start}");
+            }
+        }
+        // A package's own install (no --start): the attempt is marked before the pointer moves, and
+        // nothing is stopped or started.
+        let attempt = Plan::Attempt { from: "1.0.0".into() };
+        assert_eq!(package_steps(&attempt, false), vec![Save, PointService { first: false }, PointHelper]);
+        // With --start: stopped before its pointer moves (#590), restarted after, and watched.
+        assert_eq!(package_steps(&attempt, true), vec![Save, Stop, PointService { first: false }, PointHelper, Restart, StartHelper]);
+        // The same version again is pointed at again (a repair), and a first install is the one
+        // that sets up the data directory with the service.
+        assert_eq!(package_steps(&Plan::Same, false), vec![Save, PointService { first: false }, PointHelper]);
+        assert_eq!(package_steps(&Plan::First, false), vec![Save, PointService { first: true }, PointHelper]);
+        assert_eq!(package_steps(&Plan::First, true), vec![Save, Stop, PointService { first: true }, PointHelper, Restart, StartHelper]);
     }
 
     /// FR-20 P1-2: a bundle whose database would not open this server's data is refused where a
