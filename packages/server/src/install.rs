@@ -293,7 +293,7 @@ fn refuse_reparse_points(dir: &Path) -> Result<()> {
 /// The OS's own tar, by absolute path: never one found on `PATH`, which the account running the
 /// package's action or the helper does not decide. Windows 10 1803+ and Server 2019+ carry bsdtar,
 /// which reads the zip; every Linux this ships to has GNU tar.
-fn system_tar() -> Result<PathBuf> {
+pub(crate) fn system_tar() -> Result<PathBuf> {
     #[cfg(windows)]
     {
         let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
