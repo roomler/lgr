@@ -50,7 +50,7 @@ afterEach(async () => {
 }, 60_000)
 
 /** What the supervisor writes every 30 s (`status_file.rs`), as of `writtenAt`. */
-function writeStatus(writtenAt: Date, licences: any[]) {
+function writeStatus(writtenAt: Date, licences: any[], said: Record<string, unknown> = {}) {
   writeFileSync(join(root, 'state', 'status.json'), JSON.stringify({
     service: 'lgr-server',
     version: '0.9.0',
@@ -66,6 +66,7 @@ function writeStatus(writtenAt: Date, licences: any[]) {
     nightRestart: { enabled: true, window: '22:00-06:00', pending: true, libraries: ['/usr/lib/libssl.so.3'], processes: ['lgr-server'], since: '2026-10-22T07:00:00Z', waiting: 'waits: 2 POS session(s) open', blockedNights: 7, alarm: true, checkedAt: writtenAt.toISOString() },
     disk: { freeBytes: 40 * 2 ** 30, totalBytes: 100 * 2 ** 30 },
     oplogWindowSecs: null,
+    ...said,
     writtenAt: writtenAt.toISOString(),
   }))
 }
@@ -136,7 +137,10 @@ describe('a master\'s status page (P3-8b)', () => {
       addressCheck: { on: true, reason: null, address: '10.0.0.5', conflict: { address: '10.0.0.5', otherMac: '52:54:00:ab:cd:ef', probableClone: true, current: true } },
       nightRestart: { since: '2026-10-22T07:00:00Z', waiting: 'waits: 2 POS session(s) open', blockedNights: 7, alarm: true },
       disk: { freeBytes: 40 * 2 ** 30, totalBytes: 100 * 2 ** 30 },
+      // A new server: its oplog has not wrapped. And a supervisor from before the routine says
+      // nothing of the database.
       oplogWindowSecs: null,
+      database: null,
       linkLevel: 'full',
     })
     // The library paths stay on the server; only the count and the reason are shown.
@@ -163,6 +167,37 @@ describe('a master\'s status page (P3-8b)', () => {
     const t: any = await serverStatus(bId, now)
     expect(t.org).toMatchObject({ journalHead: 7, mirror: { behind: 0 }, outboxQueued: 2, licence: { plan: 'starter' }, desktops: { active: 1, online: 1 } })
     expect(t.org.fiscalDevices.map((d: any) => d.deviceNumber)).toEqual(['ZK000001'])
+  }, 60_000)
+
+  it('the oplog window as the supervisor measured it, and the database beside what its data is compatible with (P1-2)', async () => {
+    const { aId, licences } = await twoOrgs()
+    const now = new Date()
+    const read = async () => ((await serverStatus(aId, now)) as any).supervisor
+    // A full oplog that reaches nine days back, and data at its binaries' release.
+    const current = { version: '7.0.30', compatibility: '7.0', binaries: '7.0', state: 'current', reason: null, error: null, behindSince: null }
+    writeStatus(now, licences, { oplogWindowSecs: 9 * 86_400, database: current })
+    expect((await read()).oplogWindowSecs).toBe(9 * 86_400)
+    expect((await read()).database).toEqual(current)
+    // Zero is a window (an oplog that wrapped within the second): never read as "not full yet".
+    writeStatus(now, licences, { oplogWindowSecs: 0 })
+    expect((await read()).oplogWindowSecs).toBe(0)
+    // Data that lags its binaries, as the routine says it: since when, and why it is not raised.
+    const behindSince = new Date(now.getTime() - 3 * 86_400_000).toISOString()
+    const failing = { version: '8.0.4', compatibility: '7.0', binaries: '8.0', state: 'failing', reason: null, error: 'no answer within 120 s', behindSince }
+    writeStatus(now, licences, { database: failing })
+    expect((await read()).database).toEqual(failing)
+    const waiting = { ...failing, state: 'waiting', reason: 'the update to 0.9.1 is still being watched', error: null }
+    writeStatus(now, licences, { database: waiting })
+    expect((await read()).database).toEqual(waiting)
+    // Not yet read: no version is shown as if it were today's.
+    writeStatus(now, licences, { database: { version: null, compatibility: null, binaries: null, state: 'unknown', reason: null, error: 'no answer within 10 s', behindSince: null } })
+    expect((await read()).database).toMatchObject({ version: null, compatibility: null, state: 'unknown' })
+    // Only what the page shows crosses: nothing else the supervisor may add to it later.
+    writeStatus(now, licences, { database: { ...current, somethingElse: 'x' } })
+    expect((await read()).database).toEqual(current)
+    // The operator's own database: there is no supervised mongod, and nothing is said.
+    writeStatus(now, licences, { database: null })
+    expect((await read()).database).toBeNull()
   }, 60_000)
 
   it('says when the supervisor is not writing, and still shows the org', async () => {

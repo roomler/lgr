@@ -107,6 +107,9 @@ if (import.meta.main) {
     supto: JSON.parse(readFileSync(join(ROOT, 'packages', 'config', 'src', 'supto.json'), 'utf8')).version,
     bun: lock.bun.version,
     mongod: lock.mongod.version,
+    // FR-20 P1-2: the compatibility versions that mongod opens. The update helper of the version
+    // that runs refuses a bundle whose database would not open its data (`packages/server/src/fcv.rs`).
+    mongodOpens: lock.mongod.opens,
     chrome: chrome ? pdf.buildId : null,
     files: files + 1,
     bytes,

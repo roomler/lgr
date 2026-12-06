@@ -27,7 +27,15 @@
                 <dt>{{ $t('serverStatus.processes') }}</dt>
                 <dd><v-chip v-for="c in s.supervisor?.children ?? []" :key="c.name" size="x-small" :color="c.state === 'running' ? 'success' : 'error'" variant="tonal" class="mr-1">{{ c.name }}: {{ c.state }}</v-chip></dd>
                 <dt>{{ $t('serverStatus.disk') }}</dt><dd>{{ diskText }}</dd>
-                <dt>{{ $t('serverStatus.oplog') }}</dt><dd>{{ s.supervisor?.oplogWindowSecs != null ? duration(s.supervisor.oplogWindowSecs) : $t('serverStatus.oplogNotFull') }}</dd>
+                <!-- FR-20 P1-2: mongod's version beside what its data is compatible with, and from the second day of a lag, why.
+                     No row while the supervisor says nothing of it (the operator's own database, or it was not read yet). -->
+                <template v-if="databaseText">
+                  <dt>{{ $t('serverStatus.database') }}</dt><dd data-test="server-database">{{ databaseText }}</dd>
+                </template>
+                <template v-if="databaseBehind">
+                  <dt></dt><dd class="text-warning" data-test="server-database-behind">{{ databaseBehind }}</dd>
+                </template>
+                <dt>{{ $t('serverStatus.oplog') }}</dt><dd data-test="server-oplog">{{ s.supervisor?.oplogWindowSecs != null ? duration(s.supervisor.oplogWindowSecs) : $t('serverStatus.oplogNotFull') }}</dd>
                 <dt>{{ $t('serverStatus.update') }}</dt><dd :class="updateAlarmed(s.supervisor?.update) || s.supervisor?.update?.suptoWaiting ? 'text-error' : undefined">{{ updateText }}</dd>
                 <!-- #356/#380: another machine at this server's LAN address; #373: the night restart open tills keep out. -->
                 <template v-if="s.supervisor?.addressCheck">
@@ -241,6 +249,22 @@ const diskText = computed(() => {
   const d = s.value?.supervisor?.disk
   if (!d || d.freeBytes == null) return '—'
   return d.totalBytes ? t('serverStatus.diskText', { free: gb(d.freeBytes), total: gb(d.totalBytes), pct: Math.round((d.freeBytes / d.totalBytes) * 100) }) : `${gb(d.freeBytes)} GB`
+})
+// FR-20 P1-2: the database's version beside what its data is compatible with (the supervisor's routine).
+const databaseText = computed(() => {
+  const d = s.value?.supervisor?.database
+  if (!d?.version) return ''
+  return d.compatibility ? t('serverStatus.databaseVersions', { version: d.version, compatibility: d.compatibility }) : d.version
+})
+/** From the second day a lag lasts: that the data is still compatible with the release before, and why. */
+const databaseBehind = computed(() => {
+  const d = s.value?.supervisor?.database
+  if (!d?.behindSince || !['waiting', 'manual', 'failing'].includes(d.state)) return ''
+  if (Date.now() - new Date(d.behindSince).getTime() < 24 * 3600 * 1000) return ''
+  const why = d.state === 'failing'
+    ? t('serverStatus.databaseBehindFailing', { error: d.error ?? '' })
+    : t(d.state === 'manual' ? 'serverStatus.databaseBehindManual' : 'serverStatus.databaseBehindWaiting')
+  return t('serverStatus.databaseBehind', { compatibility: d.compatibility, binaries: d.binaries, since: when(d.behindSince), why })
 })
 const updateText = computed(() => {
   const u = s.value?.supervisor?.update

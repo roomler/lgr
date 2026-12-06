@@ -480,6 +480,12 @@ fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
             return Err(e);
         }
     }
+    // FR-20 P1-2: its database must open this server's data (`fcv.rs`). Judged before the gate is
+    // asked again and before the backup, so a refused bundle changes nothing. An error: the last
+    // attempt (#952) carries the reason to the status page. The version is not switched to.
+    if let Some(why) = crate::fcv::refusal(root, &state.current, &offer.version, &data_compatibility) {
+        anyhow::bail!("not switched to: {why}");
+    }
     // The gate again: a till may have opened during the download.
     match ask_context(&rt) {
         Some(c) if c.open => {}
@@ -604,6 +610,44 @@ pub fn run(root: &Root) -> Result<()> {
     }
 }
 
+/// FR-20 P1-2: what the running server says its data is compatible with, over its control channel.
+/// `None` when no server answers, or one from before the routine does.
+///
+/// ⚠ Like every answer of the supervisor's, it only decides WHETHER a bundle that verified is
+/// switched to now, never what is installed: a wrong answer costs an attempt that goes back, or an
+/// update that waits.
+fn data_compatibility() -> Option<crate::fcv::Series> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    let answer = rt
+        .block_on(async { tokio::time::timeout(Duration::from_secs(3), crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::Status)).await })
+        .ok()?
+        .ok()?;
+    compatibility_from(&answer.status?)
+}
+
+fn compatibility_from(status: &serde_json::Value) -> Option<crate::fcv::Series> {
+    crate::fcv::Series::parse(status["database"]["compatibility"].as_str()?)
+}
+
+/// FR-20 P1-2: the plan, or a refusal in its place when the version's database would not open this
+/// server's data (`fcv.rs`). Asked before a backup is taken and before the state is saved: what
+/// follows a refused plan is what follows a refused downgrade, and the server stays on the version
+/// it runs. The reason is recorded as the last attempt (#952), which the status page shows.
+fn judged(root: &Root, state: &UpdateState, version: &str, plan: Plan, data: &dyn Fn() -> Option<crate::fcv::Series>) -> Plan {
+    if !matches!(plan, Plan::Attempt { .. }) {
+        return plan;
+    }
+    match crate::fcv::refusal(root, &state.current, version, data) {
+        None => plan,
+        Some(why) => {
+            if let Err(e) = install::LastAttempt::failed(version, &why).save(root) {
+                tracing::warn!(error = %format!("{e:#}"), "the refusal could not be recorded: the supervisor's status says nothing of it");
+            }
+            Plan::Refused(why)
+        }
+    }
+}
+
 /// What a package's install undoes if Windows Installer rolls it back: the state before, and the
 /// version directory it made. `update/undo.json`, written by `install-bundle --undoable`, removed by
 /// `update commit`.
@@ -659,7 +703,7 @@ pub fn install_bundle(root: Option<PathBuf>, bundle: Option<PathBuf>, start: boo
         std::fs::write(undo_file(&root), serde_json::to_string_pretty(&undo)?)?;
     }
     let current_ok = !state.current.is_empty() && install::verify_home(&root.version_dir(&state.current)).is_ok();
-    let plan = install::plan(&state, &v, current_ok);
+    let plan = judged(&root, &state, &v, install::plan(&state, &v, current_ok), &data_compatibility);
     let next = install::apply(&state, &v, &plan, "package");
     match &plan {
         Plan::Refused(why) => println!("{v} is installed, and the server stays on {}: {why}.", state.current),
@@ -716,7 +760,7 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
         let v = installed.version().to_string();
         let state = UpdateState::load(&root)?;
         let current_ok = !state.current.is_empty() && install::verify_home(&root.version_dir(&state.current)).is_ok();
-        let plan = install::plan(&state, &v, current_ok);
+        let plan = judged(&root, &state, &v, install::plan(&state, &v, current_ok), &data_compatibility);
         let Plan::Attempt { from } = &plan else {
             if let Plan::Refused(why) = &plan {
                 anyhow::bail!("{v} is installed, and not switched to: {why}");
@@ -1216,5 +1260,59 @@ mod tests {
         assert!(extra_cas(None, Ok(None)).is_empty());
         assert!(extra_cas(None, unit("")).is_empty());
         assert_eq!(extra_cas(own("/etc/a.pem"), Err(anyhow::anyhow!("systemctl: no bus"))), own("/etc/a.pem").into_iter().collect::<Vec<_>>());
+    }
+
+    /// FR-20 P1-2: a bundle whose database would not open this server's data is refused where a
+    /// downgrade is, and the refusal changes nothing but the last attempt, which says why.
+    #[test]
+    fn a_bundle_whose_database_does_not_open_the_data_is_refused_and_changes_nothing() {
+        use crate::fcv::Series;
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        let lay = |version: &str, mongod: &str, opens: &[&str]| {
+            let d = root.version_dir(version);
+            std::fs::create_dir_all(&d).unwrap();
+            let home = serde_json::json!({ "name": "lgr-server", "version": version, "target": install::this_target(), "mongod": mongod, "mongodOpens": opens, "files": 1, "bytes": 0 });
+            std::fs::write(d.join(install::MANIFEST), home.to_string()).unwrap();
+        };
+        lay("1.0.0", "7.0.30", &["6.0", "7.0"]);
+        lay("1.0.1", "7.0.30", &["6.0", "7.0"]);
+        lay("1.2.0", "9.0.1", &["8.0", "9.0"]);
+        std::fs::create_dir_all(root.update()).unwrap();
+        let state = UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() };
+        state.save(&root).unwrap();
+        let on_disk = || std::fs::read(root.state_file()).unwrap();
+        let before = on_disk();
+        let attempt = |v: &str| install::plan(&state, v, true);
+        let data = || Series::parse("7.0");
+
+        // The same release: the plan stands, the data's version is not even asked, nothing is recorded.
+        let plan = judged(&root, &state, "1.0.1", attempt("1.0.1"), &|| panic!("not asked"));
+        assert_eq!(plan, Plan::Attempt { from: "1.0.0".into() });
+        assert_eq!(install::LastAttempt::load(&root), None);
+
+        // Two releases ahead of the data: refused, as a downgrade is.
+        let plan = judged(&root, &state, "1.2.0", attempt("1.2.0"), &data);
+        let Plan::Refused(why) = &plan else { panic!("{plan:?}") };
+        assert!(why.contains("mongod 9.0.1") && why.contains("more than one release ahead"), "{why}");
+        // ⚠ Nothing changed: what a refused plan applies is the state as it was, and its file is untouched.
+        assert_eq!(install::apply(&state, "1.2.0", &plan, "package"), state);
+        assert_eq!(on_disk(), before);
+        // The reason is the last attempt's, which the status shows for the version global offers.
+        let last = install::LastAttempt::load(&root).unwrap();
+        assert_eq!((last.version.as_str(), last.error.as_deref()), ("1.2.0", Some(why.as_str())));
+        assert!(crate::updates::failure_for("1.2.0", Some(&last), None).is_some());
+
+        // A server that does not say what its data is compatible with: refused, never guessed.
+        assert!(matches!(judged(&root, &state, "1.2.0", attempt("1.2.0"), &|| None), Plan::Refused(why) if why.contains("did not say")));
+        // What is not an attempt is not judged: a first install, the same version, a refusal already.
+        for plan in [Plan::First, Plan::Same, Plan::Refused("an update is never a downgrade".into())] {
+            assert_eq!(judged(&root, &state, "1.2.0", plan.clone(), &|| panic!("not asked")), plan);
+        }
+        // And what the running server's status says is read strictly.
+        assert_eq!(compatibility_from(&serde_json::json!({ "database": { "compatibility": "7.0" } })), Some(Series(7, 0)));
+        for none in [serde_json::json!({}), serde_json::json!({ "database": null }), serde_json::json!({ "database": { "compatibility": null } }), serde_json::json!({ "database": { "compatibility": "7.0.30" } })] {
+            assert_eq!(compatibility_from(&none), None, "{none}");
+        }
     }
 }

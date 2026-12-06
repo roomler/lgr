@@ -14,6 +14,7 @@ mod config;
 mod control;
 mod desktop_releases;
 mod egress;
+mod fcv;
 mod front;
 mod helper;
 mod https;
@@ -531,7 +532,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                     sup.add(spec);
                     sup.pending("api", "waiting for the database");
                     let mut attempt = 0u32;
-                    Some(loop {
+                    let uri = loop {
                         match mongod::bootstrap(&plan).await {
                             Ok(uri) => break uri,
                             Err(e) if e.downcast_ref::<mongod::Refused>().is_some() => {
@@ -544,7 +545,17 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                             }
                         }
-                    })
+                    };
+                    // FR-20 P1-2: the data's compatibility version, read from now on, and raised to the
+                    // binaries' only once this version is the one every later update would go back to.
+                    sup.add_service(tokio::spawn(fcv::run(
+                        std::sync::Arc::new(mongod::Admin::new(plan)),
+                        sup.database_status(),
+                        install::Root::here(),
+                        updates::running_version(&paths),
+                        paths.data.join("state").join("compatibility.json"),
+                    )));
+                    Some(uri)
                 }
             };
             let api = config::api_spec(&paths, mongo_uri.as_deref(), Some(&front)).map_err(config_error)?;

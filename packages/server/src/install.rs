@@ -152,6 +152,13 @@ pub struct HomeManifest {
     /// FR-20.50 (P3-8c): the SUPTO version the home implements; none in a home from before it.
     #[serde(default)]
     pub supto: Option<String>,
+    /// FR-20 P1-2: the version of the mongod it carries ("7.0.30"), and the compatibility versions
+    /// that mongod opens ("6.0", "7.0"): what `fcv.rs` judges a bundle by before it is switched to.
+    /// The first is in every released home; the list is in none from before the routine.
+    #[serde(default)]
+    pub mongod: Option<String>,
+    #[serde(default)]
+    pub mongod_opens: Option<Vec<String>>,
     pub files: u64,
     pub bytes: u64,
 }
@@ -829,7 +836,7 @@ mod tests {
             std::fs::write(p, body).unwrap();
         }
         let bytes: u64 = files.iter().map(|(_, b)| b.len() as u64).sum();
-        let m = HomeManifest { name: "lgr-server".into(), version: version.into(), target: this_target().into(), commit: None, supto: None, files: files.len() as u64 + 1, bytes };
+        let m = HomeManifest { name: "lgr-server".into(), version: version.into(), target: this_target().into(), commit: None, supto: None, mongod: None, mongod_opens: None, files: files.len() as u64 + 1, bytes };
         std::fs::write(dir.join(MANIFEST), serde_json::to_string(&m).unwrap()).unwrap();
     }
 
