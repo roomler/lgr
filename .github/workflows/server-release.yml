@@ -679,11 +679,17 @@ jobs:
               # the sandbox makes (the job below prints with it, on a real kernel).
               /opt/lgr-server/current/chrome/chrome-headless-shell --no-sandbox --disable-dev-shm-usage --print-to-pdf=/tmp/page.pdf about:blank
               test "$(head -c 4 /tmp/page.pdf)" = "%PDF"
-              # And it prints Cyrillic, in the faces the documents ask for (`reporting/pdf/house-style.ts`),
-              # from fonts this install has only because the package depends on them. Read back from the
-              # PDF itself: the text as it was given, and an embedded DejaVu Sans or Liberation Sans.
-              # Never the monospace DejaVu, which is all that fontconfig brings by itself on 24.04: with
-              # that alone an invoice prints, in a typewriter face.
+              # The two font packages the documents ask for (`reporting/pdf/house-style.ts`) are here
+              # because the PACKAGE depends on them. Nobody else brings Liberation. DejaVu a clean machine
+              # gets from fontconfig, as the first of a list of alternatives: one that already has
+              # another font of that list keeps that one, and then prints in its face.
+              for font in fonts-dejavu-core fonts-liberation; do
+                if ! dpkg -s "$font" 2>/dev/null | grep -q "^Status: install ok installed"; then
+                  echo "$font is not installed: the package has to depend on it, not recommend it"; exit 1
+                fi
+              done
+              # And a page of Cyrillic, read back from its PDF: the text as it was given, in an embedded
+              # DejaVu Sans or Liberation Sans.
               printf "%s\n" "<!doctype html><meta charset=\"utf-8\"><body style=\"font-family: DejaVu Sans, Liberation Sans, Arial, sans-serif\">Фактура № 0000012345 Словом: сто двадесет и три евро</body>" > /tmp/cyr.html
               /opt/lgr-server/current/chrome/chrome-headless-shell --no-sandbox --disable-dev-shm-usage --print-to-pdf=/tmp/cyr.pdf file:///tmp/cyr.html
               fc-match "DejaVu Sans" || true
