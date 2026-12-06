@@ -157,10 +157,26 @@ pub struct HomeManifest {
     /// The first is in every released home; the list is in none from before the routine.
     #[serde(default)]
     pub mongod: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "one_or_many")]
     pub mongod_opens: Option<Vec<String>>,
     pub files: u64,
     pub bytes: u64,
+}
+
+/// A list, or the bare value a JSON round trip through PowerShell may make of a list of one (the
+/// release rewrites `HOME.json` that way for a bundle under another version). ⚠ Without it such a
+/// home would not read at all, and a field that only `fcv.rs` uses would refuse every bundle.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Vec<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(Option::<OneOrMany>::deserialize(d)?.map(|v| match v {
+        OneOrMany::One(one) => vec![one],
+        OneOrMany::Many(many) => many,
+    }))
 }
 
 pub const MANIFEST: &str = "HOME.json";

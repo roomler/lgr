@@ -514,7 +514,8 @@ data is behind, what the update state says at that moment:
 | at its binaries' release | any | nothing is asked of the database |
 | behind | an update is being watched: this version's, or the next one's, already marked | nothing is written |
 | behind | gone back from, not named by the state as running and known good, or the state cannot be read | nothing is written |
-| behind | confirmed: it runs, it is `last_known_good`, and nothing is watched | raised to the binaries' release, with `confirm` |
+| behind | confirmed by the state (it runs, it is `last_known_good`, nothing is watched), and this start has not yet run cleanly for 5 minutes | nothing is written |
+| behind | confirmed, and this start has run cleanly for 5 minutes | raised to the binaries' release, with `confirm` |
 | behind | an install nothing watches: an image, or a home that is not versioned | never raised by itself |
 | not read: the command failed, or did not answer in 10 s | any | nothing is decided and nothing written; the status says why |
 
@@ -526,6 +527,10 @@ data is behind, what the update state says at that moment:
   version is the one every later update would go back to. Older data put under the same binaries (a
   restored disk) reads as behind, and is raised by the same rule.
 - The update state is read and never written: only the helper writes it, as root or SYSTEM.
+- The 5 clean minutes are the helper's own measure, asked again of the start that would raise: the
+  supervisor up that long and the API serving that long. A version the helper confirmed has them
+  already. A first install is written as known good at once, so one put over older data (a
+  reinstall, an update state that was lost) has only these before its data is raised.
 - The first update that carries the routine is applied and watched by a helper that does not have
   it. The new supervisor starts as the version under watch, so it reads the database and writes
   nothing, and once it is confirmed there is nothing to raise: both versions carry the same mongod.
@@ -569,7 +574,10 @@ pull request that pins another fails the tripwire test in `mongod.rs` until it b
   back from, and confirmed;
 - a way to raise an install nothing watches (an image has none: its way back is the previous tag);
 - a package installed while the server is stopped cannot ask what the data is compatible with, and
-  is refused until the server runs.
+  is refused until the server runs;
+- a refused version is downloaded again at each retry, because what a bundle carries is known only
+  from its signed bytes. The offer would have to name it, checked against those bytes as the SUPTO
+  version is, so that the helper refuses before the download.
 
 ## Licences (FR-20.55)
 

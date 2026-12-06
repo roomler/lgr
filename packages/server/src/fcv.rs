@@ -10,7 +10,9 @@
 //! - **never raised while an update could still go back**: [`standing`] reads the update helper's
 //!   state, which only root or SYSTEM writes, and never changes it;
 //! - **raised once the version that runs is confirmed** ([`pass`]), by the supervisor: the only
-//!   process that holds the administrator's credentials and can tell whether an update is watched;
+//!   process that holds the administrator's credentials and can tell whether an update is watched.
+//!   Confirmed is the helper's word in the state AND five clean minutes of this very start
+//!   ([`settled`]): a version nothing watched (a first install put over older data) has only those;
 //! - **a bundle whose database would not open this server's data is refused before anything is
 //!   switched** ([`judge`], asked by each of the three ways a version is applied in `helper.rs`).
 //!
@@ -42,6 +44,9 @@ pub const SOON: Duration = Duration::from_secs(5);
 pub const READ_WITHIN: Duration = Duration::from_secs(10);
 /// How long it has to answer a raise. One that ends later is found done by the next pass's read.
 pub const RAISE_WITHIN: Duration = Duration::from_secs(120);
+/// How long this start must have run cleanly before a raise: the update helper's own measure for
+/// confirming a version (the supervisor up that long, and the API serving that long).
+pub const CLEAN: Duration = Duration::from_secs(300);
 
 /// The release of mongod this server was written for and proven on: what `runtime.lock.json` pins
 /// (the tripwire in `mongod.rs` holds the two together, and is its only reader: the routine itself
@@ -123,6 +128,19 @@ fn standing_here(root: Option<&Root>, version: &str) -> Standing {
     }
 }
 
+/// Whether this start has run cleanly for `needed`, by the supervisor's own status: the account
+/// the update helper confirms a version by. ⚠ The state's word alone is not enough: a first install
+/// is written as known good at once, and one put over older data (a reinstall, an update state that
+/// was lost) would be raised at its first start, before anything showed that it runs.
+pub fn settled(status: &serde_json::Value, needed: Duration) -> Standing {
+    let up = status["uptimeSecs"].as_u64().unwrap_or(0);
+    let serving = (status["api"]["ok"] == true).then(|| status["api"]["uptimeSecs"].as_u64()).flatten().unwrap_or(0);
+    if up.min(serving) >= needed.as_secs() {
+        return Standing::Confirmed;
+    }
+    Standing::Unconfirmed(format!("this start has not run cleanly for {} minutes yet (the server for {up} s, its API serving for {serving} s)", needed.as_secs() / 60))
+}
+
 /// What the database says of itself: the version of the binaries, and what its data is compatible with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
@@ -165,7 +183,7 @@ pub struct Report {
 }
 
 /// One pass of the routine, with the limits a server runs with.
-pub async fn pass<D: Database>(db: &D, standing: impl FnOnce() -> Standing) -> Report {
+pub async fn pass<D: Database, F: Future<Output = Standing>>(db: &D, standing: impl FnOnce() -> F) -> Report {
     pass_within(db, standing, READ_WITHIN, RAISE_WITHIN).await
 }
 
@@ -173,7 +191,7 @@ pub async fn pass<D: Database>(db: &D, standing: impl FnOnce() -> Standing) -> R
 /// version that runs is confirmed. ⚠ `standing` is asked last, right before the one write, so the
 /// state it reads is as fresh as a read can be. A command that fails or does not answer in time is
 /// said and nothing else changes: no retry inside the pass, no other command, no restart.
-pub async fn pass_within<D: Database>(db: &D, standing: impl FnOnce() -> Standing, read_within: Duration, raise_within: Duration) -> Report {
+pub async fn pass_within<D: Database, F: Future<Output = Standing>>(db: &D, standing: impl FnOnce() -> F, read_within: Duration, raise_within: Duration) -> Report {
     let unknown = |why: String| Report { said: None, outcome: Outcome::Unknown(why) };
     let said = match within(read_within, db.read()).await {
         Ok(said) => said,
@@ -185,7 +203,7 @@ pub async fn pass_within<D: Database>(db: &D, standing: impl FnOnce() -> Standin
     if data >= binaries {
         return Report { said: Some(said), outcome: Outcome::Current };
     }
-    let outcome = match standing() {
+    let outcome = match standing().await {
         Standing::Unconfirmed(why) => Outcome::Waiting(why),
         Standing::Unwatched => Outcome::Manual,
         Standing::Confirmed => match within(raise_within, db.raise(binaries)).await {
@@ -270,14 +288,25 @@ fn behind_since(file: &Path, report: &Report, now: &str) -> Option<String> {
 }
 
 /// The routine, for as long as the supervisor runs. Started once mongod answered its bootstrap.
-pub async fn run<D: Database + Send + Sync + 'static>(db: std::sync::Arc<D>, status: crate::uplink::Status, root: Option<Root>, version: String, note: PathBuf) {
-    let mut last: Option<Outcome> = None;
+pub async fn run<D: Database + Send + Sync + 'static>(sup: std::sync::Arc<crate::supervisor::Supervisor>, db: std::sync::Arc<D>, root: Option<Root>, version: String, note: PathBuf) {
+    let status = sup.database_status();
+    // Logged when the kind of outcome changes, never on every pass: a database that stays down
+    // would otherwise write a line every few seconds, each with another wording of the same error.
+    let mut last: Option<std::mem::Discriminant<Outcome>> = None;
     loop {
-        let report = pass(&*db, || standing_here(root.as_ref(), &version)).await;
+        let report = pass(&*db, || async {
+            // ⚠ The update state is read LAST: nothing is awaited between its read and the write.
+            let clean = settled(&sup.status_with_api().await, CLEAN);
+            match standing_here(root.as_ref(), &version) {
+                Standing::Confirmed => clean,
+                other => other,
+            }
+        })
+        .await;
         let now = time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
         let since = behind_since(&note, &report, &now);
         *status.lock().unwrap() = status_of(&report, since.as_deref());
-        if last.as_ref() != Some(&report.outcome) {
+        if last != Some(std::mem::discriminant(&report.outcome)) {
             let (mongod, compatibility) = report.said.as_ref().map(|s| (s.version.as_str(), s.compatibility.as_str())).unwrap_or_default();
             match &report.outcome {
                 Outcome::Current => tracing::info!(mongod, compatibility, "the database's compatibility version is its binaries'"),
@@ -287,7 +316,7 @@ pub async fn run<D: Database + Send + Sync + 'static>(db: std::sync::Arc<D>, sta
                 Outcome::Failing(why) => tracing::error!(mongod, compatibility, error = %why, "the database's compatibility version could not be raised: tried again"),
                 Outcome::Unknown(why) => tracing::warn!(error = %why, "the database's compatibility version is not known"),
             }
-            last = Some(report.outcome.clone());
+            last = Some(std::mem::discriminant(&report.outcome));
         }
         tokio::time::sleep(if report.said.is_none() { SOON } else { EVERY }).await;
     }
@@ -462,6 +491,11 @@ mod tests {
 
     const QUICK: Duration = Duration::from_millis(50);
 
+    /// A standing that is known at once.
+    fn at(standing: Standing) -> impl FnOnce() -> std::future::Ready<Standing> {
+        move || std::future::ready(standing)
+    }
+
     fn state(current: &str, last_known_good: &str, attempting: Option<&str>) -> Result<UpdateState> {
         Ok(UpdateState {
             current: current.into(),
@@ -506,6 +540,20 @@ mod tests {
         assert!(matches!(standing(&Err(anyhow::anyhow!("access denied")), "1.1.0"), Standing::Unconfirmed(why) if why.contains("access denied")));
     }
 
+    /// The helper's word is not enough: this start has to have run cleanly for as long as a watch lasts.
+    #[test]
+    fn a_start_is_clean_after_five_minutes_of_the_server_and_of_its_api() {
+        let status = |up: u64, api: serde_json::Value| serde_json::json!({ "uptimeSecs": up, "api": api });
+        assert_eq!(settled(&status(300, serde_json::json!({ "ok": true, "uptimeSecs": 300 })), CLEAN), Standing::Confirmed);
+        assert_eq!(settled(&status(86_400, serde_json::json!({ "ok": true, "uptimeSecs": 4000 })), CLEAN), Standing::Confirmed);
+        // A first start, however the update state reads; an API that was just restarted; one that
+        // answers and does not serve; none at all; and a status that says nothing.
+        for (up, api) in [(12, serde_json::json!({ "ok": true, "uptimeSecs": 10 })), (4000, serde_json::json!({ "ok": true, "uptimeSecs": 299 })), (4000, serde_json::json!({ "ok": false, "uptimeSecs": 4000 })), (4000, serde_json::Value::Null)] {
+            assert!(matches!(settled(&status(up, api.clone()), CLEAN), Standing::Unconfirmed(why) if why.contains("has not run cleanly for 5 minutes")), "{up} {api}");
+        }
+        assert!(matches!(settled(&serde_json::Value::Null, CLEAN), Standing::Unconfirmed(_)));
+    }
+
     /// The decision table of the raise: the data's version, the binaries, the update's standing.
     #[tokio::test]
     async fn the_version_is_raised_only_behind_its_binaries_and_only_once_confirmed() {
@@ -514,31 +562,31 @@ mod tests {
         // The data at its binaries' release: nothing is asked, whatever the update's standing.
         for standing in [Standing::Confirmed, waiting(), Standing::Unwatched] {
             let db = Fake::says("7.0.30", "7.0");
-            let r = pass_within(&db, || standing.clone(), QUICK, QUICK).await;
+            let r = pass_within(&db, at(standing.clone()), QUICK, QUICK).await;
             assert_eq!((r.outcome, db.raises(), db.compatibility()), (Outcome::Current, vec![], "7.0".into()), "{standing:?}");
         }
         // Behind, while an update could still go back: never written.
         let db = Fake::says("8.0.4", "7.0");
-        let r = pass_within(&db, waiting, QUICK, QUICK).await;
+        let r = pass_within(&db, at(waiting()), QUICK, QUICK).await;
         assert_eq!(r.outcome, Outcome::Waiting("the update to 1.1.0 is still being watched".into()));
         assert_eq!((db.raises(), db.compatibility()), (vec![], "7.0".into()));
         // Behind, where nothing watches an update: never raised by itself.
         let db = Fake::says("8.0.4", "7.0");
-        assert_eq!(pass_within(&db, || Standing::Unwatched, QUICK, QUICK).await.outcome, Outcome::Manual);
+        assert_eq!(pass_within(&db, at(Standing::Unwatched), QUICK, QUICK).await.outcome, Outcome::Manual);
         assert_eq!((db.raises(), db.compatibility()), (vec![], "7.0".into()));
         // Behind and confirmed: raised, to the binaries' release, and the report says what the
         // database says afterwards.
         let db = Fake::says("8.0.4", "7.0");
-        let r = pass_within(&db, || Standing::Confirmed, QUICK, QUICK).await;
+        let r = pass_within(&db, at(Standing::Confirmed), QUICK, QUICK).await;
         assert_eq!(r.outcome, Outcome::Raised { from: Series(7, 0) });
         assert_eq!(r.said, Some(Said { version: "8.0.4".into(), compatibility: "8.0".into() }));
         assert_eq!(db.raises(), vec!["8.0"]);
         // ⚠ Safe to repeat: the next pass asks for nothing.
-        let r = pass_within(&db, || Standing::Confirmed, QUICK, QUICK).await;
+        let r = pass_within(&db, at(Standing::Confirmed), QUICK, QUICK).await;
         assert_eq!((r.outcome, db.raises()), (Outcome::Current, vec!["8.0".to_string()]));
         // Data NEWER than the binaries is never "behind" (mongod would not have started on it).
         let db = Fake::says("7.0.30", "8.0");
-        assert_eq!(pass_within(&db, || Standing::Confirmed, QUICK, QUICK).await.outcome, Outcome::Current);
+        assert_eq!(pass_within(&db, at(Standing::Confirmed), QUICK, QUICK).await.outcome, Outcome::Current);
         assert_eq!(db.raises(), Vec::<String>::new());
     }
 
@@ -547,10 +595,10 @@ mod tests {
     async fn the_update_state_is_read_last_and_only_for_a_raise() {
         let db = Fake::says("7.0.30", "7.0");
         let asked = AtomicU32::new(0);
-        pass_within(&db, || { asked.fetch_add(1, Ordering::SeqCst); Standing::Confirmed }, QUICK, QUICK).await;
+        pass_within(&db, || { asked.fetch_add(1, Ordering::SeqCst); std::future::ready(Standing::Confirmed) }, QUICK, QUICK).await;
         assert_eq!(asked.load(Ordering::SeqCst), 0, "nothing to raise: the state is not even read");
         let db = Fake::says("8.0.4", "7.0");
-        pass_within(&db, || { assert_eq!(db.reads.load(Ordering::SeqCst), 1, "after the read"); assert!(db.raises().is_empty(), "before the write"); Standing::Confirmed }, QUICK, QUICK).await;
+        pass_within(&db, || { assert_eq!(db.reads.load(Ordering::SeqCst), 1, "after the read"); assert!(db.raises().is_empty(), "before the write"); std::future::ready(Standing::Confirmed) }, QUICK, QUICK).await;
         assert_eq!(db.raises(), vec!["8.0"]);
     }
 
@@ -559,29 +607,29 @@ mod tests {
     async fn a_failing_or_silent_admin_command_is_said_and_changes_nothing() {
         // The read fails: nothing is decided, and no raise is asked for, confirmed or not.
         let db = Fake { read_fails: Some("not authorized on admin"), ..Fake::says("8.0.4", "7.0") };
-        let r = pass_within(&db, || Standing::Confirmed, QUICK, QUICK).await;
+        let r = pass_within(&db, at(Standing::Confirmed), QUICK, QUICK).await;
         assert!(matches!(&r.outcome, Outcome::Unknown(why) if why.contains("not authorized on admin")), "{r:?}");
         assert_eq!((r.said, db.raises()), (None, vec![]));
         // The read never answers: the same, within the limit.
         let db = Fake { hangs: true, ..Fake::says("8.0.4", "7.0") };
-        let r = pass_within(&db, || Standing::Confirmed, QUICK, QUICK).await;
+        let r = pass_within(&db, at(Standing::Confirmed), QUICK, QUICK).await;
         assert!(matches!(&r.outcome, Outcome::Unknown(why) if why.contains("no answer within")), "{r:?}");
         assert_eq!(db.raises(), Vec::<String>::new());
         // The raise fails: said, once, and the data is as it was. The next pass asks again.
         let db = Fake { raise_fails: Some("cannot upgrade while a backup cursor is open"), ..Fake::says("8.0.4", "7.0") };
-        let r = pass_within(&db, || Standing::Confirmed, QUICK, QUICK).await;
+        let r = pass_within(&db, at(Standing::Confirmed), QUICK, QUICK).await;
         assert_eq!(r.outcome, Outcome::Failing("cannot upgrade while a backup cursor is open".into()));
         assert_eq!((db.raises(), db.compatibility()), (vec!["8.0".to_string()], "7.0".into()));
         assert_eq!(r.said.unwrap().compatibility, "7.0");
-        pass_within(&db, || Standing::Confirmed, QUICK, QUICK).await;
+        pass_within(&db, at(Standing::Confirmed), QUICK, QUICK).await;
         assert_eq!(db.raises(), vec!["8.0", "8.0"], "one try per pass, never a loop inside one");
         // An answer of yes that changed nothing is not a raise.
         let db = Fake { raise_is_ignored: true, ..Fake::says("8.0.4", "7.0") };
-        let r = pass_within(&db, || Standing::Confirmed, QUICK, QUICK).await;
+        let r = pass_within(&db, at(Standing::Confirmed), QUICK, QUICK).await;
         assert!(matches!(&r.outcome, Outcome::Failing(why) if why.contains("still says 7.0")), "{r:?}");
         // What the database says of itself must read as versions, or nothing is decided.
         let db = Fake::says("eight", "7.0");
-        assert!(matches!(pass_within(&db, || Standing::Confirmed, QUICK, QUICK).await.outcome, Outcome::Unknown(_)));
+        assert!(matches!(pass_within(&db, at(Standing::Confirmed), QUICK, QUICK).await.outcome, Outcome::Unknown(_)));
         assert_eq!(db.raises(), Vec::<String>::new());
     }
 
@@ -592,7 +640,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = Root(dir.path().to_path_buf());
         std::fs::create_dir_all(root.update()).unwrap();
-        let here = |version: &'static str| { let root = root.clone(); move || standing(&UpdateState::load(&root), version) };
+        let here = |version: &'static str| { let root = root.clone(); move || std::future::ready(standing(&UpdateState::load(&root), version)) };
         // 1.0.0 (mongod 7.0) is known good, and 1.1.0 (mongod 8.0) was applied: it runs, watched.
         let good = UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() };
         let plan = crate::install::plan(&good, "1.1.0", true);
@@ -729,6 +777,15 @@ mod tests {
         // One that cannot be read is a refusal, never a guess.
         assert!(Carried::of(&home(Some("latest"), None)).unwrap_err().contains("not one"));
         assert!(Carried::of(&home(Some("8.0.4"), Some(&["7.0", "8"]))).unwrap_err().contains("not one"));
+        // As `HOME.json` says it: the list, a home from before it, and a list of one that a JSON
+        // round trip turned into a bare value.
+        let read = |json: &str| Carried::of(&serde_json::from_str::<HomeManifest>(json).unwrap()).unwrap().map(|c| c.opens);
+        let said = |rest: &str| format!(r#"{{ "name": "lgr-server", "version": "1.0.0", "target": "x", "files": 1, "bytes": 1, "bun": "1.4.4", "chrome": null {rest} }}"#);
+        assert_eq!(read(&said(r#", "mongod": "7.0.30", "mongodOpens": ["6.0", "7.0"]"#)), Some(vec![Series(6, 0), Series(7, 0)]));
+        assert_eq!(read(&said(r#", "mongod": "7.0.30""#)), Some(vec![Series(7, 0)]));
+        assert_eq!(read(&said(r#", "mongod": "7.0.30", "mongodOpens": null"#)), Some(vec![Series(7, 0)]));
+        assert_eq!(read(&said(r#", "mongod": "8.0.4", "mongodOpens": "8.0""#)), Some(vec![Series(8, 0)]));
+        assert_eq!(read(&said("")), None);
     }
 
     /// The refusal against homes on disk, as the helper asks it: and it changes nothing.

@@ -542,6 +542,8 @@ mod tests {
     /// - What the routine leaves to a person today, decided: an install nothing watches (an image) is
     ///   never raised by itself and has no command to raise it; a package installed while the server
     ///   is stopped cannot ask what the data is compatible with, and stays refused until it can.
+    /// - The offer naming what the bundle carries, so that a version the helper would refuse is
+    ///   refused before its download and not after each one.
     ///
     /// Why any of it: a new release opens the data of the one before and keeps its compatibility
     /// version until told. Raised during an attempt, a rollback starts the OLD mongod on data it
@@ -837,7 +839,7 @@ mod tests {
         let said = db.read().await.unwrap();
         let binaries = Series::of_version(&said.version).expect("mongod's own version");
         assert_eq!(Series::parse(&said.compatibility), Some(binaries), "{said:?}");
-        assert_eq!(fcv::pass(&db, || Standing::Confirmed).await.outcome, Outcome::Current);
+        assert_eq!(fcv::pass(&db, || std::future::ready(Standing::Confirmed)).await.outcome, Outcome::Current);
         // The command itself, sent for the version the data already has: yes, and nothing changes.
         db.raise(binaries).await.unwrap();
         db.raise(binaries).await.unwrap();
@@ -857,15 +859,15 @@ mod tests {
             drop(admin);
             assert_eq!(db.read().await.unwrap().compatibility, "6.0");
             // While an update could still go back, and where nothing watches one: never written.
-            assert!(matches!(fcv::pass(&db, || Standing::Unconfirmed("the update to 9.9.9 is still being watched".into())).await.outcome, Outcome::Waiting(_)));
-            assert_eq!(fcv::pass(&db, || Standing::Unwatched).await.outcome, Outcome::Manual);
+            assert!(matches!(fcv::pass(&db, || std::future::ready(Standing::Unconfirmed("the update to 9.9.9 is still being watched".into()))).await.outcome, Outcome::Waiting(_)));
+            assert_eq!(fcv::pass(&db, || std::future::ready(Standing::Unwatched)).await.outcome, Outcome::Manual);
             assert_eq!(db.read().await.unwrap().compatibility, "6.0");
             // Confirmed: raised, with `confirm`, to the binaries' release. And only once.
-            let raised = fcv::pass(&db, || Standing::Confirmed).await;
+            let raised = fcv::pass(&db, || std::future::ready(Standing::Confirmed)).await;
             assert_eq!(raised.outcome, Outcome::Raised { from: Series(6, 0) });
             assert_eq!(raised.said.unwrap().compatibility, "7.0");
             assert_eq!(db.read().await.unwrap().compatibility, "7.0");
-            assert_eq!(fcv::pass(&db, || Standing::Confirmed).await.outcome, Outcome::Current);
+            assert_eq!(fcv::pass(&db, || std::future::ready(Standing::Confirmed)).await.outcome, Outcome::Current);
         } else {
             eprintln!("mongod {}: the raise from the release before is proven on 7.0 only", said.version);
         }

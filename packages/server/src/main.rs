@@ -547,10 +547,11 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                         }
                     };
                     // FR-20 P1-2: the data's compatibility version, read from now on, and raised to the
-                    // binaries' only once this version is the one every later update would go back to.
+                    // binaries' only once this version is the one every later update would go back to
+                    // and this start has run cleanly for as long as an update is watched.
                     sup.add_service(tokio::spawn(fcv::run(
+                        sup.clone(),
                         std::sync::Arc::new(mongod::Admin::new(plan)),
-                        sup.database_status(),
                         install::Root::here(),
                         updates::running_version(&paths),
                         paths.data.join("state").join("compatibility.json"),

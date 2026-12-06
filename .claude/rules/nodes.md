@@ -294,7 +294,8 @@ authentication, and PAC off Windows.
   - ⚠ `setFeatureCompatibilityVersion` is sent from ONE place (`mongod::Admin::raise`), which
     `fcv::pass` alone calls: never from a migration, the API or a script.
   - ⚠ It is raised only when the state reads `current == last_known_good ==` this version with
-    nothing being watched, to the release of the binaries that run. ANY attempt in flight withholds
+    nothing being watched AND this start has run cleanly for 5 minutes (a first install is written
+    as known good at once), to the release of the binaries that run. ANY attempt in flight withholds
     it, the next version's too; so does a state that cannot be read, and an install nothing watches
     (an image, a home that is not versioned) is never raised by itself.
   - ⚠ Nothing is remembered between passes: that is what makes a raise safe to repeat and heals a
