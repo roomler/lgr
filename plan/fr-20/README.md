@@ -1,10 +1,10 @@
 # FR-20: the build plan for what is left
 
 FR-20 is the on-prem server: a shop runs LGR on a machine in its own room, with the cloud as its
-copy. Most of it is built and live. What is left is 14 open boxes on the feature's ticket (Refs #159).
+copy. Most of it is built and live. What is left is 15 open boxes on the feature's ticket (Refs #159).
 
 This folder holds those boxes as a plan in the terms of [Hive](https://github.com/roomler/hive):
-**20 blocks of work in five waves, and four parked options**. Every box is ticked by exactly one
+**24 blocks of work in five waves, and four parked options**. Every box is ticked by exactly one
 block. One ownership map says which paths each block may touch, so that blocks are built side by
 side. One tool, with no model call in it, renders the tickets and answers whether a block may start
 and whether a change stayed inside its block.
@@ -43,11 +43,12 @@ workers in worktrees runs each block, in the same shape. So every term below is 
 ## The plan in one picture
 
 ```
-wave 0   B01 FCV routine [P1-2]        B02 Linux build leftovers      B03 production image [P0b-9]
+wave 0   B01 FCV routine               B02 Linux build leftovers      B03 production image [P0b-9]
+         B25 oplog keeps 30 days [P1-2] B26 macOS: under launchd      B27 macOS: signed package
          B04 lane scaffold + queue     B05 the test domain [T-4]      B12 end-to-end node project
 wave 1   B06 server goldens            B09 Full: mirror checks        B10 Full: load, cuts, holds
          B11 Full: moves               B13 Full: the remote user      B15 two shops, lost master [T-7]
-         B17 red-cell lifecycle
+         B17 red-cell lifecycle        B28 macOS: lane and offer [P1-12]
 wave 2   B07 corporate shop [T-5]      B14 Full as one lane [T-6]     B18 gate in promotion, skill [T-9]
 wave 3   B08 P2 closed [P2-8]          B16 the anchor [T-8]           B19 the rehearsal
 wave 4   B20 the first shop [P3-9]
@@ -74,15 +75,15 @@ Agents can be added. A node cannot.
 
 | | |
 |---|---|
-| The build | 94 units, about 188 agent-hours (117 to 357). Side by side, that is a week or two of sessions |
-| Green runs on the shop host | 74 hours, one run at a time. A red cell adds a run, and every lane so far had some |
+| The build | 111 units, about 222 agent-hours (139 to 418). Side by side, that is a week or two of sessions |
+| Green runs on the shop host | 77 hours, one run at a time. A red cell adds a run, and every lane so far had some |
 | Faults the lanes find in the product | not in the blocks: each is a ticket and a change of its own. A quarter of the lanes' size is set aside |
-| Only the person | a domain for the test lab, a window on the storage host, a yes to the anchor, and the first shop's dates |
+| Only the person | the test lab's domain with its zone token, the installer certificate of the macOS package, and the first shop's dates. He decided on 2026-12-06 what the plan had asked: the domain is bought, the two-shops lanes run on the shop host with no window on the storage host, yes to the anchor, and the macOS server is built here |
 | The first shop | a rehearsal, a date that the shop sets, and a week of trading before the last box is ticked |
 
-So the shop host's queue and the person's four answers decide the date, and the plan is laid out to
+So the shop host's queue and the three things only the person provides decide the date, and the plan is laid out to
 keep both from waiting on anything else: all code and all harness work that needs no node is in the
-first two waves, and each of the four answers is asked for now, long before its block is reached.
+first two waves, and each of the three is asked for now, long before its block is reached.
 
 ## How a block runs
 

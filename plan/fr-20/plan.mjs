@@ -24,7 +24,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import BLOCKS, { PHASES, BOXES, OPEN } from "./blocks.mjs";
+import BLOCKS, { PHASES, BOXES, OPEN, DECIDED } from "./blocks.mjs";
 import OWNERS from "./owners.toml";
 
 export const REPO = "gjovanov/lgr";
@@ -140,7 +140,7 @@ export function load() {
   }
   // text that must not reach a public tracker: the private names of nodes and organisations
   // Everything the tracker will show: each block, and the plan's own text with the rules of the ownership map.
-  const texts = [...blocks.map((b) => [b.id, JSON.stringify({ ...b, owns: undefined })]), ["the plan's own text", JSON.stringify({ PHASES, BOXES, OPEN, shared: OWNERS.shared, exclusive: OWNERS.exclusive })]];
+  const texts = [...blocks.map((b) => [b.id, JSON.stringify({ ...b, owns: undefined })]), ["the plan's own text", JSON.stringify({ PHASES, BOXES, OPEN, DECIDED, shared: OWNERS.shared, exclusive: OWNERS.exclusive })]];
   const words = privateWords();
   if (words.length) {
     const re = new RegExp(`\\b(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`, "i");
@@ -328,6 +328,7 @@ export function trackingBody(plan, numberOf = () => null) {
   asks.sort((x, y) => y.behind.length - x.behind.length || x.b.wave - y.b.wave);
   if (asks.length) out.push("", "## Needs the person", "", "What no agent and no standing rule can provide, ordered by how much waits behind it. Each is a checklist line of its block.", "", table(["What", "For", "Waits behind it"], asks.map((a) => [cell(a.text), refOf(a.b), a.behind.length ? a.behind.map((x) => (numberOf(x.id) ? `#${numberOf(x.id)}` : x.id)).join(", ") : "nothing else"])));
   if (OPEN.length) out.push("", "## Open points of the plan", "", table(["Question", "Recommendation"], OPEN.map(([q, r]) => [cell(q), cell(r)])), "", "A recommendation stands unless the person answers otherwise on this ticket.");
+  if (DECIDED.length) out.push("", "## Decided by the person", "", `What he decided since the plan was written. Each is recorded in #${FEATURE} as well.`, "", table(["Day", "Decision", "What it changed"], DECIDED.map(([day, what, changed]) => [day, cell(what), cell(changed)])));
 
   out.push("", "## The boxes of the feature ticket", "", table(["Box", "What is left", "Ticked by"], Object.entries(BOXES).map(([box, text]) => [`**${box}**`, cell(text), refOf(plan.blocks.find((b) => b.closes.includes(box)))])));
 

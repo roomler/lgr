@@ -71,14 +71,35 @@ paths = [
 ]
 
 [[shared]]
-rule = "Documents and rules that every area writes into. A block edits the section about what it built."
+rule = "Documents, rules and the four languages' texts that every area writes into. A block edits the section about what it built, and adds its own keys."
 paths = [
   "lgr:CLAUDE.md",
   "lgr:docs/guides/server-install.md",
   "lgr:docs/history/nodes.md",
+  "lgr:docs/architecture/nodes.md",
   "lgr:docs/deployment.md",
   "lgr:.claude/rules/**",
   "lgr:packages/web/src/i18n/**",
+  "lgr:packages/ui-shared/src/locales/**",
+]
+
+[[shared]]
+rule = "A master's status: what the API says of the supervisor, the page that shows it, and their tests. A block adds the line about what it built and changes no other."
+paths = [
+  "lgr:packages/services/src/biz/node/server-status.ts",
+  "lgr:packages/web/src/modules/portal/views/settings/ServerStatusView.vue",
+  "lgr:packages/tests/src/integration/server-status.flow.test.ts",
+  "lgr:packages/e2e/tests/master-status.spec.ts",
+]
+
+[[shared]]
+rule = "What a home is assembled from: the pins, and the scripts that fetch them and assemble a home. A block adds its own platform or its own key and changes no other."
+paths = [
+  "lgr:packages/server/runtime.lock.json",
+  "lgr:packages/tests/src/unit/runtime-lock.test.ts",
+  "lgr:scripts/fetch-server-runtime.ts",
+  "lgr:scripts/assemble-server-home.ts",
+  "lgr:scripts/fetch-pdf-browser.ts",
 ]
 
 [[shared]]
@@ -118,11 +139,7 @@ rule = "The first shop's own machines. Only on the dates the person and the shop
 [blocks.B01]
 paths = [
   "lgr:packages/server/src/**",
-  "lgr:packages/server/runtime.lock.json",
-  "lgr:packages/tests/src/unit/runtime-lock.test.ts",
-  "lgr:packages/tests/src/integration/server-status.flow.test.ts",
-  "lgr:packages/e2e/tests/master-status.spec.ts",
-  "lgr:docs/architecture/nodes.md",
+  "lgr:packages/tests/src/integration/replication-capture.flow.test.ts",
 ]
 
 [blocks.B02]
@@ -216,8 +233,6 @@ paths = [
   "deploy:vmtest/lib/test-two-shops.sh",
   "deploy:vmtest/lib/restore-lost.sh",
   "deploy:vmtest/lib/test-restore-lost.sh",
-  "infra:playbooks/15-vmtest.yml",
-  "infra:roles/vmtest-host/**",
 ]
 
 [blocks.B16]
@@ -255,3 +270,20 @@ paths = [
 
 [blocks.B20]
 paths = ["lgr:docs/guides/shop-rollout.md"]
+
+# B25 and B26 change the supervisor after B01, each in its turn: B25 a module of its own with the
+# smallest touch of the rest, B26 what differs on macOS.
+[blocks.B25]
+paths = ["lgr:packages/server/src/**"]
+
+[blocks.B26]
+paths = ["lgr:packages/server/src/**"]
+
+[blocks.B27]
+paths = ["lgr:packages/server/packaging/macos/**"]
+
+[blocks.B28]
+paths = [
+  "lgr:packages/services/src/biz/node/server-release.service.ts",
+  "lgr:packages/tests/src/integration/server-release.flow.test.ts",
+]
