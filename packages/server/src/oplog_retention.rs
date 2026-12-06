@@ -22,7 +22,8 @@
 //!   older than [`STANDS`], left room above the floor; otherwise it is given up (`disk_unknown`).
 //!   One failed read must not cut the history (a give-up cuts it at the next write, for good), and a
 //!   disk that cannot be read must not be written to without a bound. The reading is held in memory
-//!   only.
+//!   only. A run that has read none yet reads [`FIRST_TRIES`] times, [`SOON`] apart, before it gives
+//!   the minimum up on no reading at all ([`read_disk`]).
 //! - **Held against the database.** Every pass reads what mongod keeps NOW
 //!   (`serverStatus().oplogTruncation.oplogMinRetentionHours`, absent while 0: `getCmdLineOpts` names
 //!   only the start's flag) and sends only when the rule's answer differs. Nothing is remembered on
@@ -52,6 +53,9 @@ const SOON: Duration = Duration::from_secs(5);
 const LIMIT: Duration = Duration::from_secs(20);
 /// How long a reading of the free space this run made stands in for one that failed.
 pub const STANDS: Duration = Duration::from_secs(15 * 60);
+/// How many reads of the free space a run that has read none yet makes, [`SOON`] apart, before the
+/// rule is held on no reading at all: one failed read at a start must not cut the history either.
+pub const FIRST_TRIES: u32 = 3;
 
 /// Under this much free space, the thirty days are given up: the larger of 10 GiB and a tenth.
 pub fn floor(total: u64) -> u64 {
@@ -119,6 +123,33 @@ impl Readings {
         }
         self.0.filter(|(_, t)| at.saturating_duration_since(*t) <= STANDS).map(|(d, _)| d)
     }
+
+    /// Whether this run has read the free space at all.
+    pub fn any(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// This moment's reading of the free space. While the run has read none yet, a failed read is tried
+/// again, `pause` apart, up to [`FIRST_TRIES`] reads in all: a give-up on no reading at all cuts the
+/// history at the next write, so it waits for more than one failed read. Once the run has read the
+/// disk, a failed read is not tried again here: the recent reading stands for it ([`Readings`]).
+pub async fn read_disk(disk: &(impl Fn() -> Option<(u64, u64)> + Sync), readings: &Readings, pause: Duration) -> Option<(u64, u64)> {
+    let mut reading = disk();
+    let mut tries = 1;
+    while reading.is_none() && !readings.any() && tries < FIRST_TRIES {
+        tokio::time::sleep(pause).await;
+        reading = disk();
+        tries += 1;
+    }
+    reading
+}
+
+/// One step of the routine: this moment's reading is noted, and the rule is held on it, or on the
+/// run's recent reading while it fails.
+pub async fn step<D: Database>(db: &D, readings: &mut Readings, reading: Option<(u64, u64)>, at: Instant) -> Pass {
+    let recent = readings.note(reading, at);
+    pass(db, reading, recent).await
 }
 
 /// What the routine asks of mongod, faked in the tests; `mongod::Admin` is the real one.
@@ -286,7 +317,7 @@ fn say(p: &Pass, answered: bool) {
 /// until mongod first answers, holds the rule at that first answer, then every [`EVERY`], and
 /// sooner while mongod cannot be read or did not take a change. Logs when the state changes, never
 /// every pass.
-pub async fn run<D: Database + Send + Sync + 'static>(db: Arc<D>, disk: impl Fn() -> Option<(u64, u64)> + Send + 'static) {
+pub async fn run<D: Database + Send + Sync + 'static>(db: Arc<D>, disk: impl Fn() -> Option<(u64, u64)> + Send + Sync + 'static) {
     let me = RUNS.fetch_add(1, Ordering::Relaxed) + 1;
     let _clear = Clear(me);
     publish(me, status_of(&Pass { hours: None, rule: None, disk: None, sent: None, error: None }, false, &crate::uplink::now_iso()));
@@ -294,9 +325,8 @@ pub async fn run<D: Database + Send + Sync + 'static>(db: Arc<D>, disk: impl Fn(
     let mut answered = false;
     let mut said = None;
     loop {
-        let reading = disk();
-        let recent = readings.note(reading, Instant::now());
-        let p = pass(&*db, reading, recent).await;
+        let reading = read_disk(&disk, &readings, SOON).await;
+        let p = step(&*db, &mut readings, reading, Instant::now()).await;
         answered |= p.hours.is_some();
         publish(me, status_of(&p, answered, &crate::uplink::now_iso()));
         if let Some(h) = p.sent {
@@ -501,6 +531,99 @@ mod tests {
         assert!(db.sent.lock().unwrap().is_empty());
     }
 
+    /// Review round 2, finding 1: the routine's own step, which the table and `pass` cannot see. It
+    /// notes each reading and stands on the run's recent one while a read fails, until that is stale.
+    #[tokio::test]
+    async fn a_step_stands_on_the_runs_recent_reading_and_gives_up_once_it_is_stale() {
+        let (roomy, low) = ((60 * GIB, 100 * GIB), (5 * GIB, 100 * GIB));
+        let t0 = Instant::now();
+        let db = fake(WANT_HOURS);
+        let mut r = Readings::default();
+        assert_eq!(step(&db, &mut r, Some(roomy), t0).await.rule, Some(Rule { keep: true, why: Why::Room }));
+        // Failed reads within STANDS of the last one: kept on it, nothing sent.
+        for after in [Duration::from_secs(15), Duration::from_secs(60), STANDS] {
+            let p = step(&db, &mut r, None, t0 + after).await;
+            assert_eq!((p.hours, p.sent, p.rule), (Some(WANT_HOURS), None, Some(Rule { keep: true, why: Why::DiskUnknown })), "{after:?}");
+        }
+        assert!(db.sent.lock().unwrap().is_empty(), "nothing given up while the reading is recent");
+        // Past STANDS: given up, once.
+        assert_eq!(step(&db, &mut r, None, t0 + STANDS + Duration::from_secs(1)).await.sent, Some(0.0));
+        assert_eq!(step(&db, &mut r, None, t0 + STANDS + Duration::from_secs(16)).await.sent, None);
+        // The disk read again with room: given up, it is taken up only past the margin (the table's).
+        assert_eq!(step(&db, &mut r, Some(roomy), t0 + STANDS + Duration::from_secs(31)).await.sent, Some(WANT_HOURS));
+        // A reading under the floor gives up at once, and a failed read after it stays given up.
+        assert_eq!(step(&db, &mut r, Some(low), t0 + STANDS + Duration::from_secs(46)).await.sent, Some(0.0));
+        assert_eq!(step(&db, &mut r, None, t0 + STANDS + Duration::from_secs(61)).await.sent, None);
+        assert_eq!(*db.sent.lock().unwrap(), vec![0.0, WANT_HOURS, 0.0]);
+    }
+
+    /// Review round 2, finding 2: a run's first read of the free space that fails is tried again before
+    /// the rule may give the minimum up on no reading at all; once the run has read it, never.
+    #[tokio::test]
+    async fn a_run_that_has_read_nothing_yet_reads_the_disk_again_before_it_gives_up() {
+        let roomy = (60 * GIB, 100 * GIB);
+        let reads = AtomicU64::new(0);
+        // One failed read at a start, then the disk answers: that reading is used.
+        let flaky = || (reads.fetch_add(1, Ordering::Relaxed) > 0).then_some(roomy);
+        assert_eq!(read_disk(&flaky, &Readings::default(), Duration::ZERO).await, Some(roomy));
+        assert_eq!(reads.load(Ordering::Relaxed), 2);
+        // A disk that never answers: FIRST_TRIES reads, then none, and the step gives up (said).
+        reads.store(0, Ordering::Relaxed);
+        let never = || {
+            reads.fetch_add(1, Ordering::Relaxed);
+            None
+        };
+        let mut r = Readings::default();
+        let reading = read_disk(&never, &r, Duration::ZERO).await;
+        assert_eq!((reading, reads.load(Ordering::Relaxed)), (None, u64::from(FIRST_TRIES)));
+        let db = fake(WANT_HOURS);
+        let p = step(&db, &mut r, reading, Instant::now()).await;
+        assert_eq!((p.sent, status_of(&p, true, "t")["reason"].clone()), (Some(0.0), json!("disk_unknown")));
+        // Once the run has read the disk, a failed read is read once: the recent reading stands for it.
+        let mut r = Readings::default();
+        r.note(Some(roomy), Instant::now());
+        reads.store(0, Ordering::Relaxed);
+        assert_eq!(read_disk(&never, &r, Duration::ZERO).await, None);
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        // The pause between the tries is real: the routine passes SOON, never a busy loop.
+        reads.store(0, Ordering::Relaxed);
+        let started = Instant::now();
+        assert_eq!(read_disk(&never, &Readings::default(), Duration::from_millis(50)).await, None);
+        assert!(started.elapsed() >= Duration::from_millis(100), "{:?}", started.elapsed());
+    }
+
+    /// The tests that start the routine share its one status: one at a time.
+    static ONE_RUN: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+    async fn one_run() -> tokio::sync::MutexGuard<'static, ()> {
+        ONE_RUN.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
+    }
+
+    /// Review round 2, finding 1, at the level of the run itself, in real time: its first read of
+    /// the free space fails, its second leaves room, its third fails again. Nothing is given up: the
+    /// run reads again before it holds the rule on no reading at all, and stands on its reading for
+    /// the failed one after. (Without `read_disk` it gives up at its first pass, and without `step`
+    /// at its second.)
+    #[tokio::test]
+    async fn the_run_reads_the_disk_again_at_its_start_and_stands_on_its_reading_after() {
+        let _one = one_run().await;
+        let reads = Arc::new(AtomicU64::new(0));
+        let counted = reads.clone();
+        let db = Arc::new(fake(WANT_HOURS));
+        let task = tokio::spawn(run(db.clone(), move || (counted.fetch_add(1, Ordering::Relaxed) == 1).then_some((60 * GIB, 100 * GIB))));
+        // The second pass, the first to stand on a reading for a failed one, comes SOON + EVERY in.
+        let deadline = Instant::now() + SOON + EVERY + Duration::from_secs(15);
+        while status()["reason"] != json!("disk_unknown") && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let s = status();
+        task.abort();
+        let _ = task.await;
+        assert_eq!((&s["kept"], &s["reason"]), (&json!(true), &json!("disk_unknown")), "{s}");
+        assert!(db.sent.lock().unwrap().is_empty(), "given up: {:?}", db.sent.lock().unwrap());
+        assert!(reads.load(Ordering::Relaxed) >= 3);
+    }
+
     #[tokio::test]
     async fn a_mongod_that_does_not_answer_or_refuses_is_said_and_nothing_else_changes() {
         let roomy = Some((60 * GIB, 100 * GIB));
@@ -576,6 +699,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_routine_says_each_pass_and_a_run_that_ends_clears_only_its_own() {
+        let _one = one_run().await;
         async fn until(what: impl Fn(&Value) -> bool) -> Value {
             for _ in 0..500 {
                 let s = status();
