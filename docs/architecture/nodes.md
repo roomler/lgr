@@ -741,6 +741,11 @@ applied (the automatic update, a package, `update apply`):
     - One that still finds the lock held five minutes after its backup, by an `update apply` in a
       backup of its own, does not wait for it: it is not switched now, and nothing is recorded as
       failed. That switch starts the helper again, and that run watches it.
+    - A package installed during the download marks its attempt before the automatic update
+      decides anything, so the automatic update switches nothing. The helper's run then finds the
+      attempt marked and watches it at once (`marked_meanwhile`): a start of the service made in
+      that time merged into this run, so no other run would watch what it started. That attempt
+      may still wait for the service's next start (#1062).
   - `update apply` exits non-zero with the reason.
   - A package (`update install-bundle`, which the MSI's action and the .deb's postinst run) prints
     the reason and does nothing more, with `--start` too, as after a refused downgrade.

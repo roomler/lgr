@@ -801,6 +801,15 @@ fn record_attempt<T>(root: &Root, tried: Option<&str>, result: &Result<T>, befor
     }
 }
 
+/// Whether an attempt is marked now, after a look for an update that switched to nothing: a
+/// package's install, which waits for the lock and not for the download, may have marked one
+/// meanwhile (#1072's review). ⚠ A start of the service in that time merged into this run (the
+/// unit is a oneshot, and its start job was running), so no other run of the helper watches what it
+/// started: this one does, at once.
+fn marked_meanwhile(root: &Root) -> bool {
+    UpdateState::load(root).is_ok_and(|s| s.attempting.is_some())
+}
+
 /// The helper's work: watch the switch in flight, if there is one, to its end.
 pub fn run(root: &Root) -> Result<()> {
     #[cfg(unix)]
@@ -821,8 +830,9 @@ pub fn run(root: &Root) -> Result<()> {
                 None => {
                     prune(root, &state);
                     drop(_lock);
-                    // Nothing to watch: an update, if one is due (P1-8c). A switch made here, or
-                    // one another install made during its backup, is watched on the next turn of
+                    // Nothing to watch: an update, if one is due (P1-8c). A switch made here, one
+                    // another install made during its backup, or an attempt a package marked while
+                    // nothing was switched to ([`marked_meanwhile`]) is watched on the next turn of
                     // the loop.
                     let mut tried = None;
                     let before = install::LastAttempt::load(root);
@@ -830,12 +840,13 @@ pub fn run(root: &Root) -> Result<()> {
                     record_attempt(root, tried.as_deref(), &result, before.as_ref());
                     match result {
                         Ok(true) => continue,
-                        Ok(false) => return Ok(()),
-                        Err(e) => {
-                            tracing::error!(error = %format!("{e:#}"), "no update was installed");
-                            return Ok(());
-                        }
+                        Ok(false) => {}
+                        Err(e) => tracing::error!(error = %format!("{e:#}"), "no update was installed"),
                     }
+                    if marked_meanwhile(root) {
+                        continue;
+                    }
+                    return Ok(());
                 }
                 Some(a) => a,
             }
@@ -2400,6 +2411,18 @@ mod tests {
 
     /// #1069: a record another install wrote while the automatic update ran (a package refused during
     /// its backup, whose install ended in 0) is kept: the status is the only place that says why.
+    #[test]
+    fn an_attempt_a_package_marked_during_the_download_is_watched_in_the_same_run() {
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        assert!(!marked_meanwhile(&root), "nothing marked: the run ends");
+        // The package's install of 1.1.0 while the helper downloaded it: marked, by the package.
+        let mut s = UpdateState::load(&root).unwrap();
+        s.current = "1.1.0".into();
+        s.attempting = Some(install::Attempt { version: "1.1.0".into(), from: "1.0.0".into(), at: 1, by: "package".into() });
+        s.save(&root).unwrap();
+        assert!(marked_meanwhile(&root), "watched now: the service's start meanwhile merged into this run");
+    }
+
     #[test]
     fn a_record_another_install_wrote_during_the_attempt_is_kept() {
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
