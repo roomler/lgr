@@ -103,8 +103,11 @@ export default defineConfig({
       // The cloud is HTTPS behind a per-run test CA, as lgrai.app is behind its own.
       use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_NODE_CLOUD_URL || baseURL, ignoreHTTPSErrors: true },
       testMatch: ['node-*.spec.ts'],
-      // One org, one server: a file's tests in order.
+      // One stack, two orgs and one server: the files run one after another, in name order (the state
+      // rule in `tests/helpers/node.ts`). `fullyParallel: false` orders a file's tests but lets a second
+      // worker take the next file; the project's own limit holds whatever `--workers` says.
       fullyParallel: false,
+      workers: 1,
     },
     {
       name: 'accounting',
