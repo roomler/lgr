@@ -205,6 +205,28 @@ everything at once let `mongod` go first, under the API's last writes.
   0.5/1/2 GB by RAM (<8 / <16 / more GB), oplog 2 GB. The API is listed `pending` until the
   bootstrap returns its URI. `MONGODB_URI` in `config/api.env` means "my own database": no `mongod`.
 
+- **The oplog keeps thirty days (FR-20.15, `oplog_retention.rs`).** mongod's own minimum retention,
+  not a size: `--oplogMinRetentionHours 720` at every start, and a routine every 15 s that holds the
+  rule against what mongod keeps NOW (`serverStatus().oplogTruncation.oplogMinRetentionHours`,
+  absent while 0) with `replSetResizeOplog {minRetentionHours}` (no `size`: the 2 GB cap stays).
+  Under max(10 GiB, 10 %) free on the data's volume it gives them up (0: the oplog is cut back to
+  its cap as it is next written); it takes them up again only at max(20 GiB, 20 %). The status
+  carries `oplogRetention` (`kept`, `reason`: `disk_low` | `disk_unknown` | `unreadable`, the disk
+  the rule read, `error`); the health frame carries it without `error`, and lgrai.app keeps none of
+  it (`sanitizeHealth` is an allow-list): its alarm under 7 days still reads `oplogWindowSecs`.
+  - ⚠ mongod FORGETS a run-time minimum at a restart, and `getCmdLineOpts` names only the start's
+    flag: the live value is `serverStatus`'s, never what was sent or what the command line says.
+  - ⚠ The child spec is made once per round, so a crash restart brings the boot's flag (or its
+    absence) back whatever was sent since: the next pass corrects it. Never remember the decision
+    on disk: a restored disk would contradict it. A start reads the margin as room.
+  - ⚠ mongod cuts nothing a stable checkpoint has not covered (one a minute) and looks again only
+    when a write starts a new truncation marker: a test that must see a cut runs `--syncdelay 1` and
+    writes after the checkpoint.
+  - ⚠ The captured collections keep pre-images with no expiry (FR-20.61), and mongod keeps each as
+    long as its oplog entry: thirty days of oplog are thirty days of pre-images, often the larger
+    part (the whole document per update, against the oplog's delta).
+  - ⚠ A cut frees no disk: the files keep their size and are reused. Giving up stops the growth.
+
 - ⚠ The bootstrap is idempotent and crash-safe: the passwords go into `keys/mongo.env` BEFORE the
   users exist, then `replSetInitiate` + the admin user via the localhost exception, then the API's
   user as admin. Users that `keys/mongo.env` does not open (keys lost or replaced) are a REFUSAL,

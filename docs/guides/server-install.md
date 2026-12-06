@@ -35,6 +35,23 @@ layer, or a live system's). Below the memory or disk floor
 it starts, and warns: a master that has run for months is not stopped at a reboot because its disk
 has 19 GB free.
 
+**Thirty days of history (FR-20.15).** The database keeps at least the last thirty days of its
+history (what the copy on lgrai.app and a move read), however much that is: the first 2 GB as
+before, and past them whatever thirty days of writes take. Size the data's disk for:
+
+- the orgs' data;
+- thirty days of their writes, twice over: the history itself, and each document as it was before a
+  change, kept as long as the history. An ordinary shop day is in the order of ten megabytes; the
+  day an org moves onto the server writes its whole data once more, and a change to every product
+  of a large catalogue about a hundred megabytes;
+- and the floor below, which stays free.
+
+Below **the larger of 10 GB and a tenth of the disk** free, the server stops keeping the thirty days:
+the history is cut back to its first 2 GB as it is next written, and Settings → This server says so,
+on the line under "Database history". It keeps them again once **the larger of 20 GB and a fifth of
+the disk** is free. A cut gives no space back to the disk (the database reuses it): to keep the thirty
+days, free space or give the data a larger disk. Nothing is resized by hand.
+
 ## Check what you downloaded
 
 - **Windows:** the MSI and `lgr-server.exe` inside it are signed by **G ROX LTD** (roomler's
