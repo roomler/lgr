@@ -264,8 +264,9 @@ describe.skipIf(!SERVER && !OPS)('the images of a deploy, run as production runs
   }, 120_000)
 
   it('keeps what the pod\'s hooks and the recipes that stay in the server\'s pod need', async () => {
-    // preStop sleeps, the document push unpacks a tar into the volume and counts, a deploy check greps the built SPA.
-    const tools = await inServer('for t in sh sleep find chown tar gzip mkdir wc printenv cat grep; do command -v $t >/dev/null || echo "missing $t"; done')
+    // preStop sleeps, the document push unpacks a tar into the volume and counts, a deploy check
+    // greps the built SPA, and the mail key check reads `printenv` through `cut`.
+    const tools = await inServer('for t in sh sleep find chown tar gzip mkdir wc printenv cut cat grep; do command -v $t >/dev/null || echo "missing $t"; done')
     expect(tools.out.trim()).toBe('')
     const pushed = await inServer('mkdir -p /tmp/in/2026-12-06 && echo doc > /tmp/in/2026-12-06/a.pdf && tar czf /tmp/in.tgz -C /tmp/in . && mkdir -p /app/uploads/org1/push && tar xzf /tmp/in.tgz -C /app/uploads/org1/push && find /app/uploads/org1/push -type f -iname "*.pdf" | wc -l')
     expect(pushed.stdout.trim()).toBe('1')

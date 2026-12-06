@@ -1,5 +1,6 @@
 /**
- * One-time _docs → PV registration (runs INSIDE the lgr pod, from /app/packages/db).
+ * One-time _docs → PV registration (runs INSIDE the scripts pod, deploy/lgr-ops, from
+ * /app/packages/db: it has the workspace and the file store, read-only, which is all this reads).
  *
  * The files must already be on the PV under `/app/uploads/<orgId>/docs/<date>/<name>` (transferred
  * by scripts/push-docs-to-pv.sh). This walks that tree and creates a DocFile row per document with
@@ -8,7 +9,7 @@
  *
  * DRY-RUN by default; set EXECUTE=1 to write. Pipe via stdin:
  *   cat scripts/register-docs-in-pv.ts | ssh mars \
- *     "kubectl -n lgr exec -i deploy/lgr -- sh -c 'cd /app/packages/db && ORGSLUG=regal-pz EXECUTE=1 bun -'"
+ *     "kubectl -n lgr exec -i deploy/lgr-ops -- sh -c 'cd /app/packages/db && ORGSLUG=<org slug> EXECUTE=1 bun -'"
  */
 const mongoose = require('mongoose')
 const fs = require('fs')

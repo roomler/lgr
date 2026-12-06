@@ -687,7 +687,7 @@ jobs:
           # What a deploy pushes, and a node pulls: the layers the next commit made.
           for image in lgr-ci:server-next lgr-ci:ops-next; do
             echo "$image, newest layer first:"
-            docker history --format '{{.Size}}  {{.CreatedBy}}' "$image" | awk 'NR <= 8' | cut -c1-150
+            docker history --format '{{.Size}}  {{.CreatedBy}}' "$image" | awk '$1 != "0B" && n++ < 4' | cut -c1-150
           done
           exit "$failed"
 
@@ -721,7 +721,7 @@ jobs:
             echo "The recipe this pull request replaces, built here after the one above (so on its layers, where the two agree): $(size lgr-ci:base), first build $first s, the next commit's build $next s."
           } | tee -a "$GITHUB_STEP_SUMMARY"
           echo "lgr-ci:base-next, newest layer first:"
-          docker history --format '{{.Size}}  {{.CreatedBy}}' lgr-ci:base-next | awk 'NR <= 8' | cut -c1-150
+          docker history --format '{{.Size}}  {{.CreatedBy}}' lgr-ci:base-next | awk '$1 != "0B" && n++ < 4' | cut -c1-150
 
   # FR-32.2 / FR-32.3 (#797): `tsc` over the server's packages and `vue-tsc` over the UI's, each
   # against a committed baseline that may only get shorter (scripts/typecheck.ts). Until this job
