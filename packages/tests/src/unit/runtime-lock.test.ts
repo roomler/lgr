@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { homeManifest } from '../../../../scripts/assemble-server-home.ts'
 import { RUNTIME_LOCK, TARGETS, fetchServerRuntime, readRuntimeLock } from '../../../../scripts/fetch-server-runtime.ts'
 import { captureRejection } from '../helpers/capture-rejection'
 
@@ -70,15 +71,19 @@ describe('the runtime a master is packaged with (FR-20.10, plan step P1-2)', () 
   })
 
   it('hands that list to every bundle, where the update helper of an older version reads it', () => {
-    // A home is assembled only when a release is built, so no test here opens a HOME.json that the
-    // script wrote. What holds the two ends together is the field's name: the supervisor reads
-    // `mongodOpens` (its `HomeManifest`, camelCase), and this is where it is written.
-    const assemble = readFileSync(join(ROOT, 'scripts', 'assemble-server-home.ts'), 'utf8')
-    expect(assemble).toContain('mongod: lock.mongod.version,')
-    expect(assemble).toContain('mongodOpens: lock.mongod.opens,')
-    const manifest = readFileSync(join(ROOT, 'packages', 'server', 'src', 'install.rs'), 'utf8')
-    expect(manifest).toContain('pub mongod_opens: Option<Vec<String>>,')
-    expect(manifest).toMatch(/#\[serde\(rename_all = "camelCase"\)\]\s+pub struct HomeManifest/)
+    // What the script writes into a home's HOME.json, built by the function the script calls. The
+    // supervisor's own tests read the same two keys out of a manifest (`fcv.rs`, `helper.rs`): the
+    // key's name, spelled out on both sides, is what holds the two ends together.
+    const lock = readRuntimeLock()
+    const manifest = homeManifest({ version: '1.2.3', target: 'linux-x64', commit: 'abc1234', commitDate: '2026-01-01', supto: '1', lock, chrome: null, files: 3, bytes: 9 })
+    const written = JSON.parse(JSON.stringify(manifest, null, 2))
+    expect(written.mongod).toBe(lock.mongod.version)
+    // Flat, as the lock has it: a list of releases, oldest first, the bundle's own last.
+    expect(written.mongodOpens).toEqual(lock.mongod.opens)
+    expect(written.mongodOpens.every((o: unknown) => typeof o === 'string')).toBe(true)
+    // The keys of every released home, in the order they are written: one is added, never renamed.
+    expect(Object.keys(written)).toEqual(['name', 'version', 'target', 'commit', 'commitDate', 'supto', 'bun', 'mongod', 'mongodOpens', 'chrome', 'files', 'bytes'])
+    expect(written).toMatchObject({ name: 'lgr-server', version: '1.2.3', target: 'linux-x64', bun: lock.bun.version, chrome: null, files: 3, bytes: 9 })
   })
 
   it('is the file the fetcher reads, and nothing in it is a secret or a moving tag', () => {
