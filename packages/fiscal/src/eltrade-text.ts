@@ -1,6 +1,6 @@
 /**
- * The text an Eltrade takes, and its limits from the protocol (v1.1.7). Split from `eltrade.ts`, which re-exports
- * what its callers read.
+ * The text an Eltrade takes, and its limits from the protocol (v1.1.7). Split from `eltrade.ts`, which imports
+ * what it sends.
  */
 
 /** A sale's name: two lines of this many characters (31h, `[<L1>][<Lf><L2>]`). */

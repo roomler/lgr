@@ -66,6 +66,13 @@ Status*.
   stands. **A sale that may have printed** can't be stornoed until it is settled the same way: "it printed"
   asks for the number off the slip, which its storno cites. A number typed wrong is corrected the same way,
   until a storno or an invoice cites it.
+- **What a receipt's lines say.** Every line prints under its article's name. Where the device's own arithmetic (a
+  VAT-inclusive price rounded to the cent, times the quantity) would miss the line's money, the article prints as
+  one amount, and how it sold prints as a text line under it: „5 x 0.00864“ is quantity × VAT-inclusive price. A
+  name longer than 30 characters takes a second line. ⚠ Neither that text line (36h) nor a name's second line had
+  run on a physical A3 when this shipped (2026-12-06). A device that refuses the text prints the receipt without
+  it, and one that refuses the second line gets the name cut to the first. On the walk: sell something priced in
+  fractions of a cent, and hold the name, the amount and the line under it against the sale on the screen.
 - **A partial storno** (FR-23 R3, "Part of it" in the storno dialog) prints only the lines that came back, citing
   the sale's УНП and number, and takes one payment type for the whole of it, the first the refund names. ⚠ Not run
   on a physical device yet. On the walk: storno one line of a sale with two, then the rest, and hold both slips
@@ -113,7 +120,7 @@ server what the device's driver supports (`capabilities` on `GET /fiscal/device/
 | Electronic Journal (KLEN) | **no** — not in the protocol | — |
 | Payment types → Read from Device | yes, the 11 slots P N C D I J K L M Q R | 55h `<slot>` |
 | Payment types → Name R „НАЛОЖЕН ПЛАТЕЖ“ | yes, admin only, audited | 55h `R,НАЛОЖЕН ПЛАТЕЖ` |
-| Free text inside a fiscal receipt („Фактура № …“, FR-23) | yes, no control on the page | 36h, up to 46 characters |
+| Free text inside a fiscal receipt („Фактура № …“, FR-23; how an article sold, „5 x 0.00864“) | yes, no control on the page | 36h, up to 46 characters |
 
 The same reports print from **POS Sessions**, from a session's row: an X while the session is open,
 the fiscal memory by date (prefilled with the session's days) or by Z number (prefilled with its
