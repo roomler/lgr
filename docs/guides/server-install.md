@@ -47,7 +47,7 @@ before, and past them whatever thirty days of writes take. Size the data's disk 
 - and the floor below, which stays free.
 
 Below **the larger of 10 GiB and a tenth of the disk** free, the server stops keeping the thirty days:
-the history is cut back to its first 2 GB as it is next written, and Settings → This server says so,
+the history is cut back to its newest 2 GiB as it is next written, and Settings → This server says so,
 on the line under "Database history". It keeps them again once **the larger of 20 GiB and a fifth of
 the disk** is free (a GiB is 1024³ bytes: 10 GiB is about 10.7 GB). A cut gives no space back to the disk (the database reuses it): to keep the thirty
 days, free space or give the data a larger disk. Nothing is resized by hand.

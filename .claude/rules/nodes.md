@@ -214,7 +214,8 @@ everything at once let `mongod` go first, under the API's last writes.
   that holds the rule against what mongod keeps NOW (`serverStatus().oplogTruncation.oplogMinRetentionHours`,
   absent while 0) with `replSetResizeOplog {minRetentionHours}` (no `size`: the 2 GB cap stays): its
   first pass as soon as mongod answers, then every 15 s (5 s while mongod does not answer or did not
-  take a change). Under max(10 GiB, 10 %) free on the data's volume it gives them up (0: the oplog is
+  take a change). While the run has never read the free space, each pass first reads it up to three
+  times, 5 s apart (10 s more per pass, only on a disk whose free space cannot be read). Under max(10 GiB, 10 %) free on the data's volume it gives them up (0: the oplog is
   cut back to its cap as it is next written); it takes them up again only at max(20 GiB, 20 %). It
   asks through `mongod::Admin`, ONE `Arc` that main.rs shares with `fcv.rs`. The status carries
   `oplogRetention` (`kept`, `reason`: `checking` | `disk_low` | `disk_unknown` | `command_failed` |
@@ -236,7 +237,10 @@ everything at once let `mongod` go first, under the API's last writes.
     answered pass, after `FIRST_TRIES` (3) reads `SOON` (5 s) apart (`read_disk`). A give-up cuts the
     history at the next write, for good: one failed `statvfs` / `GetDiskFreeSpaceExW` must not do
     it, at a start either, and keeping with no reading is unbounded growth. The run's wiring of the
-    reading into the rule is `step`, tested at exact times; `run` only adds the clock and the sleep.
+    reading into the rule is `step`, tested at exact times. `run` adds the pause it hands
+    `read_disk` (`SOON`), the clock it hands `step`, the one `Readings` it keeps across passes and
+    the sleep between passes, all pinned by a test on tokio's paused clock. ⚠ That is why the module
+    takes `Instant` from tokio, never from std: std's ignores a paused clock.
   - ⚠ `checking` is a start mongod has not answered yet: neutral on the page, never "did not answer"
     (`unreadable`, once it answered before). A give-up mongod refused or timed out stays `kept: true`
     with its disk reason and `error` (the history may still grow; retried every 5 s); a raise it

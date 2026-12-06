@@ -300,7 +300,8 @@ retention, not with a size (`packages/server/src/oplog_retention.rs`):
 - **mongod keeps every entry younger than thirty days, whatever the oplog's size.** Every start
   of mongod carries `--oplogMinRetentionHours 720`, whatever the disk says, and a routine reads what
   mongod keeps now (`serverStatus().oplogTruncation`) as soon as mongod answers, then every 15
-  seconds, and sets it with `replSetResizeOplog` when the rule says otherwise. The oplog grows past its 2 GB cap while its entries are younger, and is cut
+  seconds, and sets it with `replSetResizeOplog` when the rule says otherwise. While it has never
+  read the free space, each look first reads it up to three times, five seconds apart. The oplog grows past its 2 GB cap while its entries are younger, and is cut
   back to the cap once they are older. A database made before this comes under it at its next
   start, with nothing resized by hand, and nothing measures a write rate or guesses a size.
 - **The disk is the bound.** That growth has no bound of its own. Below the larger of 10 GiB and a
