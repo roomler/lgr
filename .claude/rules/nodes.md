@@ -712,6 +712,12 @@ Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
   connection's to say. `alarmsOfNodes` batches presence, homes and mirrors; the org's Servers
   list carries `alarms` (a lag only that org's) and `/admin/nodes` everyone's, with link and last
   backup (`useNodeAlarms` formats both, durations through `Intl`, ×4), and `supto_waiting` (P3-8c, below).
+  - `oplogRetention` (FR-20.15, the `mongod` entry above) rides beside `oplogWindowSecs`: in the
+    status (`status.json`, the control socket) and in the health frame, whether the oplog keeps
+    thirty days and why not (`kept`, `reason`, `hours`, `freeBytes`, `floorBytes`). lgrai.app keeps
+    none of it and raises nothing from it. ⚠ Under the minimum the oplog passes 90 % of its size
+    without cutting anything, so a master that writes that much in its first week (a large org
+    moving onto it) reads its age as its window and raises `oplog_short` until it is a week old.
 
 - **A SUPTO version travels only once declared (FR-20.50, P3-8c).** `packages/config/src/supto.json`
   holds this source's SUPTO version and the versions declared to НАП (a JSON file so the build host
