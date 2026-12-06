@@ -200,6 +200,12 @@ describe('the session report: its VAT rows add up to its total, as the receipts 
   const sale = (number: string, lines: ReturnType<typeof docLine>[], over: Record<string, any> = {}) => toPosTransaction(saleDoc(lines, over, number))
   const session = { sessionNumber: 'POS-2026-00001', currency: 'EUR', openingBalance: 0 }
   const revenue = (rows: any[]) => roundCents(rows.reduce((s, r) => s + posRowSign(r) * (r.total - r.taxTotal), 0))
+  /** What a device is given for a document, per rate: its lines, each under its article's name, added up. */
+  const givenPerRate = (doc: any) => {
+    const out = new Map<number, number>()
+    for (const l of linesOnDevice(doc, 'Продажба')) out.set(l.taxRate!, roundCents((out.get(l.taxRate!) || 0) + l.lineTotal!))
+    return [...out]
+  }
 
   it('one valve at 17.8952 net: 17.89 + 3.58 = 21.47, as its receipt printed, where its line says 17.90 + 3.58 = 21.48', () => {
     const row = sale('CS-1', [docLine(1, 17.8952, 20)])
@@ -220,11 +226,11 @@ describe('the session report: its VAT rows add up to its total, as the receipts 
 
   it('two rates: each the gross its device was given, and the VAT the document has, shared the device\'s way', () => {
     // `computePosTotals` makes 68.42 and 1.53 of these, but a device is never given that: these lines do not
-    // print exactly, so it gets one line per rate at `grossByRate` (the total in the lines' proportions),
+    // print exactly, so its lines come, per rate, to `grossByRate` (the total in the lines' proportions),
     // 68.43 and 1.52, which its Z then reads (review of #553). Taken out of those, the VAT would be 11.41 +
     // 0.13 = 11.54 against the document's 11.53 (#554): the document's is shared out, as the entry books it.
     const doc = saleDoc([docLine(3, 17.8952, 20), docLine(1, 3.3333, 20), docLine(1, 0.7, 9), docLine(1, 0.7, 9)])
-    expect(linesOnDevice(doc, 'Продажба').map((l) => [l.taxRate, l.lineTotal])).toEqual([[20, 68.43], [9, 1.52]])
+    expect(givenPerRate(doc)).toEqual([[20, 68.43], [9, 1.52]])
     const row = toPosTransaction(doc)
     expect({ total: row.total, taxTotal: row.taxTotal }).toEqual({ total: 69.95, taxTotal: 11.53 })
     const r = buildSessionReport(session, [row])
@@ -258,7 +264,7 @@ describe('the session report: its VAT rows add up to its total, as the receipts 
     // Both rates' lines are a cent over what the receipt rounds them to, so the lines come to 71.49 on a 71.47
     // sale: the device gets the total shared out in their proportions, never the lines' own sums.
     const doc = saleDoc([docLine(3, 17.8952, 20), docLine(1, 3.3333, 20), docLine(2, 0.7, 9), docLine(2, 0.7, 9)])
-    const device = linesOnDevice(doc, 'Продажба').map((l) => [l.taxRate, l.lineTotal])
+    const device = givenPerRate(doc)
     expect(device).toHaveLength(2)
     const r = buildSessionReport(session, [toPosTransaction(doc)])
     expect(r.vat.map((v) => [v.rate, v.gross])).toEqual(device)

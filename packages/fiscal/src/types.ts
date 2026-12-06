@@ -193,8 +193,13 @@ export interface IFiscalPrinter {
    * `price` is the VAT-INCLUSIVE unit price — a fiscal device derives VAT from the gross
    * amount per group. `discount` is a percentage (10 = 10 % off). `taxRate`, when given, lets
    * a driver check the group against the rates actually programmed on the device.
+   *
+   * `note`: how the article really sold, „5 x 0.00864", for a line given as one amount because the device's own
+   * arithmetic would miss its money (`receipt-lines.ts#linesOnDevice`). A driver that prints text inside a fiscal
+   * receipt (`capabilities.ts`, `fiscalText`) prints it under the line and never fails the receipt over it. One
+   * that does not is never given one: the quantity is then in front of the name.
    */
-  printSaleLine(name: string, quantity: number, price: number, vatGroup: VatGroup, discount?: number, taxRate?: number): Promise<void>
+  printSaleLine(name: string, quantity: number, price: number, vatGroup: VatGroup, discount?: number, taxRate?: number, note?: string): Promise<void>
 
   /** Print subtotal on the current fiscal receipt */
   printSubtotal(): Promise<{ subtotal: number }>
@@ -230,7 +235,7 @@ export interface IFiscalPrinter {
     originalDate: Date,
     originalUNP: string,
     reason: StornoReason,
-    lines: { name: string; quantity: number; price: number; vatGroup: VatGroup; taxRate?: number; discount?: number }[],
+    lines: { name: string; quantity: number; price: number; vatGroup: VatGroup; taxRate?: number; discount?: number; note?: string }[],
     payment: { type: FiscalPaymentType; amount: number },
   ): Promise<FiscalStornoResult>
 

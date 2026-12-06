@@ -240,13 +240,15 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
     async printSale(doc) {
       // Read before the receipt opens: a payment no receipt can carry must not strand an open one.
       const payments = tendered(doc).map((t: any) => ({ type: toFiscalPaymentType(t.method), amount: t.amount }))
-      const lines: any[] = linesOnDevice(doc, documentText(doc, fiscal.lineNameMax))
+      // Every line under its article's name. One the device would add up to another amount is given as that amount,
+      // with how it sold as text under it where this device prints text (`linesOnDevice`).
+      const lines: any[] = linesOnDevice(doc, documentText(doc, fiscal.lineNameMax), { texts: fiscal.printsFiscalText })
       return stagedPrint(async (reached) => {
         await p.openFiscalReceipt(operatorCode, operatorName, doc.register?.unp)
         reached('lines')
         for (const line of lines) {
           const taxRate = line.taxRate ?? 0
-          await p.printSaleLine(line.description, line.quantity, fiscalUnitPrice(line.unitPrice, taxRate), mapTaxRateToVatGroup(taxRate), line.discount || undefined, taxRate)
+          await p.printSaleLine(line.description, line.quantity, fiscalUnitPrice(line.unitPrice, taxRate), mapTaxRateToVatGroup(taxRate), line.discount || undefined, taxRate, line.note)
         }
         // FR-23: the invoice a whole payment is for, under its lines. Only ever on a device that can.
         if (doc.register?.receiptText) await p.printFiscalText?.(doc.register.receiptText)
@@ -279,7 +281,7 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
     async printStorno(storno, original) {
       // Its own lines and its own total: a refund's storno takes part of a receipt, whichever lines
       // and amounts that printed. A till sale's storno carries the sale's, by the rule the sale printed by.
-      const stornoLines = (linesOnDevice(storno, refundText(original ?? storno, fiscal.lineNameMax)) as any[]).map((l: any) => ({
+      const stornoLines = (linesOnDevice(storno, refundText(original ?? storno, fiscal.lineNameMax), { texts: fiscal.printsFiscalText }) as any[]).map((l: any) => ({
         name: l.description,
         quantity: l.quantity,
         // VAT-inclusive, like the sale it reverses (see fiscalUnitPrice)
@@ -288,6 +290,7 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
         taxRate: l.taxRate ?? 0,
         // ⚠ As the sale printed it. Without it a device adds the line up undiscounted, and the driver tenders the difference.
         ...(l.discount ? { discount: l.discount } : {}),
+        ...(l.note ? { note: l.note } : {}),
       }))
       const method = refundMethod(storno.payments, original)
       const s = storno.register?.storno || {}

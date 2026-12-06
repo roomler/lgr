@@ -187,6 +187,13 @@ export interface IInvoiceRegister {
    * counting; its stornos count against it, each at its own amount (FR-21.1). Never flip the sale to `cancelled`.
    */
   stornoState?: 'none' | 'partial' | 'full'
+  /**
+   * On a `cash_sale` made since 2026-12: its receipt names its articles, each at an amount of its own
+   * (`receipt-lines.ts#lineShares`), and that amount is what the line is worth to a storno (`storno-lines.ts`).
+   * A sale without it printed one line per rate where its prices did not come out, and keeps the worth its claims
+   * were worked out by.
+   */
+  printsArticles?: boolean
   stornoedBy?: Types.ObjectId[]
   /**
    * On a `cash_sale` (#446): the invoices converting it, in the one order their claims are judged in. Each
@@ -711,6 +718,7 @@ const invoiceSchema = new Schema<IInvoice>(
             partial: Boolean,
           },
           stornoState: { type: String, enum: ['none', 'partial', 'full'] },
+          printsArticles: Boolean,
           stornoedBy: [{ type: Schema.Types.ObjectId, ref: 'Invoice' }],
           invoiceClaims: { type: [{ type: Schema.Types.ObjectId, ref: 'Invoice' }], default: undefined },
           cancelledAt: Date,

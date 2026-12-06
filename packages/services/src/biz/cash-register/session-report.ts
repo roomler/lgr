@@ -73,8 +73,8 @@ const sum = (ns: number[]) => ns.reduce((s, n) => s + n, 0)
  * report printed its rate's gross a cent away from its total (2026-11-06).
  *
  * One rate takes the row's total and VAT as they stand. Several take `grossByRate`: the total shared out in the
- * lines' proportions, the one rule a device is given (`linesOnDevice`, which prints those lines only when they
- * come to it exactly) and a storno is charged against (`printedByRate`), so a sale returned in parts comes back
+ * lines' proportions, the one rule a device is given (`linesOnDevice`, whose lines come to it per rate whether
+ * they print as they are or each as an amount of its own) and a storno is charged against (`printedByRate`), so a sale returned in parts comes back
  * to zero, rate by rate. The VAT is taken out of each rate's gross the device's way where that comes to the row's
  * VAT; otherwise the row's VAT is shared out in those proportions, so the rates still add up to what the entry
  * books. A sale stores its device's VAT since #554 (`deviceTotals`), so the first holds; one stored before can be

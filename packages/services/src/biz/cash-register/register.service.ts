@@ -201,7 +201,7 @@ export async function tillSaleDocument(input: TillSaleInput): Promise<Record<str
   const doc = fromPosTransaction(
     row,
     { currency, warehouseId: oid(session.warehouseId), ...(session.cashierId ? { cashierId: oid(session.cashierId) } : {}) },
-    { baseCurrency: input.baseCurrency, unitOf: productId => units.get(String(productId)) },
+    { baseCurrency: input.baseCurrency, unitOf: productId => units.get(String(productId)), printsArticles: true },
   )
   // A sale, not a copy: no legacy block, the times of its own insert, and the operator signed in.
   delete doc.register.legacy

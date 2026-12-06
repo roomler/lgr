@@ -120,8 +120,8 @@ export function vatOf(share: RateShare): number {
 /**
  * #554 — the VAT a fiscal device takes out of this document. A device adds up the money of each VAT rate and takes
  * the VAT out of that, and what it adds up is `grossByRate` either way: `linesOnDevice` (services, receipt-lines)
- * gives it the lines only when they come to those amounts exactly, and a line per rate at them when they do not. So
- * a document storing this books what its receipt printed.
+ * gives it the lines as they are only when they come to those amounts exactly, and otherwise each line at an amount
+ * of its own that brings its rate to them (`lineShares`). So a document storing this books what its receipt printed.
  *
  * `computePosTotals` rounds each rate's own gross instead. Those amounts are the same where the lines print exactly.
  * Where they do not, and the sale spans two rates, the total can be shared out a cent differently between the

@@ -12,14 +12,17 @@ export { apportion, deviceTaxTotal, deviceTotals, grossByRate, vatOf, type RateS
  * - **Any other payment** prints one line per VAT rate, „Плащане по фактура № …", the amount split
  *   pro rata. The last one takes what is left, so the receipts add up to the document exactly, rate
  *   by rate.
+ * - **A till sale and its storno** print the sale's lines, and nothing else.
  *
  * A fiscal device totals a receipt from VAT-inclusive prices, rounded to the cent per line. A
  * document is totalled another way (components first, `document-payload.ts`, `computePosTotals`), and a
  * bolt at 0.1234 net sold in thousands is several units away from `quantity × rounded price`. A fiscal
- * receipt must say what the document says to the cent, so lines the device would add up differently are
- * not printed as lines: such a payment prints the per-rate shape, which is exact by construction. So does
- * a device with no text line inside a fiscal receipt, and the number is then the line's name. A till sale
- * and its storno, whole or in part, go by the same rule (`linesOnDevice`).
+ * receipt must say what the document says to the cent, and it must name what was sold (Н-18 чл. 26). So a
+ * line the device would add up differently still prints under its article's name, as one amount: what the
+ * line is worth (`lineShares`), with how it really sold, „1000 x 0.14808", as text under it. A till sale,
+ * its storno, whole or in part, and a whole payment at issue go by that rule (`linesOnDevice`). A part
+ * payment has no articles to name and keeps the per-rate shape, which is exact by construction. So does a
+ * whole payment on a device with no text line inside a fiscal receipt, and the number is then the line's name.
  *
  * The wording is Bulgarian on every org's receipt, as the device's own text is (Q-3). A line name
  * has to survive the device: a driver that cuts one (a Tremol, at 34) would otherwise cut the number,
@@ -125,14 +128,69 @@ function deviceAmount(l: SourceLine): number {
 }
 
 /**
- * Whether the device, given these lines, comes to exactly the document's money, rate by rate, and
- * will take them at all: it refuses a quantity or a price below zero, and a discount of 100 %. A discount
- * the drivers would not send as it is never prints as a line either (`sentDiscount`).
+ * Whether a device takes this line as it is: it refuses a quantity or a price below zero, and a discount of
+ * 100 %. A discount the drivers would not send as it is never prints as a line either (`sentDiscount`).
  */
+const takes = (l: SourceLine) => num(l.quantity) > 0 && num(l.unitPrice) >= 0 && sentDiscount(num(l.discount)) !== null
+
+/** Whether the device, given these lines, comes to exactly the document's money, rate by rate, and will take them at all. */
 export function printsExactly(doc: ReceiptSource, gross: RateShare[]): boolean {
   const lines = doc.lines || []
-  if (!lines.length || !lines.every(l => num(l.quantity) > 0 && num(l.unitPrice) >= 0 && sentDiscount(num(l.discount)) !== null)) return false
+  if (!lines.length || !lines.every(takes)) return false
   return gross.every(g => toCents(sum(lines.filter(l => num(l.taxRate) === g.rate).map(deviceAmount))) === toCents(g.gross))
+}
+
+/** What a line's own terms come to, in cents, before anything is rounded. */
+function unrounded(l: SourceLine): number {
+  return num(l.quantity) * num(l.unitPrice) * (1 - num(l.discount) / 100) * (1 + num(l.taxRate) / 100) * 100
+}
+
+/**
+ * The lines of one rate, each at its own `lineTotal`, brought to `cents`. A line's total is rounded on its own, so
+ * a few of them can miss their rate's money by a cent each. Those cents come off (or go onto) the lines that stand
+ * furthest above (or below) what their terms come to, one each: a bolt at 50.00 stays 50.00, and the screws at
+ * 0.0432 a piece carry the difference. Money further from its lines than that is shared out in their proportions.
+ */
+function broughtTo(lines: SourceLine[], own: number[], cents: number): number[] | null {
+  const off = cents - sum(own)
+  if (!off) return own
+  const terms = lines.map(unrounded)
+  // A line gives a cent it has, and takes one only if its terms come to money: never a gift at 100 % off.
+  const able = lines.map((_, k) => k).filter(k => (off < 0 ? own[k] > 0 : terms[k] > 0))
+  if (Math.abs(off) > able.length) return apportion(own, cents)
+  const above = (k: number) => own[k] - terms[k]
+  const order = able.sort((a, b) => (off < 0 ? above(b) - above(a) : above(a) - above(b)) || a - b)
+  const out = [...own]
+  for (const k of order.slice(0, Math.abs(off))) out[k] += Math.sign(off)
+  return out
+}
+
+/**
+ * What each line of a document is worth on its receipt, in cents and in the document's order: what the device is
+ * given for it. The lines of a rate come to that rate's money exactly (`grossByRate`), so the receipt comes to the
+ * document, and a line that goes back by a storno goes back at what it printed (`storno-lines.ts`).
+ *
+ * Lines the device adds up to the document by itself are worth what it makes of each. Otherwise each is worth its
+ * own `lineTotal`, the cents its rate is out by settled as `broughtTo` says. A partial storno's lines carry their
+ * money already, so they are worth exactly that.
+ *
+ * Null where no line can carry the money: a rate with a negative total, a line below zero, nothing to weigh.
+ */
+export function lineShares(doc: ReceiptSource, gross: RateShare[] | null = grossByRate(doc)): number[] | null {
+  const lines = doc.lines || []
+  if (!gross || !lines.length) return null
+  if (printsExactly(doc, gross)) return lines.map(l => toCents(deviceAmount(l)))
+  if (lines.some(l => num(l.quantity) < 0 || toCents(num(l.lineTotal)) < 0)) return null
+  const out = lines.map(() => 0)
+  for (const g of gross) {
+    const at = lines.map((_, i) => i).filter(i => num(lines[i].taxRate) === g.rate)
+    // A line that sold nothing is worth nothing, whatever it carries.
+    const own = at.map(i => (num(lines[i].quantity) > 0 ? toCents(num(lines[i].lineTotal)) : 0))
+    const shares = broughtTo(at.map(i => lines[i]), own, toCents(g.gross))
+    if (!shares) return null
+    at.forEach((i, k) => { out[i] = shares[k] })
+  }
+  return out
 }
 
 const NOUNS: Record<string, string> = { debit_note: 'дебитно известие', credit_note: 'кредитно известие', cash_sale: 'продажба' }
@@ -174,22 +232,61 @@ function rateLine(description: string, share: RateShare): ReceiptLine {
   }
 }
 
+/** A line as a device is given it. */
+export interface DeviceLine extends SourceLine {
+  /** How the article really sold, „5 x 0.00864", printed as text under a line that is given as one amount. */
+  note?: string
+}
+
+/** A price to as many decimals as it has, two at least: 0.03564, 3.996, 12.00. */
+const priceText = (n: number) => n.toFixed(6).replace(/0{1,4}$/, '')
+
+/** How a line really sold: its quantity, and the VAT-inclusive price of one, less its discount. */
+function soldAs(l: SourceLine): { quantity: string; text: string } {
+  const quantity = String(Number(num(l.quantity).toFixed(3)))
+  const off = Number(num(l.discount).toFixed(2))
+  const text = `${quantity} x ${priceText(num(l.unitPrice) * (1 + num(l.taxRate) / 100))}`
+  return { quantity, text: off ? `${text} ${off > 0 ? '-' : '+'}${Math.abs(off)}%` : text }
+}
+
+/**
+ * One line of a document, worth `cents` on its receipt. As it is where the device makes exactly that of it.
+ * Otherwise under its own name as one amount, and how it really sold goes under it as text (`texts`), or in
+ * front of the name on a device that prints no text inside a fiscal receipt.
+ */
+function articleLine(l: SourceLine, cents: number, fallback: string, texts: boolean): DeviceLine {
+  const gross = cents / 100
+  if (takes(l) && toCents(deviceAmount(l)) === cents) return { ...l, lineTotal: gross }
+  const sold = soldAs(l)
+  const name = String(l.description ?? '').trim() || fallback
+  const line = rateLine(texts ? name : `${sold.quantity}x ${name}`, { rate: num(l.taxRate), gross })
+  return texts ? { ...line, note: sold.text } : line
+}
+
 /**
  * What a device is given for this document: the one rule, for a sale, a storno of it, whole or in part, and a
  * receipt's money (the prod sweep's D2). Where prices at the device's precision reproduce the document's gross
- * per rate, its lines print as they are. Where they do not, one line per rate at the exact gross, called `name`,
- * so the device comes to the document to the cent, with no change shown and no cash added to close it, and a storno
- * to what it reverses. The document keeps its articles: only the receipt says less.
+ * per rate, its lines print as they are. Where they do not, every line still prints under its article's name
+ * (Н-18 чл. 26), each worth what `lineShares` gives it: as it is where the device makes that of it, and as one
+ * amount with how it sold in text where it does not. So the device comes to the document to the cent, with no
+ * change shown and no cash added to close it, and a storno to what it reverses. A line worth nothing is left out:
+ * no device takes a line of 0.00.
  *
- * Null from `grossByRate` is a rate with a negative total, which no device takes either way: the lines go as they
- * are, and the driver refuses them with the reason. Fastener prices are normal here, so this is the common case.
+ * `name` is what one line per rate is called where no line can carry the money (`lineShares` null), as every
+ * such receipt was until 2026-12. Null from `grossByRate` is a rate with a negative total, which no device takes
+ * either way: the lines go as they are, and the driver refuses them with the reason. Fastener prices are normal
+ * here, so lines that do not print exactly are the common case.
  */
-export function linesOnDevice(doc: ReceiptSource, name: string): SourceLine[] {
+export function linesOnDevice(doc: ReceiptSource, name: string, opts: { texts?: boolean } = {}): DeviceLine[] {
+  const lines = doc.lines ?? []
   const gross = grossByRate(doc)
-  if (!gross || printsExactly(doc, gross)) return doc.lines ?? []
+  if (!gross || printsExactly(doc, gross)) return lines
+  const shares = lineShares(doc, gross)
+  const articles = shares ? lines.flatMap((l, i) => (shares[i] > 0 ? [articleLine(l, shares[i], name, !!opts.texts)] : [])) : []
+  if (articles.length) return articles
   const perRate = gross.filter(g => g.gross > 0).map(g => rateLine(name, g))
   // A document that comes to nothing has no money to give a line: its own lines, for the driver to say.
-  return perRate.length ? perRate : doc.lines ?? []
+  return perRate.length ? perRate : lines
 }
 
 /** The document's lines as a receipt carries them, without what ties them to orders and sales. */
@@ -226,8 +323,13 @@ export function receiptBody(input: ReceiptBodyInput): ReceiptBody | null {
   const gross = grossByRate(doc)
   if (!gross) return null
 
-  if (whole && printsText && printsExactly(doc, gross)) {
-    const lines = (doc.lines || []).map(asReceiptLine)
+  const worth = whole && printsText ? lineShares(doc, gross) : null
+  if (worth) {
+    // Lines the device adds up by itself go as they are. Any others carry what each is worth on the receipt, so
+    // the receipt's lines come to what it took per rate, which the next payment and a refund read off them
+    // (`receiptedByRate`, `printedByRate`), and `linesOnDevice` prints each under its article's name.
+    const exact = printsExactly(doc, gross)
+    const lines = (doc.lines || []).map(asReceiptLine).map((l, i) => (exact ? l : { ...l, lineTotal: worth[i] / 100 }))
     // Each line keeps its own VAT. The receipt's is the device's, out of each rate's gross (#554): two lines at
     // 0.125 net and 20 % carry 0.03 each, and the device takes 0.05 out of their 0.30.
     const taxTotal = roundCents(sum(gross.map(vatOf)))

@@ -162,6 +162,8 @@ async function createCashSale(sale: CashSaleRequest) {
             // warehouses for stock (§6 edge 14).
             origin: 'pos',
             joinedFrom: 'backoffice',
+            // Its receipt names its articles, and a storno gives each back at what that printed (`lineShares`).
+            printsArticles: true,
             sessionId: joined._id,
             warehouseId: joined.warehouseId,
             cashierId: user.id,

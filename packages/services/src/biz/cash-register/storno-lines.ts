@@ -8,8 +8,15 @@
  * they come back and whichever of them is given back. The whole sale, in any number of stornos, comes to what it
  * printed, in the books and in the drawer.
  *
+ * ⚠ Which share depends on when the sale was made. A sale whose receipt names its articles
+ * (`register.printsArticles`, every one since 2026-12) is worth, line by line, what that receipt printed for each
+ * (`lineShares`), so an article goes back at the amount the customer holds on paper. One from before printed one
+ * line per rate where its prices did not come out, and its lines share each rate's money in their own proportions:
+ * its claims were worked out by that, so it keeps it.
+ *
  * On the device too. A device adds up its own lines, a rounded VAT-inclusive price times a quantity, so what it is
- * given goes by `linesOnDevice`: lines that reproduce the part's money, or one line per rate at the exact gross.
+ * given goes by `linesOnDevice`: each line under its article's name, as it is where that reproduces its money and
+ * as one amount where it does not.
  *
  * Quantities are in thousandths of a unit, as a device prints them, and money in cents, as the budget is. What was
  * taken lives on the sale: `register.stornoClaims` per line, `register.refundClaims` per rate, in one atomic update
@@ -19,7 +26,7 @@
  * Import-pure but for `printedByRate`'s module: it reads no database.
  */
 import { partOfLine, roundCents } from 'config/pos-totals'
-import { apportion } from './receipt-lines.js'
+import { apportion, lineShares } from './receipt-lines.js'
 import { printedByRate, type ByRate } from './refund-budget.js'
 
 const toCents = (v: unknown) => Math.round((Number(v) || 0) * 100)
@@ -71,10 +78,12 @@ export function saleLines(sale: any): SaleLine[] {
   const returned = returnedByLine(sale)
   const printed = printedByRate(sale)
   const all = (sale?.lines ?? []).map((l: any, index: number) => ({ l, index, rate: Number(l.taxRate) || 0 }))
+  // What its receipt printed for each line, where it named its articles; null where no line could carry the money.
+  const printedAt = sale?.register?.printsArticles ? lineShares(sale) : null
   const worth = new Map<number, number>()
   for (const rate of new Set<number>(all.map((x: any) => x.rate))) {
     const here = all.filter((x: any) => x.rate === rate)
-    const shares = apportion(here.map((x: any) => toCents(x.l.lineTotal)), printed.get(rate) || 0)
+    const shares = printedAt ? here.map((x: any) => printedAt[x.index]) : apportion(here.map((x: any) => toCents(x.l.lineTotal)), printed.get(rate) || 0)
     here.forEach((x: any, i: number) => worth.set(x.index, shares?.[i] ?? 0))
   }
   return all

@@ -81,7 +81,7 @@ describe('#573 — a cash sale stores the line amounts its door computes', () =>
       const doc = await stored(String(res.json.transaction.id ?? res.json.transaction._id))
       // Each line's VAT, and its gross: net + VAT, rounded (FR-21.5).
       expect(amountsOf(doc), name).toEqual([[0.84, 5.06], [0.5, 6.06]])
-      // The lines do not print exactly: one line per rate, at 11.13 shared out as 5.06 and 6.06 weigh.
+      // The lines do not print exactly: each article at its rate's share of 11.13, shared out as 5.06 and 6.06 weigh.
       expect(salesOf(w), name).toEqual([['Б', 5.06], ['Г', 6.07]])
       expect(doc, name).toMatchObject({ total: 11.13, taxTotal: 1.34, subtotal: 9.79 })
       // The till's answer, read back as the POS row the sale stands for, carries them too.
@@ -110,8 +110,8 @@ describe('#573 — a cash sale stores the line amounts its door computes', () =>
       const doc = await stored(res.json.invoice.id)
       expect(doc.register.fiscal.state, name).toBe('printed')
       expect(amountsOf(doc), name).toEqual(right)
-      // 11.42 shared out as 5.37 and 6.06 weigh.
-      expect(salesOf(w), name).toEqual([['Б', 5.37], ['Г', 6.05]])
+      // 11.42 shared out as 5.37 and 6.06 weigh: each article under its own name, and the cent off the pipe.
+      expect(salesOf(w), name).toEqual([['Б', 5.07], ['Б', 0.3], ['Г', 6.05]])
       expect(doc, name).toMatchObject({ total: 11.42, taxTotal: 1.4, subtotal: 10.02 })
     }
   }, 120_000)

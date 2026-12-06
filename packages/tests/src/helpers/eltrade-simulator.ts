@@ -133,6 +133,10 @@ export class EltradeSimulator {
   numbersVoided = false
   /** 3Ch is refused this many times with no payment made: what the driver's fallback closes. The protocol does not describe it. */
   refuseVoids = 0
+  /** 36h is refused inside a fiscal receipt too (S1.1): a unit that takes no free fiscal text. The protocol documents the command; no unit has shown it. */
+  refuseFiscalText = false
+  /** 31h is a syntax error when its name carries a second line. The protocol documents `<Lf><L2>`; no unit has shown it. */
+  refuseSecondNameLine = false
   /** Bytes prepended to the next answer once (e.g. a stale frame from an earlier command). */
   prependOnce: Uint8Array | null = null
   synPrefix = 0
@@ -315,7 +319,7 @@ export class EltradeSimulator {
       case 0x31: {
         if (!this.receipt || this.receipt.payments.length) { flags.notAllowed = true; return '' }
         const m = /^([^\t]*)\t(.)(\d+(?:\.\d+)?)(?:\*(\d+(?:\.\d+)?))?(?:,(-?\d+(?:\.\d+)?))?$/s.exec(text)
-        if (!m) { flags.syntax = true; return '' }
+        if (!m || (this.refuseSecondNameLine && m[1].includes('\n'))) { flags.syntax = true; return '' }
         const group = m[2]
         const gi = GROUPS.indexOf(group)
         if (gi < 0) { flags.syntax = true; return '' }
@@ -364,7 +368,7 @@ export class EltradeSimulator {
       case 0x36:
         // "A fiscal receipt must be opened because in the opposite case the text will not be
         // printed and the S1.1 flag is raised"; past 46 symbols it is cut off (v1.1.1).
-        if (!this.receipt) { flags.notAllowed = true; return '' }
+        if (!this.receipt || this.refuseFiscalText) { flags.notAllowed = true; return '' }
         this.receipt.texts.push(text.slice(0, 46))
         return ''
       case 0x38: {

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'bun:test'
-import { computePosTotals, roundCents } from 'config/pos-totals'
+import { computePosTotals, roundCents, tillLineAmounts } from 'config/pos-totals'
 import {
-  apportion, deviceTaxTotal, deviceTotals, documentText, fiscalUnitPrice, grossByRate, linesOnDevice, movesPrintedMoney, paymentText, printsExactly, receiptBody, receiptedByRate, refundText, splitByRate,
+  apportion, deviceTaxTotal, deviceTotals, documentText, fiscalUnitPrice, grossByRate, lineShares, linesOnDevice, movesPrintedMoney, paymentText, printsExactly, receiptBody, receiptedByRate, refundText, splitByRate,
 } from 'services/biz/cash-register/receipt-lines'
 import { receiptRefusalKey, receiptRefusalMessage, receiptRefusalParams, isFailedPrint } from 'ui-shared/cash-register/receipt-refusal'
 import { kindColor } from 'ui-shared/cash-register/journal-kind'
@@ -146,32 +146,76 @@ describe('what a device is given for a document (D2)', () => {
     expect(linesOnDevice(sold(lines, 24), 'x')).toEqual(lines)
   })
 
-  it('prices that do not: one line per rate, at the exact gross, whichever way the device would have gone', () => {
-    for (const [quantity, unitPrice, total] of [[1000, 0.0533, 63.96], [100, 3.33, 399.6], [3, 0.1234, 0.44]] as const) {
-      const out = linesOnDevice(sold([{ description: 'Винт', quantity, unitPrice, taxRate: 20, lineTotal: total }], total), 'Продажба № 1')
+  it('prices that do not: the article still names its line, as one amount at the exact gross, and how it sold goes under it', () => {
+    for (const [quantity, unitPrice, total, note] of [[1000, 0.0533, 63.96, '1000 x 0.06396'], [100, 3.33, 399.6, '100 x 3.996'], [3, 0.1234, 0.44, '3 x 0.14808']] as const) {
+      const doc = sold([{ description: 'Винт', quantity, unitPrice, taxRate: 20, lineTotal: total }], total)
+      const out = linesOnDevice(doc, 'Продажба № 1', { texts: true })
       expect(out).toHaveLength(1)
-      expect(out[0]).toMatchObject({ description: 'Продажба № 1', quantity: 1, taxRate: 20, lineTotal: total })
+      expect(out[0]).toMatchObject({ description: 'Винт', quantity: 1, discount: 0, taxRate: 20, lineTotal: total, note })
       expect(onThem(out)).toBe(total)
     }
   })
 
-  it('two rates: one line each, and one that alone would come out does not stay as it is', () => {
+  it('a device that prints no text inside a fiscal receipt: the quantity goes in front of the name, where a cut name keeps it', () => {
+    const doc = sold([{ description: 'Винт DIN 7504', quantity: 1000, unitPrice: 0.0533, taxRate: 20, lineTotal: 63.96 }], 63.96)
+    for (const out of [linesOnDevice(doc, 'Продажба № 1'), linesOnDevice(doc, 'Продажба № 1', { texts: false })]) {
+      expect(out).toHaveLength(1)
+      expect(out[0]).toMatchObject({ description: '1000x Винт DIN 7504', quantity: 1, lineTotal: 63.96 })
+      expect(out[0].note).toBeUndefined()
+      expect(onThem(out)).toBe(63.96)
+    }
+  })
+
+  it('two rates: each line under its own name, and one the device adds up right stays as it is', () => {
     const lines = [
       { description: 'Винт', quantity: 1000, unitPrice: 0.0533, taxRate: 20, lineTotal: 63.96 },
       { description: 'Книга', quantity: 1, unitPrice: 10, taxRate: 9, lineTotal: 10.9 },
     ]
-    const out = linesOnDevice(sold(lines, 74.86), 'n')
-    expect(out.map(l => [l.taxRate, l.lineTotal])).toEqual([[20, 63.96], [9, 10.9]])
+    const out = linesOnDevice(sold(lines, 74.86), 'n', { texts: true })
+    expect(out.map(l => [l.description, l.quantity, l.taxRate, l.lineTotal, l.note])).toEqual([['Винт', 1, 20, 63.96, '1000 x 0.06396'], ['Книга', 1, 9, 10.9, undefined]])
+    expect(out[1]).toEqual(lines[1])
     expect(onThem(out)).toBe(74.86)
   })
 
-  it('a line a device refuses goes the same way: a discount of all of it, a quantity of nothing', () => {
+  it('a line a device refuses is left off the receipt when it is worth nothing: a discount of all of it, a quantity of nothing', () => {
     const lines = [
       { description: 'Болт', quantity: 1, unitPrice: 10, taxRate: 20, lineTotal: 12 },
       { description: 'Подарък', quantity: 1, unitPrice: 5, discount: 100, taxRate: 20, lineTotal: 0 },
     ]
-    expect(linesOnDevice(sold(lines, 12), 'n').map(l => [l.quantity, l.lineTotal])).toEqual([[1, 12]])
+    expect(linesOnDevice(sold(lines, 12), 'n').map(l => [l.description, l.quantity, l.lineTotal])).toEqual([['Болт', 1, 12]])
     expect(linesOnDevice(sold([{ ...lines[0], quantity: 0 }, lines[0]], 12), 'n').map(l => l.lineTotal)).toEqual([12])
+  })
+
+  it('a discount the drivers would not send as it is: the line as one amount, and the discount in its text', () => {
+    for (const [discount, lineTotal, note] of [[12.346, 1051.85, '1 x 1200.00 -12.35%'], [-10, 1320, '1 x 1200.00 +10%']] as const) {
+      const lines = [{ description: 'Болт', quantity: 1, unitPrice: 1000, discount, taxRate: 20, lineTotal }]
+      const out = linesOnDevice(sold(lines, lineTotal), 'n', { texts: true })
+      expect(out).toEqual([expect.objectContaining({ description: 'Болт', quantity: 1, discount: 0, lineTotal, note })])
+      expect(onThem(out)).toBe(lineTotal)
+    }
+  })
+
+  it('a discount a device takes, on a line it would add up to another amount: the price before it and the percent', () => {
+    const lines = [{ description: 'Винт', quantity: 1000, unitPrice: 0.0533, discount: 10, taxRate: 20, lineTotal: 57.56 }]
+    const out = linesOnDevice(sold(lines, 57.56), 'n', { texts: true })
+    expect(out).toEqual([expect.objectContaining({ description: 'Винт', quantity: 1, discount: 0, lineTotal: 57.56, note: '1000 x 0.06396 -10%' })])
+    expect(onThem(out)).toBe(57.56)
+  })
+
+  it('an article with no name takes the document\'s, which is all such a receipt could say before', () => {
+    const out = linesOnDevice(sold([{ description: ' ', quantity: 3, unitPrice: 0.1234, taxRate: 20, lineTotal: 0.44 }], 0.44), 'Продажба № 1', { texts: true })
+    expect(out[0]).toMatchObject({ description: 'Продажба № 1', lineTotal: 0.44, note: '3 x 0.14808' })
+  })
+
+  it('no line can carry the money (a line below zero): one line per rate at the exact gross, under the document\'s name', () => {
+    const lines = [
+      { description: 'Винт', quantity: 1000, unitPrice: 0.0533, taxRate: 20, lineTotal: 63.96 },
+      { description: 'Отстъпка', quantity: 1, unitPrice: -1, taxRate: 20, lineTotal: -1.2 },
+    ]
+    const out = linesOnDevice(sold(lines, 62.76), 'Продажба № 1', { texts: true })
+    expect(lineShares(sold(lines, 62.76))).toBeNull()
+    expect(out.map(l => [l.description, l.quantity, l.lineTotal])).toEqual([['Продажба № 1', 1, 62.76]])
+    expect(onThem(out)).toBe(62.76)
   })
 
   it('a document that comes to nothing has no line to print per rate: its own, for the driver to say', () => {
@@ -188,6 +232,128 @@ describe('what a device is given for a document (D2)', () => {
     expect(documentText({ type: 'cash_sale', invoiceNumber: 'CS-2026-00012' })).toBe('Продажба № CS-2026-00012')
     expect(refundText({ type: 'cash_sale', invoiceNumber: 'CS-2026-00012' })).toBe('Връщане по продажба № CS-2026-00012')
     expect(refundText({ type: 'cash_sale', invoiceNumber: 'CS-2026-00012' }, 34)).toBe('Продажба № CS-2026-00012')
+  })
+})
+
+describe('what each line is worth on its receipt', () => {
+  type Cart = { name?: string; quantity: number; unitPrice: number; taxRate: number; discount?: number }[]
+  /** A till sale as it is stored: each line the terminal's net and rounded VAT, summed and rounded (`fromPosTransaction`); its total `computePosTotals`'. */
+  const tillSale = (cart: Cart) => ({
+    type: 'cash_sale', invoiceNumber: 'CS-2026-00001', total: computePosTotals(cart).total, discountTotal: 0,
+    lines: cart.map((c, i) => {
+      const { taxAmount, lineTotal } = tillLineAmounts(c)
+      return { description: c.name ?? `Артикул ${i + 1}`, quantity: c.quantity, unitPrice: c.unitPrice, discount: c.discount ?? 0, taxRate: c.taxRate, taxAmount, lineTotal: Math.round((lineTotal + taxAmount) * 100) / 100 }
+    }),
+  })
+  const cents = (n: number | undefined) => Math.round((n || 0) * 100)
+  const perRate = (lines: { taxRate?: number }[], worth: (i: number) => number) => {
+    const out = new Map<number, number>()
+    lines.forEach((l, i) => out.set(l.taxRate || 0, (out.get(l.taxRate || 0) || 0) + worth(i)))
+    return [...out]
+  }
+
+  it('one article at a fraction of a cent: the line says five cents and the sale four, and the receipt prints the sale\'s', () => {
+    // The two receipts this rule was written for: each printed „Продажба № …" where its article belonged.
+    const first = tillSale([{ name: 'Шайба DIN 125', quantity: 5, unitPrice: 0.0072, taxRate: 20 }])
+    expect([first.lines[0].lineTotal, first.total]).toEqual([0.05, 0.04])
+    expect(lineShares(first)).toEqual([4])
+    expect(linesOnDevice(first, 'Продажба № 1', { texts: true })).toEqual([expect.objectContaining({ description: 'Шайба DIN 125', quantity: 1, lineTotal: 0.04, note: '5 x 0.00864' })])
+
+    const second = tillSale([{ name: 'Винт DIN 7504', quantity: 2, unitPrice: 0.0297, taxRate: 20 }])
+    expect([second.lines[0].lineTotal, second.total]).toEqual([0.07, 0.07])
+    expect(lineShares(second)).toEqual([7])
+    expect(linesOnDevice(second, 'Продажба № 1', { texts: true })).toEqual([expect.objectContaining({ description: 'Винт DIN 7504', quantity: 1, lineTotal: 0.07, note: '2 x 0.03564' })])
+  })
+
+  it('lines the device adds up to the document by itself are worth what it makes of each', () => {
+    const sale = tillSale([{ quantity: 2, unitPrice: 10, taxRate: 20 }, { quantity: 3, unitPrice: 1, taxRate: 9 }])
+    expect(lineShares(sale)).toEqual([2400, 327])
+  })
+
+  it('lines that add up to their rate\'s money are worth their own totals', () => {
+    const sale = tillSale([{ quantity: 3, unitPrice: 17.8952, taxRate: 20 }, { quantity: 1, unitPrice: 3.3333, taxRate: 20 }, { quantity: 1, unitPrice: 0.7, taxRate: 9 }, { quantity: 1, unitPrice: 0.7, taxRate: 9 }])
+    expect(printsExactly(sale, grossByRate(sale)!)).toBe(false)
+    expect(lineShares(sale)).toEqual(sale.lines.map(l => cents(l.lineTotal)))
+    const out = linesOnDevice(sale, 'n', { texts: true })
+    // The one line the device would make another amount of is given as that amount; the rest go as they are.
+    expect(out.map(l => [l.quantity, l.lineTotal, l.note])).toEqual([[1, 64.43, '3 x 21.47424'], [1, 4, undefined], [1, 0.76, undefined], [1, 0.76, undefined]])
+    expect(out.slice(1)).toEqual(sale.lines.slice(1))
+  })
+
+  it('a cent the lines run over by comes off the line that rounded up furthest, never off the one that is exact', () => {
+    const sale = tillSale([{ name: 'Болт', quantity: 1, unitPrice: 50, taxRate: 20 }, { name: 'Шайба', quantity: 5, unitPrice: 0.0072, taxRate: 20 }, { name: 'Гайка', quantity: 5, unitPrice: 0.0072, taxRate: 20 }])
+    expect(sale.lines.map(l => cents(l.lineTotal))).toEqual([6000, 5, 5])
+    expect(cents(sale.total)).toBe(6009)
+    expect(lineShares(sale)).toEqual([6000, 4, 5])
+    // In the lines' proportions, as a line was worth to a storno before, the cent came off the bolt.
+    expect(apportion([6000, 5, 5], 6009)).toEqual([5999, 5, 5])
+    // The bolt and the nuts go as they are: the device makes 60.00 and 5 × 0.01 of them by itself.
+    const out = linesOnDevice(sale, 'n', { texts: true })
+    expect(out.map(l => [l.description, l.quantity, l.lineTotal, l.note])).toEqual([['Болт', 1, 60, undefined], ['Шайба', 1, 0.04, '5 x 0.00864'], ['Гайка', 5, 0.05, undefined]])
+  })
+
+  it('a cent the lines fall short by goes onto the line that rounded down furthest, and never onto a gift', () => {
+    const sale = tillSale([{ quantity: 1, unitPrice: 0.013, taxRate: 20 }, { quantity: 1, unitPrice: 0.013, taxRate: 20 }, { quantity: 1, unitPrice: 0.013, taxRate: 20 }, { name: 'Подарък', quantity: 1, unitPrice: 5, discount: 100, taxRate: 20 }])
+    expect(sale.lines.map(l => cents(l.lineTotal))).toEqual([1, 1, 1, 0])
+    expect(cents(sale.total)).toBe(5)
+    expect(lineShares(sale)).toEqual([2, 2, 1, 0])
+    expect(linesOnDevice(sale, 'n', { texts: true }).map(l => l.description)).toEqual(['Артикул 1', 'Артикул 2', 'Артикул 3'])
+  })
+
+  it('money further from its lines than a cent each is shared out in their proportions', () => {
+    const doc = { type: 'invoice', invoiceNumber: 'INV-1', total: 15, lines: [{ description: 'a', quantity: 1, unitPrice: 8.3333, taxRate: 20, lineTotal: 10 }, { description: 'b', quantity: 1, unitPrice: 16.6667, taxRate: 20, lineTotal: 20 }] }
+    expect(lineShares(doc)).toEqual([500, 1000])
+  })
+
+  it('a line that sold nothing is worth nothing, whatever it carries', () => {
+    const doc = { total: 12, lines: [{ description: 'a', quantity: 0, unitPrice: 10, taxRate: 20, lineTotal: 12 }, { description: 'b', quantity: 1, unitPrice: 10, taxRate: 20, lineTotal: 12 }] }
+    expect(lineShares(doc)).toEqual([0, 1200])
+  })
+
+  it('nothing to weigh, a line below zero, a rate with a negative total: no line can carry the money', () => {
+    expect(lineShares({ total: 12, lines: [] })).toBeNull()
+    expect(lineShares({ total: 10.8, lines: [{ quantity: 1, unitPrice: 10, taxRate: 20, lineTotal: 12 }, { quantity: -1, unitPrice: 1, taxRate: 20, lineTotal: -1.2 }] })).toBeNull()
+    expect(lineShares({ total: 40, lines: [{ quantity: 1, unitPrice: 41.6667, taxRate: 20, lineTotal: 50 }, { quantity: 1, unitPrice: -9.1743, taxRate: 9, lineTotal: -10 }] })).toBeNull()
+  })
+
+  it('any till sale: its lines come to each rate\'s money, each under its own name, and the device adds them up to the sale', () => {
+    let seed = 1206
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+    let asAmounts = 0
+    let moved = 0
+    for (let i = 0; i < 3000; i++) {
+      const cart: Cart = Array.from({ length: 1 + Math.floor(rnd() * 5) }, () => ({
+        quantity: rnd() < 0.15 ? +(0.1 + rnd() * 20).toFixed(3) : 1 + Math.floor(rnd() * (rnd() < 0.3 ? 2000 : 6)),
+        unitPrice: +(0.002 + rnd() * (rnd() < 0.5 ? 0.3 : 40)).toFixed(rnd() < 0.6 ? 4 : 2),
+        taxRate: [20, 20, 20, 9, 0][Math.floor(rnd() * 5)],
+      }))
+      const sale = tillSale(cart)
+      const gross = grossByRate(sale)
+      const shares = lineShares(sale)
+      // A sale under half a cent a line has nothing to weigh its rates by, and one that comes to nothing no money.
+      if (!gross?.some(g => g.gross > 0)) continue
+      expect(shares, JSON.stringify(cart)).not.toBeNull()
+      expect(shares!.every(c => c >= 0)).toBe(true)
+      expect(perRate(sale.lines, k => shares![k])).toEqual(gross.map(g => [g.rate, cents(g.gross)]))
+
+      const out = linesOnDevice(sale, 'Продажба № 1', { texts: true })
+      const exact = printsExactly(sale, gross)
+      // Every line worth money prints, in the sale's order and under its article's name.
+      expect(out.map(l => l.description)).toEqual(exact ? sale.lines.map(l => l.description) : sale.lines.filter((_, k) => shares![k] > 0).map(l => l.description))
+      // What the device makes of each: its rounded price times the quantity. Per rate, the sale's money.
+      const device = perRate(out, k => Math.round(fiscalUnitPrice(out[k].unitPrice!, out[k].taxRate) * out[k].quantity! * 100))
+      expect(device.filter(([, c]) => c > 0)).toEqual(gross.filter(g => g.gross > 0).map(g => [g.rate, cents(g.gross)]))
+      for (const l of out) {
+        if (!l.note) continue
+        asAmounts++
+        expect(l.quantity).toBe(1)
+        expect(l.note).toMatch(/^\d+(\.\d{1,3})? x \d+\.\d{2,6}$/)
+      }
+      if (!exact && sale.lines.some((l, k) => cents(l.lineTotal) !== shares![k])) moved++
+    }
+    // Both cases turn up in the sample, or the loop proves nothing.
+    expect(asAmounts).toBeGreaterThan(100)
+    expect(moved).toBeGreaterThan(10)
   })
 })
 
@@ -214,6 +380,31 @@ describe('a receipt\'s body', () => {
     expect(b.receiptText).toBe('Фактура № INV-2026-00123')
     expect(b.lines.map(l => l.taxAmount)).toEqual([0.03, 0.03])
     expect(b).toMatchObject({ total: 0.3, taxTotal: 0.05, subtotal: 0.25 })
+  })
+
+  it('whole, lines the device would add up to another amount: still the document\'s articles, and the device is given each by name', () => {
+    const screw = { productId: 'p2', description: 'Винт', quantity: 1000, unit: 'бр.', unitPrice: 0.0533, taxRate: 20, taxAmount: 10.66, lineTotal: 63.96 }
+    const b = receiptBody({ doc: invoice({ total: 63.96, lines: [screw] }), amount: 63.96, whole: true, printsText: true, receipts: [] })!
+    expect(b.receiptText).toBe('Фактура № INV-2026-00123')
+    expect(b.lines).toEqual([{ ...screw, discount: 0 }])
+    expect(b).toMatchObject({ total: 63.96, taxTotal: 10.66, subtotal: 53.3 })
+    expect(linesOnDevice({ total: b.total, lines: b.lines }, 'x', { texts: true })).toEqual([expect.objectContaining({ description: 'Винт', quantity: 1, lineTotal: 63.96, note: '1000 x 0.06396' })])
+  })
+
+  it('whole, lines that run a cent over the document: each line carries what it is worth, so the receipt\'s lines are what it took', () => {
+    const washer = { description: 'Шайба', quantity: 5, unit: 'бр.', unitPrice: 0.0072, taxRate: 20, taxAmount: 0.01, lineTotal: 0.05 }
+    const b = receiptBody({ doc: invoice({ total: 0.09, lines: [washer, { ...washer, description: 'Гайка' }] }), amount: 0.09, whole: true, printsText: true, receipts: [] })!
+    expect(b.lines.map(l => [l.description, l.quantity, l.lineTotal])).toEqual([['Шайба', 5, 0.04], ['Гайка', 5, 0.05]])
+    expect([...receiptedByRate([b])]).toEqual([[20, 9]])
+    const out = linesOnDevice({ total: b.total, lines: b.lines }, 'x', { texts: true })
+    expect(out.map(l => [l.description, l.quantity, l.lineTotal, l.note])).toEqual([['Шайба', 1, 0.04, '5 x 0.00864'], ['Гайка', 5, 0.05, undefined]])
+  })
+
+  it('whole, lines that would not add up, on a device with no text line: one line per rate under the number, as a part prints', () => {
+    const screw = { description: 'Винт', quantity: 1000, unit: 'бр.', unitPrice: 0.0533, taxRate: 20, taxAmount: 10.66, lineTotal: 63.96 }
+    const b = receiptBody({ doc: invoice({ total: 63.96, lines: [screw] }), amount: 63.96, whole: true, printsText: false, receipts: [] })!
+    expect(b.receiptText).toBeUndefined()
+    expect(b.lines.map(l => [l.description, l.quantity, l.lineTotal])).toEqual([['Фактура № INV-2026-00123', 1, 63.96]])
   })
 
   it('a receipt line carries nothing that ties it to orders, warehouses or sales', () => {

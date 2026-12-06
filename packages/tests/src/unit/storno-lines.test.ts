@@ -105,6 +105,42 @@ describe('saleLines: each line a share of what the sale printed', () => {
     expect(lines.map(l => l.value).sort()).toEqual([100, 101, 101])
   })
 
+  describe('a sale whose receipt names its articles', () => {
+    // 60.00 + 0.05 + 0.05 of lines on a sale of 60.09: its receipt printed the bolt at 60.00, and 0.04 and 0.05.
+    const lines = [
+      { _id: 'a', description: 'Болт', quantity: 1, unitPrice: 50, taxRate: 20, lineTotal: 60, taxAmount: 10 },
+      { _id: 'b', description: 'Шайба', quantity: 5, unitPrice: 0.0072, taxRate: 20, lineTotal: 0.05, taxAmount: 0.01 },
+      { _id: 'c', description: 'Гайка', quantity: 5, unitPrice: 0.0072, taxRate: 20, lineTotal: 0.05, taxAmount: 0.01 },
+    ]
+    const named = (register: Record<string, unknown> = {}) => sale({ total: 60.09, subtotal: 50.07, taxTotal: 10.02, lines, register: { printsArticles: true, ...register } })
+
+    it('each line is worth what that receipt printed for it', () => {
+      expect(saleLines(named()).map(l => l.value)).toEqual([6000, 4, 5])
+    })
+
+    it('one made before receipts named them keeps the worth its claims were worked out by: its rate\'s money in the lines\' proportions', () => {
+      expect(saleLines(sale({ total: 60.09, lines })).map(l => l.value)).toEqual([5999, 5, 5])
+    })
+
+    it('so an article goes back at the amount the customer holds on paper, and all of them at the sale', () => {
+      expect(plan(named(), [{ lineId: 'a', quantity: 1 }])).toMatchObject({ partial: true, total: 60, lines: [{ key: 'a', milli: 1000, cents: 6000 }] })
+      expect(plan(named(), [{ lineId: 'b', quantity: 5 }])).toMatchObject({ total: 0.04, lines: [{ key: 'b', cents: 4 }] })
+      const rest = plan(named({ stornoClaims: [{ ...claim('a', 1000), cents: 6000 }], refundClaims: [{ stornoId: 'x', rate: 20, cents: 6000 }] }))
+      expect(rest).toMatchObject({ completes: true, total: 0.09 })
+      expect(rest.lines.map(l => [l.key, l.cents])).toEqual([['b', 4], ['c', 5]])
+    })
+
+    it('lines the device added up by itself are worth what it made of each', () => {
+      const exact = sale({ register: { printsArticles: true } })
+      expect(saleLines(exact).map(l => l.value)).toEqual([3600, 1200, 1090])
+    })
+
+    it('no line could carry its money (a line below zero): the rate\'s money in the lines\' proportions, as before', () => {
+      const s = sale({ total: 0, lines: [{ _id: 'a', quantity: 1, unitPrice: 1, taxRate: 20, lineTotal: 1.2 }, { _id: 'b', quantity: 1, unitPrice: -1, taxRate: 20, lineTotal: -1.2 }] })
+      expect(saleLines({ ...s, register: { printsArticles: true } }).map(l => l.value)).toEqual(saleLines(s).map(l => l.value))
+    })
+  })
+
   it('a line that sold nothing is no line to return, and a line with no id is named by its place', () => {
     const s = sale({ lines: [{ description: 'note', quantity: 0, lineTotal: 0, taxRate: 20 }, { description: 'x', quantity: 1, unitPrice: 1, lineTotal: 1.2, taxRate: 20 }], total: 1.2 })
     const lines = saleLines(s)
