@@ -116,28 +116,28 @@ test.describe('a local password for the server, set on the cloud', () => {
       // The shell names the org the server signed the admin into.
       await expect(page.getByTestId('org-switcher')).toContainText(orgName, { timeout: 15_000 })
       // From the page, with the session the server gave it: who it names, and a write the org's home takes.
-      const reach = await page.evaluate(async (orgId) => {
+      const fromPage = (path: string, body?: unknown) => page.evaluate(async ({ path, body }) => {
         const token = sessionStorage.getItem('lgr_token') || localStorage.getItem('lgr_token') || ''
-        const call = async (path: string, body?: unknown) => {
-          const res = await fetch(path, {
-            method: body === undefined ? 'GET' : 'POST',
-            headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-            body: body === undefined ? undefined : JSON.stringify(body),
-            cache: 'no-store',
-          })
-          return { status: res.status, body: await res.json().catch(() => null) }
-        }
-        return {
-          me: await call('/api/auth/me'),
-          write: await call(`/api/org/${orgId}/invoicing/contact`, { type: 'customer', companyName: `E2E on the server ${Date.now().toString(36)}` }),
-        }
-      }, session.orgId)
-      expect(reach.me.status).toBe(200)
-      expect(reach.me.body?.user?.email).toBe(node.email)
-      expect(String(reach.me.body?.user?.orgId)).toBe(session.orgId)
-      expect(reach.me.body?.org?.name).toBe(orgName)
-      // The cloud refuses the same write (`org_home_elsewhere`, the move's journey): here is the org's home.
-      expect(reach.write.status, JSON.stringify(reach.write.body).slice(0, 200)).toBe(200)
+        const res = await fetch(path, {
+          method: body === undefined ? 'GET' : 'POST',
+          headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          cache: 'no-store',
+        })
+        return { status: res.status, body: await res.json().catch(() => null) }
+      }, { path, body })
+      const me = await fromPage('/api/auth/me')
+      expect(me.status).toBe(200)
+      expect(me.body?.user?.email).toBe(node.email)
+      expect(String(me.body?.user?.orgId)).toBe(session.orgId)
+      expect(me.body?.org?.name).toBe(orgName)
+      // The cloud refuses the same write (`org_home_elsewhere`, the move's journey): here is the org's
+      // home. Just after a move the server may still hold it frozen until its next tick learns the move
+      // ended, and a refused write writes nothing, so it is asked until it is taken.
+      const name = `E2E on the server ${Date.now().toString(36)}`
+      await expect.poll(async () => (await fromPage(`/api/org/${session.orgId}/invoicing/contact`, { type: 'customer', companyName: name })).status, {
+        message: 'the server takes a write for the org', timeout: 30_000, intervals: [1_000],
+      }).toBe(200)
     })
   })
 })

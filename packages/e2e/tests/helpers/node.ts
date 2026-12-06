@@ -1,3 +1,4 @@
+import { rmSync, writeFileSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
 import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../../../tests/src/helpers/node-stub'
 
@@ -18,14 +19,18 @@ import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../../../tests/src/
  * - `E2E_ORG_SLUG` lives on the cloud, and its admin has no local password. The move's journey
  *   (`node-move-wizard`) moves it to the server in the browser and leaves it there. A spec that needs it on the server and finds
  *   it on the cloud moves it there first through the API (`moveToServer`), as the stack moves the second org. Nothing
- *   moves an org back to the cloud on the stand-in stack (a move back needs the server's mirror, which
- *   only a real supervisor sends), so no spec but the move's may need it on the cloud. The admin's local
+ *   moves an org back to the cloud on the stand-in stack (a move back or a promotion needs the server's
+ *   mirror, which only a real supervisor sends), so no spec but the move's may need it on the cloud.
+ *   Where a supervisor runs (`E2E_NODE_SUPERVISOR`), `node-promote-wizard` promotes the cloud's copy and
+ *   leaves the org on the cloud: no spec after it may need the org on the server. The admin's local
  *   password is set by `node-onprem-credentials` and left set: the sign-in on the server needs it, and
  *   only the move's journey, which runs before it, needs it unset.
  * - `E2E_HOMED_ORG_SLUG` lives on the server: the stack moved it there through the API before
  *   Playwright started, with its admin's local password (`E2E_HOMED_LOCAL_PASSWORD`). No spec moves it.
  * A spec that changes anything else a later one reads (a cut, a registration) puts it back before it
- * ends, in a `finally` or an `afterAll`.
+ * ends, in a `finally` or an `afterAll`. ⚠ The cut (`node-promote-wizard`) takes the ONE server offline
+ * for both orgs: it links it again in a `finally` and waits until the cloud says it is online, because
+ * `node-readonly-mirror`, after it by name, asserts the second org's server online.
  */
 export const node = {
   /** The cloud (lgrai.app's part), as a browser reaches it: the project's base URL. */
@@ -64,6 +69,12 @@ export const node = {
    * the source tree, whose cloud holds no such key, so the sign-in's last step skips there.
    */
   idpTrusted: process.env.E2E_NODE_IDP_TRUSTED === '1',
+  /**
+   * A file that cuts the server off from the cloud while it exists, as a dead line does, and links it
+   * again once removed (`cutOff`, `relink`). The stand-in's supervisor watches it and drops its two
+   * sockets; a lane makes the same cut on its real line, or leaves this unset and the cut's journey skips.
+   */
+  cutFile: process.env.E2E_NODE_CUT_FILE || '',
 }
 
 /** Why a spec of this project skips: nothing to run against. */
@@ -80,6 +91,9 @@ type Init = { method?: string; body?: unknown; token?: string }
 export function cloud(path: string, init: Init = {}) {
   return call(node.cloudUrl, path, init)
 }
+
+/** Why the cut's journey skips: nothing to cut the line with. */
+export const NO_CUT = 'nothing cuts the server off from the cloud: E2E_NODE_CUT_FILE'
 
 /** A request to the server, on its LAN front (`E2E_NODE_MASTER_URL`), as a browser in the shop sends it. */
 export function server(path: string, init: Init = {}) {
@@ -155,6 +169,26 @@ export async function homeOf(session: { token: string; orgId: string }): Promise
   const r = await cloud(`/api/org/${session.orgId}/home`, { token: session.token })
   expect(r.status, `the cloud says where the org lives: ${JSON.stringify(r.json).slice(0, 200)}`).toBe(200)
   return r.json
+}
+
+/**
+ * The server cut off from the cloud (`E2E_NODE_CUT_FILE`), until `relink`. Resolves once the cloud
+ * says the server is offline for `watch`, an org that lives there. ⚠ One server holds both orgs: the
+ * cut takes the other's offline too, so whoever cuts puts the link back in a `finally`.
+ */
+export async function cutOff(watch: { token: string; orgId: string }) {
+  writeFileSync(node.cutFile, `cut at ${new Date().toISOString()}\n`)
+  await expect.poll(async () => (await homeOf(watch)).online, {
+    message: 'the cloud sees the server offline', timeout: 60_000, intervals: [1_000],
+  }).toBe(false)
+}
+
+/** The link back, and the cloud seeing the server online again for `watch`, an org that lives there. */
+export async function relink(watch: { token: string; orgId: string }) {
+  rmSync(node.cutFile, { force: true })
+  await expect.poll(async () => (await homeOf(watch)).online, {
+    message: 'the cloud sees the server online again', timeout: 90_000, intervals: [1_000],
+  }).toBe(true)
 }
 
 /** The id of the server the project is pointed at (`E2E_NODE_NAME`), as the org's Servers page lists it. */

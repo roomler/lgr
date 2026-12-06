@@ -18,7 +18,8 @@
  *   keeps `state/node-token.json` fresh (an assertion by the server's key, its seal key as a claim),
  *   and holds the two uplink sockets with a health frame, so lgrai.app sees the server live. It
  *   carries no mirror pages and no tunnel: a journey that needs those says so and skips here
- *   (`E2E_NODE_SUPERVISOR`); the field lanes run it against a real `lgr-server`.
+ *   (`E2E_NODE_SUPERVISOR`); the field lanes run it against a real `lgr-server`. While the cut file
+ *   exists (`E2E_NODE_CUT_FILE`), it holds no socket, and the cloud sees the server offline.
  * - **The server's LAN, as a person in the shop opens it** (`E2E_NODE_MASTER_URL`): HTTPS with the
  *   run's CA, every request stamped as the supervisor's LAN ingress stamps it (`ingress.rs#stamp`),
  *   with the credential of a till paired to the org that lives there, as the desktop's proxy adds it.
@@ -59,6 +60,8 @@ const STATE = join(scratch, 'state')
 const TOKEN_FILE = join(STATE, 'node-token.json')
 const SEAL_PUB_FILE = join(STATE, 'seal.pub')
 const CA_FILE = join(scratch, 'ca', 'ca.crt')
+/** The cut (`E2E_NODE_CUT_FILE`): while it exists the stand-in supervisor holds no socket to the cloud. */
+const CUT_FILE = join(STATE, 'cut')
 /** What the supervisor stamps on every request it passes to the server's API (FR-20.32). */
 const FRONT_SECRET = randomBytes(36).toString('base64url')
 
@@ -254,10 +257,12 @@ try {
   })
   // A socket the cloud closes after its welcome is opened again a second later, as the supervisor does:
   // the cloud closes the bulk one when an org's home changes (4410), so the welcome names it anew.
+  // While the cut file exists, none is opened: the line is down.
   const uplink = (ch: 'interactive' | 'bulk') => new Promise<void>((resolve, reject) => {
     let first = true
     const open = () => {
       if (stopping) return
+      if (existsSync(CUT_FILE)) return void setTimeout(open, 1000)
       const ws = new WebSocket(`${cloud!.url.replace(/^http/, 'ws')}/api/node/v1/uplink?ch=${ch}`)
       sockets.push(ws)
       const own: Array<ReturnType<typeof setInterval>> = []
@@ -292,6 +297,12 @@ try {
     open()
   })
   await Promise.all([uplink('interactive'), uplink('bulk')])
+  // The cut, as a dead line: the sockets close at once, and open again once the file is gone. Only the
+  // two sockets: the API's own calls to the cloud (its feeds, a move) still pass, which a real cut stops.
+  timers.push(setInterval(() => {
+    if (!existsSync(CUT_FILE)) return
+    for (const s of sockets) if (s.readyState === WebSocket.OPEN || s.readyState === WebSocket.CONNECTING) s.close(1000, 'cut')
+  }, 250))
 
   // The second org to the server. Its admin's local password first, so it travels sealed with the org
   // and the admin can sign in there; then the move as the Servers page makes it (FR-20.79): its checks
@@ -334,7 +345,17 @@ try {
   }
   const onServer = await toServer('console', '/api/auth/login', { orgSlug: HOMED_SLUG, username: 'admin', password: HOMED_LOCAL_PASSWORD })
   const till = makeDesktopStub()
-  const tillCode = await toServer('console', `/api/org/${homed.orgId}/desktops/enrollment-codes`, {}, String(onServer.token))
+  // The server learns that the move ended on its own tick: until then the org is frozen there (409).
+  let tillCode: any
+  await until(async () => {
+    try {
+      tillCode = await toServer('console', `/api/org/${homed.orgId}/desktops/enrollment-codes`, {}, String(onServer.token))
+      return true
+    } catch (e) {
+      if (/ answered 409: .*org_home_elsewhere/.test((e as Error).message)) return false
+      throw e
+    }
+  }, 60_000, () => `the server does not write ${HOMED_SLUG} yet: the org is still frozen there`)
   const enrolled = await toServer('lan', '/api/desktop/v1/enroll', enrollBody(till, { code: tillCode.code, name: 'E2E till' }))
   const tillId = String(enrolled.desktopId || '')
   if (!tillId) throw new Error(`the till did not pair with the server: ${JSON.stringify(enrolled).slice(0, 300)}`)
@@ -366,6 +387,7 @@ try {
       NODE_EXTRA_CA_CERTS: CA_FILE,
       E2E_NODE_CLOUD_URL: CLOUD_URL,
       E2E_NODE_MASTER_URL: MASTER_URL,
+      E2E_NODE_CUT_FILE: CUT_FILE,
       E2E_ORG_SLUG: SLUG,
       E2E_NODE_NAME: NODE_NAME,
       E2E_NODE_ADMIN_EMAIL: EMAIL,
