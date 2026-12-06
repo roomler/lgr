@@ -25,6 +25,7 @@ import { relayReceiptsKept60Days } from './migrations/0021-relay-receipts-kept-6
 import { dropUnusedIndexesFr305 } from './migrations/0022-drop-unused-indexes-fr30-5.js'
 import { importedLineTotalsGross } from './migrations/0023-imported-line-totals-gross.js'
 import { invoiceNumberParts } from './migrations/0024-invoice-number-parts.js'
+import { leaveBalanceYearKey } from './migrations/0025-leave-balance-year-key.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -68,6 +69,7 @@ export const RELEASED: Migration[] = [
   dropUnusedIndexesFr305,
   importedLineTotalsGross,
   invoiceNumberParts,
+  leaveBalanceYearKey,
 ]
 
 /**
@@ -88,6 +90,10 @@ export const RELEASED: Migration[] = [
  * applied it failed (`failedVersions`). Nothing that is not listed may depend on a step that is: the
  * runner goes on past a held one. `0016-roles-before-the-archive` reads what 0017 archives, and runs
  * before it, held or not.
+ *
+ * `0025-leave-balance-year-key` is here by the letter: no server release ever declared the key it drops
+ * or wrote the rows it archives (the module that did was removed before the first), so a master has
+ * neither, and held or not it finds nothing to do there.
  */
 export const CONTRACT: ReadonlySet<string> = new Set([
   '0016-drop-unread-text-indexes',
@@ -95,6 +101,7 @@ export const CONTRACT: ReadonlySet<string> = new Set([
   '0019-drop-unused-indexes',
   '0020-legacy-access-archive-drop',
   '0022-drop-unused-indexes-fr30-5',
+  '0025-leave-balance-year-key',
 ])
 
 /** {@link RELEASED}, each carrying its file's fingerprint, which the runner checksums, and its {@link CONTRACT} mark. */
