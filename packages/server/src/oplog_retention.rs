@@ -36,7 +36,10 @@ use serde_json::{json, Value};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// tokio's, not std's: the same clock in the field, and one a test can pause to pin the routine's own
+// pause, clock and readings (`the_run_reads_soon_apart_at_its_start_then_once_a_pass_and_gives_up_past_stands`).
+use tokio::time::Instant;
 
 /// Thirty days, in hours: what the oplog keeps at least (FR-20.15).
 pub const WANT_HOURS: f64 = 720.0;
@@ -599,29 +602,41 @@ mod tests {
         ONE_RUN.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
     }
 
-    /// Review round 2, finding 1, at the level of the run itself, in real time: its first read of
-    /// the free space fails, its second leaves room, its third fails again. Nothing is given up: the
-    /// run reads again before it holds the rule on no reading at all, and stands on its reading for
-    /// the failed one after. (Without `read_disk` it gives up at its first pass, and without `step`
-    /// at its second.)
-    #[tokio::test]
-    async fn the_run_reads_the_disk_again_at_its_start_and_stands_on_its_reading_after() {
+    /// Review rounds 2 and 3, finding 1: the run itself, on tokio's paused clock, which pins what only
+    /// `run` decides: the pause between reads, the clock it hands `step`, and the one `Readings` it
+    /// keeps across passes. At a start whose disk cannot be read, the reads come SOON apart (0, 5 and
+    /// 10 s), and the third, which leaves room, is used: nothing is given up. From then on there is one
+    /// read a pass, every EVERY, and each failed one stands on that reading until it is older than
+    /// STANDS: the first pass past that gives the minimum up, once.
+    #[tokio::test(start_paused = true)]
+    async fn the_run_reads_soon_apart_at_its_start_then_once_a_pass_and_gives_up_past_stands() {
         let _one = one_run().await;
-        let reads = Arc::new(AtomicU64::new(0));
-        let counted = reads.clone();
+        let t0 = Instant::now();
+        let reads = Arc::new(Mutex::new(Vec::<u64>::new()));
+        let log = reads.clone();
         let db = Arc::new(fake(WANT_HOURS));
-        let task = tokio::spawn(run(db.clone(), move || (counted.fetch_add(1, Ordering::Relaxed) == 1).then_some((60 * GIB, 100 * GIB))));
-        // The second pass, the first to stand on a reading for a failed one, comes SOON + EVERY in.
-        let deadline = Instant::now() + SOON + EVERY + Duration::from_secs(15);
-        while status()["reason"] != json!("disk_unknown") && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let s = status();
+        // Reads 1 and 2 fail, read 3 leaves room, and every read after it fails.
+        let task = tokio::spawn(run(db.clone(), move || {
+            let mut at = log.lock().unwrap();
+            at.push(t0.elapsed().as_secs());
+            (at.len() == 3).then_some((60 * GIB, 100 * GIB))
+        }));
+        let state = || (status()["kept"].clone(), status()["reason"].clone());
+        tokio::time::sleep_until(t0 + Duration::from_secs(11)).await;
+        assert_eq!(*reads.lock().unwrap(), vec![0, 5, 10], "three reads SOON apart at the start");
+        assert_eq!(state(), (json!(true), Value::Null));
+        tokio::time::sleep_until(t0 + Duration::from_secs(41)).await;
+        assert_eq!(*reads.lock().unwrap(), vec![0, 5, 10, 25, 40], "once the run has read the disk, one read a pass");
+        assert_eq!(state(), (json!(true), json!("disk_unknown")), "a failed read stands on the run's reading");
+        // The reading was made at 10 s. It stands through the pass at 10 s + STANDS (910 s), and the
+        // pass after that one (925 s) gives the minimum up.
+        tokio::time::sleep_until(t0 + Duration::from_secs(911)).await;
+        assert!(db.sent.lock().unwrap().is_empty(), "given up before the reading was stale: {:?}", db.sent.lock().unwrap());
+        tokio::time::sleep_until(t0 + Duration::from_secs(926)).await;
+        assert_eq!(*db.sent.lock().unwrap(), vec![0.0]);
+        assert_eq!(state(), (json!(false), json!("disk_unknown")));
         task.abort();
         let _ = task.await;
-        assert_eq!((&s["kept"], &s["reason"]), (&json!(true), &json!("disk_unknown")), "{s}");
-        assert!(db.sent.lock().unwrap().is_empty(), "given up: {:?}", db.sent.lock().unwrap());
-        assert!(reads.load(Ordering::Relaxed) >= 3);
     }
 
     #[tokio::test]
