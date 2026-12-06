@@ -296,4 +296,22 @@ describe('the .deb\'s dependencies, and the release job that installs it (#896)'
     expect(step?.run).toBeDefined()
     expect(step!.run).toMatch(/chrome\/chrome-headless-shell --version/)
   })
+
+  // #1033: in the clean containers fontconfig brings DejaVu by itself, so only the package's own control data
+  // fails when the package stops depending on it.
+  it('the fonts are dependencies: read from the package before an install without recommended packages, then found and printed with', () => {
+    expect(NFPM.depends).toContain('fonts-dejavu-core')
+    expect(NFPM.depends).toContain('fonts-liberation')
+    expect(Object.keys(NFPM)).not.toContain('recommends')
+    const run = Object.values(WORKFLOW.jobs).flatMap((j) => j.steps).find((s) => s.name === 'Install the .deb on Ubuntu 22.04 and 24.04')?.run ?? ''
+    expect(run).toMatch(/dpkg-deb -f "\$deb" Depends/)
+    expect(run).toMatch(/dpkg-deb -f "\$deb" Recommends/)
+    expect(run).toMatch(/apt-get install -y -qq --no-install-recommends "\$deb"/)
+    expect(run.indexOf('dpkg-deb -f')).toBeLessThan(run.indexOf('--no-install-recommends'))
+    // Both names, in the control data's check and in the dpkg -s loop after the install.
+    expect(run.match(/for font in fonts-dejavu-core fonts-liberation; do/g)).toHaveLength(2)
+    expect(run).toMatch(/for font in fonts-dejavu-core fonts-liberation; do\s+if ! dpkg -s "\$font"/)
+    expect(run).toContain('pdftotext /tmp/cyr.pdf')
+    expect(run).toContain('pdffonts /tmp/cyr.pdf')
+  })
 })

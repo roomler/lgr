@@ -1,0 +1,60 @@
+# FR-20 plan step P0b-9, the spike: the server compiled into one executable (`bun build --compile`)
+# for a Linux master, on record beside the form that ships.
+#
+# A measurement, never a gate. It runs when someone asks for it (a dispatch), and on a pull request
+# that changes the spike itself, so a change to it is seen working before it is merged. Nothing ships
+# what it builds. It is a workflow of its own so that it can never fail a release's run: a tag
+# publishes what a successful dispatch of `server-release.yml` built, and a spike has no say in that.
+#
+# What it found, and the decision that rests on it: docs/history/nodes.md.
+name: Compile spike
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'The --target of bun build --compile. The executable is started on this runner, so one that runs here.'
+        default: bun-linux-x64-baseline
+  pull_request:
+    paths:
+      - 'scripts/compile-spike.ts'
+      - '.github/workflows/compile-spike.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compile-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spike:
+    # The oldest Ubuntu a master is supported on: the package depends on its C library.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+
+      # The form that ships, which the compiled one is held against, and the web app both serve.
+      - name: The web app and the server package
+        run: |
+          bun run build:web
+          bun run build:server
+
+      - name: The PDF browser
+        run: bun scripts/fetch-pdf-browser.ts --platform linux --out dist/lgr-home
+
+      # Its summary is the result: for each form whether it boots and prints, its size and its start
+      # times, or where it stopped. The step fails when either form did not do all of it.
+      - name: The spike
+        run: bun --env-file=.env.test scripts/compile-spike.ts --package dist/lgr-server --target "$TARGET"
+        env:
+          TARGET: ${{ inputs.target || 'bun-linux-x64-baseline' }}
+          # The browser without its sandbox, as CI's own boot of the package runs it: a hosted
+          # runner may refuse the user namespace the sandbox makes.
+          PDF_CHROME_NO_SANDBOX: '1'
+          PUPPETEER_EXECUTABLE_PATH: ${{ github.workspace }}/dist/lgr-home/chrome/chrome-headless-shell

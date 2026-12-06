@@ -36,6 +36,48 @@ SPA (AC 66), a packaged script whose import graph touches `Invoice`/`POSTransact
 - `bun build --compile --target=bun-windows-x64-baseline` (2026-10-24 spike): one 127 MB executable,
   booted from an empty directory, served the SPAs, signed in and printed an invoice. Chrome and the
   fonts are not in the package yet (P1).
+- The same spike on Linux (2026-12-06, `scripts/compile-spike.ts`, run by
+  `.github/workflows/compile-spike.yml` on Ubuntu 22.04 with Bun 1.4.4), this time beside the
+  package under the runner's Bun (the release the package pins; a package carries the x64 baseline
+  build of it), both asked the same questions from the same database, web app and PDF browser. The
+  first of two runs:
+
+  | | the package, under the runner's Bun | `--compile --target=bun-linux-x64-baseline` |
+  |---|---|---|
+  | Size | 107.3 MB runtime + 13.1 MB server entry | one executable, 122.3 MB |
+  | Refuses production without its signing secret | yes | yes |
+  | Health route answers after (3 starts) | 1047, 1085, 1078 ms | 1006, 948, 1003 ms |
+  | Serves the web app, signs in, prints an invoice | yes | yes |
+
+  It compiled in 1.4 s. Started from an empty directory, it boots, serves the web app, signs in and
+  prints an invoice as a plain API with its migrations off; a master's own start (the supervisor
+  starts the API with the master role and its migrations on) was not asked. Server against server
+  there is no saving: the executable carries the server entry only and weighs 122.3 MB (122.4 MB in
+  the next run) against 107.3 + 13.1 MB of runtime and server entry, and the migrate entry and the
+  scripts would still stand beside it. The mean of its starts was 84 ms lower in that run (986 ms
+  against the package's 1070) and 41 ms lower in the next (719 against 760 ms). **Not adopted: the
+  decision of P1-7 stands**, a pinned runtime beside an allow-listed bundle. It does not make a
+  master one file: the web app, mongod and the PDF browser stand beside the executable either way.
+  What it costs is the check a package gets today. `server-manifest.json` names every file with its
+  sha256, `check:package` reads each of them, and CI rebuilds the package and compares the
+  manifests; an executable is one file that none of those checks can look into. The spike stays
+  runnable (a dispatch of its workflow, which fails when either form stops short) for the day one
+  of those two sides changes.
+- The Linux package DEPENDS on `fonts-dejavu-core` and `fonts-liberation` since 2026-12-06 (they
+  were recommended). What that changed is smaller than it sounds, and the release job's install
+  test was written twice to find out, then a third time to hold it.
+  ⚠ A test that only prints a Cyrillic page passes without the font dependencies: fontconfig brings
+  DejaVu Sans by itself, first in its own list of alternative fonts, so a clean 22.04 or 24.04
+  installed without recommended packages still printed the page in the right face. What such an
+  install lacked was Liberation, and a machine that already holds another font of fontconfig's list
+  (FreeFont, URW, Noto) keeps that one and prints the documents in its face. Asking for both
+  packages by name after the install does not settle it either: that `dpkg -s` loop cannot fail for
+  DejaVu (the run without the fix found it installed on 22.04 and stopped at Liberation). So each
+  check of the install test holds one thing. The package's control data, read with `dpkg-deb -f`
+  before the install, holds both names: Depends names each as a package of its own, and there is no
+  Recommends. The `dpkg -s` loop after the install holds Liberation in these containers. The page
+  read-back holds that a Cyrillic page prints with its text, in an embedded DejaVu Sans or
+  Liberation Sans.
 
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
