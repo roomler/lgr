@@ -240,26 +240,100 @@ fn data_dir() -> Result<PathBuf> {
     Ok(crate::config::Paths::resolve()?.data)
 }
 
+/// What a switch asks of the machine and of the running server: the service manager's calls
+/// (`pointer.rs`, one to one) and the three questions put to the supervisor. [`Live`] is the real
+/// one. The tests' double records what it was asked, in order, so what a switch does to a machine,
+/// and what a refusal leaves alone, is asserted with no service manager in reach.
+trait World {
+    /// The version the service is pointed at.
+    fn service_version(&self, root: &Root) -> Option<String>;
+    /// Whether the server's service runs now.
+    fn running(&self) -> bool;
+    fn stop_for_switch(&self) -> Result<()>;
+    fn point_service(&self, root: &Root, version: &str, data: &Path, first: bool) -> Result<()>;
+    fn point_helper(&self, root: &Root, version: &str) -> Result<()>;
+    fn restart(&self) -> Result<()>;
+    fn start_helper(&self) -> Result<()>;
+    /// What a first install leaves when it is rolled back: no service, no helper, no firewall rule.
+    fn unregister(&self) -> Result<()>;
+    /// What the running server says its data is compatible with ([`data_compatibility`]).
+    fn data_compatibility(&self) -> Option<crate::fcv::Series>;
+    /// The supervisor's gate, asked again right before a switch: `Ok` when it is open, else why not.
+    fn gate(&self) -> std::result::Result<(), String>;
+    /// A backup taken by the running server before a switch ([`backup_now`]).
+    fn backup(&self) -> Result<()>;
+}
+
+/// This machine: its service manager, and the supervisor that runs on it.
+struct Live;
+
+impl World for Live {
+    fn service_version(&self, root: &Root) -> Option<String> {
+        pointer::service_version(root)
+    }
+    fn running(&self) -> bool {
+        pointer::observe().map(|o| o.running).unwrap_or(false)
+    }
+    fn stop_for_switch(&self) -> Result<()> {
+        pointer::stop_for_switch()
+    }
+    fn point_service(&self, root: &Root, version: &str, data: &Path, first: bool) -> Result<()> {
+        pointer::point_service(root, version, data, first)
+    }
+    fn point_helper(&self, root: &Root, version: &str) -> Result<()> {
+        pointer::point_helper(root, version)
+    }
+    fn restart(&self) -> Result<()> {
+        pointer::restart()
+    }
+    fn start_helper(&self) -> Result<()> {
+        pointer::start_helper()
+    }
+    fn unregister(&self) -> Result<()> {
+        let _ = crate::service::platform::uninstall();
+        pointer::remove_helper()?;
+        pointer::remove_firewall();
+        Ok(())
+    }
+    fn data_compatibility(&self) -> Option<crate::fcv::Series> {
+        data_compatibility()
+    }
+    fn gate(&self) -> std::result::Result<(), String> {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("the supervisor could not be asked ({e})"))?;
+        match ask_context(&rt) {
+            Some(c) if c.open => Ok(()),
+            other => Err(other.map(|c| c.reason).unwrap_or_default()),
+        }
+    }
+    fn backup(&self) -> Result<()> {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        backup_now(&rt)
+    }
+}
+
 /// Make the pointers say what the state says: a crash between saving the state and moving one
 /// leaves them apart, and the state is what was decided.
-fn reconcile(root: &Root, state: &UpdateState) -> Result<()> {
+///
+/// ⚠ Never judged against the data (`fcv.rs`): it decides nothing. A version is judged where the
+/// state is about to name it, and this only moves the pointers to what the state names already.
+fn reconcile(root: &Root, state: &UpdateState, world: &dyn World) -> Result<()> {
     if state.current.is_empty() || !root.version_dir(&state.current).is_dir() {
         return Ok(());
     }
-    if pointer::service_version(root).as_deref() != Some(state.current.as_str()) {
+    if world.service_version(root).as_deref() != Some(state.current.as_str()) {
         tracing::warn!(current = %state.current, "the service was not pointed where the update state says: pointing it there");
         // #590: a running server is stopped before its pointer and firewall rule move.
-        let running = pointer::observe().map(|o| o.running).unwrap_or(false);
+        let running = world.running();
         if running {
-            pointer::stop_for_switch()?;
+            world.stop_for_switch()?;
         }
-        pointer::point_service(root, &state.current, &data_dir()?, false)?;
+        world.point_service(root, &state.current, &data_dir()?, false)?;
         if running {
-            pointer::restart()?;
+            world.restart()?;
         }
     }
     if !state.last_known_good.is_empty() && root.version_dir(&state.last_known_good).is_dir() {
-        pointer::point_helper(root, &state.last_known_good)?;
+        world.point_helper(root, &state.last_known_good)?;
     }
     Ok(())
 }
@@ -480,38 +554,53 @@ fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
             return Err(e);
         }
     }
-    // FR-20 P1-2: its database must open this server's data (`fcv.rs`). Judged before the gate is
-    // asked again and before the backup, so a refused bundle changes nothing. An error: the last
-    // attempt (#952) carries the reason to the status page. The version is not switched to.
-    if let Some(why) = crate::fcv::refusal(root, &state.current, &offer.version, &data_compatibility) {
-        anyhow::bail!("not switched to: {why}");
-    }
-    // The gate again: a till may have opened during the download.
-    match ask_context(&rt) {
-        Some(c) if c.open => {}
-        other => {
-            tracing::info!(version = %offer.version, reason = %other.map(|c| c.reason).unwrap_or_default(), "installed, and switched to at the next chance");
-            return Ok(false);
-        }
-    }
-    // #952: an error, so the last attempt says so. The version stays installed for a later chance.
-    backup_now(&rt).context("not switched to: no backup was taken first")?;
+    // The state read above only said whether the offer was worth its download. What is switched
+    // to is decided again, under the lock.
+    switch_to_offered(root, &offer.version, &Live)
+}
+
+/// The automatic update's switch to `version`, which is installed and verified: `true` when the
+/// switch is now in flight. All of it happens under the update lock, as `update apply` does it.
+///
+/// ⚠ The state is read under the lock, and the version is planned and judged (FR-20 P1-2,
+/// `fcv.rs`) on that state: a package installed and confirmed during the download has changed what
+/// runs, and what the data may have been raised to. In order: the plan, the judgement, the gate
+/// once more, the backup, and only then the state, the stop, the pointers and the restart.
+/// - What does not plan as an attempt is not switched to, and nothing is asked: the version runs
+///   already, failed before, is no upgrade any more, or the state names nothing that runs.
+/// - A version whose database would not open this server's data is an error, so the last attempt
+///   (#952) carries the reason to the status page. The gate is not asked, no backup is taken and the
+///   state is not saved.
+///
+/// The lock is held through the gate and the backup: a package's install that arrives meanwhile
+/// waits for it, for its own ten minutes at most.
+fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<bool> {
     let _lock = Lock::take(root, Duration::from_secs(300))?;
     let state = UpdateState::load(root)?;
     let current_ok = !state.current.is_empty() && install::verify_home(&root.version_dir(&state.current)).is_ok();
-    let plan = install::plan(&state, &offer.version, current_ok);
+    let plan = install::plan(&state, version, current_ok);
     if !matches!(plan, Plan::Attempt { .. }) {
-        tracing::info!(version = %offer.version, ?plan, "not switched to");
+        tracing::info!(version, ?plan, "not switched to");
         return Ok(false);
     }
-    let next = install::apply(&state, &offer.version, &plan, "helper");
+    if let Some(why) = crate::fcv::refusal(root, &state.current, version, &|| world.data_compatibility()) {
+        anyhow::bail!("not switched to: {why}");
+    }
+    // The gate again: a till may have opened during the download.
+    if let Err(reason) = world.gate() {
+        tracing::info!(version, %reason, "installed, and switched to at the next chance");
+        return Ok(false);
+    }
+    // #952: an error, so the last attempt says so. The version stays installed for a later chance.
+    world.backup().context("not switched to: no backup was taken first")?;
+    let next = install::apply(&state, version, &plan, "helper");
     next.save(root)?;
     // #590: stopped first, so every till sees its connections close before the firewall rule moves.
-    pointer::stop_for_switch()?;
-    pointer::point_service(root, &next.current, &data_dir()?, false)?;
-    pointer::point_helper(root, &next.last_known_good)?;
-    tracing::info!(version = %offer.version, "switching to an update");
-    pointer::restart()?;
+    world.stop_for_switch()?;
+    world.point_service(root, &next.current, &data_dir()?, false)?;
+    world.point_helper(root, &next.last_known_good)?;
+    tracing::info!(version, "switching to an update");
+    world.restart()?;
     Ok(true)
 }
 
@@ -542,7 +631,7 @@ pub fn run(root: &Root) -> Result<()> {
         let attempt: Attempt = {
             let _lock = Lock::take(root, Duration::from_secs(300))?;
             let state = UpdateState::load(root)?;
-            reconcile(root, &state)?;
+            reconcile(root, &state, &Live)?;
             match state.attempting.clone() {
                 None => {
                     prune(root, &state);
@@ -580,21 +669,14 @@ pub fn run(root: &Root) -> Result<()> {
             Verdict::Confirmed => {
                 let next = install::confirmed(&state, &attempt);
                 next.save(root)?;
-                pointer::point_helper(root, &next.last_known_good)?;
+                Live.point_helper(root, &next.last_known_good)?;
                 tracing::info!(version = %attempt.version, "the update ran cleanly: it is the last known good version");
                 prune(root, &next);
                 return Ok(());
             }
             Verdict::Failed(reason) => {
                 tracing::error!(version = %attempt.version, back_to = %attempt.from, %reason, "the update failed: switching back");
-                install::verify_home(&root.version_dir(&attempt.from)).with_context(|| format!("{} cannot be gone back to", attempt.from))?;
-                // Marked before it is made: a crash from here on is finished by `reconcile`.
-                let next = install::rolled_back(&state, &attempt, &reason);
-                next.save(root)?;
-                pointer::stop_for_switch()?;
-                pointer::point_service(root, &next.current, &data_dir()?, false)?;
-                pointer::point_helper(root, &next.last_known_good)?;
-                pointer::restart()?;
+                let next = go_back(root, &state, &attempt, &reason, &Live)?;
                 drop(_lock);
                 // Confirmed running again, or said loudly: there is nothing further to go back to.
                 match watch(&Tuning { clean_secs: t.clean_secs.min(120), ..t }) {
@@ -608,6 +690,23 @@ pub fn run(root: &Root) -> Result<()> {
             }
         }
     }
+}
+
+/// The switch back from an update that failed its watch, to the version it came from: the state
+/// after it. The failure is recorded first, then the service is stopped, pointed and started.
+///
+/// ⚠ Never judged against the data (`fcv.rs`): the routine raises nothing while an update is
+/// watched, so the data is still what the version gone back to opens.
+fn go_back(root: &Root, state: &UpdateState, attempt: &Attempt, reason: &str, world: &dyn World) -> Result<UpdateState> {
+    install::verify_home(&root.version_dir(&attempt.from)).with_context(|| format!("{} cannot be gone back to", attempt.from))?;
+    // Marked before it is made: a crash from here on is finished by `reconcile`.
+    let next = install::rolled_back(state, attempt, reason);
+    next.save(root)?;
+    world.stop_for_switch()?;
+    world.point_service(root, &next.current, &data_dir()?, false)?;
+    world.point_helper(root, &next.last_known_good)?;
+    world.restart()?;
+    Ok(next)
 }
 
 /// FR-20 P1-2: what the running server says its data is compatible with, over its control channel.
@@ -703,7 +802,8 @@ pub fn install_bundle(root: Option<PathBuf>, bundle: Option<PathBuf>, start: boo
         std::fs::write(undo_file(&root), serde_json::to_string_pretty(&undo)?)?;
     }
     let current_ok = !state.current.is_empty() && install::verify_home(&root.version_dir(&state.current)).is_ok();
-    let plan = judged(&root, &state, &v, install::plan(&state, &v, current_ok), &data_compatibility);
+    let world = Live;
+    let plan = judged(&root, &state, &v, install::plan(&state, &v, current_ok), &|| world.data_compatibility());
     let next = install::apply(&state, &v, &plan, "package");
     match &plan {
         Plan::Refused(why) => println!("{v} is installed, and the server stays on {}: {why}.", state.current),
@@ -715,11 +815,11 @@ pub fn install_bundle(root: Option<PathBuf>, bundle: Option<PathBuf>, start: boo
     for step in package_steps(&plan, start) {
         match step {
             Step::Save => next.save(&root)?,
-            Step::Stop => pointer::stop_for_switch()?,
-            Step::PointService { first } => pointer::point_service(&root, &next.current, &data, first)?,
-            Step::PointHelper => pointer::point_helper(&root, &next.last_known_good)?,
-            Step::Restart => pointer::restart()?,
-            Step::StartHelper => pointer::start_helper()?,
+            Step::Stop => world.stop_for_switch()?,
+            Step::PointService { first } => world.point_service(&root, &next.current, &data, first)?,
+            Step::PointHelper => world.point_helper(&root, &next.last_known_good)?,
+            Step::Restart => world.restart()?,
+            Step::StartHelper => world.start_helper()?,
         }
     }
     // ⚠ 0 after a refusal too, on purpose. The package IS installed: its version is on disk, and
@@ -805,36 +905,44 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
             let _ = home;
             Ok(())
         })?;
-        let v = installed.version().to_string();
-        let state = UpdateState::load(&root)?;
-        let current_ok = !state.current.is_empty() && install::verify_home(&root.version_dir(&state.current)).is_ok();
-        let plan = judged(&root, &state, &v, install::plan(&state, &v, current_ok), &data_compatibility);
-        let Plan::Attempt { from } = &plan else {
-            if let Plan::Refused(why) = &plan {
-                anyhow::bail!("{v} is installed, and not switched to: {why}");
-            }
-            println!("{v} is installed already, and current.");
-            return Ok(0);
-        };
-        // A backup first (FR-20.20), unless the operator says there is no server running to take it.
-        if no_backup {
-            println!("No backup is taken first (--no-backup).");
-        } else {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-            backup_now(&rt).context("not switched: no backup was taken first (a server that is not running needs --no-backup)")?;
-        }
-        let next = install::apply(&state, &v, &plan, "operator");
-        next.save(&root)?;
-        pointer::stop_for_switch()?;
-        pointer::point_service(&root, &next.current, &data, false)?;
-        pointer::point_helper(&root, &next.last_known_good)?;
-        pointer::restart()?;
-        pointer::start_helper()?;
-        println!("Switched to {v}. The update helper watches it run, and goes back to {from} if it does not.");
-        Ok(0)
+        switch_by_hand(&root, installed.version(), &data, no_backup, &Live)
     })();
     let _ = install::remove_tree(&staging);
     result
+}
+
+/// `update apply`'s switch to `version`, which is installed and verified, under the lock `apply`
+/// holds: planned, judged (`judged`), backed up, and then the state, the stop, the pointers and the
+/// start, the helper's too.
+///
+/// ⚠ A refused version is an error, and nothing is asked of the machine: no backup is taken, the
+/// state is not saved, no pointer is written and nothing is stopped or started.
+fn switch_by_hand(root: &Root, version: &str, data: &Path, no_backup: bool, world: &dyn World) -> Result<i32> {
+    let state = UpdateState::load(root)?;
+    let current_ok = !state.current.is_empty() && install::verify_home(&root.version_dir(&state.current)).is_ok();
+    let plan = judged(root, &state, version, install::plan(&state, version, current_ok), &|| world.data_compatibility());
+    let Plan::Attempt { from } = &plan else {
+        if let Plan::Refused(why) = &plan {
+            anyhow::bail!("{version} is installed, and not switched to: {why}");
+        }
+        println!("{version} is installed already, and current.");
+        return Ok(0);
+    };
+    // A backup first (FR-20.20), unless the operator says there is no server running to take it.
+    if no_backup {
+        println!("No backup is taken first (--no-backup).");
+    } else {
+        world.backup().context("not switched: no backup was taken first (a server that is not running needs --no-backup)")?;
+    }
+    let next = install::apply(&state, version, &plan, "operator");
+    next.save(root)?;
+    world.stop_for_switch()?;
+    world.point_service(root, &next.current, data, false)?;
+    world.point_helper(root, &next.last_known_good)?;
+    world.restart()?;
+    world.start_helper()?;
+    println!("Switched to {version}. The update helper watches it run, and goes back to {from} if it does not.");
+    Ok(0)
 }
 
 /// `update undo`: Windows Installer is rolling the package back. The state and the pointers go back
@@ -842,16 +950,22 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
 pub fn undo() -> Result<i32> {
     let root = Root::here().context("this lgr-server is not part of an installed server")?;
     let _lock = Lock::take(&root, Duration::from_secs(600))?;
-    let Ok(text) = std::fs::read_to_string(undo_file(&root)) else { return Ok(0) };
+    undo_package(&root, &Live)
+}
+
+/// What `update undo` does under its lock, from `update/undo.json`; nothing when there is none.
+///
+/// ⚠ Never judged against the data (`fcv.rs`): it goes back to the state the package's install
+/// found, which is the version whose database ran on this data until then.
+fn undo_package(root: &Root, world: &dyn World) -> Result<i32> {
+    let Ok(text) = std::fs::read_to_string(undo_file(root)) else { return Ok(0) };
     let undo: Undo = serde_json::from_str(&text)?;
     if undo.before.current.is_empty() {
-        let _ = crate::service::platform::uninstall();
-        pointer::remove_helper()?;
-        pointer::remove_firewall();
+        world.unregister()?;
     } else {
-        undo.before.save(&root)?;
-        pointer::point_service(&root, &undo.before.current, &data_dir()?, false)?;
-        pointer::point_helper(&root, &undo.before.last_known_good)?;
+        undo.before.save(root)?;
+        world.point_service(root, &undo.before.current, &data_dir()?, false)?;
+        world.point_helper(root, &undo.before.last_known_good)?;
     }
     if let Some(v) = undo.made.filter(|v| *v != undo.before.current && *v != undo.before.last_known_good) {
         install::remove_tree(&root.version_dir(&v))?;
@@ -860,7 +974,7 @@ pub fn undo() -> Result<i32> {
         let _ = install::remove_tree(&root.update());
         let _ = install::remove_tree(&root.versions());
     } else {
-        let _ = std::fs::remove_file(undo_file(&root));
+        let _ = std::fs::remove_file(undo_file(root));
     }
     Ok(0)
 }
@@ -1386,5 +1500,377 @@ mod tests {
         for none in [serde_json::json!({}), serde_json::json!({ "database": null }), serde_json::json!({ "database": { "compatibility": null } }), serde_json::json!({ "database": { "compatibility": "7.0.30" } })] {
             assert_eq!(compatibility_from(&none), None, "{none}");
         }
+    }
+
+    // ── What a switch asks of the machine ──────────────────────────────────────────────────────
+
+    /// The tests' machine. ⚠ It reaches nothing: no service manager, no supervisor. It answers
+    /// what a test told it to and records what it was asked, in order, each with whether the update
+    /// lock was held at that moment. A change of the update state on disk is recorded where it
+    /// happened, in a few words.
+    struct Recorded {
+        root: Root,
+        /// The version the service is pointed at, and whether it runs.
+        service: Option<String>,
+        running: bool,
+        /// What the running server says of its data. ⚠ Unless a test says otherwise it panics: a
+        /// path that is never judged never asks.
+        data: Box<dyn Fn() -> Option<crate::fcv::Series>>,
+        gate: std::result::Result<(), String>,
+        backup: std::result::Result<(), String>,
+        asked: std::cell::RefCell<Vec<(String, bool)>>,
+        state: std::cell::RefCell<Option<Vec<u8>>>,
+    }
+
+    impl Recorded {
+        fn on(root: &Root) -> Self {
+            Self {
+                root: root.clone(),
+                service: None,
+                running: true,
+                data: Box::new(|| panic!("the data's compatibility version was asked, on a path that is never judged")),
+                gate: Ok(()),
+                backup: Ok(()),
+                asked: Default::default(),
+                state: std::cell::RefCell::new(std::fs::read(root.state_file()).ok()),
+            }
+        }
+
+        /// What the running server says its data is compatible with; `None`: it does not say.
+        fn saying(mut self, compatibility: Option<&'static str>) -> Self {
+            self.data = Box::new(move || compatibility.and_then(crate::fcv::Series::parse));
+            self
+        }
+
+        /// Whether the update lock is held now. It leaves nothing behind: a lock nobody ever took
+        /// has no file, and is not made here.
+        fn held(&self) -> bool {
+            self.root.update().join("lock").exists() && Lock::take(&self.root, Duration::ZERO).is_err()
+        }
+
+        fn note(&self, what: impl Into<String>) {
+            self.see_the_state();
+            self.asked.borrow_mut().push((what.into(), self.held()));
+        }
+
+        fn see_the_state(&self) {
+            let now = std::fs::read(self.root.state_file()).ok();
+            if *self.state.borrow() == now {
+                return;
+            }
+            let said = match now.as_deref().and_then(|b| serde_json::from_slice::<UpdateState>(b).ok()) {
+                None => "state: none".to_string(),
+                Some(UpdateState { attempting: Some(a), .. }) => format!("state: {} watched, back to {}", a.version, a.from),
+                Some(s) => format!("state: {} runs", s.current),
+            };
+            self.asked.borrow_mut().push((said, self.held()));
+            *self.state.borrow_mut() = now;
+        }
+
+        /// What it was asked and what the state became, in order.
+        fn asked(&self) -> Vec<String> {
+            self.see_the_state();
+            self.asked.borrow().iter().map(|(what, _)| what.clone()).collect()
+        }
+
+        fn all_under_the_lock(&self) -> bool {
+            self.asked.borrow().iter().all(|(_, held)| *held)
+        }
+    }
+
+    impl World for Recorded {
+        fn service_version(&self, _root: &Root) -> Option<String> {
+            self.service.clone()
+        }
+        fn running(&self) -> bool {
+            self.running
+        }
+        fn stop_for_switch(&self) -> Result<()> {
+            self.note("stop");
+            Ok(())
+        }
+        fn point_service(&self, _root: &Root, version: &str, _data: &Path, first: bool) -> Result<()> {
+            self.note(format!("point-service {version}{}", if first { " (first)" } else { "" }));
+            Ok(())
+        }
+        fn point_helper(&self, _root: &Root, version: &str) -> Result<()> {
+            self.note(format!("point-helper {version}"));
+            Ok(())
+        }
+        fn restart(&self) -> Result<()> {
+            self.note("restart");
+            Ok(())
+        }
+        fn start_helper(&self) -> Result<()> {
+            self.note("start-helper");
+            Ok(())
+        }
+        fn unregister(&self) -> Result<()> {
+            self.note("unregister");
+            Ok(())
+        }
+        fn data_compatibility(&self) -> Option<crate::fcv::Series> {
+            self.note("data-compatibility");
+            (self.data)()
+        }
+        fn gate(&self) -> std::result::Result<(), String> {
+            self.note("gate");
+            self.gate.clone()
+        }
+        fn backup(&self) -> Result<()> {
+            self.note("backup");
+            self.backup.clone().map_err(|e| anyhow::anyhow!(e))
+        }
+    }
+
+    /// A version, the mongod its home carries, and the compatibility versions that mongod opens.
+    type Home = (&'static str, &'static str, &'static [&'static str]);
+
+    /// Each of 1.0.0, 1.1.0 and 1.2.0 carries the next release of the database, and 1.0.1 the one
+    /// 1.0.0 does. What 1.2.0 carries does not open what 1.0.0 leaves.
+    const HOMES: [Home; 4] = [("1.0.0", "7.0.30", &["6.0", "7.0"]), ("1.0.1", "7.0.30", &["6.0", "7.0"]), ("1.1.0", "8.0.4", &["7.0", "8.0"]), ("1.2.0", "9.0.1", &["8.0", "9.0"])];
+
+    /// An installed server under a temporary root: complete homes, and its update state.
+    fn installed(homes: &[Home], state: &UpdateState) -> (tempfile::TempDir, Root) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        for (version, mongod, opens) in homes {
+            let d = root.version_dir(version);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(install::exe_name()), b"").unwrap();
+            let home = serde_json::json!({ "name": "lgr-server", "version": version, "target": install::this_target(), "mongod": mongod, "mongodOpens": opens, "files": 2, "bytes": 0 });
+            std::fs::write(d.join(install::MANIFEST), home.to_string()).unwrap();
+            install::verify_home(&d).unwrap();
+        }
+        state.save(&root).unwrap();
+        (dir, root)
+    }
+
+    /// A state in which `version` runs and is known good.
+    fn runs(version: &str) -> UpdateState {
+        UpdateState { current: version.into(), last_known_good: version.into(), ..Default::default() }
+    }
+
+    /// FR-20 P1-2: the automatic update decides under the update lock, in this order: the plan, the
+    /// judgement, the gate, the backup, and only then the state and the machine.
+    ///
+    /// ⚠ A version whose database would not open this server's data is refused before the gate is
+    /// asked, before a backup is taken and before the state is saved. The refusal moved below any
+    /// of the three, or dropped, fails here.
+    #[test]
+    fn the_automatic_update_refuses_before_the_gate_the_backup_and_the_state() {
+        let start = || installed(&HOMES, &runs("1.0.0"));
+        // Two releases ahead of the data, or a server that does not say what its data is: an error
+        // that carries the reason, and nothing happened.
+        for said in [Some("7.0"), None] {
+            let (_dir, root) = start();
+            let before = std::fs::read(root.state_file()).unwrap();
+            let world = Recorded::on(&root).saying(said);
+            let result = switch_to_offered(&root, "1.2.0", &world);
+            let why = format!("{:#}", result.as_ref().unwrap_err());
+            assert!(why.starts_with("not switched to: its database is mongod 9.0.1"), "{why}");
+            assert_eq!(world.asked(), ["data-compatibility"], "{said:?}");
+            assert!(world.all_under_the_lock());
+            assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
+            // The lock is released, and the reason is the last attempt's (#952), which the status shows.
+            assert!(Lock::take(&root, Duration::ZERO).is_ok());
+            record_attempt(&root, Some("1.2.0"), &result);
+            assert_eq!(install::LastAttempt::load(&root).unwrap().error.as_deref(), Some(why.as_str()));
+        }
+
+        // The next release, which opens the data: judged, the gate, the backup, and then the switch,
+        // with the attempt marked before the server is stopped (FR-20.20).
+        let (_dir, root) = start();
+        let world = Recorded::on(&root).saying(Some("7.0"));
+        assert!(switch_to_offered(&root, "1.1.0", &world).unwrap());
+        assert_eq!(world.asked(), ["data-compatibility", "gate", "backup", "state: 1.1.0 watched, back to 1.0.0", "stop", "point-service 1.1.0", "point-helper 1.0.0", "restart"]);
+        assert!(world.all_under_the_lock());
+        assert_eq!(UpdateState::load(&root).unwrap().attempting.map(|a| a.by), Some("helper".to_string()));
+
+        // The same release of the database: the data's version is not even asked.
+        let (_dir, root) = start();
+        let world = Recorded::on(&root);
+        assert!(switch_to_offered(&root, "1.0.1", &world).unwrap());
+        assert_eq!(world.asked(), ["gate", "backup", "state: 1.0.1 watched, back to 1.0.0", "stop", "point-service 1.0.1", "point-helper 1.0.0", "restart"]);
+
+        // A gate that closed during the download: installed, and switched to at a later chance.
+        let (_dir, root) = start();
+        let before = std::fs::read(root.state_file()).unwrap();
+        let world = Recorded { gate: Err("a till is open".into()), ..Recorded::on(&root).saying(Some("7.0")) };
+        assert!(!switch_to_offered(&root, "1.1.0", &world).unwrap());
+        assert_eq!(world.asked(), ["data-compatibility", "gate"]);
+        assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
+
+        // No backup, no switch: an error, and the state is as it was.
+        let (_dir, root) = start();
+        let world = Recorded { backup: Err("no backup: the disk is full".into()), ..Recorded::on(&root).saying(Some("7.0")) };
+        let why = format!("{:#}", switch_to_offered(&root, "1.1.0", &world).unwrap_err());
+        assert!(why.starts_with("not switched to: no backup was taken first"), "{why}");
+        assert_eq!(world.asked(), ["data-compatibility", "gate", "backup"]);
+        assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
+
+        // What does not plan as an attempt is not switched to, and nothing is asked: the version
+        // that runs, one that failed before, one that is no upgrade.
+        let failed = UpdateState { failed: vec![install::Failure { version: "1.2.0".into(), at: 1, reason: "it never ran cleanly".into() }], ..runs("1.1.0") };
+        for (state, version) in [(runs("1.1.0"), "1.1.0"), (failed, "1.2.0"), (runs("1.1.0"), "1.0.1")] {
+            let (_dir, root) = installed(&HOMES, &state);
+            let world = Recorded::on(&root);
+            assert!(!switch_to_offered(&root, version, &world).unwrap(), "{version}");
+            assert_eq!(world.asked(), Vec::<String>::new(), "{version}");
+            assert_eq!(UpdateState::load(&root).unwrap(), state);
+        }
+    }
+
+    /// FR-20 P1-2: the state the automatic update plans and judges on is the one it reads under the
+    /// lock. A package installed and confirmed while a bundle was downloaded has changed what runs:
+    /// here to 1.1.0, whose database has taken the data over. The offered version carries the
+    /// release that ran when its offer was read, which no longer opens that data.
+    ///
+    /// ⚠ Judged on a state read before the lock, it would be switched to with nothing asked: its
+    /// database is the release of the version that ran then.
+    #[test]
+    fn the_automatic_update_judges_the_state_it_reads_under_the_lock() {
+        let homes: [Home; 3] = [HOMES[0], HOMES[2], ("1.3.0", "7.0.31", &["6.0", "7.0"])];
+        let (_dir, root) = installed(&homes, &runs("1.0.0"));
+        let held = Lock::take(&root, Duration::ZERO).unwrap();
+        let (started, has_started) = std::sync::mpsc::channel();
+        let helper = std::thread::spawn({
+            let root = root.clone();
+            move || {
+                // The server answers for its data as it is when it is asked.
+                let world = Recorded::on(&root).saying(Some("8.0"));
+                started.send(()).unwrap();
+                let result = switch_to_offered(&root, "1.3.0", &world);
+                (result.map_err(|e| format!("{e:#}")), world.asked(), world.all_under_the_lock())
+            }
+        });
+        has_started.recv().unwrap();
+        // The helper waits for the lock, which a package's install holds: it leaves 1.1.0 running
+        // and known good.
+        std::thread::sleep(Duration::from_millis(300));
+        let packaged = UpdateState { previous: "1.0.0".into(), ..runs("1.1.0") };
+        packaged.save(&root).unwrap();
+        drop(held);
+        let (result, asked, under_the_lock) = helper.join().unwrap();
+        let why = result.unwrap_err();
+        assert!(why.contains("mongod 7.0.31") && why.contains("a database never opens data that a newer one has taken over"), "{why}");
+        // The package's state was on disk before the one question, and nothing followed it.
+        assert_eq!(asked, ["state: 1.1.0 runs", "data-compatibility"]);
+        assert!(under_the_lock);
+        assert_eq!(UpdateState::load(&root).unwrap(), packaged);
+    }
+
+    /// FR-20 P1-2: `update apply` once its bundle is installed. ⚠ A refused version is an error, and
+    /// nothing is asked of the machine: no backup, no state, no pointer, no stop and no start.
+    #[test]
+    fn update_apply_refuses_with_an_error_and_asks_nothing_of_the_machine() {
+        let start = || installed(&HOMES, &runs("1.0.0"));
+        let data = Path::new("data");
+        let (_dir, root) = start();
+        let before = std::fs::read(root.state_file()).unwrap();
+        let world = Recorded::on(&root).saying(Some("7.0"));
+        let why = format!("{:#}", switch_by_hand(&root, "1.2.0", data, false, &world).unwrap_err());
+        assert!(why.starts_with("1.2.0 is installed, and not switched to: its database is mongod 9.0.1"), "{why}");
+        assert_eq!(world.asked(), ["data-compatibility"]);
+        assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
+        // The reason is recorded as the last attempt's.
+        let last = install::LastAttempt::load(&root).unwrap();
+        assert!(last.version == "1.2.0" && why.ends_with(last.error.as_deref().unwrap()), "{last:?}");
+        // A downgrade is refused the same way, and the data's version is not asked for it.
+        let world = Recorded::on(&root);
+        let why = format!("{:#}", switch_by_hand(&root, "0.9.0", data, false, &world).unwrap_err());
+        assert!(why.contains("an update is never a downgrade"), "{why}");
+        assert_eq!(world.asked(), Vec::<String>::new());
+
+        // A version that opens the data: the backup, the attempt marked, the switch, and the helper
+        // started to watch it.
+        let world = Recorded::on(&root).saying(Some("7.0"));
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world).unwrap(), 0);
+        assert_eq!(world.asked(), ["data-compatibility", "backup", "state: 1.1.0 watched, back to 1.0.0", "stop", "point-service 1.1.0", "point-helper 1.0.0", "restart", "start-helper"]);
+        assert_eq!(UpdateState::load(&root).unwrap().attempting.map(|a| a.by), Some("operator".to_string()));
+
+        // --no-backup: none is asked for. A backup that fails: an error, and nothing changed.
+        let (_dir, root) = start();
+        let world = Recorded::on(&root).saying(Some("7.0"));
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &world).unwrap(), 0);
+        assert_eq!(world.asked(), ["data-compatibility", "state: 1.1.0 watched, back to 1.0.0", "stop", "point-service 1.1.0", "point-helper 1.0.0", "restart", "start-helper"]);
+        let (_dir, root) = start();
+        let world = Recorded { backup: Err("no backup: no server answers".into()), ..Recorded::on(&root).saying(Some("7.0")) };
+        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world).unwrap_err());
+        assert!(why.starts_with("not switched: no backup was taken first"), "{why}");
+        assert_eq!(world.asked(), ["data-compatibility", "backup"]);
+        assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
+
+        // The version that runs already: nothing to do, and nothing asked.
+        let world = Recorded::on(&root);
+        assert_eq!(switch_by_hand(&root, "1.0.0", data, false, &world).unwrap(), 0);
+        assert_eq!(world.asked(), Vec::<String>::new());
+    }
+
+    /// FR-20 P1-2: the three ways back are never judged against the data. The homes are two
+    /// releases of the database apart, so a judgement in either direction would ask what the data
+    /// is compatible with, and this machine panics when it is asked.
+    #[test]
+    fn going_back_reconciling_and_undoing_are_never_judged() {
+        let homes = [HOMES[0], HOMES[3]];
+        let attempt = Attempt { version: "1.2.0".into(), from: "1.0.0".into(), at: 1, by: "helper".into() };
+        let watched = UpdateState { current: "1.2.0".into(), last_known_good: "1.0.0".into(), attempting: Some(attempt.clone()), ..Default::default() };
+
+        // The switch back from an update that failed its watch: the failure recorded first.
+        let (_dir, root) = installed(&homes, &watched);
+        let world = Recorded::on(&root);
+        let next = go_back(&root, &watched, &attempt, "it never ran cleanly", &world).unwrap();
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "stop", "point-service 1.0.0", "point-helper 1.0.0", "restart"]);
+        assert!(next.current == "1.0.0" && next.attempting.is_none() && next.has_failed("1.2.0"), "{next:?}");
+        assert_eq!(UpdateState::load(&root).unwrap(), next);
+        // A version that is not whole on disk is not gone back to, and nothing is touched.
+        let (_dir, root) = installed(&homes, &watched);
+        std::fs::remove_file(root.exe_of("1.0.0")).unwrap();
+        let world = Recorded::on(&root);
+        let why = format!("{:#}", go_back(&root, &watched, &attempt, "it never ran cleanly", &world).unwrap_err());
+        assert!(why.starts_with("1.0.0 cannot be gone back to"), "{why}");
+        assert_eq!(world.asked(), Vec::<String>::new());
+        assert_eq!(UpdateState::load(&root).unwrap(), watched);
+
+        // The pointers brought to what the state says: a running server is stopped first (#590) ...
+        let (_dir, root) = installed(&homes, &watched);
+        let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        reconcile(&root, &watched, &world).unwrap();
+        assert_eq!(world.asked(), ["stop", "point-service 1.2.0", "restart", "point-helper 1.0.0"]);
+        // ... one that is stopped is not started, and a service pointed there already is left alone.
+        let world = Recorded { service: Some("1.0.0".into()), running: false, ..Recorded::on(&root) };
+        reconcile(&root, &watched, &world).unwrap();
+        assert_eq!(world.asked(), ["point-service 1.2.0", "point-helper 1.0.0"]);
+        let world = Recorded { service: Some("1.2.0".into()), ..Recorded::on(&root) };
+        reconcile(&root, &watched, &world).unwrap();
+        assert_eq!(world.asked(), ["point-helper 1.0.0"]);
+        // A state that names no version, or one that is not on disk, moves nothing.
+        for state in [UpdateState::default(), runs("3.0.0")] {
+            let world = Recorded::on(&root);
+            reconcile(&root, &state, &world).unwrap();
+            assert_eq!(world.asked(), Vec::<String>::new(), "{state:?}");
+        }
+
+        // A package's install rolled back by its installer: the state and the pointers as they
+        // were, and the version it made gone.
+        let (_dir, root) = installed(&homes, &watched);
+        let before = runs("1.0.0");
+        std::fs::write(undo_file(&root), serde_json::to_string(&Undo { before: before.clone(), made: Some("1.2.0".into()) }).unwrap()).unwrap();
+        let world = Recorded::on(&root);
+        assert_eq!(undo_package(&root, &world).unwrap(), 0);
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "point-service 1.0.0", "point-helper 1.0.0"]);
+        assert_eq!(UpdateState::load(&root).unwrap(), before);
+        assert!(!root.version_dir("1.2.0").exists() && root.version_dir("1.0.0").is_dir() && !undo_file(&root).exists());
+        // With nothing to undo it does nothing.
+        let world = Recorded::on(&root);
+        assert_eq!(undo_package(&root, &world).unwrap(), 0);
+        assert_eq!(world.asked(), Vec::<String>::new());
+        // A first install rolled back leaves no service, no helper, no version and no state.
+        let (_dir, root) = installed(&[HOMES[3]], &runs("1.2.0"));
+        std::fs::write(undo_file(&root), serde_json::to_string(&Undo { before: UpdateState::default(), made: Some("1.2.0".into()) }).unwrap()).unwrap();
+        let world = Recorded::on(&root);
+        assert_eq!(undo_package(&root, &world).unwrap(), 0);
+        assert_eq!(world.asked(), ["unregister", "state: none"]);
+        assert!(!root.versions().exists() && !root.update().exists());
     }
 }
