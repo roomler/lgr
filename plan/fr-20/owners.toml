@@ -64,7 +64,7 @@ paths = [
 ]
 
 [[shared]]
-rule = "Workflows and the test runner's project list. A block adds or changes the one job, step or project entry that is its own."
+rule = "Workflows and the test runner's project list. A block adds or changes the one job, step or project entry that is its own. When what a block proves runs only inside a step that is not its own (the packaged supervisor runs only in a release workflow's install steps), it may add lines to that step that only check, under a comment naming the block, and changes none of the step's existing lines. Its pull request names the steps and says why."
 paths = [
   "lgr:.github/workflows/ci.yml",
   "lgr:.github/workflows/server-release.yml",
