@@ -29,6 +29,7 @@ mod mongod;
 mod night_restart;
 mod node_key;
 mod node_token;
+mod oplog_retention;
 mod pacing;
 mod pgp;
 mod pointer;
@@ -435,6 +436,11 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             // FR-20.101 (P3-8): the oplog's reach, read as the administrator, for the health frame and
             // the status file.
             let oplog = plan.clone().map(|p| std::sync::Arc::new(mongod::OplogWindow::new(p)));
+            // FR-20.15: the oplog keeps thirty days, held against what mongod says while the disk has room.
+            if let Some(p) = plan.clone() {
+                let dbpath = p.dbpath.clone();
+                sup.add_service(tokio::spawn(oplog_retention::run(mongod::Retention::new(p), move || preflight::disk_space(&dbpath))));
+            }
             if let Some(r) = registrar {
                 sup.set_registrar(r.clone());
                 // FR-20.52: the uplink, one task per channel, for as long as the supervisor runs. It
@@ -526,7 +532,9 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                         );
                         return Err(backoff::EXIT_CONFIG);
                     }
-                    let spec = mongod::spec(&plan).map_err(config_error)?;
+                    let mut spec = mongod::spec(&plan).map_err(config_error)?;
+                    // FR-20.15: started keeping thirty days of writes, unless its disk is under the floor.
+                    spec.args.extend(oplog_retention::start_args(preflight::disk_space(&plan.dbpath)));
                     held.extend(spec.log.clone());
                     sup.add(spec);
                     sup.pending("api", "waiting for the database");

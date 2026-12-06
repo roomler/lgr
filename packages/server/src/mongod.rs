@@ -306,6 +306,47 @@ pub async fn rotate_log(plan: &Plan) -> Result<()> {
     Ok(())
 }
 
+/// A client as the administrator, from `keys/mongo.env`. Only ever reads the secrets: `secrets`
+/// writes them when they are missing.
+pub async fn admin_client(plan: &Plan) -> Result<mongodb::Client> {
+    let env = parse_env(&std::fs::read_to_string(&plan.secrets)?);
+    let admin = env.get("MONGO_ADMIN_PASSWORD").ok_or_else(|| anyhow!("no administrator password yet"))?;
+    client(plan, Some((ADMIN_USER, admin))).await
+}
+
+/// FR-20.15: the oplog's minimum retention (`oplog_retention.rs`), asked as the administrator: read
+/// from what mongod says it keeps now, and set while it runs. The client is made once and kept.
+pub struct Retention {
+    plan: Plan,
+    client: tokio::sync::OnceCell<mongodb::Client>,
+}
+
+impl Retention {
+    pub fn new(plan: Plan) -> Self {
+        Self { plan, client: tokio::sync::OnceCell::new() }
+    }
+
+    async fn admin(&self) -> Result<mongodb::Database> {
+        Ok(self.client.get_or_try_init(|| admin_client(&self.plan)).await?.database("admin"))
+    }
+}
+
+impl crate::oplog_retention::Database for Retention {
+    /// ⚠ From `serverStatus`, where the value is the one in force: `getCmdLineOpts` names only the
+    /// start's flag, and a run-time change never shows there.
+    async fn hours(&self) -> Result<f64> {
+        let status = self.admin().await?.run_command(doc! { "serverStatus": 1, "wiredTiger": 0, "metrics": 0 }).await?;
+        crate::oplog_retention::hours_in(&status)
+    }
+
+    /// ⚠ The only place in LGR that sends `replSetResizeOplog`, and `oplog_retention::pass` is its only
+    /// caller outside the tests. Without `size`: the cap the oplog was made with stays.
+    async fn set_hours(&self, hours: f64) -> Result<()> {
+        self.admin().await?.run_command(doc! { "replSetResizeOplog": 1, "minRetentionHours": hours }).await?;
+        Ok(())
+    }
+}
+
 /// The API's URI as `keys/mongo.env` gives it, without touching the database: what `run-script`
 /// hands a script, so it reaches the database the API does.
 pub fn known_app_uri(plan: &Plan) -> Option<String> {

@@ -185,6 +185,8 @@ pub fn health_frame(status: &serde_json::Value, machine: Machine, lan: Option<&s
         "disk": { "freeBytes": machine.disk.map(|d| d.0), "totalBytes": machine.disk.map(|d| d.1) },
         // FR-20.101 (P3-8): a history lost past this is a reconcile; under seven days, an alarm.
         "oplogWindowSecs": machine.oplog_window_secs,
+        // FR-20.15: whether it keeps thirty days, and why not. A new field: the alarm above is unchanged.
+        "oplogRetention": crate::oplog_retention::for_health(&status["oplogRetention"]),
         // This machine's clock as the frame leaves: global reads the skew off it.
         "clock": now_iso(),
         "api": {
