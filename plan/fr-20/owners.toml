@@ -129,6 +129,7 @@ paths = [
 paths = [
   "lgr:packages/server/packaging/nfpm.yaml",
   "lgr:scripts/compile-spike.ts",
+  "lgr:.github/workflows/compile-spike.yml",
 ]
 
 [blocks.B03]

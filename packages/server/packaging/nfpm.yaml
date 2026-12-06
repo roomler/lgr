@@ -68,8 +68,12 @@ depends:
   - poppler-utils
   - tesseract-ocr
   - tesseract-ocr-bul
-recommends:
-  # Cyrillic in printed documents.
+  # The faces the printed documents ask for (`reporting/pdf/house-style.ts`), Cyrillic included.
+  # Dependencies, never recommendations. An install told to leave recommended packages out (a
+  # minimal server, a preseeded install, a container) took no Liberation at all, and DejaVu only
+  # because fontconfig names it first in a list of alternatives: a machine that already holds
+  # another font of that list keeps that one, and the documents print in its face. The release job
+  # installs the package that way, finds both, and reads a Cyrillic page back from its PDF.
   - fonts-dejavu-core
   - fonts-liberation
 contents:
