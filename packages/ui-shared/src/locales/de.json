@@ -4996,7 +4996,7 @@
     "oplogRetention": "Aufbewahrter Verlauf",
     "oplogRetentionKept": "Mindestens {days} Tage",
     "oplogRetentionNotKept": "Weniger als {days} Tage",
-    "oplogRetentionDiskLow": "{free} GB frei auf dem Datenträger, unter seiner Untergrenze von {floor} GB: der Verlauf wird auf seine Größe gekürzt, bis {resume} GB frei sind",
+    "oplogRetentionDiskLow": "{free} GB frei auf dem Datenträger: unter {floor} GB wird der Verlauf auf seine Größe gekürzt, ab {resume} GB freiem Platz bewahrt er wieder {days} Tage auf",
     "oplogRetentionDiskUnknown": "der freie Platz auf dem Datenträger ist nicht bekannt",
     "oplogRetentionUnreadable": "Unbekannt: die Datenbank hat nicht geantwortet",
     "update": "Updates",

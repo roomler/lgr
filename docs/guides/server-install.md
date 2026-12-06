@@ -50,7 +50,9 @@ Below **the larger of 10 GB and a tenth of the disk** free, the server stops kee
 the history is cut back to its first 2 GB as it is next written, and Settings → This server says so,
 on the line under "Database history". It keeps them again once **the larger of 20 GB and a fifth of
 the disk** is free. A cut gives no space back to the disk (the database reuses it): to keep the thirty
-days, free space or give the data a larger disk. Nothing is resized by hand.
+days, free space or give the data a larger disk. Nothing is resized by hand. A server given a database
+of its own (`MONGODB_URI` in `config/api.env`) runs no `mongod`, and leaves that database's history to
+whoever runs it.
 
 ## Check what you downloaded
 

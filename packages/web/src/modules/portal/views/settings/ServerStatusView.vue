@@ -247,8 +247,9 @@ const retentionText = computed(() => {
   if (r.kept == null) return [t('serverStatus.oplogRetentionUnreadable'), r.error].filter(Boolean).join(' · ')
   const days = Math.round((r.wantHours ?? 720) / 24)
   const parts = [t(r.kept ? 'serverStatus.oplogRetentionKept' : 'serverStatus.oplogRetentionNotKept', { days })]
+  // Not only under the floor: once given up it stays so until the margin, with more than the floor free.
   if (r.reason === 'disk_low' && r.freeBytes != null && r.floorBytes != null) {
-    parts.push(t('serverStatus.oplogRetentionDiskLow', { free: gb(r.freeBytes), floor: gb(r.floorBytes), resume: gb(r.resumeBytes ?? 2 * r.floorBytes) }))
+    parts.push(t('serverStatus.oplogRetentionDiskLow', { free: gb(r.freeBytes), floor: gb(r.floorBytes), resume: gb(r.resumeBytes ?? 2 * r.floorBytes), days }))
   }
   if (r.reason === 'disk_unknown') parts.push(t('serverStatus.oplogRetentionDiskUnknown'))
   if (r.error) parts.push(r.error)

@@ -66,9 +66,12 @@ test.describe('a master\'s status page', () => {
       // The history line is still there, and beside it whether it keeps thirty days, and why not.
       await expect(machine).toContainText('Database history')
       const retention = page.locator('[data-test="server-oplog-retention"]')
-      await expect(retention).toContainText('Less than 30 days')
-      await expect(retention).toContainText('5.0 GB free on the data disk, under its floor of 10.0 GB')
-      await expect(retention).toContainText('until 20.0 GB are free')
+      const reason = (free: string) => `Less than 30 days · ${free} GB free on the data disk: under 10.0 GB the history is cut back to its size, and it holds 30 days again from 20.0 GB free`
+      await expect(retention).toHaveText(reason('5.0'))
+      // Given up, it stays so until the margin, with more than the floor free: the line must still be true.
+      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), oplogRetention: { ...low, freeBytes: 15 * gib }, writtenAt: new Date().toISOString() }))
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(retention).toHaveText(reason('15.0'), { timeout: 15000 })
       // Kept: said as such, and nothing more.
       writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), oplogRetention: { ...low, hours: 720, kept: true, reason: null, freeBytes: 60 * gib }, writtenAt: new Date().toISOString() }))
       await page.reload({ waitUntil: 'domcontentloaded' })

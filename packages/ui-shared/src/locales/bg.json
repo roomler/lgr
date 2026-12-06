@@ -4996,7 +4996,7 @@
     "oplogRetention": "Пазена история",
     "oplogRetentionKept": "Поне {days} дни",
     "oplogRetentionNotKept": "По-малко от {days} дни",
-    "oplogRetentionDiskLow": "{free} GB свободни на диска с данни, под прага му от {floor} GB: историята се съкращава до размера си, докато не се освободят {resume} GB",
+    "oplogRetentionDiskLow": "{free} GB свободни на диска с данни: под {floor} GB историята се съкращава до размера си, а от {resume} GB свободни отново пази {days} дни",
     "oplogRetentionDiskUnknown": "свободното място на диска с данни не е известно",
     "oplogRetentionUnreadable": "Неизвестно: базата данни не отговори",
     "update": "Обновявания",

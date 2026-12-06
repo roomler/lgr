@@ -312,9 +312,11 @@ retention, not with a size (`packages/server/src/oplog_retention.rs`):
 - **What mongod says is the truth, not what was sent.** mongod forgets a minimum set while it runs
   when it restarts, and the supervisor restarts it after a crash from the description it made at
   boot. Every pass reads the value mongod has and corrects it, so a crash restart is put right within
-  15 seconds.
+  15 seconds. One case stays: a boot under the floor brings back no minimum, and when the disk is
+  then between the two lines the rule reads that as given up, until the margin is free.
 - **It is said.** The supervisor's status carries `oplogRetention` (kept or not, and why: the disk
-  under its floor, its free space unknown, a database that did not answer), the master's status page
+  under its floor or not yet back past the margin, its free space unknown, a database that did not
+  answer), the master's status page
   shows it on the line under the database history, and the health frame carries it as a field of
   its own. lgrai.app stores none of it: its alarm still reads the window that is measured, under
   seven days.

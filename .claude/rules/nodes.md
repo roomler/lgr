@@ -217,8 +217,12 @@ everything at once let `mongod` go first, under the API's last writes.
   - ⚠ mongod FORGETS a run-time minimum at a restart, and `getCmdLineOpts` names only the start's
     flag: the live value is `serverStatus`'s, never what was sent or what the command line says.
   - ⚠ The child spec is made once per round, so a crash restart brings the boot's flag (or its
-    absence) back whatever was sent since: the next pass corrects it. Never remember the decision
-    on disk: a restored disk would contradict it. A start reads the margin as room.
+    absence) back whatever was sent since: the next pass corrects it, except that a boot under the
+    floor brings 0 back, which the margin then reads as given up until the margin is free. Never
+    remember the decision on disk: a restored disk would contradict it. A start reads the margin as
+    room.
+  - ⚠ `disk_low` is not "under the floor": given up, it stays so until the margin, with
+    `freeBytes` over `floorBytes`. A text built on it must hold for both (the page names both lines).
   - ⚠ mongod cuts nothing a stable checkpoint has not covered (one a minute) and looks again only
     when a write starts a new truncation marker: a test that must see a cut runs `--syncdelay 1` and
     writes after the checkpoint.
