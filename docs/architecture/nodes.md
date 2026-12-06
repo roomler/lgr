@@ -510,9 +510,11 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
 - **One start of the helper does all of an update** (#1072). On Linux the helper is a `Type=oneshot`
   unit, and a single start may download a bundle (2 hours at most), take the backup before the
   switch (2 hours and a minute), watch the switch (20 minutes), go back and watch that (20 more),
-  and wait for the update lock between them (5 minutes at most, a few times): a little over 5
-  hours with the default tuning. `TimeoutStartSec=6h` covers that.
-  - The download, the backup and the watches stop at their own limits, and the unit's limit stops a
+  and wait for the update lock between them (5 minutes at most, a few times). A switch whose
+  restart systemd refused can be restarted in the same start, after a backup of its own
+  (`restart_lost`, #1062): 2 hours and a minute more, a little over 7 hours in all with the default
+  tuning. `TimeoutStartSec=8h` covers that.
+  - The download, the backups and the watches stop at their own limits, and the unit's limit stops a
     helper stuck past them. The unpack, the hashing and `systemctl` have no limit of their own.
     They are bounded by the disk and by D-Bus.
   - Until #1072 the limit was 45 minutes, sized for the watch alone. systemd stopped any start whose
