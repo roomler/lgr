@@ -93,6 +93,20 @@ export default defineConfig({
       fullyParallel: false,
     },
     {
+      /**
+       * FR-20 Part F.3: the cloud and a shop server of its own, as the org's people use them (a
+       * server registered and removed, the org moved to it, the mirror, sign-in). `scripts/node-stack.ts`
+       * starts a stand-in for both and runs this project; a field lane points it at real machines.
+       * Without either (no `E2E_NODE_CLOUD_URL`) its specs skip.
+       */
+      name: 'node',
+      // The cloud is HTTPS behind a per-run test CA, as lgrai.app is behind its own.
+      use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_NODE_CLOUD_URL || baseURL, ignoreHTTPSErrors: true },
+      testMatch: ['node-*.spec.ts'],
+      // One org, one server: a file's tests in order.
+      fullyParallel: false,
+    },
+    {
       name: 'accounting',
       use: { ...devices['Desktop Chrome'], baseURL },
       testMatch: ['accounting.spec.ts', 'accounting-crud.spec.ts', 'account-form.spec.ts', 'fixed-asset-form.spec.ts', 'journal-entry-document.spec.ts'],
