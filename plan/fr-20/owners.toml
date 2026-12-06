@@ -1,0 +1,256 @@
+# The ownership map of the FR-20 build plan. See plan/fr-20/README.md.
+#
+# A change names one block. It may touch the paths of that block and the shared ones, and
+# `bun plan/fr-20/plan.mjs owners <block> --pr <repo>#<n>` fails it on a path of another block. That
+# is what lets blocks be built side by side.
+#
+# A pattern is `<workspace>:<path>`: a file, `folder/**` for everything under a folder, or `*` for a
+# name or a part of one. A path under two blocks is theirs in turn, one after the other and never
+# side by side: the plan has to put one of the two first, and `plan.mjs lint` fails when it does not.
+#
+# A path that no line names is outside the plan. A block that has to touch one says why in its pull
+# request, and the check prints a note. This repository is far bigger than this plan.
+#
+# This file is the one place where ownership is written. The tickets show what it says. It is
+# changed by the coordinator of the plan, and a block asks for a change with a `contract-change`
+# ticket. The one exception is new ground: a block may add a path that nobody has to its own list,
+# as a part of its own change.
+
+[workspaces]
+lgr = "gjovanov/lgr"                # the product
+deploy = "gjovanov/lgr-deploy"      # the field harness (vmtest/), production's manifests, promotion
+infra = "gjovanov/k8s-cluster-multi" # the cluster's hosts: the role that makes a host fit for the harness
+
+# ---- shared paths, each under its rule -----------------------------------------------------------
+
+[[shared]]
+rule = "The plan and its definitions. Changed by the coordinator of the plan. A block adds new ground to its own list in owners.toml and changes no other line."
+paths = ["lgr:plan/fr-20/**", "lgr:.hive/**"]
+
+[[shared]]
+rule = "The harness's enumeration points and its matrix. B04 places a marked region for every planned lane. Until B04 is merged only B04 changes these files. After that a block changes the region that bears its lane's name, and nothing outside it."
+paths = [
+  "deploy:vmtest/lib/lanes.sh",
+  "deploy:vmtest/lgr-vmtest.sh",
+  "deploy:vmtest/lib/host.sh",
+  "deploy:vmtest/lib/test-run.sh",
+  "deploy:vmtest/README.md",
+  "deploy:vmtest/expected-failures.txt",
+  "deploy:vmtest/budgets.tsv",
+]
+
+[[shared]]
+rule = "The runners and guest drivers of the lanes that exist. A block adds functions for its own checks at its lane's mark and changes no existing check. A change to an existing check is a ticket of its own."
+paths = [
+  "deploy:vmtest/lib/link.sh",
+  "deploy:vmtest/lib/shop-link.sh",
+  "deploy:vmtest/guest/ubuntu/master.sh",
+  "deploy:vmtest/guest/win11/master.ps1",
+  "deploy:vmtest/guest/win11/till.ps1",
+  "deploy:vmtest/guest/win11/drive.mjs",
+]
+
+[[shared]]
+rule = "The throwaway global. B05 changes how it is named and certified, B13 adds the remote user as an overlay of its own. Each keeps to its region."
+paths = [
+  "deploy:vmtest/global-eph/global-eph.sh",
+  "deploy:vmtest/global-eph/compose.yaml",
+  "deploy:vmtest/global-eph/compose.lanes.yaml",
+  "deploy:vmtest/global-eph/proof.sh",
+  "deploy:vmtest/global-eph/stubs.ts",
+  "deploy:vmtest/global-eph/guard.nft",
+]
+
+[[shared]]
+rule = "Workflows and the test runner's project list. A block adds or changes the one job, step or project entry that is its own."
+paths = [
+  "lgr:.github/workflows/ci.yml",
+  "lgr:.github/workflows/server-release.yml",
+  "lgr:.github/workflows/e2e-nightly.yml",
+  "lgr:packages/e2e/playwright.config.ts",
+]
+
+[[shared]]
+rule = "Documents and rules that every area writes into. A block edits the section about what it built."
+paths = [
+  "lgr:CLAUDE.md",
+  "lgr:docs/guides/server-install.md",
+  "lgr:docs/history/nodes.md",
+  "lgr:docs/deployment.md",
+  "lgr:.claude/rules/**",
+  "lgr:packages/web/src/i18n/**",
+]
+
+[[shared]]
+rule = "Production's manifests. Many sessions bump an image tag here every day. A block makes one change at a time, never a blanket edit of both image tags, and says in its lane before a roll."
+paths = ["deploy:k8s/**", "deploy:scripts/deploy.sh", "deploy:scripts/build-image.sh"]
+
+# ---- what only one run may hold at a time --------------------------------------------------------
+# Nodes are named as the person named them. Which machine a name stands for is written in the
+# private landscape file of the installation, outside every repository.
+
+[[exclusive]]
+name = "shop-host:lane"
+rule = "The host of the shop networks and their guests. One run of the harness at a time: its rails refuse a second. A release gate always goes first."
+
+[[exclusive]]
+name = "cloud-host:global-eph"
+rule = "The host of the throwaway global. One stack at a time, and it is down at the end of every run."
+
+[[exclusive]]
+name = "storage-host:window"
+rule = "The host that carries production storage. One guest, and only in a window the person announced."
+
+[[exclusive]]
+name = "production:anchor"
+rule = "The permanent master linked to production. Only after the person's yes. Never moved, promoted or restored."
+
+[[exclusive]]
+name = "production:deploy"
+rule = "A roll of production. One at a time, announced before it happens, with the previous tag kept for rollback."
+
+[[exclusive]]
+name = "first-shop:site"
+rule = "The first shop's own machines. Only on the dates the person and the shop set."
+
+# ---- the paths of each block ---------------------------------------------------------------------
+
+[blocks.B01]
+paths = [
+  "lgr:packages/server/src/**",
+  "lgr:packages/server/runtime.lock.json",
+  "lgr:packages/tests/src/unit/runtime-lock.test.ts",
+  "lgr:packages/tests/src/integration/server-status.flow.test.ts",
+  "lgr:packages/e2e/tests/master-status.spec.ts",
+  "lgr:docs/architecture/nodes.md",
+]
+
+[blocks.B02]
+paths = [
+  "lgr:packages/server/packaging/nfpm.yaml",
+  "lgr:scripts/compile-spike.ts",
+]
+
+[blocks.B03]
+paths = [
+  "lgr:Dockerfile",
+  "lgr:.dockerignore",
+  "lgr:scripts/deploy-prod.sh",
+  "lgr:scripts/build-server.ts",
+  "lgr:scripts/check-package.ts",
+  "lgr:scripts/lib/server-package.ts",
+  "lgr:.claude/skills/deploy-prod/**",
+]
+
+[blocks.B04]
+paths = [
+  "deploy:vmtest/lib/planned.sh",
+  "deploy:vmtest/lib/test-planned.sh",
+  "deploy:vmtest/lib/queue.sh",
+  "deploy:vmtest/lib/test-queue.sh",
+]
+
+[blocks.B05]
+paths = [
+  "deploy:vmtest/global-eph/acme/**",
+  "deploy:vmtest/global-eph/dns/**",
+]
+
+[blocks.B06]
+paths = [
+  "deploy:vmtest/goldens/windows/**",
+  "deploy:vmtest/guest/win11/corp.ps1",
+  "deploy:vmtest/guest/win11/corp.test.ps1",
+]
+
+[blocks.B07]
+paths = [
+  "deploy:vmtest/lib/shop-corp.sh",
+  "deploy:vmtest/lib/test-shop-corp.sh",
+  "deploy:vmtest/lib/test-corp.sh",
+  "deploy:vmtest/lib/pac/**",
+  "deploy:vmtest/guest/win11/corp.ps1",
+  "deploy:vmtest/guest/win11/corp.test.ps1",
+]
+
+[blocks.B09]
+paths = [
+  "deploy:vmtest/lib/full/mirror.sh",
+  "deploy:vmtest/lib/full/test-mirror.sh",
+  "deploy:vmtest/guest/ubuntu/full-mirror.sh",
+]
+
+[blocks.B10]
+paths = [
+  "deploy:vmtest/lib/full/load.sh",
+  "deploy:vmtest/lib/full/test-load.sh",
+  "deploy:vmtest/guest/ubuntu/full-load.sh",
+]
+
+[blocks.B11]
+paths = [
+  "deploy:vmtest/lib/full/moves.sh",
+  "deploy:vmtest/lib/full/test-moves.sh",
+  "deploy:vmtest/guest/ubuntu/full-moves.sh",
+]
+
+[blocks.B12]
+paths = [
+  "lgr:packages/e2e/scripts/node-stack.ts",
+  "lgr:packages/e2e/tests/node-*.spec.ts",
+  "lgr:packages/e2e/tests/helpers/node.ts",
+]
+
+[blocks.B13]
+paths = [
+  "deploy:vmtest/global-eph/remote-user/**",
+  "deploy:vmtest/global-eph/compose.remote-user.yaml",
+  "deploy:vmtest/lib/full/remote.sh",
+  "deploy:vmtest/lib/full/test-remote.sh",
+]
+
+[blocks.B15]
+paths = [
+  "deploy:vmtest/lib/two-shops.sh",
+  "deploy:vmtest/lib/test-two-shops.sh",
+  "deploy:vmtest/lib/restore-lost.sh",
+  "deploy:vmtest/lib/test-restore-lost.sh",
+  "infra:playbooks/15-vmtest.yml",
+  "infra:roles/vmtest-host/**",
+]
+
+[blocks.B16]
+paths = [
+  "deploy:vmtest/lib/shop-prod.sh",
+  "deploy:vmtest/lib/test-shop-prod.sh",
+  "deploy:vmtest/lib/prod-guard.sh",
+]
+
+[blocks.B17]
+paths = [
+  "deploy:vmtest/lib/lifecycle.sh",
+  "deploy:vmtest/lib/test-lifecycle.sh",
+  "deploy:vmtest/lib/redact.py",
+  "deploy:vmtest/lib/results.sh",
+  "deploy:vmtest/lib/test-results.sh",
+]
+
+[blocks.B18]
+paths = [
+  "deploy:scripts/promote-server-release.sh",
+  "deploy:scripts/test-promote-server-release.sh",
+  "deploy:scripts/lib/promote-common.sh",
+  "deploy:.github/workflows/promote-server.yml",
+  "deploy:docs/PROMOTE-SERVER-RELEASE.md",
+  "lgr:.claude/skills/lgr-vmtest/**",
+]
+
+[blocks.B19]
+paths = [
+  "deploy:vmtest/lib/rehearsal.sh",
+  "deploy:vmtest/lib/test-rehearsal.sh",
+  "lgr:docs/guides/shop-rollout.md",
+]
+
+[blocks.B20]
+paths = ["lgr:docs/guides/shop-rollout.md"]

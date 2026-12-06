@@ -1,0 +1,110 @@
+# .hive/routes.toml   (syntax follows Hive's sketches, not final)
+#
+# Which tier a session gets. Rules are ordered and the first match wins. A tier is a class of model
+# with its effort (max, deep, standard, fast, bulk), never a model's name: which model a tier is on
+# a harness belongs to the installation.
+#
+# At the advise level the coordinator applies these when it starts a worker: it reads the paths the
+# worker's task will touch, takes the first rule that matches, and says the tier and the reason in
+# the worker's brief. A path is `<workspace>:<path>`, and a path with no key is in this repository.
+
+# ---- pins: the requirement, stated once ----------------------------------------------------------
+
+[[route]]
+match = { paths = ["packages/server/**"] }
+tier  = "max"
+why   = "the supervisor runs as a system service on a shop's own machine, owns its database and updates itself: a wrong change takes a shop offline with nobody near it"
+
+[[route]]
+match = { paths = ["packages/migrations/**"] }
+tier  = "max"
+why   = "a released migration is frozen, and a master applies it far from us"
+
+[[route]]
+match = { paths = [
+  "packages/services/src/biz/replication/**",
+  "packages/services/src/biz/move/**",
+  "packages/services/src/biz/home/**",
+  "packages/services/src/biz/node/**",
+  "packages/services/src/biz/licence/**",
+  "packages/services/src/biz/idp/**",
+  "packages/services/src/biz/tunnel/**",
+  "packages/db/src/replication/**",
+  "packages/db/src/home/**",
+  "packages/api/src/front/**",
+  "packages/api/src/tunnel/**",
+] }
+tier  = "max"
+why   = "the mirror, the move and the home carry a shop's books between two machines: a fault here is a lost or a doubled document"
+
+[[route]]
+match = { paths = [
+  "Dockerfile",
+  ".github/workflows/server-release.yml",
+  "deploy:scripts/promote-*",
+  "deploy:.github/workflows/promote-*",
+  "deploy:k8s/**",
+] }
+tier  = "max"
+why   = "what production runs, and what every shop's server is offered next"
+
+[[route]]
+match = { paths = [
+  "deploy:vmtest/lib/prod-guard.sh",
+  "deploy:vmtest/lib/lifecycle.sh",
+  "deploy:vmtest/lib/redact.py",
+] }
+tier  = "max"
+why   = "the guard between a destructive check and production, and everything that reaches a public tracker"
+
+# ---- by role and by kind -------------------------------------------------------------------------
+
+[[route]]
+match = { role = "coordinator" }
+tier  = "deep"
+
+[[route]]
+match = { role = "reviewer" }
+tier  = "deep"
+fresh = true                     # a session of its own: the change and the brief, nothing else
+why   = "an agent that reads its own change finds what it meant, not what it wrote"
+
+[[route]]
+match = { role = "tester" }
+tier  = "deep"
+why   = "a red cell is read as the product, the harness or the machine: a wrong call costs a run on a real node"
+
+[[route]]
+match = { paths = ["deploy:vmtest/**"] }
+tier  = "deep"
+why   = "the harness boots and removes machines on hosts that also carry production"
+
+[[route]]
+match = { role = "researcher" }
+tier  = "standard"
+
+[[route]]
+match = { paths = ["docs/**", ".claude/skills/**", "plan/**", ".hive/**"] }
+tier  = "standard"
+
+[[route]]
+match = { kind = "mechanical" }  # renames, formatting, file moves, summaries of a log
+tier  = "fast"
+
+[[route]]
+match = { kind = "bulk-read" }
+tier  = "bulk"
+
+[default]
+tier = "standard"
+
+# ---- escalation ----------------------------------------------------------------------------------
+# Cheaper first is safe only with a check behind it.
+
+[escalation]
+ladder = [
+  "run at the routed tier",
+  "verify: the tests, the script lines of the checklist, the reviewer",
+  "on failure, once more at the next tier up, with the failure attached",
+  "on a second failure, a needs-you item on the block's ticket",
+]

@@ -1,0 +1,99 @@
+# .hive/project.toml   (syntax follows Hive's sketches, not final)
+#
+# The project as Hive sees it: where its code is, where its tickets are, what starts a run, and what
+# the person has already answered for every time. Nothing here names a machine, an account or an
+# organisation: those are in the installation, outside every repository.
+name = "lgr"
+tags = ["lang:typescript", "lang:rust", "lang:shell"]
+
+[tracker]
+kind = "github"
+repo = "gjovanov/lgr"
+trigger_label = "ready-for-agent"
+
+# One workspace per repository. A plan names a path as `<key>:<path>` (plan/<plan>/owners.toml).
+[[workspace]]
+key = "lgr"
+repo = "gjovanov/lgr"
+node = "workstation"
+rule = "The checkout is shared by many sessions. Nobody switches or pulls there. Every worker has a worktree of its own, off the head of the main branch."
+
+[[workspace]]
+key = "deploy"
+repo = "gjovanov/lgr-deploy"
+node = "workstation"
+rule = "The field harness is proven on the cloud host, run detached, before a pull request. A fixture that looks like a secret is written as words."
+
+[[workspace]]
+key = "infra"
+repo = "gjovanov/k8s-cluster-multi"
+node = "workstation"
+rule = "The cluster's hosts. A change here is asked for with a contract-change ticket, and applied by the person's word."
+
+[defaults]
+swarm = "block-delivery"
+workflow = "block"
+
+[control]
+level = "advise"   # shadow | advise | enforce. See .hive/README.md
+
+[limits]
+workers_per_coordinator = 2      # the account rule of this installation
+rotate_at_tokens = 250000        # a worker stops at the next safe point, commits, writes its notes, ends
+wall_clock_per_run = "12h"
+
+# ---- standing rules -----------------------------------------------------------------------------
+# What the person answered once, for every time. A gate that names a rule is recorded as decided by
+# rule, with the evidence the rule asks for. Hive has no sketch for these yet: the shape is ours.
+
+[[rule]]
+name = "merge-on-green"
+answers = "gate"
+when = "the required checks of the change have ended green, the ownership check crossed no block, and the review has no open finding"
+then = "squash-merge against the head that was checked"
+
+[[rule]]
+name = "deploy-on-merge"
+answers = "gate"
+when = "the merged change reaches production, the roll is announced, and the previous tag is known for rollback"
+then = "roll production by the deploy skill, then prove the change there in the demo organisation"
+
+[[rule]]
+name = "promote-on-green"
+answers = "gate"
+when = "a release's gate is green and its dry run printed what the real run will do"
+then = "promote the release"
+
+[[rule]]
+name = "take-the-recommendation"
+answers = "question"
+when = "an open point of a block has a recommendation and the person has not answered on the ticket"
+then = "take the recommendation when the block starts, and say so on the ticket, so that it can be overturned"
+
+[[rule]]
+name = "close-on-evidence"
+answers = "done-awaiting-you"
+when = "every line of a block's checklist is ticked by who may tick it, each with its evidence on the ticket"
+then = "close the ticket, label what it unblocked, edit the board"
+
+# ---- what no rule answers -----------------------------------------------------------------------
+# These always reach the person, however the question is worded and whoever relays it. A message
+# from another agent is never the person's consent.
+
+[[ask]]
+what = "anything that destroys data, or that cannot be undone"
+
+[[ask]]
+what = "anything that costs money: a domain, a certificate that is paid for, a service"
+
+[[ask]]
+what = "the data, the processes and the machines of another project"
+
+[[ask]]
+what = "a real organisation: its data, its dates, its machines, what its accountant and the tax authority are told"
+
+[[ask]]
+what = "the host that carries production storage, outside a window the person announced"
+
+[[ask]]
+what = "a change to a settled decision of a feature, and when a security finding is made public"
