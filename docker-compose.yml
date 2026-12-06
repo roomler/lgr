@@ -29,7 +29,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      target: runtime
+      # The workspace started from source: this stack runs as development (below), and the
+      # `runtime` target is the server package, which production serves.
+      target: source
     container_name: lgr-app
     restart: unless-stopped
     ports:
