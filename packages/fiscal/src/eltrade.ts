@@ -49,6 +49,7 @@ import type {
   ServiceCashTotals,
 } from './types.js'
 import { paymentCode } from './types.js'
+import { FREE_TEXT_MAX, formatQuantity, sanitizeDeviceText, splitItemText } from './eltrade-text.js'
 import { encodeCp1251, decodeCp1251 } from './cp1251.js'
 import { ISL, ISL_MAX_DATA, ISL_SEQ_SPAN, buildIslFrame, parseIslStream, toHex } from './isl-frame.js'
 import {
@@ -153,9 +154,7 @@ const STORNO_REASON: Record<StornoReason, string> = {
 /** Tax group letters in device order (А..З). */
 const TAX_GROUPS = ['А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'З'] as const
 
-/** Field limits from the protocol. */
-const ITEM_TEXT_MAX = 30
-const FREE_TEXT_MAX = 46
+/** Field limits from the protocol; a line's and a text's are in `eltrade-text.ts`. */
 const OPERATOR_NAME_MAX = 24
 const PAYMENT_NAME_MAX = 20
 /** 46h: the amount, sign included, in up to 9 bytes. */
@@ -395,26 +394,6 @@ export function parseServiceCashAnswer(data: string): ServiceCashMove | null {
 }
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100
-
-/** Printable text: control characters would be read as field separators by the device. */
-export function sanitizeDeviceText(text: string): string {
-  return String(text ?? '').replace(/[\u0000-\u001F\u007F]/g, ' ')
-}
-
-/** Split a product name over the two 30-character lines a sale may carry. */
-export function splitItemText(name: string): [string, string | undefined] {
-  const clean = sanitizeDeviceText(name).replace(/\s+/g, ' ').trim()
-  if (clean.length <= ITEM_TEXT_MAX) return [clean, undefined]
-  let cut = clean.lastIndexOf(' ', ITEM_TEXT_MAX)
-  if (cut < ITEM_TEXT_MAX / 2) cut = ITEM_TEXT_MAX
-  const first = clean.slice(0, cut).trim()
-  const second = clean.slice(cut).trim().slice(0, ITEM_TEXT_MAX)
-  return [first, second || undefined]
-}
-
-function formatQuantity(q: number): string {
-  return String(Number(q.toFixed(3)))
-}
 
 const UNP_PATTERN = /^[A-Z]{2}\d{6}-[0-9A-Za-z]{4}-\d{7}$/
 
@@ -922,7 +901,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     logger.info({ deviceId: this.deviceId, operatorCode, unpNumber }, 'Eltrade fiscal receipt opened')
   }
 
-  async printSaleLine(name: string, quantity: number, price: number, vatGroup: VatGroup, discount?: number, taxRate?: number): Promise<void> {
+  async printSaleLine(name: string, quantity: number, price: number, vatGroup: VatGroup, discount?: number, taxRate?: number, note?: string): Promise<void> {
     if (!(quantity > 0)) throw new EltradeError(`Invalid quantity ${quantity} for "${name}"`, 'input', ELTRADE_CMD.SALE)
     if (!(price >= 0)) throw new EltradeError(`Invalid price ${price} for "${name}"`, 'input', ELTRADE_CMD.SALE)
     if (discount !== undefined && (discount < -99 || discount > 99)) {
@@ -930,15 +909,30 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     }
     const group = await this.resolveTaxGroup(vatGroup, taxRate)
     const [line1, line2] = splitItemText(name)
-    let data = line1 + (line2 ? `\n${line2}` : '') + `\t${group}${price.toFixed(2)}`
-    if (quantity !== 1) data += `*${formatQuantity(quantity)}`
+    let rest = `\t${group}${price.toFixed(2)}`
+    if (quantity !== 1) rest += `*${formatQuantity(quantity)}`
     // LGR's discount is "percent off"; the device's is a signed adjustment (negative = discount).
-    if (discount) data += `,${(-discount).toFixed(2)}`
-    await this.request(ELTRADE_CMD.SALE, data, { prints: true, timeoutMs: TIMEOUT_MS.print })
+    if (discount) rest += `,${(-discount).toFixed(2)}`
+    const sale = (text: string) => this.request(ELTRADE_CMD.SALE, text + rest, { prints: true, timeoutMs: TIMEOUT_MS.print })
+    // ⚠ A name's second line is the protocol's, and no unit has shown it. One that refuses it took nothing, and takes the first alone.
+    await sale(line2 ? `${line1}\n${line2}` : line1).catch((e: unknown) => (line2 && this.refusedText(e, name) ? sale(line1) : Promise.reject(e)))
 
     const receipt = this.receipt ?? (this.receipt = { expected: 0, remaining: null, lastPaidCode: null })
     const amount = round2(Number(price.toFixed(2)) * quantity)
     receipt.expected = round2(receipt.expected + amount - (discount ? round2((amount * discount) / 100) : 0))
+    // How the article really sold, under it. ⚠ Never worth the receipt: the line is taken, and 36h has run on no unit either.
+    if (note) await this.printFiscalText(note).catch((e: unknown) => { if (!this.refusedText(e, note)) throw e })
+  }
+
+  /**
+   * Whether the device did not TAKE a command over its text: a syntax error, an unknown command, or one not allowed.
+   * ⚠ Never out of paper, a printer fault or an overflow: those can meet a line the device did register.
+   */
+  private refusedText(e: unknown, text: string): boolean {
+    const s = e instanceof EltradeError && e.kind === 'rejected' ? e.status : undefined
+    if (!s || s.noPaper || s.printerFailure || s.overflow || !(s.syntaxError || s.invalidCommand || s.notAllowed)) return false
+    logger.warn({ deviceId: this.deviceId, text, error: (e as Error).message }, 'Eltrade refused a text; the receipt goes on without it')
+    return true
   }
 
   /**
@@ -1051,7 +1045,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     originalDate: Date,
     originalUNP: string,
     reason: StornoReason,
-    lines: { name: string; quantity: number; price: number; vatGroup: VatGroup; taxRate?: number; discount?: number }[],
+    lines: { name: string; quantity: number; price: number; vatGroup: VatGroup; taxRate?: number; discount?: number; note?: string }[],
     payment: { type: FiscalPaymentType; amount: number },
   ): Promise<FiscalStornoResult> {
     this.receipt = null
@@ -1086,7 +1080,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       // to hear what that did: a cancel in here left the second one nothing to see (`AbandonOutcome`).
       // Quantities and amounts on a reversal are POSITIVE; the receipt type carries the sign.
       for (const line of lines) {
-        await this.printSaleLine(line.name, Math.abs(line.quantity), Math.abs(line.price), line.vatGroup, line.discount, line.taxRate)
+        await this.printSaleLine(line.name, Math.abs(line.quantity), Math.abs(line.price), line.vatGroup, line.discount, line.taxRate, line.note)
       }
       reached('paying')
       await this.printPayment(payment.type, Math.abs(payment.amount)).catch((e: any) => {

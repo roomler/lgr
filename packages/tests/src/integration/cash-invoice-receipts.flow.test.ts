@@ -2402,16 +2402,31 @@ describe('what a whole receipt prints', () => {
     expect(printed.total).toBe(24)
   })
 
-  it('lines a device would add up differently print per rate: the receipt says what the invoice says', async () => {
+  it('lines a device would add up differently still print the invoice\'s articles: each as one amount, how it sold under it, then the number', async () => {
     const w = await tillWorld(app, { stock: 2000 })
     // 1000 × 0.1234 net at 20 %: the invoice owes 148.08; at 0.15 rounded apiece a device says 150.00.
     const d = await draftOf(w, { lines: [line(w, 1000, 0.1234)] })
     expect((await send(w, d.id)).status).toBe(200)
+    const inv = await raw(d.id)
     const printed = w.sim!.receipts[0]
     expect(printed.total).toBe(148.08)
-    expect(printed.sales).toHaveLength(1)
+    expect(printed.sales.map(s => [s.text, s.quantity, s.amount])).toEqual([['Болт DIN 933 М8Х25', 1, 148.08]])
+    expect(printed.texts).toEqual(['1000 x 0.14808', `Фактура № ${inv.invoiceNumber}`])
+    expect(inv.status).toBe('paid')
+    // The receipt's own document carries the invoice's article, at what the receipt printed for it.
+    const [receipt] = await receiptsOf(d.id)
+    expect(receipt.lines.map((l: any) => [l.description, l.quantity, l.lineTotal])).toEqual([['Болт DIN 933 М8Х25', 1000, 148.08]])
+    expect(receipt.register.receiptText).toBe(`Фактура № ${inv.invoiceNumber}`)
+  })
+
+  it('the same lines on a device with no text line: one line per rate under the invoice\'s number, as it always printed', async () => {
+    const w = await tillWorld(app, { manufacturer: 'datecs', stock: 2000 })
+    const d = await draftOf(w, { lines: [line(w, 1000, 0.1234)] })
+    expect((await send(w, d.id)).status).toBe(200)
+    const inv = await raw(d.id)
+    const printed = w.sim!.receipts[0]
     expect(printed.texts).toEqual([])
-    expect((await raw(d.id)).status).toBe('paid')
+    expect(printed.sales.map(s => [s.text, s.quantity, s.amount])).toEqual([[`Фактура № ${inv.invoiceNumber}`, 1, 148.08]])
   })
 
   it('a discount the device takes as the invoice does prints as a line', async () => {

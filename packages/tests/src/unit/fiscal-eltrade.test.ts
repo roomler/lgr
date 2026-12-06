@@ -10,10 +10,10 @@ import {
   parseDeviceAmount,
   parsePaymentNameAnswer,
   parseServiceCashAnswer,
-  splitItemText,
   ELTRADE_CMD,
   ELTRADE_PAYMENT_SLOTS,
 } from 'fiscal/eltrade'
+import { splitItemText } from 'fiscal/eltrade-text'
 import { PRINTING_COMMANDS } from 'fiscal/device-turn'
 import { DatecsFiscalPrinter } from 'fiscal/datecs'
 import { TremolFiscalPrinter } from 'fiscal/tremol'
@@ -224,6 +224,140 @@ describe('EltradeFiscalPrinter — free text inside a fiscal receipt (36h, FR-23
     sim.paper = false
     const out = await captureRejection(p.printFiscalText('Фактура № 1'))
     expect(String((out as Error).message)).toContain('out of paper')
+  })
+})
+
+describe('EltradeFiscalPrinter — an article given as one amount, and how it sold under it', () => {
+  const UNP = 'ED123456-0001-0000001'
+  const lineCommands = (sim: EltradeSimulator) => sim.executed.filter(e => e.cmd === ELTRADE_CMD.SALE || e.cmd === ELTRADE_CMD.PRINT_FISCAL_TEXT).map(e => [e.cmd, e.data])
+
+  it('the note prints as fiscal text right under its line, and the next line under that', async () => {
+    const sim = new EltradeSimulator()
+    const p = printerFor(sim)
+    await p.openFiscalReceipt('0001', 'Иван', UNP)
+    await p.printSaleLine('Шайба DIN 125', 1, 0.04, 'Б', undefined, 20, '5 x 0.00864')
+    await p.printSaleLine('Болт М8', 2, 12, 'Б', undefined, 20)
+    await p.printPayment('cash', 24.04)
+    await p.closeFiscalReceipt()
+    expect(lineCommands(sim)).toEqual([
+      [ELTRADE_CMD.SALE, 'Шайба DIN 125\tБ0.04'],
+      [ELTRADE_CMD.PRINT_FISCAL_TEXT, '5 x 0.00864'],
+      [ELTRADE_CMD.SALE, 'Болт М8\tБ12.00*2'],
+    ])
+    expect(sim.receipts[0]).toMatchObject({ texts: ['5 x 0.00864'], total: 24.04 })
+    expect(sim.receipts[0].payments).toEqual([{ mode: 'P', amount: 24.04 }])
+  })
+
+  it('a unit that refuses fiscal text still prints the receipt: the line is taken, and only its note is lost', async () => {
+    const sim = new EltradeSimulator()
+    sim.refuseFiscalText = true
+    const p = printerFor(sim)
+    await p.openFiscalReceipt('0001', 'Иван', UNP)
+    await p.printSaleLine('Шайба DIN 125', 1, 0.04, 'Б', undefined, 20, '5 x 0.00864')
+    await p.printSaleLine('Винт DIN 7504', 1, 0.07, 'Б', undefined, 20, '2 x 0.03564')
+    await p.printPayment('cash', 0.11)
+    const res = await p.closeFiscalReceipt()
+    expect(res.fiscalReceiptNumber).toBe('0000101')
+    expect(sim.receipts[0].sales.map(s => [s.text, s.amount])).toEqual([['Шайба DIN 125', 0.04], ['Винт DIN 7504', 0.07]])
+    expect(sim.receipts[0]).toMatchObject({ texts: [], total: 0.11 })
+  })
+
+  it('but a note that cannot print for want of paper stops the receipt, as any line would', async () => {
+    const sim = new EltradeSimulator()
+    const p = printerFor(sim)
+    await p.openFiscalReceipt('0001', 'Иван', UNP)
+    sim.beforeCommand = (cmd) => { if (cmd === ELTRADE_CMD.PRINT_FISCAL_TEXT) sim.paper = false }
+    const out = await captureRejection(p.printSaleLine('Шайба DIN 125', 1, 0.04, 'Б', undefined, 20, '5 x 0.00864'))
+    expect(String((out as Error).message)).toContain('out of paper')
+  })
+
+  it('and one the device never answers is a receipt in doubt, never a silent success', async () => {
+    const sim = new EltradeSimulator()
+    const p = printerFor(sim)
+    await p.openFiscalReceipt('0001', 'Иван', UNP)
+    // The device prints the text, and its answer never arrives, however often the frame is sent again.
+    sim.beforeCommand = (cmd) => { if (cmd === ELTRADE_CMD.PRINT_FISCAL_TEXT) sim.loseNextAnswers = 9 }
+    const out: any = await captureRejection(p.printSaleLine('Шайба DIN 125', 1, 0.04, 'Б', undefined, 20, '5 x 0.00864'))
+    expect(out.kind).toBe('timeout')
+  })
+
+  it('a storno carries its lines\' notes the same way', async () => {
+    const sim = new EltradeSimulator()
+    sim.cash = 10
+    const p = printerFor(sim)
+    await p.printStornoReceipt('0001', 'Иван', UNP, '0000100', new Date('2026-07-15T08:00:00Z'), 'ED123456-0001-0000000', 'customer_return',
+      [{ name: 'Шайба DIN 125', quantity: 1, price: 0.04, vatGroup: 'Б', taxRate: 20, note: '5 x 0.00864' }], { type: 'cash', amount: 0.04 })
+    expect(sim.receipts[0]).toMatchObject({ kind: 'storno', texts: ['5 x 0.00864'], total: 0.04 })
+    expect(sim.receipts[0].sales[0]).toMatchObject({ text: 'Шайба DIN 125', price: 0.04, quantity: 1 })
+  })
+})
+
+describe('EltradeFiscalPrinter — a name longer than one line of thirty', () => {
+  const UNP = 'ED123456-0001-0000001'
+  const NAME = 'БОЛТ DIN 933 М8Х25 8.8 ПОЦИНКОВАН С ШАЙБА И ГАЙКА'
+
+  it('goes over the two lines a sale may carry', async () => {
+    const sim = new EltradeSimulator()
+    const p = printerFor(sim)
+    await p.openFiscalReceipt('0001', 'Иван', UNP)
+    await p.printSaleLine(NAME, 2, 12, 'Б', undefined, 20)
+    const [first, second] = splitItemText(NAME)
+    expect(second).toBeTruthy()
+    expect(sim.receipt!.sales).toEqual([expect.objectContaining({ text: `${first}\n${second}`, price: 12, quantity: 2, amount: 24 })])
+  })
+
+  it('a unit that refuses the second line took nothing, and takes the sale under the first alone: once, at its money', async () => {
+    const sim = new EltradeSimulator()
+    sim.refuseSecondNameLine = true
+    const p = printerFor(sim)
+    await p.openFiscalReceipt('0001', 'Иван', UNP)
+    await p.printSaleLine(NAME, 2, 12, 'Б', undefined, 20, '2 x 12.00')
+    await p.printPayment('cash', 24)
+    await p.closeFiscalReceipt()
+    expect(sim.receipts[0].sales).toEqual([expect.objectContaining({ text: splitItemText(NAME)[0], price: 12, quantity: 2, amount: 24 })])
+    expect(sim.receipts[0]).toMatchObject({ texts: ['2 x 12.00'], total: 24 })
+    expect(sim.receipts[0].payments).toEqual([{ mode: 'P', amount: 24 }])
+  })
+
+  /** A driver on the simulator, and the name of every sale it was sent, refused ones included. */
+  const watched = (sim: EltradeSimulator) => {
+    const names: string[] = []
+    const p = new EltradeFiscalPrinter(async (frame) => {
+      const f = new Uint8Array(frame)
+      if (f[3] === ELTRADE_CMD.SALE) names.push(decodeCp1251(f.subarray(4, f.length - 6)).split('\t')[0])
+      return sim.exchange(frame)
+    }, 'test-eltrade')
+    return { p, names }
+  }
+
+  it('a refusal that is not about the name is still the sale\'s: the short name is refused too, and that is what the till hears', async () => {
+    const sim = new EltradeSimulator()
+    const { p, names } = watched(sim)
+    // No receipt open: the device refuses the sale whatever it is called.
+    const out: any = await captureRejection(p.printSaleLine(NAME, 2, 12, 'Б'))
+    expect(out.kind).toBe('rejected')
+    const [first, second] = splitItemText(NAME)
+    expect(names).toEqual([`${first}\n${second}`, first])
+    expect(sim.executed.some(e => e.cmd === ELTRADE_CMD.SALE)).toBe(false)
+  })
+
+  it('a name that fits one line is sent once, whatever the device says to it', async () => {
+    const sim = new EltradeSimulator()
+    const { p, names } = watched(sim)
+    const out: any = await captureRejection(p.printSaleLine('Болт', 1, 12, 'Б'))
+    expect(out.kind).toBe('rejected')
+    expect(names).toEqual(['Болт'])
+  })
+
+  it('a second line whose answer is lost is never sent again under another name: the device may have taken it', async () => {
+    const sim = new EltradeSimulator()
+    const { p, names } = watched(sim)
+    await p.openFiscalReceipt('0001', 'Иван', UNP)
+    sim.beforeCommand = (cmd) => { if (cmd === ELTRADE_CMD.SALE) sim.loseNextAnswers = 9 }
+    const out: any = await captureRejection(p.printSaleLine(NAME, 2, 12, 'Б'))
+    expect(out.kind).toBe('timeout')
+    expect(new Set(names)).toEqual(new Set([splitItemText(NAME).join('\n')]))
+    expect(sim.receipt!.sales).toHaveLength(1)
   })
 })
 

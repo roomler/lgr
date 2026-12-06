@@ -53,6 +53,8 @@ export interface FromPosOptions {
   unitOf?: (productId: unknown) => string | undefined
   /** The storno documents that reverse this sale, when it is one that was stornoed. */
   stornoedBy?: unknown[]
+  /** A sale made now, never a row copied: its receipt names its articles (`IInvoiceRegister.printsArticles`). */
+  printsArticles?: boolean
 }
 
 export class CashRegisterMappingError extends Error {
@@ -190,6 +192,7 @@ export function fromPosTransaction(row: any, session: PosSessionInfo | null | un
       ...(type === 'cash_sale' && cancelled
         ? { stornoState: 'full', stornoedBy: opts.stornoedBy || [], cancelledAt: row.updatedAt }
         : type === 'cash_sale' ? { stornoState: 'none' } : {}),
+      ...(type === 'cash_sale' && opts.printsArticles ? { printsArticles: true } : {}),
       ...(type === 'cash_storno' && cancelled ? { cancelledAt: row.updatedAt } : {}),
       legacy: { source: 'postransactions', type: row.type, transactionNumber: row.transactionNumber },
     },

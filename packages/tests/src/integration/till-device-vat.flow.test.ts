@@ -13,7 +13,7 @@ import { DOCUMENT_CONFIGS } from '../../../web/src/modules/invoicing/composables
  * #554 — the VAT a sale stores is the VAT its fiscal device took out.
  *
  * A device adds up the money of each VAT group and takes the VAT out of that. Where a sale's lines do not print
- * exactly, LGR gives it one line per rate at the sale's total shared out in the lines' proportions
+ * exactly, LGR gives it lines that come, per rate, to the sale's total shared out in the lines' proportions
  * (`linesOnDevice`), which in a two-rate sale can sit a cent from each rate's own rounding (`computePosTotals`).
  * The till and the back office stored the latter, so a sale's VAT, and the drawer's journal entry, could be a cent
  * off the receipt's. These read the device's figures off the simulator's own sums. Synthetic prices.
@@ -105,7 +105,7 @@ describe('#554 — a sale stores the VAT its device took out', () => {
     expect(res.json.receiptError).toBeUndefined()
     const receipt = w.sim!.receipts.at(-1)!
     expect(receipt.kind).toBe('fiscal')
-    // The lines say 5.06 and 6.06 against a total of 11.13: a line per rate, at the total shared out in their proportions.
+    // The lines say 5.06 and 6.06 against a total of 11.13: each article at its rate's share of the total, in their proportions.
     expect(receipt.sales.map(s => [s.group, s.amount])).toEqual([['Б', 5.06], ['Г', 6.07]])
     expect(vatOnDevice(receipt)).toBe(1.34)
 
