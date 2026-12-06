@@ -15,7 +15,11 @@ ExecStart=/opt/lgr-server/lkg/lgr-server update-helper
 Environment=LGR_SERVER_DATA=/var/lib/lgr
 # #1072: one start may download a bundle (2 hours at most), take the backup before the switch
 # (2 hours and a minute), watch the switch (20 minutes), go back and watch that (20 more), and wait
-# for the update lock between them (5 minutes at most, a few times): a little over 5 hours. Each step
-# stops at its own limit; this one only stops a helper stuck past all of them. It was 45 minutes,
-# sized for the watch alone, which stopped every download or backup that took longer.
+# for the update lock between them (5 minutes at most, a few times): a little over 5 hours with the
+# default tuning. The download, the backup and the watches stop at their own limits; this one stops a
+# helper stuck past them. It was 45 minutes, sized for the watch alone, which stopped any start whose
+# steps together ran past it.
+# Note: a unit reaches a machine only with its package. An automatic update unpacks a version and moves
+# the `current` and `lkg` links, and runs no package script: a master that has only updated itself
+# keeps the limit its last package installed.
 TimeoutStartSec=6h

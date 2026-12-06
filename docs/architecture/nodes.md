@@ -511,12 +511,29 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
   unit, and a single start may download a bundle (2 hours at most), take the backup before the
   switch (2 hours and a minute), watch the switch (20 minutes), go back and watch that (20 more),
   and wait for the update lock between them (5 minutes at most, a few times): a little over 5
-  hours. `TimeoutStartSec=6h` covers that. Each step stops at its own limit, and the unit's limit
-  only stops a helper stuck past all of them. Until #1072 it was 45 minutes, sized for the watch
-  alone, and systemd stopped every download or backup that took longer, at the same point each
-  night, with nothing recorded: the helper was killed before it could write its last attempt. The
-  Windows helper is a service of its own and has no such limit. Nothing waits for the helper's
-  start: `lgr-server.service` only `Wants=` it, unordered, and every start of it is `--no-block`.
+  hours with the default tuning. `TimeoutStartSec=6h` covers that.
+  - The download, the backup and the watches stop at their own limits, and the unit's limit stops a
+    helper stuck past them. The unpack, the hashing and `systemctl` have no limit of their own.
+    They are bounded by the disk and by D-Bus.
+  - Until #1072 the limit was 45 minutes, sized for the watch alone. systemd stopped any start whose
+    steps together ran past it, at the same point each night. The helper was killed before it
+    could write its last attempt, so the status said nothing of it. Only the journal shows
+    systemd's timeout.
+  - ⚠ **A unit reaches a machine only with its package** (`apt install`). An automatic update
+    unpacks a version and moves the `current` and `lkg` links, and runs no package script. A master
+    that has only updated itself keeps the 45 minutes its package installed until its next package
+    install. Bringing the limit to those masters is #1072's next step.
+  - The limit applies to whichever helper runs, which is the last known good version's binary. A
+    switch after a long backup is decided by the gate asked again after the backup (#1069), so a
+    backup that ends past the window ends in no switch. A helper of 0.1.15 or older asks the gate
+    only before its backup.
+  - Nothing that serves waits for the helper's start. `lgr-server.service` only `Wants=` it,
+    unordered, and every start of it is `--no-block`. Two things do see a long run:
+    - at boot, `systemctl is-system-running` says `starting` until a helper pulled in at boot ends;
+    - a package's install waits for the update lock, 10 minutes at most. The helper holds the lock
+      around its decisions and an unpack, never through the download or the backup (#1069). A
+      helper of 0.1.15 or older holds it through its backup.
+  - The Windows helper is a service of its own and has no such limit.
 - **What the version gone back to meets** (#980, `migration_hold.rs`, `migrations/start.ts`). The
   supervisor reads the helper's state when it builds the API's environment, and tells the API
   (`LGR_MIGRATIONS_CONTRACT`, `LGR_MIGRATIONS_FAILED_VERSIONS`, `LGR_SERVER_VERSION`):
