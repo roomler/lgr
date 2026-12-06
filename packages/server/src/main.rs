@@ -437,11 +437,6 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             // FR-20.101 (P3-8): the oplog's reach, read as the administrator, for the health frame and
             // the status file.
             let oplog = plan.clone().map(|p| std::sync::Arc::new(mongod::OplogWindow::new(p)));
-            // FR-20.15: the oplog keeps thirty days, held against what mongod says while the disk has room.
-            if let Some(p) = plan.clone() {
-                let dbpath = p.dbpath.clone();
-                sup.add_service(tokio::spawn(oplog_retention::run(mongod::Retention::new(p), move || preflight::disk_space(&dbpath))));
-            }
             if let Some(r) = registrar {
                 sup.set_registrar(r.clone());
                 // FR-20.52: the uplink, one task per channel, for as long as the supervisor runs. It
@@ -540,10 +535,17 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                         return Err(backoff::EXIT_CONFIG);
                     }
                     let mut spec = mongod::spec(&plan).map_err(config_error)?;
-                    // FR-20.15: started keeping thirty days of writes, unless its disk is under the floor.
-                    spec.args.extend(oplog_retention::start_args(preflight::disk_space(&plan.dbpath)));
+                    // FR-20.15: every start keeps thirty days of writes, whatever the disk says: a crash
+                    // or `restart mongod` comes back from this spec (oplog_retention.rs says why).
+                    spec.args.extend(oplog_retention::start_args());
                     held.extend(spec.log.clone());
                     sup.add(spec);
+                    // The administrator's one client, for the two routines that ask mongod as such.
+                    let admin = std::sync::Arc::new(mongod::Admin::new(plan.clone()));
+                    // FR-20.15: held against what mongod says from its first answer on; given up while
+                    // the data's disk is short of room.
+                    let dbpath = plan.dbpath.clone();
+                    sup.add_service(tokio::spawn(oplog_retention::run(admin.clone(), move || preflight::disk_space(&dbpath))));
                     sup.pending("api", "waiting for the database");
                     let mut attempt = 0u32;
                     let uri = loop {
@@ -565,7 +567,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                     // and this start has run cleanly for as long as an update is watched.
                     sup.add_service(tokio::spawn(fcv::run(
                         sup.clone(),
-                        std::sync::Arc::new(mongod::Admin::new(plan)),
+                        admin,
                         install::Root::here(),
                         updates::running_version(&paths),
                         paths.data.join("state").join("compatibility.json"),

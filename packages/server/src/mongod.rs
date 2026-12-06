@@ -297,7 +297,7 @@ impl OplogWindow {
 
 /// FR-20 P1-2: the two admin commands of the featureCompatibilityVersion routine (`fcv.rs`), asked
 /// as the administrator. Only ever reads the secrets (`secrets` writes them when they are missing);
-/// the client is made once and kept.
+/// the client is made once and kept. FR-20.15's oplog retention asks through the same one.
 pub struct Admin {
     plan: Plan,
     client: tokio::sync::OnceCell<mongodb::Client>,
@@ -341,43 +341,9 @@ impl crate::fcv::Database for Admin {
     }
 }
 
-/// #592: mongod starts its log over (`logRotate`, as the administrator): it renames `mongod.log` to
-/// `mongod.log.<time>` and opens a new one, and `logs::prune_mongod` deletes the oldest. Only ever
-/// reads the secrets: `secrets` writes them when they are missing.
-pub async fn rotate_log(plan: &Plan) -> Result<()> {
-    let env = parse_env(&std::fs::read_to_string(&plan.secrets)?);
-    let admin = env.get("MONGO_ADMIN_PASSWORD").ok_or_else(|| anyhow!("no administrator password yet"))?;
-    let c = client(plan, Some((ADMIN_USER, admin))).await?;
-    c.database("admin").run_command(doc! { "logRotate": 1 }).await?;
-    Ok(())
-}
-
-/// A client as the administrator, from `keys/mongo.env`. Only ever reads the secrets: `secrets`
-/// writes them when they are missing.
-pub async fn admin_client(plan: &Plan) -> Result<mongodb::Client> {
-    let env = parse_env(&std::fs::read_to_string(&plan.secrets)?);
-    let admin = env.get("MONGO_ADMIN_PASSWORD").ok_or_else(|| anyhow!("no administrator password yet"))?;
-    client(plan, Some((ADMIN_USER, admin))).await
-}
-
-/// FR-20.15: the oplog's minimum retention (`oplog_retention.rs`), asked as the administrator: read
-/// from what mongod says it keeps now, and set while it runs. The client is made once and kept.
-pub struct Retention {
-    plan: Plan,
-    client: tokio::sync::OnceCell<mongodb::Client>,
-}
-
-impl Retention {
-    pub fn new(plan: Plan) -> Self {
-        Self { plan, client: tokio::sync::OnceCell::new() }
-    }
-
-    async fn admin(&self) -> Result<mongodb::Database> {
-        Ok(self.client.get_or_try_init(|| admin_client(&self.plan)).await?.database("admin"))
-    }
-}
-
-impl crate::oplog_retention::Database for Retention {
+/// FR-20.15: the oplog's minimum retention (`oplog_retention.rs`), through the same client. main.rs
+/// hands both routines one `Admin`.
+impl crate::oplog_retention::Database for Admin {
     /// ⚠ From `serverStatus`, where the value is the one in force: `getCmdLineOpts` names only the
     /// start's flag, and a run-time change never shows there.
     async fn hours(&self) -> Result<f64> {
@@ -391,6 +357,26 @@ impl crate::oplog_retention::Database for Retention {
         self.admin().await?.run_command(doc! { "replSetResizeOplog": 1, "minRetentionHours": hours }).await?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+impl Admin {
+    /// The tests' way to the same client, for what the routines never send (writes, the oplog's
+    /// own collection).
+    pub async fn client(&self) -> Result<mongodb::Client> {
+        Ok(self.admin().await?.client().clone())
+    }
+}
+
+/// #592: mongod starts its log over (`logRotate`, as the administrator): it renames `mongod.log` to
+/// `mongod.log.<time>` and opens a new one, and `logs::prune_mongod` deletes the oldest. Only ever
+/// reads the secrets: `secrets` writes them when they are missing.
+pub async fn rotate_log(plan: &Plan) -> Result<()> {
+    let env = parse_env(&std::fs::read_to_string(&plan.secrets)?);
+    let admin = env.get("MONGO_ADMIN_PASSWORD").ok_or_else(|| anyhow!("no administrator password yet"))?;
+    let c = client(plan, Some((ADMIN_USER, admin))).await?;
+    c.database("admin").run_command(doc! { "logRotate": 1 }).await?;
+    Ok(())
 }
 
 /// The API's URI as `keys/mongo.env` gives it, without touching the database: what `run-script`

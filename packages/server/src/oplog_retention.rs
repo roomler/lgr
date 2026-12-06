@@ -6,18 +6,27 @@
 //!   oplog grows past its cap while its entries are younger, and nothing measures a write rate or
 //!   guesses a size. A database made with the old 2 GB oplog comes under it at its next start, with
 //!   nothing resized by hand.
+//! - **Every start carries the minimum** ([`start_args`]), whatever the disk says. mongod forgets a
+//!   run-time value when it restarts, and the supervisor restarts it from the one spec it made at
+//!   boot (a crash, `lgr-server restart mongod`). ⚠ A spec without the minimum lets the first writes
+//!   after such a restart cut everything past the cap before a pass can take it up again: the thirty
+//!   days are gone, and the next pass reads "kept". With it, a restart is a growth window of at most
+//!   one pass, and the routine's first answered pass gives the minimum up when the disk says so.
 //! - **The floor.** That growth has no bound of its own, so the disk is the bound. Under the larger
 //!   of 10 GiB and a tenth of the volume free, the minimum is given up (0): mongod cuts the oplog
 //!   back to its cap as it is next written, and the status says so. It is taken up again only once
 //!   the larger of 20 GiB and a fifth of the volume is free, so a disk at the edge does not flap.
 //!   ⚠ A cut does not give the file's space back (mongod reuses it for later writes): giving up stops
 //!   the growth, it frees nothing.
-//! - **Held against the database.** mongod forgets a run-time minimum when it restarts, and the
-//!   supervisor restarts it after a crash from the spec it made at boot, whatever was sent since. So
-//!   every pass reads what mongod keeps NOW (`serverStatus().oplogTruncation.oplogMinRetentionHours`,
-//!   absent while 0: `getCmdLineOpts` names only the start's flag) and sends only when the rule's
-//!   answer differs. Nothing is remembered on disk, where a restored disk could contradict it: the
-//!   rule is answered from the free space of the moment and from what mongod keeps.
+//! - **Free space that cannot be read** keeps the minimum only while a reading this run made, no
+//!   older than [`STANDS`], left room above the floor; otherwise it is given up (`disk_unknown`).
+//!   One failed read must not cut the history (a give-up cuts it at the next write, for good), and a
+//!   disk that cannot be read must not be written to without a bound. The reading is held in memory
+//!   only.
+//! - **Held against the database.** Every pass reads what mongod keeps NOW
+//!   (`serverStatus().oplogTruncation.oplogMinRetentionHours`, absent while 0: `getCmdLineOpts` names
+//!   only the start's flag) and sends only when the rule's answer differs. Nothing is remembered on
+//!   disk, where a restored disk could contradict it.
 //! - The window that is measured (`mongod::OplogWindow`) stays the truth, and the cloud's alarm under
 //!   seven days is unchanged: this module says whether the thirty days are kept, and why not.
 
@@ -25,21 +34,24 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Thirty days, in hours: what the oplog keeps at least (FR-20.15).
 pub const WANT_HOURS: f64 = 720.0;
 const GIB: u64 = 1 << 30;
 /// mongod keeps the value as a double: anything this close is the same value.
 const SAME: f64 = 0.01;
-/// How often the rule is held. Short, because a crash restart brings the boot's flag back and only
-/// the next pass corrects it: well before a truncation marker of a shop's writes fills.
+/// How often the rule is held. Short, because a restart brings the start's minimum back and only
+/// the next pass gives it up when the disk says so: one pass is the growth window.
 pub const EVERY: Duration = Duration::from_secs(15);
-/// While mongod cannot be read (starting, restarting, no administrator yet).
+/// While mongod cannot be read (starting, restarting, no administrator yet), or after a change it
+/// did not take: a start's first answer, and a give-up that failed, wait no whole interval.
 const SOON: Duration = Duration::from_secs(5);
 /// One read or one change, at most: a pass never hangs on a database that does not answer.
 const LIMIT: Duration = Duration::from_secs(20);
+/// How long a reading of the free space this run made stands in for one that failed.
+pub const STANDS: Duration = Duration::from_secs(15 * 60);
 
 /// Under this much free space, the thirty days are given up: the larger of 10 GiB and a tenth.
 pub fn floor(total: u64) -> u64 {
@@ -47,10 +59,16 @@ pub fn floor(total: u64) -> u64 {
 }
 
 /// Given up, they are taken up again only at this much free: twice the floor, the larger of 20 GiB
-/// and a fifth. ⚠ On a volume under 20 GiB that never happens while mongod runs (a start takes them
-/// up again above the floor, see [`start_args`]).
+/// and a fifth. ⚠ On a volume under 20 GiB that never happens while mongod runs: its next start
+/// takes them up again, and its first pass gives them up if the disk is under the floor.
 pub fn resume(total: u64) -> u64 {
     (20 * GIB).max(total / 5)
+}
+
+/// What mongod is started with, at EVERY start: the minimum (see the module's notes for why never
+/// without it). A start under the floor is given up by the routine's first answered pass.
+pub fn start_args() -> Vec<String> {
+    vec!["--oplogMinRetentionHours".to_string(), format!("{WANT_HOURS}")]
 }
 
 /// Why the rule answered as it did.
@@ -60,7 +78,7 @@ pub enum Why {
     Room,
     /// Under the floor, or given up and not yet back past the margin.
     DiskLow,
-    /// The free space could not be read: what mongod keeps stays.
+    /// The free space could not be read this moment.
     DiskUnknown,
 }
 
@@ -70,38 +88,40 @@ pub struct Rule {
     pub why: Why,
 }
 
-/// The rule. `disk` is the data volume's free and total bytes as read this moment; `in_effect`
+/// The rule. `disk` is the data volume's free and total bytes as read this moment, `recent` the
+/// last reading this run made while it is no older than [`STANDS`] (see [`Readings`]), `in_effect`
 /// whether mongod keeps a minimum now, as it says itself.
-pub fn rule(disk: Option<(u64, u64)>, in_effect: bool) -> Rule {
-    let Some((free, total)) = disk else {
-        return Rule { keep: in_effect, why: Why::DiskUnknown };
-    };
-    let keep = if in_effect { free >= floor(total) } else { free >= resume(total) };
-    Rule { keep, why: if keep { Why::Room } else { Why::DiskLow } }
-}
-
-/// What mongod is started with: the minimum, unless the disk is already under its floor. Nothing is
-/// remembered of an earlier start, so a start reads the margin as kept: it never gives up what the
-/// floor allows. Unknown free space starts it kept, and says so.
-pub fn start_args(disk: Option<(u64, u64)>) -> Vec<String> {
-    let r = rule(disk, true);
-    match (r.why, disk) {
-        (Why::DiskUnknown, _) => tracing::warn!("the free space under the database is not known: it starts keeping thirty days of history"),
-        (Why::DiskLow, Some((free, total))) => tracing::warn!(
-            free_gib = free >> 30,
-            floor_gib = floor(total) >> 30,
-            "the data's disk is under its floor: the database starts without its thirty days of history, cut back to its size"
-        ),
-        _ => {}
-    }
-    if r.keep {
-        vec!["--oplogMinRetentionHours".to_string(), format!("{WANT_HOURS}")]
-    } else {
-        vec![]
+/// - Read: given up under the floor, taken up again only past the margin.
+/// - Not read: kept only while it is in effect and the recent reading left room above the floor.
+///   Given up otherwise, and never taken up on a reading that failed.
+pub fn rule(disk: Option<(u64, u64)>, recent: Option<(u64, u64)>, in_effect: bool) -> Rule {
+    match disk {
+        Some((free, total)) => {
+            let keep = if in_effect { free >= floor(total) } else { free >= resume(total) };
+            Rule { keep, why: if keep { Why::Room } else { Why::DiskLow } }
+        }
+        None => Rule { keep: in_effect && recent.is_some_and(|(free, total)| free >= floor(total)), why: Why::DiskUnknown },
     }
 }
 
-/// What the routine asks of mongod, faked in the tests; `mongod::Retention` is the real one.
+/// The last reading of the free space this run made, and when. Held in memory only: one written to
+/// disk could be contradicted by a restored disk, and one from an earlier run says nothing of this
+/// run's disk.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Readings(Option<((u64, u64), Instant)>);
+
+impl Readings {
+    /// Notes this moment's reading (None: it failed) and answers the one the rule may stand on when
+    /// it failed: the last reading, while it is no older than [`STANDS`].
+    pub fn note(&mut self, now: Option<(u64, u64)>, at: Instant) -> Option<(u64, u64)> {
+        if let Some(d) = now {
+            self.0 = Some((d, at));
+        }
+        self.0.filter(|(_, t)| at.saturating_duration_since(*t) <= STANDS).map(|(d, _)| d)
+    }
+}
+
+/// What the routine asks of mongod, faked in the tests; `mongod::Admin` is the real one.
 pub trait Database {
     /// The minimum retention mongod keeps now, in hours, as it says itself (0 when none).
     fn hours(&self) -> impl Future<Output = Result<f64>> + Send;
@@ -125,6 +145,7 @@ pub struct Pass {
     pub hours: Option<f64>,
     /// The rule's answer (None without mongod's value: no answer is given against a guess).
     pub rule: Option<Rule>,
+    /// This moment's reading of the free space (None: it failed).
     pub disk: Option<(u64, u64)>,
     /// The value sent this pass.
     pub sent: Option<f64>,
@@ -136,12 +157,13 @@ async fn within<T>(asked: impl Future<Output = Result<T>>) -> Result<T> {
 }
 
 /// Holds the rule once, against what mongod says it keeps now, never against what was sent before.
-pub async fn pass<D: Database>(db: &D, disk: Option<(u64, u64)>) -> Pass {
+/// `disk` is this moment's reading, `recent` what [`Readings::note`] answered for it.
+pub async fn pass<D: Database>(db: &D, disk: Option<(u64, u64)>, recent: Option<(u64, u64)>) -> Pass {
     let now = match within(db.hours()).await {
         Ok(h) => h,
         Err(e) => return Pass { hours: None, rule: None, disk, sent: None, error: Some(format!("{e:#}")) },
     };
-    let r = rule(disk, now > SAME);
+    let r = rule(disk, recent, now > SAME);
     let want = if r.keep { WANT_HOURS } else { 0.0 };
     if (now - want).abs() < SAME {
         return Pass { hours: Some(now), rule: Some(r), disk, sent: None, error: None };
@@ -156,26 +178,37 @@ fn kept(hours: f64) -> bool {
     hours >= WANT_HOURS - SAME
 }
 
-fn reason(p: &Pass) -> Option<&'static str> {
+/// Why the thirty days are not kept, or may not stay so. `answered`: whether mongod answered any
+/// pass of this run, which tells a start that is still being checked from a database that stopped
+/// answering.
+/// - `checking`: no answer yet since the routine started. Not an alarm.
+/// - `unreadable`: mongod answered before, and does not now.
+/// - `disk_low`: under the floor, or given up and not back past the margin. With `kept` true, the
+///   give-up failed (the error says how): the history may still grow, and it is tried again.
+/// - `disk_unknown`: the free space cannot be read this moment. With `kept` true, they are kept on
+///   a recent reading, or the give-up failed (an error is set).
+/// - `command_failed`: mongod did not take a change the disk allowed (the error says why).
+fn reason(p: &Pass, answered: bool) -> Option<&'static str> {
     if p.hours.is_none() {
-        return Some("unreadable");
+        return Some(if answered { "unreadable" } else { "checking" });
     }
     match p.rule.map(|r| r.why) {
         Some(Why::DiskLow) => Some("disk_low"),
         Some(Why::DiskUnknown) => Some("disk_unknown"),
+        _ if p.error.is_some() => Some("command_failed"),
         _ => None,
     }
 }
 
 /// The supervisor's status of the routine (`oplogRetention`): whether the thirty days are kept (null
 /// while mongod cannot be read), why not, and the disk the rule read.
-pub fn status_of(p: &Pass, at: &str) -> Value {
+pub fn status_of(p: &Pass, answered: bool, at: &str) -> Value {
     let total = p.disk.map(|d| d.1);
     json!({
         "wantHours": WANT_HOURS,
         "hours": p.hours,
         "kept": p.hours.map(kept),
-        "reason": reason(p),
+        "reason": reason(p, answered),
         "freeBytes": p.disk.map(|d| d.0),
         "totalBytes": total,
         "floorBytes": total.map(floor),
@@ -203,6 +236,10 @@ pub fn status() -> Value {
     STATUS.lock().unwrap_or_else(|p| p.into_inner()).1.clone()
 }
 
+fn publish(run: u64, s: Value) {
+    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = (run, s);
+}
+
 struct Clear(u64);
 
 impl Drop for Clear {
@@ -214,42 +251,63 @@ impl Drop for Clear {
     }
 }
 
-fn say(p: &Pass) {
+fn say(p: &Pass, answered: bool) {
     let (free, total) = p.disk.map_or((None, None), |d| (Some(d.0 >> 30), Some(d.1)));
-    match (p.hours.map(kept), reason(p), &p.error) {
+    let (floor_gib, resume_gib) = (total.map(|t| floor(t) >> 30), total.map(|t| resume(t) >> 30));
+    match (p.hours.map(kept), reason(p, answered), &p.error) {
+        (None, Some("checking"), _) => tracing::info!("the oplog's minimum retention is held once the database answers"),
         (None, _, e) => tracing::warn!(error = e.as_deref().unwrap_or(""), "the oplog's minimum retention could not be read: tried again"),
+        (Some(true), Some("disk_low" | "disk_unknown"), Some(e)) => tracing::error!(
+            error = %e,
+            free_gib = free,
+            floor_gib,
+            "the oplog's thirty days could not be given up while the data's disk is short of room or cannot be read: the oplog may still grow, tried again"
+        ),
         (Some(_), _, Some(e)) => tracing::error!(error = %e, hours = p.hours, "the oplog's minimum retention could not be changed: tried again"),
         (Some(true), None, None) => tracing::info!("the oplog keeps at least thirty days of writes"),
-        (Some(true), Some(_), None) => tracing::warn!("the free space under the database is not known: the oplog keeps its thirty days"),
+        (Some(true), Some(_), None) => tracing::warn!(
+            stands_secs = STANDS.as_secs(),
+            "the free space under the database cannot be read: the oplog keeps its thirty days on a recent reading, and gives them up if that lasts"
+        ),
         (Some(false), Some("disk_low"), None) => tracing::warn!(
             free_gib = free,
-            floor_gib = total.map(|t| floor(t) >> 30),
-            resume_gib = total.map(|t| resume(t) >> 30),
+            floor_gib,
+            resume_gib,
             "the data's disk is short of room: the oplog no longer keeps thirty days, and is cut back to its size as it is written"
+        ),
+        (Some(false), Some("disk_unknown"), None) => tracing::warn!(
+            "the free space under the database cannot be read, and no recent reading left room: the oplog no longer keeps thirty days, and is cut back to its size as it is written"
         ),
         (Some(false), _, None) => tracing::warn!(hours = p.hours, "the oplog does not keep thirty days"),
     }
 }
 
-/// The routine, for as long as the supervisor runs a mongod: one pass at once, then every
-/// [`EVERY`], and sooner while mongod cannot be read. Logs when the state changes, never every pass.
-pub async fn run<D: Database + Send + Sync + 'static>(db: D, disk: impl Fn() -> Option<(u64, u64)> + Send + 'static) {
+/// The routine, for as long as the supervisor runs a mongod: started with it, it says `checking`
+/// until mongod first answers, holds the rule at that first answer, then every [`EVERY`], and
+/// sooner while mongod cannot be read or did not take a change. Logs when the state changes, never
+/// every pass.
+pub async fn run<D: Database + Send + Sync + 'static>(db: Arc<D>, disk: impl Fn() -> Option<(u64, u64)> + Send + 'static) {
     let me = RUNS.fetch_add(1, Ordering::Relaxed) + 1;
     let _clear = Clear(me);
+    publish(me, status_of(&Pass { hours: None, rule: None, disk: None, sent: None, error: None }, false, &crate::uplink::now_iso()));
+    let mut readings = Readings::default();
+    let mut answered = false;
     let mut said = None;
     loop {
         let reading = disk();
-        let p = pass(&db, reading).await;
-        *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = (me, status_of(&p, &crate::uplink::now_iso()));
+        let recent = readings.note(reading, Instant::now());
+        let p = pass(&*db, reading, recent).await;
+        answered |= p.hours.is_some();
+        publish(me, status_of(&p, answered, &crate::uplink::now_iso()));
         if let Some(h) = p.sent {
             tracing::info!(hours = h, "the oplog's minimum retention was set");
         }
-        let state = (p.hours.map(kept), reason(&p), p.error.is_some());
+        let state = (p.hours.map(kept), reason(&p, answered), p.error.is_some());
         if said != Some(state) {
-            say(&p);
+            say(&p, answered);
             said = Some(state);
         }
-        tokio::time::sleep(if p.hours.is_none() { SOON } else { EVERY }).await;
+        tokio::time::sleep(if p.hours.is_none() || p.error.is_some() { SOON } else { EVERY }).await;
     }
 }
 
@@ -259,13 +317,14 @@ mod tests {
     use crate::mongod::{self, Plan};
     use mongodb::bson::{doc, Document, Timestamp};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
 
     /// mongod as the routine sees it: what it keeps, what it was sent, and whether it answers.
     #[derive(Default)]
     struct Fake {
         hours: Mutex<f64>,
         sent: Mutex<Vec<f64>>,
-        silent: bool,
+        silent: AtomicBool,
         refuses: bool,
     }
 
@@ -275,7 +334,7 @@ mod tests {
 
     impl Database for Fake {
         async fn hours(&self) -> Result<f64> {
-            if self.silent {
+            if self.silent.load(Ordering::Relaxed) {
                 return Err(anyhow!("no answer"));
             }
             Ok(*self.hours.lock().unwrap())
@@ -321,35 +380,57 @@ mod tests {
             (100 * GIB, false, true, Why::Room),
             (0, false, false, Why::DiskLow),
         ] {
-            assert_eq!(rule(Some((free, t)), in_effect), Rule { keep, why }, "{free} bytes free of {t}, in effect: {in_effect}");
+            assert_eq!(rule(Some((free, t)), None, in_effect), Rule { keep, why }, "{free} bytes free of {t}, in effect: {in_effect}");
+            // A reading of this moment is the only one that counts: a recent one is not looked at.
+            assert_eq!(rule(Some((free, t)), Some((t, t)), in_effect), Rule { keep, why });
         }
         // A tiny volume: kept down to 10 GiB free, and not taken up again while mongod runs, since
         // 20 GiB can never be free on it.
         let tiny = 16 * GIB;
-        assert!(rule(Some((10 * GIB, tiny)), true).keep);
-        assert!(!rule(Some((10 * GIB - 1, tiny)), true).keep);
-        assert!(!rule(Some((tiny, tiny)), false).keep);
+        assert!(rule(Some((10 * GIB, tiny)), None, true).keep);
+        assert!(!rule(Some((10 * GIB - 1, tiny)), None, true).keep);
+        assert!(!rule(Some((tiny, tiny)), None, false).keep);
         // A huge one: the shares (1.6 TiB and 3.2 TiB of 16 TiB).
         let huge = 16 * TIB;
-        assert!(rule(Some((2 * TIB, huge)), true).keep);
-        assert!(!rule(Some((TIB, huge)), true).keep);
-        assert!(!rule(Some((3 * TIB, huge)), false).keep);
-        assert!(rule(Some((4 * TIB, huge)), false).keep);
-        // Unknown: what is in effect stays, and that is said.
-        assert_eq!(rule(None, true), Rule { keep: true, why: Why::DiskUnknown });
-        assert_eq!(rule(None, false), Rule { keep: false, why: Why::DiskUnknown });
+        assert!(rule(Some((2 * TIB, huge)), None, true).keep);
+        assert!(!rule(Some((TIB, huge)), None, true).keep);
+        assert!(!rule(Some((3 * TIB, huge)), None, false).keep);
+        assert!(rule(Some((4 * TIB, huge)), None, false).keep);
+    }
+
+    /// Review finding 1: free space that cannot be read never keeps the minimum without a bound.
+    #[test]
+    fn free_space_that_cannot_be_read_keeps_the_minimum_only_on_a_recent_reading_that_left_room() {
+        let t = 100 * GIB;
+        let (roomy, low) = ((60 * GIB, t), (5 * GIB, t));
+        let unknown = |keep| Rule { keep, why: Why::DiskUnknown };
+        // A recent reading that left room: kept, and said (`disk_unknown`).
+        assert_eq!(rule(None, Some(roomy), true), unknown(true));
+        // Inside the margin while in effect: the reading left room above the floor.
+        assert_eq!(rule(None, Some((15 * GIB, t)), true), unknown(true));
+        // A recent reading under the floor, or none: given up.
+        assert_eq!(rule(None, Some(low), true), unknown(false));
+        assert_eq!(rule(None, None, true), unknown(false));
+        // Already given up: never taken up on a reading that failed, however roomy the last one.
+        assert_eq!(rule(None, Some(roomy), false), unknown(false));
+        assert_eq!(rule(None, None, false), unknown(false));
+
+        // What a reading stands for, and how long: this run's last one, no older than fifteen minutes.
+        let t0 = Instant::now();
+        let mut r = Readings::default();
+        assert_eq!(r.note(None, t0), None, "no reading yet: a fresh start with a disk it cannot read");
+        assert_eq!(r.note(Some(roomy), t0), Some(roomy));
+        assert_eq!(r.note(None, t0 + STANDS), Some(roomy), "recent");
+        assert_eq!(r.note(None, t0 + STANDS + Duration::from_secs(1)), None, "stale");
+        // A new reading starts the clock again, and a failed one never replaces it.
+        let t1 = t0 + STANDS * 2;
+        assert_eq!(r.note(Some(low), t1), Some(low));
+        assert_eq!(r.note(None, t1 + Duration::from_secs(60)), Some(low));
     }
 
     #[test]
-    fn a_start_carries_the_minimum_unless_its_disk_is_under_the_floor() {
-        let flag = vec!["--oplogMinRetentionHours".to_string(), "720".to_string()];
-        let t = 100 * GIB;
-        assert_eq!(start_args(Some((60 * GIB, t))), flag);
-        // Inside the margin: nothing is remembered of an earlier start, so it is kept.
-        assert_eq!(start_args(Some((15 * GIB, t))), flag);
-        assert_eq!(start_args(Some((10 * GIB, t))), flag);
-        assert!(start_args(Some((10 * GIB - 1, t))).is_empty());
-        assert_eq!(start_args(None), flag);
+    fn every_start_carries_the_minimum_whatever_the_disk() {
+        assert_eq!(start_args(), vec!["--oplogMinRetentionHours".to_string(), "720".to_string()]);
     }
 
     #[tokio::test]
@@ -359,52 +440,92 @@ mod tests {
         let low = Some((5 * GIB, 100 * GIB));
         // An old database, started without the minimum: taken up.
         let db = fake(0.0);
-        let p = pass(&db, roomy).await;
+        let p = pass(&db, roomy, roomy).await;
         assert_eq!((p.hours, p.sent, p.error), (Some(WANT_HOURS), Some(WANT_HOURS), None));
         // Held: nothing is sent while mongod keeps what the rule says.
-        assert_eq!(pass(&db, roomy).await.sent, None);
-        assert_eq!(pass(&db, margin).await.sent, None);
+        assert_eq!(pass(&db, roomy, roomy).await.sent, None);
+        assert_eq!(pass(&db, margin, margin).await.sent, None);
         // Under the floor: given up, and it stays given up inside the margin.
-        let p = pass(&db, low).await;
+        let p = pass(&db, low, low).await;
         assert_eq!((p.hours, p.sent, p.rule), (Some(0.0), Some(0.0), Some(Rule { keep: false, why: Why::DiskLow })));
-        assert_eq!(pass(&db, margin).await.sent, None);
-        // The restart trap: mongod comes back with the boot's flag while the rule says given up. What
-        // mongod says is read, not what was sent: the next pass puts it back to 0.
+        assert_eq!(pass(&db, margin, margin).await.sent, None);
+        // The restart trap: mongod comes back with the start's minimum while the rule says given up.
+        // What mongod says is read, not what was sent: the next pass puts it back to 0.
         *db.hours.lock().unwrap() = WANT_HOURS;
-        assert_eq!(pass(&db, low).await.sent, Some(0.0));
-        // The other way round: a start made under the floor, and the disk freed since.
-        assert_eq!(pass(&db, roomy).await.sent, Some(WANT_HOURS));
+        assert_eq!(pass(&db, low, low).await.sent, Some(0.0));
+        // Past the margin: taken up again.
+        assert_eq!(pass(&db, roomy, roomy).await.sent, Some(WANT_HOURS));
         // A value set by hand counts as in effect, and is held to the thirty days or given up.
         *db.hours.lock().unwrap() = 24.0;
-        assert_eq!(pass(&db, margin).await.sent, Some(WANT_HOURS));
+        assert_eq!(pass(&db, margin, margin).await.sent, Some(WANT_HOURS));
         *db.hours.lock().unwrap() = 2000.0;
-        assert_eq!(pass(&db, roomy).await.sent, Some(WANT_HOURS));
+        assert_eq!(pass(&db, roomy, roomy).await.sent, Some(WANT_HOURS));
         *db.hours.lock().unwrap() = 2000.0;
-        assert_eq!(pass(&db, low).await.sent, Some(0.0));
+        assert_eq!(pass(&db, low, low).await.sent, Some(0.0));
         assert_eq!(*db.sent.lock().unwrap(), vec![WANT_HOURS, 0.0, 0.0, WANT_HOURS, WANT_HOURS, WANT_HOURS, 0.0]);
-        // Unknown free space: what mongod keeps stays, either way, and nothing is sent.
-        for h in [0.0, WANT_HOURS] {
-            *db.hours.lock().unwrap() = h;
-            let p = pass(&db, None).await;
-            assert_eq!((p.hours, p.sent, p.rule), (Some(h), None, Some(Rule { keep: h > 0.0, why: Why::DiskUnknown })));
-        }
+    }
+
+    /// Review finding 1, against a database: each case of free space that cannot be read.
+    #[tokio::test]
+    async fn a_disk_that_cannot_be_read_gives_the_minimum_up_unless_a_recent_reading_left_room() {
+        let roomy = Some((60 * GIB, 100 * GIB));
+        let low = Some((5 * GIB, 100 * GIB));
+        let t0 = Instant::now();
+        // A recent reading that left room: kept, nothing sent, and said.
+        let db = fake(WANT_HOURS);
+        let mut r = Readings::default();
+        r.note(roomy, t0);
+        let p = pass(&db, None, r.note(None, t0 + Duration::from_secs(60))).await;
+        assert_eq!((p.hours, p.sent, p.rule), (Some(WANT_HOURS), None, Some(Rule { keep: true, why: Why::DiskUnknown })));
+        assert_eq!(status_of(&p, true, "t")["reason"], json!("disk_unknown"));
+        // A stale one: given up, and said.
+        let p = pass(&db, None, r.note(None, t0 + STANDS + Duration::from_secs(1))).await;
+        assert_eq!((p.hours, p.sent), (Some(0.0), Some(0.0)));
+        let s = status_of(&p, true, "t");
+        assert_eq!((&s["kept"], &s["reason"]), (&json!(false), &json!("disk_unknown")));
+        // None at all (a fresh start on a disk it cannot read): given up at the first pass.
+        let db = fake(WANT_HOURS);
+        let p = pass(&db, None, Readings::default().note(None, t0)).await;
+        assert_eq!((p.hours, p.sent), (Some(0.0), Some(0.0)));
+        // A recent reading under the floor: given up.
+        let db = fake(WANT_HOURS);
+        let mut r = Readings::default();
+        r.note(low, t0);
+        assert_eq!(pass(&db, None, r.note(None, t0)).await.sent, Some(0.0));
+        // Already given up: it stays so, whatever the last reading said, and nothing is sent.
+        let db = fake(0.0);
+        let mut r = Readings::default();
+        r.note(roomy, t0);
+        let p = pass(&db, None, r.note(None, t0)).await;
+        assert_eq!((p.hours, p.sent, p.rule), (Some(0.0), None, Some(Rule { keep: false, why: Why::DiskUnknown })));
+        assert!(db.sent.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn a_mongod_that_does_not_answer_or_refuses_is_said_and_nothing_else_changes() {
+        let roomy = Some((60 * GIB, 100 * GIB));
         let low = Some((5 * GIB, 100 * GIB));
-        let db = Fake { silent: true, ..fake(WANT_HOURS) };
-        let p = pass(&db, low).await;
+        let db = Fake { silent: AtomicBool::new(true), ..fake(WANT_HOURS) };
+        let p = pass(&db, low, low).await;
         assert_eq!((p.hours, p.rule, p.sent), (None, None, None));
         assert!(db.sent.lock().unwrap().is_empty());
-        let s = status_of(&p, "t");
+        // Before mongod answered this run: being checked, which is no alarm. After: an alarm.
+        let s = status_of(&p, false, "t");
+        assert_eq!((&s["kept"], &s["reason"], &s["error"]), (&Value::Null, &json!("checking"), &json!("no answer")));
+        let s = status_of(&p, true, "t");
         assert_eq!((&s["kept"], &s["reason"], &s["error"]), (&Value::Null, &json!("unreadable"), &json!("no answer")));
-        // A refused change: said, beside what mongod still keeps.
+        // A give-up refused under the floor: still kept, said with the disk's reason and the error.
         let db = Fake { refuses: true, ..fake(WANT_HOURS) };
-        let p = pass(&db, low).await;
+        let p = pass(&db, low, low).await;
         assert_eq!((p.hours, p.sent), (Some(WANT_HOURS), None));
-        let s = status_of(&p, "t");
+        let s = status_of(&p, true, "t");
         assert_eq!((&s["kept"], &s["reason"], &s["error"]), (&json!(true), &json!("disk_low"), &json!("replSetResizeOplog refused")));
+        // A raise refused with room on the disk: a reason of its own, the error only as detail.
+        let db = Fake { refuses: true, ..fake(0.0) };
+        let p = pass(&db, roomy, roomy).await;
+        assert_eq!((p.hours, p.sent), (Some(0.0), None));
+        let s = status_of(&p, true, "t");
+        assert_eq!((&s["kept"], &s["reason"], &s["error"]), (&json!(false), &json!("command_failed"), &json!("replSetResizeOplog refused")));
     }
 
     #[test]
@@ -420,14 +541,14 @@ mod tests {
     fn the_status_says_when_thirty_days_are_not_kept_and_why() {
         let low = Pass { hours: Some(0.0), rule: Some(Rule { keep: false, why: Why::DiskLow }), disk: Some((5 * GIB, 100 * GIB)), sent: Some(0.0), error: None };
         assert_eq!(
-            status_of(&low, "2026-12-06T10:00:00Z"),
+            status_of(&low, true, "2026-12-06T10:00:00Z"),
             json!({ "wantHours": 720.0, "hours": 0.0, "kept": false, "reason": "disk_low", "freeBytes": 5 * GIB, "totalBytes": 100 * GIB, "floorBytes": 10 * GIB, "resumeBytes": 20 * GIB, "error": null, "checkedAt": "2026-12-06T10:00:00Z" })
         );
         let kept = Pass { hours: Some(WANT_HOURS), rule: Some(Rule { keep: true, why: Why::Room }), disk: Some((60 * GIB, 100 * GIB)), sent: None, error: None };
-        let s = status_of(&kept, "t");
+        let s = status_of(&kept, true, "t");
         assert_eq!((&s["kept"], &s["reason"]), (&json!(true), &Value::Null));
         let unknown = Pass { hours: Some(WANT_HOURS), rule: Some(Rule { keep: true, why: Why::DiskUnknown }), disk: None, sent: None, error: None };
-        let s = status_of(&unknown, "t");
+        let s = status_of(&unknown, true, "t");
         assert_eq!((&s["kept"], &s["reason"], &s["freeBytes"], &s["floorBytes"]), (&json!(true), &json!("disk_unknown"), &Value::Null, &Value::Null));
     }
 
@@ -436,7 +557,7 @@ mod tests {
         let low = Pass { hours: Some(0.0), rule: Some(Rule { keep: false, why: Why::DiskLow }), disk: Some((5 * GIB, 100 * GIB)), sent: None, error: Some("a path".into()) };
         let before = json!({ "uptimeSecs": 5, "children": [{ "name": "mongod", "state": "running", "failures": 0 }], "api": { "ok": true } });
         let mut with = before.clone();
-        with["oplogRetention"] = status_of(&low, "t");
+        with["oplogRetention"] = status_of(&low, true, "t");
         let machine = crate::uplink::Machine { disk: Some((5 * GIB, 100 * GIB)), oplog_window_secs: Some(3 * 86_400) };
         let mut old = crate::uplink::health_frame(&before, machine, None);
         let mut new = crate::uplink::health_frame(&with, machine, None);
@@ -465,11 +586,20 @@ mod tests {
             }
             panic!("never said: {}", status());
         }
-        let first = tokio::spawn(run(fake(0.0), || Some((60 * GIB, 100 * GIB))));
-        let s = until(|s| !s.is_null()).await;
-        assert_eq!((&s["kept"], &s["hours"]), (&json!(true), &json!(WANT_HOURS)));
+        // Started before its mongod answers: being checked, never an alarm.
+        let silent = Arc::new(Fake { silent: AtomicBool::new(true), ..fake(WANT_HOURS) });
+        let early = tokio::spawn(run(silent.clone(), || Some((60 * GIB, 100 * GIB))));
+        let s = until(|s| s["error"] == json!("no answer")).await;
+        assert_eq!((&s["kept"], &s["reason"]), (&Value::Null, &json!("checking")));
+        early.abort();
+        let _ = early.await;
+        assert!(status().is_null());
+
+        let first = tokio::spawn(run(Arc::new(fake(0.0)), || Some((60 * GIB, 100 * GIB))));
+        let s = until(|s| s["kept"] == json!(true)).await;
+        assert_eq!((&s["hours"], &s["reason"]), (&json!(WANT_HOURS), &Value::Null));
         // A new round's run, before the old one is gone: the old one's end leaves the new one's status.
-        let second = tokio::spawn(run(fake(WANT_HOURS), || Some((5 * GIB, 100 * GIB))));
+        let second = tokio::spawn(run(Arc::new(fake(WANT_HOURS)), || Some((5 * GIB, 100 * GIB))));
         until(|s| s["kept"] == json!(false)).await;
         first.abort();
         let _ = first.await;
@@ -572,10 +702,11 @@ mod tests {
     }
 
     /// FR-20.15 on a real mongod 7.0 made with the old size (a cap, no minimum). The routine takes the
-    /// minimum up while mongod runs and a start carries it; entries outlive the cap while the rule
-    /// holds; under the floor (an injected disk reading) it is given up, said, and the cap enforced
-    /// again, also after a restart that brought the boot's flag back. Every value is read back from
-    /// mongod itself.
+    /// minimum up while mongod runs, and every start carries it; entries outlive the cap while the
+    /// rule holds; under the floor (an injected disk reading) it is given up, said, and the cap
+    /// enforced again, also after a restart that brought the start's minimum back; and a restart
+    /// after the thirty days were taken up again cuts nothing (review finding 2). Every value is read
+    /// back from mongod itself, through the administrator's one client the routines share.
     #[tokio::test]
     async fn the_oplog_keeps_its_entries_past_the_old_size_and_gives_them_up_under_the_floor_on_a_real_mongod() {
         let Some(binary) = real_mongod() else {
@@ -589,14 +720,14 @@ mod tests {
         let plan = plan_in(dir.path(), binary.clone(), 16);
         let bare = quick(mongod::spec(&plan).unwrap());
         let mut flagged = mongod::spec(&plan).unwrap();
-        flagged.args.extend(start_args(roomy));
+        flagged.args.extend(start_args());
         let flagged = quick(flagged);
-        let db = mongod::Retention::new(plan.clone());
+        let db = mongod::Admin::new(plan.clone());
 
-        // The old shape: the cap is enforced.
+        // The old shape, as a release from before this block starts it: the cap is enforced.
         let child = crate::child::spawn(&bare).unwrap();
         mongod::bootstrap(&plan).await.unwrap();
-        let admin = mongod::admin_client(&plan).await.unwrap();
+        let admin = db.client().await.unwrap();
         assert_eq!(db.hours().await.unwrap(), 0.0);
         let (first, _, max) = oplog(&admin).await;
         assert_eq!(max, 16 << 20);
@@ -604,7 +735,7 @@ mod tests {
         assert!(moves(&admin, first, Duration::from_secs(30)).await, "the old shape cuts at its cap");
 
         // The routine takes the minimum up while mongod runs: entries outlive the cap.
-        let p = pass(&db, roomy).await;
+        let p = pass(&db, roomy, roomy).await;
         assert_eq!((p.sent, p.error.as_deref()), (Some(WANT_HOURS), None));
         assert_eq!(db.hours().await.unwrap(), WANT_HOURS);
         let (first, _, _) = oplog(&admin).await;
@@ -614,13 +745,11 @@ mod tests {
         assert!(size > max, "kept past the old size: {size} of {max}");
 
         // mongod forgets it at a restart; the start's flag brings it from the first second.
-        drop(admin);
         assert!(child.stop(&bare.stop, Duration::from_secs(20)).await.is_some());
         let child = crate::child::spawn(&flagged).unwrap();
         mongod::bootstrap(&plan).await.unwrap();
-        let admin = mongod::admin_client(&plan).await.unwrap();
         assert_eq!(db.hours().await.unwrap(), WANT_HOURS, "set at start, before any pass");
-        assert_eq!(pass(&db, roomy).await.sent, None, "held: nothing to send");
+        assert_eq!(pass(&db, roomy, roomy).await.sent, None, "held: nothing to send");
         assert_eq!(oplog(&admin).await.0, first, "the restart cut nothing");
         write(&admin, 2 * max).await;
         assert!(!moves(&admin, first, Duration::from_secs(5)).await);
@@ -628,45 +757,52 @@ mod tests {
         assert!(size > 3 * max, "kept past the old size across the restart: {size} of {max}");
 
         // Under the floor: given up, said, and the oplog cut back to its size as it is written.
-        let p = pass(&db, low).await;
+        let p = pass(&db, low, low).await;
         assert_eq!(p.sent, Some(0.0));
         assert_eq!(db.hours().await.unwrap(), 0.0);
-        let s = status_of(&p, "t");
+        let s = status_of(&p, true, "t");
         assert_eq!((&s["kept"], &s["reason"]), (&json!(false), &json!("disk_low")));
         write(&admin, max / 2).await;
         assert!(moves(&admin, first, Duration::from_secs(30)).await, "the cap is enforced again");
         let (_, size, _) = oplog(&admin).await;
         assert!(size <= max, "cut back to its size: {size} of {max}");
 
-        // The restart trap: mongod restarts after a crash from the boot's spec, flag and all, while
-        // the rule says given up. The next pass reads it back from mongod and puts it back to 0.
-        drop(admin);
+        // The restart trap: mongod restarts from the boot's spec, minimum and all, while the rule says
+        // given up (a start under the floor is the same). The next pass reads it back and gives it up.
         assert!(child.stop(&flagged.stop, Duration::from_secs(20)).await.is_some());
         let child = crate::child::spawn(&flagged).unwrap();
         mongod::bootstrap(&plan).await.unwrap();
-        assert_eq!(db.hours().await.unwrap(), WANT_HOURS, "the boot's flag came back");
-        assert_eq!(pass(&db, low).await.sent, Some(0.0));
+        assert_eq!(db.hours().await.unwrap(), WANT_HOURS, "the start's minimum came back");
+        assert_eq!(pass(&db, low, low).await.sent, Some(0.0));
         assert_eq!(db.hours().await.unwrap(), 0.0);
-
-        // A start under the floor carries no minimum; the routine takes it up again only past the margin.
-        assert!(start_args(low).is_empty());
-        assert!(child.stop(&flagged.stop, Duration::from_secs(20)).await.is_some());
-        let child = crate::child::spawn(&bare).unwrap();
-        mongod::bootstrap(&plan).await.unwrap();
-        assert_eq!(db.hours().await.unwrap(), 0.0);
-        assert_eq!(pass(&db, margin).await.sent, None, "inside the margin: stays given up");
-        assert_eq!(pass(&db, roomy).await.sent, Some(WANT_HOURS));
+        // Given up, it stays so inside the margin, and is taken up past it.
+        assert_eq!(pass(&db, margin, margin).await.sent, None, "inside the margin: stays given up");
+        assert_eq!(pass(&db, roomy, roomy).await.sent, Some(WANT_HOURS));
         assert_eq!(db.hours().await.unwrap(), WANT_HOURS);
-        assert!(child.stop(&bare.stop, Duration::from_secs(20)).await.is_some());
+
+        // Review finding 2: taken up again, the history grows past the cap; then mongod restarts (a
+        // crash, `restart mongod`) from the boot's spec and is written to before any pass. Nothing
+        // is cut: the spec carries the minimum, whatever the disk said at boot.
+        let (first, _, _) = oplog(&admin).await;
+        write(&admin, 2 * max).await;
+        assert!(!moves(&admin, first, Duration::from_secs(5)).await);
+        assert!(child.stop(&flagged.stop, Duration::from_secs(20)).await.is_some());
+        let child = crate::child::spawn(&flagged).unwrap();
+        mongod::bootstrap(&plan).await.unwrap();
+        write(&admin, max).await;
+        assert!(!moves(&admin, first, Duration::from_secs(5)).await, "a restart after a retake cut the history before the first pass");
+        let (_, size, _) = oplog(&admin).await;
+        assert!(size > 2 * max, "kept past the old size across the restart: {size} of {max}");
+        assert!(child.stop(&flagged.stop, Duration::from_secs(20)).await.is_some());
 
         // A new install keeps them from its very first start.
         let dir = tempfile::tempdir().unwrap();
         let fresh = plan_in(dir.path(), binary, 16);
         let mut spec = mongod::spec(&fresh).unwrap();
-        spec.args.extend(start_args(roomy));
+        spec.args.extend(start_args());
         let child = crate::child::spawn(&spec).unwrap();
         mongod::bootstrap(&fresh).await.unwrap();
-        assert_eq!(mongod::Retention::new(fresh.clone()).hours().await.unwrap(), WANT_HOURS);
+        assert_eq!(mongod::Admin::new(fresh.clone()).hours().await.unwrap(), WANT_HOURS);
         assert!(child.stop(&spec.stop, Duration::from_secs(20)).await.is_some());
     }
 }
