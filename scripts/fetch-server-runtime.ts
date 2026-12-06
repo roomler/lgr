@@ -26,7 +26,8 @@ export type Target = (typeof TARGETS)[number]
 interface Pinned { url: string; sha256: string; path: string; licences?: string[] }
 interface RuntimeLock {
   bun: { version: string; targets: Record<Target, Pinned> }
-  mongod: { version: string; licence: string; targets: Record<Target, Pinned> }
+  /** `opens`: the compatibility versions this mongod opens, oldest first (FR-20 P1-2, `packages/server/src/fcv.rs`). */
+  mongod: { version: string; opens: string[]; licence: string; targets: Record<Target, Pinned> }
 }
 
 export function readRuntimeLock(): RuntimeLock {

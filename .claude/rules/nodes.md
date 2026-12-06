@@ -314,7 +314,48 @@ authentication, and PAC off Windows.
   `egress`; never a secret), and `api`, the API's own `/status`: schedulers, `fiscalInFlight`,
   `posOpen`.
 
-- CI: clippy + `cargo test` on Linux, and the real-`mongod` bootstrap test runs wherever
+- **The database's compatibility version** (plan step P1-2, `fcv.rs`; `docs/architecture/nodes.md`
+  has both decision tables). mongod's featureCompatibilityVersion is the one step of an update a
+  rollback cannot take back: raised, the version to go back to has a database that refuses its data.
+  - ⚠ `setFeatureCompatibilityVersion` is sent from ONE place (`mongod::Admin::raise`), which
+    `fcv::pass` alone calls: never from a migration, the API or a script.
+  - ⚠ It is raised only when the state reads `current == last_known_good ==` this version with
+    nothing being watched AND this start has run cleanly for 5 minutes (a first install is written
+    as known good at once), to the release of the binaries that run. ANY attempt in flight withholds
+    it, the next version's too; so does a state that cannot be read, and an install nothing watches
+    (an image, a home that is not versioned) is never raised by itself.
+  - ⚠ Nothing is remembered between passes: that is what makes a raise safe to repeat and heals a
+    crash between `last_known_good` and the raise. `state/compatibility.json` is for the status
+    page's "since when", and no decision may read it.
+  - ⚠ A bundle is judged in all three apply paths of `helper.rs`, BEFORE the backup and before the
+    state is saved: another release of mongod must open what the data says now AND the release that
+    runs. The data's version comes from the running supervisor's status (`database.compatibility`);
+    not known means refused, never guessed. A new way to apply a version has to ask `fcv::refusal`.
+    A server that says it supervises no database (`database.state` is `external`, the operator's
+    own `MONGODB_URI`) is not judged: it never starts the bundle's mongod. Only a running server
+    says so: stopped, it is refused another release like any stopped server.
+  - ⚠ A refused plan is followed by nothing (`helper::package_steps`): no state saved, no pointer
+    written, nothing stopped, restarted or started, with `--start` too. `update install-bundle`
+    still exits 0, on purpose: the package IS installed, and a failing maintainer script leaves dpkg
+    half-configured or rolls a whole MSI back. `update apply` and the automatic update end in an
+    error. A package's and `update apply`'s refusal is recorded (`LastAttempt.refused`), and the
+    status says it as `updateRefused`, with or without an offer. The automatic update's is its
+    offer's failure, never a refusal on record: the line would go on being said after the offer.
+  - ⚠ The automatic update judges under the update lock, on the state it then acts on, before the
+    gate is asked again and before the backup. Judged on a state read earlier, a package confirmed
+    in between would cost an attempt that goes back and a version marked failed for good.
+  - ⚠ The way back is never judged: the switch back, `reconcile` and `undo` ask nothing of the
+    database. A refusal must never stand between a server and the version it goes back to.
+  - ⚠ A test of the helper never reaches the real `pointer::*`: on a Windows runner that is the real
+    service manager, with administrator rights. What follows a plan goes through `helper::World`
+    (`Live` is the real one), and a test hands it `Recorded`, a double that records.
+  - ⚠ A bump of `runtime.lock.json`'s mongod to another release fails the tripwire in `mongod.rs`,
+    which lists what it has to bring. `opens` in the lock travels in every `HOME.json` as
+    `mongodOpens`, and is what an OLDER helper admits or refuses the bundle by.
+
+- CI: clippy + `cargo test` on Linux (`ci.yml`), and `cargo test` on Windows in the release
+  workflow's `windows-test` job, against the `mongod.exe` the lock pins (`sign` needs it). The
+  real-`mongod` tests run wherever
   `LGR_SERVER_TEST_MONGOD` names a binary (mongodb-memory-server's cache has one). ⚠ Since the
   driver (rustls → `ring`) needs a C compiler for its target, clippy with `--target` from Windows no
   longer works: Linux is checked by CI natively. Installing the service for real is a vmtest cell
@@ -578,6 +619,16 @@ Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
 
 - ⚠ The .deb's postinst never starts, stops or enables anything. `packaging/linux/lgr-server.service`
   must equal `service::systemd_unit` (a Rust test holds it).
+
+- ⚠ A test that only prints a Cyrillic page passes without the font dependencies: fontconfig brings
+  DejaVu Sans by itself, first in its own list of alternative fonts. The .deb DEPENDS on
+  `fonts-dejavu-core` and `fonts-liberation` (never recommends them: `packaging/nfpm.yaml`). The
+  release job's clean containers install it with `--no-install-recommends`, and each check there
+  holds one thing. The package's control data, read with `dpkg-deb -f` BEFORE the install, holds
+  both names: Depends names each as a package of its own, and Recommends is empty. The `dpkg -s`
+  loop after the install holds Liberation only: it cannot fail for DejaVu there, so it never stands
+  in for the control-data read. The page read-back holds that a Cyrillic page prints with its text
+  and one of the two faces embedded.
 
 ## The mirror: capture, pages, the apply (2026-10-25, FR-20.61–20.67, plan steps P3-1, P3-2a, P3-2b)
 

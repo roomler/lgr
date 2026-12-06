@@ -27,12 +27,35 @@
                 <dt>{{ $t('serverStatus.processes') }}</dt>
                 <dd><v-chip v-for="c in s.supervisor?.children ?? []" :key="c.name" size="x-small" :color="c.state === 'running' ? 'success' : 'error'" variant="tonal" class="mr-1">{{ c.name }}: {{ c.state }}</v-chip></dd>
                 <dt>{{ $t('serverStatus.disk') }}</dt><dd>{{ diskText }}</dd>
-                <dt>{{ $t('serverStatus.oplog') }}</dt><dd>{{ s.supervisor?.oplogWindowSecs != null ? duration(s.supervisor.oplogWindowSecs) : $t('serverStatus.oplogNotFull') }}</dd>
+                <!-- FR-20 P1-2: mongod's version beside what its data is compatible with, and from the second day of a lag, why.
+                     On the operator's own database the row says so. No row while the supervisor says nothing of it
+                     (it was not read yet, or the supervisor is older than the routine).
+                     ⚠ What the supervisor says in its own words is English: it stands in an element of its own
+                     (`lang="en"`), never inside a translated sentence. -->
+                <template v-if="databaseText">
+                  <dt>{{ $t('serverStatus.database') }}</dt><dd data-test="server-database">{{ databaseText }}</dd>
+                </template>
+                <template v-if="databaseBehind">
+                  <dt></dt>
+                  <dd class="text-warning" data-test="server-database-behind">
+                    {{ databaseBehind.text }}
+                    <div v-if="databaseBehind.said" class="text-caption text-medium-emphasis" lang="en" data-test="server-database-said">{{ databaseBehind.said }}</div>
+                  </dd>
+                </template>
+                <dt>{{ $t('serverStatus.oplog') }}</dt><dd data-test="server-oplog">{{ s.supervisor?.oplogWindowSecs != null ? duration(s.supervisor.oplogWindowSecs) : $t('serverStatus.oplogNotFull') }}</dd>
                 <!-- FR-20.15: whether the history keeps its thirty days, and why not (none from a supervisor before it). -->
                 <template v-if="s.supervisor?.oplogRetention">
                   <dt>{{ $t('serverStatus.oplogRetention') }}</dt><dd :class="s.supervisor.oplogRetention.kept === true ? undefined : 'text-error'" data-test="server-oplog-retention">{{ retentionText }}</dd>
                 </template>
                 <dt>{{ $t('serverStatus.update') }}</dt><dd :class="updateAlarmed(s.supervisor?.update) || s.supervisor?.update?.suptoWaiting ? 'text-error' : undefined">{{ updateText }}</dd>
+                <!-- FR-20 P1-2: a version the server refused to switch to, with or without an offer from lgrai.app. -->
+                <template v-if="refused">
+                  <dt></dt>
+                  <dd class="text-warning" data-test="server-update-refused">
+                    {{ $t('serverStatus.updateRefused', { version: refused.version, when: refused.at ? when(refused.at) : '—', running: s.supervisor?.version ?? '—' }) }}
+                    <div v-if="refused.reason" class="text-caption text-medium-emphasis" lang="en" data-test="server-update-refused-reason">{{ refused.reason }}</div>
+                  </dd>
+                </template>
                 <!-- #356/#380: another machine at this server's LAN address; #373: the night restart open tills keep out. -->
                 <template v-if="s.supervisor?.addressCheck">
                   <dt>{{ $t('serverStatus.address') }}</dt><dd :class="s.supervisor.addressCheck.conflict?.current ? 'text-error' : undefined" data-test="server-address">{{ addressText }}</dd>
@@ -260,6 +283,41 @@ const diskText = computed(() => {
   const d = s.value?.supervisor?.disk
   if (!d || d.freeBytes == null) return '—'
   return d.totalBytes ? t('serverStatus.diskText', { free: gb(d.freeBytes), total: gb(d.totalBytes), pct: Math.round((d.freeBytes / d.totalBytes) * 100) }) : `${gb(d.freeBytes)} GB`
+})
+// FR-20 P1-2: the database's version beside what its data is compatible with (the supervisor's routine).
+const databaseText = computed(() => {
+  const d = s.value?.supervisor?.database
+  // The operator's own database: the supervisor runs none, and reads nothing of it.
+  if (d?.state === 'external') return t('serverStatus.databaseExternal')
+  if (!d?.version) return ''
+  return d.compatibility ? t('serverStatus.databaseVersions', { version: d.version, compatibility: d.compatibility }) : d.version
+})
+/**
+ * From the second day a lag lasts: that the data is still compatible with the release before, and
+ * why. `said` is the supervisor's own sentence, which is English: why it waits, or what the raise
+ * answered. A waiting version has several reasons (an update being watched, an update state that
+ * cannot be read, a start that has not run for five minutes), and the supervisor names them in free
+ * text, so the translated sentence says only that the version is not raised yet.
+ */
+const databaseBehind = computed(() => {
+  const d = s.value?.supervisor?.database
+  if (!d?.behindSince || !['waiting', 'manual', 'failing'].includes(d.state)) return null
+  if (Date.now() - new Date(d.behindSince).getTime() < 24 * 3600 * 1000) return null
+  const why = t(d.state === 'failing' ? 'serverStatus.databaseBehindFailing' : d.state === 'manual' ? 'serverStatus.databaseBehindManual' : 'serverStatus.databaseBehindWaiting')
+  const said: string | null = d.state === 'failing' ? d.error : d.state === 'waiting' ? d.reason : null
+  return { text: t('serverStatus.databaseBehind', { compatibility: d.compatibility, binaries: d.binaries, since: when(d.behindSince), why }), said: said || null }
+})
+/**
+ * A version the server refused to switch to (its database would not open this server's data), as
+ * the supervisor recorded it. Left to the update line when that says the same of the same version:
+ * an update lgrai.app offers reads `failing` there, with the same reason.
+ */
+const refused = computed(() => {
+  const sup = s.value?.supervisor
+  const r = sup?.updateRefused
+  if (!r?.version) return null
+  if (sup.update?.state === 'failing' && sup.update?.available === r.version) return null
+  return r as { version: string; at: string | null; reason: string | null }
 })
 const updateText = computed(() => {
   const u = s.value?.supervisor?.update

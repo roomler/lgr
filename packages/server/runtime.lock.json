@@ -10,6 +10,7 @@
   },
   "mongod": {
     "version": "7.0.30",
+    "opens": ["6.0", "7.0"],
     "licence": "SSPL-1.0 (MongoDB Community Server). Unmodified; the corresponding source is the r7.0.30 tag of https://github.com/mongodb/mongo",
     "targets": {
       "windows-x64": { "url": "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-7.0.30.zip", "sha256": "656050b5cc1739ebe7ed2ef5a60b5c983fb3d8791f1a4bcc4bb4686a5c007822", "path": "mongodb-win32-x86_64-windows-7.0.30/bin/mongod.exe", "licences": ["mongodb-win32-x86_64-windows-7.0.30/LICENSE-Community.txt", "mongodb-win32-x86_64-windows-7.0.30/MPL-2", "mongodb-win32-x86_64-windows-7.0.30/THIRD-PARTY-NOTICES"] },

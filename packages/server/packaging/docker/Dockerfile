@@ -40,7 +40,8 @@ RUN groupadd --system --gid "${LGR_GID}" lgr \
 # - The installer's copy of the bundle goes: its version is unpacked into versions/<v>/, and an image
 #   never installs another one.
 # - tini: PID 1. tzdata: TZ names the shop's zone. ca-certificates: the supervisor trusts lgrai.app
-#   through the OS's roots. The fonts are the package's Recommends (Cyrillic in printed documents).
+#   through the OS's roots. The fonts are the package's Depends (Cyrillic in printed documents):
+#   naming them here as well changes nothing.
 # - The PDF browser must start: its libraries are the ones apt chose here, and a stand-in that every
 #   library check passes once left an image whose Chrome could not load (#896, nfpm.yaml).
 RUN --mount=type=bind,source=lgr-server.deb,target=/tmp/lgr-server.deb \

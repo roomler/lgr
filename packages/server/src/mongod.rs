@@ -295,6 +295,52 @@ impl OplogWindow {
     }
 }
 
+/// FR-20 P1-2: the two admin commands of the featureCompatibilityVersion routine (`fcv.rs`), asked
+/// as the administrator. Only ever reads the secrets (`secrets` writes them when they are missing);
+/// the client is made once and kept.
+pub struct Admin {
+    plan: Plan,
+    client: tokio::sync::OnceCell<mongodb::Client>,
+}
+
+impl Admin {
+    pub fn new(plan: Plan) -> Self {
+        Self { plan, client: tokio::sync::OnceCell::new() }
+    }
+
+    async fn admin(&self) -> Result<mongodb::Database> {
+        let c = self
+            .client
+            .get_or_try_init(|| async {
+                let env = parse_env(&std::fs::read_to_string(&self.plan.secrets)?);
+                let admin = env.get("MONGO_ADMIN_PASSWORD").ok_or_else(|| anyhow!("no administrator password yet"))?;
+                client(&self.plan, Some((ADMIN_USER, admin))).await
+            })
+            .await?;
+        Ok(c.database("admin"))
+    }
+}
+
+impl crate::fcv::Database for Admin {
+    async fn read(&self) -> Result<crate::fcv::Said> {
+        let admin = self.admin().await?;
+        let build = admin.run_command(doc! { "buildInfo": 1 }).await?;
+        let parameter = admin.run_command(doc! { "getParameter": 1, "featureCompatibilityVersion": 1 }).await?;
+        Ok(crate::fcv::Said {
+            version: build.get_str("version")?.to_string(),
+            compatibility: parameter.get_document("featureCompatibilityVersion")?.get_str("version")?.to_string(),
+        })
+    }
+
+    /// ⚠ The only place in LGR that sends `setFeatureCompatibilityVersion`, and `fcv::pass` is its
+    /// only caller outside the tests. `confirm`: mongod asks for it from 7.0 on, because the raise is
+    /// not taken back by an older binary.
+    async fn raise(&self, to: crate::fcv::Series) -> Result<()> {
+        self.admin().await?.run_command(doc! { "setFeatureCompatibilityVersion": to.to_string(), "confirm": true }).await?;
+        Ok(())
+    }
+}
+
 /// #592: mongod starts its log over (`logRotate`, as the administrator): it renames `mongod.log` to
 /// `mongod.log.<time>` and opens a new one, and `logs::prune_mongod` deletes the oldest. Only ever
 /// reads the secrets: `secrets` writes them when they are missing.
@@ -524,27 +570,47 @@ mod tests {
         assert!(wait_for_free_port(port, Duration::from_secs(2)).await);
     }
 
-    /// ⚠ A tripwire, not a feature: plan step P1-2's FCV routine is not built, and it must be
-    /// before a package carries another major of mongod.
+    /// ⚠ A tripwire. The featureCompatibilityVersion routine (`fcv.rs`, plan step P1-2) was written
+    /// for and proven on ONE release of mongod, the one every package has carried so far. Moving to
+    /// another release is not part of it: a pull request that pins one fails here, and this is what it
+    /// has to bring with it.
+    /// - `opens` in the lock: the compatibility versions the new mongod opens. The list travels in
+    ///   every bundle's `HOME.json` (`mongodOpens`), and it is what the helper of an OLDER version
+    ///   admits or refuses the bundle by.
+    /// - [`crate::fcv::WRITTEN_FOR`], with the real-mongod test below run on both releases: the new
+    ///   binaries on the old data while watched (nothing written), gone back from (the old binaries
+    ///   open the data again), and confirmed (raised).
+    /// - What the routine leaves to a person today, decided: an install nothing watches (an image) is
+    ///   never raised by itself and has no command to raise it; a package installed while the server
+    ///   is stopped cannot ask what the data is compatible with, and stays refused until it can.
+    /// - The way such a version reaches a Windows master. The installer there stops the service
+    ///   before its action runs, so a package's install cannot ask the server what its data is
+    ///   compatible with, and no package updates a master to a bundle with another release of the
+    ///   database. It is switched to only by the automatic update or `update apply`, with the
+    ///   server running.
+    /// - A first install over data that exists, which is not judged. Removing the package deletes
+    ///   the versions and the update state and keeps the data. A package two releases of the
+    ///   database ahead then plans a first install, and nothing asks whether its database opens
+    ///   that data. An update state that names no version, or a current home that is not whole,
+    ///   plans a first install the same way.
+    /// - The offer naming what the bundle carries, so that a version the helper would refuse is
+    ///   refused before its download and not after each one.
     ///
-    /// A new major opens the data of the one before it and keeps its featureCompatibilityVersion
-    /// there until told. While the FCV stays, the update helper can still go back to the version
-    /// before, whose mongod opens the same data.
-    /// - **Raised during an attempt,** a rollback starts the OLD mongod on data it refuses, and the
-    ///   master is down with nothing left to go back to.
-    /// - **Never raised,** the major after next refuses the data at its first start.
-    ///
-    /// So: never raise it while an update is watched, raise it once the version is confirmed
-    /// (`last_known_good`), and refuse a bundle whose mongod is more than one major ahead of the
-    /// data's FCV.
+    /// Why any of it: a new release opens the data of the one before and keeps its compatibility
+    /// version until told. Raised during an attempt, a rollback starts the OLD mongod on data it
+    /// refuses, and the master is down with nothing to go back to. Never raised, the release after
+    /// next refuses the data at its first start.
     #[test]
-    fn the_packaged_mongod_is_the_major_the_server_was_written_for() {
+    fn the_packaged_mongod_is_the_release_the_routine_was_proven_on() {
+        use crate::fcv::{Series, WRITTEN_FOR};
         let lock: serde_json::Value = serde_json::from_str(include_str!("../runtime.lock.json")).unwrap();
         let version = lock["mongod"]["version"].as_str().unwrap();
-        assert!(
-            version.starts_with("7.0."),
-            "runtime.lock.json pins mongod {version}: build the featureCompatibilityVersion routine first (see this test)"
-        );
+        let series = Series::of_version(version).expect("a version");
+        assert_eq!(series, WRITTEN_FOR, "runtime.lock.json pins mongod {version}: the featureCompatibilityVersion routine is proven on {WRITTEN_FOR} only (this test says what another release has to bring)");
+        // What it opens is said by the lock, oldest first, and its own release is the newest of them.
+        let opens: Vec<Series> = lock["mongod"]["opens"].as_array().expect("runtime.lock.json: mongod.opens").iter().map(|o| Series::parse(o.as_str().unwrap_or_default()).expect("a compatibility version")).collect();
+        assert_eq!(opens.last(), Some(&series), "the newest compatibility version a mongod opens is its own");
+        assert!(opens.windows(2).all(|w| w[0] < w[1]), "oldest first, each once: {opens:?}");
     }
 
     #[test]
@@ -786,6 +852,77 @@ mod tests {
         }
         drop(app);
         drop(admin);
+        child.stop(&spec.stop, Duration::from_secs(10)).await;
+    }
+
+    /// FR-20 P1-2 against a real mongod: the version is read; where there is nothing to raise the
+    /// routine asks for nothing, and the command itself changes nothing when it is repeated; a bundle
+    /// two releases ahead of what this database says is refused; and data one release behind its
+    /// binaries is left alone while an update could still go back, and raised once it is confirmed.
+    #[tokio::test]
+    async fn the_compatibility_version_against_a_real_mongod() {
+        use crate::fcv::{self, Carried, Database as _, Outcome, Series, Standing, Verdict};
+        let Some(binary) = std::env::var_os("LGR_SERVER_TEST_MONGOD").filter(|v| !v.is_empty()).map(PathBuf::from) else {
+            eprintln!("LGR_SERVER_TEST_MONGOD not set: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let plan = Plan {
+            binary,
+            port,
+            dbpath: dir.path().join("db"),
+            keyfile: dir.path().join("keys").join("mongo.keyfile"),
+            secrets: dir.path().join("keys").join("mongo.env"),
+            log: dir.path().join("logs").join("mongod.log"),
+            cache_gb: 0.25,
+            oplog_mb: 64,
+        };
+        let spec = spec(&plan).unwrap();
+        let child = crate::child::spawn(&spec).unwrap();
+        bootstrap(&plan).await.unwrap();
+        let db = Admin::new(plan.clone());
+
+        // Read. A new install's data is at its binaries' release: there is nothing to raise.
+        let said = db.read().await.unwrap();
+        let binaries = Series::of_version(&said.version).expect("mongod's own version");
+        assert_eq!(Series::parse(&said.compatibility), Some(binaries), "{said:?}");
+        assert_eq!(fcv::pass(&db, || std::future::ready(Standing::Confirmed)).await.outcome, Outcome::Current);
+        // The command itself, sent for the version the data already has: yes, and nothing changes.
+        db.raise(binaries).await.unwrap();
+        db.raise(binaries).await.unwrap();
+        assert_eq!(db.read().await.unwrap(), said);
+
+        // The refusal, judged by what this database says of its data.
+        let data = || fcv::Data::said(&said.compatibility);
+        let ahead = |by: u32| Carried { version: format!("{}.0.1", binaries.0 + by), series: Series(binaries.0 + by, 0), opens: vec![Series(binaries.0 + by - 1, 0), Series(binaries.0 + by, 0)] };
+        assert_eq!(fcv::judge(Some(binaries), &ahead(1), &data), Verdict::Opens);
+        assert!(matches!(fcv::judge(Some(binaries), &ahead(2), &data), Verdict::Refused(why) if why.contains("more than one release ahead")));
+
+        // Data one release behind its binaries, which is what an update to the next mongod starts on.
+        // Made here by lowering the version under the binaries the test has.
+        if binaries == Series(7, 0) {
+            let admin = client(&plan, Some((ADMIN_USER, &secrets(&plan).unwrap().admin))).await.unwrap();
+            admin.database("admin").run_command(doc! { "setFeatureCompatibilityVersion": "6.0", "confirm": true }).await.unwrap();
+            drop(admin);
+            assert_eq!(db.read().await.unwrap().compatibility, "6.0");
+            // While an update could still go back, and where nothing watches one: never written.
+            assert!(matches!(fcv::pass(&db, || std::future::ready(Standing::Unconfirmed("the update to 9.9.9 is still being watched".into()))).await.outcome, Outcome::Waiting(_)));
+            assert_eq!(fcv::pass(&db, || std::future::ready(Standing::Unwatched)).await.outcome, Outcome::Manual);
+            assert_eq!(db.read().await.unwrap().compatibility, "6.0");
+            // Confirmed: raised, with `confirm`, to the binaries' release. And only once.
+            let raised = fcv::pass(&db, || std::future::ready(Standing::Confirmed)).await;
+            assert_eq!(raised.outcome, Outcome::Raised { from: Series(6, 0) });
+            assert_eq!(raised.said.unwrap().compatibility, "7.0");
+            assert_eq!(db.read().await.unwrap().compatibility, "7.0");
+            assert_eq!(fcv::pass(&db, || std::future::ready(Standing::Confirmed)).await.outcome, Outcome::Current);
+        } else {
+            eprintln!("mongod {}: the raise from the release before is proven on 7.0 only", said.version);
+        }
+        drop(db);
         child.stop(&spec.stop, Duration::from_secs(10)).await;
     }
 }

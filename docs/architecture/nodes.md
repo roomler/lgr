@@ -547,6 +547,137 @@ Updates that come by themselves (plan step P1-8c, `updates.rs`, `helper.rs`, `si
   same, unless `--no-backup` (a server that is not running); `lgr-server backup now` is the same
   backup, by hand.
 
+### The database's compatibility version (plan step P1-2)
+
+`mongod` keeps in the data the release that data is compatible with (its
+featureCompatibilityVersion, "7.0"). The binaries of the next release open data of the one before
+and run it as it is. Once the version is raised, nothing older opens the data again. So the raise is
+the one step of an update that a rollback cannot take back. `packages/server/src/fcv.rs` is the only
+code that decides it, and `mongod.rs` holds the one place that sends the command.
+
+**The raise** is the supervisor's. Once a minute it reads what the database says and, only when the
+data is behind, what the update state says at that moment:
+
+| The data | The version that runs | What happens |
+|---|---|---|
+| at its binaries' release | any | nothing is asked of the database |
+| behind | an update is being watched: this version's, or the next one's, already marked | nothing is written |
+| behind | gone back from, not named by the state as running and known good, or the state cannot be read | nothing is written |
+| behind | confirmed by the state (it runs, it is `last_known_good`, nothing is watched), and this start has not yet run cleanly for 5 minutes | nothing is written |
+| behind | confirmed, and this start has run cleanly for 5 minutes | raised to the binaries' release, with `confirm` |
+| behind | an install nothing watches: an image, or a home that is not versioned | never raised by itself |
+| not read: the command failed, or did not answer in 10 s | any | nothing is decided and nothing written; the status says why |
+
+- ⚠ Nothing is remembered between two passes. A crash between the helper's `last_known_good` and
+  the raise is healed by the next pass, at the latest at the next start. A raise that failed, or did
+  not answer within two minutes, is said in the status and asked again a minute later, once. A raise
+  asked for a version the data already has changes nothing.
+- The version is only ever raised to the release of the binaries that run, and only while that
+  version is the one every later update would go back to. Older data put under the same binaries (a
+  restored disk) reads as behind, and is raised by the same rule.
+- The update state is read and never written: only the helper writes it, as root or SYSTEM.
+- The 5 clean minutes are the helper's own measure, asked again of the start that would raise: the
+  supervisor up that long and the API serving that long. A version the helper watched from its
+  first start has them already. Two kinds of version are named by the state as known good before
+  they have run, and for them these minutes are what stands between their first start and a raise:
+  - A first install is written as known good at once, so one put over older data (a reinstall, an
+    update state that was lost) has only these before its data is raised.
+  - A package upgraded on Linux marks the attempt and moves `current` without a restart. The
+    process that still runs is the old version's. The helper's watch asks how long the supervisor
+    has been up and the API serving, never which version answers, so it can confirm the attempt
+    from that process, and the new version then starts unwatched and already known good. The
+    confirmation itself is tracked in #1062.
+- The first update that carries the routine is applied and watched by a helper that does not have
+  it. The new supervisor starts as the version under watch, so it reads the database and writes
+  nothing, and once it is confirmed there is nothing to raise: both versions carry the same mongod.
+- The operator's own database (`MONGODB_URI`) is not the supervisor's: nothing is read or raised,
+  and the status says so (`database.state` is `external`).
+
+**The refusal** is the helper's, before a version is switched to, in each of the three ways one is
+applied (the automatic update, a package, `update apply`):
+
+| The bundle's `mongod` | The data's version | What happens |
+|---|---|---|
+| the release that runs | not asked | switched to, as before the routine |
+| another release, which opens the data's version and the release that runs | read from the running server | switched to |
+| more than one release ahead of the data | read | refused |
+| older than the data, or than the release that runs | read | refused |
+| another release | the server does not say: it is stopped, or older than the routine | refused |
+| another release | the server says it supervises no database: the operator's own | switched to: the bundle's `mongod` is never started there |
+
+- A bundle says what it carries in its own `HOME.json`, inside the signed bytes: `mongod`, and
+  `mongodOpens`, the compatibility versions that mongod opens (`runtime.lock.json`). So the helper
+  of an older version judges a newer bundle without knowing how MongoDB numbers its releases.
+- The bundle must open the release that runs too, not only what the data says now: the version that
+  runs may raise the data to its own release until the moment it is stopped.
+- ⚠ A refusal changes nothing. It is judged before a backup is asked for. The state is not saved, no
+  pointer is written, and the server is neither stopped, restarted nor started. The bundle's version
+  stays on disk, installed and not switched to.
+  - The automatic update judges under the update lock, on the state it then acts on. Its order: the
+    lock, the state, the plan, the judgement, the gate once more, the backup, and only then the
+    state saved and the switch. The lock is held through the gate and the backup, as `update apply`
+    holds it, so a package installed at that moment waits for it. A refusal is its error.
+  - `update apply` exits non-zero with the reason.
+  - A package (`update install-bundle`, which the MSI's action and the .deb's postinst run) prints
+    the reason and does nothing more, with `--start` too, as after a refused downgrade.
+    ⚠ It exits 0 on purpose: the package IS installed. A maintainer script that fails leaves dpkg
+    half-configured, and a failing action rolls a whole MSI back, for a version that is merely not
+    switched to.
+  - Where the reason stands afterwards depends on who asked. A package's install and `update apply`
+    record a refusal, and the status says it as `updateRefused` whether or not lgrai.app offers
+    that version: a server with no link shows why it stayed too. The automatic update's refusal is
+    its offer's failure and never a refusal on record: the update line says it (`failing`, with the
+    reason) for as long as that version is offered, and nothing goes on saying it once the offer is
+    gone.
+- The way back is never judged. The switch back after a watch that failed, the helper's reconcile at
+  its start and a package's undo ask nothing of the database: a refusal cannot stand between a
+  server and the version it goes back to.
+- What the supervisor answers only decides WHETHER a verified bundle is switched to. A wrong answer
+  costs an attempt that goes back, or an update that waits.
+
+**The status** carries it as `database`: in `state/status.json`, in the health frame of the uplink
+(without the reason and the error) and on the server's status page. `version` is mongod's,
+`compatibility` the data's, `binaries` the release it would be raised to, `state` one of `current`,
+`waiting`, `manual`, `failing` and `unknown`, with `reason`, `error` and `behindSince`. On the
+operator's own database `state` is `external` and every other field is null. The page shows the
+database's version beside the compatibility version, and from the second day of a lag a line that
+says why. `state/compatibility.json` keeps since when the data lags, across restarts; no decision
+reads it. lgrai.app keeps nothing of `database` yet, and raises no alarm.
+
+Beside it, `state/status.json` carries `updateRefused`: null, or the version, the time and the
+reason of the last attempt when that was a refusal of a version newer than the one that runs. The
+page shows it with its updates, the supervisor's own sentence set apart from the translated one.
+It is in the status file only: `lgr-server status` and the health frame do not carry it.
+
+**Not built.** Every package carries mongod 7.0, and the routine is proven on that release only. A
+pull request that pins another fails the tripwire test in `mongod.rs` until it brings the rest:
+- the real-`mongod` test on both releases: the new binaries on the old data while watched, gone
+  back from, and confirmed;
+- a way to raise an install nothing watches (an image has none: its way back is the previous tag);
+- a package installed while the server is stopped cannot ask what the data is compatible with, and
+  is refused until the server runs. On Windows that is every package: Windows Installer stops the
+  service before the package's own action runs. So a version with another database release reaches
+  a Windows server only through the automatic update or `update apply`, with the server running;
+- a first install over data that exists is not judged. Removing the package deletes the versions
+  and the update state and keeps the data. A package two database releases ahead then plans a first
+  install, nothing asks whether its database opens that data, and the service is pointed at it. The
+  same bundle is refused while the state is intact and the server stopped. No running server exists
+  to ask at that moment, so this needs another source for what the data is compatible with;
+- a stopped server on the operator's own database cannot say that it supervises none. A package
+  with another database release is refused there like on any stopped server, until it runs. The
+  helper would have to read `config/api.env` itself, as the supervisor does at its start;
+- a refused version is downloaded again at each retry, because what a bundle carries is known only
+  from its signed bytes. The offer would have to name it, checked against those bytes as the SUPTO
+  version is, so that the helper refuses before the download.
+
+Measured once, on 2026-12-06, for whoever pins the next release (a fresh small database, the
+supervisor's own arguments): mongod 8.2.6 on data that says 7.0 ended by itself after about 24 s
+with exit code 62. Its fatal line (id 20573, "Wrong mongod version") names the compatibility
+versions it starts on: 8.2, 8.1 and 8.0. By then it had rewritten ten files of the data directory
+and removed none, and in that run mongod 7.0.24 opened the data again and still said 7.0. So a
+server at 7.0 reaches 8.2 only through a version that carries 8.0, which is the "more than one
+release ahead" row of the table above.
+
 ## Licences (FR-20.55)
 
 An org runs on its own server under a licence: a JWS that global signs, naming the org, the master
@@ -1036,17 +1167,24 @@ a server linked at Full). lgrai.app runs the move (`services/biz/move/move.servi
 
 ## Not built yet
 
-FR-20's P1 to P3:
-- the server updater (the installers are P1-7's, `docs/guides/server-install.md`);
-- the setup console's step for the registration code (`lgr-server register` does it today);
-- what else travels on the uplink: replication (P3); the other relayed services: EU VAT lookups,
-  invitations to an on-prem org (plan A.6.8, with the move), off-site backups, reference data;
+What FR-20 names and the code does not have, as of 2026-12-06:
+- relayed through lgrai.app besides mail and documents: EU VAT lookups (a master answers 503
+  `lookup_unavailable`), invitations to an on-prem org (plan A.6.8), off-site backups, reference
+  data;
 - reading documents without the internet on Windows: the package carrying poppler and tesseract
   (P2-6c did Linux, where the .deb depends on the distribution's);
-- the tunnel; the mirror's transport, pacing, files, dead letters, re-seed and reconcile are above;
-- the rest of the moves: a legal number a fenced server and lgrai.app both issued, resolved by a
-  credit note and a re-issue (FR-20.51; everything else of the moves is above);
 - setting a local credential on the master itself, right after a Sign in with LGR, and sending it up
-  for a replacement master (FR-20.40).
+  for a replacement master (FR-20.40);
+- moving `mongod` to another release: the routine that keeps such an update able to go back is
+  built and proven on 7.0, and what a release bump still has to bring is listed with it (*The
+  database's compatibility version*, under *Server updates*).
+
+Built since this list was first written, and described above or in the code:
+- the server updater and its helper (*Server updates*);
+- the setup console's step for the registration code (`packages/server/src/setup.rs`);
+- replication on the uplink (*The mirror*), and the tunnel (`packages/server/src/tunnel.rs`,
+  FR-20.73);
+- a number that a server and lgrai.app both issued, resolved by a credit note and a re-issue
+  (*Moving an org to its master*).
 
 [desktop.md](desktop.md) describes the desktop as it is today: a client of the cloud.
