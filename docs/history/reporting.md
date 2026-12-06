@@ -318,5 +318,10 @@ them all.
   resize can produce, so a resized upload is never refused for its size. Change one, change the
   others: `unit/org-logo.test.ts` holds the three together, and `unit/pdf-logo-size.test.ts`
   measures the logo on every form as Chrome prints it.
+- `LOGO_CSS` is part of the invoice and companion forms whose hashes `unit/print-party-identity.test.ts`
+  pins (FR-25a's byte-for-byte guard), so changing it changes those eight hashes. Re-take them in
+  the same commit, but first put the old rule back and check that every old hash returns: that
+  proves the rule was the only change. The first CI run of this change failed on those 16 checks
+  (the local run had not included that file), and that check passed 27/27.
 - The Settings hint names the resize box from those constants (`settings.logoHint` takes `{size}`),
   so it cannot fall behind them again. It had said 600x200.
