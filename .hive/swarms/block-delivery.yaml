@@ -1,0 +1,28 @@
+# The team for a block of code.   (syntax follows Hive's sketches, not final)
+#
+# One coordinator splits the block's steps into tasks and never writes the change itself. Each
+# developer has a worktree of its own, off the head of the main branch, and commits at every green
+# step, so that a worker which stops can be replaced by a fresh one in the same worktree.
+name: block-delivery
+
+coordinator: { role: coordinator }
+
+workers:
+  - { role: developer,  max: 2, hosting: own-session, isolation: worktree }
+  - { role: researcher, max: 2, hosting: in-session }   # read-only, for a sweep of the code
+
+verify:
+  # A fresh session. It gets the change and the brief, and never the conversation that made it.
+  - { role: reviewer, on: developer.done, inputs: [diff, brief] }
+
+limits:
+  depth: 2            # coordinator > developer > an in-session researcher. No deeper.
+  concurrent: 2       # the account rule of this installation. A wider run is the person's to open.
+  rotate_at_tokens: 250000   # a worker stops at the next safe point, commits, writes its notes, ends
+  wall_clock: 12h
+
+rules:
+  - a worker is started from a written brief: the block's ticket. It is never a fork of the coordinator
+  - a worker names a file prefix of its own for everything it writes outside its worktree
+  - a worker that needs the person's decision asks through the coordinator, and a relayed answer is a decision, never an approval
+  - after a stop on an account limit, workers are restarted one at a time, and only those with work left

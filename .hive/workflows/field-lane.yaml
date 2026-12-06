@@ -1,0 +1,67 @@
+# A field lane: checks that are true only on real machines.   (syntax follows Hive's sketches, not final)
+#
+# The order is the point. The checks are written first and proven red. The harness is built and
+# proven on doubles, where an hour of work costs no hour of a node. Only then is a node booked, and
+# the run on it is a script that no session waits for.
+name: field-lane
+trigger: { ticket: { label: ready-for-agent } }
+inputs: [plan, block]
+
+steps:
+  - id: ready
+    script: "bun plan/{{plan}}/plan.mjs ready {{block.id}}"
+
+  - id: red
+    agent:
+      role: tester
+      brief: "Write the checks of {{block.id}} as result lines the harness expects. Each must fail or be absent today."
+  - id: red-check
+    script: "./vmtest/lgr-vmtest.sh cells --lane {{block.lane}}"   # the new cells are in the matrix, and seeded FAIL(no-result)
+
+  - id: build
+    swarm:
+      use: lane-delivery
+      goal: "{{block.goal}} Every check passes against the doubles."
+      brief: ticket
+
+  - id: stubs                    # the harness's own tests, with no guest booted
+    script: "./vmtest/lib/test-run.sh && ./scripts/lint-shell.sh"
+    # run detached on the cloud host. New shellcheck findings are held against the baseline.
+
+  - id: owners
+    script: "bun plan/{{plan}}/plan.mjs owners {{block.id}} --pr {{build.pull}}"
+
+  - id: review
+    agent: { role: reviewer, inputs: [build.diff, build.brief] }
+
+  - id: book                     # one run at a time on a node: the hold is written before anything boots
+    hold: "{{block.nodes}}"
+    script: "bun plan/{{plan}}/plan.mjs ready {{block.id}} --mine --run && host_check_rails"
+    # the plan's holds first, then the harness's own rails: no other run live, room on the node, the window
+    on_busy: wait                # a wait, shown as a wait. No session stays open for it
+
+  - id: run
+    script: "./vmtest/lgr-vmtest.sh run --lane {{block.lane}} --host {{block.hosts}}"
+    hosting: detached            # tmux on the cloud host, with an end marker in its log
+    wait: { for: marker, of: "{{run.log}}", wake: cron }
+
+  - id: read                     # every result line is read. A missing result is a failure
+    agent:
+      role: tester
+      brief: "Read the run of {{block.id}}. For each red cell: one isolated re-run, then say whether it is the product, the harness or the machine."
+    on_red:
+      product: { ticket: new, then: wait }       # a product fault is a ticket and a change of its own
+      harness: { goto: build }
+      machine: { goto: book }
+
+  - id: merge
+    gate:
+      ask: "Merge {{block.id}} with its green run?"
+      show: [run.results, read.findings, review.findings]
+      rule: merge-on-green
+
+  - id: release
+    script: "end_of_run"         # the hold is given back, and nothing of the run is left on a node
+
+  - id: next
+    script: "bun plan/{{plan}}/plan.mjs next --apply && bun plan/{{plan}}/plan.mjs board --post"

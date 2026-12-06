@@ -1,0 +1,50 @@
+# A rollout at a real site.   (syntax follows Hive's sketches, not final)
+#
+# Nothing here is answered by a standing rule. Every gate is the person's, and some are the site's.
+name: rollout
+trigger: { ticket: { label: ready-for-agent } }
+inputs: [plan, block, site]
+
+steps:
+  - id: ready
+    script: "bun plan/{{plan}}/plan.mjs ready {{block.id}}"
+
+  - id: rehearsal                # on synthetic data shaped like the site's, never on a copy of it
+    workflow: { use: field-lane, block: "{{block.rehearsal}}" }
+
+  - id: prerequisites
+    gate:
+      ask: "Is {{site}} ready? The machine, its power, its address, its backup target, the tills, and what the accountant and the tax authority have to be told."
+      show: [rehearsal.results, block.checklist]
+      answered_by: person        # a relayed message is never this answer
+
+  - id: date
+    gate:
+      ask: "On which evening is {{site}} moved? After closing, with the next day free of trade if it can be."
+      answered_by: person
+
+  - id: install                  # the onboarding day: by the runbook, with the person within reach
+    agent: { role: coordinator, brief: "Walk {{site}} through the runbook, step by step, and record each step's evidence." }
+
+  - id: move
+    gate:
+      ask: "Move {{site}} now? The rollback criteria are on the ticket."
+      show: [install.evidence]
+      answered_by: person
+    then:
+      script: "the move wizard, from the server's own page"   # the product's own way, no script of ours
+
+  - id: watch
+    wait: { for: 7d }            # the first trading days: no session open, a read each morning
+    schedule:
+      every: "1d"
+      agent: { role: tester, brief: "Read {{site}}'s health, mirror lag, backups and fiscal state. Raise anything that meets a rollback criterion." }
+
+  - id: close
+    gate:
+      ask: "{{site}} ran a clean week on its own server. Close the block?"
+      show: [watch.reads]
+      answered_by: person
+
+  - id: next
+    script: "bun plan/{{plan}}/plan.mjs next --apply && bun plan/{{plan}}/plan.mjs board --post"

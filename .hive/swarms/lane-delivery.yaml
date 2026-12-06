@@ -1,0 +1,36 @@
+# The team for a field lane: checks that run on real machines.   (syntax follows Hive's sketches, not final)
+#
+# The lane is written and proven on stubs by developers. The run itself is a script on the nodes,
+# with no session waiting on it. The tester reads what the run left: every result line, every red
+# cell, and what a red cell is (the product, the harness, or the machine).
+name: lane-delivery
+
+coordinator: { role: coordinator }
+
+workers:
+  - { role: developer,  max: 2, hosting: own-session, isolation: worktree }
+  - { role: tester,     max: 1, hosting: own-session, node: cloud-host }   # reaches the lab from the cloud host only
+  - { role: researcher, max: 2, hosting: in-session }
+
+verify:
+  - { role: reviewer, on: developer.done, inputs: [diff, brief] }
+
+limits:
+  depth: 2
+  concurrent: 2
+  rotate_at_tokens: 250000
+  wall_clock: 12h     # of sessions. The run on the nodes is not counted: it is a wait
+
+holds:
+  # What only one run may have at a time. Booked before the run and given back at its end marker.
+  - shop-host:lane
+  - cloud-host:global-eph
+  - storage-host:window
+  - production:anchor
+
+rules:
+  - nothing is booted on a node whose resource another run holds, and the room of the node is checked before any boot
+  - a run leaves nothing behind: guests, images, stacks and reservations of its own are removed, and nothing of another run is touched
+  - no real customer data on a throwaway machine, and never a copy of a real organisation
+  - a destructive check is refused against production
+  - a red cell gets one isolated re-run, and then a ticket of its own. It is never made green by a wider budget alone

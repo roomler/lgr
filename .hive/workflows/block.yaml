@@ -1,0 +1,56 @@
+# A block of code, from the trigger label to the merged change.   (syntax follows Hive's sketches, not final)
+#
+# Until Hive runs, a coordinator session walks these steps by hand. The script steps are real.
+name: block
+trigger: { ticket: { label: ready-for-agent } }
+inputs: [plan, block]           # plan: a folder under plan/, block: an id of that plan
+
+steps:
+  - id: ready                   # the preflight: no model, nothing spent when it says no
+    script: "bun plan/{{plan}}/plan.mjs ready {{block.id}}"
+    # exits 0 when what the block starts after is merged, no pull request in flight touches its
+    # paths, and no other session took it. It prints until when a node it needs is held (the build
+    # may start, the run waits), the open points, and what only the person gives.
+
+  - id: build
+    swarm:
+      use: block-delivery
+      goal: "{{block.goal}} Tick every script line of the checklist."
+      brief: ticket             # the block's ticket is the brief. Nothing else is handed over
+    # The change names its block: a line `Block: {{block.id}}` in the pull request, or a branch
+    # named fr20-{{block.id}}-... That is how the ready check and the board find it.
+
+  - id: owners
+    script: "bun plan/{{plan}}/plan.mjs owners {{block.id}} --pr {{build.pull}}"
+    # fails on a path that belongs to another block
+
+  - id: checks
+    script: "gh pr checks {{build.pull}} --required"     # read once CI has ended, never with --watch
+    # CI is the repository's own: typecheck, lint, the suite, the two-node harness, the package check.
+
+  - id: review
+    agent: { role: reviewer, inputs: [build.diff, build.brief] }
+    # a fresh session: the change and the brief, never the conversation that made it
+
+  - id: field                    # only for a block with a checklist line that a node ticks
+    when: "{{block.nodes}}"
+    workflow: { use: field-lane, from: book, to: read }
+    # the node is booked, the named lanes run on a test build of the change, every cell is read
+
+  - id: merge
+    gate:
+      ask: "Merge {{block.id}}?"
+      show: [review.findings, checks.result, owners.result]
+      rule: merge-on-green       # project.toml: answered by the standing rule, recorded as decided by rule
+
+  - id: land
+    script: "gh pr merge {{build.pull}} --squash --match-head-commit {{build.head}}"
+
+  - id: deploy                   # only for a block whose change reaches production
+    when: "{{block.deploys}}"
+    script: "./scripts/deploy-prod.sh"          # on the build host, by the deploy-prod skill
+    then: field-check            # the change is proven on production in the demo organisation
+
+  - id: next
+    script: "bun plan/{{plan}}/plan.mjs next --apply && bun plan/{{plan}}/plan.mjs board --post"
+    # labels the tickets this block unblocked and edits the board in place
