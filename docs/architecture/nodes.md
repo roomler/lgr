@@ -507,6 +507,16 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
     - Until that restart the version before still answers for the server: `lgr-server status`
       cannot say the new version waits, and its supervisor still wakes the older helper for a newer
       offer, which an automatic update can install over the waiting version.
+- **One start of the helper does all of an update** (#1072). On Linux the helper is a `Type=oneshot`
+  unit, and a single start may download a bundle (2 hours at most), take the backup before the
+  switch (2 hours and a minute), watch the switch (20 minutes), go back and watch that (20 more),
+  and wait for the update lock between them (5 minutes at most, a few times): a little over 5
+  hours. `TimeoutStartSec=6h` covers that. Each step stops at its own limit, and the unit's limit
+  only stops a helper stuck past all of them. Until #1072 it was 45 minutes, sized for the watch
+  alone, and systemd stopped every download or backup that took longer, at the same point each
+  night, with nothing recorded: the helper was killed before it could write its last attempt. The
+  Windows helper is a service of its own and has no such limit. Nothing waits for the helper's
+  start: `lgr-server.service` only `Wants=` it, unordered, and every start of it is `--no-block`.
 - **What the version gone back to meets** (#980, `migration_hold.rs`, `migrations/start.ts`). The
   supervisor reads the helper's state when it builds the API's environment, and tells the API
   (`LGR_MIGRATIONS_CONTRACT`, `LGR_MIGRATIONS_FAILED_VERSIONS`, `LGR_SERVER_VERSION`):
