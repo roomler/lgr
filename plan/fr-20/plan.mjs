@@ -373,7 +373,8 @@ const ticksOf = (body) => ({ done: (plain(body).match(/^[ \t]*- \[[xX]\] /gm) ||
 function syncTickets(plan, apply) {
   const say = (s) => console.log(s);
   // A pause after every write: the tracker limits how fast content may be created.
-  const write = (label, fn) => (apply ? (fn(), Bun.sleepSync(700), say(`  wrote   ${label}`)) : say(`  differs ${label}`));
+  let differs = 0;
+  const write = (label, fn) => (differs++, apply ? (fn(), Bun.sleepSync(700), say(`  wrote   ${label}`)) : say(`  differs ${label}`));
   // labels and milestones
   const haveLabels = new Set(pages(`repos/${REPO}/labels?per_page=100`).map((l) => l.name));
   for (const l of allLabels(plan)) if (!haveLabels.has(l.name)) write(`label ${l.name}`, () => api(`repos/${REPO}/labels`, { method: "POST", fields: l }));
@@ -400,7 +401,12 @@ function syncTickets(plan, apply) {
       gh(args);
     });
   }
-  if (apply) have = trackerTickets();
+  // The tracker's list lags a few seconds behind a ticket it has just created: ask until it has them all.
+  for (let n = 0; apply && n < 10; n++) {
+    have = trackerTickets();
+    if (want.every((w) => have[w.id])) break;
+    Bun.sleepSync(3000);
+  }
   for (const w of want) {
     const i = have[w.id];
     if (!i) continue;
@@ -424,7 +430,8 @@ function syncTickets(plan, apply) {
     }
   }
   fs.rmSync(tmp, { recursive: true, force: true });
-  if (!apply) say("\nNothing was written. Run again with --apply.");
+  if (!differs) say("The tracker matches the plan.");
+  else if (!apply) say("\nNothing was written. Run again with --apply.");
 }
 
 // The open pull requests of every workspace, with the block each names and the paths it touches.
@@ -629,7 +636,8 @@ function states(plan) {
 }
 
 function board(plan, post) {
-  const rows = states(plan);
+  const parkedLast = (r) => (r.b.workflow === "parked" ? 1 : 0);
+  const rows = states(plan).sort((x, y) => parkedLast(x) - parkedLast(y) || x.b.wave - y.b.wave || x.b.id.localeCompare(y.b.id));
   const mark = { done: "done", "in review": "in review", doing: "doing", ready: "**ready**", blocked: "blocked", parked: "parked", todo: "todo", dropped: "dropped", "no ticket": "no ticket" };
   const lines = [BOARD_MARKER, `**Board** · ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC · written by \`plan.mjs board --post\`, with no model call`, ""];
   const planned = rows.filter((r) => r.b.workflow !== "parked");
