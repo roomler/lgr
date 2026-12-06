@@ -305,11 +305,28 @@ authentication, and PAC off Windows.
     state is saved: another release of mongod must open what the data says now AND the release that
     runs. The data's version comes from the running supervisor's status (`database.compatibility`);
     not known means refused, never guessed. A new way to apply a version has to ask `fcv::refusal`.
+    A server that says it supervises no database (`database.state` is `external`, the operator's
+    own `MONGODB_URI`) is not judged: it never starts the bundle's mongod.
+  - ⚠ A refused plan is followed by nothing (`helper::package_steps`): no state saved, no pointer
+    written, nothing stopped, restarted or started, with `--start` too. `update install-bundle`
+    still exits 0, on purpose: the package IS installed, and a failing maintainer script leaves dpkg
+    half-configured or rolls a whole MSI back. `update apply` and the automatic update end in an
+    error. The status says a refusal as `updateRefused`, with or without an offer.
+  - ⚠ The automatic update judges under the update lock, on the state it then acts on, before the
+    gate is asked again and before the backup. Judged on a state read earlier, a package confirmed
+    in between would cost an attempt that goes back and a version marked failed for good.
+  - ⚠ The way back is never judged: the switch back, `reconcile` and `undo` ask nothing of the
+    database. A refusal must never stand between a server and the version it goes back to.
+  - ⚠ A test of the helper never reaches the real `pointer::*`: on a Windows runner that is the real
+    service manager, with administrator rights. What follows a plan goes through the helper's seam,
+    and a test hands it a double that records.
   - ⚠ A bump of `runtime.lock.json`'s mongod to another release fails the tripwire in `mongod.rs`,
     which lists what it has to bring. `opens` in the lock travels in every `HOME.json` as
     `mongodOpens`, and is what an OLDER helper admits or refuses the bundle by.
 
-- CI: clippy + `cargo test` on Linux, and the real-`mongod` bootstrap test runs wherever
+- CI: clippy + `cargo test` on Linux (`ci.yml`), and `cargo test` on Windows in the release
+  workflow's `windows-test` job, against the `mongod.exe` the lock pins (`sign` needs it). The
+  real-`mongod` tests run wherever
   `LGR_SERVER_TEST_MONGOD` names a binary (mongodb-memory-server's cache has one). ⚠ Since the
   driver (rustls → `ring`) needs a C compiler for its target, clippy with `--target` from Windows no
   longer works: Linux is checked by CI natively. Installing the service for real is a vmtest cell

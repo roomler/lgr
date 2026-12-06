@@ -528,13 +528,21 @@ data is behind, what the update state says at that moment:
   restored disk) reads as behind, and is raised by the same rule.
 - The update state is read and never written: only the helper writes it, as root or SYSTEM.
 - The 5 clean minutes are the helper's own measure, asked again of the start that would raise: the
-  supervisor up that long and the API serving that long. A version the helper confirmed has them
-  already. A first install is written as known good at once, so one put over older data (a
-  reinstall, an update state that was lost) has only these before its data is raised.
+  supervisor up that long and the API serving that long. A version the helper watched from its
+  first start has them already. Two kinds of version are named by the state as known good before
+  they have run, and for them these minutes are what stands between their first start and a raise:
+  - A first install is written as known good at once, so one put over older data (a reinstall, an
+    update state that was lost) has only these before its data is raised.
+  - A package upgraded on Linux marks the attempt and moves `current` without a restart. The
+    process that still runs is the old version's. The helper's watch asks how long the supervisor
+    has been up and the API serving, never which version answers, so it can confirm the attempt
+    from that process, and the new version then starts unwatched and already known good. The
+    confirmation itself is tracked in #1062.
 - The first update that carries the routine is applied and watched by a helper that does not have
   it. The new supervisor starts as the version under watch, so it reads the database and writes
   nothing, and once it is confirmed there is nothing to raise: both versions carry the same mongod.
-- The operator's own database (`MONGODB_URI`) is not the supervisor's: nothing is read or raised.
+- The operator's own database (`MONGODB_URI`) is not the supervisor's: nothing is read or raised,
+  and the status says so (`database.state` is `external`).
 
 **The refusal** is the helper's, before a version is switched to, in each of the three ways one is
 applied (the automatic update, a package, `update apply`):
@@ -546,27 +554,46 @@ applied (the automatic update, a package, `update apply`):
 | more than one release ahead of the data | read | refused |
 | older than the data, or than the release that runs | read | refused |
 | another release | the server does not say: it is stopped, or older than the routine | refused |
+| another release | the server says it supervises no database: the operator's own | switched to: the bundle's `mongod` is never started there |
 
 - A bundle says what it carries in its own `HOME.json`, inside the signed bytes: `mongod`, and
   `mongodOpens`, the compatibility versions that mongod opens (`runtime.lock.json`). So the helper
   of an older version judges a newer bundle without knowing how MongoDB numbers its releases.
 - The bundle must open the release that runs too, not only what the data says now: the version that
   runs may raise the data to its own release until the moment it is stopped.
-- ⚠ A refusal changes nothing. It is judged before a backup is asked for, the state is not saved and
-  the service is not pointed anywhere else. The automatic update fails with the reason,
-  `update apply` exits non-zero with it, and a package says it and leaves the server on the version
-  it runs, as it does for a downgrade. The reason is recorded as the last attempt, so the status
-  shows it for the version lgrai.app offers.
+- ⚠ A refusal changes nothing. It is judged before a backup is asked for. The state is not saved, no
+  pointer is written, and the server is neither stopped, restarted nor started. The bundle's version
+  stays on disk, installed and not switched to.
+  - The automatic update judges under the update lock, on the state it then acts on. Its order: the
+    lock, the state, the plan, the judgement, the gate once more, the backup, and only then the
+    state saved and the switch. The lock is held through the gate and the backup, as `update apply`
+    holds it, so a package installed at that moment waits for it. A refusal is its error.
+  - `update apply` exits non-zero with the reason.
+  - A package (`update install-bundle`, which the MSI's action and the .deb's postinst run) prints
+    the reason and does nothing more, with `--start` too, as after a refused downgrade.
+    ⚠ It exits 0 on purpose: the package IS installed. A maintainer script that fails leaves dpkg
+    half-configured, and a failing action rolls a whole MSI back, for a version that is merely not
+    switched to.
+  - The reason is recorded as the last attempt, and the status says it as `updateRefused` whether
+    or not lgrai.app offers that version: a server with no link shows why it stayed too.
+- The way back is never judged. The switch back after a watch that failed, the helper's reconcile at
+  its start and a package's undo ask nothing of the database: a refusal cannot stand between a
+  server and the version it goes back to.
 - What the supervisor answers only decides WHETHER a verified bundle is switched to. A wrong answer
   costs an attempt that goes back, or an update that waits.
 
 **The status** carries it as `database`: in `state/status.json`, in the health frame of the uplink
 (without the reason and the error) and on the server's status page. `version` is mongod's,
 `compatibility` the data's, `binaries` the release it would be raised to, `state` one of `current`,
-`waiting`, `manual`, `failing` and `unknown`, with `reason`, `error` and `behindSince`. The page
-shows the database's version beside the compatibility version, and from the second day of a lag a
-line that says why. `state/compatibility.json` keeps since when the data lags, across restarts; no
-decision reads it. lgrai.app keeps nothing of `database` yet, and raises no alarm.
+`waiting`, `manual`, `failing` and `unknown`, with `reason`, `error` and `behindSince`. On the
+operator's own database `state` is `external` and every other field is null. The page shows the
+database's version beside the compatibility version, and from the second day of a lag a line that
+says why. `state/compatibility.json` keeps since when the data lags, across restarts; no decision
+reads it. lgrai.app keeps nothing of `database` yet, and raises no alarm.
+
+Beside it, `state/status.json` carries `updateRefused`: null, or the version, the time and the
+reason of the last attempt when that was a refusal of a version newer than the one that runs. The
+page shows it with its updates, the supervisor's own sentence set apart from the translated one.
 
 **Not built.** Every package carries mongod 7.0, and the routine is proven on that release only. A
 pull request that pins another fails the tripwire test in `mongod.rs` until it brings the rest:
@@ -574,7 +601,14 @@ pull request that pins another fails the tripwire test in `mongod.rs` until it b
   back from, and confirmed;
 - a way to raise an install nothing watches (an image has none: its way back is the previous tag);
 - a package installed while the server is stopped cannot ask what the data is compatible with, and
-  is refused until the server runs;
+  is refused until the server runs. On Windows that is every package: Windows Installer stops the
+  service before the package's own action runs. So a version with another database release reaches
+  a Windows server only through the automatic update or `update apply`, with the server running;
+- a first install over data that exists is not judged. Removing the package deletes the versions
+  and the update state and keeps the data. A package two database releases ahead then plans a first
+  install, nothing asks whether its database opens that data, and the service is pointed at it. The
+  same bundle is refused while the state is intact and the server stopped. No running server exists
+  to ask at that moment, so this needs another source for what the data is compatible with;
 - a refused version is downloaded again at each retry, because what a bundle carries is known only
   from its signed bytes. The offer would have to name it, checked against those bytes as the SUPTO
   version is, so that the helper refuses before the download.

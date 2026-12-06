@@ -303,12 +303,24 @@ The packages install a version beside the others and point the service at it (FR
     server runs the version it ran. Install a version from in between by hand (`update apply`,
     below), wait until it is confirmed and the status page shows the newer compatibility version,
     and then the refused one installs.
+  - **Where the reason is read.** The server's status page names the refused version, when it was
+    refused and why, whether or not lgrai.app offers that version: a server with no internet shows
+    it too. `update apply` prints it and ends with an error. A Linux package prints it in apt's
+    output and ends without one, because the package itself is installed: only the switch was
+    refused. An MSI shows nothing of it and ends without an error as well.
   - The same refusal answers a version whose database is OLDER than the data: once the data was
     taken over by a newer MongoDB, no older one opens it.
   - A version with another release of MongoDB is switched to only while the server runs, because
-    the running server is what says which release its data is compatible with. `update apply
-    --no-backup` on a stopped server, or a package installed while the service is stopped, is told
-    so and leaves the server on its version: start it, and install again.
+    the running server is what says which release its data is compatible with.
+    - `update apply --no-backup` on a stopped server, or a Linux package installed while the service
+      is stopped, is told so and leaves the server on its version: start it, and install again.
+    - **Windows:** an MSI can never ask, because Windows Installer stops the service before the
+      package's own step runs. Such a version is put on disk and not switched to, and the server
+      starts again on the version it ran. Switch to it while the server runs: the automatic update
+      does it in its next window, or `lgr-server update apply` by hand (below).
+  - A server on a database of your own (`MONGODB_URI` in `config/api.env`) is never refused for
+    this: it does not start the MongoDB inside a version, and its status page says that the
+    database is your own.
   - If the raise itself fails, the server keeps running on the newer MongoDB with the data as it
     was, says why on the status page, and tries again every minute. Nothing else is touched.
   - In a container nothing watches a switch, so the server never raises the version by itself
