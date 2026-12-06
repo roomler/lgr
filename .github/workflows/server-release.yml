@@ -811,6 +811,21 @@ jobs:
           test "$(readlink $root/current)" = "versions/$v1" || fail "current is $(readlink $root/current)"
           sudo systemctl start lgr-server
           api_up 240 || fail "the API did not come up under systemd"
+          # FR-20.15: the oplog's thirty days, wired end to end on the real supervisor and its own mongod.
+          # The start's flag is on the command line of the supervisor's mongod child (found by its parent,
+          # so nothing here can match itself), and the routine's first pass is in the status. Kept, unless
+          # this runner's data disk is under the floor: then given up, and the status says so.
+          until_ "the oplog retention's first pass" 60 sh -c "sudo lgr-server status --json | jq -e '.oplogRetention.kept != null' >/dev/null"
+          fr2015_status=$(sudo lgr-server status --json)
+          fr2015_mongod=$(pgrep -P "$(jq -r '.pid' <<< "$fr2015_status")" -x mongod) || fail "the supervisor has no mongod child"
+          fr2015_args=$(sudo cat "/proc/$fr2015_mongod/cmdline" | tr '\0' ' ')
+          case " $fr2015_args " in *" --oplogMinRetentionHours 720 "*) ;; *) fail "mongod was started without --oplogMinRetentionHours 720: $fr2015_args" ;; esac
+          fr2015_kept=$(jq -c '.oplogRetention' <<< "$fr2015_status")
+          echo "mongod: $fr2015_args"; echo "oplogRetention: $fr2015_kept"; sudo df -h /var/lib/lgr
+          if ! jq -e '.kept == true' <<< "$fr2015_kept" >/dev/null; then
+            jq -e '.kept == false and .reason == "disk_low" and .freeBytes < .floorBytes' <<< "$fr2015_kept" >/dev/null || fail "the oplog does not keep its thirty days: $fr2015_kept"
+            echo "::notice::this runner's data disk is under the floor: the thirty days were given up, and the status says so"
+          fi
           # The supervisor's start check printed a page with the API's browser, sandbox and all (#901).
           pdf_said() { sudo grep -hE 'PDFs print with this browser|the PDF browser does not print' /var/lib/lgr/logs/lgr-server.log 2>/dev/null | tail -1; }
           until_ "the PDF browser check" 60 sh -c "sudo grep -qE 'PDFs print with this browser|the PDF browser does not print' /var/lib/lgr/logs/lgr-server.log"
