@@ -289,7 +289,8 @@ pub fn refused_of(running: &str, last: Option<&LastAttempt>) -> serde_json::Valu
 /// alone). Until that start nothing the helper does is of use: it would find the version waiting
 /// (`Verdict::AwaitsRestart`), and an offer newer still installs only once that one was watched. An
 /// attempt the helper or an operator marked is not one: with the service not running it, their
-/// switch stopped half-way, and the helper's next run brings the pointers to the state.
+/// switch stopped half-way, and the helper's next run finishes it. `reconcile` moves pointers that
+/// were not moved, and a restart that was lost is made at an open gate (`helper::restart_lost`).
 pub fn installed_by_package_waiting(state: Option<&UpdateState>, running: &str) -> Option<String> {
     let a = state?.attempting.as_ref()?;
     (a.by == "package" && a.version != running).then(|| a.version.clone())

@@ -127,6 +127,11 @@ pub struct Watch {
     elsewhere: Option<(u64, Option<u32>)>,
 }
 
+/// The first version whose helper confirms only a supervisor that runs the version watched (#1062).
+/// A helper is the last known good version's binary, so a switch from an older one is still watched
+/// the old way.
+const WATCHES_ONLY_ITS_VERSION: &str = "0.1.16";
+
 /// How long a supervisor of another version may go on answering before the watch says the version
 /// watched waits for a restart (#1062). A switch's own restart leaves the old process answering for
 /// a moment at most: on Linux it is `--no-block`, and systemd marks the unit deactivating as it
@@ -666,6 +671,8 @@ pub fn run(root: &Root) -> Result<()> {
         return Ok(());
     }
     let t = Tuning::load(root);
+    // #1062: a switch's lost restart is made once a run ([`restart_lost`]).
+    let mut restarted = false;
     loop {
         let attempt: Attempt = {
             let _lock = Lock::take(root, Duration::from_secs(300))?;
@@ -710,7 +717,10 @@ pub fn run(root: &Root) -> Result<()> {
             // then; one made while this run still watched merged into this run, and was watched by
             // it (the time of another version is one process's).
             Verdict::AwaitsRestart { runs } => {
-                tracing::info!(version = %attempt.version, %runs, "installed, and the server still runs the version before: it is watched from the service's next start");
+                if restart_lost(&attempt, &mut restarted, &Live)? {
+                    continue;
+                }
+                tracing::info!(version = %attempt.version, %runs, by = %attempt.by, "installed, and the server still runs the version before: it is watched from the service's next start");
                 return Ok(());
             }
             Verdict::Confirmed => {
@@ -738,6 +748,30 @@ pub fn run(root: &Root) -> Result<()> {
             }
         }
     }
+}
+
+/// #1062: what a run does when the version it watches does not run (`Verdict::AwaitsRestart`):
+/// `true` when it restarted the service, and watches the attempt again.
+/// - A package's attempt waits for the service's next start. The package restarts nothing, on
+///   purpose, and an operator who installs one by hand restarts when they choose.
+/// - A switch of the helper's or an operator's restarts the service itself, so the version before
+///   still running means its restart was lost. On Linux that is one `systemctl --no-block restart`,
+///   which systemd refuses while its bus is away (its own re-exec, under unattended-upgrades). The
+///   pointers are already where the state says, so `reconcile` restarts nothing, and every later run
+///   would find just this. The restart is made here, at an open gate, once a run: the version before
+///   still answering after it ends the run as a package's does.
+fn restart_lost(attempt: &Attempt, restarted: &mut bool, world: &dyn World) -> Result<bool> {
+    if !matches!(attempt.by.as_str(), "helper" | "operator") || *restarted {
+        return Ok(false);
+    }
+    if let Err(reason) = world.gate() {
+        tracing::info!(version = %attempt.version, by = %attempt.by, %reason, "the switch's restart was lost: it is made at the next open gate");
+        return Ok(false);
+    }
+    tracing::warn!(version = %attempt.version, by = %attempt.by, "the switch's restart was lost: restarting the service now");
+    *restarted = true;
+    world.restart()?;
+    Ok(true)
 }
 
 /// The switch back from an update that failed its watch, to the version it came from: the state
@@ -870,6 +904,16 @@ pub fn install_bundle(root: Option<PathBuf>, bundle: Option<PathBuf>, start: boo
         Plan::Same => println!("{v} is installed and current."),
         Plan::Attempt { from } => println!("Installed {v}: the server runs it from its next start, and goes back to {from} if it fails."),
     }
+    // #1062: the helper that watches this switch is the last known good version's, and one from
+    // before the fix confirms on the uptime of the process still running. A package restarts
+    // nothing, so the operator is told to. Linux only: the MSI stops the service before this and
+    // starts it after, so the version installed is the one that runs.
+    if cfg!(target_os = "linux") && restart_advised(&plan, start, &state.last_known_good) {
+        println!(
+            "Restart the service now (sudo systemctl restart lgr-server): the update helper that watches this switch is {}'s, which cannot tell {v} from the version still running, and could mark {v} good before it has run.",
+            state.last_known_good
+        );
+    }
     // What follows the plan, in order (`package_steps`): after a refusal, nothing.
     for step in package_steps(&plan, start) {
         match step {
@@ -887,6 +931,16 @@ pub fn install_bundle(root: Option<PathBuf>, bundle: Option<PathBuf>, start: boo
     // release's install test runs its refused step under `set -e` as well. `update apply` and the
     // automatic update, which are asked to switch and nothing else, end in an error instead.
     Ok(0)
+}
+
+/// #1062: whether a package's install tells the operator to restart now. Only for an attempt it does
+/// not restart into itself, watched by a helper (the last known good version's) older than the fix.
+/// Compared on the release alone: a prerelease of the fix's version has it, since every build of
+/// that version, a TEST build's too, is made from after the fix.
+fn restart_advised(plan: &Plan, start: bool, last_known_good: &str) -> bool {
+    let release = |v: &str| crate::version::parse(v).map(|v| (v.major, v.minor, v.patch));
+    let older = matches!((release(last_known_good), release(WATCHES_ONLY_ITS_VERSION)), (Some(lkg), Some(fixed)) if lkg < fixed);
+    matches!(plan, Plan::Attempt { .. }) && !start && older
 }
 
 /// One thing `update install-bundle` does to the machine once its plan is known.
@@ -1069,7 +1123,7 @@ pub fn status(json: bool) -> Result<i32> {
     for f in &state.failed {
         println!("failed         {} ({})", f.version, f.reason);
     }
-    println!("service runs   {}", service.as_deref().unwrap_or("?"));
+    println!("pointed at     {} (what the service starts; `lgr-server status` says what runs)", service.as_deref().unwrap_or("?"));
     println!("on disk        {}", root.installed().join(", "));
     Ok(0)
 }
@@ -1258,6 +1312,51 @@ mod tests {
         assert_eq!(w.step(0, up_linux(10, 0), before(0, Some("1.0.0")), &T), Verdict::Wait);
         assert_eq!(w.step(5, DOWN, None, &T), Verdict::Wait);
         assert!(matches!(w.step(185, DOWN, None, &T), Verdict::Failed(r) if r.contains("not been running")));
+    }
+
+    /// #1062: a switch of the helper's or an operator's whose restart was lost (the version before
+    /// still answers, and the pointers were already moved) is restarted at an open gate, once a run.
+    /// A package's attempt waits for the service's next start, and a closed gate makes no restart.
+    #[test]
+    fn a_switchs_lost_restart_is_made_at_an_open_gate_once_a_run() {
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        let attempt = |by: &str| Attempt { version: "1.1.0".into(), from: "1.0.0".into(), at: 1, by: by.into() };
+        for by in ["helper", "operator"] {
+            let world = Recorded::on(&root);
+            let mut restarted = false;
+            assert!(restart_lost(&attempt(by), &mut restarted, &world).unwrap(), "{by}");
+            assert_eq!(world.asked(), ["gate", "restart"], "{by}");
+            // The version before still answers after it: the run ends.
+            assert!(!restart_lost(&attempt(by), &mut restarted, &world).unwrap(), "{by}");
+            assert_eq!(world.asked(), ["gate", "restart"], "once a run: {by}");
+        }
+        // A package restarts nothing, on purpose, and nothing restarts into what it installed.
+        let world = Recorded::on(&root);
+        assert!(!restart_lost(&attempt("package"), &mut false, &world).unwrap());
+        assert!(world.asked().is_empty(), "{:?}", world.asked());
+        // A closed gate: no restart now, and the next open one makes it.
+        let world = Recorded { gate: Err("1 POS session(s) open".into()), ..Recorded::on(&root) };
+        let mut restarted = false;
+        assert!(!restart_lost(&attempt("helper"), &mut restarted, &world).unwrap());
+        assert_eq!(world.asked(), ["gate"]);
+        assert!(!restarted);
+    }
+
+    /// #1062: a package's install tells the operator to restart now only when the helper that
+    /// watches is older than the fix, and only for an attempt it does not restart into itself.
+    #[test]
+    fn the_install_says_restart_now_only_where_an_older_helper_watches() {
+        let attempt = Plan::Attempt { from: "0.1.15".into() };
+        assert!(restart_advised(&attempt, false, "0.1.15"));
+        assert!(restart_advised(&attempt, false, "0.1.12"));
+        assert!(restart_advised(&attempt, false, "0.1.15-rc.2"));
+        assert!(!restart_advised(&attempt, false, "0.1.16"), "a helper with the fix waits for the start itself");
+        assert!(!restart_advised(&attempt, false, "0.1.16-rc.1"), "a prerelease of the fix's version has it");
+        assert!(!restart_advised(&attempt, false, "0.1.17"));
+        assert!(!restart_advised(&attempt, false, "not a version"));
+        assert!(!restart_advised(&attempt, true, "0.1.15"), "--start restarts into it");
+        assert!(!restart_advised(&Plan::Same, false, "0.1.15"));
+        assert!(!restart_advised(&Plan::First, false, ""));
     }
 
     #[test]

@@ -391,7 +391,20 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
     - The update status says `deferred`, reason "installed, it runs from the server's next start",
       and counts no window against the tills.
     - An attempt the helper or an operator marked is still woken for. With the service not running
-      it, their switch stopped half-way, and the helper's run brings the pointers to the state.
+      it, their switch stopped half-way, and the helper's run finishes it. `reconcile` moves
+      pointers that were not moved.
+    - A switch whose restart was lost is restarted by the helper (`restart_lost`). On Linux the
+      switch's restart is one `systemctl --no-block restart`, which systemd refuses while its bus is
+      away. The pointers were already moved, so `reconcile` would restart nothing, and every later
+      run would find the version before still answering. When the watch says so, the helper restarts
+      the service at an open gate, once a run, and watches again.
+    - Nothing restarts into a version a package installed. The package restarts nothing on purpose,
+      and the operator restarts when they choose. Until then no automatic update installs, and the
+      status says what waits.
+  - At boot the helper starts after `network-online.target`, as the service does. Started earlier,
+    its watch would count the service's wait for the network as the new version down, and three
+    minutes of that would fail an attempt that never ran. A version a package installed is
+    watched at a start, which is often a boot.
   - ⚠ A service seen down for 3 minutes is a failure even when only the version before answered,
     so an operator's stop inside the 30 s reads as one. A version that exits at its first start,
     between two looks, is seen the same way: a refusal (exit 7 or 8) that systemd does not restart.
@@ -408,7 +421,10 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
     `update apply` restarts it, so what answers after either is the new version.
   - ⚠ A helper from before #1062 (0.1.15 and older) still confirms on uptime alone. A .deb of the
     first version with this change, installed without a restart, is watched by that older helper,
-    and can still be confirmed by the process before it.
+    and can still be confirmed by the process before it. So on Linux the package's install prints
+    "Restart the service now …" when the last known good version is older than 0.1.16
+    (`WATCHES_ONLY_ITS_VERSION`), and the install guide says the same. The release decides: a
+    prerelease of 0.1.16 has the fix, because no build of 0.1.16 is made from before it.
 - **What the version gone back to meets** (#980, `migration_hold.rs`, `migrations/start.ts`). The
   supervisor reads the helper's state when it builds the API's environment, and tells the API
   (`LGR_MIGRATIONS_CONTRACT`, `LGR_MIGRATIONS_FAILED_VERSIONS`, `LGR_SERVER_VERSION`):

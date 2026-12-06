@@ -4,6 +4,10 @@ Documentation=https://lgrai.app/
 # FR-20.20: pulled in by lgr-server.service at every start. It watches a switch to a new version until
 # the version has run cleanly, or goes back to the previous one, from disk; with nothing to watch it
 # exits at once. It runs the last version known to work, never the one it watches.
+# #1062: at boot it starts when the service does, never before. The service waits for the network,
+# and a watch that began earlier would count that wait as the new version down: three minutes of it
+# fail an attempt that never ran. A version a package installed is watched at a start, often a boot.
+After=network-online.target
 
 [Service]
 Type=oneshot
