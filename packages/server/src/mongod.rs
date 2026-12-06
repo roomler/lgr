@@ -846,7 +846,7 @@ mod tests {
         assert_eq!(db.read().await.unwrap(), said);
 
         // The refusal, judged by what this database says of its data.
-        let data = || Series::parse(&said.compatibility);
+        let data = || fcv::Data::said(&said.compatibility);
         let ahead = |by: u32| Carried { version: format!("{}.0.1", binaries.0 + by), series: Series(binaries.0 + by, 0), opens: vec![Series(binaries.0 + by - 1, 0), Series(binaries.0 + by, 0)] };
         assert_eq!(fcv::judge(Some(binaries), &ahead(1), &data), Verdict::Opens);
         assert!(matches!(fcv::judge(Some(binaries), &ahead(2), &data), Verdict::Refused(why) if why.contains("more than one release ahead")));

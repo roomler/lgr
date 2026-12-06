@@ -257,7 +257,7 @@ trait World {
     /// What a first install leaves when it is rolled back: no service, no helper, no firewall rule.
     fn unregister(&self) -> Result<()>;
     /// What the running server says its data is compatible with ([`data_compatibility`]).
-    fn data_compatibility(&self) -> Option<crate::fcv::Series>;
+    fn data_compatibility(&self) -> crate::fcv::Data;
     /// The supervisor's gate, asked again right before a switch: `Ok` when it is open, else why not.
     fn gate(&self) -> std::result::Result<(), String>;
     /// A backup taken by the running server before a switch ([`backup_now`]).
@@ -295,7 +295,7 @@ impl World for Live {
         pointer::remove_firewall();
         Ok(())
     }
-    fn data_compatibility(&self) -> Option<crate::fcv::Series> {
+    fn data_compatibility(&self) -> crate::fcv::Data {
         data_compatibility()
     }
     fn gate(&self) -> std::result::Result<(), String> {
@@ -710,29 +710,38 @@ fn go_back(root: &Root, state: &UpdateState, attempt: &Attempt, reason: &str, wo
 }
 
 /// FR-20 P1-2: what the running server says its data is compatible with, over its control channel.
-/// `None` when no server answers, or one from before the routine does.
+/// Nothing said when no server answers, or one from before the routine does.
 ///
 /// ⚠ Like every answer of the supervisor's, it only decides WHETHER a bundle that verified is
 /// switched to now, never what is installed: a wrong answer costs an attempt that goes back, or an
 /// update that waits.
-fn data_compatibility() -> Option<crate::fcv::Series> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-    let answer = rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(3), crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::Status)).await })
-        .ok()?
-        .ok()?;
-    compatibility_from(&answer.status?)
+fn data_compatibility() -> crate::fcv::Data {
+    let status = || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+        let answer = rt
+            .block_on(async { tokio::time::timeout(Duration::from_secs(3), crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::Status)).await })
+            .ok()?
+            .ok()?;
+        answer.status
+    };
+    status().map_or(crate::fcv::Data::NotSaid, |s| compatibility_from(&s))
 }
 
-fn compatibility_from(status: &serde_json::Value) -> Option<crate::fcv::Series> {
-    crate::fcv::Series::parse(status["database"]["compatibility"].as_str()?)
+/// The three answers, read strictly off a supervisor's status: it supervises no database (the
+/// operator's own, and no bundle is judged against that one), a version, or nothing said.
+fn compatibility_from(status: &serde_json::Value) -> crate::fcv::Data {
+    let database = &status["database"];
+    if database["state"] == crate::fcv::EXTERNAL {
+        return crate::fcv::Data::NotSupervised;
+    }
+    database["compatibility"].as_str().map_or(crate::fcv::Data::NotSaid, crate::fcv::Data::said)
 }
 
 /// FR-20 P1-2: the plan, or a refusal in its place when the version's database would not open this
 /// server's data (`fcv.rs`). Asked before a backup is taken and before the state is saved: what
 /// follows a refused plan is what follows a refused downgrade, and the server stays on the version
 /// it runs. The reason is recorded as the last attempt (#952), which the status page shows.
-fn judged(root: &Root, state: &UpdateState, version: &str, plan: Plan, data: &dyn Fn() -> Option<crate::fcv::Series>) -> Plan {
+fn judged(root: &Root, state: &UpdateState, version: &str, plan: Plan, data: &dyn Fn() -> crate::fcv::Data) -> Plan {
     if !matches!(plan, Plan::Attempt { .. }) {
         return plan;
     }
@@ -1101,6 +1110,7 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fcv::{Data, Series};
     use pointer::Observed;
 
     const T: Tuning = Tuning { clean_secs: 300, deadline_secs: 1200, down_secs: 180, crash_limit: 3, crash_window_secs: 600 };
@@ -1452,7 +1462,6 @@ mod tests {
     /// downgrade is, and the refusal changes nothing but the last attempt, which says why.
     #[test]
     fn a_bundle_whose_database_does_not_open_the_data_is_refused_and_changes_nothing() {
-        use crate::fcv::Series;
         let dir = tempfile::tempdir().unwrap();
         let root = Root(dir.path().to_path_buf());
         let lay = |version: &str, mongod: &str, opens: &[&str]| {
@@ -1470,11 +1479,15 @@ mod tests {
         let on_disk = || std::fs::read(root.state_file()).unwrap();
         let before = on_disk();
         let attempt = |v: &str| install::plan(&state, v, true);
-        let data = || Series::parse("7.0");
+        let data = || Data::said("7.0");
 
         // The same release: the plan stands, the data's version is not even asked, nothing is recorded.
         let plan = judged(&root, &state, "1.0.1", attempt("1.0.1"), &|| panic!("not asked"));
         assert_eq!(plan, Plan::Attempt { from: "1.0.0".into() });
+        assert_eq!(install::LastAttempt::load(&root), None);
+        // A server that supervises no database (the operator's own): the plan stands for a bundle
+        // two releases ahead too, whose mongod is never started there, and nothing is recorded.
+        assert_eq!(judged(&root, &state, "1.2.0", attempt("1.2.0"), &|| Data::NotSupervised), Plan::Attempt { from: "1.0.0".into() });
         assert_eq!(install::LastAttempt::load(&root), None);
 
         // Two releases ahead of the data: refused, as a downgrade is.
@@ -1490,15 +1503,36 @@ mod tests {
         assert!(crate::updates::failure_for("1.2.0", Some(&last), None).is_some());
 
         // A server that does not say what its data is compatible with: refused, never guessed.
-        assert!(matches!(judged(&root, &state, "1.2.0", attempt("1.2.0"), &|| None), Plan::Refused(why) if why.contains("did not say")));
+        assert!(matches!(judged(&root, &state, "1.2.0", attempt("1.2.0"), &|| Data::NotSaid), Plan::Refused(why) if why.contains("did not say")));
         // What is not an attempt is not judged: a first install, the same version, a refusal already.
         for plan in [Plan::First, Plan::Same, Plan::Refused("an update is never a downgrade".into())] {
             assert_eq!(judged(&root, &state, "1.2.0", plan.clone(), &|| panic!("not asked")), plan);
         }
-        // And what the running server's status says is read strictly.
-        assert_eq!(compatibility_from(&serde_json::json!({ "database": { "compatibility": "7.0" } })), Some(Series(7, 0)));
-        for none in [serde_json::json!({}), serde_json::json!({ "database": null }), serde_json::json!({ "database": { "compatibility": null } }), serde_json::json!({ "database": { "compatibility": "7.0.30" } })] {
-            assert_eq!(compatibility_from(&none), None, "{none}");
+    }
+
+    /// FR-20 P1-2: the three answers a running server gives for its data, read strictly off its
+    /// status: a version, nothing said, and no supervised database.
+    #[test]
+    fn a_servers_status_says_a_version_nothing_or_that_it_supervises_no_database() {
+        // A version: what the routine wrote from the database's own answer.
+        assert_eq!(compatibility_from(&serde_json::json!({ "database": { "compatibility": "7.0" } })), Data::Says(Series(7, 0)));
+        assert_eq!(compatibility_from(&serde_json::json!({ "database": { "version": "8.0.4", "compatibility": "7.0", "binaries": "8.0", "state": "waiting" } })), Data::Says(Series(7, 0)));
+        // No supervised database: the supervisor's own words for it, whatever else the object holds.
+        assert_eq!(compatibility_from(&serde_json::json!({ "database": crate::fcv::status_external() })), Data::NotSupervised);
+        assert_eq!(compatibility_from(&serde_json::json!({ "database": { "state": "external", "compatibility": "7.0" } })), Data::NotSupervised);
+        // Nothing said: no status, a server from before the routine, a database that has not
+        // answered, a version that is not one, and a state that only resembles the word.
+        for none in [
+            serde_json::json!({}),
+            serde_json::json!({ "database": null }),
+            serde_json::json!({ "database": { "compatibility": null } }),
+            serde_json::json!({ "database": { "compatibility": null, "state": "unknown" } }),
+            serde_json::json!({ "database": { "compatibility": "7.0.30" } }),
+            serde_json::json!({ "database": { "state": "External" } }),
+            serde_json::json!({ "database": "external" }),
+            serde_json::json!({ "state": "external" }),
+        ] {
+            assert_eq!(compatibility_from(&none), Data::NotSaid, "{none}");
         }
     }
 
@@ -1515,7 +1549,7 @@ mod tests {
         running: bool,
         /// What the running server says of its data. ⚠ Unless a test says otherwise it panics: a
         /// path that is never judged never asks.
-        data: Box<dyn Fn() -> Option<crate::fcv::Series>>,
+        data: Box<dyn Fn() -> crate::fcv::Data>,
         gate: std::result::Result<(), String>,
         backup: std::result::Result<(), String>,
         asked: std::cell::RefCell<Vec<(String, bool)>>,
@@ -1536,9 +1570,9 @@ mod tests {
             }
         }
 
-        /// What the running server says its data is compatible with; `None`: it does not say.
-        fn saying(mut self, compatibility: Option<&'static str>) -> Self {
-            self.data = Box::new(move || compatibility.and_then(crate::fcv::Series::parse));
+        /// What the running server answers when it is asked what its data is compatible with.
+        fn saying(mut self, data: crate::fcv::Data) -> Self {
+            self.data = Box::new(move || data);
             self
         }
 
@@ -1609,7 +1643,7 @@ mod tests {
             self.note("unregister");
             Ok(())
         }
-        fn data_compatibility(&self) -> Option<crate::fcv::Series> {
+        fn data_compatibility(&self) -> crate::fcv::Data {
             self.note("data-compatibility");
             (self.data)()
         }
@@ -1662,7 +1696,7 @@ mod tests {
         let start = || installed(&HOMES, &runs("1.0.0"));
         // Two releases ahead of the data, or a server that does not say what its data is: an error
         // that carries the reason, and nothing happened.
-        for said in [Some("7.0"), None] {
+        for said in [Data::said("7.0"), Data::NotSaid] {
             let (_dir, root) = start();
             let before = std::fs::read(root.state_file()).unwrap();
             let world = Recorded::on(&root).saying(said);
@@ -1681,7 +1715,7 @@ mod tests {
         // The next release, which opens the data: judged, the gate, the backup, and then the switch,
         // with the attempt marked before the server is stopped (FR-20.20).
         let (_dir, root) = start();
-        let world = Recorded::on(&root).saying(Some("7.0"));
+        let world = Recorded::on(&root).saying(Data::said("7.0"));
         assert!(switch_to_offered(&root, "1.1.0", &world).unwrap());
         assert_eq!(world.asked(), ["data-compatibility", "gate", "backup", "state: 1.1.0 watched, back to 1.0.0", "stop", "point-service 1.1.0", "point-helper 1.0.0", "restart"]);
         assert!(world.all_under_the_lock());
@@ -1696,14 +1730,14 @@ mod tests {
         // A gate that closed during the download: installed, and switched to at a later chance.
         let (_dir, root) = start();
         let before = std::fs::read(root.state_file()).unwrap();
-        let world = Recorded { gate: Err("a till is open".into()), ..Recorded::on(&root).saying(Some("7.0")) };
+        let world = Recorded { gate: Err("a till is open".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
         assert!(!switch_to_offered(&root, "1.1.0", &world).unwrap());
         assert_eq!(world.asked(), ["data-compatibility", "gate"]);
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
 
         // No backup, no switch: an error, and the state is as it was.
         let (_dir, root) = start();
-        let world = Recorded { backup: Err("no backup: the disk is full".into()), ..Recorded::on(&root).saying(Some("7.0")) };
+        let world = Recorded { backup: Err("no backup: the disk is full".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
         let why = format!("{:#}", switch_to_offered(&root, "1.1.0", &world).unwrap_err());
         assert!(why.starts_with("not switched to: no backup was taken first"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility", "gate", "backup"]);
@@ -1738,7 +1772,7 @@ mod tests {
             let root = root.clone();
             move || {
                 // The server answers for its data as it is when it is asked.
-                let world = Recorded::on(&root).saying(Some("8.0"));
+                let world = Recorded::on(&root).saying(Data::said("8.0"));
                 started.send(()).unwrap();
                 let result = switch_to_offered(&root, "1.3.0", &world);
                 (result.map_err(|e| format!("{e:#}")), world.asked(), world.all_under_the_lock())
@@ -1768,7 +1802,7 @@ mod tests {
         let data = Path::new("data");
         let (_dir, root) = start();
         let before = std::fs::read(root.state_file()).unwrap();
-        let world = Recorded::on(&root).saying(Some("7.0"));
+        let world = Recorded::on(&root).saying(Data::said("7.0"));
         let why = format!("{:#}", switch_by_hand(&root, "1.2.0", data, false, &world).unwrap_err());
         assert!(why.starts_with("1.2.0 is installed, and not switched to: its database is mongod 9.0.1"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility"]);
@@ -1784,18 +1818,18 @@ mod tests {
 
         // A version that opens the data: the backup, the attempt marked, the switch, and the helper
         // started to watch it.
-        let world = Recorded::on(&root).saying(Some("7.0"));
+        let world = Recorded::on(&root).saying(Data::said("7.0"));
         assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world).unwrap(), 0);
         assert_eq!(world.asked(), ["data-compatibility", "backup", "state: 1.1.0 watched, back to 1.0.0", "stop", "point-service 1.1.0", "point-helper 1.0.0", "restart", "start-helper"]);
         assert_eq!(UpdateState::load(&root).unwrap().attempting.map(|a| a.by), Some("operator".to_string()));
 
         // --no-backup: none is asked for. A backup that fails: an error, and nothing changed.
         let (_dir, root) = start();
-        let world = Recorded::on(&root).saying(Some("7.0"));
+        let world = Recorded::on(&root).saying(Data::said("7.0"));
         assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &world).unwrap(), 0);
         assert_eq!(world.asked(), ["data-compatibility", "state: 1.1.0 watched, back to 1.0.0", "stop", "point-service 1.1.0", "point-helper 1.0.0", "restart", "start-helper"]);
         let (_dir, root) = start();
-        let world = Recorded { backup: Err("no backup: no server answers".into()), ..Recorded::on(&root).saying(Some("7.0")) };
+        let world = Recorded { backup: Err("no backup: no server answers".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
         let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world).unwrap_err());
         assert!(why.starts_with("not switched: no backup was taken first"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility", "backup"]);
@@ -1805,6 +1839,23 @@ mod tests {
         let world = Recorded::on(&root);
         assert_eq!(switch_by_hand(&root, "1.0.0", data, false, &world).unwrap(), 0);
         assert_eq!(world.asked(), Vec::<String>::new());
+    }
+
+    /// FR-20 P1-2: a server that supervises no database (the operator's own) is not judged, because
+    /// no version's mongod is ever started there. A bundle two releases of the database ahead is
+    /// switched to like any other, by the automatic update and by `update apply`.
+    #[test]
+    fn a_server_that_supervises_no_database_switches_to_any_release() {
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        let world = Recorded::on(&root).saying(Data::NotSupervised);
+        assert!(switch_to_offered(&root, "1.2.0", &world).unwrap());
+        assert_eq!(world.asked(), ["data-compatibility", "gate", "backup", "state: 1.2.0 watched, back to 1.0.0", "stop", "point-service 1.2.0", "point-helper 1.0.0", "restart"]);
+
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        let world = Recorded::on(&root).saying(Data::NotSupervised);
+        assert_eq!(switch_by_hand(&root, "1.2.0", Path::new("data"), false, &world).unwrap(), 0);
+        assert_eq!(world.asked(), ["data-compatibility", "backup", "state: 1.2.0 watched, back to 1.0.0", "stop", "point-service 1.2.0", "point-helper 1.0.0", "restart", "start-helper"]);
+        assert_eq!(install::LastAttempt::load(&root), None);
     }
 
     /// FR-20 P1-2: the three ways back are never judged against the data. The homes are two

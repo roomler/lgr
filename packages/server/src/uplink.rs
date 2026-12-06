@@ -216,7 +216,8 @@ pub fn health_frame(status: &serde_json::Value, machine: Machine, lan: Option<&s
 }
 
 /// What the health frame says of the database (`fcv.rs`): its version, what its data is compatible
-/// with, and where the raise stands. The reason and the error stay on the machine's own page.
+/// with, and where the raise stands. The reason and the error stay on the machine's own page. A
+/// server that supervises no database says so in `state` (`external`), with the rest null.
 fn database_of(d: &serde_json::Value) -> serde_json::Value {
     if !d.is_object() {
         return serde_json::Value::Null;
@@ -769,7 +770,10 @@ mod tests {
     fn the_health_frame_says_what_the_data_is_compatible_with() {
         let lagging = serde_json::json!({ "database": { "version": "8.0.4", "compatibility": "7.0", "binaries": "8.0", "state": "failing", "reason": null, "error": "no answer within 120 s", "behindSince": "2026-12-01T08:00:00Z" } });
         assert_eq!(health_frame(&lagging, Machine::default(), None)["database"], serde_json::json!({ "version": "8.0.4", "compatibility": "7.0", "state": "failing", "behindSince": "2026-12-01T08:00:00Z" }));
-        // No supervised mongod (the operator's own database), or nothing said yet.
+        // No supervised mongod (the operator's own database): the supervisor's word for it passes through.
+        let external = serde_json::json!({ "database": crate::fcv::status_external() });
+        assert_eq!(health_frame(&external, Machine::default(), None)["database"], serde_json::json!({ "version": null, "compatibility": null, "state": "external", "behindSince": null }));
+        // Nothing said yet, or a supervisor from before the routine.
         assert!(health_frame(&serde_json::json!({ "database": null }), Machine::default(), None)["database"].is_null());
         assert!(health_frame(&serde_json::json!({}), Machine::default(), None)["database"].is_null());
     }

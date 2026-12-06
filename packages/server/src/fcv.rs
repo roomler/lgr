@@ -16,6 +16,10 @@
 //! - **a bundle whose database would not open this server's data is refused before anything is
 //!   switched** ([`judge`], asked by each of the three ways a version is applied in `helper.rs`).
 //!
+//! A server that supervises no database (the operator's own, `MONGODB_URI`) has none of the three:
+//! the routine does not run, its status says [`EXTERNAL`], and a bundle is not judged, because no
+//! version's mongod is ever started there.
+//!
 //! ⚠ Nothing is remembered between two passes: each one decides from what the database and the
 //! update state say now. That is what makes a raise safe to repeat, heals a crash between the
 //! confirmation and the raise at the next pass, and keeps older data put under the same binaries (a
@@ -273,6 +277,20 @@ pub fn status_of(report: &Report, behind_since: Option<&str>) -> serde_json::Val
     })
 }
 
+/// The state of a server that supervises no database: the operator points its API at one of their
+/// own (`MONGODB_URI`), and the mongod a version carries is never started.
+pub const EXTERNAL: &str = "external";
+
+/// What the supervisor's status says of the database when it supervises none: the keys of
+/// [`status_of`], all null but the state. The routine does not run there, and a bundle is not
+/// judged against that database ([`Data::NotSupervised`]).
+///
+/// ⚠ `compatibility` stays null: a reader that knows only that key takes it as nothing said, and
+/// goes on refusing a bundle with another release of the database.
+pub fn status_external() -> serde_json::Value {
+    serde_json::json!({ "version": null, "compatibility": null, "binaries": null, "state": EXTERNAL, "reason": null, "error": null, "behindSince": null })
+}
+
 /// Since when the data lags its binaries (`state/compatibility.json`), for the status page's line
 /// "from the second day". Kept across restarts: a shop's machine is switched off every night.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -377,6 +395,26 @@ pub enum Verdict {
     Refused(String),
 }
 
+/// What the running server answers when it is asked what its data is compatible with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Data {
+    /// The data's compatibility version, as its database says it.
+    Says(Series),
+    /// Nothing: no server answered, or one that has no version to give (its database has not
+    /// answered yet, or the server is from before the routine).
+    NotSaid,
+    /// The server supervises no database ([`EXTERNAL`]): no version's mongod is ever started on
+    /// this machine, so there is no data here for a bundle's database to open.
+    NotSupervised,
+}
+
+impl Data {
+    /// From the text a database gives for its data: what does not read as a version is nothing said.
+    pub fn said(compatibility: &str) -> Self {
+        Series::parse(compatibility).map_or(Self::NotSaid, Self::Says)
+    }
+}
+
 /// Judge a bundle before it is switched to. `running` is the release of the mongod that runs now
 /// (the current version's own `HOME.json`), `data` what the data is compatible with, asked of the
 /// running server and only when it is needed.
@@ -385,16 +423,22 @@ pub enum Verdict {
 /// - Another release: it must open what the data says now, AND the release that runs, which the
 ///   data may be raised to until the moment that version is stopped.
 /// - Another release while the data's version is not known: refused. Never guessed, never skipped.
-pub fn judge(running: Option<Series>, bundle: &Carried, data: &dyn Fn() -> Option<Series>) -> Verdict {
+/// - Another release on a server that supervises no database: it opens. The database there is the
+///   operator's own, and the one the bundle carries is never started.
+pub fn judge(running: Option<Series>, bundle: &Carried, data: &dyn Fn() -> Data) -> Verdict {
     if running == Some(bundle.series) {
         return Verdict::Opens;
     }
     let opens = bundle.opens.iter().map(Series::to_string).collect::<Vec<_>>().join(" and ");
-    let Some(data) = data() else {
-        return Verdict::Refused(format!(
-            "its database is mongod {}, another release than the one that runs, and this server did not say which version its data is compatible with: such a version is switched to only while the server runs and says so",
-            bundle.version
-        ));
+    let data = match data() {
+        Data::Says(data) => data,
+        Data::NotSupervised => return Verdict::Opens,
+        Data::NotSaid => {
+            return Verdict::Refused(format!(
+                "its database is mongod {}, another release than the one that runs, and this server did not say which version its data is compatible with: such a version is switched to only while the server runs and says so",
+                bundle.version
+            ));
+        }
     };
     let refused = |has: Series, what: &str| {
         let (lowest, highest) = (bundle.opens.first().copied().unwrap_or(bundle.series), bundle.opens.last().copied().unwrap_or(bundle.series));
@@ -422,7 +466,7 @@ pub fn judge(running: Option<Series>, bundle: &Carried, data: &dyn Fn() -> Optio
 ///
 /// ⚠ It reads and answers, and that is all: a refusal changes nothing, here or in its callers,
 /// which leave the state, the pointers and the running server as they were.
-pub fn refusal(root: &Root, current: &str, candidate: &str, data: &dyn Fn() -> Option<Series>) -> Option<String> {
+pub fn refusal(root: &Root, current: &str, candidate: &str, data: &dyn Fn() -> Data) -> Option<String> {
     let home = match HomeManifest::read(&root.version_dir(candidate)) {
         Ok(home) => home,
         Err(e) => return Some(format!("its HOME.json cannot be read ({e:#})")),
@@ -770,6 +814,9 @@ mod tests {
         // ⚠ Unknown carries no version at all: an old answer would be read as today's by the helper.
         let s = status_of(&Report { said: None, outcome: Outcome::Unknown("no answer within 10 s".into()) }, None);
         assert_eq!((s["state"].as_str(), s["compatibility"].is_null(), s["version"].is_null()), (Some("unknown"), true, true));
+        // No supervised database: the same keys, and only the state says anything.
+        assert_eq!(status_external(), serde_json::json!({ "version": null, "compatibility": null, "binaries": null, "state": "external", "reason": null, "error": null, "behindSince": null }));
+        assert_eq!(status_external().as_object().unwrap().keys().collect::<Vec<_>>(), s.as_object().unwrap().keys().collect::<Vec<_>>());
     }
 
     #[test]
@@ -800,9 +847,10 @@ mod tests {
     /// The decision table of the refusal: the release that runs, the bundle's, the data's version.
     #[test]
     fn a_bundle_is_switched_to_only_when_its_database_opens_this_servers_data() {
-        let never = || -> Option<Series> { panic!("the data's version is not asked for a bundle of the same release") };
-        let says = |c: &'static str| move || Series::parse(c);
-        let silent = || -> Option<Series> { None };
+        let never = || -> Data { panic!("the data's version is not asked for a bundle of the same release") };
+        let says = |c: &'static str| move || Data::said(c);
+        let silent = || Data::NotSaid;
+        let external = || Data::NotSupervised;
         let why = |v: Verdict| match v {
             Verdict::Refused(why) => why,
             Verdict::Opens => panic!("not refused"),
@@ -837,6 +885,20 @@ mod tests {
         // A release inside the list's range that is not in it (8.2 opens 8.0 and 8.2, never 8.1).
         let w = why(judge(Some(Series(8, 1)), &carried("8.2.0", &["8.0", "8.2"]), &says("8.1")));
         assert!(w.contains("it does not open that one"), "{w}");
+        // A server that supervises no database (the operator's own): the bundle's mongod is never
+        // started there, so any release opens, ahead or behind, whatever the home that runs names.
+        for running in [r70, r80, None] {
+            for bundle in [carried("9.0.1", &["8.0", "9.0"]), carried("8.0.4", &["7.0", "8.0"]), carried("6.0.20", &["5.0", "6.0"])] {
+                assert_eq!(judge(running, &bundle, &external), Verdict::Opens, "{running:?} {bundle:?}");
+            }
+        }
+        // The three answers, for one bundle: a version, nothing said, no supervised database.
+        let ahead = carried("9.0.1", &["8.0", "9.0"]);
+        assert!(why(judge(r70, &ahead, &says("7.0"))).contains("more than one release ahead"));
+        assert!(why(judge(r70, &ahead, &silent)).contains("did not say"));
+        assert_eq!(judge(r70, &ahead, &external), Verdict::Opens);
+        // What a database gives for its data is a version or nothing said, never a guess.
+        assert_eq!((Data::said("7.0"), Data::said("7.0.30"), Data::said("")), (Data::Says(Series(7, 0)), Data::NotSaid, Data::NotSaid));
     }
 
     fn home(mongod: Option<&str>, opens: Option<&[&str]>) -> HomeManifest {
@@ -885,11 +947,13 @@ mod tests {
         lay("1.2.0", Some("9.0.1"), Some(&["8.0", "9.0"]));
         lay("0.9.0", None, None);
         let before = snapshot(dir.path());
-        let never = || -> Option<Series> { panic!("not asked") };
+        let never = || -> Data { panic!("not asked") };
         assert_eq!(refusal(&root, "1.0.0", "1.0.1", &never), None);
-        assert_eq!(refusal(&root, "1.0.0", "1.1.0", &|| Series::parse("7.0")), None);
-        assert!(refusal(&root, "1.0.0", "1.2.0", &|| Series::parse("7.0")).unwrap().contains("more than one release ahead"));
-        assert!(refusal(&root, "1.0.0", "1.1.0", &|| None).unwrap().contains("did not say"));
+        assert_eq!(refusal(&root, "1.0.0", "1.1.0", &|| Data::said("7.0")), None);
+        assert!(refusal(&root, "1.0.0", "1.2.0", &|| Data::said("7.0")).unwrap().contains("more than one release ahead"));
+        assert!(refusal(&root, "1.0.0", "1.1.0", &|| Data::NotSaid).unwrap().contains("did not say"));
+        // No supervised database: the same bundle, two releases ahead, is not refused.
+        assert_eq!(refusal(&root, "1.0.0", "1.2.0", &|| Data::NotSupervised), None);
         // A bundle that names no database is not judged, and one that is not there is refused.
         assert_eq!(refusal(&root, "1.0.0", "0.9.0", &never), None);
         assert!(refusal(&root, "1.0.0", "3.0.0", &never).unwrap().contains("HOME.json cannot be read"));

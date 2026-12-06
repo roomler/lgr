@@ -517,7 +517,13 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             let mongod_plan = plan.clone();
             // The database first, ready before the API connects (FR-20.15).
             let mongo_uri = match plan {
-                None => None,
+                None => {
+                    // FR-20 P1-2: the operator's own database (`MONGODB_URI`). The status says that
+                    // none is supervised here: the routine does not run, and a bundle is not judged
+                    // against data that no version's mongod ever opens.
+                    *sup.database_status().lock().unwrap() = fcv::status_external();
+                    None
+                }
                 Some(plan) => {
                     if !mongod::wait_for_free_port(plan.port, std::time::Duration::from_secs(30)).await {
                         tracing::error!(

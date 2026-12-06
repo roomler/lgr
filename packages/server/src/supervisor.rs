@@ -204,7 +204,8 @@ pub struct Supervisor {
     /// #370: what the night restart says (`night_restart.rs`).
     night_restart: crate::uplink::Status,
     /// FR-20 P1-2: what the database says of itself, and where the raise of its compatibility
-    /// version stands (`fcv.rs`). Null while there is no supervised mongod, or it has said nothing yet.
+    /// version stands (`fcv.rs`). Null until the supervised mongod has said something; with no
+    /// supervised mongod (the operator's own database) only its `state` says so: `external`.
     database: crate::uplink::Status,
     /// #370: asked to stop and start again in place.
     reexec: tokio::sync::Notify,
