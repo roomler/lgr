@@ -37,13 +37,23 @@
 //!
 //! ⚠ **The floor: never worse than before.** Until lgr#1014 every one of these calls went straight
 //! out. Some proxies cannot be used: one that does not answer, one that is not an HTTP proxy, or one
-//! that wants a Windows sign-in the shell cannot give (`407`). Such a proxy is passed over for
-//! [`HEALTH_TTL`], and the calls go straight out as before. The log says when that starts and when it
-//! ends. A proxy that answers and refuses (`403`, `502`) is obeyed: that is the network deciding.
-//! - **Why:** the update check follows the same route. A till cut off by a misread PAC or GPO record
-//!   could not even be sent the fix.
+//! that wants a Windows sign-in the shell cannot give (`407`). Such a proxy is passed over, and the
+//! calls go straight out as before, **for as long as the straight route works**:
+//! - it is passed over only when the server can be reached straight at that moment. When it cannot
+//!   be reached either way, the network is down, not the proxy, and nothing is passed over;
+//! - a pass-over ends when the straight route fails too ([`straight_failed`], and [`checked_route`]
+//!   before each HTTP client), and otherwise after [`HEALTH_TTL`].
+//!
+//! The log says when a pass-over starts and when it ends. A proxy that answers and refuses (`403`,
+//! `502`) is obeyed: that is the network deciding.
+//! - **Why the floor:** the update check follows the same route. A till cut off by a misread PAC or GPO
+//!   record could not even be sent the fix.
+//! - **Why only while the straight route works:** a pass-over that a dropped network started (a cable
+//!   pulled, a sleep, a VPN reconnecting) would outlast the drop by ten minutes. On a network whose
+//!   only way out is the proxy, the shell would stay cut off that long after the network came back.
+//!   On one with a straight route as well, its calls would go around the proxy for that long.
 //! - **What it cannot do:** go around a network that means its proxy to be the only way out. Such a
-//!   network blocks the straight route, and the fallback fails as the proxied call did.
+//!   network blocks the straight route, so nothing is ever passed over there.
 //! - **What still proves the proxy path:** lgr-deploy's `proxy-tls` cell. It reads mitmproxy's own
 //!   record of the calls, not the shell's.
 //!
@@ -101,35 +111,62 @@ pub enum Route {
 /// Never fails. Whatever cannot be read is a direct route, which is the route every call took before
 /// this module.
 pub fn route_for(url: &str) -> Route {
-    let Some(target) = Target::parse(url) else { return Route::Direct };
-    match route_with(&target, override_proxy(), machine_route) {
+    match configured(url) {
         // The floor: a proxy that could not be used lately is passed over.
         Route::Via(proxy) if passed_over(&proxy) => Route::Direct,
         route => route,
     }
 }
 
-/// [`route_for`], with the proxy it names asked first when nothing recent is known of it. An HTTP
-/// client cannot tell a proxy that failed it from a server that did, so the question is asked before
-/// one is built: one `CONNECT` per proxy per [`HEALTH_TTL`].
+/// The route the settings give `url`, before the floor.
+fn configured(url: &str) -> Route {
+    let Some(target) = Target::parse(url) else { return Route::Direct };
+    route_with(&target, override_proxy(), machine_route)
+}
+
+/// [`route_for`], with what the floor knows checked against the network first. An HTTP client cannot
+/// tell a proxy that failed it from a server that did, so the questions are asked before one is built:
+/// - nothing recent is known of the proxy: it is asked, one `CONNECT` per proxy per [`HEALTH_TTL`];
+/// - it is being passed over: the pass-over stands while the server can be reached straight, and
+///   ends when it cannot, so the proxy is asked again.
 pub fn checked_route(url: &str) -> Route {
-    check(route_for(url), url)
+    check(configured(url), url)
 }
 
 fn check(route: Route, url: &str) -> Route {
     let Route::Via(proxy) = &route else { return route };
+    let Some(target) = Target::parse(url) else { return route };
     match known(proxy) {
         Some(None) => return route,
-        Some(Some(_)) => return Route::Direct,
-        None => {}
+        Some(Some(_)) if reachable_straight(&target.host, target.port) => return Route::Direct,
+        // The straight route fails too: the proxy is asked again, and the pass-over ends.
+        Some(Some(_)) => {
+            let _ = tunnel_judged(proxy, &target.host, target.port, PROBE_TIMEOUT, || false);
+        }
+        // Only the proxy's answer is wanted: the tunnel is closed at once.
+        None => {
+            let _ = tunnel(proxy, &target.host, target.port, PROBE_TIMEOUT);
+        }
     }
-    let Some(target) = Target::parse(url) else { return route };
-    // Only the proxy's answer is wanted: the tunnel is closed at once.
-    let _ = tunnel(proxy, &target.host, target.port, PROBE_TIMEOUT);
     if passed_over(proxy) {
         Route::Direct
     } else {
         route
+    }
+}
+
+/// A call that went straight to `url` could not be made. If the floor was passing over the proxy that
+/// `url` would take, the pass-over is checked against the network as it is now, as [`checked_route`]
+/// checks it: it ends when the server cannot be reached straight either, and the next call asks the
+/// proxy. `trust.rs` calls this when a socket fails to connect; an HTTP client is checked before it
+/// is built.
+pub fn straight_failed(url: &str) {
+    straight_failed_on(configured(url), url);
+}
+
+fn straight_failed_on(route: Route, url: &str) {
+    if matches!(&route, Route::Via(proxy) if passed_over(proxy)) {
+        let _ = check(route, url);
     }
 }
 
@@ -223,12 +260,17 @@ fn parse_override(text: &str) -> Result<Option<Proxy>, String> {
 
 // ── The floor: never worse than before ──────────────────────────────────────────────────────
 
-/// How long a proxy that could not be used is passed over, and how long one that answered is trusted
-/// before an HTTP client asks it again ([`checked_route`]).
+/// The longest a proxy that could not be used is passed over (a pass-over ends sooner when the straight
+/// route fails too), and how long one that answered is trusted before an HTTP client asks it again
+/// ([`checked_route`]).
 const HEALTH_TTL: Duration = Duration::from_secs(600);
 
 /// How long [`checked_route`] waits for a proxy's answer: what a socket waits.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the floor waits to learn whether a server can be reached without the proxy, name
+/// resolution included ([`reachable_straight`]).
+const STRAIGHT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the last `CONNECT` through each proxy showed, and when: `None`, it answered; `Some(why)`, it
 /// could not be used.
@@ -264,7 +306,7 @@ fn note(proxy: &Proxy, unusable: Option<String>) {
         (_, Some(why)) => log(
             "WARN",
             &format!(
-                "system proxy: passing over {} for {} minutes, so the calls go straight out: {why}",
+                "system proxy: passing over {} while the straight route works, for {} minutes at most, so the calls go straight out: {why}",
                 proxy.url(),
                 HEALTH_TTL.as_secs() / 60
             ),
@@ -272,6 +314,37 @@ fn note(proxy: &Proxy, unusable: Option<String>) {
         (Some(Some(_)), None) => log("INFO", &format!("system proxy: {} carries the calls again", proxy.url())),
         (_, None) => {}
     }
+}
+
+/// End the pass-over of `proxy`, if one is in force: the straight route fails too, so going around
+/// the proxy buys nothing, and on a network whose only way out is the proxy it would keep the shell
+/// cut off. What is known of a proxy that answered is kept: then it is the network that failed.
+fn end_pass_over(proxy: &Proxy) {
+    let key = (proxy.host.clone(), proxy.port);
+    let ended = {
+        let mut health = health();
+        let in_force = matches!(health.get(&key), Some((at, Some(_))) if at.elapsed() < HEALTH_TTL);
+        if in_force {
+            health.remove(&key);
+        }
+        in_force
+    };
+    if ended {
+        log("INFO", &format!("system proxy: no longer passing over {}: the straight route fails too", proxy.url()));
+    }
+}
+
+/// Whether `host:port` can be reached without the proxy: a TCP connection, closed at once. The answer
+/// takes at most [`STRAIGHT_TIMEOUT`], name resolution included. A resolver that cannot be reached
+/// can take longer than that on its own, so the question is asked on a thread of its own, which
+/// finishes by itself.
+fn reachable_straight(host: &str, port: u16) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let host = host.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(dial(&host, port, STRAIGHT_TIMEOUT).is_ok());
+    });
+    rx.recv_timeout(STRAIGHT_TIMEOUT).unwrap_or(false)
 }
 
 type LogFn = Box<dyn Fn(&str, &str) + Send + Sync>;
@@ -953,13 +1026,34 @@ mod windows {
 /// It comes back with `timeout` as its read timeout, for the handshakes that follow. The caller takes
 /// it off again (lgr#811).
 pub fn tunnel(proxy: &Proxy, host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
+    tunnel_judged(proxy, host, port, timeout, || reachable_straight(host, port))
+}
+
+/// [`tunnel`], with what `straight` says about the route around the proxy. A proxy that cannot be
+/// used is passed over only when `straight` says the server can be reached without it. When it cannot,
+/// the network is what failed, and a pass-over in force ends.
+fn tunnel_judged(
+    proxy: &Proxy,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    straight: impl FnOnce() -> bool,
+) -> Result<TcpStream, String> {
     match open_tunnel(proxy, host, port, timeout) {
         Ok(tcp) => {
             note(proxy, None);
             Ok(tcp)
         }
-        Err(Failed { why, usable }) => {
-            note(proxy, (!usable).then(|| why.clone()));
+        Err(Failed { why, usable: true }) => {
+            note(proxy, None);
+            Err(why)
+        }
+        Err(Failed { why, usable: false }) => {
+            if straight() {
+                note(proxy, Some(why.clone()));
+            } else {
+                end_pass_over(proxy);
+            }
             Err(why)
         }
     }
@@ -1358,9 +1452,23 @@ mod tests {
         health().remove(&(p.host.clone(), p.port));
     }
 
+    /// A server that can be reached straight, for as long as the listener lives: the floor's question
+    /// is a TCP connection, which the listener's backlog answers without an `accept`.
+    fn server() -> (TcpListener, u16) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    /// A port nothing listens on: a server that cannot be reached straight.
+    fn closed_port() -> u16 {
+        server().1
+    }
+
     #[test]
-    fn a_proxy_that_cannot_be_used_is_passed_over_for_a_while() {
-        let hub = |p: &Proxy| tunnel(p, "hub.invalid", 443, Duration::from_secs(5));
+    fn a_proxy_that_cannot_be_used_is_passed_over_while_the_server_answers_straight() {
+        let (_server, port) = server();
+        let hub = |p: &Proxy| tunnel(p, "127.0.0.1", port, Duration::from_secs(5));
         // Each way a proxy cannot be used, as every caller meets it: through `tunnel`.
         let (port, _) = one_proxy("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: NTLM\r\n\r\n");
         let signing_in = proxy("127.0.0.1", port);
@@ -1396,23 +1504,99 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_passed_over_while_the_server_cannot_be_reached_straight_either() {
+        // A network that is down (a cable pulled, a sleep, a VPN reconnecting) is not the proxy's
+        // fault. Passing the proxy over would keep the calls off it for ten minutes after the network
+        // came back: cut off where the proxy is the only way out, around it where it is not.
+        let closed = closed_port();
+        let hub = |p: &Proxy| tunnel(p, "127.0.0.1", closed, Duration::from_secs(5));
+        let unreachable = nobody();
+        forget(&unreachable);
+        assert!(hub(&unreachable).unwrap_err().starts_with("proxy_unreachable: "));
+        assert!(!passed_over(&unreachable));
+        assert_eq!(known(&unreachable), None);
+        let (port, _) = one_proxy("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: NTLM\r\n\r\n");
+        let signing_in = proxy("127.0.0.1", port);
+        forget(&signing_in);
+        assert_eq!(hub(&signing_in).unwrap_err(), "proxy_auth_required");
+        assert!(!passed_over(&signing_in));
+        // What is known of a proxy that answered is kept: it is the network that failed.
+        let answered = nobody();
+        note(&answered, None);
+        assert!(hub(&answered).is_err());
+        assert_eq!(known(&answered), Some(None));
+        // A server whose name does not resolve cannot be reached straight either.
+        let nameless = nobody();
+        forget(&nameless);
+        assert!(tunnel(&nameless, "hub.invalid", 443, Duration::from_secs(5)).is_err());
+        assert!(!passed_over(&nameless));
+    }
+
+    #[test]
     fn a_client_asks_the_proxy_once_before_it_is_built() {
-        let url = "https://hub.invalid/api/desktop/self";
-        // A proxy nobody answers on: the client goes straight out, and the next one knows it.
+        let (_server, port) = server();
+        let url = &format!("https://127.0.0.1:{port}/api/desktop/self");
+        // A proxy nobody answers on, while the server answers straight: the client goes straight out,
+        // and the next one knows it.
         let unreachable = nobody();
         forget(&unreachable);
         assert_eq!(check(Route::Via(unreachable.clone()), url), Route::Direct);
         assert!(passed_over(&unreachable));
         assert_eq!(check(Route::Via(unreachable), url), Route::Direct);
         // A proxy that carries the call is asked once, with the server the client is for.
-        let (port, seen) = one_proxy("HTTP/1.1 200 Connection established\r\n\r\n");
-        let carrying = proxy("127.0.0.1", port);
+        let (proxy_port, seen) = one_proxy("HTTP/1.1 200 Connection established\r\n\r\n");
+        let carrying = proxy("127.0.0.1", proxy_port);
         forget(&carrying);
         assert_eq!(check(Route::Via(carrying.clone()), url), Route::Via(carrying.clone()));
-        assert!(seen.join().unwrap().starts_with("CONNECT hub.invalid:443 HTTP/1.1\r\n"));
+        assert!(seen.join().unwrap().starts_with(&format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\n")));
         // It answered only once: the next client takes what is remembered and asks nothing.
         assert_eq!(check(Route::Via(carrying.clone()), url), Route::Via(carrying));
         assert_eq!(check(Route::Direct, url), Route::Direct);
+    }
+
+    #[test]
+    fn a_pass_over_ends_when_the_straight_route_fails_too() {
+        // Passed over while the server answered straight...
+        let (server_up, port) = server();
+        let url = &format!("https://127.0.0.1:{port}/api/health");
+        let unreachable = nobody();
+        forget(&unreachable);
+        assert_eq!(check(Route::Via(unreachable.clone()), url), Route::Direct);
+        assert!(passed_over(&unreachable));
+        // ...it stands while that lasts...
+        assert_eq!(check(Route::Via(unreachable.clone()), url), Route::Direct);
+        assert!(passed_over(&unreachable));
+        // ...and ends once the straight route fails too (a full-tunnel VPN came up, say): the client
+        // takes the proxy again.
+        drop(server_up);
+        assert_eq!(check(Route::Via(unreachable.clone()), url), Route::Via(unreachable.clone()));
+        assert!(!passed_over(&unreachable));
+
+        // A socket that went straight and could not connect ends one the same way.
+        let (server_up, port) = server();
+        let url = &format!("wss://127.0.0.1:{port}/ws/desktop");
+        let unreachable = nobody();
+        forget(&unreachable);
+        assert_eq!(check(Route::Via(unreachable.clone()), url), Route::Direct);
+        // The server still answers straight: the socket failed for its own reasons, and the
+        // pass-over stands.
+        straight_failed_on(Route::Via(unreachable.clone()), url);
+        assert!(passed_over(&unreachable));
+        drop(server_up);
+        straight_failed_on(Route::Via(unreachable.clone()), url);
+        assert!(!passed_over(&unreachable));
+        // Nothing passed over, nothing asked.
+        straight_failed_on(Route::Direct, url);
+
+        // A proxy passed over earlier that answers now carries the calls again.
+        let closed = closed_port();
+        let url = &format!("https://127.0.0.1:{closed}/");
+        let (proxy_port, seen) = one_proxy("HTTP/1.1 200 Connection established\r\n\r\n");
+        let back = proxy("127.0.0.1", proxy_port);
+        note(&back, Some("proxy_unreachable: before".into()));
+        assert_eq!(check(Route::Via(back.clone()), url), Route::Via(back.clone()));
+        assert_eq!(known(&back), Some(None));
+        assert!(seen.join().unwrap().starts_with(&format!("CONNECT 127.0.0.1:{closed} HTTP/1.1\r\n")));
     }
 
     #[test]

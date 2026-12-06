@@ -392,10 +392,17 @@ pub fn ws_connect(url: &str, token: &str) -> Result<Socket, String> {
 }
 
 /// A socket to a server that is not a paired master, by `route` (lgr#1014). A proxy the shell cannot
-/// use is passed over, and the socket goes straight out as it did before (`sysproxy.rs`'s floor). A
-/// proxy that answers and refuses is obeyed.
+/// use is passed over while the server can be reached without it, and the socket goes straight out as
+/// it did before (`sysproxy.rs`'s floor). A straight socket that cannot connect tells the floor, which
+/// ends the pass-over when the server cannot be reached straight at all: the next socket takes the
+/// proxy. A proxy that answers and refuses is obeyed.
 fn ws_connect_routed(url: &str, route: crate::sysproxy::Route) -> Result<Socket, String> {
-    let straight = || tungstenite::connect(url).map(|(socket, _)| socket).map_err(|e| e.to_string());
+    let straight = || {
+        tungstenite::connect(url).map(|(socket, _)| socket).map_err(|e| {
+            crate::sysproxy::straight_failed(url);
+            e.to_string()
+        })
+    };
     match route {
         crate::sysproxy::Route::Direct => straight(),
         crate::sysproxy::Route::Via(proxy) => match ws_connect_via(url, &proxy, None) {
@@ -819,12 +826,19 @@ mod tests {
         let hub = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let hub_port = hub.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            let (stream, _) = hub.accept().unwrap();
-            match tls {
-                None => greet(tungstenite::accept(stream).unwrap()),
-                Some(config) => {
-                    let tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), stream);
-                    greet(tungstenite::accept(tls).unwrap())
+            // ⚠ The floor asks whether the hub can be reached straight (sysproxy.rs): it connects and
+            // closes before the socket comes. The first connection that completes the handshake is
+            // the one greeted.
+            for stream in hub.incoming().flatten() {
+                let greeted = match &tls {
+                    None => tungstenite::accept(stream).map(greet).is_ok(),
+                    Some(config) => {
+                        let tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config.clone()).unwrap(), stream);
+                        tungstenite::accept(tls).map(greet).is_ok()
+                    }
+                };
+                if greeted {
+                    break;
                 }
             }
         });

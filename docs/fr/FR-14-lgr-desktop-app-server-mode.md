@@ -678,12 +678,21 @@ override is the shell's: the window keeps following the machine's settings.
 
 **The floor: never worse than before.** Some proxies cannot be used: one that does not answer,
 one that is not an HTTP proxy, or one that asks for a Windows sign-in (`proxy_auth_required`).
-Such a proxy is passed over for ten minutes, and the calls go straight out as they all did before.
-The log says when that starts and when it ends. A proxy that answers and refuses (`403`) is
-obeyed. The floor is there for the update check, which takes the same route: a till that a
-misread setting cut off could not even be sent the fix. A network whose only way out is its proxy
-blocks the straight route anyway, and lgr-deploy's `proxy-tls` cell still proves the proxy
-carries the calls, from mitmproxy's own record.
+Such a proxy is passed over, and the calls go straight out as they all did before, **for as long
+as the straight route works**:
+- it is passed over only when the server can be reached straight at that moment. When neither
+  way reaches it, the network is down, not the proxy, and nothing is passed over;
+- a pass-over ends when the straight route fails too, and otherwise after ten minutes.
+
+The log says when a pass-over starts and when it ends. A proxy that answers and refuses (`403`)
+is obeyed. The floor is there for the update check, which takes the same route: a till that a
+misread setting cut off could not even be sent the fix. It is tied to the straight route because
+a pass-over that a dropped network started (a cable pulled, a sleep, a VPN reconnecting) would
+otherwise outlast the drop by ten minutes: a till behind a proxy that is the only way out would
+stay cut off that long, and one with a straight route as well would go around its proxy. A
+network whose only way out is its proxy blocks the straight route, so nothing is passed over
+there, and lgr-deploy's `proxy-tls` cell still proves the proxy carries the calls, from
+mitmproxy's own record.
 
 Until lgr#1014 only the first sentence of this held. The sockets dialled straight out,
 the HTTP calls read only the user's Internet Options (no PAC, nothing a GPO set per machine), and

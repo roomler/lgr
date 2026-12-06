@@ -147,7 +147,9 @@ enrollment, tokens, `/self`, the update manifest and download, presence, and the
   `sysproxy.rs` decides the route for every call, sockets included (tunnelled with `CONNECT`): the
   desktop's proxy override, else a proxy environment variable, else Internet Options as the window
   reads them, WPAD and PAC first (FR-14.32, lgr#1014). A proxy the shell cannot use (no answer, or
-  a Windows sign-in) is passed over for ten minutes and the calls go straight out, as before.
+  a Windows sign-in) is passed over and the calls go straight out, as before, but only while the
+  straight route works: nothing is passed over while neither way reaches the server, and a
+  pass-over ends when the straight route fails too (at the latest after ten minutes).
 - **An LGR Server on the shop's network** (a master, FR-20) is trusted by the CA it was paired
   with and nothing else: no OS store and no proxy. Every request and WebSocket upgrade to it also
   carries the desktop's token in `X-LGR-Desktop-Token`, which its LAN listener asks for.
