@@ -321,6 +321,11 @@ describe('the oplog\'s thirty days (FR-20.15)', () => {
     // mongod did not answer: neither kept nor not, and the error.
     await withRetention(now, licences, { ...low, hours: null, kept: null, reason: 'unreadable', error: 'no answer within 20 s' })
     expect((await read()).oplogRetention).toMatchObject({ kept: null, reason: 'unreadable', error: 'no answer within 20 s' })
+    // A start mongod has not answered yet, and a change it did not take: the reason travels as the routine named it.
+    await withRetention(now, licences, { ...low, hours: null, kept: null, reason: 'checking', error: 'connection refused' })
+    expect((await read()).oplogRetention).toMatchObject({ kept: null, reason: 'checking', error: 'connection refused' })
+    await withRetention(now, licences, { ...kept, hours: 0, kept: false, reason: 'command_failed', error: 'not authorized' })
+    expect((await read()).oplogRetention).toMatchObject({ kept: false, reason: 'command_failed', error: 'not authorized' })
     // Not an object: nothing.
     await withRetention(now, licences, 'garbage')
     expect((await read()).oplogRetention).toBeNull()

@@ -153,27 +153,68 @@ test.describe('a master\'s status page', () => {
   test('the history line, and why thirty days of it are not kept (FR-20.15)', async ({ page }) => {
     const fresh = readFileSync(statusFile, 'utf8')
     writeFileSync(`${statusFile}.frozen`, '')
+    // The supervisor's status with the routine's object and the window it measured, as it writes them.
+    const put = (oplogRetention: unknown, oplogWindowSecs: number | null = null) =>
+      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), oplogRetention, oplogWindowSecs, writtenAt: new Date().toISOString() }))
     try {
       const gib = 2 ** 30
+      const day = 86_400
       const low = { wantHours: 720, hours: 0, kept: false, reason: 'disk_low', freeBytes: 5 * gib, totalBytes: 100 * gib, floorBytes: 10 * gib, resumeBytes: 20 * gib, error: null, checkedAt: new Date().toISOString() }
-      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), oplogRetention: low, writtenAt: new Date().toISOString() }))
+      const kept = { ...low, hours: 720, kept: true, reason: null, freeBytes: 60 * gib }
+      const noDisk = { freeBytes: null, totalBytes: null, floorBytes: null, resumeBytes: null }
+      put(low)
       await masterSignIn(page)
       await page.goto('/settings/server', { waitUntil: 'domcontentloaded' })
       const machine = page.locator('[data-test="server-machine"]')
       await expect(machine).toBeVisible({ timeout: 15000 })
       // The history line is still there, and beside it whether it keeps thirty days, and why not.
       await expect(machine).toContainText('Database history')
-      const retention = page.locator('[data-test="server-oplog-retention"]')
-      const reason = (free: string) => `Less than 30 days · ${free} GB free on the data disk: under 10.0 GB the history is cut back to its size, and it holds 30 days again from 20.0 GB free`
-      await expect(retention).toHaveText(reason('5.0'))
+      const line = page.locator('[data-test="server-oplog-retention"]')
+      const text = page.locator('[data-test="server-oplog-retention-text"]')
+      const detail = page.locator('[data-test="server-oplog-retention-error"]')
+      const disk = (free: string) => `${free} GB free on the data disk: under 10.0 GB the history is cut back to its size, and it holds 30 days again from 20.0 GB free`
+      /** One state: the sentence, whether it is red, and the database's own words below it. */
+      async function shows(sentence: string, red: boolean, error: string | null = null) {
+        await expect(text).toHaveText(sentence, { timeout: 15000 })
+        if (red) await expect(line).toHaveClass(/text-error/)
+        else await expect(line).not.toHaveClass(/text-error/)
+        if (error) await expect(detail).toHaveText(error)
+        else await expect(detail).toHaveCount(0)
+      }
+      async function state(oplogRetention: unknown, oplogWindowSecs: number | null = null) {
+        put(oplogRetention, oplogWindowSecs)
+        await page.reload({ waitUntil: 'domcontentloaded' })
+      }
+      await shows(`30 days not kept · ${disk('5.0')}`, true)
       // Given up, it stays so until the margin, with more than the floor free: the line must still be true.
-      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), oplogRetention: { ...low, freeBytes: 15 * gib }, writtenAt: new Date().toISOString() }))
-      await page.reload({ waitUntil: 'domcontentloaded' })
-      await expect(retention).toHaveText(reason('15.0'), { timeout: 15000 })
-      // Kept: said as such, and nothing more.
-      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), oplogRetention: { ...low, hours: 720, kept: true, reason: null, freeBytes: 60 * gib }, writtenAt: new Date().toISOString() }))
-      await page.reload({ waitUntil: 'domcontentloaded' })
-      await expect(retention).toHaveText('At least 30 days', { timeout: 15000 })
+      await state({ ...low, freeBytes: 15 * gib })
+      await shows(`30 days not kept · ${disk('15.0')}`, true)
+      // Kept: said as such, and nothing more; also with a window that reaches past thirty days.
+      await state(kept)
+      await shows('At least 30 days', false)
+      await state(kept, 40 * day)
+      await shows('At least 30 days', false)
+      // Kept, while the window measured is shorter: how far it reaches so far, never "at least".
+      await state(kept, 3 * day)
+      await shows('Keeps 30 days: it reaches back 3 days so far', false)
+      // A start the database has not answered yet: being checked, not an alarm.
+      await state({ ...low, ...noDisk, hours: null, kept: null, reason: 'checking', error: 'no administrator password yet' })
+      await shows('Checking, as the database starts', false)
+      // It answered before and does not now: an alarm, with the database's own words below.
+      await state({ ...low, hours: null, kept: null, reason: 'unreadable', error: 'no answer within 20 s' })
+      await shows('Not known: the database did not answer', true, 'no answer within 20 s')
+      // Under the floor, and the give-up did not take: still kept, and it may still grow.
+      await state({ ...low, hours: 720, kept: true, error: 'no answer within 20 s' })
+      await shows(`At least 30 days · ${disk('5.0')} · the database did not take the change: the history may still grow, and it is tried again`, true, 'no answer within 20 s')
+      // Free space that cannot be read: kept on a recent reading, said, and red.
+      await state({ ...kept, ...noDisk, reason: 'disk_unknown' })
+      await shows('At least 30 days · the free space on the data disk is not known: if that lasts, the history no longer keeps 30 days', true)
+      // ... and given up once no recent reading left room.
+      await state({ ...kept, ...noDisk, hours: 0, kept: false, reason: 'disk_unknown' })
+      await shows('30 days not kept · the free space on the data disk is not known', true)
+      // A raise the database refused with room on the disk: a reason of its own, its words as detail.
+      await state({ ...kept, hours: 0, kept: false, reason: 'command_failed', error: 'replSetResizeOplog: not authorized' })
+      await shows('30 days not kept · the database did not take the change, which is tried again', true, 'replSetResizeOplog: not authorized')
     } finally {
       writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), writtenAt: new Date().toISOString() }))
       rmSync(`${statusFile}.frozen`, { force: true })
