@@ -835,14 +835,35 @@ invoice still due until the courier pays).
 - **What it prints** (`receipt-lines.ts`, pure): a whole payment at issue, the document's lines and
   `printFiscalText` „Фактура № …"; anything else, one line per VAT rate, „Плащане по фактура № …", pro
   rata of what is left of each rate, so the last takes the remainder and the receipts add up exactly.
-  ⚠ A whole payment prints per rate too when the device would total its lines differently (a price
-  rounded to the cent × a thousand), or has no text line (`capabilities.ts`, `fiscalText`); the line is
-  then named „Фактура № …". Lines are checked before printing, never after.
+  ⚠ A whole payment prints per rate too when its device has no text line (`capabilities.ts`, `fiscalText`), or
+  when no line can carry the money (a line below zero); the line is then named „Фактура № …". Where the device
+  would total the lines differently (a price rounded to the cent × a thousand) it prints the invoice's lines all
+  the same, each at what it is worth (`lineShares`, the article rule below). Lines are checked before printing,
+  never after.
 - ⚠ **A till sale and its storno, whole or in part, come to their document to the cent** (#461 D2): both go through
   `linesOnDevice` (`printsExactly`, the rule above). Prices that reproduce the gross per rate print as lines; anything
-  else is one line per rate at the exact gross, „Продажба № …" or „Връщане по продажба № …". 1000 × 0.0533 net at 20 % was
-  63.96 in LGR and 60.00 on the device, with 3.96 printed as change. The document keeps its articles and its stock, and
-  the text slip prints the document's own figures, as it always did.
+  else prints each line at an amount of its own, the lines of a rate coming to its gross exactly (the next rule).
+  1000 × 0.0533 net at 20 % was 63.96 in LGR and 60.00 on the device, with 3.96 printed as change. The document keeps
+  its articles and its stock, and the text slip prints the document's own figures, as it always did.
+- ⚠ **Every line prints under its article's name** (#1025, 2026-12-06). Until then whatever did not print exactly was
+  ONE line per rate named after the sale, „Продажба № …": with prices in fractions of a cent that was most of a
+  fastener shop's receipts, and none said what was sold. `lineShares` gives each line its worth in cents: its own
+  gross `lineTotal`, the cents its rate is off by moved one each onto or off the lines that rounded furthest
+  (`broughtTo`; never onto a gift at 100 % off), proportionally only when a rate is off by more than a cent a line.
+  A line the device makes exactly that of prints as it is. Any other prints under its name as ONE amount, quantity
+  1, with how it sold („1000 x 0.06396", VAT-inclusive, „-10%" for a discount) as fiscal text under it
+  (`DeviceLine.note`, 36h); a driver with no text line carries the quantity in front of the name („1000x Болт"). A
+  line worth nothing is left off.
+  ⚠ The line per rate named after the document („Продажба № …", „Връщане по продажба № …") is the last resort only:
+  a line below zero, or nothing to weigh. Never make it the rule again to keep the arithmetic simple.
+  ⚠ A storno line is worth what its sale's receipt PRINTED for it. `register.printsArticles` marks a sale printed by
+  this rule, and `saleLines` then reads `lineShares(sale)`; a sale without the mark keeps the proportional worth
+  (`apportion`) its claims were worked out by. Drop the mark's check and an older sale's parts stop adding up to
+  its receipt. SUPTO version 7.
+  ⚠ The Eltrade driver never loses a receipt over a text (`refusedText`): a note the device answers with syntax /
+  invalid command / not allowed is logged and skipped, and a name's second line refused that way is retried once
+  with the first line alone. Out of paper, a printer fault, an overflow and a lost answer still stop the receipt:
+  the device may have registered the line, and a retry would sell it twice.
 - **COD:** the receipt pays nothing. A later payment on it prints nothing, by any method: `prepareReceipt`
   stops at a live delivery receipt, which took all that was owed. ⚠ A second receipt would book the sale
   on the device twice.
