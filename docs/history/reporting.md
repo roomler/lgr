@@ -313,7 +313,7 @@ them all.
   page up to 12 lines, where it held 15.
 - ⚠ **The letterhead box, the upload resize target and the upload byte cap move together.**
   `LOGO_BOX_MM` is what prints. `LOGO_MAX_WIDTH` x `LOGO_MAX_HEIGHT`
-  (`ui-shared/src/composables/useImageResize.ts`, 1200 x 400) covers it at about 300 dpi.
+  (`ui-shared/src/composables/useImageResize.ts`, 1200 x 400) covers it at 300 dpi or more.
   `MAX_LOGO_BYTES` (`services/src/biz/org-logo.service.ts`, 2 MB) is above the largest PNG that
   resize can produce, so a resized upload is never refused for its size. Change one, change the
   others: `unit/org-logo.test.ts` holds the three together, and `unit/pdf-logo-size.test.ts`
@@ -325,3 +325,27 @@ them all.
   (the local run had not included that file), and that check passed 27/27.
 - The Settings hint names the resize box from those constants (`settings.logoHint` takes `{size}`),
   so it cannot fall behind them again. It had said 600x200.
+
+## ...then at 75% of that, and the REGAL shops' new logo (2026-12-06)
+
+The same day, the doubled letterhead was set to 75% of its size, its proportions kept:
+`LOGO_BOX_MM` went from 90 x 34 mm to 67.5 x 25.5 mm, one and a half times the 45 x 17 mm it had
+been. A logo fills the box in its tighter direction, so it scales with the box: the bundled one
+prints at 62.1 x 25.5 mm (82.9 x 34 mm doubled, 41.4 x 17 mm before).
+
+- The resize target (1200 x 400) and the byte cap (2 MB) were left as they were. At the smaller box
+  1200 x 400 is about 400 dpi, which only prints sharper.
+- The page gets 8.5 mm back on each copy. On a fuller fixture than the one above (notes, bank
+  details, every statutory block), one copy fits one page up to 12 lines, against 10 with the
+  doubled box and 13 with the original.
+- The eight hashes were re-taken the same way: with 90 x 34 mm put back, every form hashed to its
+  value from the doubling again.
+- Both REGAL shops (and their test copies, by the sync) got a new logo the same day, taken from the
+  logo embedded in the owner's Word file: one JPEG in the `.doc`, cropped to its ink (a 2-px grey
+  frame around it dropped), 1374 x 854 px. It prints at 41.0 x 25.5 mm, about 850 dpi. A two-copy
+  invoice PDF went from 161 KB with the logo it replaced to 240 KB (Chrome embeds it once).
+- Its white had to become transparent first. Chrome tags an image sRGB, and the conversion prints
+  its pure white at 254 on a 255 page: a faint grey box around the logo on a printer that halftones
+  that step. Both logos it replaced were transparent, so it had never come up. Only the white that
+  is background went: the white R and E stand on the orange block and stay opaque, so the logo still
+  reads right on a dark Settings preview.

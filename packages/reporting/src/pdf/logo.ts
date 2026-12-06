@@ -60,18 +60,19 @@ export function logoImgTag(logo: unknown): string {
  * kept, and never up: a logo smaller than the box prints at its own size (its pixels at 96 dpi),
  * since blowing a small image up only prints it blurred.
  *
- * Doubled on both sides on 2026-12-06 (it was 45 x 17 mm), so the logo prints at twice its width
- * and twice its height, four times the area. That is exact for a logo at least as large as the new
- * box in its tighter direction, and both logos in use were: the bundled one (480 x 197 px, bounded
- * by the height) went from 41.4 x 17 mm to 82.9 x 34 mm. `unit/pdf-logo-size.test.ts` measures it
- * on every form as Chrome prints it.
+ * 67.5 x 25.5 mm: one and a half times the 45 x 17 mm it was until 2026-12-06. That day it was first
+ * doubled (90 x 34 mm), then set to 75% of that, each way. Scaling the box the same way in both
+ * directions scales a logo the same way, since it fills the box in its tighter direction. The bundled
+ * logo (480 x 197 px, bounded by the height) prints at 62.1 x 25.5 mm (41.4 x 17 mm before), and the
+ * REGAL shops' logo (1374 x 854 px) at 41.0 x 25.5 mm. `unit/pdf-logo-size.test.ts` measures it on every
+ * form as Chrome prints it.
  *
  * ⚠ The letterhead box, the upload resize target and the upload byte cap move together.
  * `LOGO_MAX_WIDTH` x `LOGO_MAX_HEIGHT` (`ui-shared/src/composables/useImageResize.ts`) covers this
- * box at about 300 dpi, and `MAX_LOGO_BYTES` (`services/src/biz/org-logo.service.ts`) stays above
+ * box at 300 dpi or more, and `MAX_LOGO_BYTES` (`services/src/biz/org-logo.service.ts`) stays above
  * the largest PNG that resize can produce (`unit/org-logo.test.ts` holds the three together).
  */
-export const LOGO_BOX_MM = { width: 90, height: 34 } as const
+export const LOGO_BOX_MM = { width: 67.5, height: 25.5 } as const
 
 /** Shared letterhead styling: its own line at the top of the form, logo at the left. */
 export const LOGO_CSS = `
