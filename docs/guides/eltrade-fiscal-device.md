@@ -69,10 +69,10 @@ Status*.
 - **What a receipt's lines say.** Every line prints under its article's name. Where the device's own arithmetic (a
   VAT-inclusive price rounded to the cent, times the quantity) would miss the line's money, the article prints as
   one amount, and how it sold prints as a text line under it: „5 x 0.00864“ is quantity × VAT-inclusive price. A
-  name longer than 30 characters takes a second line. ⚠ Neither that text line (36h) nor a name's second line had
-  run on a physical A3 when this shipped (2026-12-06). A device that refuses the text prints the receipt without
-  it, and one that refuses the second line gets the name cut to the first. On the walk: sell something priced in
-  fractions of a cent, and hold the name, the amount and the line under it against the sale on the screen.
+  name longer than 30 characters takes a second line. A fiscalized A3 took both the text line (36h) and a name's
+  second line on 2026-12-06 (§8). A device that refuses the text prints the receipt without it, and one that
+  refuses the second line gets the name cut to the first. On the walk: sell something priced in fractions of a
+  cent, and hold the name, the amount and the line under it against the sale on the screen.
 - **A partial storno** (FR-23 R3, "Part of it" in the storno dialog) prints only the lines that came back, citing
   the sale's УНП and number, and takes one payment type for the whole of it, the first the refund names. ⚠ Not run
   on a physical device yet. On the walk: storno one line of a sale with two, then the rest, and hold both slips
@@ -155,10 +155,10 @@ Run in this order — only step 5 creates a fiscal record.
 
 1. *Device Status → Read Status*: serial and fiscal-memory numbers are right, the clock is close to
    real time, no errors. ⚠ **On a fiscalized device it must read Fiscalized: Yes, before it sells.** LGR
-   prints a sale's and a payment's receipt as text when the device says it is not fiscalized (FR-23), and
-   only the not-fiscalized side of that reading has been seen on hardware. If it reads wrong on your device,
-   every receipt prints as text with its money booked, so stop and report it. A terminal on such a
-   device shows a chip saying receipts print as text.
+   prints a sale's and a payment's receipt as text when the device says it is not fiscalized (FR-23). Both
+   sides of that reading have been seen on an A3: one that is not fiscalized, and a fiscalized one
+   (2026-12-06, §8). If it reads wrong on your device, every receipt prints as text with its money booked,
+   so stop and report it. A terminal on such a device shows a chip saying receipts print as text.
 2. On a device that is not fiscalized, sell something → a service receipt prints.
 3. *Reports → Daily X-Report* → prints and does not close the day. A Daily Z-Report there closes it, and asks first
    when a session is open on the warehouse, naming it: that session's close would read 0.00 from the device.
@@ -195,9 +195,10 @@ attach those lines when reporting a problem.
 
 ## 8. What is verified, and what is not
 
-**Fiscalized or not rests on status bit S5.3 reading 1 on a fiscalized unit.** That is from the protocol.
-Only a unit that reads 0 has been seen in the field, so step 1 of the checklist above is owed on the first
-fiscalized device.
+**Fiscalized or not rests on status bit S5.3.** That is from the protocol, and both readings have been seen
+in the field: 0 on the A3 that is not fiscalized (status `… 84 90`), 1 on the first fiscalized one (`… 86 98`,
+2026-12-06, below), which LGR printed fiscally on from its first sale. Step 1 of the checklist above stays the
+check on any new device.
 
 **The number a storno cites rests on 71h being the number on the slip.** Nobody has held a real fiscal slip
 against 71h, so step 6 of the checklist above is owed on the first fiscalized device too. Every number LGR
@@ -207,13 +208,14 @@ Built from Eltrade's own protocol document (v1.1.1, re-checked against v1.1.7) a
 against ErpNet.FP's Eltrade driver, which runs against real devices. Tested against
 `packages/tests/src/helpers/eltrade-simulator.ts`, a device simulator built from the same document.
 Status, diagnostics, the clock and a non-fiscal sale were field-verified on a non-fiscalized A3
-(2026-09-26), its reports since, and a fiscal receipt's 90h to 38h by hand (2026-11-08, below);
-**operator programming, payment type names and the free text of a fiscal receipt (36h) have not been run
-on a physical A3.** 36h is „PRINTING A FREE FISCAL TEXT“ in the
-protocol v1.1.1 (up to 46 bytes, framed in `#`, refused with S1.1 when no fiscal receipt is open), and
-ErpNet.FP's ISL drivers send comments with it, its Eltrade driver not overriding it. A check on the
-device is still owed: where the line lands on the receipt, and that it prints between the sale lines
-and the payment. Deliberately handled both ways because the document is not specific:
+(2026-09-26), its reports since, a fiscal receipt's 90h to 38h by hand (2026-11-08, below), and whole
+fiscal receipts through the till on a fiscalized A3 (2026-12-06, below); **operator programming and
+payment type names have not been run on a physical A3.** The free text of a fiscal receipt (36h) is
+„PRINTING A FREE FISCAL TEXT“ in the protocol v1.1.1 (up to 46 bytes, framed in `#`, refused with S1.1
+when no fiscal receipt is open), and ErpNet.FP's ISL drivers send comments with it, its Eltrade driver
+not overriding it. The fiscalized A3 took it between a sale line and the subtotal. Still owed is the
+paper: where the line lands on the receipt. Deliberately handled both ways because the document is not
+specific:
 
 - the field layout of the diagnostic answer (serial / fiscal memory are found by shape);
 - whether amounts come back with a decimal point or in cents (the A3 sends whole cents in 33h, 35h and
@@ -235,7 +237,7 @@ refuses that at 35h with a clean `F`, the strict reading, and the driver voids t
 fiscalized answered `9,0,0,0,0,0,0,0,0,0` after a text sale, and `19,1,0,1,0,0,0,0,0,0` after a 0.01 € fiscal
 receipt in Б (2026-11-08). A close keeps the answer on the session (`zReport`, raw and parsed) and the session
 report shows it beside the Z's number, labelled as the device's. Nothing compares it with LGR's fiscal amount
-yet. Read both on the first fiscalized device.
+yet. On the first fiscalized A3 the two were read side by side (2026-12-06, at the end of this section).
 
 **On a unit that is not fiscalized, every device report reads 0.00, and that is right (2026-11-06).** LGR prints
 its sales as text receipts there (26h/2Ah/27h), which no counter of the device moves: the close's Z answered
@@ -274,3 +276,26 @@ day's.** The day is `ОБЩ ОБОРОТ` and the VAT-group blocks above them: t
 prints a day of 33.14 under a `СУМА ОБОРОТ` of 15804.13. On a unit not yet fiscalized they hold whatever was rung
 on its own keyboard, and what came before a currency change is converted at `ПРЕВАЛУТИРАНЕ`, so they never match
 LGR. A short fiscal-memory report by Z number, from 1 to the last, shows which Z carries what.
+
+**The first fiscalized A3 (2026-12-06).** A unit in service at a till, read from the API's frame log and not
+from the paper:
+
+- At rest its status is `80 80 80 80 86 98`: S4.1 (ЕИК) and S5.3 (fiscalized) are set, and no error or warning.
+  ⚠ S5.1, „fiscal memory formatted“ in the protocol, reads 0 on it, as on the unit that is not fiscalized. It
+  tells the two apart in nothing, so nothing may decide on it.
+- The till printed three fiscal receipts, each 90h, 31h, 36h, 33h, 35h, 38h, every answer on a clean status.
+  31h took a name of two lines once. 36h took a text three times: twice how an article sold („5 x 0.00864“,
+  under a line of one amount), once „Фактура № …“ under an invoice's line sold as quantity × price. Nothing was
+  refused, so neither of the driver's two fallbacks ran.
+- The answers have the shapes the other unit gave: 90h and 38h two counters, 33h whole cents in ten digits,
+  35h `R000000000`.
+- 71h moved by one over each fiscal receipt, by four over a service receipt (26h to 27h), a Z and a second
+  service receipt, and by nine over three Zs each followed by one. So a service receipt takes one number and a
+  Z two.
+- Read side by side, the Zs' 45h answers and LGR's fiscal receipts came to the same total to the cent, all of
+  it in group Б. Per session they did not: more than one session was open on the device, so the Z of the
+  session that closed first carried the receipts of one still open, whose own close then read zero. A Z closes
+  the device's day, never a session's.
+
+Still owed, and only the paper can show it: where the 36h text and a name's second line land on the slip, and
+the slip's printed number against 71h (step 6 of the checklist).

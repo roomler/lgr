@@ -854,6 +854,65 @@ describe('EltradeFiscalPrinter — storno', () => {
   })
 })
 
+describe('EltradeFiscalPrinter — a fiscalized A3 through the till', () => {
+  /**
+   * What a fiscalized A3 answered, 2026-12-06, byte for byte: the first receipt printed with every line under its
+   * article's name (#1025), then the sale line of two lines of a later one and the text under it. None of these
+   * answers carries the unit's identity.
+   */
+  const FIELD = {
+    open: '01 34 4B 90 30 30 30 33 2C 30 30 30 31 04 80 80 88 80 86 98 05 30 35 3E 3E 03',
+    rates: '01 54 4C 61 30 2E 30 30 2C 32 30 2E 30 30 2C 32 30 2E 30 30 2C 39 2E 30 30 2C 30 2E 30 30 2C 30 2E 30 30 2C 30 2E 30 30 2C 30 2E 30 30 04 80 80 88 80 86 98 05 30 3B 3C 31 03',
+    sale: '01 2B 4D 31 04 80 80 88 80 86 98 05 30 33 3D 38 03',
+    text: '01 2B 4E 36 04 80 80 88 80 86 98 05 30 33 3D 3E 03',
+    paid: '01 35 50 35 52 30 30 30 30 30 30 30 30 30 04 80 80 88 80 86 98 05 30 35 3E 3B 03',
+    closed: '01 34 51 38 30 30 30 33 2C 30 30 30 32 04 80 80 80 80 86 98 05 30 35 39 35 03',
+    saleOfTwoLines: '01 2B 67 31 04 80 80 88 80 86 98 05 30 33 3F 32 03',
+    textUnderIt: '01 2B 68 36 04 80 80 88 80 86 98 05 30 33 3F 38 03',
+  }
+  const bytes = (hex: string) => Uint8Array.from(hex.split(' ').map(h => parseInt(h, 16)))
+  const answerOf = (hex: string) => parseIslStream(bytes(hex)).frames[0]
+
+  it('its status reads fiscalized with the ЕИК set, and raises nothing, with a receipt open or not', () => {
+    const open = decodeEltradeStatus(answerOf(FIELD.sale).status)
+    const atRest = decodeEltradeStatus(answerOf(FIELD.closed).status)
+    expect(atRest).toMatchObject({ fiscalized: true, eikSet: true, serialSet: true, taxRatesSet: true, fiscalReceiptOpen: false })
+    expect(open).toMatchObject({ fiscalized: true, fiscalReceiptOpen: true })
+    // ⚠ S5.1, "fiscal memory formatted", reads 0 here as on the unit that is not fiscalized (84 90): never decide on it.
+    expect(atRest.fmFormatted).toBe(false)
+    for (const s of [open, atRest]) {
+      expect(describeEltradeStatus(s)).toEqual({ errors: [], warnings: [] })
+      expect(eltradeRejectionReasons(s, true)).toEqual([])
+    }
+  })
+
+  it('it took a text under a sale and a name of two lines: each answer empty, on a clean status', () => {
+    for (const hex of [FIELD.sale, FIELD.text, FIELD.saleOfTwoLines, FIELD.textUnderIt]) {
+      const answer = answerOf(hex)
+      expect(answer.data.length).toBe(0)
+      expect(eltradeRejectionReasons(decodeEltradeStatus(answer.status), true)).toEqual([])
+    }
+  })
+
+  it('the simulator answers as the A3 did, byte for byte', async () => {
+    const sim = new EltradeSimulator()
+    const send = async (seq: number, cmd: number, data: string) =>
+      new Uint8Array(await sim.exchange(Buffer.from(buildIslFrame(seq, cmd, encodeCp1251(data)))))
+
+    expect(await send(0x4B, 0x90, `Оператор,${sim.serial}-0056-0000003`)).toEqual(bytes(FIELD.open))
+    expect(await send(0x4C, 0x61, '')).toEqual(bytes(FIELD.rates))
+    expect(await send(0x4D, 0x31, 'Винт 2.2Х6.5\tБ0.04')).toEqual(bytes(FIELD.sale))
+    expect(await send(0x4E, 0x36, '5 x 0.00864')).toEqual(bytes(FIELD.text))
+    await send(0x4F, 0x33, '00')
+    expect(await send(0x50, 0x35, '\tP0.04')).toEqual(bytes(FIELD.paid))
+    expect(await send(0x51, 0x38, '')).toEqual(bytes(FIELD.closed))
+
+    await send(0x66, 0x90, `Оператор,${sim.serial}-0056-0000005`)
+    expect(await send(0x67, 0x31, 'Диск 125Х1 -\nМарка\tБ1.21*2')).toEqual(bytes(FIELD.saleOfTwoLines))
+    expect(await send(0x68, 0x36, 'Фактура № 1')).toEqual(bytes(FIELD.textUnderIt))
+  })
+})
+
 describe('EltradeFiscalPrinter — service cash (46h)', () => {
   /** What an A3 that was not fiscalized answered, 2026-11-03, byte for byte. */
   const FIELD = {

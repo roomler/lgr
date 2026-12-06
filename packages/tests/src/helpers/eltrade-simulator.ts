@@ -92,8 +92,8 @@ export class EltradeSimulator {
   rates: number[] = [0, 20, 20, 9, 0, 0, 0, 0]
   fiscalized = true
   /**
-   * The unit in the field: serial set, nothing else. No ЕИК and a fiscal memory not formatted, so its
-   * status reads S4=84h, S5=90h. It still takes a fiscal receipt, and its X counts it: the owner's A3
+   * The unit in the field that is not fiscalized: serial set, no ЕИК, so its status reads S4=84h, S5=90h
+   * (a fiscalized A3 reads 86h, 98h). It still takes a fiscal receipt, and its X counts it: the owner's A3
    * took 90h to 38h for 0.01 € on 2026-11-08, though the protocol says 90h fails with no ЕИК. Only the
    * status makes LGR print text on it.
    */
@@ -133,9 +133,9 @@ export class EltradeSimulator {
   numbersVoided = false
   /** 3Ch is refused this many times with no payment made: what the driver's fallback closes. The protocol does not describe it. */
   refuseVoids = 0
-  /** 36h is refused inside a fiscal receipt too (S1.1): a unit that takes no free fiscal text. The protocol documents the command; no unit has shown it. */
+  /** 36h is refused inside a fiscal receipt too (S1.1): a unit that takes no free fiscal text. A fiscalized A3 took it (2026-12-06); no unit has shown a refusal. */
   refuseFiscalText = false
-  /** 31h is a syntax error when its name carries a second line. The protocol documents `<Lf><L2>`; no unit has shown it. */
+  /** 31h is a syntax error when its name carries a second line. A fiscalized A3 took `<Lf><L2>` (2026-12-06); no unit has shown a refusal. */
   refuseSecondNameLine = false
   /** Bytes prepended to the next answer once (e.g. a stale frame from an earlier command). */
   prependOnce: Uint8Array | null = null
@@ -387,7 +387,7 @@ export class EltradeSimulator {
         this.cash = round2(this.cash + (this.receipt.kind === 'fiscal' ? 1 : -1) * (cashPaid - change))
         this.receipts.push(this.receipt)
         this.receipt = null
-        return '0004,0002'
+        return '0003,0002' // what both A3s answered after a 90h of `0003,0001`
       }
       case 0x3C:
         if (!this.receipt || this.receipt.payments.length) { flags.notAllowed = true; return '' }
@@ -483,7 +483,7 @@ export class EltradeSimulator {
     if (this.receipt) s[2] |= 0x08
     if (this.nonFiscalOpen) s[2] |= 0x20
     s[4] |= this.unfiscalizedUnit ? 0x04 : 0x06 // serial set; with it, FM number and EIK
-    s[5] |= this.unfiscalizedUnit ? 0x10 : 0x12 // tax rates set; with it, FM formatted
+    s[5] |= 0x10 // tax rates set. ⚠ S5.1 ("FM formatted") reads 0 on both A3s seen: 84 90 not fiscalized, 86 98 fiscalized
     if (this.fiscalized && !this.unfiscalizedUnit) s[5] |= 0x08
     return Uint8Array.from(s)
   }
