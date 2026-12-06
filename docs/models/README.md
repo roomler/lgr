@@ -74,7 +74,7 @@ LGR has 50 entity types across 8 modules. Each entity has a TypeScript interface
 | PayrollParameter | `IPayrollParameter` | `payrollparameters` | FR-25: one dated value of the law; global |
 | PayrollElement | `IPayrollElement` | `payrollelements` | FR-25: what one line of a payslip is |
 | AbsenceEntry | `IAbsenceEntry` | `absenceentries` | FR-25: an absence; its code sealed |
-| LeaveBalance | `ILeaveBalance` | `leavebalances` | FR-25: one person's paid leave for a year |
+| [LeaveBalance](hr/leave-balance.md) | `ILeaveBalance` | `leavebalances` | FR-25: one person's paid leave for a year |
 
 ## HR (6 entities)
 
@@ -83,7 +83,7 @@ LGR has 50 entity types across 8 modules. Each entity has a TypeScript interface
 | [Department](hr/department.md) | `IDepartment` | `departments` | Organizational unit |
 | [LeaveType](hr/leave-type.md) | `ILeaveType` | `leave_types` | Leave category |
 | [LeaveRequest](hr/leave-request.md) | `ILeaveRequest` | `leave_requests` | Time-off request |
-| [LeaveBalance](hr/leave-balance.md) | `ILeaveBalance` | `leave_balances` | Annual leave quota |
+| [LeaveBalance](hr/leave-balance.md) | `ILeaveBalance` | `leave_balances` | Since FR-25 the payroll's: one row per person and year (see Payroll above) |
 | [BusinessTrip](hr/business-trip.md) | `IBusinessTrip` | `business_trips` | Travel request |
 | [EmployeeDocument](hr/employee-document.md) | `IEmployeeDocument` | `employee_documents` | HR document |
 

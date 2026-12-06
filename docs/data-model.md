@@ -319,7 +319,7 @@ Every model (except `Org`) uses the `tenantPlugin` which:
 | **Department** | `name`, `code`, `parentId` (self-ref), `headId` (FK: Employee), `isActive` | `{ orgId, code }` (unique) |
 | **LeaveType** | `name`, `code`, `defaultDays`, `isPaid`, `requiresApproval`, `color` | `{ orgId, code }` (unique) |
 | **LeaveRequest** | `employeeId` (FK), `leaveTypeId` (FK), `startDate`, `endDate`, `days`, `halfDay`, `status` (`pending`, `approved`, `rejected`, `cancelled`), `approvedBy` | `{ orgId, employeeId, status }` |
-| **LeaveBalance** | `employeeId` (FK), `leaveTypeId` (FK), `year`, `entitled`, `taken`, `pending`, `remaining`, `carriedOver` | `{ orgId, employeeId, leaveTypeId, year }` (unique) |
+| **LeaveBalance** | `employeeId` (FK), `year`, `entitled`, `carried`, `taken` (FR-25: one row per person and year; the rows the first HR module kept per leave type are in `leavebalances_archive`, migration 0025) | `{ orgId, employeeId, year }` (unique) |
 | **BusinessTrip** | `employeeId` (FK), `destination`, `purpose`, `startDate`, `endDate`, `status`, `expenses[]`, `totalExpenses`, `perDiem` | `{ orgId, employeeId, startDate: -1 }` |
 | **EmployeeDocument** | `employeeId` (FK), `type` (`contract`, `amendment`, `id_copy`, `certificate`, `evaluation`, `warning`, `other`), `title`, `fileId` (FK), `isConfidential` | `{ orgId, employeeId, type }` |
 
