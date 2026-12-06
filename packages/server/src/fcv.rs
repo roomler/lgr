@@ -403,8 +403,9 @@ pub enum Data {
     /// Nothing: no server answered, or one that has no version to give (its database has not
     /// answered yet, or the server is from before the routine).
     NotSaid,
-    /// The server supervises no database ([`EXTERNAL`]): no version's mongod is ever started on
-    /// this machine, so there is no data here for a bundle's database to open.
+    /// The server supervises no database ([`EXTERNAL`]): no version's mongod is started on this
+    /// machine, so a bundle's database has nothing to open here. What a supervised mongod left in
+    /// the data directory before the operator named a database of their own is not looked at.
     NotSupervised,
 }
 

@@ -1511,6 +1511,9 @@ mod tests {
         // A server that does not say what its data is compatible with: refused, never guessed.
         assert!(matches!(judged(&root, &state, "1.2.0", attempt("1.2.0"), &|| Data::NotSaid), Plan::Refused(why) if why.contains("did not say")));
         // What is not an attempt is not judged: a first install, the same version, a refusal already.
+        // For a first install this is today's behaviour, over data that exists too: it is on the
+        // list of what another release of the database has to bring, at the tripwire in `mongod.rs`
+        // (`the_packaged_mongod_is_the_release_the_routine_was_proven_on`).
         for plan in [Plan::First, Plan::Same, Plan::Refused("an update is never a downgrade".into())] {
             assert_eq!(judged(&root, &state, "1.2.0", plan.clone(), &|| panic!("not asked")), plan);
         }
