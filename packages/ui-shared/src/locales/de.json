@@ -5016,6 +5016,7 @@
     "updateNotVersioned": "Wird mit seinem Paket aktualisiert",
     "updateSuptoWaits": "{version} wartet: SUPTO-Version {supto} ist bei der НАП noch nicht angemeldet",
     "updateRefused": "{version} wurde am {when} abgelehnt: Der Server bleibt auf {running}.",
+    "updateWaitsRestart": "{version} ist installiert und wartet auf einen Neustart: Bis dahin läuft der Server mit {running}.",
     "address": "LAN-Adresse",
     "addressWatched": "{address}, überwacht, ob ein anderer Rechner sie belegt",
     "addressOff": "nicht überwacht: {reason}",

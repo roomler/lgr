@@ -112,7 +112,7 @@ pub fn standing(state: &Result<UpdateState>, version: &str) -> Standing {
         Err(e) => return Standing::Unconfirmed(format!("the update state cannot be read ({e:#})")),
     };
     if let Some(a) = &s.attempting {
-        return Standing::Unconfirmed(format!("the update to {} is still being watched", a.version));
+        return Standing::Unconfirmed(format!("the update to {} is not confirmed yet", a.version));
     }
     if s.current == version && s.last_known_good == version {
         return Standing::Confirmed;
@@ -588,9 +588,9 @@ mod tests {
         // Runs, known good, nothing watched: a first install, and every update five clean minutes on.
         assert_eq!(standing(&state("1.1.0", "1.1.0", None), "1.1.0"), Standing::Confirmed);
         // The update to this version is being watched: it could still go back.
-        assert!(matches!(standing(&state("1.1.0", "1.0.0", Some("1.1.0")), "1.1.0"), Standing::Unconfirmed(why) if why.contains("1.1.0 is still being watched")));
+        assert!(matches!(standing(&state("1.1.0", "1.0.0", Some("1.1.0")), "1.1.0"), Standing::Unconfirmed(why) if why.contains("1.1.0 is not confirmed yet")));
         // ⚠ So is the NEXT one, marked while this supervisor still runs: no write then either.
-        assert!(matches!(standing(&state("1.2.0", "1.1.0", Some("1.2.0")), "1.1.0"), Standing::Unconfirmed(why) if why.contains("1.2.0 is still being watched")));
+        assert!(matches!(standing(&state("1.2.0", "1.1.0", Some("1.2.0")), "1.1.0"), Standing::Unconfirmed(why) if why.contains("1.2.0 is not confirmed yet")));
         // Gone back from: the state names the version before it.
         assert!(matches!(standing(&state("1.0.0", "1.0.0", None), "1.1.0"), Standing::Unconfirmed(_)));
         // Running without being the known good (a state someone repaired by hand): not confirmed.
@@ -619,7 +619,7 @@ mod tests {
     #[tokio::test]
     async fn a_raise_needs_the_helpers_word_and_five_clean_minutes_of_this_start() {
         let up = |secs: u64| std::future::ready(serde_json::json!({ "uptimeSecs": secs, "api": { "ok": true, "uptimeSecs": secs } }));
-        let watched = || Standing::Unconfirmed("the update to 1.1.0 is still being watched".into());
+        let watched = || Standing::Unconfirmed("the update to 1.1.0 is not confirmed yet".into());
         // The helper's word without five clean minutes: a first install put over older data, at
         // its first start.
         assert!(matches!(standing_now(up(12), || Standing::Confirmed, CLEAN).await, Standing::Unconfirmed(why) if why.contains("has not run cleanly for 5 minutes")));
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(standing_of(None, false, "1.1.0"), Standing::Unwatched);
         // Watched, the state decides as it reads now: an update in flight, a damaged file.
         state("1.2.0", "1.1.0", Some("1.2.0")).unwrap().save(&root).unwrap();
-        assert!(matches!(standing_of(Some(&root), true, "1.1.0"), Standing::Unconfirmed(why) if why.contains("1.2.0 is still being watched")));
+        assert!(matches!(standing_of(Some(&root), true, "1.1.0"), Standing::Unconfirmed(why) if why.contains("1.2.0 is not confirmed yet")));
         std::fs::write(root.state_file(), "{").unwrap();
         assert!(matches!(standing_of(Some(&root), true, "1.1.0"), Standing::Unconfirmed(why) if why.contains("cannot be read")));
         assert_eq!(standing_of(Some(&root), false, "1.1.0"), Standing::Unwatched);
@@ -673,7 +673,7 @@ mod tests {
     /// The decision table of the raise: the data's version, the binaries, the update's standing.
     #[tokio::test]
     async fn the_version_is_raised_only_behind_its_binaries_and_only_once_confirmed() {
-        let waiting = || Standing::Unconfirmed("the update to 1.1.0 is still being watched".into());
+        let waiting = || Standing::Unconfirmed("the update to 1.1.0 is not confirmed yet".into());
         // (binaries, data, standing) → (outcome, the raises asked for, the data after).
         // The data at its binaries' release: nothing is asked, whatever the update's standing.
         for standing in [Standing::Confirmed, waiting(), Standing::Unwatched] {
@@ -684,7 +684,7 @@ mod tests {
         // Behind, while an update could still go back: never written.
         let db = Fake::says("8.0.4", "7.0");
         let r = pass_within(&db, at(waiting()), QUICK, QUICK).await;
-        assert_eq!(r.outcome, Outcome::Waiting("the update to 1.1.0 is still being watched".into()));
+        assert_eq!(r.outcome, Outcome::Waiting("the update to 1.1.0 is not confirmed yet".into()));
         assert_eq!((db.raises(), db.compatibility()), (vec![], "7.0".into()));
         // Behind, where nothing watches an update: never raised by itself.
         let db = Fake::says("8.0.4", "7.0");
@@ -807,8 +807,8 @@ mod tests {
         let s = status_of(&Report { said: said("8.0"), outcome: Outcome::Current }, None);
         assert_eq!(s, serde_json::json!({ "version": "8.0.4", "compatibility": "8.0", "binaries": "8.0", "state": "current", "reason": null, "error": null, "behindSince": null }));
         assert_eq!(status_of(&Report { said: said("8.0"), outcome: Outcome::Raised { from: Series(7, 0) } }, None)["state"], "current");
-        let s = status_of(&Report { said: said("7.0"), outcome: Outcome::Waiting("the update to 1.1.0 is still being watched".into()) }, Some("2026-12-06T10:00:00Z"));
-        assert_eq!((s["state"].as_str(), s["reason"].as_str(), s["behindSince"].as_str()), (Some("waiting"), Some("the update to 1.1.0 is still being watched"), Some("2026-12-06T10:00:00Z")));
+        let s = status_of(&Report { said: said("7.0"), outcome: Outcome::Waiting("the update to 1.1.0 is not confirmed yet".into()) }, Some("2026-12-06T10:00:00Z"));
+        assert_eq!((s["state"].as_str(), s["reason"].as_str(), s["behindSince"].as_str()), (Some("waiting"), Some("the update to 1.1.0 is not confirmed yet"), Some("2026-12-06T10:00:00Z")));
         assert_eq!(status_of(&Report { said: said("7.0"), outcome: Outcome::Manual }, None)["state"], "manual");
         let s = status_of(&Report { said: said("7.0"), outcome: Outcome::Failing("no answer within 120 s".into()) }, None);
         assert_eq!((s["state"].as_str(), s["error"].as_str()), (Some("failing"), Some("no answer within 120 s")));

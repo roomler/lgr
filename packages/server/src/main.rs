@@ -425,6 +425,8 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
         #[cfg(target_os = "linux")]
         let night_settings = night_restart::Settings::from_operator(&operator);
         supervisor::run(ipc::default_endpoint(), backoff::Policy::default(), shutdown, move |sup| async move {
+            // #1062: the version this home is, which the update helper confirms an update by.
+            sup.set_home(running.clone(), install::Root::here());
             // This start's nonce: the uplink says hello with it, and the LAN advert carries it, which is
             // how a clone of this server is told from this server (FR-20.51).
             let boot = match uplink::boot_nonce() {
@@ -914,6 +916,10 @@ fn real_main(cli: Cli) -> Result<i32> {
                         String::new()
                     };
                     println!("  update   {state}{available}{reason}{alarm}");
+                }
+                // #1062: installed by a package that restarted nothing. Watched from the next start.
+                if let Some(next) = status["waitsForRestart"].as_str() {
+                    println!("  update   {next} is installed and waits for a restart: this is {}, and the update helper watches {next} from the service's next start", status["homeVersion"].as_str().unwrap_or("?"));
                 }
                 // #370: a library the server runs on was replaced, and the restart that runs the new one.
                 let night = &status["nightRestart"];

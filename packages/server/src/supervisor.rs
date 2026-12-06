@@ -207,10 +207,22 @@ pub struct Supervisor {
     /// version stands (`fcv.rs`). Null until the supervised mongod has said something; with no
     /// supervised mongod (the operator's own database) only its `state` says so: `external`.
     database: crate::uplink::Status,
+    /// #1062: the version of the home this process runs (`HOME.json`) and the versioned root it runs
+    /// from, if it is one. Set once, at the start.
+    home: Mutex<Option<(String, Option<crate::install::Root>)>>,
     /// #370: asked to stop and start again in place.
     reexec: tokio::sync::Notify,
     /// FR-20.18: setup applied a setting, or `setup reset` reopened it: start again in this process.
     reload: tokio::sync::Notify,
+}
+
+/// #1062: the version the update state points the service at, when it is not `runs`, the one this
+/// process runs: installed, and run from the service's next start. A package on Linux moves the
+/// pointer and restarts nothing. `None` while they agree, and with no state to read (an install
+/// with no versioned root: an image, a home unpacked by hand).
+pub fn waits_for_restart(state: Option<&crate::install::UpdateState>, runs: &str) -> Option<String> {
+    let s = state?;
+    (!s.current.is_empty() && s.current != runs).then(|| s.current.clone())
 }
 
 /// What [`Supervisor::serve`] returns when it is to start again in this process (setup, FR-20.18),
@@ -228,7 +240,7 @@ pub struct Registrar {
 
 impl Supervisor {
     pub fn new(policy: Policy) -> Self {
-        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), api_control: Mutex::new(None), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
+        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), api_control: Mutex::new(None), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
     }
 
     /// Stop everything and start again in this process, with what the configuration says now
@@ -362,6 +374,11 @@ impl Supervisor {
         }
     }
 
+    /// #1062: what this process runs, as the update state names versions, and where that state is.
+    pub fn set_home(&self, version: String, root: Option<crate::install::Root>) {
+        *self.home.lock().unwrap() = Some((version, root));
+    }
+
     /// Where the API's own status is: its control socket, behind the front.
     pub fn set_updates(&self, updates: std::sync::Arc<crate::updates::Updates>) {
         *self.updates.lock().unwrap() = Some(updates);
@@ -424,6 +441,12 @@ impl Supervisor {
             // FR-20 P1-2: mongod's version, what its data is compatible with, and where the raise stands.
             // ⚠ The update helper reads `compatibility` here before it switches to another release.
             "database": self.database.lock().unwrap().clone(),
+            // #1062: the version of the home that runs, which the update helper confirms an update by
+            // (never `version`, the binary's: a bundle is one binary and its home says which version
+            // it is), and the version the update state points the service at when that is another:
+            // installed by a package that restarted nothing, and run from the service's next start.
+            "homeVersion": self.home.lock().unwrap().as_ref().map(|(v, _)| v.clone()),
+            "waitsForRestart": self.home.lock().unwrap().as_ref().and_then(|(v, root)| waits_for_restart(root.as_ref().and_then(|r| crate::install::UpdateState::load(r).ok()).as_ref(), v)),
             // #356: another machine claiming this server's LAN address (null off Linux).
             "addressCheck": crate::arp::status(),
         })
@@ -710,6 +733,35 @@ mod tests {
         assert_eq!(s["children"][0]["lastExit"], 3);
         assert!(s["children"][0]["failures"].as_u64().unwrap() >= 2);
         sup.shutdown().await;
+    }
+
+    /// #1062: a package moved the pointer and restarted nothing. The status says which version this
+    /// home is, the one the update helper confirms an update by, and which one waits for a restart.
+    #[test]
+    fn the_status_says_which_version_runs_and_which_waits_for_a_restart() {
+        use crate::install::{Attempt, Root, UpdateState};
+        let moved = |to: &str| UpdateState { current: to.into(), last_known_good: "1.0.0".into(), attempting: Some(Attempt { version: to.into(), from: "1.0.0".into(), at: 1, by: "package".into() }), ..Default::default() };
+        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.0"), Some("1.0.2".into()));
+        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.2"), None);
+        assert_eq!(waits_for_restart(Some(&UpdateState::default()), "1.0.0"), None, "a state that names nothing");
+        assert_eq!(waits_for_restart(None, "1.0.0"), None, "no versioned root");
+        // Read from the state on disk at every status.
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        std::fs::create_dir_all(root.update()).unwrap();
+        moved("1.0.2").save(&root).unwrap();
+        let sup = Supervisor::new(FAST);
+        assert!(sup.status()["homeVersion"].is_null() && sup.status()["waitsForRestart"].is_null(), "not set yet");
+        sup.set_home("1.0.0".into(), Some(root.clone()));
+        let s = sup.status();
+        assert_eq!((s["homeVersion"].as_str(), s["waitsForRestart"].as_str()), (Some("1.0.0"), Some("1.0.2")));
+        // Restarted: it runs what the state points at.
+        sup.set_home("1.0.2".into(), Some(root));
+        assert!(sup.status()["waitsForRestart"].is_null());
+        assert_eq!(sup.status()["homeVersion"], "1.0.2");
+        // A home with no versioned root says its version and nothing waits.
+        sup.set_home("1.0.2".into(), None);
+        assert!(sup.status()["waitsForRestart"].is_null());
     }
 
     #[tokio::test]

@@ -427,6 +427,83 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
   in 10 minutes, on 3 minutes down, or with nothing clean by 20 minutes. It runs after every switch
   (the MSI starts it; the Linux unit pulls it in at every start) and at boot, and `reconcile` makes the
   pointers agree with the state after a crash.
+- **Only the version watched confirms itself** (#1062). The supervisor's status carries
+  `homeVersion`, the version its home's `HOME.json` says it is. That is never `version`, the
+  binary's: a bundle is one binary, and its home says which version it is. The watch counts the
+  clean minutes only of a supervisor whose `homeVersion` is the attempt's.
+  - A package on Linux moves `current` and restarts nothing, so the process that answers is the
+    version before, with hours of clean uptime that say nothing of the new one. That is neither a
+    confirmation nor a failure, and the 20 minutes do not run against it.
+  - Once such a process has answered for 30 s, the helper ends its run and leaves the attempt as
+    it is. 30 s is longer than a switch's own restart leaves the old process answering: on Linux
+    the restart is `--no-block` and the unit is deactivating at once; on Windows it waits for the
+    stop.
+  - The 30 s are one process's. A look that sees the service down, or another PID, starts them
+    again. So an operator's restart inside them is watched by that same run: the helper's start it
+    asks for merges into the one running. That holds even when the new process answers before it
+    has said its version.
+  - The service's next start runs the new version and pulls the helper in, which watches it then
+    like any switch. Until then the supervisor does not wake the helper, neither for this version
+    nor for any newer offer (`installed_by_package_waiting`: an attempt the package marked, for a
+    version that does not run).
+    - The helper could only find the version waiting, and nothing newer installs before it was
+      watched.
+    - The update status says `deferred`, reason "installed, it runs from the server's next start",
+      and counts no window against the tills.
+    - An attempt the helper or an operator marked is still woken for, where the automatic update
+      runs (a registered master, `UPDATE_AUTO` on, an offer). With the service not running it, their
+      switch stopped half-way, and the helper's run finishes it. `reconcile` moves pointers that
+      were not moved.
+    - A switch whose restart was lost is restarted by the helper (`restart_lost`). On Linux the
+      switch's restart is one `systemctl --no-block restart`, which systemd refuses while its bus is
+      away. The pointers were already moved, so `reconcile` would restart nothing, and every later
+      run would find the version before still answering. When the watch says so, the helper restarts
+      the service at an open gate, after a backup of its own, once a run, and watches again.
+      - ⚠ The backup is taken again because the data has moved on since the switch's own one: by a
+        day of sales when the gate stayed shut until the next night. No backup, no switch.
+      - ⚠ After the backup the helper watches again, whatever the backup came to, and tries the
+        restart once a run. The pointers name the new version already, so a start of the service
+        during the backup runs it: that start ends the backup (it stops the API that takes it), and
+        its start of the helper merges into this run. A run that ended on the failed backup would
+        leave the new version running with nothing watching it.
+      - The gate is the automatic update's. Where it never opens (automatic updates off, or no
+        update context), an operator's switch waits for their own restart; `update apply` reports a
+        restart that systemd refused.
+    - Nothing in the server restarts the service for a version a package installed: not the
+      package, on purpose, not the helper, and not the night restart, which re-executes the version
+      that runs. A start for any other reason runs it (a reboot, an operator's restart, or
+      `Restart=always` after the version before exits), and the helper watches it from that start.
+      Until then no automatic update installs, and the status says what waits.
+  - At boot the helper starts after `network-online.target`, as the service does. Started earlier,
+    its watch would count the service's wait for the network as the new version down, and three
+    minutes of that would fail an attempt that never ran. A version a package installed is
+    watched at a start, which is often a boot.
+  - ⚠ A service seen down for 3 minutes is a failure even when only the version before answered,
+    so an operator's stop inside the 30 s reads as one. A version that exits at its first start,
+    between two looks, is seen the same way: a refusal (exit 7 or 8) that systemd does not restart.
+    That one must be gone back from.
+  - Meanwhile the status says so: `waitsForRestart` names the version the state points the service
+    at when it is not the one that runs, and `lgr-server status` prints
+    `update   1.0.2 is installed and waits for a restart: this is 1.0.0, …`.
+  - The night restart for replaced libraries does not wait for that start (`night_restart.rs`
+    `decide`). It holds only while the helper watches the version that runs, and the waiting
+    version's `deferred` status is no update installing tonight. The version before restarts in
+    place for its libraries as on any night, and the new one goes on waiting for the service's next
+    start.
+  - Windows never gets there: the MSI stops the service before its action and starts it after, and
+    `update apply` restarts it, so what answers after either is the new version.
+  - ⚠ A helper from before #1062 (0.1.15 and older) still confirms on uptime alone. A .deb of the
+    first version with this change, installed without a restart, is watched by that older helper,
+    and can still be confirmed by the process before it. So on Linux the package's install prints
+    "Restart the service now …" when the last known good version is older than 0.1.16
+    (`WATCHES_ONLY_ITS_VERSION`), and the install guide says the same.
+    - The release number alone decides, so it holds only while every 0.1.16 a machine runs was
+      built from a commit with the fix. Master has said 0.1.16 since #1073, which merged before
+      it: a build of master from between the two calls itself 0.1.16 and has the old helper. No
+      such build is to be released or installed.
+    - Until that restart the version before still answers for the server: `lgr-server status`
+      cannot say the new version waits, and its supervisor still wakes the older helper for a newer
+      offer, which an automatic update can install over the waiting version.
 - **What the version gone back to meets** (#980, `migration_hold.rs`, `migrations/start.ts`). The
   supervisor reads the helper's state when it builds the API's environment, and tells the API
   (`LGR_MIGRATIONS_CONTRACT`, `LGR_MIGRATIONS_FAILED_VERSIONS`, `LGR_SERVER_VERSION`):
@@ -593,15 +670,15 @@ data is behind, what the update state says at that moment:
 - The update state is read and never written: only the helper writes it, as root or SYSTEM.
 - The 5 clean minutes are the helper's own measure, asked again of the start that would raise: the
   supervisor up that long and the API serving that long. A version the helper watched from its
-  first start has them already. Two kinds of version are named by the state as known good before
-  they have run, and for them these minutes are what stands between their first start and a raise:
+  first start has them already. One kind of version is named by the state as known good before it
+  has run, and for it these minutes are what stands between its first start and a raise:
   - A first install is written as known good at once, so one put over older data (a reinstall, an
     update state that was lost) has only these before its data is raised.
-  - A package upgraded on Linux marks the attempt and moves `current` without a restart. The
-    process that still runs is the old version's. The helper's watch asks how long the supervisor
-    has been up and the API serving, never which version answers, so it can confirm the attempt
-    from that process, and the new version then starts unwatched and already known good. The
-    confirmation itself is tracked in #1062.
+  - A package upgraded on Linux was the second kind until #1062. It marks the attempt and moves
+    `current` without a restart, and the watch confirmed the attempt from the old version's
+    process. The watch now counts only a supervisor that runs the version watched (above), so
+    that version is watched from the start that runs it. A helper from before that change
+    still confirms the old way, and there these minutes are the only guard again.
 - The first update that carries the routine is applied and watched by a helper that does not have
   it. The new supervisor starts as the version under watch, so it reads the database and writes
   nothing, and once it is confirmed there is nothing to raise: both versions carry the same mongod.

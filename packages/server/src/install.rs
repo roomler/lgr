@@ -479,7 +479,7 @@ pub struct Attempt {
     pub from: String,
     /// Unix seconds.
     pub at: i64,
-    /// `package` or `helper`.
+    /// `package`, `helper` or `operator` (`update apply`).
     pub by: String,
 }
 

@@ -112,7 +112,21 @@ printed documents use (Cyrillic included). It creates the `lgr` user and `/var/l
 `lgr-server-update.service` (the update helper) under `/usr/lib/systemd/system/`. ⚠ It never
 starts, stops or restarts the service itself, on install or on upgrade (roomler's rule), so an
 upgrade never interrupts a till in the middle of a sale: the new version runs from the service's
-next start. Restart it when it suits the shop: `sudo systemctl restart lgr-server`.
+next start. Restart it when it suits the shop: `sudo systemctl restart lgr-server`. Until then
+`lgr-server status` says `update   <new> is installed and waits for a restart: this is <old>, …`,
+and the update helper watches the new version from that start, as it watches any update: if
+the new version does not run cleanly, the helper goes back to the one before by itself. The server
+never restarts itself into it: any start does (a reboot, your restart, or systemd's own restart
+after the version before exits by itself), and no automatic update installs anything newer until it
+has run.
+
+⚠ **Upgrading from 0.1.15 or older: restart right after the install.** The update helper that
+watches the switch is the version that ran before, and before 0.1.16 it cannot tell the new version
+from the process still running. Left waiting, it can mark the new version good before it has ever
+run, and if the new version then fails at its next start, nothing goes back to the one before. Until
+that restart the version before still answers for the server, so `lgr-server status` does not say
+the new version waits, and an automatic update can still install a newer one over it. The install
+prints the same reminder when it applies.
 
 `apt remove` stops the service and removes every version and **keeps the data**.
 
