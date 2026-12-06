@@ -113,6 +113,13 @@ a detached script with an end marker. Every result line is read, and a red cell 
 things: the product (a ticket of its own, and the lane waits for it), the harness (back to the
 build) or the machine (another run). The green run is the evidence of the `node` lines.
 
+A `node` line proves only what its lane asserts. A block of code whose last line is a run on real
+machines rides on a lane that exists, and that lane was written before the block's behaviour was.
+So before the run is booked, the harness is searched for a check of what the block added. Where
+there is none, the check is part of the block. It is gated by the build's version and never by
+whether the new thing is there: gated by presence, a check passes exactly the build it exists to
+catch. (Found on B01: the update lanes would have been green on a build whose routine never ran.)
+
 **`rollout`**, a real site: a rehearsal on synthetic data of the site's size, then gates that only
 the person and the site can answer, the day itself by a runbook, and a watch over the first trading
 days. No standing rule answers any of its gates.
