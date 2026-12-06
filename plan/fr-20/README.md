@@ -74,8 +74,8 @@ Agents can be added. A node cannot.
 
 | | |
 |---|---|
-| The build | 90.5 units, about 181 agent-hours (113 to 343). Side by side, that is a week or two of sessions |
-| Green runs on the shop host | 72 hours, one run at a time. A red cell adds a run, and every lane so far had some |
+| The build | 94 units, about 188 agent-hours (117 to 357). Side by side, that is a week or two of sessions |
+| Green runs on the shop host | 74 hours, one run at a time. A red cell adds a run, and every lane so far had some |
 | Faults the lanes find in the product | not in the blocks: each is a ticket and a change of its own. A quarter of the lanes' size is set aside |
 | Only the person | a domain for the test lab, a window on the storage host, a yes to the anchor, and the first shop's dates |
 | The first shop | a rehearsal, a date that the shop sets, and a week of trading before the last box is ticked |
