@@ -6,7 +6,8 @@ import { mongoose } from 'db/connection'
 import { Contact, EmailLog, ExchangeRate, ReplJournal, ReplOrg, ReplEngine } from 'db/models'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
 import { captureTick, stopCapture } from 'services/biz/replication/engine'
-import { capturedCollections, isHistoryLost, route, takeLease, LEASE_TTL_MS } from 'services/biz/replication/capture'
+import { capturedCollections, ensureCapturable, isHistoryLost, route, takeLease, LEASE_TTL_MS } from 'services/biz/replication/capture'
+import { REPLICATION_META } from 'db/replication/meta.generated'
 import type { Types } from 'mongoose'
 
 /**
@@ -184,6 +185,51 @@ describe('the capture (FR-20.61)', () => {
     expect(await captureTick()).toEqual({ tailing: false, enabled: 0 })
     expect(await ReplOrg.countDocuments({})).toBe(0)
   })
+})
+
+/**
+ * FR-20.15 (plan step P1-2): every replicated collection is created explicitly, with pre- and
+ * post-images, from the metadata, before the stream opens. A collection left to its first write
+ * would carry no pre-image, and a delete in it could not be routed to its org.
+ *
+ * In a database of its own on the suite's server: the suite's database has every collection
+ * already (the models made them), so only an empty one shows the create.
+ */
+describe('every replicated collection keeps pre- and post-images (FR-20.15)', () => {
+  const images = async (db: any) => new Map<string, unknown>((await db.listCollections().toArray()).map((c: any) => [c.name, c.options?.changeStreamPreAndPostImages]))
+
+  it('is made with them on a new database, from the metadata, and switched on where a write got there first', async () => {
+    const scratch: any = mongoose.connection.getClient().db(`lgr_capturable_${process.pid}`)
+    try {
+      expect((await scratch.listCollections().toArray()).length).toBe(0)
+      await ensureCapturable(scratch)
+      // Every model the metadata replicates or splits by org, and nothing else.
+      const replicated = Object.values(REPLICATION_META).filter(e => (e.class === 'R' || e.class === 'S') && e.orgPath).map(e => e.collection).sort()
+      expect(replicated.length).toBeGreaterThan(50)
+      expect([...capturedCollections().keys()].sort()).toEqual(replicated)
+      const made = await images(scratch)
+      expect([...made.keys()].sort()).toEqual(replicated)
+      for (const coll of replicated) expect([coll, made.get(coll)]).toEqual([coll, { enabled: true }])
+
+      // One that a write created first, the lazy way: it has none, until the capture starts again.
+      await scratch.collection('contacts').drop()
+      await scratch.collection('contacts').insertOne({ name: 'made by a write' })
+      expect((await images(scratch)).get('contacts')).toBeUndefined()
+      await ensureCapturable(scratch)
+      const again = await images(scratch)
+      for (const coll of replicated) expect([coll, again.get(coll)]).toEqual([coll, { enabled: true }])
+      // Switched on in place: what was written is still there.
+      expect(await scratch.collection('contacts').countDocuments()).toBe(1)
+    } finally {
+      await scratch.dropDatabase()
+    }
+  }, 120_000)
+
+  it('the suite\'s own database keeps them too, once the capture has started', async () => {
+    await ensureCapturable(mongoose.connection.db as any)
+    const here = await images(mongoose.connection.db)
+    for (const coll of capturedCollections().keys()) expect([coll, here.get(coll)]).toEqual([coll, { enabled: true }])
+  }, 120_000)
 })
 
 describe('what counts as lost history', () => {

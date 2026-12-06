@@ -266,6 +266,23 @@ fn rfc3339(secs: i64) -> Option<String> {
     time::OffsetDateTime::from_unix_timestamp(secs).ok()?.format(&time::format_description::well_known::Rfc3339).ok()
 }
 
+/// FR-20 P1-2: what the status says of a version that was refused because its database would not
+/// open this server's data (`updateRefused`, beside `database`): the version, when, and the reason.
+/// Unlike `failing` it needs no offer: a package's install ends with 0 after such a refusal, the
+/// version it carried need not be the one on offer, and a master that is not registered has no
+/// update status at all.
+///
+/// Null unless the helper's last attempt was such a refusal, says why, and names a version newer
+/// than `running`, the version that runs. A version the server has moved to since, or past, is no
+/// longer refused, and the next attempt of any kind writes over the last.
+pub fn refused_of(running: &str, last: Option<&LastAttempt>) -> serde_json::Value {
+    let Some(a) = last.filter(|a| a.refused && crate::version::is_upgrade(running, &a.version)) else { return serde_json::Value::Null };
+    match (a.error.as_deref().filter(|why| !why.is_empty()), rfc3339(a.at)) {
+        (Some(reason), Some(at)) => serde_json::json!({ "version": a.version, "at": at, "reason": reason }),
+        _ => serde_json::Value::Null,
+    }
+}
+
 /// What one look found, for the status.
 pub struct Look<'a> {
     pub running: &'a str,
@@ -647,7 +664,7 @@ mod tests {
     /// attempt went well or a newer version is offered.
     #[test]
     fn a_failed_attempt_is_failing_only_for_its_candidate_until_something_is_tried_again() {
-        let failed = LastAttempt { version: "0.1.913".into(), at: 1_000, error: Some("global answered 401 Unauthorized".into()) };
+        let failed = LastAttempt { version: "0.1.913".into(), at: 1_000, error: Some("global answered 401 Unauthorized".into()), refused: false };
         // No attempt yet: nothing fails.
         assert_eq!(failure_for("0.1.913", None, None), None);
         // Failed for this candidate, before any wake of this supervisor, or after its last one.
@@ -666,10 +683,47 @@ mod tests {
         assert_eq!(failure_for("0.1.913", Some(&unnamed), Some(900)), Some(&unnamed));
     }
 
+    /// FR-20 P1-2: the status says a refusal with no offer at all (`updateRefused`): only when the
+    /// last attempt was a refusal, says why, and names a version newer than the one that runs.
+    #[test]
+    fn a_refusal_is_said_without_an_offer_and_only_for_a_version_newer_than_the_one_that_runs() {
+        let why = "its database is mongod 9.0.1, which opens data compatible with 8.0 and 9.0, and this server's data is compatible with 7.0";
+        let refused = LastAttempt { version: "0.2.0".into(), at: 1_764_100_000, error: Some(why.into()), refused: true };
+        // The whole of what the status carries: the version, when (RFC 3339), and the reason.
+        assert_eq!(refused_of("0.1.912", Some(&refused)), serde_json::json!({ "version": "0.2.0", "at": "2025-11-25T19:46:40Z", "reason": why }));
+        // What the helper writes for a refusal is one, as it comes back from disk.
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        LastAttempt::refused("0.2.0", why).save(&root).unwrap();
+        let s = refused_of("0.1.912", LastAttempt::load(&root).as_ref());
+        assert_eq!((s["version"].as_str(), s["reason"].as_str()), (Some("0.2.0"), Some(why)));
+        assert!(s["at"].as_str().is_some_and(|at| at.starts_with("20") && at.ends_with('Z')), "{s}");
+        // No attempt, one that went well, and one that failed without being a refusal: nothing.
+        assert!(refused_of("0.1.912", None).is_null());
+        assert!(refused_of("0.1.912", Some(&LastAttempt::ok("0.2.0"))).is_null());
+        assert!(refused_of("0.1.912", Some(&LastAttempt::failed("0.2.0", "the bundle's sha256 is not the offer's"))).is_null());
+        // The server runs that version by now, or a newer one: no longer refused.
+        assert!(refused_of("0.2.0", Some(&refused)).is_null());
+        assert!(refused_of("0.3.1", Some(&refused)).is_null());
+        // A refusal with no reason, an empty one, a version or a time that is not one: nothing is made up.
+        for not_said in [
+            LastAttempt { error: None, ..refused.clone() },
+            LastAttempt { error: Some(String::new()), ..refused.clone() },
+            LastAttempt { version: String::new(), ..refused.clone() },
+            LastAttempt { version: "newest".into(), ..refused.clone() },
+            LastAttempt { at: i64::MAX, ..refused.clone() },
+        ] {
+            assert!(refused_of("0.1.912", Some(&not_said)).is_null(), "{not_said:?}");
+        }
+        assert!(refused_of("", Some(&refused)).is_null(), "against a running version that does not read, nothing is said");
+        // It is still `failing` for an offer of that very version, where the page says it once.
+        assert_eq!(failure_for("0.2.0", Some(&refused), None), Some(&refused));
+    }
+
     #[test]
     fn the_state_says_installing_failing_or_deferred() {
         let (c, d) = (candidate("0.1.913"), Deferrals::default());
-        let failed = LastAttempt { version: "0.1.913".into(), at: 1_764_100_000, error: Some("the bundle's sha256 is not the offer's".into()) };
+        let failed = LastAttempt { version: "0.1.913".into(), at: 1_764_100_000, error: Some("the bundle's sha256 is not the offer's".into()), refused: false };
         // No candidate.
         assert_eq!(status_of(&look(None, &Gate::Open, &d, None, None))["state"], "up-to-date");
         // No attempt has failed: installing in an open window.
