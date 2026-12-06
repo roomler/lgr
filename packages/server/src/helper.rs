@@ -676,8 +676,8 @@ pub fn run(root: &Root) -> Result<()> {
         return Ok(());
     }
     let t = Tuning::load(root);
-    // #1062: a switch's lost restart is made once a run ([`restart_lost`]).
-    let mut restarted = false;
+    // #1062: a switch's lost restart is tried once a run ([`restart_lost`]).
+    let mut restart_tried = false;
     loop {
         let attempt: Attempt = {
             let _lock = Lock::take(root, Duration::from_secs(300))?;
@@ -729,7 +729,7 @@ pub fn run(root: &Root) -> Result<()> {
                     tracing::info!(version = %attempt.version, %runs, "installed by a package, and the server still runs the version before: it is watched from the service's next start");
                     return Ok(());
                 }
-                if restart_lost(&attempt, &mut restarted, &Live)? {
+                if restart_lost(&attempt, &mut restart_tried, &Live)? {
                     continue;
                 }
                 return Ok(());
@@ -762,37 +762,41 @@ pub fn run(root: &Root) -> Result<()> {
 }
 
 /// #1062: what a run does when the version a switch of the helper's or an operator's marked does not
-/// run (`Verdict::AwaitsRestart`): `true` when it restarted the service, and watches the attempt
-/// again. Those switches restart the service themselves, so the version before still answering means
-/// the restart was lost. On Linux it is one `systemctl --no-block restart`, which systemd refuses
-/// while its bus is away (its own re-exec, under unattended-upgrades). The pointers are already where
-/// the state says, so `reconcile` restarts nothing, and every later run would find just this.
-/// - The restart is the switch's, made late: at an open gate, after a backup of its own, and once a
-///   run. ⚠ No backup, no switch ([`backup_now`]): the data has moved on since the switch's backup,
-///   by a day of sales when the gate was shut until the next night. The version before still
-///   answering after the restart ends the run.
+/// run (`Verdict::AwaitsRestart`): `true` when the run watches the attempt again. Those switches
+/// restart the service themselves, so the version before still answering means the restart was lost.
+/// On Linux it is one `systemctl --no-block restart`, which systemd refuses while its bus is away
+/// (its own re-exec, under unattended-upgrades). The pointers are already where the state says, so
+/// `reconcile` restarts nothing, and every later run would find just this.
+/// - The restart is the switch's, made late: at an open gate, after a backup of its own, and tried
+///   once a run. ⚠ No backup, no switch ([`backup_now`]): the data has moved on since the switch's
+///   backup, by a day of sales when the gate was shut until the next night.
+/// - ⚠ The run watches again after the backup whatever it came to. The pointers name the new version
+///   already, so a start of the service during the backup (an operator's, or systemd's after the
+///   version before exited) runs it, its start of this helper merged into this run, and it ended
+///   that backup too, since it stopped the API that took it. Ended there, the new version would run
+///   with nothing watching it. With the version before still answering, the next look ends the run.
 /// - The gate is the automatic update's. Where it never opens (automatic updates off, or a machine
 ///   with no update context), an operator's switch waits for their own restart; `update apply`
 ///   reports a restart that systemd refused.
 /// - A package's attempt is never restarted for: the package restarts nothing, on purpose.
-fn restart_lost(attempt: &Attempt, restarted: &mut bool, world: &dyn World) -> Result<bool> {
+fn restart_lost(attempt: &Attempt, tried: &mut bool, world: &dyn World) -> Result<bool> {
     if !matches!(attempt.by.as_str(), "helper" | "operator") {
         return Ok(false);
     }
-    if *restarted {
-        tracing::warn!(version = %attempt.version, by = %attempt.by, "the service still runs the version before after this run restarted it: it is watched from the service's next start");
+    if *tried {
+        tracing::warn!(version = %attempt.version, by = %attempt.by, "the version before still answers after this run tried the switch's lost restart: it is made at the next open gate, or by a restart of the service");
         return Ok(false);
     }
     if let Err(reason) = world.gate() {
         tracing::info!(version = %attempt.version, by = %attempt.by, %reason, "the switch's restart was lost: it is made at the next open gate, or by a restart of the service");
         return Ok(false);
     }
+    *tried = true;
     if let Err(e) = world.backup() {
-        tracing::warn!(version = %attempt.version, by = %attempt.by, error = %format!("{e:#}"), "the switch's restart was lost, and no backup was taken: it is made at the next open gate, or by a restart of the service");
-        return Ok(false);
+        tracing::warn!(version = %attempt.version, by = %attempt.by, error = %format!("{e:#}"), "the switch's restart was lost, and no backup was taken: no restart now, and the version is watched once more in case the service started meanwhile");
+        return Ok(true);
     }
     tracing::warn!(version = %attempt.version, by = %attempt.by, "the switch's restart was lost: restarting the service now");
-    *restarted = true;
     world.restart()?;
     Ok(true)
 }
@@ -1339,19 +1343,20 @@ mod tests {
 
     /// #1062: a switch of the helper's or an operator's whose restart was lost (the version before
     /// still answers, and the pointers were already moved) is restarted at an open gate, after a
-    /// backup of its own, once a run. A package's attempt waits for the service's next start, and a
-    /// closed gate or a backup that fails makes no restart.
+    /// backup of its own, tried once a run. A package's attempt waits for the service's next start,
+    /// and a closed gate or a backup that fails makes no restart. After the backup the run watches
+    /// again whatever it came to: a start of the service during it ran the new version.
     #[test]
     fn a_switchs_lost_restart_is_made_at_an_open_gate_after_a_backup_once_a_run() {
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let attempt = |by: &str| Attempt { version: "1.1.0".into(), from: "1.0.0".into(), at: 1, by: by.into() };
         for by in ["helper", "operator"] {
             let world = Recorded::on(&root);
-            let mut restarted = false;
-            assert!(restart_lost(&attempt(by), &mut restarted, &world).unwrap(), "{by}");
+            let mut tried = false;
+            assert!(restart_lost(&attempt(by), &mut tried, &world).unwrap(), "{by}");
             assert_eq!(world.asked(), ["gate", "backup", "restart"], "{by}");
             // The version before still answers after it: the run ends.
-            assert!(!restart_lost(&attempt(by), &mut restarted, &world).unwrap(), "{by}");
+            assert!(!restart_lost(&attempt(by), &mut tried, &world).unwrap(), "{by}");
             assert_eq!(world.asked(), ["gate", "backup", "restart"], "once a run: {by}");
         }
         // A package restarts nothing, on purpose.
@@ -1360,16 +1365,17 @@ mod tests {
         assert!(world.asked().is_empty(), "{:?}", world.asked());
         // A closed gate: no backup and no restart now, and the next open one makes it.
         let world = Recorded { gate: Err("1 POS session(s) open".into()), ..Recorded::on(&root) };
-        let mut restarted = false;
-        assert!(!restart_lost(&attempt("helper"), &mut restarted, &world).unwrap());
+        let mut tried = false;
+        assert!(!restart_lost(&attempt("helper"), &mut tried, &world).unwrap());
         assert_eq!(world.asked(), ["gate"]);
-        assert!(!restarted);
-        // No backup, no switch: the restart waits for the next open gate too.
+        assert!(!tried, "a closed gate tries nothing");
+        // No backup, no switch: no restart. The run still watches once more, then ends.
         let world = Recorded { backup: Err("the disk is full".into()), ..Recorded::on(&root) };
-        let mut restarted = false;
-        assert!(!restart_lost(&attempt("helper"), &mut restarted, &world).unwrap());
+        let mut tried = false;
+        assert!(restart_lost(&attempt("helper"), &mut tried, &world).unwrap(), "watched once more after a failed backup");
         assert_eq!(world.asked(), ["gate", "backup"]);
-        assert!(!restarted);
+        assert!(!restart_lost(&attempt("helper"), &mut tried, &world).unwrap());
+        assert_eq!(world.asked(), ["gate", "backup"], "no second backup in the same run");
     }
 
     /// #1062: a package's install tells the operator to restart now only when the helper that

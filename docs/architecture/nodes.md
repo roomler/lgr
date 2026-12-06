@@ -401,6 +401,11 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
       the service at an open gate, after a backup of its own, once a run, and watches again.
       - ⚠ The backup is taken again because the data has moved on since the switch's own one: by a
         day of sales when the gate stayed shut until the next night. No backup, no switch.
+      - ⚠ After the backup the helper watches again, whatever the backup came to, and tries the
+        restart once a run. The pointers name the new version already, so a start of the service
+        during the backup runs it: that start ends the backup (it stops the API that takes it), and
+        its start of the helper merges into this run. A run that ended on the failed backup would
+        leave the new version running with nothing watching it.
       - The gate is the automatic update's. Where it never opens (automatic updates off, or no
         update context), an operator's switch waits for their own restart; `update apply` reports a
         restart that systemd refused.
