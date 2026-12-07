@@ -224,6 +224,13 @@ everything at once let `mongod` go first, under the API's last writes.
   `oplogWindowSecs`.
   - ⚠ mongod FORGETS a run-time minimum at a restart, and `getCmdLineOpts` names only the start's
     flag: the live value is `serverStatus`'s, never what was sent or what the command line says.
+  - ⚠ `mongod::Admin`'s client is kept across mongod's restarts, and a kept client sends back the
+    cluster time the last mongod signed. A mongod that cannot verify it (restarted moments ago and
+    still loading its signing keys, or another database in its place) refuses EVERY command from
+    it with 211 KeyNotFound: #1068's test met it once on a Windows runner. `Admin::command` then
+    replaces the client and sends the command once more, which is safe because mongod refuses
+    before the command runs. Send each admin command through `Admin::command`, never through a
+    client taken from it.
   - ⚠ Never make the start's flag depend on the disk. The supervisor respawns mongod (a crash,
     `lgr-server restart mongod`) from the ONE spec made at boot: without the flag, the first writes
     after a restart cut everything past the cap before the next pass, and the status still read

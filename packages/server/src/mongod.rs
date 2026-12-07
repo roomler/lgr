@@ -23,6 +23,8 @@ use base64::Engine;
 use mongodb::bson::{doc, Document};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::child::ChildSpec;
@@ -296,36 +298,77 @@ impl OplogWindow {
 }
 
 /// FR-20 P1-2: the two admin commands of the featureCompatibilityVersion routine (`fcv.rs`), asked
-/// as the administrator. Only ever reads the secrets (`secrets` writes them when they are missing);
-/// the client is made once and kept. FR-20.15's oplog retention asks through the same one.
+/// as the administrator. Only ever reads the secrets (`secrets` writes them when they are missing).
+/// FR-20.15's oplog retention asks through the same one.
+///
+/// The client is made at the first ask and kept, across mongod's restarts too, with one exception
+/// ([`Admin::command`]). ⚠ A kept client sends back the cluster time (`$clusterTime`) the last mongod
+/// signed, and a mongod that cannot verify that signature refuses EVERY command from it with 211
+/// KeyNotFound. A mongod restarted moments ago and still loading its signing keys does so for a
+/// moment (#1068's test, once, on a loaded Windows runner), and another database put in place of
+/// the old one, with keys of its own, does so until its own clock passes the kept time.
 pub struct Admin {
     plan: Plan,
-    client: tokio::sync::OnceCell<mongodb::Client>,
+    /// The kept client, and the number it was made under: an ask gives up only the client it was
+    /// refused through, never one another ask has already made in its place.
+    client: Mutex<Option<(u64, mongodb::Client)>>,
+    made: AtomicU64,
 }
 
 impl Admin {
     pub fn new(plan: Plan) -> Self {
-        Self { plan, client: tokio::sync::OnceCell::new() }
+        Self { plan, client: Mutex::new(None), made: AtomicU64::new(0) }
     }
 
-    async fn admin(&self) -> Result<mongodb::Database> {
-        let c = self
-            .client
-            .get_or_try_init(|| async {
-                let env = parse_env(&std::fs::read_to_string(&self.plan.secrets)?);
-                let admin = env.get("MONGO_ADMIN_PASSWORD").ok_or_else(|| anyhow!("no administrator password yet"))?;
-                client(&self.plan, Some((ADMIN_USER, admin))).await
-            })
-            .await?;
-        Ok(c.database("admin"))
+    /// The kept client, made at the first ask, or at the first after one was given up.
+    async fn kept(&self) -> Result<(u64, mongodb::Client)> {
+        if let Some(kept) = self.client.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            return Ok(kept);
+        }
+        let env = parse_env(&std::fs::read_to_string(&self.plan.secrets)?);
+        let admin = env.get("MONGO_ADMIN_PASSWORD").ok_or_else(|| anyhow!("no administrator password yet"))?;
+        let made = client(&self.plan, Some((ADMIN_USER, admin))).await?;
+        let mut held = self.client.lock().unwrap_or_else(|p| p.into_inner());
+        // Two asks may each have made one: the first kept stays, and the other is dropped unused.
+        Ok(held.get_or_insert_with(|| (self.made.fetch_add(1, Ordering::Relaxed) + 1, made)).clone())
     }
+
+    /// One command in `admin`, as the administrator. Refused for the cluster time the kept client
+    /// sent back (211), the client is given up and the command sent ONCE more through a new one,
+    /// which holds no time from before: only one the present mongod signed, which it takes. Safe
+    /// for every command here, `setFeatureCompatibilityVersion` and `replSetResizeOplog` included:
+    /// mongod refuses while it reads the request, before the command runs
+    /// (`a_kept_client_that_mongod_cannot_verify_is_replaced_and_the_command_sent_again`).
+    async fn command(&self, command: Document) -> Result<Document> {
+        let (n, c) = self.kept().await?;
+        match c.database("admin").run_command(command.clone()).await {
+            Err(e) if cluster_time_unverified(&e) => {
+                tracing::info!("mongod could not verify the cluster time the administrator's client sent back: asked again through a new client");
+                self.give_up(n);
+                let (_, c) = self.kept().await?;
+                Ok(c.database("admin").run_command(command).await?)
+            }
+            answer => Ok(answer?),
+        }
+    }
+
+    fn give_up(&self, n: u64) {
+        let mut held = self.client.lock().unwrap_or_else(|p| p.into_inner());
+        if held.as_ref().is_some_and(|(m, _)| *m == n) {
+            *held = None;
+        }
+    }
+}
+
+/// mongod's 211 KeyNotFound: no key it holds verifies the cluster time the client sent back.
+fn cluster_time_unverified(e: &mongodb::error::Error) -> bool {
+    matches!(&*e.kind, mongodb::error::ErrorKind::Command(c) if c.code == 211)
 }
 
 impl crate::fcv::Database for Admin {
     async fn read(&self) -> Result<crate::fcv::Said> {
-        let admin = self.admin().await?;
-        let build = admin.run_command(doc! { "buildInfo": 1 }).await?;
-        let parameter = admin.run_command(doc! { "getParameter": 1, "featureCompatibilityVersion": 1 }).await?;
+        let build = self.command(doc! { "buildInfo": 1 }).await?;
+        let parameter = self.command(doc! { "getParameter": 1, "featureCompatibilityVersion": 1 }).await?;
         Ok(crate::fcv::Said {
             version: build.get_str("version")?.to_string(),
             compatibility: parameter.get_document("featureCompatibilityVersion")?.get_str("version")?.to_string(),
@@ -336,7 +379,7 @@ impl crate::fcv::Database for Admin {
     /// only caller outside the tests. `confirm`: mongod asks for it from 7.0 on, because the raise is
     /// not taken back by an older binary.
     async fn raise(&self, to: crate::fcv::Series) -> Result<()> {
-        self.admin().await?.run_command(doc! { "setFeatureCompatibilityVersion": to.to_string(), "confirm": true }).await?;
+        self.command(doc! { "setFeatureCompatibilityVersion": to.to_string(), "confirm": true }).await?;
         Ok(())
     }
 }
@@ -347,24 +390,24 @@ impl crate::oplog_retention::Database for Admin {
     /// ⚠ From `serverStatus`, where the value is the one in force: `getCmdLineOpts` names only the
     /// start's flag, and a run-time change never shows there.
     async fn hours(&self) -> Result<f64> {
-        let status = self.admin().await?.run_command(doc! { "serverStatus": 1, "wiredTiger": 0, "metrics": 0 }).await?;
+        let status = self.command(doc! { "serverStatus": 1, "wiredTiger": 0, "metrics": 0 }).await?;
         crate::oplog_retention::hours_in(&status)
     }
 
     /// ⚠ The only place in LGR that sends `replSetResizeOplog`, and `oplog_retention::pass` is its only
     /// caller outside the tests. Without `size`: the cap the oplog was made with stays.
     async fn set_hours(&self, hours: f64) -> Result<()> {
-        self.admin().await?.run_command(doc! { "replSetResizeOplog": 1, "minRetentionHours": hours }).await?;
+        self.command(doc! { "replSetResizeOplog": 1, "minRetentionHours": hours }).await?;
         Ok(())
     }
 }
 
 #[cfg(test)]
 impl Admin {
-    /// The tests' way to the same client, for what the routines never send (writes, the oplog's
-    /// own collection).
+    /// The tests' way to the kept client, for what the routines never send (writes, the oplog's
+    /// own collection). ⚠ Not through [`Admin::command`]: take it again after a restart.
     pub async fn client(&self) -> Result<mongodb::Client> {
-        Ok(self.admin().await?.client().clone())
+        Ok(self.kept().await?.1)
     }
 }
 
@@ -910,5 +953,115 @@ mod tests {
         }
         drop(db);
         child.stop(&spec.stop, Duration::from_secs(10)).await;
+    }
+
+    /// Only a refusal for the cluster time gives the kept client up: any other error is the
+    /// command's own, and sending it again through a new client would change nothing.
+    #[test]
+    fn only_a_refused_cluster_time_gives_the_kept_client_up() {
+        let refusal = |code: i32, name: &str| -> mongodb::error::Error {
+            let e: mongodb::error::CommandError = mongodb::bson::from_document(doc! { "code": code, "codeName": name, "errmsg": "refused" }).unwrap();
+            mongodb::error::ErrorKind::Command(e).into()
+        };
+        assert!(cluster_time_unverified(&refusal(211, "KeyNotFound")));
+        for (code, name) in [(13, "Unauthorized"), (18, "AuthenticationFailed"), (91, "ShutdownInProgress"), (189, "PrimarySteppedDown")] {
+            assert!(!cluster_time_unverified(&refusal(code, name)), "{name}");
+        }
+        assert!(!cluster_time_unverified(&mongodb::error::Error::custom("no answer")));
+    }
+
+    /// The refusal #1068's test met once, by timing alone (a mongod restarted moments ago, still
+    /// loading its signing keys), made certain: another database takes the first one's place under
+    /// the kept client. The first one's clock is first put an hour ahead (as `__system`, the
+    /// keyfile's own user, from whom mongod takes a cluster time unchecked), so the kept client
+    /// holds a time signed an hour ahead; the second has signing keys of its own and its clock at
+    /// now, and refuses every command from that client with 211, for good. The routines' asks are
+    /// answered all the same, through a new client made once. And a command refused that way never
+    /// ran, which is what makes sending it again safe.
+    #[tokio::test]
+    async fn a_kept_client_that_mongod_cannot_verify_is_replaced_and_the_command_sent_again() {
+        use crate::fcv::Database as _;
+        use crate::oplog_retention::Database as _;
+        use mongodb::options::{AuthMechanism, ClientOptions, Credential};
+        let Some(binary) = std::env::var_os("LGR_SERVER_TEST_MONGOD").filter(|v| !v.is_empty()).map(PathBuf::from) else {
+            eprintln!("LGR_SERVER_TEST_MONGOD not set: skipped");
+            return;
+        };
+        // A cluster time `ahead` seconds from now under key `key`, with a hash of zeros: mongod takes
+        // it unchecked from `__system`, and from anyone else looks the key up first.
+        let time = |ahead: u32, key: i64| -> mongodb::ClusterTime {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as u32;
+            mongodb::bson::from_document(doc! {
+                "clusterTime": mongodb::bson::Timestamp { time: now + ahead, increment: 1 },
+                "signature": { "hash": mongodb::bson::Binary { subtype: mongodb::bson::spec::BinarySubtype::Generic, bytes: vec![0; 20] }, "keyId": key },
+            })
+            .unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let plan = Plan {
+            binary,
+            port,
+            dbpath: dir.path().join("db"),
+            keyfile: dir.path().join("keys").join("mongo.keyfile"),
+            secrets: dir.path().join("keys").join("mongo.env"),
+            log: dir.path().join("logs").join("mongod.log"),
+            cache_gb: 0.25,
+            oplog_mb: 64,
+        };
+        let first = spec(&plan).unwrap();
+        let child = crate::child::spawn(&first).unwrap();
+        bootstrap(&plan).await.unwrap();
+        let db = Admin::new(plan.clone());
+        assert_eq!(db.hours().await.unwrap(), 0.0);
+
+        // Refused for its cluster time, a command never ran: an insert carrying a time under a key
+        // no mongod has.
+        let another = Admin::new(plan.clone()).client().await.unwrap();
+        let probe = another.database("lgr").collection::<Document>("probe");
+        let mut session = another.start_session().await.unwrap();
+        session.advance_cluster_time(&time(3600, 1));
+        let refused = probe.insert_one(doc! { "at": 1 }).session(&mut session).await.unwrap_err();
+        assert!(cluster_time_unverified(&refused), "{refused}");
+        assert_eq!(probe.count_documents(doc! {}).await.unwrap(), 0, "a command refused for its cluster time ran");
+        drop((session, probe, another));
+
+        // The first database's clock an hour ahead; the kept client's next answer is signed then.
+        let mut options = ClientOptions::parse(format!("mongodb://127.0.0.1:{port}/?directConnection=true&serverSelectionTimeoutMS=3000")).await.unwrap();
+        let key: String = std::fs::read_to_string(&plan.keyfile).unwrap().split_whitespace().collect();
+        options.credential = Some(Credential::builder().username("__system".to_string()).password(key).source("local".to_string()).mechanism(AuthMechanism::ScramSha256).build());
+        let system = mongodb::Client::with_options(options).unwrap();
+        let mut ahead = system.start_session().await.unwrap();
+        ahead.advance_cluster_time(&time(3600, 0));
+        system.database("admin").run_command(doc! { "ping": 1 }).session(&mut ahead).await.unwrap();
+        drop((ahead, system));
+        assert_eq!(db.hours().await.unwrap(), 0.0);
+        assert!(child.stop(&first.stop, Duration::from_secs(20)).await.is_some());
+
+        // Another database in its place: the same port, keyfile and secrets, its own signing keys.
+        let dir = tempfile::tempdir().unwrap();
+        let other = Plan { dbpath: dir.path().join("db"), log: dir.path().join("logs").join("mongod.log"), ..plan.clone() };
+        let second = spec(&other).unwrap();
+        let child = crate::child::spawn(&second).unwrap();
+        bootstrap(&other).await.unwrap();
+        // The kept client is refused, every time.
+        let kept = db.client().await.unwrap();
+        for _ in 0..2 {
+            let refused = kept.database("admin").run_command(doc! { "ping": 1 }).await.unwrap_err();
+            assert!(cluster_time_unverified(&refused), "{refused}");
+        }
+        drop(kept);
+        assert_eq!(db.made.load(Ordering::Relaxed), 1);
+        // The routines' asks are answered, through a new client, made once and then kept.
+        assert_eq!(db.hours().await.unwrap(), 0.0);
+        assert_eq!(db.made.load(Ordering::Relaxed), 2);
+        db.read().await.unwrap();
+        db.set_hours(0.0).await.unwrap();
+        assert_eq!(db.made.load(Ordering::Relaxed), 2, "the new client was not kept");
+        drop(db);
+        assert!(child.stop(&second.stop, Duration::from_secs(20)).await.is_some());
     }
 }
