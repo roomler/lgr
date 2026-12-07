@@ -769,6 +769,19 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await m.tick()).toBe(1)
       await m.refusedKeeping('at epoch 4', later, { home: 'global', epoch: 4, state: 'active' })
     }, 60_000)
+
+    // R5: lgrai.app's digests made by another version of the line would make an unchanged copy look changed.
+    it('refuses digests made by another version of the line for that reason, before the copy is compared, and puts the row back', async () => {
+      const m = await onTheMasterAgain()
+      m.lgrai.moves[0].takeOver.lineVersion = HOME_LINE_VERSION + 1
+      // A copy that also changed is refused for the version: read another way, it proves nothing either way.
+      await db().collection('contacts').insertOne({ orgId: m.orgId, companyName: 'Written after the move back' })
+      const before = await homeDigests(db(), m.orgId)
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping(`line version ${HOME_LINE_VERSION + 1}`, before)
+      expect(m.reported('/failed')[0].body.reason).not.toContain('changed')
+      expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'line_version' })
+    }, 60_000)
   })
 })
 

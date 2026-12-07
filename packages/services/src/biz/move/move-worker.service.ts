@@ -60,7 +60,7 @@ import { applyCredentialChanges } from '../identity/onprem-credentials.service.j
 import { masterSealKey } from '../node/node-seal-key.js'
 import { digestMismatch, discardMoveImport, fileSha256, importMoveBundle, moveCollections, orgHasData, readMoveBundle, writeMoveBundle, type Digests } from './move-bundle.js'
 import { idKey } from '../replication/pages.js'
-import { homeDigests } from './home-digest.js'
+import { HOME_LINE_VERSION, homeDigests } from './home-digest.js'
 import { cloudRepointsKept, keepCloudRepoints } from '../desktop/repoint.service.js'
 import { FENCED_CHUNK, fencedExportPath, writeFencedExport } from './fenced-export.service.js'
 import { resetJournalHwm } from '../home/series-lock.service.js'
@@ -163,13 +163,24 @@ async function discardOrg(orgId: ObjectId, people: readonly string[]): Promise<n
 /** B31, R16: what every refusal of a take-over says, until an administrator can remove an old copy here. */
 const NOTHING_REMOVED = 'nothing was removed, and this server cannot take the organization again in this release'
 
-async function refuseTakeOver(call: Call, m: MoveView, why: string): Promise<void> {
+type Refusal = { code: string; why: string }
+
+/**
+ * A take-over refused before its licence. `frozen`: after this take-over froze the row, which goes back to what the
+ * move back left; a row it never froze is not touched. The copy itself was not touched either way.
+ */
+async function refuseTakeOver(call: Call, m: MoveView, { code, why }: Refusal, frozen = false): Promise<void> {
+  if (frozen) {
+    const orgId = oid(m.orgId)
+    await OrgHome.updateOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }, { $set: { home: 'global', epoch: m.takeOver!.epoch, state: 'active', since: new Date() } })
+    forgetHome(orgId)
+  }
   // lgrai.app takes 500 characters of a reason (`/moves/:id/failed`): the cause is cut, never what it leaves.
   const reason = `${why.slice(0, 500 - NOTHING_REMOVED.length - 2)}: ${NOTHING_REMOVED}`
   // A report that fails leaves the phase as it was: the next round decides again and says it again.
   await report(call, m.id, 'failed', { reason })
-  await setPhase(m.id, 'refused', { reason, takeOver: m.takeOver })
-  logger.warn({ orgId: m.orgId, moveId: m.id, reason }, 'Take-over: refused here')
+  await setPhase(m.id, 'refused', { code, reason, takeOver: m.takeOver })
+  logger.warn({ orgId: m.orgId, moveId: m.id, code, reason }, 'Take-over: refused here')
 }
 
 /**
@@ -178,16 +189,17 @@ async function refuseTakeOver(call: Call, m: MoveView, why: string): Promise<voi
  * in leaving, with the digests lgrai.app verified. A cloud that lost a move from its record (restored from its own
  * backup) names an earlier move back than the row here was left by.
  */
-async function notWhatTheMoveBackLeft(home: any, T: TakeOver): Promise<string | null> {
+async function notWhatTheMoveBackLeft(home: any, T: TakeOver): Promise<Refusal | null> {
   if (home?.home !== 'global' || home.state !== 'active' || home.epoch !== T.epoch) {
-    return `the home record here is ${home ? `${home.home} (${home.state}) at epoch ${home.epoch}` : 'missing'}, not the one lgrai.app's move back left at epoch ${T.epoch}`
+    return { code: 'home_row', why: `the home record here is ${home ? `${home.home} (${home.state}) at epoch ${home.epoch}` : 'missing'}, not the one lgrai.app's move back left at epoch ${T.epoch}` }
   }
   const back = await phaseOf(String(T.moveBackId))
-  if (!back) return `this server has no record of lgrai.app's move back ${T.moveBackId}`
-  if (back.phase !== 'left') return `this server's record of the move back ${T.moveBackId} ended in ${back.phase}, not in leaving`
-  if (!back.digests) return `this server's record of the move back ${T.moveBackId} holds no digests: it left under an older release`
+  const of = `this server's record of the move back ${T.moveBackId}`
+  if (!back) return { code: 'no_record', why: `this server has no record of lgrai.app's move back ${T.moveBackId}` }
+  if (back.phase !== 'left') return { code: 'not_left', why: `${of} ended in ${back.phase}, not in leaving` }
+  if (!back.digests) return { code: 'no_digests', why: `${of} holds no digests: it left under an older release` }
   const bad = digestMismatch(back.digests, T.digests ?? {})
-  if (bad.length) return `this server's record of the move back ${T.moveBackId} differs from lgrai.app's in ${bad.join(', ')}`
+  if (bad.length) return { code: 'records_differ', why: `${of} differs from lgrai.app's in ${bad.join(', ')}` }
   return null
 }
 
@@ -195,7 +207,8 @@ async function notWhatTheMoveBackLeft(home: any, T: TakeOver): Promise<string | 
  * B31 (FR-20.80): a second move to this server after a confirmed move back from it. The copy that move back left
  * is still here, read-only, and lgrai.app's move carries what it verified then. This server removes that copy only
  * on its own evidence (R1, R4), in this order: its own records agree with lgrai.app's -> phase `takingOver` -> the
- * freeze, by a conditional update. Anything else is refused in its own words, and nothing is removed.
+ * freeze, by a conditional update -> the version of the digest's line (R5). Anything else is refused in its own
+ * words, and nothing is removed.
  */
 async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<void> {
   const orgId = oid(m.orgId)
@@ -204,8 +217,8 @@ async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<void> {
   // Frozen by this move already: a restart, or a later round of the same take-over.
   const ours = home?.home === thisNode() && home.state === 'frozen' && home.epoch === m.epochTo && at?.takeOver?.moveBackId === T.moveBackId
   if (!ours) {
-    const why = await notWhatTheMoveBackLeft(home, T)
-    if (why) return refuseTakeOver(call, m, why)
+    const refusal = await notWhatTheMoveBackLeft(home, T)
+    if (refusal) return refuseTakeOver(call, m, refusal)
     // The note first, then the freeze: a stop between the two finds the row as the move back left it, and starts again.
     await setPhase(m.id, 'takingOver', { people: [], takeOver: T })
     const r = await OrgHome.updateOne({ orgId, home: 'global', state: 'active', epoch: T.epoch }, { $set: { home: thisNode(), epoch: m.epochTo, state: 'frozen', since: new Date() } })
@@ -213,6 +226,11 @@ async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<void> {
     // Changed since it was read: frozen by another process of this server for this move, or by something the next round refuses.
     if (!r.modifiedCount) return
     logger.info({ orgId: m.orgId, moveId: m.id, moveBackId: T.moveBackId }, 'Take-over: the copy the move back left is frozen for this move')
+  }
+  // R5, before any proof: digests made by another version of the line would make an unchanged copy look changed.
+  if (T.lineVersion !== HOME_LINE_VERSION) {
+    const why = `lgrai.app verified the move back's copy with digest line version ${T.lineVersion}, and this server reads its copy with line version ${HOME_LINE_VERSION}: the two cannot be compared`
+    return refuseTakeOver(call, m, { code: 'line_version', why }, true)
   }
 }
 
