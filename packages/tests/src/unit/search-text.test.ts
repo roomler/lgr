@@ -44,7 +44,7 @@ function matchesFilter(filter: Record<string, any>, doc: Record<string, any>): b
 
 const LOWERED = { name: 'nameLower', sku: 'skuLower', barcode: 'barcodeLower' }
 const serverFinds = (q: string, a: (typeof ARTICLES)[number]) =>
-  matchesFilter(buildSearchFilter(q, ['name', 'sku', 'barcode'], { lowered: LOWERED, homoglyphs: true }), a)
+  matchesFilter(buildSearchFilter(q, ['name', 'sku', 'barcode'], { lowered: LOWERED, homoglyphs: true, wordStarts: true }), a)
 const joinedFinds = (q: string, a: (typeof ARTICLES)[number]) =>
   matchesFilter(buildProductSearchFilter(q, { complete: true }), {
     [PRODUCT_SEARCH_FIELD]: joinedValue(a, ['nameLower', 'skuLower', 'barcodeLower']),
@@ -86,12 +86,77 @@ describe('the search text matcher (FR-33.2)', () => {
   })
 
   it('answers as the server’s product filter does, on every word and article of the list', () => {
-    for (const q of QUERIES) {
-      for (const a of ARTICLES) {
+    for (const q of [...QUERIES, ...SHORT_QUERIES]) {
+      for (const a of [...ARTICLES, ...SHOP]) {
         const server = serverFinds(q, a)
         expect({ q, sku: a.sku, screen: screenFinds(q, a) }).toEqual({ q, sku: a.sku, screen: server })
         expect({ q, sku: a.sku, joined: joinedFinds(q, a) }).toEqual({ q, sku: a.sku, joined: server })
       }
     }
+  })
+})
+
+/**
+ * Owner, 2026-12-07: „L БОЛТ М12" found every М12 bolt. Each SKU of the shop begins `REGALPZ-`, whose „l" a one-letter
+ * word matched anywhere, so the `L` filtered nothing and the search read as an OR. A word of one or two characters now
+ * starts a word of the text (`wordStartPattern`).
+ */
+const SHOP = [
+  { name: 'БОЛТ М12Х80 - DIN 933 - 8.8 - BL', sku: 'REGALPZ-06590', barcode: '' },
+  { name: 'БОЛТ М12Х1.25Х40 - DIN 961 - 8.8 - ZN', sku: 'REGALPZ-06604', barcode: '' },
+  { name: 'Анкерен болт L М12Х200', sku: 'REGALPZ-12001', barcode: '' },
+  { name: 'L-БОЛТ М12Х150 - ZN', sku: 'REGALPZ-12002', barcode: '' },
+  { name: 'НИТ AL 4Х10', sku: 'REGALPZ-20001', barcode: '' },
+  { name: 'ВИНТ САМОНАРЕЗЕН 4.2Х19', sku: 'REGALPZ-30001', barcode: '3800000000012' },
+  { name: 'ГАЙКА М6 - DIN 934', sku: 'REGALPZ-06123', barcode: '' },
+].map((a) => ({
+  ...a,
+  nameLower: a.name.toLocaleLowerCase('bg'),
+  skuLower: a.sku.toLocaleLowerCase('bg'),
+  barcodeLower: a.barcode.toLocaleLowerCase('bg'),
+}))
+
+const SHORT_QUERIES = [
+  'L БОЛТ М12', 'l болт м12', 'L', 'л', 'AL', 'ал', 'нит al', 'PZ', 'regalpz', 'REGALPZ-06590', '06590', '6590',
+  '12', '80', 'х80', '12х80', 'м1', 'bl', 'zn', 'нарезен', '6', 'м6', 'м12 80', '1.25', '25', '8.8', 'k', 'б',
+]
+
+describe('a short word starts a word (owner, 2026-12-07)', () => {
+  const finds = (q: string) => SHOP.filter((a) => joinedFinds(q, a)).map((a) => a.sku)
+
+  it('„L БОЛТ М12" needs the L: the SKU prefix and the „BL" finish are not it', () => {
+    expect(finds('L БОЛТ М12')).toEqual(['REGALPZ-12001', 'REGALPZ-12002'])
+    expect(finds('l болт м12')).toEqual(['REGALPZ-12001', 'REGALPZ-12002'])
+    // Every word must be there: without the L, every М12 bolt.
+    expect(finds('БОЛТ М12')).toEqual(['REGALPZ-06590', 'REGALPZ-06604', 'REGALPZ-12001', 'REGALPZ-12002'])
+  })
+
+  it('a two-letter word the SKU prefix holds finds only the articles that hold it as a word', () => {
+    expect(finds('AL')).toEqual(['REGALPZ-20001'])
+    expect(finds('PZ')).toEqual([])
+    // Typed whole, the prefix is a word of its own, and every article has it.
+    expect(finds('regalpz')).toHaveLength(SHOP.length)
+  })
+
+  it('digits start where letters end: „12" and „80" find М12Х80, but no SKU that only holds them inside a number', () => {
+    expect(finds('12')).toEqual(['REGALPZ-06590', 'REGALPZ-06604', 'REGALPZ-12001', 'REGALPZ-12002'])
+    expect(finds('80')).toEqual(['REGALPZ-06590'])
+    expect(finds('м12 80')).toEqual(['REGALPZ-06590'])
+    // „6" starts a number in „М6"; inside „06590", „961" or „06604" it starts nothing.
+    expect(finds('6')).toEqual(['REGALPZ-06123'])
+    expect(finds('м6')).toEqual(['REGALPZ-06123'])
+  })
+
+  it('a longer word still matches inside a word and a number', () => {
+    expect(finds('12х80')).toEqual(['REGALPZ-06590'])
+    expect(finds('нарезен')).toEqual(['REGALPZ-30001'])
+    expect(finds('6590')).toEqual(['REGALPZ-06590'])
+    expect(finds('06590')).toEqual(['REGALPZ-06590'])
+  })
+
+  it('the screens answer the same on their own rows', () => {
+    const m = searchTextMatcher('L БОЛТ М12')!
+    expect(m('БОЛТ М12Х80 - DIN 933 - 8.8 - BL REGALPZ-06590')).toBe(false)
+    expect(m('L-БОЛТ М12Х150 - ZN REGALPZ-12002')).toBe(true)
   })
 })

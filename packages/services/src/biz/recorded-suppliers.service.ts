@@ -303,7 +303,8 @@ export async function findProductIdsBySupplierCode(orgId: string, search: string
   const keywords = searchKeywords(search)
   const out: string[][] = []
   for (const keyword of keywords) {
-    const filter = buildSearchFilter(keyword, ['supplierSku'], { lowered: { supplierSku: 'supplierSkuLower' }, homoglyphs: true })
+    // A short word starts a word of the code, as it does in the article's own text (`wordStarts`): it joins that word's OR.
+    const filter = buildSearchFilter(keyword, ['supplierSku'], { lowered: { supplierSku: 'supplierSkuLower' }, homoglyphs: true, wordStarts: true })
     const ids = await ProductSupplier.distinct('productId', { orgId: oid(orgId), ...filter } as any).exec()
     out.push(ids.map(idStr))
   }
