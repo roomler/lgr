@@ -29,6 +29,9 @@
     <template #filters>
       <NumberClashBanner />
       <FilterBar v-model:search="search">
+        <v-col cols="12" sm="6" md="3">
+          <ProductFilterField v-model="productSearch" />
+        </v-col>
         <v-col cols="12" sm="6" md="2">
           <StatusMultiselect v-model="typeFilter" :items="typeOptions" :label="$t('invoicing.documentType')" :all-label="$t('common.allTypes')" />
         </v-col>
@@ -205,6 +208,7 @@ import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { sortableHeaders } from 'config/list-sorts'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
+import { useProductFilter } from 'ui-shared/composables/useProductFilter'
 import { useListQueryState, allOptionsParam } from 'ui-shared/composables/useListQueryState'
 import CreateButton from 'ui-shared/components/CreateButton.vue'
 import NumberClashBanner from '../components/NumberClashBanner.vue'
@@ -224,6 +228,7 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import SendEmailDialog from 'ui-shared/components/SendEmailDialog.vue'
 import ListScaffold from 'ui-shared/components/ListScaffold.vue'
 import FilterBar from 'ui-shared/components/FilterBar.vue'
+import ProductFilterField from 'ui-shared/components/ProductFilterField.vue'
 import type { StatCardDef } from 'ui-shared/components/StatCard.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
@@ -282,6 +287,7 @@ const ticked = ref<string[]>([])
 const mailsTicked = useDocEmailAccess().invoices('sales')
 
 const { search, debouncedSearch } = useSearchDebounce()
+const { productSearch, debouncedProductSearch, productQueryParam, withProductSearch } = useProductFilter()
 const viewMode = ref('list')
 const deleteDialog = ref(false)
 const paymentDialog = ref(false)
@@ -317,7 +323,7 @@ const activeTypes = computed(() =>
 )
 
 const hasActiveFilters = computed(() =>
-  !!debouncedSearch.value || !allStatusesSelected.value || !allTypesSelected.value || !!dateFrom.value || !!dateTo.value || tagFilter.value.length > 0,
+  !!debouncedSearch.value || !!debouncedProductSearch.value || !allStatusesSelected.value || !allTypesSelected.value || !!dateFrom.value || !!dateTo.value || tagFilter.value.length > 0,
 )
 
 const filters = computed(() => {
@@ -327,13 +333,14 @@ const filters = computed(() => {
   if (dateFrom.value) f.startDate = dateFrom.value
   if (dateTo.value) f.endDate = dateTo.value
   if (tagFilter.value.length) f.tags = tagFilter.value.join(',')
-  return f
+  return withProductSearch(f)
 })
 
 // FR-05 (#12): the grid state lives in the querystring — Back restores the exact view.
 // Declared BEFORE usePaginatedTable so its filters-watcher sees hydrated values.
 useListQueryState([
   { key: 'q', ref: search, mirror: debouncedSearch },
+  productQueryParam,
   allOptionsParam('type', typeFilter, SALES_TYPES),
   allOptionsParam('status', statusFilter, STATUSES),
   { key: 'from', ref: dateFrom, codec: 'date' },
