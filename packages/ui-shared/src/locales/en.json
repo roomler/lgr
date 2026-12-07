@@ -4741,7 +4741,21 @@
         "no_till_open": "No till session is open",
         "no_fiscal_command": "No fiscal device is printing",
         "no_job_running": "No import or other job is running",
+        "old_copy": "The server can take the organization again",
         "credentials": "Everyone has a local password for the server"
+      },
+      "takeOver": {
+        "title": "This server keeps an old copy of the organization",
+        "replaced": "The copy of the organization's documents it kept, read-only, when the organization moved back to lgrai.app is replaced by lgrai.app's.",
+        "files": "No file is deleted from the server's disk.",
+        "integrations": "Integration settings that were entered on that server are not carried over: enter them there again after the move.",
+        "numbering": "A numbering lock that stood on that server when the organization left is still there after the move: a person records the last numbers there."
+      },
+      "oldCopy": {
+        "no_record": "This server cannot take the organization again in this release: lgrai.app moved the organization there and has no record of that time ending.",
+        "ended_in_promotion": "This server cannot take the organization again in this release: its time as the organization's home ended when lgrai.app's copy was promoted, so its copy may hold what lgrai.app never received.",
+        "digests_not_kept": "This server cannot take the organization again in this release: the move back from it was confirmed before lgrai.app kept what it verified, so its copy cannot be proven unchanged.",
+        "tenure_open": "This server cannot take the organization again in this release: the organization moved there again after its last move back, and lgrai.app has no record of that time ending."
       },
       "missingTitle": "People without a local password for the server",
       "missingHint": "Until they set one on lgrai.app, they cannot sign in at the shop while the internet is down. Tick each one who may arrive without it.",

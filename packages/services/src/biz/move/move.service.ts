@@ -52,6 +52,8 @@ import { sealedCredentialsForMove } from '../identity/onprem-credentials.service
 import { presenceOfNodes } from '../node/node.service.js'
 import { collectionDigests, digestMismatch, writeMoveBundle, type Digests } from './move-bundle.js'
 import { masterVersionRefusal } from './master-version.js'
+// A cycle, by design: move-back reads MoveError from here, and nothing of either runs at load.
+import { tenureEnd } from './move-back.service.js'
 
 type ObjectId = mongo.ObjectId
 
@@ -72,6 +74,8 @@ export interface PreflightCheck {
   name: string
   ok: boolean
   detail?: string
+  /** Which of a check's outcomes, where it has several the page words apart (B31's `old_copy`). */
+  code?: string
 }
 
 export interface MissingCredential {
@@ -117,6 +121,11 @@ export async function preflightMove(
   // #453: a master that cannot read what the org holds would read it by older rules.
   const tooOld = await masterVersionRefusal(org, node)
   add('version', !tooOld, tooOld ?? undefined)
+  // B31: a server the org moved back from keeps a read-only copy, which its import refuses to overwrite.
+  // Said here, before the org freezes: a take-over replaces the copy, anything else cannot happen.
+  const tenure = await tenureEnd(orgId, nodeId)
+  if (tenure.kind === 'take_over') checks.push({ name: 'old_copy', ok: true, code: 'take_over', detail: "the server's old copy of the organisation is replaced by lgrai.app's" })
+  if (tenure.kind === 'refused') checks.push({ name: 'old_copy', ok: false, code: tenure.code, detail: `this server cannot take the organisation again in this release: ${tenure.reason}` })
   add('no_clone_alarm', !node?.cloneAlarm?.at, 'two machines answer as this server')
   add('seal_key', isSealPublicKey(node?.sealKey), 'the server has not given lgrai.app its seal key yet: its people\'s local credentials could not travel')
   const live = (await presenceOfNodes([nodeId])).get(nodeId)

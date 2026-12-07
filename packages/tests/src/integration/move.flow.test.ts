@@ -21,6 +21,7 @@ import { credentialAad } from 'services/biz/identity/onprem-credentials.service'
 import { PEOPLE_FIELDS, collectionDigests, importMoveBundle, orgHasData, writeMoveBundle } from 'services/biz/move/move-bundle'
 import { MoveError, abortMove, copied, copyFor, currentMove, moveTick, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
+import { HOME_LINE_VERSION } from 'services/biz/move/home-digest'
 import { createApiApp } from '../../../api/src/api.js'
 import { CLOSE, handleUplinkClose, handleUplinkMessage, handleUplinkOpen, rewelcomeNode, tickConn } from '../../../api/src/websocket/uplink'
 
@@ -279,6 +280,50 @@ describe('preflight (FR-20.79 step 1)', () => {
       ;(config.node as any).minMasterVersion = was
     }
   }, 60_000)
+})
+
+/** The record of a move of `s`'s org that ended `minutesAgo`. */
+function recorded(s: Shop, kind: string, from: string, to: string, minutesAgo: number, extra: Record<string, unknown> = {}) {
+  const at = new Date(Date.now() - minutesAgo * 60_000)
+  return OrgMove.create({ orgId: s.orgId, kind, state: 'done', from, to, epochFrom: 1, epochTo: 2, startedBy: s.ana.user._id, startedAt: at, endedAt: at, steps: [], ...extra } as any)
+}
+const verifiedCopy = () => ({ digests: { contacts: { count: 1, sha256: 'b'.repeat(64) } }, at: new Date(Date.now() - 10 * 60_000), lineVersion: HOME_LINE_VERSION })
+
+describe('a server that held the org before (B31)', () => {
+  it('the preflight says what a take-over replaces, and a refusal is said before anything freezes', async () => {
+    const s = await shop()
+    const oldCopy = async () => (await preflightMove(String(s.orgId), s.nodeId, s.allow, 0)).checks.find(c => c.name === 'old_copy') as any
+    // Nothing of this server on record: nothing to say.
+    expect(await oldCopy()).toBeUndefined()
+
+    await recorded(s, 'to_master', 'global', s.nodeId, 20)
+    const back = await recorded(s, 'to_global', s.nodeId, 'global', 10, { verified: verifiedCopy() })
+    expect(await oldCopy()).toMatchObject({ ok: true, code: 'take_over' })
+    expect((await preflightMove(String(s.orgId), s.nodeId, s.allow, 0)).ok).toBe(true)
+
+    // A move back confirmed before lgrai.app kept what it verified.
+    await OrgMove.updateOne({ _id: back._id }, { $unset: { verified: '' } })
+    const refused = await oldCopy()
+    expect(refused).toMatchObject({ ok: false, code: 'digests_not_kept' })
+    expect(refused.detail).toContain('cannot take the organisation again in this release')
+    expect((await captureRejection(startMove(String(s.orgId), s.nodeId, { id: String(s.ana.user._id) }, s.allow)))?.code).toBe('preflight_failed')
+    expect(await OrgMove.countDocuments({ orgId: s.orgId, kind: 'to_master', state: { $ne: 'done' } })).toBe(0)
+    forgetAllHomes()
+    expect(await homeOf(s.orgId, { fresh: true })).toMatchObject({ home: 'global', state: 'active' })
+  }, 60_000)
+
+  it('its words are in all four languages: the take-over, and each refusal', () => {
+    const dir = join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales')
+    const keys = [
+      'check.old_copy', 'takeOver.title', 'takeOver.replaced', 'takeOver.files', 'takeOver.integrations', 'takeOver.numbering',
+      ...['no_record', 'ended_in_promotion', 'digests_not_kept', 'tenure_open'].map(c => `oldCopy.${c}`),
+    ]
+    for (const lang of ['en', 'bg', 'de', 'mk']) {
+      const move = JSON.parse(readFileSync(join(dir, `${lang}.json`), 'utf8')).servers.move
+      const missing = keys.filter(k => typeof k.split('.').reduce((o: any, p) => o?.[p], move) !== 'string')
+      expect({ lang, missing }).toEqual({ lang, missing: [] })
+    }
+  })
 })
 
 /** A built move, and the report a master that imported it would send. */
