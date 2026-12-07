@@ -2,12 +2,16 @@
 
 FR-20 is the on-prem server: a shop runs LGR on a machine in its own room, with the cloud as its
 copy. Most of it is built and live. What is left is 15 open boxes on the feature's ticket (Refs #159).
-Eight more blocks, B29 to B36, come from an audit of 2026-12-07: work that rows of the feature's plan
+Twelve more blocks, B29 to B40, come from an audit of 2026-12-07: work that rows of the feature's plan
 marked done had deferred, that the product's code does not have, and that no box names.
 
+What the audit named and found closed before it ran needed no block: the tickets #905, #869, #767,
+#976, #1005 and #785, and the merged changes #881, #927 and #973. Acceptance criterion 65 has no
+block either, because rows that do not name its number prove it.
+
 This folder holds that work as a plan in the terms of [Hive](https://github.com/roomler/hive):
-**30 blocks of work in five waves, and six parked options**. Every box is ticked by exactly one
-block, and the eight blocks of the audit tick none. One ownership map says which paths each block
+**34 blocks of work in five waves, and six parked options**. Every box is ticked by exactly one
+block, and the twelve blocks of the audit tick none. One ownership map says which paths each block
 may touch, so that blocks are built side by side. One tool, with no model call in it, renders the
 tickets and answers whether a block may start and whether a change stayed inside its block.
 
@@ -48,11 +52,13 @@ workers in worktrees runs each block, in the same shape. So every term below is 
 wave 0   B01 FCV routine               B02 Linux build leftovers      B03 production image [P0b-9]
          B25 oplog keeps 30 days [P1-2] B26 macOS: under launchd      B27 macOS: signed package
          B04 lane scaffold + queue     B05 the lab's name [T-4]       B12 end-to-end node project
-         B29 joining by invitation     B30 what the cloud still owes  B31 a second move, a kept sale
-         B32 mirror housekeeping       B33 Windows reads its PDFs
+         B29 joining by invitation     B30 the reference feed         B31 a second move, a kept sale
+         B32 mirror housekeeping       B33 Windows reads its PDFs     B37 VAT lookup through the cloud
+         B38 the grace mail            B39 a PIN set at the server goes up
 wave 1   B06 server goldens            B09 Full: mirror checks        B10 Full: load, cuts, holds
          B11 Full: moves               B13 Full: the remote user      B15 two shops, lost master [T-7]
          B17 red-cell lifecycle        B28 macOS: lane and offer [P1-12] B34 Windows: three checks
+         B40 people made at the server
 wave 2   B07 corporate shop [T-5]      B14 Full as one lane [T-6]     B18 gate in promotion, skill [T-9]
 wave 3   B08 P2 closed [P2-8]          B16 the anchor [T-8]           B19 the rehearsal
 wave 4   B20 the first shop [P3-9]
@@ -81,9 +87,9 @@ Agents can be added. A node cannot.
 | | |
 |---|---|
 | The build | 136.5 units, about 273 agent-hours (174 to 504). Side by side, with up to four workers to a coordinator since 2026-12-07, that is a week or two of sessions. More workers shorten the build, and not the nodes' hours |
-| Green runs on the shop host | 81 hours, one run at a time. A red cell adds a run, and every lane so far had some |
+| Green runs on the shop host | 82 hours, one run at a time. A red cell adds a run, and every lane so far had some |
 | Faults the lanes find in the product | not in the blocks: each is a ticket and a change of its own. A quarter of the lanes' size is set aside |
-| Only the person | the lab's name under a zone he has, with a token of the lab's own, the choice of the PDF tools a Windows server ships and their licence, and the first shop's dates. He decided on 2026-12-06 what the plan had asked: the two-shops lanes run on the shop host with no window on the storage host, yes to the anchor, and the macOS server is built here. On 2026-12-07 he chose a zone he has over a bought domain, and the installer certificate of the macOS package is in place |
+| Only the person | the lab's name under a zone he has, with a token of the lab's own, and the first shop's dates. He decided on 2026-12-06 what the plan had asked: the two-shops lanes run on the shop host with no window on the storage host, yes to the anchor, and the macOS server is built here. On 2026-12-07 he chose a zone he has over a bought domain, the installer certificate of the macOS package is in place, and he chose the PDF tools a Windows server ships |
 | The first shop | a rehearsal, a date that the shop sets, and a week of trading before the last box is ticked |
 
 So the shop host's queue and what only the person provides decide the date, and the plan is laid
