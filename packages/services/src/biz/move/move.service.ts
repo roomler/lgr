@@ -158,6 +158,12 @@ export async function startMove(orgId: string, nodeId: string, by: { id: string;
   if (nodeRole() !== 'global') throw new MoveError(404, 'not_found', 'Not found')
   const pre = await preflightMove(orgId, nodeId, allowMissing, fiscalBusy)
   if (!pre.ok) throw new MoveError(409, 'preflight_failed', 'The move cannot start yet.', { checks: pre.checks, missingCredentials: pre.missingCredentials })
+  // B31: the preflight offered a take-over of the server's old copy: what the server proves it against,
+  // frozen into the move (the record cannot change under it). Read here, so the page never gets the digests.
+  const tenure = pre.checks.some(c => c.name === 'old_copy' && c.ok) ? await tenureEnd(orgId, nodeId) : null
+  const takeOver = tenure?.kind === 'take_over'
+    ? { moveBackId: oid(tenure.moveBackId), epoch: tenure.epoch, digests: tenure.verified.digests, lineVersion: tenure.verified.lineVersion }
+    : undefined
   const org = oid(orgId)
   const home: any = await OrgHome.findOne({ orgId: org }).lean()
   const highWater = ((await Org.findById(org, { homeEpochHighWater: 1 }).lean()) as any)?.homeEpochHighWater
@@ -168,6 +174,7 @@ export async function startMove(orgId: string, nodeId: string, by: { id: string;
     move = await OrgMove.create({
       orgId: org, kind: 'to_master', state: 'freezing', from: 'global', to: nodeId, epochFrom: epoch, epochTo: epoch + 1,
       startedBy: oid(by.id), startedAt: now, frozenAt: now, allowMissing: allowMissing.map(oid),
+      ...(takeOver ? { takeOver } : {}),
       steps: [step('preflight', true, `${pre.checks.length} checks`), step('freeze')],
     })
   } catch (e: any) {
@@ -317,6 +324,8 @@ export async function movesForNode(nodeId: string) {
     id: String(m._id), orgId: String(m.orgId), kind: m.kind, state: m.state, epochFrom: m.epochFrom, epochTo: m.epochTo, startedBy: String(m.startedBy),
     ...(m.kind === 'promote' ? { fenceCutoff: m.fenceCutoff ?? 0, ...(typeof m.fenceJournalEpoch === 'number' ? { fenceJournalEpoch: m.fenceJournalEpoch } : {}) } : {}),
     ...(m.bundle && m.state === 'copying' ? { bundle: { sha256: m.bundle.sha256, bytes: m.bundle.bytes }, files: { sha256: m.files.sha256, bytes: m.files.bytes } } : {}),
+    // B31: a take-over of the server's old copy. An older server ignores it, and is never offered one (R7).
+    ...(m.kind === 'to_master' && m.takeOver ? { takeOver: { moveBackId: String(m.takeOver.moveBackId), epoch: m.takeOver.epoch, digests: m.takeOver.digests, lineVersion: m.takeOver.lineVersion } } : {}),
   }))
 }
 

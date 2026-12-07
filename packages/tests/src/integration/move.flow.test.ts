@@ -340,6 +340,30 @@ describe('a server that held the org before (B31)', () => {
     expect(masterVersion.TAKE_OVER_MASTER_VERSION).toBe('0.1.17')
   }, 60_000)
 
+  it('a take-over move stores what the server needs, and its view carries it; a plain move carries nothing new', async () => {
+    const s = await shop()
+    // A plain move first: nothing of this server on record.
+    const plain: any = await startMove(String(s.orgId), s.nodeId, { id: String(s.ana.user._id) }, s.allow)
+    expect(plain.takeOver).toBeUndefined()
+    const plainView: any = (await movesForNode(s.nodeId)).find(v => v.id === String(plain._id))
+    expect(Object.keys(plainView).sort()).toEqual(['epochFrom', 'epochTo', 'id', 'kind', 'orgId', 'startedBy', 'state'])
+    await abortMove(String(plain._id), 'a plain move, aborted')
+
+    // The org went there and came back: the move back's flip left the home here at epoch 2.
+    await recorded(s, 'to_master', 'global', s.nodeId, 20)
+    const back = await recorded(s, 'to_global', s.nodeId, 'global', 10, { verified: verifiedCopy() })
+    await OrgHome.updateOne({ orgId: s.orgId }, { $set: { home: 'global', epoch: 2, state: 'active' } }, { upsert: true })
+    forgetAllHomes()
+    const move: any = await startMove(String(s.orgId), s.nodeId, { id: String(s.ana.user._id) }, s.allow)
+    const carried = { moveBackId: String(back._id), epoch: 2, digests: verifiedCopy().digests, lineVersion: HOME_LINE_VERSION }
+    expect(move).toMatchObject({ kind: 'to_master', epochFrom: 2, epochTo: 3 })
+    expect({ ...move.takeOver, moveBackId: String(move.takeOver?.moveBackId) }).toEqual(carried)
+    const view: any = (await movesForNode(s.nodeId)).find(v => v.id === String(move._id))
+    expect(view.takeOver).toEqual(carried)
+    // What the server reads is plain data: it travels as JSON.
+    expect(JSON.parse(JSON.stringify(view)).takeOver).toEqual(carried)
+  }, 60_000)
+
   it('its words are in all four languages: the take-over, and each refusal', () => {
     const dir = join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales')
     const keys = [

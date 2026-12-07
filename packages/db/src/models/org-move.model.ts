@@ -71,6 +71,12 @@ export interface IOrgMove {
    * confirmed before B31 has none, and its server cannot take the org again.
    */
   verified?: { digests: Record<string, { count: number; sha256: string }>; at: Date; lineVersion: number }
+  /**
+   * `to_master` (B31): a move to a server that keeps the read-only copy its last move back left there. Which
+   * move back, the epoch it flipped to, and what it verified: the server proves its old copy against these
+   * before it removes anything. Frozen into the move at its start; absent from a plain move.
+   */
+  takeOver?: { moveBackId: Types.ObjectId; epoch: number; digests: Record<string, { count: number; sha256: string }>; lineVersion: number }
   /** `to_global`: when a process took the files' placement; one that never finished is taken again. */
   placingAt?: Date
   /**
@@ -126,6 +132,7 @@ const orgMoveSchema = new Schema<IOrgMove>(
     waiting: { on: String, since: Date, detail: String },
     verifiedAt: Date,
     verified: { type: new Schema({ digests: Schema.Types.Mixed, at: Date, lineVersion: Number }, { _id: false }), default: undefined },
+    takeOver: { type: new Schema({ moveBackId: Schema.Types.ObjectId, epoch: Number, digests: Schema.Types.Mixed, lineVersion: Number }, { _id: false }), default: undefined },
     placingAt: Date,
     evidence: { hardware: { type: String, enum: ['off', 'destroyed'] }, tillsDisconnected: Boolean, silenceSince: Date, attestedAt: Date },
     lossFrom: Date,
