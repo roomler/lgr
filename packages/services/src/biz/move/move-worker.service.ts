@@ -212,7 +212,7 @@ async function notWhatTheMoveBackLeft(home: any, T: TakeOver): Promise<Refusal |
   const of = `this server's record of the move back ${T.moveBackId}`
   if (!back) return { code: 'no_record', why: `this server has no record of lgrai.app's move back ${T.moveBackId}` }
   if (back.phase !== 'left') return { code: 'not_left', why: `${of} ended in ${back.phase}, not in leaving` }
-  if (!back.digests) return { code: 'no_digests', why: `${of} holds no digests: it left under an older release` }
+  if (!back.digests) return { code: 'no_digests', why: `${of} holds no proof of what it left, because that move back ran on an older release` }
   const bad = digestMismatch(back.digests, T.digests ?? {})
   if (bad.length) return { code: 'records_differ', why: `${of} differs from lgrai.app's in ${bad.join(', ')}` }
   return null

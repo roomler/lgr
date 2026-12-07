@@ -747,11 +747,13 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await m.tick()).toBe(1)
       await m.refusedKeeping('unfrozen', m.kept)
 
-      // Left by a release that kept no digests with it.
+      // Left by a release that kept no digests with it: no proof of what it left, and (R16) no way on in this release.
       await m.afresh()
       await NodeState.updateOne({ _id: record }, { $set: { value: { phase: 'left', at: new Date() } } })
       expect(await m.tick()).toBe(1)
-      await m.refusedKeeping('holds no digests', m.kept)
+      await m.refusedKeeping('holds no proof of what it left', m.kept)
+      expect(m.reported('/failed')[0].body.reason).toContain('cannot take the organization again in this release')
+      expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'no_digests' })
 
       await m.afresh()
       await NodeState.updateOne({ _id: record }, { $set: { 'value.digests': { ...m.kept, contacts: { count: 1, sha256: 'c'.repeat(64) } } } })
