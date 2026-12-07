@@ -199,3 +199,29 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
   await Invite.updateOne({ _id: row._id }, { $set: { mailOutcome: mail } }).exec()
   return recorded(row, mail)
 }
+
+export interface RevokeInviteBody {
+  proposalId: string
+  orgId: string
+  byIid: string
+}
+
+/**
+ * Route 2: revoke an invitation a server proposed, with route 1's checks on the server, the org and the
+ * person. It is found by its id and its org together, never by the server that proposed it: after a
+ * move, the org's new server revokes what the old one proposed. An accepted one stays accepted.
+ */
+export async function revokeInvite(node: any, body: RevokeInviteBody): Promise<InviteRelayAnswer> {
+  const tenancy = await tenancyRefusal(node, body.orgId)
+  if (tenancy) return tenancy
+  if (!(await inviterOf(body.orgId, body.byIid))) return refuse(403, 'inviter_unknown', 'The cloud does not know who revokes as an active member of that organization.')
+  const done = await Invite.findOneAndUpdate(
+    { proposalId: body.proposalId, orgId: body.orgId, status: { $in: ['active', 'expired'] }, useCount: { $lt: 1 } },
+    { $set: { status: 'revoked' } },
+  ).lean().exec()
+  if (done) return { status: 200, body: { state: 'revoked' } }
+  const row: any = await Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId }, { status: 1 }).lean().exec()
+  if (!row) return refuse(409, 'unknown_proposal', 'The cloud has no invitation of that organization under this id.')
+  if (row.status === 'revoked') return { status: 200, body: { state: 'revoked' } }
+  return refuse(409, 'already_accepted', 'The invitation was accepted already: once the person arrives, deactivate them on the server.')
+}

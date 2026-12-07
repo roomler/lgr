@@ -8,6 +8,7 @@ import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { createApiApp } from '../../../api/src/api.js'
 import { Identity, Invite, Org, OrgHome, RelayReceipt, ServerNode } from 'db/models'
 import { mongoose } from 'db/connection'
+import { inviteDao } from 'services/dao/invite.dao'
 import { forgetAllHomes } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, revokeNodeForOrg } from 'services/biz/node/node.service'
 
@@ -436,5 +437,75 @@ describe('the cloud: tenancy, before anything of the organisation is read or wri
     await ServerNode.updateOne({ _id: s.nodeId }, { $unset: { cloneAlarm: 1 } })
     await revokeNodeForOrg(s.orgId, s.nodeId, String(s.anaMember._id))
     await refusedCleanly(s, sent, 401, 'node_revoked')
+  })
+})
+
+describe('the cloud: a server revokes an invitation it proposed', () => {
+  const revoke = async (s: Server, body: Record<string, unknown>) => {
+    const res = await call(s.app, 'POST', '/api/node/v1/relay/invites/revoke', s.nodeToken, body)
+    return { status: res.status as number, body: await res.json().catch(() => null) as any }
+  }
+  const recordOne = async (s: Server) => {
+    const body = proposal(s)
+    expect((await propose(s, body)).status).toBe(200)
+    return { body, row: (await Invite.findOne({ proposalId: body.proposalId }).lean().exec()) as any }
+  }
+
+  it('revokes it, and a revoked invitation admits nobody; a second revoke says the same', async () => {
+    const s = await aLinkedServer()
+    const { body, row } = await recordOne(s)
+    const r = await revoke(s, { proposalId: body.proposalId, orgId: s.orgId, byIid: String(s.ana._id) })
+    expect([r.status, r.body]).toEqual([200, { state: 'revoked' }])
+    expect((await Invite.findById(row._id).lean().exec() as any).status).toBe('revoked')
+    expect(await inviteDao.incrementUseCount(String(row._id))).toBeNull()
+    expect(await revoke(s, { proposalId: body.proposalId, orgId: s.orgId, byIid: String(s.ana._id) })).toEqual(r)
+  })
+
+  it('an accepted invitation is already_accepted, and stays as it was', async () => {
+    const s = await aLinkedServer()
+    const { body, row } = await recordOne(s)
+    expect(await inviteDao.incrementUseCount(String(row._id))).not.toBeNull()
+    const r = await revoke(s, { proposalId: body.proposalId, orgId: s.orgId, byIid: String(s.ana._id) })
+    expect([r.status, r.body?.code]).toEqual([409, 'already_accepted'])
+    expect((await Invite.findById(row._id).lean().exec() as any).status).toBe('exhausted')
+  })
+
+  it('finds it by its id and its organisation together, never by the server that proposed it', async () => {
+    const s = await aLinkedServer()
+    const { body, row } = await recordOne(s)
+    const unknown = await revoke(s, { proposalId: oid(), orgId: s.orgId, byIid: String(s.ana._id) })
+    expect([unknown.status, unknown.body?.code]).toEqual([409, 'unknown_proposal'])
+    const secondOrg = await aSecondOrgOn(s)
+    const elsewhere = await revoke(s, { proposalId: body.proposalId, orgId: secondOrg, byIid: String(s.ana._id) })
+    expect([elsewhere.status, elsewhere.body?.code]).toEqual([409, 'unknown_proposal'])
+    expect((await Invite.findById(row._id).lean().exec() as any).status).toBe('active')
+
+    // The org moved to another server: that server revokes what the first one proposed.
+    const other = await aLinkedServer()
+    await ServerNode.updateOne({ _id: other.nodeId }, { $addToSet: { orgIds: s.oid } })
+    await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { home: other.nodeId, epoch: 2 } })
+    forgetAllHomes()
+    const moved = await revoke(other, { proposalId: body.proposalId, orgId: s.orgId, byIid: String(s.ana._id) })
+    expect([moved.status, moved.body]).toEqual([200, { state: 'revoked' }])
+  })
+
+  it('makes route 1\'s checks on the server, the organisation and the person, in the same order', async () => {
+    const s = await aLinkedServer()
+    const { body } = await recordOne(s)
+    const as = (extra: Record<string, unknown>) => ({ proposalId: body.proposalId, orgId: s.orgId, byIid: String(s.ana._id), ...extra })
+    for (const byIid of [oid(), String(s.cleo._id), String(s.dora._id), String(s.stranger._id)]) {
+      const r = await revoke(s, as({ byIid }))
+      expect([r.status, r.body?.code]).toEqual([403, 'inviter_unknown'])
+    }
+    await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { state: 'frozen' } })
+    forgetAllHomes()
+    const notHome = await revoke(s, as({ byIid: oid() }))
+    expect([notHome.status, notHome.body?.code]).toEqual([409, 'not_home'])
+    const notOnNode = await revoke(s, as({ orgId: s.otherOrgId, byIid: oid() }))
+    expect([notOnNode.status, notOnNode.body?.code]).toEqual([403, 'org_not_on_node'])
+    await ServerNode.updateOne({ _id: s.nodeId }, { $set: { cloneAlarm: { at: new Date(), channel: 'bulk', bootNonces: ['a', 'b'] } } })
+    const clone = await revoke(s, as({ orgId: s.otherOrgId }))
+    expect([clone.status, clone.body?.code]).toEqual([409, 'clone_alarm'])
+    expect((await Invite.findOne({ proposalId: body.proposalId }).lean().exec() as any).status).toBe('active')
   })
 })

@@ -7,7 +7,7 @@ import { acceptableTokenAudiences, configuredRelease } from './desktop-v1.contro
 import { NodeError, enrollNode, issueNodeToken, nodeSelf, recordOrgState } from 'services/biz/node/node.service'
 import { relayMail } from 'services/biz/relay/mail-relay.service'
 import { documentJob, startDocumentJob } from 'services/biz/relay/documents-relay.service'
-import { proposeInvite } from 'services/biz/relay/invite-relay.service'
+import { proposeInvite, revokeInvite } from 'services/biz/relay/invite-relay.service'
 import { ServerReleaseError, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
 import { IdpError, redeem as redeemIdpCode } from 'services/biz/idp/idp.service'
 import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
@@ -271,6 +271,21 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         assignRoleId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
         roleLabel: t.Optional(t.String({ maxLength: 120 })),
         expiresInHours: t.Optional(t.Integer({ minimum: 1, maximum: 720 })),
+      }),
+    },
+  )
+  /** FR-20.42 (B29): revoke one, found by its id and its org together. ⚠ Never 404 of its own, as above. */
+  .post(
+    '/relay/invites/revoke',
+    async ({ node, body, status }: any) => {
+      const r = await revokeInvite(node, body)
+      return r.status === 200 ? r.body : status(r.status, r.body)
+    },
+    {
+      body: t.Object({
+        proposalId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        orgId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        byIid: t.String({ pattern: '^[0-9a-f]{24}$' }),
       }),
     },
   )
