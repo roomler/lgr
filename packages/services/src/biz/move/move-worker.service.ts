@@ -43,7 +43,7 @@
  *   trail. Legal numbering stays locked until a person records the last numbers here.
  * - **Aborted**: what was replaced is put back from the kept copy first, then the org is unfrozen.
  */
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { mkdir, open, rm } from 'node:fs/promises'
 import type { mongo } from 'mongoose'
 import { config, nodeRole } from 'config'
@@ -108,6 +108,8 @@ interface Phase {
   digests?: Digests
   /** B31, a take-over from `removing` on: when both proofs passed. Only a phase that carries it may remove the old copy. */
   licence?: { at: Date }
+  /** B31, a take-over `refused`, `failed` or `discarded`: what it said. */
+  reason?: string
 }
 
 const DOWNLOAD_MS = 30 * 60_000
@@ -170,15 +172,16 @@ async function discardOrg(orgId: ObjectId, people: readonly string[]): Promise<n
 /** B31, R16: what every refusal of a take-over says, until an administrator can remove an old copy here. */
 const NOTHING_REMOVED = 'nothing was removed, and this server cannot take the organization again in this release'
 
-type Refusal = { code: string; why: string }
+/** `words`: what the refusal says it left, when that is not `NOTHING_REMOVED` (a failure, not a refusal of the copy). */
+type Refusal = { code: string; why: string; words?: string }
 
 /**
  * A take-over refused before its licence. `frozen`: after this take-over froze the row, which goes back to what the
  * move back left; a row it never froze is not touched. The copy itself was not touched either way.
  */
-async function refuseTakeOver(call: Call, m: MoveView, { code, why }: Refusal, frozen = false): Promise<void> {
+async function refuseTakeOver(call: Call, m: MoveView, { code, why, words = NOTHING_REMOVED }: Refusal, frozen = false): Promise<void> {
   // lgrai.app takes 500 characters of a reason (`/moves/:id/failed`): the cause is cut, never what it leaves.
-  const reason = `${why.slice(0, 500 - NOTHING_REMOVED.length - 2)}: ${NOTHING_REMOVED}`
+  const reason = `${why.slice(0, 500 - words.length - 2)}: ${words}`
   if (frozen) {
     // R1: of a refusal and the licence exactly one is written, each by a conditional write out of `takingOver`. A
     // process here that refuses after another one wrote the licence (its proof sees that removal under way) puts
@@ -227,7 +230,8 @@ async function notWhatTheMoveBackLeft(home: any, T: TakeOver): Promise<Refusal |
  * B31 (FR-20.80): a second move to this server after a confirmed move back from it. The copy that move back left
  * is still here, read-only, and lgrai.app's move carries what it verified then. This server removes that copy only
  * on its own evidence (R1, R4), in this order: its own records agree with lgrai.app's -> phase `takingOver` -> the
- * freeze, by a conditional update -> the version of the digest's line (R5) -> the first proof. Anything else is
+ * freeze, by a conditional update -> the version of the digest's line (R5) -> the first proof -> both downloads ->
+ * the second proof -> the licence (`removing`) -> the removal and the import. Before the licence anything else is
  * refused in its own words, the row goes back to what the move back left, and nothing is removed.
  */
 async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<void> {
@@ -236,6 +240,9 @@ async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<void> {
   const at = await phaseOf(m.id)
   // Frozen by this move already: a restart, or a later round of the same take-over.
   const ours = home?.home === thisNode() && home.state === 'frozen' && home.epoch === m.epochTo && at?.takeOver?.moveBackId === T.moveBackId
+  // Past its licence nothing is proven again and nothing is put back as the move back left it: the old copy may be
+  // partly gone. Frozen for this move, it is replaced; given back to lgrai.app, the take-over failed here (R6).
+  if (at?.licence) return ours ? replaceOldCopy(call, m, at) : endedPastTheLicence(call, m, at)
   if (!ours) {
     const refusal = await notWhatTheMoveBackLeft(home, T)
     if (refusal) return refuseTakeOver(call, m, refusal)
@@ -247,46 +254,103 @@ async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<void> {
     if (!r.modifiedCount) return
     logger.info({ orgId: m.orgId, moveId: m.id, moveBackId: T.moveBackId }, 'Take-over: the copy the move back left is frozen for this move')
   }
-  // R5, before any proof: digests made by another version of the line would make an unchanged copy look changed.
+  const paths = downloadsOf(m)
+  try {
+    let outcome: Refusal | 'licensed' | 'elsewhere'
+    try {
+      outcome = await proveTwice(call, m, T, paths)
+    } catch (e: any) {
+      // Before the licence a failure is refused like the rest: the row goes back, and the copy stays whole.
+      outcome = { code: 'error', why: String(e?.message ?? e), words: 'nothing was removed' }
+    }
+    // Another process of this server holds the licence: it goes on, this one stops.
+    if (outcome === 'elsewhere') return
+    if (outcome !== 'licensed') return await refuseTakeOver(call, m, outcome, true)
+    await replaceOldCopy(call, m, (await phaseOf(m.id))!, paths)
+  } finally {
+    await removeDownloads(paths)
+  }
+}
+
+type Paths = { bundle: string; files: string }
+function downloadsOf(m: MoveView): Paths {
+  const dir = join(config.upload.dir, m.orgId, 'backups', 'moves')
+  return { bundle: join(dir, `move-${m.id}.ndjson.zst`), files: join(dir, `move-${m.id}.files.ndjson.zst`) }
+}
+async function downloadBoth(call: Call, m: MoveView, paths: Paths): Promise<void> {
+  await mkdir(dirname(paths.bundle), { recursive: true })
+  await download(call, `/api/node/v1/moves/${m.id}/bundle`, paths.bundle, m.bundle!)
+  await download(call, `/api/node/v1/moves/${m.id}/files`, paths.files, m.files!)
+}
+const removeDownloads = (paths: Paths) => Promise.all([rm(paths.bundle, { force: true }), rm(paths.files, { force: true })]).catch(() => {})
+
+/**
+ * Before the licence (R1, R5): the version of the digest's line, the first proof (an early refusal only), the seal
+ * key, both downloads with their hashes, the second proof, and then the licence. A refusal, or which process holds it.
+ */
+async function proveTwice(call: Call, m: MoveView, T: TakeOver, paths: Paths): Promise<Refusal | 'licensed' | 'elsewhere'> {
+  const orgId = oid(m.orgId)
+  // Digests made by another version of the line would make an unchanged copy look changed.
   if (T.lineVersion !== HOME_LINE_VERSION) {
     const why = `lgrai.app verified the move back's copy with digest line version ${T.lineVersion}, and this server reads its copy with line version ${HOME_LINE_VERSION}: the two cannot be compared`
-    return refuseTakeOver(call, m, { code: 'line_version', why }, true)
+    return { code: 'line_version', why }
   }
-  // The first proof (R1): an early refusal only, it licenses nothing.
   const changed = await copyChanged(orgId, T)
-  if (changed) return refuseTakeOver(call, m, changed, true)
-  const seal = await masterSealKey()
-  if (!seal || !config.node.id) return refuseTakeOver(call, m, { code: 'no_seal_key', why: 'this server has no seal key or node id yet' }, true)
-
+  if (changed) return changed
+  if (!(await masterSealKey()) || !config.node.id) return { code: 'no_seal_key', why: 'this server has no seal key or node id yet' }
   // What replaces the copy, downloaded and checked while the copy is still whole.
-  const dir = join(config.upload.dir, m.orgId, 'backups', 'moves')
-  await mkdir(dir, { recursive: true })
-  const bundlePath = join(dir, `move-${m.id}.ndjson.zst`)
-  const filesPath = join(dir, `move-${m.id}.files.ndjson.zst`)
   try {
-    try {
-      await download(call, `/api/node/v1/moves/${m.id}/bundle`, bundlePath, m.bundle!)
-      await download(call, `/api/node/v1/moves/${m.id}/files`, filesPath, m.files!)
-    } catch (e: any) {
-      return await refuseTakeOver(call, m, { code: 'download', why: `the copy did not arrive whole: ${e?.message ?? e}` }, true)
-    }
-    // The second proof, after the downloads (R1): the copy as it is at the licence, not as it was before them.
-    const since = await copyChanged(orgId, T)
-    if (since) return await refuseTakeOver(call, m, since, true)
-    // Another process of this server holds the licence: it goes on, this one stops.
-    if (!(await writeTakeOverLicence(m.id, T))) return
-    logger.info({ orgId: m.orgId, moveId: m.id, moveBackId: T.moveBackId }, 'Take-over: the old copy is proven twice; it may be removed')
-    // Licensed: the old copy goes, with the credentials delivered for it. No person (people are shared, and this
-    // move added none) and no file (R3): a file the move back left is named again by lgrai.app's copy.
-    const carry = carried(await phaseOf(m.id))
-    const removed = await discardOrg(orgId, [])
+    await downloadBoth(call, m, paths)
+  } catch (e: any) {
+    return { code: 'download', why: `the copy did not arrive whole: ${e?.message ?? e}` }
+  }
+  // The second proof: the copy as it is at the licence, not as it was before the downloads.
+  const since = await copyChanged(orgId, T)
+  if (since) return since
+  if (!(await writeTakeOverLicence(m.id, T))) return 'elsewhere'
+  logger.info({ orgId: m.orgId, moveId: m.id, moveBackId: T.moveBackId }, 'Take-over: the old copy is proven twice; it may be removed')
+  return 'licensed'
+}
+
+/** R6: what a failure or an abort past the licence leaves, said to the administrator. */
+const NO_COPY = 'this server holds no copy of the organization now, and its home is lgrai.app again'
+
+/**
+ * After the licence (R1): the old copy goes, with the credentials delivered for it, and lgrai.app's takes its place.
+ * No person goes (people are shared, and this move added none before its import) and no file (R3): a file the move
+ * back left is named again by lgrai.app's copy. A round that resumes here downloads the copy again. A failure from
+ * here leaves the org empty (R6): its row goes back to lgrai.app's, never deleted, and the move's error says so.
+ */
+async function replaceOldCopy(call: Call, m: MoveView, at: Phase, downloaded?: Paths): Promise<void> {
+  const orgId = oid(m.orgId)
+  const carry = carried(at)
+  const held = { people: at.people ?? [] }
+  const paths = downloaded ?? downloadsOf(m)
+  try {
+    if (!downloaded) await downloadBoth(call, m, paths)
+    const seal = await masterSealKey()
+    if (!seal || !config.node.id) throw new Error('this server has no seal key or node id')
+    const removed = await discardOrg(orgId, held.people)
     logger.info({ orgId: m.orgId, moveId: m.id, documents: removed }, 'Take-over: the old copy is removed')
-    await importCopy(m, { people: [] }, { bundle: bundlePath, files: filesPath }, seal, carry)
+    await importCopy(m, held, paths, seal, carry)
+  } catch (e: any) {
+    const reason = `${String(e?.message ?? e).slice(0, 500 - NO_COPY.length - 2)}: ${NO_COPY}`
+    logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e) }, 'Take-over: failed after its licence; the org is emptied here')
+    // In this order: a stop before the row goes back finds the move frozen here and resumes; one after it says it again.
+    await discardOrg(orgId, held.people)
+    await setPhase(m.id, 'failed', { people: held.people, reason, ...carry })
+    await OrgHome.updateOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }, { $set: { home: 'global', epoch: at.takeOver!.epoch, state: 'active', since: new Date() } })
+    forgetHome(orgId)
+    await report(call, m.id, 'failed', { reason })
   } finally {
-    await rm(bundlePath, { force: true }).catch(() => {})
-    await rm(filesPath, { force: true }).catch(() => {})
+    if (!downloaded) await removeDownloads(paths)
   }
   await sendCopied(call, m)
+}
+
+/** Past its licence with its row given back: the take-over failed here, and lgrai.app hears so until it ends the move. */
+async function endedPastTheLicence(call: Call, m: MoveView, at: Phase): Promise<void> {
+  if (at.phase === 'failed' && at.reason) await report(call, m.id, 'failed', { reason: at.reason })
 }
 
 /**
@@ -316,10 +380,12 @@ async function takeCopy(call: Call, m: MoveView) {
   // B31: lgrai.app names the copy this server's move back left. Only a take-over replaces it; the rest below is a
   // plain move's. ⚠ A take-over stays one when a later view lacks it (a cloud of an older release): the plain path
   // would remove a copy it finds frozen for this move with no proof.
-  const T = m.takeOver ?? (await phaseOf(m.id))?.takeOver
-  if (T) return takeOver(call, { ...m, takeOver: T }, T)
+  const at = await phaseOf(m.id)
+  const T = m.takeOver ?? at?.takeOver
   const orgId = oid(m.orgId)
   const db = mongoose.connection.db as any
+  // R6: an org that a take-over emptied here (it failed past its licence) holds no copy to take over: a plain move.
+  if (T && (at?.takeOver || (await orgHasData(db, orgId)))) return takeOver(call, { ...m, takeOver: T }, T)
   const home: any = await OrgHome.findOne({ orgId }).lean()
   const mine = home && home.home === thisNode() && home.state === 'frozen' && home.epoch === m.epochTo
   if (home && !mine && (home.home !== 'global' || home.state !== 'active')) {
@@ -347,15 +413,11 @@ async function takeCopy(call: Call, m: MoveView) {
   forgetHome(orgId)
   await setPhase(m.id, 'importing', { people })
 
-  const dir = join(config.upload.dir, m.orgId, 'backups', 'moves')
-  await mkdir(dir, { recursive: true })
-  const bundlePath = join(dir, `move-${m.id}.ndjson.zst`)
-  const filesPath = join(dir, `move-${m.id}.files.ndjson.zst`)
+  const paths = downloadsOf(m)
   const held = { people }
   try {
-    await download(call, `/api/node/v1/moves/${m.id}/bundle`, bundlePath, m.bundle!)
-    await download(call, `/api/node/v1/moves/${m.id}/files`, filesPath, m.files!)
-    await importCopy(m, held, { bundle: bundlePath, files: filesPath }, seal)
+    await downloadBoth(call, m, paths)
+    await importCopy(m, held, paths, seal)
   } catch (e: any) {
     logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e) }, 'Move: the copy could not be taken')
     await discardOrg(orgId, held.people).catch(() => {})
@@ -364,8 +426,7 @@ async function takeCopy(call: Call, m: MoveView) {
     await report(call, m.id, 'failed', { reason: String(e?.message ?? e).slice(0, 500) }).catch(() => {})
     await setPhase(m.id, 'failed', { people: held.people })
   } finally {
-    await rm(bundlePath, { force: true }).catch(() => {})
-    await rm(filesPath, { force: true }).catch(() => {})
+    await removeDownloads(paths)
   }
   await sendCopied(call, m)
 }
@@ -430,7 +491,27 @@ async function activate(m: MoveView, at: Phase) {
   await setPhase(m.id, 'active', { people: at.people ?? [], ...carried(at) })
 }
 
+/**
+ * lgrai.app ended a take-over (R1, R6). Before the licence the row goes back to what the move back left and nothing is
+ * removed; after it the org is emptied here, and its row goes back to lgrai.app's, never deleted.
+ */
+async function discardTakeOver(m: MoveView, at: Phase): Promise<void> {
+  const orgId = oid(m.orgId)
+  const T = at.takeOver!
+  if (at.licence) await discardOrg(orgId, at.people ?? [])
+  else {
+    // Exactly one of this and the licence, both out of `takingOver`: one written meanwhile is the next round's to end.
+    const r = await NodeState.updateOne({ _id: key(m.id), 'value.phase': 'takingOver', 'value.takeOver.moveBackId': T.moveBackId }, { $set: { 'value.phase': 'discarded', 'value.at': new Date() } })
+    if (!r.modifiedCount) return
+  }
+  await OrgHome.updateOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }, { $set: { home: 'global', epoch: T.epoch, state: 'active', since: new Date() } })
+  forgetHome(orgId)
+  if (at.licence) await setPhase(m.id, 'discarded', { people: at.people ?? [], reason: `lgrai.app ended the move after the old copy was removed: ${NO_COPY}`, ...carried(at) })
+  logger.warn({ orgId: m.orgId, moveId: m.id, licensed: !!at.licence }, 'Take-over: aborted on lgrai.app')
+}
+
 async function discard(m: MoveView, at: Phase) {
+  if (at.takeOver) return discardTakeOver(m, at)
   const orgId = oid(m.orgId)
   if (await OrgHome.exists({ orgId, home: thisNode(), epoch: m.epochTo, state: 'frozen' })) {
     const n = await discardOrg(orgId, at.people ?? [])

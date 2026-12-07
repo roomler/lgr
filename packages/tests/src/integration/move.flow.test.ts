@@ -924,6 +924,98 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await homeDigests(db(), m.orgId)).toEqual(before)
       expect(m.reported('/failed')).toHaveLength(1)
     }, 60_000)
+
+    // R1, R6: before the licence the catch, an abort and a retry put the row back and remove nothing; after it, a
+    // failure leaves the org empty here, its row lgrai.app's again and never deleted, and the next move a plain one.
+    type Again = Awaited<ReturnType<typeof onTheMasterAgain>>
+    /** Stopped after the licence in `phase`: the row frozen for this move, part of the old copy gone already. */
+    const stoppedAfterTheLicence = async (m: Again, phase: string) => {
+      await OrgHome.updateOne({ orgId: m.orgId }, { $set: { home: m.nodeId, epoch: 3, state: 'frozen' } })
+      await NodeState.create({ _id: `move:${m.moveId}`, value: { phase, at: new Date(), people: [], takeOver: m.lgrai.moves[0].takeOver, licence: { at: new Date() } } } as any)
+      await db().collection('contacts').deleteMany({ orgId: m.orgId })
+      forgetAllHomes()
+    }
+    const emptied = async (m: Again) => {
+      expect(await orgHasData(db(), m.orgId)).toBeNull()
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+    }
+    const NO_COPY = 'holds no copy of the organization now'
+
+    it('before the licence a failure is refused: the row goes back and nothing is removed', async () => {
+      const m = await onTheMasterAgain()
+      const updateOne = NodeState.updateOne.bind(NodeState)
+      const dies = spyOn(NodeState, 'updateOne').mockImplementation(((f: any, u: any, o: any) =>
+        u?.$set?.['value.phase'] === 'removing' ? Promise.reject(new Error('the database went away')) : updateOne(f, u, o)) as any)
+      try {
+        expect(await m.tick()).toBe(1)
+      } finally {
+        dies.mockRestore()
+      }
+      await m.refusedKeeping('the database went away', m.kept, undefined, 1)
+      expect(m.reported('/failed')[0].body.reason).not.toContain('cannot take')
+      expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'error' })
+    }, 60_000)
+
+    it('after the licence a failure leaves the org empty and says so; lgrai.app hears it, and the next move is plain', async () => {
+      const m = await onTheMasterAgain()
+      // Someone else holds Ana's email here now: lgrai.app's copy cannot come in once the old one is gone.
+      await Identity.deleteOne({ _id: m.ana.person._id })
+      const someone = await db().collection('identities').insertOne({ email: m.ana.person.email, firstName: 'Someone', lastName: 'Else', tokenVersion: 0, isActive: true, emailVerified: true })
+      expect(await m.tick()).toBe(1)
+      await emptied(m)
+      const reason = m.reported('/failed')[0]?.body.reason
+      expect(reason).toContain(NO_COPY)
+      expect(reason).not.toContain('nothing was removed')
+      expect(await m.phase()).toMatchObject({ phase: 'failed', reason, takeOver: { moveBackId: m.back }, licence: { at: expect.any(Date) } })
+      // Until lgrai.app ends the move it hears the same again; nothing is downloaded, proven or put back again.
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed').map(c => c.body.reason)).toEqual([reason, reason])
+      expect(m.reported('/bundle')).toHaveLength(1)
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      expect(await m.phase()).toMatchObject({ phase: 'discarded', licence: { at: expect.any(Date) } })
+      await emptied(m)
+
+      // lgrai.app offers the next move as a take-over again: with no copy here, it is a plain one.
+      await db().collection('identities').deleteOne({ _id: someone.insertedId })
+      Object.assign(m.lgrai.moves[0], { id: String(new mongoose.Types.ObjectId()), state: 'copying' })
+      expect(await m.tick()).toBe(1)
+      const next = ((await NodeState.findById(`move:${m.lgrai.moves[0].id}`).lean()) as any).value
+      expect(next.phase).toBe('reported')
+      expect(next.takeOver).toBeUndefined()
+      expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
+    }, 120_000)
+
+    it('an abort before the licence puts the row back and removes nothing', async () => {
+      const m = await onTheMasterAgain()
+      await OrgHome.updateOne({ orgId: m.orgId }, { $set: { home: m.nodeId, epoch: 3, state: 'frozen' } })
+      await NodeState.create({ _id: `move:${m.moveId}`, value: { phase: 'takingOver', at: new Date(), people: [], takeOver: m.lgrai.moves[0].takeOver } } as any)
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+      expect(await homeDigests(db(), m.orgId)).toEqual(m.kept)
+      expect(await m.phase()).toMatchObject({ phase: 'discarded', takeOver: { moveBackId: m.back } })
+    }, 60_000)
+
+    it("an abort after the licence leaves the org empty and its row lgrai.app's, never deleted", async () => {
+      const m = await onTheMasterAgain()
+      await stoppedAfterTheLicence(m, 'removing')
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      await emptied(m)
+      expect(await m.phase()).toMatchObject({ phase: 'discarded', reason: expect.stringContaining(NO_COPY), licence: { at: expect.any(Date) } })
+    }, 60_000)
+
+    it("a retry after the licence removes what is left of the old copy and takes lgrai.app's", async () => {
+      const m = await onTheMasterAgain()
+      await stoppedAfterTheLicence(m, 'importing')
+      expect(await m.tick()).toBe(1)
+      expect(await m.phase()).toMatchObject({ phase: 'reported', takeOver: { moveBackId: m.back }, licence: { at: expect.any(Date) } })
+      expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
+      expect(m.reported('/bundle')).toHaveLength(1)
+    }, 60_000)
   })
 })
 
