@@ -42,6 +42,9 @@ on:
       - 'packages/e2e/scripts/night-findings.ts'
       - 'packages/e2e/scripts/master-stack.ts'
       - 'packages/e2e/tests/master-*.spec.ts'
+      - 'packages/e2e/scripts/node-stack.ts'
+      - 'packages/e2e/tests/node-*.spec.ts'
+      - 'packages/e2e/tests/helpers/node.ts'
       # #814: the org that keeps imported books, which `nightly.ts` adds after the seed, and its fixture.
       - 'packages/tests/src/helpers/books-org.ts'
       - 'packages/e2e/tests/helpers/books-org.ts'
@@ -139,7 +142,17 @@ jobs:
           PLAYWRIGHT_HTML_REPORT: playwright-report-master
           PDF_CHROME_NO_SANDBOX: '1'
 
-      # Whatever the two runs said, short of a cancelled job: a red night's issue names its tests too.
+      # FR-20 Part F.3: the cloud and a shop server of its own, two processes on their own replica sets
+      # behind a TLS front, with a stand-in for the server's supervisor (`node-stack.ts`). Its own
+      # output and report folders, as the master project's.
+      - name: Run the node project
+        if: ${{ !cancelled() }}
+        run: bun packages/e2e/scripts/node-stack.ts --workers=1 --output=test-results-node --reporter=line,html,./scripts/night-summary.ts
+        env:
+          PLAYWRIGHT_HTML_REPORT: playwright-report-node
+          PDF_CHROME_NO_SANDBOX: '1'
+
+      # Whatever the three runs said, short of a cancelled job: a red night's issue names its tests too.
       - name: Count what failed and what needed a retry
         id: findings
         if: ${{ !cancelled() }}
@@ -159,6 +172,8 @@ jobs:
             packages/e2e/test-results/
             packages/e2e/playwright-report-master/
             packages/e2e/test-results-master/
+            packages/e2e/playwright-report-node/
+            packages/e2e/test-results-node/
           retention-days: 7
           if-no-files-found: ignore
 
