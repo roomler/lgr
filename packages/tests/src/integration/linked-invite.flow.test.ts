@@ -509,3 +509,29 @@ describe('the cloud: a server revokes an invitation it proposed', () => {
     expect((await Invite.findOne({ proposalId: body.proposalId }).lean().exec() as any).status).toBe('active')
   })
 })
+
+describe('old and new: what the cloud did before is what it does', () => {
+  it('an invitation an administrator makes on the cloud is what it was, with none of a server\'s fields', async () => {
+    const org = await createTestOrg({ name: 'Cloud Co' } as any)
+    const admin: any = await createTestUser(org._id, { role: 'admin' } as any)
+    const jwt = (new Elysia().use((await import('@elysiajs/jwt')).default({ name: 'jwt', secret: config.jwt.secret })) as any).decorator.jwt
+    const { sessionFor } = await import('services/biz/auth.service')
+    const identity = admin.identityId ? await Identity.findById(admin.identityId).exec() : null
+    const session = await jwt.sign({ ...(await sessionFor(admin, identity as any)), exp: Math.floor(Date.now() / 1000) + 3600 })
+    const app = new Elysia().use(createApiApp())
+    const res = await call(app, 'POST', `/api/org/${org._id}/invite`, session, { targetEmail: 'cloud-made@mail.test', expiresInHours: 24 })
+    expect(res.status).toBe(200)
+    const out = await res.json()
+    expect(Object.keys(out).sort()).toEqual(['email', 'invite', 'link'])
+    const row: any = await Invite.findById(out.invite._id).lean().exec()
+    for (const field of ['origin', 'nodeId', 'proposalId', 'inviterIdentityId', 'roleLabel', 'mailOutcome']) expect(row[field]).toBeUndefined()
+    expect(row).toMatchObject({ targetEmail: 'cloud-made@mail.test', maxUses: 1, useCount: 0, status: 'active' })
+    expect(String(row.inviterId)).toBe(String(admin._id))
+  })
+
+  it('a node route this cloud does not have answers 404, which is what a refusal of these routes never is', async () => {
+    const s = await aLinkedServer()
+    const res = await call(s.app, 'POST', '/api/node/v1/relay/invites/unknown', s.nodeToken, { proposalId: oid() })
+    expect(res.status).toBe(404)
+  })
+})
