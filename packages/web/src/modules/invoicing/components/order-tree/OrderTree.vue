@@ -69,11 +69,16 @@
             <slot name="item" :node="row.node" :open="row.open" :expandable="row.expandable" />
           </div>
         </td>
-        <slot name="cells" :node="row.node" :open="row.open" :expandable="row.expandable" :hidden="hidden" :span="shown.length" />
+        <!-- A column the tree draws itself, right after the item (`TreeColumn.text`): a line's article code, read whole on
+             one line (only one longer than the box is cut). The screen's cells come after, and their `span` leaves these out. -->
+        <td v-for="c in ownCells" :key="c.key" :data-col="c.key">
+          <div class="text-truncate" style="max-width: 180px" :title="c.text?.(row.node) || undefined" :data-testid="`line-${c.key}`">{{ c.text?.(row.node) }}</div>
+        </td>
+        <slot name="cells" :node="row.node" :open="row.open" :expandable="row.expandable" :hidden="hidden" :span="shown.length - ownCells.length" />
       </tr>
-      <!-- A supplier's totals: what its lines add up to, in the same columns. -->
+      <!-- A supplier's totals: what its lines add up to, in the same columns. Its first cell spans the tree's own (`lead`). -->
       <tr v-if="$slots.totals" class="order-tree__totals" data-testid="tree-totals">
-        <slot name="totals" :hidden="hidden" :span="shown.length" />
+        <slot name="totals" :hidden="hidden" :span="shown.length - ownCells.length" :lead="1 + ownCells.length" />
       </tr>
     </tbody>
   </v-table>
@@ -132,6 +137,8 @@ const room = ref(0)
 const fitted = computed(() => fitColumns(props.columns, room.value))
 const shown = computed(() => fitted.value.shown)
 const hidden = computed(() => new Set(fitted.value.hidden))
+/** The columns the tree draws itself (`TreeColumn.text`); a screen puts them right after the first. */
+const ownCells = computed(() => shown.value.filter((c) => !!c.text))
 const minWidth = computed(() => columnsWidth(shown.value))
 
 let resizeObserver: ResizeObserver | null = null

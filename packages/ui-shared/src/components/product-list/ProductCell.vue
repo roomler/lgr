@@ -6,6 +6,8 @@
   <span v-if="column === 'sku'" class="sku-cell" :title="item.sku" data-testid="product-sku">{{ item.sku }}</span>
   <!-- The previous system's article code, read like the SKU. An article without one shows a dash. -->
   <span v-else-if="column === 'code'" class="sku-cell" :class="{ 'text-disabled': !item.code }" :title="item.code || undefined" data-testid="product-code-cell">{{ item.code || '—' }}</span>
+  <!-- The customs tariff code (CN), read the same way. -->
+  <span v-else-if="column === 'tariffCode'" class="sku-cell" :class="{ 'text-disabled': !item.tariffCode }" :title="item.tariffCode || undefined" data-testid="product-tariff-code-cell">{{ item.tariffCode || '—' }}</span>
 
   <template v-else-if="column === 'type'">{{ productTypeLabel(item.type) }}</template>
 

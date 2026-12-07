@@ -2770,18 +2770,6 @@
     "withProductUpdate": "With product update",
     "foreignCurrencyNoUpdate": "In {currency}: this bill updates no products",
     "withoutProductUpdate": "Without product update",
-    "grPicker": {
-      "title": "Configure columns",
-      "hint": "Pick which product fields to show as editable columns in the line-items grid. Your selection is remembered on this device.",
-      "button": "Configure columns ({n})",
-      "selected": "selected",
-      "reset": "Reset defaults",
-      "section": {
-        "basic": "Basic",
-        "pricing": "Pricing",
-        "tier": "Price Tiers"
-      }
-    },
     "grCol": {
       "type": "Type",
       "category": "Category",

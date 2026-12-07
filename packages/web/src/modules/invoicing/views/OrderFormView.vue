@@ -77,6 +77,7 @@
               <!-- FR-28.42: open or close every row of this supplier at once. -->
               <v-btn size="x-small" variant="text" icon="mdi-unfold-more-horizontal" :title="$t('invoicing.tree.expandAll')" :aria-label="$t('invoicing.tree.expandAll')" data-testid="tree-expand-all" @click="treeRefs[gi]?.expandAll()" />
               <v-btn size="x-small" variant="text" icon="mdi-unfold-less-horizontal" :title="$t('invoicing.tree.collapseAll')" :aria-label="$t('invoicing.tree.collapseAll')" data-testid="tree-collapse-all" @click="treeRefs[gi]?.collapseAll()" />
+              <TreeColumnsButton :codes="codeColumns" />
               <v-menu v-if="isEdit && group._id">
                 <template #activator="{ props: mp }">
                   <v-btn v-bind="mp" size="small" variant="outlined" prepend-icon="mdi-download">{{ $t('common.export') }}</v-btn>
@@ -336,8 +337,8 @@
                 </template>
 
                 <!-- This supplier's totals, in the columns above. -->
-                <template #totals="{ hidden }">
-                  <td data-col="item">{{ $t('invoicing.tree.totalsOf') }}</td>
+                <template #totals="{ hidden, lead }">
+                  <td data-col="item" :colspan="lead">{{ $t('invoicing.tree.totalsOf') }}</td>
                   <td class="text-end" data-col="qty">{{ tree.groups[gi]?.figures.ordered }}</td>
                   <td data-col="unit"></td>
                   <td data-col="price"></td>
@@ -469,6 +470,8 @@ import DocumentBanner from '../components/document-form/DocumentBanner.vue'
 import OrderTree from '../components/order-tree/OrderTree.vue'
 import OrderFormFooter from '../components/order-form/OrderFormFooter.vue'
 import SupplierReservationsCard from '../components/order-form/SupplierReservationsCard.vue'
+import TreeColumnsButton from '../components/order-form/TreeColumnsButton.vue'
+import { useTreeCodeColumns } from '../composables/order-form/tree-codes'
 import ClientChangeDialog from '../components/order-form/ClientChangeDialog.vue'
 import ConvertToInvoicesDialog from '../components/order-form/ConvertToInvoicesDialog.vue'
 import { reservationErrorMessage } from '../composables/reservation-errors'
@@ -577,6 +580,7 @@ function onContactPicked(c: any) {
 
 // ── line helpers ──
 function onProductSelected(line: LineRow, product: any) {
+  codeColumns.remember(product)
   line.unit = product.unit || line.unit
   line.sku = product.sku
   if (!line.expectedUnitPrice) line.expectedUnitPrice = product.purchasePrice || undefined
@@ -657,7 +661,13 @@ const estimatedTotal = computed(() =>
 // ── FR-28.39: the tree on screen ──
 // The rows are the form's own objects (`lineOf`, `allocOf`), edited in place; the tree is rebuilt from them.
 // What the cells say is `composables/order-form/supplier-tree-view.ts`.
-const treeColumns = computed(() => supplierTreeColumns(t, isEdit.value))
+// The article's codes, two columns off by default after the article (`tree-codes.ts`).
+const codeColumns = useTreeCodeColumns({
+  grid: 'order', itemI18n: 'invoicing.tree.item', t,
+  productIds: () => form.supplierGroups.flatMap((g) => g.lines.map((l) => l.productId)),
+  productIdOf: (node) => lineOf(node)?.productId,
+})
+const treeColumns = computed(() => codeColumns.withCodes(supplierTreeColumns(t, isEdit.value)))
 const invoicedAndDispatched = (f: { invoiced: number; dispatched: number }) => invoicedAndDispatchedOf(t, f)
 const statusChips = (node: TreeNode, open: boolean) => supplierStatusChips(t, node, open)
 const actionText = (type: TreeActionType) => supplierActionText(t, type)
