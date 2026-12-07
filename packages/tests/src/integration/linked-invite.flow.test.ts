@@ -6,9 +6,10 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { createApiApp } from '../../../api/src/api.js'
-import { Identity, Invite, Org, OrgHome, ServerNode } from 'db/models'
+import { Identity, Invite, Org, OrgHome, RelayReceipt, ServerNode } from 'db/models'
+import { mongoose } from 'db/connection'
 import { forgetAllHomes } from 'db/home/home'
-import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
+import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, revokeNodeForOrg } from 'services/biz/node/node.service'
 
 /**
  * FR-20.42 (B29, the cloud's half): a linked server proposes an invitation, and the cloud records it
@@ -377,5 +378,63 @@ describe('the cloud: an address that is a member or invited already, and an id t
       expect([r.status, r.body?.code]).toEqual([409, 'member_id_taken'])
     }
     expect(await invitesOf(s.orgId)).toHaveLength(0)
+  })
+})
+
+describe('the cloud: tenancy, before anything of the organisation is read or written', () => {
+  /** The org's own data, which a refused call must never read or write. */
+  const ORG_DATA = ['invites', 'users', 'identities', 'relay_receipts', 'emaillogs']
+
+  /** Route 1 refused with `status` and `code`, having read and written nothing of the org, and mailed nothing. */
+  async function refusedCleanly(s: Server, sent: any[], status: number, code: string) {
+    const ops: Array<{ coll: string; args: string }> = []
+    mongoose.set('debug', (coll: string, _method: string, ...args: unknown[]) => { ops.push({ coll, args: JSON.stringify(args) }) })
+    let r: any
+    try {
+      r = await propose(s, proposal(s))
+    } finally {
+      mongoose.set('debug', false)
+    }
+    expect([r.status, r.body?.code]).toEqual([status, code])
+    expect(ops.filter(o => ORG_DATA.includes(o.coll)).map(o => o.coll)).toEqual([])
+    // The org's own row is read only for its home's epoch, by the home check itself.
+    expect(ops.filter(o => o.coll === 'orgs' && !o.args.includes('homeEpochHighWater'))).toEqual([])
+    expect(await invitesOf(s.orgId)).toHaveLength(0)
+    expect(await RelayReceipt.countDocuments({ nodeId: s.nodeId })).toBe(0)
+    expect(sent).toHaveLength(0)
+  }
+
+  it('an organisation that lives on another server, or on the cloud, is not home', async () => {
+    const s = await aLinkedServer()
+    const sent = fakeSendGrid()
+    await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { home: 'master-elsewhere00000000' } })
+    forgetAllHomes()
+    await refusedCleanly(s, sent, 409, 'not_home')
+    await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { home: 'global' } })
+    forgetAllHomes()
+    await refusedCleanly(s, sent, 409, 'not_home')
+    await OrgHome.collection.deleteOne({ orgId: s.oid })
+    forgetAllHomes()
+    await refusedCleanly(s, sent, 409, 'not_home')
+  })
+
+  it('an organisation on this server in any state but active is not home', async () => {
+    const s = await aLinkedServer()
+    const sent = fakeSendGrid()
+    for (const state of ['freezing', 'frozen', 'fenced', 'hold']) {
+      await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { state } })
+      forgetAllHomes()
+      await refusedCleanly(s, sent, 409, 'not_home')
+    }
+  })
+
+  it('a server with a clone alarm, and a server whose registration was revoked', async () => {
+    const s = await aLinkedServer()
+    const sent = fakeSendGrid()
+    await ServerNode.updateOne({ _id: s.nodeId }, { $set: { cloneAlarm: { at: new Date(), channel: 'bulk', bootNonces: ['a', 'b'] } } })
+    await refusedCleanly(s, sent, 409, 'clone_alarm')
+    await ServerNode.updateOne({ _id: s.nodeId }, { $unset: { cloneAlarm: 1 } })
+    await revokeNodeForOrg(s.orgId, s.nodeId, String(s.anaMember._id))
+    await refusedCleanly(s, sent, 401, 'node_revoked')
   })
 })
