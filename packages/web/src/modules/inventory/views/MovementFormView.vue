@@ -113,6 +113,10 @@
         <v-spacer />
         <v-btn v-if="!readonly" variant="outlined" size="small" prepend-icon="mdi-plus" @click="addLine">{{ $t('invoicing.addLine') }}</v-btn>
       </div>
+      <!-- Owner, 2026-12-07: an adjustment's quantity carries its sign into „To Warehouse", said where it is typed. -->
+      <v-alert v-if="isAdjustment && !readonly" type="info" variant="tonal" density="compact" class="mb-2" icon="mdi-plus-minus-variant" data-testid="adjustment-sign-hint">
+        {{ form.fromWarehouseId ? $t('warehouse.adjustmentSign.writeOff') : $t('warehouse.adjustmentSign.into') }}
+      </v-alert>
       <!-- FR-22.28: the grid takes the keyboard the way the invoice lines do (Tab / Enter / arrows,
            a new line past the last one), and fits a 1366 px laptop: the article column takes what
            the fixed columns leave instead of half the viewport. -->
@@ -271,25 +275,7 @@
       @created="onQuickProductCreated"
     />
 
-    <!-- Neither warehouse set: the movement would change no stock. Asked, not refused. -->
-    <v-dialog v-model="noWarehouseDialog" max-width="520">
-      <v-card data-testid="no-warehouse-dialog">
-        <v-card-title class="d-flex align-center ga-2">
-          <v-icon color="warning">mdi-alert-outline</v-icon>
-          {{ $t('warehouse.noWarehouseConfirm.title') }}
-        </v-card-title>
-        <v-card-text>
-          {{ noWarehouseAction === 'confirm' ? $t('warehouse.noWarehouseConfirm.confirmText') : $t('warehouse.noWarehouseConfirm.saveText') }}
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="answerNoWarehouse(false)">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="warning" variant="flat" @click="answerNoWarehouse(true)">
-            {{ noWarehouseAction === 'confirm' ? $t('warehouse.noWarehouseConfirm.confirmAnyway') : $t('warehouse.noWarehouseConfirm.saveAnyway') }}
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <NoWarehouseQuestion ref="noWarehouseQuestion" />
 
     <!-- FR-22.31a: a receipt that names no supplier is billed once someone says whose goods they were. -->
     <v-dialog v-model="billSupplierDialog" max-width="520">
@@ -369,6 +355,7 @@ import { rowKey } from 'ui-shared/composables/row-key'
 import { intlLocale } from 'ui-shared/format'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import MovementCostField from '../components/MovementCostField.vue'
+import NoWarehouseQuestion from '../components/NoWarehouseQuestion.vue'
 import { QTY_DECIMALS } from 'ui-shared/composables/price-precision'
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -378,7 +365,7 @@ import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { stockRefusalMessage } from 'ui-shared/composables/stock-refusals'
-import { movementWarehouseRefusal, namesExternalWarehouses, unusedWarehouseSide, type WarehouseSide } from 'config/movement-warehouses'
+import { movementQuantityRefusal, movementWarehouseRefusal, namesExternalWarehouses, unusedWarehouseSide, type WarehouseSide } from 'config/movement-warehouses'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
@@ -583,7 +570,14 @@ function warehouseRefusal(): string | null {
     fromExternal: externalSide.value.from,
     toExternal: externalSide.value.to,
   })
-  return refusal ? stockRefusalMessage({ response: { data: refusal } }, t) : null
+  if (refusal) return stockRefusalMessage({ response: { data: refusal } }, t)
+  // The sign rule the server holds too: a negative quantity is an adjustment's, into its To warehouse.
+  const unsigned = movementQuantityRefusal({
+    type: form.value.type,
+    fromWarehouseId: form.value.fromWarehouseId,
+    lines: form.value.lines.filter((l: any) => l.productId).map((l: any) => ({ quantity: l.quantity })),
+  })
+  return unsigned ? stockRefusalMessage({ response: { data: unsigned } }, t) : null
 }
 
 /**
@@ -646,36 +640,10 @@ watch(adjustmentSide, (side) => {
   if (isAdjustment.value && !readonly.value && c && c.type !== side && c.type !== 'both') form.value.contactId = undefined
 })
 
-// ── neither warehouse set ──
-/**
- * A movement with no "from" and no "to" warehouse moves nothing: `confirmMovement` adjusts only
- * the warehouses that are set, so confirming it marks it completed and changes no stock at all.
- * Users asked for the warehouse to be required; it is occasionally intended (a note kept for the
- * record), so it is a question before saving or confirming rather than a refusal.
- */
-const noWarehouseDialog = ref(false)
-const noWarehouseAction = ref<'save' | 'confirm'>('save')
-let noWarehouseAnswer: ((proceed: boolean) => void) | null = null
-
-function hasNoWarehouse() {
-  return !form.value.fromWarehouseId && !form.value.toWarehouseId
-}
-
-function askNoWarehouse(action: 'save' | 'confirm'): Promise<boolean> {
-  noWarehouseAction.value = action
-  noWarehouseDialog.value = true
-  return new Promise(resolve => { noWarehouseAnswer = resolve })
-}
-
-function answerNoWarehouse(proceed: boolean) {
-  const answer = noWarehouseAnswer
-  noWarehouseAnswer = null
-  noWarehouseDialog.value = false
-  answer?.(proceed)
-}
-
-// Escape or a click outside closes the dialog: that is a "no".
-watch(noWarehouseDialog, (open) => { if (!open && noWarehouseAnswer) answerNoWarehouse(false) })
+// ── neither warehouse set: asked, not refused (`NoWarehouseQuestion`) ──
+const noWarehouseQuestion = ref<InstanceType<typeof NoWarehouseQuestion>>()
+const hasNoWarehouse = () => !form.value.fromWarehouseId && !form.value.toWarehouseId
+const askNoWarehouse = (action: 'save' | 'confirm') => noWarehouseQuestion.value?.ask(action) ?? Promise.resolve(false)
 
 // ── GR-with-update state ──
 const grWithUpdate = ref(false)
@@ -1118,11 +1086,19 @@ const { onGridKeydown } = useGridNavigation({ addLine, getLines: () => form.valu
 const arriving = computed(() => isReceipt.value || externalSide.value.from)
 
 /**
+ * An adjustment of its To warehouse: a signed quantity changes the stock there (owner, 2026-12-07). Its lines read that
+ * warehouse's stock, so the person sees what they are correcting, and are priced at its average cost, which a
+ * correction then leaves where it is. Priced at the article's purchase price, a correction booked at 0 dragged the
+ * average down.
+ */
+const adjustsInto = computed(() => isAdjustment.value && !!form.value.toWarehouseId && !form.value.fromWarehouseId)
+
+/**
  * The warehouse a line's „Наличност" reads: where the goods arrive on a receipt (FR-22.28 — it
  * read the „От склад" a receipt does not have, so a receipt line always showed —) and on a transfer
- * from an external warehouse, where they leave from on everything else.
+ * from an external warehouse, the warehouse an adjustment corrects, and where they leave from on everything else.
  */
-const stockWarehouseId = computed(() => (arriving.value ? form.value.toWarehouseId : form.value.fromWarehouseId))
+const stockWarehouseId = computed(() => (arriving.value || adjustsInto.value ? form.value.toWarehouseId : form.value.fromWarehouseId))
 
 /**
  * What the warehouse currently holds for a line — CONTEXT, shown as the „stock" chip.
@@ -1150,7 +1126,11 @@ async function fetchLineStock(idx: number, opts: { prefill?: boolean } = {}) {
     const sl = stockLevels[0]
     if (!sl) { line.stockQty = 0; return }
     line.stockQty = sl.availableQuantity ?? sl.quantity ?? 0
-    if (opts.prefill && !arriving.value && !Number(line.quantity)) {
+    // ⚠ An adjustment's quantity is the CHANGE, never what is on hand: started from the stock, a correction would add
+    // the whole stock again. Only its price is taken from the level.
+    if (opts.prefill && adjustsInto.value) {
+      if (Number(sl.avgCost) > 0) line.unitCost = sl.avgCost
+    } else if (opts.prefill && !arriving.value && !Number(line.quantity)) {
       line.quantity = line.stockQty
       line.unitCost = sl.avgCost || line.unitCost
     }

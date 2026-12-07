@@ -9,7 +9,8 @@
  * Two types have one side only. A transfer takes goods OUT of a warehouse, so it names From, and To
  * as well unless the destination is untracked (the imports); To alone would add stock from nowhere.
  * An adjustment changes ONE warehouse: From writes goods off (the common case), To adds them, as a
- * count or a true-up does, and naming both would take them out and put them straight back. A return
+ * count or a true-up does, or takes them away with a negative quantity (`movementQuantityRefusal`),
+ * and naming both would take them out and put them straight back. A return
  * names whichever side it touches. A movement naming neither warehouse moves nothing and stays
  * allowed: the form asks, it does not refuse (`MovementFormView.vue`).
  *
@@ -105,6 +106,47 @@ export function movementWarehouseRefusal(m: MovementWarehouses): MovementWarehou
     return {
       code: 'adjustment_with_both_warehouses',
       message: 'An adjustment changes one warehouse: choose the From warehouse to take goods out or the To warehouse to add them, not both. Goods moving between warehouses are a transfer.',
+    }
+  }
+  return null
+}
+
+export interface MovementQuantities {
+  type?: string | null
+  fromWarehouseId?: unknown
+  lines?: ReadonlyArray<{ quantity?: unknown; totalCost?: unknown }> | null
+}
+
+export interface MovementQuantityRefusal {
+  code: 'negative_quantity_not_adjustment' | 'negative_quantity_write_off'
+  message: string
+}
+
+/**
+ * Owner, 2026-12-07: an adjustment INTO a warehouse (its To side) takes a signed quantity: a positive one adds to the
+ * stock there, a negative one takes it away, as a stock count's adjustment always has (`inventory-count.controller`
+ * books `variance` there, and `/confirm`'s own count reads the sign). Before, the API refused every negative quantity,
+ * so the one way to reduce a warehouse was the From side, which nobody found: a reduction typed as positive quantities
+ * into To doubled the stock it meant to cut.
+ *
+ * Nowhere else. Every other type moves goods the way its warehouses say, so a negative quantity there would move them
+ * the other way under a type that says otherwise. And a write-off (an adjustment's From side) takes away what it
+ * names: a negative one there would ADD, the very confusion this rule ends. A line's value (`totalCost`) carries its
+ * quantity's sign, so it follows the same rule.
+ */
+export function movementQuantityRefusal(m: MovementQuantities): MovementQuantityRefusal | null {
+  const negative = (m.lines ?? []).some((l) => Number(l?.quantity) < 0 || Number(l?.totalCost) < 0)
+  if (!negative) return null
+  if (m.type !== 'adjustment') {
+    return {
+      code: 'negative_quantity_not_adjustment',
+      message: 'Only an adjustment takes a negative quantity: every other movement moves goods the way its warehouses say.',
+    }
+  }
+  if (m.fromWarehouseId) {
+    return {
+      code: 'negative_quantity_write_off',
+      message: 'A write-off (From warehouse) takes away the quantities it names: enter them as positive, or choose the To warehouse, where a negative quantity takes stock away.',
     }
   }
   return null

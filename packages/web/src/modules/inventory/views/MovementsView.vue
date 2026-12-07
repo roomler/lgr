@@ -122,6 +122,10 @@
       />
     </template>
 
+    <!-- The number opens the movement, as a document list's number opens its document (owner, 2026-12-07). -->
+    <template #item.number="{ item }">
+      <entity-link :label="item.number || item._id.slice(-6)" :to="{ name: 'inventory.movements.view', params: { id: item._id } }" data-testid="movement-number-link" />
+    </template>
     <template #item.date="{ item }">{{ formatDate(item.date) }}</template>
     <template #item.type="{ item }">
       <v-chip size="small" label :color="typeColor(item.type)">{{ typeLabel(item.type) }}</v-chip>

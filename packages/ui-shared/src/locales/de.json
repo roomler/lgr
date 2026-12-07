@@ -2850,6 +2850,10 @@
     "inStock": "Auf Lager",
     "fromWarehouse": "Von Lager",
     "toWarehouse": "Zu Lager",
+    "adjustmentSign": {
+      "into": "Eine Korrektur von „Zu Lager“: Eine positive Menge erhöht seinen Bestand, eine negative (zum Beispiel −5) verringert ihn.",
+      "writeOff": "Eine Abschreibung von „Von Lager“: Jede Menge wird von seinem Bestand abgebucht. Um ein Lager nach oben oder unten zu korrigieren, wählen Sie es als „Zu Lager“ und geben Sie jeder Menge ihr Vorzeichen."
+    },
     "unitCost": "Stückkosten",
     "dischargePrice": "Ausbuchungspreis wählen",
     "confirm": "Bestätigen",
@@ -3061,6 +3065,8 @@
       "insufficient_cost_layers": "Die Kostenschichten von „{product}“ ({sku}) in {warehouse} decken {available}, auszubuchen sind {needed}. Es wurde nichts gebucht.",
       "transfer_without_from_warehouse": "Eine Umlagerung nimmt Ware aus einem Lager: Wählen Sie auch „Von Lager“. Ware von außen ist ein Zugang.",
       "adjustment_with_both_warehouses": "Eine Korrektur ändert ein Lager: Wählen Sie „Von Lager“, um Ware abzubuchen, oder „Zu Lager“, um sie zuzubuchen, nicht beides. Ware zwischen Lagern ist eine Umlagerung.",
+      "negative_quantity_not_adjustment": "Nur eine Korrektur nimmt eine negative Menge an: Jede andere Bewegung bewegt die Ware so, wie ihre Lager es angeben.",
+      "negative_quantity_write_off": "Eine Abschreibung („Von Lager“) bucht die genannten Mengen ab: Geben Sie sie positiv ein, oder wählen Sie „Zu Lager“, wo eine negative Menge den Bestand verringert.",
       "external_warehouse_not_transfer": "Ein externes Lager führt hier keinen Bestand: Es wird nur bei einer Umlagerung genannt, als die andere Seite.",
       "transfer_without_own_warehouse": "Eine Umlagerung mit einem externen Lager bewegt den Bestand Ihres eigenen Lagers: Wählen Sie es als die andere Seite.",
       "receipt_rolled_back": "Wareneingang {movementNumber} wurde mit seinem Dokument zurückgenommen: Die Ware ist wieder abgegangen, und er wird nicht abgerechnet.",

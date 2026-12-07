@@ -2850,6 +2850,10 @@
     "inStock": "In Stock",
     "fromWarehouse": "From Warehouse",
     "toWarehouse": "To Warehouse",
+    "adjustmentSign": {
+      "into": "An adjustment of „To Warehouse“: a positive quantity adds to its stock, a negative one (for example −5) takes away from it.",
+      "writeOff": "A write-off from „From Warehouse“: every quantity is taken away from its stock. To correct a warehouse up or down, choose it as „To Warehouse“ and give each quantity its sign."
+    },
     "unitCost": "Unit Cost",
     "dischargePrice": "Select discharge price",
     "confirm": "Confirm",
@@ -3061,6 +3065,8 @@
       "insufficient_cost_layers": "The cost layers of „{product}“ ({sku}) in {warehouse} hold {available}, and {needed} is to be booked out. Nothing was booked.",
       "transfer_without_from_warehouse": "A transfer takes goods out of a warehouse: choose „From Warehouse“ too. Goods arriving from outside are a receipt.",
       "adjustment_with_both_warehouses": "An adjustment changes one warehouse: choose „From Warehouse“ to take goods out or „To Warehouse“ to add them, not both. Goods moving between warehouses are a transfer.",
+      "negative_quantity_not_adjustment": "Only an adjustment takes a negative quantity: every other movement moves goods the way its warehouses say.",
+      "negative_quantity_write_off": "A write-off („From Warehouse“) takes away the quantities it names: enter them as positive, or choose „To Warehouse“, where a negative quantity takes stock away.",
       "external_warehouse_not_transfer": "An external warehouse keeps no stock here: it is named only on a transfer, as the other side.",
       "transfer_without_own_warehouse": "A transfer with an external warehouse moves the stock of your own warehouse: choose it as the other side.",
       "receipt_rolled_back": "Receipt {movementNumber} was rolled back with its document: the goods left again, and no bill pays for it.",

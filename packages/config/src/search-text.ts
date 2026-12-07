@@ -2,6 +2,7 @@
  * FR-33.2: how a typed search text matches, in one place for the server and the screens.
  *
  * - **Words.** A search text is its whitespace-separated words, and a text matches when it holds every one of them.
+ *   A word of one or two characters must start a word of the text (`wordStartPattern`, owner 2026-12-07).
  * - **Case.** Both sides are lowercased with the Bulgarian locale, as the lowered mirrors are (`loweredFieldsPlugin`).
  * - **Look-alikes.** A Latin and a Cyrillic letter that look the same are one letter (`x`/`х`, `m`/`м`, `a`/`а`, …).
  *   Product names mix both alphabets freely: „М8х20" may be typed with a Latin M or a Cyrillic х, in the query or in
@@ -42,6 +43,41 @@ export function searchKeywords(search: string): string[] {
   return search.trim().split(/\s+/).filter(Boolean)
 }
 
+/**
+ * Owner, 2026-12-07: a word of one or two characters is a word of the text, or the start of one, and never two
+ * characters inside another word. Matched anywhere, such a word was in nearly every article: the `L` of „L БОЛТ М12" is
+ * in every SKU of an org whose codes begin `REGALPZ-`, so the search found exactly what „БОЛТ М12" finds and read as an
+ * OR (`AL`, `PZ` and, in another shop, `SF` likewise). A longer word still matches anywhere („нарезен" finds
+ * „самонарезен", „12х80" finds „М12Х80").
+ *
+ * A word starts at the start of the text, after anything that is neither a letter nor a digit (a space, „-", „/", „.",
+ * the joined search field's separator), and where letters and digits meet: „М12Х80" is М·12·Х·80, so „12", „80", „х"
+ * and „м1" find it, and the „l" of „regalpz" or of „bl" is no word's start.
+ */
+export const SHORT_WORD_LENGTH = 2
+
+/** The letters a word is made of, as the body of a regex class: Latin, Latin-1 and Cyrillic, lowercased. */
+const LETTERS = 'a-zà-ÿа-џ'
+const LETTER = new RegExp(`^[${LETTERS}]`)
+const DIGIT = /^[0-9]/
+
+/**
+ * What must stand before a lowercased keyword for it to start a word there, as a regex, or '' when it may stand
+ * anywhere: a word longer than `SHORT_WORD_LENGTH`, or one that starts with neither a letter nor a digit. Both sides
+ * read it: the server puts it before the keyword's pattern, the screens before the folded keyword.
+ */
+export function wordStartPattern(keywordLower: string): string {
+  if ([...keywordLower].length > SHORT_WORD_LENGTH) return ''
+  if (DIGIT.test(keywordLower)) return '(?:^|[^0-9])'
+  if (LETTER.test(keywordLower)) return `(?:^|[^${LETTERS}])`
+  return ''
+}
+
+/** A keyword as a regex that matches it literally. */
+export function escapeSearchRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 /** Expand look-alike letters of an already-escaped, lowercased keyword into character classes. */
 export function homoglyphPattern(escapedLower: string): string {
   let out = ''
@@ -57,15 +93,21 @@ export function foldSearchText(text: string): string {
 }
 
 /**
- * A test of a text against a search: true when the text holds every word, in any case, look-alikes as one letter.
- * The search is folded once, so a screen can test thousands of rows with it. An empty search is `null`: nothing to
- * test.
+ * A test of a text against a search: true when the text holds every word, in any case, look-alikes as one letter, a
+ * short word only where a word starts (`wordStartPattern`). The search is folded once, so a screen can test thousands
+ * of rows with it. An empty search is `null`: nothing to test.
  */
 export function searchTextMatcher(search: string | null | undefined): ((text: string) => boolean) | null {
   const words = searchKeywords(search || '').map(foldSearchText)
   if (!words.length) return null
+  const tests = words.map((w) => {
+    const start = wordStartPattern(w)
+    if (!start) return (folded: string) => folded.includes(w)
+    const pattern = new RegExp(start + escapeSearchRegex(w))
+    return (folded: string) => pattern.test(folded)
+  })
   return (text: string) => {
     const folded = foldSearchText(text)
-    return words.every((w) => folded.includes(w))
+    return tests.every((test) => test(folded))
   }
 }

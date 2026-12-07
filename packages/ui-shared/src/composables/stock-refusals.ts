@@ -12,6 +12,9 @@ export const STOCK_REFUSAL_CODES = [
   'receipt_with_from_warehouse',
   'transfer_without_from_warehouse',
   'adjustment_with_both_warehouses',
+  // Owner, 2026-12-07: a negative quantity is an adjustment's, into its To warehouse (`movementQuantityRefusal`).
+  'negative_quantity_not_adjustment',
+  'negative_quantity_write_off',
   'external_warehouse_not_transfer',
   'transfer_without_own_warehouse',
   'receipt_without_supplier',

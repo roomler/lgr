@@ -9,7 +9,7 @@
  *
  * Multi-keyword: space-separated = AND (all keywords must match at least one field).
  */
-import { homoglyphPattern, searchKeywords } from 'config/search-text'
+import { escapeSearchRegex, homoglyphPattern, searchKeywords, wordStartPattern } from 'config/search-text'
 
 export interface BuildSearchFilterOptions {
   /**
@@ -32,6 +32,11 @@ export interface BuildSearchFilterOptions {
    * They join that keyword's OR, so the search stays an AND of keywords each of which finds SOMETHING.
    */
   alsoIds?: string[][]
+  /**
+   * A word of one or two characters matches only where a word of the text starts (`config/search-text#wordStartPattern`,
+   * owner 2026-12-07): the product searches, where `L` stood in every SKU of a `REGALPZ-` catalogue.
+   */
+  wordStarts?: boolean
 }
 
 /**
@@ -56,9 +61,11 @@ export function buildSearchFilter(
   const glyphs = options?.homoglyphs
     ? (k: string) => homoglyphPattern(escapeRegex(k.toLocaleLowerCase(locale)))
     : null
-  const escaped = keywords.map(k => (glyphs ? glyphs(k) : escapeRegex(k)))
+  // A short word starts a word of the text; the `i` flag of the non-lowered path folds the letters on either side.
+  const start = (k: string) => (options?.wordStarts ? wordStartPattern(k.toLocaleLowerCase(locale)) : '')
+  const escaped = keywords.map(k => start(k) + (glyphs ? glyphs(k) : escapeRegex(k)))
   const escapedLower = lowered
-    ? keywords.map(k => (glyphs ? glyphs(k) : escapeRegex(k.toLocaleLowerCase(locale))))
+    ? keywords.map(k => start(k) + (glyphs ? glyphs(k) : escapeRegex(k.toLocaleLowerCase(locale))))
     : escaped
 
   const orClause = (idx: number) => {
@@ -101,7 +108,10 @@ export function buildProductSearchFilter(search: string, opts: { alsoIds?: strin
   const keywords = searchKeywords(search)
   if (!keywords.length) return {}
   const clauses = keywords.map((k, idx) => {
-    const pattern = homoglyphPattern(escapeRegex(k.toLocaleLowerCase('bg')))
+    const lower = k.toLocaleLowerCase('bg')
+    // A word of one or two characters starts a word of the article's text (owner, 2026-12-07): the joined field's
+    // separator, like any character that is neither letter nor digit, ends the part before it.
+    const pattern = wordStartPattern(lower) + homoglyphPattern(escapeRegex(lower))
     const or: Record<string, any>[] = [{ [PRODUCT_SEARCH_FIELD]: { $regex: pattern } }]
     // An article the field is not on yet (a raw driver write, a row from before the backfill) is read by its mirrors.
     // Only while the org has one (`complete`, `productSearchFieldComplete`): that branch reads documents, not keys.
@@ -132,12 +142,8 @@ export function productSearchFieldOn(): boolean {
 
 /** The five-field search: what FR-30.11's equivalence test holds the joined field to, and the switch back. */
 export function legacyProductSearchFilter(search: string, opts: { alsoIds?: string[][] } = {}): Record<string, any> {
-  return buildSearchFilter(search, PRODUCT_SEARCH_FIELDS, { lowered: PRODUCT_SEARCH_LOWERED, homoglyphs: true, alsoIds: opts.alsoIds })
+  return buildSearchFilter(search, PRODUCT_SEARCH_FIELDS, { lowered: PRODUCT_SEARCH_LOWERED, homoglyphs: true, wordStarts: true, alsoIds: opts.alsoIds })
 }
 
-/**
- * Escape regex special characters in a string.
- */
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
+/** Escape regex special characters in a string. */
+const escapeRegex = escapeSearchRegex

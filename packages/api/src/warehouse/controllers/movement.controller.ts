@@ -1,6 +1,6 @@
 import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
-import { movementWarehouseRefusal } from 'config/movement-warehouses'
+import { movementQuantityRefusal, movementWarehouseRefusal } from 'config/movement-warehouses'
 import { sideIsExternal } from 'config/external-warehouse'
 import { chooseListSort } from 'config/list-sorts'
 import { listProjection } from 'config/list-rows'
@@ -293,6 +293,9 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
 
       const misfit = movementWarehouseRefusal({ ...body, ...await movementExternalSides(orgId, body) })
       if (misfit) return status(422, misfit)
+      // A negative quantity is an adjustment's, into its To warehouse (owner, 2026-12-07).
+      const unsigned = movementQuantityRefusal(body)
+      if (unsigned) return status(422, unsigned)
 
       // A number the caller chose is saved or refused as it is. Otherwise the org's next one, and when another
       // movement took that at the same moment, the one after it (`createNumberedMovement`).
@@ -334,9 +337,10 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         invoiceId: t.Optional(t.String()),
         lines: t.Array(t.Object({
           productId: t.String(),
-          quantity: t.Number({ minimum: 0 }),
+          // Signed on an adjustment into its To warehouse, and only there (`movementQuantityRefusal`).
+          quantity: t.Number(),
           unitCost: t.Number({ minimum: 0 }),
-          totalCost: t.Number({ minimum: 0 }),
+          totalCost: t.Number(),
           batchNumber: t.Optional(t.String()),
           serialNumbers: t.Optional(t.Array(t.String())),
           productUpdate: t.Optional(t.Any()),
@@ -518,6 +522,9 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
 
       const misfit = movementWarehouseRefusal({ ...after, ...await movementExternalSides(orgId, after) })
       if (misfit) return status(422, misfit)
+      // The lines as they would stand, on the sides as they would stand: a draft's side may change without its lines.
+      const unsigned = movementQuantityRefusal({ ...after, lines: body.lines ?? existing.lines })
+      if (unsigned) return status(422, unsigned)
 
       // Inline product-master updates (receipts only) ride the edit in one transaction.
       const productUpdates = (body as any).productUpdates as any[] | undefined
@@ -558,9 +565,10 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         contactId: t.Optional(t.Union([t.String(), t.Null()])),
         lines: t.Optional(t.Array(t.Object({
           productId: t.String(),
-          quantity: t.Number({ minimum: 0 }),
+          // Signed on an adjustment into its To warehouse, and only there (`movementQuantityRefusal`).
+          quantity: t.Number(),
           unitCost: t.Number({ minimum: 0 }),
-          totalCost: t.Number({ minimum: 0 }),
+          totalCost: t.Number(),
           batchNumber: t.Optional(t.String()),
           serialNumbers: t.Optional(t.Array(t.String())),
         }))),
@@ -592,6 +600,8 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       ...await movementExternalSides(orgId, movement),
     })
     if (misfit) return status(422, misfit)
+    const unsigned = movementQuantityRefusal(movement)
+    if (unsigned) return status(422, unsigned)
 
     // FR-04 (#11): confirming a MANUAL adjustment can auto-create its completed inventory
     // count (the reverse of count-complete → adjustment). Opt-in via createCount — the UI
