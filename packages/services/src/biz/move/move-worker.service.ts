@@ -164,7 +164,8 @@ async function discardOrg(orgId: ObjectId, people: readonly string[]): Promise<n
 const NOTHING_REMOVED = 'nothing was removed, and this server cannot take the organization again in this release'
 
 async function refuseTakeOver(call: Call, m: MoveView, why: string): Promise<void> {
-  const reason = `${why}: ${NOTHING_REMOVED}`
+  // lgrai.app takes 500 characters of a reason (`/moves/:id/failed`): the cause is cut, never what it leaves.
+  const reason = `${why.slice(0, 500 - NOTHING_REMOVED.length - 2)}: ${NOTHING_REMOVED}`
   // A report that fails leaves the phase as it was: the next round decides again and says it again.
   await report(call, m.id, 'failed', { reason })
   await setPhase(m.id, 'refused', { reason, takeOver: m.takeOver })

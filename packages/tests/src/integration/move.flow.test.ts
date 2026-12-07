@@ -681,6 +681,8 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       const reason = m.reported('/failed')[0]?.body.reason
       expect(reason).toContain(words)
       expect(reason).toContain('nothing was removed')
+      // lgrai.app takes at most 500 characters of a reason: a longer one would be refused every round.
+      expect(reason.length).toBeLessThanOrEqual(500)
       expect(m.reported('/bundle')).toHaveLength(0)
       expect((await phase())?.phase).toBe('refused')
       forgetAllHomes()
@@ -747,6 +749,13 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       await NodeState.updateOne({ _id: record }, { $set: { 'value.digests': { ...m.kept, contacts: { count: 1, sha256: 'c'.repeat(64) } } } })
       expect(await m.tick()).toBe(1)
       await m.refusedKeeping("differs from lgrai.app's in contacts", m.kept)
+
+      // Different everywhere: the words are cut to fit, and still say that nothing was removed.
+      await m.afresh()
+      const everywhere = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`collection_${i}`, { count: 1, sha256: 'd'.repeat(64) }]))
+      await NodeState.updateOne({ _id: record }, { $set: { 'value.digests': everywhere } })
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping("differs from lgrai.app's in", m.kept)
     }, 60_000)
 
     // R4: a cloud restored from its own backup names an earlier move back, and reuses the epochs after it.
