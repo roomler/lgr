@@ -9,12 +9,14 @@ import { productController } from 'api/src/warehouse/controllers/product.control
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { Product, ProductCategory } from 'db/models'
 import { config } from 'config'
-import { DEFAULT_ROLE_PERMISSIONS, PRODUCT_TARIFF_CODE_MAX, PRODUCT_TYPES } from 'config/constants'
+import { DEFAULT_ROLE_PERMISSIONS, PRODUCT_CODE_MAX, PRODUCT_TARIFF_CODE_MAX, PRODUCT_TYPES } from 'config/constants'
+import { SEARCH_FIELD_SEPARATOR } from 'db/plugins/search-field'
 
 /**
  * What the product form sends, and what of it the routes store (owner, 2026-11-12).
  *
  *   - `tariffCode`, the customs tariff number: a new text field, empty until given.
+ *   - `code`, the article's code in the previous system (2026-12-07): text, its leading zeros kept, searched.
  *   - Prices with four decimals and margins with three go in and come back as sent: no route rounds them.
  *   - ⚠ `type` on an update. A route's body schema is a whitelist: Elysia drops a field it does not name and answers
  *     200. The update route never named `type`, so the form's Type select did not save on an existing article, from the
@@ -99,6 +101,71 @@ describe('the tariff code of an article', () => {
   }, 60_000)
 })
 
+describe('the code of an article', () => {
+  it('is empty until given, kept as text with its leading zeros and without the spaces around it, changed and emptied', async () => {
+    const w = await world()
+
+    const bare = await w.call('POST', '', NEW)
+    expect(bare.status).toBe(200)
+    const plain = await w.stored(bare.json.product.id)
+    expect([plain.code, plain.codeLower]).toEqual([undefined, undefined])
+    // An article without a code keeps the search field it always had: no trailing part.
+    expect(plain.searchLower.endsWith(SEARCH_FIELD_SEPARATOR)).toBe(false)
+
+    const made = await w.call('POST', '', { ...NEW, sku: 'CD-2', code: '  000123 ' })
+    expect([made.status, made.json.product.code]).toEqual([200, '000123'])
+    const id = made.json.product.id
+    const first = await w.stored(id)
+    expect([first.code, first.codeLower]).toEqual(['000123', '000123'])
+    expect(first.searchLower.endsWith(`${SEARCH_FIELD_SEPARATOR}000123`)).toBe(true)
+
+    // Letters too, the mirror lowered, the spaces trimmed off both.
+    const changed = await w.call('PUT', `/${id}`, { code: ' AB-0042  ' })
+    expect([changed.status, changed.json.product.code]).toEqual([200, 'AB-0042'])
+    const second = await w.stored(id)
+    expect([second.code, second.codeLower]).toEqual(['AB-0042', 'ab-0042'])
+    expect(second.searchLower.endsWith(`${SEARCH_FIELD_SEPARATOR}ab-0042`)).toBe(true)
+    expect((await w.call('GET', `/${id}`)).json.product.code).toBe('AB-0042')
+
+    // Found by it, as by the SKU, and by its start.
+    const found = async (search: string) => (await w.call('GET', `?search=${encodeURIComponent(search)}`)).json.products.map((p: any) => p.sku)
+    expect(await found('AB-0042')).toEqual(['CD-2'])
+    expect(await found('ab-00')).toEqual(['CD-2'])
+    expect(await found('000123')).toEqual([])
+
+    // An update that does not name it leaves it; an empty one empties it, and the search field loses it.
+    expect((await w.call('PUT', `/${id}`, { name: 'Болт DIN 933 M8x30' })).status).toBe(200)
+    expect((await w.stored(id)).code).toBe('AB-0042')
+    expect((await w.call('PUT', `/${id}`, { code: '' })).status).toBe(200)
+    const emptied = await w.stored(id)
+    expect([emptied.code, emptied.codeLower]).toEqual(['', ''])
+    expect(emptied.searchLower.endsWith(SEARCH_FIELD_SEPARATOR)).toBe(false)
+    expect(await found('AB-0042')).toEqual([])
+  }, 60_000)
+
+  it('is refused past its length, on both routes, and nothing is stored', async () => {
+    const w = await world()
+    const longest = '0'.repeat(PRODUCT_CODE_MAX)
+
+    const over = await w.call('POST', '', { ...NEW, code: `${longest}0` })
+    expect(over.status).toBe(422)
+    expect(await Product.countDocuments({ orgId: w.orgId }).exec()).toBe(0)
+
+    const made = await w.call('POST', '', { ...NEW, code: longest })
+    expect([made.status, made.json.product.code]).toEqual([200, longest])
+    const id = made.json.product.id
+    expect((await w.call('PUT', `/${id}`, { code: `${longest}0` })).status).toBe(422)
+    expect((await w.stored(id)).code).toBe(longest)
+  }, 60_000)
+
+  it('is not unique: two articles may carry one', async () => {
+    const w = await world()
+    expect((await w.call('POST', '', { ...NEW, sku: 'CD-1', code: '4006381333931' })).status).toBe(200)
+    expect((await w.call('POST', '', { ...NEW, sku: 'CD-2', code: '4006381333931' })).status).toBe(200)
+    expect(await Product.countDocuments({ orgId: w.orgId, code: '4006381333931' }).exec()).toBe(2)
+  }, 60_000)
+})
+
 describe('prices and margins go in as sent', () => {
   it('a price keeps its four decimals and a margin its three, on create and on update', async () => {
     const w = await world()
@@ -155,9 +222,10 @@ describe('the product form and the update route name the same fields', () => {
   it('reads the form\'s fields', () => {
     expect(formFields).toContain('sku')
     expect(formFields).toContain('tariffCode')
+    expect(formFields).toContain('code')
     expect(formFields).toContain('type')
     expect(formFields).toContain('tags')
-    expect(formFields.length).toBeGreaterThanOrEqual(19)
+    expect(formFields.length).toBeGreaterThanOrEqual(20)
   })
 
   it('every field the form sends reaches the article on an update', async () => {
@@ -172,7 +240,7 @@ describe('the product form and the update route name the same fields', () => {
 
     // One new value per field the form holds. A field the form gains must be given one here, and named by the route.
     const sent: Record<string, any> = {
-      sku: 'FF-2', name: 'After', tariffCode: '73181595', type: 'service', category: 'Крепежи', categoryId: String(category._id),
+      sku: 'FF-2', name: 'After', tariffCode: '73181595', code: '0001234', type: 'service', category: 'Крепежи', categoryId: String(category._id),
       unit: 'kg', barcode: '222', description: 'after', isActive: false,
       purchasePrice: 0.0472, sellingPrice: 0.059, taxRate: 20,
       trackInventory: false, minStockLevel: 5, maxStockLevel: 50,

@@ -94,13 +94,15 @@ export function buildSearchFilter(
  * this, so a query finds the same products everywhere. Runs on the `*Lower` mirrors (Cyrillic
  * case folding) with Latin/Cyrillic look-alikes treated as equal.
  */
-export const PRODUCT_SEARCH_FIELDS = ['name', 'sku', 'barcode', 'description', 'category']
+export const PRODUCT_SEARCH_FIELDS = ['name', 'sku', 'barcode', 'description', 'category', 'code']
 export const PRODUCT_SEARCH_LOWERED: Record<string, string> = {
   name: 'nameLower',
   sku: 'skuLower',
   barcode: 'barcodeLower',
   description: 'descriptionLower',
   category: 'categoryLower',
+  // The previous system's article code (2026-12-07): the joined field's optional part.
+  code: 'codeLower',
 }
 
 export function buildProductSearchFilter(search: string, opts: { alsoIds?: string[][]; complete?: boolean } = {}): Record<string, any> {
@@ -140,7 +142,10 @@ export function productSearchFieldOn(): boolean {
   return process.env.PRODUCT_SEARCH_FIELD !== 'off'
 }
 
-/** The five-field search: what FR-30.11's equivalence test holds the joined field to, and the switch back. */
+/**
+ * The per-field search (the five fields, and the code since 2026-12-07): what FR-30.11's equivalence test holds the
+ * joined field to, and the switch back.
+ */
 export function legacyProductSearchFilter(search: string, opts: { alsoIds?: string[][] } = {}): Record<string, any> {
   return buildSearchFilter(search, PRODUCT_SEARCH_FIELDS, { lowered: PRODUCT_SEARCH_LOWERED, homoglyphs: true, wordStarts: true, alsoIds: opts.alsoIds })
 }

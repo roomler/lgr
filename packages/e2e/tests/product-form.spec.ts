@@ -4,10 +4,11 @@ import { apiDelete, apiGet, apiLogin, apiPost, ensureProductCategory, type ApiSe
 import { openSelect } from './helpers/vuetify'
 
 /**
- * The product form as the owner laid it out on 2026-11-12.
+ * The product form as the owner laid it out on 2026-11-12, and again on 2026-12-07.
  *
- * Edit tab, three fields to a line: SKU, Name, Tariff code / Type, Category, Unit / Barcode, Description, Tags / Active.
- * The tariff code (the customs tariff number) is new, and empty until given.
+ * Edit tab, three fields to a line: SKU, Name, Description / Type, Category, Unit / Tariff code, Code, Barcode / Tags,
+ * the whole line / Active. The tariff code (the customs tariff number) and the code (the article's code in the previous
+ * system, text with its leading zeros) are empty until given; the Products list finds an article by its code.
  *
  * Pricing tab: the tiers table begins with the article's purchase price and selling price, the SAME figures as the
  * fields above it; a price keeps four decimals and a margin three (0.0472, 2000.555), shown in full; and every one of
@@ -88,18 +89,20 @@ async function boxOf(loc: Locator): Promise<Box> {
 // ── Edit tab ──
 
 for (const width of WIDTHS) {
-  test(`a new article at ${width} px: three fields to a line, the tariff code after the name`, async ({ page }) => {
+  test(`a new article at ${width} px: three fields to a line, the codes together, the tags on a line of their own`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await loginForApp(page)
     await page.goto('/inventory/products/new/edit')
     await expect(page.getByRole('textbox', { name: /^sku$/i })).toBeVisible({ timeout: 10000 })
 
     const LINES = [
-      ['SKU', 'Name', 'Tariff Code'],
+      ['SKU', 'Name', 'Description'],
       ['Type', 'Category', 'Unit'],
-      ['Barcode', 'Description', 'Tags'],
+      ['Tariff Code', 'Code', 'Barcode'],
     ]
     let bottomOfLast = 0
+    let lineStart = 0
+    let lineEnd = 0
     for (const [i, labels] of LINES.entries()) {
       const line = page.getByTestId(`product-basic-line-${i + 1}`)
       const fields = line.locator(':scope > div > .v-input')
@@ -121,23 +124,37 @@ for (const width of WIDTHS) {
       // …and under the line before it.
       expect(boxes[0].y, `line ${i + 1} under line ${i}`).toBeGreaterThanOrEqual(bottomOfLast)
       bottomOfLast = Math.max(...boxes.map(b => b.y + b.height))
+      lineStart = boxes[0].x
+      lineEnd = boxes[2].x + boxes[2].width
     }
-    // Line 4: Active, alone.
-    const active = page.getByTestId('product-basic-line-4')
+    // Line 4: the tags, alone, as wide as the three fields above them.
+    const tagsLine = page.getByTestId('product-basic-line-4')
+    const tags = tagsLine.locator(':scope > div > .v-input')
+    await expect(tags).toHaveCount(1)
+    expect(((await tags.locator('label').first().textContent()) ?? '').trim()).toBe('Tags')
+    const tagsBox = await boxOf(tags)
+    expect(tagsBox.y).toBeGreaterThanOrEqual(bottomOfLast)
+    expect(Math.abs(tagsBox.x - lineStart)).toBeLessThanOrEqual(2)
+    expect(Math.abs(tagsBox.x + tagsBox.width - lineEnd)).toBeLessThanOrEqual(2)
+    bottomOfLast = tagsBox.y + tagsBox.height
+    // Line 5: Active, alone.
+    const active = page.getByTestId('product-basic-line-5')
     await expect(active.locator('.v-input')).toHaveCount(1)
     await expect(active.getByLabel(/^active$/i)).toBeChecked()
     expect((await boxOf(active.locator('.v-input'))).y).toBeGreaterThanOrEqual(bottomOfLast)
 
     // Empty until given, and no longer than the route takes.
-    const tariff = input(page, 'product-tariff-code')
-    await expect(tariff).toHaveValue('')
-    await expect(tariff).toHaveAttribute('maxlength', '50')
+    for (const testId of ['product-tariff-code', 'product-code']) {
+      const field = input(page, testId)
+      await expect(field, testId).toHaveValue('')
+      await expect(field, testId).toHaveAttribute('maxlength', '50')
+    }
     // Nothing spills past the window.
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
   })
 }
 
-test('a new article is saved with its tariff code', async ({ page }) => {
+test('a new article is saved with its tariff code and its code', async ({ page }) => {
   const category = await ensureProductCategory()
   const s = stamp()
   await loginForApp(page)
@@ -145,6 +162,7 @@ test('a new article is saved with its tariff code', async ({ page }) => {
   await page.getByRole('textbox', { name: /^sku$/i }).fill(`E2E-PF-NEW-${s}`)
   await page.getByRole('textbox', { name: /^name$/i }).fill(`E2E product form new ${s}`)
   await input(page, 'product-tariff-code').fill('  7318 15 95 ')
+  await input(page, 'product-code').fill(` 00${s} `)
   // The route refuses an article without a category. Typed, so the one wanted is in the list however many there are.
   await openSelect(page, /category/i)
   await page.getByRole('combobox', { name: /category/i }).fill(category)
@@ -156,8 +174,36 @@ test('a new article is saved with its tariff code', async ({ page }) => {
   const id = page.url().split('/').at(-2)!
   made.push(id)
   const product = await stored(id)
-  expect([product.sku, product.tariffCode, product.category]).toEqual([`E2E-PF-NEW-${s}`, '7318 15 95', category])
+  expect([product.sku, product.tariffCode, product.code, product.category]).toEqual([`E2E-PF-NEW-${s}`, '7318 15 95', `00${s}`, category])
   await expect(input(page, 'product-tariff-code')).toHaveValue('7318 15 95')
+  await expect(input(page, 'product-code')).toHaveValue(`00${s}`)
+})
+
+test('the code of an article is shown, changed, found by the Products list and emptied', async ({ page }) => {
+  const product = await makeProduct()
+  expect(product.code).toBeUndefined()
+  await loginForApp(page)
+  await openEdit(page, product)
+  await expect(input(page, 'product-code')).toHaveValue('')
+
+  // Text, so the leading zeros stay.
+  const code = `000${stamp()}`
+  await input(page, 'product-code').fill(code)
+  await save(page)
+  expect((await stored(product._id)).code).toBe(code)
+
+  await page.reload()
+  await expect(page.getByRole('textbox', { name: /^name$/i })).toHaveValue(product.name, { timeout: 10000 })
+  await expect(input(page, 'product-code')).toHaveValue(code)
+
+  // The Products list finds the article by its code (FR-05: the search is in the URL).
+  await page.goto(`/inventory/products?q=${encodeURIComponent(code)}`)
+  await expect(page.locator('.v-data-table tbody tr').filter({ hasText: product.sku })).toHaveCount(1, { timeout: 15000 })
+
+  await openEdit(page, product)
+  await input(page, 'product-code').fill('')
+  await save(page)
+  expect((await stored(product._id)).code).toBe('')
 })
 
 test('the tariff code of an article is shown, changed and emptied', async ({ page }) => {

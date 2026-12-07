@@ -185,7 +185,7 @@ const offerCreate = computed(() => {
   const q = searchText.value.trim().toLocaleLowerCase()
   if (!props.allowCreate || q.length < 2 || loading.value || answeredFor.value !== searchText.value.trim()) return false
   // A result called — or coded — what was typed is the article, not a new one.
-  return !products.value.some((p: any) => [p.name, p.sku, p.barcode].some((n) => String(n || '').trim().toLocaleLowerCase() === q))
+  return !products.value.some((p: any) => [p.name, p.sku, p.barcode, p.code].some((n) => String(n || '').trim().toLocaleLowerCase() === q))
 })
 /** More articles match than the ten shown: the last hit opens the dialog with all of them (FR-28.25). */
 const showAll = computed(() => products.value.length > 0 && total.value > products.value.length)

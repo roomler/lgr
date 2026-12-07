@@ -15,7 +15,7 @@ const list = productColumnHeaders(t, { seesSuppliers: true, activeFilter: 'activ
 describe('the Products list\'s columns', () => {
   it('are, in order: article, stock, supply, suppliers, prices, tiers, then the row menu', () => {
     expect(keys(list)).toEqual([
-      'sku', 'name', 'category', 'type', 'stock', 'reserved', 'onOrder',
+      'sku', 'code', 'name', 'category', 'type', 'stock', 'reserved', 'onOrder',
       'suppliers', 'lastPurchase', 'lastCost', 'minStockLevel', 'toOrder',
       'unit', 'purchasePrice', 'sellingPrice',
       ...TIER_COLUMNS.map((c) => c.key),
@@ -33,6 +33,14 @@ describe('the Products list\'s columns', () => {
     expect(hidden).not.toContain('suppliers')
     expect(hidden).not.toContain('sellingPrice')
     expect(hidden).not.toContain('name')
+  })
+
+  it('offer the previous system\'s code on the cog, beside the SKU, unsorted: nothing indexes it', () => {
+    const code = list.find((h) => h.key === 'code')
+    expect(code).toMatchObject({ title: '‹warehouse.code›', sortable: false, defaultHidden: true })
+    expect(keys(list).indexOf('code')).toBe(keys(list).indexOf('sku') + 1)
+    // The till's catalog answers rows without it.
+    expect(keys(productColumnHeaders(t, { seesSuppliers: false, activeFilter: 'active', source: 'till' }))).not.toContain('code')
   })
 
   it('offer no supplier column to a role that may not read bills', () => {

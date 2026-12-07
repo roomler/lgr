@@ -45,7 +45,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { assertTokenOrg } from './lib/token-org.js'
-import { collapseName as collapse, matchSnapshot, snapshotRows } from './lib/snapshot-match.js'
+import { collapseName as collapse, looseName, matchSnapshot, snapshotRows } from './lib/snapshot-match.js'
 import { DELIVERY_TIER_NAME, tierFinalPrice } from '../packages/config/src/price-tiers.js'
 
 function parseArgs(argv: string[]) {
@@ -88,7 +88,7 @@ const costOf = (p: any): number =>
 /** Latin look-alikes of Cyrillic letters (PlusMinus and LGR spell the same article with either). */
 const CYR2LAT: Record<string, string> = { 'а': 'a', 'в': 'b', 'е': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'х': 'x', 'у': 'y' }
 /** Loosest name key: no `<label>:` prefix, no quote marks, homoglyphs folded. Used ONLY to decide "has a twin", never to match. */
-const loose = (s: string) => [...collapse(s.replace(/^[^:]+:/, '').replace(/["']/g, ''))].map(c => CYR2LAT[c] ?? c).join('')
+const loose = (s: string) => [...looseName(s)].map(c => CYR2LAT[c] ?? c).join('')
 
 let TOKEN = process.env.LGR_TOKEN || ''
 let ORG_ID = ''

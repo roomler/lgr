@@ -20,7 +20,7 @@
       <ProductTabBar :active-tab="urlTab" :is-new="!isEdit" :product-id="(route.params.id as string) || ''" />
 
           <v-tabs-window v-model="tab" class="pt-2">
-            <!-- Basic Info: SKU, Name, Tariff code / Type, Category, Unit / Barcode, Description, Tags / Active -->
+            <!-- Basic Info: SKU, Name, Description / Type, Category, Unit / Tariff code, Code, Barcode / Tags / Active -->
             <v-tabs-window-item value="basic">
               <v-row data-testid="product-basic-line-1">
                 <v-col cols="12" md="4">
@@ -30,12 +30,8 @@
                   <v-text-field v-model="form.name" :label="$t('common.name')" :rules="[rules.required]" />
                 </v-col>
                 <v-col cols="12" md="4">
-                  <v-text-field
-                    v-model="form.tariffCode"
-                    :label="$t('warehouse.tariffCode')"
-                    :maxlength="PRODUCT_TARIFF_CODE_MAX"
-                    data-testid="product-tariff-code"
-                  />
+                  <!-- One line while it is short, as its neighbours are; it grows with what is written. -->
+                  <v-textarea v-model="form.description" :label="$t('common.description')" rows="1" max-rows="8" auto-grow />
                 </v-col>
               </v-row>
               <v-row data-testid="product-basic-line-2">
@@ -62,20 +58,23 @@
                   <v-autocomplete v-model="form.unit" :label="$t('warehouse.unit')" :items="uomOptions" item-title="title" item-value="value" />
                 </v-col>
               </v-row>
+              <!-- The code is the previous system's article code: text, so its leading zeros stay. -->
               <v-row data-testid="product-basic-line-3">
+                <v-col cols="12" md="4">
+                  <v-text-field v-model="form.tariffCode" :label="$t('warehouse.tariffCode')" :maxlength="PRODUCT_TARIFF_CODE_MAX" data-testid="product-tariff-code" />
+                </v-col>
+                <v-col cols="12" md="4">
+                  <v-text-field v-model="form.code" :label="$t('warehouse.code')" :maxlength="PRODUCT_CODE_MAX" data-testid="product-code" />
+                </v-col>
                 <v-col cols="12" md="4">
                   <v-text-field v-model="form.barcode" :label="$t('warehouse.barcode')" />
                 </v-col>
-                <v-col cols="12" md="4">
-                  <!-- One line while it is short, as its neighbours are; it grows with what is written. -->
-                  <v-textarea v-model="form.description" :label="$t('common.description')" rows="1" max-rows="8" auto-grow />
-                </v-col>
-                <v-col cols="12" md="4">
-                  <!-- As tall as the description beside it (the tier rows keep the compact one). -->
-                  <TagInput v-model="form.tags" type="product" :org-url="orgUrl()" density="default" />
-                </v-col>
               </v-row>
+              <!-- The tags as tall as the fields above them (the tier rows keep the compact one). -->
               <v-row data-testid="product-basic-line-4">
+                <v-col cols="12"><TagInput v-model="form.tags" type="product" :org-url="orgUrl()" density="default" /></v-col>
+              </v-row>
+              <v-row data-testid="product-basic-line-5">
                 <v-col cols="12">
                   <v-switch v-model="form.isActive" :label="$t('common.active')" color="primary" hide-details />
                 </v-col>
@@ -367,7 +366,7 @@ import type { ProductForActions } from '../composables/product-doc-actions'
 import { listProductCategories } from '../api/product-categories'
 import { createProduct, getProduct, updateProduct, type CostingMethod, type Product, type ProductSaveBody, type ProductType } from '../api/products'
 import { getOrg } from '../api/org'
-import { PRICE_TIER_NAMES, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
+import { PRICE_TIER_NAMES, PRODUCT_CODE_MAX, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
 import { hasTierLabel, tierLabel, tierNameOfLabel } from 'config/price-tiers'
 import { capOfTier } from 'config/access'
 import { tierSlotsToAdd } from 'ui-shared/composables/product-price-columns'
@@ -437,7 +436,7 @@ const urlTab = computed(() => (route.params.tab as string) || 'edit')
 watch(urlTab, (v) => { tab.value = URL_TO_INTERNAL[v] || 'basic' }, { immediate: true })
 
 const form = reactive({
-  sku: '', name: '', tariffCode: '', type: 'goods' as string, category: '', categoryId: null as string | null, unit: 'pcs', barcode: '',
+  sku: '', name: '', tariffCode: '', code: '', type: 'goods' as string, category: '', categoryId: null as string | null, unit: 'pcs', barcode: '',
   description: '', isActive: true,
   purchasePrice: 0, sellingPrice: 0, taxRate: 0,
   trackInventory: true, minStockLevel: 0, maxStockLevel: 0,
@@ -830,8 +829,9 @@ async function handleSubmit() {
       const cat = categories.value.find(c => c._id === form.categoryId)
       if (cat) form.category = cat.name
     }
-    // As it is stored (the model trims it): the field shows what the article now holds.
+    // As they are stored (the model trims them): the fields show what the article now holds.
     form.tariffCode = (form.tariffCode || '').trim()
+    form.code = (form.code || '').trim()
 
     // Legacy customPrices/tagPrices UI was retired in Phase 7 (2026-04-21).
     // The server preserves the existing arrays when the field is omitted.
@@ -925,7 +925,7 @@ async function loadProduct() {
     // The clean state is the loaded article, taken once the field watchers have run (FR-22.13, FR-31.2).
     await markLoaded(() => {
       Object.assign(form, {
-        sku: p.sku || '', name: p.name || '', tariffCode: p.tariffCode || '', type: p.type || 'goods', category: p.category || '',
+        sku: p.sku || '', name: p.name || '', tariffCode: p.tariffCode || '', code: p.code || '', type: p.type || 'goods', category: p.category || '',
         categoryId: p.categoryId || null,
         unit: p.unit || 'pcs', barcode: p.barcode || '', description: p.description || '',
         isActive: p.isActive ?? true, purchasePrice: p.purchasePrice || 0, sellingPrice: p.sellingPrice || 0, taxRate: p.taxRate || 0,

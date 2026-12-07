@@ -30,6 +30,7 @@ export interface IProduct extends TenantEntity {
   barcode?: string
   name: string
   tariffCode?: string
+  code?: string
   description?: string
   category: string
   type: string
@@ -64,6 +65,7 @@ export interface IProduct extends TenantEntity {
 | barcode | string | No | - | Product barcode |
 | name | string | Yes | - | Product name (text-indexed for search) |
 | tariffCode | string | No | - | Customs tariff number of the goods (HS / CN / TARIC), free text as the org writes it, trimmed, at most 50 characters (`PRODUCT_TARIFF_CODE_MAX`). Absent or empty when not kept |
+| code | string | No | - | The article's code in the org's previous system (an internal number, an EAN, a customs number): text, so leading zeros stay, trimmed, at most 50 characters (`PRODUCT_CODE_MAX`). NOT unique. Mirrored lowercased in `codeLower` and searched like the SKU (the optional tail of `searchLower`). Absent or empty when not kept; filled in bulk by `scripts/import-product-codes.ts` |
 | description | string | No | - | Product description |
 | category | string | Yes | - | Product category |
 | type | string | Yes | - | One of: `goods`, `service`, `raw_material`, `finished_product` |

@@ -8,6 +8,8 @@ export async function generateProductCatalogXLSX(products: IProduct[]): Promise<
   worksheet.columns = [
     { header: 'SKU', key: 'sku', width: 18 },
     { header: 'Barcode', key: 'barcode', width: 18 },
+    // As text: a code keeps its leading zeros.
+    { header: 'Code', key: 'code', width: 16 },
     { header: 'Name', key: 'name', width: 35 },
     { header: 'Category', key: 'category', width: 18 },
     { header: 'Type', key: 'type', width: 16 },
@@ -20,12 +22,13 @@ export async function generateProductCatalogXLSX(products: IProduct[]): Promise<
     { header: 'Active', key: 'isActive', width: 10 },
   ]
 
-  styleHeaderRow(worksheet, 12)
+  styleHeaderRow(worksheet, 13)
 
   for (const product of products) {
     worksheet.addRow({
       sku: product.sku,
       barcode: product.barcode || '',
+      code: product.code || '',
       name: product.name,
       category: product.category,
       type: product.type,
