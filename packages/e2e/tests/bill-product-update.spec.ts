@@ -66,7 +66,8 @@ test.describe('Supplier bill form — with product update', () => {
     const heads: string[] = await page.locator('.line-table thead th').allInnerTexts()
     const buying = heads.findIndex((h) => h.trim() === 'Buying Price')
     expect(buying).toBeGreaterThan(0)
-    await expect(page.locator('.line-table tbody tr').first().locator('td').nth(buying).locator('input')).toHaveValue('2.5')
+    // A price shows four decimals (owner, 2026-12-07).
+    await expect(page.locator('.line-table tbody tr').first().locator('td').nth(buying).locator('input')).toHaveValue('2.5000')
 
     const [download] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.getByTestId('print-now').click()])
     expect(download.suggestedFilename()).toBe(`${bill.number}.pdf`)

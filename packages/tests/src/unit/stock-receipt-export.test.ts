@@ -66,9 +66,9 @@ describe('stock receipt print', () => {
     const { html } = buildStockReceiptHtml(fixture())
     const head = html.slice(html.indexOf('<thead>'), html.indexOf('</thead>'))
     for (const h of ['№', 'Наименование', 'Мярка', 'Количество', 'Цена', 'Стойност']) expect(head).toContain(`>${h}<`)
-    // A fastener's price keeps its four decimals; a round one prints two.
+    // A price prints four decimals, a fastener's and a round one alike (owner, 2026-12-07); the value is an amount: two.
     expect(html).toContain('<td class="c-price fit">0.0472</td>')
-    expect(html).toContain('<td class="c-price fit">12.50</td>')
+    expect(html).toContain('<td class="c-price fit">12.5000</td>')
     // 100 × 0.0472 = 4.72; 2.5 × 12.50 = 31.25.
     expect(html).toContain('<td class="c-amount fit">4.72</td>')
     expect(html).toContain('<td class="c-amount fit">31.25</td>')
@@ -132,7 +132,7 @@ describe('stock receipt print', () => {
     const data = fixture({ price: { kind: 'booked' } })
     data.sections[0].lines = [{ name: 'МОСТРА', unit: 'pcs', quantity: 3, unitPrice: 0 }]
     const { html } = buildStockReceiptHtml(data)
-    expect(html).toContain('<td class="c-price fit">0.00</td>')
+    expect(html).toContain('<td class="c-price fit">0.0000</td>')
     expect(html).toContain('<td class="c-amount fit">0.00</td>')
   })
 

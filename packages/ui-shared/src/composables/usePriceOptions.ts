@@ -1,4 +1,5 @@
 import { formatNumber } from '../format/format'
+import { PRICE_DECIMALS } from 'config/price-precision'
 import { tierLabel, type TierLabelForm } from 'config/price-tiers'
 import { httpClient } from './useHttpClient'
 
@@ -59,8 +60,8 @@ export function priceStepLabel(step: { type?: string; label?: string }, locale?:
   return step.type === 'tier' ? tierLabel(step.label, locale, form) : String(step.label ?? '')
 }
 
+/** An offered price and its name: the price to four decimals, as every price is shown (D-5: `12.5000`, `0.0071`). */
 export function formatPriceItem(option: PriceOption, currency?: string): string {
-  // Legacy price tiers carry 4-decimal unit prices (e.g. 0.0071) — never round them away.
-  const price = formatNumber(option.price, { minDecimals: 2, maxDecimals: 4, grouping: false })
+  const price = formatNumber(option.price, { decimals: PRICE_DECIMALS, grouping: false })
   return `${price} — ${option.name}`
 }

@@ -279,11 +279,11 @@
                       />
                     </td>
                     <td data-col="price">
-                      <v-text-field
+                      <!-- Four decimals, as every price is shown (`0.0472`, `12.5000`). -->
+                      <DecimalField
                         v-if="node.kind === 'line'"
-                        v-model.number="lineOf(node).expectedUnitPrice"
-                        type="number"
-                        step="0.0001"
+                        v-model="lineOf(node).expectedUnitPrice"
+                        :decimals="PRICE_DECIMALS"
                         min="0"
                         class="order-tree__num"
                         density="compact"
@@ -458,6 +458,8 @@ import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
 import ProductPickerDialog from 'ui-shared/components/ProductPickerDialog'
 import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { PRICE_DECIMALS } from 'ui-shared/composables/price-precision'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import CollapsiblePanel from 'ui-shared/components/CollapsiblePanel.vue'
 import ProductLineDescription from '../components/ProductLineDescription.vue'

@@ -29,15 +29,15 @@ interface PdfOptions extends CashAggOptions {
 
 const NUMBER_LOCALE: Record<string, string> = { en: 'en-US', bg: 'bg-BG', de: 'de-DE', mk: 'mk-MK' }
 
-function money(n: number | undefined | null, locale?: string): string {
+function money(n: number | undefined | null, locale?: string, decimals = 2): string {
   if (n === null || n === undefined) return ''
   const value = Number(n)
   if (Number.isNaN(value)) return ''
   const tag = NUMBER_LOCALE[(locale || 'en').toLowerCase().split('-')[0]] || 'en-US'
   try {
-    return new Intl.NumberFormat(tag, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
+    return new Intl.NumberFormat(tag, { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value)
   } catch {
-    return value.toFixed(2)
+    return value.toFixed(decimals)
   }
 }
 
@@ -65,7 +65,8 @@ function cellValue(key: string, r: CashAggRow, locale?: string): string {
     case 'sku': return esc(r.sku || '')
     case 'unit': return esc(r.unit || '')
     case 'totalQuantity': return qty(r.totalQuantity)
-    case 'avgUnitPrice': return money(r.avgUnitPrice, locale)
+    // A unit price (the day's average): four decimals, as every screen shows one; the totals keep two.
+    case 'avgUnitPrice': return money(r.avgUnitPrice, locale, 4)
     case 'netTotal': return money(r.netTotal, locale)
     case 'taxTotal': return money(r.taxTotal, locale)
     case 'grossTotal': return money(r.grossTotal, locale)

@@ -14,7 +14,7 @@ import { answerConfirm, askConfirm, confirmState } from 'ui-shared/composables/c
 
 const PACKAGES = resolve(import.meta.dir, '../../..')
 /** Raw number inputs in UI source after FR-31 B2 (92 when the audit counted them). Lower it as forms move; never raise. */
-const RAW_NUMBER_INPUTS_CEILING = 85
+const RAW_NUMBER_INPUTS_CEILING = 78
 
 function* sources(dir: string, ext: RegExp): Generator<string> {
   for (const name of readdirSync(dir)) {

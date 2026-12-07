@@ -26,8 +26,9 @@
           </div>
         </td>
         <td class="text-body-2 text-right">{{ l.quantity }}</td>
-        <td class="text-body-2 text-right">{{ l.unitPrice }}</td>
-        <td class="text-body-2 text-right">{{ l.lineTotal }}</td>
+        <!-- A unit price to four decimals, an amount to two (FR-31 D-5), as the document they go into shows them. -->
+        <td class="text-body-2 text-right">{{ formatPrice(l.unitPrice, null, { grouping: false }) }}</td>
+        <td class="text-body-2 text-right">{{ formatNumber(l.lineTotal, { decimals: 2, grouping: false }) }}</td>
         <td>
           <v-chip v-if="diag(i).matched" size="x-small" variant="tonal" :color="matchColor(diag(i).matchedBy)">
             {{ diag(i).matchedBy ? $t('docImport.matchedBy.' + diag(i).matchedBy) : $t('docImport.matchedBy.manual') }}
@@ -52,6 +53,7 @@
  * distinction has to be visible before committing.
  */
 import { computed } from 'vue'
+import { formatNumber, formatPrice } from '../../format/format'
 import type { AnalyzedDoc, LineDiagnostic } from '../../composables/useDocImport'
 
 const props = defineProps<{ doc: AnalyzedDoc }>()

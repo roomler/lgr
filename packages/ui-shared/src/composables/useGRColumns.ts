@@ -7,8 +7,9 @@ import { tierLabel } from 'config/price-tiers'
  * One row per user × org. Selection survives reloads.
  *
  * The composable is pure: caller passes user/org IDs (typically from its own app store).
- * The storage key is intentionally shared between the inventory movements form and the
- * invoicing bills form — same catalog, one selection per user × org.
+ * The goods-receipt movement form keeps its selection here, one per user × org. The supplier
+ * bill shared it until 2026-12-07: its product columns are now columns of its line grid, in the
+ * grid's one column choice (`useInvoiceLineColumns`), which starts from this selection once.
  */
 
 export type GRColumnSection = 'basic' | 'pricing' | 'tier'
@@ -89,6 +90,29 @@ function unwrap(v: Ref<string | undefined> | (() => string | undefined) | undefi
   return typeof v === 'function' ? v() : v.value
 }
 
+/**
+ * The columns a user picked, as `lgr:gr-columns:<user>:<org>` keeps them (in catalog order), or null when nothing is
+ * saved there. Also what the line grid of a supplier bill reads once, the first time it opens, to start its own
+ * column choice from it (`useInvoiceLineColumns`): the bill's „Configure columns" dialog saved here.
+ */
+export function savedGRSelection(userId: string | undefined, orgId: string | undefined): string[] | null {
+  try {
+    // Legacy fallback: before the user id was wired correctly, prefs were saved
+    // under the 'anon' key — keep honouring them until the user re-saves.
+    const raw = localStorage.getItem(`lgr:gr-columns:${userId || 'anon'}:${orgId || 'no-org'}`)
+      ?? localStorage.getItem(`lgr:gr-columns:anon:${orgId || 'no-org'}`)
+    if (raw) {
+      const arr = JSON.parse(raw)
+      if (Array.isArray(arr) && arr.every(s => typeof s === 'string')) {
+        // Drop any keys no longer in the catalog (forward-compat if we remove columns later).
+        const keys = new Set(arr.map(currentKey))
+        return GR_COLUMNS.filter(c => keys.has(c.key)).map(c => c.key)
+      }
+    }
+  } catch { /* corrupt JSON, or storage refused → nothing saved */ }
+  return null
+}
+
 export function useGRColumns(opts: UseGRColumnsOpts = {}) {
   const storageKey = computed(() => {
     const userId = unwrap(opts.userId) || 'anon'
@@ -99,22 +123,7 @@ export function useGRColumns(opts: UseGRColumnsOpts = {}) {
   const selected = ref<string[]>([])
 
   function load() {
-    try {
-      // Legacy fallback: before the user id was wired correctly, prefs were saved
-      // under the 'anon' key — keep honouring them until the user re-saves.
-      const raw = localStorage.getItem(storageKey.value)
-        ?? localStorage.getItem(`lgr:gr-columns:anon:${unwrap(opts.orgId) || 'no-org'}`)
-      if (raw) {
-        const arr = JSON.parse(raw)
-        if (Array.isArray(arr) && arr.every(s => typeof s === 'string')) {
-          // Drop any keys no longer in the catalog (forward-compat if we remove columns later).
-          const keys = new Set(arr.map(currentKey))
-          selected.value = GR_COLUMNS.filter(c => keys.has(c.key)).map(c => c.key)
-          return
-        }
-      }
-    } catch { /* corrupt JSON → fall through */ }
-    selected.value = [...DEFAULT_SELECTION]
+    selected.value = savedGRSelection(unwrap(opts.userId), unwrap(opts.orgId)) ?? [...DEFAULT_SELECTION]
   }
 
   function save() {

@@ -18,7 +18,6 @@ import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaymentMethods } from 'ui-shared/composables/usePaymentMethods'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { useInvoiceLineColumns } from 'ui-shared/composables/useInvoiceLineColumns'
-import { useGRColumns } from 'ui-shared/composables/useGRColumns'
 import { useProductUnits } from 'ui-shared/composables/useProductUnits'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { rememberedFlag, rememberedSetting } from 'ui-shared/composables/useUserDefaults'
@@ -112,29 +111,9 @@ export function useFormState(config: DocumentTypeConfig) {
   const productPickerText = ref('')
   const importDialogOpen = ref(false)
 
-  // ── line columns ──
-  const columnPickerOpen = ref(false)
-  const {
-    selected: selectedCols,
-    availableColumns: availableLineColumns,
-    activeColumns: activeLineColumns,
-    entries: lineColumnEntries,
-    toggle: toggleCol,
-    move: moveCol,
-    reorder: reorderCol,
-    selectAll: selectAllCols,
-    selectNone: selectNoCols,
-    resetDefaults: resetColDefaults,
-  } = useInvoiceLineColumns(config.docType, {
-    // From the session token, not `appStore.user`: that is null on a fresh load until `/auth/me`
-    // answers, and the preference would be read under `anon` meanwhile.
-    userId: jwtUserId,
-    orgId: () => appStore.currentOrg?.id,
-  })
-  const isColActive = (key: string) => selectedCols.value.includes(key)
   const { uomOptions } = useProductUnits()
 
-  // ── GR product-update columns (purchase bills only) ──
+  // ── GR product-update mode (purchase bills only) ──
   /**
    * „С актуализация на продукт" starts ON, and is remembered per user and org under its own key
    * (the receipt form remembers its own switch, `gr-with-update`). ON is safe on a bill opened and
@@ -164,20 +143,31 @@ export function useFormState(config: DocumentTypeConfig) {
       : ''
   ))
   const productUpdateOffered = computed(() => !!config.supportsProductUpdate && !receiptLinked.value && !foreignBillCurrency.value)
-  const grColumnPickerOpen = ref(false)
   const grCategories = ref<Array<{ _id: string; name: string }>>([])
+  /** The bill updates its products: the product columns are in the line grid, and the lines stage their updates. */
+  const grColumnsVisible = computed(() => productUpdateOffered.value && withProductUpdate.value)
+
+  // ── line columns: ONE choice, the line's own and (a supplier bill updating its products) the product ones ──
+  const columnPickerOpen = ref(false)
   const {
-    selected: grSelectedCols,
-    activeColumns: grActiveColumns,
-    toggle: grToggleCol,
-    selectAll: grSelectAllCols,
-    selectNone: grSelectNoCols,
-    resetDefaults: grResetColDefaults,
-  } = useGRColumns({
+    selected: selectedCols,
+    availableColumns: availableLineColumns,
+    activeColumns: activeLineColumns,
+    entries: lineColumnEntries,
+    toggle: toggleCol,
+    move: moveCol,
+    reorder: reorderCol,
+    selectAll: selectAllCols,
+    selectNone: selectNoCols,
+    resetDefaults: resetColDefaults,
+  } = useInvoiceLineColumns(config.docType, {
+    // From the session token, not `appStore.user`: that is null on a fresh load until `/auth/me`
+    // answers, and the preference would be read under `anon` meanwhile.
     userId: jwtUserId,
     orgId: () => appStore.currentOrg?.id,
+    productUpdate: config.supportsProductUpdate ? () => grColumnsVisible.value : undefined,
   })
-  const grColumnsVisible = computed(() => productUpdateOffered.value && withProductUpdate.value)
+  const isColActive = (key: string) => selectedCols.value.includes(key)
 
   // ── doc-level single-value controls (used while the per-line column is hidden) ──
   // null docTaxRate = mixed/unset (label shows placeholder); picking a value applies to all lines.
@@ -348,8 +338,7 @@ export function useFormState(config: DocumentTypeConfig) {
     columnPickerOpen, selectedCols, availableLineColumns, activeLineColumns, lineColumnEntries,
     toggleCol, moveCol, reorderCol, selectAllCols, selectNoCols, resetColDefaults, isColActive, uomOptions,
     withProductUpdate, onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered,
-    grColumnPickerOpen, grCategories, grSelectedCols, grActiveColumns, grToggleCol, grSelectAllCols, grSelectNoCols,
-    grResetColDefaults, grColumnsVisible,
+    grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
     emptyLine, form, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
     markSaved, markLoaded, tryRestore, rules, orgUrl,

@@ -32,16 +32,27 @@
     @update:model-value="emit('set-field', 'unit', $event)"
   />
   <!-- A tier by its NAME: blank when the article holds no tier of that name; a price typed there
-       adds it under that name (`gr-product-update.ts#setTierPrice`). -->
-  <v-text-field
+       adds it under that name (`gr-product-update.ts#setTierPrice`). A price shows four decimals, like every price. -->
+  <DecimalField
     v-else-if="col.tierName"
     :model-value="tierPriceOf(priceTiers, col.tierName)"
-    type="number"
-    step="0.0001"
+    :decimals="PRICE_DECIMALS"
     density="compact"
     hide-details
     variant="underlined"
     @update:model-value="emit('set-tier', col.tierName!, $event)"
+  />
+  <!-- The buying and the selling price: four decimals. An emptied one stages nothing (the article keeps its price),
+       as the number field before it did (`gr-product-update.ts#setProductField`). -->
+  <DecimalField
+    v-else-if="PRICE_FIELDS.has(col.productField || '')"
+    :model-value="productUpdate[col.productField!]"
+    :decimals="PRICE_DECIMALS"
+    density="compact"
+    hide-details
+    variant="underlined"
+    @update:model-value="emit('set-field', col.productField!, $event)"
+    @cleared="emit('set-field', col.productField!, '')"
   />
   <v-text-field
     v-else
@@ -59,11 +70,16 @@
 import type { GRColumn } from '../composables/useGRColumns'
 import { tierPriceOf, type GRTier } from '../composables/gr-product-update'
 import { useProductTypes } from '../composables/useProductTypes'
+import { PRICE_DECIMALS } from '../composables/price-precision'
+import DecimalField from './DecimalField.vue'
 
 // Presentational cell for one goods-receipt product-update column.
 // Markup mirrors the inline cells in the inventory module's MovementFormView.
 
 const { productTypeItems } = useProductTypes()
+
+/** The article's fields that are a unit price. */
+const PRICE_FIELDS = new Set(['purchasePrice', 'sellingPrice'])
 
 defineProps<{
   col: GRColumn

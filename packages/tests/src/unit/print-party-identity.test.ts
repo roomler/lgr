@@ -130,14 +130,18 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  * - It then went to 75% of that, 67.5 x 25.5 mm. With 90 x 34 mm put back, every form hashed to its value from the
  *   doubling again: 71bd26a7…, cb308c72…, 3582cb24…, f08d621b…, ba7f34c1…, d73d3dd2…, 1b8f0ac7…, 9bdee015….
  * The worksheets print no letterhead and keep their hashes.
+ *
+ * The six invoice forms were re-taken on 2026-12-07, when a unit price went to four decimals (`1.5000`, `4.0000`).
+ * With `1.50` and `4.00` put back in their cells, every form hashed to its value from the 67.5 x 25.5 mm box again:
+ * eef295cd…, 962354ed…, a960b734…, 1e937d21…, 974803fe…, 1eb3bd35…. The companions print no price and keep theirs.
  */
 const BEFORE: Record<string, string> = {
-  'invoice: sales invoice, with its place (bg)': 'eef295cd5998c55acdb61a6c3e4340344c36041bbe603c39460930fa0585b82b',
-  'invoice: sales invoice, no place (en)': '962354ed5262571d52c3711393bf001809e2a0e92af242406b6f7dd7a4254990',
-  'invoice: bill (bg)': 'a960b73474e12f108aaa307af6ed790ac75e76c8bc9976d4f6868aa919489430',
-  'invoice: credit note (de)': '1e937d211f19498c345a51a618b272fb1bd919fe989181f34e92c3e3dd479303',
-  'invoice: draft proforma (mk)': '974803fe4faa0ed9379220caed0b4172a7f94a46679e8a0abbd4382ea5b01d73',
-  'invoice: cash sale (bg)': '1eb3bd35ded675d0d2319288c98b16aa4c736b9db925299ffc2ecc52f94f5473',
+  'invoice: sales invoice, with its place (bg)': 'cdbf0c6dcf10c8c5893564f16d7faf9a06817072ee499060d5976bdb9e3b6ebc',
+  'invoice: sales invoice, no place (en)': 'd59d95f7eabf7db0635c5238f9388650bc4bd01094ae25507b8fc8bd88c59ab8',
+  'invoice: bill (bg)': '90a838ba318916cc0f7b3fbb770fc73c63ef01efa9a4f7af60b61de48db4d2b5',
+  'invoice: credit note (de)': '344a3e634692bbdaf6a20adf7c697bb81338b8c9536aaef99f10d4e9dbe63026',
+  'invoice: draft proforma (mk)': 'fa6244bb7f9c00b1fc5a71edcf2c87c081763eb897ea391a1b8b8e46bed00b2e',
+  'invoice: cash sale (bg)': '255405d8360de8d36cf71bba1942d364a8a26ccb9436f2d3921ed9e226b3487e',
   'companion: certificate (bg)': '878742d74a392eaba2e6f14d65e39c41a8495adc36dfbc4a235abf1ccace6166',
   'sheet: certificate (bg)': 'd51cf1b8fa0e7416406ee488150af298b7d8fea6d63b617e9476d04134bb7cdb',
   'companion: handover protocol (en)': 'e4aa0b98809c1f10bcb645aa01b13f071ec0bfee27e0eecb90ef7bebd1139056',

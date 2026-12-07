@@ -73,7 +73,8 @@
             <entity-link v-if="item.productId" :label="item.productName || ''" :href="`/inventory/products/${item.productId}/edit`" />
             <span v-else>{{ item.productName }}</span>
           </template>
-          <template #item.unitPrice="{ item }">{{ item.unitPrice?.toFixed(2) }}</template>
+          <!-- A unit price shows four decimals, the line's total two (FR-31 D-5). -->
+          <template #item.unitPrice="{ item }">{{ item.unitPrice == null ? '' : formatPrice(item.unitPrice, null, { grouping: false }) }}</template>
           <template #item.lineTotal="{ item }">{{ item.lineTotal?.toFixed(2) }}</template>
         </v-data-table-server>
 
@@ -115,7 +116,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate } from '../format/format'
+import { formatDate, formatPrice } from '../format/format'
 import { ref, computed, watch } from 'vue'
 import { isMovementRow, useContactLedger, type ContactLedgerEntry } from '../composables/useContactLedger'
 import EntityLink from './EntityLink.vue'
