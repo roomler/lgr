@@ -21,6 +21,9 @@
     <template #filters>
       <FilterBar v-model:search="search">
         <v-col cols="12" sm="6" md="3">
+          <ProductFilterField v-model="productSearch" />
+        </v-col>
+        <v-col cols="12" sm="6" md="3">
           <StatusMultiselect v-model="statusFilter" :items="statusOptions" :label="$t('common.status')" />
         </v-col>
       </FilterBar>
@@ -102,12 +105,14 @@ import { deleteInternalOrder, runInternalOrderAction } from '../api/internal-ord
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
+import { useProductFilter } from 'ui-shared/composables/useProductFilter'
 import { useListQueryState, allOptionsParam } from 'ui-shared/composables/useListQueryState'
 import CreateButton from 'ui-shared/components/CreateButton.vue'
 import EntityLink from 'ui-shared/components/EntityLink'
 import StatusChip from 'ui-shared/components/StatusChip'
 import ListScaffold from 'ui-shared/components/ListScaffold.vue'
 import FilterBar from 'ui-shared/components/FilterBar.vue'
+import ProductFilterField from 'ui-shared/components/ProductFilterField.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import DocEmailBar from '../components/DocEmailBar.vue'
 import { useDocEmailAccess } from '../composables/doc-email-access'
@@ -139,6 +144,7 @@ const ticked = ref<string[]>([])
 const mailsTicked = useDocEmailAccess().internalOrders()
 
 const { search, debouncedSearch } = useSearchDebounce()
+const { productSearch, debouncedProductSearch, productQueryParam, withProductSearch } = useProductFilter()
 const deleteDialog = ref(false)
 const selectedId = ref('')
 
@@ -150,18 +156,19 @@ const statusOptions = computed(() => STATUSES.map((value) => ({ value, title: t(
 const allStatusesSelected = computed(() =>
   statusFilter.value.length === 0 || statusFilter.value.length === statusOptions.value.length,
 )
-const hasActiveFilters = computed(() => !!debouncedSearch.value || !allStatusesSelected.value)
+const hasActiveFilters = computed(() => !!debouncedSearch.value || !!debouncedProductSearch.value || !allStatusesSelected.value)
 
 const filters = computed(() => {
   const f: Record<string, any> = {}
   if (debouncedSearch.value) f.search = debouncedSearch.value
   if (!allStatusesSelected.value) f.status = statusFilter.value.join(',')
-  return f
+  return withProductSearch(f)
 })
 
 // FR-05 (#12): grid state in the querystring; declared before usePaginatedTable.
 useListQueryState([
   { key: 'q', ref: search, mirror: debouncedSearch },
+  productQueryParam,
   allOptionsParam('status', statusFilter, STATUSES),
 ])
 

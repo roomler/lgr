@@ -4,6 +4,7 @@ import { grantOf } from 'services/biz/access/evaluate'
 import { seesCosts } from 'config/access'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { buildSearchFilter } from 'services/biz/search.utils'
+import { productIdsForList } from 'services/biz/product-list-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
 import {
@@ -248,6 +249,9 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
         ...(ids.length ? [{ 'supplierGroups.supplierId': { $in: ids } }] : []),
       ]
     }
+    // Owner, 2026-12-07: the orders with an article on a line that the product search finds (`productIdsForList`).
+    const productIds = await productIdsForList(orgId, query)
+    if (productIds) filter['supplierGroups.lines.productId'] = { $in: productIds }
 
     const page = Math.max(0, Number(query.page) || 0)
     const size = query.size !== undefined ? Number(query.size) : 10

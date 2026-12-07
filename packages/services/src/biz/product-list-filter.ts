@@ -1,4 +1,5 @@
 import type { Filter, IBatchRepository, IProduct } from 'dal'
+import { getRepos } from '../context.js'
 import { buildProductSearchFilter } from './search.utils.js'
 
 /**
@@ -52,4 +53,21 @@ export function hasProductListFilter(q: ProductListQuery): boolean {
 export async function productIdsMatching(products: IBatchRepository<IProduct>, filter: Record<string, any>): Promise<string[]> {
   const rows = await products.aggregate<{ _id: unknown }>([{ $match: filter as Filter<IProduct> }, { $project: { _id: 1 } }] as any)
   return rows.map((r) => String(r._id))
+}
+
+/**
+ * Owner, 2026-12-07: the articles a document list finds its documents by, as the Movements list finds its movements —
+ * the Products list's search (`productSearch`: every keyword must match) and articles picked by id (`productId`,
+ * comma-separated), the one narrowing the other. Null when the list asks for neither; an empty list finds nothing.
+ */
+export async function productIdsForList(orgId: string, query: { productSearch?: unknown; productId?: unknown }): Promise<string[] | null> {
+  let ids: string[] | null = typeof query.productId === 'string' && query.productId.trim()
+    ? query.productId.split(',').map(id => id.trim()).filter(id => /^[0-9a-f]{24}$/i.test(id))
+    : null
+  const search = typeof query.productSearch === 'string' ? query.productSearch.trim() : ''
+  if (search) {
+    const matching = new Set(await productIdsMatching(getRepos().products, buildProductListFilter(orgId, { search })))
+    ids = ids ? ids.filter(id => matching.has(id)) : [...matching]
+  }
+  return ids
 }

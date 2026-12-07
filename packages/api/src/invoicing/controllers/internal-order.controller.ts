@@ -5,6 +5,7 @@ import { pinnedPriceRefusal } from 'services/biz/sales-lines'
 import { conversionAnswer } from '../lib/reservation-convert.js'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { buildSearchFilter } from 'services/biz/search.utils'
+import { productIdsForList } from 'services/biz/product-list-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
 import { syncInternalOrderDerivedState } from 'services/biz/reservation.service'
@@ -196,6 +197,9 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
         ...(ids.length ? [{ contactId: { $in: ids } }] : []),
       ]
     }
+    // Owner, 2026-12-07: the orders with an article on a line that the product search finds (`productIdsForList`).
+    const productIds = await productIdsForList(orgId, query)
+    if (productIds) filter['lines.productId'] = { $in: productIds }
 
     const page = Math.max(0, Number(query.page) || 0)
     const size = query.size !== undefined ? Number(query.size) : 10

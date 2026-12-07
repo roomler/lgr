@@ -5,6 +5,7 @@ import { invoicedCashSaleIds, invoicingByCashSale } from '../cash-sale-invoice.s
 import { printsOnPayment } from '../cash-register/payment-receipt.service.js'
 import { REGISTER_TYPES } from '../cash-register/pos-union.js'
 import { BULGARIAN_TIME_ZONE, localDayWindow } from '../local-day.js'
+import { productIdsForList } from '../product-list-filter.js'
 import { NOT_PAYMENT_RECEIPT } from '../sale-counting.js'
 import { buildSearchFilter } from '../search.utils.js'
 
@@ -162,6 +163,9 @@ export async function listFilter(orgId: string, query: any, user: any): Promise<
     const ids = (await invoicedCashSaleIds(orgId)).map(String)
     filter.id = query.invoiced === 'yes' ? { $in: ids } : { $nin: ids }
   }
+  // Owner, 2026-12-07: the documents with an article on a line that the product search finds (`productIdsForList`).
+  const productIds = await productIdsForList(orgId, query)
+  if (productIds) filter['lines.productId'] = productIds.length === 1 ? productIds[0] : { $in: productIds }
   return filter
 }
 
