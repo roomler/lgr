@@ -1,5 +1,6 @@
 import { nanoid } from 'nanoid'
-import { Identity, Invite, Org, User } from 'db/models'
+import { config } from 'config'
+import { Identity, Invite, Org, RelayReceipt, User } from 'db/models'
 import { homeOf } from 'db/home/home'
 import { inviteUrl, isEmailAddress, mailInvite } from '../invite-email.service.js'
 import { normalizeEmail } from '../identity/email.js'
@@ -71,6 +72,30 @@ export const ROLE_LABEL = /^[\p{L}\p{M}\p{Nd} ]{1,120}$/u
 /** An invitation a server proposes without saying how long it lasts. */
 export const DEFAULT_EXPIRY_HOURS = 168
 
+/**
+ * The server's mail budget (`config.relay`), which invitations share with relayed mail: both are
+ * counted from global's receipts of what it mailed for the server, so either one spends the other's.
+ */
+async function mailBudgetRefusal(nodeId: string, now: Date): Promise<InviteRelayAnswer | null> {
+  const [lastHour, lastDay] = await Promise.all([
+    RelayReceipt.countDocuments({ nodeId, at: { $gte: new Date(now.getTime() - 3600_000) } }),
+    RelayReceipt.countDocuments({ nodeId, at: { $gte: new Date(now.getTime() - 86_400_000) } }),
+  ])
+  if (lastHour < config.relay.mailPerHour && lastDay < config.relay.mailPerDay) return null
+  const retryAfterSecs = lastHour >= config.relay.mailPerHour ? 3600 : 6 * 3600
+  return refuse(429, 'rate_limited', `This server has had ${lastHour} mails in the last hour and ${lastDay} today sent through lgrai.app, its limit.`, { retryAfterSecs })
+}
+
+/**
+ * An invitation's receipt: what makes it count against the server's mail budget. Its id cannot be a
+ * relayed mail's (`<node>:<outbox id>`, which never holds a `/`), so the relay's dedupe never meets it.
+ */
+async function spendMailBudget(nodeId: string, orgId: string, proposalId: string, now: Date): Promise<void> {
+  await RelayReceipt.create({ _id: `${nodeId}:invite/${proposalId}`, nodeId, orgId, kind: 'mail', state: 'sent', at: now }).catch((e: any) => {
+    if (e?.code !== 11000) throw e
+  })
+}
+
 /** What route 1 answers for a recorded invitation, the first time and every time after. */
 function recorded(row: any, mail: 'sent' | 'not_sent'): InviteRelayAnswer {
   return { status: 200, body: { state: 'recorded', inviteId: String(row._id), expiresAt: row.expiresAt, mail, link: inviteUrl(row.code) } }
@@ -102,6 +127,8 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
   if (!isEmailAddress(targetEmail) || targetEmail.length > 254) return refuse(422, 'invalid_email', 'An invitation names one valid address.')
   const inviter = await inviterOf(body.orgId, body.inviterIid)
   if (!inviter) return refuse(403, 'inviter_unknown', 'The cloud does not know the inviter as an active member of that organization.')
+  const overBudget = await mailBudgetRefusal(String(node._id), now)
+  if (overBudget) return overBudget
 
   // An insert, never an update keyed on the proposal: what is recorded is never rewritten by a request.
   let row: any
@@ -130,6 +157,8 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
     }
     throw e
   }
+  // Spent before the mail: an invitation counts whether or not its mail went.
+  await spendMailBudget(String(node._id), body.orgId, body.proposalId, now)
 
   // Global's template: its org row's name and its person's name. The server's words never reach the mail.
   const org: any = await Org.findById(body.orgId, { name: 1, 'settings.locale': 1, 'settings.timezone': 1 }).lean().exec()

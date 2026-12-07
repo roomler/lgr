@@ -294,3 +294,41 @@ describe('the cloud: the mail\'s outcome', () => {
     expect(await invitesOf(s.orgId)).toHaveLength(1)
   })
 })
+
+describe('the cloud: the server\'s mail budget, which invitations share with relayed mail', () => {
+  const relayMail = (s: Server) => call(s.app, 'POST', '/api/node/v1/relay/mail', s.nodeToken, {
+    outboxId: `mail-${oid()}`, orgId: s.orgId, to: 'customer@mail.test', subject: 'Your invoice', html: '<p>Hello</p>',
+  })
+
+  it('an invitation past the hour\'s budget is refused, and so is the relayed mail after it', async () => {
+    const s = await aLinkedServer()
+    fakeSendGrid()
+    ;(config.relay as any).mailPerHour = 2
+    const first = proposal(s)
+    const answered = await propose(s, first)
+    expect((await propose(s, proposal(s))).status).toBe(200)
+    const third = proposal(s)
+    const r = await propose(s, third)
+    expect([r.status, r.body?.code, r.body?.retryAfterSecs]).toEqual([429, 'rate_limited', 3600])
+    expect(await Invite.exists({ proposalId: third.proposalId })).toBeNull()
+    // An earlier check still answers first.
+    const unknown = await propose(s, proposal(s, { inviterIid: oid() }))
+    expect([unknown.status, unknown.body?.code]).toEqual([403, 'inviter_unknown'])
+    // A recorded proposal is still answered as it was first.
+    expect(await propose(s, first)).toEqual(answered)
+    // The two invitations spent the budget of relayed mail too.
+    const mail = await relayMail(s)
+    expect([mail.status, (await mail.json()).code]).toEqual([429, 'rate_limited'])
+  })
+
+  it('relayed mail spends the budget of invitations, by the day as well', async () => {
+    const s = await aLinkedServer()
+    fakeSendGrid()
+    ;(config.relay as any).mailPerDay = 2
+    expect((await relayMail(s)).status).toBe(200)
+    expect((await relayMail(s)).status).toBe(200)
+    const r = await propose(s, proposal(s))
+    expect([r.status, r.body?.code, r.body?.retryAfterSecs]).toEqual([429, 'rate_limited', 6 * 3600])
+    expect(await invitesOf(s.orgId)).toHaveLength(0)
+  })
+})
