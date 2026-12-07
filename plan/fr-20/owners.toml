@@ -109,6 +109,10 @@ rule = "Production's manifests. Many sessions bump an image tag here every day. 
 paths = ["deploy:k8s/**", "deploy:scripts/deploy.sh", "deploy:scripts/build-image.sh"]
 
 [[shared]]
+rule = "The test that lists every raw write of the home's code. A block that adds a raw write changes the entry of its own site and no other."
+paths = ["lgr:packages/tests/src/integration/home-write-guard.flow.test.ts"]
+
+[[shared]]
 rule = "The cloud's routes for its servers, the relays among them, and a server's outbox. B29, B30, B31, B32, B37 and B39 each add the route or the kind of item that is their own, and change no other."
 paths = [
   "lgr:packages/api/src/controllers/node-v1.controller.ts",
@@ -350,7 +354,17 @@ paths = [
   "lgr:packages/tests/src/integration/linked-master-people.flow.test.ts",
   "lgr:packages/tests/src/integration/identity-feed.flow.test.ts",
   "lgr:packages/tests/src/integration/linked-invite.flow.test.ts",
+  "lgr:packages/tests/src/integration/linked-join.flow.test.ts",
+  "lgr:packages/tests/src/unit/person-writers.test.ts",
   "lgr:packages/e2e/tests/node-invite.spec.ts",
+  "lgr:packages/services/src/biz/identity/member-join.service.ts",
+  "lgr:packages/services/src/biz/identity/session.service.ts",
+  "lgr:packages/services/src/biz/identity/identity-migration.service.ts",
+  "lgr:packages/services/src/biz/auth.service.ts",
+  "lgr:packages/services/src/biz/backup/backup-restore.service.ts",
+  "lgr:packages/services/src/dao/invite.dao.ts",
+  "lgr:packages/api/src/controllers/auth.controller.ts",
+  "lgr:packages/db/src/models/outbox.model.ts",
 ]
 
 [blocks.B30]
@@ -365,7 +379,9 @@ paths = [
 paths = [
   "lgr:packages/services/src/biz/move/move-worker.service.ts",
   "lgr:packages/services/src/biz/move/move-back.service.ts",
+  "lgr:packages/services/src/biz/move/move.service.ts",
   "lgr:packages/services/src/biz/move/kept-import.service.ts",
+  "lgr:packages/db/src/models/org-move.model.ts",
   "lgr:packages/tests/src/integration/move.flow.test.ts",
   "lgr:packages/tests/src/integration/move-back.flow.test.ts",
   "lgr:packages/tests/src/integration/kept-import.flow.test.ts",
@@ -439,4 +455,19 @@ paths = [
   "lgr:packages/db/src/models/invite.model.ts",
   "lgr:packages/web/src/modules/portal/views/settings/UsersView.vue",
   "lgr:packages/tests/src/integration/linked-invite.flow.test.ts",
+]
+
+[blocks.B41]
+paths = [
+  "lgr:packages/services/src/biz/move/kept-import.service.ts",
+  "lgr:packages/services/src/biz/move/move-back.service.ts",
+  "lgr:packages/tests/src/integration/kept-import.flow.test.ts",
+  "lgr:packages/tests/src/integration/move-back.flow.test.ts",
+]
+
+[blocks.B42]
+paths = [
+  "lgr:packages/services/src/biz/move/move-worker.service.ts",
+  "lgr:packages/services/src/biz/move/old-copy.service.ts",
+  "lgr:packages/tests/src/integration/old-copy.flow.test.ts",
 ]
