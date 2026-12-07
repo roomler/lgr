@@ -12,7 +12,7 @@ import {
   INVALID_CREDENTIALS,
   type SessionUser,
 } from 'services/biz/auth.service'
-import { identityClaims, membershipsOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
+import { identityClaims, keptOnServer, membershipsOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
 import { accessAnswerFor, accessAnswerOf } from 'services/biz/access/live'
 import {
   BEARER_REQUIRED,
@@ -273,6 +273,10 @@ export const authController = new Elysia({ prefix: '/auth' })
       const identity = member ? await Identity.findById(caller.iid, { tokenVersion: 1 }).exec() : null
       if (!member || !identity) {
         return status(403, { message: 'You are not a member of that organization.', code: 'not_a_member' })
+      }
+      // B29: the cloud's copy of a membership that the org's server keeps grants nothing here.
+      if (await keptOnServer(member)) {
+        return status(409, { message: 'This organization keeps your membership on its own server. Sign in there.', code: 'kept_on_server' })
       }
       return enterOrg({ jwt, cookie }, member, identity, caller.exp, 'switch')
     },

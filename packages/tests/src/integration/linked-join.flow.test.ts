@@ -465,3 +465,63 @@ describe('the cloud: a person who signs in with a provider', () => {
     }
   })
 })
+
+describe('the cloud: a sign-in never lands in a membership without a role in an org that lives on a server', () => {
+  const login = (s: LinkedServer, who: any) => call(s, 'POST', '/api/auth/login', undefined, { username: who.email, password: PW })
+  /** The cloud's copy of a membership the org's server made for a person who joined: no role. Stint C1c writes it. */
+  const aCopyOf = (who: any, orgId: unknown) => User.collection.insertOne({
+    orgId, identityId: who._id, email: who.email, username: `copy-${randomBytes(3).toString('hex')}`,
+    firstName: who.firstName, lastName: who.lastName, isActive: true, createdAt: new Date(), updatedAt: new Date(),
+  } as any)
+
+  it('with no other membership the person chooses, the list marks it kept on its server, and a switch into it is refused', async () => {
+    const s = await aLinkedServer()
+    const joe = await aPerson()
+    await aCopyOf(joe, s.oid)
+    await Identity.updateOne({ _id: joe._id }, { $set: { lastOrgId: s.oid } })
+    const org: any = await Org.findById(s.orgId).lean().exec()
+
+    const r = await login(s, joe)
+    expect([r.status, r.body.needsOrgChoice]).toEqual([200, true])
+    const kept = { orgId: s.orgId, name: 'Shop Co', slug: org.slug, role: '', current: false, keptOnServer: true }
+    expect(r.body.orgs).toEqual([kept])
+    expect((await call(s, 'GET', '/api/auth/orgs', r.body.token)).body.orgs).toEqual([kept])
+
+    const sw = await call(s, 'POST', '/api/auth/switch', r.body.token, { orgId: s.orgId })
+    expect([sw.status, sw.body.code]).toEqual([409, 'kept_on_server'])
+    expect(sw.cookie).toBeNull()
+  })
+
+  it('with other memberships the landing is chosen among them by today\'s rules', async () => {
+    const s = await aLinkedServer()
+    const joe = await aPerson()
+    const cloud = await createTestOrg({ name: 'Cloud Co' } as any)
+    await createTestUser(cloud._id, { role: 'admin', identityId: joe._id, email: joe.email } as any)
+    await aCopyOf(joe, s.oid)
+    // The last org they were in is the kept one: never where they land.
+    await Identity.updateOne({ _id: joe._id }, { $set: { lastOrgId: s.oid } })
+
+    const r = await login(s, joe)
+    expect([r.status, r.body.needsOrgChoice, r.body.user?.orgId]).toEqual([200, false, String(cloud._id)])
+    expect(r.body.orgs.map((o: any) => [o.name, o.current, o.keptOnServer])).toEqual([['Cloud Co', true, undefined], ['Shop Co', false, true]])
+  })
+
+  it('is what it was for a membership without a role in an org that lives here, and for one with a role in an org on a server', async () => {
+    const s = await aLinkedServer()
+    const bea = await aPerson()
+    const bare = await createTestOrg({ name: 'Bare Co' } as any)
+    const member: any = await createTestUser(bare._id, { identityId: bea._id, email: bea.email } as any)
+    await User.collection.updateOne({ _id: member._id }, { $unset: { roleId: 1 } })
+    const refused = await login(s, bea)
+    expect([refused.status, refused.body.code]).toEqual([403, 'no_role'])
+
+    const cy = await aPerson()
+    await User.collection.insertOne({
+      orgId: s.oid, identityId: cy._id, email: cy.email, username: 'cy', firstName: 'Cy', lastName: 'Shop', isActive: true,
+      roleId: await builtinRoleIdOf(s.oid, 'admin'), createdAt: new Date(), updatedAt: new Date(),
+    } as any)
+    const landed = await login(s, cy)
+    expect([landed.status, landed.body.needsOrgChoice, landed.body.user?.orgId]).toEqual([200, false, s.orgId])
+    expect(landed.body.orgs[0].keptOnServer).toBeUndefined()
+  })
+})

@@ -20,6 +20,8 @@ export function orgList(memberships: Membership[], currentOrgId?: string) {
     ...(m.org.environment ? { environment: m.org.environment } : {}),
     role: m.role ?? '',
     current: m.org.id === currentOrgId,
+    // B29: kept on its server, where the person signs in; absent for every other membership.
+    ...(m.keptOnServer ? { keptOnServer: true } : {}),
   }))
 }
 
