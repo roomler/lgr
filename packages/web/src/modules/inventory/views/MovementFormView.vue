@@ -114,7 +114,7 @@
         <v-btn v-if="!readonly" variant="outlined" size="small" prepend-icon="mdi-plus" @click="addLine">{{ $t('invoicing.addLine') }}</v-btn>
       </div>
       <!-- Owner, 2026-12-07: an adjustment's quantity carries its sign into „To Warehouse", said where it is typed. -->
-      <v-alert v-if="isAdjustment && !readonly" type="info" variant="tonal" density="compact" class="mb-2" icon="mdi-plus-minus-variant" data-testid="adjustment-sign-hint">
+      <v-alert v-if="isAdjustment && !readonly" type="info" variant="tonal" density="compact" class="mb-2" data-testid="adjustment-sign-hint">
         {{ form.fromWarehouseId ? $t('warehouse.adjustmentSign.writeOff') : $t('warehouse.adjustmentSign.into') }}
       </v-alert>
       <!-- FR-22.28: the grid takes the keyboard the way the invoice lines do (Tab / Enter / arrows,
