@@ -18,6 +18,21 @@ export interface IInvite extends Document {
    */
   assignRoleId?: Types.ObjectId
   expiresAt?: Date
+  /**
+   * FR-20.42 (B29): an invitation a linked server proposed, which global recorded and mailed. Absent on
+   * an invitation made on global itself (every row before B29). `proposalId` is the server's id for it:
+   * the key against a second copy, and the id the membership will have.
+   */
+  origin?: 'node'
+  /** The server that proposed it (`ServerNode._id`). */
+  nodeId?: string
+  proposalId?: Types.ObjectId
+  /** The person the server said invited, as global knows them; `inviterId` is global's copy of their membership. */
+  inviterIdentityId?: Types.ObjectId
+  /** The role's name as the server shows it: letters, digits and spaces, shown on global's page, never mailed. */
+  roleLabel?: string
+  /** Whether global's mail went. Absent: global stopped before it knew, and a repeat answers `not_sent`. */
+  mailOutcome?: 'sent' | 'not_sent'
   createdAt: Date
   updatedAt: Date
 }
@@ -37,6 +52,12 @@ const inviteSchema = new Schema<IInvite>(
     },
     assignRoleId: { type: Schema.Types.ObjectId, ref: 'Role' },
     expiresAt: { type: Date },
+    origin: { type: String, enum: ['node'] },
+    nodeId: { type: String },
+    proposalId: { type: Schema.Types.ObjectId },
+    inviterIdentityId: { type: Schema.Types.ObjectId, ref: 'Identity' },
+    roleLabel: { type: String, maxlength: 120 },
+    mailOutcome: { type: String, enum: ['sent', 'not_sent'] },
   },
   { timestamps: true },
 )

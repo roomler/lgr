@@ -6,7 +6,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { createApiApp } from '../../../api/src/api.js'
-import { Identity, OrgHome, ServerNode } from 'db/models'
+import { Identity, Invite, OrgHome, ServerNode } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 
@@ -90,6 +90,21 @@ const propose = async (s: Server, body: Record<string, unknown>) => {
   return { status: res.status as number, body: await res.json().catch(() => null) as any }
 }
 
+/** SendGrid, faked: every request is kept, and answered `status`. */
+function fakeSendGrid(status = 202) {
+  ;(config.email as any).sendgridApiKey = 'SG.test'
+  const sent: any[] = []
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(url).startsWith('https://api.sendgrid.com/')) {
+      sent.push(JSON.parse(init.body))
+      return new Response(status < 300 ? '' : 'provider down', { status })
+    }
+    return realFetch(url, init)
+  }) as any
+  return sent
+}
+const invitesOf = (orgId: string) => Invite.find({ orgId }).lean().exec() as Promise<any[]>
+
 describe('the cloud: what it checks before it records a proposal, in order', () => {
   it('a server with a clone alarm is refused first, whatever else is wrong', async () => {
     const s = await aLinkedServer()
@@ -124,5 +139,69 @@ describe('the cloud: what it checks before it records a proposal, in order', () 
       const r = await propose(s, proposal(s, { inviterIid }))
       expect([r.status, r.body?.code]).toEqual([403, 'inviter_unknown'])
     }
+  })
+})
+
+describe('the cloud: a proposal it records', () => {
+  it('is one row and one mail in the cloud\'s words, and the answer holds the id, the expiry, the mail and the link', async () => {
+    const s = await aLinkedServer()
+    const sent = fakeSendGrid()
+    const roleId = oid()
+    const body = proposal(s, { targetEmail: '  Newcomer@Mail.TEST ', roleLabel: 'Night Cashier', assignRoleId: roleId })
+    const before = Date.now()
+    const r = await propose(s, body)
+    expect(r.status).toBe(200)
+    expect(Object.keys(r.body).sort()).toEqual(['expiresAt', 'inviteId', 'link', 'mail', 'state'])
+    expect(r.body.state).toBe('recorded')
+    expect(r.body.mail).toBe('sent')
+
+    const rows = await invitesOf(s.orgId)
+    expect(rows).toHaveLength(1)
+    const row = rows[0]
+    expect(r.body.inviteId).toBe(String(row._id))
+    expect(r.body.link).toBe(`${config.email.appUrl}/invite/${row.code}`)
+    expect(new Date(r.body.expiresAt).getTime()).toBe(new Date(row.expiresAt).getTime())
+    expect(new Date(row.expiresAt).getTime() - before).toBeGreaterThanOrEqual(72 * 3600_000 - 5_000)
+    expect(new Date(row.expiresAt).getTime() - before).toBeLessThanOrEqual(72 * 3600_000 + 60_000)
+    expect(row).toMatchObject({
+      origin: 'node', nodeId: s.nodeId, targetEmail: 'newcomer@mail.test', maxUses: 1, useCount: 0, status: 'active',
+      roleLabel: 'Night Cashier', mailOutcome: 'sent',
+    })
+    expect(String(row.proposalId)).toBe(body.proposalId)
+    expect(String(row.inviterIdentityId)).toBe(String(s.ana._id))
+    // The inviter is the cloud's copy of the membership, never the server's word.
+    expect(String(row.inviterId)).toBe(String(s.anaMember._id))
+    expect(String(row.assignRoleId)).toBe(roleId)
+
+    // The cloud's template: its org row's name, its person's name, its link. The role label is never mailed.
+    expect(sent).toHaveLength(1)
+    expect(sent[0].personalizations[0].to[0].email).toBe('newcomer@mail.test')
+    expect(sent[0].subject).toBe('Ana Shop invited you to Shop Co on LGR')
+    const html = sent[0].content[0].value
+    expect(html).toContain(r.body.link)
+    expect(html).not.toContain('Night Cashier')
+  })
+
+  it('says the mail did not go when it did not, and still gives the link', async () => {
+    const s = await aLinkedServer()
+    ;(config.email as any).sendgridApiKey = ''
+    const r = await propose(s, proposal(s))
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ state: 'recorded', mail: 'not_sent' })
+    const [row] = await invitesOf(s.orgId)
+    expect(r.body.link).toBe(`${config.email.appUrl}/invite/${row.code}`)
+    expect(row.mailOutcome).toBe('not_sent')
+  })
+
+  it('takes a role label of letters of any script, digits and spaces, up to 120 characters, and nothing else', async () => {
+    const s = await aLinkedServer()
+    for (const roleLabel of ['Касиер 2', 'Verkäufer', 'x'.repeat(120)]) {
+      expect((await propose(s, proposal(s, { roleLabel }))).status).toBe(200)
+    }
+    for (const roleLabel of ['<b>Admin</b>', 'Cashier!', 'x'.repeat(121), '']) {
+      const r = await propose(s, proposal(s, { roleLabel }))
+      expect(r.status).toBe(422)
+    }
+    expect(await invitesOf(s.orgId)).toHaveLength(3)
   })
 })

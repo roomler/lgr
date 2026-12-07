@@ -1,6 +1,8 @@
-import { Identity, User } from 'db/models'
+import { nanoid } from 'nanoid'
+import { Identity, Invite, Org, User } from 'db/models'
 import { homeOf } from 'db/home/home'
-import { isEmailAddress } from '../invite-email.service.js'
+import { inviteUrl, isEmailAddress, mailInvite } from '../invite-email.service.js'
+import { normalizeEmail } from '../identity/email.js'
 
 /**
  * FR-20.42 (B29, the cloud's half): an invitation that an administrator made on a linked server.
@@ -31,9 +33,9 @@ export interface ProposeInviteBody {
 
 export type InviteRelayAnswer =
   | { status: 200; body: Record<string, unknown> }
-  | { status: 403 | 409 | 422 | 429 | 501; body: { code: string; message: string; [k: string]: unknown } }
+  | { status: 403 | 409 | 422 | 429; body: { code: string; message: string; [k: string]: unknown } }
 
-function refuse(status: 403 | 409 | 422 | 429 | 501, code: string, message: string, extra: Record<string, unknown> = {}): InviteRelayAnswer {
+function refuse(status: 403 | 409 | 422 | 429, code: string, message: string, extra: Record<string, unknown> = {}): InviteRelayAnswer {
   return { status, body: { code, message, ...extra } }
 }
 
@@ -64,13 +66,50 @@ export async function inviterOf(orgId: string, iid: string): Promise<{ identityI
   return { identityId: person._id, memberId: member._id, name }
 }
 
+/** A role's name as a server shows it: letters of any script, digits and spaces, at most 120 characters. */
+export const ROLE_LABEL = /^[\p{L}\p{M}\p{Nd} ]{1,120}$/u
+/** An invitation a server proposes without saying how long it lasts. */
+export const DEFAULT_EXPIRY_HOURS = 168
+
+/** What route 1 answers for a recorded invitation, the first time and every time after. */
+function recorded(row: any, mail: 'sent' | 'not_sent'): InviteRelayAnswer {
+  return { status: 200, body: { state: 'recorded', inviteId: String(row._id), expiresAt: row.expiresAt, mail, link: inviteUrl(row.code) } }
+}
+
 /** Route 1: record a server's proposal and mail it, or refuse it with a code. */
-export async function proposeInvite(node: any, body: ProposeInviteBody): Promise<InviteRelayAnswer> {
+export async function proposeInvite(node: any, body: ProposeInviteBody, now = new Date()): Promise<InviteRelayAnswer> {
+  if (body.roleLabel !== undefined && !ROLE_LABEL.test(body.roleLabel)) {
+    return refuse(422, 'invalid_role_label', 'A role label is letters, digits and spaces, at most 120 characters.')
+  }
   const tenancy = await tenancyRefusal(node, body.orgId)
   if (tenancy) return tenancy
   const targetEmail = String(body.targetEmail ?? '').trim()
   if (!isEmailAddress(targetEmail) || targetEmail.length > 254) return refuse(422, 'invalid_email', 'An invitation names one valid address.')
   const inviter = await inviterOf(body.orgId, body.inviterIid)
   if (!inviter) return refuse(403, 'inviter_unknown', 'The cloud does not know the inviter as an active member of that organization.')
-  return refuse(501, 'not_built', 'Recording an invitation is not built yet.')
+
+  // An insert, never an update keyed on the proposal: what is recorded is never rewritten by a request.
+  const row = await Invite.create({
+    code: nanoid(21),
+    orgId: body.orgId,
+    inviterId: inviter.memberId,
+    targetEmail: normalizeEmail(targetEmail),
+    maxUses: 1,
+    useCount: 0,
+    status: 'active',
+    ...(body.assignRoleId ? { assignRoleId: body.assignRoleId } : {}),
+    expiresAt: new Date(now.getTime() + (body.expiresInHours ?? DEFAULT_EXPIRY_HOURS) * 3600_000),
+    origin: 'node',
+    nodeId: String(node._id),
+    proposalId: body.proposalId,
+    inviterIdentityId: inviter.identityId,
+    ...(body.roleLabel !== undefined ? { roleLabel: body.roleLabel } : {}),
+  } as any)
+
+  // Global's template: its org row's name and its person's name. The server's words never reach the mail.
+  const org: any = await Org.findById(body.orgId, { name: 1, 'settings.locale': 1, 'settings.timezone': 1 }).lean().exec()
+  const outcome = org ? await mailInvite(row, org, inviter.name) : null
+  const mail = outcome?.sent ? 'sent' : 'not_sent'
+  await Invite.updateOne({ _id: row._id }, { $set: { mailOutcome: mail } }).exec()
+  return recorded(row, mail)
 }
