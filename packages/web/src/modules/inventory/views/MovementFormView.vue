@@ -12,6 +12,7 @@
     back-to="/movements"
     :back-label="$t('nav.stockMovements')"
   >
+    <MovementReversal v-if="isEdit" ref="reversalPanel" :movement-id="String(route.params.id)" :number="movement.number" :ends="movement.revert" :has-count="!!movement.inventoryCountId" @reverted="onReverted" @refused="e => refused(stockRefusalMessage(e, t))" />
     <!-- FR-04 (#11): the linked inventory count, when this adjustment has one. -->
     <v-alert v-if="movement.inventoryCountId" type="info" variant="tonal" density="compact" class="mb-3">
       {{ $t('nav.inventoryCount') }}:
@@ -356,6 +357,7 @@ import { intlLocale } from 'ui-shared/format'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import MovementCostField from '../components/MovementCostField.vue'
 import NoWarehouseQuestion from '../components/NoWarehouseQuestion.vue'
+import MovementReversal from '../components/MovementReversal.vue'
 import { QTY_DECIMALS } from 'ui-shared/composables/price-precision'
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -389,8 +391,8 @@ import GRColumnPicker from '../components/GRColumnPicker.vue'
 import { useGRColumns } from '../composables/useGRColumns'
 import { useMovementPrint } from '../composables/useMovementPrint'
 import {
-  confirmMovement, createMovement, createReceiptWithUpdate, getMovement, updateMovement,
-  type MovementCreateBody, type MovementType, type MovementUpdateBody, type ReceiptWithUpdateBody,
+  confirmMovement, createMovement, createReceiptWithUpdate, getMovement, revertEndsOf, updateMovement,
+  type MovementCreateBody, type MovementReverted, type MovementType, type MovementUpdateBody, type ReceiptWithUpdateBody, type RevertEnds,
 } from '../api/movements'
 import { billFromReceipt, saleFromDispatch } from '../api/invoicing'
 import { getProduct, listProducts } from '../api/products'
@@ -428,6 +430,8 @@ interface MovementState {
   notInvoiceable?: { code: string; number?: string }
   /** FR-22.61: the live sales invoice that holds it. */
   sale?: { id: string; number: string }
+  /** Owner, 2026-12-07: the two ends of a revert, and whether it may be reverted (`MovementReversal`). */
+  revert?: RevertEnds
 }
 
 const route = useRoute()
@@ -732,6 +736,10 @@ const formActions = computed<FormAction[]>(() => {
     // FR-22.61: a completed dispatch no document holds offers its customer's invoice, made from it.
     actions.push({ label: t('warehouse.salesInvoice'), color: 'primary', icon: 'mdi-receipt-text-plus-outline', handler: onSalesInvoice, loading: invoicing.value })
   }
+  // Owner, 2026-12-07: a booked movement taken back by its mirror image, for the Administrator and a role ticked for it.
+  if (isEdit.value && movement.value.status === 'completed' && movement.value.revert && !movement.value.revert.blocked && useAccess().can('movements.revert')) {
+    actions.push({ label: t('warehouse.revert.action'), color: 'error', variant: 'outlined', icon: 'mdi-undo-variant', key: 'revert', testId: 'movement-revert', handler: () => reversalPanel.value?.ask() })
+  }
   // „Печат": the movement as a document, for whoever reads it. Any saved one, a draft too (the sheet
   // says it is one); it prints what is saved, so a new movement has none until its first save.
   if (isEdit.value) actions.push({
@@ -746,6 +754,13 @@ const formActions = computed<FormAction[]>(() => {
   })
   return actions
 })
+
+const reversalPanel = ref<InstanceType<typeof MovementReversal>>()
+async function onReverted(done: MovementReverted) {
+  succeeded()
+  showSuccess(t('warehouse.revert.done', { number: done.reverted.movementNumber, reversal: done.stockMovement.movementNumber }))
+  await fetchItem()
+}
 
 const { printing, printMovement } = useMovementPrint()
 function onPrint() {
@@ -825,6 +840,7 @@ async function fetchItem() {
       sale: detail.sale || undefined,
       fromExternal: !!detail.fromExternal,
       toExternal: !!detail.toExternal,
+      revert: revertEndsOf(detail),
     }
     // ⚠ A booked movement names an external side in `externalFromWarehouseId` / `externalToWarehouseId`:
     // its stock fields name only the warehouses whose stock it moved. The page shows the side either way.

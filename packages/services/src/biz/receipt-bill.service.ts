@@ -156,7 +156,7 @@ export function billingStateOf(movement: any, invoices: Map<string, any>): Recei
   if (movement.status !== 'completed') return { billable: false, reason: 'receipt_not_completed' }
   // Rolled back with its document: it stays completed, and the goods have left again.
   if (movement.reversedBy) return { billable: false, reason: 'receipt_rolled_back' }
-  if (isRemovalReversalNote(movement.notes)) return { billable: false, reason: 'receipt_is_reversal' }
+  if (movement.reversalOf || isRemovalReversalNote(movement.notes)) return { billable: false, reason: 'receipt_is_reversal' }
   if (!movement.contactId && noteSaysNoDelivery(movement.notes)) return { billable: false, reason: 'receipt_not_a_delivery' }
   const free: ReceiptBillingState = movement.contactId ? { billable: true } : { billable: true, needsSupplier: true }
   const invId = idOf(movement.invoiceId)
@@ -738,7 +738,7 @@ export interface BillableReceipt {
 }
 
 /** What deciding on a receipt reads: `billingStateOf` and `asBillable`. */
-const RECEIPT_FIELDS = { movementNumber: 1, date: 1, toWarehouseId: 1, lines: 1, totalAmount: 1, invoiceId: 1, type: 1, status: 1, contactId: 1, notes: 1, reversedBy: 1 }
+const RECEIPT_FIELDS = { movementNumber: 1, date: 1, toWarehouseId: 1, lines: 1, totalAmount: 1, invoiceId: 1, type: 1, status: 1, contactId: 1, notes: 1, reversedBy: 1, reversalOf: 1 }
 
 function asBillable(m: any): BillableReceipt {
   return {

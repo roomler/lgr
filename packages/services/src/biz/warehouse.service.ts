@@ -210,7 +210,10 @@ async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opt
 
   // FR-29.5: the org's costing method once and the articles' in one query, not per line.
   const costing = await costingOfArticles(orgId, movement.lines.map(l => l.productId), r, { session })
-  const booking = (productId: unknown): BookingContext => ({ session, ...costing.get(String(productId)) })
+  // A reversal (owner, 2026-12-07, `movement-revert.service`) takes the goods back at what they moved at, and what it
+  // takes out of a level takes that value with it: the average goes back to what it was (`moveLevel`).
+  const restoring = !!movement.reversalOf
+  const booking = (productId: unknown): BookingContext => ({ session, ...costing.get(String(productId)), ...(restoring ? { restoreAverage: true } : {}) })
 
   for (const line of movement.lines) {
     const productId = line.productId
@@ -221,7 +224,7 @@ async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opt
       // ⚠ A dispatch's `unitCost` is the sale price. What leaves a level never moves its average, so
       // this only says what a level opened by this movement starts with: no cost known, and not
       // what the goods sold for, which the next sale out of it would read as their cost (FR-25).
-      const leavingAt = movement.type === 'dispatch' ? 0 : line.unitCost
+      const leavingAt = restoring ? costOf(line) : movement.type === 'dispatch' ? 0 : line.unitCost
       consumptionResult = await adjustStock(orgId, productId, fromWarehouseId, -line.quantity, leavingAt, r, booking(productId))
     }
 
@@ -306,8 +309,11 @@ async function costsAt(orgId: string, warehouseId: string, productIds: unknown[]
  * a quantity computed from that read loses a movement whenever two land on one level at once: both
  * read 7, both write 8, and both movements still say `completed`.
  */
-function moveLevel(orgId: string, productId: string, warehouseId: string, quantity: number, unitCost: number, session?: ClientSession) {
+function moveLevel(orgId: string, productId: string, warehouseId: string, quantity: number, unitCost: number, session?: ClientSession, restoreAverage = false) {
   const newQuantity = { $add: ['$quantity', quantity] }
+  // A reversal's goods leave at what they came in at: what stays is worth what it was less that, which is the average
+  // the level had before they came. With nothing left, or no value left (sold since below it), the average stays.
+  const remaining = { $subtract: [{ $multiply: ['$quantity', '$avgCost'] }, Math.abs(quantity) * unitCost] }
   // Weighted average cost (maintained for WAC and as fallback)
   const avgCost = quantity > 0
     ? {
@@ -317,7 +323,9 @@ function moveLevel(orgId: string, productId: string, warehouseId: string, quanti
           unitCost,
         ],
       }
-    : '$avgCost'
+    : restoreAverage
+      ? { $cond: [{ $and: [{ $gt: [newQuantity, 0] }, { $gt: [remaining, 0] }] }, { $divide: [remaining, newQuantity] }, '$avgCost'] }
+      : '$avgCost'
   return StockLevel.findOneAndUpdate(
     { orgId, productId, warehouseId } as any,
     [{ $set: { quantity: newQuantity, availableQuantity: { $subtract: [newQuantity, { $ifNull: ['$reservedQuantity', 0] }] }, avgCost } }],
@@ -331,6 +339,8 @@ function moveLevel(orgId: string, productId: string, warehouseId: string, quanti
  */
 export interface BookingContext extends Partial<ArticleCosting> {
   session?: ClientSession
+  /** A reversal's booking: what leaves takes its own cost out of the level's value (`moveLevel`). WAC only. */
+  restoreAverage?: boolean
 }
 
 /**
@@ -348,7 +358,7 @@ export async function adjustStock(
 ): Promise<ConsumptionResult | undefined> {
   const r = repos ?? getRepos()
   const { session } = ctx
-  let stockLevel = await moveLevel(orgId, productId, warehouseId, quantity, unitCost, session)
+  let stockLevel = await moveLevel(orgId, productId, warehouseId, quantity, unitCost, session, ctx.restoreAverage)
 
   if (!stockLevel) {
     try {
@@ -367,7 +377,7 @@ export async function adjustStock(
       // Another movement made the row after this one looked: this one lands on that row. Not inside a
       // transaction, which the duplicate key has aborted: the booking runs again (`inTransaction`).
       if (!(err instanceof DuplicateError) || session) throw err
-      stockLevel = await moveLevel(orgId, productId, warehouseId, quantity, unitCost)
+      stockLevel = await moveLevel(orgId, productId, warehouseId, quantity, unitCost, undefined, ctx.restoreAverage)
       if (!stockLevel) throw err
     }
   }
@@ -375,6 +385,10 @@ export async function adjustStock(
   // For outgoing stock, consume cost layers if using layer-based method
   if (quantity < 0) {
     const method: CostingMethod = ctx.method ?? await getEffectiveCostingMethod(orgId, productId, r)
+    // A reversal's goods leave at their own cost (`moveLevel`), and a transfer back arrives at it.
+    if (ctx.restoreAverage && method === 'wac') {
+      return { allocations: [], totalCost: Math.abs(quantity) * unitCost, weightedUnitCost: unitCost, costingMethod: 'wac' }
+    }
     if (method !== 'wac' && method !== 'standard') {
       return consumeCostLayers(orgId, productId, warehouseId, Math.abs(quantity), method, r, {
         stockLevel: { avgCost: stockLevel.avgCost },

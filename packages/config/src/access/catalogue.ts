@@ -52,7 +52,8 @@ export const CATALOGUE = [
   { id: 'products', group: 'inventory', actions: ['view', 'lookup', ...WORK, 'export', 'costs', 'price:selling', 'price:wholesale', 'price:0', 'price:1', 'price:2', 'price:3', 'price:4', 'price:5', 'price:6', 'price:7', 'price:8', 'price:9', 'price:10', 'price:other'] },
   { id: 'categories', group: 'inventory', actions: ['view', 'lookup', ...WORK] },
   { id: 'warehouses', group: 'inventory', actions: ['view', 'lookup', ...WORK] },
-  { id: 'movements', group: 'inventory', actions: ['view', 'lookup', ...WORK, 'create:transfer'] },
+  // `revert` (owner, 2026-12-07): book a completed movement's mirror image, which puts the stock and its average back.
+  { id: 'movements', group: 'inventory', actions: ['view', 'lookup', ...WORK, 'create:transfer', 'revert'] },
   { id: 'stock-levels', group: 'inventory', actions: ['view', 'lookup'] },
   { id: 'inventory-counts', group: 'inventory', actions: ['view', 'lookup', ...WORK] },
   { id: 'valuation', group: 'inventory', actions: ['view', 'lookup'] },

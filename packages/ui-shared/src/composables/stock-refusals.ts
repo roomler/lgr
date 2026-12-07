@@ -51,6 +51,15 @@ export const STOCK_REFUSAL_CODES = [
   // FR-33.13, .14: a stock count with an article on two lines, and a warehouse changed under a count's lines.
   'count_article_repeated',
   'count_warehouse_locked',
+  // Owner, 2026-12-07: a movement that is not reverted (`movement-revert.service`), with what it names.
+  'revert_not_completed',
+  'revert_is_reversal',
+  'revert_already_reverted',
+  'revert_record_only',
+  'revert_nothing_booked',
+  'revert_referenced',
+  'revert_layered_costing',
+  'revert_short_stock',
 ] as const
 
 type Translate = (key: string, params?: Record<string, unknown>) => string

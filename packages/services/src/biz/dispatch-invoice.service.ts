@@ -153,7 +153,7 @@ export function invoicingStateOf(movement: any, invoices: Map<string, any>): Dis
   if (movement.status !== 'completed') return { invoiceable: false, reason: 'dispatch_not_completed' }
   // Rolled back with its document: it stays completed, and the goods are back.
   if (movement.reversedBy) return { invoiceable: false, reason: 'dispatch_rolled_back' }
-  if (isRemovalReversalNote(movement.notes)) return { invoiceable: false, reason: 'dispatch_is_reversal' }
+  if (movement.reversalOf || isRemovalReversalNote(movement.notes)) return { invoiceable: false, reason: 'dispatch_is_reversal' }
   if (movement.recordOnly) return { invoiceable: false, reason: 'dispatch_not_a_delivery' }
   if (!movement.contactId && noteSaysNoDelivery(movement.notes)) return { invoiceable: false, reason: 'dispatch_not_a_delivery' }
   const free: DispatchInvoicingState = movement.contactId ? { invoiceable: true } : { invoiceable: true, needsCustomer: true }
@@ -747,7 +747,7 @@ export interface InvoiceableDispatch {
 }
 
 /** What deciding on a note reads: `invoicingStateOf` and `asInvoiceable`. */
-const DISPATCH_FIELDS = { movementNumber: 1, date: 1, fromWarehouseId: 1, 'lines.productId': 1, 'lines.quantity': 1, invoiceId: 1, type: 1, status: 1, contactId: 1, notes: 1, reversedBy: 1, recordOnly: 1 }
+const DISPATCH_FIELDS = { movementNumber: 1, date: 1, fromWarehouseId: 1, 'lines.productId': 1, 'lines.quantity': 1, invoiceId: 1, type: 1, status: 1, contactId: 1, notes: 1, reversedBy: 1, reversalOf: 1, recordOnly: 1 }
 
 function asInvoiceable(m: any): InvoiceableDispatch {
   const moved = (m.lines || []).filter((l: any) => num(l.quantity) > 0)

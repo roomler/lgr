@@ -40,6 +40,7 @@ const READS_NO_BODY: Record<string, string> = {
   'POST /api/org/:orgId/accounting/journal/postings/:id/retry': ACTION,
   'POST /api/org/:orgId/invoices/:id/receipt': ACTION,
   'POST /api/org/:orgId/invoices/:id/void': ACTION,
+  'POST /api/org/:orgId/warehouse/movement/:id/revert': ACTION,
   'POST /api/org/:orgId/invoicing/number-clashes/:id/prepare': ACTION,
   'POST /api/org/:orgId/invoicing/orders/:id/send': ACTION,
   'POST /api/org/:orgId/invoicing/orders/:id/cancel': ACTION,

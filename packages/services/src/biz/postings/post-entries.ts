@@ -16,11 +16,13 @@ import { createAuditEntry, generateCorrelationId, systemActor } from '../audit-l
 import {
   createInvoiceJournalEntry,
   createPaymentJournalEntry,
+  createMovementReversalEntry,
   createMovementValuationEntry,
   createPOSSessionJournalEntry,
 } from '../auto-journal.service.js'
 import { loadPosRows } from '../cash-register/pos-union.js'
-import { postingSettingsOf } from './posting-rules.js'
+import { postingKeyOf, postingSettingsOf } from './posting-rules.js'
+import type { IStockMovement } from 'dal/entities'
 
 /** The entry that already holds this posting key, if any. */
 async function postedAs(orgId: string, postingKey: string | undefined): Promise<string | null> {
@@ -251,6 +253,32 @@ export async function postPaymentJournal(payload: {
   return String(je.id)
 }
 
+/** A reversal's entry: the original's, swapped (`createMovementReversalEntry`), or none when the original has none. */
+async function postMovementReversal(payload: { orgId: string; postingKey?: string }, reversal: IStockMovement): Promise<string | null> {
+  const r = getRepos()
+  const originalId = String(reversal.reversalOf)
+  const original = await r.stockMovements.findByIdInOrg(originalId, payload.orgId, { select: ['journalEntryId'] })
+  const entryId = original?.journalEntryId
+    ?? await postedAs(payload.orgId, postingKeyOf({ event: 'stock.movement.confirmed', movementId: originalId }))
+  if (!entryId) return null
+  const entry = await r.journalEntries.findByIdInOrg(String(entryId), payload.orgId)
+  if (!entry) return null
+  const je = await createMovementReversalEntry(payload.orgId, reversal, entry, r, { postingKey: payload.postingKey })
+  if (!je) return null
+  createAuditEntry({
+    orgId: payload.orgId,
+    actor: systemActor('stock.movement.confirmed'),
+    action: 'auto_create',
+    module: 'accounting',
+    entityType: 'journal_entry',
+    entityId: je.id,
+    entityName: je.entryNumber,
+    correlationId: generateCorrelationId(),
+    changes: [{ field: 'source', oldValue: null, newValue: `movement:${reversal.movementNumber}` }],
+  })
+  return String(je.id)
+}
+
 /** A completed movement's valuation entry (`stock.movement.confirmed`). One that has an entry gets no second. */
 export async function postMovementValuation(payload: { orgId: string; movementId: string; postingKey?: string }): Promise<string | null> {
   const r = getRepos()
@@ -262,6 +290,11 @@ export async function postMovementValuation(payload: { orgId: string; movementId
     await r.stockMovements.updateInOrg(payload.movementId, payload.orgId, { journalEntryId: made })
     return made
   }
+
+  // Owner, 2026-12-07 (`movement-revert.service`): a reversal undoes the original's entry, line for line. A movement
+  // reverted before its own entry was made gets none, and its reversal then finds none to undo.
+  if (movement.reversalOf) return postMovementReversal(payload, movement)
+  if (movement.reversedBy) return null
 
   const je = await createMovementValuationEntry(
     payload.orgId,

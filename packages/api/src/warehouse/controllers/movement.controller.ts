@@ -14,6 +14,7 @@ import { confirmMovement, MovementClaimedError, MovementNotDraftError, unclaimed
 import { DocFile, Invoice, StockMovement } from 'db/models'
 import { createMovementWithProductUpdates, updateMovementWithProductUpdates, GRValidationError } from 'services/biz/movement-with-update.service'
 import { createNumberedMovement, withMovementNumber } from 'services/biz/movement-number'
+import { MovementRevertError, revertMovement } from 'services/biz/movement-revert.service'
 import { nextCountNumber } from 'services/biz/count-number'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { isRequestIdTaken, readCreateRequestId } from 'services/biz/create-request-id'
@@ -485,8 +486,17 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       toExternal: sideIsExternal(movement, movement.toWarehouseId, movement.externalToWarehouseId, live.toExternal),
     }
 
+    // A revert's two ends, by number (`movement-revert.service`): the page links each to the other.
+    const ends = [movement.reversedBy, movement.reversalOf].filter(Boolean) as string[]
+    const named = ends.length ? await r.stockMovements.findMany({ orgId, id: { $in: ends } }, undefined, { select: ['movementNumber'] }) : []
+    const numberOf = (id?: string) => named.find(m => String(m.id) === String(id))?.movementNumber
+    const reversals = {
+      ...(movement.reversedBy ? { reversedByNumber: numberOf(movement.reversedBy) } : {}),
+      ...(movement.reversalOf ? { reversalOfNumber: numberOf(movement.reversalOf) } : {}),
+    }
+
     const hidden = await hiddenBills(user, orgId, [movement])
-    return { stockMovement: redactMovementTotals(grant, withoutBill(hidden, { ...movement, number: movement.movementNumber, lines, ...externalSides, ...billing, ...invoicing })) }
+    return { stockMovement: redactMovementTotals(grant, withoutBill(hidden, { ...movement, number: movement.movementNumber, lines, ...externalSides, ...billing, ...invoicing, ...reversals })) }
   }, { isSignIn: true })
   /**
    * The movement as a printed document (`reporting/pdf/stock-movement.pdf`), for whoever may read it. It
@@ -684,6 +694,22 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     isSignIn: true,
     body: t.Optional(t.Object({ createCount: t.Optional(t.Boolean()) })),
   })
+  /**
+   * Owner, 2026-12-07: a booked movement reverted, by its mirror image booked at its own costs, so the stock and its
+   * average go back (`movement-revert.service`, which says what it refuses). `movements.revert` (`config/access/routes`):
+   * the Administrator, and a role somebody ticks it on.
+   */
+  .post('/:id/revert', async ({ params: { orgId, id }, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    try {
+      const done = await revertMovement(orgId, id, user.id)
+      if (!done) return status(404, { message: 'Stock movement not found' })
+      return { stockMovement: done.reversal, reverted: done.original, ...(done.cancelledCountId ? { cancelledCountId: done.cancelledCountId } : {}) }
+    } catch (e) {
+      if (e instanceof MovementRevertError) return status(e.status, e.body)
+      throw e
+    }
+  }, { isSignIn: true })
   /**
    * #448: a draft saved by mistake, or left behind by a field test, can go. It never moved anything,
    * and confirming it would. Only a DRAFT, and only one nothing else names: those are taken off by

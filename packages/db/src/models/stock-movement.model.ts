@@ -71,6 +71,12 @@ export interface IStockMovement extends Document {
   reversedBy?: Types.ObjectId
   reversedAt?: Date
   /**
+   * The movement this one reverts (owner, 2026-12-07, `movement-revert.service`): its mirror image, booked at the
+   * original's own costs so the stock and its average go back. Set on the reversal only; the original carries
+   * `reversedBy`. No bill or invoice is made from a reversal, and a reversal is not reverted again.
+   */
+  reversalOf?: Types.ObjectId
+  /**
    * FR-29.13: the `Idempotency-Key` of the request that created this movement (the movement form sends one), so a
    * second request with it is answered with this movement instead of making another. Absent on every other movement.
    */
@@ -134,6 +140,7 @@ const stockMovementSchema = new Schema<IStockMovement>(
     recordOnly: Boolean,
     reversedBy: { type: Schema.Types.ObjectId, ref: 'StockMovement' },
     reversedAt: Date,
+    reversalOf: { type: Schema.Types.ObjectId, ref: 'StockMovement' },
     requestId: { type: String },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
