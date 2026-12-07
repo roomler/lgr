@@ -969,6 +969,8 @@ mod tests {
         let held = Lock::take(&root, std::time::Duration::ZERO).unwrap();
         assert!(Lock::take(&root, std::time::Duration::from_millis(300)).is_err());
         drop(held);
-        assert!(Lock::take(&root, std::time::Duration::ZERO).is_ok());
+        // ⚠ Not at once: on Linux a process another test starts at that moment holds the lock's
+        // file until its `exec`, and the lock with it.
+        assert!(Lock::take(&root, std::time::Duration::from_secs(10)).is_ok());
     }
 }

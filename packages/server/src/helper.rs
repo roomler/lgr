@@ -1555,7 +1555,7 @@ mod tests {
     fn a_switchs_lost_restart_is_made_at_an_open_gate_after_a_backup_once_a_run() {
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let decided = UpdateState::load(&root).unwrap();
-        let lock = || Lock::take(&root, Duration::ZERO).unwrap();
+        let lock = || Lock::take(&root, LET_GO).unwrap();
         let attempt = |by: &str| Attempt { version: "1.1.0".into(), from: "1.0.0".into(), at: 1, by: by.into() };
         for by in ["helper", "operator"] {
             let world = Recorded::on(&root);
@@ -1592,7 +1592,7 @@ mod tests {
         // of its own): no restart, the run ends, and its switch starts the helper again.
         let holder: std::rc::Rc<std::cell::RefCell<Option<Lock>>> = Default::default();
         let (r, h) = (root.clone(), holder.clone());
-        let world = Recorded { during_backup: Box::new(move || *h.borrow_mut() = Some(Lock::take(&r, Duration::ZERO).unwrap())), ..Recorded::on(&root) };
+        let world = Recorded { during_backup: Box::new(move || *h.borrow_mut() = Some(Lock::take(&r, LET_GO).unwrap())), ..Recorded::on(&root) };
         assert!(!restart_lost(&root, &attempt("helper"), &decided, lock(), &mut false, &world).unwrap());
         assert_eq!(world.asked(), ["gate", "backup"]);
         drop(holder.borrow_mut().take());
@@ -2035,6 +2035,12 @@ mod tests {
 
     // ── What a switch asks of the machine ──────────────────────────────────────────────────────
 
+    /// How long a test gives a lock that was just let go to become free. ⚠ On Linux a process
+    /// another test starts at that moment holds a copy of every file then open until its `exec`,
+    /// the lock's file among them, and the lock stays held until then. A take with no wait right
+    /// after a release failed this way in CI (#1071).
+    const LET_GO: Duration = Duration::from_secs(10);
+
     /// The tests' machine. ⚠ It reaches nothing: no service manager, no supervisor. It answers
     /// what a test told it to and records what it was asked, in order, each with whether the update
     /// lock was held at that moment. A change of the update state on disk is recorded where it
@@ -2087,14 +2093,21 @@ mod tests {
         }
 
         /// Whether the update lock is held now. It leaves nothing behind: a lock nobody ever took
-        /// has no file, and is not made here.
-        fn held(&self) -> bool {
-            self.root.update().join("lock").exists() && Lock::take(&self.root, Duration::ZERO).is_err()
+        /// has no file, and is not made here. A lock just let go can look held for a moment
+        /// ([`LET_GO`]), so the one call made without the lock, the backup, gives it that long.
+        /// Every other call is made under the lock, and a lock that only looks held reads the same.
+        fn held(&self, patience: Duration) -> bool {
+            self.root.update().join("lock").exists() && Lock::take(&self.root, patience).is_err()
         }
 
         fn note(&self, what: impl Into<String>) {
+            self.noted(what, Duration::ZERO);
+        }
+
+        /// [`Recorded::note`], giving a lock just let go `patience` to become free.
+        fn noted(&self, what: impl Into<String>, patience: Duration) {
             self.see_the_state();
-            self.asked.borrow_mut().push((what.into(), self.held()));
+            self.asked.borrow_mut().push((what.into(), self.held(patience)));
         }
 
         fn see_the_state(&self) {
@@ -2107,7 +2120,7 @@ mod tests {
                 Some(UpdateState { attempting: Some(a), .. }) => format!("state: {} watched, back to {}", a.version, a.from),
                 Some(s) => format!("state: {} runs", s.current),
             };
-            self.asked.borrow_mut().push((said, self.held()));
+            self.asked.borrow_mut().push((said, self.held(Duration::ZERO)));
             *self.state.borrow_mut() = now;
         }
 
@@ -2169,7 +2182,7 @@ mod tests {
             self.gate[n.min(self.gate.len() - 1)].clone()
         }
         fn backup(&self) -> Result<()> {
-            self.note("backup");
+            self.noted("backup", LET_GO);
             (self.during_backup)();
             self.backup.clone().map_err(|e| anyhow::anyhow!(e))
         }
@@ -2229,7 +2242,7 @@ mod tests {
             // has an offer by definition, and the status shows the reason as that offer's failure,
             // for as long as the version is offered: it is not recorded as a refusal, which the
             // status would go on saying once the offer is gone.
-            assert!(Lock::take(&root, Duration::ZERO).is_ok());
+            assert!(Lock::take(&root, LET_GO).is_ok());
             record_attempt(&root, Some("1.2.0"), &result, None);
             let last = install::LastAttempt::load(&root).unwrap();
             assert_eq!(last.error.as_deref(), Some(why.as_str()));
@@ -2289,7 +2302,7 @@ mod tests {
         let (_dir, root) = start();
         let holder: std::rc::Rc<std::cell::RefCell<Option<Lock>>> = Default::default();
         let (r, h) = (root.clone(), holder.clone());
-        let world = Recorded { during_backup: Box::new(move || *h.borrow_mut() = Some(Lock::take(&r, Duration::ZERO).unwrap())), ..Recorded::on(&root).saying(Data::said("7.0")) };
+        let world = Recorded { during_backup: Box::new(move || *h.borrow_mut() = Some(Lock::take(&r, LET_GO).unwrap())), ..Recorded::on(&root).saying(Data::said("7.0")) };
         assert_eq!(switch_to_offered(&root, "1.1.0", &world).unwrap(), Switch::NotNow);
         assert_eq!(world.asked(), ["data-compatibility", "gate", "backup"]);
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
