@@ -106,6 +106,8 @@ interface Phase {
   takeOver?: TakeOver
   /** B31, a move back (`left`): this server's digests of the copy it left behind, which lgrai.app verified. */
   digests?: Digests
+  /** B31, a take-over from `removing` on: when both proofs passed. Only a phase that carries it may remove the old copy. */
+  licence?: { at: Date }
 }
 
 const DOWNLOAD_MS = 30 * 60_000
@@ -232,18 +234,65 @@ async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<void> {
     const why = `lgrai.app verified the move back's copy with digest line version ${T.lineVersion}, and this server reads its copy with line version ${HOME_LINE_VERSION}: the two cannot be compared`
     return refuseTakeOver(call, m, { code: 'line_version', why }, true)
   }
-  // The first proof (R1): an early refusal only, it licenses nothing. A copy written to since the move back (by a
-  // shell, a hand-run script, a restore: the home gate refuses the app) may hold what lgrai.app does not.
-  const changed = digestMismatch(await homeDigests(mongoose.connection.db as any, orgId), T.digests ?? {})
-  if (changed.length) {
-    const why = `the copy this server kept since the move back changed in ${changed.join(', ')}: it may hold what lgrai.app does not`
-    return refuseTakeOver(call, m, { code: 'copy_changed', why }, true)
+  // The first proof (R1): an early refusal only, it licenses nothing.
+  const changed = await copyChanged(orgId, T)
+  if (changed) return refuseTakeOver(call, m, changed, true)
+  const seal = await masterSealKey()
+  if (!seal || !config.node.id) return refuseTakeOver(call, m, { code: 'no_seal_key', why: 'this server has no seal key or node id yet' }, true)
+
+  // What replaces the copy, downloaded and checked while the copy is still whole.
+  const dir = join(config.upload.dir, m.orgId, 'backups', 'moves')
+  await mkdir(dir, { recursive: true })
+  const bundlePath = join(dir, `move-${m.id}.ndjson.zst`)
+  const filesPath = join(dir, `move-${m.id}.files.ndjson.zst`)
+  try {
+    try {
+      await download(call, `/api/node/v1/moves/${m.id}/bundle`, bundlePath, m.bundle!)
+      await download(call, `/api/node/v1/moves/${m.id}/files`, filesPath, m.files!)
+    } catch (e: any) {
+      return await refuseTakeOver(call, m, { code: 'download', why: `the copy did not arrive whole: ${e?.message ?? e}` }, true)
+    }
+    // The second proof, after the downloads (R1): the copy as it is at the licence, not as it was before them.
+    const since = await copyChanged(orgId, T)
+    if (since) return await refuseTakeOver(call, m, since, true)
+    // Another process of this server holds the licence: it goes on, this one stops.
+    if (!(await writeTakeOverLicence(m.id, T))) return
+    logger.info({ orgId: m.orgId, moveId: m.id, moveBackId: T.moveBackId }, 'Take-over: the old copy is proven twice; it may be removed')
+  } finally {
+    await rm(bundlePath, { force: true }).catch(() => {})
+    await rm(filesPath, { force: true }).catch(() => {})
   }
 }
 
+/**
+ * A proof (R1): the old copy as it is now, against what lgrai.app verified at the move back. A copy written to since
+ * (by a shell, a hand-run script, a restore: the home gate refuses the app) may hold what lgrai.app does not.
+ */
+async function copyChanged(orgId: ObjectId, T: TakeOver): Promise<Refusal | null> {
+  const bad = digestMismatch(await homeDigests(mongoose.connection.db as any, orgId), T.digests ?? {})
+  return bad.length ? { code: 'copy_changed', why: `the copy this server kept since the move back changed in ${bad.join(', ')}: it may hold what lgrai.app does not` } : null
+}
+
+/**
+ * R1, the licence: the one write that lets anything of the old copy be removed, after both proofs. It is
+ * conditional on the phase the take-over leaves before it, so of two processes here exactly one writes it, and a
+ * round that finds it written does not write it again. It keeps the rest of the phase (`takeOver`, `people`).
+ */
+export async function writeTakeOverLicence(moveId: string, T: Pick<TakeOver, 'moveBackId'>): Promise<boolean> {
+  const at = new Date()
+  const r = await NodeState.updateOne(
+    { _id: key(moveId), 'value.phase': 'takingOver', 'value.takeOver.moveBackId': T.moveBackId },
+    { $set: { 'value.phase': 'removing', 'value.at': at, 'value.licence': { at } } },
+  )
+  return r.modifiedCount === 1
+}
+
 async function takeCopy(call: Call, m: MoveView) {
-  // B31: lgrai.app names the copy this server's move back left. Only a take-over replaces it; the rest below is a plain move's.
-  if (m.takeOver) return takeOver(call, m, m.takeOver)
+  // B31: lgrai.app names the copy this server's move back left. Only a take-over replaces it; the rest below is a
+  // plain move's. ⚠ A take-over stays one when a later view lacks it (a cloud of an older release): the plain path
+  // would remove a copy it finds frozen for this move with no proof.
+  const T = m.takeOver ?? (await phaseOf(m.id))?.takeOver
+  if (T) return takeOver(call, { ...m, takeOver: T }, T)
   const orgId = oid(m.orgId)
   const db = mongoose.connection.db as any
   const home: any = await OrgHome.findOne({ orgId }).lean()
@@ -784,7 +833,8 @@ export async function moveWorkerTick(now = new Date(), fetchImpl: Fetch = fetch,
         })) acted++
         continue
       }
-      if (m.state === 'copying' && m.bundle && m.files && (at === null || at.phase === 'importing' || at.phase === 'failed')) {
+      // B31: a take-over stopped before its licence resumes at its proofs (`takingOver`), never past them.
+      if (m.state === 'copying' && m.bundle && m.files && (at === null || at.phase === 'importing' || at.phase === 'failed' || at.phase === 'takingOver')) {
         await takeCopy(call, m)
         acted++
       } else if (m.state === 'copying' && at?.phase === 'imported') {

@@ -21,6 +21,7 @@ import { credentialAad } from 'services/biz/identity/onprem-credentials.service'
 import { PEOPLE_FIELDS, collectionDigests, importMoveBundle, orgHasData, writeMoveBundle } from 'services/biz/move/move-bundle'
 import { MoveError, abortMove, copied, copyFor, currentMove, moveTick, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
+import * as moveWorker from 'services/biz/move/move-worker.service'
 import { HOME_LINE_VERSION, homeDigests } from 'services/biz/move/home-digest'
 import * as masterVersion from 'services/biz/move/master-version'
 import { createApiApp } from '../../../api/src/api.js'
@@ -541,13 +542,17 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
     await NodeState.create({ _id: 'credential-feed', value: { cursor: `${new Date().toISOString()}|${'a'.repeat(24)}`, sealKey: s.seal.publicKey, fullAt: new Date() } } as any)
     await prepare?.(s, { bundle, files })
 
-    const lgrai = { moves: [{ ...view }] as any[], answer: { ok: true, epoch: 1 } as any, calls: [] as any[], failCopied: 0 }
+    const lgrai = { moves: [{ ...view }] as any[], answer: { ok: true, epoch: 1 } as any, calls: [] as any[], failCopied: 0, onBundle: undefined as undefined | (() => Promise<unknown>) }
     const fetchImpl = (async (input: any, init: any = {}) => {
       const url = new URL(String(input))
       lgrai.calls.push({ path: url.pathname, method: init.method ?? 'GET', auth: new Headers(init.headers).get('authorization'), body: init.body ? JSON.parse(init.body) : undefined })
       if (url.pathname === '/api/node/v1/moves') return Response.json({ moves: lgrai.moves })
       const part = url.pathname.match(/^\/api\/node\/v1\/moves\/[0-9a-f]{24}\/(bundle|files|copied|failed)$/)?.[1]
-      if (part === 'bundle') return new Response(Bun.file(bundle))
+      if (part === 'bundle') {
+        // What happens on the server while the copy downloads (B31: between a take-over's two proofs).
+        await lgrai.onBundle?.()
+        return new Response(Bun.file(bundle))
+      }
       if (part === 'files') return new Response(Bun.file(files))
       if (part === 'copied') {
         if (lgrai.failCopied > 0) {
@@ -676,14 +681,15 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
     Object.assign(m.lgrai.moves[0], { epochFrom: 2, epochTo: 3, takeOver: { moveBackId: back, epoch: 2, digests: kept, lineVersion: HOME_LINE_VERSION } })
     forgetAllHomes()
     const phase = async () => ((await NodeState.findById(`move:${m.moveId}`).lean()) as any)?.value
-    /** Refused in `words`, before anything was removed: the copy is `before`, and its home row `row`. */
-    const refusedKeeping = async (words: string, before: unknown, row: Record<string, unknown> = { home: 'global', epoch: 2, state: 'active' }) => {
+    /** Refused in `words`, before anything was removed: the copy is `before`, its home row `row`, after `downloads` of the copy. */
+    const refusedKeeping = async (words: string, before: unknown, row: Record<string, unknown> = { home: 'global', epoch: 2, state: 'active' }, downloads = 0) => {
       const reason = m.reported('/failed')[0]?.body.reason
       expect(reason).toContain(words)
       expect(reason).toContain('nothing was removed')
       // lgrai.app takes at most 500 characters of a reason: a longer one would be refused every round.
       expect(reason.length).toBeLessThanOrEqual(500)
-      expect(m.reported('/bundle')).toHaveLength(0)
+      expect(m.reported('/bundle')).toHaveLength(downloads)
+      expect(existsSync(join(orgDir(m.orgId), 'backups', 'moves', `move-${m.moveId}.ndjson.zst`))).toBe(false)
       expect((await phase())?.phase).toBe('refused')
       forgetAllHomes()
       expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject(row)
@@ -704,8 +710,10 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(m.reported('/failed')).toHaveLength(0)
       forgetAllHomes()
       expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 3, state: 'frozen' })
-      // The next steps of the take-over move this phase on; each carries what lgrai.app sent.
-      expect(await m.phase()).toMatchObject({ phase: 'takingOver', takeOver: { moveBackId: m.back, epoch: 2, lineVersion: HOME_LINE_VERSION } })
+      // Proven twice, around the downloads: licensed. Each phase from here carries what lgrai.app sent, and the licence.
+      expect(await m.phase()).toMatchObject({ phase: 'removing', takeOver: { moveBackId: m.back, epoch: 2, lineVersion: HOME_LINE_VERSION }, licence: { at: expect.any(Date) } })
+      expect(m.reported('/bundle')).toHaveLength(1)
+      expect(m.reported('/files')).toHaveLength(1)
       expect(await homeDigests(db(), m.orgId)).toEqual(m.kept)
     }, 60_000)
 
@@ -793,6 +801,63 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await m.tick()).toBe(1)
       await m.refusedKeeping('changed in contacts', before)
       expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'copy_changed' })
+    }, 60_000)
+
+    // R1, the licence: after both downloads the copy is proven again, and only then is `removing` written.
+    it('refuses a copy written to between the first proof and the second, removing nothing', async () => {
+      const m = await onTheMasterAgain()
+      let before: unknown
+      m.lgrai.onBundle = async () => {
+        await db().collection('contacts').updateOne({ orgId: m.orgId }, { $set: { companyName: 'Changed during the download' } })
+        before = await homeDigests(db(), m.orgId)
+      }
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('changed in contacts', before, undefined, 1)
+      expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'copy_changed' })
+    }, 60_000)
+
+    it('a download whose hash is wrong removes nothing', async () => {
+      const m = await onTheMasterAgain()
+      m.lgrai.moves[0].bundle = { ...m.lgrai.moves[0].bundle, sha256: 'e'.repeat(64) }
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('another sha256', m.kept, undefined, 1)
+      expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'download' })
+    }, 60_000)
+
+    it('of two processes at the licence, exactly one writes it', async () => {
+      const moveId = String(new mongoose.Types.ObjectId())
+      const T = { moveBackId: String(new mongoose.Types.ObjectId()), epoch: 2, digests: {}, lineVersion: HOME_LINE_VERSION }
+      await NodeState.create({ _id: `move:${moveId}`, value: { phase: 'takingOver', at: new Date(), people: [], takeOver: T } } as any)
+      const both = await Promise.all([moveWorker.writeTakeOverLicence(moveId, T), moveWorker.writeTakeOverLicence(moveId, T)])
+      expect(both.filter(Boolean)).toHaveLength(1)
+      expect(((await NodeState.findById(`move:${moveId}`).lean()) as any).value).toMatchObject({ phase: 'removing', takeOver: T, licence: { at: expect.any(Date) } })
+      expect(await moveWorker.writeTakeOverLicence(moveId, T)).toBe(false)
+    })
+
+    /** Stopped after the freeze and before the licence: the row frozen for this move, its phase noted. */
+    const stoppedBeforeTheLicence = async (m: Awaited<ReturnType<typeof onTheMasterAgain>>) => {
+      await OrgHome.updateOne({ orgId: m.orgId }, { $set: { home: m.nodeId, epoch: 3, state: 'frozen' } })
+      await NodeState.create({ _id: `move:${m.moveId}`, value: { phase: 'takingOver', at: new Date(), people: [], takeOver: m.lgrai.moves[0].takeOver } } as any)
+      forgetAllHomes()
+      // Meanwhile the copy was written to: a round that went on from where it stopped would remove it unproven.
+      await db().collection('contacts').updateOne({ orgId: m.orgId }, { $set: { companyName: 'Changed while stopped' } })
+      return homeDigests(db(), m.orgId)
+    }
+
+    it('a stop before the licence resumes at the proof, never at the removal', async () => {
+      const m = await onTheMasterAgain()
+      const before = await stoppedBeforeTheLicence(m)
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('changed in contacts', before)
+      expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'copy_changed' })
+    }, 60_000)
+
+    it('a take-over whose view lost it (a cloud of an older release) goes on as one, never as a plain move', async () => {
+      const m = await onTheMasterAgain()
+      const before = await stoppedBeforeTheLicence(m)
+      delete m.lgrai.moves[0].takeOver
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('changed in contacts', before)
     }, 60_000)
   })
 })
