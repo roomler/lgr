@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
 import { randomBytes } from 'crypto'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
@@ -8,6 +8,7 @@ import { inviteDao } from 'services/dao/invite.dao'
 import { revokeNodeForOrg } from 'services/biz/node/node.service'
 import { acceptNodeInvite } from 'services/biz/identity/member-join.service'
 import { captureRejection } from '../helpers/capture-rejection'
+import { logger } from 'services/logger'
 import { aLinkedServer, type LinkedServer } from './linked-server'
 
 /**
@@ -267,5 +268,63 @@ describe('the cloud: an acceptance waits for nothing it cannot hand to the org\'
     const res = await accept(s, made.code, await signIn(s, joe))
     expect([res.status, res.body.code]).toEqual([409, 'org_home_elsewhere'])
     await untouched(made._id, users)
+  })
+})
+
+describe('the cloud: a new person registers through a server\'s invitation', () => {
+  const newAddress = () => `nia-${randomBytes(3).toString('hex')}@mail.test`
+  const registers = (s: LinkedServer, email: string, code: string) => call(s, 'POST', '/api/auth/register', undefined, {
+    email, inviteCode: code, username: 'newcomer', password: PW, firstName: 'Nia', lastName: 'Newcomer',
+  })
+  /** With no mail key the cloud logs the link it could not mail: how a link is read without a mailbox. */
+  const mailedLinks = (warn: { mock: { calls: unknown[][] } }, to: string) => warn.mock.calls
+    .map(c => c[0] as any).filter(o => o?.to === to && o.activationUrl).map(o => String(o.activationUrl))
+
+  it('makes the person, inactive, with their own password, and nothing else, and mails a link that names the person', async () => {
+    const s = await aLinkedServer()
+    const email = newAddress()
+    const row = await proposed(s, email)
+    const users = await usersRows()
+    const warn = spyOn(logger, 'warn')
+    try {
+      const res = await registers(s, email, row.code)
+      const org: any = await Org.findById(s.orgId).lean().exec()
+      expect(res.status).toBe(200)
+      expect(res.body).toEqual({ message: expect.any(String), active: false, joinsOn: 'server', org: { id: s.orgId, name: 'Shop Co', slug: org.slug } })
+      expect(res.cookie).toBeNull()
+
+      const nia: any = await Identity.findOne({ email }).select('+password').lean().exec()
+      expect([nia.isActive, nia.passwordSetBy, await Bun.password.verify(PW, nia.password)]).toEqual([false, 'self', true])
+      // No membership, and the invitation untouched: no use claimed, no join.
+      await untouched(row._id, users)
+      expect((await Invite.findById(row._id).lean().exec() as any).status).toBe('active')
+
+      const links = mailedLinks(warn, email)
+      expect(links).toHaveLength(1)
+      expect(links[0]).toMatch(new RegExp(`/auth/activate#identityId=${nia._id}&code=[A-Za-z0-9_-]+$`))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('refuses what it refuses today and writes nothing: another address, an expired invitation, an address that has an account', async () => {
+    const s = await aLinkedServer()
+    const email = newAddress()
+    const row = await proposed(s, email)
+    const users = await usersRows()
+    const people = await Identity.countDocuments()
+
+    const other = await registers(s, newAddress(), row.code)
+    expect([other.status, other.body.message]).toEqual([400, 'This invite is for a different email address'])
+
+    const known = await proposed(s, s.stranger.email)
+    const taken = await registers(s, s.stranger.email, known.code)
+    expect([taken.status, taken.body.code]).toEqual([409, 'account_exists'])
+    await untouched(known._id, users)
+
+    await Invite.updateOne({ _id: row._id }, { $set: { expiresAt: new Date(Date.now() - 1000) } })
+    expect((await registers(s, email, row.code)).status).toBe(400)
+    await untouched(row._id, users)
+    expect(await Identity.countDocuments()).toBe(people)
   })
 })

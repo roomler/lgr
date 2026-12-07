@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia'
 import { AuthService } from '../auth/auth.service.js'
 import {
   register,
+  registerForServerInvite,
   login,
   sessionFor,
   tokenize,
@@ -100,6 +101,16 @@ export const authController = new Elysia({ prefix: '/auth' })
         // ⚠ S-06: the activation code is NOT in this response. It used to be, which let whoever
         // registered activate without the email — so the email proved nothing. It reaches the
         // person only by mail; an expired link is replaced through `/activate/resend`.
+        // B29 (journey row 4): a server's invitation of an org that lives there makes the person only.
+        const person = await registerForServerInvite(body)
+        if (person) {
+          return {
+            message: 'Registration successful. Please check your email to activate your account.',
+            active: false,
+            joinsOn: 'server' as const,
+            org: { id: String(person.org._id), name: person.org.name, slug: person.org.slug },
+          }
+        }
         const { org, user, active } = await register(body, { activeFromSetup: fromSetup })
 
         return {
