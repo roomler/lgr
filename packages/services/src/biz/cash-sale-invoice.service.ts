@@ -586,7 +586,6 @@ function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wan
     : invoiceTotalsOf(lines)
   const issueDate = input.issueDate ? new Date(input.issueDate) : new Date(isoDay(new Date()))
   const exchangeRate = num(cs.exchangeRate) || 1
-  const name = [actor.firstName, actor.lastName].filter(Boolean).join(' ').trim()
   return {
     orgId,
     type: 'invoice',
@@ -606,7 +605,8 @@ function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wan
     // Every outgoing document carries „Словом" (`useDocumentForm.buildPayload`); so does this one.
     notes: upsertAmountInWords(input.notes || '', totals.total, totals.subtotal, cs.currency || 'EUR', input.locale || 'bg'),
     printNote: input.printNote || undefined,
-    preparedBy: name || cs.preparedBy || undefined,
+    // No `preparedBy` (owner, 2026-12-07): the invoice is prepared by whoever makes it, its `createdBy`, and it prints
+    // and shows them by the name they carry then (`config/document-signers`). Text written here would freeze today's.
     placeOfTransaction: cs.placeOfTransaction || undefined,
     paymentMethod: cs.paymentMethod || undefined,
     cashSaleRef: {

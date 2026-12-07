@@ -1564,6 +1564,7 @@
     },
     "printNote": "Print note",
     "printNoteHint": "Printed under the number block — saved with the document",
+    "printBill": "Print Bill",
     "companionNote": "Companion documents note",
     "companionNoteHint": "Printed as \"Additional information\" on the declaration and the protocol",
     "saveDefaultWarehouse": "Save as my default warehouse",
@@ -1924,6 +1925,7 @@
     },
     "stockReceipt": {
       "print": "Stock receipt",
+      "printAction": "Print Stock Receipt",
       "hint": "Print the goods receipt this bill booked — one per warehouse the goods went into",
       "price": "Price to print",
       "booked": "Booked price (as on the receipt)"
@@ -2869,6 +2871,7 @@
     "dischargePrice": "Select discharge price",
     "confirm": "Confirm",
     "viewMovement": "View Movement",
+    "printMovement": "Print Stock Movement",
     "validFrom": "Valid From",
     "validTo": "Valid To",
     "itemCount": "Items",
@@ -3080,6 +3083,9 @@
       "revert_referenced": "{movementNumber} belongs to {document}: undo it there, with its document.",
       "revert_layered_costing": "„{product}“ ({sku}) is costed {method}: a reversal restores only an average cost. Nothing was booked.",
       "revert_short_stock": "„{product}“ ({sku}): {warehouse} holds {available}, and the reversal would take {needed} away. Nothing was booked.",
+      "not_a_stock_receipt": "A stock receipt prints the goods a booked movement brought into one of our warehouses: this movement brought none in.",
+      "stock_receipt_voided": "This movement was reverted, or the document that booked it was voided: its goods are no longer received, and it prints no stock receipt.",
+      "no_goods_received": "This movement received no quantity into the warehouse: there is nothing to print.",
       "no_cost_layer": "„{product}“ ({sku}) has no cost layer in {warehouse}, so it cannot be booked out at a cost. Nothing was booked.",
       "insufficient_cost_layers": "The cost layers of „{product}“ ({sku}) in {warehouse} hold {available}, and {needed} is to be booked out. Nothing was booked.",
       "transfer_without_from_warehouse": "A transfer takes goods out of a warehouse: choose „From Warehouse“ too. Goods arriving from outside are a receipt.",

@@ -159,7 +159,7 @@
     "lgr/no-as-any": 33
   },
   "packages/api/src/invoicing/controllers/invoice-export.controller.ts": {
-    "lgr/no-as-any": 51
+    "lgr/no-as-any": 47
   },
   "packages/api/src/invoicing/controllers/invoice.controller.ts": {
     "lgr/no-as-any": 34

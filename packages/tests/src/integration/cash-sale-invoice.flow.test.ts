@@ -6,6 +6,7 @@ import {
   allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact, createTestWarehouse, createTestProduct, createTestStockLevel,
 } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
+import { printableDocument } from 'api/src/invoicing/lib/invoice-pdf'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { requestHash } from 'services/biz/hot-path-key'
 import { planDeleteDocFiles } from 'services/biz/files/doc-delete.service'
@@ -137,7 +138,11 @@ describe('an invoice for a cash sale', () => {
     expect(String(inv.cashSaleRef.cashSaleId)).toBe(String(cs._id))
     expect(new Date(inv.taxEventDate).toISOString().slice(0, 10)).toBe('2026-10-20')
     expect(inv.stockSource?.marker).toBe(`cash_sale:${cs.invoiceNumber}`)
-    expect(inv.preparedBy).toBe('Мария Иванова')
+    // Owner, 2026-12-07: no name is copied onto it. It is prepared by whoever made it, and prints them by the name their
+    // account carries (`printableDocument`), never the one a session's token was issued with.
+    expect(inv.preparedBy).toBeUndefined()
+    expect(String(inv.createdBy)).toBe(String(w.user._id))
+    expect((await printableDocument(w.orgId, inv)).preparedBy).toBe('Test User')
     // Like every outgoing document, it carries the amount in words (in Bulgarian by default).
     expect(inv.notes).toMatch(/^Словом/)
 

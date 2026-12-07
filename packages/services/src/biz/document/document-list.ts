@@ -1,6 +1,7 @@
 import { partitionFilter } from 'config/access'
 import { getRepos } from '../../context.js'
 import { grantOf } from '../access/evaluate.js'
+import { billsWithStockReceipts, isSupplierBill } from '../bill-stock-receipt.service.js'
 import { invoicedCashSaleIds, invoicingByCashSale } from '../cash-sale-invoice.service.js'
 import { printsOnPayment } from '../cash-register/payment-receipt.service.js'
 import { REGISTER_TYPES } from '../cash-register/pos-union.js'
@@ -178,6 +179,8 @@ export async function listRows(orgId: string, items: any[]): Promise<any[]> {
   const invoicing = cashSaleIds.length ? await invoicingByCashSale(orgId, cashSaleIds) : new Map()
   // FR-23: what a Pay on the row prints, as the server will decide it.
   const printing = await printsOnPayment(orgId, items)
+  // Owner, 2026-12-07: a supplier bill's row offers its „Складова разписка" once the bill has booked goods, as its form does.
+  const withStockReceipt = await billsWithStockReceipts(orgId, items)
 
   // Manual batch lookups to replace .populate()
   const contactIds = new Set<string>()
@@ -227,6 +230,7 @@ export async function listRows(orgId: string, items: any[]): Promise<any[]> {
       ...(item.cashSaleRef ? { cashSaleId: String(item.cashSaleRef.cashSaleId), cashSaleNumber: item.cashSaleRef.number } : {}),
       statusHistory: synthesizeStatusHistory(item),
       printsOnPayment: printing.get(String(item.id)) ?? [],
+      ...(isSupplierBill(item) ? { hasStockReceipt: withStockReceipt.has(String(item.id)) } : {}),
     }
   })
 }

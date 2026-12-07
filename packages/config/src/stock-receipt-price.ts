@@ -45,12 +45,21 @@ export const STOCK_RECEIPT_PRICE_LEVELS: readonly StockReceiptPriceLevel[] = [
 ]
 
 /**
- * What a role must hold to print a level. Null for `booked`: it asks nothing beyond the print itself, which shows
- * what the bill and its receipts already show whoever may open them.
+ * What a stock receipt is printed from (owner, 2026-12-07): a supplier bill (`GET /invoicing/export/:id?doc=stock_receipt`),
+ * or a movement that brought goods into a warehouse and that no bill booked (`GET /warehouse/movement/:id/stock-receipt`).
+ * They differ in `booked` only: on a bill it is the bill's prices, on a movement the line's own cost.
  */
-export function capOfStockReceiptLevel(level: StockReceiptPriceLevel): CapabilityId | null {
+export type StockReceiptSource = 'bill' | 'movement'
+
+/**
+ * What a role must hold to print a level. For `booked` on a bill, null: it asks nothing beyond the print itself, which
+ * shows what the bill and its receipts already show whoever may open them. On a movement, `booked` is each line's own
+ * cost, which a role without the cost figures is never sent (FR-27.11.C.1, S-39): it asks `products.costs`.
+ */
+export function capOfStockReceiptLevel(level: StockReceiptPriceLevel, source: StockReceiptSource = 'bill'): CapabilityId | null {
   if (level.kind === 'selling') return 'products.price:selling'
-  return level.kind === 'tier' ? capOfTier(level.tier) : null
+  if (level.kind === 'tier') return capOfTier(level.tier)
+  return source === 'movement' ? 'products.costs' : null
 }
 
 /**
@@ -64,18 +73,19 @@ export function stockReceiptLevelOf(key: unknown): StockReceiptPriceLevel | null
   return STOCK_RECEIPT_PRICE_LEVELS.find((l) => l.key === name) ?? null
 }
 
-/** The levels this grant may print, in the list's order. `booked` is always one of them. */
-export function visibleStockReceiptLevels(grant: Grant | null | undefined): StockReceiptPriceLevel[] {
-  return STOCK_RECEIPT_PRICE_LEVELS.filter((l) => seesLevel(grant, capOfStockReceiptLevel(l)))
+/** The levels this grant may print, in the list's order. On a bill `booked` is always one of them. */
+export function visibleStockReceiptLevels(grant: Grant | null | undefined, source: StockReceiptSource = 'bill'): StockReceiptPriceLevel[] {
+  return STOCK_RECEIPT_PRICE_LEVELS.filter((l) => seesLevel(grant, capOfStockReceiptLevel(l, source)))
 }
 
 /**
  * The level to start from: `preferred` (the person's last choice) while it is still a level this grant sees, else
  * „Цена на едро", else the first level the grant sees. A request that names no level prints this one too, so a
- * caller that knows nothing of levels gets what the dialog would have offered first.
+ * caller that knows nothing of levels gets what the dialog would have offered first. On a movement a grant may see
+ * none at all (no price level and no costs): then `booked`, which `stockReceiptLevelFor` refuses it.
  */
-export function startingStockReceiptLevel(grant: Grant | null | undefined, preferred?: unknown): StockReceiptPriceLevel {
-  const visible = visibleStockReceiptLevels(grant)
+export function startingStockReceiptLevel(grant: Grant | null | undefined, preferred?: unknown, source: StockReceiptSource = 'bill'): StockReceiptPriceLevel {
+  const visible = visibleStockReceiptLevels(grant, source)
   const seen = (key: unknown) => {
     const level = stockReceiptLevelOf(key)
     return level && visible.find((v) => v.key === level.key)
@@ -92,12 +102,13 @@ export type StockReceiptLevelAnswer =
 /**
  * The route's answer to `?priceLevel=`. None asked: the level the dialog would open on for this grant. A name that
  * is no level is refused as unknown, never read as the default. A level the grant does not see is refused by the
- * capability it takes, whatever a dialog offered (FR-27.11: the server decides).
+ * capability it takes, whatever a dialog offered (FR-27.11: the server decides); so is the level a movement would
+ * start on for a grant that sees none.
  */
-export function stockReceiptLevelFor(grant: Grant | null | undefined, asked: unknown): StockReceiptLevelAnswer {
-  if (asked === undefined || asked === null || asked === '') return { level: startingStockReceiptLevel(grant) }
-  const level = stockReceiptLevelOf(asked)
+export function stockReceiptLevelFor(grant: Grant | null | undefined, asked: unknown, source: StockReceiptSource = 'bill'): StockReceiptLevelAnswer {
+  const none = asked === undefined || asked === null || asked === ''
+  const level = none ? startingStockReceiptLevel(grant, undefined, source) : stockReceiptLevelOf(asked)
   if (!level) return { refused: 'unknown_price_level' }
-  const capability = capOfStockReceiptLevel(level)
+  const capability = capOfStockReceiptLevel(level, source)
   return capability === null || seesLevel(grant, capability) ? { level } : { refused: 'capability_required', capability }
 }

@@ -60,6 +60,10 @@ export const STOCK_REFUSAL_CODES = [
   'revert_referenced',
   'revert_layered_costing',
   'revert_short_stock',
+  // Owner, 2026-12-07: a movement that prints no „Складова разписка" (`movementStockReceiptRefusal`).
+  'not_a_stock_receipt',
+  'stock_receipt_voided',
+  'no_goods_received',
 ] as const
 
 type Translate = (key: string, params?: Record<string, unknown>) => string

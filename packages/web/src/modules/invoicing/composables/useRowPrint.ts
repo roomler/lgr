@@ -57,5 +57,21 @@ export function useRowPrint() {
     }
   }
 
-  return { printing, printRow, printCompanion }
+  /**
+   * A bill row's „Складова разписка" (owner, 2026-12-07): the goods the bill booked, at `priceLevel`, the very file the
+   * bill's form prints (`<bill number>-stock-receipt.pdf`). True once it is downloaded; a refusal is said and false.
+   */
+  const { loading: stockReceiptPrinting, exportOne: exportStockReceipt } = useInvoicingExport(() => appStore.orgUrl())
+  async function printStockReceipt(item: { _id: string; number?: string; invoiceNumber?: string }, priceLevel: string): Promise<boolean> {
+    try {
+      const name = `${item.number || item.invoiceNumber || item._id}-stock-receipt`
+      await exportStockReceipt(item._id, name, 'pdf', 'detailed', undefined, appStore.locale, 'stock_receipt', undefined, { priceLevel })
+      return true
+    } catch (e: any) {
+      showError(e?.response?.data?.message || t('export.failed'))
+      return false
+    }
+  }
+
+  return { printing, printRow, printCompanion, stockReceiptPrinting, printStockReceipt }
 }

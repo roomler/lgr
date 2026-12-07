@@ -529,7 +529,8 @@ export async function createInvoiceFromDispatches(orgId: string, actor: Actor, i
   const totals = invoiceTotalsOf(lines)
   const issueDate = input.issueDate ? new Date(input.issueDate) : new Date(isoDay(new Date()))
   const numbers = movements.map(m => m.movementNumber).join(', ')
-  const preparedBy = [actor.firstName, actor.lastName].filter(Boolean).join(' ').trim()
+  // No `preparedBy` (owner, 2026-12-07): the invoice is prepared by its `createdBy`, the actor, and prints and shows
+  // them by the name they carry then (`config/document-signers`). Text written here would freeze today's.
 
   let invoice: any = null
   for (let attempt = 0; attempt < 3 && !invoice; attempt++) {
@@ -550,7 +551,6 @@ export async function createInvoiceFromDispatches(orgId: string, actor: Actor, i
         currency: defaults.currency,
         exchangeRate: 1,
         ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
-        ...(preparedBy ? { preparedBy } : {}),
         // Every outgoing document carries „Словом" (`useDocumentForm.buildPayload`); so does this one.
         notes: upsertAmountInWords(input.notes || '', totals.total, totals.subtotal, defaults.currency, input.locale || 'bg'),
         lines,

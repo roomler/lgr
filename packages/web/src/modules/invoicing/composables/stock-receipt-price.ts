@@ -1,6 +1,6 @@
 import type { Grant } from 'config/access'
 import { tierLabel } from 'config/price-tiers'
-import { startingStockReceiptLevel, visibleStockReceiptLevels, type StockReceiptPriceLevel } from 'config/stock-receipt-price'
+import { startingStockReceiptLevel, visibleStockReceiptLevels, type StockReceiptPriceLevel, type StockReceiptSource } from 'config/stock-receipt-price'
 import { rememberedSetting } from 'ui-shared/composables/useUserDefaults'
 
 /**
@@ -26,17 +26,20 @@ export function stockReceiptLevelLabel(level: StockReceiptPriceLevel, t: (key: s
   return tierLabel(level.tier, locale)
 }
 
-/** The dialog's list: the levels this role sees, in order, each under its name in the app's language. */
-export function priceLevelItems(grant: Grant, t: (key: string) => string, locale?: string): PriceLevelItem[] {
-  return visibleStockReceiptLevels(grant).map((level) => ({ value: level.key, title: stockReceiptLevelLabel(level, t, locale) }))
+/**
+ * The dialog's list: the levels this role sees, in order, each under its name in the app's language. A movement's own
+ * receipt (`source: 'movement'`) shows its booked cost only to a role that sees costs (S-39).
+ */
+export function priceLevelItems(grant: Grant, t: (key: string) => string, locale?: string, source: StockReceiptSource = 'bill'): PriceLevelItem[] {
+  return visibleStockReceiptLevels(grant, source).map((level) => ({ value: level.key, title: stockReceiptLevelLabel(level, t, locale) }))
 }
 
 /**
  * The level the dialog opens on: the person's last choice, on any bill, while it is still a level their role sees;
  * until they have chosen, or once it is gone, „Цена на едро" (or the first level the role sees).
  */
-export function startingPriceLevel(grant: Grant): string {
-  return startingStockReceiptLevel(grant, store.read()).key
+export function startingPriceLevel(grant: Grant, source: StockReceiptSource = 'bill'): string {
+  return startingStockReceiptLevel(grant, store.read(), source).key
 }
 
 export function rememberPriceLevel(key: string): void {

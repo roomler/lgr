@@ -42,12 +42,18 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { accessGrant } from 'ui-shared/access/useAccess'
+import type { StockReceiptSource } from 'config/stock-receipt-price'
 import { priceLevelItems, rememberPriceLevel, startingPriceLevel, type PriceLevelItem } from '../composables/stock-receipt-price'
 
 const props = defineProps<{
   modelValue: boolean
   /** The print is being rendered: the button spins, and a second press does nothing. */
   loading?: boolean
+  /**
+   * What prints: a bill's receipt (the default), or a movement's, whose booked cost is offered only to a role that sees
+   * costs (`config/stock-receipt-price`). A movement a bill booked prints the bill's: the movement list's choice.
+   */
+  source?: StockReceiptSource
 }>()
 
 const emit = defineEmits<{
@@ -72,8 +78,10 @@ const printButton = ref<{ $el?: HTMLElement } | null>(null)
 watch(open, (isOpen) => {
   if (!isOpen) return
   const grant = accessGrant()
-  items.value = priceLevelItems(grant, (key) => t(key), locale.value)
-  level.value = startingPriceLevel(grant)
+  items.value = priceLevelItems(grant, (key) => t(key), locale.value, props.source)
+  // A role that sees no level of this print opens on none: „Печат" stays disabled rather than asking for a refusal.
+  const start = startingPriceLevel(grant, props.source)
+  level.value = items.value.some((item) => item.value === start) ? start : ''
 }, { immediate: true })
 
 /** The level it opens on is the one most often wanted: Enter prints it. */

@@ -348,7 +348,7 @@
         <BankInfoRow :org="appStore.currentOrg" />
         <SignatureFooter
           v-if="config.showSignatureFooter"
-          :prepared-by="form.preparedBy || userFullName"
+          :prepared-by="shownPreparedBy"
           :place="form.placeOfTransaction"
           :org-place="config.direction === 'incoming' ? undefined : appStore.currentOrg?.placeOfIssue"
         />
@@ -513,6 +513,7 @@
 <script setup lang="ts">
 import { formatDate } from 'ui-shared/format'
 import { computed, ref, watch } from 'vue'
+import { documentSigners } from 'config/document-signers'
 import { useI18n } from 'vue-i18n'
 import { emailDocument } from '../../api/document-email'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -571,8 +572,15 @@ const HEADER_NOTE_MAX = 300
 /** Matches `companionNote`'s maxlength on the Invoice model. */
 const COMPANION_NOTE_MAX = 300
 
-/** Съставил fallback for the signature footer — the logged-in user's full name. */
-const userFullName = computed(() => doc.appStore.fullName || '')
+/**
+ * Съставил in the signature footer, as the printed form says it (`config/document-signers`, owner 2026-12-07): the
+ * document's creator by the name they carry now (`createdByName`), or the name an import carried in. A document not
+ * saved yet is being made by whoever fills it in.
+ */
+const shownPreparedBy = computed(() => documentSigners(
+  { direction: props.config.direction, preparedBy: doc.form.preparedBy },
+  doc.isEdit.value ? doc.invoiceData.value?.createdByName : doc.appStore.fullName,
+).preparedBy)
 
 /**
  * Companion documents offered in the Print dialog. Outgoing documents only — on an incoming

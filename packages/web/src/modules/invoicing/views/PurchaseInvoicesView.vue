@@ -136,6 +136,8 @@
     />
 
     <RecordPaymentDialog v-model="paymentDialog" :document="paymentDoc" @recorded="refresh" />
+    <!-- Owner, 2026-12-07: a row's „Складова разписка" asks which price to print, as the bill's form does. -->
+    <StockReceiptPrintDialog v-model="stockReceiptOpen" :loading="stockReceiptPrinting" @confirm="onStockReceiptConfirm" />
 
     <!-- FR-22.31c: receiving a bill for goods a receipt may already have booked. -->
     <ReceiptOverlapDialog
@@ -209,12 +211,13 @@ import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
 import RecordPaymentDialog from '../components/RecordPaymentDialog.vue'
 import ReceiptOverlapDialog from '../components/ReceiptOverlapDialog.vue'
+import StockReceiptPrintDialog from '../components/StockReceiptPrintDialog.vue'
 import { receiptOverlapOf, type ReceiptOverlap } from '../composables/receipt-overlap'
 import { useRowPrint } from '../composables/useRowPrint'
 import { useDocEmailAccess } from '../composables/doc-email-access'
 import * as can from '../composables/document-row-actions'
 import DocEmailBar from '../components/DocEmailBar.vue'
-interface Invoice { _id: string; number: string; type: string; supplierInvoiceNumber?: string; contactName: string; contactId?: string; issueDate: string; dueDate: string; status: string; total: number; amountPaid?: number; paymentMethod?: string; currency: string; exchangeRate?: number; notes?: string; lines?: any[] }
+interface Invoice { _id: string; number: string; type: string; supplierInvoiceNumber?: string; contactName: string; contactId?: string; issueDate: string; dueDate: string; status: string; total: number; amountPaid?: number; paymentMethod?: string; currency: string; exchangeRate?: number; notes?: string; lines?: any[]; hasStockReceipt?: boolean }
 
 const { t } = useI18n()
 const router = useRouter()
@@ -223,7 +226,19 @@ const { showSuccess, showError } = useSnackbar()
 const { formatCurrency } = useCurrency()
 const baseCurrency = computed(() => appStore.currentOrg?.baseCurrency || 'EUR')
 const localeCode = computed(() => intlLocale(appStore.locale))
-const { printRow } = useRowPrint()
+const { printRow, stockReceiptPrinting, printStockReceipt } = useRowPrint()
+
+/** The row whose „Складова разписка" the dialog prints: the action opens it, its „Печат" prints at the level chosen. */
+const stockReceiptOpen = ref(false)
+const stockReceiptRow = ref<Invoice | null>(null)
+function openStockReceipt(item: Invoice) {
+  stockReceiptRow.value = item
+  stockReceiptOpen.value = true
+}
+/** The dialog closes once the file is there; a refusal leaves it open, with what the server said. */
+async function onStockReceiptConfirm(priceLevel: string) {
+  if (stockReceiptRow.value && await printStockReceipt(stockReceiptRow.value, priceLevel)) stockReceiptOpen.value = false
+}
 
 // The ticked rows by e-mail (their ids, so a tick holds across pages and filters), for a role that works on bills.
 const ticked = ref<string[]>([])
@@ -528,7 +543,12 @@ function rowActions(item: Invoice): RowAction[] {
   return [
     { key: 'open', label: t('common.open'), icon: 'mdi-open-in-app', to: { name: 'invoicing.purchases.edit', params: { id: item._id } } },
     { key: 'receive', label: t('invoicing.receive'), icon: 'mdi-package-down', show: can.canIssue(row), handler: () => receiveInvoice(item) },
-    { key: 'print', label: t('common.print'), icon: 'mdi-printer', handler: () => printRow(item) },
+    { key: 'print', label: t('invoicing.printBill'), icon: 'mdi-printer', handler: () => printRow(item) },
+    // Owner, 2026-12-07: the goods the bill booked, as the bill's form prints them; offered once it booked some.
+    {
+      key: 'stock-receipt', label: t('invoicing.stockReceipt.printAction'), icon: 'mdi-clipboard-text-outline',
+      show: !!item.hasStockReceipt, handler: () => openStockReceipt(item),
+    },
     { key: 'payment', label: t('invoicing.recordPayment'), icon: 'mdi-cash', show: can.canRecordPayment(row), handler: () => openPaymentDialog(item) },
     { key: 'credit-note', label: t('invoicing.docType.credit_note'), icon: 'mdi-file-undo', show: can.canCorrect(row), to: note('credit_note') },
     { key: 'debit-note', label: t('invoicing.docType.debit_note'), icon: 'mdi-file-plus-outline', show: can.canCorrect(row), to: note('debit_note') },

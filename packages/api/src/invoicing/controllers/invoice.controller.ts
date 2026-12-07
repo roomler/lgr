@@ -41,6 +41,7 @@ import { applyLinkedBillPrices, isReceiptLinked, linkedReceiptsOf, receiptsOverl
 import { isDispatchLinked, linkedDispatchesOf, releaseDispatchLinks } from 'services/biz/dispatch-invoice.service'
 import { PAYMENT_STORNO } from 'services/biz/cash-register/pos-union'
 import { billStockReceipts, isSupplierBill } from 'services/biz/bill-stock-receipt.service'
+import { personNameOf } from 'services/biz/creator-name'
 import { answered, type Status } from 'services/biz/document/refused'
 import { ISSUE_IN_PROGRESS, draftTaken, rawOf, whoHolds } from 'services/biz/document/document-claims'
 import {
@@ -465,11 +466,15 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     }
     // FR-30.10: each line names its article, so the form reads no article per line to show it (30 reads for 30 lines).
     const lines = await withLineArticles(orgId, invoice.lines)
+    // Owner, 2026-12-07: who made it, by the name they carry now — what its signature footer and its print name
+    // (`config/document-signers`). Absent when the creator names nobody of the org any more.
+    const createdByName = await personNameOf(orgId, invoice.createdBy)
 
     return {
       invoice: {
         ...invoice,
         ...(lines ? { lines } : {}),
+        ...(createdByName ? { createdByName } : {}),
         // FR-22.31: a bill made from goods receipts links them, and its form compares its prices
         // with what they were received at.
         ...(isReceiptLinked(invoice) ? { receipts: await linkedReceiptsOf(orgId, invoice) } : {}),
