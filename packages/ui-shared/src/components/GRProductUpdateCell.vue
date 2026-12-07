@@ -73,8 +73,8 @@ import { useProductTypes } from '../composables/useProductTypes'
 import { PRICE_DECIMALS } from '../composables/price-precision'
 import DecimalField from './DecimalField.vue'
 
-// Presentational cell for one goods-receipt product-update column.
-// Markup mirrors the inline cells in the inventory module's MovementFormView.
+// Presentational cell for one goods-receipt product-update column: a supplier bill's product columns and a goods
+// receipt's (the inventory module's MovementFormView) both draw it, so the two show and stage a price alike.
 
 const { productTypeItems } = useProductTypes()
 

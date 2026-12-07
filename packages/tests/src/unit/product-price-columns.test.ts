@@ -147,19 +147,20 @@ describe('tierPrice — a tier is found by its name', () => {
   })
 })
 
-describe('formatUnitPrice — four decimals, never rounded away', () => {
+describe('formatUnitPrice — four decimals, always', () => {
   const plain = (s: string) => s.replace(/\s/g, ' ')
 
   // Owner, 2026-11-12: a decimal is shown with a point in every interface language (`number-display.ts`).
-  it('keeps a fraction of a cent, and pads a round price to two', () => {
+  // Owner, 2026-12-07: a price shows four decimals on every screen, a round one too.
+  it('keeps a fraction of a cent, and pads a round price to four', () => {
     expect(plain(formatUnitPrice(0.0472, 'EUR', 'bg-BG'))).toBe('0.0472 €')
-    expect(plain(formatUnitPrice(12.5, 'EUR', 'bg-BG'))).toBe('12.50 €')
-    expect(formatUnitPrice(185, 'EUR', 'en-US')).toBe('€185.00')
+    expect(plain(formatUnitPrice(12.5, 'EUR', 'bg-BG'))).toBe('12.5000 €')
+    expect(formatUnitPrice(185, 'EUR', 'en-US')).toBe('€185.0000')
     expect(plain(formatUnitPrice(1.23456, 'EUR', 'bg-BG'))).toBe('1.2346 €')
   })
 
   it('a missing price is zero, and a malformed currency still prints the figure', () => {
-    expect(formatUnitPrice(undefined as any, 'EUR', 'en-US')).toBe('€0.00')
-    expect(formatUnitPrice(1.5, 'EURO', 'en-US')).toBe('1.50 EURO')
+    expect(formatUnitPrice(undefined as any, 'EUR', 'en-US')).toBe('€0.0000')
+    expect(formatUnitPrice(1.5, 'EURO', 'en-US')).toBe('1.5000 EURO')
   })
 })

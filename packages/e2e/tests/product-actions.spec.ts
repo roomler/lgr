@@ -47,9 +47,9 @@ async function productRow(page: Page, sku: string, status?: 'inactive' | 'all'):
   return row
 }
 
-/** A unit cost as the receipt's field shows it (FR-31.16, `DecimalField`): at least two decimals, more only when it has them. */
+/** A unit cost as the receipt's field shows it (FR-31.16, `DecimalField`): a price, so four decimals (owner, 2026-12-07). */
 function costShown(n: number): string {
-  return (String(n).split('.')[1] ?? '').length >= 2 ? String(n) : n.toFixed(2)
+  return n.toFixed(4)
 }
 
 /** The goods receipt, its first line the article at its purchase price, the cursor in the quantity. */

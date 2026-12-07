@@ -81,8 +81,8 @@ test('shows the trade-discount price, Цена на едро and Цена 1, 2, 
   }
   await closeColumnPicker(dialog)
   await expect.poll(async () => headerTitles(table)).toContain('Цена 3')
-  // The purchase price keeps its decimals too. It is its own figure, not the slot beside it.
-  await expect.poll(() => columnValues(table, 'Purchase Price')).toEqual(Array(4).fill('€0.05'))
+  // The purchase price is printed to four decimals too. It is its own figure, not the slot beside it.
+  await expect.poll(() => columnValues(table, 'Purchase Price')).toEqual(Array(4).fill('€0.0500'))
 
   // The choice is the user's, and it stays.
   await page.reload()
@@ -94,7 +94,8 @@ test('prints each tier\'s price to four decimals, a dash where the article has n
   await loginForApp(page)
   const table = await openList(page, '&sortBy=sku&sortOrder=asc')
   expect(await skus(table)).toEqual(['a', 'b', 'c', 'd'])
-  expect(await columnValues(table, 'Цена 1')).toEqual(['€2.50', '€0.0472', '—', '€1.00'])
+  // Four decimals on a round price too (owner, 2026-12-07): a column reads as one.
+  expect(await columnValues(table, 'Цена 1')).toEqual(['€2.5000', '€0.0472', '—', '€1.0000'])
   expect(await columnValues(table, 'Цена на едро')).toEqual(Array(4).fill('€0.0583'))
   expect(await columnValues(table, 'Цена 2')).toEqual(Array(4).fill('—'))
   // The column under the label reads the slot stored as „Доставна цена", not the purchase price (0.05).

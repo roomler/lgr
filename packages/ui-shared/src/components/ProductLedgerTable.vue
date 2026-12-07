@@ -44,7 +44,7 @@
           {{ item.quantityChange > 0 ? '+' : '' }}{{ item.quantityChange }}
         </span>
       </template>
-      <template #item.unitCost="{ item }">{{ fmtCurrency(item.unitCost) }}</template>
+      <template #item.unitCost="{ item }">{{ fmtPrice(item.unitCost) }}</template>
       <template #item.lineTotalCost="{ item }">{{ fmtCurrency(item.lineTotalCost) }}</template>
       <template #item.startQty="{ item }">
         <span class="text-medium-emphasis">{{ item.startQty }}</span>
@@ -86,7 +86,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate } from '../format/format'
+import { formatDate, formatPrice } from '../format/format'
 import { ref, computed, watch, onMounted } from 'vue'
 import { useAccess } from '../access/useAccess'
 import { useI18n } from 'vue-i18n'
@@ -136,6 +136,10 @@ const headers = computed(() => [
 
 function fmtCurrency(amount: number) {
   return formatCurrency(amount, props.baseCurrency || 'EUR', props.localeCode)
+}
+/** The unit cost is a price: four decimals (owner, 2026-12-07). The line's total stays an amount. */
+function fmtPrice(amount: number) {
+  return formatPrice(amount, props.baseCurrency || 'EUR', { lang: props.localeCode })
 }
 
 /** Ledger rows link back to the document that produced them. */

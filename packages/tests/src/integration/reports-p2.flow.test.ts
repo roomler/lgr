@@ -891,3 +891,59 @@ describe('P2 catalog completeness (issue #14)', () => {
     expect(threw).toBe(true)
   })
 })
+
+// ── Unit prices (owner, 2026-12-07) ─────────────────────────────────────────
+
+describe('a price per unit is a price column, an amount stays money', () => {
+  // On screen, in the sheet and in the PDF a `price` column prints four decimals and a `money` one two. A report that
+  // typed its unit price as money printed 12.50 where the article's form says 12.5000.
+  const CASES: Array<[string, (ids: { productId: string; contactId: string }) => Record<string, any>, string[], string[]]> = [
+    ['inventory-valuation', () => ({}), ['avgCost'], ['totalValue']],
+    ['stock-levels', () => ({}), ['avgCost'], ['totalValue']],
+    ['stock-movements', () => ({ period: period(lastWeek, today) }), ['unitCost'], ['totalCost']],
+    ['product-ledger', ({ productId }) => ({ productId, period: period(lastWeek, today) }), ['unitCost'], ['lineTotalCost']],
+    ['contact-ledger', ({ contactId }) => ({ contactId, period: period(lastWeek, today) }), ['unitPrice'], ['lineTotal']],
+    ['order-sheet', () => ({ period: period(lastWeek, today) }), ['unitPrice'], ['value']],
+    ['warehouse-operations', () => ({ operation: 'sales', period: period(lastWeek, today) }), ['avgPrice'], ['value', 'cost', 'profit']],
+    ['warehouse-operations', () => ({ operation: 'sales', groupBy: 'document', period: period(lastWeek, today) }), ['price'], ['value']],
+  ]
+
+  for (const [id, paramsOf, prices, amounts] of CASES) {
+    it(`${id}${prices.length ? `: ${prices.join(', ')}` : ''}`, async () => {
+      const org = await createTestOrg()
+      const orgId = org._id as Types.ObjectId
+      const product = await createTestProduct(orgId, { name: 'Bolt' })
+      const contact = await createTestContact(orgId, { companyName: 'Buyer Ltd' })
+      const entry = reportById(id)!
+      const params = validateParams(entry, paramsOf({ productId: String(product._id), contactId: String(contact._id) }))
+      const res = await entry.handler!({ orgId: String(orgId), params, output: 'table' })
+      const typeOf = (key: string) => res.columns.find(c => c.key === key)?.type
+      for (const key of prices) expect(typeOf(key), `${id}: ${key}`).toBe('price')
+      for (const key of amounts) expect(typeOf(key), `${id}: ${key}`).toBe('money')
+    })
+  }
+
+  it('the sheet writes a price as a number to four decimals, an amount to two', async () => {
+    const { generateReportExcel } = await import('reporting/excel/report.excel')
+    const buffer = await generateReportExcel({
+      title: 'Stock levels',
+      orgName: 'Acme Corp',
+      columns: [
+        { key: 'name', header: 'Article' },
+        { key: 'avgCost', header: 'Average cost', type: 'price' },
+        { key: 'value', header: 'Value', type: 'money' },
+      ],
+      rows: [{ name: 'Bolt', avgCost: 0.0472, value: 4.72 }],
+    })
+    const { default: ExcelJS } = await import('exceljs')
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(buffer as any)
+    let row: any
+    wb.worksheets[0].eachRow(r => { if (r.getCell(1).value === 'Bolt') row = r })
+    expect(row, 'the data row').toBeTruthy()
+    // A number, so the sheet still sorts and sums it; only the format says four.
+    expect(row.getCell(2).value).toBe(0.0472)
+    expect(row.getCell(2).numFmt).toBe('#,##0.0000')
+    expect(row.getCell(3).numFmt).toBe('#,##0.00')
+  })
+})

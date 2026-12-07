@@ -77,7 +77,7 @@
           <DecimalField
             v-model="form.unitCost"
             :decimals="UNIT_DECIMALS"
-            :min-decimals="2"
+            :min-decimals="PRICE_DECIMALS"
             :label="$t('accounting.groupCosts.unitCost')"
             suffix="EUR"
             density="compact"
@@ -141,6 +141,7 @@ import { askConfirm } from 'ui-shared/composables/confirm'
 import { formatDate, formatDateTime, formatNumber } from 'ui-shared/format'
 import DateField from 'ui-shared/components/DateField.vue'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { PRICE_DECIMALS } from 'ui-shared/composables/price-precision'
 import { groupLabel, type GoodsGroup } from './product-groups-page'
 import {
   REASON_MAX, UNIT_DECIMALS, booksPlaceOf, changeOf, createBody, formProblems, lastChangeOf, sortOverrides, updateBody, writeErrorKey,
@@ -179,7 +180,8 @@ const headers = computed(() => [
   { title: '', key: 'actions', sortable: false, align: 'end' as const },
 ])
 
-const unitText = (n: number | undefined) => (n === undefined ? '' : `${formatNumber(n, { minDecimals: 2, maxDecimals: UNIT_DECIMALS })} EUR`)
+/** A unit cost: a price, so never fewer than four decimals (owner, 2026-12-07), and the six it keeps when it has them. */
+const unitText = (n: number | undefined) => (n === undefined ? '' : `${formatNumber(n, { minDecimals: PRICE_DECIMALS, maxDecimals: UNIT_DECIMALS })} EUR`)
 const groupItems = computed(() => groups.value.filter(g => g.active || g.id === form.analyticId).map(g => ({ title: groupLabel(g.path), value: g.id })))
 
 function refusal(e: any) {

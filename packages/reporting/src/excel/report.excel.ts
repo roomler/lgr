@@ -53,6 +53,8 @@ function widthFor(col: ReportSheetColumn): number {
   if (col.width) return col.width
   switch (col.type) {
     case 'money': return 16
+    // A unit price, to four decimals (`NUM_FMT.price`): „1 234,5678" fits where an amount does.
+    case 'price': return 16
     case 'quantity': return 12
     case 'int': return 10
     case 'percent': return 10

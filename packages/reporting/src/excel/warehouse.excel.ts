@@ -1,5 +1,9 @@
 import type { IProduct, IStockLevel, IWarehouse } from 'db/models'
+import { PRICE_DECIMALS, formatFixed } from 'config/price-precision'
 import { createWorkbook, finalizeWorkbook, styleHeaderRow, formatCurrency } from './base.excel.js'
+
+/** A unit price or cost: four decimals, as every screen shows one (owner, 2026-12-07). A value stays `formatCurrency`. */
+const formatPrice = (value: number) => formatFixed(value, PRICE_DECIMALS)
 
 export async function generateProductCatalogXLSX(products: IProduct[]): Promise<Buffer> {
   const { workbook, tmpFile } = await createWorkbook()
@@ -33,8 +37,8 @@ export async function generateProductCatalogXLSX(products: IProduct[]): Promise<
       category: product.category,
       type: product.type,
       unit: product.unit,
-      purchasePrice: formatCurrency(product.purchasePrice),
-      sellingPrice: formatCurrency(product.sellingPrice),
+      purchasePrice: formatPrice(product.purchasePrice),
+      sellingPrice: formatPrice(product.sellingPrice),
       currency: product.currency,
       taxRate: product.taxRate,
       trackInventory: product.trackInventory ? 'Yes' : 'No',
@@ -81,7 +85,7 @@ export async function generateStockLevelsXLSX(
       quantity: level.quantity,
       reserved: level.reservedQuantity,
       available: level.availableQuantity,
-      avgCost: formatCurrency(level.avgCost),
+      avgCost: formatPrice(level.avgCost),
       lastCountDate: level.lastCountDate ? level.lastCountDate.toISOString().split('T')[0] : '',
     }).commit()
   }
@@ -136,9 +140,9 @@ export async function generateStockValuationXLSX(
       sku: product?.sku || productId,
       productName: product?.name || '',
       quantity: agg.quantity,
-      avgCost: formatCurrency(avgCost),
+      avgCost: formatPrice(avgCost),
       totalValue: formatCurrency(agg.totalValue),
-      sellingPrice: product ? formatCurrency(product.sellingPrice) : '',
+      sellingPrice: product ? formatPrice(product.sellingPrice) : '',
       potentialRevenue: formatCurrency(potentialRevenue),
     }).commit()
   }

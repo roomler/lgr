@@ -145,17 +145,19 @@
                         @update:search="supplierSearch.onSearch"
                       />
                     </td>
+                    <!-- A price: four decimals at rest, as every price is shown (owner, 2026-12-07). An emptied one is no
+                         price, as before: the order line is made without one. -->
                     <td class="order-price-col">
-                      <v-text-field
-                        v-model="row.price"
-                        type="number"
-                        min="0"
-                        step="any"
+                      <DecimalField
+                        :model-value="row.price"
+                        :decimals="PRICE_DECIMALS"
                         density="compact"
                         variant="outlined"
                         hide-details
                         :aria-label="$t('productOrders.dialog.price')"
                         data-testid="order-price"
+                        @update:model-value="(value: number) => { row.price = String(value) }"
+                        @cleared="row.price = ''"
                       />
                     </td>
                     <td class="order-warehouse-col">
@@ -244,6 +246,8 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from '../../composables/useHttpClient'
 import { contactTitle, useContactSearch } from '../../composables/useContactSearch'
+import { PRICE_DECIMALS } from '../../composables/price-precision'
+import DecimalField from '../DecimalField.vue'
 
 /**
  * FR-28.19 — the two order dialogs of the Products list, one component: "Create supplier order" and "Create customer
@@ -471,6 +475,7 @@ watch(() => props.modelValue, (isOpen) => { if (isOpen) void open() }, { immedia
 .order-rows-wrap { overflow-x: auto; }
 .order-qty-col { width: 110px; min-width: 96px; }
 .order-supplier-col { min-width: 240px; }
-.order-price-col { width: 120px; min-width: 100px; }
+/* A price of four digits and four decimals (9999.9999) fits the outlined field, never cut. */
+.order-price-col { width: 144px; min-width: 140px; }
 .order-warehouse-col { min-width: 150px; }
 </style>

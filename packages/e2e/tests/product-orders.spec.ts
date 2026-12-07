@@ -158,7 +158,8 @@ test('below minimum, select all that match, create a supplier order, set the sup
 
   // The first four were bought from A (its price is the default); the other eight need a supplier, and Create says so.
   await expect(rows.nth(0).getByTestId('order-supplier')).toContainText(`E2E PO Supplier A ${stamp}`)
-  await expect(rows.nth(0).getByTestId('order-price').locator('input')).toHaveValue('3.25')
+  // A price, at four decimals (owner, 2026-12-07).
+  await expect(rows.nth(0).getByTestId('order-price').locator('input')).toHaveValue('3.2500')
   // Below the maximum of 40 with 5 on hand: 35; never stocked: 40.
   await expect(rows.nth(0).getByTestId('order-qty').locator('input')).toHaveValue('35')
   await expect(rows.nth(11).getByTestId('order-qty').locator('input')).toHaveValue('40')

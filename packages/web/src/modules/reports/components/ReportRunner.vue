@@ -280,7 +280,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate, formatMoney, formatNumber } from 'ui-shared/format'
+import { formatDate, formatMoney, formatNumber, formatPrice } from 'ui-shared/format'
 import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
@@ -489,6 +489,9 @@ function formatCell(value: any, type: ColumnType | undefined): string {
   switch (type) {
     case 'money':
       return formatNumber(Number(value) || 0, { lang, decimals: 2 })
+    // A unit price or cost: four decimals (owner, 2026-12-07).
+    case 'price':
+      return formatPrice(Number(value) || 0, null, { lang })
     case 'quantity':
       return formatNumber(Number(value) || 0, { lang, maxDecimals: 3 })
     case 'percent':
