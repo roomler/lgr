@@ -86,9 +86,10 @@ Agents can be added. A node cannot.
 | Only the person | the lab's name under a zone he has, with a token of the lab's own, the choice of the PDF tools a Windows server ships and their licence, and the first shop's dates. He decided on 2026-12-06 what the plan had asked: the two-shops lanes run on the shop host with no window on the storage host, yes to the anchor, and the macOS server is built here. On 2026-12-07 he chose a zone he has over a bought domain, and the installer certificate of the macOS package is in place |
 | The first shop | a rehearsal, a date that the shop sets, and a week of trading before the last box is ticked |
 
-So the shop host's queue and what only the person provides decide the date, and the plan is laid out to
-keep both from waiting on anything else: all code and all harness work that needs no node is in the
-first two waves, and each thing only the person provides is asked for now, long before its block is reached.
+So the shop host's queue and what only the person provides decide the date, and the plan is laid
+out to keep both from waiting on anything else: all code and all harness work that needs no node is
+in the first two waves, and each thing only the person provides is asked for now, long before its
+block is reached.
 
 ## How a block runs
 
