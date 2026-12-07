@@ -63,6 +63,8 @@ const inviteSchema = new Schema<IInvite>(
 )
 
 inviteSchema.index({ orgId: 1, status: 1 })
+/** B29: one invitation per proposal, forever. Rows made on global have no `proposalId` and are not indexed. */
+inviteSchema.index({ proposalId: 1 }, { unique: true, partialFilterExpression: { proposalId: { $exists: true } } })
 
 replicate(inviteSchema, { class: 'G' })
 

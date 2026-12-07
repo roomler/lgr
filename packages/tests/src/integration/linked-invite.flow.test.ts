@@ -205,3 +205,60 @@ describe('the cloud: a proposal it records', () => {
     expect(await invitesOf(s.orgId)).toHaveLength(3)
   })
 })
+
+/** A second org on the same server, homed there, with Ana a member of it on the cloud. */
+async function aSecondOrgOn(s: Server) {
+  const org = await createTestOrg({ name: 'Second Co' } as any)
+  await createTestUser(org._id, { role: 'admin', identityId: s.ana._id, email: s.ana.email } as any)
+  await ServerNode.updateOne({ _id: s.nodeId }, { $addToSet: { orgIds: org._id } })
+  await OrgHome.collection.insertOne({ orgId: org._id, home: s.nodeId, epoch: 1, state: 'active', since: new Date() } as any)
+  forgetAllHomes()
+  return String(org._id)
+}
+
+describe('the cloud: the same proposal again', () => {
+  it('answers what it answered first, with no second row and no second mail', async () => {
+    const s = await aLinkedServer()
+    const sent = fakeSendGrid()
+    const body = proposal(s)
+    const first = await propose(s, body)
+    expect(first.status).toBe(200)
+    const again = await propose(s, { ...body, targetEmail: body.targetEmail.toUpperCase(), roleLabel: 'Other Label' })
+    expect(again).toEqual(first)
+    expect(await invitesOf(s.orgId)).toHaveLength(1)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('two at once: one row and one mail, and the loser answers with the same invitation', async () => {
+    const s = await aLinkedServer()
+    const sent = fakeSendGrid()
+    const body = proposal(s)
+    const [a, b] = await Promise.all([propose(s, body), propose(s, body)])
+    expect([a.status, b.status]).toEqual([200, 200])
+    for (const k of ['state', 'inviteId', 'expiresAt', 'link']) expect(b.body[k]).toEqual(a.body[k])
+    expect(await invitesOf(s.orgId)).toHaveLength(1)
+    expect(sent).toHaveLength(1)
+    // What lets only one in, however the two interleave.
+    const indexes = await Invite.collection.indexes()
+    expect(indexes.some((i: any) => i.unique && Object.keys(i.key).join() === 'proposalId')).toBe(true)
+  })
+
+  it('another address, organisation or server under the same id is a conflict, and the row stays as it was', async () => {
+    const s = await aLinkedServer()
+    const body = proposal(s)
+    expect((await propose(s, body)).status).toBe(200)
+    const secondOrg = await aSecondOrgOn(s)
+    const other = await aLinkedServer()
+    for (const [server, extra] of [
+      [s, { targetEmail: 'someone-else@mail.test' }],
+      [s, { orgId: secondOrg }],
+      [other, { orgId: other.orgId, inviterIid: String(other.ana._id) }],
+    ] as Array<[Server, Record<string, unknown>]>) {
+      const r = await propose(server, { ...body, ...extra })
+      expect([r.status, r.body?.code]).toEqual([409, 'proposal_conflict'])
+    }
+    const rows = await Invite.find({ proposalId: body.proposalId }).lean().exec() as any[]
+    expect(rows).toHaveLength(1)
+    expect([String(rows[0].orgId), rows[0].nodeId, rows[0].targetEmail]).toEqual([s.orgId, s.nodeId, body.targetEmail])
+  })
+})
