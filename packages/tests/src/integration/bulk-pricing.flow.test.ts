@@ -57,6 +57,30 @@ describe('Bulk Price Adjustment', () => {
     expect(updated!.customPrices[0].price).toBe(77)
   })
 
+  it('keeps a price to four decimals, as every price is (a per-piece price is not rounded to cents)', async () => {
+    const org = await createTestOrg()
+    const contact = await createTestContact(org._id)
+    await createTestProduct(org._id, {
+      sku: 'SCREW-1',
+      sellingPrice: 0.0472,
+      tags: ['screws'],
+      tagPrices: [{ name: 'Loyal', tag: 'loyal', price: 0.1234 }],
+      customPrices: [{ name: 'VIP', contactId: contact._id, price: 0.0815 }],
+    })
+
+    await bulkAdjustPrices(String(org._id), { productTagFilters: ['screws'], sellingPricePercent: 10, adjustCustomPrices: true })
+    let updated = await Product.findOne({ sku: 'SCREW-1' }).lean()
+    // Two decimals would have stored 0.05, 0.14 and 0.09.
+    expect(updated!.sellingPrice).toBe(0.0519) // 0.05192
+    expect(updated!.tagPrices[0].price).toBe(0.1357) // 0.13574
+    expect(updated!.customPrices[0].price).toBe(0.0897) // 0.08965 → 0.0897 (half away from zero, `roundPrice`)
+
+    // Mode 2, by the price's tag.
+    await bulkAdjustPrices(String(org._id), { customPriceTagFilters: ['loyal'], customPricePercent: -5 })
+    updated = await Product.findOne({ sku: 'SCREW-1' }).lean()
+    expect(updated!.tagPrices[0].price).toBe(0.1289) // 0.128915
+  })
+
   it('should adjust only matching custom price tags in mode 2', async () => {
     const org = await createTestOrg()
     await createTestProduct(org._id, {

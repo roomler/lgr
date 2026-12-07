@@ -1,3 +1,4 @@
+import { roundPrice } from 'config/price-precision'
 import { getRepos } from '../context.js'
 
 export interface BulkAdjustOptions {
@@ -54,7 +55,7 @@ export async function bulkAdjustPrices(
       const changes: { field: string; oldValue: any; newValue: any }[] = []
 
       if (sellingPct !== 0) {
-        const newPrice = +(product.sellingPrice * multiplier(sellingPct)).toFixed(2)
+        const newPrice = roundPrice(product.sellingPrice * multiplier(sellingPct))
         changes.push({ field: 'sellingPrice', oldValue: product.sellingPrice, newValue: newPrice })
         updates.sellingPrice = newPrice
         pricesAdjusted++
@@ -63,7 +64,7 @@ export async function bulkAdjustPrices(
       if (options.adjustCustomPrices && customPct !== 0) {
         if (product.customPrices?.length) {
           updates.customPrices = product.customPrices.map((cp: any) => {
-            const newPrice = +(cp.price * multiplier(customPct)).toFixed(2)
+            const newPrice = roundPrice(cp.price * multiplier(customPct))
             changes.push({ field: `customPrice[${cp.name || cp.contactId}]`, oldValue: cp.price, newValue: newPrice })
             return { ...cp, price: newPrice }
           })
@@ -71,7 +72,7 @@ export async function bulkAdjustPrices(
         }
         if (product.tagPrices?.length) {
           updates.tagPrices = product.tagPrices.map((tp: any) => {
-            const newPrice = +(tp.price * multiplier(customPct)).toFixed(2)
+            const newPrice = roundPrice(tp.price * multiplier(customPct))
             changes.push({ field: `tagPrice[${tp.name || tp.tag}]`, oldValue: tp.price, newValue: newPrice })
             return { ...tp, price: newPrice }
           })
@@ -103,7 +104,7 @@ export async function bulkAdjustPrices(
         if (tagSet.has(tp.tag)) {
           changed = true
           pricesAdjusted++
-          const newPrice = +(tp.price * multiplier(customPct)).toFixed(2)
+          const newPrice = roundPrice(tp.price * multiplier(customPct))
           changes.push({ field: `tagPrice[${tp.name || tp.tag}]`, oldValue: tp.price, newValue: newPrice })
           return { ...tp, price: newPrice }
         }
