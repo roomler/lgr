@@ -131,12 +131,15 @@ test('a bill: Code and Tariff Code are off until ticked, then show each line\'s 
 
   const rows = table.locator('tbody tr')
   await expect(rows.nth(0).getByTestId('line-code')).toHaveText(w.ean)
-  await expect(rows.nth(0).getByTestId('line-tariffCode')).toHaveText(w.tariff)
+  // A bill opens updating its products, so its Tariff Code is the article's to edit (owner, 2026-12-07), seeded with
+  // the article's own; the Code stays read only.
+  const tariff = (row: number) => rows.nth(row).getByTestId('line-tariffCode-input').locator('input')
+  await expect(tariff(0)).toHaveValue(w.tariff)
   // An article without codes: blank.
   await expect(rows.nth(1).getByTestId('line-code')).toHaveText('')
-  await expect(rows.nth(1).getByTestId('line-tariffCode')).toHaveText('')
+  await expect(tariff(1)).toHaveValue('')
   await readsWhole(rows.nth(0).getByTestId('line-code'))
-  await readsWhole(rows.nth(0).getByTestId('line-tariffCode'))
+  await readsWhole(tariff(0))
   // Every line's article in ONE request, never one per line.
   expect(reads.length - before, reads.join('\n')).toBe(1)
   expect(reads.at(-1)).toContain(w.without._id)
@@ -221,6 +224,89 @@ test('a goods receipt: one column dialog, its codes beside the article, the prod
   const dialog = page.getByTestId('line-column-picker')
   await expect(dialog.getByTestId('line-column-gr:purchasePrice')).toBeVisible()
   await dialog.getByRole('button', { name: /^Close$/ }).click()
+})
+
+/** An article of its own, with a tariff code, for a test that changes it: the shared ones keep theirs. */
+async function articleToEdit(s: any, tariff: string) {
+  const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`
+  return (await okJson(await apiPost(s, '/warehouse/product', {
+    sku: `E2E-TARIFF-${stamp}`, name: `E2E tariff article ${stamp}`, category: 'General', type: 'goods', unit: 'pcs',
+    purchasePrice: 2.5, sellingPrice: 4, taxRate: 20, tariffCode: tariff,
+  }))).product
+}
+
+const save = (page: any) => page.locator('.form-actions-bar').getByRole('button', { name: /^Save$/ })
+const tariffOf = async (s: any, id: string) => (await apiGet(s, `/warehouse/product/${id}`)).product.tariffCode ?? ''
+
+test('a bill updating its products: the Tariff Code is typed in the grid, saved to the article, and cleared when emptied', async ({ page }) => {
+  const s = await apiLogin()
+  const p = await articleToEdit(s, '9049010')
+  const supplier = await activeContact(s, 'supplier')
+  // A bill the form saves as it is: its Supplier Invoice # is required.
+  const { invoice } = await okJson(await apiPost(s, '/invoices', {
+    type: 'invoice', direction: 'incoming', contactId: supplier._id, issueDate: new Date().toISOString().slice(0, 10), currency: 'EUR',
+    reference: `E2E-TC-${p.sku}`,
+    lines: [{ productId: p._id, description: p.name, quantity: 1, unit: 'pcs', unitPrice: 2.5, taxRate: 20 }], subtotal: 2.5, total: 3,
+  }))
+  const billId = invoice.id || invoice._id
+  await loginForApp(page)
+  await page.goto(`/invoicing/bills/${billId}/edit`)
+  await expect(page.getByTestId('bill-product-update')).toContainText(/^\s*With product update\s*$/, { timeout: 15000 })
+  await showCodes(page)
+  const input = page.locator('.line-table tbody tr').first().getByTestId('line-tariffCode-input').locator('input')
+  await expect(input).toHaveValue('9049010')
+
+  const isPut = (r: any) => r.method() === 'PUT' && /\/invoices\/[0-9a-f]{24}$/.test(r.url())
+  await input.fill('90049010')
+  let put = page.waitForRequest(isPut)
+  // A save reloads the bill, and its line takes its article's values again: wait for both before the next edit.
+  const reloaded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes(`/invoices/${billId}`))
+  const reseeded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes('/warehouse/product?') && r.url().includes(String(p._id)))
+  await save(page).click()
+  expect((await put).postDataJSON().productUpdates).toEqual([{ productId: p._id, tariffCode: '90049010' }])
+  await reloaded
+  await reseeded
+  await expect.poll(() => tariffOf(s, p._id)).toBe('90049010')
+
+  // Emptied, it is no tariff code at all — not „unchanged".
+  await expect(input).toHaveValue('90049010')
+  await input.fill('')
+  put = page.waitForRequest(isPut)
+  await save(page).click()
+  expect((await put).postDataJSON().productUpdates).toEqual([{ productId: p._id, tariffCode: '' }])
+  await expect.poll(() => tariffOf(s, p._id)).toBe('')
+})
+
+test('a receipt: the Tariff Code is read only until the receipt updates its products, then typed and saved to the article', async ({ page }) => {
+  const s = await apiLogin()
+  const p = await articleToEdit(s, '8203200')
+  const supplier = await activeContact(s, 'supplier')
+  const warehouses = (await apiGet(s, '/warehouse/warehouse?size=100')).warehouses || []
+  const warehouse = warehouses.find((x: any) => x.isDefault) || warehouses[0]
+  const { stockMovement } = await okJson(await apiPost(s, '/warehouse/movement', {
+    type: 'receipt', date: new Date().toISOString().slice(0, 10), toWarehouseId: warehouse._id, contactId: supplier._id,
+    lines: [{ productId: p._id, quantity: 1, unitCost: 2.5, totalCost: 2.5 }], totalAmount: 2.5,
+  }))
+  const movementId = stockMovement._id || stockMovement.id
+  await loginForApp(page)
+  await page.goto(`/inventory/movements/${movementId}`)
+  const table = page.locator('table').filter({ has: page.locator('th', { hasText: 'Unit Cost' }) })
+  await expect(table.locator('tbody tr').first()).toBeVisible({ timeout: 15000 })
+  await showCodes(page)
+  const row = table.locator('tbody tr').first()
+  await expect(row.getByTestId('line-tariffCode')).toHaveText('8203200')
+  await expect(row.getByTestId('line-tariffCode-input')).toHaveCount(0)
+
+  await page.locator('.v-chip').filter({ hasText: 'Without product update' }).locator('input[type="checkbox"]').click()
+  const input = row.getByTestId('line-tariffCode-input').locator('input')
+  await expect(input).toHaveValue('8203200')
+  await input.fill(' 82032000 ')
+  const isPut = (r: any) => r.method() === 'PUT' && /\/warehouse\/movement\/[0-9a-f]{24}$/.test(r.url())
+  const put = page.waitForRequest(isPut)
+  await save(page).click()
+  // Sent trimmed, and only what changed: none of the article's other fields.
+  expect((await put).postDataJSON().productUpdates).toEqual([{ productId: p._id, tariffCode: '82032000' }])
+  await expect.poll(() => tariffOf(s, p._id)).toBe('82032000')
 })
 
 for (const screen of [

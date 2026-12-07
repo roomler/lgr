@@ -129,6 +129,23 @@ describe('bill-with-update create (positive)', () => {
     expect(await StockMovement.countDocuments({ orgId: org._id })).toBe(0)
   })
 
+  it('edits the article\'s tariff code with the bill (owner, 2026-12-07), and clears it when emptied', async () => {
+    const org = await createTestOrg()
+    const user = await createTestUser(org._id)
+    const contact = await createTestContact(org._id, { type: 'supplier' } as any)
+    const p = await createTestProduct(org._id, { sku: 'BILL-TC', sellingPrice: 10, purchasePrice: 5, tariffCode: '9049010' } as any)
+    const id = String(p._id)
+
+    const { updatedProductIds } = await createInvoiceWithProductUpdates(billDoc(org, user, contact, [billLine(id, 1, 5)]), [
+      { productId: id, tariffCode: '90049010' } as any,
+    ])
+    expect(updatedProductIds).toEqual([id])
+    expect(((await Product.findById(id).lean()) as any).tariffCode).toBe('90049010')
+
+    await createInvoiceWithProductUpdates(billDoc(org, user, contact, [billLine(id, 1, 5)]), [{ productId: id, tariffCode: '' } as any])
+    expect(((await Product.findById(id).lean()) as any).tariffCode).toBe('')
+  })
+
   it('creates the bill with an empty productUpdates array (no product touched)', async () => {
     const org = await createTestOrg()
     const user = await createTestUser(org._id)

@@ -1,5 +1,5 @@
 import type { ClientSession } from 'mongoose'
-import { MAX_PRICE_TIERS } from 'config/constants'
+import { MAX_PRICE_TIERS, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
 import { Product, ProductCategory } from 'db/models'
 
 /** One price tier an update changes: its name, and the fields it sets on it. */
@@ -24,6 +24,8 @@ export interface ProductUpdateInput {
   categoryId?: string | null
   unit?: string
   type?: string
+  /** The customs tariff code (owner, 2026-12-07): text, trimmed; an empty one clears the article's. */
+  tariffCode?: string
   /**
    * The tiers this update changes — merged BY NAME into what the product holds when it is written
    * (`mergeTiersByName`), never a replacement of its list: a named tier takes the fields given
@@ -34,7 +36,7 @@ export interface ProductUpdateInput {
 }
 
 const PRODUCT_UPDATE_ALLOWED_KEYS = new Set([
-  'purchasePrice', 'sellingPrice', 'taxRate', 'categoryId', 'unit', 'type', 'priceTiers',
+  'purchasePrice', 'sellingPrice', 'taxRate', 'categoryId', 'unit', 'type', 'tariffCode', 'priceTiers',
 ])
 
 /** The numeric fields: a value that is not a number would fail the write as a cast error, a 500. */
@@ -128,6 +130,18 @@ export function sanitizeProductUpdates(
     }
     if (u.purchasePrice != null && u.purchasePrice < 0) throw new GRValidationError('purchasePrice must be ≥ 0')
     if (u.sellingPrice != null && u.sellingPrice < 0) throw new GRValidationError('sellingPrice must be ≥ 0')
+    // The tariff code is text, as the product form keeps it: a number has lost its leading zeros. Trimmed here, so the
+    // length is checked on what is stored; an empty one clears the article's, and a missing one leaves it alone.
+    if ('tariffCode' in u) {
+      if (u.tariffCode == null) delete u.tariffCode
+      else if (typeof u.tariffCode !== 'string') throw new GRValidationError(`Product ${u.productId}: tariffCode must be text`)
+      else {
+        u.tariffCode = u.tariffCode.trim()
+        if (u.tariffCode.length > PRODUCT_TARIFF_CODE_MAX) {
+          throw new GRValidationError(`Product ${u.productId}: tariffCode is longer than ${PRODUCT_TARIFF_CODE_MAX} characters`)
+        }
+      }
+    }
   }
 
   return safeUpdates

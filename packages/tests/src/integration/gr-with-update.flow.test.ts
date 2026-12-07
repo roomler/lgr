@@ -4,7 +4,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestProduct, createTestWarehouse } from '../helpers/factories'
 import { createMovementWithProductUpdates, updateMovementWithProductUpdates, GRValidationError } from 'services/biz/movement-with-update.service'
 import { Product, StockMovement } from 'db/models'
-import { MAX_PRICE_TIERS } from 'config/constants'
+import { MAX_PRICE_TIERS, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
 
 /** try/catch capture instead of `expect(...).rejects` — on Windows, Bun 1.3.12's
  *  `.rejects` matcher deadlocks when the rejection follows MongoDB driver I/O. */
@@ -204,6 +204,70 @@ describe('GR-with-update (negative)', () => {
     const pAfter = await Product.findById(p._id).lean() as any
     expect(pAfter.purchasePrice).toBe(77)
     expect(pAfter.evilField).toBeUndefined()
+  })
+})
+
+/**
+ * Owner, 2026-12-07: the tariff code is editable while a receipt (or a bill) updates its products. Text, trimmed, at
+ * most PRODUCT_TARIFF_CODE_MAX; an empty one clears the article's, a missing or null one leaves it alone.
+ */
+describe('GR-with-update tariff code', () => {
+  async function receipt(org: any, user: any, wh: any, productId: string, update: Record<string, any>, n: string) {
+    return createMovementWithProductUpdates(
+      {
+        orgId: String(org._id),
+        movementNumber: `SM-2026-TC${n}`,
+        type: 'receipt',
+        date: new Date(),
+        toWarehouseId: String(wh._id),
+        lines: [{ productId, quantity: 1, unitCost: 1, totalCost: 1 }],
+        totalAmount: 1,
+        createdBy: String(user._id),
+      },
+      [{ productId, ...update } as any],
+    )
+  }
+
+  it('sets it trimmed, leaves it alone when null, and clears it when empty', async () => {
+    const org = await createTestOrg()
+    const user = await createTestUser(org._id)
+    const wh = await createTestWarehouse(org._id)
+    const p = await createTestProduct(org._id, { sellingPrice: 10 } as any)
+    const id = String(p._id)
+
+    const first = await receipt(org, user, wh, id, { tariffCode: ' 73181588 ' }, '1')
+    expect(first.updatedProductIds).toEqual([id])
+    expect(((await Product.findById(id).lean()) as any).tariffCode).toBe('73181588')
+
+    // A null names no change: the update is empty, so it updates no product at all.
+    const second = await receipt(org, user, wh, id, { tariffCode: null }, '2')
+    expect(second.updatedProductIds).toEqual([])
+    expect(((await Product.findById(id).lean()) as any).tariffCode).toBe('73181588')
+
+    await receipt(org, user, wh, id, { tariffCode: '' }, '3')
+    expect(((await Product.findById(id).lean()) as any).tariffCode).toBe('')
+    // Display only: a tariff code is never in the search field.
+    await receipt(org, user, wh, id, { tariffCode: '84813099' }, '4')
+    const after: any = await Product.findById(id).lean()
+    expect(after.tariffCode).toBe('84813099')
+    expect(String(after.searchLower ?? '')).not.toContain('84813099')
+  })
+
+  it('refuses one that is not text, or too long — no movement, the article unchanged', async () => {
+    const org = await createTestOrg()
+    const user = await createTestUser(org._id)
+    const wh = await createTestWarehouse(org._id)
+    const p = await createTestProduct(org._id, { sellingPrice: 10, tariffCode: '73181588' } as any)
+    const id = String(p._id)
+
+    // A number has lost its leading zeros: refused rather than written.
+    const notText = await captureRejection(receipt(org, user, wh, id, { tariffCode: 73181542 }, '5'))
+    expect(notText).toBeInstanceOf(GRValidationError)
+    const tooLong = await captureRejection(receipt(org, user, wh, id, { tariffCode: '7'.repeat(PRODUCT_TARIFF_CODE_MAX + 1) }, '6'))
+    expect(tooLong).toBeInstanceOf(GRValidationError)
+
+    expect(await StockMovement.countDocuments({ orgId: org._id })).toBe(0)
+    expect(((await Product.findById(id).lean()) as any).tariffCode).toBe('73181588')
   })
 })
 
