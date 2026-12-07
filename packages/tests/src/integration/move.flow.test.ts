@@ -782,6 +782,18 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(m.reported('/failed')[0].body.reason).not.toContain('changed')
       expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'line_version' })
     }, 60_000)
+
+    // The first proof: after the freeze, before anything is downloaded. It refuses early, and licenses nothing.
+    it('refuses a copy written to since the move back, naming the collection, and puts the row back', async () => {
+      const m = await onTheMasterAgain()
+      // A raw write the home gate never saw (a shell, a hand-run script, a restore): as many documents, one changed.
+      await db().collection('contacts').updateOne({ orgId: m.orgId }, { $set: { companyName: 'Changed after the move back' } })
+      const before = await homeDigests(db(), m.orgId)
+      expect(before.contacts.count).toBe(m.kept.contacts.count)
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('changed in contacts', before)
+      expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'copy_changed' })
+    }, 60_000)
   })
 })
 

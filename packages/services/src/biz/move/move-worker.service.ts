@@ -207,8 +207,8 @@ async function notWhatTheMoveBackLeft(home: any, T: TakeOver): Promise<Refusal |
  * B31 (FR-20.80): a second move to this server after a confirmed move back from it. The copy that move back left
  * is still here, read-only, and lgrai.app's move carries what it verified then. This server removes that copy only
  * on its own evidence (R1, R4), in this order: its own records agree with lgrai.app's -> phase `takingOver` -> the
- * freeze, by a conditional update -> the version of the digest's line (R5). Anything else is refused in its own
- * words, and nothing is removed.
+ * freeze, by a conditional update -> the version of the digest's line (R5) -> the first proof. Anything else is
+ * refused in its own words, the row goes back to what the move back left, and nothing is removed.
  */
 async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<void> {
   const orgId = oid(m.orgId)
@@ -231,6 +231,13 @@ async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<void> {
   if (T.lineVersion !== HOME_LINE_VERSION) {
     const why = `lgrai.app verified the move back's copy with digest line version ${T.lineVersion}, and this server reads its copy with line version ${HOME_LINE_VERSION}: the two cannot be compared`
     return refuseTakeOver(call, m, { code: 'line_version', why }, true)
+  }
+  // The first proof (R1): an early refusal only, it licenses nothing. A copy written to since the move back (by a
+  // shell, a hand-run script, a restore: the home gate refuses the app) may hold what lgrai.app does not.
+  const changed = digestMismatch(await homeDigests(mongoose.connection.db as any, orgId), T.digests ?? {})
+  if (changed.length) {
+    const why = `the copy this server kept since the move back changed in ${changed.join(', ')}: it may hold what lgrai.app does not`
+    return refuseTakeOver(call, m, { code: 'copy_changed', why }, true)
   }
 }
 
