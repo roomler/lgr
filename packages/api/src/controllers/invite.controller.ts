@@ -65,9 +65,11 @@ export const inviteController = new Elysia()
     const caller = callerOf(user, person)
     if (!caller?.iid) return status(403, NOT_A_PERSON)
     try {
-      const { member } = await joinOrgByInvite(caller.iid, code)
+      const joined = await joinOrgByInvite(caller.iid, code)
+      // FR-20.42 (B29): the org's server makes the membership when it takes the join; there is none to enter yet.
+      if ('joined' in joined) return status(202, { joined: joined.joined, org: { name: joined.org.name, slug: joined.org.slug } })
       const identity = await Identity.findById(caller.iid, { tokenVersion: 1 }).exec()
-      return await enterOrg({ jwt, cookie }, member, identity!, caller.exp, 'join')
+      return await enterOrg({ jwt, cookie }, joined.member, identity!, caller.exp, 'join')
     } catch (err) {
       if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
       throw err

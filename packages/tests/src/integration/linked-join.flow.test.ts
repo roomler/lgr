@@ -1,0 +1,178 @@
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { randomBytes } from 'crypto'
+import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import { Identity, Invite, Org, OrgHome, ServerNode, User } from 'db/models'
+import { forgetAllHomes, homeOf } from 'db/home/home'
+import { inviteDao } from 'services/dao/invite.dao'
+import { revokeNodeForOrg } from 'services/biz/node/node.service'
+import { aLinkedServer, type LinkedServer } from './linked-server'
+
+/**
+ * FR-20.42 (B29, the cloud's half): the invited person opens the link of an invitation that a linked
+ * server proposed, and accepts it on the cloud. The cloud records the JOIN on the invitation and
+ * makes no membership: the org's server makes it, with the person, when it takes the join.
+ *
+ * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
+ */
+
+beforeAll(async () => { await setupTestDB() })
+afterAll(async () => { await teardownTestDB() })
+afterEach(async () => {
+  forgetAllHomes()
+  await clearCollections()
+})
+
+const PW = crypto.randomUUID()
+const call = async (s: LinkedServer, method: string, path: string, token?: string, body?: unknown) => {
+  const res = await s.app.handle(new Request(`http://localhost${path}`, {
+    method,
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  }))
+  return { status: res.status as number, body: await res.json().catch(() => null) as any, cookie: res.headers.get('set-cookie') }
+}
+
+/** The server proposes an invitation for `email` (route 1); the row the cloud recorded. */
+async function proposed(s: LinkedServer, email: string) {
+  const proposalId = randomBytes(12).toString('hex')
+  const r = await call(s, 'POST', '/api/node/v1/relay/invites', s.nodeToken, {
+    proposalId, orgId: s.orgId, inviterIid: String(s.ana._id), targetEmail: email, roleLabel: 'Cashier', expiresInHours: 72,
+  })
+  expect(r.status).toBe(200)
+  return await Invite.findOne({ proposalId }).lean().exec() as any
+}
+
+/** A person the cloud knows, with a password that is their own unless `setBy` says otherwise. */
+async function aPerson(setBy: 'self' | 'admin' = 'self') {
+  return await Identity.create({
+    email: `joiner-${randomBytes(3).toString('hex')}@mail.test`, firstName: 'Joe', lastName: 'Newcomer',
+    password: await Bun.password.hash(PW), passwordSetBy: setBy,
+  }) as any
+}
+
+/** They sign in on the cloud. With no membership, the session is in no org. */
+async function signIn(s: LinkedServer, who: any) {
+  const r = await call(s, 'POST', '/api/auth/login', undefined, { username: who.email, password: PW })
+  expect(r.status).toBe(200)
+  return r.body.token as string
+}
+const accept = (s: LinkedServer, code: string, token: string) => call(s, 'POST', `/api/invite/${code}/accept`, token)
+const usersRows = () => User.collection.countDocuments()
+
+/** Nothing was written: the use is not claimed, no join, no membership. */
+async function untouched(inviteId: unknown, users: number) {
+  const row: any = await Invite.findById(inviteId).lean().exec()
+  expect([row.useCount, row.join]).toEqual([0, undefined])
+  expect(await usersRows()).toBe(users)
+}
+
+describe('the cloud: a person it knows accepts a server\'s invitation', () => {
+  it('records the join on the invitation, claims its use, and makes no membership and no session in the org', async () => {
+    const s = await aLinkedServer()
+    const joe = await aPerson()
+    const row = await proposed(s, joe.email)
+    const token = await signIn(s, joe)
+    const users = await usersRows()
+
+    const res = await accept(s, row.code, token)
+    const org: any = await Org.findById(s.orgId).lean().exec()
+    expect(res.status).toBe(202)
+    expect(res.body).toEqual({ joined: 'pending', org: { name: 'Shop Co', slug: org.slug } })
+    expect(res.cookie).toBeNull()
+
+    const after: any = await Invite.findById(row._id).lean().exec()
+    expect([after.useCount, after.status, String(after.join?.identityId), after.join?.state]).toEqual([1, 'exhausted', String(joe._id), 'accepted'])
+    expect(after.join.acceptedAt).toBeInstanceOf(Date)
+    expect(await usersRows()).toBe(users)
+
+    // From now on the server's revoke answers that it was accepted (route 2).
+    const revoke = await call(s, 'POST', '/api/node/v1/relay/invites/revoke', s.nodeToken, { proposalId: String(row.proposalId), orgId: s.orgId, byIid: String(s.ana._id) })
+    expect([revoke.status, revoke.body.code]).toEqual([409, 'already_accepted'])
+  })
+
+  it('keeps today\'s checks first: another person\'s address, a credential not their own, an expired or a revoked invitation', async () => {
+    const s = await aLinkedServer()
+    const joe = await aPerson()
+    const row = await proposed(s, joe.email)
+    const users = await usersRows()
+
+    const other = await aPerson()
+    const otherTab = await signIn(s, other)
+    const forOther = await accept(s, row.code, otherTab)
+    expect([forOther.status, forOther.body.code]).toEqual([403, 'invite_for_other_email'])
+    await untouched(row._id, users)
+
+    const set = await aPerson('admin')
+    const setRow = await proposed(s, set.email)
+    const notOwn = await accept(s, setRow.code, await signIn(s, set))
+    expect([notOwn.status, notOwn.body.code]).toEqual([403, 'own_password_required'])
+    await untouched(setRow._id, users)
+
+    const tab = await signIn(s, joe)
+    await Invite.updateOne({ _id: row._id }, { $set: { expiresAt: new Date(Date.now() - 1000) } }).exec()
+    const expired = await accept(s, row.code, tab)
+    expect([expired.status, expired.body.code]).toEqual([400, 'invite_invalid'])
+    await untouched(row._id, users)
+
+    const kept = await aPerson()
+    const keptRow = await proposed(s, kept.email)
+    const revoke = await call(s, 'POST', '/api/node/v1/relay/invites/revoke', s.nodeToken, { proposalId: String(keptRow.proposalId), orgId: s.orgId, byIid: String(s.ana._id) })
+    expect(revoke.status).toBe(200)
+    const revoked = await accept(s, keptRow.code, await signIn(s, kept))
+    expect([revoked.status, revoked.body.code]).toEqual([400, 'invite_invalid'])
+    await untouched(keptRow._id, users)
+  })
+
+  it('answers a member of the org as today, in the cloud\'s copy, and writes nothing', async () => {
+    const s = await aLinkedServer()
+    const joe = await aPerson()
+    const row = await proposed(s, joe.email)
+    const tab = await signIn(s, joe)
+    // The copy of a membership that arrived after the proposal (the write guard keeps the cloud from making one).
+    await User.collection.insertOne({ orgId: s.oid, identityId: joe._id, email: joe.email, username: 'joe', firstName: 'Joe', lastName: 'Newcomer', isActive: true } as any)
+    const users = await usersRows()
+    const res = await accept(s, row.code, tab)
+    expect([res.status, res.body.code]).toEqual([409, 'already_member'])
+    await untouched(row._id, users)
+  })
+})
+
+describe('the cloud: an acceptance waits for nothing it cannot hand to the org\'s server', () => {
+  async function refused(s: LinkedServer, row: any, token: string, users: number) {
+    const res = await accept(s, row.code, token)
+    expect([res.status, res.body.code]).toEqual([409, 'home_unavailable'])
+    await untouched(row._id, users)
+  }
+
+  it('refuses while the server is revoked or has a clone alarm, and while the org is frozen, all read fresh', async () => {
+    const s = await aLinkedServer()
+    const joe = await aPerson()
+    const row = await proposed(s, joe.email)
+    const tab = await signIn(s, joe)
+    const users = await usersRows()
+
+    await ServerNode.updateOne({ _id: s.nodeId }, { $set: { cloneAlarm: { at: new Date(), channel: 'bulk', bootNonces: ['a', 'b'] } } })
+    await refused(s, row, tab, users)
+    await ServerNode.updateOne({ _id: s.nodeId }, { $unset: { cloneAlarm: 1 } })
+
+    // The home's cache says active; the acceptance reads the record again.
+    expect((await homeOf(s.orgId)).state).toBe('active')
+    await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { state: 'frozen' } })
+    await refused(s, row, tab, users)
+    await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { state: 'active' } })
+    forgetAllHomes()
+
+    await revokeNodeForOrg(s.orgId, s.nodeId, String(s.anaMember._id))
+    await refused(s, row, tab, users)
+  })
+
+  it('still refuses an invitation of such an org that no server proposed', async () => {
+    const s = await aLinkedServer()
+    const joe = await aPerson()
+    const made = await inviteDao.createInvite({ orgId: s.orgId, inviterId: String(s.anaMember._id), targetEmail: joe.email })
+    const users = await usersRows()
+    const res = await accept(s, made.code, await signIn(s, joe))
+    expect([res.status, res.body.code]).toEqual([409, 'org_home_elsewhere'])
+    await untouched(made._id, users)
+  })
+})

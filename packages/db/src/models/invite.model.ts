@@ -2,6 +2,8 @@ import { Schema, model, type Document, type Types } from 'mongoose'
 import { replicate } from '../replication/declare.js'
 
 export type InviteStatus = 'active' | 'expired' | 'revoked' | 'exhausted'
+/** B29: a join waits for the server (`accepted`), was made there (`joined`), or not (`refused`, `ended`). */
+export type InviteJoinState = 'accepted' | 'joined' | 'refused' | 'ended'
 
 export interface IInvite extends Document {
   _id: Types.ObjectId
@@ -33,6 +35,12 @@ export interface IInvite extends Document {
   roleLabel?: string
   /** Whether global's mail went. Absent: global stopped before it knew, and a repeat answers `not_sent`. */
   mailOutcome?: 'sent' | 'not_sent'
+  /**
+   * B29: the person who accepted a server's invitation, when, and where the join stands. Written on global by
+   * the one conditional update of the acceptance, which also claims the use. Global makes no membership then:
+   * the org's server makes it when it takes the join.
+   */
+  join?: { identityId: Types.ObjectId; acceptedAt: Date; state: InviteJoinState }
   createdAt: Date
   updatedAt: Date
 }
@@ -58,6 +66,19 @@ const inviteSchema = new Schema<IInvite>(
     inviterIdentityId: { type: Schema.Types.ObjectId, ref: 'Identity' },
     roleLabel: { type: String, maxlength: 120 },
     mailOutcome: { type: String, enum: ['sent', 'not_sent'] },
+    // A single nested subdocument with no default: "no join" is the path's absence, which the acceptance's
+    // update asks for (`join: {$exists: false}`).
+    join: {
+      type: new Schema(
+        {
+          identityId: { type: Schema.Types.ObjectId, ref: 'Identity' },
+          acceptedAt: Date,
+          state: { type: String, enum: ['accepted', 'joined', 'refused', 'ended'] },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
   },
   { timestamps: true },
 )
