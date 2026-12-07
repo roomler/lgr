@@ -183,7 +183,10 @@
       <div class="d-flex flex-nowrap">
         <v-btn :aria-label="$t('common.view')" :title="$t('common.view')" icon="mdi-eye" size="small" density="comfortable" variant="text" :to="{ name: 'inventory.movements.view', params: { id: item._id } }" />
         <!-- The movement as a document, for whoever may read it: it goes with the goods and carries no price. -->
-        <v-btn icon="mdi-printer" size="small" density="comfortable" variant="text" :title="$t('common.print')" :loading="printing === item._id" data-testid="movement-print" @click="printMovement(item)" />
+        <v-btn icon="mdi-printer" size="small" density="comfortable" variant="text" :title="$t('warehouse.printMovement')" :loading="printing === item._id" data-testid="movement-print" @click="printMovement(item)" />
+        <!-- Owner, 2026-12-07: the goods it brought in, priced, as „Складова разписка": a bill's receipt prints that
+             bill's. Offered where one prints (`printsStockReceipt`): not on a dispatch, a write-off or a draft. -->
+        <v-btn v-if="item.printsStockReceipt && printsStockReceipts" icon="mdi-clipboard-text-outline" size="small" density="comfortable" variant="text" :aria-label="$t('invoicing.stockReceipt.printAction')" :title="$t('invoicing.stockReceipt.printAction')" :loading="printingStockReceipt === item._id" data-testid="movement-print-stock-receipt" @click="openStockReceipt(item)" />
         <v-btn v-if="writesMovement(item)" icon="mdi-check" size="small" density="comfortable" variant="text" color="success" :title="$t('warehouse.confirm')" data-testid="movement-confirm" @click="confirmMovement(item)" />
         <!-- #448: a draft saved by mistake can go. The API refuses one another document names. -->
         <v-btn v-if="writesMovement(item)" icon="mdi-delete" size="small" density="comfortable" variant="text" color="error" :title="$t('common.delete')" data-testid="movement-delete" @click="askDelete(item)" />
@@ -235,6 +238,10 @@
       @committed="onImported"
     />
 
+    <!-- The price it prints at, as a bill's receipt asks it. A movement's own receipt offers its booked cost only to a
+         role that sees costs (S-39); for a role that sees bills, that is every level a bill's offers. -->
+    <StockReceiptPrintDialog v-model="stockReceiptOpen" source="movement" :loading="!!printingStockReceipt" @confirm="onStockReceiptConfirm" />
+
     <v-dialog v-model="deleteDialog" max-width="420">
       <v-card>
         <v-card-title>{{ $t('common.confirm') }}</v-card-title>
@@ -280,7 +287,10 @@ import { appHref } from 'ui-shared/nav/navigate'
 import { isTransferOnly } from 'ui-shared/nav/page-registry'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { useAccess } from 'ui-shared/access/useAccess'
+import { visibleStockReceiptLevels } from 'config/stock-receipt-price'
 import { useMovementPrint } from '../composables/useMovementPrint'
+// The bill's dialog, shared: one list of levels, one remembered choice (`config/stock-receipt-price`).
+import StockReceiptPrintDialog from '../../invoicing/components/StockReceiptPrintDialog.vue'
 import { mailsMovements } from '../composables/movement-email-access'
 import { confirmMovement as confirmStockMovement, deleteMovement } from '../api/movements'
 import { listProducts } from '../api/products'
@@ -322,7 +332,19 @@ const warehouseFilterItems = computed(() => warehouses.value.map(w => ({
 })))
 /** The warehouses that keep stock: the only ones a product's ledger has rows for. */
 const stockWarehouses = computed(() => warehouses.value.filter(w => !w.isExternal))
-const { printing, printMovement } = useMovementPrint()
+const { printing, printMovement, printingStockReceipt, printStockReceipt } = useMovementPrint()
+
+/** The row whose „Складова разписка" the dialog prints: the button opens it, its „Печат" prints at the level chosen. */
+const stockReceiptOpen = ref(false)
+const stockReceiptRow = ref<{ _id: string; number?: string } | null>(null)
+function openStockReceipt(item: { _id: string; number?: string }) {
+  stockReceiptRow.value = item
+  stockReceiptOpen.value = true
+}
+/** The dialog closes once the file is there; a refusal leaves it open, with what the server said. */
+async function onStockReceiptConfirm(priceLevel: string) {
+  if (stockReceiptRow.value && await printStockReceipt(stockReceiptRow.value, priceLevel)) stockReceiptOpen.value = false
+}
 const { search, debouncedSearch } = useSearchDebounce()
 const typeFilter = ref<string | null>(null)
 const statusFilter = ref<string | null>(null)
@@ -461,6 +483,11 @@ function onImported(results: any[]) {
 }
 
 const seesCosts = computed(() => useAccess().can('products.costs'))
+/**
+ * Whether this role sees any price a movement's „Складова разписка" can print (`config/stock-receipt-price`): a role
+ * that sees none is not offered the print. One that sees bills always sees one: bills come with the cost figures.
+ */
+const printsStockReceipts = computed(() => visibleStockReceiptLevels(useAccess().grant(), 'movement').length > 0)
 
 // FR-30.2: a sort only on a column the list's server sorts by (`config/list-sorts`).
 const headers = computed(() => sortableHeaders('movements', [

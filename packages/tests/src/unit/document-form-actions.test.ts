@@ -242,7 +242,10 @@ describe('„Складова разписка" asks which price to print before
     const opened = between(dialog, 'watch(open,', 'function focusPrint')
     expect(opened).toContain('accessGrant()')
     expect(opened).toContain('priceLevelItems(grant,')
-    expect(opened).toContain('level.value = startingPriceLevel(grant)')
+    // A movement's own receipt (`source`) asks the cost figures for its booked price (S-39), so the levels follow it,
+    // and a role that sees none of them opens on none.
+    expect(opened).toContain('startingPriceLevel(grant, props.source)')
+    expect(opened).toContain("level.value = items.value.some((item) => item.value === start) ? start : ''")
     const levels = read('web/src/modules/invoicing/composables/stock-receipt-price.ts')
     expect(levels).toContain("from 'config/stock-receipt-price'")
     // Per user and org, through the session: never a key of its own.

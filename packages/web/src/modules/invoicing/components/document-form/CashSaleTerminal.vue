@@ -273,7 +273,7 @@
         <BankInfoRow :org="appStore.currentOrg" />
         <SignatureFooter
           v-if="config.showSignatureFooter"
-          :prepared-by="form.preparedBy || userFullName"
+          :prepared-by="shownPreparedBy"
           :place="form.placeOfTransaction"
           :org-place="appStore.currentOrg?.placeOfIssue"
         />
@@ -309,6 +309,7 @@ import { listPosSessions } from '../../api/pos'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { useAccess } from 'ui-shared/access/useAccess'
 import { computePosTotals } from 'config/pos-totals'
+import { documentSigners } from 'config/document-signers'
 import { useI18n } from 'vue-i18n'
 import BankInfoRow from '../BankInfoRow.vue'
 import SignatureFooter from '../SignatureFooter.vue'
@@ -381,7 +382,14 @@ onMounted(loadInvoicing)
 const currencies = ['EUR', 'USD', 'GBP', 'CHF', 'MKD', 'BGN', 'RSD']
 /** Matches `companionNote`'s maxlength on the Invoice model. */
 const COMPANION_NOTE_MAX = 300
-const userFullName = computed(() => appStore.fullName || '')
+/**
+ * Съставил in the signature footer, as the printed form says it (`config/document-signers`, owner 2026-12-07): the
+ * sale's creator by the name they carry now, or the name an import carried in; a sale not saved yet, whoever rings it.
+ */
+const shownPreparedBy = computed(() => documentSigners(
+  { direction: 'outgoing', preparedBy: doc.form.preparedBy },
+  doc.isEdit.value ? doc.invoiceData.value?.createdByName : appStore.fullName,
+).preparedBy)
 // Each with the number it was given at its first print, which every reprint keeps.
 const companionDocs = computed(() => [
   { key: 'certificate', i18n: 'export.certificate', label: 'Declaration of Conformity', number: doc.companionNumbers.value.certificate },

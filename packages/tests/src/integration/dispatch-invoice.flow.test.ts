@@ -5,6 +5,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestContact, createTestWarehouse, createTestProduct } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { dispatchInvoiceController } from 'api/src/invoicing/controllers/dispatch-invoice.controller'
+import { printableDocument } from 'api/src/invoicing/lib/invoice-pdf'
 import { movementController } from 'api/src/warehouse/controllers/movement.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { getProductLedger } from 'services/biz/product-ledger.service'
@@ -174,7 +175,11 @@ describe('an invoice made from a stock note (FR-22.61)', () => {
     // 100 + 16 = 116 net, 20 % VAT.
     expect([invoice.subtotal, invoice.discountTotal, invoice.taxTotal, invoice.total, invoice.amountDue, invoice.totalBase]).toEqual([116, 0, 23.2, 139.2, 139.2, 139.2])
     expect(invoice.billingAddress).toMatchObject({ street: '123 Main St', city: 'Berlin' })
-    expect(invoice.preparedBy).toBe('Мария Иванова')
+    // Owner, 2026-12-07: no name is copied onto it. It is prepared by whoever made it, and prints them by the name their
+    // account carries (`printableDocument`), never the one a session's token was issued with.
+    expect(invoice.preparedBy).toBeUndefined()
+    expect(String(invoice.createdBy)).toBe(String(w.user._id))
+    expect((await printableDocument(w.orgId, invoice)).preparedBy).toBe('Test User')
     // Every outgoing document carries „Словом".
     expect(invoice.notes).toContain('Словом')
 

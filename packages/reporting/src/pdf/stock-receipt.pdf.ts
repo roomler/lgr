@@ -56,8 +56,18 @@ export interface StockReceiptSection {
 
 export interface StockReceiptData {
   sections: StockReceiptSection[]
-  /** The bill the goods came with: OUR number and date. A draft's number is marked as such. */
-  bill: { number: string; date: Date | string; draft?: boolean }
+  /**
+   * The bill the goods came with: OUR number and date. A draft's number is marked as such. Absent on the receipt of a
+   * movement no bill booked (owner, 2026-12-07), which prints no bill row.
+   */
+  bill?: { number: string; date: Date | string; draft?: boolean }
+  /** A movement's own receipt: the warehouse the goods came from (a transfer's source), when the movement names one. */
+  from?: { name: string; external?: boolean }
+  /**
+   * „Приел": who received the goods, by the name they carry now (`config/document-signers`): the bill's creator, or
+   * the movement's on a receipt no bill booked. The line stays blank without one.
+   */
+  receivedBy?: string
   /** Which price the lines carry; the sheet names it. */
   price: StockReceiptPrice
   /** What the prices are in: the org's currency for a price level, the receipts' own for `booked`. */
@@ -164,7 +174,14 @@ export function buildStockReceiptHtml(data: StockReceiptData): { html: string; c
   const cur = currencyMark(data.currency)
   const logoImg = logoImgTag(data.logo)
 
-  const billRef = `№ ${esc(data.bill.number)} ${esc(L.of)} ${fmtDate(data.bill.date)}${data.bill.draft ? ` (${esc(L.draft)})` : ''}`
+  const bill = data.bill
+  const billRow = bill
+    ? `<tr><td class="k">${esc(L.bill)}:</td><td class="v">№ ${esc(bill.number)} ${esc(L.of)} ${fmtDate(bill.date)}${bill.draft ? ` (${esc(L.draft)})` : ''}</td></tr>`
+    : ''
+  const fromRow = data.from?.name
+    ? `<tr><td class="k">${esc(L.from)}:</td><td class="v">${esc(data.from.name)}${data.from.external ? ` (${esc(L.external)})` : ''}</td></tr>`
+    : ''
+  const receiver = data.receivedBy?.trim() ? ` ${esc(data.receivedBy.trim())}` : ''
   // Which price the lines carry, by the name the dialog offered it under, and what it is in.
   const priceName = data.price.kind === 'tier' ? tierLabel(data.price.tier, data.locale) : i18n.price[data.price.kind]
   const priceRef = `${esc(priceName)}${cur ? ` (${esc(cur)})` : ''}`
@@ -196,7 +213,7 @@ export function buildStockReceiptHtml(data: StockReceiptData): { html: string; c
       </table>
       <table class="info">
         <tr><td class="k">${esc(L.warehouse)}:</td><td class="v">${esc(s.warehouse)}</td></tr>
-        <tr><td class="k">${esc(L.bill)}:</td><td class="v">${billRef}</td></tr>
+        ${fromRow}${billRow}
         <tr><td class="k">${esc(L.price)}:</td><td class="v">${priceRef}</td></tr>
       </table>
       <table class="lines">
@@ -215,7 +232,7 @@ export function buildStockReceiptHtml(data: StockReceiptData): { html: string; c
       <table class="signatures">
         <tr>
           <td>${esc(L.handedOverBy)}:</td>
-          <td>${esc(L.receivedBy)}:</td>
+          <td>${esc(L.receivedBy)}:${receiver}</td>
         </tr>
         <tr>
           <td class="sig-line">${esc(L.signature)}: <span class="sig-rule"></span></td>

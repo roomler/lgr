@@ -125,7 +125,8 @@ interface IInvoice extends Document {
 | paidAt / paid_at | Date | TEXT | No | - | |
 | tags | [String] | TEXT (JSON) | No | `[]` | |
 | voidingUntil | Date | - | No | - | FR-23: a void under way holds the document until then, against the hold a receipt takes |
-| createdBy / created_by | ObjectId | TEXT | Yes | - | Ref: User |
+| createdBy / created_by | ObjectId | TEXT | Yes | - | Ref: User. Who signs it (owner, 2026-12-07, `config/document-signers`): „Съставил" on what we issue, „Получател" on a supplier bill and „Приел" on its stock receipt, by the first and last name the person carries when it prints |
+| preparedBy | String | - | No | - | A name an import carried in (who made the document elsewhere): printed as „Съставил" in place of the creator. LGR writes none itself |
 | createdAt / created_at | Date | TEXT | Yes | auto | |
 | updatedAt / updated_at | Date | TEXT | Yes | auto | |
 
@@ -190,7 +191,7 @@ interface IInvoice extends Document {
 |--------|------|-------------|------|-------------|
 | GET | `/` | List invoices (paginated) | Yes | `type`, `direction`, `status`, `contactId`, `tags`, `startDate`, `endDate`, `productSearch` (documents with a line whose article the Products list's search finds: every keyword must match one article), `productId` (comma-separated ids; with `productSearch`, the one narrows the other), `page`, `size`, `sortBy`, `sortOrder`. The cash-register journal (`/cash-register/documents`), the external orders (`/invoicing/orders`, every supplier group's lines) and the internal orders (`/invoicing/internal-orders`) take the same two (#1087) |
 | POST | `/` | Create invoice (auto-generates invoiceNumber) | Yes | - |
-| GET | `/:id` | Get invoice by ID (populates contact) | Yes | - |
+| GET | `/:id` | Get invoice by ID (populates contact). `createdByName`: its creator's current name, which its signature footer shows (absent when the id names nobody of the org) | Yes | - |
 | PUT | `/:id` | Update invoice (draft only) | Yes | - |
 | DELETE | `/:id` | Delete invoice (draft only) | Yes | - |
 | POST | `/:id/send` | Mark invoice as sent + create stock movement. An unlinked bill may answer 409 `receipt_overlap`, as `/receive` does | Yes | - |
@@ -199,7 +200,7 @@ interface IInvoice extends Document {
 | POST | `/:id/void` | Void invoice + reverse stock movement | Yes | - |
 | POST | `/:id/convert` | Convert a quote, once: a proforma into an invoice; an offer into an invoice or a proforma (`{ target }`). A draft of the target's own draft series | Yes | `{ target?: 'invoice' \| 'proforma' }` |
 
-**List response key:** `invoices`
+**List response key:** `invoices`. A supplier bill's row carries `hasStockReceipt` (it booked goods and still stands), which offers „Печат на складова разписка" in its ⋮ menu.
 
 **Invoice number format:** `INV-000001` (outgoing), `BILL-000001` (incoming)
 

@@ -23,6 +23,10 @@ export interface StockReceiptI18n {
     of: string
     /** After the number of a bill not received yet: a draft's number, which receiving replaces. */
     draft: string
+    /** A movement's own receipt (no bill booked it): the warehouse the goods came from, when it names one. */
+    from: string
+    /** After a warehouse that is not ours (`Warehouse.isExternal`), as the movement's own print marks it. */
+    external: string
     /** In front of the name of the price the sheet shows („Цена: Цена на едро"). */
     price: string
     handedOverBy: string
@@ -56,6 +60,8 @@ const bg: StockReceiptI18n = {
     bill: 'Входяща фактура',
     of: 'от',
     draft: 'чернова',
+    from: 'От склад',
+    external: 'външен',
     price: 'Цена',
     handedOverBy: 'Предал',
     receivedBy: 'Приел',
@@ -81,6 +87,8 @@ const en: StockReceiptI18n = {
     bill: 'Purchase invoice',
     of: 'of',
     draft: 'draft',
+    from: 'From',
+    external: 'external',
     price: 'Price',
     handedOverBy: 'Handed over by',
     receivedBy: 'Received by',
@@ -106,6 +114,8 @@ const de: StockReceiptI18n = {
     bill: 'Eingangsrechnung',
     of: 'vom',
     draft: 'Entwurf',
+    from: 'Von Lager',
+    external: 'extern',
     price: 'Preis',
     handedOverBy: 'Übergeben von',
     receivedBy: 'Empfangen von',
@@ -131,6 +141,8 @@ const mk: StockReceiptI18n = {
     bill: 'Влезна фактура',
     of: 'од',
     draft: 'нацрт',
+    from: 'Од магацин',
+    external: 'надворешен',
     price: 'Цена',
     handedOverBy: 'Предал',
     receivedBy: 'Примил',

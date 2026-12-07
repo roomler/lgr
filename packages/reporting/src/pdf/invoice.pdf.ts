@@ -429,7 +429,7 @@ export function buildInvoiceHtml(
   const signatures = `
     <table class="signatures">
       <tr>
-        <td>${esc(L.receivedBy)}:</td>
+        <td>${esc(L.receivedBy)}:${inv.receivedBy ? ` ${esc(inv.receivedBy)}` : ''}</td>
         <td>${esc(L.preparedBy)}: ${esc(inv.preparedBy || '')}</td>
       </tr>
       <tr>

@@ -1,4 +1,4 @@
-import { Product, StockMovement, Warehouse } from 'db/models'
+import { Invoice, Product, StockMovement, Warehouse } from 'db/models'
 import { tierFinalPrice } from 'config/price-tiers'
 import type { StockReceiptPriceLevel } from 'config/stock-receipt-price'
 import { isReceiptLinked } from './receipt-bill.service.js'
@@ -128,27 +128,45 @@ function priceAtLevel(product: any, level: StockReceiptPriceLevel): number | nul
 export async function billStockReceiptSections(orgId: string, bill: any, level: StockReceiptPriceLevel): Promise<BillStockReceiptSection[]> {
   const movements = await bookedReceipts(orgId, bill)
   if (!movements.length) return []
+  const billLine = new Map<string, any>()
+  for (const l of bill.lines || []) {
+    const id = idOf(l.productId)
+    if (id && !billLine.has(id)) billLine.set(id, l)
+  }
+  return stockReceiptSections(orgId, movements, level, { wording: billLine })
+}
+
+/**
+ * The sections of a stock receipt, one per movement, as the sheet prints them (owner, 2026-12-07: a bill's receipts
+ * and a movement that brought goods in share this). Each line names its article by its catalog name and unit (else
+ * by `wording`, the document line of the same article, for one the catalog no longer has), with the quantity and the
+ * price at `level`: the catalogue's figure today, or, `booked`, the line's own `unitCost`. The warehouse is the one
+ * the goods went into. `keepLine` says which lines received goods: by default every line that moved a quantity.
+ */
+export async function stockReceiptSections(
+  orgId: string,
+  movements: any[],
+  level: StockReceiptPriceLevel,
+  opts: { wording?: Map<string, any>; keepLine?: (line: any) => boolean } = {},
+): Promise<BillStockReceiptSection[]> {
+  if (!movements.length) return []
+  const keepLine = opts.keepLine ?? ((l: any) => num(l.quantity) !== 0)
   const productIds = [...new Set(movements.flatMap(m => (m.lines || []).map((l: any) => idOf(l.productId))).filter(Boolean))]
   const [names, products] = await Promise.all([
     warehouseNames(orgId, movements),
     Product.find({ orgId, _id: { $in: productIds } } as any, { name: 1, unit: 1, ...priceFields(level) }).lean().exec() as Promise<any[]>,
   ])
   const byId = new Map(products.map(p => [idOf(p._id), p]))
-  const billLine = new Map<string, any>()
-  for (const l of bill.lines || []) {
-    const id = idOf(l.productId)
-    if (id && !billLine.has(id)) billLine.set(id, l)
-  }
   return movements.map(m => ({
     number: m.movementNumber,
     date: m.date,
     warehouse: names.get(idOf(m.toWarehouseId)) || '',
     lines: (m.lines || [])
-      .filter((l: any) => num(l.quantity) !== 0)
+      .filter(keepLine)
       .map((l: any) => {
         const id = idOf(l.productId)
         const p = byId.get(id)
-        const own = billLine.get(id)
+        const own = opts.wording?.get(id)
         return {
           name: p?.name || own?.description || id,
           unit: p?.unit || own?.unit || undefined,
@@ -157,4 +175,31 @@ export async function billStockReceiptSections(orgId: string, bill: any, level: 
         }
       }),
   }))
+}
+
+/** The supplier bills that `movements` name (`invoiceId`), by id, with what tells whether they still stand. */
+export async function supplierBillsOf(orgId: string, movements: any[]): Promise<Map<string, any>> {
+  const ids = [...new Set(movements.map(m => idOf(m.invoiceId)).filter(id => /^[0-9a-f]{24}$/i.test(id)))]
+  if (!ids.length) return new Map()
+  const rows = await Invoice.find(
+    { orgId, _id: { $in: ids }, type: 'invoice', direction: 'incoming' },
+    { type: 1, direction: 1, status: 1, invoiceNumber: 1 },
+  ).lean<{ _id: unknown; type: string; direction: string; status: string; invoiceNumber: string }[]>().exec()
+  return new Map(rows.map(b => [idOf(b._id), b]))
+}
+
+/**
+ * Which of `bills` (supplier bills, a list's page of them) have a stock receipt to print: a booked receipt that moved
+ * a quantity, while the bill still stands. One read for the page, as `billStockReceipts` reads for one bill.
+ */
+export async function billsWithStockReceipts(orgId: string, bills: any[]): Promise<Set<string>> {
+  const ids = bills
+    .filter(b => isSupplierBill(b) && !RELEASED_BILL_STATUSES.includes(b.status))
+    .map(b => idOf(b._id ?? b.id))
+    .filter(id => /^[0-9a-f]{24}$/i.test(id))
+  if (!ids.length) return new Set()
+  const booked: unknown[] = await StockMovement.distinct('invoiceId', {
+    orgId, invoiceId: { $in: ids }, type: 'receipt', status: 'completed', lines: { $elemMatch: { quantity: { $ne: 0 } } },
+  }).exec()
+  return new Set(booked.map(id => String(id)))
 }
