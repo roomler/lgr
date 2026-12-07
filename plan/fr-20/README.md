@@ -2,12 +2,18 @@
 
 FR-20 is the on-prem server: a shop runs LGR on a machine in its own room, with the cloud as its
 copy. Most of it is built and live. What is left is 15 open boxes on the feature's ticket (Refs #159).
+Twelve more blocks, B29 to B40, come from an audit of 2026-12-07: work that rows of the feature's plan
+marked done had deferred, that the product's code does not have, and that no box names.
 
-This folder holds those boxes as a plan in the terms of [Hive](https://github.com/roomler/hive):
-**24 blocks of work in five waves, and four parked options**. Every box is ticked by exactly one
-block. One ownership map says which paths each block may touch, so that blocks are built side by
-side. One tool, with no model call in it, renders the tickets and answers whether a block may start
-and whether a change stayed inside its block.
+What the audit named and found closed before it ran needed no block: the tickets #905, #869, #767,
+#976, #1005 and #785, and the merged changes #881, #927 and #973. Acceptance criterion 65 has no
+block either, because rows that do not name its number prove it.
+
+This folder holds that work as a plan in the terms of [Hive](https://github.com/roomler/hive):
+**34 blocks of work in five waves, and six parked options**. Every box is ticked by exactly one
+block, and the twelve blocks of the audit tick none. One ownership map says which paths each block
+may touch, so that blocks are built side by side. One tool, with no model call in it, renders the
+tickets and answers whether a block may start and whether a change stayed inside its block.
 
 **The tracker shows the state.** The ticket *FR-20: build plan for the remaining work* holds every
 block as a sub-ticket, and the board is its first comment. This folder is the source: a block is
@@ -31,7 +37,7 @@ workers in worktrees runs each block, in the same shape. So every term below is 
 | **tracker**, **ticket** | the tickets of this repository. One per block, sub-tickets of the tracking ticket, each shown as blocked by what it starts after |
 | **plan**, **planner** | `blocks.mjs` and the tool. The planner's preflight is `lint` and `ready`: code, and nothing is spent when it says no |
 | **wave** | the longest path of "starts after". Blocks of one wave can run side by side |
-| **swarm** | [`block-delivery`](../../.hive/swarms/block-delivery.yaml) and [`lane-delivery`](../../.hive/swarms/lane-delivery.yaml): a coordinator, up to two workers in worktrees of their own, and a reviewer in a fresh session |
+| **swarm** | [`block-delivery`](../../.hive/swarms/block-delivery.yaml) and [`lane-delivery`](../../.hive/swarms/lane-delivery.yaml): a coordinator with up to four workers at once, reviewers counted, each worker in a worktree of its own and each reviewer in a fresh session |
 | **workflow** | [`block`](../../.hive/workflows/block.yaml), [`field-lane`](../../.hive/workflows/field-lane.yaml) and [`rollout`](../../.hive/workflows/rollout.yaml): steps that are a script, a swarm, an agent, a gate or a wait |
 | **checklist** | each line names its checker: a `script`, a `verifier` in a fresh session, a script on a real `node`, or the `person`. An agent ticking its own work is the weakest evidence, so no line is ticked that way |
 | **gate**, **standing rule** | a gate is answered by a rule the person gave once (`merge-on-green`, `deploy-on-merge`, `promote-on-green`) or by the person. `project.toml` lists both, and what no rule ever answers |
@@ -45,14 +51,19 @@ workers in worktrees runs each block, in the same shape. So every term below is 
 ```
 wave 0   B01 FCV routine               B02 Linux build leftovers      B03 production image [P0b-9]
          B25 oplog keeps 30 days [P1-2] B26 macOS: under launchd      B27 macOS: signed package
-         B04 lane scaffold + queue     B05 the test domain [T-4]      B12 end-to-end node project
+         B04 lane scaffold + queue     B05 the lab's name [T-4]       B12 end-to-end node project
+         B29 joining by invitation     B30 the reference feed         B31 a second move, a kept sale
+         B32 mirror housekeeping       B33 Windows reads its PDFs     B37 VAT lookup through the cloud
+         B38 the grace mail            B39 a PIN set at the server goes up
 wave 1   B06 server goldens            B09 Full: mirror checks        B10 Full: load, cuts, holds
          B11 Full: moves               B13 Full: the remote user      B15 two shops, lost master [T-7]
-         B17 red-cell lifecycle        B28 macOS: lane and offer [P1-12]
+         B17 red-cell lifecycle        B28 macOS: lane and offer [P1-12] B34 Windows: three checks
+         B40 people made at the server
 wave 2   B07 corporate shop [T-5]      B14 Full as one lane [T-6]     B18 gate in promotion, skill [T-9]
 wave 3   B08 P2 closed [P2-8]          B16 the anchor [T-8]           B19 the rehearsal
 wave 4   B20 the first shop [P3-9]
 parked   B21 standby master            B22 offline till               B23 TLS passthrough      B24 air-gapped to linked
+         B35 Negotiate proxy           B36 rpm and arm64
 ```
 
 `bun plan/fr-20/plan.mjs waves` prints the same with sizes, node hours and what each block starts
@@ -75,15 +86,16 @@ Agents can be added. A node cannot.
 
 | | |
 |---|---|
-| The build | 111 units, about 222 agent-hours (139 to 418). Side by side, that is a week or two of sessions |
-| Green runs on the shop host | 77 hours, one run at a time. A red cell adds a run, and every lane so far had some |
+| The build | 136.5 units, about 273 agent-hours (174 to 504). Side by side, with up to four workers to a coordinator since 2026-12-07, that is a week or two of sessions. More workers shorten the build, and not the nodes' hours |
+| Green runs on the shop host | 82 hours, one run at a time. A red cell adds a run, and every lane so far had some |
 | Faults the lanes find in the product | not in the blocks: each is a ticket and a change of its own. A quarter of the lanes' size is set aside |
-| Only the person | the test lab's domain with its zone token, the installer certificate of the macOS package, and the first shop's dates. He decided on 2026-12-06 what the plan had asked: the domain is bought, the two-shops lanes run on the shop host with no window on the storage host, yes to the anchor, and the macOS server is built here |
+| Only the person | the lab's name under a zone he has, with a token of the lab's own, and the first shop's dates. He decided on 2026-12-06 what the plan had asked: the two-shops lanes run on the shop host with no window on the storage host, yes to the anchor, and the macOS server is built here. On 2026-12-07 he chose a zone he has over a bought domain, the installer certificate of the macOS package is in place, and he chose the PDF tools a Windows server ships |
 | The first shop | a rehearsal, a date that the shop sets, and a week of trading before the last box is ticked |
 
-So the shop host's queue and the three things only the person provides decide the date, and the plan is laid out to
-keep both from waiting on anything else: all code and all harness work that needs no node is in the
-first two waves, and each of the three is asked for now, long before its block is reached.
+So the shop host's queue and what only the person provides decide the date, and the plan is laid
+out to keep both from waiting on anything else: all code and all harness work that needs no node is
+in the first two waves, and each thing only the person provides is asked for now, long before its
+block is reached.
 
 ## How a block runs
 
@@ -95,8 +107,9 @@ Every block is one ticket and follows one of three workflows.
    says no when something the block starts after is not merged, when a pull request in flight holds
    one of its paths, or when another session took it. A node that is held does not stop the build:
    the check says until when the run has to wait, and `ready --run` is the check before a run.
-2. The coordinator starts up to two workers, each in a worktree of its own off the head of the main
-   branch. The brief is the ticket and nothing else. The tier comes from `routes.toml`.
+2. The coordinator starts up to four workers at once, reviewers counted, each worker in a worktree of
+   its own off the head of the main branch. The brief is the ticket and nothing else. The tier comes
+   from `routes.toml`.
 3. A pull request names its block: a line `Block: B01` in its text, or a branch `fr20-b01-<what>`.
    It says `Refs #<ticket>` and never a closing keyword: a ticket is closed by its checklist.
 4. `plan.mjs owners <id> --pr lgr#<n>` holds the change against the ownership map.
