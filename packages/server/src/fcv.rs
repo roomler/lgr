@@ -146,7 +146,9 @@ fn standing_of(root: Option<&Root>, watchable: bool, version: &str) -> Standing 
 /// says stands as it is: an update that is watched, an install nothing watches.
 ///
 /// ⚠ `status` is awaited first and `here` is called LAST: nothing is awaited between the read of
-/// the update state and the one write that follows it in [`pass_within`].
+/// the update state and the one write that follows it in [`pass_within`]. Only a write mongod
+/// refused for its cluster time waits longer: it is sent again through a new client
+/// (`mongod::Admin::ask`), one connection later.
 async fn standing_now(status: impl Future<Output = serde_json::Value>, here: impl FnOnce() -> Standing, needed: Duration) -> Standing {
     let clean = settled(&status.await, needed);
     match here() {

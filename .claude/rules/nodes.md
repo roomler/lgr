@@ -229,8 +229,9 @@ everything at once let `mongod` go first, under the API's last writes.
     still loading its signing keys, or another database in its place) refuses EVERY command from
     it with 211 KeyNotFound: #1068's test met it once on a Windows runner. `Admin::command` then
     replaces the client and sends the command once more, which is safe because mongod refuses
-    before the command runs. Send each admin command through `Admin::command`, never through a
-    client taken from it.
+    before the command runs, and each command sent there gives the same result twice (keep both
+    true for a new one). Send each admin command through `Admin::command`, never through a client
+    taken from it. `OplogWindow` still keeps a client of its own, without this (#1070).
   - ⚠ Never make the start's flag depend on the disk. The supervisor respawns mongod (a crash,
     `lgr-server restart mongod`) from the ONE spec made at boot: without the flag, the first writes
     after a restart cut everything past the cap before the next pass, and the status still read
