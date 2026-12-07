@@ -11,8 +11,9 @@ export function supplierTreeColumns(t: Translate, isEdit: boolean): TreeColumn[]
     { key: 'item', title: t('invoicing.tree.item') },
     { key: 'qty', title: t('invoicing.qty'), align: 'end', width: '64px' },
     { key: 'unit', title: t('invoicing.unit'), width: '68px' },
-    // A price to 9,999.9900 read whole (four decimals since 2026-12-07: 12 px more than the 76 px of 9,999.99).
-    { key: 'price', title: t('invoicing.tree.price'), align: 'end', width: '88px' },
+    // A price to 9,999.9900 read whole: four decimals since 2026-12-07, 9 px more than the 76 px of 9,999.99. They are the
+    // 9 px the table had to spare at 1341 px with the right panel open (`OrderTree.vue`): there is no more.
+    { key: 'price', title: t('invoicing.tree.price'), align: 'end', width: '85px' },
     { key: 'reserved', title: t('invoicing.tree.reserved'), align: 'end', width: '80px' },
     { key: 'free', title: t('invoicing.freeQty'), hint: t('invoicing.tree.freeHint'), align: 'end', width: '56px' },
     ...(isEdit

@@ -598,8 +598,10 @@ test.describe('The room the tree has (FR-28.41)', () => {
     expect(g.statusRight).toBeLessThanOrEqual(g.edge)
     expect(g.actionsRight).toBeLessThanOrEqual(g.edge)
     expect(g.columns).toEqual(['item', 'qty', 'unit', 'price', 'reserved', 'free', 'received', 'invoiced', 'status', 'actions'])
-    // English headers stay on one line; a figure left out is not lost, it is the tooltip of its neighbour.
-    expect(g.wrapped).toEqual([])
+    // English headers stay on one line, all but the article's ("Article / Warehouse / Client", the longest): since a price
+    // shows four decimals (2026-12-07) the price column takes the 9 px it needs from the article's, which goes onto a
+    // second line here. A figure left out is not lost, it is the tooltip of its neighbour.
+    expect(g.wrapped.filter((c: string) => c !== 'item')).toEqual([])
     await expect(cell(lineRow(page, line), 'invoiced')).toHaveAttribute('title', 'Invoiced 0 · Dispatched 0')
     await expect(cell(page.getByTestId('tree-totals'), 'invoiced')).toHaveAttribute('title', 'Invoiced 0 · Dispatched 0')
     // And the part that is there still works at this width.

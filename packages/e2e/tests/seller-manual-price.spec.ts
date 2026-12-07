@@ -76,7 +76,8 @@ async function invoiceWithTheProduct(page: Page) {
   await found.scrollIntoViewIfNeeded()
   await found.click({ force: true })
   await expect(lineDescription(row).locator('.v-chip')).toBeVisible({ timeout: 5000 })
-  await expect(row.getByTestId('price-combobox')).toContainText('8.00', { timeout: 10000 })
+  // A price shows four decimals (owner, 2026-12-07).
+  await expect(row.getByTestId('price-combobox')).toContainText('8.0000', { timeout: 10000 })
   return row
 }
 
@@ -107,15 +108,15 @@ test('a Seller picks a price on a sales invoice line, and cannot type one', asyn
   await page.keyboard.type('99.99')
   await page.keyboard.press('Escape')
   await page.keyboard.press('Tab')
-  await expect(field).toContainText('8.00')
+  await expect(field).toContainText('8.0000')
   await expect(field).not.toContainText('99.99')
 
   // Picking one of the list works: the selling price, 10.
   await field.locator('.v-field__input').click()
-  const selling = page.locator('.v-overlay--active .v-list-item').filter({ hasText: /^\s*10\.00/ })
+  const selling = page.locator('.v-overlay--active .v-list-item').filter({ hasText: /^\s*10\.0000/ })
   await expect(selling.first()).toBeVisible({ timeout: 5000 })
   await selling.first().click()
-  await expect(field).toContainText('10.00')
+  await expect(field).toContainText('10.0000')
 
   const invoice = await saveAndRead(page)
   expect(invoice.lines[0].unitPrice).toBe(10)
@@ -132,7 +133,7 @@ test('a Sales Consultant types a price, "12,5" read as 12.5', async ({ page }) =
 
   await lineUnitPrice(row).fill('12,5')
   await lineUnitPrice(row).press('Tab')
-  await expect(field).toContainText('12.50')
+  await expect(field).toContainText('12.5000')
 
   const invoice = await saveAndRead(page)
   expect(invoice.lines[0].unitPrice).toBe(12.5)

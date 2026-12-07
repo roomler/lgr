@@ -680,7 +680,8 @@ test.describe('A line\'s price is picked from the article\'s prices, as on an in
     await loginForApp(page)
     await page.goto(`/invoicing/internal-orders/${ordi._id}/edit`)
     const row = lineRow(page, ordi.lines[0]._id)
-    await expect(priceOf(row)).toHaveValue('3', { timeout: 15000 })
+    // Four decimals, as every price is shown (owner, 2026-12-07).
+    await expect(priceOf(row)).toHaveValue('3.0000', { timeout: 15000 })
     await expect(pickerOf(row)).toHaveCount(0)
   })
 })

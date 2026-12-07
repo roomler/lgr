@@ -12,12 +12,12 @@ import { resStatusColor, type Translate } from './shared'
  * 1366 px (the right panel open or folded) and at 1920 px, which `customer-order-tree.spec.ts` measures on the fields.
  * They rest on the number-field rules of `OrderTree.vue` (no spin buttons, no padding in the field): with those a digit
  * takes 9 px. The price column also holds the line's „Select price" before the field: the button's 20 px and the 4 px
- * between them are added to the 84 px the column had, and 8 px since a price shows four decimals (2026-12-07: two more
- * digits, which the field's room had all but one pixel of). The article's column pays for both, and still has more than
- * its minimum at 1366 px with the right panel open.
+ * between them are added to the 84 px the column had, and 2 px since a price shows four decimals (2026-12-07): the two
+ * more digits are 18 px, the field had 17 to spare, and a pixel more is kept for rounding. The article's column pays for
+ * both, and still has more than its minimum at 1366 px with the right panel open.
  */
 const QTY_COL = '68px'
-const PRICE_COL = '116px'
+const PRICE_COL = '110px'
 
 /**
  * The columns are the supplier order's, with what a customer order says in them: Free is what is still SHORT, and Delivered
