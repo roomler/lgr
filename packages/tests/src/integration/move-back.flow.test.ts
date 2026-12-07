@@ -14,7 +14,7 @@ import { forgetAllHomes, homeOf } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 import { HOME_LINE_VERSION, canonical, homeDigests, homeLine } from 'services/biz/move/home-digest'
 import { collectionDigests, moveCollections } from 'services/biz/move/move-bundle'
-import { DRAIN_WAIT_MS, FREEZE_WAIT_MS, drained, moveBackTick, preflightMoveBack, startMoveBack } from 'services/biz/move/move-back.service'
+import { DRAIN_WAIT_MS, FREEZE_WAIT_MS, drained, moveBackTick, preflightMoveBack, startMoveBack, tenureEnd as tenureEndOf } from 'services/biz/move/move-back.service'
 import { abortMove, movesForNode } from 'services/biz/move/move.service'
 import { DRAIN_AFTER_MS, moveWorkerTick } from 'services/biz/move/move-worker.service'
 import { blobPath, filesMirrored } from 'services/biz/replication/mirror-blobs'
@@ -175,6 +175,65 @@ describe('what a confirmed move back keeps (FR-20.80, B31)', () => {
     const done: any = await OrgMove.findById(id).lean()
     expect(done.state).toBe('done')
     expect(done.verified).toEqual(kept)
+  }, 60_000)
+})
+
+/** A move back run to its flip: the master drained, its digests equal. The move's id. */
+async function confirmedMoveBack(m: Awaited<ReturnType<typeof mirrored>>) {
+  const id = String((await startMoveBack(String(m.orgId), { id: String(m.admin._id) }) as any)._id)
+  expect(await drained(m.nodeId, id, { head: 10, journalEpoch: 1, digests: await homeDigests(db(), m.oid) })).toEqual({ wait: 'placing' })
+  expect(await moveBackTick()).toBe(1)
+  return id
+}
+
+/** One more move in the org's record, ended `minutes` from now. */
+const ended = (orgId: unknown, kind: string, from: string, to: string, minutes: number, state = 'done') => {
+  const at = new Date(Date.now() + minutes * 60_000)
+  return OrgMove.create({ orgId, kind, state, from, to, epochFrom: 2, epochTo: 3, startedBy: new mongoose.Types.ObjectId(), startedAt: at, endedAt: at, steps: [] } as any)
+}
+
+describe('a move to the same server again: take-over, plain or refused, from the record (B31)', () => {
+  const tenureEnd = (orgId: unknown, nodeId: string): Promise<any> => tenureEndOf(String(orgId), nodeId)
+
+  it('takes over the copy a confirmed move back left; another server between, or a take-over aborted, change nothing', async () => {
+    const m = await mirrored()
+    const id = await confirmedMoveBack(m)
+    const kept: any = ((await OrgMove.findById(id).lean()) as any).verified
+    const takeOver = { kind: 'take_over', moveBackId: id, epoch: 2, verified: kept }
+    expect(await tenureEnd(m.orgId, m.nodeId)).toEqual(takeOver)
+    // Nothing of another server on record: a plain move, whatever it holds.
+    expect(await tenureEnd(m.orgId, 'another-server')).toEqual({ kind: 'plain' })
+
+    // A take-over to this server that was aborted, and a tenure of another server since.
+    await ended(m.orgId, 'to_master', 'global', m.nodeId, 1, 'aborted')
+    await ended(m.orgId, 'to_master', 'global', 'another-server', 2)
+    await ended(m.orgId, 'to_global', 'another-server', 'global', 3)
+    expect(await tenureEnd(m.orgId, m.nodeId)).toEqual(takeOver)
+  }, 60_000)
+
+  it('refuses, each with its code: a promotion, a move back confirmed before B31, a tenure here since, a tenure with no end', async () => {
+    const m = await mirrored()
+    const id = await confirmedMoveBack(m)
+    const refused = async (nodeId = m.nodeId) => {
+      const r = await tenureEnd(m.orgId, nodeId)
+      expect(r.reason).toEqual(expect.any(String))
+      return [r.kind, r.code]
+    }
+
+    const promoted = await ended(m.orgId, 'promote', m.nodeId, 'global', 1)
+    expect(await refused()).toEqual(['refused', 'ended_in_promotion'])
+    await OrgMove.deleteOne({ _id: promoted._id })
+
+    const again = await ended(m.orgId, 'to_master', 'global', m.nodeId, 1)
+    expect(await refused()).toEqual(['refused', 'tenure_open'])
+    await OrgMove.deleteOne({ _id: again._id })
+
+    await OrgMove.updateOne({ _id: id }, { $unset: { verified: '' } })
+    expect(await refused()).toEqual(['refused', 'digests_not_kept'])
+
+    // A server lgrai.app moved the org to, and no end of that time on record.
+    await ended(m.orgId, 'to_master', 'global', 'third-server', 1)
+    expect(await refused('third-server')).toEqual(['refused', 'no_record'])
   }, 60_000)
 })
 

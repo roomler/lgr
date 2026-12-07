@@ -263,3 +263,50 @@ async function flipBack(m: any): Promise<boolean> {
   if (flipped) forgetHome(m.orgId)
   return flipped
 }
+
+/** Why a move to a server that held the org before is no take-over (B31). */
+export type TenureEndCode = 'no_record' | 'ended_in_promotion' | 'digests_not_kept' | 'tenure_open'
+
+/** What a confirmed move back verified, as a take-over carries it to the server (B31). */
+export interface VerifiedCopy {
+  digests: Digests
+  at: Date
+  /** `HOME_LINE_VERSION` of the cloud that verified them: a server whose line is another refuses. */
+  lineVersion: number
+}
+
+export type TenureEnd =
+  | { kind: 'plain' }
+  | { kind: 'take_over'; moveBackId: string; epoch: number; verified: VerifiedCopy }
+  | { kind: 'refused'; code: TenureEndCode; reason: string }
+
+const TENURE_REFUSED: Readonly<Record<TenureEndCode, string>> = {
+  no_record: 'lgrai.app moved the organisation to this server and has no record of that time ending',
+  ended_in_promotion: "this server's time as the organisation's home ended when lgrai.app's copy was promoted: its copy may hold what lgrai.app never received",
+  digests_not_kept: 'the move back from this server was confirmed before lgrai.app kept what it verified: its copy cannot be proven unchanged',
+  tenure_open: 'the organisation moved to this server again after its last move back, and lgrai.app has no record of that time ending',
+}
+
+/**
+ * B31: is a move of the org to `nodeId` a take-over of the read-only copy its last move back left there, a
+ * plain move, or refused? From lgrai.app's record alone (`org_moves`), so it is said before anything freezes.
+ *
+ * A take-over: the latest end of this server's time as the org's home is a move back that reached `done`
+ * (which only equal digests lead to), no move to this server ended after it, and the move back kept what it
+ * verified. Nothing of this server on record is a plain move: what the server holds, its import decides.
+ * Moves to other servers, and moves that were aborted, are not this server's time.
+ */
+export async function tenureEnd(orgId: string, nodeId: string): Promise<TenureEnd> {
+  const org = oid(orgId)
+  const latest = (q: Record<string, unknown>) => OrgMove.findOne({ orgId: org, state: 'done', ...q }).sort({ endedAt: -1, startedAt: -1 }).lean()
+  const end: any = await latest({ from: nodeId, kind: { $in: ['to_global', 'promote'] } })
+  const start: any = await latest({ to: nodeId, kind: 'to_master' })
+  const refused = (code: TenureEndCode): TenureEnd => ({ kind: 'refused', code, reason: TENURE_REFUSED[code] })
+  const endOf = (m: any) => new Date(m.endedAt ?? m.startedAt).getTime()
+  if (!end) return start ? refused('no_record') : { kind: 'plain' }
+  if (start && endOf(start) > endOf(end)) return refused('tenure_open')
+  if (end.kind === 'promote') return refused('ended_in_promotion')
+  const v = end.verified
+  if (!v?.digests || !Number.isSafeInteger(v.lineVersion)) return refused('digests_not_kept')
+  return { kind: 'take_over', moveBackId: String(end._id), epoch: end.epochTo, verified: { digests: v.digests, at: v.at, lineVersion: v.lineVersion } }
+}
