@@ -186,7 +186,7 @@
         <v-btn icon="mdi-printer" size="small" density="comfortable" variant="text" :title="$t('warehouse.printMovement')" :loading="printing === item._id" data-testid="movement-print" @click="printMovement(item)" />
         <!-- Owner, 2026-12-07: the goods it brought in, priced, as „Складова разписка": a bill's receipt prints that
              bill's. Offered where one prints (`printsStockReceipt`): not on a dispatch, a write-off or a draft. -->
-        <v-btn v-if="item.printsStockReceipt" icon="mdi-clipboard-text-outline" size="small" density="comfortable" variant="text" :aria-label="$t('invoicing.stockReceipt.printAction')" :title="$t('invoicing.stockReceipt.printAction')" :loading="printingStockReceipt === item._id" data-testid="movement-print-stock-receipt" @click="openStockReceipt(item)" />
+        <v-btn v-if="item.printsStockReceipt && printsStockReceipts" icon="mdi-clipboard-text-outline" size="small" density="comfortable" variant="text" :aria-label="$t('invoicing.stockReceipt.printAction')" :title="$t('invoicing.stockReceipt.printAction')" :loading="printingStockReceipt === item._id" data-testid="movement-print-stock-receipt" @click="openStockReceipt(item)" />
         <v-btn v-if="writesMovement(item)" icon="mdi-check" size="small" density="comfortable" variant="text" color="success" :title="$t('warehouse.confirm')" data-testid="movement-confirm" @click="confirmMovement(item)" />
         <!-- #448: a draft saved by mistake can go. The API refuses one another document names. -->
         <v-btn v-if="writesMovement(item)" icon="mdi-delete" size="small" density="comfortable" variant="text" color="error" :title="$t('common.delete')" data-testid="movement-delete" @click="askDelete(item)" />
@@ -287,6 +287,7 @@ import { appHref } from 'ui-shared/nav/navigate'
 import { isTransferOnly } from 'ui-shared/nav/page-registry'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { useAccess } from 'ui-shared/access/useAccess'
+import { visibleStockReceiptLevels } from 'config/stock-receipt-price'
 import { useMovementPrint } from '../composables/useMovementPrint'
 // The bill's dialog, shared: one list of levels, one remembered choice (`config/stock-receipt-price`).
 import StockReceiptPrintDialog from '../../invoicing/components/StockReceiptPrintDialog.vue'
@@ -482,6 +483,11 @@ function onImported(results: any[]) {
 }
 
 const seesCosts = computed(() => useAccess().can('products.costs'))
+/**
+ * Whether this role sees any price a movement's „Складова разписка" can print (`config/stock-receipt-price`): a role
+ * that sees none is not offered the print. One that sees bills always sees one: bills come with the cost figures.
+ */
+const printsStockReceipts = computed(() => visibleStockReceiptLevels(useAccess().grant(), 'movement').length > 0)
 
 // FR-30.2: a sort only on a column the list's server sorts by (`config/list-sorts`).
 const headers = computed(() => sortableHeaders('movements', [
