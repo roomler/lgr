@@ -943,3 +943,15 @@ A movement is in the ledger one of two ways, never both (`services/biz/contact-l
   one document stands in 12 px type on an 11 px line each, so three fit the 36 px row.
 - Tests: `integration/companion-documents.flow.test.ts`, `e2e/tests/companion-documents.spec.ts`,
   and `document-form-actions.spec` (the issue-and-print file names).
+
+## Search: every word must match one article, and every document grid searches by product (2026-12-07, #1085, #1087)
+
+- **Short words start a word** (#1085). A typed product search was already an AND of its words, but each word matched
+  anywhere in the article's joined text, SKU included; with every SKU starting with the org's code, the "L" of
+  "L БОЛТ М12" was in every article and the search read as an OR. A word of one or two characters now matches only
+  where a word starts (at the start, after a non-alphanumeric, or where letters and digits meet). One rule in
+  `config/search-text`, read by every product search and the count screen's matcher (`unit/search-text`).
+- **Search by product in every document grid** (#1087): sales documents, bills, proformas, offers, cash sales, external
+  and internal orders list the documents with a line whose article that search finds (`productSearch`, kept in the
+  URL as `product`; `productId` picks ids). One resolver, `product-list-filter#productIdsForList`; the list's Export is
+  unchanged (it never took the text search either). Tests: `integration/document-product-search.flow.test.ts`.
