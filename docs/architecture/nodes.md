@@ -447,7 +447,8 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
     nor for any newer offer (`installed_by_package_waiting`: an attempt the package marked, for a
     version that does not run).
     - The helper could only find the version waiting, and nothing newer installs before it was
-      watched.
+      watched, except through a run of the helper already downloading when the package came
+      (#1069, below).
     - The update status says `deferred`, reason "installed, it runs from the server's next start",
       and counts no window against the tills.
     - An attempt the helper or an operator marked is still woken for, where the automatic update
@@ -466,9 +467,11 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
         during the backup runs it: that start ends the backup (it stops the API that takes it), and
         its start of the helper merges into this run. A run that ended on the failed backup would
         leave the new version running with nothing watching it.
-      - The gate is the automatic update's. Where it never opens (automatic updates off, or no
-        update context), an operator's switch waits for their own restart; `update apply` reports a
-        restart that systemd refused.
+      - The gate is the automatic update's: `UPDATE_AUTO` on, the window, no till open, the network
+        settled. It is asked over `update-gate` (#1069), which a master that is not registered
+        answers too, so an air-gapped master's `update apply` whose restart was lost is finished at
+        its next open gate. Where automatic updates are off it never opens, and an operator's
+        switch waits for their own restart; `update apply` reports a restart that systemd refused.
     - Nothing in the server restarts the service for a version a package installed: not the
       package, on purpose, not the helper, and not the night restart, which re-executes the version
       that runs. A start for any other reason runs it (a reboot, an operator's restart, or
@@ -639,12 +642,17 @@ Updates that come by themselves (plan step P1-8c, `updates.rs`, `helper.rs`, `si
   (`pre-update-backup.service.ts`: rows only, its own claim and file name so it never takes or
   overwrites a night's, mailed to nobody), written where every backup goes (the PV, the local copy,
   the off-site destinations). The switch follows under the lock again, on the same decision only
-  (below, #1069), and after the gate once more. That last gate is the supervisor's alone (IPC
-  `update-gate`): it fetches no node token, so a network that fails after a two-hour backup closes
-  nothing. A supervisor from before it is asked for its whole `update-context` instead.
+  (below, #1069), and after the gate once more. Every gate the helper asks itself (`World::gate`:
+  before the backup, after it, and `restart_lost`'s) is the supervisor's alone (IPC `update-gate`):
+  it fetches no node token, so a network that fails after a two-hour backup closes nothing. Only the
+  first look, which fetches the offer, asks `update-context`, and a supervisor from before
+  `update-gate` is asked for its whole `update-context` every time.
   ⚠ No backup, no switch: the version is tried again at a later chance, and downloaded again for it,
   because the helper's next run removes every version the state does not keep (`prune`). The same
-  holds for a version not switched to because the gate closed. `update apply` takes the backup too,
+  holds for a version not switched to because the gate closed. A backup that ends after the window
+  is one, and nothing says so: the attempt is recorded as `ok`, and where `UPDATE_WINDOW` is
+  shorter than a download and a backup an update never lands while the status says only
+  `installing` or `deferred`. `update apply` takes the backup too,
   unless `--no-backup` (a server that is not running); `lgr-server backup now` is the same backup,
   by hand.
 
@@ -730,8 +738,11 @@ applied (the automatic update, a package, `update apply`):
     would let the helper's next run remove the version just installed. A package installed by hand
     while an operator's `update apply` runs waits for it.
     - ⚠ This holds once the helper that runs carries it, and the helper that runs is the last
-      known good version's binary. A helper from before it (0.1.15 and older) holds the lock
-      through its backup, and a package installed during that backup waits and fails as above.
+      known good version's binary. A released helper (0.1.15 and older) takes its backup before it
+      takes the lock at all: a package installed during that backup does not wait, and the helper
+      then decides on the state the package left without asking whether it changed, so it may
+      switch to the offer over the package's version. Only master builds between #1059 and #1069
+      held the lock through the backup, and none was released.
     - An `update apply` during the automatic update's backup ends that backup too: its restart
       stops the API that takes it. The automatic update reads the state again under the lock
       whether or not its backup completed, and a changed state is overtaken, not a failed backup.
@@ -742,10 +753,14 @@ applied (the automatic update, a package, `update apply`):
       backup of its own, does not wait for it: it is not switched now, and nothing is recorded as
       failed. That switch starts the helper again, and that run watches it.
     - A package installed during the download marks its attempt before the automatic update
-      decides anything, so the automatic update switches nothing. The helper's run then finds the
-      attempt marked and watches it at once (`marked_meanwhile`): a start of the service made in
-      that time merged into this run, so no other run would watch what it started. That attempt
-      may still wait for the service's next start (#1062).
+      decides anything. When its version is the offer's or newer, the automatic update switches
+      nothing, and the helper's run finds the attempt marked and watches it at once
+      (`marked_meanwhile`): a start of the service made in that time merged into this run, so no
+      other run would watch what it started. That attempt may still wait for the service's next
+      start (#1062). When the offer is newer, the automatic update decides on the state the
+      package left and switches to the offer over the package's attempt, which never ran: after a
+      backup and at an open gate, watched as any switch, and going back, if it fails, to the last
+      version known good.
     - The restart the helper makes for a switch whose restart was lost (`restart_lost`, #1062)
       keeps the same order: the gate under the lock, its backup with the lock let go, then the lock
       again, and the restart only on the same state and at a gate still open. A state another

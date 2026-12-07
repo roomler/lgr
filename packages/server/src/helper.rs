@@ -923,9 +923,10 @@ pub fn run(root: &Root) -> Result<()> {
 ///   it, its start of this helper merged into this run, and it ended that backup too, since it
 ///   stopped the API that took it. Ended there, the new version would run with nothing watching it.
 ///   With the version before still answering, the next look ends the run.
-/// - The gate is the automatic update's. Where it never opens (automatic updates off, or a machine
-///   with no update context), an operator's switch waits for their own restart; `update apply`
-///   reports a restart that systemd refused.
+/// - The gate is the automatic update's, asked over `update-gate` (#1069), which a master that is not
+///   registered answers too: there an operator's `update apply` whose restart was lost is finished at
+///   the next open gate. Where automatic updates are off it never opens, and an operator's switch
+///   waits for their own restart; `update apply` reports a restart that systemd refused.
 /// - A package's attempt is never restarted for: the package restarts nothing, on purpose.
 ///
 /// ⚠ The update lock covers the decision and the restart, never the backup between them (#1069),
@@ -935,7 +936,9 @@ pub fn run(root: &Root) -> Result<()> {
 ///   next. A package's install leaves the backup be; `update apply`'s restart ends it, and its
 ///   switch is that one.
 /// - Another install still holds the lock five minutes after the backup: `update apply`, in a backup
-///   of its own. No restart, the run ends, and its switch starts the helper again.
+///   of its own. No restart, the run ends, and its switch starts the helper again. ⚠ A start of the
+///   service during this backup, which ran the new version, is then watched only from that switch,
+///   or from the helper's next start if `update apply` makes none: a narrow window, left open.
 /// - No backup, or a gate that closed during it: no restart now, and the next open gate makes it.
 ///   The run watches once more all the same (above).
 fn restart_lost(root: &Root, attempt: &Attempt, decided: &UpdateState, lock: Lock, tried: &mut bool, world: &dyn World) -> Result<bool> {
@@ -1106,8 +1109,9 @@ fn on_disk_until(state: &UpdateState, version: &str) -> &'static str {
 /// (`package_steps`), all under the update lock. It waits for the lock ten minutes at most, which
 /// the automatic update's decision or switch never takes: it lets the lock go for its backup
 /// (#1069). `update apply` holds the lock through a backup of its own (`switch_by_hand`), which a
-/// package installed meanwhile waits for, and an older helper (0.1.15 and before) held it through
-/// the automatic update's backup too.
+/// package installed meanwhile waits for. A released helper (0.1.15 and before) takes the automatic
+/// update's backup before it takes the lock at all; only master builds between #1059 and #1069 held
+/// the lock through that backup.
 fn install_package(root: &Root, bundle: &Path, data: &Path, start: bool, undoable: bool, world: &dyn World) -> Result<i32> {
     let _lock = Lock::take(root, Duration::from_secs(600))?;
     let installed = install::install_bundle(root, bundle)?;
@@ -2466,8 +2470,8 @@ mod tests {
         assert_eq!(gate_from(&Response::ok()), None);
     }
 
-    /// #1069: a record another install wrote while the automatic update ran (a package refused during
-    /// its backup, whose install ended in 0) is kept: the status is the only place that says why.
+    /// #1069: an attempt a package marked while the automatic update downloaded is found at once, so
+    /// the run that a start of the service merged into watches it.
     #[test]
     fn an_attempt_a_package_marked_during_the_download_is_watched_in_the_same_run() {
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
@@ -2480,6 +2484,8 @@ mod tests {
         assert!(marked_meanwhile(&root), "watched now: the service's start meanwhile merged into this run");
     }
 
+    /// #1069: a record another install wrote while the automatic update ran (a package refused during
+    /// its backup, whose install ended in 0) is kept: the status is the only place that says why.
     #[test]
     fn a_record_another_install_wrote_during_the_attempt_is_kept() {
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
