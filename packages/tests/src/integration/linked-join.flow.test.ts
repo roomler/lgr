@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { randomBytes } from 'crypto'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
 import { Identity, Invite, Org, OrgHome, ServerNode, User } from 'db/models'
 import { forgetAllHomes, homeOf } from 'db/home/home'
 import { inviteDao } from 'services/dao/invite.dao'
@@ -175,6 +176,57 @@ describe('the cloud: the same acceptance twice, and two at once', () => {
     const err = await captureRejection(acceptNodeInvite(await aPerson(), row, org))
     expect(err?.code).toBe('invite_invalid')
     expect(await Invite.findById(row._id).lean().exec()).toEqual(after)
+  })
+})
+
+describe('the cloud: what the landing page reads (GET /invite/:code)', () => {
+  const info = async (s: LinkedServer, code: string) => {
+    const r = await call(s, 'GET', `/api/invite/${code}`)
+    expect(r.status).toBe(200)
+    return r.body
+  }
+  /** Never the proposal's id, the server's id or the role's id. */
+  const namesNoServerIds = (body: any, row: any) => {
+    const text = JSON.stringify(body)
+    for (const id of [row.proposalId, row.nodeId, row.assignRoleId].filter(Boolean)) expect(text).not.toContain(String(id))
+  }
+
+  it('a server\'s invitation joins on the server, shows its role label, and once used where its join stands', async () => {
+    const s = await aLinkedServer()
+    const joe = await aPerson()
+    const row = await proposed(s, joe.email)
+    const org: any = await Org.findById(s.orgId).lean().exec()
+    const open = await info(s, row.code)
+    expect(open).toEqual({
+      code: row.code, orgName: 'Shop Co', orgSlug: org.slug, inviterName: 'Ana Shop', isValid: true, status: 'active',
+      targetEmail: joe.email, role: '', joinsOn: 'server', roleLabel: 'Cashier',
+    })
+    namesNoServerIds(open, row)
+
+    expect((await accept(s, row.code, await signIn(s, joe))).status).toBe(202)
+    const used = await info(s, row.code)
+    expect(used).toEqual({ ...open, isValid: false, status: 'exhausted', joinState: 'accepted' })
+    namesNoServerIds(used, row)
+  })
+
+  it('names the inviter by their person when no membership row gives the name', async () => {
+    const s = await aLinkedServer()
+    const row = await proposed(s, 'nameless@mail.test')
+    await User.collection.deleteOne({ _id: s.anaMember._id })
+    expect((await info(s, row.code)).inviterName).toBe('Ana Shop')
+  })
+
+  it('an invitation made on the cloud is what it was, every key and value, and joins here', async () => {
+    const s = await aLinkedServer()
+    const cloud = await createTestOrg({ name: 'Cloud Co' } as any)
+    const admin: any = await createTestUser(cloud._id, { role: 'admin', firstName: 'Clo', lastName: 'Admin' } as any)
+    const made = await inviteDao.createInvite({
+      orgId: String(cloud._id), inviterId: String(admin._id), targetEmail: 'Guest@Mail.test', assignRoleId: await builtinRoleIdOf(cloud._id, 'accountant'),
+    })
+    expect(await info(s, made.code)).toEqual({
+      code: made.code, orgName: 'Cloud Co', orgSlug: cloud.slug, inviterName: 'Clo Admin', isValid: true, status: 'active',
+      targetEmail: 'guest@mail.test', role: 'accountant', joinsOn: 'here',
+    })
   })
 })
 

@@ -12,6 +12,7 @@ import { paginateQuery } from 'services/utils/pagination'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { IdentityError } from 'services/biz/identity/identity.service'
 import { joinOrgByInvite } from 'services/biz/identity/account.service'
+import { personNameOf } from 'services/biz/identity/member-join.service'
 import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email.service'
 import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg } from '../auth/session-answer.js'
 
@@ -37,6 +38,9 @@ export const inviteController = new Elysia()
 
       const inviter = await userDao.findById(invite.inviterId)
       const validation = inviteDao.validate(invite)
+      // FR-20.42 (B29): an invitation the org's server proposed joins there. Its page shows the server's role label
+      // and, once used, where the join stands; never the proposal's, the server's or the role's id.
+      const fromServer = invite.origin === 'node'
 
       return {
         code: invite.code,
@@ -44,13 +48,15 @@ export const inviteController = new Elysia()
         orgSlug: org.slug,
         inviterName: inviter
           ? `${inviter.firstName} ${inviter.lastName}`
-          : 'Unknown',
+          : (await personNameOf(invite.inviterIdentityId)) ?? 'Unknown',
         isValid: validation.valid,
         status: invite.status,
         targetEmail: invite.targetEmail || null,
         // FR-27 P3-5: the role it gives, for display (a built-in by its key, any other by its name); an invitation
         // from before names only its legacy key.
         role: await inviteRoleDisplay(invite),
+        joinsOn: fromServer ? 'server' : 'here',
+        ...(fromServer ? { roleLabel: invite.roleLabel ?? null, ...(invite.join ? { joinState: invite.join.state } : {}) } : {}),
       }
     },
   )

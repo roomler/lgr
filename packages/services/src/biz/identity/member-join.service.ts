@@ -1,4 +1,4 @@
-import { Invite, ServerNode, User, type IIdentity, type IInvite, type IOrg } from 'db/models'
+import { Identity, Invite, ServerNode, User, type IIdentity, type IInvite, type IOrg } from 'db/models'
 import { homeOf } from 'db/home/home'
 import { IdentityError } from './identity.service.js'
 
@@ -26,6 +26,16 @@ export async function assertNotMember(identity: Pick<IIdentity, '_id' | 'email'>
   if (await User.exists({ orgId, email: identity.email }).collation({ locale: 'en', strength: 2 }).exec()) {
     throw new IdentityError('already_member')
   }
+}
+
+/**
+ * A person's name for the invitation's landing page: a server's invitation names its inviter's person
+ * (`inviterIdentityId`), whose membership row global may not hold. Null when there is none to give.
+ */
+export async function personNameOf(identityId: unknown): Promise<string | null> {
+  if (!identityId) return null
+  const person: any = await Identity.findById(identityId, { firstName: 1, lastName: 1 }).lean().exec()
+  return person ? `${person.firstName ?? ''} ${person.lastName ?? ''}`.trim() || null : null
 }
 
 /** The person's own join of a server's invitation, waiting for the server: asked again, it is answered the same. */
