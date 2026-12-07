@@ -5,7 +5,7 @@ import { config } from 'config'
 import { setupTestDB, teardownTestDB } from '../setup'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
-import { AuthToken, Code, Identity, Invite, OrgApp, User } from 'db/models'
+import { AuditLog, AuthToken, Code, Identity, Invite, OrgApp, User } from 'db/models'
 import { mongoose } from 'db/connection'
 import { inviteDao } from 'services/dao/invite.dao'
 import { resendActivation, sessionFor } from 'services/biz/auth.service'
@@ -17,6 +17,7 @@ import type { Types } from 'mongoose'
  * Multi-org sign-in, Phase 4 (backend): the person's own account.
  *
  *   - change the password (proving the current one), which ends their other sessions;
+ *   - change their name, in every org they work in, which ends none;
  *   - forgot / reset by email, with the token stored hashed and usable once;
  *   - accept an invitation, and found an org, while signed in.
  *
@@ -141,6 +142,86 @@ describe('changing the password', () => {
     const { identity, members } = await person(`none-${seq}@x.test`, [a], { password: null, links: true })
     const tab = await providerSession(members[0], identity)
     expect((await change(tab, PW, PW2)).body.code).toBe('no_password')
+  })
+})
+
+// ── Changing the name ──────────────────────────────────────────────────────────────────────
+
+const rename = (token: string, body: Record<string, unknown>) => call('PUT', '/auth/profile', { token, body })
+
+describe('changing the name', () => {
+  it('renames the person in every org they work in, ends no session, and gives this tab a token with the new name', async () => {
+    const [a, b] = [await org('nm-a'), await org('nm-b')]
+    const { identity, members } = await person(`nm-${seq}@x.test`, [a, b])
+    const tab = await providerSession(members[0], identity)
+    const before = (await Identity.findById(identity._id).lean().exec())!.updatedAt
+    await Bun.sleep(5)
+
+    const done = await rename(tab, { firstName: '  Ana ', middleName: ' Maria', lastName: 'Test  ' })
+    expect(done.status).toBe(200)
+    // This tab's new token carries the new name, for the same person and the same token version.
+    const claims = claimsOf(done.body.token)
+    expect([claims.firstName, claims.lastName, claims.iid, claims.tv, claims.orgId]).toEqual(['Ana', 'Test', String(identity._id), 0, a.id])
+    expect(done.body.person).toMatchObject({ firstName: 'Ana', lastName: 'Test' })
+
+    const after = (await Identity.findById(identity._id).lean().exec())!
+    expect([after.firstName, after.middleName, after.lastName, after.tokenVersion]).toEqual(['Ana', 'Maria', 'Test', 0])
+    // Through the model: the identity feed reads by `updatedAt`, so the change reaches a master.
+    expect(after.updatedAt.getTime()).toBeGreaterThan(before.getTime())
+    for (const m of members) {
+      const row = (await User.findById(m._id).lean().exec())!
+      expect([String(row.orgId), row.firstName, row.middleName, row.lastName]).toEqual([String(m.orgId), 'Ana', 'Maria', 'Test'])
+    }
+
+    // No session ended: the old token still works, and the new one shows the new name everywhere it is read.
+    expect((await call('GET', '/auth/me', { token: tab })).status).toBe(200)
+    const me = await call('GET', '/auth/me', { token: done.body.token })
+    expect([me.body.user.firstName, me.body.identity.firstName, me.body.identity.middleName]).toEqual(['Ana', 'Ana', 'Maria'])
+
+    // Each org has it in its trail, on the person's own membership there.
+    for (const m of members) {
+      // `entityId` is Mixed and an id is stored as an ObjectId (`idOrString`): asked as one.
+      const entries = await AuditLog.find({ orgId: m.orgId, entityType: 'user', entityId: m._id }).lean().exec()
+      expect(entries.map(e => [e.action, e.module, String(e.userId), e.entityName])).toEqual([['update', 'admin', String(m._id), 'Ana Test']])
+      expect(entries[0].changes?.find(c => c.field === 'firstName')).toMatchObject({ oldValue: 'Test', newValue: 'Ana' })
+    }
+
+    // A blank middle name clears it, on the person and on every membership.
+    const cleared = await rename(done.body.token, { firstName: 'Ana', middleName: '  ', lastName: 'Test' })
+    expect(cleared.status).toBe(200)
+    expect((await Identity.findById(identity._id).lean().exec())!.middleName).toBeUndefined()
+    for (const m of members) expect((await User.findById(m._id).lean().exec())!.middleName).toBeUndefined()
+  })
+
+  it('wants a first and a last name, a Bearer token, and a person behind the session', async () => {
+    const a = await org('nm-rules')
+    const { identity, members } = await person(`nmr-${seq}@x.test`, [a])
+    const tab = await providerSession(members[0], identity)
+
+    for (const body of [{ firstName: '   ', lastName: 'Test' }, { firstName: 'Ana', lastName: '' }]) {
+      const res = await rename(tab, body)
+      expect({ body, status: res.status, code: res.body?.code }).toEqual({ body, status: 422, code: 'name_required' })
+    }
+    expect((await rename(tab, { firstName: 'Ana' })).status).toBe(422)
+    expect((await rename(tab, { firstName: 'A'.repeat(101), lastName: 'Test' })).status).toBe(422)
+    expect((await Identity.findById(identity._id).lean().exec())!.firstName).toBe('Ac')
+
+    expect((await call('PUT', '/auth/profile', { cookie: `__Host-auth=${tab}`, body: { firstName: 'Ana', lastName: 'Test' } })).body.code).toBe('bearer_required')
+    const unlinked = await createTestUser(a._id, { username: `nml${seq}`, password: await Bun.password.hash(PW) } as any)
+    const legacy = (await signInToOrg(unlinked.username, PW, a.slug)).body.token
+    expect((await rename(legacy, { firstName: 'Ana', lastName: 'Test' })).body.code).toBe('not_a_person')
+  })
+
+  it('works from a sign-in that has not entered an org yet, too', async () => {
+    const [a, b] = [await org('nm-id-a'), await org('nm-id-b')]
+    const { identity, members } = await person(`nmi-${seq}@x.test`, [a, b])
+    const token = await sessionOf(`nmi-${seq}@x.test`)
+    expect(claimsOf(token).type).toBe('identity')
+
+    const done = await rename(token, { firstName: 'Ana', lastName: 'Test' })
+    expect(done.status).toBe(200)
+    expect(claimsOf(done.body.token)).toMatchObject({ type: 'identity', iid: String(identity._id) })
+    for (const m of members) expect((await User.findById(m._id).lean().exec())!.firstName).toBe('Ana')
   })
 })
 

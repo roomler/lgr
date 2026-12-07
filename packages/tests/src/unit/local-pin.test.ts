@@ -43,7 +43,7 @@ describe("a PIN session's reach", () => {
     for (const role of ['sales', 'admin']) {
       for (const [method, route] of [
         ['GET', '/api/org/:orgId/payroll/payslip'], ['GET', '/api/org/:orgId/invoices'], ['PUT', '/api/org/:orgId'],
-        ['POST', '/api/auth/switch'], ['POST', '/api/auth/password'], ['PUT', '/api/auth/local/pin'],
+        ['POST', '/api/auth/switch'], ['POST', '/api/auth/password'], ['PUT', '/api/auth/profile'], ['PUT', '/api/auth/local/pin'],
         ['GET', '/api/org/:orgId/warehouse/product'],
       ]) expect(accessRefusal(pin(role), method, route)?.code).toBe('pin_session_scope')
     }

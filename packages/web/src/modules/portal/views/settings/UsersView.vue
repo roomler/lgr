@@ -54,13 +54,20 @@
       <v-card>
         <v-card-title>{{ editing ? $t('common.edit') : $t('common.create') }} {{ $t('settings.user') }}</v-card-title>
         <v-card-text>
-          <v-alert v-if="identityLocked" type="info" variant="tonal" density="compact" class="mb-4">
+          <!-- Their own row: the name is theirs to change here too; the email stays with their account. -->
+          <v-alert v-if="identityLocked && isSelf" type="info" variant="tonal" density="compact" class="mb-4" data-testid="user-self-multi-org">
+            {{ $t('settings.multiOrgSelfHint') }}
+            <div class="mt-2">
+              <v-btn size="small" color="primary" variant="tonal" :to="{ name: 'account' }">{{ $t('identity.toAccount') }}</v-btn>
+            </div>
+          </v-alert>
+          <v-alert v-else-if="identityLocked" type="info" variant="tonal" density="compact" class="mb-4">
             {{ $t('settings.multiOrgHint') }}
           </v-alert>
           <v-row>
-            <v-col cols="4"><v-text-field v-model="form.firstName" :label="$t('common.firstName')" :disabled="identityLocked" /></v-col>
-            <v-col cols="4"><v-text-field v-model="form.middleName" :label="$t('common.middleName')" :disabled="identityLocked" /></v-col>
-            <v-col cols="4"><v-text-field v-model="form.lastName" :label="$t('common.lastName')" :disabled="identityLocked" /></v-col>
+            <v-col cols="4"><v-text-field v-model="form.firstName" :label="$t('common.firstName')" :disabled="nameLocked" /></v-col>
+            <v-col cols="4"><v-text-field v-model="form.middleName" :label="$t('common.middleName')" :disabled="nameLocked" /></v-col>
+            <v-col cols="4"><v-text-field v-model="form.lastName" :label="$t('common.lastName')" :disabled="nameLocked" /></v-col>
           </v-row>
           <v-text-field v-model="form.email" :label="$t('common.email')" type="email" class="mb-2" :disabled="identityLocked" />
           <v-text-field v-model="form.username" :label="$t('auth.username')" class="mb-2" />
@@ -215,6 +222,11 @@ const isSelf = computed(() => {
   return !!form._id && !!myId && String(form._id) === String(myId)
 })
 const canEditRole = computed(() => isAdmin.value && !isSelf.value)
+/**
+ * Their name stays locked for someone who also works elsewhere, except on the admin's own row: a
+ * person's own name is theirs to change wherever they work (the server allows it from that row).
+ */
+const nameLocked = computed(() => identityLocked.value && !isSelf.value)
 
 const roleHint = computed(() => {
   if (!isAdmin.value) return t('settings.roleAdminOnly')
@@ -293,7 +305,8 @@ async function save() {
   try {
     const payload: Record<string, any> = {
       firstName: form.firstName,
-      middleName: form.middleName || undefined,
+      // On an edit an emptied field clears it; a new person without one is sent without it.
+      middleName: form.middleName || (editing.value ? '' : undefined),
       lastName: form.lastName,
       email: form.email,
       username: form.username,

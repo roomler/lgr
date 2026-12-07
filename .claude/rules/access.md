@@ -38,7 +38,9 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
 
 - An org admin never sets the password, email or name of someone active in another org
   (`identity_shared`), and never creates a user at an address that is already someone's
-  (`identity_exists`: they invite instead).
+  (`identity_exists`: they invite instead). A person's NAME is still theirs to change: on their
+  account page (`PUT /auth/profile`), and as an admin on their own row (the session's `iid`), never
+  their own email or password there.
 
 - **Backups carry the people.** Each org bundle has an `Identity` section with the persons its
   users point at, password hash included (`backup-bundle.service.ts#PEOPLE_MODEL`). ⚠ A restore
