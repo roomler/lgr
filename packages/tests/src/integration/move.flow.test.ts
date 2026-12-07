@@ -1,6 +1,6 @@
 import { rolesFromSets } from 'migrations/migrations/0015-roles-from-sets'
 import { tokenize } from 'services/biz/auth.service'
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -704,18 +704,52 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
   }
 
   describe('a second move here, after a move back (B31)', () => {
-    it('is a take-over when its own records agree: it freezes the old copy for this move and removes nothing', async () => {
+    it("is a take-over when its own records agree: after the licence the old copy goes, and only lgrai.app's is here", async () => {
       const m = await onTheMasterAgain()
-      expect(await m.tick()).toBe(1)
-      expect(m.reported('/failed')).toHaveLength(0)
+      // The old copy as the move back left it: a contact lgrai.app deleted since, and no Boris, who joined since.
+      await db().collection('contacts').insertOne({ orgId: m.orgId, companyName: 'Only in the old copy' })
+      await db().collection('users').deleteMany({ orgId: m.orgId, identityId: m.boris.person._id })
+      await Identity.deleteOne({ _id: m.boris.person._id })
+      const kept = await homeDigests(db(), m.orgId)
+      m.lgrai.moves[0].takeOver.digests = kept
+      await NodeState.updateOne({ _id: `move:${m.back}` }, { $set: { 'value.digests': kept } })
+      // Each phase from the licence on keeps what lgrai.app sent and the licence: read as written, and after each round.
+      const carries = { takeOver: { moveBackId: m.back, epoch: 2, lineVersion: HOME_LINE_VERSION }, licence: { at: expect.any(Date) } }
+      const writes = spyOn(NodeState, 'updateOne')
+      try {
+        m.lgrai.failCopied = 1
+        expect(await m.tick()).toBe(1)
+        expect(m.reported('/failed')).toHaveLength(0)
+        expect(await m.phase()).toMatchObject({ phase: 'imported', copy: { digests: m.digests }, ...carries })
+        expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
+        expect(await db().collection('contacts').countDocuments({ orgId: m.orgId, companyName: 'Only in the old copy' })).toBe(0)
+        expect(await Identity.exists({ _id: m.boris.person._id })).toBeTruthy()
+        expect(existsSync(join(orgDir(m.orgId), 'backups', 'moves', `move-${m.moveId}.ndjson.zst`))).toBe(false)
+        forgetAllHomes()
+        expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 3, state: 'frozen' })
+
+        expect(await m.tick()).toBe(1)
+        expect(await m.phase()).toMatchObject({ phase: 'reported', ...carries })
+        m.lgrai.moves[0].state = 'done'
+        expect(await m.tick()).toBe(1)
+        expect(await m.phase()).toMatchObject({ phase: 'active', ...carries })
+
+        const written = writes.mock.calls.filter(([f]: any) => f?._id === `move:${m.moveId}`).map(([, u]: any) => u.$set.value ?? { phase: u.$set['value.phase'] })
+        const licensed = written.slice(written.findIndex(v => v.phase === 'removing'))
+        expect(licensed.map(v => v.phase)).toEqual(['removing', 'importing', 'imported', 'reported', 'active'])
+        // (Bun's toMatchObject writes a matched `expect.any` into what it received: these values share their licence.)
+        for (const v of licensed.slice(1)) {
+          expect(v.takeOver).toMatchObject(carries.takeOver)
+          expect(v.licence?.at).toBeInstanceOf(Date)
+        }
+      } finally {
+        writes.mockRestore()
+      }
       forgetAllHomes()
-      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 3, state: 'frozen' })
-      // Proven twice, around the downloads: licensed. Each phase from here carries what lgrai.app sent, and the licence.
-      expect(await m.phase()).toMatchObject({ phase: 'removing', takeOver: { moveBackId: m.back, epoch: 2, lineVersion: HOME_LINE_VERSION }, licence: { at: expect.any(Date) } })
-      expect(m.reported('/bundle')).toHaveLength(1)
-      expect(m.reported('/files')).toHaveLength(1)
-      expect(await homeDigests(db(), m.orgId)).toEqual(m.kept)
-    }, 60_000)
+      expect(await homeOf(m.orgId, { fresh: true })).toMatchObject({ home: m.nodeId, epoch: 3, state: 'active' })
+      // The org's own record of the arrival says what it replaced.
+      expect(await AuditLog.findOne({ orgId: m.orgId, entityType: 'org_move', entityName: `from lgrai.app, replacing the copy of the move back ${m.back}` }).lean()).toBeTruthy()
+    }, 90_000)
 
     it('a cloud that sends no take-over finds the copy refused as before', async () => {
       const m = await onTheMasterAgain()

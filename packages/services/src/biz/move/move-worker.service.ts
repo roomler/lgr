@@ -125,6 +125,11 @@ async function setPhase(moveId: string, phase: string, extra: Record<string, unk
   await NodeState.updateOne({ _id: key(moveId) }, { $set: { value: { phase, at: new Date(), ...extra } } }, { upsert: true })
 }
 
+/** B31 (R1): what a take-over's phase keeps into every later one, since `setPhase` replaces the whole value. */
+const carried = (at: Phase | null): Partial<Phase> => ({ ...(at?.takeOver && { takeOver: at.takeOver }), ...(at?.licence && { licence: at.licence }) })
+
+type SealKey = NonNullable<Awaited<ReturnType<typeof masterSealKey>>>
+
 type Fetch = typeof fetch
 
 function caller(token: NodeToken, fetchImpl: Fetch) {
@@ -271,10 +276,17 @@ async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<void> {
     // Another process of this server holds the licence: it goes on, this one stops.
     if (!(await writeTakeOverLicence(m.id, T))) return
     logger.info({ orgId: m.orgId, moveId: m.id, moveBackId: T.moveBackId }, 'Take-over: the old copy is proven twice; it may be removed')
+    // Licensed: the old copy goes, with the credentials delivered for it. No person (people are shared, and this
+    // move added none) and no file (R3): a file the move back left is named again by lgrai.app's copy.
+    const carry = carried(await phaseOf(m.id))
+    const removed = await discardOrg(orgId, [])
+    logger.info({ orgId: m.orgId, moveId: m.id, documents: removed }, 'Take-over: the old copy is removed')
+    await importCopy(m, { people: [] }, { bundle: bundlePath, files: filesPath }, seal, carry)
   } finally {
     await rm(bundlePath, { force: true }).catch(() => {})
     await rm(filesPath, { force: true }).catch(() => {})
   }
+  await sendCopied(call, m)
 }
 
 /**
@@ -316,7 +328,7 @@ async function takeCopy(call: Call, m: MoveView) {
     return
   }
   const before = await phaseOf(m.id)
-  let people: string[] = before?.people ?? []
+  const people: string[] = before?.people ?? []
   // A retry of this worker's own import starts clean; anything else in the org refuses the move.
   if (mine) await discardOrg(orgId, people)
   else if (await orgHasData(db, orgId)) {
@@ -339,37 +351,47 @@ async function takeCopy(call: Call, m: MoveView) {
   await mkdir(dir, { recursive: true })
   const bundlePath = join(dir, `move-${m.id}.ndjson.zst`)
   const filesPath = join(dir, `move-${m.id}.files.ndjson.zst`)
+  const held = { people }
   try {
     await download(call, `/api/node/v1/moves/${m.id}/bundle`, bundlePath, m.bundle!)
     await download(call, `/api/node/v1/moves/${m.id}/files`, filesPath, m.files!)
-    const imported = await importMoveBundle(db, orgId, bundlePath, {
-      onNewPeople: async ids => {
-        people = [...new Set([...people, ...ids.map(String)])]
-        await setPhase(m.id, 'importing', { people })
-      },
-      applyCredentials: items => applyCredentialChanges(items, seal, nodeId),
-    })
-    const files = await restoreFilesSidecar(filesPath, m.orgId)
-    if (files.checksumFailures.length || files.refused.length) {
-      throw new Error(`${files.checksumFailures.length} files arrived damaged and ${files.refused.length} were refused`)
-    }
-    // What changed about these people on lgrai.app while the copy travelled reaches them next.
-    await forgetFeedCursors()
-    const copy = { digests: imported.digests, people: imported.people, credentials: imported.credentials }
-    await setPhase(m.id, 'imported', { people, copy })
-    logger.info({ orgId: m.orgId, moveId: m.id, documents: imported.documents, people: imported.people, credentials: imported.credentials, files: files.written }, 'Move: the copy is imported here')
+    await importCopy(m, held, { bundle: bundlePath, files: filesPath }, seal)
   } catch (e: any) {
     logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e) }, 'Move: the copy could not be taken')
-    await discardOrg(orgId, people).catch(() => {})
+    await discardOrg(orgId, held.people).catch(() => {})
     await OrgHome.deleteOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo })
     forgetHome(orgId)
     await report(call, m.id, 'failed', { reason: String(e?.message ?? e).slice(0, 500) }).catch(() => {})
-    await setPhase(m.id, 'failed', { people })
+    await setPhase(m.id, 'failed', { people: held.people })
   } finally {
     await rm(bundlePath, { force: true }).catch(() => {})
     await rm(filesPath, { force: true }).catch(() => {})
   }
   await sendCopied(call, m)
+}
+
+/**
+ * The copy into an org that holds nothing here (the bundle refuses one that does): its documents, its people and
+ * their credentials, then its files. `held.people` grows by the people it adds, what an abort may remove again;
+ * `carry` is what each phase of a take-over keeps (R1).
+ */
+async function importCopy(m: MoveView, held: { people: string[] }, paths: { bundle: string; files: string }, seal: SealKey, carry: Partial<Phase> = {}): Promise<void> {
+  const imported = await importMoveBundle(mongoose.connection.db as any, oid(m.orgId), paths.bundle, {
+    onNewPeople: async ids => {
+      held.people = [...new Set([...held.people, ...ids.map(String)])]
+      await setPhase(m.id, 'importing', { people: held.people, ...carry })
+    },
+    applyCredentials: items => applyCredentialChanges(items, seal, config.node.id!),
+  })
+  const files = await restoreFilesSidecar(paths.files, m.orgId)
+  if (files.checksumFailures.length || files.refused.length) {
+    throw new Error(`${files.checksumFailures.length} files arrived damaged and ${files.refused.length} were refused`)
+  }
+  // What changed about these people on lgrai.app while the copy travelled reaches them next.
+  await forgetFeedCursors()
+  const copy = { digests: imported.digests, people: imported.people, credentials: imported.credentials }
+  await setPhase(m.id, 'imported', { people: held.people, copy, ...carry })
+  logger.info({ orgId: m.orgId, moveId: m.id, documents: imported.documents, people: imported.people, credentials: imported.credentials, files: files.written }, 'Move: the copy is imported here')
 }
 
 /**
@@ -386,7 +408,7 @@ async function sendCopied(call: Call, m: MoveView) {
     logger.warn({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e) }, 'Move: the digests did not reach lgrai.app; sent again on the next round')
     return
   }
-  await setPhase(m.id, answer?.ok === false ? 'mismatch' : 'reported', { people: at.people ?? [] })
+  await setPhase(m.id, answer?.ok === false ? 'mismatch' : 'reported', { people: at.people ?? [], ...carried(at) })
   logger.info({ orgId: m.orgId, moveId: m.id, ok: answer?.ok !== false, mismatch: answer?.mismatch }, 'Move: lgrai.app answered the copy\'s digests')
 }
 
@@ -397,13 +419,15 @@ async function activate(m: MoveView, at: Phase) {
   if (r.modifiedCount) {
     // The org's own record of where it lives, written where it lives now (it reaches global as mirror).
     if (m.startedBy) {
-      await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName: 'from lgrai.app', changes: [{ field: 'home', oldValue: 'global', newValue: thisNode() }] })
+      // B31: a take-over says which copy it replaced, the one its move back left here.
+      const entityName = at.takeOver ? `from lgrai.app, replacing the copy of the move back ${at.takeOver.moveBackId}` : 'from lgrai.app'
+      await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName, changes: [{ field: 'home', oldValue: 'global', newValue: thisNode() }] })
     }
     logger.info({ orgId: m.orgId, epoch: m.epochTo }, 'Move: the org is home here now')
     // P3-7: an org that left and came back starts a new journal; its old mark would read as a rewind.
     await resetJournalHwm(m.orgId).catch(() => {})
   }
-  await setPhase(m.id, 'active', { people: at.people ?? [] })
+  await setPhase(m.id, 'active', { people: at.people ?? [], ...carried(at) })
 }
 
 async function discard(m: MoveView, at: Phase) {
