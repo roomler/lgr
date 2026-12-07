@@ -533,8 +533,9 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
     unordered, and every start of it is `--no-block`. Two things do see a long run:
     - at boot, `systemctl is-system-running` says `starting` until a helper pulled in at boot ends;
     - a package's install waits for the update lock, 10 minutes at most. The helper holds the lock
-      around its decisions and an unpack, never through the download or the backup (#1069). A
-      helper of 0.1.15 or older holds it through its backup.
+      around its decisions and an unpack, never through the download or the backup (#1069), and
+      neither did a released one (0.1.15 and older). Only master builds between #1059 and #1069
+      held it through the backup.
   - The Windows helper is a service of its own and has no such limit.
 - **What the version gone back to meets** (#980, `migration_hold.rs`, `migrations/start.ts`). The
   supervisor reads the helper's state when it builds the API's environment, and tells the API
