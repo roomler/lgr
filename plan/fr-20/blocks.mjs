@@ -8,7 +8,7 @@
 // Nodes are named as the person named them: shop-host, cloud-host, storage-host, production, first-shop.
 
 export const PHASES = [
-  { name: "Code leftovers", milestone: "FR-20 · code leftovers", doneWhen: "Done when the three code boxes of the feature ticket, P0b-9, P1-2 and P1-12, are ticked." },
+  { name: "Code leftovers", milestone: "FR-20 · code leftovers", doneWhen: "Done when the three code boxes of the feature ticket, P0b-9, P1-2 and P1-12, are ticked, and the work that rows marked done had deferred is merged: joining a linked organisation by invitation, what a linked server still lacks from the cloud, a second move to the same server, the mirror's housekeeping, and a Windows server that reads its own PDFs." },
   { name: "P2 closed", milestone: "FR-20 · P2 closed", doneWhen: "Done when the named global and the corporate shop are green on real machines, and a release gate carries both." },
   { name: "P3 lanes", milestone: "FR-20 · P3 lanes", doneWhen: "Done when the linked shop at Full, two shops, the lost master and the anchor are green, and a red cell files its own ticket." },
   { name: "First shop", milestone: "FR-20 · first shop on its own server", doneWhen: "Done when the first shop has traded a clean week on its own server." },
@@ -20,7 +20,7 @@ export const BOXES = {
   "P0b-9": "The production image built from the package. The Linux packages are built: fonts become a hard dependency, and the compile spike gets its Linux run",
   "P1-2": "The FCV routine, and an oplog that keeps thirty days by itself. The pinned binaries, the window's line on the status page and the replicated collections are built and lack only their proof",
   "P1-12": "The macOS server. The supervisor has its LaunchDaemon, its preflight and its socket. Left: switching versions under launchd, the keychain, the pins, the package with its signature and notarisation, the lane, the offer and the guide",
-  "T-4": "The test domain: a real name, a public wildcard certificate by DNS-01, split-horizon DNS. Everything else of T-4 is proven. The domain is the lab's own, bought for it",
+  "T-4": "The test domain: a real name, a public wildcard certificate by DNS-01, split-horizon DNS. Everything else of T-4 is proven. The name is the lab's own, a label under a zone the person has",
   "T-5": "All of it: two server goldens, a proxy found by PAC that asks for a login, the lane",
   "P2-8": "T-4 and T-5, and a release gate that carries their lanes",
   "T-6": "Seventeen checks of the linked shop at Full, the remote user, and the end-to-end project they share",
@@ -37,7 +37,10 @@ export const BOXES = {
 // Open points of the plan as a whole: [question, recommendation]. A block's own are in the block.
 export const OPEN = [
   ["Does the feature's ticket wait for the four options of P4?", "No. Each is a parked ticket of its own, and its box is settled by the decision to park it. The feature's ticket closes with the first shop's clean week."],
-  ["May a wider run be opened: more coordinators than one, each with two workers?", "Yes, once the scaffold block is merged. From then on the ownership map keeps blocks apart, and any session may take a ticket that carries the trigger label. The queue for the shop host does not get shorter by it."],
+  ["May a wider run be opened: more coordinators than one, each with up to four workers at once, reviewers counted?", "Yes, once the scaffold block is merged. From then on the ownership map keeps blocks apart, and any session may take a ticket that carries the trigger label. The queue for the shop host does not get shorter by it."],
+  ["A till cannot find its server again on a network that drops multicast, and nothing bounds how long a till may be unable to sell after its server's address changes. Is a bound set now?", "No. The first shop's server has a fixed address on the shop's network, which the prerequisites of B20 already ask for. A lane measured about four minutes on an ordinary network after such a change, and a bound is set when a site needs one."],
+  ["Which field checks does no block run?", "Four, and none is planned. A soak on a Linux server: no shop runs one yet, and the soaks so far ran on Windows, which the first shop's server is assumed to run. An upgrade of the Linux package through apt: a server takes a new version by its own update, which the update lanes prove, and an upgrade through apt is done by hand. A browser other than Chromium: the product's whole suite runs in Chromium and the tills run the desktop app, so another browser is a question for the product and not for this feature. The window checks of the Linux desktop: no till runs it, and the first shop's tills run Windows. Each is planned when a site needs it."],
+  ["The Windows evaluation goldens of the harness end in early February 2027, and no block bakes them again. Who does?", "The dated ticket #1092, before its date and then every quarter, until the person chooses licensed images there. It is the harness's operations, so no block carries it."],
 ];
 
 // What the person decided since the plan was written: [the day, what, what it changed]. Each is recorded in the
@@ -47,6 +50,9 @@ export const DECIDED = [
   ["2026-12-06", "The two-shops lanes run on the shop host. No window on the storage host is asked for.", "B15 lost its second host, its window and the step that made that host fit."],
   ["2026-12-06", "Yes to a permanent master linked to production, as the home of the synthetic field-test organisation and of no other, on the beta channel.", "B16 may start when what it starts after is merged."],
   ["2026-12-06", "The macOS server is built within this feature and not deferred: the feature's open question 6, and its new box P1-12.", "Three new blocks: B26, B27 and B28."],
+  ["2026-12-07", "A coordinator may run four workers at once, reviewers counted, where the plan said two.", "The build's wall-clock time shrinks. The nodes' hours do not."],
+  ["2026-12-07", "The lab's name is a label under a zone the person has, not a bought domain. This replaces the decision of 2026-12-06 to buy one.", "B05 waits for no purchase and no new zone, and its token stays a token of the lab's own."],
+  ["2026-12-07", "The macOS package is signed with the installer certificate the publisher already holds.", "B27 waits for nothing from the person but the tick of its last line."],
 ];
 
 const FR = "FR-20 and its implementation plan live on branch `feat/fr-20-offline`: `git show origin/feat/fr-20-offline:docs/fr/FR-20-IMPLEMENTATION-PLAN.md`";
@@ -297,7 +303,7 @@ export default [
       ["live", "The rehearsal: the notary's answer, the staple, the system's assessment."],
     ],
     needs: [
-      "Only the person provides: the installer certificate for macOS packages, with its password, as two secrets of the release environment. The publisher's other secrets for Apple are there already.",
+      "The installer certificate for macOS packages is a secret of the release environment since 2026-12-07, beside the publisher's other secrets for Apple, whose certificate password it shares. It is the publisher's own and was not issued anew. The first rehearsal proves that the two fit.",
       "The build needs neither. Everything but the second line of the checklist is done with test keys.",
     ],
     open: [
@@ -402,10 +408,11 @@ export default [
       [0.5, "The proof of the throwaway global gains the domain case, and the linked lanes run once against the real name."],
       [0.5, "The harness's page: how the domain is set up once, where the token lives, how renewal is watched."],
     ],
-    out: ["Any name under the product's own domain. The test domain is never one of those.", "A public address record. Only the challenge record is public."],
+    out: ["Any name under the product's own domain. The lab's name is never one of those.", "A public address record. Only the challenge record is public."],
     constraints: [
       "The token never reaches a repository, a log or a guest.",
-      "The token is the test zone's own. The product zone's token is never used for it, wherever it lies.",
+      "The token is the lab's own and reaches the one zone only. A token that reaches the product's zone or any other zone is never used for it, wherever it lies.",
+      "The zone carries the names of other deployments. The lab writes the challenge record of its own name and no other record, and its certificates count against the weekly limit that the zone's other certificates share: development and tests use the issuer's staging service.",
       "One fixed lab name. A certificate per run would meet the issuer's weekly limit.",
       ...HARNESS,
     ],
@@ -413,20 +420,21 @@ export default [
       ["script", "The stub run passes with the domain unset, and with a test domain against a double of the issuer."],
       ["node", "The proof of the throwaway global passes on the cloud host with the real name and the public certificate."],
       ["node", "The linked shop's lane is green against the real name, and the guest holds no private authority for the front."],
-      ["person", "The domain is registered, its zone is at the DNS provider, and the zone's token is in its file on the cloud host."],
+      ["person", "The lab's name is chosen under a zone the person has, and the lab's own token for that zone is in its file on the cloud host."],
     ],
     tests: [
       ["integration", "Issue and renew against a double of the issuer, and a resolver that answers inside and not outside."],
       ["node", "The proof on the cloud host, and the linked shop's lane on the shop host."],
     ],
     needs: [
-      "Only the person provides: the domain, which he buys for the lab and which is not under the product's, with its zone at the DNS provider he chose, and a token limited to that zone. He decided this on 2026-12-06. He writes the token into one file on the cloud host himself, readable by the harness's user alone, with the one command the harness's page gives. It is never pasted into a session, a ticket or a repository.",
+      "Only the person provides: the lab's name, a label under a zone that he has and that is not the product's, and a token of the lab's own that reaches that one zone only and only its DNS records. He decided on 2026-12-07 to use a zone he has, where on 2026-12-06 he had decided to buy a domain. He writes the token into one file on the cloud host himself, readable by the harness's user alone, with the one command the harness's page gives. It is never pasted into a session, a ticket or a repository.",
       "The build needs neither. Steps 1, 3 and 5 and the double of the issuer can be done before the domain exists.",
     ],
     open: [
       ["One lab name or a name per run?", "One, with one wildcard certificate, issued once and renewed. Runs are told apart by the organisation's label under it and by their port."],
       ["A name carries an address and no port. One front port for every run, or a port per run as today?", "A port per run, as today, kept in the run's addresses. The one wildcard certificate covers the names whatever the port, and two runs never share a front. One fixed port is nearer to production and is asked for again if a check turns out to need the default port."],
       ["Which issuer client?", "`lego`, pinned by checksum like every tool of the harness, with the DNS provider the person chose for the zone."],
+      ["Which label does the lab take?", "One label for the lab below the product's short name in that zone, with its wildcard one level below it, so that the product's short name itself stays free. The name is in the host's private configuration and never in a repository."],
     ],
     refs: [FR + " (Part B.9 and the T-4 row of Part F: the test domain, its DNS and its certificate)", "`vmtest/global-eph/global-eph.sh` (`GE_LANE_DOMAIN`, `make_ca`, `LANE_NAME`), `vmtest/lib/link.sh` and `vmtest/guest/ubuntu/master.sh` (where a guest gets the name today)", HARNESS_README],
   },
@@ -561,6 +569,7 @@ export default [
       [1.5, "`chaos` (31): while writes go on, the master's application, its supervisor and the throwaway global's containers are killed at random and the link flaps, on a schedule that the run records. Afterwards the digests of both sides are equal."],
       [1, "`supto-hold` (40) and `ws-lan` (48): a release that is flagged as a fiscal-software version not yet declared is offered and not installed, and the status says why. The three live channels (the fiscal bridge's, the desktop's, the tasks') work through the shop's own ingress from a till and through the tunnel from the cloud's side."],
       [1, "`update-window` (19, 59), the two parts no lane holds yet: a newer build that the cloud offers is not installed outside the maintenance window, nor inside it while a till has a session open, and the status says which of the two kept it out. With the session closed inside the window it is installed and confirmed. The forced failure and the return from disk stay the rollback lane's."],
+      [0.5, "`no-secrets` (criterion 23) on the uplink's own frames: every frame the master sends and receives in the group's run is recorded at the throwaway global's end, and none holds a hash or a token. The check's run in T-4 read the message log and the move bundles, and not these frames."],
       [0.5, "The group's tests against doubles, and its region of the stub run."],
       [0.5, "The group's run with `--only`, and the read of every red cell."],
     ],
@@ -569,6 +578,7 @@ export default [
     done: [
       ["script", "The group's tests and the stub run pass, and the shell lint shows no new finding."],
       ["node", "The five checks are green in a run of the group, with the measured times in the run's metrics, or red only in cells that name an open ticket."],
+      ["node", "`no-secrets` is green on every frame of the uplink in the group's run."],
       ["verifier", "A reviewer in a fresh session finds no check that would pass if the link had never been shaped or cut, or if the window had been open all day."],
     ],
     tests: [
@@ -654,6 +664,7 @@ export default [
     tasks: [
       [1.5, "The container: the pinned browser and the suite's `node` project, as an overlay of the throwaway global, on a network from which only the lane's front is in reach."],
       [1, "`remote-edit` (criteria 34, 4): an edit made from outside through the organisation's address lands on the master and shows on a till. `read-only` (56): with the link cut, the cloud serves the organisation read-only on its own address, reports still work there and every write is refused with the reason, while the organisation's address shows only a notice."],
+      [0.5, "The scan of the cloud's answer to a redeem: each sign-in with LGR that the group's browser makes is redeemed by the master, and the cloud's answer, recorded at the throwaway global's end, carries its assertion and no hash and no token, scanned as `no-secrets` (criterion 23) scans a message. The run of `idp` in T-4 left it out."],
       [0.5, "The group's tests against doubles, and its region of the stub run."],
       [0.5, "The group's run with `--only`, and the read of every red cell."],
     ],
@@ -662,6 +673,7 @@ export default [
     done: [
       ["script", "The group's tests and the stub run pass, and the shell lint shows no new finding."],
       ["node", "Both checks are green in a run of the group, with the suite's report kept in the run's folder, or red only in cells that name an open ticket."],
+      ["node", "The scan of every answer to a redeem in the group's run is green."],
     ],
     tests: [
       ["integration", "The overlay comes up and its network guard holds, on the cloud host, with no guest."],
@@ -730,6 +742,7 @@ export default [
     open: [
       ["What does one host not show that two would?", "Two sites on two machines, with a real distance between them. Each shop is a guest on a network of its own, as in every other lane, and the cloud between them is the same. What the checks of this block ask (38, 36, 37, 49, 50, 51) is about organisations, pages and numbers, and none of them needs a second machine."],
       ["Is the room on the shop host enough for two shops at once?", "Yes for two masters and their tills at the sizes the lanes use, with the anchor of B16 counted. The run asks the room check first, and waits rather than squeezes."],
+      ["On which system does its `clone` check run?", "On Ubuntu, and also on the system the first shop's server runs, Windows 11 Pro until the person says otherwise, once B34 lets `clone` run on a Windows master."],
     ],
     refs: [CATALOGUE, "`vmtest/lib/host.sh` (`host_clone`, `host_disk_revert`, and the room check)", "`docs/architecture/nodes.md`, the section *A server whose database went back* and the one on promoting the cloud's copy", "The feature's open question 9, answered in its ticket on 2026-12-06"],
   },
@@ -858,13 +871,13 @@ export default [
   {
     id: "B19",
     title: "The rehearsal: a synthetic shop of the first shop's size moves to a master and back",
-    phase: 3, area: "rollout", workflow: "field-lane", klass: "C", mix: "accept", lanes: 1, person: 30, deps: ["B14", "B15", "B18"],
+    phase: 3, area: "rollout", workflow: "field-lane", klass: "C", mix: "accept", lanes: 1, person: 30, deps: ["B14", "B15", "B18", "B29", "B31"],
     boxes: ["P3-9"],
     nodes: [["shop-host:lane", 10], ["cloud-host:global-eph", 10]],
     goal: "The whole of the first shop's day of change is done once on machines we own, with synthetic data of the shop's size, and what comes out is a runbook with measured times: how long the install takes, how long the move, and what a rollback costs.",
     tasks: [
       [1, "The synthetic shop: the shop-sized seed on the throwaway global, a master on the system the shop's machine has, tills paired, the fiscal simulator on one."],
-      [1.5, "The journey of the runbook, step by step: install and setup, the address, the licence, the link at Full, local sign-in, a backup and its restore on a spare, the move, a scripted trading day, the move back."],
+      [2, "The journey of the runbook, step by step: install and setup, the address, the licence, the link at Full, local sign-in, a backup and its restore on a spare, the move, a person who joins by invitation after the move (B29), a scripted trading day, the move back, and the move to the same machine a second time, after the move back (B31)."],
       [1, "The measured times and sizes at each step, and the rollback criteria tried for real: each one is caused, and the way back is walked."],
       [1, "`docs/guides/shop-rollout.md`: the prerequisites, the onboarding day, the evening of the move, the first trading days, the rollback, each step with its evidence and its time."],
       [0.5, "The rehearsal's own tests against doubles, and its region of the stub run."],
@@ -874,6 +887,8 @@ export default [
     done: [
       ["node", "The rehearsal ran from an empty machine to the move back, and every step has its evidence in the run's folder."],
       ["node", "Each rollback criterion was caused once, and the way back worked."],
+      ["node", "A person who joined by invitation after the move signed in at the shop, at a till and in a browser."],
+      ["node", "After the move back the organisation moved to the same machine a second time, and nothing on it was wiped by hand."],
       ["script", "The rehearsal's tests and the stub run pass."],
       ["person", "The runbook is read, and the length of the evening it predicts is accepted."],
     ],
@@ -885,7 +900,7 @@ export default [
   {
     id: "B20",
     title: "The first shop runs on its own server",
-    phase: 3, area: "rollout", workflow: "rollout", klass: "C", mix: "accept", lanes: 1, person: 600, deps: ["B16", "B18", "B19"],
+    phase: 3, area: "rollout", workflow: "rollout", klass: "C", mix: "accept", lanes: 1, person: 600, deps: ["B16", "B18", "B19", "B29", "B30", "B31", "B34"],
     closes: ["P3-9"],
     nodes: [["first-shop:site", 12]],
     waitDays: 7,
@@ -920,6 +935,7 @@ export default [
     needs: [
       "Only the person provides: the date, the shop's readiness, the accountant's written confirmation, and the word to the tax authority.",
       "Only the person provides: the decision on the evening, and the close after the week.",
+      "The defects the lanes found that bear on a shop at Full are closed or accepted by the person before the onboarding day. Named here: the sale that slowed as documents accumulated (#927, #929, both closed, so the server version the shop runs carries their change) and the soak's findings (#785 closed, #784 still open).",
     ],
     open: [
       ["Which evening?", "A Saturday after closing, with Sunday free of trade."],
@@ -976,5 +992,293 @@ export default [
     out: ["Everything, until that decision."],
     refs: [FR + " (Part B.6 and requirement FR-20.83)", "`packages/server/src/setup.rs` and `register.rs`, which refuse the change today"],
     open: [["What would start it?", "The first air-gapped shop that asks. Until then a new setup with a move of its data is the way."]],
+  },
+
+  // ---- From the audit of 2026-12-07 --------------------------------------------------------------
+  // Work that rows of the feature's plan marked done had deferred ("Not yet: ..."), that the product's
+  // code does not have, and that no box of the feature's ticket names. So these blocks tick no box.
+  {
+    id: "B29",
+    title: "A person joins a linked organisation by invitation",
+    phase: 0, area: "api", workflow: "block", klass: "B", mix: "critical", lanes: 2, person: 15, deps: [], after: ["B12"],
+    goal: "A person who is new to an organisation that lives on its own server joins it by an invitation made at the shop, accepts it on the cloud, and signs in at the shop the way everyone already there does. Today an invitation made on a linked server leads nowhere, and \"Add user\" makes a person at the shop whom the cloud never learns (FR-20.42, the four steps of Part A.6.8).",
+    tasks: [
+      [1, "The design, written and reviewed before code: the four steps of Part A.6.8 as they will be built, what \"Add user\" becomes on a linked server, and how a person made at the shop before this block gets their person. It answers the open points below."],
+      [1, "The invitation goes to the cloud. An invitation made on a linked server is sent up through a relay route beside the two that exist, mail and documents (`node-v1.controller.ts:210`, `:233`). Today it is a local row (`invite.controller.ts:127`) of a class of data that never reaches the mirror (`invite.model.ts:46`). The cloud checks the inviter and sends the mail."],
+      [1.5, "Acceptance on the cloud, and the membership sent down with its person. The cloud takes the acceptance, where today it refuses it with `org_home_elsewhere` (`account.service.ts:159`). The server gets the membership and the person together by `member-join`, which is only a comment today (`apply.ts:229`). On the server acceptance needs a signed-in person (`invite.controller.ts:63`), which a newcomer is not, so the link in the mail leads to the cloud."],
+      [1, "An acceptance made while the link is down reaches the server when the link is back, once and in order. The newcomer signs in at the shop from then on."],
+      [0.5, "The local credential. It is built for the people a server holds (`onprem-credentials.service.ts:318`), and a newcomer is one of them after the step before. A test proves that a PIN set on the cloud's account page reaches the server for a person who joined by invitation."],
+      [1, "\"Add user\" on a linked server becomes an invitation. Making a person at the shop is refused with a pointer to the cloud. Today the handler has no check for a linked server (`user.controller.ts:67`). The pages say it in the four languages."],
+      [1, "The people made at the shop before this block. The cloud holds their membership without its person, and the mirror raises an alarm for it (`apply.ts:236`). The ways to change a password answer 409 `edit_on_lgrai` for them (`account.service.ts:59`, `:127`, `identity.service.ts:310`), and the cloud has no account for them. Each gets their person through an invitation that names the membership they hold, and no second membership is made."],
+      [1, "The proof: the integration tests of each step, and `node-invite.spec.ts` in the end-to-end `node` project, with two real servers and a browser. An invitation made at the shop is accepted on the cloud and the newcomer signs in at the shop, with the link up and with the link cut while they accept."],
+    ],
+    out: [
+      "A field lane of its own. The rehearsal (B19) is where the journey meets real machines: a person joins by invitation after the move.",
+      "Invitations on a server that is not linked, and on an organisation that lives on the cloud. Both work today.",
+      "What a person may sign in with at a till. That is unchanged.",
+    ],
+    constraints: [
+      "The cloud holds every person. A membership never arrives on a server without its person, and no person is made on a linked server.",
+      "The cloud checks every invitation a server sends up against the inviter's membership and permission at that moment, and refuses what it did not sanction.",
+      "The field check of a membership that the cloud did not sanction (B09, `split-docs`) makes one today by creating a person on the linked server. This block leaves it another way to make one, a write through the server's allow-listed test tool, or says in its ticket that the check changes.",
+      "The cloud's half is rolled to production before a server release carries the server's half. A server whose cloud does not know the new route says so, and makes nobody locally.",
+      "The spec keeps the `node` project's state rule: one stack, the files in name order (`tests/helpers/node.ts`), so its name puts it after the move it needs.",
+      ...PRODUCT,
+    ],
+    done: [
+      ["script", "The suite is green with the tests of each step: an invitation made on a linked server reaches the cloud, is accepted there, and the membership arrives on the server with its person, also after a cut link. A person made at the shop before gets their person and keeps their one membership. A local creation on a linked server is refused."],
+      ["script", "`node-invite.spec.ts` passes in the `node` project of the nightly workflow, started by dispatch on the block's branch."],
+      ["verifier", "A reviewer in a fresh session, given the change and this brief, finds no path on which a membership reaches a server without its person, and none on which a server makes a person while it is linked."],
+    ],
+    tests: [
+      ["unit", "What \"Add user\" does on a server that is linked, and on one that is not."],
+      ["integration", "Each of the four steps across a cloud and a server, an acceptance made while the link is down, and the people made at the shop before."],
+      ["end to end", "`node-invite.spec.ts`: two real servers and a browser."],
+    ],
+    needs: ["A roll of production with the cloud's half, under `deploy-on-merge`, before the server release that carries the server's half."],
+    open: [
+      ["May a person still be added while the link is down?", "Yes, as an invitation that waits. It is kept on the server and sent when the link is back, and the page says so. Nobody is made locally."],
+      ["Who may invite?", "Whoever may invite in that organisation on the cloud today, by the same permission. The cloud checks it again against the inviter's membership when the invitation arrives, and never takes the server's word for it."],
+    ],
+    refs: [
+      FR + " (Part A.6.8, the four steps of joining a linked organisation, and FR-20.42)",
+      "`packages/api/src/controllers/invite.controller.ts`, `user.controller.ts`, `node-v1.controller.ts` (the relay routes for mail and documents)",
+      "`packages/services/src/biz/identity/account.service.ts`, `identity.service.ts`, `onprem-credentials.service.ts`, and `packages/services/src/biz/replication/apply.ts` (the comment on `member-join`, and the alarm for a membership without its person)",
+      "`packages/db/src/models/invite.model.ts`",
+    ],
+  },
+  {
+    id: "B30",
+    title: "What a linked server still lacks from the cloud: the reference feed, the VAT lookup, the grace mail, a credential set at the server",
+    phase: 0, area: "api", workflow: "block", klass: "B", mix: "contract", lanes: 2, person: 10, deps: [], after: ["B12"],
+    goal: "A linked server gets from the cloud what it cannot hold by itself: the reference data that every organisation reads, the check of an EU VAT number, the mail that warns the admins before selling stops for a licence, and the cloud's record of a PIN that a person set at the shop. Four independent steps, each a pull request of its own.",
+    tasks: [
+      [1, "The reference feed (FR-20.87, Part A.6.7). The cloud sends the system exchange rates and the DIN catalogue to every linked server, and the server keeps them as reference that nobody writes there. Today nothing delivers them. The rates are read for every organisation (`currency.service.ts:25`) and never journaled (`capture.ts:24`), so an organisation that relies on a system rate converts differently after its move. The catalogue has no reader at run time yet, and travels with the rates so that a reader added later finds it. Proven by its integration test and by `node-reference-feed.spec.ts`."],
+      [1, "The VAT lookup through the cloud (FR-20.59, FR-20.86). A server asks the cloud through a relay route beside mail and documents, and a clerk checks an EU customer's VAT number at the shop. Today a server answers 503 `lookup_unavailable` (`contact.controller.ts:345`). With the link down it still answers so, and says why. Proven by its integration test and by `node-vat-lookup.spec.ts`."],
+      [0.5, "The grace mail. For the thirty days of grace after the paid-through date nothing is blocked, and FR-20 asks for a banner and a daily mail to the admins. The banner exists (`licence-state.ts`), and no code sends the mail. It goes once a day in the grace, in the organisation's language, and not after."],
+      [1, "A credential set at the server (FR-20.40). A person can set a PIN at a linked server (`local-auth.controller.ts:109`, `local-credentials.service.ts:110`), and it stays there: credentials travel only down (`onprem-credentials.service.ts:318`, `source: 'lgrai'`). So a replacement server does not receive it, and its owner cannot sign in there at a till with the link cut until they set one on the cloud. The PIN is sent up the way the open point says. A local password cannot be set at a linked server, because only the cloud's feed writes one, and a test says so."],
+    ],
+    out: [
+      "A field lane of its own. The rehearsal (B19) is where the journey meets real machines.",
+      "A reader of the DIN catalogue on a server. That is a feature of its own.",
+      "The licence's own rules: the grace, the restriction after it, the banner. They are unchanged.",
+    ],
+    constraints: [
+      "Each step is a pull request of its own, with its own tests, in any order.",
+      "The cloud's half of each step is rolled before a server release carries the server's half. A server whose cloud lacks the route says so.",
+      "No hash and no token travels in the clear. A credential sent up is sealed as the ones sent down are, and criterion 23 holds for it.",
+      "The reference data is the cloud's. A server never writes it, and an organisation's own rates stay the organisation's.",
+      "A spec keeps the `node` project's state rule: one stack, the files in name order (`tests/helpers/node.ts`).",
+      ...PRODUCT,
+    ],
+    done: [
+      ["script", "The suite is green with each step's tests: the rates and the catalogue reach a linked server and a moved organisation converts as before its move, a VAT number is checked at a server and a cut link says why, the grace mail goes once a day in the grace and never after it, and a PIN set at a server reaches the cloud and a replacement server."],
+      ["script", "`node-reference-feed.spec.ts` and `node-vat-lookup.spec.ts` pass in the `node` project of the nightly workflow, started by dispatch on the block's branch."],
+      ["verifier", "A reviewer in a fresh session, given the change and this brief, finds no credential that travels in the clear, and no reference row that a server writes."],
+    ],
+    tests: [
+      ["unit", "When the grace mail goes, by the licence's dates and the organisation's clock."],
+      ["integration", "Each step across a cloud and a server, with the link up and cut."],
+      ["end to end", "`node-reference-feed.spec.ts`, `node-vat-lookup.spec.ts`."],
+    ],
+    needs: ["A roll of production with the cloud's half of each step, under `deploy-on-merge`, before the server release that carries the server's half."],
+    open: [
+      ["Which reference data travels?", "The system exchange rates and the DIN catalogue, the two that FR-20.87 names, and nothing an organisation writes."],
+      ["Who sends the grace mail, the server or the cloud?", "The cloud. It signs a linked server's licence for the paid-through date and holds the admins' addresses, so the warning goes even while the server is offline. An air-gapped server has its banner only."],
+      ["Is a PIN set at a linked server sent up, or set on the cloud only?", "Sent up, as a verifier sealed the way the ones sent down are and never as the PIN itself, and the cloud keeps it as it keeps one set on its account page. A person sets it where they stand. A PIN set before this block is sent up once."],
+    ],
+    refs: [
+      FR + " (Part A.6.7, FR-20.40, FR-20.59, FR-20.86, FR-20.87, and the licence's grace with its daily mail)",
+      "`packages/services/src/biz/currency.service.ts`, `replication/capture.ts`, `packages/db/src/models/exchange-rate.model.ts`, `din-catalog.model.ts`",
+      "`packages/api/src/invoicing/controllers/contact.controller.ts`, `packages/services/src/biz/company-lookup.service.ts`",
+      "`packages/services/src/biz/licence/licence-state.ts`, `licence-issue.service.ts`",
+      "`packages/api/src/controllers/local-auth.controller.ts`, `packages/services/src/biz/identity/local-credentials.service.ts`, `onprem-credentials.service.ts`",
+    ],
+  },
+  {
+    id: "B31",
+    title: "A second move to the same server, and the kept sale that holds a move back",
+    phase: 0, area: "api", workflow: "block", klass: "B", mix: "critical", lanes: 1, person: 10, deps: [], after: ["B12"],
+    goal: "An organisation that went back to the cloud can move to the same server again without anyone wiping the machine by hand, and a move back that a kept sale would hold says so before it starts and offers the way out. The rehearsal goes there and back and then to the same machine again, and so may the first shop after a rollback.",
+    tasks: [
+      [1.5, "A second move to the same server. After a move back the server still holds the organisation's read-only copy, and the next import refuses with \"this server already holds data of the org\" (`move-worker.service.ts:162`). Nothing removes the copy. The next import takes it over when the cloud's record says that this server's tenure ended in a move back that was confirmed, and refuses as today in every other case."],
+      [1.5, "The kept sale. First the test that says whether it is real. By the code it is: a reconcile keeps on the cloud's copy an issued sale that the server no longer has (`apply.ts:443`), the move back's preflight holds only while the reconcile runs (`move-back.service.ts:79`), and the move back then waits on digests that differ (`:125`). Nothing makes them equal but the audited import, and that exists only for a re-seed's kept file (`kept-import.service.ts`). If the test shows the move back held with its reason, the step is that test. Otherwise the preflight names the kept sales, and the server brings them into its books by that audited import before the move back starts."],
+      [1, "The proof and the words: the integration tests, a mode of the real-process move script (`move-e2e.script.ts`) that moves to the same server twice, `node-second-move.spec.ts` in the end-to-end `node` project, and the sections of `docs/architecture/nodes.md` on the second move and on what holds a move back."],
+    ],
+    out: [
+      "A field lane of its own. The rehearsal (B19) is where the journey meets real machines: it moves to the same machine a second time, after the move back.",
+      "Removing a copy by hand. The way to the same server again is the product's own.",
+      "The runbook. The rehearsal (B19) writes the step into it.",
+    ],
+    constraints: [
+      "Nothing is removed from a server that the cloud's copy does not hold. An import that would remove more refuses, as today.",
+      "Kept sales come into the books by the audited import's own rules: what the copy holds is never touched, and numbering continues above.",
+      "A spec keeps the `node` project's state rule: one stack, the files in name order (`tests/helpers/node.ts`).",
+      ...PRODUCT,
+    ],
+    done: [
+      ["script", "The suite is green with the tests of both steps: a move to the same server after a move back, and a move back after a reconcile that kept an issued sale."],
+      ["script", "The move script's new mode passes, and `node-second-move.spec.ts` passes in the `node` project of the nightly workflow, started by dispatch on the block's branch."],
+      ["verifier", "A reviewer in a fresh session, given the change and this brief, finds no path on which an import removes what the cloud's copy lacks, and none on which a move back waits on its digests without saying why."],
+    ],
+    tests: [
+      ["integration", "A move, a move back and a move to the same server again. A reconcile that keeps an issued sale, then a move back."],
+      ["end to end", "The real-process move script's new mode, and `node-second-move.spec.ts`."],
+    ],
+    needs: ["Nothing from another block but the `node` project's stack, which the spec joins once B12 is merged."],
+    open: [["Is the old copy removed at the end of the move back, or by the next import?", "By the next import, and only when the cloud's record says that this server's tenure ended in a move back that was confirmed. Until then the old copy stays, read-only, as one more copy of the organisation's data."]],
+    refs: [
+      FR + " (moving an organisation back, and the reconcile of P3-7f with its kept sales: \"A kept sale also holds a move back\")",
+      "`packages/services/src/biz/move/move-worker.service.ts`, `move-back.service.ts`, `kept-import.service.ts`, `home-digest.ts`",
+      "`packages/services/src/biz/replication/apply.ts` (where a kept sale is recorded), `packages/tests/src/two-node/move-e2e.script.ts`",
+      "`docs/architecture/nodes.md`, the sections on moving an org to its master and back",
+    ],
+  },
+  {
+    id: "B32",
+    title: "The mirror's housekeeping: files that no row names, and a reconcile on demand",
+    phase: 0, area: "api", workflow: "block", klass: "B", mix: "critical", lanes: 1, person: 5, deps: [], after: ["B12"],
+    goal: "The cloud's mirror keeps only the files that a row of their organisation still names, and an organisation's admin can start a reconcile by hand and watch it run.",
+    tasks: [
+      [1, "The sweep. A file of the mirror that no row of its organisation names any more is removed after a grace, and never one that a move, a re-seed, a backup or a page being applied still needs. Today nothing removes one (`mirror-blobs.ts`), so the cloud keeps every file ever mirrored. The sweep counts in one pass and removes in a later one, and says what it removed."],
+      [1, "A reconcile on demand. Today one starts only when a server lost the record of its changes, and the code has only a reader for its state (`node.controller.ts:101`). The organisation's admin starts it from the Servers card and sees it run, through the id pass that exists (`reconcile.ts`)."],
+      [0.5, "The proof: the integration tests, and `node-reconcile.spec.ts` in the end-to-end `node` project."],
+    ],
+    out: [
+      "A field lane of its own. The rehearsal (B19) is where the journey meets real machines.",
+      "A server's own files. Its backups keep them.",
+      "A reconcile after tombstones are pruned. Nothing prunes them yet.",
+    ],
+    constraints: [
+      "A file goes only when no row of its organisation names it on the cloud's copy as it is at that moment, and never while its organisation moves, is seeded again or is reconciled.",
+      "A reconcile started by hand is the reconcile that exists, with its rules: no page deletes an issued sale, and a kept sale raises its alarm.",
+      "A spec keeps the `node` project's state rule: one stack, the files in name order (`tests/helpers/node.ts`).",
+      ...PRODUCT,
+    ],
+    done: [
+      ["script", "The suite is green with the sweep's tests (a file that no row names goes after its grace, one that a move or a backup needs stays) and the tests of a reconcile started by hand."],
+      ["script", "`node-reconcile.spec.ts` passes in the `node` project of the nightly workflow, started by dispatch on the block's branch."],
+      ["verifier", "A reviewer in a fresh session, given the change and this brief, finds no path on which the sweep removes a file that a row still names or that a move needs."],
+    ],
+    tests: [
+      ["integration", "The sweep's two passes, with the files that must stay. A reconcile started by hand and refused while a move runs."],
+      ["end to end", "`node-reconcile.spec.ts`."],
+    ],
+    needs: ["Nothing from another block but the `node` project's stack, which the spec joins once B12 is merged."],
+    open: [
+      ["How long is the grace before a file goes?", "Thirty days from the moment the last row that named it stopped naming it. A file that a server is asked for again later is sent again by its server."],
+      ["Who may start a reconcile?", "The organisation's admin, who reads its state on the Servers card today (`node.controller.ts:99`), for an organisation at Full, and not while a move or another reconcile runs."],
+    ],
+    refs: [
+      FR + " (the mirror's files, P3-3, and the reconcile, P3-7f: \"Not yet: on demand\")",
+      "`packages/services/src/biz/replication/mirror-blobs.ts`, `reconcile.ts`",
+      "`packages/api/src/controllers/node.controller.ts` (the mirror's state for the Servers card), `packages/web/src/modules/portal/views/settings/ServersView.vue`",
+    ],
+  },
+  {
+    id: "B33",
+    title: "A Windows server reads its own PDFs",
+    phase: 0, area: "build", workflow: "block", klass: "B", mix: "platform", lanes: 1, person: 20, deps: [],
+    goal: "A Windows server reads the text of a PDF itself, as a Linux server does, so that a document import goes on while the internet is cut (FR-20.88). Today a Windows server reads a PDF only through the cloud.",
+    tasks: [
+      [1, "The tools in the Windows home. The Linux package depends on poppler and on tesseract with its Bulgarian data (`nfpm.yaml:68`), and the Windows package carries neither, so its server reads a PDF through the cloud (`local-extract.ts:4`). The tools the person chose are fetched by pin and checksum into the home's `tools/`, and the MSI installs them (`packages/server/wix/main.wxs`)."],
+      [0.5, "The API finds them. It reads `LGR_PDF_TOOLS_DIR` (`local-extract.ts:59`), and nothing names the home's `tools/` there yet. The guide's table says that a Windows server reads its own PDFs."],
+      [0.5, "The proof: the extraction's tests on a Windows runner of CI against the home's tools. A PDF with a text layer and a scan read the same as on Linux and on the cloud."],
+    ],
+    out: ["The macOS server's tools. B27 pins what the Mac needs.", "A reader other than the one the cloud runs."],
+    constraints: [
+      "The same PDF reads the same on a Windows server, on a Linux server and on the cloud: the same tools and the same algorithm (`local-extract.ts`, the sidecar's `extract.ts`), and the cross-check test holds them equal.",
+      "A tool ships under its own licence, with its licence text and what that licence asks for beside it.",
+      ...PRODUCT,
+    ],
+    done: [
+      ["script", "On a pull request the release workflow assembles the Windows home with the tools, and the package check passes."],
+      ["script", "The extraction's tests pass on a Windows runner of CI against the home's tools."],
+      ["verifier", "A reviewer in a fresh session, given the change and this brief, finds no tool in the package whose licence is not honoured beside it."],
+      ["person", "Which tools a Windows server ships, under which licence and how, is decided."],
+    ],
+    tests: [
+      ["integration", "`local-extract.flow.test.ts` on a Windows runner, with the home's tools."],
+      ["static", "The package check of the Windows home: every file against its manifest."],
+    ],
+    needs: ["Only the person provides: which PDF tools a Windows server ships, under which licence, and how (the open point of this block)."],
+    open: [["Which tools, under which licence, shipped how?", "The ones the Linux package depends on and the cloud's reader runs, at the version the cloud runs: poppler's `pdftotext`, `pdftoppm` and `pdfinfo`, and tesseract with its Bulgarian data. The deterministic document parser reads the layout that `pdftotext -layout` writes, and the same PDF must read the same on the server as on the cloud, so another reader is not an option. Poppler is under the GPL. It ships as separate programs in the home's `tools/`, called and never linked, with its licence and the source it was built from beside the release. Tesseract and its data are under the Apache licence. Each is fetched by pin and checksum, as the PDF browser is."]],
+    refs: [
+      FR + " (FR-20.88: a master reads its own PDFs, and P2-6c)",
+      "`packages/services/src/biz/doc-import/local-extract.ts` (the tools it runs and where it looks for them), `packages/ocr-server/src/extract.ts` (the cloud's same algorithm)",
+      "`packages/server/packaging/nfpm.yaml` (the Linux package's dependencies), `packages/server/wix/main.wxs` (the Windows package)",
+      "`packages/server/runtime.lock.json`, `scripts/fetch-pdf-browser.ts` (how a part of the home is pinned and fetched)",
+    ],
+  },
+  {
+    id: "B34",
+    title: "The Windows server's missing checks: the clone, the address conflict, the night restart",
+    phase: 2, area: "supervisor", workflow: "block", klass: "C", mix: "platform", lanes: 2, person: 10, deps: ["B04"], after: ["B26"],
+    nodes: [["shop-host:lane", 4]],
+    goal: "A Windows server proves what an Ubuntu one proves: a copy of its disk on another machine is found, another machine that claims its address is found, and a fix to the system takes effect at night and never in the middle of a sale. The first shop's server is assumed to be Windows. Today the first is missing on Windows in the checks only, and the other two in the product as well.",
+    tasks: [
+      [1, "`clone` (criterion 50) on Windows. The product's detection has no part that differs by system (`lan_clone.rs`). The check says NA on a Windows master because the harness copies Linux guests only (`lanes.sh:775`, `host_clone`): a Windows guest's firmware variables and its TPM state belong to the hypervisor's domain, not to its disk. The harness copies a Windows master whole, with both, into a second guest with its own MAC, and both servers record the other, as on Ubuntu."],
+      [1.5, "The address conflict on Windows. The watch is Linux's alone today, and off Linux it does nothing (`arp.rs:271`, `:280`). A Windows server sees another machine claim its address, the way the open point chooses, and says so where the Linux watch does: its state file, the health frame and the status page. Then `address-check` and `clone-same-address` on the Windows master lane."],
+      [1, "The night restart on Windows. It is Linux's alone today (`night_restart.rs:263`): a library that the system's updates replaced is found as a deleted mapping, which Windows does not have. The Windows half is the one the open point chooses, and the status page says when a restart waits. Then `night-restart` on the Windows master lane."],
+      [0.5, "The lanes' tests against doubles, their regions of the stub run, and the run on a test build."],
+    ],
+    out: [
+      "The Ubuntu half of the three checks, which is green.",
+      "A packet driver of any kind. The server ships none.",
+      "A linked Windows master in the groups of the linked shop at Full (B09 to B14), which run Ubuntu. The rehearsal (B19) runs the first shop's system.",
+    ],
+    constraints: [
+      "The three checks exist and say NA on Windows. This block is the ticket that changes them: their Ubuntu half stays as it is.",
+      "A check of what this block adds is gated by the build's version, never by whether the new thing is there.",
+      "Off Windows nothing changes: the Linux watch and the Linux night restart stay as they are.",
+      "The change keeps to modules of its own and the smallest touch of the files that B01, B25 and B26 change, and is brought up to them once they are merged.",
+      ...PRODUCT,
+      ...HARNESS,
+    ],
+    done: [
+      ["script", "`cargo test` is green with the Windows halves against doubles of the system, and the lanes' tests and the stub run pass."],
+      ["node", "`clone`, `clone-same-address`, `address-check` and `night-restart` are green on the Windows master lane on a test build that carries the change, and still green on the Ubuntu lane."],
+      ["verifier", "A reviewer in a fresh session, given the change and this brief, finds no check that passes on a build without the Windows halves."],
+    ],
+    tests: [
+      ["unit", "The Windows watch's reading of a conflict, and the night restart's rule, against doubles of the system."],
+      ["integration", "The lanes' runners against doubles of a Windows guest."],
+      ["node", "The Windows master lanes with the four checks, and the Ubuntu ones unchanged."],
+    ],
+    needs: [
+      "The server lane's open work on the update helper (#1077) is merged first. This block's paths never include `packages/server/src/helper.rs`.",
+      "A test build of the server with the Windows halves, cut from the main branch by the release workflow's dispatch with test keys.",
+    ],
+    open: [
+      ["How does a Windows server see another machine claim its address?", "From the system's own conflict detection, which Windows records as an event, read by the supervisor, if the design finds that it also reports a claim made after the address was set. Otherwise a probe sent through the system's own network interface. No packet driver is shipped with the server."],
+      ["What is the night restart on Windows?", "The system's own restart after an update, kept inside the maintenance window: the server keeps the system's active hours on the hours outside the window, and the status page says when a restart waits. The supervisor restarts nothing by itself, since Windows replaces a file in use only when the system restarts."],
+    ],
+    refs: [
+      FR + " (FR-20.51 and criterion 50; the implementation plan's T-3 rows on the clone, the night restart and the address watch)",
+      "`packages/server/src/arp.rs` and `night_restart.rs` (Linux only), `lan_clone.rs` (no part by system)",
+      "`vmtest/lib/lanes.sh` (the checks, and where a Windows master is left out), `vmtest/lib/host.sh` (`host_clone`, `host_clone_same_address`), `vmtest/guest/win11/master.ps1`, in the deploy workspace",
+    ],
+  },
+  {
+    id: "B35",
+    title: "Option: a proxy that takes only Negotiate",
+    phase: 4, area: "options", workflow: "parked", klass: "C", mix: "critical", lanes: 1, person: 30, deps: [],
+    goal: "A server links through a company's proxy that accepts only Kerberos or NTLM, and a Linux server finds its proxy the way the system names it, by its setting or by a PAC file.",
+    tasks: [[5, "A sketch only, and a design of its own: Negotiate for the server's tunnel through the proxy, as the account that runs the server, and on Linux the system's proxy setting and a PAC file, which today only Windows reads. A proxy that asks for Negotiate answers 407 today, and the call fails with that reason (`egress.rs:26`). The macOS half of finding the proxy is B26's."]],
+    done: [["person", "A site whose proxy takes only Kerberos or NTLM asks to link a server, and the person decides to build it."]],
+    out: ["Everything, until that decision."],
+    refs: [FR + " (the way out through a company's proxy, and its line on Negotiate)", "`packages/server/src/egress.rs` (what is built, and its line on what is not yet)"],
+    open: [["What would start it?", "A corporate site whose proxy refuses Basic and takes only Kerberos or NTLM. Its lane needs a domain controller, which the corporate shop's lane (B07) does not have."]],
+  },
+  {
+    id: "B36",
+    title: "Option: packages for rpm systems and for arm64",
+    phase: 4, area: "options", workflow: "parked", klass: "C", mix: "platform", lanes: 1, person: 15, deps: [],
+    goal: "A server installs on a system that takes rpm packages, and on an arm64 machine.",
+    tasks: [[3, "A sketch only: an rpm package from the same description as the Debian one, and an arm64 build of the server's parts and pins. One pull request each, and a lane each."]],
+    done: [["person", "A shop whose server runs an rpm system or an arm64 machine asks for it, and the person decides to build it."]],
+    out: ["Everything, until that decision."],
+    refs: [FR + " (the packages a server is offered as)", "`packages/server/packaging/nfpm.yaml` (the Debian package, which nfpm can also write as an rpm), `packages/server/runtime.lock.json` (one pinned build per platform)"],
+    open: [["What would start it?", "The first shop whose server cannot be an x86-64 machine with Debian, Ubuntu or Windows, or a Mac."]],
   },
 ];
