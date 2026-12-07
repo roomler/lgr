@@ -929,10 +929,10 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
     // failure leaves the org empty here, its row lgrai.app's again and never deleted, and the next move a plain one.
     type Again = Awaited<ReturnType<typeof onTheMasterAgain>>
     /** Stopped after the licence in `phase`: the row frozen for this move, part of the old copy gone already. */
-    const stoppedAfterTheLicence = async (m: Again, phase: string) => {
+    const stoppedAfterTheLicence = async (m: Again, phase: string, removedSome = true) => {
       await OrgHome.updateOne({ orgId: m.orgId }, { $set: { home: m.nodeId, epoch: 3, state: 'frozen' } })
       await NodeState.create({ _id: `move:${m.moveId}`, value: { phase, at: new Date(), people: [], takeOver: m.lgrai.moves[0].takeOver, licence: { at: new Date() } } } as any)
-      await db().collection('contacts').deleteMany({ orgId: m.orgId })
+      if (removedSome) await db().collection('contacts').deleteMany({ orgId: m.orgId })
       forgetAllHomes()
     }
     const emptied = async (m: Again) => {
@@ -1015,6 +1015,76 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await m.phase()).toMatchObject({ phase: 'reported', takeOver: { moveBackId: m.back }, licence: { at: expect.any(Date) } })
       expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
       expect(m.reported('/bundle')).toHaveLength(1)
+    }, 60_000)
+
+    // A stop at each point (the notes' table, with `removing`): tick again, and read what is on disk and the phase.
+    // Before the licence a stop resumes at the proofs (above: a copy changed while stopped is refused); in the
+    // import, see the retry above; after `imported`, the report is sent again (the first case).
+    const noted = (m: Again) => NodeState.create({ _id: `move:${m.moveId}`, value: { phase: 'takingOver', at: new Date(), people: [], takeOver: m.lgrai.moves[0].takeOver } } as any)
+    const frozenForThisMove = (m: Again) => OrgHome.updateOne({ orgId: m.orgId }, { $set: { home: m.nodeId, epoch: 3, state: 'frozen' } })
+    const stops: Array<[string, (m: Again) => Promise<unknown>]> = [
+      ['after the note, before the freeze', m => noted(m)],
+      ['after the freeze', async m => (await noted(m), frozenForThisMove(m))],
+      ['at the licence, before anything is removed', m => stoppedAfterTheLicence(m, 'removing', false)],
+      ['in the removal', m => stoppedAfterTheLicence(m, 'removing')],
+    ]
+    for (const [where, stop] of stops) {
+      it(`a stop ${where}: the next round ends with lgrai.app's copy, and only it`, async () => {
+        const m = await onTheMasterAgain()
+        await stop(m)
+        forgetAllHomes()
+        expect(await m.tick()).toBe(1)
+        expect(m.reported('/failed')).toHaveLength(0)
+        expect(await m.phase()).toMatchObject({ phase: 'reported', takeOver: { moveBackId: m.back }, licence: { at: expect.any(Date) } })
+        expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
+        forgetAllHomes()
+        expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 3, state: 'frozen' })
+      }, 60_000)
+    }
+
+    /** The next write that gives the row back to lgrai.app does not happen: the process stops there. */
+    const stopAtTheRow = () => {
+      const updateOne = OrgHome.updateOne.bind(OrgHome)
+      return spyOn(OrgHome, 'updateOne').mockImplementation(((f: any, u: any, o: any) =>
+        u?.$set?.home === 'global' ? Promise.reject(new Error('stopped here')) : updateOne(f, u, o)) as any)
+    }
+
+    it('a stop between a refusal and its row going back: the next round gives the row back and says it once', async () => {
+      const m = await onTheMasterAgain()
+      await db().collection('contacts').updateOne({ orgId: m.orgId }, { $set: { companyName: 'Changed after the move back' } })
+      const before = await homeDigests(db(), m.orgId)
+      const stopped = stopAtTheRow()
+      try {
+        expect(await m.tick()).toBe(0)
+      } finally {
+        stopped.mockRestore()
+      }
+      expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'copy_changed' })
+      expect(m.reported('/failed')).toHaveLength(0)
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('changed in contacts', before)
+      expect(await m.tick()).toBe(0)
+      expect(m.reported('/failed')).toHaveLength(1)
+    }, 60_000)
+
+    it('a stop between an abort before the licence and its row going back: the next round gives the row back', async () => {
+      const m = await onTheMasterAgain()
+      await noted(m)
+      await frozenForThisMove(m)
+      m.lgrai.moves[0].state = 'aborted'
+      const stopped = stopAtTheRow()
+      try {
+        expect(await m.tick()).toBe(0)
+      } finally {
+        stopped.mockRestore()
+      }
+      expect(await m.tick()).toBe(1)
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+      expect(await homeDigests(db(), m.orgId)).toEqual(m.kept)
+      expect(await m.phase()).toMatchObject({ phase: 'discarded', takeOver: { moveBackId: m.back } })
+      expect(await m.tick()).toBe(0)
+      expect(m.reported('/failed')).toHaveLength(0)
     }, 60_000)
   })
 })

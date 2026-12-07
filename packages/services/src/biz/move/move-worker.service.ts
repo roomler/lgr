@@ -110,6 +110,8 @@ interface Phase {
   licence?: { at: Date }
   /** B31, a take-over `refused`, `failed` or `discarded`: what it said. */
   reason?: string
+  /** B31, a take-over that ended before its licence: its row is still to be given back (and a refusal said). */
+  pending?: boolean
 }
 
 const DOWNLOAD_MS = 30 * 60_000
@@ -188,22 +190,37 @@ async function refuseTakeOver(call: Call, m: MoveView, { code, why, words = NOTH
     // nothing back and reports nothing: the row and the move are the licensed process's.
     const r = await NodeState.updateOne(
       { _id: key(m.id), 'value.phase': 'takingOver', 'value.takeOver.moveBackId': m.takeOver!.moveBackId },
-      { $set: { value: { phase: 'refused', at: new Date(), code, reason, takeOver: m.takeOver } } },
+      { $set: { value: { phase: 'refused', at: new Date(), code, reason, takeOver: m.takeOver, pending: true } } },
     )
     if (!r.modifiedCount) {
       logger.warn({ orgId: m.orgId, moveId: m.id, code }, 'Take-over: another process here went on past this refusal; it puts nothing back')
       return
     }
-    const orgId = oid(m.orgId)
-    await OrgHome.updateOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }, { $set: { home: 'global', epoch: m.takeOver!.epoch, state: 'active', since: new Date() } })
-    forgetHome(orgId)
-    await report(call, m.id, 'failed', { reason })
+    await finishEnding(call, m, { phase: 'refused', reason, takeOver: m.takeOver })
   } else {
     // A report that fails leaves the phase as it was: the next round decides again and says it again.
     await report(call, m.id, 'failed', { reason })
     await setPhase(m.id, 'refused', { code, reason, takeOver: m.takeOver })
   }
   logger.warn({ orgId: m.orgId, moveId: m.id, code, reason }, 'Take-over: refused here')
+}
+
+/** The home row this take-over froze, given back: to what the move back left, or after the licence to lgrai.app's. Never deleted. */
+async function giveRowBack(m: MoveView, T: TakeOver): Promise<void> {
+  const orgId = oid(m.orgId)
+  await OrgHome.updateOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }, { $set: { home: 'global', epoch: T.epoch, state: 'active', since: new Date() } })
+  forgetHome(orgId)
+}
+
+/**
+ * A take-over that ended before its licence (`pending`: refused or discarded, its row not yet given back). A round
+ * that stopped there ends it on the next: the row goes back if it is still frozen for this move, and a refusal is
+ * said once to lgrai.app, while it still copies.
+ */
+async function finishEnding(call: Call, m: MoveView, at: Phase): Promise<void> {
+  await giveRowBack(m, at.takeOver!)
+  if (at.phase === 'refused' && m.state === 'copying') await report(call, m.id, 'failed', { reason: at.reason })
+  await NodeState.updateOne({ _id: key(m.id) }, { $unset: { 'value.pending': 1 } })
 }
 
 /**
@@ -339,8 +356,7 @@ async function replaceOldCopy(call: Call, m: MoveView, at: Phase, downloaded?: P
     // In this order: a stop before the row goes back finds the move frozen here and resumes; one after it says it again.
     await discardOrg(orgId, held.people)
     await setPhase(m.id, 'failed', { people: held.people, reason, ...carry })
-    await OrgHome.updateOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }, { $set: { home: 'global', epoch: at.takeOver!.epoch, state: 'active', since: new Date() } })
-    forgetHome(orgId)
+    await giveRowBack(m, at.takeOver!)
     await report(call, m.id, 'failed', { reason })
   } finally {
     if (!downloaded) await removeDownloads(paths)
@@ -495,23 +511,22 @@ async function activate(m: MoveView, at: Phase) {
  * lgrai.app ended a take-over (R1, R6). Before the licence the row goes back to what the move back left and nothing is
  * removed; after it the org is emptied here, and its row goes back to lgrai.app's, never deleted.
  */
-async function discardTakeOver(m: MoveView, at: Phase): Promise<void> {
-  const orgId = oid(m.orgId)
+async function discardTakeOver(call: Call, m: MoveView, at: Phase): Promise<void> {
   const T = at.takeOver!
-  if (at.licence) await discardOrg(orgId, at.people ?? [])
-  else {
-    // Exactly one of this and the licence, both out of `takingOver`: one written meanwhile is the next round's to end.
-    const r = await NodeState.updateOne({ _id: key(m.id), 'value.phase': 'takingOver', 'value.takeOver.moveBackId': T.moveBackId }, { $set: { 'value.phase': 'discarded', 'value.at': new Date() } })
-    if (!r.modifiedCount) return
-  }
-  await OrgHome.updateOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }, { $set: { home: 'global', epoch: T.epoch, state: 'active', since: new Date() } })
-  forgetHome(orgId)
-  if (at.licence) await setPhase(m.id, 'discarded', { people: at.people ?? [], reason: `lgrai.app ended the move after the old copy was removed: ${NO_COPY}`, ...carried(at) })
   logger.warn({ orgId: m.orgId, moveId: m.id, licensed: !!at.licence }, 'Take-over: aborted on lgrai.app')
+  if (!at.licence) {
+    // Exactly one of this and the licence, both out of `takingOver`: one written meanwhile is the next round's to end.
+    const r = await NodeState.updateOne({ _id: key(m.id), 'value.phase': 'takingOver', 'value.takeOver.moveBackId': T.moveBackId }, { $set: { 'value.phase': 'discarded', 'value.at': new Date(), 'value.pending': true } })
+    if (r.modifiedCount) await finishEnding(call, m, { ...at, phase: 'discarded' })
+    return
+  }
+  await discardOrg(oid(m.orgId), at.people ?? [])
+  await giveRowBack(m, T)
+  await setPhase(m.id, 'discarded', { people: at.people ?? [], reason: `lgrai.app ended the move after the old copy was removed: ${NO_COPY}`, ...carried(at) })
 }
 
-async function discard(m: MoveView, at: Phase) {
-  if (at.takeOver) return discardTakeOver(m, at)
+async function discard(call: Call, m: MoveView, at: Phase) {
+  if (at.takeOver) return discardTakeOver(call, m, at)
   const orgId = oid(m.orgId)
   if (await OrgHome.exists({ orgId, home: thisNode(), epoch: m.epochTo, state: 'frozen' })) {
     const n = await discardOrg(orgId, at.people ?? [])
@@ -951,8 +966,12 @@ export async function moveWorkerTick(now = new Date(), fetchImpl: Fetch = fetch,
         })) acted++
         continue
       }
-      // B31: a take-over stopped before its licence resumes at its proofs (`takingOver`), never past them.
-      if (m.state === 'copying' && m.bundle && m.files && (at === null || at.phase === 'importing' || at.phase === 'failed' || at.phase === 'takingOver')) {
+      // B31: a take-over stopped before its licence resumes at its proofs (`takingOver`); one stopped after it, at the
+      // removal (`removing`); one that ended before it and stopped before its row went back, there (`pending`).
+      if (at?.pending && at.takeOver) {
+        await finishEnding(call, m, at)
+        acted++
+      } else if (m.state === 'copying' && m.bundle && m.files && (at === null || ['importing', 'failed', 'takingOver', 'removing'].includes(at.phase))) {
         await takeCopy(call, m)
         acted++
       } else if (m.state === 'copying' && at?.phase === 'imported') {
@@ -962,7 +981,7 @@ export async function moveWorkerTick(now = new Date(), fetchImpl: Fetch = fetch,
         await activate(m, at)
         acted++
       } else if (m.state === 'aborted' && at !== null && !['discarded', 'refused'].includes(at.phase)) {
-        await discard(m, at)
+        await discard(call, m, at)
         acted++
       }
     }
