@@ -163,24 +163,25 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
   if (overBudget) return overBudget
 
   // An insert, never an update keyed on the proposal: what is recorded is never rewritten by a request.
+  const fields: Record<string, unknown> = {
+    code: nanoid(21),
+    orgId: body.orgId,
+    inviterId: inviter.memberId,
+    targetEmail: address,
+    maxUses: 1,
+    useCount: 0,
+    status: 'active',
+    ...(body.assignRoleId ? { assignRoleId: body.assignRoleId } : {}),
+    expiresAt: new Date(now.getTime() + (body.expiresInHours ?? DEFAULT_EXPIRY_HOURS) * 3600_000),
+    origin: 'node',
+    nodeId: String(node._id),
+    proposalId: body.proposalId,
+    inviterIdentityId: inviter.identityId,
+    ...(body.roleLabel !== undefined ? { roleLabel: body.roleLabel } : {}),
+  }
   let row: any
   try {
-    row = await Invite.create({
-      code: nanoid(21),
-      orgId: body.orgId,
-      inviterId: inviter.memberId,
-      targetEmail: normalizeEmail(targetEmail),
-      maxUses: 1,
-      useCount: 0,
-      status: 'active',
-      ...(body.assignRoleId ? { assignRoleId: body.assignRoleId } : {}),
-      expiresAt: new Date(now.getTime() + (body.expiresInHours ?? DEFAULT_EXPIRY_HOURS) * 3600_000),
-      origin: 'node',
-      nodeId: String(node._id),
-      proposalId: body.proposalId,
-      inviterIdentityId: inviter.identityId,
-      ...(body.roleLabel !== undefined ? { roleLabel: body.roleLabel } : {}),
-    } as any)
+    row = await Invite.create(fields)
   } catch (e: any) {
     // The same proposal twice at once: the unique index let one in, and the other answers from its row.
     if (e?.code === 11000 && e?.keyPattern?.proposalId) {
