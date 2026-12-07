@@ -440,6 +440,10 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
   `formatPrice`), a unit or average cost (a movement line, the product ledger, stock and valuation), the receipt's
   product columns (the shared `GRProductUpdateCell`) and the Reports module, where a per-unit column is typed `price`
   (`report-registry.types#ColumnType`: runner, sheet and PDF print it to four) and an amount stays `money`.
+  ⚠ A price FIELD in a fixed-width column is cut, never widened: `9999.9999` is 76 px of the field's 16 px digits, and
+  the form's 8 px field gutters (`EntityFormShell`) take 16 px of the column. The receipt's line table drops those
+  gutters for its number fields and keeps a product-update column at 88 px or more; measure a new price column at
+  1341 and 1366 px, the right panel open and closed, before shipping it.
 
 - **The app asks, never the browser** (FR-31.17): `await askConfirm({ text, confirm: t('common.delete'), danger: true })`
   (`ui-shared/composables/confirm.ts`). ⚠ `unit/fields-and-dialogs.test.ts` fails on `confirm(`, `alert(` or
