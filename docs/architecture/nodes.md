@@ -323,6 +323,14 @@ retention, not with a size (`packages/server/src/oplog_retention.rs`):
   restart comes back keeping the thirty days: a give-up still due is applied again within one pass
   (at most one pass of growth), and a restart with more than the floor free takes them up again.
   What mongod says is the truth, not what was sent: every pass reads the value mongod has.
+- **A restart does not leave the routine refused.** The two routines that change mongod as its
+  administrator, this one and the compatibility version's, share one client, kept across mongod's
+  restarts. A kept client sends back the cluster time the last mongod signed. A mongod that cannot
+  verify it refuses every command from that client: one restarted moments ago and still loading its
+  signing keys, or another database put in place of the old one. The client is then replaced and
+  the command sent once more. mongod refuses before it runs anything, so nothing runs twice. The
+  oplog window's reading keeps a client of its own, which is not replaced yet: after such a restart
+  the window can be unknown for a moment.
 - **It is said.** The supervisor's status carries `oplogRetention` (kept or not, and why: being
   checked while mongod starts, the disk under its floor or not yet back past the margin, its free
   space unknown, a change the database did not take, a database that did not answer), the master's
