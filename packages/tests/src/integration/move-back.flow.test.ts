@@ -436,6 +436,9 @@ describe("the master's side (FR-20.80)", () => {
     forgetAllHomes()
     expect(await homeOf(m.orgId, { fresh: true })).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
     expect(await m.phase()).toMatchObject({ phase: 'left' })
+    // B31: this server's own record of the move back keeps what it left with, which lgrai.app verified: a later
+    // move here that takes the copy over proves its records agree.
+    expect((await m.phase()).digests).toEqual(reports[1].body.digests)
     // Each desktop is handed its own; one global signed nothing for is told the org moved.
     expect(await movedFor(till, String(m.orgId))).toEqual({ kind: 'repoint', instruction: 'signed.by.global', node: 'global', name: 'lgrai.app' })
     expect(await movedFor(String(new mongoose.Types.ObjectId()), String(m.orgId))).toEqual({ kind: 'moved', node: 'global', name: 'lgrai.app' })

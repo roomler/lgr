@@ -58,7 +58,7 @@ import { restoreFilesSidecar } from '../backup/backup-files.service.js'
 import { forgetFeedCursors } from '../identity/identity-feed.service.js'
 import { applyCredentialChanges } from '../identity/onprem-credentials.service.js'
 import { masterSealKey } from '../node/node-seal-key.js'
-import { discardMoveImport, fileSha256, importMoveBundle, moveCollections, orgHasData, readMoveBundle, writeMoveBundle } from './move-bundle.js'
+import { digestMismatch, discardMoveImport, fileSha256, importMoveBundle, moveCollections, orgHasData, readMoveBundle, writeMoveBundle, type Digests } from './move-bundle.js'
 import { idKey } from '../replication/pages.js'
 import { homeDigests } from './home-digest.js'
 import { cloudRepointsKept, keepCloudRepoints } from '../desktop/repoint.service.js'
@@ -82,6 +82,18 @@ interface MoveView {
   startedBy?: string
   bundle?: { sha256: string; bytes: number }
   files?: { sha256: string; bytes: number }
+  /** B31: a `to_master` move that takes over the copy this server's confirmed move back left. Absent on a plain move, and from a global older than B31. */
+  takeOver?: TakeOver
+}
+
+/** B31: what lgrai.app's confirmed move back from this server verified, as the next move here carries it. */
+interface TakeOver {
+  moveBackId: string
+  /** The move back's `epochTo`: the epoch of the home row it left here. */
+  epoch: number
+  digests: Digests
+  /** `HOME_LINE_VERSION` of the cloud that verified them. */
+  lineVersion: number
 }
 
 interface Phase {
@@ -90,6 +102,10 @@ interface Phase {
   people?: string[]
   /** What the import answers global with, kept until global has it. */
   copy?: { digests: Record<string, { count: number; sha256: string }>; people: number; credentials: number }
+  /** B31, a take-over: what lgrai.app sent, carried by each of its phases. */
+  takeOver?: TakeOver
+  /** B31, a move back (`left`): this server's digests of the copy it left behind, which lgrai.app verified. */
+  digests?: Digests
 }
 
 const DOWNLOAD_MS = 30 * 60_000
@@ -144,7 +160,64 @@ async function discardOrg(orgId: ObjectId, people: readonly string[]): Promise<n
   return n
 }
 
+/** B31, R16: what every refusal of a take-over says, until an administrator can remove an old copy here. */
+const NOTHING_REMOVED = 'nothing was removed, and this server cannot take the organization again in this release'
+
+async function refuseTakeOver(call: Call, m: MoveView, why: string): Promise<void> {
+  const reason = `${why}: ${NOTHING_REMOVED}`
+  // A report that fails leaves the phase as it was: the next round decides again and says it again.
+  await report(call, m.id, 'failed', { reason })
+  await setPhase(m.id, 'refused', { reason, takeOver: m.takeOver })
+  logger.warn({ orgId: m.orgId, moveId: m.id, reason }, 'Take-over: refused here')
+}
+
+/**
+ * R4: why this server's own records do not agree with lgrai.app's about the move back `T` names, or null. The
+ * home row is exactly what that move back left here (`leave`), and this server's record of that move back ended
+ * in leaving, with the digests lgrai.app verified. A cloud that lost a move from its record (restored from its own
+ * backup) names an earlier move back than the row here was left by.
+ */
+async function notWhatTheMoveBackLeft(home: any, T: TakeOver): Promise<string | null> {
+  if (home?.home !== 'global' || home.state !== 'active' || home.epoch !== T.epoch) {
+    return `the home record here is ${home ? `${home.home} (${home.state}) at epoch ${home.epoch}` : 'missing'}, not the one lgrai.app's move back left at epoch ${T.epoch}`
+  }
+  const back = await phaseOf(String(T.moveBackId))
+  if (!back) return `this server has no record of lgrai.app's move back ${T.moveBackId}`
+  if (back.phase !== 'left') return `this server's record of the move back ${T.moveBackId} ended in ${back.phase}, not in leaving`
+  if (!back.digests) return `this server's record of the move back ${T.moveBackId} holds no digests: it left under an older release`
+  const bad = digestMismatch(back.digests, T.digests ?? {})
+  if (bad.length) return `this server's record of the move back ${T.moveBackId} differs from lgrai.app's in ${bad.join(', ')}`
+  return null
+}
+
+/**
+ * B31 (FR-20.80): a second move to this server after a confirmed move back from it. The copy that move back left
+ * is still here, read-only, and lgrai.app's move carries what it verified then. This server removes that copy only
+ * on its own evidence (R1, R4), in this order: its own records agree with lgrai.app's -> phase `takingOver` -> the
+ * freeze, by a conditional update. Anything else is refused in its own words, and nothing is removed.
+ */
+async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<void> {
+  const orgId = oid(m.orgId)
+  const home: any = await OrgHome.findOne({ orgId }).lean()
+  const at = await phaseOf(m.id)
+  // Frozen by this move already: a restart, or a later round of the same take-over.
+  const ours = home?.home === thisNode() && home.state === 'frozen' && home.epoch === m.epochTo && at?.takeOver?.moveBackId === T.moveBackId
+  if (!ours) {
+    const why = await notWhatTheMoveBackLeft(home, T)
+    if (why) return refuseTakeOver(call, m, why)
+    // The note first, then the freeze: a stop between the two finds the row as the move back left it, and starts again.
+    await setPhase(m.id, 'takingOver', { people: [], takeOver: T })
+    const r = await OrgHome.updateOne({ orgId, home: 'global', state: 'active', epoch: T.epoch }, { $set: { home: thisNode(), epoch: m.epochTo, state: 'frozen', since: new Date() } })
+    forgetHome(orgId)
+    // Changed since it was read: frozen by another process of this server for this move, or by something the next round refuses.
+    if (!r.modifiedCount) return
+    logger.info({ orgId: m.orgId, moveId: m.id, moveBackId: T.moveBackId }, 'Take-over: the copy the move back left is frozen for this move')
+  }
+}
+
 async function takeCopy(call: Call, m: MoveView) {
+  // B31: lgrai.app names the copy this server's move back left. Only a take-over replaces it; the rest below is a plain move's.
+  if (m.takeOver) return takeOver(call, m, m.takeOver)
   const orgId = oid(m.orgId)
   const db = mongoose.connection.db as any
   const home: any = await OrgHome.findOne({ orgId }).lean()
@@ -290,9 +363,12 @@ async function leave(m: MoveView, repoints?: unknown): Promise<void> {
     logger.info({ orgId: m.orgId, desktops: n }, 'Move back: the re-points for the organisation\'s desktops are kept')
   }
   const orgId = oid(m.orgId)
+  // B31: this server's own record of the copy it leaves behind. The org is frozen, so these are the digests lgrai.app
+  // verified; a later move here that takes the copy over checks first that the two records agree.
+  const digests = await homeDigests(mongoose.connection.db as any, orgId)
   const r = await OrgHome.updateOne({ orgId, home: thisNode(), state: 'freezing', epoch: m.epochFrom }, { $set: { home: 'global', epoch: m.epochTo, state: 'active', since: new Date() } })
   forgetHome(orgId)
-  await setPhase(m.id, 'left')
+  await setPhase(m.id, 'left', { digests })
   if (r.modifiedCount) logger.info({ orgId: m.orgId, epoch: m.epochTo }, 'Move back: the organisation lives on lgrai.app again; this server keeps a read-only copy')
 }
 

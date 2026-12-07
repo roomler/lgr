@@ -21,7 +21,7 @@ import { credentialAad } from 'services/biz/identity/onprem-credentials.service'
 import { PEOPLE_FIELDS, collectionDigests, importMoveBundle, orgHasData, writeMoveBundle } from 'services/biz/move/move-bundle'
 import { MoveError, abortMove, copied, copyFor, currentMove, moveTick, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
-import { HOME_LINE_VERSION } from 'services/biz/move/home-digest'
+import { HOME_LINE_VERSION, homeDigests } from 'services/biz/move/home-digest'
 import * as masterVersion from 'services/biz/move/master-version'
 import { createApiApp } from '../../../api/src/api.js'
 import { CLOSE, handleUplinkClose, handleUplinkMessage, handleUplinkOpen, rewelcomeNode, tickConn } from '../../../api/src/websocket/uplink'
@@ -515,7 +515,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
    * Global builds a move's copy; its files are kept outside the upload tree, and then this database
    * becomes the master's: empty, with the node's id and seal key and a node token for lgrai.app.
    */
-  async function onTheMaster(prepare?: (s: Shop) => Promise<void>) {
+  async function onTheMaster(prepare?: (s: Shop, copy: { bundle: string; files: string }) => Promise<void>) {
     const s = await shop()
     const built = await copying(s)
     const [view] = await movesForNode(s.nodeId)
@@ -539,7 +539,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
     // Both feeds had moved past these people while this server did not hold them.
     await NodeState.create({ _id: 'identity-feed', value: { cursor: `${new Date().toISOString()}|${'a'.repeat(24)}`, fullAt: new Date() } } as any)
     await NodeState.create({ _id: 'credential-feed', value: { cursor: `${new Date().toISOString()}|${'a'.repeat(24)}`, sealKey: s.seal.publicKey, fullAt: new Date() } } as any)
-    await prepare?.(s)
+    await prepare?.(s, { bundle, files })
 
     const lgrai = { moves: [{ ...view }] as any[], answer: { ok: true, epoch: 1 } as any, calls: [] as any[], failCopied: 0 }
     const fetchImpl = (async (input: any, init: any = {}) => {
@@ -658,6 +658,109 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
     expect(await Identity.exists({ _id: clash.boris.person._id })).toBeNull() // added, then removed again
     expect(await OrgHome.exists({ orgId: clash.orgId })).toBeNull()
   }, 60_000)
+
+  /**
+   * B31: this server held the org before and moved it back. The copy its move back left is here, read-only: the
+   * home row is lgrai.app's at the move back's epoch, and this server's record of that move back keeps the digests
+   * it left with. lgrai.app's next move here carries what it verified at that move back.
+   */
+  async function onTheMasterAgain() {
+    const back = String(new mongoose.Types.ObjectId())
+    let kept: Record<string, { count: number; sha256: string }> = {}
+    const m = await onTheMaster(async (s, copy) => {
+      await importMoveBundle(db(), s.orgId, copy.bundle, { applyCredentials: async xs => ({ live: xs.map(String), unopened: 0 }) })
+      kept = await homeDigests(db(), s.orgId)
+      await OrgHome.create({ orgId: s.orgId, home: 'global', epoch: 2, state: 'active', since: new Date() } as any)
+      await NodeState.create({ _id: `move:${back}`, value: { phase: 'left', at: new Date(), digests: kept } } as any)
+    })
+    Object.assign(m.lgrai.moves[0], { epochFrom: 2, epochTo: 3, takeOver: { moveBackId: back, epoch: 2, digests: kept, lineVersion: HOME_LINE_VERSION } })
+    forgetAllHomes()
+    const phase = async () => ((await NodeState.findById(`move:${m.moveId}`).lean()) as any)?.value
+    /** Refused in `words`, before anything was removed: the copy is `before`, and its home row `row`. */
+    const refusedKeeping = async (words: string, before: unknown, row: Record<string, unknown> = { home: 'global', epoch: 2, state: 'active' }) => {
+      const reason = m.reported('/failed')[0]?.body.reason
+      expect(reason).toContain(words)
+      expect(reason).toContain('nothing was removed')
+      expect(m.reported('/bundle')).toHaveLength(0)
+      expect((await phase())?.phase).toBe('refused')
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject(row)
+      expect(await homeDigests(db(), m.orgId)).toEqual(before as any)
+    }
+    /** The same move asked again from the start, as if this server had never seen it. */
+    const afresh = async () => {
+      await NodeState.deleteOne({ _id: `move:${m.moveId}` })
+      m.lgrai.calls.length = 0
+    }
+    return { ...m, back, kept, phase, refusedKeeping, afresh }
+  }
+
+  describe('a second move here, after a move back (B31)', () => {
+    it('is a take-over when its own records agree: it freezes the old copy for this move and removes nothing', async () => {
+      const m = await onTheMasterAgain()
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')).toHaveLength(0)
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 3, state: 'frozen' })
+      // The next steps of the take-over move this phase on; each carries what lgrai.app sent.
+      expect(await m.phase()).toMatchObject({ phase: 'takingOver', takeOver: { moveBackId: m.back, epoch: 2, lineVersion: HOME_LINE_VERSION } })
+      expect(await homeDigests(db(), m.orgId)).toEqual(m.kept)
+    }, 60_000)
+
+    it('a cloud that sends no take-over finds the copy refused as before', async () => {
+      const m = await onTheMasterAgain()
+      delete m.lgrai.moves[0].takeOver
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')[0]?.body.reason).toBe('this server already holds data of the org')
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+      expect(await homeDigests(db(), m.orgId)).toEqual(m.kept)
+    }, 60_000)
+
+    it('refuses in its own words, removing nothing, when the row here is not what the move back left', async () => {
+      const m = await onTheMasterAgain()
+      await OrgHome.updateOne({ orgId: m.orgId }, { $set: { epoch: 5 } })
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('at epoch 5', m.kept, { home: 'global', epoch: 5, state: 'active' })
+    }, 60_000)
+
+    it("refuses when this server has no record of that move back, or its record does not agree with lgrai.app's", async () => {
+      const m = await onTheMasterAgain()
+      const record = `move:${m.back}`
+      await NodeState.deleteOne({ _id: record })
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping(`no record of lgrai.app's move back ${m.back}`, m.kept)
+
+      // Aborted here: it never left.
+      await m.afresh()
+      await NodeState.create({ _id: record, value: { phase: 'unfrozen', at: new Date() } } as any)
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('unfrozen', m.kept)
+
+      // Left by a release that kept no digests with it.
+      await m.afresh()
+      await NodeState.updateOne({ _id: record }, { $set: { value: { phase: 'left', at: new Date() } } })
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('holds no digests', m.kept)
+
+      await m.afresh()
+      await NodeState.updateOne({ _id: record }, { $set: { 'value.digests': { ...m.kept, contacts: { count: 1, sha256: 'c'.repeat(64) } } } })
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping("differs from lgrai.app's in contacts", m.kept)
+    }, 60_000)
+
+    // R4: a cloud restored from its own backup names an earlier move back, and reuses the epochs after it.
+    it('a cloud whose record lost a move cannot license a removal: the row here is a later move back\'s', async () => {
+      const m = await onTheMasterAgain()
+      // This server's second tenure, and the move back that ended it, after the one lgrai.app still names.
+      await db().collection('contacts').insertOne({ orgId: m.orgId, companyName: 'Written in the second tenure' })
+      const later = await homeDigests(db(), m.orgId)
+      await OrgHome.updateOne({ orgId: m.orgId }, { $set: { epoch: 4 } })
+      await NodeState.create({ _id: `move:${new mongoose.Types.ObjectId()}`, value: { phase: 'left', at: new Date(), digests: later } } as any)
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('at epoch 4', later, { home: 'global', epoch: 4, state: 'active' })
+    }, 60_000)
+  })
 })
 
 describe('the routes (FR-20.79)', () => {
