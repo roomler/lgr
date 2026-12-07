@@ -23,9 +23,17 @@ import { followsPurchasePrice, priceAtMargin } from './price-precision'
  */
 
 /** The product fields the forms stage, in the order of their columns. */
-export const GR_PRODUCT_FIELDS = ['type', 'categoryId', 'unit', 'purchasePrice', 'sellingPrice', 'taxRate'] as const
+export const GR_PRODUCT_FIELDS = ['type', 'categoryId', 'unit', 'purchasePrice', 'sellingPrice', 'taxRate', 'tariffCode'] as const
 
 const NUMERIC_FIELDS = new Set<string>(['purchasePrice', 'sellingPrice', 'taxRate'])
+
+/**
+ * The text fields a line may also EMPTY (owner, 2026-12-07: the tariff code, which the line grids' Tariff Code column
+ * edits while the document updates its products). Kept as typed, trimmed when the payload is built (the server trims it
+ * too). Emptied on a seeded line whose article holds one, it clears the article's; on a line with no base there is
+ * nothing known to clear, and an empty one changes nothing.
+ */
+const CLEARABLE_TEXT_FIELDS = new Set<string>(['tariffCode'])
 
 export interface GRTier {
   name: string
@@ -107,6 +115,7 @@ export function seedFromProduct(product: any, productId?: string): Required<Pick
     purchasePrice: num(product?.purchasePrice),
     sellingPrice: num(product?.sellingPrice),
     taxRate: num(product?.taxRate),
+    tariffCode: typeof product?.tariffCode === 'string' ? product.tariffCode : '',
   }
   const tiers = (product?.priceTiers || []).map((t: any) => ({
     name: String(t?.name || ''),
@@ -128,6 +137,11 @@ export function seedFromProduct(product: any, productId?: string): Required<Pick
  */
 export function setProductField(line: GRLine, field: string, value: unknown): void {
   if (!line.productUpdate) line.productUpdate = {}
+  if (CLEARABLE_TEXT_FIELDS.has(field)) {
+    // An emptied one is kept as '': it may be a clear (`productUpdateOf` decides against the base).
+    line.productUpdate[field] = value == null ? '' : String(value)
+    return
+  }
   line.productUpdate[field] = value === '' ? undefined : value
 }
 
@@ -202,6 +216,14 @@ export function productUpdateOf(line: GRLine): Record<string, any> | null {
   let changed = false
 
   for (const [k, v] of Object.entries(line.productUpdate || {})) {
+    if (CLEARABLE_TEXT_FIELDS.has(k)) {
+      const text = String(v ?? '').trim()
+      // As the base had it: no change. Without a base, an empty one has nothing known to clear.
+      if (base ? text === String(base.fields[k] ?? '').trim() : !text) continue
+      out[k] = text
+      changed = true
+      continue
+    }
     if (v === undefined || v === '') continue
     // A number field holds what was typed; one that does not read as a number changes nothing.
     if (NUMERIC_FIELDS.has(k) && !Number.isFinite(Number(v))) continue

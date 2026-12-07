@@ -170,9 +170,24 @@
                the column picker. They kept an order of their own (subtotal before tax rate and warehouse), so with
                one of those two switched on a heading stood over another column's cells. -->
           <template v-for="col in lineCells" :key="col.key">
+          <!-- The tariff code while the bill updates its products (owner, 2026-12-07): the article's to edit, like its
+               other product columns; emptied, it clears the article's (`gr-product-update.ts`). Never searched. -->
+          <td v-if="col.key === 'tariffCode' && grColumnsVisible && line.productId">
+            <v-text-field
+              :model-value="line.productUpdate?.tariffCode ?? codeOf(line.productId, 'tariffCode')"
+              :maxlength="PRODUCT_TARIFF_CODE_MAX"
+              density="compact"
+              hide-details
+              variant="underlined"
+              :aria-label="$t('warehouse.tariffCode')"
+              class="line-code-input"
+              data-testid="line-tariffCode-input"
+              @update:model-value="setGRField(line, 'tariffCode', $event)"
+            />
+          </td>
           <!-- The article's codes (2026-12-07): its current ones, read only; blank without an article or a code. A code
                is read whole, on one line (a 13-digit EAN fits the column); only one longer than the box is cut. -->
-          <td v-if="isProductCodeKey(col.key)">
+          <td v-else-if="isProductCodeKey(col.key)">
             <div class="text-truncate" style="max-width: 180px" :title="codeOf(line.productId, col.key) || undefined" :data-testid="`line-${col.key}`">{{ codeOf(line.productId, col.key) }}</div>
           </td>
           <td v-else-if="col.key === 'qty'">
@@ -306,6 +321,7 @@ const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/comp
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
 import type { LineGridColumn } from 'ui-shared/composables/useInvoiceLineColumns'
 import { isProductCodeKey } from 'ui-shared/composables/line-product-codes'
+import { PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
 import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'
 import { computed, ref, defineAsyncComponent } from 'vue'
 import type { DocumentFormApi } from '../../composables/document-form/useDocumentForm'
@@ -373,6 +389,7 @@ const {
   productUpdateOffered,
   foreignBillCurrency,
   grCategories,
+  grColumnsVisible,
   setGRField,
   setGRTierPrice,
   lineRefusalOf,
@@ -441,5 +458,10 @@ async function onQuickProductCreated(product: any) {
   width: 36px;
   text-align: end;
   white-space: nowrap;
+}
+/* The tariff code typed in the grid (owner, 2026-12-07) reads at the size of the read-only codes beside it, so a
+   10-digit TARIC code is whole in the column the read-only one fits (a field text is larger by default). */
+.line-code-input :deep(input) {
+  font-size: 0.875rem;
 }
 </style>

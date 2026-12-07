@@ -158,8 +158,23 @@
               </td>
               <!-- The cells in the order of their headings: the catalog's, or the one the person put them in. -->
               <template v-for="col in lineCells" :key="col.key">
+                <!-- The tariff code while the receipt updates its products (owner, 2026-12-07): the article's to edit, like
+                     its other product columns; emptied, it clears the article's (`gr-product-update.ts`). Never searched. -->
+                <td v-if="col.key === 'tariffCode' && grWithUpdate && !readonly && line.productId" :data-col="col.key">
+                  <v-text-field
+                    :model-value="line.productUpdate?.tariffCode ?? lineCodes.codeOf(line.productId, 'tariffCode')"
+                    :maxlength="PRODUCT_TARIFF_CODE_MAX"
+                    density="compact"
+                    hide-details
+                    variant="underlined"
+                    :aria-label="$t('warehouse.tariffCode')"
+                    class="line-code-input"
+                    data-testid="line-tariffCode-input"
+                    @update:model-value="setUpdate(line, 'tariffCode', $event)"
+                  />
+                </td>
                 <!-- The article's codes: its current ones, read only, read whole on one line (a longer one is cut). -->
-                <td v-if="isProductCodeKey(col.key)" :data-col="col.key">
+                <td v-else-if="isProductCodeKey(col.key)" :data-col="col.key">
                   <div class="text-truncate" style="max-width: 180px" :title="lineCodes.codeOf(line.productId, col.key) || undefined" :data-testid="`line-${col.key}`">{{ lineCodes.codeOf(line.productId, col.key) }}</div>
                 </td>
                 <td v-else-if="col.key === 'stock'" data-col="stock">
@@ -357,6 +372,7 @@ import type { FormAction, StatusDef } from 'ui-shared/components/EntityFormShell
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
 import { movementColumnStyle, movementFooter, useMovementLineColumns } from 'ui-shared/composables/useMovementLineColumns'
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
+import { PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
 import { useMovementPrint } from '../composables/useMovementPrint'
 import {
   confirmMovement, createMovement, createReceiptWithUpdate, getMovement, revertEndsOf, updateMovement,
@@ -1388,5 +1404,10 @@ onMounted(async () => {
 .line-table :deep(.decimal-field .v-field) {
   --v-field-padding-start: 0px;
   --v-field-padding-end: 0px;
+}
+/* The tariff code typed in the grid (owner, 2026-12-07) reads at the size of the read-only codes beside it, so a
+   10-digit TARIC code is whole in the column the read-only one fits (a field text is larger by default). */
+.line-code-input :deep(input) {
+  font-size: 0.875rem;
 }
 </style>
