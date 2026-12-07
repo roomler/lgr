@@ -65,6 +65,12 @@ export interface IOrgMove {
   waiting?: { on: string; since: Date; detail?: string }
   /** `to_global`: when the digests were equal, and what putting the files back found. */
   verifiedAt?: Date
+  /**
+   * `to_global` (B31): the digests found equal, when, and the version of the line that made them
+   * (`HOME_LINE_VERSION`). A later move to the same server proves its old copy against them. A move back
+   * confirmed before B31 has none, and its server cannot take the org again.
+   */
+  verified?: { digests: Record<string, { count: number; sha256: string }>; at: Date; lineVersion: number }
   /** `to_global`: when a process took the files' placement; one that never finished is taken again. */
   placingAt?: Date
   /**
@@ -119,6 +125,7 @@ const orgMoveSchema = new Schema<IOrgMove>(
     drainedAt: Date,
     waiting: { on: String, since: Date, detail: String },
     verifiedAt: Date,
+    verified: { type: new Schema({ digests: Schema.Types.Mixed, at: Date, lineVersion: Number }, { _id: false }), default: undefined },
     placingAt: Date,
     evidence: { hardware: { type: String, enum: ['off', 'destroyed'] }, tillsDisconnected: Boolean, silenceSince: Date, attestedAt: Date },
     lossFrom: Date,

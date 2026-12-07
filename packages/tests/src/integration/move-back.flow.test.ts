@@ -12,8 +12,8 @@ import { mongoose } from 'db/connection'
 import { AuditLog, MirrorBlob, NodeState, OrgHome, OrgMove, POSSession, ServerNode } from 'db/models'
 import { forgetAllHomes, homeOf } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
-import { canonical, homeDigests } from 'services/biz/move/home-digest'
-import { collectionDigests } from 'services/biz/move/move-bundle'
+import { HOME_LINE_VERSION, canonical, homeDigests, homeLine } from 'services/biz/move/home-digest'
+import { collectionDigests, moveCollections } from 'services/biz/move/move-bundle'
 import { DRAIN_WAIT_MS, FREEZE_WAIT_MS, drained, moveBackTick, preflightMoveBack, startMoveBack } from 'services/biz/move/move-back.service'
 import { abortMove, movesForNode } from 'services/biz/move/move.service'
 import { DRAIN_AFTER_MS, moveWorkerTick } from 'services/biz/move/move-worker.service'
@@ -135,6 +135,46 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
     expect((await homeDigests(db(), m.oid)).contacts.sha256).not.toBe(withInt.contacts.sha256)
     expect(canonical({ b: 1, a: { d: [{ z: 1, y: 2 }], c: 3 } })).toEqual({ a: { c: 3, d: [{ y: 2, z: 1 }] }, b: 1 })
     expect(JSON.stringify(canonical({ b: 1, a: { d: [{ z: 1, y: 2 }], c: 3 } }))).toBe('{"a":{"c":3,"d":[{"y":2,"z":1}]},"b":1}')
+  }, 60_000)
+
+  // B31: a server proves its old copy against digests a cloud verified, maybe releases ago. A line read
+  // another way would call an unchanged copy changed, so the line carries a version.
+  it('the line of a document is pinned to its version: a change of the line is a change of the version', () => {
+    const entry = (name: string) => moveCollections().find(e => e.collection === name)!
+    const B = mongoose.mongo.BSON
+    const orgId = new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d1')
+    const lines = [
+      homeLine(entry('contacts'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d2'), orgId, type: 'customer', companyName: 'Fixture Ltd', isActive: true, creditLimit: new B.Int32(5), balance: new B.Double(5), tags: ['b', 'a'], address: { street: 'Main 1', city: 'Sofia' }, createdAt: new Date('2026-12-01T10:00:00Z') }),
+      // Global's own parts never count.
+      homeLine(entry('orgs'), { _id: orgId, name: 'Fixture', slug: 'fixture', homeEpochHighWater: new B.Int32(3), settings: { node: { mirrorFiles: false }, timezone: 'Europe/Sofia' } }),
+      // Nor what each server derives for itself.
+      homeLine(entry('invoices'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d3'), orgId, invoiceNumber: 'INV-2026-00001', numberHead: 'INV-2026-', numberSeq: new B.Int32(1), total: B.Decimal128.fromString('1.10'), issueDate: new Date('2026-12-01T00:00:00Z') }),
+    ]
+    expect({ version: HOME_LINE_VERSION, sha256: createHash('sha256').update(lines.join('')).digest('hex') }).toEqual({ version: 1, sha256: '8c759445402e5c358062be961c1a91d250f39cb0fcb7b01cc281a28723268282' })
+  })
+})
+
+describe('what a confirmed move back keeps (FR-20.80, B31)', () => {
+  it('the digests it verified, when, and the version of their line, through the flip', async () => {
+    const m = await mirrored()
+    const id = String((await startMoveBack(String(m.orgId), { id: String(m.admin._id) }) as any)._id)
+    const ours = await homeDigests(db(), m.oid)
+    // A difference waits, and keeps nothing.
+    expect(await drained(m.nodeId, id, { head: 10, journalEpoch: 1, digests: { ...ours, contacts: { count: 5, sha256: 'a'.repeat(64) } } })).toEqual({ wait: 'digests', mismatch: ['contacts'] })
+    expect(((await OrgMove.findById(id).lean()) as any).verified).toBeUndefined()
+
+    const before = Date.now()
+    expect(await drained(m.nodeId, id, { head: 10, journalEpoch: 1, digests: ours })).toEqual({ wait: 'placing' })
+    const kept: any = ((await OrgMove.findById(id).lean()) as any).verified
+    expect(kept).toEqual({ digests: ours, at: expect.any(Date), lineVersion: HOME_LINE_VERSION })
+    expect(kept.at.getTime()).toBeGreaterThanOrEqual(before)
+    expect(Number.isSafeInteger(HOME_LINE_VERSION) && HOME_LINE_VERSION > 0).toBe(true)
+
+    // The flip keeps it: it is what a later move to this server reads.
+    expect(await moveBackTick()).toBe(1)
+    const done: any = await OrgMove.findById(id).lean()
+    expect(done.state).toBe('done')
+    expect(done.verified).toEqual(kept)
   }, 60_000)
 })
 

@@ -34,7 +34,7 @@ import { presenceOfNodes } from '../node/node.service.js'
 import { cloudRepointsFor } from '../desktop/repoint.service.js'
 import { mirrorDeadLetterStatus } from '../replication/dead-letters.js'
 import { dropMirrorBlobs, mirrorFilesStatus, placeFilesBack, type MirrorFilesStatus } from '../replication/mirror-blobs.js'
-import { homeDigests } from './home-digest.js'
+import { HOME_LINE_VERSION, homeDigests } from './home-digest.js'
 import { digestMismatch, type Digests } from './move-bundle.js'
 import { MoveError, abortMove, type PreflightCheck } from './move.service.js'
 
@@ -163,12 +163,16 @@ export async function drained(nodeId: string, moveId: string, report: DrainRepor
   }
   if (!report.digests) return { need: 'digests' }
   // ⚠ Order-insensitive, over the home's parts: the mirror orders split documents its own way.
-  const bad = digestMismatch(await homeDigests(mongoose.connection.db as any, m.orgId), report.digests)
+  const ours = await homeDigests(mongoose.connection.db as any, m.orgId)
+  const bad = digestMismatch(ours, report.digests)
   if (bad.length) {
     await waitOn(m, 'digests', bad.join(', '))
     return { wait: 'digests', mismatch: bad }
   }
-  await OrgMove.updateOne({ _id: m._id, state: 'copying' }, { $set: { state: 'verifying', verifiedAt: new Date() }, $unset: { waiting: '' }, $push: { steps: step('verified', true, `${Object.keys(report.digests).length} collections equal, ${files.held} files`) } })
+  // B31: what was found equal is kept, with its line's version: a later move to this server proves its
+  // old copy against it. Ours, which equal the server's count for count, and carry nothing else it sent.
+  const at = new Date()
+  await OrgMove.updateOne({ _id: m._id, state: 'copying' }, { $set: { state: 'verifying', verifiedAt: at, verified: { digests: ours, at, lineVersion: HOME_LINE_VERSION } }, $unset: { waiting: '' }, $push: { steps: step('verified', true, `${Object.keys(report.digests).length} collections equal, ${files.held} files`) } })
   logger.info({ orgId: String(m.orgId), moveId, head: report.head }, 'Move back: the mirror holds everything; its files go back in place')
   return { wait: 'placing' }
 }
