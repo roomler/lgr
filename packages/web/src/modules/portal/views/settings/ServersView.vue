@@ -500,16 +500,6 @@
                 <v-list-item-subtitle v-if="!c.ok && c.detail" class="text-wrap">{{ c.detail }}</v-list-item-subtitle>
               </v-list-item>
             </v-list>
-            <!-- B31: what replacing the server's old copy of the org does, and what it does not. -->
-            <v-alert v-if="takeOver" type="info" variant="tonal" density="compact" class="mt-2" data-test="move-take-over">
-              <div class="text-subtitle-2 mb-1">{{ $t('servers.move.takeOver.title') }}</div>
-              <ul class="text-body-2 pl-4">
-                <li>{{ $t('servers.move.takeOver.replaced') }}</li>
-                <li>{{ $t('servers.move.takeOver.files') }}</li>
-                <li>{{ $t('servers.move.takeOver.integrations') }}</li>
-                <li>{{ $t('servers.move.takeOver.numbering') }}</li>
-              </ul>
-            </v-alert>
             <!-- A move back: files the server cannot send stop it, unless the admin leaves them behind. -->
             <template v-if="moveBack">
               <p v-if="mirror && !mirror.files" class="text-caption text-medium-emphasis mt-2">{{ $t('servers.moveBack.filesNote') }}</p>
@@ -809,11 +799,8 @@ const moveShown = computed(() => !!move.value && (LIVE.includes(move.value.state
 const shownChecks = computed(() => (preflight.value?.checks ?? []).map(c => (
   c.name === 'credentials' ? { ...c, ok: credentialsSettled.value }
     : c.name === 'files' && moveBack.value ? { ...c, ok: c.ok || allowMissingFiles.value }
-      : c.name === 'old_copy' && !c.ok && te(`servers.move.oldCopy.${(c as { code?: string }).code}`) ? { ...c, detail: t(`servers.move.oldCopy.${(c as { code?: string }).code}`) }
       : c
 )))
-/** B31: the server keeps an old copy of the org, and this move replaces it. */
-const takeOver = computed(() => !moveBack.value && !!preflight.value?.checks.some(c => c.name === 'old_copy' && c.ok && (c as { code?: string }).code === 'take_over'))
 /** A move back that files the server cannot send stand in the way of. */
 const filesBlocking = computed(() => !!preflight.value?.checks.find(c => c.name === 'files' && !c.ok))
 const credentialsSettled = computed(() => (preflight.value?.missingCredentials ?? []).every(p => allowMissing.value.includes(p.identityId)))

@@ -74,7 +74,7 @@ export interface PreflightCheck {
   name: string
   ok: boolean
   detail?: string
-  /** Which of a check's outcomes, where it has several the page words apart (B31's `old_copy`). */
+  /** B31: what a line about a server's old copy says, for a reader that is not the page (`take_over`, or why not). */
   code?: string
 }
 
@@ -122,13 +122,14 @@ export async function preflightMove(
   const tooOld = await masterVersionRefusal(org, node)
   add('version', !tooOld, tooOld ?? undefined)
   // B31: a server the org moved back from keeps a read-only copy, which its import refuses to overwrite.
-  // Said here, before the org freezes: a take-over replaces the copy, anything else cannot happen.
+  // Said here, before the org freezes: a take-over replaces the copy, anything else cannot happen. Each
+  // outcome is a line of its own name, whose title is its words in the page's four languages.
   const tenure = await tenureEnd(orgId, nodeId)
   // R7: by the version the server reports, never by a field of its messages.
   const cannot = tenure.kind === 'take_over' ? takeOverVersionRefusal(node) : null
-  if (cannot) checks.push({ name: 'old_copy', ok: false, code: 'version', detail: cannot })
-  else if (tenure.kind === 'take_over') checks.push({ name: 'old_copy', ok: true, code: 'take_over', detail: "the server's old copy of the organisation is replaced by lgrai.app's" })
-  if (tenure.kind === 'refused') checks.push({ name: 'old_copy', ok: false, code: tenure.code, detail: `this server cannot take the organisation again in this release: ${tenure.reason}` })
+  if (cannot) checks.push({ name: 'old_copy_version', ok: false, code: 'version', detail: cannot })
+  else if (tenure.kind === 'take_over') checks.push({ name: 'take_over', ok: true, code: 'take_over', detail: "the server's old copy of the organisation is replaced by lgrai.app's" })
+  if (tenure.kind === 'refused') checks.push({ name: `old_copy_${tenure.code}`, ok: false, code: tenure.code })
   add('no_clone_alarm', !node?.cloneAlarm?.at, 'two machines answer as this server')
   add('seal_key', isSealPublicKey(node?.sealKey), 'the server has not given lgrai.app its seal key yet: its people\'s local credentials could not travel')
   const live = (await presenceOfNodes([nodeId])).get(nodeId)
@@ -160,7 +161,7 @@ export async function startMove(orgId: string, nodeId: string, by: { id: string;
   if (!pre.ok) throw new MoveError(409, 'preflight_failed', 'The move cannot start yet.', { checks: pre.checks, missingCredentials: pre.missingCredentials })
   // B31: the preflight offered a take-over of the server's old copy: what the server proves it against,
   // frozen into the move (the record cannot change under it). Read here, so the page never gets the digests.
-  const tenure = pre.checks.some(c => c.name === 'old_copy' && c.ok) ? await tenureEnd(orgId, nodeId) : null
+  const tenure = pre.checks.some(c => c.name === 'take_over' && c.ok) ? await tenureEnd(orgId, nodeId) : null
   const takeOver = tenure?.kind === 'take_over'
     ? { moveBackId: oid(tenure.moveBackId), epoch: tenure.epoch, digests: tenure.verified.digests, lineVersion: tenure.verified.lineVersion }
     : undefined

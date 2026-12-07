@@ -289,24 +289,28 @@ function recorded(s: Shop, kind: string, from: string, to: string, minutesAgo: n
   return OrgMove.create({ orgId: s.orgId, kind, state: 'done', from, to, epochFrom: 1, epochTo: 2, startedBy: s.ana.user._id, startedAt: at, endedAt: at, steps: [], ...extra } as any)
 }
 const verifiedCopy = () => ({ digests: { contacts: { count: 1, sha256: 'b'.repeat(64) } }, at: new Date(Date.now() - 10 * 60_000), lineVersion: HOME_LINE_VERSION })
+/** The preflight's line about the server's old copy of the org: the one that carries a `code`. */
+const oldCopy = async (s: Shop) => (await preflightMove(String(s.orgId), s.nodeId, s.allow, 0)).checks.find(c => c.code) as any
+/** The title the page shows for a line, in English. */
+const en = (name: string) => JSON.parse(readFileSync(join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales', 'en.json'), 'utf8')).servers.move.check[name]
 
 describe('a server that held the org before (B31)', () => {
   it('the preflight says what a take-over replaces, and a refusal is said before anything freezes', async () => {
     const s = await shop()
-    const oldCopy = async () => (await preflightMove(String(s.orgId), s.nodeId, s.allow, 0)).checks.find(c => c.name === 'old_copy') as any
     // Nothing of this server on record: nothing to say.
-    expect(await oldCopy()).toBeUndefined()
+    expect(await oldCopy(s)).toBeUndefined()
 
     await recorded(s, 'to_master', 'global', s.nodeId, 20)
     const back = await recorded(s, 'to_global', s.nodeId, 'global', 10, { verified: verifiedCopy() })
-    expect(await oldCopy()).toMatchObject({ ok: true, code: 'take_over' })
+    expect(await oldCopy(s)).toMatchObject({ name: 'take_over', ok: true, code: 'take_over' })
     expect((await preflightMove(String(s.orgId), s.nodeId, s.allow, 0)).ok).toBe(true)
+    for (const said of ['is replaced by', 'No file is deleted', 'enter them there again', 'records the last numbers']) expect(en('take_over')).toContain(said)
 
     // A move back confirmed before lgrai.app kept what it verified.
     await OrgMove.updateOne({ _id: back._id }, { $unset: { verified: '' } })
-    const refused = await oldCopy()
-    expect(refused).toMatchObject({ ok: false, code: 'digests_not_kept' })
-    expect(refused.detail).toContain('cannot take the organisation again in this release')
+    const refused = await oldCopy(s)
+    expect(refused).toMatchObject({ name: 'old_copy_digests_not_kept', ok: false, code: 'digests_not_kept' })
+    expect(en(refused.name)).toContain('cannot take the organization again in this release')
     expect((await captureRejection(startMove(String(s.orgId), s.nodeId, { id: String(s.ana.user._id) }, s.allow)))?.code).toBe('preflight_failed')
     expect(await OrgMove.countDocuments({ orgId: s.orgId, kind: 'to_master', state: { $ne: 'done' } })).toBe(0)
     forgetAllHomes()
@@ -319,23 +323,22 @@ describe('a server that held the org before (B31)', () => {
     const s = await shop()
     await recorded(s, 'to_master', 'global', s.nodeId, 20)
     await recorded(s, 'to_global', s.nodeId, 'global', 10, { verified: verifiedCopy() })
-    const oldCopy = async () => (await preflightMove(String(s.orgId), s.nodeId, s.allow, 0)).checks.find(c => c.name === 'old_copy') as any
     const runs = (app: string) => ServerNode.updateOne({ _id: s.nodeId }, { $set: { 'health.versions.app': app } })
 
     await runs('0.1.16')
-    const refused = await oldCopy()
-    expect(refused).toMatchObject({ ok: false, code: 'version' })
+    const refused = await oldCopy(s)
+    expect(refused).toMatchObject({ name: 'old_copy_version', ok: false, code: 'version' })
     expect(refused.detail).toContain('0.1.16')
     expect(refused.detail).toContain('0.1.17')
     expect((await captureRejection(startMove(String(s.orgId), s.nodeId, { id: String(s.ana.user._id) }, s.allow)))?.code).toBe('preflight_failed')
     expect(await OrgMove.countDocuments({ orgId: s.orgId, kind: 'to_master', state: { $ne: 'done' } })).toBe(0)
 
     await runs('0.1.17')
-    expect(await oldCopy()).toMatchObject({ ok: true, code: 'take_over' })
+    expect(await oldCopy(s)).toMatchObject({ name: 'take_over', ok: true, code: 'take_over' })
     // A refusal of the record stays that refusal, whatever the server runs.
     await recorded(s, 'promote', s.nodeId, 'global', 5)
     await runs('0.1.16')
-    expect(await oldCopy()).toMatchObject({ ok: false, code: 'ended_in_promotion' })
+    expect(await oldCopy(s)).toMatchObject({ name: 'old_copy_ended_in_promotion', ok: false, code: 'ended_in_promotion' })
     // The first release CUT with the take-over: its cut confirms it (see master-version.ts).
     expect(masterVersion.TAKE_OVER_MASTER_VERSION).toBe('0.1.17')
   }, 60_000)
@@ -364,16 +367,13 @@ describe('a server that held the org before (B31)', () => {
     expect(JSON.parse(JSON.stringify(view)).takeOver).toEqual(carried)
   }, 60_000)
 
+  // The page titles each line by its name: a missing key would render literally.
   it('its words are in all four languages: the take-over, and each refusal', () => {
     const dir = join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales')
-    const keys = [
-      'check.old_copy', 'takeOver.title', 'takeOver.replaced', 'takeOver.files', 'takeOver.integrations', 'takeOver.numbering',
-      ...['no_record', 'ended_in_promotion', 'digests_not_kept', 'tenure_open', 'version'].map(c => `oldCopy.${c}`),
-    ]
+    const names = ['take_over', ...['no_record', 'ended_in_promotion', 'digests_not_kept', 'tenure_open', 'version'].map(c => `old_copy_${c}`)]
     for (const lang of ['en', 'bg', 'de', 'mk']) {
-      const move = JSON.parse(readFileSync(join(dir, `${lang}.json`), 'utf8')).servers.move
-      const missing = keys.filter(k => typeof k.split('.').reduce((o: any, p) => o?.[p], move) !== 'string')
-      expect({ lang, missing }).toEqual({ lang, missing: [] })
+      const check = JSON.parse(readFileSync(join(dir, `${lang}.json`), 'utf8')).servers.move.check
+      expect({ lang, missing: names.filter(k => typeof check[k] !== 'string') }).toEqual({ lang, missing: [] })
     }
   })
 })
