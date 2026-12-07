@@ -135,6 +135,23 @@ describe('„Съставил" on a document we issue: its creator, by the name 
     expect((await buildCompanionData(w.orgId, await w.stored(inv.id), 'ppprotocol', 'bg', 'PPP-TEST')).preparedBy).toBe('Елена Георгиева')
   }, 60_000)
 
+  it('a text that only repeats the creator\'s own name is not stored, so a rename still reaches the print', async () => {
+    const w = await world()
+    // The cash-sale import scripts stamped the importing account's name: as the account has it now, and as the
+    // session carries it (a session issued before a rename keeps the old name).
+    const byAccount = await w.document('outgoing', { preparedBy: '  Елена Петрова ' })
+    const bySession = await w.document('outgoing', { preparedBy: 'Мария Иванова' })
+    expect((await w.stored(byAccount.id)).preparedBy).toBeUndefined()
+    expect((await w.stored(bySession.id)).preparedBy).toBeUndefined()
+    // A bill's text names the SUPPLIER's preparer, whoever it is: it stays.
+    const bill = await w.document('incoming', { preparedBy: 'Елена Петрова' })
+    expect((await w.stored(bill.id)).preparedBy).toBe('Елена Петрова')
+
+    await w.rename('Елена', 'Георгиева')
+    expect(await w.formText(byAccount.id)).toContain('Съставил: Елена Георгиева')
+    expect(await w.formText(bySession.id)).toContain('Съставил: Елена Георгиева')
+  }, 60_000)
+
   it('a name an import carried in is kept, wherever it prints', async () => {
     const w = await world()
     const inv = await w.document('outgoing', { preparedBy: 'Петър Димитров' })
