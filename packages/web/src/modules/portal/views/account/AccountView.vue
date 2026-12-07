@@ -257,14 +257,19 @@ async function saveName() {
       lastName: name.lastName.trim(),
     })
     appStore.replaceToken(data.token)
-    // The top bar shows the session's name: read again, with the token that carries the new one.
-    await appStore.fetchProfile()
-    loadName()
     nameSaved.value = true
   } catch (err) {
     nameError.value = message(err, t('account.nameFailed'))
   } finally {
     nameBusy.value = false
+  }
+  if (!nameSaved.value) return
+  // The top bar shows the session's name: read again, with the token that carries the new one.
+  try {
+    await appStore.fetchProfile()
+    loadName()
+  } catch {
+    // The name is saved: a read that failed leaves the top bar on the old one until the next load.
   }
 }
 

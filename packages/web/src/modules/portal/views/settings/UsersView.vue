@@ -25,7 +25,8 @@
       hover
     >
       <!-- Multi-org sign-in: a person who also works in another org. Their name, email and
-           password are theirs, not this org's, so the edit dialog locks those fields. -->
+           password are theirs, not this org's, so the edit dialog locks those fields: all but the
+           name on the admin's own row. -->
       <template #item.email="{ item }">
         {{ item.email }}
         <v-tooltip v-if="item.multiOrg" :text="$t('settings.multiOrgBadge')" location="top">
@@ -198,7 +199,8 @@ const inviteResult = ref<InviteResult | null>(null)
 
 /**
  * Multi-org sign-in, rule 2: the person being edited also works in another org, so their name,
- * email and password belong to them and the server refuses an admin's change (`identity_shared`).
+ * email and password belong to them and the server refuses an admin's change (`identity_shared`),
+ * except the admin's own name on their own row (`nameLocked`).
  */
 const editingMultiOrg = ref(false)
 const identityLocked = computed(() => editing.value && editingMultiOrg.value)
