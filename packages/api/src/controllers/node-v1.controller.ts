@@ -7,6 +7,7 @@ import { acceptableTokenAudiences, configuredRelease } from './desktop-v1.contro
 import { NodeError, enrollNode, issueNodeToken, nodeSelf, recordOrgState } from 'services/biz/node/node.service'
 import { relayMail } from 'services/biz/relay/mail-relay.service'
 import { documentJob, startDocumentJob } from 'services/biz/relay/documents-relay.service'
+import { proposeInvite } from 'services/biz/relay/invite-relay.service'
 import { ServerReleaseError, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
 import { IdpError, redeem as redeemIdpCode } from 'services/biz/idp/idp.service'
 import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
@@ -249,6 +250,30 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
     const r = await documentJob(node, params.requestId)
     return status(r.status as any, r.body)
   })
+
+  /**
+   * FR-20.42 (B29): an invitation an administrator made on this server. Global checks the server, the
+   * org and the inviter, records it, and mails it from its own template (`invite-relay.service.ts`).
+   * ⚠ Never 404 of its own: a 404 here means this cloud does not have the route.
+   */
+  .post(
+    '/relay/invites',
+    async ({ node, body, status }: any) => {
+      const r = await proposeInvite(node, body)
+      return r.status === 200 ? r.body : status(r.status, r.body)
+    },
+    {
+      body: t.Object({
+        proposalId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        orgId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        inviterIid: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        targetEmail: t.String({ maxLength: 320 }),
+        assignRoleId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        roleLabel: t.Optional(t.String({ maxLength: 120 })),
+        expiresInHours: t.Optional(t.Integer({ minimum: 1, maximum: 720 })),
+      }),
+    },
+  )
 
   /**
    * FR-20.39 (plan step P2-4): "Sign in with LGR". This server redeems the code a person's browser
