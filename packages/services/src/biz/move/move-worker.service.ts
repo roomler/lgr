@@ -172,16 +172,29 @@ type Refusal = { code: string; why: string }
  * move back left; a row it never froze is not touched. The copy itself was not touched either way.
  */
 async function refuseTakeOver(call: Call, m: MoveView, { code, why }: Refusal, frozen = false): Promise<void> {
+  // lgrai.app takes 500 characters of a reason (`/moves/:id/failed`): the cause is cut, never what it leaves.
+  const reason = `${why.slice(0, 500 - NOTHING_REMOVED.length - 2)}: ${NOTHING_REMOVED}`
   if (frozen) {
+    // R1: of a refusal and the licence exactly one is written, each by a conditional write out of `takingOver`. A
+    // process here that refuses after another one wrote the licence (its proof sees that removal under way) puts
+    // nothing back and reports nothing: the row and the move are the licensed process's.
+    const r = await NodeState.updateOne(
+      { _id: key(m.id), 'value.phase': 'takingOver', 'value.takeOver.moveBackId': m.takeOver!.moveBackId },
+      { $set: { value: { phase: 'refused', at: new Date(), code, reason, takeOver: m.takeOver } } },
+    )
+    if (!r.modifiedCount) {
+      logger.warn({ orgId: m.orgId, moveId: m.id, code }, 'Take-over: another process here went on past this refusal; it puts nothing back')
+      return
+    }
     const orgId = oid(m.orgId)
     await OrgHome.updateOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }, { $set: { home: 'global', epoch: m.takeOver!.epoch, state: 'active', since: new Date() } })
     forgetHome(orgId)
+    await report(call, m.id, 'failed', { reason })
+  } else {
+    // A report that fails leaves the phase as it was: the next round decides again and says it again.
+    await report(call, m.id, 'failed', { reason })
+    await setPhase(m.id, 'refused', { code, reason, takeOver: m.takeOver })
   }
-  // lgrai.app takes 500 characters of a reason (`/moves/:id/failed`): the cause is cut, never what it leaves.
-  const reason = `${why.slice(0, 500 - NOTHING_REMOVED.length - 2)}: ${NOTHING_REMOVED}`
-  // A report that fails leaves the phase as it was: the next round decides again and says it again.
-  await report(call, m.id, 'failed', { reason })
-  await setPhase(m.id, 'refused', { code, reason, takeOver: m.takeOver })
   logger.warn({ orgId: m.orgId, moveId: m.id, code, reason }, 'Take-over: refused here')
 }
 

@@ -859,6 +859,35 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await m.tick()).toBe(1)
       await m.refusedKeeping('changed in contacts', before)
     }, 60_000)
+
+    // R1: of a refusal and the licence, exactly one is written. Both leave `takingOver` by a conditional write.
+    it('a refusal after another process here wrote the licence puts nothing back and reports nothing', async () => {
+      const m = await onTheMasterAgain()
+      const T = m.lgrai.moves[0].takeOver
+      m.lgrai.onBundle = async () => {
+        // The other process, while this one downloads: licensed, and removing the copy, which this one's proof then sees.
+        expect(await moveWorker.writeTakeOverLicence(m.moveId, T)).toBe(true)
+        await db().collection('contacts').deleteOne({ orgId: m.orgId })
+      }
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')).toHaveLength(0)
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 3, state: 'frozen' })
+      expect(await m.phase()).toMatchObject({ phase: 'removing', takeOver: { moveBackId: m.back, epoch: 2 }, licence: { at: expect.any(Date) } })
+    }, 60_000)
+
+    it('a refusal written first: the licence is not written after it, and nothing is removed', async () => {
+      const m = await onTheMasterAgain()
+      await db().collection('contacts').updateOne({ orgId: m.orgId }, { $set: { companyName: 'Changed after the move back' } })
+      const before = await homeDigests(db(), m.orgId)
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('changed in contacts', before)
+      expect(await moveWorker.writeTakeOverLicence(m.moveId, m.lgrai.moves[0].takeOver)).toBe(false)
+      expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'copy_changed' })
+      expect(await m.tick()).toBe(0)
+      expect(await homeDigests(db(), m.orgId)).toEqual(before)
+      expect(m.reported('/failed')).toHaveLength(1)
+    }, 60_000)
   })
 })
 
