@@ -16,8 +16,9 @@ const IDENTITY_ROUTES = new Set<string>([
   'GET /api/auth/orgs',
   // Enter one of them: the answer is an ordinary org session for that membership.
   'POST /api/auth/switch',
-  // The person's own account (Phase 4): their password, an invitation, an org they found.
+  // The person's own account (Phase 4): their password, their name, an invitation, an org they found.
   'POST /api/auth/password',
+  'PUT /api/auth/profile',
   'POST /api/invite/:code/accept',
   'POST /api/auth/orgs',
   // FR-20.39 (P2-4): "Sign in with LGR": the authorize page, for a person who has not entered an

@@ -985,7 +985,7 @@ authorization-code flow with PKCE, and lgrai.app is the identity provider:
 A master registered with lgrai.app (at Control or Full) is LINKED: its people are lgrai.app's.
 - Their names, addresses and passwords are changed on lgrai.app and reach the master through the
   identity feed. The master refuses them with 409 `edit_on_lgrai`: an admin's edit of a person
-  (`applyAdminIdentityEdit`), the person's own password change, and a forgotten password's request
+  (`applyAdminIdentityEdit`), the person's own password or name change, and a forgotten password's request
   and reset. `/auth/me` names the lgrai.app to go to (`manageOn`), and the account page links to it.
 - An admin on the master manages the MEMBERSHIP: role, permissions, operator code.
 - `services/biz/node/link.ts#isLinkedMaster`: the supervisor keeps a node token for the API while

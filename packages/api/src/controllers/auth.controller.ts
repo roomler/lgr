@@ -24,6 +24,7 @@ import {
   personSummary,
 } from '../auth/session-answer.js'
 import {
+  changeOwnName,
   changePassword,
   createOrgForPerson,
   requestPasswordReset,
@@ -49,6 +50,7 @@ import {
 import { OAUTH_HANDOFF, readFlowCookie, clearFlowCookie } from '../auth/oauth-cookies.js'
 import { setSessionCookie, clearSessionCookie, SESSION_TTL_SECONDS } from '../auth/session-cookie.js'
 import { orgDao } from 'services/dao/org.dao'
+import { userDao } from 'services/dao/user.dao'
 import { Identity, Invite, Org, Role, User, settingsForClient, type IIdentity } from 'db/models'
 import { roleDisplay } from 'config/access'
 import { codeDao } from 'services/dao/code.dao'
@@ -309,6 +311,41 @@ export const authController = new Elysia({ prefix: '/auth' })
         currentPassword: t.String({ maxLength: 256 }),
         // S-09: a new password has at least 12 characters.
         newPassword: t.String({ minLength: 12, maxLength: 256 }),
+      }),
+    },
+  )
+  /**
+   * The person changes their own name: on the person and on their memberships here, so every org
+   * they work in shows it, also one whose admin may not change it for them (`identity_shared`). It
+   * is no credential: their other sessions stay, and this tab gets a token carrying the new name,
+   * ending when the old one would have. Refused on a linked master (`edit_on_lgrai`). ⚠ Bearer only
+   * (rule 7), like the password.
+   */
+  .put(
+    '/profile',
+    async ({ jwt, body, user, person, headers, status }) => {
+      if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
+      const caller = callerOf(user, person)
+      if (!caller?.iid) return status(403, NOT_A_PERSON)
+      try {
+        const identity = await changeOwnName(caller.iid, body)
+        if (!identity) return status(401, { message: 'Unauthorized' })
+        const exp = caller.exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS
+        if (!user) return { token: await jwt.sign({ ...identityClaims(identity), exp }), person: personSummary(identity) }
+        const member = await userDao.findById(user.id)
+        if (!member) return status(401, { message: 'Unauthorized' })
+        const claims = await sessionFor(member, identity)
+        return { token: await jwt.sign({ ...claims, exp }), user: claims, person: personSummary(identity) }
+      } catch (err) {
+        if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
+        throw err
+      }
+    },
+    {
+      body: t.Object({
+        firstName: t.String({ maxLength: 100 }),
+        middleName: t.Optional(t.String({ maxLength: 100 })),
+        lastName: t.String({ maxLength: 100 }),
       }),
     },
   )
@@ -616,6 +653,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       identity: person
         ? {
             ...personSummary(person),
+            middleName: person.middleName ?? null,
             emailVerified: person.emailVerified,
             hasPassword: !!person.password,
             passwordSetBy: person.passwordSetBy ?? null,

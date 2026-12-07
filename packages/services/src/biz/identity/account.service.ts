@@ -12,10 +12,11 @@ import { IdentityError } from './identity.service.js'
 import { normalizeEmail } from './email.js'
 import { forgetIdentity, verifyPassword } from './session.service.js'
 import { isLinkedMaster } from '../node/link.js'
+import { recordAuditEntry } from '../audit-log.service.js'
 
 /**
- * The person's own account (multi-org sign-in, Phase 4): their password, and the orgs they join or
- * found themselves.
+ * The person's own account (multi-org sign-in, Phase 4): their password and their name, and the
+ * orgs they join or found themselves.
  *
  * Rule 3 runs through all of it: **joining or founding another org needs a credential the person
  * owns.** A password an admin set, or one the migration carried over, may be known to someone else;
@@ -62,6 +63,60 @@ export async function changePassword(identityId: unknown, current: string, next:
   if (!identity.password) throw new IdentityError('no_password')
   if (!(await verifyPassword(current, identity.password))) throw new IdentityError('wrong_password')
   await setOwnPassword(identityId, await Bun.password.hash(next))
+  return (await Identity.findById(identityId).exec())!
+}
+
+// ── The name ────────────────────────────────────────────────────────────────────────────────
+
+export interface OwnName {
+  firstName: string
+  middleName?: string
+  lastName: string
+}
+
+const NAME_FIELDS = ['firstName', 'middleName', 'lastName'] as const
+
+/**
+ * The person changes their own name: on the identity, and on every membership of an org whose home
+ * is here, as an admin's edit mirrors it. It is no credential, so their sessions stay (no
+ * `tokenVersion` bump), and each org whose membership was renamed has the change in its trail.
+ * Trimmed; the first and last name are required, and a blank middle name clears it. Null when there
+ * is no such person.
+ */
+export async function changeOwnName(identityId: unknown, input: OwnName): Promise<IIdentity | null> {
+  // FR-20.42: on a linked master the name is lgrai.app's, and reaches this server from there.
+  if (isLinkedMaster()) throw new IdentityError('edit_on_lgrai')
+  const name = { firstName: input.firstName.trim(), middleName: (input.middleName ?? '').trim(), lastName: input.lastName.trim() }
+  if (!name.firstName || !name.lastName) throw new IdentityError('name_required')
+
+  const identity = await Identity.findById(identityId).exec()
+  if (!identity) return null
+  type Named = Partial<Record<(typeof NAME_FIELDS)[number], string | null>>
+  const changedIn = (row: Named) => NAME_FIELDS.filter(f => (row[f] || '') !== name[f])
+  const set = { firstName: name.firstName, lastName: name.lastName, ...(name.middleName ? { middleName: name.middleName } : {}) }
+  const update = name.middleName ? { $set: set } : { $set: set, $unset: { middleName: 1 } }
+
+  // Through the model, so `updatedAt` moves and the identity feed carries the name to the masters.
+  if (changedIn(identity).length) await Identity.updateOne({ _id: identityId }, update).exec()
+  // FR-20.5: only the memberships of orgs whose home is here; a master takes its copies from the
+  // identity feed. Unscoped, the write guard would refuse the fan-out after the identity changed.
+  const scope = { identityId, ...(await homeScope()) }
+  const members = await User.find(scope, { orgId: 1, operatorCode: 1, firstName: 1, middleName: 1, lastName: 1 }).lean().exec()
+  const renamed = members.filter(m => changedIn(m).length)
+  if (renamed.length) await User.updateMany({ ...scope, _id: { $in: renamed.map(m => m._id) } }, update).exec()
+  for (const m of renamed) {
+    await recordAuditEntry({
+      orgId: String(m.orgId),
+      userId: String(m._id),
+      ...(m.operatorCode ? { operatorCode: m.operatorCode } : {}),
+      action: 'update',
+      module: 'admin',
+      entityType: 'user',
+      entityId: String(m._id),
+      entityName: `${name.firstName} ${name.lastName}`,
+      changes: Object.fromEntries(changedIn(m).map(f => [f, { from: m[f] || null, to: name[f] || null }])),
+    })
+  }
   return (await Identity.findById(identityId).exec())!
 }
 

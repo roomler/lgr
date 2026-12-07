@@ -31,12 +31,15 @@ so the tenant guard and every permission check are unchanged. Plan:
     minute; "switched off" never, so a member switched on again is not kept out.
 - An org admin never sets the password, email or name of someone active in another org
   (`identity_shared`), and never creates a user at an address that is already someone's
-  (`identity_exists`: they invite instead).
+  (`identity_exists`: they invite instead). A person's NAME is still theirs to change: on their
+  account page (`PUT /auth/profile`), and as an admin on their own row (the session's `iid`), never
+  their own email or password there.
 - Seed credentials: `admin@acme.com` / `test123` (org-less `admin` is ambiguous between acme-corp
   and beta-inc, by design), or `acme-corp` / `admin` / `test123` on the org path.
   `multi@lgr.test` / `test123` works in both demo orgs.
 - **The person's own account** (`services/biz/identity/account.service.ts`):
   - `POST /auth/password`: change it, proving the current one;
+  - `PUT /auth/profile`: their name, on every membership homed here; no session ends;
   - `POST /auth/password/forgot` + `/reset`: by email. The token is stored only as a SHA-256 in
     `auth_tokens` and rides in the link's fragment;
   - `POST /auth/orgs`: found an org;

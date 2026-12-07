@@ -41,6 +41,7 @@ Bundles built before this change have no `Identity` section, so the legacy `User
 | Endpoint | Who | Does |
 |----------|-----|------|
 | `POST /auth/password` | an org session or identity-only token (Bearer) | Change the password, proving the current one. Becomes `self`, bumps `tokenVersion`, mirrors the legacy copy; this tab gets a fresh token |
+| `PUT /auth/profile` | an org session or identity-only token (Bearer) | Change the name (trimmed; first and last required, `name_required`; a blank middle name clears it). Mirrored onto every membership homed here, each audited in its org. No `tokenVersion` bump: this tab gets a token carrying the new name. A linked master refuses it (`edit_on_lgrai`) |
 | `POST /auth/password/forgot` | anyone | Mails a reset link (60 min, single use). The same answer for any address; limited per address and per IP in counters of its own |
 | `POST /auth/password/reset` | the link | Sets a `self` password, verifies the address, activates a waiting person and the memberships that waited, spends their other links |
 | `POST /invite/:code/accept` | the signed-in person (Bearer) | Joins the invite's org with its role. Needs an own credential (rule 3) |
@@ -66,7 +67,7 @@ bumps it.
 | Path | Effect on the person |
 |------|----------------------|
 | Admin creates a user (`POST /org/:orgId/user`) | A new identity (`passwordSetBy: admin`). An address that is already someone's (an identity, or before the migration any user) is **409 `identity_exists`**: the person is invited instead |
-| Admin edits password, email or names (`PUT`) | Applied to the identity and mirrored onto every membership, but only while the person has **no active membership in another org**; otherwise **403 `identity_shared`**. A password change bumps `tokenVersion`. Role, permissions, position and username stay per org |
+| Admin edits password, email or names (`PUT`) | Applied to the identity and mirrored onto every membership, but only while the person has **no active membership in another org**; otherwise **403 `identity_shared`**, except an admin's own name on their own row (the session's `iid`), never their own email or password. A password change bumps `tokenVersion`. Role, permissions, position and username stay per org |
 | Self-registration (`POST /auth/register`) | A new identity, pending until the activation link verifies the address. An existing account is **409 `account_exists`** |
 | OAuth sign-up | A new identity with a trusted provider link and no password. Refused at the callback when the provider did not verify the email (`unverified_email`) or the address has an account (`account_exists`) |
 | OAuth join by invite | The provider account's owner (a migrated, unconfirmed link only if the provider vouches for the same address, else `link_unconfirmed`), the verified email's owner, or a new person. An unverified email never founds one. Before the migration, a person who still has unlinked users joins unlinked |

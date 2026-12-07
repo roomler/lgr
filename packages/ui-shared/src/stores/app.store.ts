@@ -92,6 +92,7 @@ export interface Person {
   id: string
   email: string
   firstName: string
+  middleName?: string | null
   lastName: string
   emailVerified?: boolean
   hasPassword?: boolean
@@ -342,7 +343,7 @@ export const useAppStore = defineStore('app', () => {
     if (data.org) updateOrg(data.org)
   }
 
-  /** This tab's session after a password change: the server ended every other one. */
+  /** This tab's session after a password change (the server ended every other one) or a new name. */
   function replaceToken(next: string) {
     setSession(next, currentOrg.value)
     token.value = next

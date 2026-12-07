@@ -55,7 +55,8 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
     // S-14: the provider tokens an OAuth link has room for are excluded with it.
     const result = await paginateQuery(User, filter, query, { select: USER_PUBLIC_PROJECTION })
     // Multi-org (rule 2): who also works in another org. Their password, email and name are theirs
-    // alone, and the admin screen disables those fields for them (never which other org it is).
+    // alone, and the admin screen disables those fields for them (never which other org it is);
+    // on the admin's own row, only the email.
     const people = result.items.map((u: any) => u.identityId).filter(Boolean)
     const elsewhere = people.length
       ? await User.distinct('identityId', { identityId: { $in: people }, orgId: { $ne: orgId }, isActive: true }).exec()
@@ -219,7 +220,8 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       // one save away from having no admin at all. The role history (Appendix 29) is `assignRole`'s.
 
       // The person's own fields last, once every check above has passed: they may live on an
-      // identity this org does not own (refused while the person is active in another org).
+      // identity this org does not own (refused while the person is active in another org, except
+      // the admin's own name on their own row: the session's person says who that is).
       try {
         const applied = await applyAdminIdentityEdit(existing, orgId, {
           password: body.password,
@@ -227,7 +229,7 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
           firstName: body.firstName,
           middleName: body.middleName,
           lastName: body.lastName,
-        })
+        }, { iid: user.iid })
         if (applied.passwordHash) updateData.password = applied.passwordHash
         if (existing.identityId) {
           // A linked membership carries the identity's (normalised) address, never a re-cased one.

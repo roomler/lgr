@@ -14,16 +14,59 @@
       <v-card class="mb-4" variant="flat" border>
         <v-card-title class="text-subtitle-1 font-weight-medium">{{ $t('account.profile') }}</v-card-title>
         <v-card-text>
-          <v-row dense>
+          <!-- FR-20.42: on a linked master the name is lgrai.app's, like the password below: shown, changed there. -->
+          <v-row v-if="person.manageOn" dense>
             <v-col cols="12" sm="6">
               <div class="text-caption text-medium-emphasis">{{ $t('common.name') }}</div>
-              <div class="text-body-1">{{ person.firstName }} {{ person.lastName }}</div>
+              <div class="text-body-1" data-testid="account-name">{{ person.firstName }} {{ person.lastName }}</div>
             </v-col>
             <v-col cols="12" sm="6">
               <div class="text-caption text-medium-emphasis">{{ $t('auth.email') }}</div>
               <div class="text-body-1" data-testid="account-email">{{ person.email }}</div>
             </v-col>
           </v-row>
+
+          <!-- The person's own name, the same in every org they work in. -->
+          <v-form v-else ref="nameFormRef" @submit.prevent="saveName">
+            <v-row dense>
+              <v-col cols="12" sm="4">
+                <v-text-field
+                  v-model="name.firstName"
+                  :label="$t('common.firstName')"
+                  autocomplete="given-name"
+                  maxlength="100"
+                  :rules="[filled]"
+                  data-testid="account-first-name"
+                />
+              </v-col>
+              <v-col cols="12" sm="4">
+                <v-text-field
+                  v-model="name.middleName"
+                  :label="$t('common.middleName')"
+                  autocomplete="additional-name"
+                  maxlength="100"
+                  data-testid="account-middle-name"
+                />
+              </v-col>
+              <v-col cols="12" sm="4">
+                <v-text-field
+                  v-model="name.lastName"
+                  :label="$t('common.lastName')"
+                  autocomplete="family-name"
+                  maxlength="100"
+                  :rules="[filled]"
+                  data-testid="account-last-name"
+                />
+              </v-col>
+            </v-row>
+            <div class="text-caption text-medium-emphasis">{{ $t('auth.email') }}</div>
+            <div class="text-body-1 mb-4" data-testid="account-email">{{ person.email }}</div>
+            <v-alert v-if="nameError" type="error" density="compact" variant="tonal" class="mb-3">{{ nameError }}</v-alert>
+            <v-alert v-if="nameSaved" type="success" density="compact" variant="tonal" class="mb-3">{{ $t('account.nameChanged') }}</v-alert>
+            <v-btn type="submit" color="primary" :loading="nameBusy" :disabled="!nameDirty" data-testid="account-save-name">
+              {{ $t('common.save') }}
+            </v-btn>
+          </v-form>
         </v-card-text>
       </v-card>
 
@@ -126,7 +169,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { refusalCode } from 'ui-shared/session/useOrgSession'
@@ -135,9 +178,10 @@ import TillPinCard from './TillPinCard.vue'
 import OnpremCredentialsCard from './OnpremCredentialsCard.vue'
 
 /**
- * The person's own account (multi-org sign-in, Phase 4): one password and one set of sign-in
- * methods for every org they work in. Changing the password here ends every other session they
- * hold, in every org and browser; this tab gets a fresh token and stays signed in.
+ * The person's own account (multi-org sign-in, Phase 4): one name, one password and one set of
+ * sign-in methods for every org they work in. Changing the password here ends every other session
+ * they hold, in every org and browser; this tab gets a fresh token and stays signed in. A new name
+ * ends nothing: this tab's fresh token carries it, and the top bar shows it.
  */
 
 const appStore = useAppStore()
@@ -156,7 +200,20 @@ const changed = ref(false)
 const linkSent = ref(false)
 const pinKey = ref(0)
 
+const nameFormRef = ref()
+const name = reactive({ firstName: '', middleName: '', lastName: '' })
+const nameBusy = ref(false)
+const nameError = ref('')
+const nameSaved = ref(false)
+/** What the form holds differs from the person as the server has them. */
+const nameDirty = computed(() => {
+  const p = person.value
+  if (!p) return false
+  return name.firstName.trim() !== (p.firstName ?? '') || name.middleName.trim() !== (p.middleName ?? '') || name.lastName.trim() !== (p.lastName ?? '')
+})
+
 const required = (v: string) => !!v || t('validation.required')
+const filled = (v: string) => !!(v ?? '').trim() || t('validation.required')
 const minLength = (v: string) => (v ?? '').length >= 12 || t('account.passwordRule')
 const matches = (v: string) => v === next.value || t('account.mismatch')
 
@@ -165,19 +222,55 @@ const PROVIDERS: Record<string, string> = {
 }
 const providerLabel = (p: string) => PROVIDERS[p] ?? p
 
+/** The name form starts from the person as the server has them, and again after every save. */
+function loadName() {
+  const p = person.value
+  Object.assign(name, { firstName: p?.firstName ?? '', middleName: p?.middleName ?? '', lastName: p?.lastName ?? '' })
+}
+
 onMounted(async () => {
   try {
     await appStore.fetchProfile()
   } finally {
+    loadName()
     loading.value = false
   }
 })
 
-function message(err: unknown): string {
+function message(err: unknown, fallback = t('account.failed')): string {
   const code = refusalCode(err)
   if (code && te(`identity.errors.${code}`)) return t(`identity.errors.${code}`)
   if (code && te(`auth.errors.${code}`)) return t(`auth.errors.${code}`)
-  return (err as any)?.response?.data?.message || t('account.failed')
+  return (err as any)?.response?.data?.message || fallback
+}
+
+async function saveName() {
+  const { valid } = await nameFormRef.value.validate()
+  if (!valid) return
+  nameBusy.value = true
+  nameError.value = ''
+  nameSaved.value = false
+  try {
+    const { data } = await httpClient.put('/auth/profile', {
+      firstName: name.firstName.trim(),
+      middleName: name.middleName.trim(),
+      lastName: name.lastName.trim(),
+    })
+    appStore.replaceToken(data.token)
+    nameSaved.value = true
+  } catch (err) {
+    nameError.value = message(err, t('account.nameFailed'))
+  } finally {
+    nameBusy.value = false
+  }
+  if (!nameSaved.value) return
+  // The top bar shows the session's name: read again, with the token that carries the new one.
+  try {
+    await appStore.fetchProfile()
+    loadName()
+  } catch {
+    // The name is saved: a read that failed leaves the top bar on the old one until the next load.
+  }
 }
 
 async function changePassword() {

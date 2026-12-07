@@ -15,8 +15,9 @@ import { sessionFor } from 'services/biz/auth.service'
 /**
  * FR-20.42 — on a LINKED master (registered with lgrai.app) the people are lgrai.app's: their names,
  * addresses and passwords are changed there and reach the master through the identity feed. An
- * admin on the master manages memberships: role, permissions, operator code. An Air-gapped master
- * owns its people (FR-20.41) and keeps today's behaviour.
+ * admin on the master manages memberships: role, permissions, operator code. The person's own name
+ * and password are lgrai.app's too. An Air-gapped master owns its people (FR-20.41) and keeps
+ * today's behaviour.
  */
 
 const GLOBAL_PW = 'global-password-0123'
@@ -89,6 +90,11 @@ describe('a linked master', () => {
 
     const own = await call(m.app, 'POST', '/api/auth/password', m.session, { currentPassword: GLOBAL_PW, newPassword: 'another-password-456' })
     expect([own.status, (await own.json()).code]).toEqual([409, 'edit_on_lgrai'])
+    // Their own name too: it is lgrai.app's, and reaches the master from there.
+    const name = await call(m.app, 'PUT', '/api/auth/profile', m.session, { firstName: 'Anna', lastName: 'Shop' })
+    expect([name.status, (await name.json()).code]).toEqual([409, 'edit_on_lgrai'])
+    expect(((await Identity.findById(m.admin.identity._id).lean()) as any).firstName).toBe('Ana')
+    expect(((await User.findById(m.admin.member._id).lean()) as any).firstName).toBe('Ana')
     const forgot = await call(m.app, 'POST', '/api/auth/password/forgot', undefined, { email: m.admin.identity.email })
     expect(forgot.status).toBe(409)
     expect(await forgot.json()).toMatchObject({ code: 'edit_on_lgrai', manageOn: 'https://lgrai.test' })
@@ -101,12 +107,16 @@ describe('a linked master', () => {
 })
 
 describe('an Air-gapped master', () => {
-  it('owns its people: an admin edits them, and a person changes their own password', async () => {
+  it('owns its people: an admin edits them, and a person changes their own name and password', async () => {
     const m = await aMaster(false)
     const r = await call(m.app, 'PUT', `/api/org/${m.orgId}/user/${m.clerk.member._id}`, m.session, { firstName: 'Borislav' })
     expect(r.status).toBe(200)
     expect(((await Identity.findById(m.clerk.identity._id).lean()) as any).firstName).toBe('Borislav')
     expect((await call(m.app, 'GET', '/api/auth/me', m.session).then(x => x.json())).identity.manageOn).toBeNull()
+    const name = await call(m.app, 'PUT', '/api/auth/profile', m.session, { firstName: 'Anna', lastName: 'Shop' })
+    expect(name.status).toBe(200)
+    expect(((await Identity.findById(m.admin.identity._id).lean()) as any).firstName).toBe('Anna')
+    expect(((await User.findById(m.admin.member._id).lean()) as any).firstName).toBe('Anna')
     const own = await call(m.app, 'POST', '/api/auth/password', m.session, { currentPassword: GLOBAL_PW, newPassword: 'another-password-456' })
     expect(own.status).toBe(200)
   })
