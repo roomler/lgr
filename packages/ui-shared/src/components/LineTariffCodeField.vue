@@ -1,0 +1,36 @@
+<template>
+  <!-- The article's tariff code, typed in a line grid while the document updates its products (owner, 2026-12-07):
+       a supplier bill's and a goods receipt's. Emptied, it clears the article's (`gr-product-update.ts`); it is
+       never searched. One component for the two grids, so they cannot drift. It reads at the size of the read-only
+       codes beside it, so a 10-digit TARIC code is whole in the column the read-only one fits. -->
+  <v-text-field
+    :model-value="modelValue"
+    :maxlength="PRODUCT_TARIFF_CODE_MAX"
+    density="compact"
+    hide-details
+    variant="underlined"
+    :aria-label="$t('warehouse.tariffCode')"
+    class="line-code-input"
+    data-testid="line-tariffCode-input"
+    @update:model-value="emit('update:modelValue', $event)"
+  />
+</template>
+
+<script setup lang="ts">
+import { PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
+
+defineProps<{
+  /** The staged code, else the article's current one. */
+  modelValue?: string | null
+}>()
+
+const emit = defineEmits<{
+  'update:modelValue': [code: string]
+}>()
+</script>
+
+<style scoped>
+.line-code-input :deep(input) {
+  font-size: 0.875rem;
+}
+</style>

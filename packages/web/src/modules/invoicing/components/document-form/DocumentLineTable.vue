@@ -170,18 +170,10 @@
                the column picker. They kept an order of their own (subtotal before tax rate and warehouse), so with
                one of those two switched on a heading stood over another column's cells. -->
           <template v-for="col in lineCells" :key="col.key">
-          <!-- The tariff code while the bill updates its products (owner, 2026-12-07): the article's to edit, like its
-               other product columns; emptied, it clears the article's (`gr-product-update.ts`). Never searched. -->
+          <!-- The tariff code while the bill updates its products: the article's, to edit (LineTariffCodeField). -->
           <td v-if="col.key === 'tariffCode' && grColumnsVisible && line.productId">
-            <v-text-field
+            <LineTariffCodeField
               :model-value="line.productUpdate?.tariffCode ?? codeOf(line.productId, 'tariffCode')"
-              :maxlength="PRODUCT_TARIFF_CODE_MAX"
-              density="compact"
-              hide-details
-              variant="underlined"
-              :aria-label="$t('warehouse.tariffCode')"
-              class="line-code-input"
-              data-testid="line-tariffCode-input"
               @update:model-value="setGRField(line, 'tariffCode', $event)"
             />
           </td>
@@ -319,9 +311,9 @@ import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 // FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
 const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
+import LineTariffCodeField from 'ui-shared/components/LineTariffCodeField.vue'
 import type { LineGridColumn } from 'ui-shared/composables/useInvoiceLineColumns'
 import { isProductCodeKey } from 'ui-shared/composables/line-product-codes'
-import { PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
 import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'
 import { computed, ref, defineAsyncComponent } from 'vue'
 import type { DocumentFormApi } from '../../composables/document-form/useDocumentForm'
@@ -458,10 +450,5 @@ async function onQuickProductCreated(product: any) {
   width: 36px;
   text-align: end;
   white-space: nowrap;
-}
-/* The tariff code typed in the grid (owner, 2026-12-07) reads at the size of the read-only codes beside it, so a
-   10-digit TARIC code is whole in the column the read-only one fits (a field text is larger by default). */
-.line-code-input :deep(input) {
-  font-size: 0.875rem;
 }
 </style>

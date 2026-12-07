@@ -106,6 +106,8 @@
     "./components/TaxRateCombobox.vue": "./src/components/TaxRateCombobox.vue",
     "./components/LineUnitSelect": "./src/components/LineUnitSelect.vue",
     "./components/LineUnitSelect.vue": "./src/components/LineUnitSelect.vue",
+    "./components/LineTariffCodeField": "./src/components/LineTariffCodeField.vue",
+    "./components/LineTariffCodeField.vue": "./src/components/LineTariffCodeField.vue",
     "./composables/useInvoicingExport": "./src/composables/useInvoicingExport.ts",
     "./composables/useSessionDownload": "./src/composables/useSessionDownload.ts",
     "./composables/useExportColumns": "./src/composables/useExportColumns.ts",
