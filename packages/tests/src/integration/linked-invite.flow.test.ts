@@ -6,7 +6,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { createApiApp } from '../../../api/src/api.js'
-import { Identity, Invite, OrgHome, ServerNode } from 'db/models'
+import { Identity, Invite, Org, OrgHome, ServerNode } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 
@@ -260,5 +260,37 @@ describe('the cloud: the same proposal again', () => {
     const rows = await Invite.find({ proposalId: body.proposalId }).lean().exec() as any[]
     expect(rows).toHaveLength(1)
     expect([String(rows[0].orgId), rows[0].nodeId, rows[0].targetEmail]).toEqual([s.orgId, s.nodeId, body.targetEmail])
+  })
+})
+
+describe('the cloud: the mail\'s outcome', () => {
+  it('a stop between the row and the mail: the repeat says recorded, the mail not sent, and gives the link', async () => {
+    const s = await aLinkedServer()
+    const sent = fakeSendGrid()
+    const body = proposal(s)
+    // The cloud stops right after the insert, when it reads the org's name for the mail (the home
+    // check before it reads the org's epoch only).
+    const realFindById = Org.findById
+    ;(Org as any).findById = function (this: any, id: unknown, projection: any, ...rest: unknown[]) {
+      if (projection && 'name' in projection) throw new Error('the cloud stopped')
+      return (realFindById as any).call(this, id, projection, ...rest)
+    }
+    try {
+      expect((await propose(s, body)).status).toBe(500)
+    } finally {
+      ;(Org as any).findById = realFindById
+    }
+    const [row] = await invitesOf(s.orgId)
+    expect(row.mailOutcome).toBeUndefined()
+
+    const again = await propose(s, body)
+    expect(again.status).toBe(200)
+    expect(again.body).toEqual({
+      state: 'recorded', inviteId: String(row._id), expiresAt: new Date(row.expiresAt).toISOString(), mail: 'not_sent',
+      link: `${config.email.appUrl}/invite/${row.code}`,
+    })
+    // No mail on the repeat: the administrator passes the link on.
+    expect(sent).toHaveLength(0)
+    expect(await invitesOf(s.orgId)).toHaveLength(1)
   })
 })
