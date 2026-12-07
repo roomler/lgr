@@ -935,7 +935,7 @@ export default [
     needs: [
       "Only the person provides: the date, the shop's readiness, the accountant's written confirmation, and the word to the tax authority.",
       "Only the person provides: the decision on the evening, and the close after the week.",
-      "The defects the lanes found that bear on a shop at Full are closed or accepted by the person before the onboarding day. Named here: the sale that slowed as documents accumulated (#927, #929, both closed, so the server version the shop runs carries their change) and the soak's findings (#785 closed, #784 still open).",
+      "The open defects that bear on a shop at Full are closed, or accepted by the person, before the onboarding day. Named here: the sale that slowed as an organisation's data grew, whose two changes (#927, and #973 for #929) are in every server release since 0.1.13, and the soak's findings: #785, closed when the full run showed no step, and #784, the supervisor's memory, still open.",
     ],
     open: [
       ["Which evening?", "A Saturday after closing, with Sunday free of trade."],
