@@ -2,11 +2,12 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun
 import { randomBytes } from 'crypto'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
-import { Identity, Invite, Org, OrgHome, ServerNode, User } from 'db/models'
+import { AuthToken, Identity, Invite, Org, OrgHome, ServerNode, User } from 'db/models'
 import { forgetAllHomes, homeOf } from 'db/home/home'
 import { inviteDao } from 'services/dao/invite.dao'
 import { revokeNodeForOrg } from 'services/biz/node/node.service'
 import { acceptNodeInvite } from 'services/biz/identity/member-join.service'
+import { register } from 'services/biz/auth.service'
 import { captureRejection } from '../helpers/capture-rejection'
 import { logger } from 'services/logger'
 import { aLinkedServer, type LinkedServer } from './linked-server'
@@ -271,15 +272,15 @@ describe('the cloud: an acceptance waits for nothing it cannot hand to the org\'
   })
 })
 
-describe('the cloud: a new person registers through a server\'s invitation', () => {
-  const newAddress = () => `nia-${randomBytes(3).toString('hex')}@mail.test`
-  const registers = (s: LinkedServer, email: string, code: string) => call(s, 'POST', '/api/auth/register', undefined, {
-    email, inviteCode: code, username: 'newcomer', password: PW, firstName: 'Nia', lastName: 'Newcomer',
-  })
-  /** With no mail key the cloud logs the link it could not mail: how a link is read without a mailbox. */
-  const mailedLinks = (warn: { mock: { calls: unknown[][] } }, to: string) => warn.mock.calls
-    .map(c => c[0] as any).filter(o => o?.to === to && o.activationUrl).map(o => String(o.activationUrl))
+const newAddress = () => `nia-${randomBytes(3).toString('hex')}@mail.test`
+const registers = (s: LinkedServer, email: string, code: string) => call(s, 'POST', '/api/auth/register', undefined, {
+  email, inviteCode: code, username: 'newcomer', password: PW, firstName: 'Nia', lastName: 'Newcomer',
+})
+/** With no mail key the cloud logs the link it could not mail: how a link is read without a mailbox. */
+const mailedLinks = (warn: { mock: { calls: unknown[][] } }, to: string) => warn.mock.calls
+  .map(c => c[0] as any).filter(o => o?.to === to && o.activationUrl).map(o => String(o.activationUrl))
 
+describe('the cloud: a new person registers through a server\'s invitation', () => {
   it('makes the person, inactive, with their own password, and nothing else, and mails a link that names the person', async () => {
     const s = await aLinkedServer()
     const email = newAddress()
@@ -326,5 +327,88 @@ describe('the cloud: a new person registers through a server\'s invitation', () 
     expect((await registers(s, email, row.code)).status).toBe(400)
     await untouched(row._id, users)
     expect(await Identity.countDocuments()).toBe(people)
+  })
+})
+
+describe('the cloud: the activation link that names a person', () => {
+  const INVALID = 'Invalid or expired activation token'
+  const ACTIVATED = 'Account activated successfully. You can now sign in.'
+  const activate = (s: LinkedServer, body: Record<string, string>) => call(s, 'POST', '/api/auth/activate', undefined, body)
+  const isActive = async (id: string) => ((await Identity.findById(id).lean().exec()) as any).isActive
+
+  /** `email` registers through a server's invitation; the link the cloud mailed, as the page posts it. */
+  async function registered(s: LinkedServer, email: string) {
+    const row = await proposed(s, email)
+    const warn = spyOn(logger, 'warn')
+    try {
+      expect((await registers(s, email, row.code)).status).toBe(200)
+      const [url] = mailedLinks(warn, email)
+      const fragment = new URLSearchParams(new URL(url!).hash.slice(1))
+      return { row, link: { identityId: fragment.get('identityId')!, token: fragment.get('code')! } }
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  it('the whole path: register, read the link, activate, sign in with no org yet, accept, and the join names this person', async () => {
+    const s = await aLinkedServer()
+    const email = newAddress()
+    const { row, link } = await registered(s, email)
+    const nia: any = await Identity.findOne({ email }).lean().exec()
+    expect(link.identityId).toBe(String(nia._id))
+
+    // Before the link, a sign-in is refused as today.
+    const early = await call(s, 'POST', '/api/auth/login', undefined, { username: email, password: PW })
+    expect([early.status, early.body.code]).toEqual([401, 'not_activated'])
+
+    const users = await usersRows()
+    const res = await activate(s, link)
+    expect([res.status, res.body.message]).toEqual([200, ACTIVATED])
+    const live: any = await Identity.findById(nia._id).lean().exec()
+    expect([live.isActive, live.emailVerified, live.emailVerifiedAt instanceof Date]).toEqual([true, true, true])
+    // Nothing else: no membership, and the invitation still waits for the person to accept it.
+    await untouched(row._id, users)
+
+    const login = await call(s, 'POST', '/api/auth/login', undefined, { username: email, password: PW })
+    expect([login.status, login.body.needsOrgChoice, login.body.orgs]).toEqual([200, true, []])
+    expect((await accept(s, row.code, login.body.token)).status).toBe(202)
+    const after: any = await Invite.findById(row._id).lean().exec()
+    expect([String(after.join?.identityId), after.join?.state]).toEqual([String(nia._id), 'accepted'])
+    expect(await usersRows()).toBe(users)
+  })
+
+  it('activates the person it names and no one else, once, and refuses an expired link', async () => {
+    const s = await aLinkedServer()
+    const a = await registered(s, newAddress())
+    const b = await registered(s, newAddress())
+
+    // A's code with B's id, and a code that is no one's.
+    expect([(await activate(s, { identityId: b.link.identityId, token: a.link.token })).body.message]).toEqual([INVALID])
+    expect((await activate(s, { identityId: a.link.identityId, token: 'x'.repeat(a.link.token.length) })).status).toBe(400)
+    expect([await isActive(a.link.identityId), await isActive(b.link.identityId)]).toEqual([false, false])
+
+    expect((await activate(s, a.link)).status).toBe(200)
+    const twice = await activate(s, a.link)
+    expect([twice.status, twice.body.message]).toEqual([400, INVALID])
+    expect([await isActive(a.link.identityId), await isActive(b.link.identityId)]).toEqual([true, false])
+
+    await AuthToken.updateMany({ identityId: b.link.identityId }, { $set: { expiresAt: new Date(Date.now() - 1000) } })
+    const expired = await activate(s, b.link)
+    expect([expired.status, expired.body.message]).toEqual([400, INVALID])
+    expect(await isActive(b.link.identityId)).toBe(false)
+  })
+
+  it('an activation of the membership kind works as it did', async () => {
+    const s = await aLinkedServer()
+    const { user, activationToken } = await register({
+      orgName: 'Fresh Co', orgSlug: `fresh-${randomBytes(3).toString('hex')}`, email: newAddress(), username: 'fresh', password: PW, firstName: 'Fre', lastName: 'Sh',
+    })
+    const body = { userId: String(user._id), token: activationToken }
+    const res = await activate(s, body)
+    expect([res.status, res.body.message]).toEqual([200, ACTIVATED])
+    expect(((await User.findById(user._id).lean().exec()) as any).isActive).toBe(true)
+    expect(await isActive(String(user.identityId))).toBe(true)
+    const twice = await activate(s, body)
+    expect([twice.status, twice.body.message]).toEqual([400, INVALID])
   })
 })

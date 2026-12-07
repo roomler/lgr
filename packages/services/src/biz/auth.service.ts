@@ -374,6 +374,29 @@ async function issuePersonActivation(identity: IIdentity, org: IOrg): Promise<st
   return code
 }
 
+/**
+ * B29: open a person's activation link. The person it names becomes active, with the address proven,
+ * and nothing else: no membership is touched (they join by accepting the invitation). The code is
+ * single use. False answers a code that is wrong, expired, used or another person's, which the route
+ * answers as a membership's bad link. A person whose address was proven before is never brought back
+ * by a link: their state is someone else's to change.
+ */
+export async function activatePerson(identityId: string, code: string): Promise<boolean> {
+  if (!/^[0-9a-f]{24}$/i.test(identityId)) return false
+  const now = new Date()
+  const row = await AuthToken.findOneAndUpdate(
+    { tokenHash: hashCode(code), identityId, purpose: 'identity_activation', usedAt: null, expiresAt: { $gt: now } },
+    { $set: { usedAt: now } },
+    { new: true },
+  ).exec()
+  if (!row) return false
+  const done = await Identity.updateOne(
+    { _id: row.identityId, emailVerified: { $ne: true } },
+    { $set: { isActive: true, emailVerified: true, emailVerifiedAt: now } },
+  ).exec()
+  return done.matchedCount === 1
+}
+
 type MailLocale = 'en' | 'bg' | 'de' | 'mk'
 
 const PERSON_ACTIVATION_EMAIL: Record<MailLocale, { subject: string; intro: string; button: string; expires: string; ignore: string }> = {

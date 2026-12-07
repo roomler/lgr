@@ -3,6 +3,7 @@ import { AuthService } from '../auth/auth.service.js'
 import {
   register,
   registerForServerInvite,
+  activatePerson,
   login,
   sessionFor,
   tokenize,
@@ -439,8 +440,15 @@ export const authController = new Elysia({ prefix: '/auth' })
   )
   .post(
     '/activate',
-    async ({ body: { userId, token }, set }) => {
+    async ({ body, set }) => {
       try {
+        // B29: the link of a person who registered through a server's invitation and has no membership yet.
+        if (!('userId' in body)) {
+          if (await activatePerson(body.identityId, body.token)) return { message: 'Account activated successfully. You can now sign in.' }
+          set.status = 400
+          return { message: 'Invalid or expired activation token' }
+        }
+        const { userId, token } = body
         const code = await codeDao.findActivationCode(userId, token)
         if (!code) {
           set.status = 400
@@ -482,10 +490,17 @@ export const authController = new Elysia({ prefix: '/auth' })
       }
     },
     {
-      body: t.Object({
-        userId: t.String(),
-        token: t.String({ minLength: 7, maxLength: 7 }),
-      }),
+      body: t.Union([
+        t.Object({
+          userId: t.String(),
+          token: t.String({ minLength: 7, maxLength: 7 }),
+        }),
+        // B29: a person's link (`personActivationUrl`) names the person, not a membership.
+        t.Object({
+          identityId: t.String(),
+          token: t.String({ minLength: 43, maxLength: 43 }),
+        }),
+      ]),
     },
   )
   /**
