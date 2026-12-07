@@ -342,19 +342,22 @@ The packages install a version beside the others and point the service at it (FR
   switch back still works, because the older database still opens the data. The server's status
   page shows the database's version beside the data's compatibility version. Every version so far
   carries the same MongoDB (7.0), so nothing is raised and nothing below is refused today.
-  - **A refused update** reads, in `lgr-server status` and on the status page, `fails to install:
-    not switched to: its database is mongod 9.0.1, which opens data compatible with 8.0 and 9.0,
-    and this server's data is compatible with 7.0: it is more than one release ahead ...`. The
-    server skipped a release of the database. Nothing was changed: no backup was taken, and the
-    server runs the version it ran. Install a version from in between by hand (`update apply`,
-    below), wait until it is confirmed and the status page shows the newer compatibility version,
-    and then the refused one installs.
+  - **A refused update** reads, on the status page, `1.2.0 fails to install: not switched to: its
+    database is mongod 9.0.1, which opens data compatible with 8.0 and 9.0, and this server's data
+    is compatible with 7.0: it is more than one release ahead ...`, and in `lgr-server status`,
+    `update   failing 1.2.0 available (last attempt failed: not switched to: its database is mongod
+    9.0.1, ...)`. The server skipped a release of the database. Nothing was changed: no backup was
+    taken, and the server runs the version it ran. Install a version from in between by hand
+    (`update apply`, below), wait until it is confirmed and the status page shows the newer
+    compatibility version, and then the refused one installs.
   - **Where the reason is read.** For the automatic update: in the update line above, for as long
     as lgrai.app offers that version. For a version you installed yourself (a package, or `update
     apply`): the server's status page names the refused version, when it was refused and why, with
     or without internet. `update apply` also prints it and ends with an error. A Linux package
     prints it in apt's output and ends without one, because the package itself is installed: only
-    the switch was refused. An MSI shows nothing of it and ends without an error as well.
+    the switch was refused. An MSI shows nothing of it and ends without an error as well. Either
+    way the refused version stays on disk only until the update helper next runs, which removes
+    every version the server does not keep.
   - The same refusal answers a version whose database is OLDER than the data: once the data was
     taken over by a newer MongoDB, no older one opens it.
   - A version with another release of MongoDB is switched to only while the server runs, because
@@ -362,9 +365,11 @@ The packages install a version beside the others and point the service at it (FR
     - `update apply --no-backup` on a stopped server, or a Linux package installed while the service
       is stopped, is told so and leaves the server on its version: start it, and install again.
     - **Windows:** an MSI can never ask, because Windows Installer stops the service before the
-      package's own step runs. Such a version is put on disk and not switched to, and the server
-      starts again on the version it ran. Switch to it while the server runs: the automatic update
-      does it in its next window, or `lgr-server update apply` by hand (below).
+      package's own step runs. Such a version is not switched to, and the server starts again on
+      the version it ran. It does not stay on disk either: the installer starts the update helper,
+      which removes it within seconds. Switch to it while the server runs: the automatic update
+      fetches it again in its next window, or run `lgr-server update apply` with its bundle by hand
+      (below).
   - A server on a database of your own (`MONGODB_URI` in `config/api.env`) is not refused for this
     while it runs: it does not start the MongoDB inside a version, and its status page says that
     the database is your own. Stopped, it cannot say so, and a package is told to wait until the

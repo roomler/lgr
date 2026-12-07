@@ -50,6 +50,11 @@ pub enum Request {
     /// where global is, a node token, and the egress to reach it through. Nothing in the answer names
     /// what the helper installs.
     UpdateContext,
+    /// The update gate alone (#1069): whether an update may switch now, by the clock, the settings,
+    /// the network's last change and the API's tills. Unlike [`Request::UpdateContext`] it fetches no
+    /// node token, so it needs no network: the helper asks it right before a switch, after a backup
+    /// that may have taken two hours.
+    UpdateGate,
     /// FR-20.20 (plan step P1-8d): back up every org homed here now, through the API's control
     /// socket, and answer once it is done. The update helper asks before it switches versions.
     BackupNow,
@@ -257,6 +262,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&Request::UpdateContext).unwrap(), r#"{"cmd":"update-context"}"#);
         assert_eq!(serde_json::to_string(&Request::BackupNow).unwrap(), r#"{"cmd":"backup-now"}"#);
         assert_eq!(serde_json::from_str::<Request>(r#"{"cmd":"update-context"}"#).unwrap(), Request::UpdateContext);
+        // #1069: the gate alone. A supervisor from before it refuses the line as "not a request".
+        assert_eq!(serde_json::to_string(&Request::UpdateGate).unwrap(), r#"{"cmd":"update-gate"}"#);
+        assert_eq!(serde_json::from_str::<Request>(r#"{"cmd":"update-gate"}"#).unwrap(), Request::UpdateGate);
     }
 
     #[test]

@@ -10,8 +10,9 @@ import { orgLocalParts } from '../digest/digest-time.js'
  * "A backup first, then migrations, then a health check." The update helper asks for it, through
  * the supervisor and this API's control socket, after the new version is downloaded and verified
  * and just before the switch: the OLD version, which is known to work, backs up the data the new
- * one is about to migrate. No backup, no switch (the helper's rule): the version stays installed
- * and is switched to in a later window.
+ * one is about to migrate. No backup, no switch (the helper's rule): the version is tried again at
+ * a later chance, and downloaded again for it, since the helper's next run removes a version it did
+ * not switch to.
  *
  * - Every org homed on this node, each its own bundle: the rows (`variant: 'data'`), which is what
  *   a migration changes. The files are not touched by one, and the nightly run carries them.

@@ -189,6 +189,14 @@ pub fn gate(f: &GateFacts) -> Gate {
     }
 }
 
+/// The gate as the helper reads it (`update-context`, `update-gate`): `open`, and `reason` when closed.
+fn gate_json(gate: &Gate) -> serde_json::Value {
+    match gate {
+        Gate::Open => serde_json::json!({ "open": true }),
+        Gate::Closed { reason, .. } => serde_json::json!({ "open": false, "reason": reason }),
+    }
+}
+
 /// The windows an available version was kept from by open sessions (`state/update-deferrals.json`).
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
@@ -490,8 +498,15 @@ impl Updates {
             "server": reg.server,
             "token": token,
             "egress": { "port": self.egress.0, "secret": self.egress.1 },
-            "gate": match &gate { Gate::Open => serde_json::json!({ "open": true }), Gate::Closed { reason, .. } => serde_json::json!({ "open": false, "reason": reason }) },
+            "gate": gate_json(&gate),
         }))
+    }
+
+    /// The gate alone (`update-gate`, #1069): what the helper asks right before a switch. No node
+    /// token, so no network call: a network that fails after a two-hour backup closes nothing.
+    pub async fn gate_answer(&self, api: ApiControl) -> crate::ipc::Response {
+        let (gate, _) = self.gate_now(api).await;
+        crate::ipc::Response::status(serde_json::json!({ "gate": gate_json(&gate) }))
     }
 
     fn set(&self, v: serde_json::Value) {
@@ -667,6 +682,9 @@ mod tests {
         for f in [GateFacts { pos_open: Some(1), ..facts() }, GateFacts { pos_open: None, ..facts() }, GateFacts { fiscal_in_flight: Some(1), ..facts() }, GateFacts { fiscal_in_flight: None, ..facts() }] {
             assert!(matches!(gate(&f), Gate::Closed { busy: true, .. }));
         }
+        // As the helper reads it, from `update-context` and `update-gate` alike (#1069).
+        assert_eq!(gate_json(&Gate::Open), serde_json::json!({ "open": true }));
+        assert_eq!(gate_json(&gate(&GateFacts { pos_open: Some(2), ..facts() })), serde_json::json!({ "open": false, "reason": "2 POS session(s) open" }));
     }
 
     #[test]

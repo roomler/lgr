@@ -577,6 +577,20 @@ impl Supervisor {
                                 None => { let _ = reply.send(Response::error("this server takes no updates until it is registered and started")); }
                             }
                         }
+                        // #1069: the gate alone, with no network call. The API's status may take two
+                        // seconds: off this loop as well.
+                        Request::UpdateGate => {
+                            let updates = self.updates.lock().unwrap().clone();
+                            let api = self.api_control();
+                            match updates {
+                                Some(u) => {
+                                    tokio::spawn(async move {
+                                        let _ = reply.send(u.gate_answer(api).await);
+                                    });
+                                }
+                                None => { let _ = reply.send(Response::error("this server takes no updates until it is registered and started")); }
+                            }
+                        }
                         Request::Stop => {
                             let _ = reply.send(Response::ok());
                             return 0;

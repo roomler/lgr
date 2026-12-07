@@ -293,7 +293,7 @@ fn refuse_reparse_points(dir: &Path) -> Result<()> {
 /// The OS's own tar, by absolute path: never one found on `PATH`, which the account running the
 /// package's action or the helper does not decide. Windows 10 1803+ and Server 2019+ carry bsdtar,
 /// which reads the zip; every Linux this ships to has GNU tar.
-fn system_tar() -> Result<PathBuf> {
+pub(crate) fn system_tar() -> Result<PathBuf> {
     #[cfg(windows)]
     {
         let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
@@ -550,8 +550,8 @@ pub struct LastAttempt {
     pub version: String,
     /// Unix seconds.
     pub at: i64,
-    /// What went wrong, in words; none when the attempt switched, or installed the version for the
-    /// next chance to switch.
+    /// What went wrong, in words; none when the attempt switched, or did not switch now and nothing
+    /// went wrong (a closed gate, or another install that switched first).
     pub error: Option<String>,
     /// FR-20 P1-2: the version was refused before anything was switched, because its database would
     /// not open this server's data (`fcv.rs`), and `error` is why. The status says such a refusal
@@ -701,15 +701,21 @@ pub struct Lock(#[allow(dead_code)] std::fs::File);
 
 impl Lock {
     pub fn take(root: &Root, wait: std::time::Duration) -> Result<Lock> {
+        Self::take_within(root, wait)?.with_context(|| format!("another update is in progress ({} is held)", root.update().join("lock").display()))
+    }
+
+    /// [`Lock::take`], with `None` when another holder keeps the lock past `wait`: the caller then
+    /// says what that means in its own words.
+    pub fn take_within(root: &Root, wait: std::time::Duration) -> Result<Option<Lock>> {
         readable_dir(&root.update())?;
         let path = root.update().join("lock");
         let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| format!("opening {}", path.display()))?;
         let until = std::time::Instant::now() + wait;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Lock(file)),
+                Ok(()) => return Ok(Some(Lock(file))),
                 Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(250)),
-                Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!("another update is in progress ({} is held)", path.display()),
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
                 Err(std::fs::TryLockError::Error(e)) => return Err(e).with_context(|| format!("locking {}", path.display())),
             }
         }
@@ -963,6 +969,8 @@ mod tests {
         let held = Lock::take(&root, std::time::Duration::ZERO).unwrap();
         assert!(Lock::take(&root, std::time::Duration::from_millis(300)).is_err());
         drop(held);
-        assert!(Lock::take(&root, std::time::Duration::ZERO).is_ok());
+        // ⚠ Not at once: on Linux a process another test starts at that moment holds the lock's
+        // file until its `exec`, and the lock with it.
+        assert!(Lock::take(&root, std::time::Duration::from_secs(10)).is_ok());
     }
 }
