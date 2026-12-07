@@ -2768,18 +2768,6 @@
     "withProductUpdate": "Mit Produktaktualisierung",
     "foreignCurrencyNoUpdate": "In {currency}: diese Rechnung aktualisiert keine Produkte",
     "withoutProductUpdate": "Ohne Produktaktualisierung",
-    "grPicker": {
-      "title": "Spalten konfigurieren",
-      "hint": "Wählen Sie, welche Produktfelder als bearbeitbare Spalten in den Positionen angezeigt werden. Auswahl wird auf diesem Gerät gespeichert.",
-      "button": "Spalten ({n})",
-      "selected": "ausgewählt",
-      "reset": "Standard",
-      "section": {
-        "basic": "Basis",
-        "pricing": "Preise",
-        "tier": "Preisstufen"
-      }
-    },
     "grCol": {
       "type": "Typ",
       "category": "Kategorie",

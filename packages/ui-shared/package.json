@@ -112,6 +112,8 @@
     "./composables/useProductUnits": "./src/composables/useProductUnits.ts",
     "./composables/useProductTypes": "./src/composables/useProductTypes.ts",
     "./composables/useInvoiceLineColumns": "./src/composables/useInvoiceLineColumns.ts",
+    "./composables/useMovementLineColumns": "./src/composables/useMovementLineColumns.ts",
+    "./composables/line-product-codes": "./src/composables/line-product-codes.ts",
     "./composables/usePaymentMethods": "./src/composables/usePaymentMethods.ts",
     "./components/LineColumnPickerDialog": "./src/components/LineColumnPickerDialog.vue",
     "./components/LineColumnPickerDialog.vue": "./src/components/LineColumnPickerDialog.vue",

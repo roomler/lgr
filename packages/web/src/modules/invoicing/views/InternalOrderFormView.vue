@@ -75,10 +75,11 @@
             <v-icon size="20" color="primary">mdi-format-list-bulleted</v-icon>
             {{ $t('invoicing.lineItems') }}
           </template>
-          <template v-if="isEdit" #actions>
+          <template #actions>
             <!-- FR-28.42: open or close every line at once. -->
-            <v-btn size="x-small" variant="text" icon="mdi-unfold-more-horizontal" :title="$t('invoicing.tree.expandAll')" :aria-label="$t('invoicing.tree.expandAll')" data-testid="tree-expand-all" @click="treeRef?.expandAll()" />
-            <v-btn size="x-small" variant="text" icon="mdi-unfold-less-horizontal" :title="$t('invoicing.tree.collapseAll')" :aria-label="$t('invoicing.tree.collapseAll')" data-testid="tree-collapse-all" @click="treeRef?.collapseAll()" />
+            <v-btn v-if="isEdit" size="x-small" variant="text" icon="mdi-unfold-more-horizontal" :title="$t('invoicing.tree.expandAll')" :aria-label="$t('invoicing.tree.expandAll')" data-testid="tree-expand-all" @click="treeRef?.expandAll()" />
+            <v-btn v-if="isEdit" size="x-small" variant="text" icon="mdi-unfold-less-horizontal" :title="$t('invoicing.tree.collapseAll')" :aria-label="$t('invoicing.tree.collapseAll')" data-testid="tree-collapse-all" @click="treeRef?.collapseAll()" />
+            <TreeColumnsButton :codes="codeColumns" />
           </template>
           <v-card-text class="pa-2">
             <div ref="linesRef">
@@ -233,8 +234,8 @@
                 </template>
 
                 <!-- What the lines add up to, in the columns above. -->
-                <template #totals="{ hidden }">
-                  <td data-col="item">{{ $t('invoicing.tree.totalsOrder') }}</td>
+                <template #totals="{ hidden, lead }">
+                  <td data-col="item" :colspan="lead">{{ $t('invoicing.tree.totalsOrder') }}</td>
                   <td class="text-end" data-col="qty">{{ tree.totals.ordered }}</td>
                   <td data-col="unit"></td>
                   <td data-col="price"></td>
@@ -387,6 +388,8 @@ import ReserveMenu from '../components/order-tree/ReserveMenu.vue'
 import OrderFormFooter from '../components/order-form/OrderFormFooter.vue'
 import CustomerReservationsCard from '../components/order-form/CustomerReservationsCard.vue'
 import ShortageDialogs from '../components/order-form/ShortageDialogs.vue'
+import TreeColumnsButton from '../components/order-form/TreeColumnsButton.vue'
+import { useTreeCodeColumns } from '../composables/order-form/tree-codes'
 import { useCustomerOrderPrint } from '../composables/useCustomerOrderPrint'
 import { COLLAPSE } from '../composables/document-form/form-actions'
 import { reservationErrorMessage } from '../composables/reservation-errors'
@@ -555,6 +558,7 @@ function keepSupplier(entry: { _id: string; companyName: string }) {
 }
 
 function onProductSelected(line: LineRow, product: any) {
+  codeColumns.remember(product)
   line.unit = product.unit || line.unit
   line.sku = product.sku
   if (!line.expectedUnitPrice) line.expectedUnitPrice = product.sellingPrice || undefined
@@ -613,7 +617,13 @@ const shownNodes = computed(() => readonly.value
   : tree.value.nodes)
 function lineOf(node: TreeNode): LineRow { return form.lines[node.source.lineIndex!] }
 
-const treeColumns = computed(() => customerTreeColumns(t, isEdit.value))
+// The article's codes, two columns off by default after the article (`tree-codes.ts`).
+const codeColumns = useTreeCodeColumns({
+  grid: 'internal_order', itemI18n: 'invoicing.tree.itemOrder', t,
+  productIds: () => form.lines.map((l) => l.productId),
+  productIdOf: (node) => lineOf(node)?.productId,
+})
+const treeColumns = computed(() => codeColumns.withCodes(customerTreeColumns(t, isEdit.value)))
 const invoicedAndDelivered = (f: { invoiced: number; dispatched: number }) => invoicedAndDeliveredOf(t, f)
 const statusChips = (node: TreeNode, open: boolean) => customerStatusChips(t, node, open)
 const actionIcon = customerActionIcon

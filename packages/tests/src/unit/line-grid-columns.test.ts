@@ -85,6 +85,73 @@ describe('the defaults', () => {
   })
 })
 
+describe('the article\'s codes (2026-12-07)', () => {
+  const DOC_TYPES = [
+    'invoice', 'proforma', 'offer', 'credit_note', 'debit_note', 'purchase_invoice', 'purchase_credit_note', 'purchase_debit_note', 'cash_sale',
+  ] as const
+
+  it('every document type lists Code and TariffCode right after the description, off', () => {
+    for (const docType of DOC_TYPES) {
+      const cols = useInvoiceLineColumns(docType, USER)
+      expect(cols.availableColumns.value.slice(0, 3).map((c) => c.key), docType).toEqual(['description', 'code', 'tariffCode'])
+      expect(cols.selected.value, docType).not.toContain('code')
+      expect(cols.selected.value, docType).not.toContain('tariffCode')
+      expect(cols.entries.value.filter((e) => e.key === 'code' || e.key === 'tariffCode'), docType)
+        .toEqual([
+          { key: 'code', i18n: 'warehouse.code', gr: undefined, visible: false, locked: false },
+          { key: 'tariffCode', i18n: 'warehouse.tariffCode', gr: undefined, visible: false, locked: false },
+        ])
+    }
+  })
+
+  it('shown, they are drawn where the person put them, and kept so', () => {
+    const cols = useInvoiceLineColumns('invoice', USER)
+    cols.toggle('tariffCode')
+    cols.toggle('code')
+    expect(cols.activeColumns.value.map((c) => c.key)).toEqual(['description', 'code', 'tariffCode', 'qty', 'unit', 'unitPrice', 'lineSubtotal'])
+    cols.move('code', 1)
+    expect(useInvoiceLineColumns('invoice', USER).selected.value)
+      .toEqual(['description', 'tariffCode', 'code', 'qty', 'unit', 'unitPrice', 'lineSubtotal'])
+  })
+
+  it('a choice saved before them shows them unchecked, after the description, and keeps the rest as it was', () => {
+    // As the grid stored it until now: the columns' order without the codes, one default hidden, one other shown.
+    localStorage.setItem(KEY('invoice'), JSON.stringify({
+      v: 2,
+      order: ['description', 'unitPrice', 'qty', 'unit', 'discount', 'taxRate', 'warehouse', 'lineSubtotal', 'lineTotal'],
+      hidden: ['unit'],
+      shown: ['lineTotal'],
+    }))
+    const cols = useInvoiceLineColumns('invoice', USER)
+    expect(cols.selected.value).toEqual(['description', 'unitPrice', 'qty', 'lineSubtotal', 'lineTotal'])
+    expect(cols.entries.value.slice(0, 4).map((e) => [e.key, e.visible])).toEqual([
+      ['description', true], ['code', false], ['tariffCode', false], ['unitPrice', true],
+    ])
+    cols.toggle('code')
+    expect(cols.selected.value).toEqual(['description', 'code', 'unitPrice', 'qty', 'lineSubtotal', 'lineTotal'])
+  })
+
+  it('the old dialog\'s {order, hidden} turns them on in no case: it never listed them', () => {
+    // Every column it listed, shown: what the e2e helper `showEveryLineColumn` writes, and a person who hid none.
+    localStorage.setItem(OLD_LINE('invoice'), JSON.stringify({
+      order: ['description', 'qty', 'unit', 'unitPrice', 'discount', 'taxRate', 'warehouse', 'lineSubtotal', 'lineTotal'],
+      hidden: [],
+    }))
+    const cols = useInvoiceLineColumns('invoice', USER)
+    expect(cols.selected.value).toEqual(['description', 'qty', 'unit', 'unitPrice', 'discount', 'taxRate', 'warehouse', 'lineSubtotal', 'lineTotal'])
+    expect(cols.availableColumns.value.slice(0, 3).map((c) => c.key)).toEqual(['description', 'code', 'tariffCode'])
+  })
+
+  it('select all shows them with the rest; a reset hides them again', () => {
+    const cols = useInvoiceLineColumns('cash_sale', USER)
+    cols.selectAll()
+    expect(cols.selected.value).toContain('code')
+    expect(cols.selected.value).toContain('tariffCode')
+    cols.resetDefaults()
+    expect(cols.selected.value).toEqual(LINE_DEFAULTS)
+  })
+})
+
 describe('the choice', () => {
   it('a column shown or hidden is kept under the user, the org and the document type, and nowhere else', () => {
     const cols = useInvoiceLineColumns('invoice', USER)
@@ -107,10 +174,10 @@ describe('the choice', () => {
     cols.move('unitPrice', -1)
     expect(cols.selected.value).toEqual(['description', 'qty', 'unitPrice', 'unit', 'lineSubtotal'])
     expect(cols.activeColumns.value.map((c) => c.key)).toEqual(['description', 'qty', 'unitPrice', 'unit', 'lineSubtotal'])
-    cols.move('qty', -1) // already the first after the anchor
+    cols.move('code', -1) // already the first after the anchor
     cols.move('lineTotal', 1) // already the last
     const keys = cols.availableColumns.value.map((c) => c.key)
-    expect(keys.slice(0, 4)).toEqual(['description', 'qty', 'unitPrice', 'unit'])
+    expect(keys.slice(0, 6)).toEqual(['description', 'code', 'tariffCode', 'qty', 'unitPrice', 'unit'])
     expect(keys.at(-1)).toBe('lineTotal')
     expect(useInvoiceLineColumns('invoice', USER).selected.value).toEqual(['description', 'qty', 'unitPrice', 'unit', 'lineSubtotal'])
   })

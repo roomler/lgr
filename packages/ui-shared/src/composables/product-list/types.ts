@@ -11,6 +11,8 @@ export interface ProductRow {
   sku: string
   /** The previous system's article code, when the article has one. */
   code?: string
+  /** The customs tariff code (CN), when the article has one. */
+  tariffCode?: string
   name: string
   category: string
   type: string
