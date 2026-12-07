@@ -152,13 +152,14 @@ jobs:
 
       # The suite left out (#1121): every spec must still load as the night's suite loads it, with no
       # project's stack. A spec that throws there would fail the whole night; here it fails the pull
-      # request. Playwright only collects the tests: no server, no browser.
+      # request. Playwright only collects the tests: no server, no browser. `--reporter=null`: the
+      # config's html reporter would write an empty report, which the upload below would take.
       - name: List the suite without running it
         if: steps.scope.outputs.suite == 'false'
         working-directory: packages/e2e
         shell: bash
         run: |
-          bunx playwright test --list > "$RUNNER_TEMP/suite-list.txt" 2>&1 || { cat "$RUNNER_TEMP/suite-list.txt"; exit 1; }
+          bunx playwright test --list --reporter=null > "$RUNNER_TEMP/suite-list.txt" 2>&1 || { cat "$RUNNER_TEMP/suite-list.txt"; exit 1; }
           tail -n 1 "$RUNNER_TEMP/suite-list.txt"
 
       # FR-20 Part F.3: a master, as a till on its LAN sees it, on its own replica set behind its own

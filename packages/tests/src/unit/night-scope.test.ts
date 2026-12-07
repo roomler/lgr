@@ -211,7 +211,8 @@ describe('the workflow', () => {
   it('lists the suite when it does not run it, and runs both projects either way', () => {
     const list = step('List the suite without running it')
     expect(list.text).toContain("if: steps.scope.outputs.suite == 'false'")
-    expect(list.text).toContain('bunx playwright test --list')
+    // No report: the config's html reporter would write one, and the upload would take it.
+    expect(list.text).toContain('bunx playwright test --list --reporter=null')
     for (const name of ['Run the master project', 'Run the node project']) {
       expect(step(name).text).toContain('if: ${{ !cancelled() }}')
       expect(step(name).text).not.toContain('steps.scope')
