@@ -11,6 +11,7 @@ paths:
   - "packages/services/src/biz/*reservation*"
   - "packages/services/src/biz/*movement*"
   - "packages/services/src/biz/*stock*"
+  - "packages/services/src/biz/warehouse.service.ts"
   - "packages/services/src/biz/external-warehouses.ts"
   - "packages/services/src/biz/*supplier*"
   - "packages/config/src/price-*"
@@ -475,3 +476,20 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
   `customer-order-tree.spec` reads a quantity of five digits and a price of 9,999.99 whole at 1366 and 1920 px, panel open and folded.
   The tree measures its room and drops a column its screen marks `optional` (Dispatched / Delivered, whose figure moves
   into Invoiced's tooltip) rather than scroll; cells carry `data-col`, and specs find a cell by it, never by position.
+
+## Reverting a movement (2026-12-07, #1086)
+
+- ⚠ **Only a reversal leaves at its own cost** (`moveLevel`'s `restoreAverage`, set from `movement.reversalOf`).
+  Every other booking takes goods out at the average and must keep doing so: a dispatch or a write-off leaving at its
+  line's price would move the average of what stays.
+- ⚠ **The claim is the lock.** The original's `reversedBy` is set by a conditional update on
+  `{ status: 'completed', reversedBy: { $exists: false } }` inside the booking's transaction. A read-then-write lets
+  two clicks book two mirrors.
+- ⚠ **A mirror's journal entry is the original's, swapped** (`post-entries#postMovementReversal`), never a valuation
+  of the mirror itself: `createMovementValuationEntry` counts every `return` as a receipt (`isReceipt`), so the
+  valued mirror of a receipt (a return to the supplier) would add to the stock account instead of clearing it. A
+  movement already reverted is never posted again (`reversedBy` → null).
+- ⚠ **`movements.revert` is an extra, in no level and no built-in template** (`config/access` `EXTRAS`). In a level
+  it would hand every manager-like role the power to undo booked stock.
+- A mirror carries no contact and no bill or invoice is ever made from it (`receipt_is_reversal`,
+  `dispatch_is_reversal`); an adjustment's inventory count is cancelled with it.

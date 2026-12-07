@@ -188,7 +188,7 @@ interface IInvoice extends Document {
 
 | Method | Path | Description | Auth | Query Params |
 |--------|------|-------------|------|-------------|
-| GET | `/` | List invoices (paginated) | Yes | `type`, `direction`, `status`, `contactId`, `tags`, `startDate`, `endDate`, `page`, `size`, `sortBy`, `sortOrder` |
+| GET | `/` | List invoices (paginated) | Yes | `type`, `direction`, `status`, `contactId`, `tags`, `startDate`, `endDate`, `productSearch` (documents with a line whose article the Products list's search finds: every keyword must match one article), `productId` (comma-separated ids; with `productSearch`, the one narrows the other), `page`, `size`, `sortBy`, `sortOrder`. The cash-register journal (`/cash-register/documents`), the external orders (`/invoicing/orders`, every supplier group's lines) and the internal orders (`/invoicing/internal-orders`) take the same two (#1087) |
 | POST | `/` | Create invoice (auto-generates invoiceNumber) | Yes | - |
 | GET | `/:id` | Get invoice by ID (populates contact) | Yes | - |
 | PUT | `/:id` | Update invoice (draft only) | Yes | - |

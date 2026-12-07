@@ -597,3 +597,20 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
 - Tests: `integration/movement-discharge-price.flow.test.ts`, `unit/access-fields.test.ts`,
   `e2e/tests/movement-discharge-price.spec.ts` (`invoicing-inventory`). `unit/fields-and-dialogs`
   follows the Unit Cost into `MovementCostField` for its DecimalField rule.
+
+## A shop goes live: signed adjustments, the movement's number, revert (2026-12-07, #1085, #1086)
+
+Asked by the owner the day regal-pz started entering its documents in LGR.
+
+- **Adjustments take a signed quantity** (#1085). The API refused every negative quantity, so a reduction was typed
+  as positive quantities into an adjustment's To warehouse and doubled the stock it meant to cut. An adjustment into
+  its To warehouse now takes a negative quantity (it takes stock away, as a count's adjustment always has); every other
+  type, and a write-off (From), still refuses one at create, edit and confirm (`movementQuantityRefusal`, shared by the
+  form and the API). Such a line reads the corrected warehouse's stock and is priced at its average, which the
+  correction leaves where it is.
+- **The movements list's number opens the movement** (#1085).
+- **A booked movement can be reverted** (#1086): `POST /warehouse/movement/:id/revert` books its mirror image at the
+  original's own costs, restores the averages, mirrors the journal entry and cancels an adjustment's count. The movement
+  page has the action and links the two ends. Rules, refusals and access:
+  [`docs/models/warehouse/stock-movement.md`](../models/warehouse/stock-movement.md#reverting-a-movement-2026-12-07-1086).
+- Tests: `integration/movement-negative-adjustment.flow.test.ts` (#1085), `integration/movement-revert.flow.test.ts` (#1086).

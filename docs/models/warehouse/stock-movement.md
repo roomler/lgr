@@ -15,9 +15,11 @@ export interface IStockMovementLine {
 }
 
 export interface IStockMovement extends TenantEntity {
-  /** The mirror that took its stock back when its document was removed. It stays `completed`. */
+  /** The mirror that took its stock back: when its document was removed, or by a revert (`POST /:id/revert`). It stays `completed`. */
   reversedBy?: string
   reversedAt?: Date
+  /** On a revert's mirror: the movement it took back. */
+  reversalOf?: string
   movementNumber: string
   type: string
   status: string
@@ -59,6 +61,9 @@ export interface IStockMovement extends TenantEntity {
 | totalAmount | number | Yes | `0` | Sum total of all line costs |
 | notes | string | No | - | Free-text notes |
 | journalEntryId | string | No | - | Ref to JournalEntry (accounting cross-module) |
+| reversedBy | string | No | - | The movement that took this one's stock back (a revert, or the Files rollback's mirror). The original stays `completed` |
+| reversedAt | Date | No | - | When it was taken back |
+| reversalOf | string | No | - | On a revert's mirror: the movement it took back |
 | createdBy | string | Yes | - | Ref to User who created the movement |
 | createdAt | Date | Yes | auto | Timestamp |
 | updatedAt | Date | Yes | auto | Timestamp |
@@ -102,13 +107,25 @@ A warehouse marked `isExternal` (see [Warehouse](warehouse.md)) is another site'
 - **On a completed movement `fromWarehouseId` / `toWarehouseId` name only warehouses whose stock it moved.** The id of the external warehouse moves to `externalFromWarehouseId` / `externalToWarehouseId` when the movement is completed. A reader that wants the other side of a transfer reads `fromWarehouseId || externalFromWarehouseId` (and the same for To).
 - The flag is read when the movement is written and again when it is confirmed. A draft does not remember it.
 
+## Reverting a movement (2026-12-07, #1086)
+
+`POST /:id/revert` (`services/biz/movement-revert.service.ts`) takes a completed movement back by booking its mirror image as a new, completed movement, in one transaction with the original's `reversedBy` and, for an adjustment, the cancellation of its inventory count.
+
+- **The mirror** (`reversalShape`): a transfer goes back the way it came; a receipt goes out as a `return` from its warehouse, a dispatch comes back as a `return` into its warehouse, a `return` is undone by a receipt or a dispatch; `production_in` and `production_out` swap; an adjustment INTO a warehouse is mirrored by the same lines with their quantities negated, a write-off (From) puts the quantities back in.
+- **The cost.** Each line goes back at the cost it moved at (`resolvedUnitCost`), and what the reversal takes out of a level takes that value with it (`moveLevel`'s `restoreAverage`, reversals only: `avg = (Q·A − |q|·c) / (Q − |q|)`), so an average pulled down by goods booked at 0 goes back up. Goods sold in between keep what they were sold at: the shelf ends with the value it would have had. Every other booking still takes goods out at the average.
+- **The books**: the mirror's journal entry is the original's with debit and credit swapped (`createMovementReversalEntry`, from `post-entries#postMovementReversal`). A movement reverted before its entry was made gets none, nor does its mirror.
+- No bill or sales invoice is made from a mirror (`receipt_is_reversal` / `dispatch_is_reversal`), and it carries no contact, as the Files rollback's mirror does not.
+- **Refused** (409/422, a `code` the page words in four languages, `warehouse.refusals.revert_*`): not completed; itself a reversal; already reverted (claimed conditionally on `reversedBy` absent, so two reverts at once give one mirror); a record of another movement's goods (`recordOnly`); nothing booked; held by a document (an invoice, a bill, a till sale, a Files import, a production order: undone there, with its document); an article not on weighted average; and a mirror that would take away more than a warehouse holds, unless the org allows negative stock.
+- **Access**: `movements.revert`, an extra in no level. The Administrator holds it; any other role only when it is ticked on its role page.
+
 ## API Endpoints (prefix: `/api/org/:orgId/warehouse/movement`)
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/` | Yes | List movements (filters: `type`, `status`, `warehouseId`, `productId`, `dateFrom`, `dateTo`; pagination: `page`, `size`, `sortBy`, `sortOrder`). Response enriches records with `fromWarehouseName`, `toWarehouseName`, `contactName`, and with `fromExternal` / `toExternal` (whether that side is an external warehouse). `warehouseId` and the two name sorts also read the external pair. |
 | POST | `/` | Yes | Create movement (status defaults to `draft`; `movementNumber` auto-generated if not provided). A `dispatch` naming To, a `receipt` naming From, a `transfer` naming To with no From or an `adjustment` naming both answers 422 (FR-22.31b). So does an external warehouse on anything but a transfer, and a transfer with no warehouse of the org's own |
-| GET | `/:id` | Yes | Get movement by ID (lines enriched with `productName`, `productSku`; `fromExternal` / `toExternal` say which side is an external warehouse) |
+| GET | `/:id` | Yes | Get movement by ID (lines enriched with `productName`, `productSku`; `fromExternal` / `toExternal` say which side is an external warehouse; `reversedByNumber` / `reversalOfNumber` name the two ends of a revert) |
 | GET | `/:id/export` | Yes | The movement as a printed document: a PDF named `<movementNumber>.pdf` (query: `locale`). It carries no price and no total. 404 when the org has no such movement, 503 when the renderer fails |
 | PUT | `/:id` | Yes | Update movement (only allowed when status is `draft`). `fromWarehouseId` / `toWarehouseId` / `contactId` take `null` to clear; left out, they stay. Judged as the movement would stand after the edit |
 | POST | `/:id/confirm` | Yes | Confirm a draft movement -- triggers stock level updates via the warehouse business service. Refuses a draft whose warehouses do not fit its type (422), reading the external flag as it is now |
+| POST | `/:id/revert` | `movements.revert` | Take a completed movement back by its mirror image (see "Reverting a movement"). Answers `{ stockMovement, reverted, cancelledCountId? }`; 404 when the org has no such movement, 409/422 with a `revert_*` code when refused |
