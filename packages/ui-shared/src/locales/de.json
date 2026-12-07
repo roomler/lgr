@@ -4755,7 +4755,8 @@
         "no_record": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: lgrai.app hat die Organisation dorthin umgezogen und hat keinen Eintrag, dass diese Zeit endete.",
         "ended_in_promotion": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: Seine Zeit als Zuhause der Organisation endete, als die Kopie auf lgrai.app hochgestuft wurde, daher kann seine Kopie enthalten, was lgrai.app nie erhalten hat.",
         "digests_not_kept": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: Der Umzug von ihm zurück zu lgrai.app wurde bestätigt, bevor lgrai.app festhielt, was es geprüft hat, daher lässt sich nicht beweisen, dass seine Kopie unverändert ist.",
-        "tenure_open": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: Die Organisation ist nach ihrem letzten Umzug zurück wieder dorthin umgezogen, und lgrai.app hat keinen Eintrag, dass diese Zeit endete."
+        "tenure_open": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: Die Organisation ist nach ihrem letzten Umzug zurück wieder dorthin umgezogen, und lgrai.app hat keinen Eintrag, dass diese Zeit endete.",
+        "version": "Der Server muss aktualisiert werden, bevor er die Organisation wieder übernehmen kann: Seine Version kann seine alte Kopie nicht ersetzen."
       },
       "missingTitle": "Personen ohne lokales Passwort für den Server",
       "missingHint": "Bis sie eines auf lgrai.app festlegen, können sie sich im Geschäft ohne Internet nicht anmelden. Markieren Sie alle, die ohne eines umziehen dürfen.",

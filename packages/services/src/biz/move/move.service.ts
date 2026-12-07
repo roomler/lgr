@@ -51,7 +51,7 @@ import { isSealPublicKey } from '../crypto/node-seal.js'
 import { sealedCredentialsForMove } from '../identity/onprem-credentials.service.js'
 import { presenceOfNodes } from '../node/node.service.js'
 import { collectionDigests, digestMismatch, writeMoveBundle, type Digests } from './move-bundle.js'
-import { masterVersionRefusal } from './master-version.js'
+import { masterVersionRefusal, takeOverVersionRefusal } from './master-version.js'
 // A cycle, by design: move-back reads MoveError from here, and nothing of either runs at load.
 import { tenureEnd } from './move-back.service.js'
 
@@ -124,7 +124,10 @@ export async function preflightMove(
   // B31: a server the org moved back from keeps a read-only copy, which its import refuses to overwrite.
   // Said here, before the org freezes: a take-over replaces the copy, anything else cannot happen.
   const tenure = await tenureEnd(orgId, nodeId)
-  if (tenure.kind === 'take_over') checks.push({ name: 'old_copy', ok: true, code: 'take_over', detail: "the server's old copy of the organisation is replaced by lgrai.app's" })
+  // R7: by the version the server reports, never by a field of its messages.
+  const cannot = tenure.kind === 'take_over' ? takeOverVersionRefusal(node) : null
+  if (cannot) checks.push({ name: 'old_copy', ok: false, code: 'version', detail: cannot })
+  else if (tenure.kind === 'take_over') checks.push({ name: 'old_copy', ok: true, code: 'take_over', detail: "the server's old copy of the organisation is replaced by lgrai.app's" })
   if (tenure.kind === 'refused') checks.push({ name: 'old_copy', ok: false, code: tenure.code, detail: `this server cannot take the organisation again in this release: ${tenure.reason}` })
   add('no_clone_alarm', !node?.cloneAlarm?.at, 'two machines answer as this server')
   add('seal_key', isSealPublicKey(node?.sealKey), 'the server has not given lgrai.app its seal key yet: its people\'s local credentials could not travel')

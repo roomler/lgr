@@ -22,6 +22,7 @@ import { PEOPLE_FIELDS, collectionDigests, importMoveBundle, orgHasData, writeMo
 import { MoveError, abortMove, copied, copyFor, currentMove, moveTick, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
 import { HOME_LINE_VERSION } from 'services/biz/move/home-digest'
+import * as masterVersion from 'services/biz/move/master-version'
 import { createApiApp } from '../../../api/src/api.js'
 import { CLOSE, handleUplinkClose, handleUplinkMessage, handleUplinkOpen, rewelcomeNode, tickConn } from '../../../api/src/websocket/uplink'
 
@@ -312,11 +313,38 @@ describe('a server that held the org before (B31)', () => {
     expect(await homeOf(s.orgId, { fresh: true })).toMatchObject({ home: 'global', state: 'active' })
   }, 60_000)
 
+  // R7: an older server ignores what a take-over would carry and refuses its old copy at the import, after
+  // the org froze. So it is offered nothing, and the cloud tells the versions apart by what the server reports.
+  it('a take-over is offered only to a release that can do it, by the version the server reports', async () => {
+    const s = await shop()
+    await recorded(s, 'to_master', 'global', s.nodeId, 20)
+    await recorded(s, 'to_global', s.nodeId, 'global', 10, { verified: verifiedCopy() })
+    const oldCopy = async () => (await preflightMove(String(s.orgId), s.nodeId, s.allow, 0)).checks.find(c => c.name === 'old_copy') as any
+    const runs = (app: string) => ServerNode.updateOne({ _id: s.nodeId }, { $set: { 'health.versions.app': app } })
+
+    await runs('0.1.16')
+    const refused = await oldCopy()
+    expect(refused).toMatchObject({ ok: false, code: 'version' })
+    expect(refused.detail).toContain('0.1.16')
+    expect(refused.detail).toContain('0.1.17')
+    expect((await captureRejection(startMove(String(s.orgId), s.nodeId, { id: String(s.ana.user._id) }, s.allow)))?.code).toBe('preflight_failed')
+    expect(await OrgMove.countDocuments({ orgId: s.orgId, kind: 'to_master', state: { $ne: 'done' } })).toBe(0)
+
+    await runs('0.1.17')
+    expect(await oldCopy()).toMatchObject({ ok: true, code: 'take_over' })
+    // A refusal of the record stays that refusal, whatever the server runs.
+    await recorded(s, 'promote', s.nodeId, 'global', 5)
+    await runs('0.1.16')
+    expect(await oldCopy()).toMatchObject({ ok: false, code: 'ended_in_promotion' })
+    // The first release CUT with the take-over: its cut confirms it (see master-version.ts).
+    expect(masterVersion.TAKE_OVER_MASTER_VERSION).toBe('0.1.17')
+  }, 60_000)
+
   it('its words are in all four languages: the take-over, and each refusal', () => {
     const dir = join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales')
     const keys = [
       'check.old_copy', 'takeOver.title', 'takeOver.replaced', 'takeOver.files', 'takeOver.integrations', 'takeOver.numbering',
-      ...['no_record', 'ended_in_promotion', 'digests_not_kept', 'tenure_open'].map(c => `oldCopy.${c}`),
+      ...['no_record', 'ended_in_promotion', 'digests_not_kept', 'tenure_open', 'version'].map(c => `oldCopy.${c}`),
     ]
     for (const lang of ['en', 'bg', 'de', 'mk']) {
       const move = JSON.parse(readFileSync(join(dir, `${lang}.json`), 'utf8')).servers.move

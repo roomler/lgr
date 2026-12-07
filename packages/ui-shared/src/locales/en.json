@@ -4755,7 +4755,8 @@
         "no_record": "This server cannot take the organization again in this release: lgrai.app moved the organization there and has no record of that time ending.",
         "ended_in_promotion": "This server cannot take the organization again in this release: its time as the organization's home ended when lgrai.app's copy was promoted, so its copy may hold what lgrai.app never received.",
         "digests_not_kept": "This server cannot take the organization again in this release: the move back from it was confirmed before lgrai.app kept what it verified, so its copy cannot be proven unchanged.",
-        "tenure_open": "This server cannot take the organization again in this release: the organization moved there again after its last move back, and lgrai.app has no record of that time ending."
+        "tenure_open": "This server cannot take the organization again in this release: the organization moved there again after its last move back, and lgrai.app has no record of that time ending.",
+        "version": "The server must be updated before it can take the organization again: its version cannot replace its old copy."
       },
       "missingTitle": "People without a local password for the server",
       "missingHint": "Until they set one on lgrai.app, they cannot sign in at the shop while the internet is down. Tick each one who may arrive without it.",
