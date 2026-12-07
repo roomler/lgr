@@ -26,8 +26,8 @@ import { billingByMovement, receiptBillingFor } from 'services/biz/receipt-bill.
 import { dispatchInvoicingFor, invoicingByMovement } from 'services/biz/dispatch-invoice.service'
 import { movementExternalSides } from 'services/biz/external-warehouses'
 import { renderStockMovementPdf } from 'services/biz/stock-movement-document.service'
-import { billStockReceiptPrint, movementStockReceiptPrint, movementStockReceiptRefusal } from 'services/biz/stock-receipt-document.service'
-import { isSupplierBill, supplierBillsOf } from 'services/biz/bill-stock-receipt.service'
+import { billStockReceiptPrint, movementStockReceiptPrint, movementStockReceiptRefusal, movementStockReceiptSubject } from 'services/biz/stock-receipt-document.service'
+import { supplierBillsOf } from 'services/biz/bill-stock-receipt.service'
 
 /** FR-22.61: the live sales invoice that holds a dispatch, as a list row and the movement page name it. */
 function saleOf(holder: { id: string; number: string; status: string; type: string; direction: string } | undefined): { id: string; number: string } | undefined {
@@ -526,14 +526,12 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
    */
   .get('/:id/stock-receipt', async ({ params: { orgId, id }, query, user, status, set }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    const movement = /^[0-9a-f]{24}$/i.test(id) ? await StockMovement.findOne({ _id: id, orgId }).lean<Record<string, any>>().exec() : null
-    if (!movement) return status(404, { message: 'Stock movement not found' })
+    const subject = await movementStockReceiptSubject(orgId, id)
+    if (!subject) return status(404, { message: 'Stock movement not found' })
+    const { movement, bill } = subject
     const grant = grantOf(user)
     const ask = { priceLevel: query.priceLevel, locale: query.locale }
 
-    const billId = movement.type === 'receipt' && movement.invoiceId ? String(movement.invoiceId) : ''
-    const found = /^[0-9a-f]{24}$/i.test(billId) ? await Invoice.findOne({ _id: billId, orgId }).lean<Record<string, any>>().exec() : null
-    const bill = found && isSupplierBill(found) ? found : null
     const refusal = movementStockReceiptRefusal(movement, bill)
     if (refusal) return status(refusal.status, { code: refusal.code, message: refusal.message })
 

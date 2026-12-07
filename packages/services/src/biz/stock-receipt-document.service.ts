@@ -1,4 +1,4 @@
-import { Org, Warehouse } from 'db/models'
+import { Invoice, Org, StockMovement, Warehouse } from 'db/models'
 import type { Grant } from 'config/access'
 import { stockReceiptLevelFor, type StockReceiptLevelAnswer, type StockReceiptPriceLevel } from 'config/stock-receipt-price'
 import { sideIsExternal } from 'config/external-warehouse'
@@ -68,6 +68,26 @@ export interface MovementStockReceiptRefusal {
 
 /** A line that brought goods in: a positive quantity (an adjustment into a warehouse may take some away). */
 const receivesGoods = (l: any) => num(l?.quantity) > 0
+
+const OBJECT_ID = /^[0-9a-f]{24}$/i
+
+/**
+ * The movement `GET /warehouse/movement/:id/stock-receipt` prints, read in its org, with the supplier bill that
+ * booked it when one did (a receipt whose `invoiceId` names a bill of the same org). `null` when the org has no
+ * such movement. The caller decides what the session is told of the bill (#493).
+ */
+export async function movementStockReceiptSubject(
+  orgId: string,
+  movementId: string,
+): Promise<{ movement: Record<string, any>; bill: Record<string, any> | null } | null> {
+  const movement = OBJECT_ID.test(movementId)
+    ? await StockMovement.findOne({ _id: movementId, orgId }).lean<Record<string, any>>().exec()
+    : null
+  if (!movement) return null
+  const billId = movement.type === 'receipt' ? idText(movement.invoiceId) : ''
+  const found = OBJECT_ID.test(billId) ? await Invoice.findOne({ _id: billId, orgId }).lean<Record<string, any>>().exec() : null
+  return { movement, bill: found && isSupplierBill(found) ? found : null }
+}
 
 /**
  * Whether `movement` prints a stock receipt, or why not. `bill` is the supplier bill that booked it, when one did.
