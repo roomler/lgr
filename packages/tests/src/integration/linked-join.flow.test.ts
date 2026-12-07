@@ -5,6 +5,8 @@ import { Identity, Invite, Org, OrgHome, ServerNode, User } from 'db/models'
 import { forgetAllHomes, homeOf } from 'db/home/home'
 import { inviteDao } from 'services/dao/invite.dao'
 import { revokeNodeForOrg } from 'services/biz/node/node.service'
+import { acceptNodeInvite } from 'services/biz/identity/member-join.service'
+import { captureRejection } from '../helpers/capture-rejection'
 import { aLinkedServer, type LinkedServer } from './linked-server'
 
 /**
@@ -134,6 +136,45 @@ describe('the cloud: a person it knows accepts a server\'s invitation', () => {
     const res = await accept(s, row.code, tab)
     expect([res.status, res.body.code]).toEqual([409, 'already_member'])
     await untouched(row._id, users)
+  })
+})
+
+describe('the cloud: the same acceptance twice, and two at once', () => {
+  it('a second acceptance by the same person answers the same, and writes nothing', async () => {
+    const s = await aLinkedServer()
+    const joe = await aPerson()
+    const row = await proposed(s, joe.email)
+    const tab = await signIn(s, joe)
+    const first = await accept(s, row.code, tab)
+    expect(first.status).toBe(202)
+    const before = await Invite.findById(row._id).lean().exec()
+    const users = await usersRows()
+
+    const again = await accept(s, row.code, tab)
+    expect([again.status, again.body]).toEqual([202, first.body])
+    expect(await Invite.findById(row._id).lean().exec()).toEqual(before)
+    expect(await usersRows()).toBe(users)
+  })
+
+  it('two at once: one update wins, and the other reads the row and answers the same', async () => {
+    const s = await aLinkedServer()
+    const joe = await aPerson()
+    const row = await proposed(s, joe.email)
+    const tab = await signIn(s, joe)
+    const [a, b] = await Promise.all([accept(s, row.code, tab), accept(s, row.code, tab)])
+    expect([a.status, b.status]).toEqual([202, 202])
+    expect(b.body).toEqual(a.body)
+    const after: any = await Invite.findById(row._id).lean().exec()
+    expect([after.useCount, String(after.join.identityId)]).toEqual([1, String(joe._id)])
+
+    // The loser, made certain: it read the invitation before the winner's update, so its own update finds nothing.
+    const org = (await Org.findById(s.orgId).exec())!
+    const loser = await acceptNodeInvite(joe, row, org)
+    expect([loser.joined, String(loser.org._id)]).toEqual(['pending', s.orgId])
+    // Another person's request that lost the same way is no join of theirs.
+    const err = await captureRejection(acceptNodeInvite(await aPerson(), row, org))
+    expect(err?.code).toBe('invite_invalid')
+    expect(await Invite.findById(row._id).lean().exec()).toEqual(after)
   })
 })
 

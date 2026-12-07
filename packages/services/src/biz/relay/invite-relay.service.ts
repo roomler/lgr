@@ -84,11 +84,15 @@ async function isMemberAlready(orgId: string, address: string): Promise<boolean>
 
 /**
  * The org's live invitation for this address under another proposal: one a server proposed, still
- * active and not expired. One address has one live invitation per org.
+ * active and not expired, or accepted with its join waiting for the server, past its expiry too. One
+ * address has one live invitation per org.
  */
 async function liveInvitationOf(orgId: string, address: string, proposalId: string, now: Date): Promise<any> {
   return Invite.findOne(
-    { orgId, targetEmail: address, origin: 'node', status: 'active', expiresAt: { $gt: now }, proposalId: { $ne: proposalId } },
+    {
+      orgId, targetEmail: address, origin: 'node', proposalId: { $ne: proposalId },
+      $or: [{ status: 'active', expiresAt: { $gt: now } }, { 'join.state': 'accepted' }],
+    },
     { _id: 1, proposalId: 1, expiresAt: 1 },
   ).lean().exec()
 }

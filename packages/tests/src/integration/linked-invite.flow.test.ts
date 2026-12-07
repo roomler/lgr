@@ -487,3 +487,22 @@ describe('old and new: what the cloud did before is what it does', () => {
     expect(res.status).toBe(404)
   })
 })
+
+describe('the cloud: an address whose join waits for the server', () => {
+  it('is already_invited, past the expiry too, and is invited again once the join no longer waits', async () => {
+    const s = await aLinkedServer()
+    const first = proposal(s, { targetEmail: 'joined@mail.test' })
+    const recorded = await propose(s, first)
+    expect(recorded.status).toBe(200)
+    // The acceptance (linked-join.flow): the use claimed and the join recorded. Its expiry passes while it waits.
+    const join = { identityId: s.stranger._id, acceptedAt: new Date(), state: 'accepted' }
+    await Invite.updateOne({ proposalId: first.proposalId }, { $set: { status: 'exhausted', useCount: 1, join, expiresAt: new Date(Date.now() - 1000) } })
+
+    const r = await propose(s, proposal(s, { targetEmail: 'joined@mail.test' }))
+    expect(r.status).toBe(409)
+    expect(r.body).toMatchObject({ code: 'already_invited', inviteId: recorded.body.inviteId, proposalId: first.proposalId })
+
+    await Invite.updateOne({ proposalId: first.proposalId }, { $set: { 'join.state': 'ended' } })
+    expect((await propose(s, proposal(s, { targetEmail: 'joined@mail.test' }))).status).toBe(200)
+  })
+})

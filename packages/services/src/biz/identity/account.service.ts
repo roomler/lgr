@@ -9,7 +9,7 @@ import { sendEmail } from '../email.service.js'
 import { allocateOperatorCode } from '../sequence.service.js'
 import { defaultOrgSettings, provisionNewOrg } from '../auth.service.js'
 import { IdentityError } from './identity.service.js'
-import { acceptNodeInvite, assertNotMember, type NodeJoinAnswer } from './member-join.service.js'
+import { acceptNodeInvite, assertNotMember, isOwnWaitingJoin, type NodeJoinAnswer } from './member-join.service.js'
 import { normalizeEmail } from './email.js'
 import { forgetIdentity, verifyPassword } from './session.service.js'
 import { isLinkedMaster } from '../node/link.js'
@@ -207,7 +207,12 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
   const identity = await Identity.findById(identityId).select('+password').exec()
   const invite = await inviteDao.findByCode(code)
   if (!identity || !invite) throw new IdentityError('invite_invalid')
-  if (!inviteDao.validate(invite).valid) throw new IdentityError('invite_invalid')
+  if (!inviteDao.validate(invite).valid) {
+    // B29: the person whose join of a server's invitation waits accepts again: the same answer, nothing written.
+    const org = isOwnWaitingJoin(invite, identity._id) ? await Org.findById(invite.orgId).exec() : null
+    if (org) return { joined: 'pending', org }
+    throw new IdentityError('invite_invalid')
+  }
   if (invite.targetEmail && normalizeEmail(invite.targetEmail) !== identity.email) throw new IdentityError('invite_for_other_email')
   if (!hasOwnCredential(identity)) throw new IdentityError('own_password_required')
 

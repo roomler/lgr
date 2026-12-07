@@ -28,6 +28,11 @@ export async function assertNotMember(identity: Pick<IIdentity, '_id' | 'email'>
   }
 }
 
+/** The person's own join of a server's invitation, waiting for the server: asked again, it is answered the same. */
+export function isOwnWaitingJoin(invite: Pick<IInvite, 'origin' | 'join'>, identityId: unknown): boolean {
+  return invite.origin === 'node' && invite.join?.state === 'accepted' && String(invite.join.identityId) === String(identityId)
+}
+
 /**
  * The org's server can take a join now, all read fresh: the org lives on a server in the active state,
  * that server is registered, serves the org, and has no clone alarm.
@@ -45,7 +50,8 @@ async function homeServerTakesJoins(orgId: unknown): Promise<boolean> {
  * can take a join (`home_unavailable`), and the person is not a member already. Then ONE conditional
  * update that only an unused, active, unexpired invitation without a join passes: it claims the use, so
  * the server's revoke answers `already_accepted` from then on, and writes the join. No membership is
- * written and no session enters the org.
+ * written and no session enters the org. A request that loses that update to the same person's answers
+ * the same.
  */
 export async function acceptNodeInvite(
   identity: Pick<IIdentity, '_id' | 'email'>,
@@ -59,6 +65,11 @@ export async function acceptNodeInvite(
     { _id: invite._id, origin: 'node', status: 'active', useCount: 0, join: { $exists: false }, expiresAt: { $gt: now } },
     { $inc: { useCount: 1 }, $set: { status: 'exhausted', join: { identityId: identity._id, acceptedAt: now, state: 'accepted' } } },
   ).lean().exec()
-  if (!claimed) throw new IdentityError('invite_invalid')
+  if (!claimed) {
+    // Two at once: the other request's update won. When that was this person's, the answer is the same.
+    const row = await Invite.findById(invite._id, { origin: 1, join: 1 }).lean().exec()
+    if (row && isOwnWaitingJoin(row, identity._id)) return { joined: 'pending', org }
+    throw new IdentityError('invite_invalid')
+  }
   return { joined: 'pending', org }
 }
