@@ -270,6 +270,8 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   ['POST accounting/import/journal', any('books-import.run')],
   ['POST accounting/import/finish', any('books-import.run')],
   ['POST payroll/run/:id/approve', any('payroll-runs.approve')],
+  // Owner, 2026-12-07: a booked movement's reversal, never through `warehouse/movement`'s `movements.create`.
+  ['POST warehouse/movement/:id/revert', any('movements.revert')],
   // FR-25 §3.12: reading a value out of the sealed record, audit-logged by the route.
   ['POST payroll/employee/:id/reveal', any('payroll-people.reveal')],
   ['POST payroll/run/:id/reveal', any('payroll-people.reveal')],

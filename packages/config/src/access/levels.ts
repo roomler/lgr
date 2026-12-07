@@ -32,7 +32,8 @@ const EXTRAS: Partial<Record<FeatureId, readonly string[]>> = {
   bills: ['totals'],
   // FR-27.11: "Prices it may see": the cost figures and one tick per price level.
   products: ['export', 'costs', 'price:selling', 'price:wholesale', 'price:0', 'price:1', 'price:2', 'price:3', 'price:4', 'price:5', 'price:6', 'price:7', 'price:8', 'price:9', 'price:10', 'price:other'],
-  movements: ['create:transfer'],
+  // `revert`: a tick of its own, in no level: the Administrator has it, and a role only when somebody ticks it there.
+  movements: ['create:transfer', 'revert'],
   'cash-sales': ['storno', 'settle'],
   till: ['manage-sessions'],
   devices: ['z-report', 'sync-time', 'name-payments'],

@@ -234,6 +234,10 @@ export interface IStockMovement extends TenantEntity {
   /** The mirror that took its stock back when its document was removed. It stays `completed`. */
   reversedBy?: string
   reversedAt?: Date
+  /** The movement this one reverts (`movement-revert.service`). */
+  reversalOf?: string
+  /** FR-21.4: a record of goods another movement moved, kept for the history only (see the model). */
+  recordOnly?: boolean
   movementNumber: string
   type: string
   status: string

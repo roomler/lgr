@@ -66,6 +66,12 @@ export interface StockMovementDetail extends StockMovement {
   needsCustomer?: boolean
   notInvoiceable?: MovementRefusalRef
   sale?: MovementDocumentRef
+  /** A revert's two ends (`revertEndsOf`): the reversal that took this one back, or the movement this one takes back. */
+  reversedBy?: string
+  reversedByNumber?: string
+  reversalOf?: string
+  reversalOfNumber?: string
+  recordOnly?: boolean
 }
 
 /** A line as the form sends it. */
@@ -165,6 +171,37 @@ export async function updateMovement(id: string, body: MovementUpdateBody): Prom
 export async function confirmMovement(id: string, body: { createCount?: boolean }): Promise<{ stockMovement: StockMovement }> {
   const { data } = await httpClient.post(orgPath(`${BASE}/${id}/confirm`), body)
   return data
+}
+
+/**
+ * Owner, 2026-12-07: a booked movement reverted by its mirror image, booked at its own costs (`movement-revert.service`).
+ * The API names what it refuses (`warehouse.refusals.revert_*`).
+ */
+export interface MovementReverted {
+  stockMovement: StockMovement
+  reverted: { id: string; movementNumber: string }
+  cancelledCountId?: string
+}
+
+export async function revertMovement(id: string): Promise<MovementReverted> {
+  const { data } = await httpClient.post(orgPath(`${BASE}/${id}/revert`), {})
+  return data
+}
+
+/** The two ends of a revert, as the page links them, and whether the movement may be reverted at all. */
+export interface RevertEnds {
+  reversedBy?: MovementDocumentRef
+  reversalOf?: MovementDocumentRef
+  /** A reversal, one already reverted, or a record of goods another movement moved. */
+  blocked: boolean
+}
+
+export function revertEndsOf(m: Pick<StockMovementDetail, 'reversedBy' | 'reversedByNumber' | 'reversalOf' | 'reversalOfNumber' | 'recordOnly'>): RevertEnds {
+  return {
+    ...(m.reversedBy ? { reversedBy: { id: m.reversedBy, number: m.reversedByNumber || '' } } : {}),
+    ...(m.reversalOf ? { reversalOf: { id: m.reversalOf, number: m.reversalOfNumber || '' } } : {}),
+    blocked: !!(m.reversedBy || m.reversalOf || m.recordOnly),
+  }
 }
 
 /** Deletes a draft; the API names what holds one it refuses. */
