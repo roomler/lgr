@@ -8,6 +8,11 @@ import { inviteDao } from 'services/dao/invite.dao'
 import { revokeNodeForOrg } from 'services/biz/node/node.service'
 import { acceptNodeInvite } from 'services/biz/identity/member-join.service'
 import { register } from 'services/biz/auth.service'
+import { getOrCreateUser, inviteOrgSlug, signInWithOAuth, type OAuthUserInfo } from 'services/biz/oauth.service'
+import { identityClaims } from 'services/biz/identity/session.service'
+import { Elysia } from 'elysia'
+import jwt from '@elysiajs/jwt'
+import { config } from 'config'
 import { captureRejection } from '../helpers/capture-rejection'
 import { logger } from 'services/logger'
 import { aLinkedServer, type LinkedServer } from './linked-server'
@@ -410,5 +415,53 @@ describe('the cloud: the activation link that names a person', () => {
     expect(await isActive(String(user.identityId))).toBe(true)
     const twice = await activate(s, body)
     expect([twice.status, twice.body.message]).toEqual([400, INVALID])
+  })
+})
+
+describe('the cloud: a person who signs in with a provider', () => {
+  const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
+  /** What a provider says of `email`, verified, as Google says it. */
+  const google = (email: string): OAuthUserInfo => ({ provider: 'google', providerId: `g-${email}`, email, name: 'Pia Provider', emailVerified: true })
+  /** A person who signs in with a provider only: no password at all. */
+  const aProviderPerson = (email: string) => Identity.create({
+    email, firstName: 'Pia', lastName: 'Provider', oauthProviders: [{ provider: 'google', providerId: `g-${email}`, verified: true, linkedAt: new Date() }],
+  }) as Promise<any>
+
+  it('signs in with no password and no org yet, and accepts: the provider is a credential of their own', async () => {
+    const s = await aLinkedServer()
+    const email = newAddress()
+    const pia = await aProviderPerson(email)
+    const row = await proposed(s, email)
+    const users = await usersRows()
+
+    // The org-less provider sign-in: a person with nothing to land in chooses, in no org.
+    const result: any = await signInWithOAuth(google(email))
+    expect([result.kind, result.memberships]).toEqual(['choose', []])
+    const tab: string = await (signer as any).decorator.jwt.sign({ ...identityClaims(result.identity), exp: Math.floor(Date.now() / 1000) + 3600 })
+
+    const res = await accept(s, row.code, tab)
+    expect([res.status, res.body.joined]).toEqual([202, 'pending'])
+    const after: any = await Invite.findById(row._id).lean().exec()
+    expect([String(after.join?.identityId), after.join?.state]).toEqual([String(pia._id), 'accepted'])
+    expect(await usersRows()).toBe(users)
+  })
+
+  it('sign-up with a provider through a server\'s invitation answers what it answered, for a new person and a known one, and writes nothing', async () => {
+    const s = await aLinkedServer()
+    const org: any = await Org.findById(s.orgId).lean().exec()
+    for (const known of [false, true]) {
+      const email = newAddress()
+      if (known) await aProviderPerson(email)
+      const row = await proposed(s, email)
+      const users = await usersRows()
+      const people = await Identity.countDocuments()
+
+      // The org-less callback with an invitation goes to the invitation's org.
+      expect(await inviteOrgSlug(row.code)).toBe(org.slug)
+      const err = await captureRejection(getOrCreateUser(google(email), org.slug, row.code))
+      expect(err?.message).toBe('This organization is managed on its own server. Join it there.')
+      await untouched(row._id, users)
+      expect(await Identity.countDocuments()).toBe(people)
+    }
   })
 })
