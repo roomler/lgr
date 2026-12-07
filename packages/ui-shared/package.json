@@ -189,8 +189,6 @@
     "./session/switch-guards": "./src/session/switch-guards.ts",
     "./session/useOrgSession": "./src/session/useOrgSession.ts",
     "./composables/useOAuthProviders": "./src/composables/useOAuthProviders.ts",
-    "./components/GRColumnPickerDialog": "./src/components/GRColumnPickerDialog.vue",
-    "./components/GRColumnPickerDialog.vue": "./src/components/GRColumnPickerDialog.vue",
     "./components/DocImportDialog": "./src/components/DocImportDialog.vue",
     "./components/DocImportDialog.vue": "./src/components/DocImportDialog.vue",
     "./composables/useDocImport": "./src/composables/useDocImport.ts",

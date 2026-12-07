@@ -35,7 +35,7 @@ const SINGLE_LINE_COLUMNS: { key: string; headerKey: HeaderKey; width: number; t
   { key: 'quantity',    headerKey: 'quantity',    width: 11, type: 'quantity', value: (l) => numOrBlank(l.quantity) },
     // The canonical code (`pcs`) is stored; the sheet shows the locale's abbreviation („БР.“).
   { key: 'unit',        headerKey: 'unit',        width: 10,                    value: (l, _i, locale) => unitLabel(l.unit, locale) },
-  { key: 'unitPrice',   headerKey: 'unitPrice',   width: 13, type: 'money',    value: (l) => numOrBlank(l.unitPrice) },
+  { key: 'unitPrice',   headerKey: 'unitPrice',   width: 13, type: 'price',    value: (l) => numOrBlank(l.unitPrice) },
   { key: 'discount',    headerKey: 'discount',    width: 11, type: 'percent',  value: (l) => numOrBlank(l.discount) },
   { key: 'taxRate',     headerKey: 'taxRate',     width: 10, type: 'percent',  value: (l) => numOrBlank(l.taxRate) },
   { key: 'lineTotal',   headerKey: 'lineTotal',   width: 15, type: 'money',    value: (l) => numOrBlank(l.lineTotal) },

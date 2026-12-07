@@ -303,7 +303,7 @@ defineExpose({ toggle, setOpen, isOpen, expandAll, collapseAll, reveal, highligh
     background: rgba(var(--v-theme-warning), 0.4);
   }
 }
-/* A number typed into the tree is read whole: 99,999 in a quantity, 9,999.99 in a price (a column cannot be widened for
+/* A number typed into the tree is read whole: 99,999 in a quantity, 9,999.9900 in a price (a column cannot be widened for
    it, the table has 9 px to spare at 1341 px with the right panel open). Three things took its room, all gone:
    - the spin buttons, which a number input keeps 15 px for even while they are not drawn (100 read 10);
    - the field's own padding, 8 px a side: the cell has its own, and an underlined field shows no edge to pad;

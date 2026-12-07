@@ -181,11 +181,11 @@
                           @release="releaseLinePrice(lineOf(node), $event)"
                         />
                         <!-- A price typed here is the invoice's (#695), so it is the role's to give (FR-27
-                             `sales-docs.manual-price`); without it the line takes a price picked with Select price. -->
-                        <v-text-field
-                          v-model.number="lineOf(node).expectedUnitPrice"
-                          type="number"
-                          step="0.0001"
+                             `sales-docs.manual-price`); without it the line takes a price picked with Select price.
+                             Four decimals, as every price is shown (`12.5000`). -->
+                        <DecimalField
+                          v-model="lineOf(node).expectedUnitPrice"
+                          :decimals="PRICE_DECIMALS"
                           min="0"
                           class="order-tree__num"
                           density="compact"
@@ -371,6 +371,8 @@ import ProductPickerDialog from 'ui-shared/components/ProductPickerDialog'
 import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 import PriceSelectButton from 'ui-shared/components/PriceSelectButton'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { PRICE_DECIMALS } from 'ui-shared/composables/price-precision'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import EntityLink from 'ui-shared/components/EntityLink'
 import CollapsiblePanel from 'ui-shared/components/CollapsiblePanel.vue'

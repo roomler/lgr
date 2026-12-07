@@ -1474,7 +1474,9 @@
     "addLine": "Add Line",
     "linePicker": {
       "title": "Columns",
-      "hint": "Choose which columns to show on line items.",
+      "hint": "Choose which columns the lines show, and their order: drag a column, or move it with its arrows.",
+      "productHint": "The columns marked with a box write to the article itself. They are in the grid while “With product update” is on.",
+      "productColumn": "Updates the article",
       "selected": "selected",
       "reset": "Reset to defaults",
       "button": "Columns ({n})"

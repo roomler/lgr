@@ -47,13 +47,12 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     invoiceData, ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText, importDialogOpen,
     columnPickerOpen, selectedCols, availableLineColumns, activeLineColumns, lineColumnEntries, toggleCol, moveCol,
     reorderCol, selectAllCols, selectNoCols, resetColDefaults, isColActive, uomOptions, withProductUpdate,
-    onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered, grColumnPickerOpen, grCategories,
-    grSelectedCols, grActiveColumns, grToggleCol, grSelectAllCols, grSelectNoCols, grResetColDefaults, grColumnsVisible,
+    onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered, grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, form, selectedContact, paymentMethods, notesModel, markSaved, rules, orgUrl,
     printNote, companionNote, companionNumbers, isDirtyNow,
   } = state
   const totals = useFormTotals(state)
-  const { subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency } = totals
+  const { subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtPrice } = totals
   const lines = useFormLines(state)
   const {
     uniformTaxRate, onDocTaxRateChange, onDocWarehouseChange, showPlaceOfDeal, isPinnedDefaultWarehouse,
@@ -351,15 +350,14 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // columns
     selectedCols, availableLineColumns, activeLineColumns, lineColumnEntries, toggleCol, moveCol, reorderCol,
     selectAllCols, selectNoCols, resetColDefaults, isColActive,
-    // GR product-update (purchase bills)
-    withProductUpdate, onWithProductUpdateChange, productUpdateOffered, foreignBillCurrency, grColumnPickerOpen,
-    grColumnsVisible, grSelectedCols, grActiveColumns, grToggleCol, grSelectAllCols, grSelectNoCols, grResetColDefaults,
-    grCategories, setGRField, setGRTierPrice, uomOptions, paymentMethods, vatRates, defaultVatRate,
+    // GR product-update (purchase bills): its columns are among the line columns above
+    withProductUpdate, onWithProductUpdateChange, productUpdateOffered, foreignBillCurrency,
+    grColumnsVisible, grCategories, setGRField, setGRTierPrice, uomOptions, paymentMethods, vatRates, defaultVatRate,
     // totals / format
     subtotal, discountTotal, taxBase, taxTotal, documentTotal, computeLineTotal, computeLineSubtotal, uniformTaxRate,
     // doc-level single-value controls
     docTaxRate, docWarehouseId, onDocTaxRateChange, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
-    fmtCurrency, baseCurrency, localeCode,
+    fmtCurrency, fmtPrice, baseCurrency, localeCode,
     // actions / line ops
     formActions, smartButtons, addLine, removeLine, onAddLedgerLines, onProductSelected, onProductCleared,
     openProductPicker, onProductPicked, onProductsPicked, resolvePriceForLine, onLinePriceChange, onLinePriceManualChange,

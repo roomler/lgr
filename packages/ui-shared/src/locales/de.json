@@ -2045,7 +2045,9 @@
     "addLine": "Position hinzufügen",
     "linePicker": {
       "title": "Spalten",
-      "hint": "Wählen Sie die anzuzeigenden Spalten der Positionen.",
+      "hint": "Wählen Sie die Spalten der Positionen und ihre Reihenfolge: ziehen Sie eine Spalte oder verschieben Sie sie mit ihren Pfeilen.",
+      "productHint": "Die mit einer Kiste markierten Spalten schreiben in den Artikel selbst. Sie stehen in der Tabelle, solange „Mit Produktaktualisierung“ eingeschaltet ist.",
+      "productColumn": "Aktualisiert den Artikel",
       "selected": "ausgewählt",
       "reset": "Standard wiederherstellen",
       "button": "Spalten ({n})"

@@ -7,6 +7,7 @@ import { productCredit } from '../product-credit.js'
 import { logoImgTag, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_PX, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
+import { PRICE_DECIMALS, formatFixed } from 'config/price-precision'
 
 /**
  * Line-item columns, keyed to the shared export catalog (ui-shared useExportColumns
@@ -31,7 +32,7 @@ const LINE_COLS: LineCol[] = [
   // `unit` holds the canonical code (`pcs`); the form prints the locale's abbreviation („БР.").
   { key: 'unit', align: 'center', cell: (l, _i, locale) => unitLabel(l.unit, locale) },
   { key: 'quantity', align: 'right', cell: (l) => trimQty(l.quantity) },
-  { key: 'unitPrice', align: 'right', cell: (l) => money(l.unitPrice) },
+  { key: 'unitPrice', align: 'right', cell: (l) => price(l.unitPrice) },
   { key: 'discount', align: 'right', cell: (l) => (Number(l.discount) ? money(l.discount) : '') },
   { key: 'taxRate', align: 'right', cell: (l) => (l.taxRate == null ? '' : `${l.taxRate}%`) },
   // „Стойност" is the line's NET value: quantity × the (net) unit price, less the discount, the figures the
@@ -56,6 +57,11 @@ const DEFAULT_COLS: LineColKey[] = ['lineNo', 'description', 'unit', 'quantity',
 
 function money(v: unknown): string {
   return Number(v ?? 0).toFixed(2)
+}
+
+/** A unit price: four decimals („12.5000"), as every screen shows one (owner, 2026-12-07). An amount keeps two (`money`). */
+function price(v: unknown): string {
+  return formatFixed(Number(v ?? 0), PRICE_DECIMALS)
 }
 
 /** Quantities print without trailing zeros ("16", "2.5") as on the legacy form. */

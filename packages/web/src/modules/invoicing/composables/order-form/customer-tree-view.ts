@@ -8,15 +8,16 @@ import { resStatusColor, type Translate } from './shared'
  */
 
 /**
- * The widths of the two figures the user types: a quantity of five digits and a price to 9,999.99 are read whole at 1366 px
- * (the right panel open or folded) and at 1920 px, which `customer-order-tree.spec.ts` measures on the fields. They rest on
- * the number-field rules of `OrderTree.vue` (no spin buttons, no padding in the field): with those a digit takes 9 px.
- * The price column also holds the line's „Select price" before the field: the button's 20 px and the 4 px between them
- * are added to the 84 px the column had, so the field is as wide as it was. The article's column pays for it, and still
- * has more than its minimum at 1366 px with the right panel open.
+ * The widths of the two figures the user types: a quantity of five digits and a price to 9,999.9900 are read whole at
+ * 1366 px (the right panel open or folded) and at 1920 px, which `customer-order-tree.spec.ts` measures on the fields.
+ * They rest on the number-field rules of `OrderTree.vue` (no spin buttons, no padding in the field): with those a digit
+ * takes 9 px. The price column also holds the line's „Select price" before the field: the button's 20 px and the 4 px
+ * between them are added to the 84 px the column had, and 8 px since a price shows four decimals (2026-12-07: two more
+ * digits, which the field's room had all but one pixel of). The article's column pays for both, and still has more than
+ * its minimum at 1366 px with the right panel open.
  */
 const QTY_COL = '68px'
-const PRICE_COL = '108px'
+const PRICE_COL = '116px'
 
 /**
  * The columns are the supplier order's, with what a customer order says in them: Free is what is still SHORT, and Delivered

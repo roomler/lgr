@@ -50,7 +50,8 @@ describe('the price part of a hit', () => {
   const product = { sellingPrice: 0.12, purchasePrice: 0.0472, currency: 'EUR' }
 
   it('is the price the line starts from: the selling price on a sale, the purchase price on a bill', () => {
-    expect(hitPriceText(product, 'sellingPrice', 'EUR', 'en-US')).toBe('€0.12')
+    // Four decimals, as the line's price field shows the price it starts from (owner, 2026-12-07).
+    expect(hitPriceText(product, 'sellingPrice', 'EUR', 'en-US')).toBe('€0.1200')
     expect(hitPriceText(product, 'purchasePrice', 'EUR', 'en-US')).toBe('€0.0472')
   })
 
@@ -65,12 +66,12 @@ describe('the price part of a hit', () => {
   })
 
   it('keeps a price of zero: free is a price', () => {
-    expect(hitPriceText({ sellingPrice: 0 }, 'sellingPrice', 'EUR', 'en-US')).toBe('€0.00')
+    expect(hitPriceText({ sellingPrice: 0 }, 'sellingPrice', 'EUR', 'en-US')).toBe('€0.0000')
   })
 
   it('uses the article\'s own currency, else the organization\'s', () => {
-    expect(hitPriceText({ sellingPrice: 5, currency: 'USD' }, 'sellingPrice', 'EUR', 'en-US')).toBe('$5.00')
-    expect(hitPriceText({ sellingPrice: 5 }, 'sellingPrice', 'EUR', 'en-US')).toBe('€5.00')
+    expect(hitPriceText({ sellingPrice: 5, currency: 'USD' }, 'sellingPrice', 'EUR', 'en-US')).toBe('$5.0000')
+    expect(hitPriceText({ sellingPrice: 5 }, 'sellingPrice', 'EUR', 'en-US')).toBe('€5.0000')
   })
 })
 

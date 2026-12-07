@@ -1,5 +1,5 @@
 import { httpClient } from './useHttpClient'
-import { formatUnitPrice } from './product-price-columns'
+import { formatPrice } from '../format/format'
 
 /**
  * FR-28.24 — ONE result row for the two inline product searches (`ProductSearch`, the movement and price-list
@@ -59,7 +59,8 @@ export function hitPriceText(
   if (!priceField) return ''
   const value = product[priceField]
   if (value === undefined || value === null || value === '') return ''
-  return formatUnitPrice(Number(value) || 0, product.currency || currency, locale)
+  // Four decimals, as the line's price field shows the price it starts with (FR-31 D-5).
+  return formatPrice(Number(value) || 0, product.currency || currency, { lang: locale })
 }
 
 /** `SKU · unit · stock · price`, with whatever is not known left out. */

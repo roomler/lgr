@@ -235,7 +235,7 @@
               <tr v-for="(line, i) in form.lines.filter((l: any) => l.productId || l.description)" :key="i">
                 <td>{{ line.description }}</td>
                 <td class="text-end text-no-wrap">{{ line.quantity }} {{ line.unit }}</td>
-                <td class="text-end">{{ doc.fmtCurrency(line.unitPrice) }}</td>
+                <td class="text-end">{{ doc.fmtPrice(line.unitPrice) }}</td>
                 <td class="text-end">{{ line.taxRate }}%</td>
                 <td class="text-end">{{ doc.fmtCurrency(line.lineTotal) }}</td>
               </tr>

@@ -49,16 +49,21 @@ const NUMBER_LOCALE: Record<string, string> = { en: 'en-US', bg: 'bg-BG', de: 'd
  * Grouped, two-decimal amount in the reader's locale ("1 234,56" / "1,234.56"). Falls back to
  * a plain fixed-point string if the runtime lacks the locale data.
  */
-function money(n: number | undefined | null, locale?: string): string {
+function money(n: number | undefined | null, locale?: string, decimals = 2): string {
   if (n === null || n === undefined) return ''
   const value = Number(n)
   if (Number.isNaN(value)) return ''
   const tag = NUMBER_LOCALE[(locale || 'en').toLowerCase().split('-')[0]] || 'en-US'
   try {
-    return new Intl.NumberFormat(tag, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
+    return new Intl.NumberFormat(tag, { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value)
   } catch {
-    return value.toFixed(2)
+    return value.toFixed(decimals)
   }
+}
+
+/** A unit price: as an amount, to four decimals („12.5000"), as every screen shows one (owner, 2026-12-07). */
+function price(n: number | undefined | null, locale?: string): string {
+  return money(n, locale, 4)
 }
 
 /** Quantities print without trailing zeros ("16", "2.5"), as on the invoice form. */
@@ -93,7 +98,7 @@ const COLUMN_DEFS: Record<string, PdfColumnDef> = {
   description:  { key: 'description',  headerKey: 'description',  weight: 30, modes: ['detailed'], cell: (_r, l) => esc(l?.description) },
   quantity:     { key: 'quantity',     headerKey: 'quantity',     weight: 8,  nowrap: true, align: 'right', modes: ['detailed'], cell: (_r, l) => qty(l?.quantity) },
   unit:         { key: 'unit',         headerKey: 'unit',         weight: 6,  nowrap: true, modes: ['detailed'], cell: (_r, l) => esc(l?.unit) },
-  unitPrice:    { key: 'unitPrice',    headerKey: 'unitPrice',    weight: 10, nowrap: true, align: 'right', modes: ['detailed'], cell: (_r, l, _i, locale) => money(l?.unitPrice, locale) },
+  unitPrice:    { key: 'unitPrice',    headerKey: 'unitPrice',    weight: 10, nowrap: true, align: 'right', modes: ['detailed'], cell: (_r, l, _i, locale) => price(l?.unitPrice, locale) },
   discount:     { key: 'discount',     headerKey: 'discount',     weight: 9,  nowrap: true, align: 'right', modes: ['detailed'], cell: (_r, l, _i, locale) => (l?.discount ? money(l.discount, locale) : '') },
   taxRate:      { key: 'taxRate',      headerKey: 'taxRate',      weight: 9,  nowrap: true, align: 'right', modes: ['detailed'], cell: (_r, l) => (l?.taxRate == null ? '' : `${l.taxRate}%`) },
   lineTotal:    { key: 'lineTotal',    headerKey: 'lineTotal',    weight: 11, nowrap: true, align: 'right', modes: ['detailed'], cell: (_r, l, _i, locale) => money(l?.lineTotal, locale) },

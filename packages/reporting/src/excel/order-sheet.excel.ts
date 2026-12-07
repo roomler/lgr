@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs'
-import { createWorkbook, finalizeWorkbook } from './base.excel.js'
+import { NUM_FMT, createWorkbook, finalizeWorkbook } from './base.excel.js'
 import { orderSheetI18n, type OrderSheetCtx } from '../order-sheet.i18n.js'
 
 /**
@@ -83,6 +83,11 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
     ])
     styleHeader(header)
     header.commit()
+    /** The expected price is a unit price: four decimals, the figure itself unchanged (`NUM_FMT.price`). */
+    const priced = (row: ExcelJS.Row): ExcelJS.Row => {
+      row.getCell(6).numFmt = NUM_FMT.price
+      return row
+    }
 
     lines.forEach((line, i) => {
       const p = line.productId ? ctx.productInfo[String(line.productId)] : undefined
@@ -96,7 +101,7 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
       ]
       const allocations: any[] = line.allocations || []
       if (!allocations.length) {
-        ws.addRow([...base, '', '', '', '', '', '']).commit()
+        priced(ws.addRow([...base, '', '', '', '', '', ''])).commit()
         return
       }
       let firstOfLine = true
@@ -106,10 +111,10 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
         const reservedSum = reservations.reduce((s: number, r: any) => s + (Number(r.quantity) || 0), 0)
         const free = Math.max(0, (Number(alloc.quantity) || 0) - reservedSum)
         if (!reservations.length) {
-          const r = ws.addRow([
+          const r = priced(ws.addRow([
             ...(firstOfLine ? base : ['', '', '', '', '', '']),
             whName, Number(alloc.quantity) || 0, Number(alloc.receivedQuantity) || 0, '', '', free,
-          ])
+          ]))
           if (firstOfLine) r.font = { bold: false }
           r.commit()
           firstOfLine = false
@@ -118,7 +123,7 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
         let firstOfAlloc = true
         for (const res of reservations) {
           const clientName = ctx.contactNames[String(res.contactId)] || ''
-          ws.addRow([
+          priced(ws.addRow([
             ...(firstOfLine ? base : ['', '', '', '', '', '']),
             firstOfAlloc ? whName : '',
             firstOfAlloc ? Number(alloc.quantity) || 0 : '',
@@ -126,7 +131,7 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
             clientName,
             Number(res.quantity) || 0,
             firstOfAlloc ? free : '',
-          ]).commit()
+          ])).commit()
           firstOfLine = false
           firstOfAlloc = false
         }

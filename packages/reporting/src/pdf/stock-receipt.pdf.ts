@@ -80,12 +80,11 @@ function fmtQty(q: unknown): string {
 }
 
 /**
- * A unit price to four decimals, never fewer than two: a fastener's 0.0472 is not 0.05, and the
- * receipt carries the price the goods were booked at (the product list's `formatUnitPrice` rule).
+ * A unit price to four decimals, always („12.5000"): a fastener's 0.0472 is not 0.05, and every
+ * screen shows a price so (owner, 2026-12-07). The value beside it is an amount: two (`fmtMoney`).
  */
 function fmtPrice(v: unknown): string {
-  const s = (Number(v) || 0).toFixed(4)
-  return s.replace(/(\.\d\d)(\d*?)0+$/, '$1$2')
+  return (Number(v) || 0).toFixed(4)
 }
 
 function fmtMoney(v: unknown): string {

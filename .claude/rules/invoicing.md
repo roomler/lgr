@@ -429,6 +429,16 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
   or `numberFormat(` outside `ui-shared/src/format/`: `unit/one-formatter.test.ts` fails, with an empty allow-list.
   Dates are `dd.MM.yyyy` (bg, de, mk) and `dd/MM/yyyy` (en); a list shows `formatDate(x)`, never `x.split('T')[0]`.
 
+- **A price shows four decimals, always; an amount two** (owner, 2026-12-07: "All prices should always be displayed at 4
+  decimals on every screen"). A price is a per-unit figure: a line's unit price, an article's buying or selling price,
+  a tier's, an order line's expected price, a price offered in a picker or the explain dialog. `formatPrice` and every
+  price field (`DecimalField :decimals="PRICE_DECIMALS"`, no `minDecimals`) show `12.5000`; the document PDFs print it
+  so (`invoice.pdf.ts`, `stock-receipt.pdf.ts`, the list and cash-register exports) and an Excel price cell carries
+  `NUM_FMT.price` (`#,##0.0000`) with the figure unchanged. Line totals, VAT, totals, payments and balances keep two.
+  Display only: what is stored, the rounding and the totals' arithmetic are untouched, and so is what goes to a fiscal
+  device (`fiscalUnitPrice`, the drivers). Not yet on the catalog's own screens (the products list, the product picker,
+  an article's suppliers: `formatUnitPrice`, two to four) nor on a stock movement's unit cost.
+
 - **The app asks, never the browser** (FR-31.17): `await askConfirm({ text, confirm: t('common.delete'), danger: true })`
   (`ui-shared/composables/confirm.ts`). ⚠ `unit/fields-and-dialogs.test.ts` fails on `confirm(`, `alert(` or
   `prompt(` of the browser, and on a new raw `type="number"` input: a figure is a `DecimalField`, which takes a comma.

@@ -303,3 +303,28 @@ describe('„Стойност" prints the line\'s net value (#598)', () => {
     expect(linesTable(build())).toContain('<td class="a-right fit">120.00</td>')
   })
 })
+
+// Owner, 2026-12-07: "All prices should always be displayed at 4 decimals on every screen."
+describe('a unit price prints four decimals; the amounts keep two', () => {
+  it('the price column holds 12.5000 and 0.0472, the line values and the totals two decimals', () => {
+    const html = build({
+      lines: [
+        { description: 'Болт', quantity: 2, unit: 'pcs', unitPrice: 12.5, taxRate: 20, taxAmount: 5, lineTotal: 30 },
+        { description: 'Шайба', quantity: 100, unit: 'pcs', unitPrice: 0.0472, taxRate: 20, taxAmount: 0.944, lineTotal: 5.664 },
+      ],
+      subtotal: 29.72, taxTotal: 5.94, total: 35.66,
+    })
+    const at = html.indexOf('<table class="lines">')
+    const table = html.slice(at, html.indexOf('</table>', at))
+    expect(table).toContain('<td class="a-right fit">12.5000</td>')
+    expect(table).toContain('<td class="a-right fit">0.0472</td>')
+    expect(table).not.toContain('>12.50<')
+    // „Стойност", the line's net value: an amount.
+    expect(table).toContain('<td class="a-right fit">25.00</td>')
+    expect(table).toContain('<td class="a-right fit">4.72</td>')
+    const box = html.slice(html.indexOf('totals-box'), html.indexOf('</table>', html.indexOf('totals-box')))
+    expect(box).toContain('29.72')
+    expect(box).toContain('35.66')
+    expect(box).not.toContain('35.6600')
+  })
+})

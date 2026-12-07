@@ -1,4 +1,5 @@
 import { shallowRef } from 'vue'
+import { PRICE_DECIMALS } from 'config/price-precision'
 import { withDecimalPoint } from '../composables/number-display'
 
 /**
@@ -13,7 +14,9 @@ import { withDecimalPoint } from '../composables/number-display'
  * - D-4, money: each language's own convention: the amount and then the currency in bg, de and mk, the currency first
  *   in en. The decimal separator is a point in every language (owner, 2026-11-12, `number-display.ts`), and a language
  *   that groups thousands with a point groups them with a no-break space.
- * - D-5, a unit price: two decimals, more only when the stored price has more, up to five (`formatPrice`).
+ * - D-5, a unit price: always four decimals, `12.5000` (`formatPrice`, `PRICE_DECIMALS`; owner, 2026-12-07). It was two,
+ *   more only when the stored price had more, up to five: a column of prices read 12.50 over 0.0472. An AMOUNT (a line's
+ *   value, VAT, a total, a payment) keeps two (`formatMoney`).
  *
  * The language is the app's (`setFormatLanguage`, which `plugins/i18n#declareLanguage` calls on every change); each
  * function takes another one in `opts.lang`. `unit/one-formatter.test.ts` holds the table per language.
@@ -94,20 +97,12 @@ export function formatMoney(value: unknown, currency?: string | null, opts: Numb
   }
 }
 
-/** How many decimals a stored price shows (D-5): two, more only when it has more, up to five. */
-export function priceDecimals(value: unknown): number {
-  const n = finite(value)
-  if (n === null) return 2
-  for (let d = 2; d < 5; d++) {
-    if (Math.abs(Math.round(n * 10 ** d) - n * 10 ** d) < 1e-6) return d
-  }
-  return 5
-}
-
-/** A unit price (D-5): with the currency when one is given, else the figure alone. */
+/**
+ * A unit price (D-5): four decimals, always (`12.5000`, `0.0472`), with the currency when one is given, else the figure
+ * alone. A price stored with more is shown rounded (an import's 0.047231 reads 0.0472), as a `DecimalField` shows it.
+ */
 export function formatPrice(value: unknown, currency?: string | null, opts: Omit<NumberOpts, 'decimals' | 'minDecimals' | 'maxDecimals'> = {}): string {
-  const decimals = priceDecimals(value)
-  return currency ? formatMoney(value, currency, { ...opts, decimals }) : formatNumber(value, { ...opts, decimals })
+  return currency ? formatMoney(value, currency, { ...opts, decimals: PRICE_DECIMALS }) : formatNumber(value, { ...opts, decimals: PRICE_DECIMALS })
 }
 
 /** A quantity: as many decimals as it has, up to three. */

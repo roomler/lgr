@@ -107,7 +107,7 @@
                   />
                   <span v-else>{{ row.take }}</span>
                 </td>
-                <td class="text-end">{{ fmt(row.unitPrice) }}</td>
+                <td class="text-end">{{ fmtPrice(row.unitPrice) }}</td>
                 <td class="text-end">{{ row.taxRate }}%</td>
                 <td class="text-end text-no-wrap">{{ fmt(lineTotal(row)) }}</td>
               </tr>
@@ -149,7 +149,7 @@
 </template>
 
 <script setup lang="ts">
-import { intlLocale } from 'ui-shared/format'
+import { formatPrice, intlLocale } from 'ui-shared/format'
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getCashSaleInvoicing, invoiceCashSale, type CashSaleInvoiceBody, type CashSaleInvoicing, type InvoiceDocument } from '../api/documents'
@@ -199,6 +199,10 @@ function today(): string {
 }
 
 const localeCode = computed(() => intlLocale(appStore.locale))
+/** A unit price: four decimals, where an amount (`fmt`) has two (FR-31 D-5). */
+function fmtPrice(v: number) {
+  return formatPrice(v, state.value?.cashSale.currency || 'EUR', { lang: localeCode.value })
+}
 function fmt(v: number) {
   return formatCurrency(v, state.value?.cashSale.currency || 'EUR', localeCode.value)
 }

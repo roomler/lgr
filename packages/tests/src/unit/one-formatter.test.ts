@@ -2,7 +2,7 @@ import { describe, it, expect } from 'bun:test'
 import { readdirSync, readFileSync, statSync } from 'fs'
 import { join, relative, resolve } from 'path'
 import {
-  dayInZone, formatDate, formatDateTime, formatMoney, formatNumber, formatPrice, formatQuantity, intlLocale, priceDecimals, setFormatLanguage,
+  dayInZone, formatDate, formatDateTime, formatMoney, formatNumber, formatPrice, formatQuantity, intlLocale, setFormatLanguage,
 } from 'ui-shared/format'
 
 /**
@@ -60,14 +60,19 @@ describe('the formatter, per language (D-3 to D-5)', () => {
     expect(plain(formatMoney(1, 'XQZ1', { lang: 'en' }))).toBe('1.00 XQZ1')
   })
 
-  it('a unit price: two decimals, more only when the stored price has more, up to five (D-5)', () => {
-    expect(priceDecimals(12)).toBe(2)
-    expect(priceDecimals(12.5)).toBe(2)
-    expect(priceDecimals(0.0472)).toBe(4)
-    expect(priceDecimals(1.234567)).toBe(5)
-    expect(plain(formatPrice(12.5, 'EUR', { lang: 'bg' }))).toBe('12.50 €')
+  // Owner, 2026-12-07: "All prices should always be displayed at 4 decimals on every screen."
+  it('a unit price: four decimals, always (D-5); an amount keeps two', () => {
+    expect(plain(formatPrice(12.5, 'EUR', { lang: 'bg' }))).toBe('12.5000 €')
+    expect(plain(formatPrice(12, 'EUR', { lang: 'en' }))).toBe('€12.0000')
     expect(plain(formatPrice(0.0472, 'EUR', { lang: 'bg' }))).toBe('0.0472 €')
-    expect(formatPrice(2000.55512, null, { lang: 'en' })).toBe('2,000.55512')
+    expect(formatPrice(0, null, { lang: 'de' })).toBe('0.0000')
+    // A price stored with more decimals than a price keeps is shown rounded, as a price field shows it.
+    expect(formatPrice(2000.55512, null, { lang: 'en' })).toBe('2,000.5551')
+    expect(formatPrice(1234.5, null, { lang: 'en', grouping: false })).toBe('1234.5000')
+    // No price, no figure (with a currency it is an amount of 0, as `formatMoney` has always said).
+    expect(formatPrice(null, null, { lang: 'en' })).toBe('')
+    // The amount beside it: two.
+    expect(plain(formatMoney(12.5, 'EUR', { lang: 'bg' }))).toBe('12.50 €')
   })
 
   it('a number: up to two decimals, a point, no point between thousands', () => {

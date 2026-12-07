@@ -694,7 +694,7 @@ test.describe('The room the tree has (FR-28.41)', () => {
     })
   }
 
-  test('every number typed into the tree shows whole: 12,500 and 99,999 in a quantity, 1,234.56 and 9,999.99 in a price', async ({ page }) => {
+  test('every number typed into the tree shows whole: 12,500 and 99,999 in a quantity, 1,234.5600 and 9,999.9900 in a price', async ({ page }) => {
     const { order, group } = await bigOrder()
     for (const [width, panelOpen] of [[1366, true], [1920, true]] as const) {
       await page.setViewportSize({ width, height: 800 })
@@ -706,7 +706,8 @@ test.describe('The room the tree has (FR-28.41)', () => {
       const n = await numbers(page)
       // Every kind of field is in the tree (a test that measured nothing would pass) ...
       expect([...new Set(n.inputs.map((i) => i.at))].sort(), `${width} px`).toEqual(['allocation/qty', 'line/price', 'line/qty', 'placeholder/qty', 'reservation/qty'])
-      expect(n.inputs.map((i) => i.value), `${width} px`).toEqual(expect.arrayContaining(['12500', '99999', '1234.56', '9999.99']))
+      // A price shows four decimals (owner, 2026-12-07).
+      expect(n.inputs.map((i) => i.value), `${width} px`).toEqual(expect.arrayContaining(['12500', '99999', '1234.5600', '9999.9900']))
       // ... and each one's text is no wider than its room (a pixel of rounding is allowed): a field that scrolls inside shows less than it holds.
       const cut = n.inputs.filter((i) => i.scroll > i.client + 1).map((i) => `${i.at} ${i.value}: ${i.scroll} px of text in ${i.client}`)
       expect(cut, `${width} px: fields that show less than their value`).toEqual([])

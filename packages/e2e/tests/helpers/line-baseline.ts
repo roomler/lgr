@@ -120,6 +120,9 @@ const API = process.env.BASE_URL || 'http://localhost:4001'
  * Switch every optional line column on (discount, tax rate, warehouse, total) for the document
  * types named, before the app loads. The preference is per user and org
  * (`ui-shared/composables/useInvoiceLineColumns`): nothing hidden, the catalog's own order.
+ * It is written as the old "Columns" dialog saved it (`lgr:invoice-line-cols:…`, `{order, hidden}`):
+ * the grid's one column choice starts from that on its first load and keeps it under its own key
+ * (`lgr:line-grid-cols:…`), so every spec that calls this also proves that first read in a browser.
  *
  * The tax rate is a line column only when switched on, and it is one of the three controls the
  * owner named. Call it BEFORE the first navigation.
