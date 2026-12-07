@@ -41,7 +41,7 @@ const LINE_COLUMNS: ReportColumn[] = [
   { key: 'toWarehouse',    labelKey: 'reports.columns.toWarehouse' },
   { key: 'contactName',    labelKey: 'reports.columns.contact' },
   { key: 'quantity',       labelKey: 'reports.columns.quantity',  type: 'quantity', align: 'end' },
-  { key: 'unitCost',       labelKey: 'reports.columns.avgCost',   type: 'money',    align: 'end', fieldGroup: 'costs' },
+  { key: 'unitCost',       labelKey: 'reports.columns.avgCost',   type: 'price',    align: 'end', fieldGroup: 'costs' },
   { key: 'totalCost',      labelKey: 'reports.columns.value',     type: 'money',    align: 'end', fieldGroup: 'costs' },
 ]
 

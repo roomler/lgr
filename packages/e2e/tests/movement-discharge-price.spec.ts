@@ -120,22 +120,23 @@ test.describe('the discharge price of a movement line (Bulgarian UI)', () => {
 
     await picker.click()
     const menu = page.locator('.v-overlay--active .v-list').filter({ hasText: PICKER })
-    // The average where the goods leave and the purchase price, then what the article sells at. (A retrying
-    // assertion: while the menu opens, its rows are in the page with their text still hidden.)
+    // The average where the goods leave and the purchase price, then what the article sells at, each to four decimals
+    // (owner, 2026-12-07). (A retrying assertion: while the menu opens, its rows are in the page with their text still
+    // hidden.)
     await expect(menu.locator('[data-price-key]')).toHaveText([
-      /Средна Цена\s*2\.40 EUR/,
-      /Покупна цена\s*2\.50 EUR/,
-      /Продажна цена\s*4\.00 EUR/,
-      /Цена на едро\s*3\.20 EUR/,
-      /Цена 3\s*3\.50 EUR/,
+      /Средна Цена\s*2\.4000 EUR/,
+      /Покупна цена\s*2\.5000 EUR/,
+      /Продажна цена\s*4\.0000 EUR/,
+      /Цена на едро\s*3\.2000 EUR/,
+      /Цена 3\s*3\.5000 EUR/,
     ])
     // The line's price is the one marked.
     await expect(menu.locator('[data-price-key="cost-average"]')).toHaveClass(/v-list-item--active/)
 
     await menu.locator('[data-price-key]').filter({ hasText: 'Цена на едро' }).click()
     await expect(menu).toBeHidden()
-    await expect(cost).toHaveValue('3.20')
-    // The line's total follows: 3 × 3.20.
+    // The unit cost is a price, at four decimals; the line's total is an amount, at two. It follows: 3 × 3.20.
+    await expect(cost).toHaveValue('3.2000')
     await expect(line).toContainText('9.60 €')
 
     // Opened again, it marks the price the line now has.
@@ -161,7 +162,7 @@ test.describe('the discharge price of a movement line (Bulgarian UI)', () => {
     await picker.click()
     const menu = page.locator('.v-overlay--active .v-list').filter({ hasText: PICKER })
     await menu.locator('[data-price-key]').filter({ hasText: 'Продажна цена' }).click()
-    await expect(cost).toHaveValue('4.00')
+    await expect(cost).toHaveValue('4.0000')
     await expect(line).toContainText('16.00 €')
 
     const id = await saveAndConfirm(page)

@@ -130,8 +130,9 @@
               <th class="text-end" style="width:90px;min-width:80px">{{ $t('warehouse.quantity') }}</th>
               <th v-if="seesCosts" class="text-end" :style="offersDischargePrice && !readonly ? 'width:136px;min-width:128px' : 'width:104px;min-width:96px'">{{ $t('warehouse.unitCost') }}</th>
               <th v-if="seesCosts" class="text-end" style="width:96px">{{ $t('common.total') }}</th>
-              <!-- A fixed width: the room they leave goes to the article's name, which is what a line is read by. -->
-              <th v-for="col in (grWithUpdate ? activeColumns : [])" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''" style="width: 88px; min-width: 80px">
+              <!-- A fixed width: the room they leave goes to the article's name, which is what a line is read by. 88 px,
+                   never less, holds a price of four digits and four decimals (9999.9999) in the field (see the style). -->
+              <th v-for="col in (grWithUpdate ? activeColumns : [])" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''" style="width: 88px; min-width: 88px">
                 {{ grColumnLabel(col, $t, $i18n.locale) }}
               </th>
               <th v-if="!readonly" style="width:32px"></th>
@@ -174,60 +175,18 @@
               </td>
               <td v-if="seesCosts" class="text-end text-no-wrap">{{ fmtCurrency(line.quantity * (line.unitCost || 0)) }}</td>
 
-              <!-- Extra product-update columns (only when grWithUpdate is ON) -->
+              <!-- Extra product-update columns (only when grWithUpdate is ON): the cell a supplier bill's product columns
+                   use, so the two show a price alike, at four decimals (owner, 2026-12-07). A tier goes by its NAME, blank
+                   when the article holds none of that name. -->
               <td v-for="col in (grWithUpdate ? activeColumns : [])" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''">
-                <v-select
-                  v-if="col.key === 'type'"
-                  :model-value="productUpdateFor(line).type"
-                  :items="productTypeItems()"
-                  density="compact"
-                  hide-details
-                  variant="underlined"
-                  @update:model-value="setUpdate(line, 'type', $event)"
-                />
-                <v-autocomplete
-                  v-else-if="col.key === 'categoryId'"
-                  :model-value="productUpdateFor(line).categoryId"
-                  :items="categories"
-                  item-title="name"
-                  item-value="_id"
-                  density="compact"
-                  hide-details
-                  variant="underlined"
-                  clearable
-                  @update:model-value="setUpdate(line, 'categoryId', $event)"
-                />
-                <v-autocomplete
-                  v-else-if="col.key === 'unit'"
-                  :model-value="productUpdateFor(line).unit"
-                  :items="uomOptions"
-                  item-title="title"
-                  item-value="value"
-                  density="compact"
-                  hide-details
-                  variant="underlined"
-                  @update:model-value="setUpdate(line, 'unit', $event)"
-                />
-                <!-- A tier by its NAME — blank when the article holds none of that name. -->
-                <v-text-field
-                  v-else-if="col.tierName"
-                  :model-value="tierPriceOf(line.priceTiers, col.tierName)"
-                  type="number"
-                  step="0.0001"
-                  density="compact"
-                  hide-details
-                  variant="underlined"
-                  @update:model-value="setTierPrice(line, col.tierName!, $event)"
-                />
-                <v-text-field
-                  v-else
-                  :model-value="productUpdateFor(line)[col.productField!]"
-                  :type="col.inputType === 'number' ? 'number' : 'text'"
-                  step="0.0001"
-                  density="compact"
-                  hide-details
-                  variant="underlined"
-                  @update:model-value="setUpdate(line, col.productField!, $event)"
+                <GRProductUpdateCell
+                  :col="col"
+                  :product-update="productUpdateFor(line)"
+                  :price-tiers="line.priceTiers || []"
+                  :categories="categories"
+                  :uom-options="uomOptions"
+                  @set-field="(field, value) => setUpdate(line, field, value)"
+                  @set-tier="(name, value) => setTierPrice(line, name, value)"
                 />
               </td>
 
@@ -385,8 +344,8 @@ import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'
 import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
 import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompleteWithCreate.vue'
 import { useContactSearch } from 'ui-shared/composables/useContactSearch'
-import { useProductTypes } from 'ui-shared/composables/useProductTypes'
 import type { FormAction, StatusDef } from 'ui-shared/components/EntityFormShell.vue'
+import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
 import GRColumnPicker from '../components/GRColumnPicker.vue'
 import { useGRColumns } from '../composables/useGRColumns'
 import { useMovementPrint } from '../composables/useMovementPrint'
@@ -402,7 +361,7 @@ import { listWarehouses } from '../api/warehouses'
 import { grColumnLabel } from 'ui-shared/composables/useGRColumns'
 // What a line stages for its product, and what reaches it — shared with the supplier bill's form.
 import {
-  buildProductUpdates, cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, setProductField, setTierPrice, tierPriceOf,
+  buildProductUpdates, cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, setProductField, setTierPrice,
   type GRBase, type GRTier,
 } from 'ui-shared/composables/gr-product-update'
 
@@ -654,7 +613,6 @@ const grWithUpdate = ref(false)
 const columnPickerOpen = ref(false)
 const { activeColumns } = useGRColumns()
 const categories = ref<Array<{ _id: string; name: string }>>([])
-const { productTypeItems } = useProductTypes()
 const uomCodes = ['pcs', 'pair', 'set', 'box', 'pack', 'dozen', 'g', 'kg', 'ton', 'lb', 'oz', 'ml', 'L', 'm3', 'gal', 'mm', 'cm', 'm', 'km', 'in', 'ft', 'm2', 'ha', 'hr', 'day', 'month']
 const uomOptions = computed(() => uomCodes.map(code => ({ title: `${t(`warehouse.uom.${code}`, code)} (${code})`, value: code })))
 
@@ -1396,5 +1354,12 @@ onMounted(async () => {
 .line-table :deep(td) {
   padding-left: 6px !important;
   padding-right: 6px !important;
+}
+/* A price shows four decimals (owner, 2026-12-07): 9999.9999 is 76 px of the field's digits. The form's 8 px field
+   gutters (`EntityFormShell`) left a product-update column 60 of its 88 px, and 123.4500 lost its last digit; the
+   cell's own 6 px gutters are gutter enough for a figure. */
+.line-table :deep(.decimal-field .v-field) {
+  --v-field-padding-start: 0px;
+  --v-field-padding-end: 0px;
 }
 </style>

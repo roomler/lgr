@@ -1,5 +1,6 @@
 <template>
   <v-text-field
+    ref="field"
     :model-value="text"
     type="number"
     step="any"
@@ -48,6 +49,10 @@ const emit = defineEmits<{
   /** The person emptied the field (after `update:modelValue` with 0). */
   cleared: []
 }>()
+
+const field = ref<{ focus?: () => void } | null>(null)
+/** The caret into the field, for a parent that puts it there (`QuickProductDialog`'s purchase price). */
+defineExpose({ focus: () => field.value?.focus?.() })
 
 const isBlank = (value: unknown) => value === null || value === undefined || value === ''
 

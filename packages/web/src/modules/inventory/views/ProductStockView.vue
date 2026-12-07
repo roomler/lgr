@@ -37,7 +37,7 @@
               <template #item.reservedIncoming="{ item }">
                 <span :class="item.reservedIncoming > 0 ? 'text-warning font-weight-medium' : 'text-medium-emphasis'">{{ item.reservedIncoming }}</span>
               </template>
-              <template #item.avgCost="{ item }">{{ fmtCurrency(item.avgCost || 0) }}</template>
+              <template #item.avgCost="{ item }">{{ fmtPrice(item.avgCost || 0) }}</template>
               <template #item.value="{ item }">{{ fmtCurrency((item.quantity || 0) * (item.avgCost || 0)) }}</template>
             </v-data-table>
 
@@ -201,7 +201,7 @@
                   {{ item.quantityChange > 0 ? '+' : '' }}{{ item.quantityChange }}
                 </span>
               </template>
-              <template #item.unitCost="{ item }">{{ fmtCurrency(item.unitCost) }}</template>
+              <template #item.unitCost="{ item }">{{ fmtPrice(item.unitCost) }}</template>
               <template #item.lineTotalCost="{ item }">{{ fmtCurrency(item.lineTotalCost) }}</template>
               <template #item.startQty="{ item }">
                 <span class="text-medium-emphasis">{{ item.startQty }}</span>
@@ -333,7 +333,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate, intlLocale } from 'ui-shared/format'
+import { formatDate, formatPrice, intlLocale } from 'ui-shared/format'
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -509,6 +509,10 @@ const ledgerHeaders = computed(() => [
 
 function fmtCurrency(amount: number) {
   return formatCurrency(amount, baseCurrency.value, localeCode.value)
+}
+/** A unit cost or average cost: a price, so four decimals (owner, 2026-12-07). A value or a total stays `fmtCurrency`. */
+function fmtPrice(amount: number) {
+  return formatPrice(amount, baseCurrency.value, { lang: localeCode.value })
 }
 
 /** Ledger rows link back to the document that produced them. */

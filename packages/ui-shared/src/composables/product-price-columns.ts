@@ -1,4 +1,4 @@
-import { formatMoney } from '../format/format'
+import { formatPrice } from '../format/format'
 import { MAX_PRICE_TIERS, PRICE_TIERS, PRICE_TIER_COLUMN_PREFIX } from 'config/constants'
 
 /**
@@ -77,10 +77,11 @@ export function tierSlotsToAdd(have: readonly unknown[], visible: readonly strin
 }
 
 /**
- * A unit price, to four decimals: a fastener's 0.0472 € is not 0.05 €, and two tiers a tenth of a
- * cent apart must not print alike (the price picker keeps them too, `formatPriceItem`).
+ * A unit price on the catalog's screens (the Products list, the product dialog, an article's suppliers): four
+ * decimals, always (`12.5000`, `0.0472`), as every screen shows a price (`formatPrice`, owner 2026-12-07). It was two
+ * to four, so a column read 12.50 over 0.0472.
  */
 export function formatUnitPrice(amount: number, currency: string, locale: string): string {
   // A malformed currency code, which Intl refuses, comes out as the figure, then the code (`formatMoney`).
-  return formatMoney(Number(amount) || 0, currency, { lang: locale, minDecimals: 2, maxDecimals: 4 })
+  return formatPrice(Number(amount) || 0, currency, { lang: locale })
 }

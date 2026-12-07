@@ -41,7 +41,8 @@ test('turning „With product update" on for a draft receipt sends no product up
   const heads: string[] = await table.locator('thead th').allInnerTexts()
   const buying = heads.findIndex((h) => h.trim() === 'Buying Price')
   const cell = (col: number) => table.locator('tbody tr').first().locator('td').nth(col).locator('input').first()
-  await expect(cell(buying)).toHaveValue('2.5')
+  // A price, so four decimals, as a supplier bill's product columns show it (owner, 2026-12-07).
+  await expect(cell(buying)).toHaveValue('2.5000')
 
   const save = () => page.locator('.form-actions-bar').getByRole('button', { name: /^Save$/ })
   const isPut = (r: any) => r.method() === 'PUT' && /\/warehouse\/movement\/[0-9a-f]{24}$/.test(r.url())

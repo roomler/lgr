@@ -68,8 +68,12 @@ export interface ParamDef {
   contactSide?: 'customer' | 'supplier'
 }
 
-/** `status`: a document status (`paid`, `voided`…), which the UI prints in its own words. */
-export type ColumnType = 'text' | 'money' | 'quantity' | 'int' | 'percent' | 'date' | 'status'
+/**
+ * `status`: a document status (`paid`, `voided`…), which the UI prints in its own words.
+ * `price`: a unit price or a unit cost (an average cost too), printed to four decimals on screen, in the sheet and in
+ * the PDF (owner, 2026-12-07). `money` is an amount (a value, VAT, a total), at two.
+ */
+export type ColumnType = 'text' | 'money' | 'price' | 'quantity' | 'int' | 'percent' | 'date' | 'status'
 
 export interface ReportColumn {
   key: string

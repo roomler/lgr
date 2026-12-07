@@ -160,6 +160,31 @@ describe('report PDF layout', () => {
     })
   })
 
+  it('prints a unit price to four decimals and an amount to two (owner, 2026-12-07)', () => {
+    const { html } = buildReportHtml({
+      title: 'Наличности',
+      orgName: 'Acme Corp',
+      locale: 'bg',
+      columns: [
+        { key: 'name', header: 'Артикул' },
+        { key: 'avgCost', header: 'Средна цена', type: 'price' },
+        { key: 'value', header: 'Стойност', type: 'money' },
+      ],
+      rows: [{ name: 'Болт', avgCost: 2.4, value: 9.6 }, { name: 'Шайба', avgCost: 0.04723, value: 0.47 }],
+      totals: { value: 10.07 },
+      totalsLabel: 'Общо',
+    })
+    const body = html.slice(html.indexOf('<tbody>'), html.indexOf('grand-row'))
+    // A price is a number: right-aligned and on one line, as an amount is; a stored fifth decimal is shown rounded.
+    expect(body).toContain('<td class="a-right nowrap">2,4000</td>')
+    expect(body).toContain('<td class="a-right nowrap">0,0472</td>')
+    expect(body).toContain('<td class="a-right nowrap">9,60</td>')
+    // The box closes on the amount: a price is never the bottom line.
+    const box = html.slice(html.indexOf('<table class="tbox">'))
+    expect(box).toContain('Стойност')
+    expect(box).not.toContain('Средна цена')
+  })
+
   it('leaves an explicit column weight alone', () => {
     const opts = register()
     opts.columns = [

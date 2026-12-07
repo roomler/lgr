@@ -159,7 +159,7 @@ const PRODUCT_COLUMNS: ReportColumn[] = [
   { key: 'unit', labelKey: 'reports.columns.unit' },
   { key: 'category', labelKey: 'reports.columns.category' },
   { key: 'quantity', labelKey: 'reports.columns.quantity', type: 'quantity', align: 'end' },
-  { key: 'avgPrice', labelKey: 'reports.columns.avgPrice', type: 'money', align: 'end' },
+  { key: 'avgPrice', labelKey: 'reports.columns.avgPrice', type: 'price', align: 'end' },
   { key: 'value', labelKey: 'reports.columns.value', type: 'money', align: 'end' },
   { key: 'cost', labelKey: 'reports.columns.cost', type: 'money', align: 'end', fieldGroup: 'costs' },
   { key: 'profit', labelKey: 'reports.columns.profit', type: 'money', align: 'end', fieldGroup: 'costs' },
@@ -175,7 +175,7 @@ const DOCUMENT_COLUMNS: ReportColumn[] = [
   { key: 'name', labelKey: 'reports.columns.product' },
   { key: 'unit', labelKey: 'reports.columns.unit' },
   { key: 'quantity', labelKey: 'reports.columns.quantity', type: 'quantity', align: 'end' },
-  { key: 'price', labelKey: 'reports.columns.price', type: 'money', align: 'end' },
+  { key: 'price', labelKey: 'reports.columns.price', type: 'price', align: 'end' },
   { key: 'value', labelKey: 'reports.columns.value', type: 'money', align: 'end' },
 ]
 
