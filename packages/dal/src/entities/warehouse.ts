@@ -75,6 +75,8 @@ export interface IProduct extends TenantEntity {
   barcode?: string
   name: string
   tariffCode?: string
+  /** The previous system's article code: text (leading zeros kept), not unique. */
+  code?: string
   description?: string
   category: string
   categoryId?: string

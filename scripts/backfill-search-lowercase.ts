@@ -28,6 +28,7 @@ const PRODUCT_FIELDS = {
   barcode: 'barcodeLower',
   description: 'descriptionLower',
   category: 'categoryLower',
+  code: 'codeLower',
 } as const
 
 const CONTACT_FIELDS = {

@@ -113,6 +113,12 @@ with an index `{ orgId, searchLower, isActive, _id }` (`findAll`'s `hint`). A ra
 search still reads such an article by its mirrors, slower, until migration 0018 or
 `scripts/backfill-product-search-field.ts` fills it. `PRODUCT_SEARCH_FIELD=off` is the switch back to the five fields.
 
+⚠ **The article's `code` is an OPTIONAL part of `searchLower`** (`joined.optional: ['codeLower']`, 2026-12-07):
+appended after its own separator only when the article has one, so an article without a code keeps its value and none
+went stale. A `bulkWrite` sets `codeLower` itself (the mirrors' plugin runs no hook there); the model's `bulkWrite`
+then refreshes `searchLower`. Migration 0018's frozen config names no optional part: run again over articles with codes, it cuts the code off their
+field (found by everything else; their next write or the backfill, whose config declares the part, puts it back).
+
 ## Generic grid column picker + price-select + Словом + perf (2026-07-26)
 
 - **Per-user grid columns** (visibility + reorder) on EVERY `ListScaffold` grid: `ui-shared/composables/useGridColumns.ts` (localStorage `lgr:grid-cols:<userId>:<orgId>:<gridId>`, gridId = route name) + `GridColumnPickerDialog.vue`; a cog in the results header opens it. userId read from the JWT in localStorage (no app-store coupling). Grids NOT on ListScaffold (e.g. `StockLevelsView`) don't get it yet. ⚠ A saved order exists only after a MOVE and then wins, so a new default order reaches only users who never reordered; a column the saved order has never seen goes right after its catalog predecessor (`orderColumnKeys`, FR-22.46).

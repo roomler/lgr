@@ -123,6 +123,13 @@ export const PRODUCT_TYPES = ['goods', 'service', 'raw_material', 'finished_prod
 export const PRODUCT_TARIFF_CODE_MAX = 50
 
 /**
+ * The longest article code an article keeps (`Product.code`): the code the org's previous system knew the article by,
+ * an internal number, an EAN or a customs number, 4 to 13 characters in the data it came from. Text, never a number,
+ * so leading zeros stay; not unique. One number for the routes and the form.
+ */
+export const PRODUCT_CODE_MAX = 50
+
+/**
  * The canonical price-tier slots, in order: what the product form pads an article to, and the
  * Products list's price columns. The imports and the seed name theirs the same
  * (`doc-import/map-movement.ts#TIER_NAMES`, `scripts/seed-products.ts`).

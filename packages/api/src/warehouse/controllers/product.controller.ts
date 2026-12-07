@@ -10,7 +10,7 @@ import { findProductsByTierPrice, tierForSortKey } from 'services/biz/product-ti
 import { findProductsByStockColumn, stockColumnForSortKey } from 'services/biz/product-stock-sort'
 import { grantOf } from 'services/biz/access/evaluate'
 import { keepStoredCosts, redactProduct, redactProducts } from 'config/access'
-import { PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
+import { PRODUCT_CODE_MAX, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
 import { LIST_SORTS, chooseListSort } from 'config/list-sorts'
 import { listProjection } from 'config/list-rows'
 import { PRODUCT_SEARCH_INDEX } from 'services/biz/search.utils'
@@ -123,6 +123,7 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
         barcode: t.Optional(t.String()),
         name: t.String({ minLength: 1 }),
         tariffCode: t.Optional(t.String({ maxLength: PRODUCT_TARIFF_CODE_MAX })),
+        code: t.Optional(t.String({ maxLength: PRODUCT_CODE_MAX })),
         description: t.Optional(t.String()),
         category: t.String({ minLength: 1 }),
         type: PRODUCT_TYPE,
@@ -237,6 +238,7 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
         barcode: t.Optional(t.String()),
         name: t.Optional(t.String()),
         tariffCode: t.Optional(t.String({ maxLength: PRODUCT_TARIFF_CODE_MAX })),
+        code: t.Optional(t.String({ maxLength: PRODUCT_CODE_MAX })),
         description: t.Optional(t.String()),
         category: t.Optional(t.String()),
         // ⚠ A field this schema does not name never reaches the handler: Elysia drops it and answers 200. `type` was

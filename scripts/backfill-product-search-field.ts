@@ -25,6 +25,8 @@ const orgSlug = args.includes('--org') ? args[args.indexOf('--org') + 1] : null
 export const PRODUCT_SEARCH_FIELD: SearchFieldConfig = {
   field: 'searchLower',
   parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower'],
+  // The article's code, appended only when it has one (2026-12-07): an article without a code is not stale.
+  optional: ['codeLower'],
 }
 
 /** Per org, the articles whose field is missing or stale; written with `execute`. Exported for the test. */

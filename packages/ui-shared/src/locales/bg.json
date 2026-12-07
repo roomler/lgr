@@ -2734,6 +2734,7 @@
     "unit": "Мярка",
     "barcode": "Баркод",
     "tariffCode": "Тарифен код",
+    "code": "Код",
     "purchasePrice": "Покупна цена",
     "sellingPrice": "Продажна цена",
     "deleteProductConfirm": "Сигурни ли сте, че искате да изтриете този продукт?",

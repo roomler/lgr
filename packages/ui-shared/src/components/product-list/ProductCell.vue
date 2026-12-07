@@ -4,6 +4,8 @@
        (owner, 2026-11-11: it used to break anywhere to keep the list narrow, and a 13-character code stood on two
        lines); only a code longer than the box is cut, with the whole of it in the tooltip. -->
   <span v-if="column === 'sku'" class="sku-cell" :title="item.sku" data-testid="product-sku">{{ item.sku }}</span>
+  <!-- The previous system's article code, read like the SKU. An article without one shows a dash. -->
+  <span v-else-if="column === 'code'" class="sku-cell" :class="{ 'text-disabled': !item.code }" :title="item.code || undefined" data-testid="product-code-cell">{{ item.code || '—' }}</span>
 
   <template v-else-if="column === 'type'">{{ productTypeLabel(item.type) }}</template>
 

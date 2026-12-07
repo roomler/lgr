@@ -17,7 +17,7 @@ import type { ActiveFilter } from './product-list-params'
 
 /** The columns `ProductCell` draws. The name and the row menu are the view's own. */
 export const PRODUCT_CELL_KEYS: readonly string[] = [
-  'sku', 'type', 'stock', 'reserved', 'onOrder', 'suppliers', 'lastPurchase', 'lastCost', 'minStockLevel', 'toOrder',
+  'sku', 'code', 'type', 'stock', 'reserved', 'onOrder', 'suppliers', 'lastPurchase', 'lastCost', 'minStockLevel', 'toOrder',
   'purchasePrice', 'sellingPrice', ...TIER_COLUMNS.map((c) => c.key), 'isActive',
   // The till's catalog.
   'stockAvailable',
@@ -80,6 +80,9 @@ export function productColumnHeaders(t: Translate, opts: ProductColumnsOptions):
 
   return [
     { title: t('warehouse.sku'), key: 'sku', sortable: true },
+    // The previous system's article code (2026-12-07), beside the SKU it stands in for, on the cog. It does not sort:
+    // nothing indexes it (`config/list-sorts`). The search finds an article by it.
+    { title: t('warehouse.code'), key: 'code', sortable: false, ...hidden('code') },
     { title: t('common.name'), key: 'name', sortable: true, fixed: 'start' as const, minWidth: NAME_MIN_WIDTH },
     { title: t('warehouse.category'), key: 'category', sortable: true },
     { title: t('common.type'), key: 'type' },

@@ -225,6 +225,43 @@ describe('FR-30.11: one indexed search field', () => {
     expect(JSON.stringify(buildProductSearchFilter('болт'))).toContain('searchLower')
   })
 
+  it('the article\'s code is an optional last part: only where there is one, found by it, kept, put back by the backfill', async () => {
+    const SEP = SEARCH_FIELD_SEPARATOR
+    const read = async (id: unknown): Promise<any> => Product.findById(id).lean().exec()
+    const coded = await Product.create({ orgId: orgOid, sku: 'CODE-1', name: 'Кодиран артикул', category: 'Tools', type: 'goods', unit: 'бр.', code: '0012AB' } as any)
+    const plain = await Product.create({ orgId: orgOid, sku: 'CODE-2', name: 'Без код', category: 'Tools', type: 'goods', unit: 'бр.' } as any)
+    const c = await read(coded._id)
+    expect(c.searchLower).toBe(['кодиран артикул', 'code-1', '', '', 'tools', '0012ab'].join(SEP))
+    expect(c.searchLower).toBe(joinedValue(c, PRODUCT_SEARCH_FIELD.parts, PRODUCT_SEARCH_FIELD.optional))
+    // An article without a code has the value it always had: nothing went stale.
+    const p = await read(plain._id)
+    expect(p.searchLower).toBe(joinedValue(p, PRODUCT_SEARCH_FIELD.parts))
+
+    // Found by its code as the per-field search finds it; a short keyword only where a word starts.
+    for (const k of ['0012ab', '0012AB', '00', '0012', 'ab', '12ab', 'кодиран 0012', '12', 'zz0012']) {
+      const now = await ids(buildProductSearchFilter(k))
+      expect({ k, now }).toEqual({ k, now: await ids(legacyProductSearchFilter(k)) })
+      expect({ k, found: now.includes(String(coded._id)) }).toEqual({ k, found: !['12', 'zz0012'].includes(k) })
+    }
+
+    // A bulkWrite sets the mirror itself (an import's way): the model refreshes the field after it. `$unset` drops it.
+    await Product.bulkWrite([{ updateOne: { filter: { _id: plain._id, orgId: orgOid }, update: { $set: { code: '0099', codeLower: '0099' } } } }])
+    expect((await read(plain._id)).searchLower).toBe(`${p.searchLower}${SEP}0099`)
+    await Product.updateOne({ _id: plain._id }, { $unset: { code: 1 } }).exec()
+    const unset = await read(plain._id)
+    expect([unset.code, unset.codeLower, unset.searchLower]).toEqual([undefined, undefined, p.searchLower])
+
+    // ⚠ Migration 0018's frozen config names no optional part: run again, it cuts the code off (the article is then not
+    // found by it), and the backfill, which declares the part, puts it back.
+    await productSearchField.up({ db: db() as any, log: () => {}, orgFilter: {} })
+    expect((await read(coded._id)).searchLower).toBe(joinedValue(c, PRODUCT_SEARCH_FIELD.parts))
+    expect(await ids(buildProductSearchFilter('0012ab'))).not.toContain(String(coded._id))
+    expect(await backfillProductSearchField([orgOid], { execute: true })).toEqual({ stale: 1, written: 1 })
+    expect((await read(coded._id)).searchLower).toBe(c.searchLower)
+    expect(await ids(buildProductSearchFilter('0012ab'))).toContain(String(coded._id))
+    await Product.deleteMany({ _id: { $in: [coded._id, plain._id] } })
+  })
+
   it.if(!!process.env.LGR_PERF)('answers within 50 ms at shop size, for a common word, a rare one and one without a match', async () => {
     for (const search of ['болт', 'поцинкован', 'zzzz-nothing']) {
       const times: number[] = []

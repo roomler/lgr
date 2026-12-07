@@ -53,6 +53,7 @@ export interface Product {
   barcode?: string
   name: string
   tariffCode?: string
+  code?: string
   description?: string
   category: string
   categoryId?: string
@@ -80,6 +81,7 @@ export interface ProductCreateBody {
   barcode?: string
   name: string
   tariffCode?: string
+  code?: string
   description?: string
   category: string
   type: ProductType
@@ -112,6 +114,7 @@ export interface ProductUpdateBody {
   barcode?: string
   name?: string
   tariffCode?: string
+  code?: string
   description?: string
   category?: string
   type?: ProductType

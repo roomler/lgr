@@ -2734,6 +2734,7 @@
     "unit": "Unit",
     "barcode": "Barcode",
     "tariffCode": "Tariff Code",
+    "code": "Code",
     "purchasePrice": "Purchase Price",
     "sellingPrice": "Selling Price",
     "deleteProductConfirm": "Are you sure you want to delete this product?",

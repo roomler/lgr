@@ -2734,6 +2734,7 @@
     "unit": "Einheit",
     "barcode": "Barcode",
     "tariffCode": "Zolltarifnummer",
+    "code": "Code",
     "purchasePrice": "Einkaufspreis",
     "sellingPrice": "Verkaufspreis",
     "deleteProductConfirm": "Sind Sie sicher, dass Sie dieses Produkt löschen möchten?",

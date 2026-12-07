@@ -63,6 +63,11 @@ export interface IProduct extends Document {
   name: string
   /** The customs tariff number of the goods (HS / CN / TARIC), as the org writes it. Free text; empty when not kept. */
   tariffCode?: string
+  /**
+   * The article's code from the org's previous system (an internal number, an EAN, a customs number). Text, so its
+   * leading zeros stay; not unique (two articles may carry one). Searched like the SKU; empty when not kept.
+   */
+  code?: string
   description?: string
   category: string
   categoryId?: Types.ObjectId
@@ -96,7 +101,11 @@ export interface IProduct extends Document {
   barcodeLower?: string
   descriptionLower?: string
   categoryLower?: string
-  /** FR-30.11: the five mirrors joined (`plugins/search-field.ts`), the one field the product search reads. */
+  codeLower?: string
+  /**
+   * FR-30.11: the five mirrors joined (`plugins/search-field.ts`), the one field the product search reads, and the
+   * code's mirror after them when the article has a code (an optional part: an article without one keeps its value).
+   */
   searchLower?: string
   createdAt: Date
   updatedAt: Date
@@ -108,6 +117,7 @@ const productSchema = new Schema<IProduct>(
     barcode: String,
     name: { type: String, required: true },
     tariffCode: { type: String, trim: true },
+    code: { type: String, trim: true },
     description: String,
     category: { type: String, required: true },
     categoryId: { type: Schema.Types.ObjectId, ref: 'ProductCategory' },
@@ -198,7 +208,10 @@ const productSchema = new Schema<IProduct>(
     barcodeLower: { type: String, index: true },
     descriptionLower: String,
     categoryLower: { type: String },
-    // FR-30.11: the five mirrors joined, the one field the product search reads (`plugins/search-field.ts`).
+    // Trimmed like its source: an update's mirror is written from the text as sent, before the source's own trim.
+    codeLower: { type: String, trim: true },
+    // FR-30.11: the five mirrors joined, the one field the product search reads (`plugins/search-field.ts`), and the
+    // code's mirror after them when the article has a code.
     searchLower: String,
   },
   { timestamps: true },
@@ -212,8 +225,11 @@ productSchema.plugin(loweredFieldsPlugin, {
     barcode: 'barcodeLower',
     description: 'descriptionLower',
     category: 'categoryLower',
+    code: 'codeLower',
   },
-  joined: { field: 'searchLower', parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower'] },
+  // The code is an optional part: most articles have none, and an article without one keeps the value it had, so the
+  // code needed no backfill (`scripts/backfill-product-search-field.ts` declares the same).
+  joined: { field: 'searchLower', parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower'], optional: ['codeLower'] },
 })
 productSchema.index({ orgId: 1, sku: 1 }, { unique: true })
 productSchema.index({ orgId: 1, barcode: 1 })

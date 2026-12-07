@@ -35,7 +35,7 @@
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { assertTokenOrg } from './lib/token-org.js'
-import { collapseName as collapse, matchSnapshot, snapshotRows, type SnapshotRow as SnapRow } from './lib/snapshot-match.js'
+import { looseName as aggr, matchSnapshot, snapshotRows, type SnapshotRow as SnapRow } from './lib/snapshot-match.js'
 
 function parseArgs(argv: string[]) {
   const o: Record<string, string | boolean> = {}
@@ -90,8 +90,6 @@ async function login() {
   console.log('auth: org', orgSlug, `(${ORG_ID})`)
 }
 
-/** Strip a "<label>:" prefix (СТОКИ:/УСЛУГИ:/a kit-component label) and inch/quote marks. Fallback-only. */
-const aggr = (s: string) => collapse(s.replace(/^[^:]+:/, '').replace(/["']/g, ''))
 /** A quantity at or under this, either way, is no quantity: the matched differences and the two tails use it alike. */
 const QTY_TOL = 0.001
 
