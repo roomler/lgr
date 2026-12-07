@@ -34,7 +34,8 @@ pub fn systemd_unit(exe: &Path, user: &str, data: &Path) -> String {
          After=network-online.target\n\
          Wants=network-online.target\n\
          # FR-20.20: every start pulls in the update helper, which watches a new version run, and\n\
-         # goes back to the previous one by itself if it does not. It exits at once otherwise.\n\
+         # goes back to the previous one by itself if it does not. Otherwise it looks for an update,\n\
+         # and exits at once when none is due.\n\
          Wants=lgr-server-update.service\n\
          # And the path unit the service wakes it by (P1-8c): the service user may touch the file it\n\
          # watches, and that only starts the helper, which reads nothing from it.\n\

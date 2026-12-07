@@ -2,8 +2,9 @@
 Description=LGR Server Update
 Documentation=https://lgrai.app/
 # FR-20.20: pulled in by lgr-server.service at every start. It watches a switch to a new version until
-# the version has run cleanly, or goes back to the previous one, from disk; with nothing to watch it
-# exits at once. It runs the last version known to work, never the one it watches.
+# the version has run cleanly, or goes back to the previous one, from disk. With nothing to watch it
+# looks for an update (P1-8c), which it installs only at an open gate, and otherwise exits at once.
+# It runs the last version known to work, never the one it watches.
 # #1062: at boot it starts when the service does, never before. The service waits for the network,
 # and a watch that began earlier would count that wait as the new version down: three minutes of it
 # fail an attempt that never ran. A version a package installed is watched at a start, often a boot.
@@ -13,14 +14,18 @@ After=network-online.target
 Type=oneshot
 ExecStart=/opt/lgr-server/lkg/lgr-server update-helper
 Environment=LGR_SERVER_DATA=/var/lib/lgr
-# #1072: one start may download a bundle (2 hours at most), take the backup before the switch
-# (2 hours and a minute), watch the switch (20 minutes), go back and watch that (20 more), and wait
-# for the update lock between them (5 minutes at most, a few times). A switch whose restart systemd
-# refused can be restarted in the same start, after a backup of its own (#1062): 2 hours and a minute
-# more, a little over 7 hours in all with the default tuning. The download, the backups and the
+# #1072: the longest start the code allows, every step at its own limit, is a switch of its own
+# whose restart systemd refused and whose late restart then fails:
+# - the download (2 hours) and the backup before the switch (2 hours and a minute);
+# - a second backup before the late restart (#1062; 2 hours and a minute more);
+# - three watches of about 20 minutes: the switch's, the late restart's, and going back;
+# - up to ten waits for the update lock (5 minutes each), four questions to the supervisor's gate
+#   (70 seconds each), and the first look for the offer (90 seconds).
+# That is just under 8 hours with the default tuning, before the unpack and the checks of the bundle,
+# which have no limit of their own: 10 hours leave room for those. The download, the backups and the
 # watches stop at their own limits; this one stops a helper stuck past them. It was 45 minutes, sized
 # for the watch alone, which stopped any start whose steps together ran past it.
 # Note: a unit reaches a machine only with its package. An automatic update unpacks a version and moves
 # the `current` and `lkg` links, and runs no package script: a master that has only updated itself
 # keeps the limit its last package installed.
-TimeoutStartSec=8h
+TimeoutStartSec=10h
