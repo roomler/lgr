@@ -332,3 +332,50 @@ describe('the cloud: the server\'s mail budget, which invitations share with rel
     expect(await invitesOf(s.orgId)).toHaveLength(0)
   })
 })
+
+describe('the cloud: an address that is a member or invited already, and an id that is a membership', () => {
+  it('an address that is a member there, in the cloud\'s copy, is already_member, even a member whose membership ended', async () => {
+    const s = await aLinkedServer()
+    for (const targetEmail of [s.ana.email.toUpperCase(), s.cleo.email]) {
+      const r = await propose(s, proposal(s, { targetEmail }))
+      expect([r.status, r.body?.code]).toEqual([409, 'already_member'])
+    }
+    // Before the id that is a membership already, and before the budget.
+    ;(config.relay as any).mailPerHour = 0
+    const r = await propose(s, proposal(s, { targetEmail: s.ana.email, proposalId: String(s.anaMember._id) }))
+    expect([r.status, r.body?.code]).toEqual([409, 'already_member'])
+    expect(await invitesOf(s.orgId)).toHaveLength(0)
+  })
+
+  it('an address with a live invitation of that organisation under another proposal is already_invited, with its id and expiry', async () => {
+    const s = await aLinkedServer()
+    const first = proposal(s, { targetEmail: 'twice@mail.test' })
+    const recorded = await propose(s, first)
+    expect(recorded.status).toBe(200)
+    const r = await propose(s, proposal(s, { targetEmail: 'TWICE@mail.test' }))
+    expect(r.status).toBe(409)
+    expect(r.body).toMatchObject({ code: 'already_invited', inviteId: recorded.body.inviteId, proposalId: first.proposalId, expiresAt: recorded.body.expiresAt })
+    // Before the id that is a membership already.
+    const taken = await propose(s, proposal(s, { targetEmail: 'twice@mail.test', proposalId: String(s.anaMember._id) }))
+    expect(taken.body?.code).toBe('already_invited')
+
+    // Not live any more: expired, or revoked. And another organisation's invitation is its own.
+    await Invite.updateOne({ proposalId: first.proposalId }, { $set: { expiresAt: new Date(Date.now() - 1000) } })
+    expect((await propose(s, proposal(s, { targetEmail: 'twice@mail.test' }))).status).toBe(200)
+    await Invite.updateMany({ orgId: s.oid }, { $set: { status: 'revoked' } })
+    expect((await propose(s, proposal(s, { targetEmail: 'twice@mail.test' }))).status).toBe(200)
+    const secondOrg = await aSecondOrgOn(s)
+    expect((await propose(s, proposal(s, { orgId: secondOrg, targetEmail: 'twice@mail.test' }))).status).toBe(200)
+  })
+
+  it('an id that is a membership already, in any organisation, is member_id_taken, before the budget', async () => {
+    const s = await aLinkedServer()
+    const other: any = await createTestUser((await createTestOrg())._id, {} as any)
+    ;(config.relay as any).mailPerHour = 0
+    for (const proposalId of [String(s.anaMember._id), String(other._id)]) {
+      const r = await propose(s, proposal(s, { proposalId }))
+      expect([r.status, r.body?.code]).toEqual([409, 'member_id_taken'])
+    }
+    expect(await invitesOf(s.orgId)).toHaveLength(0)
+  })
+})

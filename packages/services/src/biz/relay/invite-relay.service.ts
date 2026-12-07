@@ -73,6 +73,27 @@ export const ROLE_LABEL = /^[\p{L}\p{M}\p{Nd} ]{1,120}$/u
 export const DEFAULT_EXPIRY_HOURS = 168
 
 /**
+ * The address is a member of the org in global's copy, whether that membership is active or ended:
+ * by its person, or by the membership's own address (a member not yet linked to a person).
+ */
+async function isMemberAlready(orgId: string, address: string): Promise<boolean> {
+  const person: any = await Identity.findOne({ email: address }, { _id: 1 }).lean().exec()
+  if (person && await User.exists({ orgId, identityId: person._id }).exec()) return true
+  return !!(await User.exists({ orgId, email: address }).collation({ locale: 'en', strength: 2 }).exec())
+}
+
+/**
+ * The org's live invitation for this address under another proposal: one a server proposed, still
+ * active and not expired. One address has one live invitation per org.
+ */
+async function liveInvitationOf(orgId: string, address: string, proposalId: string, now: Date): Promise<any> {
+  return Invite.findOne(
+    { orgId, targetEmail: address, origin: 'node', status: 'active', expiresAt: { $gt: now }, proposalId: { $ne: proposalId } },
+    { _id: 1, proposalId: 1, expiresAt: 1 },
+  ).lean().exec()
+}
+
+/**
  * The server's mail budget (`config.relay`), which invitations share with relayed mail: both are
  * counted from global's receipts of what it mailed for the server, so either one spends the other's.
  */
@@ -127,6 +148,17 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
   if (!isEmailAddress(targetEmail) || targetEmail.length > 254) return refuse(422, 'invalid_email', 'An invitation names one valid address.')
   const inviter = await inviterOf(body.orgId, body.inviterIid)
   if (!inviter) return refuse(403, 'inviter_unknown', 'The cloud does not know the inviter as an active member of that organization.')
+  const address = normalizeEmail(targetEmail)
+  if (await isMemberAlready(body.orgId, address)) return refuse(409, 'already_member', 'That address is a member of the organization already.')
+  const live = await liveInvitationOf(body.orgId, address, body.proposalId, now)
+  if (live) {
+    return refuse(409, 'already_invited', 'That address has an invitation of the organization already.', {
+      inviteId: String(live._id), proposalId: String(live.proposalId), expiresAt: live.expiresAt,
+    })
+  }
+  // The id names the membership the join will make: never one that exists, in any org (B40 lifts this
+  // for a membership whose person the cloud never sanctioned, and names the org when it does).
+  if (await User.exists({ _id: body.proposalId }).exec()) return refuse(409, 'member_id_taken', 'That id is a membership already.')
   const overBudget = await mailBudgetRefusal(String(node._id), now)
   if (overBudget) return overBudget
 
