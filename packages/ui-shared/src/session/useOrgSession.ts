@@ -21,6 +21,11 @@ export interface OrgChoice {
   environment?: 'prod' | 'dev'
   role: string
   current: boolean
+  /**
+   * FR-20 B29: the organisation's own server keeps this membership. It is shown, never entered here (a switch into it
+   * answers 409 `kept_on_server`): the person signs in at that server.
+   */
+  keptOnServer?: boolean
 }
 
 export interface Invitation {

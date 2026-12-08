@@ -126,7 +126,7 @@ import { useInviteStore } from '../../store/invite.store'
 import { useAppStore } from '../../store/app.store'
 import { claims, hasOrgSession } from 'ui-shared/session/session'
 import { acceptInvite, fetchMyOrgs, isPendingJoin, refusalCode, switchOrg } from 'ui-shared/session/useOrgSession'
-import { landingCard, refusalAction } from './join-view'
+import { keptOnServer, landingCard, refusalAction } from './join-view'
 
 /**
  * An invitation to an org. Signed out: sign in (or register) and come back here. Signed in as a
@@ -224,6 +224,11 @@ async function openOrg() {
     const { orgs } = await fetchMyOrgs()
     const target = orgs.find(o => o.slug === inviteInfo.value?.orgSlug)
     if (!target) return
+    // Its server keeps that membership: it is not entered here (the switch would answer `kept_on_server`).
+    if (keptOnServer(target)) {
+      joinError.value = t('identity.errors.kept_on_server')
+      return
+    }
     if (!target.current) await switchOrg(target.orgId)
     enterApps()
   } catch (err) {

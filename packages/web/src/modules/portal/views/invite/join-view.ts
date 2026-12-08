@@ -131,3 +131,20 @@ export function activationBody(link: ActivationLink): { identityId: string; toke
 export function keepsInviteAfterRegistration(info: { joinsOn?: string } | null | undefined): boolean {
   return info?.joinsOn === 'server'
 }
+
+/**
+ * A membership that its organisation's server keeps (`keptOnServer: true` on `GET /auth/orgs`): the cloud holds a copy
+ * of it without a role, and a switch into it answers 409 `kept_on_server`. It is shown, never offered to enter: the
+ * person signs in at that server, and sets a local password or a PIN for it on the account page.
+ */
+export function keptOnServer(org: { keptOnServer?: boolean }): boolean {
+  return org.keptOnServer === true
+}
+
+/**
+ * What the page after sign-in shows: the list whenever the person has a membership, entered or kept on its server
+ * alike, so a person whose only membership is kept on its server lands on the list and not on "no organization".
+ */
+export function pickerShows(orgs: readonly { orgId: string }[]): 'list' | 'none' {
+  return orgs.length ? 'list' : 'none'
+}

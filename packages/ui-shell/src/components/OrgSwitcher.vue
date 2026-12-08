@@ -33,9 +33,9 @@
           :active="o.current"
           color="primary"
           :disabled="!!busy"
-          :link="switches"
+          :link="switches && !o.keptOnServer"
           data-testid="org-switcher-org"
-          @click="switches && choose(o)"
+          @click="switches && !o.keptOnServer && choose(o)"
         >
           <template #prepend>
             <span class="org-initials mr-3">{{ initials(o.name) }}</span>
@@ -44,9 +44,14 @@
             <span class="org-switcher__row-name">{{ o.name }}</span>
             <EnvBadge :environment="o.environment" class="ml-2" />
           </v-list-item-title>
-          <v-list-item-subtitle>{{ o.slug }} · {{ roleLabel(o.role) }}</v-list-item-subtitle>
+          <!-- FR-20 B29: a membership its server keeps is shown, never entered: the person signs in at that server. -->
+          <v-list-item-subtitle v-if="o.keptOnServer">{{ o.slug }} · {{ $t('orgPicker.keptOnServer') }}</v-list-item-subtitle>
+          <v-list-item-subtitle v-else>{{ o.slug }} · {{ roleLabel(o.role) }}</v-list-item-subtitle>
           <template #append>
-            <v-progress-circular v-if="busy === o.orgId" indeterminate size="16" width="2" />
+            <a v-if="o.keptOnServer" :href="accountHref" class="text-caption" data-testid="org-switcher-local-credentials" @click.stop>
+              {{ $t('orgPicker.localCredentials') }}
+            </a>
+            <v-progress-circular v-else-if="busy === o.orgId" indeterminate size="16" width="2" />
             <v-icon v-else-if="o.current" size="small">mdi-check</v-icon>
           </template>
         </v-list-item>

@@ -5287,6 +5287,8 @@
     "blockedFiscal": "Dieser Tab ist mit einem Fiskaldrucker verbunden. Trennen Sie ihn, bevor Sie die Organisation wechseln."
   },
   "orgPicker": {
+    "keptOnServer": "Auf einem eigenen Server geführt: Melden Sie sich dort an",
+    "localCredentials": "Lokales Passwort oder PIN",
     "title": "Organisation wählen",
     "subtitle": "Wählen Sie, wo Sie arbeiten. Jeder Browser-Tab kann in einer anderen sein.",
     "current": "Aktuell",

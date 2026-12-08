@@ -7,8 +7,10 @@ import {
   JOIN_ENDINGS,
   JOIN_REFUSALS,
   joinReasonKey,
+  keptOnServer,
   keepsInviteAfterRegistration,
   landingCard,
+  pickerShows,
   readActivationLink,
   refusalAction,
   type InviteAnswer,
@@ -236,5 +238,23 @@ describe('registration through a server invitation ends at a working activation 
     expect(keepsInviteAfterRegistration({ joinsOn: 'here' })).toBe(false)
     expect(keepsInviteAfterRegistration({})).toBe(false)
     expect(keepsInviteAfterRegistration(null)).toBe(false)
+  })
+})
+
+describe('a membership that its server keeps is shown as one (property 5)', () => {
+  it('is never offered to enter: a switch into it answers kept_on_server', () => {
+    expect(keptOnServer({ keptOnServer: true })).toBe(true)
+    expect(keptOnServer({ keptOnServer: false })).toBe(false)
+    expect(keptOnServer({})).toBe(false)
+  })
+
+  it('leaves a person whose only membership is such a one on the list of organisations, not on an error', () => {
+    const only = [{ orgId: 'o1', name: 'Shop', slug: 'shop', role: '', current: false, keptOnServer: true }]
+    expect(pickerShows(only)).toBe('list')
+    expect(pickerShows([])).toBe('none')
+  })
+
+  it('has its texts in all four languages', () => {
+    expect(missingTexts(['orgPicker.keptOnServer', 'orgPicker.localCredentials'])).toEqual([])
   })
 })

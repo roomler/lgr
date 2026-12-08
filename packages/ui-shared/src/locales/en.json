@@ -5287,6 +5287,8 @@
     "blockedFiscal": "This tab is connected to a fiscal printer. Disconnect it before switching organization."
   },
   "orgPicker": {
+    "keptOnServer": "Kept on its own server: sign in there",
+    "localCredentials": "Local password or PIN",
     "title": "Choose an organization",
     "subtitle": "Pick where to work. Each browser tab can be in a different one.",
     "current": "Current",
