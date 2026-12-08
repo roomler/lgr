@@ -9,6 +9,7 @@ import { sendEmail } from '../email.service.js'
 import { allocateOperatorCode } from '../sequence.service.js'
 import { defaultOrgSettings, provisionNewOrg } from '../auth.service.js'
 import { IdentityError } from './identity.service.js'
+import { acceptNodeInvite, assertNotMember, isOwnWaitingJoin, settleJoin, type NodeJoinAnswer } from './member-join.service.js'
 import { normalizeEmail } from './email.js'
 import { forgetIdentity, verifyPassword } from './session.service.js'
 import { isLinkedMaster } from '../node/link.js'
@@ -199,25 +200,33 @@ export async function resetPassword(token: string, next: string): Promise<void> 
  * Accept an invitation as the signed-in person: a new membership in the invite's org, with the
  * invite's role. The invite is consumed BEFORE the membership is created (`incrementUseCount` is
  * the atomic check that the last use is ours, the S-17 pattern) and given back if creating fails.
+ * An invitation that a linked server proposed for an org living there makes no membership here: it
+ * records the join (`member-join.service#acceptNodeInvite`), and the server makes the membership.
  */
-export async function joinOrgByInvite(identityId: unknown, code: string): Promise<{ member: IUser; org: IOrg }> {
+export async function joinOrgByInvite(identityId: unknown, code: string): Promise<{ member: IUser; org: IOrg } | NodeJoinAnswer> {
   const identity = await Identity.findById(identityId).select('+password').exec()
   const invite = await inviteDao.findByCode(code)
   if (!identity || !invite) throw new IdentityError('invite_invalid')
-  if (!inviteDao.validate(invite).valid) throw new IdentityError('invite_invalid')
+  if (!inviteDao.validate(invite).valid) {
+    // B29: the person whose join of a server's invitation waits accepts again: the same answer, nothing written.
+    // A join that no server took is settled first, and then it waits no longer.
+    const join = await settleJoin(invite)
+    const org = isOwnWaitingJoin({ origin: invite.origin, join }, identity._id) ? await Org.findById(invite.orgId).exec() : null
+    if (org) return { joined: 'pending', org }
+    throw new IdentityError('invite_invalid')
+  }
   if (invite.targetEmail && normalizeEmail(invite.targetEmail) !== identity.email) throw new IdentityError('invite_for_other_email')
   if (!hasOwnCredential(identity)) throw new IdentityError('own_password_required')
 
   const org = await Org.findById(invite.orgId).exec()
   if (!org) throw new IdentityError('invite_invalid')
   // FR-20.5: never a membership in an org whose home is elsewhere; joining it is carried to its master.
-  if (!(await isHomeHere(org._id))) throw new IdentityError('org_home_elsewhere')
-  const existing = await User.findOne({ identityId: identity._id, orgId: org._id }).exec()
-  if (existing) throw new IdentityError(existing.isActive ? 'already_member' : 'membership_deactivated')
-  // Before the migration, the person may still be an unlinked user of that org.
-  if (await User.exists({ orgId: org._id, email: identity.email }).collation({ locale: 'en', strength: 2 }).exec()) {
-    throw new IdentityError('already_member')
+  if (!(await isHomeHere(org._id))) {
+    // FR-20.42 (B29): an invitation the org's server proposed is accepted here as a join, which that server takes.
+    if (invite.origin === 'node') return acceptNodeInvite(identity, invite, org)
+    throw new IdentityError('org_home_elsewhere')
   }
+  await assertNotMember(identity, org._id)
 
   const claimed = await inviteDao.incrementUseCount(String(invite._id))
   if (!claimed) throw new IdentityError('invite_invalid')

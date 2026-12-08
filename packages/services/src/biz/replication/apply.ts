@@ -225,22 +225,36 @@ function decide(st: Record<string, any> | null, page: Page): 'genesis' | 'apply'
 
 /**
  * A membership's link to a person, as global sanctions it (FR-20.63), and the person fields a
- * membership the mirror has never seen starts with. ⚠ Sanctioned today means the mirror's copy
- * already names that person: the move's initial copy, or a link global made. A.6.8's `member-join`
- * will be the other way in.
+ * membership the mirror has never seen starts with. ⚠ Sanctioned means the mirror's copy already
+ * names that person (the move's initial copy, or a link global made), or a join global recorded
+ * names them (FR-20.42, B29): an invitation of THIS org, under THIS membership's id, accepted or
+ * joined by THIS person. Nothing else: not the same person under another id or in another org.
  */
 async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: Record<string, any>): Promise<{ doc: Record<string, any>; fallbacks: Record<string, unknown>; alarm?: string }> {
   const current = await db.collection<any>('users').findOne({ _id: doc._id, orgId }, { session, projection: { identityId: 1 } })
   let out = doc
   let alarm: string | undefined
+  let joiner: Record<string, any> | null = null
   if (doc.identityId != null && !(current?.identityId != null && String(current.identityId) === String(doc.identityId))) {
-    out = { ...doc }
-    delete out.identityId
-    alarm = `membership ${String(doc._id)} names a person global never linked to it (${String(doc.identityId)}): applied without the link`
+    const join = await db.collection<any>('invites').findOne(
+      { orgId, proposalId: doc._id, 'join.identityId': doc.identityId, 'join.state': { $in: ['accepted', 'joined'] } },
+      { session, projection: { _id: 1 } },
+    )
+    joiner = join && await db.collection<any>('identities').findOne({ _id: doc.identityId }, { session, projection: { email: 1, firstName: 1, lastName: 1 } })
+    if (!join) {
+      out = { ...doc }
+      delete out.identityId
+      alarm = `membership ${String(doc._id)} names a person global never linked to it (${String(doc.identityId)}): applied without the link`
+    }
   }
-  // The person fields are global's: a membership seen for the first time has none yet. Inert ones
-  // keep the mirror's own rules (required, unique per org) without naming anybody.
-  const fallbacks = current ? {} : { email: `${String(doc._id)}@inert.invalid`, firstName: String(out.username ?? ''), lastName: '' }
+  // The person fields are global's: a membership seen for the first time has none yet, but that of a
+  // join, whose person global knows. Inert ones keep the mirror's own rules (required, unique per
+  // org) without naming anybody.
+  const fallbacks = current
+    ? {}
+    : joiner
+      ? { email: joiner.email, firstName: joiner.firstName ?? '', lastName: joiner.lastName ?? '' }
+      : { email: `${String(doc._id)}@inert.invalid`, firstName: String(out.username ?? ''), lastName: '' }
   return { doc: out, fallbacks, alarm }
 }
 
@@ -257,6 +271,60 @@ async function serially<T>(key: string, fn: () => Promise<T>): Promise<T> {
   } finally {
     if (locks.get(key) === tail) locks.delete(key)
   }
+}
+
+/** A join's membership as global's own rows name it: the invitation's `proposalId` and org, the join's person. */
+export interface BornJoin {
+  orgId: ObjectId
+  userId: ObjectId
+  identityId: ObjectId
+}
+
+/**
+ * FR-20.42 (B29): global's copy of a membership its home made for a person who joined by invitation,
+ * written ONCE, when the server acknowledges the join, and by nothing else outside a page. Global's
+ * account pages, both feeds and "Sign in with LGR" decide who is a member by this row, and at Control
+ * no page ever brings it. Every value is global's own (the person's address and names read here),
+ * never the server's word, but the operator code: a field of the home's that the acknowledgement
+ * carries and no page brings at Control. Under the org's page lock, with `$setOnInsert` only: a page
+ * that came first leaves nothing to write, and a page that comes later replaces the home's fields.
+ *
+ * `written` or `present` (the row there has this id, org and person) let the join move; `collision`
+ * (anything else holds the id, or the person's membership there, or the address) and `no_person`
+ * leave it waiting. A code another member of the org holds is left out, with a warn line.
+ */
+export async function bornMembership(db: Db, join: BornJoin, { operatorCode, now = new Date() }: { operatorCode?: string; now?: Date } = {}): Promise<'written' | 'present' | 'collision' | 'no_person'> {
+  return serially(String(join.orgId), async () => {
+    const person = await db.collection<any>('identities').findOne({ _id: join.identityId }, { projection: { email: 1, firstName: 1, lastName: 1 } })
+    if (!person) return 'no_person'
+    const key = { _id: join.userId, orgId: join.orgId, identityId: join.identityId }
+    let outcome: 'written' | 'present'
+    try {
+      const r = await db.collection<any>('users').updateOne(key, {
+        $setOnInsert: {
+          email: person.email, firstName: person.firstName ?? '', lastName: person.lastName ?? '',
+          // The unique `{username, orgId}` index allows one row without a name: `~` is the mirror's own parking mark.
+          username: `~join~${String(join.userId)}`, isActive: true, createdAt: now, updatedAt: now,
+        },
+      }, { upsert: true })
+      outcome = r.upsertedCount ? 'written' : 'present'
+    } catch (e: any) {
+      if (e?.code !== 11000) throw e
+      // Two at once lose to each other here; the row that won is this one only with this id, org and person.
+      const there = await db.collection<any>('users').findOne({ _id: join.userId }, { projection: { orgId: 1, identityId: 1 } })
+      if (!(there && String(there.orgId) === String(join.orgId) && String(there.identityId) === String(join.identityId))) return 'collision'
+      outcome = 'present'
+    }
+    if (operatorCode) {
+      try {
+        await db.collection<any>('users').updateOne({ ...key, operatorCode: { $not: { $type: 'string' } } }, { $set: { operatorCode } })
+      } catch (e: any) {
+        if (e?.code !== 11000) throw e
+        logger.warn({ orgId: String(join.orgId), userId: String(join.userId) }, 'Join: the operator code the server gave is another member\'s in global\'s copy: the copy stands without it')
+      }
+    }
+    return outcome
+  })
 }
 
 async function where(db: Db, orgId: ObjectId): Promise<{ watermark: number; chainHash: string }> {

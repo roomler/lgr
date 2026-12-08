@@ -43,7 +43,9 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useAppStore } from '../../store/app.store'
+import { activationBody, readActivationLink } from '../invite/join-view'
 
 /**
  * S-06 — where an activation email lands: `/auth/activate#userId=…&code=…`.
@@ -75,14 +77,10 @@ const titleKey = computed(() => {
   return 'auth.activation.requestTitle'
 })
 
-function readFragment(): { userId: string; code: string } {
-  // `location.hash` includes the leading `#`.
-  const params = new URLSearchParams(window.location.hash.replace(/^#/, ''))
-  return { userId: params.get('userId') || '', code: params.get('code') || '' }
-}
-
 onMounted(async () => {
-  const { userId, code } = readFragment()
+  // FR-20 B29: `#identityId=…&code=…` names the person (a registration through a server's invitation); the older
+  // `#userId=…&code=…` is read and posted exactly as before.
+  const link = readActivationLink(window.location.hash)
 
   // Clear FIRST, before any await — a failed activation must not leave the code in the address bar.
   if (window.location.hash) {
@@ -93,15 +91,16 @@ onMounted(async () => {
     }
   }
 
-  if (!userId && !code) return // the plain "send me a new link" form
-  if (!userId || !code) {
+  if (link.kind === 'none') return // the plain "send me a new link" form
+  if (link.kind === 'invalid') {
     state.value = 'invalid'
     return
   }
 
   state.value = 'activating'
   try {
-    await appStore.activate(userId, code)
+    if (link.kind === 'member') await appStore.activate(link.userId, link.code)
+    else await httpClient.post('/auth/activate', activationBody(link))
     state.value = 'activated'
   } catch {
     // The server answers one message for every refusal (unknown, expired, used, deactivated),

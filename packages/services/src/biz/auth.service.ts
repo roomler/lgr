@@ -1,4 +1,5 @@
-import { Code, Identity, LocalCredential, Org, User, OrgApp, type IIdentity, type IOrg, type IUser } from 'db/models'
+import { createHash, randomBytes } from 'crypto'
+import { AuthToken, Code, Identity, LocalCredential, Org, User, OrgApp, type IIdentity, type IOrg, type IUser } from 'db/models'
 import { giveStartingRole, seedBuiltinRoles, startingRoleOf } from './access/role.service'
 import { HomeElsewhereError, homeNewOrg, isHomeHere, unhomeNewOrg } from 'db/home/home'
 import { MODULES, APP_IDS } from 'config/constants'
@@ -286,6 +287,180 @@ export async function register(
   // to an HTTP client. `POST /auth/register` used to echo it in its response, so whoever
   // registered could activate without ever seeing the email, and the check proved nothing.
   return { org, user, activationToken, active }
+}
+
+// ── B29: registering through a server's invitation ─────────────────────────────────────────
+
+/** What registering through a server's invitation answers. `activationToken` is the caller's, never HTTP's (S-06). */
+export interface PersonRegistered {
+  joinsOn: 'server'
+  org: IOrg
+  identity: IIdentity
+  activationToken: string
+}
+
+/**
+ * B29 (journey row 4): registering with the code of an invitation that an org's own server proposed,
+ * for an org that lives there, makes the PERSON and nothing else: inactive, with the password they
+ * chose, until the link this mails proves the address. No membership and no use of the invitation:
+ * the person signs in and accepts it (`member-join.service#acceptNodeInvite`), and the org's server
+ * makes the membership when it takes the join.
+ *
+ * Null for every other code, which `register()` answers as it always did. The refusals are
+ * `register()`'s, in its order.
+ */
+export async function registerForServerInvite(input: RegisterInput): Promise<PersonRegistered | null> {
+  if (!input.inviteCode) return null
+  const invite = await inviteDao.findByCode(input.inviteCode)
+  if (!invite || invite.origin !== 'node') return null
+  const org = await Org.findById(invite.orgId)
+  if (!org || (await isHomeHere(org._id))) return null
+
+  if (await emailInUse(input.email)) throw new IdentityError('account_exists')
+  const validation = inviteDao.validate(invite)
+  if (!validation.valid) throw new Error(validation.reason || 'Invite is not valid')
+  if (invite.targetEmail && normalizeEmail(invite.targetEmail) !== normalizeEmail(input.email)) {
+    throw new Error('This invite is for a different email address')
+  }
+
+  const identity = await createIdentity(
+    {
+      email: input.email,
+      password: await Bun.password.hash(input.password),
+      passwordSetBy: 'self',
+      firstName: input.firstName,
+      middleName: input.middleName,
+      lastName: input.lastName,
+      isActive: false, // until the link proves the address
+    },
+    'account_exists',
+  )
+  try {
+    const activationToken = await issuePersonActivation(identity, org)
+    logger.info({ identityId: identity._id, orgId: org._id }, 'A person registered through a server\'s invitation')
+    return { joinsOn: 'server', org, identity, activationToken }
+  } catch (err) {
+    await discardIdentity(identity._id)
+    throw err
+  }
+}
+
+const hashCode = (code: string) => createHash('sha256').update(code).digest('hex')
+
+/**
+ * B29: the activation link of a PERSON, where `activationUrl` names a membership. Same page, and the
+ * same rules: the code rides in the fragment and is never called `token`.
+ */
+export function personActivationUrl(identityId: string, code: string): string {
+  return `${config.email.appUrl}/auth/activate#identityId=${encodeURIComponent(identityId)}&code=${encodeURIComponent(code)}`
+}
+
+/**
+ * Store a new activation code for the person and mail its link. The code is kept where a reset link's
+ * is (`AuthToken`, only its SHA-256, single use) and ends any earlier one. Lives as long as a
+ * membership's activation link.
+ */
+async function issuePersonActivation(identity: IIdentity, org: IOrg): Promise<string> {
+  const code = randomBytes(32).toString('base64url')
+  const now = new Date()
+  await AuthToken.updateMany({ identityId: identity._id, purpose: 'identity_activation', usedAt: null }, { $set: { usedAt: now } }).exec()
+  await AuthToken.create({
+    purpose: 'identity_activation',
+    identityId: identity._id,
+    tokenHash: hashCode(code),
+    expiresAt: new Date(now.getTime() + config.email.activationTokenTtlMinutes * 60_000),
+  })
+  await sendPersonActivationEmail(identity, org, personActivationUrl(String(identity._id), code))
+  return code
+}
+
+/**
+ * B29: open a person's activation link. The person it names becomes active, with the address proven,
+ * and nothing else: no membership is touched (they join by accepting the invitation). The code is
+ * single use. False answers a code that is wrong, expired, used or another person's, which the route
+ * answers as a membership's bad link. A person whose address was proven before is never brought back
+ * by a link: their state is someone else's to change.
+ */
+export async function activatePerson(identityId: string, code: string): Promise<boolean> {
+  if (!/^[0-9a-f]{24}$/i.test(identityId)) return false
+  const now = new Date()
+  const row = await AuthToken.findOneAndUpdate(
+    { tokenHash: hashCode(code), identityId, purpose: 'identity_activation', usedAt: null, expiresAt: { $gt: now } },
+    { $set: { usedAt: now } },
+    { new: true },
+  ).exec()
+  if (!row) return false
+  const done = await Identity.updateOne(
+    { _id: row.identityId, emailVerified: { $ne: true } },
+    { $set: { isActive: true, emailVerified: true, emailVerifiedAt: now } },
+  ).exec()
+  return done.matchedCount === 1
+}
+
+type MailLocale = 'en' | 'bg' | 'de' | 'mk'
+
+const PERSON_ACTIVATION_EMAIL: Record<MailLocale, { subject: string; intro: string; button: string; expires: string; ignore: string }> = {
+  en: {
+    subject: 'Activate your LGR account',
+    intro: 'Welcome to LGR, {name}! Activate your account, then sign in to accept the invitation to {org}.',
+    button: 'Activate account',
+    expires: 'The link works for {minutes} minutes.',
+    ignore: 'If you did not create an account, ignore this email.',
+  },
+  bg: {
+    subject: 'Активирайте акаунта си в LGR',
+    intro: 'Добре дошли в LGR, {name}! Активирайте акаунта си, след това влезте, за да приемете поканата за {org}.',
+    button: 'Активиране на акаунта',
+    expires: 'Връзката е валидна {minutes} минути.',
+    ignore: 'Ако не сте създавали акаунт, пренебрегнете този имейл.',
+  },
+  de: {
+    subject: 'Aktivieren Sie Ihr LGR-Konto',
+    intro: 'Willkommen bei LGR, {name}! Aktivieren Sie Ihr Konto und melden Sie sich dann an, um die Einladung zu {org} anzunehmen.',
+    button: 'Konto aktivieren',
+    expires: 'Der Link ist {minutes} Minuten gültig.',
+    ignore: 'Wenn Sie kein Konto angelegt haben, ignorieren Sie diese E-Mail.',
+  },
+  mk: {
+    subject: 'Активирајте ја вашата сметка во LGR',
+    intro: 'Добредојдовте во LGR, {name}! Активирајте ја сметката, а потоа најавете се за да ја прифатите поканата за {org}.',
+    button: 'Активирај ја сметката',
+    expires: 'Врската важи {minutes} минути.',
+    ignore: 'Ако не сте создале сметка, игнорирајте ја оваа порака.',
+  },
+}
+
+/**
+ * Mail a person's activation link in the org's language. Never throws: a failed send must not fail
+ * the registration. With no mail key, outside production, the link is logged at warn level as
+ * `{ to, activationUrl }`, as a membership's is: the one copy of it that exists without a mailbox.
+ */
+async function sendPersonActivationEmail(identity: IIdentity, org: IOrg, url: string): Promise<void> {
+  const wanted = org.settings?.locale
+  const text = PERSON_ACTIVATION_EMAIL[(wanted && wanted in PERSON_ACTIVATION_EMAIL ? wanted : 'en') as MailLocale]
+  // Function replacers: a `$` in a name is text, never a replacement pattern.
+  const fill = (s: string) => s
+    .replace('{name}', () => identity.firstName)
+    .replace('{org}', () => org.name)
+    .replace('{minutes}', () => String(config.email.activationTokenTtlMinutes))
+  try {
+    const result = await sendEmail({
+      to: identity.email,
+      subject: text.subject,
+      html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
+<p>${esc(fill(text.intro))}</p>
+<p style="margin: 32px 0;">
+  <a href="${esc(url)}" style="background:#1976d2;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:bold;">${esc(text.button)}</a>
+</p>
+<p style="color:#666;font-size:13px;">${esc(fill(text.expires))} ${esc(text.ignore)}</p>
+</div>`,
+    })
+    if (!result.ok && result.reason === 'not_configured' && process.env.NODE_ENV !== 'production') {
+      logger.warn({ to: identity.email, activationUrl: url }, 'Email not configured: activation link for local use')
+    }
+  } catch (err) {
+    logger.warn({ err, identityId: identity._id }, 'Failed to send an activation email')
+  }
 }
 
 /**

@@ -53,6 +53,8 @@ export type IdentityRefusal =
   | 'org_home_elsewhere'
   // FR-20.42: a linked master's people are lgrai.app's
   | 'edit_on_lgrai'
+  // FR-20.42 (B29): the org's server cannot take a join now (not registered, a clone alarm, the org not active on it)
+  | 'home_unavailable'
 
 const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   identity_exists: {
@@ -97,6 +99,10 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   edit_on_lgrai: {
     status: 409,
     message: 'This server is linked to lgrai.app: a person’s name, email and password are changed on lgrai.app, and reach this server from there.',
+  },
+  home_unavailable: {
+    status: 409,
+    message: 'This organization’s server cannot take new people right now. Try again later, or ask its administrator.',
   },
 }
 

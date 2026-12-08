@@ -44,6 +44,12 @@ function parseCursor(cursor: unknown): { at: Date; id: string } | null {
   return Number.isFinite(at.getTime()) && /^[0-9a-f]{24}$/.test(id ?? '') ? { at, id } : null
 }
 
+/** A person as a server is told of them: who they are, never a credential. `PERSON_FIELDS` is all it reads. */
+export const PERSON_FIELDS = 'email firstName lastName tokenVersion isActive'
+export function identityChangeOf(r: { _id: unknown; email: string; firstName?: string; lastName?: string; tokenVersion?: number; isActive?: boolean }): IdentityChange {
+  return { iid: String(r._id), email: r.email, firstName: r.firstName ?? '', lastName: r.lastName ?? '', tv: r.tokenVersion ?? 0, active: !!r.isActive }
+}
+
 /** Global: the node's people changed after `after`, oldest first, at most `limit`. */
 export async function identityChangesFor(node: any, after: unknown, limit = PAGE): Promise<{ items: IdentityChange[]; cursor: string | null; more: boolean }> {
   const ids = await User.distinct('identityId', { orgId: { $in: node.orgIds ?? [] }, identityId: { $exists: true } })
@@ -62,7 +68,7 @@ export async function identityChangesFor(node: any, after: unknown, limit = PAGE
   const page = rows.slice(0, n)
   const last = page[page.length - 1]
   return {
-    items: page.map(r => ({ iid: String(r._id), email: r.email, firstName: r.firstName ?? '', lastName: r.lastName ?? '', tv: r.tokenVersion ?? 0, active: !!r.isActive })),
+    items: page.map(identityChangeOf),
     cursor: last ? `${new Date(last.updatedAt).toISOString()}|${last._id}` : typeof after === 'string' && from ? after : null,
     more,
   }

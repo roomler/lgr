@@ -7,6 +7,14 @@
       <v-progress-circular indeterminate color="primary" />
     </div>
 
+    <!-- FR-20 B29: a session in no organisation reaches only the local passwords and PINs (join-view.ts#accountParts). -->
+    <template v-else-if="!parts.personCards">
+      <v-alert v-if="parts.personOnlyNote" type="info" variant="tonal" class="mb-4" data-testid="account-person-only">
+        {{ $t('account.personOnly') }}
+      </v-alert>
+      <OnpremCredentialsCard v-if="parts.onprem" :has-password="true" />
+    </template>
+
     <!-- A session from before this account was linked to a person: nothing here applies yet. -->
     <v-alert v-else-if="!person" type="info" variant="tonal">{{ $t('account.notLinked') }}</v-alert>
 
@@ -174,8 +182,10 @@ import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { refusalCode } from 'ui-shared/session/useOrgSession'
 import { useAppStore } from '../../store/app.store'
+import { hasOrgSession } from 'ui-shared/session/session'
 import TillPinCard from './TillPinCard.vue'
 import OnpremCredentialsCard from './OnpremCredentialsCard.vue'
+import { accountParts } from '../invite/join-view'
 
 /**
  * The person's own account (multi-org sign-in, Phase 4): one name, one password and one set of
@@ -186,6 +196,8 @@ import OnpremCredentialsCard from './OnpremCredentialsCard.vue'
 
 const appStore = useAppStore()
 const { t, te } = useI18n()
+/** What this session reaches: decided once, since a change of organisation reloads the page. */
+const parts = accountParts(hasOrgSession())
 
 const loading = ref(true)
 const person = computed(() => appStore.person)
@@ -230,7 +242,7 @@ function loadName() {
 
 onMounted(async () => {
   try {
-    await appStore.fetchProfile()
+    if (parts.personCards) await appStore.fetchProfile()
   } finally {
     loadName()
     loading.value = false

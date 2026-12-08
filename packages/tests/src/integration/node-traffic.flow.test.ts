@@ -175,6 +175,14 @@ describe('what a master sent, by channel and kind (AC 26)', () => {
     expect(nodeRouteName('post', '/api/node/v1/relay/mail')).toBe('POST /relay/mail')
     expect(nodeRouteName('GET', '/api/node/v1/moves/:id/:part')).toBe('GET /moves/:id/:part')
   })
+
+  it('a person joining by invitation is control: the proposal, its revocation, the joins and their acknowledgement (FR-20.42)', () => {
+    for (const route of ['/relay/invites', '/relay/invites/revoke', '/member-joins/ack']) {
+      const name = nodeRouteName('POST', `/api/node/v1${route}`)
+      expect(trafficKind('http', name)).toEqual({ kind: name, carries: 'control' })
+    }
+    expect(trafficKind('http', nodeRouteName('GET', '/api/node/v1/member-joins'))).toEqual({ kind: 'GET /member-joins', carries: 'control' })
+  })
 })
 
 describe('the link level is re-read with the row (FR-20.54)', () => {

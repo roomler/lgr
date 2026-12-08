@@ -5229,6 +5229,11 @@
   "identity": {
     "toAccount": "Open my account",
     "errors": {
+      "home_unavailable": "The organization's server cannot take new members right now. Try again later, or ask its administrator.",
+      "org_home_elsewhere": "This organization is now kept on its own server, so this invitation no longer applies. Ask its administrator for a new invitation.",
+      "not_activated": "Your account is not activated yet. Check your email for the activation link.",
+      "kept_on_server": "This organization is kept on its own server: sign in there. Set a local password or a PIN for it on your account page.",
+      "no_operator_code": "You have no operator code in this organization yet, so a PIN cannot be set. You can set a local password meanwhile.",
       "identity_exists": "This person already has an LGR account. Invite them to this organization instead.",
       "account_exists": "This email already has an LGR account. Sign in with it instead.",
       "identity_shared": "This person also works in another organization, so only they can change their password, email or name.",
@@ -5271,6 +5276,8 @@
     "blockedFiscal": "This tab is connected to a fiscal printer. Disconnect it before switching organization."
   },
   "orgPicker": {
+    "keptOnServer": "Kept on its own server: sign in there",
+    "localCredentials": "Local password or PIN",
     "title": "Choose an organization",
     "subtitle": "Pick where to work. Each browser tab can be in a different one.",
     "current": "Current",
@@ -5286,6 +5293,7 @@
     "failed": "Could not create the organization."
   },
   "account": {
+    "personOnly": "You are signed in without an organization, so this page shows only the local passwords and PINs for your organizations' servers. Your name, password and sign-in methods show here once you enter an organization; to change your password now, use “Forgot password”.",
     "menu": "My account",
     "title": "My account",
     "subtitle": "One account for every organization you work in.",
@@ -5358,6 +5366,29 @@
     "openLgrai": "Open my account on lgrai.app"
   },
   "invite": {
+    "onServer": "This organization is kept on its own server. Accept the invitation here, and its server adds you the next time it connects.",
+    "roleLabel": "Role: {role}",
+    "join": {
+      "acceptedTitle": "Invitation accepted",
+      "accepted": "Your acceptance is recorded. The organization's server adds you the next time it connects: there is nothing to do until then.",
+      "joinedTitle": "You are a member",
+      "joined": "The organization's server has added you: sign in at that server. Set a local password or a PIN for it on your account page.",
+      "refusedTitle": "The server could not add you",
+      "refusedReasons": {
+        "address_held": "Your email address belongs to another person on the organization's server.",
+        "member_id_taken": "The organization's server already has another member under this invitation.",
+        "already_member": "You are already a member of this organization on its server: sign in there.",
+        "withdrawn": "The administrator withdrew the invitation on the organization's server.",
+        "other": "The organization's server could not add you."
+      },
+      "endedTitle": "The invitation ended",
+      "endedReasons": {
+        "home_changed": "The organization no longer lives on the server that was to add you.",
+        "not_taken": "The organization's server did not take your acceptance within 30 days.",
+        "other": "Your acceptance was not taken."
+      },
+      "inviteAgain": "The administrator can invite you again."
+    },
     "loading": "Loading invitation…",
     "notFound": "Invitation not found",
     "goToLogin": "Go to sign in",

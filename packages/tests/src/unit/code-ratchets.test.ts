@@ -21,7 +21,7 @@ const ROOT = resolve(import.meta.dir, '..', '..', '..', '..')
 const PACKAGES = join(ROOT, 'packages')
 
 const CONTROLLER_MODEL_CALLS = 254
-const AS_ANY = 1964
+const AS_ANY = 1962
 
 const COPY = 'copies, compares or replays documents as they are stored, which Mongoose would cast, default and hook'
 const HOME = "writes the org's home or legal-series state below the home guard, on purpose (home-write-guard's RAW_WRITE_SITES)"
@@ -40,6 +40,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/replication/dead-letters.ts': COPY,
   'services/src/biz/replication/engine.ts': COPY,
   'services/src/biz/replication/reconcile.ts': COPY,
+  'services/src/biz/identity/member-join.service.ts': 'hands the mirror applier (bornMembership, FR-20.42) the database for the copy of a membership a join made: a write below the home guard on purpose, listed in home-write-guard under apply.ts',
   'services/src/biz/personal-data/employee-personal.ts': UNNAMED,
   'services/src/biz/personal-data/restore.ts': UNNAMED,
   'services/src/biz/org-clone/clone.service.ts': COPY,

@@ -45,7 +45,7 @@ export const portalRoutes: RouteRecordRaw[] = [
       { path: 'dashboard', name: 'dashboard', component: () => import('./views/dashboard/DashboardView.vue') },
       { path: 'invite/:code', name: 'invite', component: () => import('./views/invite/InviteLandingView.vue'), meta: { public: true } },
       // The person's own account: password, sign-in methods (multi-org sign-in, Phase 4).
-      { path: 'account', name: 'account', component: () => import('./views/account/AccountView.vue') },
+      { path: 'account', name: 'account', component: () => import('./views/account/AccountView.vue'), meta: { person: true } },
 
       // Settings
       { path: 'settings/organization', name: 'settings.organization', component: () => import('./views/settings/OrganizationView.vue') },

@@ -7,6 +7,8 @@ import { acceptableTokenAudiences, configuredRelease } from './desktop-v1.contro
 import { NodeError, enrollNode, issueNodeToken, nodeSelf, recordOrgState } from 'services/biz/node/node.service'
 import { relayMail } from 'services/biz/relay/mail-relay.service'
 import { documentJob, startDocumentJob } from 'services/biz/relay/documents-relay.service'
+import { proposeInvite, revokeInvite } from 'services/biz/relay/invite-relay.service'
+import { acknowledgeJoins, memberJoinsFor } from 'services/biz/identity/member-join.service'
 import { ServerReleaseError, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
 import { IdpError, redeem as redeemIdpCode } from 'services/biz/idp/idp.service'
 import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
@@ -249,6 +251,71 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
     const r = await documentJob(node, params.requestId)
     return status(r.status as any, r.body)
   })
+
+  /**
+   * FR-20.42 (B29): an invitation an administrator made on this server. Global checks the server, the
+   * org and the inviter, records it, and mails it from its own template (`invite-relay.service.ts`).
+   * ⚠ Never 404 of its own: a 404 here means this cloud does not have the route.
+   */
+  .post(
+    '/relay/invites',
+    async ({ node, body, status }: any) => {
+      const r = await proposeInvite(node, body)
+      return r.status === 200 ? r.body : status(r.status, r.body)
+    },
+    {
+      body: t.Object({
+        proposalId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        orgId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        inviterIid: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        targetEmail: t.String({ maxLength: 320 }),
+        assignRoleId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        roleLabel: t.Optional(t.String({ maxLength: 120 })),
+        expiresInHours: t.Optional(t.Integer({ minimum: 1, maximum: 720 })),
+      }),
+    },
+  )
+  /** FR-20.42 (B29): revoke one, found by its id and its org together. ⚠ Never 404 of its own, as above. */
+  .post(
+    '/relay/invites/revoke',
+    async ({ node, body, status }: any) => {
+      const r = await revokeInvite(node, body)
+      return r.status === 200 ? r.body : status(r.status, r.body)
+    },
+    {
+      body: t.Object({
+        proposalId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        orgId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        byIid: t.String({ pattern: '^[0-9a-f]{24}$' }),
+      }),
+    },
+  )
+  /**
+   * FR-20.42 (B29): the accepted joins of the orgs that live on this server, oldest first, each with
+   * its person (`member-join.service.ts`). ⚠ Never 404 of its own, as above.
+   */
+  .get('/member-joins', async ({ node, status }: any) => {
+    const r = await memberJoinsFor(node)
+    return r.status === 200 ? r.body : status(r.status, r.body)
+  })
+  /** FR-20.42 (B29): the joins this server took, or could not take, with a reason code. ⚠ Never 404 of its own. */
+  .post(
+    '/member-joins/ack',
+    async ({ node, body, status }: any) => {
+      const r = await acknowledgeJoins(node, body.items)
+      return r.status === 200 ? r.body : status(r.status, r.body)
+    },
+    {
+      body: t.Object({
+        items: t.Array(t.Object({
+          joinId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+          outcome: t.String({ maxLength: 20 }),
+          reason: t.Optional(t.String({ maxLength: 40 })),
+          operatorCode: t.Optional(t.String({ maxLength: 20 })),
+        }), { maxItems: 1000 }),
+      }),
+    },
+  )
 
   /**
    * FR-20.39 (plan step P2-4): "Sign in with LGR". This server redeems the code a person's browser
