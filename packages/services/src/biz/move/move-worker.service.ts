@@ -316,6 +316,8 @@ async function activate(m: MoveView, at: Phase) {
       await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName, changes: [{ field: 'home', oldValue: 'global', newValue: thisNode() }] })
     }
     logger.info({ orgId: m.orgId, epoch: m.epochTo }, 'Move: the org is home here now')
+    // B31 (R2a): an earlier tenure's went-back record goes. It is recorded once, so a surviving one would keep the next unrecorded.
+    await ReplOrg.collection.updateOne({ orgId }, { $unset: { wentBack: '' } })
     // P3-7: an org that left and came back starts a new journal; its old mark would read as a rewind.
     await resetJournalHwm(m.orgId).catch(() => {})
   }

@@ -24,6 +24,7 @@ import { moveWorkerTick } from 'services/biz/move/move-worker.service'
 import * as moveWorker from 'services/biz/move/move-worker.service'
 import { HOME_LINE_VERSION, homeDigests } from 'services/biz/move/home-digest'
 import * as masterVersion from 'services/biz/move/master-version'
+import { noteWentBack } from 'services/biz/home/series-lock.service'
 import { createApiApp } from '../../../api/src/api.js'
 import { CLOSE, handleUplinkClose, handleUplinkMessage, handleUplinkOpen, rewelcomeNode, tickConn } from '../../../api/src/websocket/uplink'
 
@@ -1148,6 +1149,27 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(m.reported('/copied')).toHaveLength(0)
       expect(await db().collection('orgs').countDocuments({ _id: m.orgId })).toBe(0)
     }, 60_000)
+
+    // R2: what the old tenure left beside the documents. (a) The journal, reset as a re-seed resets it.
+    it("the old tenure's pages go at the freeze and its went-back record at the arrival: the next one is recorded", async () => {
+      const m = await onTheMasterAgain()
+      const journal = async () => (await db().collection('repl_orgs').findOne({ orgId: m.orgId })) as any
+      await db().collection('repl_orgs').updateOne({ orgId: m.orgId }, { $set: { seq: 7, pages: [{ seq: 7 }], wentBack: { at: new Date(), reason: 'diverged', detail: 'the old tenure' } } }, { upsert: true })
+      let pagesAtTheDownload: unknown
+      m.lgrai.onBundle = async () => {
+        pagesAtTheDownload = (await journal())?.pages
+      }
+      expect(await m.tick()).toBe(1)
+      expect(pagesAtTheDownload).toEqual([])
+      expect((await journal())?.wentBack).toBeTruthy()
+      m.lgrai.moves[0].state = 'done'
+      expect(await m.tick()).toBe(1)
+      expect((await m.phase())?.phase).toBe('active')
+      expect((await journal())?.wentBack).toBeUndefined()
+      // The next sign that this database went back is recorded, and locks numbering.
+      expect(await noteWentBack(String(m.orgId), 'diverged', 'a history of the new tenure')).toBe(true)
+      expect(((await OrgHome.findOne({ orgId: m.orgId }).lean()) as any)?.seriesFrozen?.reason).toBe('went_back')
+    }, 90_000)
   })
 })
 

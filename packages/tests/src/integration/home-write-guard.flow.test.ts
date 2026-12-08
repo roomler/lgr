@@ -172,8 +172,12 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
     why: 'node-local: the went-back record on the org\'s journal row (repl_orgs.wentBack, FR-20.51), set once',
   },
   'services/src/biz/move/move-worker.service.ts': {
-    count: 2,
-    why: 'node-local: a re-seed (FR-20.71) clears the org\'s page chain when it freezes the org, and its went-back record when done (repl_orgs)',
+    count: 3,
+    why: 'node-local: a re-seed (FR-20.71) clears the org\'s page chain when it freezes the org, and its went-back record when done; an org that arrives by a move clears an earlier tenure\'s went-back record (repl_orgs)',
+  },
+  'services/src/biz/move/take-over.service.ts': {
+    count: 1,
+    why: 'node-local: a take-over (FR-20.80, B31) clears the org\'s page chain when it freezes the copy a move back left (repl_orgs)',
   },
   'services/src/biz/move/reseed.service.ts': {
     count: 1,

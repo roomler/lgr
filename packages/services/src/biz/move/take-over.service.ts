@@ -5,7 +5,7 @@
  */
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { NodeState, OrgHome } from 'db/models'
+import { NodeState, OrgHome, ReplOrg } from 'db/models'
 import { forgetHome, thisNode } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { masterSealKey } from '../node/node-seal-key.js'
@@ -106,12 +106,14 @@ export async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<vo
       logger.warn({ orgId: m.orgId, moveId: m.id }, 'Take-over: another process here holds its licence; this one stops')
       return
     }
-    const r =await OrgHome.updateOne({ orgId, home: 'global', state: 'active', epoch: T.epoch }, { $set: { home: thisNode(), epoch: m.epochTo, state: 'frozen', since: new Date() } })
+    const r = await OrgHome.updateOne({ orgId, home: 'global', state: 'active', epoch: T.epoch }, { $set: { home: thisNode(), epoch: m.epochTo, state: 'frozen', since: new Date() } })
     forgetHome(orgId)
     // Changed since it was read: frozen by another process of this server for this move, or by something the next round refuses.
     if (!r.modifiedCount) return
     logger.info({ orgId: m.orgId, moveId: m.id, moveBackId: T.moveBackId }, 'Take-over: the copy the move back left is frozen for this move')
   }
+  // R2a, as a re-seed does: no page continues the old tenure's chain. Again on a round that resumes after the freeze.
+  await ReplOrg.collection.updateOne({ orgId }, { $set: { pages: [] } })
   const paths = downloadsOf(m)
   try {
     let outcome: Refusal | 'licensed' | 'elsewhere'
