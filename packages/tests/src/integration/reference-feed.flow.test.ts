@@ -31,7 +31,7 @@ import jwt from '@elysiajs/jwt'
 import type { Types } from 'mongoose'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
-import { ExchangeRate } from 'db/models'
+import { AuditLog, ExchangeRate } from 'db/models'
 import { getExchangeRate } from 'services/biz/currency.service'
 import { setupTestDB, teardownTestDB } from '../setup'
 import { createTestOrg, createTestUser, createTestExchangeRate } from '../helpers/factories'
@@ -147,5 +147,18 @@ describe('what each reader does on a database shaped like a server after a move'
     const read = await get(`/${own._id}`)
     expect(read.status).toBe(200)
     expect(read.body.exchangeRate.rate).toBe(1.08)
+  })
+
+  it('the one route that writes a rate writes it into the organisation of its path, so a server never makes a system row', async () => {
+    const res = await app.handle(new Request(`http://localhost/api/org/${orgId}/accounting/exchange-rate`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ orgId: null, fromCurrency: 'EUR', toCurrency: 'GBP', rate: 0.85, source: 'api' }),
+    }))
+    expect(res.status).toBe(200)
+    expect(String(((await res.json()) as any).exchangeRate.orgId)).toBe(String(orgId))
+    expect(await ExchangeRate.countDocuments({ orgId: null })).toBe(0)
+    // The route writes its audit row without waiting for it: let it land before the database closes.
+    for (let i = 0; i < 40 && !(await AuditLog.exists({ entityType: 'exchange_rate' })); i++) await Bun.sleep(50)
   })
 })
