@@ -16,7 +16,8 @@ import jwt from '@elysiajs/jwt'
 import { config } from 'config'
 import { captureRejection } from '../helpers/capture-rejection'
 import { logger } from 'services/logger'
-import { aLinkedServer, type LinkedServer } from './linked-server'
+import { mongoose } from 'db/connection'
+import { aLinkedServer, aSecondOrgOn, type LinkedServer } from './linked-server'
 
 /**
  * FR-20.42 (B29, the cloud's half): the invited person opens the link of an invitation that a linked
@@ -569,5 +570,153 @@ describe('the cloud: a person whose only membership is the copy their server kee
     expect(redeemed.status).toBe(200)
     const v = verifyAssertion(redeemed.body.assertion, s.nodeId, acceptedIdpKeys())
     expect(v.ok && { sub: v.claims.sub, org: v.claims.org, uid: v.claims.uid }).toEqual({ sub: String(joe._id), org: s.orgId, uid: copyId })
+  })
+})
+
+// ── Stint C1c: the server takes the joins (routes 3 and 4) ─────────────────────────────────────
+
+const oidHex = () => randomBytes(12).toString('hex')
+
+/**
+ * A join waiting for the server: the server proposed an invitation of `orgId` (route 1) and a person the
+ * cloud knows accepted it at `at`. `roleId` is the role the server named, which the cloud never judges.
+ */
+async function aJoin(s: LinkedServer, { at = new Date(), orgId = s.orgId, roleId }: { at?: Date; orgId?: string; roleId?: string } = {}) {
+  const who = await aPerson()
+  const proposalId = oidHex()
+  const r = await call(s, 'POST', '/api/node/v1/relay/invites', s.nodeToken, {
+    proposalId, orgId, inviterIid: String(s.ana._id), targetEmail: who.email, roleLabel: 'Cashier', ...(roleId ? { assignRoleId: roleId } : {}),
+  })
+  expect(r.status).toBe(200)
+  const proposedRow: any = await Invite.findOne({ proposalId }).lean().exec()
+  await acceptNodeInvite(who, proposedRow, await Org.findById(orgId).exec() as any, at)
+  return { who, row: await Invite.findById(proposedRow._id).lean().exec() as any }
+}
+const joinsOf = (s: LinkedServer) => call(s, 'GET', '/api/node/v1/member-joins', s.nodeToken)
+const listedIds = async (s: LinkedServer) => {
+  const r = await joinsOf(s)
+  expect(r.status).toBe(200)
+  return (r.body.items as any[]).map(i => i.joinId)
+}
+/** The org's home moved to `other`, a second server registered for it. */
+async function movedTo(s: LinkedServer, other: LinkedServer) {
+  await ServerNode.updateOne({ _id: other.nodeId }, { $addToSet: { orgIds: s.oid } })
+  await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { home: other.nodeId, epoch: 2 } })
+  forgetAllHomes()
+}
+
+describe('the cloud: the joins a server is given (route 3)', () => {
+  it('gives an accepted join as the whole message, field by field, with the person read now', async () => {
+    const s = await aLinkedServer()
+    const roleId = oidHex()
+    const at = new Date(Date.now() - 60_000)
+    const { who, row } = await aJoin(s, { at, roleId })
+
+    const r = await joinsOf(s)
+    expect(r.status).toBe(200)
+    expect(r.body).toEqual({
+      items: [{
+        joinId: String(row._id), orgId: s.orgId, userId: String(row.proposalId),
+        person: { iid: String(who._id), email: who.email, firstName: 'Joe', lastName: 'Newcomer', tv: 0, active: true },
+        assignRoleId: roleId, inviterUserId: String(s.anaMember._id), acceptedAt: at.toISOString(),
+      }],
+    })
+  })
+
+  it('gives the oldest acceptance first, at most 100, and a join without a role names none', async () => {
+    const s = await aLinkedServer()
+    const later = await aJoin(s, { at: new Date(Date.now() - 1000) })
+    const earlier = await aJoin(s, { at: new Date(Date.now() - 5000) })
+    const r = await joinsOf(s)
+    expect(r.body.items.map((i: any) => i.joinId)).toEqual([String(earlier.row._id), String(later.row._id)])
+    expect('assignRoleId' in r.body.items[0]).toBe(false)
+
+    // More than a round's worth: the first 100, oldest first.
+    const base = { orgId: s.oid, inviterId: s.anaMember._id, maxUses: 1, useCount: 1, status: 'exhausted', origin: 'node', nodeId: s.nodeId }
+    await Invite.collection.insertMany(Array.from({ length: 100 }, (_, n) => ({
+      ...base, code: `bulk-${n}-${oidHex()}`, proposalId: new mongoose.Types.ObjectId(), targetEmail: `bulk-${n}@mail.test`,
+      join: { identityId: later.who._id, acceptedAt: new Date(Date.now() + n * 1000), state: 'accepted' },
+    })) as any)
+    const full = await listedIds(s)
+    expect(full).toHaveLength(100)
+    expect(full.slice(0, 2)).toEqual([String(earlier.row._id), String(later.row._id)])
+  })
+
+  it('a name changed since the acceptance arrives current, and a person deactivated since arrives inactive', async () => {
+    const s = await aLinkedServer()
+    const renamed = await aJoin(s, { at: new Date(Date.now() - 2000) })
+    const ended = await aJoin(s, { at: new Date(Date.now() - 1000) })
+    await Identity.updateOne({ _id: renamed.who._id }, { $set: { firstName: 'Joseph' }, $inc: { tokenVersion: 1 } })
+    await Identity.updateOne({ _id: ended.who._id }, { $set: { isActive: false } })
+    const items = (await joinsOf(s)).body.items
+    expect(items.map((i: any) => [i.person.firstName, i.person.tv, i.person.active])).toEqual([['Joseph', 1, true], ['Joe', 0, false]])
+  })
+
+  it('is selected by where the organisation lives now, not by the server that proposed it', async () => {
+    const s = await aLinkedServer()
+    const { row } = await aJoin(s)
+    const other = await aLinkedServer()
+    expect(await listedIds(other)).toEqual([])
+    await movedTo(s, other)
+    expect(await listedIds(other)).toEqual([String(row._id)])
+    expect(await listedIds(s)).toEqual([])
+  })
+
+  it('a join of an organisation that is freezing, frozen or not on a registered server is not listed', async () => {
+    const s = await aLinkedServer()
+    const { row } = await aJoin(s)
+    for (const state of ['freezing', 'frozen']) {
+      await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { state } })
+      forgetAllHomes()
+      expect(await listedIds(s)).toEqual([])
+    }
+    await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { state: 'active', home: 'global' } })
+    forgetAllHomes()
+    expect(await listedIds(s)).toEqual([])
+    await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { home: s.nodeId } })
+    forgetAllHomes()
+    expect(await listedIds(s)).toEqual([String(row._id)])
+    // Still its home, but the server is no longer registered for it.
+    await aSecondOrgOn(s)
+    await ServerNode.updateOne({ _id: s.nodeId }, { $pull: { orgIds: s.oid } })
+    expect(await listedIds(s)).toEqual([])
+  })
+
+  it('a server with a clone alarm is refused', async () => {
+    const s = await aLinkedServer()
+    await aJoin(s)
+    await ServerNode.updateOne({ _id: s.nodeId }, { $set: { cloneAlarm: { at: new Date(), channel: 'bulk', bootNonces: ['a', 'b'] } } })
+    const r = await joinsOf(s)
+    expect([r.status, r.body?.code]).toEqual([409, 'clone_alarm'])
+  })
+
+  it('another server is never given it, and its call reads nothing of that organisation', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s)
+    const other = await aLinkedServer()
+    const ops: Array<{ coll: string; args: string }> = []
+    mongoose.set('debug', (coll: string, _method: string, ...args: unknown[]) => { ops.push({ coll, args: JSON.stringify(args) }) })
+    let r: any
+    try {
+      r = await joinsOf(other)
+    } finally {
+      mongoose.set('debug', false)
+    }
+    expect([r.status, r.body]).toEqual([200, { items: [] }])
+    const theirs = [s.orgId, String(who._id), String(row._id), String(row.proposalId)]
+    expect(ops.filter(o => theirs.some(id => o.args.includes(id))).map(o => o.coll)).toEqual([])
+    expect(ops.filter(o => ['users', 'identities'].includes(o.coll))).toEqual([])
+  })
+
+  it('holds no invitation code, hash, provider link, reset token or who set the password', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s)
+    await Identity.updateOne({ _id: who._id }, { $set: { oauthProviders: [{ provider: 'google', providerId: 'g-9', accessToken: 'ya29.secret-token' }] } })
+    await AuthToken.create({ purpose: 'password_reset', identityId: who._id, tokenHash: 'f'.repeat(64), expiresAt: new Date(Date.now() + 3600_000) })
+    const text = JSON.stringify((await joinsOf(s)).body)
+    expect(text).toContain(String(who._id))
+    for (const shape of [row.code, '$argon2', '$2a$', '$2b$', '$2y$', 'ya29.', 'oauthProviders', 'password', 'accessToken', 'f'.repeat(64), 'passwordSetBy']) {
+      expect(text).not.toContain(shape)
+    }
   })
 })

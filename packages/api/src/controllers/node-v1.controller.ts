@@ -8,6 +8,7 @@ import { NodeError, enrollNode, issueNodeToken, nodeSelf, recordOrgState } from 
 import { relayMail } from 'services/biz/relay/mail-relay.service'
 import { documentJob, startDocumentJob } from 'services/biz/relay/documents-relay.service'
 import { proposeInvite, revokeInvite } from 'services/biz/relay/invite-relay.service'
+import { memberJoinsFor } from 'services/biz/identity/member-join.service'
 import { ServerReleaseError, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
 import { IdpError, redeem as redeemIdpCode } from 'services/biz/idp/idp.service'
 import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
@@ -289,6 +290,14 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
       }),
     },
   )
+  /**
+   * FR-20.42 (B29): the accepted joins of the orgs that live on this server, oldest first, each with
+   * its person (`member-join.service.ts`). ⚠ Never 404 of its own, as above.
+   */
+  .get('/member-joins', async ({ node, status }: any) => {
+    const r = await memberJoinsFor(node)
+    return r.status === 200 ? r.body : status(r.status, r.body)
+  })
 
   /**
    * FR-20.39 (plan step P2-4): "Sign in with LGR". This server redeems the code a person's browser
