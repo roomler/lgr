@@ -372,8 +372,10 @@ already delivered took them out of stock a second time, and nothing said so unti
     customer make one invoice; notes of two do not (422 `mixed_customers`).
   - Voiding or deleting the invoice gives the note back, and moves nothing. A void that died before its release is
     finished by the next touch of the note.
-  - An edit keeps the stock-held quantities the notes' (422 `dispatch_quantity_mismatch`) and the customer the
-    same (422 `customer_mismatch`). Prices, discounts, text and lines that hold no stock stay free.
+  - An edit keeps the stock-held quantities the notes' (422 `dispatch_quantity_mismatch`). Prices, discounts, text
+    and lines that hold no stock stay free. The customer may change since 2026-12-08 (owner), and the notes take it
+    with the invoice (`document/movement-party.ts`): it must be one a note may name (422 `customer_not_found`).
+    Until then the change was refused (422 `customer_mismatch`).
   - No invoice is made from, and no question is asked about: a draft; a dispatch another document booked for
     itself (an invoice, a cash sale); the mirror of a voided bill or of a removed document; one rolled back with
     its document; a record of another movement (`recordOnly`); a dispatch naming nobody whose notes mark a

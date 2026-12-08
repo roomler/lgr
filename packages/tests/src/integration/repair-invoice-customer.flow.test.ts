@@ -67,6 +67,11 @@ beforeAll(async () => {
   await createTestContact(org._id, { companyName: 'САМО СНАБДИТЕЛ', type: 'supplier', taxId: '999000233' } as any)
 
   await imported('moved', '3000700101', other._id, PRINTED)
+  // Its dispatch, as booking made it: naming the invoice's customer.
+  ids.movedDispatch = (await mongoose.connection.db!.collection('stockmovements').insertOne({
+    orgId: org._id, movementNumber: 'SM-2026-00001', type: 'dispatch', status: 'completed', date: new Date('2026-09-15'),
+    contactId: other._id, invoiceId: ids.moved, lines: [], totalAmount: 0,
+  })).insertedId as any
   await imported('right', '3000700102', printedOne._id, PRINTED)
   await imported('bare', '3000700103', bare._id, PRINTED)
   await imported('till', '3000700104', other._id, PRINTED, { register: { sessionId: new Types.ObjectId() } })
@@ -135,6 +140,12 @@ describe('repair-invoice-customer: an invoice back on the customer it prints', (
     expect(String(moved.contactId)).toBe(String(printedOne._id))
     expect(moved.billingAddress).toEqual({ street: '123 Main St', city: 'Berlin', postalCode: '10115', country: 'DE' })
     expect(String((await Invoice.findById(ids.typed).lean() as any).contactId)).toBe(String(printedOne._id))
+    // Its dispatch moves with it, audited (owner, 2026-12-08, `document/movement-party.ts`): a completed movement cannot
+    // be edited, so a repair that left it would leave its page naming the old customer for good.
+    const dispatch: any = await mongoose.connection.db!.collection('stockmovements').findOne({ _id: ids.movedDispatch as any })
+    expect(String(dispatch.contactId)).toBe(String(printedOne._id))
+    const carried: any = await AuditLog.findOne({ orgId: org._id, entityType: 'stock_movement', entityId: ids.movedDispatch }).lean()
+    expect(carried?.changes?.[0]).toMatchObject({ field: 'contactId', oldValue: String(other._id), newValue: String(printedOne._id) })
     const newId = created.get(NEW.eik)!
     for (const k of ['new1', 'new2']) {
       const inv: any = await Invoice.findById(ids[k]).lean()

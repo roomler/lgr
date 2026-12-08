@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { buildSearchFilter } from 'services/biz/search.utils'
+import { listContactId } from 'services/biz/list-contact-filter'
 import {
   ReservationOpsError,
   createReservation,
@@ -338,7 +339,8 @@ export const reservationController = new Elysia({ prefix: '/org/:orgId/invoicing
     if (query.productId) filter.productId = query.productId
     if (query.orderId) filter.orderId = query.orderId
     if (query.internalOrderId) filter.internalOrderId = query.internalOrderId
-    if (query.contactId) filter.contactId = query.contactId
+    const contactId = listContactId(query.contactId)
+    if (contactId) filter.contactId = contactId
     if (query.source) filter.source = query.source
     if (query.search) {
       // FR-22.39: the reservation's number, its client, its article (name or SKU, as the product

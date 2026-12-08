@@ -26,6 +26,7 @@ import { dropUnusedIndexesFr305 } from './migrations/0022-drop-unused-indexes-fr
 import { importedLineTotalsGross } from './migrations/0023-imported-line-totals-gross.js'
 import { invoiceNumberParts } from './migrations/0024-invoice-number-parts.js'
 import { leaveBalanceYearKey } from './migrations/0025-leave-balance-year-key.js'
+import { movementPartyFollowsDocument } from './migrations/0026-movement-party-follows-document.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -70,6 +71,7 @@ export const RELEASED: Migration[] = [
   importedLineTotalsGross,
   invoiceNumberParts,
   leaveBalanceYearKey,
+  movementPartyFollowsDocument,
 ]
 
 /**

@@ -96,9 +96,10 @@ describe('the inventory menu (FR-26.8.2)', () => {
 describe('„+ Нов" (FR-26.8.6)', () => {
   const menu = (who: PageViewer) => newDocumentMenu(who).flat().map(i => `${i.page.id} ${i.labelKey}`)
 
-  it('a transfer-only session sees a stock movement; whoever makes a receipt keeps the receipt', () => {
+  it('the movement form is „Стоково движение" for everyone, whoever makes a receipt too (owner, 2026-12-08)', () => {
     expect(menu(seller)).toContain('/inventory/movements/new nav.newDoc.stockMovement')
-    expect(menu(as('warehouse_manager'))).toContain('/inventory/movements/new nav.newDoc.goodsReceipt')
+    expect(menu(as('warehouse_manager'))).toContain('/inventory/movements/new nav.newDoc.stockMovement')
+    expect(menu(admin)).toContain('/inventory/movements/new nav.newDoc.stockMovement')
     expect(pageById('/inventory/movements/new')!.labelKey).toBe('nav.newDocPage.stockMovement')
   })
 

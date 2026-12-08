@@ -75,6 +75,10 @@
             </v-col>
           </v-row>
           <v-row>
+            <!-- Owner, 2026-12-08: the movements that name one contact, as every document list is found. -->
+            <v-col cols="12" md="3">
+              <ContactFilterField v-model="contactFilter" :org-url="appStore.orgUrl()" />
+            </v-col>
             <v-col cols="12" md="4">
               <v-autocomplete
                 v-model="selectedProducts"
@@ -270,6 +274,8 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { stockRefusalMessage } from 'ui-shared/composables/stock-refusals'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
 import { useListQueryState } from 'ui-shared/composables/useListQueryState'
+import { useContactFilter } from 'ui-shared/composables/useContactFilter'
+import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import ReportExportButton from 'ui-shared/components/ReportExportButton.vue'
 import { periodQuery } from 'ui-shared/components/report-export'
 import CreateButton from 'ui-shared/components/CreateButton.vue'
@@ -349,6 +355,7 @@ const { search, debouncedSearch } = useSearchDebounce()
 const typeFilter = ref<string | null>(null)
 const statusFilter = ref<string | null>(null)
 const warehouseIdFilter = ref<string | null>(null)
+const { contactFilter, contactQueryParam, withContactFilter } = useContactFilter()
 const selectedProducts = ref<any[]>([])
 const productSearchQuery = ref('')
 const productSearchResults = ref<any[]>([])
@@ -429,7 +436,7 @@ const filters = computed(() => {
   if (productType.value) f.productType = productType.value
   if (productTags.value.length) f.productTags = productTags.value.join(',')
   if (productStatus.value !== 'all') f.productActive = productStatus.value === 'active' ? 'true' : 'false'
-  return f
+  return withContactFilter(f)
 })
 /** Any filter narrows the list: an empty answer is then "no matches", not "nothing here yet". */
 const hasActiveFilters = computed(() => Object.keys(filters.value).length > 0)
@@ -444,6 +451,7 @@ const reportQuery = computed(() => ({
   statuses: statusFilter.value || undefined,
   warehouseId: warehouseIdFilter.value || undefined,
   productId: selectedProducts.value.length === 1 ? selectedProducts.value[0]._id : undefined,
+  contactId: contactFilter.value || undefined,
 }))
 
 const url = computed(() => `${appStore.orgUrl()}/warehouse/movement`)
@@ -453,6 +461,7 @@ useListQueryState([
   { key: 'type', ref: typeFilter },
   { key: 'status', ref: statusFilter },
   { key: 'warehouse', ref: warehouseIdFilter },
+  contactQueryParam,
   { key: 'from', ref: dateFrom, codec: 'date' },
   { key: 'to', ref: dateTo, codec: 'date' },
   // NB: viewMode here is the movements/ledger toggle, not the list/kanban switcher.

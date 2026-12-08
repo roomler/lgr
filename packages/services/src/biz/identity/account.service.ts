@@ -33,6 +33,15 @@ export function hasOwnCredential(identity: Pick<IIdentity, 'password' | 'passwor
 }
 
 /**
+ * B29: whether the person has a password on lgrai.app, for `GET /auth/onprem`. A local password or PIN is proven by
+ * it only then (`onprem-credentials.service#setOnpremCredential`), so the account page asks for it only then: a person
+ * who signs in only with a provider has none to give. The hash itself is never read.
+ */
+export async function hasGlobalPassword(identityId: string): Promise<boolean> {
+  return !!(await Identity.exists({ _id: identityId, password: { $exists: true, $nin: [null, ''] } }).exec())
+}
+
+/**
  * Set a password the person chose (a change or a reset): it becomes theirs (`passwordSetBy: self`),
  * every session they hold ends (`tokenVersion`), and the legacy per-org copy follows on every
  * membership so a rollback still signs them in.

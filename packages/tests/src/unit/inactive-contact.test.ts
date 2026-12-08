@@ -22,26 +22,26 @@ const read = (path: string) => readFileSync(join(PACKAGES, path), 'utf8')
 const t = (key: string, params?: Record<string, unknown>) => `${key}${params ? JSON.stringify(params) : ''}`
 const refusal = (data: Record<string, unknown>) => ({ response: { status: 422, data } })
 
-const SAMSARA = { _id: '6a0000000000000000000001', companyName: 'САМСАРА ООД', isActive: false }
+const RETIRED = { _id: '6a0000000000000000000001', companyName: 'ПРИМЕР ООД', isActive: false }
 const ACTIVE = { _id: '6a0000000000000000000002', companyName: 'Друг ЕООД', isActive: true }
 const OLD_ROW = { _id: '6a0000000000000000000003', companyName: 'Стар ред ООД' }
 
 describe('a deactivated contact in a picker', () => {
   it('is the one whose isActive is false: a row without the field is active', () => {
-    expect(isInactiveContact(SAMSARA)).toBe(true)
+    expect(isInactiveContact(RETIRED)).toBe(true)
     expect(isInactiveContact(ACTIVE)).toBe(false)
     expect(isInactiveContact(OLD_ROW)).toBe(false)
-    expect([null, undefined, '', SAMSARA._id].map(isInactiveContact)).toEqual([false, false, false, false])
+    expect([null, undefined, '', RETIRED._id].map(isInactiveContact)).toEqual([false, false, false, false])
   })
 
   it('cannot be chosen, unless the field already holds it (by id, or as a contact)', () => {
     expect(canChooseContact(ACTIVE)).toBe(true)
     expect(canChooseContact(OLD_ROW, [])).toBe(true)
-    expect(canChooseContact(SAMSARA)).toBe(false)
-    expect(canChooseContact(SAMSARA, [null, undefined, '', ACTIVE._id])).toBe(false)
-    expect(canChooseContact(SAMSARA, [SAMSARA._id])).toBe(true)
-    expect(canChooseContact(SAMSARA, [{ _id: SAMSARA._id }])).toBe(true)
-    expect(canChooseContact(SAMSARA, [{ id: SAMSARA._id }])).toBe(true)
+    expect(canChooseContact(RETIRED)).toBe(false)
+    expect(canChooseContact(RETIRED, [null, undefined, '', ACTIVE._id])).toBe(false)
+    expect(canChooseContact(RETIRED, [RETIRED._id])).toBe(true)
+    expect(canChooseContact(RETIRED, [{ _id: RETIRED._id }])).toBe(true)
+    expect(canChooseContact(RETIRED, [{ id: RETIRED._id }])).toBe(true)
     // A row without an id is nobody's: never chosen by an empty match.
     expect(canChooseContact({ isActive: false }, ['', null])).toBe(false)
   })
@@ -52,22 +52,22 @@ describe('a deactivated contact in a picker', () => {
     const props = inactiveContactItemProps(() => label, () => held)
     expect(props(ACTIVE)).toBeUndefined()
     expect(props(OLD_ROW)).toBeUndefined()
-    expect(props(SAMSARA)).toEqual({ subtitle: 'Inactive', baseColor: 'error', disabled: true, 'data-inactive': 'true' })
+    expect(props(RETIRED)).toEqual({ subtitle: 'Inactive', baseColor: 'error', disabled: true, 'data-inactive': 'true' })
     // Both are read when the list is drawn: the field's value as it is then, the label in the language of the moment.
-    held = [SAMSARA._id]
+    held = [RETIRED._id]
     label = 'Неактивен'
-    expect(props(SAMSARA)).toEqual({ subtitle: 'Неактивен', baseColor: 'error', disabled: false, 'data-inactive': 'true' })
+    expect(props(RETIRED)).toEqual({ subtitle: 'Неактивен', baseColor: 'error', disabled: false, 'data-inactive': 'true' })
   })
 
   it('a field that names a contact without making it a party (an analytic\'s link) marks it and lets it be chosen', () => {
     const props = inactiveContactItemProps(() => 'Inactive', () => [], { markOnly: true })
-    expect(props(SAMSARA)).toMatchObject({ subtitle: 'Inactive', baseColor: 'error', disabled: false })
+    expect(props(RETIRED)).toMatchObject({ subtitle: 'Inactive', baseColor: 'error', disabled: false })
     expect(props(ACTIVE)).toBeUndefined()
   })
 })
 
 describe('the server\'s refusal of a deactivated contact', () => {
-  const body = { code: 'contact_inactive', message: 'САМСАРА ООД is deactivated: …', name: 'САМСАРА ООД', contactIds: [SAMSARA._id] }
+  const body = { code: 'contact_inactive', message: 'ПРИМЕР ООД is deactivated: …', name: 'ПРИМЕР ООД', contactIds: [RETIRED._id] }
 
   it('is one code, on both sides and in the document form\'s list', () => {
     expect(CONTACT_INACTIVE).toBe('contact_inactive')

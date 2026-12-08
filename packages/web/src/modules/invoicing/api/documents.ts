@@ -181,6 +181,8 @@ export interface DocumentSummary {
 export interface DocumentSummaryParams {
   type?: string
   direction?: DocumentDirection
+  /** One contact's documents, as the list is filtered (what is no id counts nothing). */
+  contactId?: string
   tags?: string
   startDate?: string
   endDate?: string

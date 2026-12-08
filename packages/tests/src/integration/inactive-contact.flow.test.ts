@@ -18,7 +18,7 @@ import { DOCUMENT_CONFIGS } from '../../../web/src/modules/invoicing/composables
 import type { DocType } from '../../../web/src/modules/invoicing/composables/document-form/types'
 
 /**
- * Owner, 2026-12-08: regal-pz deleted „САМСАРА ООД" on the Contacts page, which only deactivates a contact, and could
+ * Owner, 2026-12-08: regal-pz deleted a customer on the Contacts page, which only deactivates a contact, and could
  * still choose it on invoices, proformas and notes. A deactivated contact is no party to a new document, reservation
  * or supplier order (`services/biz/inactive-contact.ts`, the `contact_inactive` refusal); what a record already names
  * keeps it — a document its party, a credit note the customer of the invoice it corrects.
@@ -53,7 +53,7 @@ async function world() {
     id: String(user._id), orgId, role: 'admin', email: 'admin@test.com', username: 'admin',
     firstName: 'Test', lastName: 'Admin', permissions: DEFAULT_ROLE_PERMISSIONS.admin, ownRecordsModules: [],
   })
-  const samsara = await createTestContact(org._id, { companyName: 'САМСАРА ООД', type: 'both' } as any)
+  const retired = await createTestContact(org._id, { companyName: 'ПРИМЕР ООД', type: 'both' } as any)
   const other = await createTestContact(org._id, { companyName: 'Друг ЕООД', type: 'both' } as any)
 
   async function call(method: string, path: string, body?: any) {
@@ -76,17 +76,17 @@ async function world() {
   const create = (type: DocType, contact: any, extra: Record<string, unknown> = {}) => call('POST', '', payload(type, contact, extra))
   const load = (id: unknown) => Invoice.findById(id).lean().exec() as Promise<any>
   const count = () => Invoice.countDocuments({ orgId: org._id }).exec()
-  return { org, orgId, user, samsara, other, call, deactivate, payload, create, load, count }
+  return { org, orgId, user, retired, other, call, deactivate, payload, create, load, count }
 }
 
 describe('a deactivated contact is no party to a new document', () => {
   it('an invoice, a proforma, an offer and a bill are refused with the contact named, and nothing is written', async () => {
     const w = await world()
-    await w.deactivate(w.samsara)
+    await w.deactivate(w.retired)
     for (const type of ['invoice', 'proforma', 'offer', 'purchase_invoice'] as DocType[]) {
-      const res = await w.create(type, w.samsara)
+      const res = await w.create(type, w.retired)
       expect({ type, status: res.status, code: res.json?.code, name: res.json?.name, ids: res.json?.contactIds })
-        .toEqual({ type, status: 422, code: 'contact_inactive', name: 'САМСАРА ООД', ids: [String(w.samsara._id)] })
+        .toEqual({ type, status: 422, code: 'contact_inactive', name: 'ПРИМЕР ООД', ids: [String(w.retired._id)] })
     }
     expect(await w.count()).toBe(0)
     // An active contact goes through, and takes the first number: a refusal draws none.
@@ -97,57 +97,57 @@ describe('a deactivated contact is no party to a new document', () => {
 
   it('a document made out to it before keeps it: edited, re-saved whole by its form, and issued', async () => {
     const w = await world()
-    const made = await w.create('invoice', w.samsara)
+    const made = await w.create('invoice', w.retired)
     expect(made.status).toBe(200)
     const id = made.json.invoice.id
-    await w.deactivate(w.samsara)
+    await w.deactivate(w.retired)
 
     expect((await w.call('PUT', `/${id}`, { notes: 'Доставка до обекта' })).status).toBe(200)
     // The form sends its whole payload back, the party included.
-    expect((await w.call('PUT', `/${id}`, w.payload('invoice', w.samsara, { notes: 'Втора бележка' }))).status).toBe(200)
+    expect((await w.call('PUT', `/${id}`, w.payload('invoice', w.retired, { notes: 'Втора бележка' }))).status).toBe(200)
     expect((await w.call('POST', `/${id}/send`, {})).status).toBe(200)
     const stored = await w.load(id)
-    expect([String(stored.contactId), stored.status]).toEqual([String(w.samsara._id), 'sent'])
+    expect([String(stored.contactId), stored.status]).toEqual([String(w.retired._id), 'sent'])
   })
 
   it('an edit may not bring it in: neither in place of another party nor back after the party was changed', async () => {
     const w = await world()
     const made = await w.create('invoice', w.other)
     const id = made.json.invoice.id
-    await w.deactivate(w.samsara)
+    await w.deactivate(w.retired)
 
-    const swapped = await w.call('PUT', `/${id}`, w.payload('invoice', w.samsara))
+    const swapped = await w.call('PUT', `/${id}`, w.payload('invoice', w.retired))
     expect([swapped.status, swapped.json?.code]).toEqual([422, 'contact_inactive'])
     expect(String((await w.load(id)).contactId)).toBe(String(w.other._id))
 
     // A draft made out to it may leave it, and then it is gone for good.
     const second = await w.create('invoice', w.other)
-    await Invoice.updateOne({ _id: second.json.invoice.id }, { $set: { contactId: w.samsara._id } }).exec()
+    await Invoice.updateOne({ _id: second.json.invoice.id }, { $set: { contactId: w.retired._id } }).exec()
     expect((await w.call('PUT', `/${second.json.invoice.id}`, w.payload('invoice', w.other))).status).toBe(200)
-    const back = await w.call('PUT', `/${second.json.invoice.id}`, w.payload('invoice', w.samsara))
+    const back = await w.call('PUT', `/${second.json.invoice.id}`, w.payload('invoice', w.retired))
     expect([back.status, back.json?.code]).toEqual([422, 'contact_inactive'])
   })
 
   it('a credit and a debit note may name the customer of the invoice they correct', async () => {
     const w = await world()
-    const invoice = await w.create('invoice', w.samsara)
+    const invoice = await w.create('invoice', w.retired)
     expect((await w.call('POST', `/${invoice.json.invoice.id}/send`, {})).status).toBe(200)
-    await w.deactivate(w.samsara)
+    await w.deactivate(w.retired)
 
     for (const type of ['credit_note', 'debit_note'] as DocType[]) {
-      const note = await w.create(type, w.samsara, { relatedInvoiceId: invoice.json.invoice.id, reason: 'Корекция' })
+      const note = await w.create(type, w.retired, { relatedInvoiceId: invoice.json.invoice.id, reason: 'Корекция' })
       expect({ type, status: note.status }).toEqual({ type, status: 200 })
     }
     // A new invoice to it is still refused.
-    expect((await w.create('invoice', w.samsara)).json?.code).toBe('contact_inactive')
+    expect((await w.create('invoice', w.retired)).json?.code).toBe('contact_inactive')
   })
 
   it('reactivated, it is a party again', async () => {
     const w = await world()
-    await w.deactivate(w.samsara)
-    expect((await w.create('invoice', w.samsara)).status).toBe(422)
-    await Contact.updateOne({ _id: w.samsara._id }, { $set: { isActive: true }, $unset: { deactivatedAt: 1 } }).exec()
-    expect((await w.create('invoice', w.samsara)).status).toBe(200)
+    await w.deactivate(w.retired)
+    expect((await w.create('invoice', w.retired)).status).toBe(422)
+    await Contact.updateOne({ _id: w.retired._id }, { $set: { isActive: true }, $unset: { deactivatedAt: 1 } }).exec()
+    expect((await w.create('invoice', w.retired)).status).toBe(200)
   })
 })
 
@@ -162,13 +162,13 @@ describe('a deactivated contact is no client of a new reservation, nor the suppl
   it('a reservation for a deactivated client is refused, with its name and code', async () => {
     const w = await world()
     const { product, wh } = await stocked(w)
-    await w.deactivate(w.samsara)
+    await w.deactivate(w.retired)
 
     const err: any = await captureRejection(createReservation(w.orgId, String(w.user._id), {
-      source: 'stock', productId: String(product._id), quantity: 5, contactId: String(w.samsara._id), warehouseId: String(wh._id),
+      source: 'stock', productId: String(product._id), quantity: 5, contactId: String(w.retired._id), warehouseId: String(wh._id),
     }))
     expect(err).toBeTruthy()
-    expect([err.statusCode, err.details?.code, err.details?.name]).toEqual([422, 'contact_inactive', 'САМСАРА ООД'])
+    expect([err.statusCode, err.details?.code, err.details?.name]).toEqual([422, 'contact_inactive', 'ПРИМЕР ООД'])
     expect(await Reservation.countDocuments({ orgId: w.org._id }).exec()).toBe(0)
 
     const ok = await createReservation(w.orgId, String(w.user._id), {
@@ -183,17 +183,17 @@ describe('a deactivated contact is no client of a new reservation, nor the suppl
     const reserve = (contactId: string, quantity = 5) => createReservation(w.orgId, String(w.user._id), {
       source: 'stock', productId: String(product._id), quantity, contactId, warehouseId: String(wh._id),
     })
-    const held = await reserve(String(w.samsara._id))
+    const held = await reserve(String(w.retired._id))
     const moving = await reserve(String(w.other._id))
-    await w.deactivate(w.samsara)
+    await w.deactivate(w.retired)
     const nobody = String(new Types.ObjectId())
 
     // Its own client, deactivated since, stays through an edit that names it again.
-    const kept = await updateReservation(w.orgId, String(w.user._id), String(held._id), { quantity: 4, contactId: String(w.samsara._id) })
-    expect([String(kept.contactId), kept.quantity]).toEqual([String(w.samsara._id), 4])
+    const kept = await updateReservation(w.orgId, String(w.user._id), String(held._id), { quantity: 4, contactId: String(w.retired._id) })
+    expect([String(kept.contactId), kept.quantity]).toEqual([String(w.retired._id), 4])
 
-    const toGone: any = await captureRejection(updateReservation(w.orgId, String(w.user._id), String(moving._id), { contactId: String(w.samsara._id) }))
-    expect([toGone?.statusCode, toGone?.details?.code, toGone?.details?.name]).toEqual([422, 'contact_inactive', 'САМСАРА ООД'])
+    const toGone: any = await captureRejection(updateReservation(w.orgId, String(w.user._id), String(moving._id), { contactId: String(w.retired._id) }))
+    expect([toGone?.statusCode, toGone?.details?.code, toGone?.details?.name]).toEqual([422, 'contact_inactive', 'ПРИМЕР ООД'])
     // The lookup that refuses a deactivated client still answers a missing one as before.
     const toNobody: any = await captureRejection(updateReservation(w.orgId, String(w.user._id), String(moving._id), { contactId: nobody }))
     expect([toNobody?.statusCode, toNobody?.message, toNobody?.details]).toEqual([404, 'Client not found', undefined])
@@ -214,23 +214,23 @@ describe('a deactivated contact is no client of a new reservation, nor the suppl
       lines: [{ productId: product._id, description: 'line', quantity: 900, unit: 'pcs' }], createdBy: new Types.ObjectId(),
     } as any)
     const line = String(ordi.lines[0]._id)
-    // A draft supplier order already made with САМСАРА's group, before САМСАРА was deleted.
+    // A draft supplier order already made with the retired contact's group, before it was deleted.
     const draft = await generateExternalOrder(w.orgId, String(w.user._id), String(ordi._id), {
-      draftOrderNumber: 'DRF-ORDO-2026-00001', lines: [{ internalOrderLineId: line, quantity: 100, supplierId: String(w.samsara._id) }],
+      draftOrderNumber: 'DRF-ORDO-2026-00001', lines: [{ internalOrderLineId: line, quantity: 100, supplierId: String(w.retired._id) }],
     })
-    await w.deactivate(w.samsara)
+    await w.deactivate(w.retired)
     const before = await Promise.all([Order.countDocuments({ orgId: w.org._id }).exec(), Reservation.countDocuments({ orgId: w.org._id }).exec()])
 
     const refused: any = await captureRejection(generateExternalOrder(w.orgId, String(w.user._id), String(ordi._id), {
-      draftOrderNumber: 'DRF-ORDO-2026-00002', lines: [{ internalOrderLineId: line, quantity: 100, supplierId: String(w.samsara._id) }],
+      draftOrderNumber: 'DRF-ORDO-2026-00002', lines: [{ internalOrderLineId: line, quantity: 100, supplierId: String(w.retired._id) }],
     }))
     expect([refused?.statusCode, refused?.details?.code]).toEqual([422, 'contact_inactive'])
     expect(await Promise.all([Order.countDocuments({ orgId: w.org._id }).exec(), Reservation.countDocuments({ orgId: w.org._id }).exec()])).toEqual(before)
 
     // Appended to the draft that already has its group, it is no new supplier.
     const appended = await generateExternalOrder(w.orgId, String(w.user._id), String(ordi._id), {
-      orderId: String(draft.order._id), lines: [{ internalOrderLineId: line, quantity: 50, supplierId: String(w.samsara._id) }],
+      orderId: String(draft.order._id), lines: [{ internalOrderLineId: line, quantity: 50, supplierId: String(w.retired._id) }],
     })
-    expect(appended.order.supplierGroups.map((g: any) => String(g.supplierId))).toEqual([String(w.samsara._id)])
+    expect(appended.order.supplierGroups.map((g: any) => String(g.supplierId))).toEqual([String(w.retired._id)])
   })
 })

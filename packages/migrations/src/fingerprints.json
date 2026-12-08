@@ -25,5 +25,6 @@
   "0023-imported-line-totals-gross": "3ad3022aeb5f9716ace524ef17806d6be587e7af5a599a35180e30d0ce618173",
   "0024-invoice-number-parts": "cc84f8cd8312b69340fff65123517eba58a23801ed7b5f75656fd49d7120c72a",
   "0016-roles-before-the-archive": "1b08d5d1320b31013ce694c0cf8846776ce60683b97ac3fb5b1046a2f38bec6d",
-  "0025-leave-balance-year-key": "e2d3fc456ec3674c3938c19924380bbc863ee5dce70ca7606a7af1438fb850e6"
+  "0025-leave-balance-year-key": "e2d3fc456ec3674c3938c19924380bbc863ee5dce70ca7606a7af1438fb850e6",
+  "0026-movement-party-follows-document": "62d1bcdde2a598f9a2913c961d9d33824c10de33e702a5c6487e844852a9ad1c"
 }

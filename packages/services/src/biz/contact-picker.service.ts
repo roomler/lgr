@@ -19,7 +19,7 @@ const { Types } = mongoose
  *
  * A deactivated contact (deleted on the Contacts page) is still listed, so a search for it says why it
  * cannot be chosen: the pickers mark it and disable it (`ui-shared/composables/inactive-contact.ts`). It
- * never leads the list, however recently it was used: regal-pz's „САМСАРА ООД" was deleted with a year
+ * never leads the list, however recently it was used: a customer regal-pz deleted had a year
  * of invoices behind it (2026-12-08).
  */
 export type PickerSide = 'customer' | 'supplier'

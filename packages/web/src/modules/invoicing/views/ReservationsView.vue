@@ -26,6 +26,9 @@
     <template #filters>
       <FilterBar v-model:search="search">
         <v-col cols="12" sm="6" md="3">
+          <ContactFilterField v-model="contactFilter" :org-url="appStore.orgUrl()" side="customer" />
+        </v-col>
+        <v-col cols="12" sm="6" md="3">
           <StatusMultiselect v-model="statusFilter" :items="statusOptions" :label="$t('common.status')" />
         </v-col>
         <v-col cols="12" sm="6" md="3">
@@ -155,6 +158,8 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
 import { useListQueryState, allOptionsParam } from 'ui-shared/composables/useListQueryState'
+import { useContactFilter } from 'ui-shared/composables/useContactFilter'
+import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import StatusChip from 'ui-shared/components/StatusChip'
 import EntityLink from 'ui-shared/components/EntityLink'
 import ResponsiveBtn from 'ui-shared/components/ResponsiveBtn'
@@ -174,6 +179,7 @@ const appStore = useAppStore()
 const { showSuccess, showError } = useSnackbar()
 
 const { search, debouncedSearch } = useSearchDebounce()
+const { contactFilter, contactQueryParam, withContactFilter } = useContactFilter()
 const sourceFilter = ref<'stock' | 'order' | null>(null)
 const releaseDialog = ref(false)
 const editDialog = ref(false)
@@ -197,19 +203,20 @@ const sourceOptions = computed(() => [
 const allStatusesSelected = computed(() =>
   statusFilter.value.length === 0 || statusFilter.value.length === statusOptions.value.length,
 )
-const hasActiveFilters = computed(() => !!debouncedSearch.value || !allStatusesSelected.value || !!sourceFilter.value)
+const hasActiveFilters = computed(() => !!debouncedSearch.value || !!contactFilter.value || !allStatusesSelected.value || !!sourceFilter.value)
 
 const filters = computed(() => {
   const f: Record<string, any> = {}
   if (debouncedSearch.value) f.search = debouncedSearch.value
   if (!allStatusesSelected.value) f.status = statusFilter.value.join(',')
   if (sourceFilter.value) f.source = sourceFilter.value
-  return f
+  return withContactFilter(f)
 })
 
 // FR-05 (#12): grid state in the querystring; declared before usePaginatedTable.
 useListQueryState([
   { key: 'q', ref: search, mirror: debouncedSearch },
+  contactQueryParam,
   allOptionsParam('status', statusFilter, STATUSES),
   { key: 'source', ref: sourceFilter, sanitize: (v: any) => (v === 'stock' || v === 'order' ? v : undefined) },
 ])

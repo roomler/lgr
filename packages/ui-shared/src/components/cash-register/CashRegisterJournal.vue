@@ -21,6 +21,9 @@
         <v-col cols="12" sm="6" md="3">
           <ProductFilterField v-model="productSearch" />
         </v-col>
+        <v-col cols="12" sm="6" md="3">
+          <ContactFilterField v-model="contactFilter" :org-url="orgUrl" side="customer" />
+        </v-col>
         <v-col cols="12" sm="6" md="2">
           <v-select v-model="kind" :items="kindOptions" :label="$t('cashRegister.filters.kind')" clearable hide-details density="compact" data-testid="journal-kind" />
         </v-col>
@@ -151,12 +154,14 @@ import type { RouteLocationRaw } from 'vue-router'
 import ListScaffold from '../ListScaffold.vue'
 import FilterBar from '../FilterBar.vue'
 import ProductFilterField from '../ProductFilterField.vue'
+import ContactFilterField from '../ContactFilterField.vue'
 import DateField from '../DateField.vue'
 import EntityLink from '../EntityLink.vue'
 import StornoDialog from './StornoDialog.vue'
 import { usePaginatedTable } from '../../composables/usePaginatedTable'
 import { useSearchDebounce } from '../../composables/useSearchDebounce'
 import { useProductFilter } from '../../composables/useProductFilter'
+import { useContactFilter } from '../../composables/useContactFilter'
 import { useListQueryState } from '../../composables/useListQueryState'
 import { useCurrency } from '../../composables/useCurrency'
 import { useSnackbar } from '../../composables/useSnackbar'
@@ -188,6 +193,7 @@ const INVOICED = ['yes', 'no']
 
 const { search, debouncedSearch } = useSearchDebounce()
 const { productSearch, debouncedProductSearch, productQueryParam, withProductSearch } = useProductFilter()
+const { contactFilter, contactQueryParam, withContactFilter } = useContactFilter()
 const kind = ref<string | null>(null)
 const origin = ref<string | null>(null)
 const status = ref<string | null>(null)
@@ -215,7 +221,7 @@ function paymentText(row: { payments?: { method: string }[] }): string {
 }
 
 const hasActiveFilters = computed(() =>
-  !!debouncedSearch.value || !!debouncedProductSearch.value || !!kind.value || !!origin.value || !!status.value || !!fiscalState.value || !!method.value
+  !!debouncedSearch.value || !!debouncedProductSearch.value || !!contactFilter.value || !!kind.value || !!origin.value || !!status.value || !!fiscalState.value || !!method.value
   || !!invoiced.value || !!dateFrom.value || !!dateTo.value || !!session.value)
 
 const filters = computed(() => {
@@ -230,7 +236,7 @@ const filters = computed(() => {
   if (dateFrom.value) f.dateFrom = dateFrom.value
   if (dateTo.value) f.dateTo = dateTo.value
   if (session.value) f.sessionId = session.value
-  return withProductSearch(f)
+  return withContactFilter(withProductSearch(f))
 })
 
 /**
@@ -242,6 +248,7 @@ const known = (list: string[]) => (v: any) => (typeof v === 'string' && list.inc
 useListQueryState([
   { key: 'q', ref: search, mirror: debouncedSearch },
   productQueryParam,
+  contactQueryParam,
   { key: 'kind', ref: kind, sanitize: known(KINDS) },
   { key: 'origin', ref: origin, sanitize: known(ORIGINS) },
   { key: 'status', ref: status, sanitize: known(STATUSES) },

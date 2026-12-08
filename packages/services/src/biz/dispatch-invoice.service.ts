@@ -862,14 +862,13 @@ export async function dispatchesOverlapping(orgId: string, invoice: any): Promis
  * Check a `PUT` to an invoice made from stock notes (a note is invoiced once and whole).
  *
  * The invoice moves no stock, so every stock-held quantity on it must be one its notes dispatched
- * (`quantityDifferences`). Prices, discounts, units, tax rates, the text and lines that hold no stock stay free. Nor
- * may the invoice change customer: the goods went to that one.
+ * (`quantityDifferences`). Prices, discounts, units, tax rates, the text and lines that hold no stock stay free. A new
+ * customer is one a note may name: the notes take it (owner, 2026-12-08, `document/movement-party.ts`), where until
+ * then the change was refused.
  */
 export async function checkLinkedInvoiceEdit(orgId: string, existing: any, body: { contactId?: string; lines?: any[] }): Promise<void> {
   if (!isDispatchLinked(existing)) return
-  if (body.contactId !== undefined && body.contactId && idOf(body.contactId) !== idOf(existing.contactId)) {
-    throw new DispatchInvoiceError(422, 'customer_mismatch', `${existing.invoiceNumber} is for goods its customer received on ${existing.stockSource.docNumber}: it cannot change customer`)
-  }
+  if (body.contactId && idOf(body.contactId) !== idOf(existing.contactId)) await assertCustomer(orgId, body.contactId)
   if (!Array.isArray(body.lines)) return
   const movements: any[] = await StockMovement.find(
     { orgId, _id: { $in: linkedDispatchIds(existing) } } as any,
