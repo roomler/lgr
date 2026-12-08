@@ -131,8 +131,10 @@ export function createRefresher(deps: RefreshDeps) {
   function refreshSession(): Promise<RefreshOutcome> {
     if (!inFlight) {
       inFlight = withLock(attempt)
-        // The lock itself failed (an attempt never throws): as good as no answer.
-        .catch((): RefreshOutcome => 'failed')
+        .catch((): RefreshOutcome => {
+          // The lock itself failed (an attempt never throws): as good as no answer.
+          return 'failed'
+        })
         .finally(() => {
           inFlight = null
         })

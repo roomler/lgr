@@ -143,7 +143,10 @@ export async function rotateRefreshToken(token: string, bearer: RefreshBearer, f
     claim = record.rotatedAt ? await stillLive(record._id) : await claimFor(record._id, successor._id, now)
   } catch (err) {
     // The presented token stays unclaimed and the tab tries again; the successor nobody was given goes.
-    await RefreshToken.deleteOne({ _id: successor._id }).exec().catch(() => undefined)
+    await RefreshToken.deleteOne({ _id: successor._id }).exec().catch(() => {
+      // Ignored: the claim's error is the one to throw. A successor whose delete failed was never sent to anyone,
+      // so nobody can present it, and the TTL reaper removes it.
+    })
     throw err
   }
   if (claim !== 'ok') {
