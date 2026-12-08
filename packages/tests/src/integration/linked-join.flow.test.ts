@@ -1029,3 +1029,21 @@ describe('the mirror: a link to a person that a join sanctions, and only that on
     expect(await mirrorAlarms(second)).toEqual(['membership_unsanctioned'])
   })
 })
+
+describe('the cloud: a member who joined by invitation invites in turn', () => {
+  it('is recorded as the inviter of a new proposal, by the copy the acknowledgement wrote', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s)
+    const proposal = () => ({ proposalId: oidHex(), orgId: s.orgId, inviterIid: String(who._id), targetEmail: `next-${oidHex()}@mail.test` })
+    // While the join waits the server has no such member, and the cloud knows none.
+    const early = await call(s, 'POST', '/api/node/v1/relay/invites', s.nodeToken, proposal())
+    expect([early.status, early.body?.code]).toEqual([403, 'inviter_unknown'])
+
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])).body).toEqual({ acked: 1 })
+    const body = proposal()
+    const r = await call(s, 'POST', '/api/node/v1/relay/invites', s.nodeToken, body)
+    expect([r.status, r.body.state]).toEqual([200, 'recorded'])
+    const recorded: any = await Invite.findOne({ proposalId: body.proposalId }).lean().exec()
+    expect([String(recorded.inviterIdentityId), String(recorded.inviterId)]).toEqual([String(who._id), String(row.proposalId)])
+  })
+})
