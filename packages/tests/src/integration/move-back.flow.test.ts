@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
@@ -507,6 +507,9 @@ describe("the master's side (FR-20.80)", () => {
     const phase = async () => ((await NodeState.findById(`move:${moveId}`).lean()) as any)?.value
     return { orgId, admin, nodeId, moveId, lgrai, fetchImpl, phase }
   }
+  /** K9's ids that are not ids: one that climbs out of a folder, one with a separator of another system. */
+  const MALFORMED: Array<[string, string]> = [['id', `${'a'.repeat(12)}/../../../${'b'.repeat(6)}`], ['orgId', `..\\${'c'.repeat(22)}`]]
+  const filesUnder = (dir: string) => (readdirSync(dir, { recursive: true }) as string[]).map(String).sort()
 
   it('freezes the org, reports its journal head once the last writes are captured, its digests when asked, and leaves on done', async () => {
     const till = String(new mongoose.Types.ObjectId())
@@ -586,6 +589,54 @@ describe("the master's side (FR-20.80)", () => {
       expect(((await NodeState.findById(`move:${again}`).lean()) as any)?.value, where).toMatchObject({ phase: 'refused', code: 'download' })
     }
   }, 120_000)
+
+  // K9 (B31): a move back's addresses on lgrai.app are built from its ids, and so is its record here.
+  it('a move back whose id or org id is not an id is refused before anything: nothing asked, written or frozen', async () => {
+    const m = await onTheMaster()
+    const good = { id: m.lgrai.move.id, orgId: m.lgrai.move.orgId }
+    for (const [field, value] of MALFORMED) {
+      Object.assign(m.lgrai.move, good, { [field]: value })
+      m.lgrai.calls.length = 0
+      const acted = await moveWorkerTick(new Date(), m.fetchImpl)
+      forgetAllHomes()
+      expect({ field, acted, calls: m.lgrai.calls.map(c => c.path) }).toEqual({ field, acted: 0, calls: ['/api/node/v1/moves'] })
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 1, state: 'active' })
+      expect(await NodeState.findById(`move:${m.lgrai.move.id}`).lean()).toBeNull()
+      expect(await AuditLog.exists({ orgId: m.orgId, entityType: 'org_move' })).toBeNull()
+    }
+    // The same move back with its ids passes: nothing of the refusal stands in its way.
+    Object.assign(m.lgrai.move, good)
+    expect(await moveWorkerTick(new Date(), m.fetchImpl)).toBe(1)
+    forgetAllHomes()
+    expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 1, state: 'freezing' })
+  }, 60_000)
+
+  // K9 (B31): a fenced export's file here and its address on lgrai.app are built from both ids, and the fence before it
+  // writes the move's record by its id.
+  it('a promotion whose id or org id is not an id fences nothing and builds no export: no file, no record, nothing asked', async () => {
+    const m = await onTheMaster()
+    Object.assign(m.lgrai.move, { kind: 'promote', state: 'done', epochTo: 2, fenceCutoff: 0 })
+    const good = { id: m.lgrai.move.id, orgId: m.lgrai.move.orgId }
+    const before = filesUnder(root)
+    for (const [field, value] of MALFORMED) {
+      Object.assign(m.lgrai.move, good, { [field]: value })
+      m.lgrai.calls.length = 0
+      // Two rounds: the fence's, then the export's.
+      const acted = [await moveWorkerTick(new Date(), m.fetchImpl), await moveWorkerTick(new Date(), m.fetchImpl)]
+      forgetAllHomes()
+      expect({ field, acted, calls: [...new Set(m.lgrai.calls.map(c => c.path))] }).toEqual({ field, acted: [0, 0], calls: ['/api/node/v1/moves'] })
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 1, state: 'active' })
+      expect(await NodeState.findById(`move:${m.lgrai.move.id}`).lean()).toBeNull()
+      expect(await NodeState.findById(`fenced-export:${m.lgrai.move.id}`).lean()).toBeNull()
+      expect(filesUnder(root)).toEqual(before)
+    }
+    // The same promotion with its ids fences the org here, and its export is built.
+    Object.assign(m.lgrai.move, good)
+    expect([await moveWorkerTick(new Date(), m.fetchImpl), await moveWorkerTick(new Date(), m.fetchImpl)]).toEqual([1, 1])
+    forgetAllHomes()
+    expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'fenced' })
+    expect(await m.phase()).toMatchObject({ phase: 'exported' })
+  }, 60_000)
 
   it('refuses while a till session is open, and unfreezes when the move is aborted', async () => {
     const busy = await onTheMaster()

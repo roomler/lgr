@@ -224,9 +224,9 @@ export const isIdShape = (v: unknown): v is string => typeof v === 'string' && /
 
 const malformedSaid = new Set<string>()
 /**
- * K9: a move to this server whose id or organization id is not an id. Nothing is read, written or removed by them,
- * nothing is asked of lgrai.app (the move's address there is built from its id), and this server's log says why,
- * once per process. The same move with its ids passes.
+ * K9: a move of this server (to it, back from it, a re-seed, a promotion and its export) whose id or organization id
+ * is not an id. Nothing is read, written or removed by them, nothing is asked of lgrai.app (the move's address there
+ * is built from its id), and this server's log says why, once per process. The same move with its ids passes.
  */
 function refuseMalformed(m: MoveView): void {
   const said = `${m.id}\n${m.orgId}`
@@ -506,6 +506,11 @@ async function unfreezeHere(m: MoveView): Promise<void> {
 
 /** One step of a move back. True when something was done. */
 async function moveBack(call: Call, m: MoveView, at: Phase | null, now: Date, fiscalBusy: () => number): Promise<boolean> {
+  // K9: both ids name the move's addresses on lgrai.app and its record here: first their shape, before the freeze.
+  if (!isIdShape(m.id) || !isIdShape(m.orgId)) {
+    refuseMalformed(m)
+    return false
+  }
   const orgId = oid(m.orgId)
   const home: any = await OrgHome.findOne({ orgId }).lean()
   const frozenHere = home?.home === thisNode() && home.state === 'freezing' && home.epoch === m.epochFrom
@@ -581,6 +586,9 @@ async function moveBack(call: Call, m: MoveView, at: Phase | null, now: Date, fi
  */
 async function fenceHere(m: MoveView): Promise<boolean> {
   if (m.state !== 'done') return false
+  // K9: the fence writes the move's record by its id, and its export (`exportFenced`) is built from both ids. A
+  // promotion that names either by something that is not an id fences nothing here; the export refuses and says so.
+  if (!isIdShape(m.id) || !isIdShape(m.orgId)) return false
   const orgId = oid(m.orgId)
   const r = await OrgHome.updateOne(
     { orgId, home: thisNode(), epoch: { $lt: m.epochTo } },
@@ -805,6 +813,11 @@ const CHUNKS_PER_TICK = 16
  * global holds, so a cut link resumes. Global never imports it on its own.
  */
 async function exportFenced(call: Call, m: MoveView, at: Phase | null): Promise<boolean> {
+  // K9: both ids name the export's file here and its address on lgrai.app: first their shape.
+  if (!isIdShape(m.id) || !isIdShape(m.orgId)) {
+    refuseMalformed(m)
+    return false
+  }
   if (m.state !== 'done' || at?.phase === 'uploaded' || at?.phase === 'refused_by_global') return false
   const orgId = oid(m.orgId)
   const home: any = await OrgHome.findOne({ orgId }).lean()
