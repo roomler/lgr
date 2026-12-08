@@ -97,6 +97,7 @@
                   :label="$t('invoicing.contact')"
                   :org-url="appStore.orgUrl()"
                   required
+                  inactive-choosable
                   data-testid="payment-order-contact"
                   @update:search="contactPicker.onSearch"
                   @contact-created="contactPicker.add"

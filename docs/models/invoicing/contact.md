@@ -162,7 +162,8 @@ Since 2026-12-08 (regal-pz deleted „САМСАРА ООД" and could still pic
   `supplier_inactive`). A document already made out to it keeps it: edits, the form's whole re-save and issuing go
   through, and a credit or debit note may name the customer of the invoice it corrects.
 - No supplier hint or order prefill names it (`getDefaultSuppliers` reads on past it).
-- Report and ledger filters, and an accounting analytic's link, still take it: those name history, not new business.
+- Report and ledger filters, an accounting analytic's link and a payment order still take it, marked: those name
+  history or settle business already done (a deleted supplier's open bill is still paid), not new business.
 
 Reactivating it (`PUT /:id` with `isActive: true`) makes it a party again.
 
