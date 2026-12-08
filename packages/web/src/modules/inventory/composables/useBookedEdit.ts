@@ -35,7 +35,7 @@ export function useBookedEdit() {
   function actions(save: () => void, cancel: () => void, saving: boolean): FormAction[] {
     if (editing.value) {
       return [
-        { label: t('warehouse.bookedEdit.save'), color: 'primary', icon: 'mdi-content-save-check', key: 'booked-save', testId: 'movement-booked-save', handler: save, loading: saving, primary: true },
+        { label: t('warehouse.bookedEdit.save'), color: 'primary', icon: 'mdi-content-save', key: 'booked-save', testId: 'movement-booked-save', handler: save, loading: saving, primary: true },
         { label: t('common.cancel'), color: '', variant: 'outlined', icon: 'mdi-close', key: 'booked-cancel', testId: 'movement-booked-cancel', handler: cancel, disabled: saving },
       ]
     }

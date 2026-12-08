@@ -13,7 +13,7 @@
     :back-label="$t('nav.stockMovements')"
   >
     <MovementReversal v-if="isEdit" ref="reversalPanel" :movement-id="String(route.params.id)" :number="movement.number" :ends="movement.revert" :has-count="!!movement.inventoryCountId" @reverted="onReverted" @refused="e => refused(stockRefusalMessage(e, t))" />
-    <v-alert v-if="bookedEditing" type="warning" variant="tonal" density="compact" class="mb-3" icon="mdi-pencil-lock-outline" data-testid="movement-booked-editing">{{ $t('warehouse.bookedEdit.banner') }}</v-alert>
+    <v-alert v-if="bookedEditing" type="warning" variant="tonal" density="compact" class="mb-3" icon="mdi-pencil-lock" data-testid="movement-booked-editing">{{ $t('warehouse.bookedEdit.banner') }}</v-alert>
     <!-- FR-04 (#11): the linked inventory count, when this adjustment has one. -->
     <v-alert v-if="movement.inventoryCountId" type="info" variant="tonal" density="compact" class="mb-3">
       {{ $t('nav.inventoryCount') }}:
