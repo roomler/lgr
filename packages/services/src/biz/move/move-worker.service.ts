@@ -276,6 +276,16 @@ export async function keptOf(m: MoveView): Promise<Phase['keptFiles']> {
   return count ? { count, folder } : undefined
 }
 
+/**
+ * L1: what a phase that ends a move to this server (refused, failed, discarded) says of the files the move kept: what
+ * its record says, else what its folder holds. A stop in the middle of the restore, or a retry, leaves a record that
+ * names none while the folder keeps them. A take-over's ends before its licence keep nothing: nothing is restored before it.
+ */
+export async function keptAtEnd(m: MoveView, at: Phase | null): Promise<Pick<Phase, 'keptFiles'>> {
+  const keptFiles = at?.keptFiles ?? (await keptOf(m))
+  return keptFiles ? { keptFiles } : {}
+}
+
 /** R6: what a failure or an abort past the licence leaves, said to the administrator. */
 export const NO_COPY = 'this server holds no copy of the organization now, and its home is lgrai.app again'
 
@@ -298,7 +308,7 @@ async function takeCopy(call: Call, m: MoveView) {
   const mine = home && home.home === thisNode() && home.state === 'frozen' && home.epoch === m.epochTo
   if (home && !mine && (home.home !== 'global' || home.state !== 'active')) {
     await report(call, m.id, 'failed', { reason: `this server holds the org already (${home.state})` })
-    await setPhase(m.id, 'refused')
+    await setPhase(m.id, 'refused', await keptAtEnd(m, at))
     return
   }
   const before = await phaseOf(m.id)
@@ -311,14 +321,14 @@ async function takeCopy(call: Call, m: MoveView) {
   if (mine) await discardOrg(orgId, people)
   else if (await orgHasData(db, orgId)) {
     await report(call, m.id, 'failed', { reason: 'this server already holds data of the org' })
-    await setPhase(m.id, 'refused')
+    await setPhase(m.id, 'refused', await keptAtEnd(m, before))
     return
   }
   const seal = await masterSealKey()
   const nodeId = config.node.id
   if (!seal || !nodeId) {
     await report(call, m.id, 'failed', { reason: 'this server has no seal key or node id yet' })
-    await setPhase(m.id, 'failed', { people, ...carry })
+    await setPhase(m.id, 'failed', { people, ...carry, ...(await keptAtEnd(m, before)) })
     return
   }
   // The phase first, then the freeze: a stop between the two finds the row as it was, and reads it again.
@@ -426,7 +436,7 @@ async function discardTakeOver(call: Call, m: MoveView, at: Phase): Promise<void
   }
   await discardOrg(oid(m.orgId), at.people ?? [])
   await giveRowBack(m, T)
-  await setPhase(m.id, 'discarded', { people: at.people ?? [], reason: `lgrai.app ended the move after the old copy was removed: ${NO_COPY}`, ...carried(at) })
+  await setPhase(m.id, 'discarded', { people: at.people ?? [], reason: `lgrai.app ended the move after the old copy was removed: ${NO_COPY}`, ...carried(at), ...(await keptAtEnd(m, at)) })
 }
 
 async function discard(call: Call, m: MoveView, at: Phase) {
@@ -437,7 +447,7 @@ async function discard(call: Call, m: MoveView, at: Phase) {
     await unfreezePlain(m, at.rowBefore)
     logger.warn({ orgId: m.orgId, moveId: m.id, documents: n }, 'Move: aborted on lgrai.app; what was imported here is removed')
   }
-  await setPhase(m.id, 'discarded')
+  await setPhase(m.id, 'discarded', await keptAtEnd(m, at))
 }
 
 // ── A move back to lgrai.app (FR-20.80, plan step P3-6c) ─────────────────────────────────────────

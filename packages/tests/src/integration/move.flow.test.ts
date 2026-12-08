@@ -1603,6 +1603,91 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await m.phase()).toMatchObject({ phase: 'discarded', keptFiles: { count: 1, folder } })
       expect(readFileSync(kept, 'utf8')).toBe(server)
     }, 90_000)
+
+    // L1: whatever phase ends a move to this server says how many files it kept and where, read from its folder when
+    // no earlier record says it, on the plain path and the take-over's.
+    const receiptHere = 'the receipt as this server changed it, never sent'
+    /** A first move, plain, to a server whose disk holds other bytes at a path of lgrai.app's copy. */
+    const plainKeeping = () =>
+      onTheMaster(async s => {
+        mkdirSync(join(orgDir(s.orgId), 'docs'), { recursive: true })
+        writeFileSync(join(orgDir(s.orgId), 'docs', 'receipt.txt'), receiptHere)
+      })
+    /** The copy's files arrive with one checksum other than recorded: the import fails once every file is written. */
+    const damageFiles = (m: Awaited<ReturnType<typeof onTheMaster>>) => {
+      const lines = zlib.zstdDecompressSync(readFileSync(m.served.files)).toString('utf8').split('\n')
+      const damaged = zlib.zstdCompressSync(Buffer.from(lines.map(l => (l.includes('"docs/receipt.txt"') ? JSON.stringify({ ...JSON.parse(l), sha256: '0'.repeat(64) }) : l)).join('\n')))
+      writeFileSync(m.served.files, damaged)
+      m.lgrai.moves[0].files = { ...m.lgrai.moves[0].files, sha256: createHash('sha256').update(damaged).digest('hex'), bytes: damaged.length }
+    }
+    /** What a stop in the middle of the file restore leaves of a move's record: its phase before `imported`, naming no kept file. */
+    const stopMidRestore = (moveId: string) =>
+      NodeState.updateOne({ _id: `move:${moveId}` }, { $set: { 'value.phase': 'importing' }, $unset: { 'value.keptFiles': 1, 'value.copy': 1 } })
+    const recordOf = async (moveId: string) => ((await NodeState.findById(`move:${moveId}`).lean()) as any)?.value
+
+    it('a plain move whose import fails after it kept a file says so in its failed record, and its abort says it too', async () => {
+      const m = await plainKeeping()
+      damageFiles(m)
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')[0]?.body.reason).toContain('1 files arrived damaged')
+      const folder = `backups/moves/move-${m.moveId}.kept`
+      const kept = join(orgDir(m.orgId), folder, 'docs', 'receipt.txt')
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'failed', keptFiles: { count: 1, folder } })
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'discarded', keptFiles: { count: 1, folder } })
+      expect(readFileSync(kept, 'utf8')).toBe(receiptHere)
+    }, 90_000)
+
+    it('a plain move that failed after it kept a file, retried and refused here, says what it kept in its refusal', async () => {
+      const m = await plainKeeping()
+      damageFiles(m)
+      expect(await m.tick()).toBe(1)
+      const folder = `backups/moves/move-${m.moveId}.kept`
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'failed', keptFiles: { count: 1, folder } })
+      // lgrai.app did not end the move, and something of the org is here now: the next round refuses it.
+      await db().collection('contacts').insertOne({ orgId: m.orgId, companyName: 'Written here meanwhile' })
+      m.lgrai.calls.length = 0
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')[0]?.body.reason).toContain('already holds data of the org')
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'refused', keptFiles: { count: 1, folder } })
+    }, 90_000)
+
+    it('a plain move stopped in the middle of its file restore and then aborted says what it kept, read from its folder', async () => {
+      const m = await plainKeeping()
+      expect(await m.tick()).toBe(1)
+      const folder = `backups/moves/move-${m.moveId}.kept`
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'reported', keptFiles: { count: 1, folder } })
+      await stopMidRestore(m.moveId)
+      expect((await recordOf(m.moveId)).keptFiles).toBeUndefined()
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'discarded', keptFiles: { count: 1, folder } })
+      expect(readFileSync(join(orgDir(m.orgId), folder, 'docs', 'receipt.txt'), 'utf8')).toBe(receiptHere)
+      expect(await OrgHome.exists({ orgId: m.orgId })).toBeNull()
+    }, 90_000)
+
+    it('a take-over stopped in the middle of its file restore and then aborted says what it kept, read from its folder', async () => {
+      const cloud = "the order as lgrai.app holds it"
+      const m = await onTheMasterAgain(async s => {
+        mkdirSync(join(orgDir(s.orgId), 'docs'), { recursive: true })
+        writeFileSync(join(orgDir(s.orgId), 'docs', 'differ.txt'), cloud)
+      })
+      const server = 'the order as this server changed it, never sent'
+      mkdirSync(join(orgDir(m.orgId), 'docs'), { recursive: true })
+      writeFileSync(join(orgDir(m.orgId), 'docs', 'differ.txt'), server)
+      expect(await m.tick()).toBe(1)
+      const folder = `backups/moves/move-${m.moveId}.kept`
+      expect(await m.phase()).toMatchObject({ phase: 'reported', keptFiles: { count: 1, folder } })
+      await stopMidRestore(m.moveId)
+      expect(await m.phase()).toMatchObject({ phase: 'importing', takeOver: { moveBackId: m.back }, licence: { at: expect.any(Date) } })
+      expect((await m.phase()).keptFiles).toBeUndefined()
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      expect(await m.phase()).toMatchObject({ phase: 'discarded', licence: { at: expect.any(Date) }, keptFiles: { count: 1, folder } })
+      expect(readFileSync(join(orgDir(m.orgId), folder, 'docs', 'differ.txt'), 'utf8')).toBe(server)
+      await emptied(m)
+    }, 90_000)
   })
 })
 
