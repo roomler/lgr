@@ -163,3 +163,64 @@ describe('inviting on a linked server (property 4)', () => {
     expect(missingTexts([...keys, ...view.WAIT_REASONS.map(r => `settings.inviteResult.waitReasons.${r}`)])).toEqual([])
   })
 })
+
+describe('the list of a linked server (property 5)', () => {
+  const date = (iso: string) => `[${iso.slice(0, 10)}]`
+  const L = 'https://lgrai.test/invite/c1'
+  const base = { id: 'p1', targetEmail: 'a@b.test', assignRoleId: 'r1', invitedBy: { iid: 'i1', name: 'An Admin' }, createdAt: '2026-12-01T10:00:00.000Z' }
+
+  it('names the states the route lists', () => {
+    const union = /export type ListedState = ([^\n]+)/.exec(readFileSync(join(RELAY, 'invite-items.service.ts'), 'utf8'))?.[1] ?? ''
+    expect([...union.matchAll(/'([a-z_]+)'/g)].map(m => m[1])).toEqual([...view.LISTED_STATES])
+  })
+
+  it('shows the address, the role (its id when no label came), who asked and when; not the uses nor an open link\'s code', () => {
+    expect(view.LINKED_COLUMNS.map(c => c.key)).toEqual(['targetEmail', 'role', 'invitedBy', 'createdAt', 'state', 'actions'])
+    expect(view.rowView({ ...base, roleLabel: 'Cashier', state: 'waiting' }, date)).toMatchObject({ role: 'Cashier', by: 'An Admin' })
+    expect(view.rowView({ ...base, invitedBy: { iid: 'i1' }, state: 'waiting' }, date)).toMatchObject({ role: 'r1', by: 'i1' })
+  })
+
+  it('labels each state as a chip, with what belongs to it', () => {
+    const S = (s: string) => `settings.inviteResult.states.${s}`
+    const R = (k: string) => `settings.inviteResult.${k}`
+    const cases: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+      [{ state: 'waiting' }, { stateKey: S('waiting'), color: 'info', details: [], link: null }],
+      [{ state: 'waiting', reason: 'not_home' }, { stateKey: S('waiting'), color: 'info', details: [{ key: R('waitReasons.not_home') }], link: null }],
+      [{ state: 'active', expiresAt: '2026-12-15T00:00:00.000Z', mail: 'sent', link: L },
+        { stateKey: S('active'), color: 'success', details: [{ key: R('expiresOn'), params: { date: '[2026-12-15]' } }, { key: R('mailWent') }], link: L }],
+      [{ state: 'active', expiresAt: '2026-12-15T00:00:00.000Z', mail: 'not_sent', link: L },
+        { stateKey: S('active'), color: 'success', details: [{ key: R('expiresOn'), params: { date: '[2026-12-15]' } }, { key: R('mailNotWent') }], link: L }],
+      [{ state: 'expired', expiresAt: '2026-12-15T00:00:00.000Z', mail: 'sent' }, { stateKey: S('expired'), color: 'grey', details: [{ key: R('expiredOn'), params: { date: '[2026-12-15]' } }], link: null }],
+      [{ state: 'refused', code: 'already_member' }, { stateKey: S('refused'), color: 'error', details: [{ key: 'settings.inviteErrors.already_member' }], link: null }],
+      [{ state: 'refused', code: 'http_502' }, { stateKey: S('refused'), color: 'error', details: [{ key: R('refused') }], link: null }],
+      [{ state: 'not_sent', reason: 'cloud_unreachable' }, { stateKey: S('not_sent'), color: 'warning', details: [{ key: R('waitReasons.cloud_unreachable') }], link: null }],
+      [{ state: 'withdrawn', withdrawnAt: '2026-12-08T12:00:00.000Z' }, { stateKey: S('withdrawn'), color: 'grey', details: [{ key: R('withdrawnOn'), params: { date: '[2026-12-08]' } }], link: null }],
+      [{ state: 'withdrawn', withdrawnAt: '2026-12-08T12:00:00.000Z', revoke: 'owed' },
+        { stateKey: S('withdrawn'), color: 'grey', details: [{ key: R('withdrawnOn'), params: { date: '[2026-12-08]' } }, { key: R('revokeOwed') }], link: null }],
+      [{ state: 'withdrawn', withdrawnAt: '2026-12-08T12:00:00.000Z', revoke: 'done' }, { stateKey: S('withdrawn'), color: 'grey', details: [{ key: R('withdrawnOn'), params: { date: '[2026-12-08]' } }], link: null }],
+    ]
+    for (const [row, shown] of cases) expect({ row, shown: view.rowView({ ...base, ...row }, date) }).toEqual({ row, shown: { role: 'r1', by: 'An Admin', ...shown } })
+  })
+
+  it('shows a state it does not know as a general label, never a blank or an error', () => {
+    for (const state of ['accepted', 'joined', '', undefined]) {
+      expect({ state, shown: view.rowView({ ...base, state }, date) })
+        .toEqual({ state, shown: { role: 'r1', by: 'An Admin', stateKey: 'settings.inviteResult.states.other', color: 'grey', details: [], link: null } })
+    }
+  })
+
+  it('the Invitations page renders the module\'s rows and columns on a linked server', () => {
+    const page = source('InvitesView.vue')
+    expect(page).toContain('rowView(item, formatDate)')
+    expect(page).toContain('LINKED_COLUMNS.map(')
+  })
+
+  it('has the words of every column, state and line in the four languages', () => {
+    const keys = [
+      ...view.LINKED_COLUMNS.map(c => c.titleKey).filter(k => k),
+      ...[...view.LISTED_STATES, 'other'].map(s => `settings.inviteResult.states.${s}`),
+      ...['expiresOn', 'expiredOn', 'mailWent', 'mailNotWent', 'withdrawnOn', 'revokeOwed', 'copy', 'copied'].map(k => `settings.inviteResult.${k}`),
+    ]
+    expect(missingTexts(keys)).toEqual([])
+  })
+})

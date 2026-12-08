@@ -1367,6 +1367,23 @@
     "inviteInstead": "Send an invitation instead",
     "inviteSent": "Invitation sent.",
     "inviteResult": {
+      "invitedBy": "Invited by",
+      "created": "Created",
+      "states": {
+        "waiting": "Waiting",
+        "active": "Active",
+        "expired": "Expired",
+        "refused": "Refused",
+        "not_sent": "Not sent",
+        "withdrawn": "Withdrawn",
+        "other": "Other"
+      },
+      "expiresOn": "Expires {date}.",
+      "expiredOn": "Expired {date}.",
+      "mailWent": "The email went out.",
+      "mailNotWent": "The email did not go out: hand over the link.",
+      "withdrawnOn": "Withdrawn {date}.",
+      "revokeOwed": "lgrai.app is still to be told.",
       "expiresIn": "Expires in (hours, 1 to 720; empty = 168)",
       "refused": "The invitation was refused, and nothing was sent.",
       "viaCloud": "People join this organization by invitation, and they accept it on lgrai.app.",

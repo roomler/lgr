@@ -1938,6 +1938,23 @@
     "inviteInstead": "Stattdessen einladen",
     "inviteSent": "Einladung gesendet.",
     "inviteResult": {
+      "invitedBy": "Eingeladen von",
+      "created": "Erstellt",
+      "states": {
+        "waiting": "Wartet",
+        "active": "Aktiv",
+        "expired": "Abgelaufen",
+        "refused": "Abgelehnt",
+        "not_sent": "Nicht gesendet",
+        "withdrawn": "Zurückgezogen",
+        "other": "Sonstiges"
+      },
+      "expiresOn": "Läuft am {date} ab.",
+      "expiredOn": "Abgelaufen am {date}.",
+      "mailWent": "Die E-Mail wurde gesendet.",
+      "mailNotWent": "Die E-Mail wurde nicht gesendet: Geben Sie den Link weiter.",
+      "withdrawnOn": "Zurückgezogen am {date}.",
+      "revokeOwed": "lgrai.app muss es noch erfahren.",
       "expiresIn": "Läuft ab in (Stunden, 1 bis 720; leer = 168)",
       "refused": "Die Einladung wurde abgelehnt, und es wurde nichts gesendet.",
       "viaCloud": "Personen treten dieser Organisation per Einladung bei und nehmen sie auf lgrai.app an.",

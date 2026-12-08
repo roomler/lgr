@@ -137,3 +137,100 @@ export function resultView(o: InviteOutcome): ResultView {
   if (o.kind === 'waiting') return { alert: 'info', textKey: 'settings.inviteResult.waiting', email: o.targetEmail, reasonKey: o.reasonKey, link: null }
   return { alert: 'error', textKey: o.textKey, email: '', reasonKey: null, link: null }
 }
+
+/** The states a linked server's list names (`ListedState` in `services/biz/relay/invite-items.service.ts`). */
+export const LISTED_STATES = ['waiting', 'active', 'expired', 'refused', 'not_sent', 'withdrawn'] as const
+
+/** One row of `GET /org/:orgId/invite` on a linked server. */
+export interface ListedInvite {
+  id: string
+  targetEmail?: string
+  assignRoleId?: string
+  roleLabel?: string
+  invitedBy?: { iid?: string; name?: string }
+  createdAt?: string
+  state?: string
+  reason?: string
+  expiresAt?: string
+  mail?: string
+  link?: string
+  code?: string
+  withdrawnAt?: string
+  revoke?: string
+}
+
+/**
+ * The columns of a linked server's list. Not the uses nor an open link's code: there an invitation names one address
+ * and is used once. Not sortable: the route lists newest first.
+ */
+export const LINKED_COLUMNS = [
+  { key: 'targetEmail', titleKey: 'common.email' },
+  { key: 'role', titleKey: 'access.ui.role' },
+  { key: 'invitedBy', titleKey: 'settings.inviteResult.invitedBy' },
+  { key: 'createdAt', titleKey: 'settings.inviteResult.created' },
+  { key: 'state', titleKey: 'common.status' },
+  { key: 'actions', titleKey: '' },
+] as const
+
+/** A line under a row's state: its words, and what they take. */
+export interface RowDetail {
+  key: string
+  params?: Record<string, string>
+}
+
+/** What the list shows of one row. */
+export interface RowView {
+  role: string
+  by: string
+  stateKey: string
+  color: string
+  details: RowDetail[]
+  link: string | null
+}
+
+const STATE_COLORS: Record<string, string> = { waiting: 'info', active: 'success', expired: 'grey', refused: 'error', not_sent: 'warning', withdrawn: 'grey' }
+
+/** The lines that belong to a state. `when` formats a moment the page's way. */
+function detailsOf(row: ListedInvite, state: string, when: (iso: string) => string): RowDetail[] {
+  switch (state) {
+    case 'waiting':
+    case 'not_sent': {
+      const key = waitReasonKey(row.reason)
+      return key ? [{ key }] : []
+    }
+    case 'active':
+      return [
+        ...(row.expiresAt ? [{ key: 'settings.inviteResult.expiresOn', params: { date: when(row.expiresAt) } }] : []),
+        ...(row.mail === 'sent' ? [{ key: 'settings.inviteResult.mailWent' }] : row.mail === 'not_sent' ? [{ key: 'settings.inviteResult.mailNotWent' }] : []),
+      ]
+    case 'expired':
+      return row.expiresAt ? [{ key: 'settings.inviteResult.expiredOn', params: { date: when(row.expiresAt) } }] : []
+    case 'refused':
+      return [{ key: inviteErrorKey(row.code) ?? REFUSED_KEY }]
+    case 'withdrawn':
+      return [
+        ...(row.withdrawnAt ? [{ key: 'settings.inviteResult.withdrawnOn', params: { date: when(row.withdrawnAt) } }] : []),
+        // The cloud may hold it, and this server still has to tell it so (the revoke is owed).
+        ...(row.revoke === 'owed' ? [{ key: 'settings.inviteResult.revokeOwed' }] : []),
+      ]
+    default:
+      return []
+  }
+}
+
+/**
+ * One row as the list shows it: the role's label (its id when none came), who asked (their id when no name came), the
+ * state as a labelled chip with its lines, and the link of an active invitation to copy. A state this page does not
+ * know (a later block adds one) gets the general label, never a blank and never an error.
+ */
+export function rowView(row: ListedInvite, date: (iso: string) => string): RowView {
+  const state = typeof row.state === 'string' && (LISTED_STATES as readonly string[]).includes(row.state) ? row.state : 'other'
+  return {
+    role: row.roleLabel || row.assignRoleId || '',
+    by: row.invitedBy?.name || row.invitedBy?.iid || '',
+    stateKey: `settings.inviteResult.states.${state}`,
+    color: STATE_COLORS[state] ?? 'grey',
+    details: detailsOf(row, state, date),
+    link: state === 'active' && row.link ? row.link : null,
+  }
+}
