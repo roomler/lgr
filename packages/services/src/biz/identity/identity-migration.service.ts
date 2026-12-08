@@ -1,6 +1,7 @@
 import type { Types } from 'mongoose'
 import { Identity, User } from 'db/models'
 import { normalizeEmail } from './identity.service.js'
+import { isLinkedMaster } from '../node/link.js'
 
 /**
  * Phase 1 of the multi-org sign-in: give every existing `User` an `Identity`.
@@ -292,6 +293,11 @@ export interface ExecuteResult {
   linked: number
   /** Users an identity was planned for but that another identity claimed first; left as they are. */
   skippedUsers: number
+  /**
+   * FR-20.42 (B29): users an identity was planned for that a linked master left without one, exactly as they are. It
+   * makes no person: such a member joins later by an invitation accepted on lgrai.app. 0 everywhere else.
+   */
+  leftWithoutPerson: number
   failed: Array<{ email: string; error: string }>
 }
 
@@ -300,10 +306,15 @@ export interface ExecuteResult {
  * fails (an email taken since the plan was made) is reported and the rest carry on. A user that
  * gained an identity in the meantime is never re-pointed (`identityId: { $exists: false }`), and
  * an identity that ends up linking nobody is removed again rather than left behind empty (its
- * email would otherwise block every later run).
+ * email would otherwise block every later run). A linked master creates none (B29): it counts
+ * the users it leaves (`leftWithoutPerson`), writes nothing and fails nothing.
  */
 export async function executeIdentityMigration(plan: MigrationPlan, runId: string): Promise<ExecuteResult> {
-  const result: ExecuteResult = { runId, created: 0, linked: 0, skippedUsers: 0, failed: [] }
+  const result: ExecuteResult = { runId, created: 0, linked: 0, skippedUsers: 0, leftWithoutPerson: 0, failed: [] }
+  if (isLinkedMaster()) {
+    for (const p of plan.identities) result.leftWithoutPerson += p.userIds.length
+    return result
+  }
   const discard = async (identityId: Types.ObjectId) => {
     await User.updateMany({ identityId }, { $unset: { identityId: 1 } }).exec()
     await Identity.deleteOne({ _id: identityId }).exec()

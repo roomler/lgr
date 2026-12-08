@@ -40,7 +40,7 @@ const ALLOWED: Allowed[] = [
   {
     file: 'packages/services/src/biz/identity/identity-migration.service.ts',
     kind: 'Identity.create',
-    why: 'The identity migration gives a person to the memberships that were made before people existed.',
+    why: 'The identity migration gives a person to the memberships that were made before people existed; on a linked master it makes none and counts them.',
   },
 ]
 

@@ -13,6 +13,7 @@ import { createApiApp } from '../../../api/src/api.js'
 import { AuditLog, Code, EmailLog, Identity, Invite, Org, OrgApp, OrgHome, Role, Sequence, User } from 'db/models'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
 import { IdentityError, createIdentity, identityForOperatorJoin } from 'services/biz/identity/identity.service'
+import { executeIdentityMigration, loadMigrationInput, planIdentityMigration } from 'services/biz/identity/identity-migration.service'
 import { sessionFor } from 'services/biz/auth.service'
 
 /**
@@ -267,12 +268,11 @@ describe('a first sign-in with a provider', () => {
   }
 })
 
-/** `scripts/seed-user.ts`, as an operator runs it on this side. */
-async function seedUser(side: Side, orgSlug: string, who: ReturnType<typeof newcomer>) {
+/** A script of `scripts/`, as an operator runs it on this side. */
+async function runScript(side: Side, script: string, args: string[]) {
   const REPO = join(import.meta.dir, '..', '..', '..', '..')
   const node = side === 'cloud' ? {} : { LGR_NODE_ROLE: 'master', LGR_NODE_ID: NODE_ID, LGR_NODE_TOKEN_FILE: side === 'linked' ? tokenFile() : '' }
-  const proc = Bun.spawn(['bun', join(REPO, 'scripts', 'seed-user.ts'), '--org', orgSlug, '--email', who.email, '--username', who.username,
-    '--password', who.password, '--first', who.firstName, '--last', who.lastName, '--role', 'member', '--execute'], {
+  const proc = Bun.spawn(['bun', join(REPO, 'scripts', script), ...args], {
     cwd: REPO,
     env: { ...process.env, MONGODB_URI: testDbUri(), ...node },
     stdout: 'pipe',
@@ -281,6 +281,11 @@ async function seedUser(side: Side, orgSlug: string, who: ReturnType<typeof newc
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
   return { code, out: out + err }
 }
+
+/** `scripts/seed-user.ts`, as an operator runs it on this side. */
+const seedUser = (side: Side, orgSlug: string, who: ReturnType<typeof newcomer>) => runScript(side, 'seed-user.ts', ['--org', orgSlug,
+  '--email', who.email, '--username', who.username, '--password', who.password, '--first', who.firstName, '--last', who.lastName,
+  '--role', 'member', '--execute'])
 
 describe('an operator script that adds a person (identityForOperatorJoin)', () => {
   for (const side of SIDES) {
@@ -489,6 +494,59 @@ describe('founding an organisation', () => {
     expect(asked).toBeLessThan(bootstrap.indexOf('Org.create('))
     expect(bootstrap.slice(0, asked)).not.toMatch(/\.(create|insertMany|updateOne|updateMany|findOneAndUpdate|save|deleteMany|bulkWrite)\(/)
   })
+})
+
+/** The identity migration as its one caller, `scripts/migrate-identities.ts --execute`, runs it: load, plan, execute. */
+async function migrateIdentities(runId: string) {
+  const input = await loadMigrationInput()
+  const plan = planIdentityMigration(input.users, { existingIdentityEmails: input.existingIdentityEmails, existingLinks: input.existingLinks })
+  return executeIdentityMigration(plan, runId)
+}
+/** Every membership as stored, to prove that a run left them exactly as they were. */
+const memberships = () => User.find({}).sort({ _id: 1 }).lean().exec()
+const withoutPerson = () => User.countDocuments({ identityId: { $exists: false } }).exec()
+/** An org on this side with two memberships that have no person: its admin, and a member made before people existed. */
+async function membersWithoutPerson(side: Side) {
+  const { org } = await anOrg(side)
+  await createTestUser(org._id, { role: 'member', email: `loner-${randomBytes(3).toString('hex')}@shop.test` } as any)
+  return withoutPerson()
+}
+
+describe('the identity migration', () => {
+  for (const side of SIDES) {
+    it(`${side}: ${side === 'linked' ? 'makes nobody: each membership without a person stays as it is and is counted; a second run changes nothing' : 'gives each membership without a person one; a second run changes nothing'}`, async () => {
+      const left = await membersWithoutPerson(side)
+      const before = { ...(await counts()), memberships: await memberships() }
+      const first = await migrateIdentities('run-1')
+      if (side === 'linked') {
+        expect(first).toEqual({ runId: 'run-1', created: 0, linked: 0, skippedUsers: 0, leftWithoutPerson: left, failed: [] })
+        expect({ ...(await counts()), memberships: await memberships() }).toEqual(before)
+        expect(await migrateIdentities('run-2')).toEqual({ ...first, runId: 'run-2' })
+        expect({ ...(await counts()), memberships: await memberships() }).toEqual(before)
+      } else {
+        expect({ created: first.created, linked: first.linked, left: first.leftWithoutPerson, failed: first.failed }).toEqual({ created: left, linked: left, left: 0, failed: [] })
+        expect(await withoutPerson()).toBe(0)
+        const after = { ...(await counts()), memberships: await memberships() }
+        expect(after.people).toBe(before.people + left)
+        const second = await migrateIdentities('run-2')
+        expect([second.created, second.linked, second.leftWithoutPerson]).toEqual([0, 0, 0])
+        expect({ ...(await counts()), memberships: await memberships() }).toEqual(after)
+      }
+    })
+  }
+
+  it('linked: its one caller, scripts/migrate-identities.ts --execute, stops at its home guard before it and writes nothing, twice', async () => {
+    // On any master the script's guard (`assertAllOrgsHome`) refuses before the migration runs: a master's home scope
+    // is always a filter. The function's own rule above holds should it ever be reached there.
+    await membersWithoutPerson('linked')
+    const before = { ...(await counts()), memberships: await memberships() }
+    for (const run of [1, 2]) {
+      const res = await runScript('linked', 'migrate-identities.ts', ['--execute'])
+      const said = res.out.includes('The identity migration runs only while every org is homed on this node') && res.out.includes('Nothing was written.')
+      expect({ run, code: res.code, said, out: said ? '' : res.out }).toEqual({ run, code: 2, said: true, out: '' })
+      expect({ ...(await counts()), memberships: await memberships() }).toEqual(before)
+    }
+  }, 60_000)
 })
 
 describe('the words of the refusals', () => {
