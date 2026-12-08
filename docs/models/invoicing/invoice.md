@@ -97,7 +97,7 @@ interface IInvoice extends Document {
 | type | String | TEXT | Yes | - | `invoice`, `proforma`, `offer`, `credit_note`, `debit_note` (+ the register's types) |
 | direction | String | TEXT | Yes | - | `outgoing`, `incoming` |
 | status | String | TEXT | Yes | `draft` | See status enum |
-| contactId / contact_id | ObjectId | TEXT FK | Yes | - | Ref: Contact |
+| contactId / contact_id | ObjectId | TEXT FK | Yes | - | Ref: Contact. A register receipt (`payment_receipt`, `payment_storno`) names its document's party, and follows it when the invoice or note moves to another contact (since 2026-12-08, `services/biz/document/movement-party.ts`; migration `0027-receipt-party-follows-document`) |
 | issueDate / issue_date | Date | TEXT | Yes | - | |
 | dueDate / due_date | Date | TEXT | Yes | - | Defaults to issueDate if not provided |
 | currency | String | TEXT | Yes | `EUR` | |
