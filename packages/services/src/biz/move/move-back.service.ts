@@ -30,7 +30,7 @@ import { LIVE_MOVE_STATES, MirrorState, Org, OrgHome, OrgMove, POSSession, Serve
 import { forgetHome, homeOf } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { recordAuditEntry } from '../audit-log.service.js'
-import { presenceOfNodes } from '../node/node.service.js'
+import { orgStateFor, presenceOfNodes } from '../node/node.service.js'
 import { cloudRepointsFor } from '../desktop/repoint.service.js'
 import { mirrorDeadLetterStatus } from '../replication/dead-letters.js'
 import { dropMirrorBlobs, mirrorFilesStatus, placeFilesBack, type MirrorFilesStatus } from '../replication/mirror-blobs.js'
@@ -75,6 +75,10 @@ export async function preflightMoveBack(orgId: string, allowMissingFiles = false
   const tillsOpen = await POSSession.exists({ orgId: org, status: { $in: ['opening_control', 'open', 'closing_control'] } })
   add('no_till_open', node?.health?.api?.posOpen === 0 && !tillsOpen, node?.health?.api?.posOpen == null ? 'the server cannot say whether a till is open' : 'a till session is open on the server: close it first')
   add('no_fiscal_command', node?.health?.api?.fiscalInFlight === 0, 'a fiscal device is printing on the server, or the server cannot say')
+  // B31 (R13): the server's own account of the org (`recordOrgState`, every minute). Its numbering locked means the site's
+  // last numbers were never recorded there: that is answered at the server, before the org leaves it.
+  const lock = node ? orgStateFor(node, orgId)?.numbering : undefined
+  add('numbering_open', !lock, `legal numbering is locked on the server${lock?.since ? ` since ${new Date(lock.since).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}: a person records the last numbers issued at the site there first, then the move back can start`)
 
   const mirror: any = await MirrorState.findOne({ orgId: org }, { watermark: 1, reconcileRequired: 1, reconcile: 1 }).lean()
   // FR-20.70 (P3-7f): while a reconcile runs, the copy may still hold what the server deleted.

@@ -11,7 +11,7 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { AuditLog, MirrorBlob, NodeState, OrgHome, OrgMove, POSSession, ServerNode } from 'db/models'
 import { forgetAllHomes, homeOf } from 'db/home/home'
-import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
+import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, recordOrgState } from 'services/biz/node/node.service'
 import { HOME_LINE_VERSION, canonical, homeDigests, homeLine } from 'services/biz/move/home-digest'
 import { collectionDigests, moveCollections } from 'services/biz/move/move-bundle'
 import { DRAIN_WAIT_MS, FREEZE_WAIT_MS, drained, moveBackTick, preflightMoveBack, startMoveBack, tenureEnd as tenureEndOf } from 'services/biz/move/move-back.service'
@@ -358,6 +358,23 @@ describe("global's side (FR-20.80)", () => {
     await OrgHome.updateOne({ orgId: m.oid }, { $set: { home: 'global' } })
     forgetAllHomes()
     expect((await preflightMoveBack(String(m.orgId))).checks.find(c => c.name === 'home_master')?.ok).toBe(false)
+  }, 60_000)
+
+  it('B31 (R13): does not start while the server reports its numbering locked for the org; the words say to record the last numbers there first', async () => {
+    const m = await mirrored()
+    const node: any = await ServerNode.findById(m.nodeId).lean()
+    // What the server reports of the org each minute (`reportOrgState`): here, legal numbering locked since a restore.
+    const report = (numbering?: Record<string, unknown>) =>
+      recordOrgState(node, { orgs: [{ orgId: String(m.orgId), head: 10, epoch: 1, state: 'active', ...(numbering ? { numbering } : {}) }] })
+    expect(await report({ since: new Date(), reason: 'restored' })).toBe(1)
+    const pre = await preflightMoveBack(String(m.orgId))
+    expect(pre.ok).toBe(false)
+    expect(pre.checks.filter(c => !c.ok)).toEqual([expect.objectContaining({ name: 'numbering_open', detail: expect.stringContaining('records the last numbers') })])
+    expect((await captureRejection(startMoveBack(String(m.orgId), { id: String(m.admin._id) })))?.code).toBe('preflight_failed')
+    expect(await OrgMove.countDocuments({ orgId: m.oid })).toBe(0)
+    // Recorded there: the server's next report carries no lock, and the move back may start.
+    await report()
+    expect((await preflightMoveBack(String(m.orgId))).ok).toBe(true)
   }, 60_000)
 
   it('drains: pages up to the frozen head, every file, then equal digests; then puts the files back and flips', async () => {

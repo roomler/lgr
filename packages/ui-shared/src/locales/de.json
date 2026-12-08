@@ -4770,6 +4770,7 @@
         "healthy": "Der Server meldet sich gesund",
         "no_till_open": "Keine Kassensitzung ist offen",
         "no_fiscal_command": "Kein Fiskalgerät druckt",
+        "numbering_open": "Die gesetzliche Nummerierung ist auf dem Server nicht gesperrt (eine Sperre wird dort aufgehoben, indem die letzten am Standort vergebenen Nummern erfasst werden)",
         "mirror_live": "lgrai.app hält einen Spiegel der Organisation",
         "mirror_whole": "Jedes Dokument ist in der Kopie auf lgrai.app",
         "files": "Jede Datei ist auf lgrai.app oder unterwegs"

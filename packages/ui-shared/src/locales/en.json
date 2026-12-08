@@ -4770,6 +4770,7 @@
         "healthy": "The server reports healthy",
         "no_till_open": "No till session is open",
         "no_fiscal_command": "No fiscal device is printing",
+        "numbering_open": "Legal numbering is not locked on the server (a lock is lifted there, by recording the last numbers issued at the site)",
         "mirror_live": "lgrai.app keeps a mirror of it",
         "mirror_whole": "Every document is on lgrai.app's copy",
         "files": "Every file is on lgrai.app, or on its way"
