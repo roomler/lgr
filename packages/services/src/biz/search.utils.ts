@@ -103,14 +103,18 @@ export function buildSearchFilter(
  * pickers, the POS terminal and the cash-sale terminal via `/trade/pos/catalog`) goes through
  * this, so a query finds the same products everywhere. Runs on the `*Lower` mirrors (Cyrillic
  * case folding) with Latin/Cyrillic look-alikes treated as equal.
+ *
+ * ⚠ Not the category (owner, 2026-12-08): typed text never matches an article by its category, which is chosen in the
+ * screen's category filter instead (`category` on the product lists and pickers, `productCategory` on the movements
+ * list). „болт" used to bring every article of a category named „Болтове", whatever the article's name; migration 0028
+ * took the category out of the joined field. The `categoryLower` mirror is still kept by the lowered-fields plugin.
  */
-export const PRODUCT_SEARCH_FIELDS = ['name', 'sku', 'barcode', 'description', 'category', 'code', 'tariffCode']
+export const PRODUCT_SEARCH_FIELDS = ['name', 'sku', 'barcode', 'description', 'code', 'tariffCode']
 export const PRODUCT_SEARCH_LOWERED: Record<string, string> = {
   name: 'nameLower',
   sku: 'skuLower',
   barcode: 'barcodeLower',
   description: 'descriptionLower',
-  category: 'categoryLower',
   // The previous system's article code (2026-12-07, the joined field's optional part) and the customs tariff number
   // (2026-12-08, owner: its `fromStart` part).
   code: 'codeLower',
@@ -160,7 +164,7 @@ export function buildProductSearchFilter(search: string, opts: { alsoIds?: strin
 }
 
 /**
- * FR-30.11: the product search reads one field, `searchLower` (the five mirrors joined by a character nobody types,
+ * FR-30.11: the product search reads one field, `searchLower` (the mirrors joined by a character nobody types,
  * `db/plugins/search-field.ts`), with an index on `{ orgId, searchLower }`. A pattern is tested on the index's keys, so
  * a search reads only its matches, and a search without a match reads no article. The five-field search read every
  * article of the org, twice (the page and its count).

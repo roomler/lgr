@@ -1,5 +1,5 @@
 /**
- * FR-30.11: fill `Product.searchLower` (the five lowered mirrors joined, `db/plugins/search-field.ts`) where it is
+ * FR-30.11: fill `Product.searchLower` (the lowered mirrors joined, `db/plugins/search-field.ts`) where it is
  * missing or no longer what the mirrors say. The plugin keeps it on every write from now on; this is for the articles
  * written before it, and for any a raw driver write left behind. Until it has run, the search still finds them: an
  * article without the field is read by its mirrors.
@@ -30,7 +30,8 @@ const orgSlug = args.includes('--org') ? args[args.indexOf('--org') + 1] : null
 /** What `product.model.ts` declares as the joined field. */
 export const PRODUCT_SEARCH_FIELD: SearchFieldConfig = {
   field: 'searchLower',
-  parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower'],
+  // No category since 2026-12-08 (owner): typed text never finds an article by it (migration 0028).
+  parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower'],
   // The article's code (2026-12-07) and its tariff code (2026-12-08, matched from its start), each appended only when
   // the article has one: an article without them is not stale.
   optional: ['codeLower'],

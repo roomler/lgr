@@ -27,5 +27,6 @@
   "0016-roles-before-the-archive": "1b08d5d1320b31013ce694c0cf8846776ce60683b97ac3fb5b1046a2f38bec6d",
   "0025-leave-balance-year-key": "e2d3fc456ec3674c3938c19924380bbc863ee5dce70ca7606a7af1438fb850e6",
   "0026-movement-party-follows-document": "62d1bcdde2a598f9a2913c961d9d33824c10de33e702a5c6487e844852a9ad1c",
-  "0027-receipt-party-follows-document": "4c85d76061e8fe8c06d2a8dc268f74259641d972a1b669f92fae07a978f5461e"
+  "0027-receipt-party-follows-document": "4c85d76061e8fe8c06d2a8dc268f74259641d972a1b669f92fae07a978f5461e",
+  "0028-product-search-without-category": "4b66ec6cb4dae9a8936dcba3a61a2192f7a796c54a682d9ee370cc99b2b3a89a"
 }
