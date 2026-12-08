@@ -27,6 +27,10 @@
  * So a reference feed to linked servers would have no reader to serve, and none is built: nothing reads a
  * system rate, and the catalogue's one reader is served by the package. When a census below fails, a reader
  * or a writer has appeared: the feed of FR-20.87 is owed before it reaches a server.
+ *
+ * The census reads text and parses none of it. Code that reaches these rows without naming them (a loop
+ * over every model of a replication class, for one) is out of its reach: whoever builds a cache or a feed
+ * of rows that belong to no organisation adds a test of its own.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
 import { Glob } from 'bun'
@@ -56,8 +60,8 @@ function sources(): Array<[string, string]> {
       if (!skip?.test(rel)) out.push([`${prefix}${rel}`, readFileSync(join(ROOT, base, f), 'utf8')])
     }
   }
-  add('packages', 'packages/', '*/src/**/*.ts', /^(tests|e2e)\//)
-  add('scripts', 'scripts/', '**/*.ts')
+  add('packages', 'packages/', '*/src/**/*.{ts,js,mjs,cjs}', /^(tests|e2e)\//)
+  add('scripts', 'scripts/', '**/*.{ts,js,mjs,cjs}')
   return out.sort(([a], [b]) => a.localeCompare(b))
 }
 
@@ -82,11 +86,8 @@ const RATE_NAMED = /\bExchangeRate\b|\bexchangeRates\b|\bexchangerates\b/
 /** Any naming of the catalogue in code: the model or the collection. */
 const CATALOGUE_NAMED = /\bDinCatalog\b|\bdin_catalog\b/
 
-/** A source without its comments, so that a mention in prose does not count as code. */
-const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '')
-/** The sources outside the browser's packages whose code matches `pattern`. */
-const named = (all: Array<[string, string]>, pattern: RegExp) =>
-  all.filter(([f, text]) => !BROWSER.test(f) && pattern.test(code(text))).map(([f]) => f).sort()
+/** The sources outside the browser's packages. */
+const serverSide = (all: Array<[string, string]>) => all.filter(([f]) => !BROWSER.test(f))
 
 /** How often `pattern` occurs, for each source that holds it. */
 function census(all: Array<[string, string]>, pattern: RegExp): Record<string, number> {
@@ -125,27 +126,35 @@ describe('who reads a system exchange rate or the DIN catalogue (the census)', (
     expect(census(rateFiles, NO_ORG)).toEqual({ [RATE_ROUTE]: 2, [CURRENCY]: 2 })
   })
 
-  it('in code, the rates and the catalogue are named only where they are defined and where this census counts them', () => {
+  it('every source that names the rates or the catalogue is listed, with how often it names them', () => {
+    // Raw text, comments included: nothing is parsed, so nothing can hide behind a comment mark in a string.
     // However a reader is spelled, it names the model, the repository's key or the collection. A file that
-    // is new on either list is read before anything else: it may hold a reader that no pattern above knows.
-    expect(named(all, RATE_NAMED)).toEqual([
-      RATE_ROUTE, // reads and writes the organisation's rows
-      'packages/dal-mongo/src/index.ts', // makes the repository
-      'packages/dal/src/registry.ts', // the repository's type
-      'packages/db/src/models/exchange-rate.model.ts', // the model
-      'packages/db/src/models/index.ts', // the models' list
-      'packages/db/src/replication/meta.generated.ts', // its replication class
-      CURRENCY, // the conversion
-      'packages/services/src/biz/server-owned.ts', // the fields a client may not set
-    ].sort())
-    expect(named(all, CATALOGUE_NAMED)).toEqual([
-      'packages/db/src/models/din-catalog.model.ts', // the model
-      'packages/db/src/models/index.ts', // the models' list
-      'packages/db/src/replication/meta.generated.ts', // its replication class
-      'packages/migrations/src/migrations/0022-drop-unused-indexes-fr30-5.ts', // drops two of its indexes, no row
-      TAGS, // reads the rows
-      SEED, // writes the rows
-    ].sort())
+    // is new here, or one more naming in a file already here, is read before a number changes: it may hold
+    // a reader that no pattern above knows (a renamed repository, a lookup through the model's collection).
+    expect(census(serverSide(all), RATE_NAMED)).toEqual({
+      [RATE_ROUTE]: 11, // reads and writes the organisation's rows
+      'packages/dal-mongo/src/index.ts': 3, // makes the repository
+      'packages/dal/src/entities/accounting.ts': 1, // a heading in a comment
+      'packages/dal/src/registry.ts': 1, // the repository's type
+      'packages/db/src/models/din-catalog.model.ts': 1, // a comment
+      'packages/db/src/models/exchange-rate.model.ts': 2, // the model
+      'packages/db/src/models/index.ts': 1, // the models' list
+      'packages/db/src/models/payroll-parameter.model.ts': 1, // a comment
+      'packages/db/src/replication/declare.ts': 1, // a comment
+      'packages/db/src/replication/meta.generated.ts': 2, // its replication class
+      [CURRENCY]: 4, // the conversion
+      'packages/services/src/biz/replication/capture.ts': 1, // a comment
+      'packages/services/src/biz/server-owned.ts': 1, // the fields a client may not set
+    })
+    expect(census(serverSide(all), CATALOGUE_NAMED)).toEqual({
+      'packages/db/src/models/din-catalog.model.ts': 3, // the model
+      'packages/db/src/models/index.ts': 1, // the models' list
+      'packages/db/src/plugins/tenant.plugin.ts': 1, // a comment
+      'packages/db/src/replication/meta.generated.ts': 2, // its replication class
+      'packages/migrations/src/migrations/0022-drop-unused-indexes-fr30-5.ts': 1, // drops two of its indexes, no row
+      [TAGS]: 5, // reads the rows
+      [SEED]: 9, // writes the rows
+    })
   })
 
   it('the DIN catalogue is read and written by two maintenance scripts only, and a server\'s package carries both with the rows', () => {
