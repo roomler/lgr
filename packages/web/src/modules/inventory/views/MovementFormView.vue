@@ -590,8 +590,8 @@ const isReceipt = computed(() => form.value.type === 'receipt')
 // What goods leave at is picked from the article's prices on these two (`MovementCostField`).
 const offersDischargePrice = computed(() => form.value.type === 'dispatch' || form.value.type === 'transfer')
 /**
- * An adjustment names a client or a supplier (owner, 2026-11-12). Every type was already searched, but the list opens on
- * the newest contacts, which in a shop that imported its suppliers are suppliers only, so a client read as not allowed.
+ * An adjustment names a client or a supplier (owner, 2026-11-12). Every type was already searched, but the list opened on
+ * the newest contacts, which in a shop that imported its suppliers were suppliers only, so a client read as not allowed.
  * The toggle makes the side explicit: the list, the label and a contact created from the field follow it.
  */
 const isAdjustment = computed(() => form.value.type === 'adjustment')

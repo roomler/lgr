@@ -97,7 +97,7 @@ test.beforeAll(async () => {
 })
 
 // What can be undone is: the draft deleted, the users removed, the supplier and the external warehouse switched off
-// (a later spec asks for "the newest active contact", `helpers/api.ts#activeContact`).
+// (a later spec asks for "an active contact", `helpers/api.ts#activeContact`).
 test.afterAll(async () => {
   if (doc.draft) await api.del(`/warehouse/movement/${doc.draft.id}`).catch(() => null)
   for (const id of made.users) await api.del(`/user/${id}`).catch(() => null)

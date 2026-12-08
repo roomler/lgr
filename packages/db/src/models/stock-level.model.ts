@@ -31,7 +31,8 @@ const stockLevelSchema = new Schema<IStockLevel>(
 
 stockLevelSchema.plugin(tenantPlugin)
 stockLevelSchema.index({ orgId: 1, productId: 1, warehouseId: 1 }, { unique: true })
-// FR-30.1: the Stock levels list's default sort, the newest first: a page read off the index.
+// FR-30.1: the Stock levels list's sort by when a level was made, a page read off the index. It was the list's default
+// until 2026-12-08, which is now the article's name (`config/list-sorts`).
 stockLevelSchema.index({ orgId: 1, createdAt: -1 })
 
 replicate(stockLevelSchema, { class: 'R' })

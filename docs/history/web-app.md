@@ -208,7 +208,8 @@ Debit Notes moved from Vendors group (outgoing-direction) to Outgoing Documents.
 - **Partner picker** (FR-22.25): `GET /invoicing/contact?prefer=customer|supplier` (without
   `sortBy`) answers the side's partners of the last 365 days' documents, most recent first, then the
   rest of that side, then everyone else (`services/biz/contact-picker.service.ts`). Recency is the
-  org's, not the user's.
+  org's, not the user's. Since 2026-12-08 (owner) a typed `search` skips the recent ones: the side
+  by name, then everyone else by name. Recent use ranks only the list the box opens on.
 - **Remembered per user and document type** (FR-22.26): the payment method
   (`lgr:pay-method:<docType>:<user>:<org>`), written when a NEW document is saved — editing an old
   one changes nothing; a cash sale's method is fixed and never remembered. „Последна цена за

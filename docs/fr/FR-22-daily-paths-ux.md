@@ -194,7 +194,8 @@ them into PRs.
   it: Void on issued documents, Delete on drafts only.
 - **FR-22.24 (SHOULD)** Row menus offer Печат, Копирай and Кредитно известие.
 - **FR-22.25 (SHOULD)** The partner picker shows the right side first, ordered by recent use:
-  customers on outgoing documents, suppliers on incoming ones.
+  customers on outgoing documents, suppliers on incoming ones. (Owner, 2026-12-08: a typed search
+  orders that side by name; recent use orders only the list the empty box opens on.)
 - **FR-22.26 (SHOULD)** Payment method and „Последна цена за клиента" are remembered per user
   and document type. Proformas get last price too.
 - **FR-22.27 (SHOULD)** Outgoing documents get a place-of-deal field, defaulted per D-7 (#4.9).
