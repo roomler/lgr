@@ -1937,6 +1937,53 @@
     "inviteInstead": "Stattdessen einladen",
     "inviteSent": "Einladung gesendet.",
     "inviteResult": {
+      "joinedOn": "Beigetreten am {date}.",
+      "joinedWithoutRole": "Ohne Rolle: Die Person kann sich bei dieser Organisation erst anmelden, wenn ein Administrator ihr auf der Seite „Benutzer & Rollen“ eine Rolle gibt.",
+      "waitingSince": "Wartet seit {date}.",
+      "joinRefusals": {
+        "address_held": "Eine Person dieses Servers hat diese Adresse, und lgrai.app kennt sie nicht.",
+        "member_id_taken": "Eine andere Mitgliedschaft auf diesem Server hat bereits die ID dieser Einladung.",
+        "already_member": "Die Person ist bereits Mitglied dieser Organisation.",
+        "withdrawn": "Die Einladung wurde auf diesem Server zurückgezogen."
+      },
+      "joinWaits": {
+        "address_untold": "Die Person hat auf lgrai.app angenommen, aber eine andere Person auf diesem Server hat diese Adresse bereits. Der Beitritt geht von selbst weiter, sobald diese Adresse geändert ist, oder Sie ziehen die Einladung zurück.",
+        "address_member": "Die Person hat auf lgrai.app angenommen, aber ein anderes Mitglied dieser Organisation hat diese Adresse bereits. Der Beitritt geht von selbst weiter, sobald diese Adresse geändert ist, oder Sie ziehen die Einladung zurück."
+      },
+      "withdraw": "Zurückziehen",
+      "withdrawConfirm": "Die Einladung an {email} zurückziehen?",
+      "withdrawFailed": "Die Einladung konnte nicht zurückgezogen werden, und es wurde nichts geändert.",
+      "invitedBy": "Eingeladen von",
+      "created": "Erstellt",
+      "states": {
+        "joined": "Beigetreten",
+        "join_refused": "Beitritt abgelehnt",
+        "join_waiting": "Beitritt wartet",
+        "waiting": "Wartet",
+        "active": "Aktiv",
+        "expired": "Abgelaufen",
+        "refused": "Abgelehnt",
+        "not_sent": "Nicht gesendet",
+        "withdrawn": "Zurückgezogen",
+        "other": "Sonstiges"
+      },
+      "expiresOn": "Läuft am {date} ab.",
+      "expiredOn": "Abgelaufen am {date}.",
+      "mailWent": "Die E-Mail wurde gesendet.",
+      "mailNotWent": "Die E-Mail wurde nicht gesendet: Geben Sie den Link weiter.",
+      "withdrawnOn": "Zurückgezogen am {date}.",
+      "revokeOwed": "lgrai.app muss es noch erfahren.",
+      "expiresIn": "Läuft ab in (Stunden, 1 bis 720; leer = 168)",
+      "refused": "Die Einladung wurde abgelehnt, und es wurde nichts gesendet.",
+      "viaCloud": "Personen treten dieser Organisation per Einladung bei und nehmen sie auf lgrai.app an.",
+      "waitReasons": {
+        "cloud_unreachable": "Dieser Server erreicht lgrai.app gerade nicht.",
+        "cloud_too_old": "lgrai.app nimmt noch keine Einladungen von einem Server an. Die Einladung wartet, bis es das tut.",
+        "rate_limited": "Dieser Server hat über lgrai.app vorerst so viele E-Mails gesendet, wie er darf.",
+        "not_home": "lgrai.app sieht diese Organisation gerade nicht auf diesem Server, etwa während sie verschoben wird.",
+        "clone_alarm": "lgrai.app sieht einen anderen Rechner, der als dieser Server verbunden ist, und leitet nichts weiter, bis ein Administrator den echten erneut registriert."
+      },
+      "waiting": "Die Einladung an {email} wartet auf diesem Server und geht an lgrai.app, sobald es erreichbar ist. lgrai.app sendet sie dann per E-Mail.",
       "title": "Einladung erstellt",
       "link": "Einladungslink",
       "copy": "Link kopieren",
@@ -1948,6 +1995,23 @@
       "emailFailed": "Die E-Mail an {email} konnte nicht gesendet werden. Senden Sie den Link bitte selbst."
     },
     "inviteErrors": {
+      "invite_only": "Auf einem mit lgrai.app verbundenen Server treten Personen dieser Organisation per Einladung bei und nehmen sie auf lgrai.app an. Laden Sie sie stattdessen ein.",
+      "cloud_unreachable": "Dieser Server erreicht lgrai.app gerade nicht, daher wurde nichts geändert. Versuchen Sie es später erneut.",
+      "invite_refused": "lgrai.app hat diese Einladung abgelehnt. Sie hat niemanden erreicht, und es gibt nichts zurückzuziehen. Die Liste zeigt den Grund.",
+      "already_accepted": "Die Einladung wurde bereits angenommen und kann nicht zurückgezogen werden. Sobald die Person unter den Benutzern dieser Organisation erscheint, können Sie sie dort deaktivieren.",
+      "unknown_proposal": "lgrai.app hat keine solche Einladung dieser Organisation, daher gibt es nichts zurückzuziehen.",
+      "not_home": "lgrai.app sieht diese Organisation gerade nicht auf diesem Server, etwa während sie verschoben wird. Versuchen Sie es später erneut.",
+      "clone_alarm": "lgrai.app sieht einen anderen Rechner, der als dieser Server verbunden ist, und nimmt von diesem Server nichts an, bis ein Administrator den echten erneut registriert.",
+      "rate_limited": "Dieser Server hat sein Limit bei lgrai.app vorerst erreicht. Versuchen Sie es später erneut.",
+      "org_not_on_node": "lgrai.app kennt diese Organisation auf diesem Server nicht und kann daher nicht in sie einladen.",
+      "invalid_role_label": "lgrai.app hat den Namen der Rolle nicht angenommen. Benennen Sie die Rolle mit Buchstaben, Ziffern und Leerzeichen um und laden Sie erneut ein.",
+      "already_member": "Diese Adresse ist bereits Mitglied dieser Organisation.",
+      "already_invited": "Diese Adresse hat bereits eine Einladung in diese Organisation. Ziehen Sie sie zurück, bevor Sie erneut einladen.",
+      "member_id_taken": "lgrai.app führt unter der Kennung dieser Einladung bereits eine Mitgliedschaft. Laden Sie erneut ein: Die neue Einladung erhält eine neue Kennung.",
+      "proposal_conflict": "lgrai.app hat unter dieser Kennung bereits eine andere Einladung erfasst. Laden Sie erneut ein: Die neue Einladung erhält eine neue Kennung.",
+      "one_address": "Auf einem mit lgrai.app verbundenen Server gilt eine Einladung für eine Adresse und wird einmal verwendet.",
+      "inviter_unknown": "lgrai.app kennt Sie nicht als aktives Mitglied dieser Organisation und kann daher keine Einladung in Ihrem Namen senden. Melden Sie sich ab und wieder an.",
+      "invalid_expiry": "Eine Einladung gilt 1 bis 720 Stunden.",
       "invalid_email": "Geben Sie die E-Mail-Adresse ein, für die die Einladung gilt."
     },
     "cashRegister": {
@@ -5273,6 +5337,10 @@
   "identity": {
     "toAccount": "Mein Konto öffnen",
     "errors": {
+      "found_on_lgrai": "Dieser Server ist mit lgrai.app verbunden: Eine neue Organisation wird auf lgrai.app gegründet und dann auf diesen Server verschoben.",
+      "accept_on_cloud": "Dieser Server ist mit lgrai.app verbunden: Eine Einladung wird auf lgrai.app angenommen, und von dort wird das neue Mitglied diesem Server hinzugefügt.",
+      "invite_only": "Dieser Server ist mit lgrai.app verbunden: Eine neue Person wird per Einladung hinzugefügt, die sie auf lgrai.app annimmt.",
+      "create_on_lgrai": "Dieser Server ist mit lgrai.app verbunden: Eine Person kommt per Einladung hinzu, und ihr Konto wird auf lgrai.app angelegt.",
       "home_unavailable": "Der Server der Organisation kann gerade keine neuen Mitglieder aufnehmen. Versuchen Sie es später erneut, oder wenden Sie sich an deren Administration.",
       "org_home_elsewhere": "Diese Organisation wird jetzt auf einem eigenen Server geführt, daher gilt diese Einladung nicht mehr. Bitten Sie deren Administration um eine neue Einladung.",
       "not_activated": "Ihr Konto ist noch nicht aktiviert. Prüfen Sie Ihre E-Mails auf den Aktivierungslink.",

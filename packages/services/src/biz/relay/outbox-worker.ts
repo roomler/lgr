@@ -3,6 +3,8 @@ import { config, nodeRole } from 'config'
 import { EmailLog, Invoice, Outbox } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
+import { CLOUD_UNREACHABLE, INVITE_ROUTE, inviteVerdict } from './outbox-invite.js'
+import { postRevoke } from './outbox-revoke.js'
 
 /**
  * FR-20.86 (plan step P2-6) — a master's outbox, drained through global's relay (FR-20.59).
@@ -22,9 +24,14 @@ import { fetchWithTimeout } from '../outbound-fetch.js'
  *   here (`relay-receipt.model.ts`), so the retry of an item whose answer was lost sends nothing.
  * - **A clock that went back strands nothing** (AC 27): an item last written after now was written by
  *   a clock that has since been corrected, its retry time and its lease with it, and is taken now.
+ * - **An `invite` item** (B29) goes to `relay/invites` instead, as message 1 of the invitation relay; what
+ *   its answer does to it is `outbox-invite.ts`'s. It keeps its payload and gets no EmailLog row.
+ * - **A withdrawn `invite` item the cloud may hold** (B29) is never sent again; {@link revokeOne} asks
+ *   the cloud to revoke it (message 2, `outbox-revoke.ts`).
  */
 
-const LEASE_MS = 2 * 60_000
+/** How long a round holds an item it sends; longer than any send of it may take (90 s at most). */
+export const LEASE_MS = 2 * 60_000
 /**
  * FR-20.60: a master loses only the relayed services for a 30-day outage, and their work leaves when
  * the uplink returns (FR-20.86, AC 27). Past that outage, 15 days more to drain under the relay's
@@ -55,11 +62,19 @@ export function readNodeToken(file = config.outbox.tokenFile, now = Date.now()):
   }
 }
 
-function backoff(attempts: number): number {
+export function backoff(attempts: number): number {
   return Math.min(MAX_BACKOFF_MS, 60_000 * 2 ** Math.max(0, attempts - 1))
 }
 
-async function settle(item: any, state: 'sent' | 'failed', now: Date, error?: string, from: 'sending' | 'queued' = 'sending'): Promise<void> {
+async function settle(item: any, state: 'sent' | 'failed', now: Date, error?: string, from: 'sending' | 'queued' = 'sending', answer?: Record<string, unknown>): Promise<void> {
+  // B29: an invitation keeps its payload (its address and id) and the cloud's answer, and the cloud mails it: no EmailLog here.
+  if (item.kind === 'invite') {
+    await Outbox.updateOne(
+      { _id: item._id, state: from },
+      { $set: { state, doneAt: now, ...(answer ? { answer } : {}), ...(error ? { lastError: error.slice(0, 1000) } : {}) }, $unset: { leaseUntil: 1 } },
+    )
+    return
+  }
   const p = item.payload ?? {}
   // A mail of several documents names each (`sendEmail`'s `entities`); one of a single document names it flat.
   const entities: Array<{ entityType?: string; entityId?: string }> = Array.isArray(p.entities) && p.entities.length ? p.entities : []
@@ -102,24 +117,30 @@ async function retryLater(item: any, now: Date, delayMs: number, error: string):
 
 export type DrainOutcome = 'sent' | 'failed' | 'retry' | 'idle' | 'no_token'
 
+/** Take an item to send: `sending` under a lease, one attempt more. */
+function claim(filter: Record<string, unknown>, now: Date): Promise<any> {
+  return Outbox.findOneAndUpdate(
+    filter,
+    { $set: { state: 'sending', leaseUntil: new Date(now.getTime() + LEASE_MS) }, $inc: { attempts: 1 } },
+    { sort: { nextAt: 1 }, new: true },
+  ).lean().exec()
+}
+
 /** Send the next due item, if there is one and a token to send it with. */
 export async function drainOne(now = new Date(), fetchImpl: typeof fetch = fetch): Promise<DrainOutcome> {
   const token = readNodeToken(config.outbox.tokenFile, now.getTime())
   if (!token) return 'no_token'
-  const item: any = await Outbox.findOneAndUpdate(
-    {
-      $or: [
-        { state: 'queued', nextAt: { $lte: now } },
-        { state: 'sending', leaseUntil: { $lt: now } },
-        // Last written by a clock that has gone back since (AC 27): its retry time or its lease was dated by that clock.
-        // Never "further ahead than a backoff": a rate-limited item waits the hours global asked for.
-        { state: { $in: ['queued', 'sending'] }, updatedAt: { $gt: now } },
-      ],
-    },
-    { $set: { state: 'sending', leaseUntil: new Date(now.getTime() + LEASE_MS) }, $inc: { attempts: 1 } },
-    { sort: { nextAt: 1 }, new: true },
-  ).lean()
+  const item: any = await claim({
+    $or: [
+      { state: 'queued', nextAt: { $lte: now } },
+      { state: 'sending', leaseUntil: { $lt: now } },
+      // Last written by a clock that has gone back since (AC 27): its retry time or its lease was dated by that clock.
+      // Never "further ahead than a backoff": a rate-limited item waits the hours global asked for.
+      { state: { $in: ['queued', 'sending'] }, updatedAt: { $gt: now } },
+    ],
+  }, now)
   if (!item) return 'idle'
+  if (item.kind === 'invite') return deliverInvite(item, token, now, fetchImpl, 90_000)
   const p = item.payload ?? {}
   let res: Response
   try {
@@ -158,6 +179,56 @@ export async function drainOne(now = new Date(), fetchImpl: typeof fetch = fetch
   return 'retry'
 }
 
+/** How long the invitation route waits for its own attempt before it answers that the item waits. */
+export const SEND_NOW_TIMEOUT_MS = 5_000
+
+/**
+ * B29: one attempt of this `invite` item now, bounded to `timeoutMs`: the invitation route's, right
+ * after it queued the item, through the same sender as the rounds. An item a round has already taken,
+ * or a server with no current token, is left to the rounds.
+ */
+export async function sendNow(
+  id: string,
+  { now = new Date(), fetchImpl = fetch, timeoutMs = SEND_NOW_TIMEOUT_MS }: { now?: Date; fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<DrainOutcome> {
+  const token = readNodeToken(config.outbox.tokenFile, now.getTime())
+  if (!token) return 'no_token'
+  const item: any = await claim({ _id: id, kind: 'invite', state: 'queued' }, now)
+  if (!item) return 'idle'
+  return deliverInvite(item, token, now, fetchImpl, timeoutMs)
+}
+
+/** B29: an `invite` item is message 1 of the invitation relay; what the answer does to it is `inviteVerdict`'s. */
+async function deliverInvite(item: any, token: NodeToken, now: Date, fetchImpl: typeof fetch, timeoutMs: number): Promise<DrainOutcome> {
+  let res: Response
+  try {
+    res = await fetchWithTimeout(`${token.server}${INVITE_ROUTE}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(item.payload),
+    }, { timeoutMs, fetchImpl })
+  } catch (e: any) {
+    await retryLater(item, now, backoff(item.attempts), `${CLOUD_UNREACHABLE}: lgrai.app could not be reached: ${e?.message ?? e}`)
+    return 'retry'
+  }
+  const answer = await res.json().catch(() => {
+    // Not JSON (a router's 404, a proxy's 5xx): the status decides.
+    return null
+  })
+  const v = inviteVerdict(res.status, answer, res.statusText)
+  if (v.verdict === 'sent') {
+    await settle(item, 'sent', now, undefined, 'sending', v.answer)
+    return 'sent'
+  }
+  if (v.verdict === 'wait') {
+    await retryLater(item, now, v.delay === 'minute' ? 60_000 : backoff(item.attempts), v.reason)
+    return 'retry'
+  }
+  await settle(item, 'failed', now, v.reason, 'sending', v.answer)
+  logger.warn({ outboxId: item._id, status: res.status, code: v.answer.code }, 'lgrai.app refused a proposed invitation')
+  return 'failed'
+}
+
 /**
  * Items {@link GIVE_UP_DAYS} days old that never left, whatever kept them (a master never registered,
  * an outage longer than FR-20.60's 30 days): failed, so the EmailLog stops saying "queued" about a
@@ -166,7 +237,53 @@ export async function drainOne(now = new Date(), fetchImpl: typeof fetch = fetch
 export async function giveUp(now = new Date()): Promise<number> {
   const stale = await Outbox.find({ state: 'queued', createdAt: { $lt: new Date(now.getTime() - GIVE_UP_MS) } }).limit(100).lean()
   for (const item of stale as any[]) await settle(item, 'failed', now, `Not sent in ${GIVE_UP_DAYS} days: ${item.lastError ?? 'lgrai.app was not reached'}`, 'queued')
-  return stale.length
+  // B29: a revoke owed as long, whatever kept it (no round ran without a token), is given up too.
+  const revokes = await Outbox.updateMany(
+    { kind: 'invite', state: 'withdrawn', 'revoke.state': 'owed', withdrawnAt: { $lt: new Date(now.getTime() - GIVE_UP_MS) }, 'revoke.leaseUntil': { $not: { $gt: now } } },
+    { $set: { 'revoke.state': 'given_up', 'revoke.doneAt': now } },
+  )
+  return stale.length + revokes.modifiedCount
+}
+
+export type RevokeOutcome = 'done' | 'retry' | 'given_up' | 'idle' | 'no_token'
+
+/**
+ * B29: the next due revoke of a withdrawn invite item the cloud may hold (`revoke.state: 'owed'`). It is
+ * asked until the cloud answers that it revoked it, holds none or that it was accepted already, or until
+ * {@link GIVE_UP_DAYS} days after the withdrawal; every other answer waits, with the outbox's backoff.
+ */
+export async function revokeOne(now = new Date(), fetchImpl: typeof fetch = fetch): Promise<RevokeOutcome> {
+  const token = readNodeToken(config.outbox.tokenFile, now.getTime())
+  if (!token) return 'no_token'
+  const leaseUntil = new Date(now.getTime() + LEASE_MS)
+  const item: any = await Outbox.findOneAndUpdate(
+    {
+      kind: 'invite', state: 'withdrawn', 'revoke.state': 'owed',
+      $or: [
+        { 'revoke.nextAt': { $lte: now }, 'revoke.leaseUntil': { $not: { $gt: now } } },
+        // Last written by a clock that has gone back since (AC 27), as an item to send.
+        { updatedAt: { $gt: now } },
+      ],
+    },
+    { $set: { 'revoke.leaseUntil': leaseUntil }, $inc: { 'revoke.attempts': 1 } },
+    { sort: { 'revoke.nextAt': 1 }, new: true },
+  ).lean().exec()
+  if (!item) return 'idle'
+  const r = item.revoke
+  const v = await postRevoke(token, { proposalId: item._id, orgId: String(item.orgId), byIid: r.byIid }, { fetchImpl, timeoutMs: 90_000 })
+  // Written only while this round still holds it.
+  const held = { _id: item._id, state: 'withdrawn', 'revoke.state': 'owed', 'revoke.leaseUntil': leaseUntil }
+  if (v.verdict === 'revoked' || v.verdict === 'accepted') {
+    await Outbox.updateOne(held, { $set: { 'revoke.state': 'done', 'revoke.answer': v.answer, 'revoke.doneAt': now }, $unset: { 'revoke.leaseUntil': 1 } })
+    return 'done'
+  }
+  if (now.getTime() - new Date(item.withdrawnAt).getTime() > GIVE_UP_MS) {
+    await Outbox.updateOne(held, { $set: { 'revoke.state': 'given_up', 'revoke.doneAt': now, 'revoke.lastError': `Not revoked in ${GIVE_UP_DAYS} days: ${v.reason}`.slice(0, 1000) }, $unset: { 'revoke.leaseUntil': 1 } })
+    return 'given_up'
+  }
+  const delay = v.verdict === 'unreachable' && v.delay === 'minute' ? 60_000 : backoff(r.attempts)
+  await Outbox.updateOne(held, { $set: { 'revoke.nextAt': new Date(now.getTime() + delay), 'revoke.lastError': v.reason.slice(0, 1000) }, $unset: { 'revoke.leaseUntil': 1 } })
+  return 'retry'
 }
 
 let running = false
@@ -179,6 +296,10 @@ export async function outboxTick(now = () => new Date()): Promise<void> {
     await giveUp(now())
     for (let i = 0; i < PER_TICK; i++) {
       const outcome = await drainOne(now())
+      if (outcome === 'idle' || outcome === 'no_token') break
+    }
+    for (let i = 0; i < PER_TICK; i++) {
+      const outcome = await revokeOne(now())
       if (outcome === 'idle' || outcome === 'no_token') break
     }
   } finally {

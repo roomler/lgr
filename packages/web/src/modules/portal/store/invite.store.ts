@@ -64,9 +64,11 @@ export const useInviteStore = defineStore('invite', () => {
   }
 
   async function revokeInvite(inviteId: string) {
-    await httpClient.delete(`${appStore.orgUrl()}/invite/${inviteId}`)
+    // `{ invite }`: on a linked server (FR-20 B29) the withdrawn invitation as its list shows it.
+    const { data } = await httpClient.delete(`${appStore.orgUrl()}/invite/${inviteId}`)
     const idx = invites.value.findIndex(i => i._id === inviteId)
     if (idx !== -1) invites.value[idx].status = 'revoked'
+    return data
   }
 
   return {

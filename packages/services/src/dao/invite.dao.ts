@@ -1,5 +1,6 @@
 import { Invite, type IInvite } from 'db/models'
 import { BaseDao, type PaginatedResult } from './base.dao.js'
+import { isLinkedMaster } from '../biz/node/link.js'
 import { nanoid } from 'nanoid'
 
 export interface CreateInviteParams {
@@ -43,7 +44,13 @@ class InviteDaoClass extends BaseDao<IInvite> {
     return this.create(data)
   }
 
+  /**
+   * The one way an invitation is found by its code: its page, the acceptance, a registration and a provider's
+   * sign-in all come here. FR-20.42 (B29): a linked master finds none. Its invitations are made and accepted on
+   * lgrai.app, so a row it made before it was linked admits nobody, on any of those paths.
+   */
   async findByCode(code: string): Promise<IInvite | null> {
+    if (isLinkedMaster()) return null
     return this.model.findOne({ code }).exec()
   }
 

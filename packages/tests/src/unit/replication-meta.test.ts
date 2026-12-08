@@ -2,7 +2,7 @@ import { describe, it, expect } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { mongoose } from 'db/connection'
-import 'db/models'
+import { OUTBOX_KINDS } from 'db/models'
 
 const { Schema } = mongoose
 import { renderMeta, replicationMeta, splitProblems, leafPaths } from 'db/replication/generate'
@@ -71,6 +71,9 @@ describe('what replicates (FR-20.62)', () => {
   it('node state never replicates', () => {
     for (const m of NODE_STATE_MODELS) expect(REPLICATION_META[m]?.class, m).toBe('N')
     for (const m of ['OrgHome', 'Outbox', 'LocalCredential', 'NodeState', 'ServerNode', 'RelayJob']) expect(REPLICATION_META[m].class, m).toBe('N')
+    // B29: a linked server's invitation is an outbox item, so no page of the mirror, no bundle and no move carries it.
+    expect({ kinds: OUTBOX_KINDS, class: REPLICATION_META.Outbox.class, bundled: !NODE_STATE_MODELS.has('Outbox') })
+      .toEqual({ kinds: expect.arrayContaining(['invite']), class: 'N', bundled: false })
   })
 
   it('every replicated document has an org to route by: Org by its _id, the rest by orgId', () => {

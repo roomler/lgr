@@ -18,6 +18,7 @@ import {
   normalizeEmail,
 } from 'services/biz/identity/identity.service'
 import { endSessionsOf, forgetMembership } from 'services/biz/identity/session.service'
+import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
 
 /** An identity refusal as the HTTP answer: its status, and a code the UI can act on. */
 const refused = (err: unknown) =>
@@ -63,13 +64,21 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       : []
     const shared = new Set(elsewhere.map(String))
     const users = result.items.map((u: any) => ({ ...u, multiOrg: !!u.identityId && shared.has(String(u.identityId)) }))
-    return { ...result, users, items: users }
+    // FR-20.42 (B29): on a linked server a newcomer is invited and accepts on lgrai.app; the page offers that instead
+    // of the user form. Absent on the cloud and on a server that is not linked.
+    return { ...result, users, items: users, ...(isLinkedMaster() ? { viaCloud: true } : {}) }
   }, { isSignIn: true })
   .post(
     '/',
     async ({ params: { orgId }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'users.edit')) return status(403, { message: 'Admin only' })
+      // FR-20.42 (B29): a linked master's people are lgrai.app's, so a new one is invited and accepts there. Answered
+      // before a person is read, so nothing is written and no operator code is taken. `manageOn` names lgrai.app.
+      if (isLinkedMaster()) {
+        const r = refused(new IdentityError('invite_only'))!
+        return status(r.status, { ...r.body, manageOn: linkedServer() })
+      }
       if (body.role !== undefined) return status(422, LEGACY_ROLE)
 
       // ⚠ Multi-org: an admin never attaches a person who already has an account (here or, before

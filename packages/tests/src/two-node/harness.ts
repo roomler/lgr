@@ -1,5 +1,5 @@
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chaosProxy, type ChaosProxy } from './chaos-proxy'
@@ -47,6 +47,12 @@ export interface NodeOptions {
   probeHeaders?: Record<string, string>
   /** FR-24.54: a database another node shares (two pods of one global). Not stopped with this node. */
   mongoUri?: string
+  /**
+   * A file that everything the node prints is appended to as it arrives, whole, beside the last of it
+   * that `log()` keeps in memory. The e2e stack hands its cloud's to the specs, which read a link the
+   * cloud logs where it has no mail to send it with. Unset: memory only.
+   */
+  logFile?: string
 }
 
 export interface TwoNodes {
@@ -151,7 +157,12 @@ async function spawnNode(role: 'global' | 'master', scratch: string, opts: NodeO
   const cwd = pkg ? pkg : join(REPO, 'packages', 'api')
   const proc = Bun.spawn(cmd, { cwd, env, stdout: 'pipe', stderr: 'pipe' })
   let log = ''
-  const collect = async (s: ReadableStream<Uint8Array>) => { for await (const c of s) log = (log + new TextDecoder().decode(c)).slice(-20_000) }
+  const collect = async (s: ReadableStream<Uint8Array>) => {
+    for await (const c of s) {
+      if (opts.logFile) appendFileSync(opts.logFile, c)
+      log = (log + new TextDecoder().decode(c)).slice(-20_000)
+    }
+  }
   void collect(proc.stdout)
   void collect(proc.stderr)
 

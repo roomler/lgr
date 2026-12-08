@@ -44,7 +44,7 @@ import { Identity, Org, User, Role, Sequence } from '../packages/db/src/models/i
 import { ROLES } from '../packages/config/src/constants.js'
 import { isCapability, withImplied, type CapabilityId } from '../packages/config/src/access/index.js'
 import { allocateOperatorCode } from '../packages/services/src/biz/sequence.service.js'
-import { discardIdentity, identityForOperatorJoin } from '../packages/services/src/biz/identity/identity.service.js'
+import { discardIdentity, identityForOperatorJoin, operatorJoinRefusal } from '../packages/services/src/biz/identity/identity.service.js'
 import { giveStartingRole, seedBuiltinRoles } from '../packages/services/src/biz/access/role.service.js'
 
 function parseArgs(argv: string[]) {
@@ -109,6 +109,10 @@ async function main() {
   const org = await Org.findOne({ slug: orgSlug })
   if (!org) { console.error(`Org "${orgSlug}" not found.`); process.exit(1) }
   await assertScriptHome(org._id, orgSlug)
+  // B29: on a linked master a new person joins by an invitation (`createIdentity`). Asked before the first write
+  // below, so that the refusal leaves nothing behind.
+  const refusal = (await User.exists({ orgId: org._id, $or: [{ username }, { email }] })) ? null : await operatorJoinRefusal(email)
+  if (refusal) { console.error(`Refused (${refusal.code}): ${refusal.message} Nothing was written.`); process.exit(2) }
 
   // FR-27 (#529): the role this person is given. A built-in one (made where an org lacks them), or the service
   // account's own, refused when one of that name holds anything else.
