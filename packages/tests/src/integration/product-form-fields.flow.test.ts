@@ -126,8 +126,9 @@ describe('the code of an article', () => {
     expect(bare.status).toBe(200)
     const plain = await w.stored(bare.json.product.id)
     expect([plain.code, plain.codeLower]).toEqual([undefined, undefined])
-    // An article without a code keeps the search field it always had: no trailing part.
-    expect(plain.searchLower.endsWith(SEARCH_FIELD_SEPARATOR)).toBe(false)
+    // An article without a code keeps the search field it always had: its four parts (name, SKU, barcode, description;
+    // no category since 2026-12-08), nothing after them. The last may be empty, so the field may end in a separator.
+    expect(plain.searchLower.split(SEARCH_FIELD_SEPARATOR)).toHaveLength(4)
 
     const made = await w.call('POST', '', { ...NEW, sku: 'CD-2', code: '  000123 ' })
     expect([made.status, made.json.product.code]).toEqual([200, '000123'])
@@ -156,7 +157,7 @@ describe('the code of an article', () => {
     expect((await w.call('PUT', `/${id}`, { code: '' })).status).toBe(200)
     const emptied = await w.stored(id)
     expect([emptied.code, emptied.codeLower]).toEqual(['', ''])
-    expect(emptied.searchLower.endsWith(SEARCH_FIELD_SEPARATOR)).toBe(false)
+    expect(emptied.searchLower.split(SEARCH_FIELD_SEPARATOR)).toHaveLength(4)
     expect(await found('AB-0042')).toEqual([])
   }, 60_000)
 
