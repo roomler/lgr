@@ -9,7 +9,7 @@ import { join } from 'node:path'
  * that rule would not close. This test reads the server code as text (it boots nothing) and fails on an
  * insert of a person that is not on the list below, and on an entry of the list whose site is gone.
  *
- * An insert is `Identity.create(`, `new Identity(`, `Identity.insertMany(`, `Identity.bulkWrite(`,
+ * An insert is `Identity.create(`, `new Identity(`, `Identity.insertOne(`, `Identity.insertMany(`, `Identity.bulkWrite(`,
  * `Identity.collection.insert…(`, an update of `Identity` with `upsert`, the same writes on the raw
  * collection `identities`, and the generic writers that take the model by NAME (`'Identity'`,
  * `PEOPLE_MODEL`). Comments, strings and regular expressions that only mention a pattern are not code.
@@ -50,7 +50,7 @@ const ALLOWED: Allowed[] = [
 ]
 
 type Kind =
-  | 'Identity.create' | 'new Identity' | 'Identity.insertMany' | 'Identity.bulkWrite' | 'Identity.collection.insert'
+  | 'Identity.create' | 'new Identity' | 'Identity.insertOne/Many' | 'Identity.bulkWrite' | 'Identity.collection.insert'
   | 'Identity upsert' | 'identities insert' | 'identities upsert' | 'model by name' | 'writer by name'
 
 interface Site { file: string; line: number; kind: Kind }
@@ -105,7 +105,7 @@ const UPDATES = String.raw`(?:updateOne|updateMany|replaceOne|findOneAndUpdate|f
 const PATTERNS: Array<{ kind: Kind; re: RegExp; upsertOnly?: true }> = [
   { kind: 'Identity.create', re: /\bIdentity\s*\.\s*create\s*\(/g },
   { kind: 'new Identity', re: /\bnew\s+Identity\s*\(/g },
-  { kind: 'Identity.insertMany', re: /\bIdentity\s*\.\s*insertMany\s*\(/g },
+  { kind: 'Identity.insertOne/Many', re: /\bIdentity\s*\.\s*insert(?:One|Many)\s*\(/g },
   { kind: 'Identity.bulkWrite', re: /\bIdentity\s*\.\s*(?:collection\s*\.\s*)?bulkWrite\s*\(/g },
   { kind: 'Identity.collection.insert', re: /\bIdentity\s*\.\s*collection\s*\.\s*insert\w*\s*\(/g },
   { kind: 'Identity upsert', re: new RegExp(String.raw`\bIdentity\s*\.\s*(?:collection\s*\.\s*)?${UPDATES}\s*\(`, 'g'), upsertOnly: true },
@@ -161,8 +161,8 @@ describe('the scanner', () => {
   it('catches new Identity(', () => {
     expect(kinds('const p = new Identity({ email })\nawait p.save()')).toEqual(['new Identity'])
   })
-  it('catches Identity.insertMany(', () => {
-    expect(kinds('await Identity.insertMany(rows, { ordered: false })')).toEqual(['Identity.insertMany'])
+  it('catches Identity.insertOne( and Identity.insertMany(', () => {
+    expect(kinds('await Identity.insertOne(row)\nawait Identity.insertMany(rows, { ordered: false })')).toEqual(['Identity.insertOne/Many', 'Identity.insertOne/Many'])
   })
   it('catches Identity.bulkWrite(, on the model and on its collection', () => {
     expect(kinds('await Identity.bulkWrite(ops)\nawait Identity.collection.bulkWrite(ops)')).toEqual(['Identity.bulkWrite', 'Identity.bulkWrite'])
