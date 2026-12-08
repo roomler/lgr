@@ -1357,3 +1357,44 @@ Published 2026-11-28 02:57 UTC from draft 461182874 (its `target_commitish` was 
 - Desktop CI on the tag (run 46100530485) passed on its first attempt: the three builds, and the Windows smoke with 14 cases passed.
 - Offered to the fleet by lgr-deploy `656068b` (`DESKTOP_RELEASE_VERSION` 0.1.15). ArgoCD is Synced and Healthy, and both new pods read it.
 - Through `/api/desktop/download/0.1.15`, the page answers 200, and the MSI, the Windows installer and its `.sig` come back with the release's own sha256 digests.
+
+#### desktop-v0.1.16 (2026-12-08), against the hub's v20261208-20b68130aec0
+
+**What changed:** two fixes to how the shell updates itself. An update that crash-loops now goes back by itself, and a forced update no longer lands on a fiscal command in flight.
+
+- **#1012 (#999): a crash-looping update goes back to the kept installer.**
+  - Before it installs an update, the shell keeps the installer of the version it runs (`last-good_<X>_x64-setup.exe` and its `.sig`). When it does not have it already, it fetches it by version from the hub, and keeps it only after it passes the checks an update passes.
+  - If the new version then fails to open its window on three starts in a row, the shell checks the kept installer again on the file that will run: minisign with its `file:` binding, then Authenticode. It then runs it per-user and silently (`/S /UPDATE /R`), never elevated.
+  - The failed version is refused until a newer one is offered, and the hub is told once (`updateRecovery`).
+  - The count starts at the top of `main()`, so a build that dies in setup or in a plugin's init counts too.
+  - Where the shell cannot go back, it reports the crash loop, and whoever manages the machine reinstalls. That is the MSI and any other per-machine install, macOS, Linux, a machine with nothing kept, and a kept installer that fails its checks.
+- **#1004 (#1000): a forced update never lands on a fiscal command in flight.** A till in use defers an update, and the eighth try forces it.
+  - The force may now override "a command ran recently", but never "a command is running". The Install button, the loop's own check and the promise all defer while a command is in flight.
+  - Right before the installer replaces the app, the bridge gets the same bounded wait a quit gets (10 s). A command still running after that stops the install (`fiscal_command_in_flight`). That error is not final: a deferred install retries it on its own clock.
+
+`packages/desktop` holds nothing else since 0.1.15. `rollback.rs` is new, and `install.rs`, `update.rs`, `main.rs`, `enroll.rs`, `bridge.rs`, `settings.rs`, `trust.rs` and `Cargo.toml` change. `packages/desktop-ui`'s own files are unchanged.
+
+**What it proves that 0.1.15 could not.** 0.1.15's entry left #977's field proof to the first update from 0.1.15 to the release after it, because an update runs the old version's deferral code. This gate's linked-shop cell is that update: a till on 0.1.15 deferred its one Install press while in use and kept it as a promise. 0.1.15's shell then installed 0.1.16 by itself while the shop's WAN was cut (`desktop-update-offline` PASS).
+
+**Lanes:** one gate of five parts, all run against the signed draft's own bytes (draft 469504363, run 47384676493, from `d11241ba`). Those bytes were staged on the build host and checked against GitHub's digests. Harness `5dafe5e3` (lgr-deploy master) for parts 1, 2, 4 and 5. Part 3 ran on later masters: its golden on `2a484b27` (#174), nsis/user on `2002e341` (#177's tested head), msi/user on `ea778651` (#177 and #179).
+1. **#999's lane `desk-rollback-win11`: 8/8.** A cloud till moved from 0.1.15 to 0.1.16 through its Install button. Then a throwaway build (0.1.999, never merged) crash-looped, and the till went back to 0.1.16 by itself, told the hub, and refused the build afterwards.
+2. **The desk cells, cell for cell as on 0.1.15:** code 12/0/7, key 11/0/8, msi/admin 13/0/6, ubuntu 3/0/16. `clock-skew` passed on the three Windows cells with the guest 180 min out.
+3. **The corporate cells (lgr-deploy#148), on the first corporate golden:** Windows 11 Enterprise with AppLocker's default rules enforced and compiled for Exe, Msi, Script and Appx, and an intercepting proxy.
+   - **msi/user: the per-machine MSI deployed by IT, run by the standard user: 13 PASS, 1 FAIL as expected, 5 NA** (run `g0116corp-msi-20261208-093309`).
+     - `install`: IT's silent `msiexec` exited 0, and the standard user ran the app from `Program Files`. `signature`, `clock-skew`, `register` (its key in the OS keystore, a token minted with the guest 180 min out), `presence`, `local-storage`, `open-lgr`, `no-ipc`, `desktop-walk`, `print`, `unreachable` and `revoke` passed under the enforced policy.
+     - `update`: a per-machine install leaves updates to IT. The Overview said so, nothing installed or asked to elevate in 60 s, and the hub's row reported 0.1.16.
+     - `proxy-tls` failed as expected, in lgr#1014's words: the proxy saw none of the shell's own calls, so they went around the machine's proxy settings. 0.1.17 carries that fix, and this cell is its acceptance test.
+   - **nsis/user: refused, and legibly.** The standard user's per-user installer was refused by AppLocker, and the driver reported Windows' own words and AppLocker event 8004 naming the installer (`install` FAIL as expected, the other 18 checks NA as the matrix holds).
+
+   The golden's first derive enforced nothing: the policy sat in the registry and was never compiled for AppLocker's driver. lgr-deploy#174 fixed the derive, and the golden used here was proven at the console as the standard user. Two faults of the harness showed only once the policy was in force: the driver could not start in the standard user's ConstrainedLanguage session (lgr-deploy#177 calls it instead of running it with `-File`), and its `proxy-tls` check read the run's own revoke as a failed registration (lgr-deploy#179).
+4. **#976's linked shop (`shop-ubuntu-linked` with its Windows 11 till): 29 PASS, 0 FAIL, 1 NA** (`signature`, a test build of the server). The till started on 0.1.15's per-user installer.
+   - A fiscal command through the master put it in use, and its one Install press was deferred and kept on disk as a promise.
+   - 0.1.15's shell then installed 0.1.16 by itself under the WAN cut.
+5. **The four shops beside the server 0.1.15 candidate** (the server gate's lanes, rehearsal 47673094892 of `d35def44`, both tills on this draft and N-1 0.1.15): `shop-ubuntu` 23/23, `shop-win11` 23/23, `shop-ubuntu-nomcast` 22 PASS with its `rediscover` NA, `shop-win10` 23/23.
+
+Published 2026-12-08 09:46 UTC from draft 469504363 (its `target_commitish` was `d11241ba`, the tested commit).
+- Its tag's run built nothing (run 48032922791): `build` and `release` were skipped, because the release was already published.
+- All 14 asset digests were the draft's before and after publishing. They equal the files the lanes ran, hashed on the build host when staged, just before publishing and just after.
+- Desktop CI on the tag (run 48032922644) passed on its first attempt: the three builds, and the Windows smoke with 14 cases passed. CI on the tag (run 48032922684) passed too.
+- Offered to the fleet by lgr-deploy `85017b6` (`DESKTOP_RELEASE_VERSION` 0.1.16). It is the first offer made by lgr-deploy's *Promote a desktop release* workflow instead of a hand edit (lgr-deploy#157): a dry run first (run 48033173020), then the offer (run 48034915872). ArgoCD is Synced and Healthy, and both new pods read it.
+- Through `/api/desktop/download/0.1.16`, the page answers 200, and the MSI, the Windows installer and its `.sig` come back with the release's own sha256 digests. The updater manifest the hub builds for a Windows till names that installer, and its signature is that `.sig`.
