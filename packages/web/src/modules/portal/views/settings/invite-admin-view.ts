@@ -234,3 +234,34 @@ export function rowView(row: ListedInvite, date: (iso: string) => string): RowVi
     link: state === 'active' && row.link ? row.link : null,
   }
 }
+
+/** The states an invitation can be withdrawn from. Not a refused one (it reached nobody), nor a withdrawn one. */
+export const WITHDRAWABLE = ['waiting', 'not_sent', 'active', 'expired'] as const
+
+export function canWithdraw(row: Pick<ListedInvite, 'state'>): boolean {
+  return typeof row.state === 'string' && (WITHDRAWABLE as readonly string[]).includes(row.state)
+}
+
+/** What the page asks before withdrawing one: the question, naming the address, and its button. */
+export function withdrawQuestion(row: Pick<ListedInvite, 'targetEmail'>): { textKey: string; params: { email: string }; confirmKey: string } {
+  return { textKey: 'settings.inviteResult.withdrawConfirm', params: { email: row.targetEmail ?? '' }, confirmKey: 'settings.inviteResult.withdraw' }
+}
+
+/**
+ * The list after `DELETE /org/:orgId/invite/:id` answered 200 `{ invite }`: the answer's row (as the list shows it)
+ * in place of the row of its id, every other row as it was. An answer without such a row leaves the list as it is.
+ */
+export function withRow<T extends { id?: unknown }>(rows: T[], answer: unknown): T[] {
+  const row = (answer as { invite?: unknown } | null | undefined)?.invite
+  const id = typeof row === 'object' && row !== null ? (row as { id?: unknown }).id : undefined
+  if (typeof id !== 'string' || !id) return rows
+  return rows.map(r => (r.id === id ? (row as T) : r))
+}
+
+/** The general sentence of a withdrawal refused without a code this page has words for: nothing was changed. */
+export const WITHDRAW_FAILED_KEY = 'settings.inviteResult.withdrawFailed'
+
+/** A refused withdrawal: its code's words (`already_accepted`, `invite_refused`, ...), or the general sentence. */
+export function withdrawRefusalKey(e: unknown): string {
+  return inviteErrorKey(codeOf(e)) ?? WITHDRAW_FAILED_KEY
+}

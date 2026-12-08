@@ -1367,6 +1367,9 @@
     "inviteInstead": "Send an invitation instead",
     "inviteSent": "Invitation sent.",
     "inviteResult": {
+      "withdraw": "Withdraw",
+      "withdrawConfirm": "Withdraw the invitation to {email}?",
+      "withdrawFailed": "The invitation could not be withdrawn, and nothing was changed.",
       "invitedBy": "Invited by",
       "created": "Created",
       "states": {

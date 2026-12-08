@@ -61,8 +61,21 @@
             {{ formatDate(item.createdAt) }}
           </template>
           <template #item.actions="{ item }">
+            <!-- FR-20 B29: a linked server's invitation is withdrawn after asking (`canWithdraw`). -->
             <v-btn
-              v-if="item.status === 'active'"
+              v-if="viaCloud && canWithdraw(item)"
+              icon
+              size="small"
+              variant="text"
+              color="error"
+              :title="$t('settings.inviteResult.withdraw')"
+              data-testid="invite-withdraw"
+              @click="withdraw(item)"
+            >
+              <v-icon>mdi-close-circle-outline</v-icon>
+            </v-btn>
+            <v-btn
+              v-else-if="!viaCloud && item.status === 'active'"
               icon
               size="small"
               variant="text"
@@ -164,7 +177,11 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import InviteResultDialog, { type InviteResult } from './InviteResultDialog.vue'
 import LinkedInviteDialog from './LinkedInviteDialog.vue'
 import { inviteErrorText } from './invite-errors'
-import { inviteDialogOf, LINKED_COLUMNS, rowView, viaCloudOf, type InviteOutcome } from './invite-admin-view'
+import { askConfirm } from 'ui-shared/composables/confirm'
+import {
+  canWithdraw, inviteDialogOf, LINKED_COLUMNS, rowView, viaCloudOf, withdrawQuestion, withdrawRefusalKey, withRow,
+  type InviteOutcome, type ListedInvite,
+} from './invite-admin-view'
 
 const inviteStore = useInviteStore()
 const appStore = useAppStore()
@@ -286,5 +303,21 @@ async function handleCreate() {
 async function handleRevoke(id: string) {
   await inviteStore.revokeInvite(id)
   await fetchItems()
+}
+
+/**
+ * FR-20 B29: withdraw a linked server's invitation, after asking. 200: the row shows its new state from the answer.
+ * Refused: nothing was changed; its words, and the list read again, since the invitation may have moved on meanwhile.
+ */
+async function withdraw(row: ListedInvite) {
+  const q = withdrawQuestion(row)
+  if (!(await askConfirm({ text: t(q.textKey, q.params), confirm: t(q.confirmKey), danger: true }))) return
+  try {
+    const data = await inviteStore.revokeInvite(row.id)
+    items.value = withRow(items.value, data)
+  } catch (e) {
+    showError(t(withdrawRefusalKey(e)))
+    await fetchItems()
+  }
 }
 </script>

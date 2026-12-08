@@ -1938,6 +1938,9 @@
     "inviteInstead": "Stattdessen einladen",
     "inviteSent": "Einladung gesendet.",
     "inviteResult": {
+      "withdraw": "Zurückziehen",
+      "withdrawConfirm": "Die Einladung an {email} zurückziehen?",
+      "withdrawFailed": "Die Einladung konnte nicht zurückgezogen werden, und es wurde nichts geändert.",
       "invitedBy": "Eingeladen von",
       "created": "Erstellt",
       "states": {

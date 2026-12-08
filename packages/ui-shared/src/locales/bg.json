@@ -1367,6 +1367,9 @@
     "inviteInstead": "Изпрати покана",
     "inviteSent": "Поканата е изпратена.",
     "inviteResult": {
+      "withdraw": "Оттегли",
+      "withdrawConfirm": "Да се оттегли ли поканата до {email}?",
+      "withdrawFailed": "Поканата не можа да бъде оттеглена и нищо не е променено.",
       "invitedBy": "Поканен от",
       "created": "Създадена",
       "states": {

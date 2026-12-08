@@ -227,3 +227,52 @@ describe('the list of a linked server (property 5)', () => {
     expect(missingTexts(keys)).toEqual([])
   })
 })
+
+describe('withdrawing on a linked server (property 6)', () => {
+  it('is offered on waiting, not sent, active and expired rows; not on refused or withdrawn ones', () => {
+    const states = ['waiting', 'not_sent', 'active', 'expired', 'refused', 'withdrawn', 'accepted', '', undefined]
+    expect(states.filter(state => view.canWithdraw({ state }))).toEqual(['waiting', 'not_sent', 'active', 'expired'])
+  })
+
+  it('asks first, naming the address', () => {
+    expect(view.withdrawQuestion({ id: 'p1', targetEmail: 'a@b.test', state: 'waiting' }))
+      .toEqual({ textKey: 'settings.inviteResult.withdrawConfirm', params: { email: 'a@b.test' }, confirmKey: 'settings.inviteResult.withdraw' })
+  })
+
+  it('on 200 the row shows its new state from the answer, and the other rows stay as they were', () => {
+    const rows = [{ id: 'p1', state: 'waiting' }, { id: 'p2', state: 'active', link: 'https://lgrai.test/invite/c1' }]
+    const after = view.withRow(rows, { invite: { id: 'p2', state: 'withdrawn', withdrawnAt: '2026-12-08T12:00:00.000Z', revoke: 'done' } })
+    expect(after).toEqual([{ id: 'p1', state: 'waiting' }, { id: 'p2', state: 'withdrawn', withdrawnAt: '2026-12-08T12:00:00.000Z', revoke: 'done' }])
+    expect(after[0]).toBe(rows[0])
+    expect(rows[1]).toEqual({ id: 'p2', state: 'active', link: 'https://lgrai.test/invite/c1' })
+    for (const answer of [{}, null, undefined, { invite: null }, { invite: { state: 'withdrawn' } }]) {
+      expect({ answer, after: view.withRow(rows, answer) }).toEqual({ answer, after: rows })
+    }
+  })
+
+  it('gives each refusal its own words, and any other a general sentence', () => {
+    for (const code of ['already_accepted', 'invite_refused', 'inviter_unknown', 'cloud_unreachable', 'not_home', 'clone_alarm', 'rate_limited']) {
+      expect(view.withdrawRefusalKey(err({ code, message: 'raw', id: 'p1' }))).toBe(`settings.inviteErrors.${code}`)
+    }
+    for (const e of [err({ message: 'Invite not found or already revoked' }, 404), err({ code: 'http_502', message: 'raw' }, 502), new Error('network')]) {
+      expect(view.withdrawRefusalKey(e)).toBe('settings.inviteResult.withdrawFailed')
+    }
+  })
+
+  it('the Invitations page asks, shows the answer\'s row on 200, and on a refusal says why and reads the list again', () => {
+    const page = source('InvitesView.vue')
+    expect(page).toContain('viaCloud && canWithdraw(item)')
+    expect(page).toContain('await askConfirm(')
+    expect(page).toContain('const data = await inviteStore.revokeInvite(row.id)')
+    expect(page).toContain('items.value = withRow(items.value, data)')
+    expect(page).toMatch(/showError\(t\(withdrawRefusalKey\(e\)\)\)\s+await fetchItems\(\)/)
+    // Without viaCloud, the page's own revoke as before.
+    expect(page).toContain('v-else-if="!viaCloud && item.status === \'active\'"')
+    const store = readFileSync(join(PACKAGES, 'web', 'src', 'modules', 'portal', 'store', 'invite.store.ts'), 'utf8')
+    expect(/async function revokeInvite[\s\S]*?\n {2}\}/.exec(store)?.[0]).toContain('return data')
+  })
+
+  it('has its words in the four languages', () => {
+    expect(missingTexts(['withdraw', 'withdrawConfirm', 'withdrawFailed'].map(k => `settings.inviteResult.${k}`))).toEqual([])
+  })
+})

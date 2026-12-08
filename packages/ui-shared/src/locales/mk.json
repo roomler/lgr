@@ -1938,6 +1938,9 @@
     "inviteInstead": "Испрати покана",
     "inviteSent": "Поканата е испратена.",
     "inviteResult": {
+      "withdraw": "Повлечи",
+      "withdrawConfirm": "Да се повлече ли поканата до {email}?",
+      "withdrawFailed": "Поканата не можеше да се повлече и ништо не е променето.",
       "invitedBy": "Поканет од",
       "created": "Создадена",
       "states": {
