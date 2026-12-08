@@ -4,6 +4,7 @@ import { EmailLog, Invoice, Outbox } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { CLOUD_UNREACHABLE, INVITE_ROUTE, inviteVerdict } from './outbox-invite.js'
+import { postRevoke } from './outbox-revoke.js'
 
 /**
  * FR-20.86 (plan step P2-6) — a master's outbox, drained through global's relay (FR-20.59).
@@ -25,9 +26,12 @@ import { CLOUD_UNREACHABLE, INVITE_ROUTE, inviteVerdict } from './outbox-invite.
  *   a clock that has since been corrected, its retry time and its lease with it, and is taken now.
  * - **An `invite` item** (B29) goes to `relay/invites` instead, as message 1 of the invitation relay; what
  *   its answer does to it is `outbox-invite.ts`'s. It keeps its payload and gets no EmailLog row.
+ * - **A withdrawn `invite` item the cloud may hold** (B29) is never sent again; {@link revokeOne} asks
+ *   the cloud to revoke it (message 2, `outbox-revoke.ts`).
  */
 
-const LEASE_MS = 2 * 60_000
+/** How long a round holds an item it sends; longer than any send of it may take (90 s at most). */
+export const LEASE_MS = 2 * 60_000
 /**
  * FR-20.60: a master loses only the relayed services for a 30-day outage, and their work leaves when
  * the uplink returns (FR-20.86, AC 27). Past that outage, 15 days more to drain under the relay's
@@ -233,7 +237,53 @@ async function deliverInvite(item: any, token: NodeToken, now: Date, fetchImpl: 
 export async function giveUp(now = new Date()): Promise<number> {
   const stale = await Outbox.find({ state: 'queued', createdAt: { $lt: new Date(now.getTime() - GIVE_UP_MS) } }).limit(100).lean()
   for (const item of stale as any[]) await settle(item, 'failed', now, `Not sent in ${GIVE_UP_DAYS} days: ${item.lastError ?? 'lgrai.app was not reached'}`, 'queued')
-  return stale.length
+  // B29: a revoke owed as long, whatever kept it (no round ran without a token), is given up too.
+  const revokes = await Outbox.updateMany(
+    { kind: 'invite', state: 'withdrawn', 'revoke.state': 'owed', withdrawnAt: { $lt: new Date(now.getTime() - GIVE_UP_MS) }, 'revoke.leaseUntil': { $not: { $gt: now } } },
+    { $set: { 'revoke.state': 'given_up', 'revoke.doneAt': now } },
+  )
+  return stale.length + revokes.modifiedCount
+}
+
+export type RevokeOutcome = 'done' | 'retry' | 'given_up' | 'idle' | 'no_token'
+
+/**
+ * B29: the next due revoke of a withdrawn invite item the cloud may hold (`revoke.state: 'owed'`). It is
+ * asked until the cloud answers that it revoked it, holds none or that it was accepted already, or until
+ * {@link GIVE_UP_DAYS} days after the withdrawal; every other answer waits, with the outbox's backoff.
+ */
+export async function revokeOne(now = new Date(), fetchImpl: typeof fetch = fetch): Promise<RevokeOutcome> {
+  const token = readNodeToken(config.outbox.tokenFile, now.getTime())
+  if (!token) return 'no_token'
+  const leaseUntil = new Date(now.getTime() + LEASE_MS)
+  const item: any = await Outbox.findOneAndUpdate(
+    {
+      kind: 'invite', state: 'withdrawn', 'revoke.state': 'owed',
+      $or: [
+        { 'revoke.nextAt': { $lte: now }, 'revoke.leaseUntil': { $not: { $gt: now } } },
+        // Last written by a clock that has gone back since (AC 27), as an item to send.
+        { updatedAt: { $gt: now } },
+      ],
+    },
+    { $set: { 'revoke.leaseUntil': leaseUntil }, $inc: { 'revoke.attempts': 1 } },
+    { sort: { 'revoke.nextAt': 1 }, new: true },
+  ).lean().exec()
+  if (!item) return 'idle'
+  const r = item.revoke
+  const v = await postRevoke(token, { proposalId: item._id, orgId: String(item.orgId), byIid: r.byIid }, { fetchImpl, timeoutMs: 90_000 })
+  // Written only while this round still holds it.
+  const held = { _id: item._id, state: 'withdrawn', 'revoke.state': 'owed', 'revoke.leaseUntil': leaseUntil }
+  if (v.verdict === 'revoked' || v.verdict === 'accepted') {
+    await Outbox.updateOne(held, { $set: { 'revoke.state': 'done', 'revoke.answer': v.answer, 'revoke.doneAt': now }, $unset: { 'revoke.leaseUntil': 1 } })
+    return 'done'
+  }
+  if (now.getTime() - new Date(item.withdrawnAt).getTime() > GIVE_UP_MS) {
+    await Outbox.updateOne(held, { $set: { 'revoke.state': 'given_up', 'revoke.doneAt': now, 'revoke.lastError': `Not revoked in ${GIVE_UP_DAYS} days: ${v.reason}`.slice(0, 1000) }, $unset: { 'revoke.leaseUntil': 1 } })
+    return 'given_up'
+  }
+  const delay = v.verdict === 'unreachable' && v.delay === 'minute' ? 60_000 : backoff(r.attempts)
+  await Outbox.updateOne(held, { $set: { 'revoke.nextAt': new Date(now.getTime() + delay), 'revoke.lastError': v.reason.slice(0, 1000) }, $unset: { 'revoke.leaseUntil': 1 } })
+  return 'retry'
 }
 
 let running = false
@@ -246,6 +296,10 @@ export async function outboxTick(now = () => new Date()): Promise<void> {
     await giveUp(now())
     for (let i = 0; i < PER_TICK; i++) {
       const outcome = await drainOne(now())
+      if (outcome === 'idle' || outcome === 'no_token') break
+    }
+    for (let i = 0; i < PER_TICK; i++) {
+      const outcome = await revokeOne(now())
       if (outcome === 'idle' || outcome === 'no_token') break
     }
   } finally {

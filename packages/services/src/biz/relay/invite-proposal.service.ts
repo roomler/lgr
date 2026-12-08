@@ -31,9 +31,11 @@ const WORDS = {
   inviter_unknown: 'lgrai.app does not know you as an active member of this organization, so it cannot send an invitation in your name. Sign out and sign in again.',
   invalid_expiry: `An invitation lasts from 1 to ${MAX_EXPIRY_HOURS} hours.`,
   waiting: 'The invitation waits on this server and goes to lgrai.app as soon as it can be reached. lgrai.app then emails it.',
+  cloud_unreachable: 'This server cannot reach lgrai.app now. Try again when it can.',
+  invite_refused: 'lgrai.app refused this invitation, so there is nothing to withdraw.',
 } as const
 
-function refusal(status: number, code: Exclude<keyof typeof WORDS, 'waiting'>): RouteAnswer {
+export function refusal(status: number, code: Exclude<keyof typeof WORDS, 'waiting'>): RouteAnswer {
   return { status, body: { code, message: WORDS[code] } }
 }
 

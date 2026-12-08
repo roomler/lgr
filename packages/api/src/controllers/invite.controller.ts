@@ -16,7 +16,7 @@ import { joinOrgByInvite } from 'services/biz/identity/account.service'
 import { personNameOf, settleJoin } from 'services/biz/identity/member-join.service'
 import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email.service'
 import { proposeInvitation } from 'services/biz/relay/invite-proposal.service'
-import { listInvitations } from 'services/biz/relay/invite-items.service'
+import { listInvitations, withdrawInvitation } from 'services/biz/relay/invite-items.service'
 import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg } from '../auth/session-answer.js'
 
 /** The role an invitation gives, for display (`roleDisplay`); empty when it names none (FR-27 P3-9: no legacy key). */
@@ -193,6 +193,11 @@ export const inviteController = new Elysia()
     async ({ params: { orgId, inviteId }, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'invites.manage')) return status(403, { message: 'Admin only' })
+      // B29: a linked server withdraws its own proposals (its `invite` items); an invitation row is not its to revoke.
+      if (isLinkedMaster()) {
+        const answer = await withdrawInvitation(orgId, inviteId, { id: user.id, iid: user.iid })
+        return answer ? status(answer.status, answer.body) : status(404, { message: 'Invite not found or already revoked' })
+      }
 
       const invite = await inviteDao.revoke(inviteId, orgId)
       if (!invite) return status(404, { message: 'Invite not found or already revoked' })

@@ -1,7 +1,9 @@
 import { Identity, Outbox } from 'db/models'
 import { paginateQuery } from '../../utils/pagination.js'
+import { createAuditEntry } from '../audit-log.service.js'
+import { refusal, type RouteAnswer } from './invite-proposal.service.js'
 import { CLOUD_TOO_OLD, CLOUD_UNREACHABLE } from './outbox-invite.js'
-import { GIVE_UP_DAYS } from './outbox-worker.js'
+import { GIVE_UP_DAYS, LEASE_MS } from './outbox-worker.js'
 
 /**
  * FR-20.42 (B29, the server's half): on a LINKED server the invitations are the server's own `invite`
@@ -44,7 +46,8 @@ export function listedInvite(item: any, now: Date, name?: string): Record<string
   }
   switch (item.state) {
     case 'withdrawn':
-      return { ...row, state: 'withdrawn', ...(item.withdrawnAt ? { withdrawnAt: item.withdrawnAt } : {}) }
+      // `revoke`: whether the cloud, which may hold it, is still to be told (`owed`), was told (`done`), or never answered (`given_up`).
+      return { ...row, state: 'withdrawn', ...(item.withdrawnAt ? { withdrawnAt: item.withdrawnAt } : {}), ...(item.revoke?.state ? { revoke: item.revoke.state } : {}) }
     case 'sent': {
       const ended = new Date(a.expiresAt).getTime() <= now.getTime()
       return { ...row, state: ended ? 'expired' : 'active', expiresAt: a.expiresAt, mail: a.mail, ...(ended ? {} : { link: a.link }) }
@@ -60,12 +63,64 @@ export function listedInvite(item: any, now: Date, name?: string): Record<string
   }
 }
 
+/** The items as listed, each with the name of the person who asked. */
+async function shown(items: any[], now: Date): Promise<Array<Record<string, unknown>>> {
+  const iids = [...new Set(items.map(i => i.payload?.inviterIid).filter((iid: unknown) => typeof iid === 'string' && /^[0-9a-f]{24}$/i.test(iid)))]
+  const people = iids.length ? await Identity.find({ _id: { $in: iids } }, { firstName: 1, lastName: 1 }).lean().exec() : []
+  const names = new Map(people.map((p: any) => [String(p._id), `${p.firstName ?? ''} ${p.lastName ?? ''}`.trim()]))
+  return items.map(i => listedInvite(i, now, names.get(String(i.payload?.inviterIid)) || undefined))
+}
+
 /** The list of a linked server: its org's invite items, newest first, in pages as every list. */
 export async function listInvitations(orgId: string, query: Record<string, unknown>, now = new Date()) {
   const result = await paginateQuery(Outbox, { orgId, kind: 'invite' }, { page: query.page, size: query.size }, { sortBy: 'createdAt', sortOrder: 'desc' })
-  const iids = [...new Set(result.items.map((i: any) => i.payload?.inviterIid).filter((iid: unknown) => typeof iid === 'string' && /^[0-9a-f]{24}$/i.test(iid)))]
-  const people = iids.length ? await Identity.find({ _id: { $in: iids } }, { firstName: 1, lastName: 1 }).lean().exec() : []
-  const names = new Map(people.map((p: any) => [String(p._id), `${p.firstName ?? ''} ${p.lastName ?? ''}`.trim()]))
-  const invites = result.items.map((i: any) => listedInvite(i, now, names.get(String(i.payload?.inviterIid)) || undefined))
+  const invites = await shown(result.items, now)
   return { ...result, items: invites, invites }
+}
+
+/** Who withdraws: their membership, and the person the cloud must know when it is told. */
+export interface Withdrawer {
+  id: string
+  iid?: string
+}
+
+/**
+ * A proposal may still be on its way when its item is withdrawn: one that a round or the route sent and
+ * that is not answered yet. The revoke waits out the worker's lease, longer than any send may take, so
+ * that it reaches the cloud after such a proposal, never before it (the cloud would answer that it holds
+ * none, which ends the revoke, and then record the proposal).
+ */
+const REVOKE_AFTER_MS = LEASE_MS
+
+/** Not answered yet: waiting, being sent, or given up unanswered (the cloud may have recorded it all the same). */
+const UNANSWERED = { $or: [{ state: { $in: ['queued', 'sending'] } }, { state: 'failed', answer: { $exists: false } }] }
+
+/**
+ * `DELETE /api/org/:orgId/invite/:id` on a linked server: an item not answered yet is withdrawn, kept and
+ * never sent again. One that was ever sent (`attempts`) may have been recorded without the answer
+ * arriving: the worker's rounds ask the cloud to revoke it (`revokeOne`), in the name of the session's
+ * person. `null`: this org has no invite item of that id.
+ */
+export async function withdrawInvitation(orgId: string, id: string, by: Withdrawer, now = new Date()): Promise<RouteAnswer | null> {
+  // An item moves on while it is read (a round takes it, the cloud answers it): read again and decide on what it is then.
+  for (let look = 0; look < 3; look++) {
+    const item: any = await Outbox.findOne({ _id: id, orgId, kind: 'invite' }).lean().exec()
+    if (!item) return null
+    if (item.state === 'withdrawn') return { status: 200, body: { invite: (await shown([item], now))[0] } }
+    if (item.state === 'sent' || item.answer) return null
+    if (item.attempts > 0 && !by.iid) return refusal(403, 'inviter_unknown')
+    const withdrawn = { state: 'withdrawn', withdrawnAt: now, withdrawnBy: by.id }
+    const after: any = await Outbox.findOneAndUpdate(
+      { _id: item._id, kind: 'invite', ...UNANSWERED, attempts: item.attempts > 0 ? { $gt: 0 } : 0 },
+      {
+        $set: item.attempts > 0 ? { ...withdrawn, revoke: { state: 'owed', byIid: by.iid, attempts: 0, nextAt: new Date(now.getTime() + REVOKE_AFTER_MS) } } : withdrawn,
+        $unset: { leaseUntil: 1 },
+      },
+      { new: true },
+    ).lean().exec()
+    if (!after) continue
+    createAuditEntry({ orgId, userId: by.id, action: 'revoke', module: 'admin', entityType: 'invite', entityId: id, entityName: after.payload?.targetEmail })
+    return { status: 200, body: { invite: (await shown([after], now))[0] } }
+  }
+  return null
 }

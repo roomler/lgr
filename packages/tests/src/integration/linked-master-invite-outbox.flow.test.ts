@@ -15,6 +15,7 @@ import { sessionFor } from 'services/biz/auth.service'
 import { ROLE_LABEL, proposeInvite } from 'services/biz/relay/invite-relay.service'
 import { fitRoleLabel } from 'services/biz/relay/invite-proposal.service'
 import { drainOne, giveUp } from 'services/biz/relay/outbox-worker'
+import * as worker from 'services/biz/relay/outbox-worker'
 import { inviteDao } from 'services/dao/invite.dao'
 import { aLinkedServer } from './linked-server'
 
@@ -548,3 +549,112 @@ describe('the list is the server\'s own (GET /api/org/:orgId/invite)', () => {
     })
   }
 })
+
+const withdraw = (s: Org, id: string, headers = s.headers) => send(s.app, 'DELETE', `/api/org/${s.orgId}/invite/${id}`, undefined, headers)
+const REVOKE_URL = 'https://lgrai.test/api/node/v1/relay/invites/revoke'
+const revokeOne = (now: Date, impl: typeof fetch): Promise<string> => (worker as any).revokeOne(now, impl)
+
+/** Revoke rounds on one withdrawn item, from when its revoke is due: the outcome and what each left on it. */
+async function revokeRounds(id: string, cloud: ReturnType<typeof fakeCloud>, n: number) {
+  const seen: Array<[string, string, string]> = []
+  let now: Date = (await itemOf(id)).revoke.nextAt
+  for (let i = 0; i < n; i++) {
+    const outcome = await revokeOne(now, cloud.impl)
+    const r = (await itemOf(id)).revoke
+    seen.push([outcome, r.state, String(r.lastError ?? '').split(':')[0]])
+    now = r.state === 'owed' ? r.nextAt : new Date(now.getTime() + DAY)
+  }
+  return seen
+}
+
+describe('withdrawing an invitation that waits (DELETE /api/org/:orgId/invite/:id)', () => {
+  it('before any attempt: withdrawn and kept; never sent again, and the cloud is never called', async () => {
+    const s = await anInviteItem()
+    const cloud = fakeCloud({ status: 200, body: RECORDED })
+    globalThis.fetch = cloud.impl
+    const res = await withdraw(s, s.id)
+    const body: any = await res.json()
+    expect([res.status, body.invite?.id, body.invite?.state]).toEqual([200, s.id, 'withdrawn'])
+    for (const at of [new Date(), later(DAY), later(50 * DAY)]) {
+      expect([await drainOne(at, cloud.impl), await revokeOne(at, cloud.impl)]).toEqual(['idle', 'idle'])
+    }
+    const item = await itemOf(s.id)
+    expect([item.state, item.attempts, item.revoke, item.withdrawnBy, item.withdrawnAt instanceof Date, cloud.asked.length]).toEqual(['withdrawn', 0, undefined, String(s.admin._id), true, 0])
+  })
+
+  it('after an attempt whose answer was lost: withdrawn at once; later rounds ask the cloud to revoke it until it answers', async () => {
+    const s = await anInviteItem()
+    expect(await drainOne(new Date(), fakeCloud('down').impl)).toBe('retry')
+    const res = await withdraw(s, s.id)
+    expect([res.status, ((await res.json()) as any).invite?.state]).toEqual([200, 'withdrawn'])
+    const cloud = fakeCloud('down', { status: 200, body: { state: 'revoked' } })
+    // A proposal that may still be on its way is let arrive first: the revoke is not due at once.
+    expect([await revokeOne(new Date(), cloud.impl), cloud.asked.length]).toEqual(['idle', 0])
+    expect(await revokeRounds(s.id, cloud, 3)).toEqual([['retry', 'owed', 'cloud_unreachable'], ['done', 'done', 'cloud_unreachable'], ['idle', 'done', 'cloud_unreachable']])
+    expect(cloud.asked.map(a => [a.url, a.auth, a.body])).toEqual(Array(2).fill([REVOKE_URL, 'Bearer node-token', { proposalId: s.id, orgId: s.orgId, byIid: String(s.person._id) }]))
+    const item = await itemOf(s.id)
+    expect([item.state, item.attempts, item.revoke.answer, await drainOne(later(DAY), cloud.impl)]).toEqual(['withdrawn', 1, { status: 200, state: 'revoked' }, 'idle'])
+  })
+
+  it('the revoke ends on revoked, unknown_proposal or already_accepted; every other answer waits, and 45 days end it', async () => {
+    const waits: Answer[] = [
+      { status: 404, body: 'NOT_FOUND' }, { status: 401, body: { message: 'Unauthorized' } }, { status: 503, body: 'down' },
+      { status: 403, body: { code: 'inviter_unknown', message: 'who' } }, { status: 409, body: { code: 'not_home', message: 'moving' } },
+    ]
+    for (const [answer, ends] of [[{ status: 409, body: { code: 'unknown_proposal', message: 'none' } }, 'unknown_proposal'], [{ status: 409, body: { code: 'already_accepted', message: 'accepted' } }, 'already_accepted']] as Array<[Answer, string]>) {
+      afterEachLike()
+      const s = await anInviteItem()
+      await drainOne(new Date(), fakeCloud('down').impl)
+      await withdraw(s, s.id)
+      const seen = await revokeRounds(s.id, fakeCloud(...waits, answer), 6)
+      expect(seen.map(([o, st, why]) => `${o}/${st}/${why}`)).toEqual([
+        'retry/owed/cloud_too_old', 'retry/owed/cloud_unreachable', 'retry/owed/cloud_unreachable', 'retry/owed/inviter_unknown', 'retry/owed/not_home', 'done/done/not_home',
+      ])
+      expect((await itemOf(s.id)).revoke.answer.code).toBe(ends)
+    }
+    afterEachLike()
+    const s = await anInviteItem()
+    await drainOne(new Date(), fakeCloud('down').impl)
+    await withdraw(s, s.id)
+    const cloud = fakeCloud('down')
+    expect(await revokeOne(later(46 * DAY), cloud.impl)).toBe('given_up')
+    expect([(await itemOf(s.id)).state, (await itemOf(s.id)).revoke.state, await revokeOne(later(47 * DAY), cloud.impl), cloud.asked.length]).toEqual(['withdrawn', 'given_up', 'idle', 1])
+  })
+
+  it('while a round is sending it: withdrawn; the answer that arrives after changes nothing, and the revoke is owed', async () => {
+    const s = await anInviteItem()
+    let during: any
+    await drainOne(new Date(), (async () => {
+      during = await (await withdraw(s, s.id)).json()
+      return Response.json(RECORDED, { status: 200 })
+    }) as any)
+    const item = await itemOf(s.id)
+    expect([during.invite?.state, item.state, item.answer, item.revoke?.state, item.revoke?.byIid]).toEqual(['withdrawn', 'withdrawn', undefined, 'owed', String(s.person._id)])
+  })
+
+  it('a session that names no person withdraws one never sent; one that was sent is refused 403 inviter_unknown and unchanged', async () => {
+    const quiet = await anInviteItem()
+    expect((await withdraw(quiet, quiet.id, await bearer(quiet.admin))).status).toBe(200)
+    afterEachLike()
+    const sent = await anInviteItem()
+    await drainOne(new Date(), fakeCloud('down').impl)
+    const res = await withdraw(sent, sent.id, await bearer(sent.admin))
+    const item = await itemOf(sent.id)
+    expect([res.status, ((await res.json()) as any).code, item.state, item.revoke]).toEqual([403, 'inviter_unknown', 'queued', undefined])
+  })
+
+  for (const side of SIDES) {
+    it(`${side}: ${side === 'linked' ? 'an invitation row is not this server\'s to revoke: 404, and the row stays' : 'an invitation row is revoked, as today'}`, async () => {
+      const s = await anOrg(side, true)
+      const row = await inviteDao.createInvite({ orgId: s.orgId, inviterId: String(s.admin._id), targetEmail: 'row@shop.test', maxUses: 1, assignRoleId: await builtinRoleIdOf(s.org._id, 'member') } as any)
+      const res = await withdraw(s, String(row._id))
+      expect([res.status, (await Invite.findById(row._id).lean().exec() as any).status]).toEqual(side === 'linked' ? [404, 'active'] : [200, 'revoked'])
+    })
+  }
+})
+
+/** Between two orgs in one case: the side and the homes as a new case finds them. */
+function afterEachLike() {
+  Object.assign(config.node, { role: saved.role, id: saved.id })
+  forgetAllHomes()
+}

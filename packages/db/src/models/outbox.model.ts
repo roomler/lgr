@@ -20,6 +20,17 @@ export type OutboxKind = (typeof OUTBOX_KINDS)[number]
 export const OUTBOX_STATES = ['queued', 'sending', 'sent', 'failed', 'withdrawn'] as const
 export type OutboxState = (typeof OUTBOX_STATES)[number]
 
+export interface OutboxRevoke {
+  state: 'owed' | 'done' | 'given_up'
+  byIid: string
+  attempts: number
+  nextAt: Date
+  leaseUntil?: Date
+  lastError?: string
+  answer?: Record<string, unknown>
+  doneAt?: Date
+}
+
 export interface IOutbox extends Omit<Document, '_id'> {
   _id: string
   orgId: Types.ObjectId
@@ -40,8 +51,16 @@ export interface IOutbox extends Omit<Document, '_id'> {
    * the other invitation and its expiry). None while it waits, nor when it was given up unanswered.
    */
   answer?: Record<string, unknown>
-  /** B29, a `withdrawn` invite item: when. */
+  /** B29, a `withdrawn` invite item: when, and by whom (their membership). */
   withdrawnAt?: Date
+  withdrawnBy?: string
+  /**
+   * B29, a withdrawn invite item the cloud may hold (it was ever sent, or it was recorded): the cloud is
+   * asked to revoke it (message 2, `relay/outbox-revoke.ts`) in the name of `byIid`. `owed` while it is
+   * to be asked (due at `nextAt`; a round holds it until `leaseUntil`), then `done` with the cloud's
+   * `answer` (revoked, it had none, or it was accepted already), or `given_up` after 45 days unanswered.
+   */
+  revoke?: OutboxRevoke
   createdAt: Date
   updatedAt: Date
 }
@@ -60,6 +79,8 @@ const outboxSchema = new Schema<IOutbox>(
     doneAt: Date,
     answer: Schema.Types.Mixed,
     withdrawnAt: Date,
+    withdrawnBy: String,
+    revoke: Schema.Types.Mixed,
   },
   { timestamps: true, collection: 'outbox', minimize: false },
 )
