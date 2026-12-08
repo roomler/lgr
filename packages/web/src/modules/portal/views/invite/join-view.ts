@@ -167,3 +167,41 @@ export function accountParts(hasOrgSession: boolean): AccountParts {
     ? { personCards: true, onprem: true, personOnlyNote: false }
     : { personCards: false, onprem: true, personOnlyNote: true }
 }
+
+/**
+ * The local password and PIN card (`OnpremCredentialsCard.vue`), in both branches of the account page alike. It asks
+ * for the person's current password only when they have one: `GET /auth/onprem` says `hasPassword`, the cloud checks
+ * the password only then, and a person who signs in only with a provider has none to give. An answer without the field
+ * asks, as the card always did.
+ */
+export function asksCurrentPassword(answer: { hasPassword?: unknown } | null | undefined): boolean {
+  return answer?.hasPassword !== false
+}
+
+/** What the card says beside the cloud's refusal of a local password or PIN, by its code. */
+export interface CredentialRefusal {
+  textKey: string
+  /** A link to the password reset page under the text. */
+  resetLink: boolean
+}
+
+/**
+ * `own_password_required` (a password an administrator set or a migration carried is changed first: the cloud's rule,
+ * unchanged) links the reset page in a session in an organisation and in none alike. Its text points at the change form
+ * above only where the page shows one, in an organisation. Any other code is its text alone; an unknown one, a general
+ * sentence.
+ */
+export function credentialRefusal(code: string | null | undefined, hasOrgSession: boolean): CredentialRefusal {
+  const text = (textKey: string): CredentialRefusal => ({ textKey, resetLink: false })
+  switch (code) {
+    case 'own_password_required':
+      return { textKey: hasOrgSession ? 'account.onprem.ownPasswordRequired' : 'account.onprem.ownPasswordReset', resetLink: true }
+    case 'wrong_password': return text('account.pin.wrongPassword')
+    case 'same_as_global': return text('account.onprem.sameAsGlobal')
+    case 'no_operator_code': return text('account.onprem.noOperatorCode')
+    case 'pin_rule': return text('account.pin.rule')
+    case 'password_rule': return text('account.onprem.passwordRule')
+    case 'too_many_attempts': return text('account.onprem.tooMany')
+    default: return text('account.onprem.failed')
+  }
+}
