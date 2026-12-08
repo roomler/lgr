@@ -592,6 +592,21 @@ Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
   ⚠ Callers must say "queued", never "sent": the invoice email route answers 202, the digest run
   says `queued`, and an invoice's `emailedTo` changes only when the mail has gone.
 
+## A VAT number through lgrai.app (2026-12-08, FR-20.59/86, B37)
+
+- ⚠ Only a link at Full carries a lookup, and both sides check it: the server reads its level from
+  the supervisor's `status.json` and asks nothing below Full, and lgrai.app refuses a server whose
+  link is not at Full (403 `relay_disabled`) before it looks anything up.
+- ⚠ A failed call of the service (401, 403, 429, any 5xx, a call that throws) is unavailable, 503
+  `lookup_unavailable`, never "not found".
+- ⚠ A Bulgarian number never goes to lgrai.app: the server sends only what `takesEuCheck` takes,
+  and lgrai.app refuses the rest (422 `not_eu_vat`).
+- ⚠ The server holds no key and no address of the service: `VERIFYVAT_TOKEN` and `VERIFYVAT_URL`
+  are lgrai.app's, and the route answers the lookup's fields by name (`relayedCompany`), nothing of
+  its configuration.
+- ⚠ The route never answers 404 of its own: a 404 tells the server that lgrai.app is older
+  (`cloud_too_old`).
+
 ## Sign in with LGR (2026-10-25, FR-20.39, plan step P2-4)
 
 - ⚠ The identity keys are not the licence keys, and the JWS types differ (`lgr-idp+jws`): an
