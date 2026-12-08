@@ -5229,6 +5229,7 @@
   "identity": {
     "toAccount": "Open my account",
     "errors": {
+      "accept_on_cloud": "This server is linked to lgrai.app: an invitation is accepted on lgrai.app, and from there the new member is added to this server.",
       "invite_only": "This server is linked to lgrai.app: a new person is added by an invitation, which they accept on lgrai.app.",
       "create_on_lgrai": "This server is linked to lgrai.app: a person joins it by an invitation, and their account is made on lgrai.app.",
       "home_unavailable": "The organization's server cannot take new members right now. Try again later, or ask its administrator.",

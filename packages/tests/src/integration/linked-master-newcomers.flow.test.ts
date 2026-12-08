@@ -139,14 +139,17 @@ describe('registering (POST /api/auth/register)', () => {
       }
     })
 
-    it(`${side}: through an invitation of this server ${side === 'linked' ? 'is refused with create_on_lgrai; the invitation is not used' : 'joins the organisation'}`, async () => {
+    it(`${side}: through an invitation of this server ${side === 'linked' ? 'answers as for an unknown code; the invitation is not used' : 'joins the organisation'}`, async () => {
       const { org, admin, app } = await anOrg(side)
       const invite = await anInvite(org, admin)
       const before = { ...(await counts()), ...(await traces()) }
       const res = await send(app, 'POST', '/api/auth/register', { ...newcomer(), inviteCode: invite.code })
       const body: any = await res.json()
       if (side === 'linked') {
-        expect([res.status, body.code]).toEqual([409, 'create_on_lgrai'])
+        // An invitation row this server made before it was linked admits nobody (`findByCode` finds none).
+        const unknown = await send(app, 'POST', '/api/auth/register', { ...newcomer(), inviteCode: 'no-such-invite' })
+        expect({ status: res.status, body }).toEqual({ status: unknown.status, body: await unknown.json() })
+        expect(res.status).toBe(400)
         expect({ ...(await counts()), ...(await traces()) }).toEqual(before)
         expect(await usesOf(invite)).toBe(0)
       } else {
@@ -156,7 +159,7 @@ describe('registering (POST /api/auth/register)', () => {
       }
     })
 
-    it(`${side}: through another server's invitation ${side === 'linked' ? 'is refused with create_on_lgrai; nothing is written or sent' : 'makes the person only'}`, async () => {
+    it(`${side}: through another server's invitation ${side === 'linked' ? 'answers as for an unknown code; nothing is written or sent' : 'makes the person only'}`, async () => {
       const { org, admin, app } = await anOrg(side)
       // The org lives on another server (on the cloud: a registered one).
       await OrgHome.collection.updateOne({ orgId: org._id }, { $set: { orgId: org._id, home: 'master-anotherserver0000', epoch: 1, state: 'active', since: new Date() } }, { upsert: true })
@@ -167,7 +170,9 @@ describe('registering (POST /api/auth/register)', () => {
       const res = await send(app, 'POST', '/api/auth/register', { ...who, inviteCode: invite.code })
       const body: any = await res.json()
       if (side === 'linked') {
-        expect([res.status, body.code]).toEqual([409, 'create_on_lgrai'])
+        const unknown = await send(app, 'POST', '/api/auth/register', { ...newcomer(), inviteCode: 'no-such-invite' })
+        expect({ status: res.status, body }).toEqual({ status: unknown.status, body: await unknown.json() })
+        expect(res.status).toBe(400)
         expect({ ...(await counts()), ...(await traces()) }).toEqual(before)
       } else {
         expect([res.status, body.joinsOn]).toEqual([200, 'server'])
@@ -192,13 +197,15 @@ const pendingCookie = (res: Response) => res.headers.getSetCookie().find(c => c.
 
 describe('a first sign-in with a provider', () => {
   for (const side of SIDES) {
-    it(`${side}: through an invitation ${side === 'linked' ? 'ends on the login page with create_on_lgrai; the invitation is not used' : 'makes the person and the membership'}`, async () => {
+    it(`${side}: through an invitation ${side === 'linked' ? 'ends on the login page as for an unknown code; the invitation is not used' : 'makes the person and the membership'}`, async () => {
       const { org, admin, app } = await anOrg(side)
       const invite = await anInvite(org, admin)
       const before = await counts()
       const res = await withFakeGoogle(google(newcomer().email), () => app.handle(callbackRequest({ inviteCode: invite.code })))
       if (side === 'linked') {
-        expect(res.headers.get('location')).toBe(front('/auth/login?error=create_on_lgrai'))
+        const unknown = await withFakeGoogle(google(newcomer().email), () => app.handle(callbackRequest({ inviteCode: 'no-such-invite' })))
+        expect(res.headers.get('location')).toBe(unknown.headers.get('location')!)
+        expect(res.headers.get('location')).toStartWith(front('/auth/login?error='))
         expect(await counts()).toEqual(before)
         expect(await usesOf(invite)).toBe(0)
       } else {
@@ -314,7 +321,7 @@ describe('an operator script that adds a person (identityForOperatorJoin)', () =
 })
 
 const jwt = async () => ((new Elysia().use((await import('@elysiajs/jwt')).default({ name: 'jwt', secret: config.jwt.secret })) as any).decorator.jwt)
-const bearer = async (member: any) => ({ authorization: `Bearer ${await (await jwt()).sign({ ...(await sessionFor(member)), exp: Math.floor(Date.now() / 1000) + 3600 })}` })
+const bearer = async (member: any, person?: any) => ({ authorization: `Bearer ${await (await jwt()).sign({ ...(await sessionFor(member, person)), exp: Math.floor(Date.now() / 1000) + 3600 })}` })
 /** The operator code counter of the org, and the audit entries of a creation of a member. */
 const operatorCounter = async (org: any) => ((await Sequence.findOne({ orgId: org._id, prefix: 'OPERATOR', year: 0 }).lean().exec()) as any)?.lastNumber ?? null
 const creations = () => AuditLog.countDocuments({ action: 'create', entityType: 'user' }).exec()
@@ -352,12 +359,87 @@ describe('"Add user" (POST /api/org/:orgId/user)', () => {
   })
 })
 
-describe('the words of the two refusals', () => {
-  it('stand in the four languages, where the login page and the Users page look them up', async () => {
+/** A person this side holds, who signs in with a provider and is a member of another org here (the accept is Bearer only). */
+async function aPerson(side: Side) {
+  const home = await createTestOrg({ slug: `home-${randomBytes(3).toString('hex')}` } as any)
+  await becomeSide(side, [String(home._id)])
+  const link = google(`joiner-${randomBytes(3).toString('hex')}@shop.test`)
+  const person = await Identity.create({
+    email: link.email, firstName: 'Joiner', lastName: 'Person', isActive: true,
+    oauthProviders: [{ provider: 'google', providerId: link.providerId, verified: true, linkedAt: new Date() }],
+  })
+  const member = await createTestUser(home._id, { email: link.email, identityId: person._id } as any)
+  return { person, link, headers: await bearer(member, person) }
+}
+const memberOf = (org: any, person: any) => User.exists({ orgId: org._id, identityId: person._id }).exec()
+
+describe('an invitation row of this server (accepted on the cloud; on a linked server it admits nobody)', () => {
+  for (const side of SIDES) {
+    it(`${side}: accepting it ${side === 'linked' ? 'answers 409 accept_on_cloud with the cloud\'s address for any code; nothing is written' : 'joins the organisation'}`, async () => {
+      const { org, admin, app } = await anOrg(side)
+      const invite = await anInvite(org, admin)
+      const { person, headers } = await aPerson(side)
+      const before = { ...(await counts()), ...(await traces()) }
+      const res = await send(app, 'POST', `/api/invite/${invite.code}/accept`, undefined, headers)
+      const body: any = await res.json()
+      if (side === 'linked') {
+        expect([res.status, body.code, body.manageOn]).toEqual([409, 'accept_on_cloud', 'https://lgrai.test'])
+        expect(body).toEqual({ code: 'accept_on_cloud', message: new IdentityError('accept_on_cloud').message, manageOn: 'https://lgrai.test' })
+        // For any code, before it is looked up: an unknown one answers the same.
+        const unknown = await send(app, 'POST', '/api/invite/no-such-invite/accept', undefined, headers)
+        expect({ status: unknown.status, body: await unknown.json() }).toEqual({ status: 409, body })
+        expect({ ...(await counts()), ...(await traces()) }).toEqual(before)
+        expect([await usesOf(invite), await memberOf(org, person)]).toEqual([0, null])
+      } else {
+        expect(res.status).toBe(200)
+        expect(await counts()).toEqual({ people: before.people, members: before.members + 1, orgs: before.orgs })
+        expect(await usesOf(invite)).toBe(1)
+        expect(await memberOf(org, person)).toBeTruthy()
+      }
+    })
+
+    it(`${side}: its page (GET /api/invite/:code) ${side === 'linked' ? 'answers as for an unknown code' : 'shows it'}`, async () => {
+      const { org, admin, app } = await anOrg(side)
+      const invite = await anInvite(org, admin)
+      const res = await send(app, 'GET', `/api/invite/${invite.code}`)
+      const body: any = await res.json()
+      if (side === 'linked') {
+        const unknown = await send(app, 'GET', '/api/invite/no-such-invite')
+        expect({ status: res.status, body }).toEqual({ status: unknown.status, body: await unknown.json() })
+        expect(res.status).toBe(404)
+      } else {
+        expect([res.status, body.code, body.isValid]).toEqual([200, invite.code, true])
+      }
+    })
+
+    it(`${side}: a person this side holds, signing in with a provider through it, ${side === 'linked' ? 'ends on the login page as for an unknown code and joins nothing' : 'joins the organisation'}`, async () => {
+      const { org, admin, app } = await anOrg(side)
+      const invite = await anInvite(org, admin)
+      const { person, link } = await aPerson(side)
+      const before = await counts()
+      const res = await withFakeGoogle(link, () => app.handle(callbackRequest({ inviteCode: invite.code })))
+      if (side === 'linked') {
+        const unknown = await withFakeGoogle(link, () => app.handle(callbackRequest({ inviteCode: 'no-such-invite' })))
+        expect(res.headers.get('location')).toBe(unknown.headers.get('location')!)
+        expect(res.headers.get('location')).toStartWith(front('/auth/login?error='))
+        expect(await counts()).toEqual(before)
+        expect([await usesOf(invite), await memberOf(org, person)]).toEqual([0, null])
+      } else {
+        expect(res.headers.get('location')).toBe(front('/auth/oauth-callback'))
+        expect(await counts()).toEqual({ ...before, members: before.members + 1 })
+        expect(await usesOf(invite)).toBe(1)
+        expect(await memberOf(org, person)).toBeTruthy()
+      }
+    })
+  }
+})
+
+describe('the words of the refusals', () => {
+  it('stand in the four languages, where the login page, the Users page and the invitation page look them up', async () => {
     const { readFileSync } = await import('fs')
     for (const locale of ['en', 'bg', 'de', 'mk']) {
       const texts = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales', `${locale}.json`), 'utf8'))
-      for (const code of ['create_on_lgrai', 'invite_only']) expect({ locale, code, text: typeof texts.identity.errors[code] }).toEqual({ locale, code, text: 'string' })
+      for (const code of ['create_on_lgrai', 'invite_only', 'accept_on_cloud']) expect({ locale, code, text: typeof texts.identity.errors[code] }).toEqual({ locale, code, text: 'string' })
     }
   })
 })

@@ -11,6 +11,7 @@ import { Identity, Invite } from 'db/models'
 import { paginateQuery } from 'services/utils/pagination'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { IdentityError } from 'services/biz/identity/identity.service'
+import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
 import { joinOrgByInvite } from 'services/biz/identity/account.service'
 import { personNameOf, settleJoin } from 'services/biz/identity/member-join.service'
 import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email.service'
@@ -74,6 +75,12 @@ export const inviteController = new Elysia()
    * consumed before the membership exists, so a single-use one cannot admit two. ⚠ Bearer only.
    */
   .post('/invite/:code/accept', async ({ params: { code }, jwt, user, person, headers, cookie, status }) => {
+    // FR-20.42 (B29): a linked master's invitations are accepted on lgrai.app (`manageOn`), whatever the code: it is
+    // not looked up, and nothing is written. Its own invitation rows admit nobody on any path (`inviteDao.findByCode`).
+    if (isLinkedMaster()) {
+      const refusal = new IdentityError('accept_on_cloud')
+      return status(refusal.status, { code: refusal.code, message: refusal.message, manageOn: linkedServer() })
+    }
     if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
     const caller = callerOf(user, person)
     if (!caller?.iid) return status(403, NOT_A_PERSON)
