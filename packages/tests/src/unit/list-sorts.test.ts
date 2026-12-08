@@ -19,12 +19,12 @@ describe('chooseListSort', () => {
   })
 
   it('runs the default sort for a key the list does not declare, a name looked up after the page, or nothing', () => {
-    expect(chooseListSort('invoices', 'contactName', 'asc')).toEqual({ key: 'createdAt', field: 'createdAt', order: -1 })
-    expect(chooseListSort('invoices', 'lines.productId', 'asc')).toEqual({ key: 'createdAt', field: 'createdAt', order: -1 })
+    expect(chooseListSort('invoices', 'contactName', 'asc')).toEqual({ key: 'invoiceNumber', field: 'invoiceNumber', order: -1 })
+    expect(chooseListSort('invoices', 'lines.productId', 'asc')).toEqual({ key: 'invoiceNumber', field: 'invoiceNumber', order: -1 })
     expect(chooseListSort('stockLevels', 'productName', 'asc')).toEqual({ key: 'createdAt', field: 'createdAt', order: -1 })
     expect(chooseListSort('products', undefined, undefined)).toEqual({ key: 'name', field: 'name', order: 1 })
-    expect(chooseListSort('movements', '', 'asc')).toEqual({ key: 'date', field: 'date', order: -1 })
-    expect(chooseListSort('movements', { $gt: '' }, 'asc')).toEqual({ key: 'date', field: 'date', order: -1 })
+    expect(chooseListSort('movements', '', 'asc')).toEqual({ key: 'number', field: 'movementNumber', order: -1 })
+    expect(chooseListSort('movements', { $gt: '' }, 'asc')).toEqual({ key: 'number', field: 'movementNumber', order: -1 })
     // An inherited name is not a key.
     expect(chooseListSort('products', 'constructor', 'asc')).toEqual({ key: 'name', field: 'name', order: 1 })
   })

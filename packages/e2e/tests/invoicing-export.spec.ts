@@ -221,7 +221,7 @@ test.describe('Export — column picker', () => {
 
     const req = await requestPromise
     const body = req.postDataJSON()
-    // Whatever the grid is sorted by should appear in the request; default is createdAt desc.
+    // Whatever the grid is sorted by should appear in the request; default is the number, desc.
     expect(body.sortBy).toBeTruthy()
     expect(['asc', 'desc']).toContain(body.sortOrder)
   })

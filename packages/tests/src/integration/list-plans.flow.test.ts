@@ -159,10 +159,10 @@ afterAll(async () => {
 /** Each list's grid query today: what its view sends when it opens (`usePaginatedTable` / `useProductList`). */
 const DEFAULT_QUERIES: Array<{ list: string; collection: string; path: string; index: string }> = [
   { list: 'Products', collection: 'products', path: `/warehouse/product?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&isActive=true`, index: 'orgId_1_createdAt_-1' },
-  { list: 'Sales invoices', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&direction=outgoing&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_createdAt_-1' },
-  { list: 'Bills', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&direction=incoming&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_createdAt_-1' },
+  { list: 'Sales invoices', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=outgoing&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_invoiceNumber_1' },
+  { list: 'Bills', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=incoming&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_invoiceNumber_1' },
   { list: 'Stock levels', collection: 'stocklevels', path: `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc`, index: 'orgId_1_createdAt_-1' },
-  { list: 'Movements', collection: 'stockmovements', path: `/warehouse/movement?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc`, index: 'orgId_1_createdAt_-1' },
+  { list: 'Movements', collection: 'stockmovements', path: `/warehouse/movement?page=0&size=${PAGE}&sortBy=number&sortOrder=desc`, index: 'orgId_1_movementNumber_1' },
 ]
 
 describe('FR-30.1: a list opens on a page, not on the collection', () => {
@@ -175,9 +175,9 @@ describe('FR-30.1: a list opens on a page, not on the collection', () => {
   it('and through the API with no sort named (each list\'s own default)', async () => {
     const cases: Array<[string, string, string]> = [
       ['products', `/warehouse/product?size=${PAGE}`, 'orgId_1_name_1'],
-      ['invoices', `/invoices?size=${PAGE}&direction=outgoing`, 'orgId_1_direction_1_createdAt_-1'],
+      ['invoices', `/invoices?size=${PAGE}&direction=outgoing`, 'orgId_1_direction_1_invoiceNumber_1'],
       ['stocklevels', `/warehouse/stock-level?size=${PAGE}`, 'orgId_1_createdAt_-1'],
-      ['stockmovements', `/warehouse/movement?size=${PAGE}`, 'orgId_1_date_-1'],
+      ['stockmovements', `/warehouse/movement?size=${PAGE}`, 'orgId_1_movementNumber_1'],
     ]
     for (const [collection, path, index] of cases) await servedFromIndex(path, await pageFind(collection, path), index)
   })
@@ -187,15 +187,33 @@ describe('FR-30.1: a list opens on a page, not on the collection', () => {
       // A warehouse chosen on Stock levels.
       ['stocklevels', `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&warehouseId=${warehouseA}`, 'orgId_1_createdAt_-1'],
       // A type, and a status, chosen on Movements.
-      ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&status=confirmed`, 'orgId_1_createdAt_-1'],
+      ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&status=confirmed`, 'orgId_1_movementNumber_1'],
+      ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&type=receipt`, 'orgId_1_movementNumber_1'],
+      // A type, with the list sorted by its day.
       ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=date&sortOrder=desc&type=receipt`, 'orgId_1_type_1_date_-1'],
       // Open documents on Sales invoices (every status but the draft), and the plain invoices.
-      ['invoices', `/invoices?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&direction=outgoing&types=invoice,credit_note,debit_note&status=sent,paid,partially_paid,overdue`, 'orgId_1_direction_1_createdAt_-1'],
-      ['invoices', `/invoices?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&direction=outgoing&types=invoice`, 'orgId_1_direction_1_createdAt_-1'],
+      ['invoices', `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=outgoing&types=invoice,credit_note,debit_note&status=sent,paid,partially_paid,overdue`, 'orgId_1_direction_1_invoiceNumber_1'],
+      ['invoices', `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=outgoing&types=invoice`, 'orgId_1_direction_1_invoiceNumber_1'],
       // Deactivated articles included (the list's "All").
       ['products', `/warehouse/product?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc`, 'orgId_1_createdAt_-1'],
     ]
     for (const [collection, path, index] of cases) await servedFromIndex(path, await pageFind(collection, path), index)
+  })
+
+  it('a list of one type and no direction (Proforma, Offers, the register in Reports) is read through its type', async () => {
+    // Not by the direction's index, which cannot order it: its documents only, sorted in memory (`config/list-sorts`).
+    const scan = await scanOf('invoices', 'orgId_1_type_1_issueDate_-1')
+    const cases: Array<[string, Record<string, unknown>]> = [
+      [`/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&type=proforma`, { type: 'proforma' }],
+      [`/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&types=cash_sale,cash_storno`, { type: { $in: ['cash_sale', 'cash_storno'] } }],
+    ]
+    for (const [path, filter] of cases) {
+      const op = await pageFind('invoices', path)
+      const ofType = await Invoice.countDocuments({ orgId, ...filter })
+      expect({ path, status: op.status, plan: op.planSummary?.includes(scan) ? 'type' : op.planSummary, sortInMemory: !!op.hasSortStage, read: op.docsExamined })
+        .toEqual({ path, status: 200, plan: 'type', sortInMemory: true, read: ofType })
+      expect({ path, sort: op.command.sort }).toEqual({ path, sort: { invoiceNumber: -1 } })
+    }
   })
 })
 
@@ -228,12 +246,12 @@ describe('FR-30.2: a list sorts only as it declares', () => {
   it('a sort the list does not declare runs the default sort, which reads a page', async () => {
     const cases: Array<[ListSortId, string, string]> = [
       // A name the server looks up after the page; and a field of the lines.
-      ['invoices', 'contactName', 'orgId_1_direction_1_createdAt_-1'],
-      ['invoices', 'lines.productId', 'orgId_1_direction_1_createdAt_-1'],
+      ['invoices', 'contactName', 'orgId_1_direction_1_invoiceNumber_1'],
+      ['invoices', 'lines.productId', 'orgId_1_direction_1_invoiceNumber_1'],
       ['stockLevels', 'productName', 'orgId_1_createdAt_-1'],
       ['stockLevels', 'warehouseName', 'orgId_1_createdAt_-1'],
       ['products', 'priceTiers', 'orgId_1_name_1'],
-      ['movements', 'lines', 'orgId_1_date_-1'],
+      ['movements', 'lines', 'orgId_1_movementNumber_1'],
     ]
     for (const [list, key, index] of cases) {
       const { collection, path } = LIST_PATHS[list]
@@ -245,10 +263,22 @@ describe('FR-30.2: a list sorts only as it declares', () => {
     }
   })
 
-  it('the default order is kept: the rows of the first page are the newest, as before', async () => {
-    const { json } = await get(LIST_PATHS.invoices.path('createdAt', 'desc'))
-    const expected = await Invoice.find({ orgId, direction: 'outgoing', type: { $in: ['invoice', 'credit_note', 'debit_note'] } }).sort({ createdAt: -1 }).limit(PAGE).lean()
-    expect(json.invoices.map((d: any) => d.invoiceNumber ?? d.number)).toEqual(expected.map((d: any) => d.invoiceNumber))
+  it('a list asked for no sort answers by the number, the highest first; a sort the grid names wins', async () => {
+    // Owner, 2026-12-08. A sort the grid names, the old default among them, still comes as asked.
+    const sales = { orgId, direction: 'outgoing', type: { $in: ['invoice', 'credit_note', 'debit_note'] } }
+    const numbers = (rows: any[]) => rows.map((d: any) => d.invoiceNumber ?? d.number)
+    const unasked = (await get(`/invoices?page=0&size=${PAGE}&direction=outgoing&types=invoice,credit_note,debit_note`)).json.invoices
+    expect(numbers(unasked)).toEqual(numbers(await Invoice.find(sales).sort({ invoiceNumber: -1 }).limit(PAGE).lean()))
+    const oldest = (await get(LIST_PATHS.invoices.path('createdAt', 'asc'))).json.invoices
+    expect(numbers(oldest)).toEqual(numbers(await Invoice.find(sales).sort({ createdAt: 1 }).limit(PAGE).lean()))
+    expect(numbers(oldest)).not.toEqual(numbers(unasked))
+    // The movements are dated out of the order they were numbered in: the API's old default, the day, is another order.
+    const moved = (rows: any[]) => rows.map((m: any) => m.number ?? m.movementNumber)
+    const byNumber = (await get(`/warehouse/movement?page=0&size=${PAGE}`)).json.stockMovements
+    expect(moved(byNumber)).toEqual(moved(await StockMovement.find({ orgId }).sort({ movementNumber: -1 }).limit(PAGE).lean()))
+    const byDay = (await get(LIST_PATHS.movements.path('date', 'desc'))).json.stockMovements
+    expect(moved(byDay)).toEqual(moved(await StockMovement.find({ orgId }).sort({ date: -1 }).limit(PAGE).lean()))
+    expect(moved(byDay)).not.toEqual(moved(byNumber))
   })
 
   it('the sorts no index serves are the ones written down, each with its reason', () => {
