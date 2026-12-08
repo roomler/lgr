@@ -1957,6 +1957,13 @@
       "emailFailed": "Die E-Mail an {email} konnte nicht gesendet werden. Senden Sie den Link bitte selbst."
     },
     "inviteErrors": {
+      "cloud_unreachable": "Dieser Server erreicht lgrai.app gerade nicht, daher wurde nichts geändert. Versuchen Sie es später erneut.",
+      "invite_refused": "lgrai.app hat diese Einladung abgelehnt. Sie hat niemanden erreicht, und es gibt nichts zurückzuziehen. Die Liste zeigt den Grund.",
+      "already_accepted": "Die Einladung wurde bereits angenommen und kann nicht zurückgezogen werden. Sobald die Person unter den Benutzern dieser Organisation erscheint, können Sie sie dort deaktivieren.",
+      "unknown_proposal": "lgrai.app hat keine solche Einladung dieser Organisation, daher gibt es nichts zurückzuziehen.",
+      "not_home": "lgrai.app sieht diese Organisation gerade nicht auf diesem Server, etwa während sie verschoben wird. Versuchen Sie es später erneut.",
+      "clone_alarm": "lgrai.app sieht einen anderen Rechner, der als dieser Server verbunden ist, und nimmt von diesem Server nichts an, bis ein Administrator den echten erneut registriert.",
+      "rate_limited": "Dieser Server hat sein Limit bei lgrai.app vorerst erreicht. Versuchen Sie es später erneut.",
       "org_not_on_node": "lgrai.app kennt diese Organisation auf diesem Server nicht und kann daher nicht in sie einladen.",
       "invalid_role_label": "lgrai.app hat den Namen der Rolle nicht angenommen. Benennen Sie die Rolle mit Buchstaben, Ziffern und Leerzeichen um und laden Sie erneut ein.",
       "already_member": "Diese Adresse ist bereits Mitglied dieser Organisation.",

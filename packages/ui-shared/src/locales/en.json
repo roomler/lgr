@@ -1386,6 +1386,13 @@
       "emailFailed": "The email to {email} could not be sent. Send them this link yourself."
     },
     "inviteErrors": {
+      "cloud_unreachable": "This server cannot reach lgrai.app right now, so nothing was changed. Try again later.",
+      "invite_refused": "lgrai.app refused this invitation, so it reached nobody and there is nothing to withdraw. The list shows why.",
+      "already_accepted": "The invitation was already accepted, so it cannot be withdrawn. Once the person appears among the users of this organization, you can deactivate them there.",
+      "unknown_proposal": "lgrai.app holds no such invitation of this organization, so there is nothing to withdraw.",
+      "not_home": "lgrai.app does not see this organization on this server right now, for example while it is being moved. Try again later.",
+      "clone_alarm": "lgrai.app sees another machine connected as this server, and takes nothing from this server until an administrator registers the real one again.",
+      "rate_limited": "This server has reached its limit on lgrai.app for now. Try again later.",
       "org_not_on_node": "lgrai.app does not know this organization on this server, so it cannot invite to it.",
       "invalid_role_label": "lgrai.app did not take the role's name. Rename the role with letters, digits and spaces, and invite again.",
       "already_member": "That address is already a member of this organization.",

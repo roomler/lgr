@@ -198,11 +198,13 @@ describe('the role label is made to fit the cloud\'s rule', () => {
 /**
  * The words of every code the invitation route answers on a linked server, where the invitation dialog
  * looks them up: its own refusals and the cloud's that it passes on, the waiting answer and its reasons.
+ * The last line: what withdrawing one answers (the route's own and the cloud's revoke passed on).
  */
 const WORDED = {
   'settings.inviteErrors': [
     'one_address', 'inviter_unknown', 'invalid_expiry',
     'org_not_on_node', 'invalid_email', 'invalid_role_label', 'already_member', 'already_invited', 'member_id_taken', 'proposal_conflict',
+    'cloud_unreachable', 'invite_refused', 'already_accepted', 'unknown_proposal', 'not_home', 'clone_alarm', 'rate_limited',
   ],
   'settings.inviteResult': ['waiting'],
   'settings.inviteResult.waitReasons': ['cloud_unreachable', 'cloud_too_old', 'rate_limited', 'not_home', 'clone_alarm'],
