@@ -587,16 +587,29 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
    * books (`kept-sales.service.ts`). The home sends its own ids of one collection; the answer is EJSON, as for
    * `/reconcile/ids`. The org is a body field, never `:orgId` in the path.
    */
-  .post('/reconcile/kept-sales', async ({ node, body, status, set }: any) => {
-    try {
-      const page = await keptSalesFor(node, body && typeof body === 'object' ? body : {})
-      set.headers['content-type'] = 'application/json'
-      return BSON.EJSON.stringify(page, { relaxed: false })
-    } catch (e) {
-      if (e instanceof ReconcileRefused) return status(e.status, { code: e.code, message: e.message })
-      throw e
-    }
-  })
+  .post(
+    '/reconcile/kept-sales',
+    async ({ node, body, status, set }: any) => {
+      try {
+        const page = await keptSalesFor(node, body)
+        set.headers['content-type'] = 'application/json'
+        return BSON.EJSON.stringify(page, { relaxed: false })
+      } catch (e) {
+        if (e instanceof ReconcileRefused) return status(e.status, { code: e.code, message: e.message })
+        throw e
+      }
+    },
+    {
+      // The ask's shape and bounds (422). Which collections hold sales is the service's own check (400 `bad_request`).
+      body: t.Object({
+        orgId: t.String({ maxLength: 24 }),
+        coll: t.String({ maxLength: 40 }),
+        ids: t.Array(t.String({ pattern: '^[0-9a-f]{24}$' }), { maxItems: SALE_IDS_MAX }),
+        after: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        through: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+      }),
+    },
+  )
 
   /** The master's registration as global sees it: which orgs it serves, at which link level. */
   .get('/self', async ({ node }: any) => nodeSelf(node))

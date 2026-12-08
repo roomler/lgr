@@ -852,10 +852,11 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     expect(await ask({ after: String(many[100]._id) })).toEqual([1, 'INV-2026-20000', null])
   }, 120_000)
 
-  it('B41: an ask that is not one is refused (400): a collection that holds no sales, an id that is not one, more ids than one ask carries', async () => {
+  it('B41: an ask that is not one is refused: a collection that holds no sales (400), and by the route\'s own schema (422) a missing collection, an id that is not one, more ids than one ask carries', async () => {
     const k = await keptByReconcile()
-    const asks = [{ coll: 'contacts' }, { coll: undefined }, { ids: [...k.serverSales, 'a'.repeat(25)] }, { ids: ['z'.repeat(24)] }, { ids: String(k.sale._id) }, { after: 7 }, { through: 'x' }, { ids: fakeIds(SALE_IDS_MAX + 1) }]
-    for (const body of asks) expect([JSON.stringify(body).slice(0, 60), ...(await refused(await askKept(k, body)))]).toEqual([JSON.stringify(body).slice(0, 60), 400, 'bad_request'])
+    expect(await refused(await askKept(k, { coll: 'contacts' }))).toEqual([400, 'bad_request'])
+    const asks = [{ coll: undefined }, { coll: 7 }, { ids: [...k.serverSales, 'a'.repeat(25)] }, { ids: ['z'.repeat(24)] }, { ids: String(k.sale._id) }, { ids: undefined }, { after: 7 }, { through: 'x' }, { ids: fakeIds(SALE_IDS_MAX + 1) }]
+    for (const body of asks) expect([JSON.stringify(body).slice(0, 60), (await askKept(k, body)).status]).toEqual([JSON.stringify(body).slice(0, 60), 422])
     expect((await askKept(k, { ids: fakeIds(SALE_IDS_MAX) })).status).toBe(200)
   }, 120_000)
 })

@@ -1268,8 +1268,9 @@ answered. The refusals, by code:
   the org's home asks;
 - 409 `reconciling`: the copy's reconcile is not done, and the copy may still hold what it is about to
   delete;
-- 400 `bad_request`: a collection that holds no sales, ids that are not ids or more than 50 000, or an
-  `after` or `through` that is not an id.
+- 400 `bad_request`: a collection that holds no sales;
+- 422, by the route's body schema: a missing collection or list, ids that are not ids or more than
+  50 000, or an `after` or `through` that is not an id.
 
 The server's import of these sales into its own books is a later change.
 
