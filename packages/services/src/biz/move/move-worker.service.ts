@@ -268,7 +268,7 @@ async function takeCopy(call: Call, m: MoveView) {
  * `carry` is what each phase of a take-over keeps (R1).
  */
 export async function importCopy(m: MoveView, held: { people: string[] }, paths: { bundle: string; files: string }, seal: SealKey, carry: Partial<Phase> = {}): Promise<void> {
-  const imported = await importMoveBundle(mongoose.connection.db as any, oid(m.orgId), paths.bundle, {
+  const imported = await importMoveBundle(mongoose.connection.db!, oid(m.orgId), paths.bundle, {
     onNewPeople: async ids => {
       held.people = [...new Set([...held.people, ...ids.map(String)])]
       await setPhase(m.id, 'importing', { people: held.people, ...carry })
@@ -390,7 +390,7 @@ async function leave(m: MoveView, repoints?: unknown): Promise<void> {
   const orgId = oid(m.orgId)
   // B31: this server's own record of the copy it leaves behind. The org is frozen, so these are the digests lgrai.app
   // verified; a later move here that takes the copy over checks first that the two records agree.
-  const digests = await homeDigests(mongoose.connection.db as any, orgId)
+  const digests = await homeDigests(mongoose.connection.db!, orgId)
   const r = await OrgHome.updateOne({ orgId, home: thisNode(), state: 'freezing', epoch: m.epochFrom }, { $set: { home: 'global', epoch: m.epochTo, state: 'active', since: new Date() } })
   forgetHome(orgId)
   await setPhase(m.id, 'left', { digests })

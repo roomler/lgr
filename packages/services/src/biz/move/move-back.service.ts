@@ -163,7 +163,7 @@ export async function drained(nodeId: string, moveId: string, report: DrainRepor
   }
   if (!report.digests) return { need: 'digests' }
   // ⚠ Order-insensitive, over the home's parts: the mirror orders split documents its own way.
-  const ours = await homeDigests(mongoose.connection.db as any, m.orgId)
+  const ours = await homeDigests(mongoose.connection.db!, m.orgId)
   const bad = digestMismatch(ours, report.digests)
   if (bad.length) {
     await waitOn(m, 'digests', bad.join(', '))

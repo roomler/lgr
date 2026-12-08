@@ -212,7 +212,7 @@ async function endedPastTheLicence(call: Call, m: MoveView, at: Phase): Promise<
  * (by a shell, a hand-run script, a restore: the home gate refuses the app) may hold what lgrai.app does not.
  */
 async function copyChanged(orgId: ObjectId, T: TakeOver): Promise<Refusal | null> {
-  const bad = digestMismatch(await homeDigests(mongoose.connection.db as any, orgId), T.digests ?? {})
+  const bad = digestMismatch(await homeDigests(mongoose.connection.db!, orgId), T.digests ?? {})
   return bad.length ? { code: 'copy_changed', why: `the copy this server kept since the move back changed in ${bad.join(', ')}: it may hold what lgrai.app does not` } : null
 }
 
