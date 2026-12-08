@@ -87,7 +87,7 @@ export function productColumnHeaders(t: Translate, opts: ProductColumnsOptions):
     // nothing indexes it (`config/list-sorts`). The search finds an article by it.
     { title: t('warehouse.code'), key: 'code', sortable: false, ...hidden('code') },
     // The customs tariff code (CN), beside it and on the cog too (2026-12-07). Not sorted; the search finds an article
-    // by it since 2026-12-08 (owner: the last optional part of `product.model#searchLower`).
+    // by it since 2026-12-08, from its start only (owner: the last part of `product.model#searchLower`, after its mark).
     { title: t('warehouse.tariffCode'), key: 'tariffCode', sortable: false, ...hidden('tariffCode') },
     { title: t('common.name'), key: 'name', sortable: true, fixed: 'start' as const, minWidth: NAME_MIN_WIDTH },
     { title: t('warehouse.category'), key: 'category', sortable: true },

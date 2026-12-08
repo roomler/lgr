@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'bun:test'
 import { foldSearchText, HOMOGLYPH_PAIRS, homoglyphPattern, searchKeywords, searchTextMatcher } from 'config/search-text'
-import { buildProductSearchFilter, buildSearchFilter, PRODUCT_SEARCH_FIELD } from 'services/biz/search.utils'
+import { buildProductSearchFilter, buildSearchFilter, legacyProductSearchFilter, PRODUCT_SEARCH_FIELD } from 'services/biz/search.utils'
 import { joinedValue } from 'db/plugins/search-field'
 
 /**
@@ -160,3 +160,61 @@ describe('a short word starts a word (owner, 2026-12-07)', () => {
     expect(m('L-БОЛТ М12Х150 - ZN REGALPZ-12002')).toBe(true)
   })
 })
+
+/**
+ * Owner, 2026-12-08: the tariff code is matched from its start. A customs code reads chapter → heading → subheading, so
+ * „7318" finds 73181552 and „1000" no longer finds 82051000. Written in groups („8205 10 00"), a group's start counts too.
+ * The joined field holds it after its own mark (`db/plugins/search-field#SEARCH_FIELD_START_MARK`).
+ */
+const TARIFFED = [
+  { name: 'Болт М8х20 DIN 933', sku: 'REGALPZ-00001', tariffCode: '73181552' },
+  { name: 'Клещи', sku: 'REGALPZ-00002', tariffCode: '82051000' },
+  { name: 'Клещи комбинирани', sku: 'REGALPZ-00003', tariffCode: '8205 10 00' },
+  { name: 'Вентил 1000', sku: 'REGALPZ-01000', tariffCode: '84813099' },
+  { name: 'Шайба М10', sku: 'REGALPZ-00005', tariffCode: '' },
+].map((a) => ({
+  ...a,
+  nameLower: a.name.toLocaleLowerCase('bg'),
+  skuLower: a.sku.toLocaleLowerCase('bg'),
+  tariffCodeLower: a.tariffCode.toLocaleLowerCase('bg'),
+}))
+
+describe('the tariff code is matched from its start (owner, 2026-12-08)', () => {
+  const PARTS = ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower']
+  const joined = (q: string, a: (typeof TARIFFED)[number]) =>
+    matchesFilter(buildProductSearchFilter(q, { complete: true }), { [PRODUCT_SEARCH_FIELD]: joinedValue(a, PARTS, ['codeLower'], ['tariffCodeLower']) })
+  const perField = (q: string, a: (typeof TARIFFED)[number]) => matchesFilter(legacyProductSearchFilter(q), a)
+  const finds = (q: string) => TARIFFED.filter((a) => joined(q, a)).map((a) => a.sku.slice(-5))
+
+  it('a start finds the code, a middle does not', () => {
+    expect(finds('7318')).toEqual(['00001'])
+    expect(finds('731815')).toEqual(['00001'])
+    expect(finds('73181552')).toEqual(['00001'])
+    expect(finds('1552')).toEqual([])
+    expect(finds('181552')).toEqual([])
+    expect(finds('8481')).toEqual(['01000'])
+    expect(finds('3099')).toEqual([])
+  })
+
+  it('„1000" finds what holds it elsewhere, never the middle of 82051000', () => {
+    expect(finds('1000')).toEqual(['01000'])
+    expect(finds('клещи 1000')).toEqual([])
+    expect(finds('8205')).toEqual(['00002', '00003'])
+    expect(finds('клещи 8205')).toEqual(['00002', '00003'])
+  })
+
+  it('a code written in groups is found by each group, typed as written', () => {
+    expect(finds('8205 10 00')).toEqual(['00003'])
+    expect(finds('8205 10')).toEqual(['00003'])
+    expect(finds('820510')).toEqual(['00002'])
+  })
+
+  it('answers as the per-field search does, on every word and article of the list', () => {
+    const words = ['7318', '731815', '73181552', '1552', '181552', '15', '52', '73', '7', '8481', '3099', '1000', '00', '10',
+      '8205', '820510', '8205 10', '8205 10 00', '10 00', 'клещи 1000', 'болт 7318', 'м8х20 7318', 'm10', 'regalpz', '01000']
+    for (const q of words) {
+      for (const a of TARIFFED) expect({ q, sku: a.sku, joined: joined(q, a) }).toEqual({ q, sku: a.sku, joined: perField(q, a) })
+    }
+  })
+})
+
