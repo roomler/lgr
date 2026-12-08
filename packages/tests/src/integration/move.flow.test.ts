@@ -25,6 +25,7 @@ import * as moveWorker from 'services/biz/move/move-worker.service'
 import { HOME_LINE_VERSION, homeDigests } from 'services/biz/move/home-digest'
 import * as masterVersion from 'services/biz/move/master-version'
 import { noteWentBack } from 'services/biz/home/series-lock.service'
+import { keptImportTick } from 'services/biz/move/kept-import.service'
 import { createApiApp } from '../../../api/src/api.js'
 import { CLOSE, handleUplinkClose, handleUplinkMessage, handleUplinkOpen, rewelcomeNode, tickConn } from '../../../api/src/websocket/uplink'
 
@@ -1169,6 +1170,34 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       // The next sign that this database went back is recorded, and locks numbering.
       expect(await noteWentBack(String(m.orgId), 'diverged', 'a history of the new tenure')).toBe(true)
       expect(((await OrgHome.findOne({ orgId: m.orgId }).lean()) as any)?.seriesFrozen?.reason).toBe('went_back')
+    }, 90_000)
+
+    // (c) A kept import the old tenure asked for and did not finish: ended at the licence, and never resumed.
+    it('a kept import of the old tenure is ended at the licence with its reason, and none resumes after the arrival', async () => {
+      const m = await onTheMasterAgain()
+      const keptRow = async (id: string) => ((await NodeState.findById(`kept-import:${id}`).lean()) as any)?.value
+      const [ours, other] = [String(new mongoose.Types.ObjectId()), String(new mongoose.Types.ObjectId())]
+      const by = String(new mongoose.Types.ObjectId())
+      await NodeState.create({ _id: `kept-import:${ours}`, value: { orgId: String(m.orgId), state: 'running', requestedBy: by, requestedAt: new Date(), leaseUntil: null, error: 'the last attempt failed' } } as any)
+      // Another org's is not this take-over's to end.
+      await NodeState.create({ _id: `kept-import:${other}`, value: { orgId: String(new mongoose.Types.ObjectId()), state: 'requested', requestedBy: by, requestedAt: new Date() } } as any)
+      let beforeTheLicence: any
+      m.lgrai.onBundle = async () => {
+        beforeTheLicence = await keptRow(ours)
+      }
+      expect(await m.tick()).toBe(1)
+      expect(beforeTheLicence?.state).toBe('running')
+      const ended = await keptRow(ours)
+      expect(ended).toMatchObject({ state: 'done', leaseUntil: null })
+      expect(ended.doneAt).toBeInstanceOf(Date)
+      expect(ended.error).toContain(`the move back ${m.back}`)
+      expect((await keptRow(other))?.state).toBe('requested')
+      m.lgrai.moves[0].state = 'done'
+      expect(await m.tick()).toBe(1)
+      expect((await m.phase())?.phase).toBe('active')
+      await NodeState.deleteOne({ _id: `kept-import:${other}` })
+      expect(await keptImportTick()).toBe(0)
+      expect(await keptRow(ours)).toEqual(ended)
     }, 90_000)
   })
 })

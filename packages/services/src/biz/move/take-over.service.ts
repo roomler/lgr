@@ -175,6 +175,12 @@ async function replaceOldCopy(call: Call, m: MoveView, at: Phase, downloaded?: P
     if (!downloaded) await downloadBoth(call, m, paths)
     const seal = await masterSealKey()
     if (!seal || !config.node.id) throw new Error('this server has no seal key or node id')
+    // R2c: a kept import the old tenure asked for and did not finish ends here, with why: it would go on in lgrai.app's
+    // copy once the org is home again. Its kept copy stays in its file.
+    await NodeState.updateMany(
+      { _id: { $regex: '^kept-import:' }, 'value.orgId': m.orgId, 'value.state': { $in: ['requested', 'running'] } },
+      { $set: { 'value.state': 'done', 'value.doneAt': new Date(), 'value.leaseUntil': null, 'value.error': `ended by the take-over of the copy of the move back ${at.takeOver!.moveBackId}, which replaced the books it was for; what it kept is still in its file here` } },
+    )
     const removed = await discardOrg(orgId, held.people)
     logger.info({ orgId: m.orgId, moveId: m.id, documents: removed }, 'Take-over: the old copy is removed')
     await importCopy(m, held, paths, seal, carry)
