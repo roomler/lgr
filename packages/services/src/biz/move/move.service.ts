@@ -128,7 +128,9 @@ export async function preflightMove(
   // R7: by the version the server reports, never by a field of its messages.
   const cannot = tenure.kind === 'take_over' ? takeOverVersionRefusal(node) : null
   if (cannot) checks.push({ name: 'old_copy_version', ok: false, code: 'version', detail: cannot })
-  else if (tenure.kind === 'take_over') checks.push({ name: 'take_over', ok: true, code: 'take_over', detail: "the server's old copy of the organisation is replaced by lgrai.app's" })
+  // K5: said from lgrai.app's record, which cannot know what is still there: after a take-over that failed past its
+  // licence the server holds none of the copy (R6), and the record offers the take-over again.
+  else if (tenure.kind === 'take_over') checks.push({ name: 'take_over', ok: true, code: 'take_over', detail: "lgrai.app's record says the organisation moved back from this server, which kept a read-only copy then: whatever of it is still there is replaced by lgrai.app's copy" })
   if (tenure.kind === 'refused') checks.push({ name: `old_copy_${tenure.code}`, ok: false, code: tenure.code })
   add('no_clone_alarm', !node?.cloneAlarm?.at, 'two machines answer as this server')
   add('seal_key', isSealPublicKey(node?.sealKey), 'the server has not given lgrai.app its seal key yet: its people\'s local credentials could not travel')

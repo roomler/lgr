@@ -313,6 +313,11 @@ describe('a server that held the org before (B31)', () => {
     expect(await oldCopy(s)).toMatchObject({ name: 'take_over', ok: true, code: 'take_over' })
     expect((await preflightMove(String(s.orgId), s.nodeId, s.allow, 0)).ok).toBe(true)
     for (const said of ['is replaced by', 'No file is deleted', 'enter them there again', 'records the last numbers']) expect(en('take_over')).toContain(said)
+    // K5: the line speaks from lgrai.app's record, which cannot know what is still there: after a take-over that
+    // failed past its licence the server holds none of the copy, and the record still offers the take-over.
+    for (const said of ["lgrai.app's record says", 'Whatever of that copy is still']) expect(en('take_over')).toContain(said)
+    expect(en('take_over')).not.toContain('keeps an old copy')
+    expect((await oldCopy(s)).detail).toContain("lgrai.app's record says")
 
     // A move back confirmed before lgrai.app kept what it verified.
     await OrgMove.updateOne({ _id: back._id }, { $unset: { verified: '' } })
