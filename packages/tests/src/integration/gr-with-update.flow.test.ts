@@ -5,7 +5,7 @@ import { createTestOrg, createTestUser, createTestProduct, createTestWarehouse }
 import { createMovementWithProductUpdates, updateMovementWithProductUpdates, GRValidationError } from 'services/biz/movement-with-update.service'
 import { Product, StockMovement } from 'db/models'
 import { MAX_PRICE_TIERS, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
-import { SEARCH_FIELD_SEPARATOR } from 'db/plugins/search-field'
+import { SEARCH_FIELD_START_MARK } from 'db/plugins/search-field'
 import { buildProductSearchFilter } from 'services/biz/search.utils'
 
 /** try/catch capture instead of `expect(...).rejects` — on Windows, Bun 1.3.12's
@@ -255,7 +255,7 @@ describe('GR-with-update tariff code', () => {
     await receipt(org, user, wh, id, { tariffCode: '84813099' }, '4')
     const after: any = await Product.findById(id).lean()
     expect([after.tariffCode, after.tariffCodeLower]).toEqual(['84813099', '84813099'])
-    expect(after.searchLower.endsWith(`${SEARCH_FIELD_SEPARATOR}84813099`)).toBe(true)
+    expect(after.searchLower.endsWith(`${SEARCH_FIELD_START_MARK}84813099`)).toBe(true)
     const found = await Product.find({ orgId: org._id, ...buildProductSearchFilter('84813099') }, { _id: 1 }).lean().exec()
     expect(found.map((d: any) => String(d._id))).toEqual([id])
   })

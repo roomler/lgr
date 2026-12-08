@@ -11,7 +11,7 @@ import { mongoose } from 'db/connection'
 import { Contact, Product, StockLevel, User } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { buildProductSearchFilter, legacyProductSearchFilter } from 'services/biz/search.utils'
-import { joinedValue, SEARCH_FIELD_SEPARATOR } from 'db/plugins/search-field'
+import { joinedValue, SEARCH_FIELD_SEPARATOR, SEARCH_FIELD_START_MARK } from 'db/plugins/search-field'
 import { backfillProductSearchField, PRODUCT_SEARCH_FIELD } from '../../../../scripts/backfill-product-search-field'
 import { productSearchField } from 'migrations/migrations/0018-product-search-field'
 
@@ -262,29 +262,40 @@ describe('FR-30.11: one indexed search field', () => {
     await Product.deleteMany({ _id: { $in: [coded._id, plain._id] } })
   })
 
-  it('the tariff code is the last optional part (owner, 2026-12-08): found by it, kept, and filled by the backfill where it was stored before', async () => {
+  it('the tariff code is the last part, after its own mark, found FROM ITS START (owner, 2026-12-08): kept, and filled by the backfill where it was stored before', async () => {
     const SEP = SEARCH_FIELD_SEPARATOR
+    const MARK = SEARCH_FIELD_START_MARK
     const read = async (id: unknown): Promise<any> => Product.findById(id).lean().exec()
     const art = await Product.create({ orgId: orgOid, sku: 'TARIFF-1', name: 'Тарифен артикул', category: 'Tools', type: 'goods', unit: 'бр.', code: '0012CD', tariffCode: ' 73181552 ' } as any)
     const a = await read(art._id)
     expect([a.tariffCode, a.tariffCodeLower]).toEqual(['73181552', '73181552'])
-    expect(a.searchLower).toBe(['тарифен артикул', 'tariff-1', '', '', 'tools', '0012cd', '73181552'].join(SEP))
-    expect(a.searchLower).toBe(joinedValue(a, PRODUCT_SEARCH_FIELD.parts, PRODUCT_SEARCH_FIELD.optional))
+    expect(a.searchLower).toBe(`${['тарифен артикул', 'tariff-1', '', '', 'tools', '0012cd'].join(SEP)}${MARK}73181552`)
+    expect(a.searchLower).toBe(joinedValue(a, PRODUCT_SEARCH_FIELD.parts, PRODUCT_SEARCH_FIELD.optional, PRODUCT_SEARCH_FIELD.fromStart))
     // Without a code, the tariff code follows the five parts directly.
     const plain = await Product.create({ orgId: orgOid, sku: 'TARIFF-2', name: 'Без код', category: 'Tools', type: 'goods', unit: 'бр.', tariffCode: '84813099' } as any)
-    expect((await read(plain._id)).searchLower).toBe(['без код', 'tariff-2', '', '', 'tools', '84813099'].join(SEP))
+    expect((await read(plain._id)).searchLower).toBe(`${['без код', 'tariff-2', '', '', 'tools'].join(SEP)}${MARK}84813099`)
+    // Written in groups, each group starts a word of it.
+    const grouped = await Product.create({ orgId: orgOid, sku: 'TARIFF-3', name: 'На групи', category: 'Tools', type: 'goods', unit: 'бр.', tariffCode: '8205 10 00' } as any)
 
-    // Found by it as the per-field search finds it: the whole code, its chapter, a middle; a short keyword only where a
-    // word starts.
-    for (const k of ['73181552', '7318', '181552', 'тарифен 7318', '73', '55', '8481']) {
+    // Found as the per-field search finds it: the whole code and its starts, never a middle („1000" is no longer
+    // 82051000's, nor „181552" 73181552's); a group's start where it is written in groups.
+    const finds: Record<string, string[]> = {
+      '73181552': ['TARIFF-1'], '7318': ['TARIFF-1'], '731815': ['TARIFF-1'], 'тарифен 7318': ['TARIFF-1'], '73': ['TARIFF-1'],
+      '181552': [], '1552': [], '55': [],
+      '8481': ['TARIFF-2'], '84813099': ['TARIFF-2'], '3099': [], '099': [],
+      '8205': ['TARIFF-3'], '8205 10': ['TARIFF-3'], '8205 10 00': ['TARIFF-3'], '10 00': ['TARIFF-3'], '205': [], '1000': [],
+    }
+    const mine = new Map([[String(art._id), 'TARIFF-1'], [String(plain._id), 'TARIFF-2'], [String(grouped._id), 'TARIFF-3']])
+    for (const [k, want] of Object.entries(finds)) {
       const now = await ids(buildProductSearchFilter(k))
       expect({ k, now }).toEqual({ k, now: await ids(legacyProductSearchFilter(k)) })
-      expect({ k, found: now.includes(String(art._id)) }).toEqual({ k, found: !['55', '8481'].includes(k) })
+      expect({ k, found: now.filter((id) => mine.has(id)).map((id) => mine.get(id)).sort() }).toEqual({ k, found: want })
     }
+    await Product.deleteOne({ _id: grouped._id })
 
     // An update names it: the mirror and the field follow. Emptied, the part is gone.
     await Product.updateOne({ _id: art._id }, { $set: { tariffCode: '84813099' } }).exec()
-    expect((await read(art._id)).searchLower.endsWith(`${SEP}0012cd${SEP}84813099`)).toBe(true)
+    expect((await read(art._id)).searchLower.endsWith(`${SEP}0012cd${MARK}84813099`)).toBe(true)
     await Product.updateOne({ _id: art._id }, { $set: { tariffCode: '' } }).exec()
     const emptied = await read(art._id)
     expect([emptied.tariffCodeLower, emptied.searchLower]).toEqual(['', ['тарифен артикул', 'tariff-1', '', '', 'tools', '0012cd'].join(SEP)])
@@ -306,6 +317,29 @@ describe('FR-30.11: one indexed search field', () => {
     const removed = await read(art._id)
     expect([removed.tariffCode, removed.tariffCodeLower, removed.searchLower]).toEqual([undefined, undefined, emptied.searchLower])
     await Product.deleteMany({ _id: { $in: [art._id, plain._id] } })
+  })
+
+  it('a field written before the mark (the tariff code after a separator, 2026-12-08 morning) is found as before until the backfill moves the code behind the mark', async () => {
+    const SEP = SEARCH_FIELD_SEPARATOR
+    const read = async (id: unknown): Promise<any> => Product.findById(id).lean().exec()
+    const art = await Product.create({ orgId: orgOid, sku: 'TARIFF-OLD', name: 'Стар запис', category: 'Tools', type: 'goods', unit: 'бр.', tariffCode: '82051000' } as any)
+    const now = (await read(art._id)).searchLower
+    // As the deployed code wrote it between the two changes: every tariff code of a shop.
+    const before = ['стар запис', 'tariff-old', '', '', 'tools', '82051000'].join(SEP)
+    await Product.collection.updateOne({ _id: art._id }, { $set: { searchLower: before } })
+    // Nothing is lost while it waits: the code is read anywhere, as it was, by both searches.
+    for (const k of ['8205', '82051000', '1000']) {
+      const found = await ids(buildProductSearchFilter(k))
+      expect({ k, found: found.includes(String(art._id)) }).toEqual({ k, found: true })
+    }
+    // The backfill sees it stale (the mirrors say otherwise) and writes it once; then only the start finds it.
+    expect(await backfillProductSearchField([orgOid], { execute: false })).toEqual({ mirrors: 0, stale: 1, written: 0 })
+    expect(await backfillProductSearchField([orgOid], { execute: true })).toEqual({ mirrors: 0, stale: 1, written: 1 })
+    expect(await backfillProductSearchField([orgOid], { execute: true })).toEqual({ mirrors: 0, stale: 0, written: 0 })
+    expect((await read(art._id)).searchLower).toBe(now)
+    expect(await ids(buildProductSearchFilter('8205'))).toContain(String(art._id))
+    expect(await ids(buildProductSearchFilter('1000'))).not.toContain(String(art._id))
+    await Product.deleteOne({ _id: art._id })
   })
 
   it.if(!!process.env.LGR_PERF)('answers within 50 ms at shop size, for a common word, a rare one and one without a match', async () => {

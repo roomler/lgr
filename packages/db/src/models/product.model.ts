@@ -63,7 +63,8 @@ export interface IProduct extends Document {
   name: string
   /**
    * The customs tariff number of the goods (HS / CN / TARIC), as the org writes it. Free text; empty when not kept.
-   * Searched like the code since 2026-12-08 (owner): the last optional part of `searchLower`.
+   * Searched since 2026-12-08 (owner), FROM ITS START only (same day, owner): „7318" finds 73181552, „1000" does not
+   * find 82051000. The `fromStart` part of `searchLower`, after its own mark.
    */
   tariffCode?: string
   /**
@@ -108,8 +109,8 @@ export interface IProduct extends Document {
   tariffCodeLower?: string
   /**
    * FR-30.11: the five mirrors joined (`plugins/search-field.ts`), the one field the product search reads, then the
-   * code's and the tariff code's mirrors, each only when the article has one (optional parts: an article without them
-   * keeps its value).
+   * code's mirror and, after its own mark, the tariff code's, each only when the article has one (an article without
+   * them keeps its value).
    */
   searchLower?: string
   createdAt: Date
@@ -217,7 +218,7 @@ const productSchema = new Schema<IProduct>(
     codeLower: { type: String, trim: true },
     tariffCodeLower: { type: String, trim: true },
     // FR-30.11: the five mirrors joined, the one field the product search reads (`plugins/search-field.ts`), then the
-    // code's and the tariff code's mirrors when the article has them.
+    // code's mirror and, after its mark, the tariff code's, when the article has them.
     searchLower: String,
   },
   { timestamps: true },
@@ -234,10 +235,15 @@ productSchema.plugin(loweredFieldsPlugin, {
     code: 'codeLower',
     tariffCode: 'tariffCodeLower',
   },
-  // The code (2026-12-07) and the tariff code (2026-12-08, owner) are optional parts: an article without them keeps
-  // the value it had. The tariff codes stored before the part existed have no mirror yet:
-  // `scripts/backfill-product-search-field.ts` (which declares the same parts) fills it, and the field after it.
-  joined: { field: 'searchLower', parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower'], optional: ['codeLower', 'tariffCodeLower'] },
+  // The code (2026-12-07) is an optional part, the tariff code (2026-12-08, owner) a `fromStart` one, matched only from
+  // its start: an article without them keeps the value it had. `scripts/backfill-product-search-field.ts` (which
+  // declares the same parts) fills a mirror stored without one, and the field after it.
+  joined: {
+    field: 'searchLower',
+    parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower'],
+    optional: ['codeLower'],
+    fromStart: ['tariffCodeLower'],
+  },
 })
 productSchema.index({ orgId: 1, sku: 1 }, { unique: true })
 productSchema.index({ orgId: 1, barcode: 1 })
