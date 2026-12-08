@@ -6,6 +6,8 @@ import { isIdentityRoute } from 'services/biz/identity-routes'
 import {
   accountParts,
   activationBody,
+  asksCurrentPassword,
+  credentialRefusal,
   JOIN_ENDINGS,
   JOIN_REFUSALS,
   joinReasonKey,
@@ -286,5 +288,38 @@ describe('the account page opens for a person who is in no organisation (propert
     )
     expect(calls.length).toBeGreaterThanOrEqual(3)
     for (const [method, path] of calls) expect(`${method} ${path}: ${isIdentityRoute(method, path)}`).toBe(`${method} ${path}: true`)
+  })
+
+  it('the credential card asks for the current password only when the person has one; an answer without the field asks', () => {
+    expect(asksCurrentPassword({ orgs: [], hasPassword: true })).toBe(true)
+    expect(asksCurrentPassword({ orgs: [], hasPassword: false })).toBe(false)
+    expect(asksCurrentPassword({ orgs: [] })).toBe(true)
+    expect(asksCurrentPassword(null)).toBe(true)
+  })
+
+  it('both branches of the page read it from /auth/onprem: the page passes the card nothing', () => {
+    const view = readFileSync(join(PORTAL, 'views', 'account', 'AccountView.vue'), 'utf8')
+    expect(view.match(/<OnpremCredentialsCard[^>]*>/g)?.map(tag => tag.includes('has-password'))).toEqual([false, false])
+  })
+
+  it('a password that was set for the person: the card says so and links the reset page, in an organisation and in none', () => {
+    expect(credentialRefusal('own_password_required', true)).toEqual({ textKey: 'account.onprem.ownPasswordRequired', resetLink: true })
+    expect(credentialRefusal('own_password_required', false)).toEqual({ textKey: 'account.onprem.ownPasswordReset', resetLink: true })
+    const others: Array<[string | null, string]> = [
+      ['wrong_password', 'account.pin.wrongPassword'],
+      ['same_as_global', 'account.onprem.sameAsGlobal'],
+      ['no_operator_code', 'account.onprem.noOperatorCode'],
+      ['pin_rule', 'account.pin.rule'],
+      ['password_rule', 'account.onprem.passwordRule'],
+      ['too_many_attempts', 'account.onprem.tooMany'],
+      ['constructor', 'account.onprem.failed'],
+      [null, 'account.onprem.failed'],
+    ]
+    for (const inOrg of [true, false]) {
+      for (const [code, textKey] of others) expect([code, credentialRefusal(code, inOrg)]).toEqual([code, { textKey, resetLink: false }])
+    }
+    const card = readFileSync(join(PORTAL, 'views', 'account', 'OnpremCredentialsCard.vue'), 'utf8')
+    expect(card).toContain(":to=\"{ name: 'auth.forgot-password' }\"")
+    expect(missingTexts(['account.onprem.ownPasswordRequired', 'account.onprem.ownPasswordReset', 'auth.forgotPassword', ...others.map(([, k]) => k)])).toEqual([])
   })
 })

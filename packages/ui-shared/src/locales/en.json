@@ -5381,6 +5381,7 @@
       "failed": "Could not save the PIN."
     },
     "onprem": {
+      "ownPasswordReset": "First choose a password of your own through “Forgot password?”: the one you have was set for you.",
       "title": "Servers in your shops",
       "description": "These organizations run LGR on a server in the shop. When the shop's internet is down, you sign in to it with a local password, or at a till with your operator code and a PIN. Set them here ahead of time: the server receives them sealed, and lgrai.app keeps only what checks them.",
       "serverWaiting": "{name} (not connected yet)",

@@ -10,6 +10,7 @@ import {
   removeOnpremCredential,
   setOnpremCredential,
 } from 'services/biz/identity/onprem-credentials.service'
+import { hasGlobalPassword } from 'services/biz/identity/account.service'
 import { clearLoginFailures, loginRetryAfterSeconds, recordLoginFailure } from 'services/biz/login-throttle.service'
 
 /**
@@ -35,10 +36,11 @@ export const onpremCredentialsController = new Elysia({ prefix: '/auth/onprem' }
   .onBeforeHandle(({ status }) => {
     if (nodeRole() !== 'global') return status(404, NOT_FOUND)
   })
+  /** B29: `hasPassword` tells the page whether to ask for the password that the PUT below checks. */
   .get('', async ({ user, person, status }: any) => {
     const caller = callerOf(user, person)
     if (!caller?.iid) return status(401, NOT_A_PERSON)
-    return { orgs: await onpremServersOf(caller.iid) }
+    return { orgs: await onpremServersOf(caller.iid), hasPassword: await hasGlobalPassword(caller.iid) }
   })
   /**
    * Set or change one. The person's password proves it (and wrong ones count against the sign-in
