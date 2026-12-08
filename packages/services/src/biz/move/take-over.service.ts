@@ -53,9 +53,9 @@ async function refuseTakeOver(call: Call, m: MoveView, { code, why }: Refusal, f
   const words = refusalWords(code)
   const reason = `${why.slice(0, 500 - words.length - 2)}: ${words}`
   if (frozen) {
-    // R1: of a refusal and the licence exactly one is written, each by a conditional write out of `takingOver`. A
-    // process here that refuses after another one wrote the licence (its proof sees that removal under way) puts
-    // nothing back and reports nothing: the row and the move are the licensed process's.
+    // R1: a refusal and the licence each leave `takingOver` by a conditional write, so one writer wins that phase. A
+    // refusal whose write finds the phase gone (another process here wrote `removing` first) puts nothing back and
+    // reports nothing.
     const r = await NodeState.updateOne(
       { _id: key(m.id), 'value.phase': 'takingOver', 'value.takeOver.moveBackId': m.takeOver!.moveBackId },
       { $set: { value: { phase: 'refused', at: new Date(), code, reason, takeOver: m.takeOver, pending: true } } },
@@ -146,7 +146,7 @@ export async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<vo
       // Before the licence a failure is refused like the rest: the row goes back, and the copy stays whole.
       outcome = { code: 'error', why: String(e?.message ?? e) }
     }
-    // Another process of this server holds the licence: it goes on, this one stops.
+    // Another process of this server won the phase `removing`: this one stops.
     if (outcome === 'elsewhere') return
     if (outcome !== 'licensed') return await refuseTakeOver(call, m, outcome, true)
     await replaceOldCopy(call, m, (await phaseOf(m.id))!, paths)
@@ -240,9 +240,9 @@ async function copyChanged(orgId: ObjectId, T: TakeOver): Promise<Refusal | null
 }
 
 /**
- * R1, the licence: the one write that lets anything of the old copy be removed, after both proofs. It is
- * conditional on the phase the take-over leaves before it, so of two processes here exactly one writes it, and a
- * round that finds it written does not write it again. It keeps the rest of the phase (`takeOver`, `people`).
+ * R1, the licence: the phase `removing`, written after both proofs; only a phase that carries it lets anything of
+ * the old copy be removed. It is a conditional write out of `takingOver`: one writer wins the phase `removing`, and
+ * a round that finds it written does not write it again. It keeps the rest of the phase (`takeOver`, `people`).
  */
 export async function writeTakeOverLicence(moveId: string, T: Pick<TakeOver, 'moveBackId'>): Promise<boolean> {
   const at = new Date()
