@@ -1938,6 +1938,7 @@
     "inviteInstead": "Stattdessen einladen",
     "inviteSent": "Einladung gesendet.",
     "inviteResult": {
+      "viaCloud": "Personen treten dieser Organisation per Einladung bei und nehmen sie auf lgrai.app an.",
       "waitReasons": {
         "cloud_unreachable": "Dieser Server erreicht lgrai.app gerade nicht.",
         "cloud_too_old": "lgrai.app nimmt noch keine Einladungen von einem Server an. Die Einladung wartet, bis es das tut.",
@@ -1957,6 +1958,7 @@
       "emailFailed": "Die E-Mail an {email} konnte nicht gesendet werden. Senden Sie den Link bitte selbst."
     },
     "inviteErrors": {
+      "invite_only": "Auf einem mit lgrai.app verbundenen Server treten Personen dieser Organisation per Einladung bei und nehmen sie auf lgrai.app an. Laden Sie sie stattdessen ein.",
       "cloud_unreachable": "Dieser Server erreicht lgrai.app gerade nicht, daher wurde nichts geändert. Versuchen Sie es später erneut.",
       "invite_refused": "lgrai.app hat diese Einladung abgelehnt. Sie hat niemanden erreicht, und es gibt nichts zurückzuziehen. Die Liste zeigt den Grund.",
       "already_accepted": "Die Einladung wurde bereits angenommen und kann nicht zurückgezogen werden. Sobald die Person unter den Benutzern dieser Organisation erscheint, können Sie sie dort deaktivieren.",

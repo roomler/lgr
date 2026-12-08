@@ -73,3 +73,35 @@ describe('one module decides, the pages render (property 2)', () => {
     expect(missingTexts(CODES.map(c => `settings.inviteErrors.${c}`))).toEqual([])
   })
 })
+
+const SETTINGS = join(PACKAGES, 'web', 'src', 'modules', 'portal', 'views', 'settings')
+const source = (file: string) => readFileSync(join(SETTINGS, file), 'utf8')
+
+describe('the Users page (property 3)', () => {
+  it('on a linked server both buttons open the invitation dialog; elsewhere the add button opens the user form, as before', () => {
+    expect(view.usersPageButtons(true)).toEqual({ add: 'linkedInvite', invite: 'linkedInvite' })
+    expect(view.usersPageButtons(false)).toEqual({ add: 'userForm', invite: 'inviteDialog' })
+  })
+
+  it('gives a stale page that still posts the user form the words of invite_only, and every other refusal as before', () => {
+    expect(view.userFormRefusalKey(err({ code: 'invite_only', message: 'raw' }))).toBe('settings.inviteErrors.invite_only')
+    for (const code of ['identity_exists', 'already_member', 'one_address', undefined]) {
+      expect({ code, key: view.userFormRefusalKey(err({ code, message: 'raw' })) }).toEqual({ code, key: null })
+    }
+    expect(view.userFormRefusalKey(err(undefined))).toBeNull()
+    expect(view.userFormRefusalKey(new Error('network'))).toBeNull()
+  })
+
+  it('reads viaCloud from its own list, opens what the module says, and the dialog says why first', () => {
+    const page = source('UsersView.vue')
+    expect(page).toContain('onAnswer: data => { viaCloud.value = viaCloudOf(data) }')
+    expect(page).toContain('usersPageButtons(viaCloud.value)')
+    expect(page).toContain('userFormRefusalKey(e)')
+    expect(page).toContain('<LinkedInviteDialog')
+    expect(source('LinkedInviteDialog.vue')).toContain("$t('settings.inviteResult.viaCloud')")
+  })
+
+  it('has its words in the four languages: why people are invited, and the stale form\'s refusal', () => {
+    expect(missingTexts(['settings.inviteResult.viaCloud', 'settings.inviteErrors.invite_only'])).toEqual([])
+  })
+})

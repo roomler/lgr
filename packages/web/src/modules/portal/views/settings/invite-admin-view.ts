@@ -12,3 +12,29 @@
 export function viaCloudOf(answer: unknown): boolean {
   return typeof answer === 'object' && answer !== null && (answer as { viaCloud?: unknown }).viaCloud === true
 }
+
+/** The code of a refused request (an HTTP error), when its answer carries one. */
+export function codeOf(e: unknown): string | undefined {
+  const code = (e as { response?: { data?: { code?: unknown } } } | null | undefined)?.response?.data?.code
+  return typeof code === 'string' && code ? code : undefined
+}
+
+/** What the Users page's two buttons open. */
+export interface UsersPageButtons {
+  /** The add button: the user form, or on a linked server the invitation dialog (nobody is added there). */
+  add: 'userForm' | 'linkedInvite'
+  /** The invite button: the page's own dialog, or on a linked server the same invitation dialog. */
+  invite: 'inviteDialog' | 'linkedInvite'
+}
+
+export function usersPageButtons(viaCloud: boolean): UsersPageButtons {
+  return viaCloud ? { add: 'linkedInvite', invite: 'linkedInvite' } : { add: 'userForm', invite: 'inviteDialog' }
+}
+
+/**
+ * A page loaded before its server was linked still posts the user form, and a linked server refuses it with 409
+ * `invite_only`: its words, never the server's message. Null for every other refusal, which the page shows as before.
+ */
+export function userFormRefusalKey(e: unknown): string | null {
+  return codeOf(e) === 'invite_only' ? 'settings.inviteErrors.invite_only' : null
+}

@@ -1367,6 +1367,7 @@
     "inviteInstead": "Send an invitation instead",
     "inviteSent": "Invitation sent.",
     "inviteResult": {
+      "viaCloud": "People join this organization by invitation, and they accept it on lgrai.app.",
       "waitReasons": {
         "cloud_unreachable": "This server cannot reach lgrai.app right now.",
         "cloud_too_old": "lgrai.app does not take invitations from a server yet. The invitation waits until it does.",
@@ -1386,6 +1387,7 @@
       "emailFailed": "The email to {email} could not be sent. Send them this link yourself."
     },
     "inviteErrors": {
+      "invite_only": "On a server linked to lgrai.app, people join this organization by invitation and accept it on lgrai.app. Invite them instead.",
       "cloud_unreachable": "This server cannot reach lgrai.app right now, so nothing was changed. Try again later.",
       "invite_refused": "lgrai.app refused this invitation, so it reached nobody and there is nothing to withdraw. The list shows why.",
       "already_accepted": "The invitation was already accepted, so it cannot be withdrawn. Once the person appears among the users of this organization, you can deactivate them there.",
