@@ -1,7 +1,7 @@
 import { rolesFromSets } from 'migrations/migrations/0015-roles-from-sets'
 import { tokenize } from 'services/biz/auth.service'
 import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import zlib from 'node:zlib'
@@ -1446,6 +1446,43 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(readFileSync(file).equals(bytes)).toBe(true)
       // lgrai.app's own files arrived beside it.
       expect(readFileSync(join(orgDir(m.orgId), 'docs', 'receipt.txt'), 'utf8')).toBe('касова бележка 7')
+    }, 90_000)
+
+    // K7: at a path both sides have, lgrai.app's bytes replace this server's. Other bytes there are kept first.
+    it("keeps this server's file whose bytes differ from lgrai.app's at the same path, whole, in the move's own folder", async () => {
+      const cloud = { same: 'a delivery note both sides hold', differ: "the order as lgrai.app holds it", only: 'a contract only lgrai.app holds' }
+      const m = await onTheMasterAgain(async s => {
+        mkdirSync(join(orgDir(s.orgId), 'docs'), { recursive: true })
+        writeFileSync(join(orgDir(s.orgId), 'docs', 'same.txt'), cloud.same)
+        writeFileSync(join(orgDir(s.orgId), 'docs', 'differ.txt'), cloud.differ)
+        writeFileSync(join(orgDir(s.orgId), 'docs', 'cloud-only.txt'), cloud.only)
+      })
+      const docs = join(orgDir(m.orgId), 'docs')
+      const server = { only: 'a scan only this server holds', differ: 'the order as this server changed it, never sent' }
+      mkdirSync(docs, { recursive: true })
+      writeFileSync(join(docs, 'server-only.txt'), server.only)
+      writeFileSync(join(docs, 'same.txt'), cloud.same)
+      writeFileSync(join(docs, 'differ.txt'), server.differ)
+      expect(await m.tick()).toBe(1)
+      m.lgrai.moves[0].state = 'done'
+      expect(await m.tick()).toBe(1)
+      expect((await m.phase())?.phase).toBe('active')
+      // lgrai.app's bytes at every path it has; the file only this server holds is untouched.
+      expect(readFileSync(join(docs, 'same.txt'), 'utf8')).toBe(cloud.same)
+      expect(readFileSync(join(docs, 'differ.txt'), 'utf8')).toBe(cloud.differ)
+      expect(readFileSync(join(docs, 'cloud-only.txt'), 'utf8')).toBe(cloud.only)
+      expect(readFileSync(join(docs, 'receipt.txt'), 'utf8')).toBe('касова бележка 7')
+      expect(readFileSync(join(docs, 'server-only.txt'), 'utf8')).toBe(server.only)
+      // The other bytes are whole in this move's folder, outside the org's upload tree, and nothing else is there.
+      const folder = `backups/moves/move-${m.moveId}.kept`
+      const kept = join(orgDir(m.orgId), folder, 'docs', 'differ.txt')
+      expect(existsSync(kept) && readFileSync(kept, 'utf8')).toBe(server.differ)
+      expect(readdirSync(join(orgDir(m.orgId), folder))).toEqual(['docs'])
+      expect(readdirSync(join(orgDir(m.orgId), folder, 'docs'))).toEqual(['differ.txt'])
+      // Said in the move's record and in the activation's audit entry.
+      expect(await m.phase()).toMatchObject({ phase: 'active', keptFiles: { count: 1, folder } })
+      const entry: any = await AuditLog.findOne({ orgId: m.orgId, entityType: 'org_move', entityName: `from lgrai.app, replacing the copy of the move back ${m.back}` }).lean()
+      expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: `1 file with other bytes than lgrai.app's, kept in ${folder}`, newValue: "lgrai.app's bytes" })
     }, 90_000)
   })
 })

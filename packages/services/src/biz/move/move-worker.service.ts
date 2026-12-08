@@ -44,7 +44,7 @@
  * - **Aborted**: what was replaced is put back from the kept copy first, then the org is unfrozen.
  */
 import { dirname, join } from 'node:path'
-import { mkdir, open, rm } from 'node:fs/promises'
+import { mkdir, open, readdir, rm } from 'node:fs/promises'
 import type { mongo } from 'mongoose'
 import { config, nodeRole } from 'config'
 import { mongoose } from 'db/connection'
@@ -120,6 +120,8 @@ export interface Phase {
    * A failure or an abort gives the row back so, with a numbering lock on it. Absent: this move made the row.
    */
   rowBefore?: { epoch: number; since?: Date }
+  /** K7, a take-over from `imported` on: the files here whose other bytes lgrai.app's replaced, kept in `folder` (under the org's folder). */
+  keptFiles?: { count: number; folder: string }
 }
 
 const DOWNLOAD_MS = 30 * 60_000
@@ -145,6 +147,7 @@ export const carried = (at: Phase | null): Partial<Phase> => ({
   ...(at?.takeOver && { takeOver: at.takeOver }),
   ...(at?.licence && { licence: at.licence }),
   ...(at?.rowBefore && { rowBefore: at.rowBefore }),
+  ...(at?.keptFiles && { keptFiles: at.keptFiles }),
 })
 
 type SealKey = NonNullable<Awaited<ReturnType<typeof masterSealKey>>>
@@ -246,6 +249,19 @@ export async function downloadBoth(call: Call, m: MoveView, paths: Paths): Promi
 }
 export const removeDownloads = (paths: Paths) => Promise.all([rm(paths.bundle, { force: true }), rm(paths.files, { force: true })]).catch(() => {})
 
+/**
+ * K7: a take-over's own folder for the files here whose other bytes lgrai.app's replaced, under the org's folder and
+ * beside the downloads: outside the upload tree, so neither a backup nor a move back carries it. Built from both ids.
+ */
+const keptFilesFolder = (m: MoveView) => `backups/moves/move-${m.id}.kept`
+/** How many files a folder holds at any depth; none when it is not there. Counted, so a resumed import says them all. */
+async function filesIn(dir: string): Promise<number> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  let n = 0
+  for (const e of entries) n += e.isDirectory() ? await filesIn(join(dir, e.name)) : e.isFile() ? 1 : 0
+  return n
+}
+
 /** R6: what a failure or an abort past the licence leaves, said to the administrator. */
 export const NO_COPY = 'this server holds no copy of the organization now, and its home is lgrai.app again'
 
@@ -326,15 +342,18 @@ export async function importCopy(m: MoveView, held: { people: string[] }, paths:
     },
     applyCredentials: items => applyCredentialChanges(items, seal, config.node.id!),
   })
-  const files = await restoreFilesSidecar(paths.files, m.orgId)
+  // K7: a take-over keeps a file here whose other bytes lgrai.app's replace, as the newer ones may be only here.
+  const keepIn = carry.takeOver ? keptFilesFolder(m) : undefined
+  const files = await restoreFilesSidecar(paths.files, m.orgId, keepIn ? { keepDiffering: join(config.upload.dir, m.orgId, keepIn) } : {})
   if (files.checksumFailures.length || files.refused.length) {
     throw new Error(`${files.checksumFailures.length} files arrived damaged and ${files.refused.length} were refused`)
   }
   // What changed about these people on lgrai.app while the copy travelled reaches them next.
   await forgetFeedCursors()
   const copy = { digests: imported.digests, people: imported.people, credentials: imported.credentials }
-  await setPhase(m.id, 'imported', { people: held.people, copy, ...carry })
-  logger.info({ orgId: m.orgId, moveId: m.id, documents: imported.documents, people: imported.people, credentials: imported.credentials, files: files.written }, 'Move: the copy is imported here')
+  const keptFiles = keepIn ? { count: await filesIn(join(config.upload.dir, m.orgId, keepIn)), folder: keepIn } : undefined
+  await setPhase(m.id, 'imported', { people: held.people, copy, ...carry, ...(keptFiles && { keptFiles }) })
+  logger.info({ orgId: m.orgId, moveId: m.id, documents: imported.documents, people: imported.people, credentials: imported.credentials, files: files.written, ...(keptFiles && { keptFiles: keptFiles.count, keptIn: keptFiles.folder }) }, 'Move: the copy is imported here')
 }
 
 /**
@@ -364,7 +383,9 @@ async function activate(m: MoveView, at: Phase) {
     if (m.startedBy) {
       // B31: a take-over says which copy it replaced, the one its move back left here.
       const entityName = at.takeOver ? `from lgrai.app, replacing the copy of the move back ${at.takeOver.moveBackId}` : 'from lgrai.app'
-      await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName, changes: [{ field: 'home', oldValue: 'global', newValue: thisNode() }] })
+      // K7: and where it kept the files whose other bytes lgrai.app's replaced.
+      const kept = at.keptFiles?.count ? [{ field: 'files', oldValue: `${at.keptFiles.count} ${at.keptFiles.count === 1 ? 'file' : 'files'} with other bytes than lgrai.app's, kept in ${at.keptFiles.folder}`, newValue: 'lgrai.app\'s bytes' }] : []
+      await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName, changes: [{ field: 'home', oldValue: 'global', newValue: thisNode() }, ...kept] })
     }
     logger.info({ orgId: m.orgId, epoch: m.epochTo }, 'Move: the org is home here now')
     // B31 (R2a): an earlier tenure's went-back record goes. It is recorded once, so a surviving one would keep the next unrecorded.

@@ -29,7 +29,7 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, readdir, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { StringDecoder } from 'node:string_decoder'
@@ -286,6 +286,26 @@ export interface FilesRestoreResult {
   refused: string[]
 }
 
+export interface FilesRestoreOptions {
+  /**
+   * B31 (K7), passed by a move's take-over only: before an entry is written over a file that holds OTHER bytes, that
+   * file is copied into this folder at its path under the org's upload tree. Equal bytes are not kept twice. Without
+   * it a restore overwrites, as a backup restore does.
+   */
+  keepDiffering?: string
+}
+
+/** K7: the file at `target` copied to `keepAt` when it holds other bytes than `content`; nothing when absent or equal. */
+async function keepIfDiffering(target: string, content: Buffer, keepAt: string): Promise<void> {
+  const held = await stat(target).catch((e: any) => {
+    if (e?.code === 'ENOENT') return null
+    throw e
+  })
+  if (!held || (held.size === content.length && (await readFile(target)).equals(content))) return
+  await mkdir(dirname(keepAt), { recursive: true })
+  await copyFile(target, keepAt)
+}
+
 /**
  * Put a sidecar's files back under `<UPLOAD_DIR>/<targetOrgId>/docs/`, verifying each one.
  *
@@ -305,6 +325,7 @@ export interface FilesRestoreResult {
 export async function restoreFilesSidecar(
   absolutePath: string,
   targetOrgId: string,
+  opts: FilesRestoreOptions = {},
 ): Promise<FilesRestoreResult> {
   // The format names the root (FR-20.21): `-1` holds `docs/`, `-2` the whole upload tree.
   let root = resolve(orgDocsDir(targetOrgId))
@@ -347,6 +368,7 @@ export async function restoreFilesSidecar(
       res.checksumFailures.push(entry.path)
     }
     await mkdir(dirname(target), { recursive: true })
+    if (opts.keepDiffering) await keepIfDiffering(target, content, join(opts.keepDiffering, relative(resolve(orgUploadDir(targetOrgId)), target)))
     await writeFile(target, content)
     res.written++
     res.bytes += content.length
