@@ -22,8 +22,9 @@ import { RECORDED_WAITS, joinVerdict, type JoinFacts, type JoinWait } from './me
  *
  * - **Rule 1 of the design**: a membership never reaches a server without its person. `applyMemberJoins`
  *   writes the person first and the membership second, in one transaction, and writes no membership whose
- *   person it cannot read back inside it. The person is copied with the identity feed's fields only (who
- *   the person is, never a credential); `createIdentity` refuses on a linked server.
+ *   person it cannot read back inside it. A membership already here is acknowledged only beside its person,
+ *   written from the join's message when it is absent. The person is copied with the identity feed's fields
+ *   only (who the person is, never a credential); `createIdentity` refuses on a linked server.
  * - **The membership's fields are the home's**: its id is the join's `userId` (the invitation's
  *   `proposalId`), a user name free in the org, an operator code by the atomic assignment, active, and the
  *   starting role: this server's own record of it when it holds the invite item, else the message's, given
@@ -177,7 +178,19 @@ async function take(j: MemberJoinItem, person: IdentityChange, item: any, now: D
   return { joinId: j.joinId, verdict: 'take', operatorCode, ...(role ? {} : { withoutRole: true as const }) }
 }
 
-async function present(j: MemberJoinItem, item: any, row: any, now: Date): Promise<JoinApplied> {
+async function present(j: MemberJoinItem, person: IdentityChange, item: any, row: any, now: Date): Promise<JoinApplied> {
+  // Rule 1 holds for a membership already here: it is acknowledged only beside its person. One here without its
+  // person gets the person from the join's message first, as a take writes one; a person that cannot be written
+  // or read back fails the join as a take does, with nothing recorded, and the next round decides it afresh.
+  if (!(await Identity.exists({ _id: person.iid }).exec())) {
+    let changed: Record<string, unknown> | null = null
+    await inTransaction(async session => {
+      changed = await writePerson(person, session)
+      if (!(await Identity.exists({ _id: person.iid }).session(session).exec())) throw new Error('the person cannot be read back')
+    })
+    if (changed && Object.keys(changed).length) await afterPersonChange(person, changed)
+    logger.warn({ orgId: j.orgId, userId: j.userId, joinId: j.joinId }, 'Join: the membership was here without its person; the person is written from the join\'s message')
+  }
   let withoutRole = false
   if (!row.roleId) {
     const role = await startingRole(j, item)
@@ -215,7 +228,7 @@ async function applyOne(raw: { joinId?: unknown } | null | undefined, now: Date)
       await record(j, item, { outcome: 'refused', at: now, reason: v.reason })
       return { joinId, verdict: 'refuse', reason: v.reason }
     }
-    if (v.verdict === 'present') return await present(j, item, row, now)
+    if (v.verdict === 'present') return await present(j, person, item, row, now)
     return await take(j, person, item, now)
   } catch (e: any) {
     const detail = String(e?.message ?? e).slice(0, 300)

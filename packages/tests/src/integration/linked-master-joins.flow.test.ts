@@ -668,6 +668,55 @@ describe('the round asks, takes, and acknowledges in one call', () => {
   })
 })
 
+describe('a membership is acknowledged only beside its person', () => {
+  beforeEach(() => forgetJoinRound())
+
+  /** A join taken, then its person removed and the item's record with it: the membership is here without its person. */
+  async function memberWithoutPerson() {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    expect((await applyMemberJoins([j], T1)).map(o => o.verdict)).toEqual(['take'])
+    await Identity.deleteOne({ _id: j.person.iid }).exec()
+    await Outbox.updateOne({ _id: j.userId }, { $unset: { join: 1 } }).exec()
+    return { j, code: await codeOf(j.userId) }
+  }
+  const acks = (cloud: ReturnType<typeof aCloud>) => cloud.calls.filter(c => c.url === ACK_URL).map(c => c.body)
+
+  it('a membership here without its person: one round writes the person from the join\'s message, then records the join and acknowledges it', async () => {
+    const { j, code } = await memberWithoutPerson()
+    const cloud = aCloud({ list: [listed(j)], ack: [{ status: 200, body: { acked: 1 } }] })
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('acknowledged')
+    expect(await Identity.findById(j.person.iid, { _id: 0, email: 1, firstName: 1, lastName: 1 }).lean().exec())
+      .toEqual({ email: j.person.email, firstName: j.person.firstName, lastName: j.person.lastName })
+    expect(acks(cloud)).toEqual([{ items: [{ joinId: j.joinId, outcome: 'joined', operatorCode: code }] }])
+    expect({ record: (await recordOf(j.userId))?.outcome, members: await User.countDocuments({ identityId: j.person.iid }).exec() })
+      .toEqual({ record: 'joined', members: 1 })
+  })
+
+  it('the same with the person\'s write writing nothing (forced): the join waits as a failed take, unrecorded and unacknowledged; the next round writes the person and acknowledges it', async () => {
+    const { j, code } = await memberWithoutPerson()
+    const cloud = aCloud({ list: [listed(j), listed(j)], ack: [{ status: 200, body: { acked: 1 } }] })
+    const create = spyOn(Identity, 'create').mockImplementation((async () => []) as any)
+    const warn = spyOn(logger, 'warn')
+    let first = ''
+    let failed: unknown[] = []
+    try {
+      first = await memberJoinsTick(new Date(), cloud.fetchImpl)
+      failed = (warn.mock.calls as any[][]).filter(args => args.some(a => typeof a === 'string' && a.includes('its take failed'))).map(args => args[0]?.err)
+    } finally {
+      create.mockRestore()
+      warn.mockRestore()
+    }
+    expect({ first, failed, acks: acks(cloud), person: await Identity.exists({ _id: j.person.iid }).exec(), record: await recordOf(j.userId) })
+      .toEqual({ first: 'nothing', failed: ['the person cannot be read back'], acks: [], person: null, record: undefined })
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('acknowledged')
+    expect(acks(cloud)).toEqual([{ items: [{ joinId: j.joinId, outcome: 'joined', operatorCode: code }] }])
+    expect({ person: !!(await Identity.exists({ _id: j.person.iid }).exec()), record: (await recordOf(j.userId))?.outcome })
+      .toEqual({ person: true, record: 'joined' })
+  })
+})
+
 describe('the round when the cloud does not answer', () => {
   beforeEach(() => forgetJoinRound())
 
