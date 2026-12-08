@@ -4,6 +4,7 @@ import { getRepos } from 'services/context'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { clientCreate, clientUpdate } from 'services/biz/server-owned'
 import { buildSearchFilter } from 'services/biz/search.utils'
+import { listContactId } from 'services/biz/list-contact-filter'
 
 function mapPaymentOrderBody(body: any) {
   const mapped = { ...body }
@@ -56,6 +57,9 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
       const searchFilter = buildSearchFilter(query.search as string, ['orderNumber', 'description'])
       Object.assign(filter, searchFilter)
     }
+    // Owner, 2026-12-08: one contact's orders (`list-contact-filter`: what is no id finds none).
+    const contactId = listContactId(query.contactId)
+    if (contactId) filter.contactId = contactId
 
     const result = await r.paymentOrders.findAll(filter, { page, size, sort: { [sortBy]: sortOrder } })
 

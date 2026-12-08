@@ -5,6 +5,7 @@ import { billsWithStockReceipts, isSupplierBill } from '../bill-stock-receipt.se
 import { invoicedCashSaleIds, invoicingByCashSale } from '../cash-sale-invoice.service.js'
 import { printsOnPayment } from '../cash-register/payment-receipt.service.js'
 import { REGISTER_TYPES } from '../cash-register/pos-union.js'
+import { listContactId } from '../list-contact-filter.js'
 import { BULGARIAN_TIME_ZONE, localDayWindow } from '../local-day.js'
 import { productIdsForList } from '../product-list-filter.js'
 import { NOT_PAYMENT_RECEIPT } from '../sale-counting.js'
@@ -135,7 +136,8 @@ export async function listFilter(orgId: string, query: any, user: any): Promise<
     if (list.length === 1) filter.status = list[0]
     else if (list.length > 1) filter.status = { $in: list }
   }
-  if (query.contactId) filter.contactId = query.contactId
+  const contactId = listContactId(query.contactId)
+  if (contactId) filter.contactId = contactId
   if (query.tags) {
     const tagList = Array.isArray(query.tags) ? query.tags : (query.tags as string).split(',')
     filter.tags = { $in: tagList }

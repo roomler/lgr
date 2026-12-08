@@ -130,10 +130,38 @@ export async function updateContact(id: string, body: ContactUpdateBody): Promis
   return data
 }
 
-/** Deactivates it (the route keeps the record). */
-export async function deleteContact(id: string): Promise<Done> {
-  const { data } = await httpClient.delete(orgPath(`${BASE}/${id}`))
+/**
+ * Deactivates it (the route keeps the record). With `permanent`, deletes it for good: refused (409 `contact_in_use`,
+ * with its {@link ContactUsage}) while anything names it.
+ */
+export async function deleteContact(id: string, opts: { permanent?: boolean } = {}): Promise<Done & { deleted?: boolean }> {
+  const { data } = await httpClient.delete(orgPath(`${BASE}/${id}`), opts.permanent ? { params: { permanent: 'true' } } : undefined)
   return data
+}
+
+/**
+ * What names a contact, kind by kind (`services/biz/contact-usage.service.ts`, mirrored here). `hidden` sums what the
+ * caller may not be told of; `other` is a record kind the server does not name yet (`model`).
+ */
+export type ContactUsageKind =
+  | 'sales_invoice' | 'sales_credit_note' | 'sales_debit_note' | 'proforma' | 'offer'
+  | 'cash_sale' | 'cash_storno' | 'payment_receipt' | 'payment_storno'
+  | 'bill' | 'purchase_credit_note' | 'purchase_debit_note'
+  | 'stock_movement' | 'internal_order' | 'external_order' | 'reservation'
+  | 'payment_order' | 'cash_order' | 'pos_transaction' | 'journal_entry' | 'analytic'
+  | 'product_price' | 'product_supplier' | 'supplier_alias'
+  | 'other' | 'hidden'
+
+export interface ContactUsage {
+  rows: Array<{ kind: ContactUsageKind; count: number; model?: string }>
+  total: number
+  /** Nothing names it: it may be deleted for good. */
+  deletable: boolean
+}
+
+export async function getContactUsage(id: string): Promise<ContactUsage> {
+  const { data } = await httpClient.get(orgPath(`${BASE}/${id}/usage`))
+  return data.usage
 }
 
 /**
