@@ -169,6 +169,8 @@ export const READ_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
 export const EXACT_READS: ReadonlyMap<string, AccessRule> = new Map([
   // A contact's amounts due and paid: the invoicing app's, not the pickers'.
   ['invoicing/contact/:id/summary', any('contacts.view')],
+  // Owner, 2026-12-08: the delete's question, so whoever may delete a contact.
+  ['invoicing/contact/:id/usage', any('contacts.delete')],
   // The documents that sum is made of are theirs who read the documents, as the ledger behind the Invoices button
   // is (FR-27.6). The bills among them go by the caller's own partition, in the controller.
   ['invoicing/contact/:id/unpaid', any('sales-docs.view')],

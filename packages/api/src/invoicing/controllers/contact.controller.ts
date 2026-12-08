@@ -8,6 +8,7 @@ import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { buildSearchFilter } from 'services/biz/search.utils'
 import { upsertTags } from 'services/biz/tag.service'
 import { pickerContacts } from 'services/biz/contact-picker.service'
+import { contactUsage } from 'services/biz/contact-usage.service'
 import { Invoice, StockMovement } from 'db/models'
 import { cleanContactAliases, MAX_CONTACT_ALIASES, MAX_CONTACT_ALIAS_LENGTH } from 'config/contact-aliases'
 import { QUOTE_TYPES } from 'config/constants'
@@ -239,6 +240,12 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
   }, { isSignIn: true })
   // The documents behind the Open Balance button, each with what it still owes: the summary's own reader, so the
   // rows add up to the button's figure. The longest due first.
+  // Owner, 2026-12-08: what names the contact, kind by kind; the delete asks it first (`contact-usage.service.ts`).
+  .get('/:id/usage', async ({ params: { orgId, id }, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    if (!await getRepos().contacts.findByIdInOrg(id, orgId)) return status(404, { message: 'Contact not found' })
+    return { usage: await contactUsage(orgId, id, user) }
+  }, { isSignIn: true })
   .get('/:id/unpaid', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const time = (d: unknown) => (d ? new Date(d as any).getTime() : 0)
@@ -347,16 +354,29 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
     if (!company.isValid) return status(404, { message: 'Company not found' })
     return { company }
   }, { isSignIn: true })
-  .delete('/:id', async ({ params: { orgId, id }, user, status }) => {
+  .delete('/:id', async ({ params: { orgId, id }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()
 
     const existing = await r.contacts.findOne({ id, orgId } as any)
     if (!existing) return status(404, { message: 'Contact not found' })
+    const entityName = (existing as any)?.companyName || (existing as any)?.firstName
+
+    // Owner, 2026-12-08: for good, only a contact nothing names. The count is taken again here, whatever the dialog
+    // was shown: a record may have named it since.
+    if (query.permanent === 'true') {
+      const usage = await contactUsage(orgId, id, user)
+      if (!usage.deletable) {
+        return status(409, { code: 'contact_in_use', message: `${entityName} is named by ${usage.total} record(s): deactivate it instead`, usage })
+      }
+      if (!await r.contacts.deleteInOrg(id, orgId)) return status(404, { message: 'Contact not found' })
+      createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'invoicing', entityType: 'contact', entityId: id, entityName })
+      return { message: 'Contact deleted', deleted: true }
+    }
 
     await r.contacts.updateInOrg(id, orgId, { isActive: false, deactivatedAt: new Date() } as any)
 
-    createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'invoicing', entityType: 'contact', entityId: id, entityName: (existing as any)?.companyName || (existing as any)?.firstName })
+    createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'invoicing', entityType: 'contact', entityId: id, entityName })
 
     return { message: 'Contact deactivated' }
-  }, { isSignIn: true })
+  }, { isSignIn: true, query: t.Object({ permanent: t.Optional(t.String()) }) })

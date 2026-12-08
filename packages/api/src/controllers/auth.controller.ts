@@ -101,7 +101,8 @@ export const authController = new Elysia({ prefix: '/auth' })
         const fromSetup = nodeRole() === 'master' && frontSource(headers) === 'console'
         // ⚠ S-06: the activation code is NOT in this response. It used to be, which let whoever
         // registered activate without the email — so the email proved nothing. It reaches the
-        // person only by mail; an expired link is replaced through `/activate/resend`.
+        // person only by mail; an expired link of either kind (a membership's, or a person's for
+        // one who registered through a server's invitation) is replaced through `/activate/resend`.
         // B29 (journey row 4): a server's invitation of an org that lives there makes the person only.
         const person = await registerForServerInvite(body)
         if (person) {
@@ -207,6 +208,8 @@ export const authController = new Elysia({ prefix: '/auth' })
           // against anyone's password, so it is not a failure to count.
           if (err.code === 'ambiguous_login') set.status = 409
           if (err.code === 'no_role') set.status = 403
+          // B29: the copy of a membership its server keeps, answered as the switch answers it.
+          if (err.code === 'kept_on_server') set.status = 409
           // Only a wrong password counts. `not_activated` / `disabled` are said to someone who just
           // proved the password, and charging those to the throttle would lock out a real owner.
           if (err.code === 'invalid_credentials') {
@@ -514,6 +517,8 @@ export const authController = new Elysia({ prefix: '/auth' })
    * recoverable from the email alone. The answer is the same whatever the address is (pending,
    * active, deactivated, unknown) and whatever happened to the send, so this cannot be used to
    * find out who has an account. A per-account cooldown is applied in `resendActivation`.
+   * B29: a person who registered through a server's invitation, and so waits in no membership,
+   * gets a new link of the person's kind by the same rules.
    */
   .post(
     '/activate/resend',

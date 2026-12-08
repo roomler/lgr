@@ -228,7 +228,10 @@ function decide(st: Record<string, any> | null, page: Page): 'genesis' | 'apply'
  * membership the mirror has never seen starts with. ⚠ Sanctioned means the mirror's copy already
  * names that person (the move's initial copy, or a link global made), or a join global recorded
  * names them (FR-20.42, B29): an invitation of THIS org, under THIS membership's id, accepted or
- * joined by THIS person. Nothing else: not the same person under another id or in another org.
+ * joined by THIS person, or ended here (`not_taken`, `home_changed`: `JOIN_ENDINGS`), because a page
+ * from the org's home is the server's word that the membership exists, which outranks global's
+ * conclusion that nobody took the join, as a late `joined` acknowledgement does. A `refused` join
+ * sanctions nothing. Nothing else: not the same person under another id or in another org.
  */
 async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: Record<string, any>): Promise<{ doc: Record<string, any>; fallbacks: Record<string, unknown>; alarm?: string }> {
   const current = await db.collection<any>('users').findOne({ _id: doc._id, orgId }, { session, projection: { identityId: 1 } })
@@ -237,7 +240,10 @@ async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: 
   let joiner: Record<string, any> | null = null
   if (doc.identityId != null && !(current?.identityId != null && String(current.identityId) === String(doc.identityId))) {
     const join = await db.collection<any>('invites').findOne(
-      { orgId, proposalId: doc._id, 'join.identityId': doc.identityId, 'join.state': { $in: ['accepted', 'joined'] } },
+      {
+        orgId, proposalId: doc._id, 'join.identityId': doc.identityId,
+        $or: [{ 'join.state': { $in: ['accepted', 'joined'] } }, { 'join.state': 'ended', 'join.reason': { $in: ['not_taken', 'home_changed'] } }],
+      },
       { session, projection: { _id: 1 } },
     )
     joiner = join && await db.collection<any>('identities').findOne({ _id: doc.identityId }, { session, projection: { email: 1, firstName: 1, lastName: 1 } })

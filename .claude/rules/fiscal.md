@@ -458,7 +458,10 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
 
 - ⚠ **Till documents and stornos are immutable** (D-8, `cash-register/immutability.ts`): `PUT`,
   `DELETE`, `/void` answer 409 `register_document_immutable`, and the Files rollback skips them.
-  Back-office cash sales behave as before.
+  Back-office cash sales behave as before. The one field that moves: a payment receipt's or payment
+  storno's `contactId` follows its document's party when the invoice or note moves to another contact
+  (owner, 2026-12-08, `document/movement-party.ts`). The slip prints no contact and SUPTO reads none
+  from it; each change is audit-logged.
 
 - ⚠ **`exchangeRate` is the base-currency value of ONE unit of the document's currency**
   (`totalBase = total × exchangeRate`): a BGN till session in an EUR org maps to 1/1.95583, not

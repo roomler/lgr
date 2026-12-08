@@ -365,6 +365,9 @@ billable-receipts,:id/link-receipts}`.
 - ⚠ PUT keeps the bill to what was received (D-2: billed once and whole): every stock-tracked
   quantity must equal the receipts' (422 `receipt_quantity_mismatch`), the supplier cannot change.
   Prices, text and lines that hold no stock (a fee, a service) stay free.
+  **Superseded 2026-12-08 (owner):** the supplier may change, and the receipts take it with the bill
+  (`services/biz/document/movement-party.ts`); a new supplier must be one a receipt may name (422
+  `supplier_not_found`). The invoice made from stock notes likewise (`customer_not_found`).
 - Receiving it moves `purchasePrice` to the billed price for future receipts — only where it still
   equals the receipts' cost (a newer price stays), or the „Цена 2" / 1.2 approximation when the bill
   states a price of its own, one that differs from every receipt's cost (2026-11-15: a bill that only

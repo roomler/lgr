@@ -12,7 +12,7 @@
       <v-alert v-if="parts.personOnlyNote" type="info" variant="tonal" class="mb-4" data-testid="account-person-only">
         {{ $t('account.personOnly') }}
       </v-alert>
-      <OnpremCredentialsCard v-if="parts.onprem" :has-password="true" />
+      <OnpremCredentialsCard v-if="parts.onprem" />
     </template>
 
     <!-- A session from before this account was linked to a person: nothing here applies yet. -->
@@ -142,8 +142,9 @@
       <!-- On an on-prem server only. A password change ends the PIN, so it is read again. -->
       <TillPinCard :key="pinKey" />
 
-      <!-- On lgrai.app, for an org with an on-prem server. A password change ends these too. -->
-      <OnpremCredentialsCard :key="`onprem-${pinKey}`" :has-password="!!person.hasPassword" />
+      <!-- On lgrai.app, for an org with an on-prem server. A password change ends these too. It asks for the
+           current password when /auth/onprem says there is one, as in the branch above (join-view.ts#asksCurrentPassword). -->
+      <OnpremCredentialsCard :key="`onprem-${pinKey}`" />
 
       <v-card variant="flat" border>
         <v-card-title class="text-subtitle-1 font-weight-medium">{{ $t('account.signInMethods') }}</v-card-title>

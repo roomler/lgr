@@ -1434,3 +1434,40 @@ Published 2026-12-08 09:46 UTC from draft 469504363 (its `target_commitish` was 
 - Desktop CI on the tag (run 48032922644) passed on its first attempt: the three builds, and the Windows smoke with 14 cases passed. CI on the tag (run 48032922684) passed too.
 - Offered to the fleet by lgr-deploy `85017b6` (`DESKTOP_RELEASE_VERSION` 0.1.16). It is the first offer made by lgr-deploy's *Promote a desktop release* workflow instead of a hand edit (lgr-deploy#157): a dry run first (run 48033173020), then the offer (run 48034915872). ArgoCD is Synced and Healthy, and both new pods read it.
 - Through `/api/desktop/download/0.1.16`, the page answers 200, and the MSI, the Windows installer and its `.sig` come back with the release's own sha256 digests. The updater manifest the hub builds for a Windows till names that installer, and its signature is that `.sig`.
+
+#### desktop-v0.1.17 (2026-12-08), against the hub's v20261208-7246aacfda71
+
+**What changed:** the shell's own calls follow the machine's proxy (#1019, for #1014).
+
+- **Every call the shell makes itself now asks one function for its route** (`sysproxy.rs`): enrollment, tokens, `/self`, presence, the bridge's HTTP and its socket, and the update check and download.
+  - Before, its sockets dialed direct (tungstenite has no proxy) and its HTTP clients read only the current user's Internet Options. A GPO that sets the proxy per machine, a PAC script and WPAD were never read.
+  - The order: loopback goes direct; then the Settings page's Proxy override (saved since FR-14.32, read by nothing until now); then `HTTPS_PROXY` and its kin; then, on Windows, Internet Options as the window reads them: the user's, or the machine's when a GPO sets `ProxySettingsPerUser=0`, WPAD and PAC first (at most 3 s, cached 5 min), then the fixed proxy unless its exceptions name the host.
+  - A socket through a proxy opens a `CONNECT` tunnel and runs its TLS inside it.
+- **The floor: never worse than before.** A proxy the shell cannot use (no answer, not an HTTP proxy, `407`) is passed over only while the server can be reached straight, and the pass-over ends as soon as the straight route fails too (at most 10 minutes otherwise). A proxy that answers and refuses (`403`, `502`) is obeyed. The floor exists for the update check: a till cut off by a misread PAC or GPO record could otherwise never be sent the fix.
+- Not followed, on purpose: `netsh winhttp`, SOCKS and integrated proxy auth. The override refuses `https://` and a credential, because settings.json travels in the diagnostics bundle.
+
+`packages/desktop` holds nothing else since 0.1.16. `sysproxy.rs` is new, and `trust.rs`, `main.rs`, `install.rs`, `enroll.rs`, `settings.rs` and `Cargo.toml` change. `packages/desktop-ui` changes only the Settings page: the override's hint now says what it is used for, and a refused override is explained (`proxyInvalid`), in the four languages.
+
+**What it proves that 0.1.16 could not.** 0.1.16's corporate lane failed `proxy-tls` as expected: behind the machine-wide proxy, the proxy saw none of the shell's own calls. This release's corporate lane is #1014's acceptance test.
+
+**Lanes:** one gate of four parts, all run against the signed draft's own bytes (draft 473555600, run 48037476831, from `cfd699f2`). Those bytes were staged on the build host and checked against GitHub's digests. Harness `e139803b` (lgr-deploy master) for parts 2, 3 and 4. Part 1 ran again on `0b3703ad` (lgr-deploy#181), because its first run failed `keep` on the harness's side.
+1. **#999's lane `desk-rollback-win11`: 8/8** (run `g0117r-20261208-154630`). A cloud till moved from 0.1.16 to 0.1.17 through its Install button. Then a throwaway build (0.1.999, never merged) crash-looped, and the till went back to 0.1.17 by itself, told the hub, and refused the build afterwards.
+   - Its first run failed `keep` on the harness's side, which still expected N to fetch its own installer from the hub by version. That holds only when N-1 is older than 0.1.16. From 0.1.16 on (#1012), an update keeps the version it installs as the candidate, and that version makes it its way back once it reaches its UI.
+   - 0.1.17 did exactly that, on both runs. It logged "0.1.17 reached the UI; its installer is kept as the way back from the next update", then "0.1.17's installer is kept, to go back to if 0.1.999 crash-loops", and the hub's stub served its installer no more (1 -> 1). The kept installer is byte for byte the published `LGR.Desktop_0.1.17_x64-setup.exe`.
+   - lgr-deploy#181 judges the stub's record by N-1's version, and the second run passed `keep` that way. This is the first gate whose rollback lane proves that path.
+2. **The desk cells, cell for cell as on 0.1.16:** code 12/0/7, key 11/0/8, msi/admin 13/0/6, ubuntu 3/0/16. `clock-skew` passed on the three Windows cells with the guest 180 min out.
+3. **The corporate cells (lgr-deploy#148's lane), on the golden `win11-corp-lgr-20261208`:**
+   - **msi/user: the per-machine MSI deployed by IT, run by the standard user: 14 PASS, 0 FAIL, 5 NA** (run `g0117corp-msi-20261208-130210`).
+     - `proxy-tls` PASSED, which is #1014's acceptance. Registration, presence, opening LGR and the update check all worked through the intercepting proxy with the root in the machine store. The proxy's log held every call the shell makes, read inside the TLS it intercepted: enrollment (`/api/desktop/v1/enroll`), the token, the update check (`latest-release`) and the presence socket (`/ws/desktop`). On 0.1.16 the proxy saw none of them.
+     - The rest as on 0.1.16, under the enforced policy: `install`, `signature`, `clock-skew`, `register` (its key in the OS keystore), `presence`, `local-storage`, `open-lgr`, `no-ipc`, `desktop-walk`, `print`, `unreachable` and `revoke` passed, and `update` said IT manages updates (nothing installed or asked to elevate in 60 s).
+   - **nsis/user: refused, and legibly** (run `g0117corp-nsis-20261208-131447`). The standard user's per-user installer was refused by AppLocker, and the driver reported Windows' own words and AppLocker event 8004 naming the installer (`install` FAIL as expected, the other 18 checks NA as the matrix holds).
+
+   The golden (`win11-corp-lgr-20261208`, 0.1.16's) was proven again at the console as the standard user before the cells ran: AppLocker refused the probe executable and its script (events 8004 and 8007).
+4. **The four shops** (each till on this draft, installed from its per-machine MSI by an administrator; each master on server-v0.1.14): `shop-ubuntu` 23/23, `shop-win11` 23/23, `shop-ubuntu-nomcast` 22 PASS with its `rediscover` NA, and `shop-win10` 23/23.
+
+Published 2026-12-08 15:56 UTC from draft 473555600 (its `target_commitish` was `cfd699f2`, the tested commit).
+- Its tag's run built nothing (run 48099809290): `build` and `release` were skipped, because the release was already published.
+- All 14 asset digests were the draft's before and after publishing. They equal the files the lanes ran, hashed on the build host when staged, just before publishing and just after.
+- Desktop CI on the tag (run 48099809281) passed on its first attempt: the three builds, and the Windows smoke with 14 cases passed. CI on the tag (run 48099809322) passed too.
+- Offered to the fleet by lgr-deploy `d266632` (`DESKTOP_RELEASE_VERSION` 0.1.17), by lgr-deploy's *Promote a desktop release* workflow: a dry run first (run 48100078316), then the offer (run 48102150418). ArgoCD is Synced and Healthy, and both new pods read it.
+- Through `/api/desktop/download/0.1.17`, the page answers 200, and the MSI, the Windows installer and its `.sig` come back with the release's own sha256 digests. The updater manifest the hub builds for a Windows till names that installer, and its signature is that `.sig`.

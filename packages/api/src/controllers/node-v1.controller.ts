@@ -299,7 +299,10 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
     const r = await memberJoinsFor(node)
     return r.status === 200 ? r.body : status(r.status, r.body)
   })
-  /** FR-20.42 (B29): the joins this server took, or could not take, with a reason code. ⚠ Never 404 of its own. */
+  /**
+   * FR-20.42 (B29): the joins this server took, or could not take, with a reason code. It answers the
+   * count it moved and one result per join, in the order sent (`JoinAckResult`). ⚠ Never 404 of its own.
+   */
   .post(
     '/member-joins/ack',
     async ({ node, body, status }: any) => {

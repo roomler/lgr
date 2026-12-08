@@ -4,6 +4,7 @@ import { getRepos } from 'services/context'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { clientCreate, clientUpdate } from 'services/biz/server-owned'
 import { buildSearchFilter } from 'services/biz/search.utils'
+import { listContactId } from 'services/biz/list-contact-filter'
 
 function mapPaymentOrderBody(body: any) {
   const mapped = { ...body }
@@ -56,6 +57,12 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
       const searchFilter = buildSearchFilter(query.search as string, ['orderNumber', 'description'])
       Object.assign(filter, searchFilter)
     }
+    // Owner, 2026-12-08: one contact's orders (`list-contact-filter`: what is no id finds none).
+    const contactId = listContactId(query.contactId)
+    if (contactId) filter.contactId = contactId
+    // The list's Status filter: the list has always sent it, and the route ignored it until 2026-12-08. A value the
+    // model does not know finds nothing.
+    if (typeof query.status === 'string' && query.status) filter.status = query.status
 
     const result = await r.paymentOrders.findAll(filter, { page, size, sort: { [sortBy]: sortOrder } })
 

@@ -76,7 +76,12 @@
               :rules="[required, matches]"
               class="mb-2"
             />
-            <v-alert v-if="error" type="error" variant="tonal" density="compact" class="mb-2">{{ error }}</v-alert>
+            <v-alert v-if="error" type="error" variant="tonal" density="compact" class="mb-2">
+              {{ error }}
+              <div v-if="errorResetLink" class="mt-1">
+                <router-link :to="{ name: 'auth.forgot-password' }">{{ $t('auth.forgotPassword') }}</router-link>
+              </div>
+            </v-alert>
           </v-form>
         </v-card-text>
         <v-card-actions>
@@ -95,6 +100,8 @@ import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { refusalCode } from 'ui-shared/session/useOrgSession'
+import { hasOrgSession } from 'ui-shared/session/session'
+import { asksCurrentPassword, credentialRefusal, type CredentialRefusal } from '../invite/join-view'
 
 /**
  * The person's local credentials for their orgs' on-prem servers (FR-20.40, plan step P2-4c): a
@@ -103,6 +110,10 @@ import { refusalCode } from 'ui-shared/session/useOrgSession'
  *
  * Shown on lgrai.app only, and only for a person with an org that has a server: everywhere else
  * `/auth/onprem` answers 404 or nothing, and the card does not appear.
+ *
+ * B29: whether it asks for the current password comes from that answer, in a session in an org and
+ * in none alike (`join-view.ts#asksCurrentPassword`), and so does what it says beside a refusal
+ * (`#credentialRefusal`).
  */
 
 type Kind = 'password' | 'pin'
@@ -117,10 +128,10 @@ interface OrgRow {
   pin: Cred | null
 }
 
-defineProps<{ hasPassword: boolean }>()
-
 const { t, locale } = useI18n()
 const orgs = ref<OrgRow[]>([])
+const hasPassword = ref(true)
+const errorResetLink = ref(false)
 const dialog = ref(false)
 const editing = ref<{ org: OrgRow; kind: Kind } | null>(null)
 const formRef = ref()
@@ -146,28 +157,19 @@ async function load() {
   try {
     const { data } = await httpClient.get('/auth/onprem')
     orgs.value = Array.isArray(data?.orgs) ? data.orgs : []
+    hasPassword.value = asksCurrentPassword(data)
   } catch {
     orgs.value = []
   }
 }
 
-function message(err: unknown): string {
-  switch (refusalCode(err)) {
-    case 'wrong_password': return t('account.pin.wrongPassword')
-    case 'same_as_global': return t('account.onprem.sameAsGlobal')
-    case 'own_password_required': return t('account.onprem.ownPasswordRequired')
-    case 'no_operator_code': return t('account.onprem.noOperatorCode')
-    case 'pin_rule': return t('account.pin.rule')
-    case 'password_rule': return t('account.onprem.passwordRule')
-    case 'too_many_attempts': return t('account.onprem.tooMany')
-    default: return t('account.onprem.failed')
-  }
-}
+const refusal = (err: unknown): CredentialRefusal => credentialRefusal(refusalCode(err), hasOrgSession())
 
 function open(org: OrgRow, kind: Kind) {
   editing.value = { org, kind }
   current.value = secret.value = confirm.value = ''
   error.value = cardError.value = done.value = ''
+  errorResetLink.value = false
   dialog.value = true
 }
 
@@ -177,6 +179,7 @@ async function save() {
   if (!valid) return
   busy.value = true
   error.value = ''
+  errorResetLink.value = false
   try {
     const { org, kind } = editing.value
     await httpClient.put(`/auth/onprem/${org.orgId}/${kind}`, { secret: secret.value, ...(current.value ? { currentPassword: current.value } : {}) })
@@ -185,7 +188,9 @@ async function save() {
     done.value = t('account.onprem.saved')
     await load()
   } catch (err) {
-    error.value = message(err)
+    const said = refusal(err)
+    error.value = t(said.textKey)
+    errorResetLink.value = said.resetLink
   } finally {
     busy.value = false
   }
@@ -199,7 +204,7 @@ async function remove(org: OrgRow, kind: Kind) {
     done.value = t('account.onprem.removed')
     await load()
   } catch (err) {
-    cardError.value = message(err)
+    cardError.value = t(refusal(err).textKey)
   } finally {
     removing.value = ''
   }

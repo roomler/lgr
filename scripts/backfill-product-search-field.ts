@@ -4,7 +4,7 @@
  * written before it, and for any a raw driver write left behind. Until it has run, the search still finds them: an
  * article without the field is read by its mirrors.
  *
- * An optional part added after its source already held values has no mirror on those articles (the tariff code,
+ * An optional or `fromStart` part added after its source already held values has no mirror on those articles (the tariff code,
  * searched since 2026-12-08: its codes were stored while it was display only). The field is computed from the
  * mirrors, so it does not look stale there. The run first gives each such article its part's mirror, from the source
  * (`OPTIONAL_SOURCES`), where the mirror is missing or differs, then fills the field. A dry run writes neither, so its
@@ -31,12 +31,13 @@ const orgSlug = args.includes('--org') ? args[args.indexOf('--org') + 1] : null
 export const PRODUCT_SEARCH_FIELD: SearchFieldConfig = {
   field: 'searchLower',
   parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower'],
-  // The article's code (2026-12-07) and its tariff code (2026-12-08), each appended only when the article has one: an
-  // article without them is not stale.
-  optional: ['codeLower', 'tariffCodeLower'],
+  // The article's code (2026-12-07) and its tariff code (2026-12-08, matched from its start), each appended only when
+  // the article has one: an article without them is not stale.
+  optional: ['codeLower'],
+  fromStart: ['tariffCodeLower'],
 }
 
-/** Each optional part's mirror and its source, as `product.model.ts` maps them (`loweredFieldsPlugin`). */
+/** Each optional and `fromStart` part's mirror and its source, as `product.model.ts` maps them (`loweredFieldsPlugin`). */
 export const OPTIONAL_SOURCES: Record<string, string> = { codeLower: 'code', tariffCodeLower: 'tariffCode' }
 
 /** Articles per write. */

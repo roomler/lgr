@@ -58,18 +58,8 @@
       <v-btn v-cap="'contacts.delete'" icon="mdi-delete" size="small" variant="text" color="error" :title="$t('common.delete')" :aria-label="$t('common.delete')" @click="confirmDelete(item)" />
     </template>
 
-    <!-- Delete Confirmation -->
-    <v-dialog v-model="deleteDialog" max-width="400">
-      <v-card>
-        <v-card-title>{{ $t('common.confirm') }}</v-card-title>
-        <v-card-text>{{ $t('invoicing.deleteContactConfirm') }}</v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn @click="deleteDialog = false">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="error" @click="doDelete">{{ $t('common.delete') }}</v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <!-- What names it, then delete for good or deactivate (owner, 2026-12-08) -->
+    <ContactDeleteDialog v-model="deleteDialog" :contact="selected" @done="fetchItems()" />
   </ListScaffold>
 </template>
 
@@ -77,8 +67,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
-import { deleteContact } from '../api/contacts'
-import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import ContactDeleteDialog from '../components/ContactDeleteDialog.vue'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
 import { useListQueryState } from 'ui-shared/composables/useListQueryState'
@@ -102,11 +91,10 @@ interface Contact {
 
 const { t } = useI18n()
 const appStore = useAppStore()
-const { showSuccess, showError } = useSnackbar()
 
 const { search, debouncedSearch } = useSearchDebounce()
 const deleteDialog = ref(false)
-const selectedId = ref('')
+const selected = ref<{ id: string; name: string; isActive?: boolean } | null>(null)
 const typeFilter = ref<string | null>(null)
 const tagFilter = ref<string[]>([])
 
@@ -155,19 +143,9 @@ const headers = computed(() => [
 ])
 
 function confirmDelete(item: Contact) {
-  selectedId.value = item._id
+  const name = item.companyName || [item.firstName, item.lastName].filter(Boolean).join(' ')
+  selected.value = { id: item._id, name, isActive: item.isActive }
   deleteDialog.value = true
-}
-
-async function doDelete() {
-  try {
-    await deleteContact(selectedId.value)
-    showSuccess(t('common.deletedSuccessfully'))
-    await fetchItems()
-    deleteDialog.value = false
-  } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
-  }
 }
 
 onMounted(() => {

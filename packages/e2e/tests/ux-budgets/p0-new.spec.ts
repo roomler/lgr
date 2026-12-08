@@ -15,7 +15,7 @@ import { startWalk } from '../helpers/ux-budget'
 
 const LEGS = [
   { id: 'P0-new-inventory', from: 'Продукти', start: '/inventory/products', entry: 'Изходяща фактура', url: /\/invoicing\/invoices\/new$/ },
-  { id: 'P0-new-invoicing', from: 'Документи за продажба', start: '/invoicing/invoices', entry: 'Стокова разписка', url: /\/inventory\/movements\/new$/ },
+  { id: 'P0-new-invoicing', from: 'Документи за продажба', start: '/invoicing/invoices', entry: 'Стоково движение', url: /\/inventory\/movements\/new$/ },
   { id: 'P0-new-pos', from: 'Каса', start: '/invoicing/cash-sales/new', entry: 'Поръчка от клиент', url: /\/invoicing\/internal-orders\/new$/ },
 ]
 

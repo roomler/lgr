@@ -11,7 +11,7 @@ import { mongoose } from 'db/connection'
 import { Account, Contact, InventoryCount, Invoice, Product, StockLevel, StockMovement, User } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { LIST_CEILING, LIST_ROW_EXCLUDES } from 'config/list-rows'
-import { SEARCH_FIELD_SEPARATOR } from 'db/plugins/search-field'
+import { SEARCH_FIELD_SEPARATOR, SEARCH_FIELD_START_MARK } from 'db/plugins/search-field'
 
 /**
  * FR-30 slice B (#795): what a list answers with, and how many rows at most.
@@ -77,7 +77,7 @@ beforeAll(async () => {
     _id: oid(), orgId: org._id, sku: `PRJ-${String(i).padStart(3, '0')}`, name: `Болт ${i}`, nameLower: `болт ${i}`, skuLower: `prj-${i}`,
     category: 'Болтове', categoryLower: 'болтове', type: 'goods', unit: 'бр.', sellingPrice: 2 + i, purchasePrice: 1 + i, isActive: true,
     code: String(1000 + i), codeLower: String(1000 + i), tariffCode: '73181552', tariffCodeLower: '73181552',
-    searchLower: [`болт ${i}`, `prj-${i}`, '', '', 'болтове', String(1000 + i), '73181552'].join(SEARCH_FIELD_SEPARATOR),
+    searchLower: `${[`болт ${i}`, `prj-${i}`, '', '', 'болтове', String(1000 + i)].join(SEARCH_FIELD_SEPARATOR)}${SEARCH_FIELD_START_MARK}73181552`,
     priceTiers: tiers, customPrices: [{ name: 'Old', contactId: oid(), price: 1 }], tagPrices: [{ name: 'Old', tag: 'x', price: 1 }], tags: ['din'],
     createdAt: at(i), updatedAt: at(i),
   }))

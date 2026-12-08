@@ -68,9 +68,27 @@ const DIGIT = /^[0-9]/
  */
 export function wordStartPattern(keywordLower: string): string {
   if ([...keywordLower].length > SHORT_WORD_LENGTH) return ''
-  if (DIGIT.test(keywordLower)) return '(?:^|[^0-9])'
-  if (LETTER.test(keywordLower)) return `(?:^|[^${LETTERS}])`
-  return ''
+  return anyWordStartPattern(keywordLower)
+}
+
+/**
+ * The character that ends a word before a lowercased keyword, as a regex class (`[^0-9]` before digits, any non-letter
+ * before letters), or null for a keyword that starts with neither: it may stand anywhere.
+ */
+export function wordBoundaryClass(keywordLower: string): string | null {
+  if (DIGIT.test(keywordLower)) return '[^0-9]'
+  if (LETTER.test(keywordLower)) return `[^${LETTERS}]`
+  return null
+}
+
+/**
+ * `wordStartPattern` for a keyword of ANY length: what a field read only where its words start needs before it. The
+ * product's tariff code is one (owner, 2026-12-08): „7318" finds 73181552 and „1000" does not find 82051000, and a code
+ * written in groups („7318 15 95") is found by each group's start.
+ */
+export function anyWordStartPattern(keywordLower: string): string {
+  const cls = wordBoundaryClass(keywordLower)
+  return cls ? `(?:^|${cls})` : ''
 }
 
 /** A keyword as a regex that matches it literally. */

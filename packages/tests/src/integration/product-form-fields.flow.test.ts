@@ -10,7 +10,7 @@ import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { Product, ProductCategory } from 'db/models'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS, PRODUCT_CODE_MAX, PRODUCT_TARIFF_CODE_MAX, PRODUCT_TYPES } from 'config/constants'
-import { SEARCH_FIELD_SEPARATOR } from 'db/plugins/search-field'
+import { SEARCH_FIELD_SEPARATOR, SEARCH_FIELD_START_MARK } from 'db/plugins/search-field'
 
 /**
  * What the product form sends, and what of it the routes store (owner, 2026-11-12).
@@ -73,19 +73,24 @@ describe('the tariff code of an article', () => {
     const id = made.json.product.id
     const first = await w.stored(id)
     expect([first.tariffCode, first.tariffCodeLower]).toEqual(['7318 15 95', '7318 15 95'])
-    expect(first.searchLower.endsWith(`${SEARCH_FIELD_SEPARATOR}7318 15 95`)).toBe(true)
+    expect(first.searchLower.endsWith(`${SEARCH_FIELD_START_MARK}7318 15 95`)).toBe(true)
+    // Searched from its start (owner, 2026-12-08); written in groups, from a group's start too, never from a middle.
+    const found = async (search: string) => (await w.call('GET', `?search=${encodeURIComponent(search)}`)).json.products.map((p: any) => p.sku)
+    expect(await found('7318 15 95')).toEqual(['TC-2'])
+    expect(await found('7318 15')).toEqual(['TC-2'])
+    expect(await found('318')).toEqual([])
 
     const changed = await w.call('PUT', `/${id}`, { tariffCode: ' 73181595  ' })
     expect([changed.status, changed.json.product.tariffCode]).toEqual([200, '73181595'])
     const second = await w.stored(id)
     expect([second.tariffCode, second.tariffCodeLower]).toEqual(['73181595', '73181595'])
-    expect(second.searchLower.endsWith(`${SEARCH_FIELD_SEPARATOR}73181595`)).toBe(true)
+    expect(second.searchLower.endsWith(`${SEARCH_FIELD_START_MARK}73181595`)).toBe(true)
     expect((await w.call('GET', `/${id}`)).json.product.tariffCode).toBe('73181595')
 
-    // Searched since 2026-12-08 (owner): the whole code and its start find the article; the article without one is not.
-    const found = async (search: string) => (await w.call('GET', `?search=${encodeURIComponent(search)}`)).json.products.map((p: any) => p.sku)
+    // The whole code and its start find the article, a middle does not; the article without one is not found by it.
     expect(await found('73181595')).toEqual(['TC-2'])
     expect(await found('7318')).toEqual(['TC-2'])
+    expect(await found('1595')).toEqual([])
 
     // An update that does not name it leaves it; an empty one empties it, and the search field loses it.
     expect((await w.call('PUT', `/${id}`, { name: 'Болт DIN 933 M8x30' })).status).toBe(200)
