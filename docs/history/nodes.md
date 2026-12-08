@@ -1843,3 +1843,23 @@ row's path is the master's to choose.
     completes the server's setup through the supervisor's own setup calls after the first move,
     because setup cannot finish before an org lives on the server. With `--second-move` it prints one
     line saying which version its front reports to lgrai.app in the binary's place.
+
+## Kept sales reach their server: lgrai.app's half (2026-12-08, FR-20.51, FR-20.80, B41)
+
+- `POST /api/node/v1/reconcile/kept-sales` (`move/kept-sales.service.ts`) answers the org's home the
+  issued sales of one collection that lgrai.app's copy holds and the server's ids lack, whole and in
+  canonical EJSON, with the documents they name that the copy holds: at most 100 sales and about
+  4 MiB in one answer, never a document of another org. It answers only through `mayReconcile`, and
+  409 `reconciling` until the copy's reconcile is done.
+- When the server's complete ids show sales only the copy holds, the move back ends at once with the
+  action `import_kept_sales` (`KEPT_SALES_ACTION`, `KEPT_SALES_WORDS` in `move/move-back.service.ts`)
+  and is aborted with the same words; the server's next report is answered `ok: false`. A list that
+  is `over`, or absent, keeps the six-hour wait.
+- A reconcile keeps a contact, an article, a till session and a store that an issued invoice in the
+  copy names, each with a `named_kept` alarm (`replication/named-by-sales.ts`, the delete branch of
+  `replication/apply.ts`). The first three are one indexed lookup each; a store is one read of the
+  org's issued invoices for a page that deletes a store (`storesNamedBySales`), and none for a page
+  that deletes no store. A product category, and what only a till sale names, are not kept.
+- Not yet: the server's import of these sales into its own books.
+- Tests: `move-back.flow` (36), among them the route's refusals and pages, the end at once and the
+  wait it keeps, what a reconcile keeps, and one read of the stores for a page that deletes four.

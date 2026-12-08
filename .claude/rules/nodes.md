@@ -1213,10 +1213,27 @@ the server: `move-worker.service.ts#reseedHere`.
   keeps it, with a `sale_kept` alarm and on the reconcile's `kept` list. Nothing on a home deletes
   one (a draft only), so a home without it lost it, and the copy may be its only record.
 
+- ⚠ **Nor what an issued invoice in the copy names** (B41, `replication/named-by-sales.ts`): a contact,
+  an article, a till session and a store stay, each with a `named_kept` alarm, so that the server can
+  book the kept sale. The first three are each one lookup served by an index of `invoices`
+  (`{orgId, contactId}`, `{orgId, direction, 'lines.productId'}`, the partial
+  `{orgId, 'register.sessionId'}`): dropping one makes each such delete scan the org's invoices. No
+  index serves a store, so a page reads the named stores ONCE (`storesNamedBySales`), and only when it
+  deletes a store; never a lookup per store. A category and what only a till sale names are not kept.
+
+- ⚠ **A move back ends at once on the server's COMPLETE ids only** (B41, `drained`): the action
+  `import_kept_sales` and its words only when the report carries `sales.ids`, not `over`, and they
+  name a sale only the copy holds. An absent or `over` list keeps the six-hour wait: a part of the
+  list would name sales the server holds.
+
+- ⚠ **`/reconcile/kept-sales` answers only through `mayReconcile`, and 409 `reconciling` until the
+  copy's reconcile is done** (B41, `move/kept-sales.service.ts`): before that, the copy may still hold
+  what the reconcile deletes, and the server would book it.
+
 - Not yet: the reconcile on demand, and after the journal's tombstones are pruned (nothing prunes them).
   ⚠ A kept sale also holds a move back (the copy then differs from the server, and P3-6c waits on a
-  mismatch): bringing it back onto the server is the same audited import the re-seed's kept sales
-  wait for.
+  mismatch); with the server's complete ids it ends it at once (above). Bringing it onto the server is
+  the server's import of lgrai.app's kept sales (`/reconcile/kept-sales`), not built yet.
 
 ## What a fenced server did after the cutoff (2026-10-27, FR-20.84, plan step P3-6e)
 
