@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import { randomBytes } from 'crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import { config } from 'config'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
@@ -35,6 +38,10 @@ const FOUND = {
 const saved = { role: config.node.role, id: config.node.id, tokenFile: config.outbox.tokenFile, verifyVat: config.companyLookup.verifyVatToken }
 /** What the live services were asked, as the double saw it. */
 const seen: Array<{ url: string; key: string | null; id?: string }> = []
+/** What a server sent up its line, and what the cloud answered it. */
+const asked: Array<{ url: string; auth: string | null; body: any; status?: number }> = []
+const realFetch = globalThis.fetch
+let tmp = ''
 
 /** The double at the lookup's seam: verifyvat.com confirming FOUND (or not), nothing else answers. */
 function verifyVat(found = true) {
@@ -63,13 +70,17 @@ afterAll(async () => {
   await teardownTestDB()
 })
 afterEach(async () => {
+  globalThis.fetch = realFetch
   resetLookupFetch()
   seen.length = 0
+  asked.length = 0
   ;(config.node as any).role = saved.role
   ;(config.node as any).id = saved.id
   ;(config.outbox as any).tokenFile = saved.tokenFile
   ;(config.companyLookup as any).verifyVatToken = saved.verifyVat
   await clearCollections()
+  if (tmp) rmSync(tmp, { recursive: true, force: true })
+  tmp = ''
 })
 
 const jwt = async () => ((new Elysia().use((await import('@elysiajs/jwt')).default({ name: 'jwt', secret: config.jwt.secret })) as any).decorator.jwt)
@@ -159,6 +170,118 @@ describe('P1: the cloud checks one EU VAT number for a linked server', () => {
     resetLookupFetch(verifyVat())
     const r = await relay(s, 'ATU12345678')
     expect([r.status, (await r.json()).code]).toEqual([503, 'lookup_unavailable'])
+    expect(seen).toEqual([])
+  })
+})
+
+/**
+ * A linked server in this same process. Its clerk's route runs as a master with no key of its own;
+ * what reaches lgrai.test runs as the cloud, with the cloud's key. `cloud` is what answers there: this
+ * cloud, the same app as a cloud without the route (an older one), or nothing at all.
+ */
+async function aLinkedServer(opts: { cloud?: 'current' | 'without-route' | 'down'; cloudKey?: string } = {}) {
+  const s = await aServer()
+  tmp = mkdtempSync(join(tmpdir(), 'lgr-vat-'))
+  const tokenFile = join(tmp, 'node-token.json')
+  const writeToken = (expiresAt: number) => writeFileSync(tokenFile, JSON.stringify({ server: 'https://lgrai.test', token: s.nodeToken, expiresAt }))
+  writeToken(Math.floor(Date.now() / 1000) + 600)
+  ;(config.outbox as any).tokenFile = tokenFile
+  ;(config.node as any).role = 'master'
+  ;(config.node as any).id = s.nodeId
+  ;(config.companyLookup as any).verifyVatToken = ''
+  globalThis.fetch = (async (url: any, init: any) => {
+    const u = new URL(String(url))
+    if (u.host !== 'lgrai.test') throw new Error(`no line out of this test: ${u.host}`)
+    const entry: (typeof asked)[number] = { url: String(url), auth: new Headers(init?.headers).get('authorization'), body: init?.body ? JSON.parse(String(init.body)) : undefined }
+    asked.push(entry)
+    if (opts.cloud === 'down') throw new TypeError('fetch failed')
+    // An older cloud is this one without the route: it answers the request as a route it does not have.
+    const path = opts.cloud === 'without-route' ? `${u.pathname}-absent` : u.pathname
+    ;(config.node as any).role = 'global'
+    ;(config.companyLookup as any).verifyVatToken = opts.cloudKey ?? CLOUD_KEY
+    try {
+      const res = await s.app.handle(new Request(`http://localhost${path}`, { method: init?.method ?? 'GET', headers: init?.headers, body: init?.body }))
+      entry.status = res.status
+      return res
+    } finally {
+      ;(config.node as any).role = 'master'
+      ;(config.companyLookup as any).verifyVatToken = ''
+    }
+  }) as any
+  /** The clerk's check at the server, with the clerk's session (or none: `null`). */
+  const lookup = (vatNumber: string, session: string | null = s.session) => call(s.app, 'GET', `/api/org/${s.orgId}/invoicing/contact/lookup/${encodeURIComponent(vatNumber)}`, session ?? undefined)
+  return { ...s, lookup, writeToken }
+}
+
+/** A 503 as the clerk gets it: its status, code and reason. */
+async function unavailable(r: Response) {
+  const body = await r.json()
+  return [r.status, body.code, body.reason]
+}
+
+describe('P2: a clerk at a linked server checks an EU VAT number through the cloud', () => {
+  it('gets the answer the cloud gives its own clerk; the clerk is checked at the server, a Bulgarian number never goes up', async () => {
+    const m = await aLinkedServer()
+    resetLookupFetch(verifyVat())
+    expect((await m.lookup('ATU12345678', null)).status).toBe(401)
+    expect(asked).toEqual([])
+
+    const r = await m.lookup('ATU12345678')
+    expect([r.status, await r.json()]).toEqual([200, { company: FOUND }])
+    expect(asked).toEqual([{ url: 'https://lgrai.test/api/node/v1/relay/vat-lookup', auth: `Bearer ${m.nodeToken}`, body: { orgId: m.orgId, vatNumber: 'ATU12345678' }, status: 200 }])
+    expect(seen).toEqual([{ url: VERIFY_URL, key: CLOUD_KEY, id: 'ATU12345678' }])
+
+    // A number the service does not confirm reads as it does on the cloud.
+    resetLookupFetch(verifyVat(false))
+    const missing = await m.lookup('DE999999999')
+    expect([missing.status, await missing.json()]).toEqual([404, { message: 'Company not found' }])
+
+    // A Bulgarian number is the server's own: the public registry, never the line.
+    asked.length = 0
+    seen.length = 0
+    for (const bg of ['BG123456789', '123456789']) expect((await m.lookup(bg)).status).toBe(503)
+    expect(asked).toEqual([])
+    expect(seen.map(x => x.url)).toEqual(['https://eik.bg/eik/123456789', 'https://eik.bg/eik/123456789'])
+  })
+
+  it('not_linked: a server that is not linked asks nothing; an org the cloud does not hold on it reads the same', async () => {
+    const m = await aLinkedServer()
+    resetLookupFetch(verifyVat())
+    ;(config.outbox as any).tokenFile = ''
+    expect(await unavailable(await m.lookup('ATU12345678'))).toEqual([503, 'lookup_unavailable', 'not_linked'])
+    expect(asked).toEqual([])
+
+    ;(config.outbox as any).tokenFile = join(tmp, 'node-token.json')
+    await ServerNode.updateOne({ _id: m.nodeId }, { $set: { orgIds: [OTHER_ORG] } })
+    expect(await unavailable(await m.lookup('ATU12345678'))).toEqual([503, 'lookup_unavailable', 'not_linked'])
+    expect(asked.map(a => a.status)).toEqual([403])
+    expect(seen).toEqual([])
+  })
+
+  it('cloud_unreachable: the line is down, or the token the supervisor keeps has run out', async () => {
+    const m = await aLinkedServer({ cloud: 'down' })
+    resetLookupFetch(verifyVat())
+    expect(await unavailable(await m.lookup('ATU12345678'))).toEqual([503, 'lookup_unavailable', 'cloud_unreachable'])
+    expect(asked.length).toBe(1)
+    m.writeToken(Math.floor(Date.now() / 1000) - 60)
+    expect(await unavailable(await m.lookup('ATU12345678'))).toEqual([503, 'lookup_unavailable', 'cloud_unreachable'])
+    expect(asked.length).toBe(1)
+    expect(seen).toEqual([])
+  })
+
+  it('cloud_too_old: a cloud without the route answers 404, and the server says so', async () => {
+    const m = await aLinkedServer({ cloud: 'without-route' })
+    resetLookupFetch(verifyVat())
+    expect(await unavailable(await m.lookup('ATU12345678'))).toEqual([503, 'lookup_unavailable', 'cloud_too_old'])
+    expect(asked.map(a => [a.url, a.status])).toEqual([['https://lgrai.test/api/node/v1/relay/vat-lookup', 404]])
+    expect(seen).toEqual([])
+  })
+
+  it('cloud_lookup_unavailable: the cloud cannot run its own lookup', async () => {
+    const m = await aLinkedServer({ cloudKey: '' })
+    resetLookupFetch(verifyVat())
+    expect(await unavailable(await m.lookup('ATU12345678'))).toEqual([503, 'lookup_unavailable', 'cloud_lookup_unavailable'])
+    expect(asked.map(a => a.status)).toEqual([503])
     expect(seen).toEqual([])
   })
 })

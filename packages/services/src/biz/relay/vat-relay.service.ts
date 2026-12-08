@@ -1,4 +1,9 @@
+import { config, nodeRole } from 'config'
+import { logger } from '../../logger/logger.js'
 import { lookupCompany, normalizeVatNumber, takesEuCheck, type CompanyInfo } from '../company-lookup.service.js'
+import { isLinkedMaster } from '../node/link.js'
+import { fetchWithTimeout } from '../outbound-fetch.js'
+import { readNodeToken } from './outbox-worker.js'
 
 /**
  * B37 (FR-20): global checks one EU VAT number for a master, with its own key for the live service,
@@ -43,4 +48,53 @@ export async function relayVatLookup(node: any, body: VatRelayBody): Promise<Vat
   const company = await lookupCompany(normalizeVatNumber(body.vatNumber))
   if (!company.isValid && company.unavailable) return refuse(503, 'lookup_unavailable', 'EU VAT numbers cannot be checked on lgrai.app right now.')
   return { status: 200, body: { company: relayedCompany(company) } }
+}
+
+/**
+ * The server's half: why a linked server could not have an answer for an EU number. The 503 and its
+ * code `lookup_unavailable` stay what they were for a client that knows only those, and `reason` says
+ * which case it is. `cloud_unreachable` and `cloud_too_old` are the words B29 uses for its relay.
+ */
+export type VatLookupReason = 'not_linked' | 'cloud_unreachable' | 'cloud_too_old' | 'cloud_lookup_unavailable'
+
+/** The words beside each reason, for a client that shows the API's own message. */
+export const VAT_LOOKUP_UNAVAILABLE: Readonly<Record<VatLookupReason, string>> = {
+  not_linked: 'This server is not linked to lgrai.app for this organization, so it cannot check EU VAT numbers. A Bulgarian EIK still can be.',
+  cloud_unreachable: 'lgrai.app cannot be reached now, so EU VAT numbers cannot be checked. A Bulgarian EIK still can be.',
+  cloud_too_old: 'lgrai.app does not check EU VAT numbers for servers yet. A Bulgarian EIK still can be.',
+  cloud_lookup_unavailable: 'lgrai.app cannot check EU VAT numbers right now. A Bulgarian EIK still can be.',
+}
+
+/** Whether this process checks an EU VAT number through the cloud: a master with no key of its own. */
+export function checksVatThroughCloud(): boolean {
+  return nodeRole() === 'master' && !config.companyLookup.verifyVatToken
+}
+
+/**
+ * Master: one EU number, checked by the cloud over this server's link with the supervisor's node
+ * token. A server that is not linked asks nothing. The route never answers 404 of its own, so a 404
+ * is a cloud without it: the status says so, never a field of the answer.
+ */
+export async function lookupThroughCloud(orgId: string, vatNumber: string): Promise<{ company: RelayedCompany } | { reason: VatLookupReason }> {
+  if (!isLinkedMaster()) return { reason: 'not_linked' }
+  const token = readNodeToken(config.outbox.tokenFile)
+  if (!token) return { reason: 'cloud_unreachable' }
+  let res: Response
+  try {
+    res = await fetchWithTimeout(`${token.server}/api/node/v1/relay/vat-lookup`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ orgId, vatNumber: normalizeVatNumber(vatNumber) }),
+    }, { timeoutMs: 15_000 })
+  } catch (e: any) {
+    logger.warn({ err: e?.message ?? String(e) }, 'The cloud could not be reached for a VAT lookup')
+    return { reason: 'cloud_unreachable' }
+  }
+  if (res.status === 404) return { reason: 'cloud_too_old' }
+  const body: any = await res.json().catch(() => null)
+  if (res.status === 200 && body?.company && typeof body.company === 'object') return { company: relayedCompany(body.company) }
+  if (res.status === 503 && body?.code === 'lookup_unavailable') return { reason: 'cloud_lookup_unavailable' }
+  if (res.status === 403 && body?.code === 'org_not_on_node') return { reason: 'not_linked' }
+  logger.warn({ status: res.status, code: body?.code }, 'The cloud did not check a VAT number for this server')
+  return { reason: 'cloud_unreachable' }
 }
