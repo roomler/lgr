@@ -11,6 +11,7 @@ import { mongoose } from 'db/connection'
 import { Account, Contact, InventoryCount, Invoice, Product, StockLevel, StockMovement, User } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { LIST_CEILING, LIST_ROW_EXCLUDES } from 'config/list-rows'
+import { SEARCH_FIELD_SEPARATOR } from 'db/plugins/search-field'
 
 /**
  * FR-30 slice B (#795): what a list answers with, and how many rows at most.
@@ -71,9 +72,12 @@ beforeAll(async () => {
     name: k === 0 ? 'Доставна цена' : `Цена ${k + 1}`, percent: 10 * k, finalPrice: 1 + k, manualOverride: k % 3 === 0,
     contactIds: k === 4 ? [oid()] : [], tags: k > 1 ? [`Цена ${k + 1}`] : [], minQuantity: k === 9 ? 100 : undefined,
   }))
+  // Each with every search mirror a stored article carries, the joined search field among them (FR-30.11).
   const products = Array.from({ length: 30 }, (_, i) => ({
     _id: oid(), orgId: org._id, sku: `PRJ-${String(i).padStart(3, '0')}`, name: `Болт ${i}`, nameLower: `болт ${i}`, skuLower: `prj-${i}`,
     category: 'Болтове', categoryLower: 'болтове', type: 'goods', unit: 'бр.', sellingPrice: 2 + i, purchasePrice: 1 + i, isActive: true,
+    code: String(1000 + i), codeLower: String(1000 + i), tariffCode: '73181552', tariffCodeLower: '73181552',
+    searchLower: [`болт ${i}`, `prj-${i}`, '', '', 'болтове', String(1000 + i), '73181552'].join(SEARCH_FIELD_SEPARATOR),
     priceTiers: tiers, customPrices: [{ name: 'Old', contactId: oid(), price: 1 }], tagPrices: [{ name: 'Old', tag: 'x', price: 1 }], tags: ['din'],
     createdAt: at(i), updatedAt: at(i),
   }))
@@ -136,6 +140,8 @@ afterAll(async () => {
 })
 
 const keysOf = (rows: any[]) => [...new Set(rows.flatMap((r) => Object.keys(r)))].sort()
+/** The search mirrors the articles above are stored with, the joined search field included. */
+const MIRRORS = ['nameLower', 'skuLower', 'categoryLower', 'codeLower', 'tariffCodeLower', 'searchLower']
 
 describe('FR-30.7: lists send rows', () => {
   it('an invoice row has no lines with fields=list, and 100 of them weigh at most 120 KB', async () => {
@@ -158,7 +164,12 @@ describe('FR-30.7: lists send rows', () => {
     const rows = await get('/warehouse/product?size=30&sortBy=createdAt&sortOrder=asc&isActive=true&fields=list')
     expect(rows.json.products).toHaveLength(30)
     const row = rows.json.products[0]
-    for (const f of ['customPrices', 'tagPrices', 'nameLower', 'skuLower', 'categoryLower']) expect({ f, present: f in row }).toEqual({ f, present: false })
+    for (const f of ['customPrices', 'tagPrices']) expect({ f, present: f in row }).toEqual({ f, present: false })
+    // No search mirror, the joined search field included: the stored article carries them all, its row none.
+    expect(keysOf(rows.json.products).filter((k) => k.endsWith('Lower'))).toEqual([])
+    expect(MIRRORS.filter((f) => !(f in whole.json.products[0]))).toEqual([])
+    // The codes stay: the Products list and the product dialog show them as columns.
+    expect({ code: row.code, tariffCode: row.tariffCode }).toEqual({ code: '1000', tariffCode: '73181552' })
     expect(row.priceTiers).toHaveLength(10)
     expect(keysOf(row.priceTiers)).toEqual(['finalPrice', 'manualOverride', 'name', 'percent'])
     // The grid's figures are the whole document's.
@@ -173,6 +184,15 @@ describe('FR-30.7: lists send rows', () => {
     expect(rows.status).toBe(200)
     expect(rows.json.products).toHaveLength(5)
     expect(rows.json.products.some((p: any) => 'customPrices' in p || p.priceTiers.some((t: any) => 'tags' in t))).toBe(false)
+    expect(keysOf(rows.json.products).filter((k) => k.endsWith('Lower'))).toEqual([])
+  })
+
+  it('and a search, by name or by tariff code, answers the same rows', async () => {
+    for (const q of ['болт', '73181552']) {
+      const { status, json } = await get(`/warehouse/product?size=30&isActive=true&fields=list&count=when-more&search=${encodeURIComponent(q)}`)
+      expect({ q, status, found: json.products.length }).toEqual({ q, status: 200, found: 30 })
+      expect({ q, hidden: keysOf(json.products).filter((k) => k.endsWith('Lower')) }).toEqual({ q, hidden: [] })
+    }
   })
 
   it('a contact row, in the list and in the picker, has no notes and no search mirrors, and keeps its addresses', async () => {

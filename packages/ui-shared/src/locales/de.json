@@ -4730,6 +4730,12 @@
         "no_till_open": "Keine Kassensitzung ist offen",
         "no_fiscal_command": "Kein Fiskalgerät druckt",
         "no_job_running": "Kein Import und keine andere Aufgabe läuft",
+        "take_over": "Laut den Aufzeichnungen von lgrai.app ist die Organisation von diesem Server zurück zu lgrai.app umgezogen, und er behielt damals eine schreibgeschützte Kopie ihrer Dokumente. Was von dieser Kopie noch auf dem Server ist, wird durch die Kopie von lgrai.app ersetzt. Keine Datei wird von der Festplatte des Servers gelöscht. Auf diesem Server eingegebene Integrationseinstellungen werden nicht übernommen: Geben Sie sie dort nach dem Umzug erneut ein. Eine Nummernsperre, die auf diesem Server bestand, als die Organisation ihn verließ, besteht nach dem Umzug weiter: Eine Person erfasst dort die letzten Nummern.",
+        "old_copy_no_record": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: lgrai.app hat die Organisation dorthin umgezogen und hat keinen Eintrag, dass diese Zeit endete.",
+        "old_copy_ended_in_promotion": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: Seine Zeit als Zuhause der Organisation endete, als die Kopie auf lgrai.app hochgestuft wurde, daher kann seine Kopie enthalten, was lgrai.app nie erhalten hat.",
+        "old_copy_digests_not_kept": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: Als die Organisation von ihm zu lgrai.app zurückzog, hat lgrai.app oder die damals auf dem Server laufende Version nicht festgehalten, was seine Kopie enthielt, daher lässt sich nicht beweisen, dass die Kopie unverändert ist.",
+        "old_copy_tenure_open": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: Die Organisation ist nach ihrem letzten Umzug zurück wieder dorthin umgezogen, und lgrai.app hat keinen Eintrag, dass diese Zeit endete.",
+        "old_copy_version": "Der Server muss aktualisiert werden, bevor er die Organisation wieder übernehmen kann: Seine Version kann seine alte Kopie nicht ersetzen.",
         "credentials": "Alle haben ein lokales Passwort für den Server"
       },
       "missingTitle": "Personen ohne lokales Passwort für den Server",

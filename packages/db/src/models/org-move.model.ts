@@ -65,6 +65,20 @@ export interface IOrgMove {
   waiting?: { on: string; since: Date; detail?: string }
   /** `to_global`: when the digests were equal, and what putting the files back found. */
   verifiedAt?: Date
+  /**
+   * `to_global` (B31): the digests found equal, when, and the version of the line that made them
+   * (`HOME_LINE_VERSION`). A later move to the same server proves its old copy against them. A move back
+   * confirmed before B31 has none, and its server cannot take the org again. `serverReleaseWhenLeft`: the
+   * release the server reported then. Only a release from `TAKE_OVER_MASTER_VERSION` on keeps a record of
+   * what it left, so one below it, or none (a move back verified before the cloud kept it), reads as nothing kept.
+   */
+  verified?: { digests: Record<string, { count: number; sha256: string }>; at: Date; lineVersion: number; serverReleaseWhenLeft?: string }
+  /**
+   * `to_master` (B31): a move to a server that keeps the read-only copy its last move back left there. Which
+   * move back, the epoch it flipped to, and what it verified: the server proves its old copy against these
+   * before it removes anything. Frozen into the move at its start; absent from a plain move.
+   */
+  takeOver?: { moveBackId: Types.ObjectId; epoch: number; digests: Record<string, { count: number; sha256: string }>; lineVersion: number }
   /** `to_global`: when a process took the files' placement; one that never finished is taken again. */
   placingAt?: Date
   /**
@@ -119,6 +133,8 @@ const orgMoveSchema = new Schema<IOrgMove>(
     drainedAt: Date,
     waiting: { on: String, since: Date, detail: String },
     verifiedAt: Date,
+    verified: { type: new Schema({ digests: Schema.Types.Mixed, at: Date, lineVersion: Number, serverReleaseWhenLeft: String }, { _id: false }), default: undefined },
+    takeOver: { type: new Schema({ moveBackId: Schema.Types.ObjectId, epoch: Number, digests: Schema.Types.Mixed, lineVersion: Number }, { _id: false }), default: undefined },
     placingAt: Date,
     evidence: { hardware: { type: String, enum: ['off', 'destroyed'] }, tillsDisconnected: Boolean, silenceSince: Date, attestedAt: Date },
     lossFrom: Date,

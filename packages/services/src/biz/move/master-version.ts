@@ -17,11 +17,34 @@ import { meetsMinimum } from '../desktop/version.js'
  */
 export const FR23_MASTER_VERSION = '0.1.9'
 
+/**
+ * B31: the first server release that takes over the read-only copy a confirmed move back left on it, when the
+ * org moves to the same server again. An older one ignores what such a move carries and refuses its old copy at
+ * the import, after the org froze here: it is offered no take-over at all (`takeOverVersionRefusal`).
+ *
+ * ⚠ The trap above, again: name the first release CUT with the server's half, whose own commit carries it. That
+ * half merges after 0.1.16's version commit, so 0.1.17 is expected; that release's cut confirms this, or moves it.
+ */
+export const TAKE_OVER_MASTER_VERSION = '0.1.17'
+
 const FR23_TYPES = ['payment_receipt', 'payment_storno'] as const
 
 /** What the master says it runs: its last health report, else what it enrolled with. */
 export function masterVersionOf(node: any): string | undefined {
   return node?.health?.versions?.app ?? node?.versions?.app ?? undefined
+}
+
+/**
+ * B31: why this master cannot take over its old copy of an org, or null when it can. By its reported version only.
+ * A server that LEFT on a release below the constant kept no record of its copy, and updating it brings none back:
+ * `tenureEnd` refuses that one by the release lgrai.app kept at the move back (`digests_not_kept`). What remains
+ * here is a server that left on one at the constant and now reports an unknown or a lower one: updating helps it.
+ */
+export function takeOverVersionRefusal(node: any): string | null {
+  const runs = masterVersionOf(node)
+  if (meetsMinimum(runs, TAKE_OVER_MASTER_VERSION)) return null
+  const shown = runs ? String(runs).slice(0, 40) : 'an unknown version'
+  return `the server runs ${shown}; replacing its old copy of the organisation needs ${TAKE_OVER_MASTER_VERSION} or later: update it first`
 }
 
 /**

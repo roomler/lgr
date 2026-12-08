@@ -578,14 +578,13 @@
     "lgr/no-as-any": 2
   },
   "packages/services/src/biz/move/move-back.service.ts": {
-    "lgr/catch-drops-error": 3,
-    "lgr/no-as-any": 1
+    "lgr/catch-drops-error": 3
   },
   "packages/services/src/biz/move/move-bundle.ts": {
     "lgr/no-as-any": 11
   },
   "packages/services/src/biz/move/move-worker.service.ts": {
-    "lgr/catch-drops-error": 14,
+    "lgr/catch-drops-error": 13,
     "lgr/no-as-any": 13
   },
   "packages/services/src/biz/move/move.service.ts": {

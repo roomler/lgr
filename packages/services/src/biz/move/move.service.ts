@@ -51,7 +51,9 @@ import { isSealPublicKey } from '../crypto/node-seal.js'
 import { sealedCredentialsForMove } from '../identity/onprem-credentials.service.js'
 import { presenceOfNodes } from '../node/node.service.js'
 import { collectionDigests, digestMismatch, writeMoveBundle, type Digests } from './move-bundle.js'
-import { masterVersionRefusal } from './master-version.js'
+import { masterVersionRefusal, takeOverVersionRefusal } from './master-version.js'
+// A cycle, by design: move-back reads MoveError from here, and nothing of either runs at load.
+import { tenureEnd } from './move-back.service.js'
 
 type ObjectId = mongo.ObjectId
 
@@ -72,6 +74,8 @@ export interface PreflightCheck {
   name: string
   ok: boolean
   detail?: string
+  /** B31: what a line about a server's old copy says, for a reader that is not the page (`take_over`, or why not). */
+  code?: string
 }
 
 export interface MissingCredential {
@@ -117,6 +121,17 @@ export async function preflightMove(
   // #453: a master that cannot read what the org holds would read it by older rules.
   const tooOld = await masterVersionRefusal(org, node)
   add('version', !tooOld, tooOld ?? undefined)
+  // B31: a server the org moved back from keeps a read-only copy, which its import refuses to overwrite.
+  // Said here, before the org freezes: a take-over replaces the copy, anything else cannot happen. Each
+  // outcome is a line of its own name, whose title is its words in the page's four languages.
+  const tenure = await tenureEnd(orgId, nodeId)
+  // R7: by the version the server reports, never by a field of its messages.
+  const cannot = tenure.kind === 'take_over' ? takeOverVersionRefusal(node) : null
+  if (cannot) checks.push({ name: 'old_copy_version', ok: false, code: 'version', detail: cannot })
+  // K5: said from lgrai.app's record, which cannot know what is still there: after a take-over that failed past its
+  // licence the server holds none of the copy (R6), and the record offers the take-over again.
+  else if (tenure.kind === 'take_over') checks.push({ name: 'take_over', ok: true, code: 'take_over', detail: "lgrai.app's record says the organisation moved back from this server, which kept a read-only copy then: whatever of it is still there is replaced by lgrai.app's copy" })
+  if (tenure.kind === 'refused') checks.push({ name: `old_copy_${tenure.code}`, ok: false, code: tenure.code })
   add('no_clone_alarm', !node?.cloneAlarm?.at, 'two machines answer as this server')
   add('seal_key', isSealPublicKey(node?.sealKey), 'the server has not given lgrai.app its seal key yet: its people\'s local credentials could not travel')
   const live = (await presenceOfNodes([nodeId])).get(nodeId)
@@ -146,6 +161,12 @@ export async function startMove(orgId: string, nodeId: string, by: { id: string;
   if (nodeRole() !== 'global') throw new MoveError(404, 'not_found', 'Not found')
   const pre = await preflightMove(orgId, nodeId, allowMissing, fiscalBusy)
   if (!pre.ok) throw new MoveError(409, 'preflight_failed', 'The move cannot start yet.', { checks: pre.checks, missingCredentials: pre.missingCredentials })
+  // B31: the preflight offered a take-over of the server's old copy: what the server proves it against,
+  // frozen into the move (the record cannot change under it). Read here, so the page never gets the digests.
+  const tenure = pre.checks.some(c => c.name === 'take_over' && c.ok) ? await tenureEnd(orgId, nodeId) : null
+  const takeOver = tenure?.kind === 'take_over'
+    ? { moveBackId: oid(tenure.moveBackId), epoch: tenure.epoch, digests: tenure.verified.digests, lineVersion: tenure.verified.lineVersion }
+    : undefined
   const org = oid(orgId)
   const home: any = await OrgHome.findOne({ orgId: org }).lean()
   const highWater = ((await Org.findById(org, { homeEpochHighWater: 1 }).lean()) as any)?.homeEpochHighWater
@@ -156,6 +177,7 @@ export async function startMove(orgId: string, nodeId: string, by: { id: string;
     move = await OrgMove.create({
       orgId: org, kind: 'to_master', state: 'freezing', from: 'global', to: nodeId, epochFrom: epoch, epochTo: epoch + 1,
       startedBy: oid(by.id), startedAt: now, frozenAt: now, allowMissing: allowMissing.map(oid),
+      ...(takeOver ? { takeOver } : {}),
       steps: [step('preflight', true, `${pre.checks.length} checks`), step('freeze')],
     })
   } catch (e: any) {
@@ -305,6 +327,8 @@ export async function movesForNode(nodeId: string) {
     id: String(m._id), orgId: String(m.orgId), kind: m.kind, state: m.state, epochFrom: m.epochFrom, epochTo: m.epochTo, startedBy: String(m.startedBy),
     ...(m.kind === 'promote' ? { fenceCutoff: m.fenceCutoff ?? 0, ...(typeof m.fenceJournalEpoch === 'number' ? { fenceJournalEpoch: m.fenceJournalEpoch } : {}) } : {}),
     ...(m.bundle && m.state === 'copying' ? { bundle: { sha256: m.bundle.sha256, bytes: m.bundle.bytes }, files: { sha256: m.files.sha256, bytes: m.files.bytes } } : {}),
+    // B31: a take-over of the server's old copy. An older server ignores it, and is never offered one (R7).
+    ...(m.kind === 'to_master' && m.takeOver ? { takeOver: { moveBackId: String(m.takeOver.moveBackId), epoch: m.takeOver.epoch, digests: m.takeOver.digests, lineVersion: m.takeOver.lineVersion } } : {}),
   }))
 }
 

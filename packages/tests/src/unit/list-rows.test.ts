@@ -38,6 +38,12 @@ describe('FR-30.7: a list\'s rows', () => {
     expect(left.filter((f) => ['sku', 'code', 'tariffCode'].includes(f))).toEqual([])
   })
 
+  it('a product row leaves out every search mirror, and the one field they are joined into (FR-30.11)', () => {
+    const left = Object.keys(listProjection('products', LIST_FIELDS) ?? {})
+    const mirrors = ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower', 'codeLower', 'tariffCodeLower', 'searchLower']
+    expect(mirrors.filter((f) => !left.includes(f))).toEqual([])
+  })
+
   it('every projection excludes, so a field a grid reads that nobody listed is still sent', () => {
     for (const [list, p] of Object.entries(LIST_ROW_EXCLUDES)) {
       expect({ list, values: [...new Set(Object.values(p))] }).toEqual({ list, values: Object.keys(p).length ? [0] : [] })
