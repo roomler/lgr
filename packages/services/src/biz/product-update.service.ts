@@ -213,6 +213,9 @@ export async function applyProductUpdates(
       set.category = name
       set.categoryLower = name.toLocaleLowerCase('bg')
     }
+    // The tariff code is searched (owner, 2026-12-08) through its mirror, written here for the same reason. An empty
+    // code empties the mirror too, and the search field then drops the part.
+    if (typeof set.tariffCode === 'string') set.tariffCodeLower = set.tariffCode.toLocaleLowerCase('bg')
     if (!Object.keys(set).length) continue
     ops.push({ updateOne: { filter: { _id: productId, orgId }, update: { $set: set } } })
   }

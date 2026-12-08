@@ -32,7 +32,7 @@ export const COUNT_FIELDS = 'count'
 export type ListRowsId = 'invoices' | 'products' | 'contacts' | 'stockLevels' | 'movements'
 
 /** The lowered mirrors `lowered-fields.plugin` keeps for search. No screen reads them. */
-const PRODUCT_MIRRORS = ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower', 'codeLower']
+const PRODUCT_MIRRORS = ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower', 'codeLower', 'tariffCodeLower']
 const CONTACT_MIRRORS = ['companyNameLower', 'firstNameLower', 'lastNameLower', 'emailLower', 'taxIdLower', 'vatNumberLower', 'aliasesLower', 'representativeLower']
 
 const excluding = (fields: readonly string[]): Record<string, 0> => Object.fromEntries(fields.map((f) => [f, 0 as const]))

@@ -64,7 +64,7 @@ export interface IProduct extends TenantEntity {
 | sku | string | Yes | - | Stock keeping unit, unique per org |
 | barcode | string | No | - | Product barcode |
 | name | string | Yes | - | Product name (text-indexed for search) |
-| tariffCode | string | No | - | Customs tariff number of the goods (HS / CN / TARIC), free text as the org writes it, trimmed, at most 50 characters (`PRODUCT_TARIFF_CODE_MAX`). Absent or empty when not kept. Display only: in no search mirror, never searched (owner, 2026-12-07). Also written by a bill or a goods receipt „With product update" (`productUpdates[].tariffCode`: text only, trimmed; an empty one clears it) |
+| tariffCode | string | No | - | Customs tariff number of the goods (HS / CN / TARIC), free text as the org writes it, trimmed, at most 50 characters (`PRODUCT_TARIFF_CODE_MAX`). Absent or empty when not kept. Mirrored lowercased in `tariffCodeLower` and searched like the code, the last optional part of `searchLower` (owner, 2026-12-08; display only before). Also written by a bill or a goods receipt „With product update" (`productUpdates[].tariffCode`: text only, trimmed; an empty one clears it) |
 | code | string | No | - | The article's code in the org's previous system (an internal number, an EAN, a customs number): text, so leading zeros stay, trimmed, at most 50 characters (`PRODUCT_CODE_MAX`). NOT unique. Mirrored lowercased in `codeLower` and searched like the SKU (the optional tail of `searchLower`). Absent or empty when not kept; filled in bulk by `scripts/import-product-codes.ts` |
 | description | string | No | - | Product description |
 | category | string | Yes | - | Product category |
