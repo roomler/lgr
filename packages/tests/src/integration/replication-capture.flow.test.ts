@@ -305,6 +305,31 @@ describe('a batch is cut by its age while writes keep arriving', () => {
     // The rows journaled before the stop are as they were: the tail went on after its last batch.
     expect(rows.slice(0, atStop.length).map(r => [r.seq, batchAt(r)])).toEqual(atStop.map(r => [r.seq, batchAt(r)]))
   }, 60_000)
+
+  /**
+   * The longest the last write of a burst may wait, at the median of five bursts: one read of the
+   * stream that comes back empty (`MAX_AWAIT_MS` in the capture, 250 ms) and a journal transaction,
+   * with room for a loaded machine. A read that waited the server's default second made every such
+   * write wait at least that.
+   */
+  const QUIET_WAIT_MS = 700
+
+  it('the last write of a burst is journaled soon after the stream goes quiet', async () => {
+    asCapturingMaster()
+    const orgId = await homedOrg('quiet-co')
+    await captureTick()
+    const waits: number[] = []
+    for (let i = 0; i < 5; i++) {
+      const burst = await steadyWrites(orgId, `Burst ${i}`, 3)
+      const last = burst[burst.length - 1]
+      waits.push(batchAt(await until(`burst ${i}`, () => row(orgId, 'contacts', last.id))) - last.at)
+      await Bun.sleep(200)
+    }
+    const median = [...waits].sort((a, b) => a - b)[2]
+    const seen = `the last write's waits: ${waits.join(', ')} ms; the median: ${median} ms`
+    console.info(`the capture, a quiet stream: ${seen}`)
+    expect(median, seen).toBeLessThanOrEqual(QUIET_WAIT_MS)
+  }, 60_000)
 })
 
 /**
