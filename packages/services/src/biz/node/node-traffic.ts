@@ -61,6 +61,11 @@ const ROUTE_CARRIES: Readonly<Record<string, TrafficCarries>> = {
   'POST /moves/:id/failed': 'move',
   'GET /reconcile/ids': 'mirror',
   'POST /reconcile/done': 'mirror',
+  // FR-20.42 (B29): a person joins an org by invitation. Identity, which a server linked at Control sends too.
+  'POST /relay/invites': 'control',
+  'POST /relay/invites/revoke': 'control',
+  'GET /member-joins': 'control',
+  'POST /member-joins/ack': 'control',
 }
 
 const OTHER = 'other'

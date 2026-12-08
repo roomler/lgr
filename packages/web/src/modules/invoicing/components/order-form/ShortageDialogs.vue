@@ -89,6 +89,7 @@
             :items="supplierOptions"
             item-title="companyName"
             item-value="_id"
+            :item-props="supplierItemProps"
             :label="$t('invoicing.supplier')"
             density="compact"
             variant="outlined"
@@ -145,6 +146,7 @@ import { generateExternalOrder, getInternalOrderSuggestions } from '../../api/in
 import { createReservation, preemptReservation } from '../../api/reservations'
 import { listOrders } from '../../api/orders'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
 import { reservationErrorMessage } from '../../composables/reservation-errors'
 import { asDraftOrder, defaultDraftFor, pickDraftsFor, type DraftOrder } from '../../composables/order-generate'
 import type { Warehouse } from '../../composables/order-form/useOrderFormBase'
@@ -168,6 +170,11 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const { showSuccess, showError } = useSnackbar()
+/**
+ * The new supplier order's suppliers: a deactivated contact is listed marked and is never choosable here, a suggested
+ * one included (`ui-shared/composables/inactive-contact.ts`; the server refuses it, `contact_inactive`).
+ */
+const supplierItemProps = inactiveContactItemProps(() => t('common.inactive'), () => [])
 /** The client order the dialogs are about. */
 const orderId = () => route.params.id as string
 

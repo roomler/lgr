@@ -1,4 +1,5 @@
 import { Identity, Org, Role, User, type IIdentity, type IUser } from 'db/models'
+import { isHomeHere } from 'db/home/home'
 import { roleDisplay } from 'config/access'
 import { normalizeEmail } from './email.js'
 
@@ -90,6 +91,16 @@ export interface Membership {
   org: { id: string; name: string; slug: string; environment?: 'prod' | 'dev' }
   /** FR-27 P3-5: the person's role there, for display (`roleDisplay`). */
   role?: string
+  /** B29: the membership is kept on its server (`keptOnServer`): listed, never landed in, never switched into. */
+  keptOnServer?: true
+}
+
+/**
+ * B29: a membership with no role in an org whose home is a server is the cloud's copy of a member
+ * who joined there. It grants nothing here: its server keeps the membership, the role included.
+ */
+export async function keptOnServer(member: Pick<IUser, 'roleId' | 'orgId'>): Promise<boolean> {
+  return !member.roleId && !(await isHomeHere(member.orgId))
 }
 
 /** The display of each membership's role (`roleDisplay`), by user id; empty without one (FR-27 P3-9: no legacy key). */
@@ -112,11 +123,18 @@ export async function membershipsOf(identityId: unknown): Promise<Membership[]> 
   const orgs = await Org.find({ _id: { $in: users.map(u => u.orgId) } }, { name: 1, slug: 1, 'settings.environment': 1 }).lean().exec()
   const byId = new Map(orgs.map(o => [String(o._id), o]))
   const roles = await roleDisplaysOf(users)
+  const kept = new Set<string>()
+  for (const u of users) if (await keptOnServer(u)) kept.add(String(u._id))
   return users
     .filter(u => byId.has(String(u.orgId)))
     .map(user => {
       const o = byId.get(String(user.orgId))!
-      return { user, role: roles.get(String(user._id)) ?? '', org: { id: String(o._id), name: o.name, slug: o.slug, ...(o.settings?.environment ? { environment: o.settings.environment } : {}) } }
+      return {
+        user,
+        role: roles.get(String(user._id)) ?? '',
+        org: { id: String(o._id), name: o.name, slug: o.slug, ...(o.settings?.environment ? { environment: o.settings.environment } : {}) },
+        ...(kept.has(String(user._id)) ? { keptOnServer: true as const } : {}),
+      }
     })
     .sort((a, b) => a.org.name.localeCompare(b.org.name))
 }
@@ -125,14 +143,16 @@ export async function membershipsOf(identityId: unknown): Promise<Membership[]> 
  * Rule 5: never land in an org the person did not pick. In order: the org this browser was last
  * in (`preferredOrgId`, sent by the client), the person's last org, their only membership.
  * Otherwise `null`: they choose (and an org a membership was planted in is never a default).
+ * B29: a membership kept on its server is never a landing: the rules choose among the others.
  */
 export function chooseLanding(
   identity: Pick<IIdentity, 'lastOrgId'>,
   memberships: Membership[],
   preferredOrgId?: string,
 ): Membership | null {
-  const pick = (orgId: unknown) => (orgId ? memberships.find(m => m.org.id === String(orgId)) : undefined)
-  return pick(preferredOrgId) ?? pick(identity.lastOrgId) ?? (memberships.length === 1 ? memberships[0] : null)
+  const landable = memberships.filter(m => !m.keptOnServer)
+  const pick = (orgId: unknown) => (orgId ? landable.find(m => m.org.id === String(orgId)) : undefined)
+  return pick(preferredOrgId) ?? pick(identity.lastOrgId) ?? (landable.length === 1 ? landable[0] : null)
 }
 
 // ── The identity-only token ─────────────────────────────────────────────────────────────────

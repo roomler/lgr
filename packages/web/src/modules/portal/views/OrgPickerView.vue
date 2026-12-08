@@ -8,7 +8,8 @@
       </div>
 
       <template v-else>
-        <v-list v-if="orgs.length" lines="two" class="py-0" data-testid="org-picker-list">
+        <v-list v-if="pickerShows(orgs) === 'list'" lines="two" class="py-0" data-testid="org-picker-list">
+          <!-- FR-20 B29: a membership its server keeps is shown, never entered: the person signs in at that server. -->
           <v-list-item
             v-for="o in orgs"
             :key="o.orgId"
@@ -17,6 +18,8 @@
             rounded="lg"
             class="mb-1"
             :disabled="!!busy"
+            :link="!keptOnServer(o)"
+            :data-kept="keptOnServer(o) || undefined"
             data-testid="org-picker-org"
             @click="choose(o)"
           >
@@ -27,9 +30,20 @@
               {{ o.name }}
               <EnvBadge :environment="o.environment" class="ml-2" />
             </v-list-item-title>
-            <v-list-item-subtitle>{{ o.slug }} · {{ roleLabel(o.role) }}</v-list-item-subtitle>
+            <v-list-item-subtitle v-if="keptOnServer(o)">{{ o.slug }} · {{ $t('orgPicker.keptOnServer') }}</v-list-item-subtitle>
+            <v-list-item-subtitle v-else>{{ o.slug }} · {{ roleLabel(o.role) }}</v-list-item-subtitle>
             <template #append>
-              <v-progress-circular v-if="busy === o.orgId" indeterminate size="20" width="2" />
+              <v-btn
+                v-if="keptOnServer(o)"
+                size="small"
+                variant="tonal"
+                :to="{ name: 'account' }"
+                data-testid="org-picker-local-credentials"
+                @click.stop
+              >
+                {{ $t('orgPicker.localCredentials') }}
+              </v-btn>
+              <v-progress-circular v-else-if="busy === o.orgId" indeterminate size="20" width="2" />
               <v-chip v-else-if="o.current" size="small" color="primary" variant="tonal">{{ $t('orgPicker.current') }}</v-chip>
               <v-icon v-else>mdi-chevron-right</v-icon>
             </template>
@@ -55,6 +69,10 @@
           </v-list>
         </template>
 
+        <v-alert v-if="accepted" type="info" density="compact" variant="tonal" class="mt-4" data-testid="org-picker-accepted">
+          <div class="font-weight-medium">{{ $t('invite.join.acceptedTitle') }}: {{ accepted }}</div>
+          {{ $t('invite.join.accepted') }}
+        </v-alert>
         <v-alert v-if="error" type="error" density="compact" variant="tonal" class="mt-4">
           {{ error }}
           <div v-if="errorCode === 'own_password_required' && canOpenAccount" class="mt-1">
@@ -89,6 +107,7 @@ import EnvBadge from 'ui-shell/components/EnvBadge'
 import {
   acceptInvite,
   fetchMyOrgs,
+  isPendingJoin,
   refusalCode,
   switchOrg,
   type Invitation,
@@ -97,6 +116,7 @@ import {
 import { hasOrgSession } from 'ui-shared/session/session'
 import { safeReturnPath } from 'ui-shared/nav/return-path'
 import { useAppStore } from '../store/app.store'
+import { keptOnServer, pickerShows } from './invite/join-view'
 
 /**
  * The person's orgs (multi-org sign-in, Phase 3): where a sign-in lands when there is no org to
@@ -119,6 +139,8 @@ const invitations = ref<Invitation[]>([])
 const busy = ref('')
 const error = ref('')
 const errorCode = ref('')
+/** The organisation whose server invitation was just accepted: its server adds the person later. */
+const accepted = ref('')
 const newOrgOpen = ref(false)
 /** The account page needs an org session; a person in no org yet resets the password instead. */
 const canOpenAccount = computed(() => hasOrgSession())
@@ -160,6 +182,7 @@ function enterApps(to = '/apps') {
 }
 
 async function choose(o: OrgChoice) {
+  if (keptOnServer(o)) return
   if (o.current) return enterApps(next ?? '/apps')
   busy.value = o.orgId
   error.value = ''
@@ -175,7 +198,14 @@ async function join(i: Invitation) {
   busy.value = i.code
   error.value = ''
   try {
-    await acceptInvite(i.code)
+    const answer = await acceptInvite(i.code)
+    if (isPendingJoin(answer)) {
+      // FR-20 B29: a server's invitation. Nothing to enter until its server adds the person.
+      invitations.value = invitations.value.filter(x => x.code !== i.code)
+      accepted.value = answer.org?.name || i.name
+      busy.value = ''
+      return
+    }
     enterApps()
   } catch (err) {
     fail(err)

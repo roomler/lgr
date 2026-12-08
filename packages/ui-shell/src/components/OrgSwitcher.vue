@@ -33,9 +33,9 @@
           :active="o.current"
           color="primary"
           :disabled="!!busy"
-          :link="switches"
+          :link="switches && !o.keptOnServer"
           data-testid="org-switcher-org"
-          @click="switches && choose(o)"
+          @click="switches && !o.keptOnServer && choose(o)"
         >
           <template #prepend>
             <span class="org-initials mr-3">{{ initials(o.name) }}</span>
@@ -44,9 +44,14 @@
             <span class="org-switcher__row-name">{{ o.name }}</span>
             <EnvBadge :environment="o.environment" class="ml-2" />
           </v-list-item-title>
-          <v-list-item-subtitle>{{ o.slug }} · {{ roleLabel(o.role) }}</v-list-item-subtitle>
+          <!-- FR-20 B29: a membership its server keeps is shown, never entered: the person signs in at that server. -->
+          <v-list-item-subtitle v-if="o.keptOnServer">{{ o.slug }} · {{ $t('orgPicker.keptOnServer') }}</v-list-item-subtitle>
+          <v-list-item-subtitle v-else>{{ o.slug }} · {{ roleLabel(o.role) }}</v-list-item-subtitle>
           <template #append>
-            <v-progress-circular v-if="busy === o.orgId" indeterminate size="16" width="2" />
+            <a v-if="o.keptOnServer" :href="accountHref" class="text-caption" data-testid="org-switcher-local-credentials" @click.stop>
+              {{ $t('orgPicker.localCredentials') }}
+            </a>
+            <v-progress-circular v-else-if="busy === o.orgId" indeterminate size="16" width="2" />
             <v-icon v-else-if="o.current" size="small">mdi-check</v-icon>
           </template>
         </v-list-item>
@@ -82,6 +87,10 @@
         </v-list-item>
         </template>
       </v-list>
+      <v-alert v-if="accepted" type="info" density="compact" variant="tonal" class="ma-2" data-testid="org-switcher-accepted">
+        <div class="font-weight-medium">{{ $t('invite.join.acceptedTitle') }}: {{ accepted }}</div>
+        {{ $t('invite.join.accepted') }}
+      </v-alert>
       <v-alert v-if="error" type="error" density="compact" variant="tonal" class="ma-2">
         {{ error }}
         <div v-if="errorCode === 'own_password_required'" class="mt-1">
@@ -113,6 +122,7 @@ import { useI18n } from 'vue-i18n'
 import {
   acceptInvite,
   fetchMyOrgs,
+  isPendingJoin,
   landingAfterSwitch,
   refusalCode,
   switchOrg,
@@ -146,6 +156,8 @@ const orgs = ref<OrgChoice[]>([])
 const invitations = ref<Invitation[]>([])
 const error = ref('')
 const errorCode = ref('')
+/** The organisation whose server invitation was just accepted (FR-20 B29): nothing to enter yet. */
+const accepted = ref('')
 /** The org id or invitation code being entered: one at a time. */
 const busy = ref('')
 const newOrgOpen = ref(false)
@@ -164,6 +176,7 @@ watch(open, async isOpen => {
   if (!isOpen) return
   error.value = ''
   errorCode.value = ''
+  accepted.value = ''
   loading.value = true
   try {
     const mine = await fetchMyOrgs()
@@ -243,7 +256,14 @@ function join(i: Invitation) {
   guarded(async () => {
     busy.value = i.code
     try {
-      await acceptInvite(i.code)
+      const answer = await acceptInvite(i.code)
+      if (isPendingJoin(answer)) {
+        // FR-20 B29: a server's invitation. The tab stays where it is; its server adds the person later.
+        invitations.value = invitations.value.filter(x => x.code !== i.code)
+        accepted.value = answer.org?.name || i.name
+        busy.value = ''
+        return
+      }
       await go()
     } catch (err) {
       fail(err)

@@ -29,6 +29,7 @@ const PRODUCT_FIELDS = {
   description: 'descriptionLower',
   category: 'categoryLower',
   code: 'codeLower',
+  tariffCode: 'tariffCodeLower',
 } as const
 
 const CONTACT_FIELDS = {

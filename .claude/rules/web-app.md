@@ -113,11 +113,15 @@ with an index `{ orgId, searchLower, isActive, _id }` (`findAll`'s `hint`). A ra
 search still reads such an article by its mirrors, slower, until migration 0018 or
 `scripts/backfill-product-search-field.ts` fills it. `PRODUCT_SEARCH_FIELD=off` is the switch back to the five fields.
 
-⚠ **The article's `code` is an OPTIONAL part of `searchLower`** (`joined.optional: ['codeLower']`, 2026-12-07):
-appended after its own separator only when the article has one, so an article without a code keeps its value and none
-went stale. A `bulkWrite` sets `codeLower` itself (the mirrors' plugin runs no hook there); the model's `bulkWrite`
-then refreshes `searchLower`. Migration 0018's frozen config names no optional part: run again over articles with codes, it cuts the code off their
-field (found by everything else; their next write or the backfill, whose config declares the part, puts it back).
+⚠ **The article's `code` and `tariffCode` are OPTIONAL parts of `searchLower`** (`joined.optional: ['codeLower',
+'tariffCodeLower']`, 2026-12-07 and 2026-12-08): each appended after its own separator only when the article has one,
+so an article without them keeps its value. A `bulkWrite` sets the mirror itself (the mirrors' plugin runs no hook
+there: `applyProductUpdates` writes `tariffCodeLower` beside the code); the model's `bulkWrite` then refreshes
+`searchLower`. ⚠ A part added after its source already held values starts with no mirror, and the field, computed from
+the mirrors, does not look stale: `scripts/backfill-product-search-field.ts` fills the parts' mirrors from their sources
+(`OPTIONAL_SOURCES`) before the field. The tariff codes stored while it was display only needed exactly that.
+Migration 0018's frozen config names no optional part: run again, it cuts both off the field (found by everything else;
+their next write or the backfill, whose config declares the parts, puts them back).
 
 ## Generic grid column picker + price-select + Словом + perf (2026-07-26)
 

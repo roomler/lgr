@@ -2,6 +2,8 @@ import { Elysia, t } from 'elysia'
 import { AuthService } from '../auth/auth.service.js'
 import {
   register,
+  registerForServerInvite,
+  activatePerson,
   login,
   sessionFor,
   tokenize,
@@ -10,7 +12,7 @@ import {
   INVALID_CREDENTIALS,
   type SessionUser,
 } from 'services/biz/auth.service'
-import { identityClaims, membershipsOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
+import { identityClaims, keptOnServer, membershipsOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
 import { accessAnswerFor, accessAnswerOf } from 'services/biz/access/live'
 import {
   BEARER_REQUIRED,
@@ -100,6 +102,16 @@ export const authController = new Elysia({ prefix: '/auth' })
         // ⚠ S-06: the activation code is NOT in this response. It used to be, which let whoever
         // registered activate without the email — so the email proved nothing. It reaches the
         // person only by mail; an expired link is replaced through `/activate/resend`.
+        // B29 (journey row 4): a server's invitation of an org that lives there makes the person only.
+        const person = await registerForServerInvite(body)
+        if (person) {
+          return {
+            message: 'Registration successful. Please check your email to activate your account.',
+            active: false,
+            joinsOn: 'server' as const,
+            org: { id: String(person.org._id), name: person.org.name, slug: person.org.slug },
+          }
+        }
         const { org, user, active } = await register(body, { activeFromSetup: fromSetup })
 
         return {
@@ -261,6 +273,10 @@ export const authController = new Elysia({ prefix: '/auth' })
       const identity = member ? await Identity.findById(caller.iid, { tokenVersion: 1 }).exec() : null
       if (!member || !identity) {
         return status(403, { message: 'You are not a member of that organization.', code: 'not_a_member' })
+      }
+      // B29: the cloud's copy of a membership that the org's server keeps grants nothing here.
+      if (await keptOnServer(member)) {
+        return status(409, { message: 'This organization keeps your membership on its own server. Sign in there.', code: 'kept_on_server' })
       }
       return enterOrg({ jwt, cookie }, member, identity, caller.exp, 'switch')
     },
@@ -428,8 +444,15 @@ export const authController = new Elysia({ prefix: '/auth' })
   )
   .post(
     '/activate',
-    async ({ body: { userId, token }, set }) => {
+    async ({ body, set }) => {
       try {
+        // B29: the link of a person who registered through a server's invitation and has no membership yet.
+        if (!('userId' in body)) {
+          if (await activatePerson(body.identityId, body.token)) return { message: 'Account activated successfully. You can now sign in.' }
+          set.status = 400
+          return { message: 'Invalid or expired activation token' }
+        }
+        const { userId, token } = body
         const code = await codeDao.findActivationCode(userId, token)
         if (!code) {
           set.status = 400
@@ -471,10 +494,17 @@ export const authController = new Elysia({ prefix: '/auth' })
       }
     },
     {
-      body: t.Object({
-        userId: t.String(),
-        token: t.String({ minLength: 7, maxLength: 7 }),
-      }),
+      body: t.Union([
+        t.Object({
+          userId: t.String(),
+          token: t.String({ minLength: 7, maxLength: 7 }),
+        }),
+        // B29: a person's link (`personActivationUrl`) names the person, not a membership.
+        t.Object({
+          identityId: t.String(),
+          token: t.String({ minLength: 43, maxLength: 43 }),
+        }),
+      ]),
     },
   )
   /**

@@ -16,6 +16,7 @@
           :items="clients.contacts.value"
           :item-title="contactTitle"
           item-value="_id"
+          :item-props="clientItemProps"
           :label="$t('invoicing.customer')"
           :loading="clients.loading.value"
           no-filter
@@ -134,6 +135,7 @@ import { useI18n } from 'vue-i18n'
 import { createReservation, getReservationSources, repeatReservation } from '../api/reservations'
 import { getProduct, listProducts, type Product } from '../api/products'
 import { useContactSearch, contactTitle } from 'ui-shared/composables/useContactSearch'
+import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
 import { useAppStore } from '../store/app.store'
 import {
   defaultSourceKey, demandKey, keyOfReservation, sourceBody, sourceOptions,
@@ -192,6 +194,8 @@ const repeatNumber = computed(() => props.repeat?.reservationNumber || props.rep
 const product = computed(() => products.value.find((p) => p._id === productId.value) || null)
 
 const clients = useContactSearch({ orgUrl, type: () => 'customer', selected: () => [contactId.value] })
+/** A new reservation's client: a deactivated contact is listed marked and is never choosable (`inactive-contact.ts`). */
+const clientItemProps = inactiveContactItemProps(() => t('common.inactive'), () => [])
 
 const options = computed(() => sourceOptions(sources.value))
 const stockOptions = computed(() => options.value.flatMap((o) => (o.kind === 'stock' ? [o] : [])))

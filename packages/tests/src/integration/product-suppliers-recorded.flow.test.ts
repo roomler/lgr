@@ -493,6 +493,27 @@ describe('the default supplier of an article (FR-28.11): the recorded preference
     expect((await defaultOf(w, w.bolt))?.basis).toBe('recorded')
   })
 
+  it('reads on past a deactivated supplier of a purchase or an order: a new order is never prefilled with one (2026-12-08)', async () => {
+    const w = await world()
+    const { Contact } = await import('db/models')
+    await orderOf(w, w.gamma, w.bolt)
+    await w.bill(w.alfa, [[w.bolt, 1, 1]], { issueDate: day('2026-05-01') })
+    await w.bill(w.beta, [[w.bolt, 1, 1]], { issueDate: day('2026-05-20') })
+    expect(await defaultOf(w, w.bolt)).toEqual({ supplierId: String(w.beta._id), basis: 'purchase' })
+    // The last purchase's supplier deleted (a soft delete deactivates): the purchase before it.
+    await Contact.updateOne({ _id: w.beta._id }, { $set: { isActive: false } })
+    expect(await defaultOf(w, w.bolt)).toEqual({ supplierId: String(w.alfa._id), basis: 'purchase' })
+    // Every purchase's supplier deleted: the newest supplier order.
+    await Contact.updateOne({ _id: w.alfa._id }, { $set: { isActive: false } })
+    expect(await defaultOf(w, w.bolt)).toMatchObject({ supplierId: String(w.gamma._id), basis: 'order' })
+    // And that order's supplier too: none.
+    await Contact.updateOne({ _id: w.gamma._id }, { $set: { isActive: false } })
+    expect(await defaultOf(w, w.bolt)).toBeUndefined()
+    // Reactivated, it is offered again.
+    await Contact.updateOne({ _id: w.beta._id }, { $set: { isActive: true } })
+    expect(await defaultOf(w, w.bolt)).toEqual({ supplierId: String(w.beta._id), basis: 'purchase' })
+  })
+
   it('is the customer-order form\'s supplier hint: the recorded preference, named as such', async () => {
     const w = await world()
     await w.bill(w.beta, [[w.bolt, 10, 0.12]])

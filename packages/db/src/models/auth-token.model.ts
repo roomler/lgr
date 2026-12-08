@@ -2,7 +2,8 @@ import { Schema, model, type Document, type Types } from 'mongoose'
 import { replicate } from '../replication/declare.js'
 
 /**
- * A one-time link sent by email (multi-org sign-in, Phase 4): today, a password reset.
+ * A one-time link sent by email (multi-org sign-in, Phase 4): a password reset, and (B29) the
+ * activation of a person who registered through a server's invitation and has no membership yet.
  *
  * Global like `Identity` (no `tenantPlugin`, no `orgId`): it belongs to a person, not an org.
  *
@@ -11,7 +12,7 @@ import { replicate } from '../replication/declare.js'
  * password. Redemption is a conditional `findOneAndUpdate` on `usedAt: null` (the `OAuthHandoff`
  * pattern), so two simultaneous redeems of one link cannot both succeed.
  */
-export type AuthTokenPurpose = 'password_reset'
+export type AuthTokenPurpose = 'password_reset' | 'identity_activation'
 
 export interface IAuthToken extends Document {
   _id: Types.ObjectId
@@ -28,7 +29,7 @@ export interface IAuthToken extends Document {
 
 const authTokenSchema = new Schema<IAuthToken>(
   {
-    purpose: { type: String, enum: ['password_reset'], required: true },
+    purpose: { type: String, enum: ['password_reset', 'identity_activation'], required: true },
     identityId: { type: Schema.Types.ObjectId, ref: 'Identity', required: true },
     tokenHash: { type: String, required: true, unique: true },
     expiresAt: { type: Date, required: true },

@@ -56,6 +56,7 @@
               :items="contacts.contacts.value"
               :item-title="contactTitle"
               item-value="_id"
+              :item-props="contactItemProps"
               :label="$t('accounting.analytics.contact')"
               :loading="contacts.loading.value"
               no-filter
@@ -178,6 +179,7 @@ import { useAppStore } from '../../store/app.store'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { contactTitle, useContactSearch } from 'ui-shared/composables/useContactSearch'
+import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
 import EntityFormShell from 'ui-shared/components/EntityFormShell.vue'
 import EntityLink from 'ui-shared/components/EntityLink.vue'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
@@ -245,6 +247,11 @@ const contacts = useContactSearch({
   selected: () => [form.value.contactId],
   sortBy: 'companyName',
 })
+/**
+ * A deactivated contact is marked, and stays choosable: an analytic names whom its books are about, and the books of a
+ * former customer or supplier still are (the server links any contact of the org; `inactive-contact.ts`).
+ */
+const contactItemProps = inactiveContactItemProps(() => t('common.inactive'), () => [form.value.contactId], { markOnly: true })
 
 const rootTitle = computed(() => {
   if (!analytic.value) return ''

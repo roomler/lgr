@@ -1,0 +1,238 @@
+import { nanoid } from 'nanoid'
+import { config } from 'config'
+import { Identity, Invite, Org, RelayReceipt, User } from 'db/models'
+import { homeOf } from 'db/home/home'
+import { inviteUrl, isEmailAddress, mailInvite } from '../invite-email.service.js'
+import { normalizeEmail } from '../identity/email.js'
+import { settleJoin } from '../identity/member-join.service.js'
+
+/**
+ * FR-20.42 (B29, the cloud's half): an invitation that an administrator made on a linked server.
+ * The server proposes it; global checks the server, the organisation and the inviter, records it and
+ * mails it from its own template and sender. Global only.
+ *
+ * What a server cannot make global do:
+ * - act for an organisation that does not live on it now: the registration is read on every call
+ *   (`NodeAuth`), a clone alarm refuses, and the org's home record is read fresh and must name this
+ *   server, active, before anything of the org is read or written;
+ * - invite in the name of someone global does not know as an active member there ({@link inviterOf});
+ * - put a word of its own into the mail: the org's name is global's row, the inviter's name global's
+ *   person, and the role is never judged and never mailed.
+ *
+ * ⚠ No refusal here is 404: a 404 from these routes means the cloud does not have them, which is how
+ * a server of a newer release tells an older cloud.
+ */
+
+export interface ProposeInviteBody {
+  proposalId: string
+  orgId: string
+  inviterIid: string
+  targetEmail: string
+  assignRoleId?: string
+  roleLabel?: string
+  expiresInHours?: number
+}
+
+export type InviteRelayAnswer =
+  | { status: 200; body: Record<string, unknown> }
+  | { status: 403 | 409 | 422 | 429; body: { code: string; message: string; [k: string]: unknown } }
+
+function refuse(status: 403 | 409 | 422 | 429, code: string, message: string, extra: Record<string, unknown> = {}): InviteRelayAnswer {
+  return { status, body: { code, message, ...extra } }
+}
+
+/**
+ * The server and the org it names, checked before anything of the org is read: no clone alarm, the
+ * org is registered on this server, and its home record, read fresh, names this server, active. A
+ * state of freezing, frozen or moving is not home.
+ */
+async function tenancyRefusal(node: any, orgId: string): Promise<InviteRelayAnswer | null> {
+  if (node.cloneAlarm?.at) return refuse(409, 'clone_alarm', 'Another machine is connected as this server: nothing is relayed until an administrator registers the real one again.')
+  if (!(node.orgIds ?? []).some((id: unknown) => String(id) === orgId)) return refuse(403, 'org_not_on_node', 'This server does not serve that organization.')
+  const home = await homeOf(orgId, { fresh: true })
+  if (home.home !== String(node._id) || home.state !== 'active') return refuse(409, 'not_home', 'That organization does not live on this server now.')
+  return null
+}
+
+/**
+ * Who global acts for when a server says that `iid` invited: an active person with an active
+ * membership in the org, in global's copy of its people. The one place this is decided. The role is
+ * never judged here: roles are the home's, and the server checked the permission.
+ */
+export async function inviterOf(orgId: string, iid: string): Promise<{ identityId: unknown; memberId: unknown; name: string } | null> {
+  const person: any = await Identity.findOne({ _id: iid, isActive: true }, { firstName: 1, lastName: 1, email: 1 }).lean().exec()
+  if (!person) return null
+  const member: any = await User.findOne({ orgId, identityId: person._id, isActive: true }, { _id: 1 }).lean().exec()
+  if (!member) return null
+  const name = `${person.firstName ?? ''} ${person.lastName ?? ''}`.trim() || person.email
+  return { identityId: person._id, memberId: member._id, name }
+}
+
+/** A role's name as a server shows it: letters of any script, digits and spaces, at most 120 characters. */
+export const ROLE_LABEL = /^[\p{L}\p{M}\p{Nd} ]{1,120}$/u
+/** An invitation a server proposes without saying how long it lasts. */
+export const DEFAULT_EXPIRY_HOURS = 168
+
+/**
+ * The address is a member of the org in global's copy, whether that membership is active or ended:
+ * by its person, or by the membership's own address (a member not yet linked to a person).
+ */
+async function isMemberAlready(orgId: string, address: string): Promise<boolean> {
+  const person: any = await Identity.findOne({ email: address }, { _id: 1 }).lean().exec()
+  if (person && await User.exists({ orgId, identityId: person._id }).exec()) return true
+  return !!(await User.exists({ orgId, email: address }).collation({ locale: 'en', strength: 2 }).exec())
+}
+
+/**
+ * The org's live invitation for this address under another proposal: one a server proposed, still
+ * active and not expired, or accepted with its join waiting for the server, past its expiry too. One
+ * address has one live invitation per org. A join that no server took is settled first (B29,
+ * `settleJoin`): once it has ended, it holds the address no longer.
+ */
+async function liveInvitationOf(orgId: string, address: string, proposalId: string, now: Date): Promise<any> {
+  const live: any = await Invite.findOne(
+    {
+      orgId, targetEmail: address, origin: 'node', proposalId: { $ne: proposalId },
+      $or: [{ status: 'active', expiresAt: { $gt: now } }, { 'join.state': 'accepted' }],
+    },
+    { _id: 1, proposalId: 1, expiresAt: 1, orgId: 1, join: 1 },
+  ).lean().exec()
+  if (live?.join?.state === 'accepted' && (await settleJoin(live, now))?.state !== 'accepted') {
+    return liveInvitationOf(orgId, address, proposalId, now)
+  }
+  return live
+}
+
+/**
+ * The server's mail budget (`config.relay`), which invitations share with relayed mail: both are
+ * counted from global's receipts of what it mailed for the server, so either one spends the other's.
+ */
+async function mailBudgetRefusal(nodeId: string, now: Date): Promise<InviteRelayAnswer | null> {
+  const [lastHour, lastDay] = await Promise.all([
+    RelayReceipt.countDocuments({ nodeId, at: { $gte: new Date(now.getTime() - 3600_000) } }),
+    RelayReceipt.countDocuments({ nodeId, at: { $gte: new Date(now.getTime() - 86_400_000) } }),
+  ])
+  if (lastHour < config.relay.mailPerHour && lastDay < config.relay.mailPerDay) return null
+  const retryAfterSecs = lastHour >= config.relay.mailPerHour ? 3600 : 6 * 3600
+  return refuse(429, 'rate_limited', `This server has had ${lastHour} mails in the last hour and ${lastDay} today sent through lgrai.app, its limit.`, { retryAfterSecs })
+}
+
+/**
+ * An invitation's receipt: what makes it count against the server's mail budget. Its id cannot be a
+ * relayed mail's (`<node>:<outbox id>`, which never holds a `/`), so the relay's dedupe never meets it.
+ */
+async function spendMailBudget(nodeId: string, orgId: string, proposalId: string, now: Date): Promise<void> {
+  await RelayReceipt.create({ _id: `${nodeId}:invite/${proposalId}`, nodeId, orgId, kind: 'mail', state: 'sent', at: now }).catch((e: any) => {
+    if (e?.code !== 11000) throw e
+  })
+}
+
+/** What route 1 answers for a recorded invitation, the first time and every time after. */
+function recorded(row: any, mail: 'sent' | 'not_sent'): InviteRelayAnswer {
+  return { status: 200, body: { state: 'recorded', inviteId: String(row._id), expiresAt: row.expiresAt, mail, link: inviteUrl(row.code) } }
+}
+
+/**
+ * A proposal global already recorded under this id: the first answer when it is the same server, org
+ * and address, and never a second row or mail. Anything else under the same id is a conflict. The mail
+ * is `sent` only when the row says it went: global may have stopped between the row and the mail.
+ */
+async function repeatOf(node: any, body: ProposeInviteBody): Promise<InviteRelayAnswer | null> {
+  const row: any = await Invite.findOne({ proposalId: body.proposalId }).lean().exec()
+  if (!row) return null
+  const same = row.nodeId === String(node._id) && String(row.orgId) === body.orgId && row.targetEmail === normalizeEmail(body.targetEmail)
+  if (!same) return refuse(409, 'proposal_conflict', 'Another invitation was recorded under this id.')
+  return recorded(row, row.mailOutcome === 'sent' ? 'sent' : 'not_sent')
+}
+
+/** Route 1: record a server's proposal and mail it, or refuse it with a code. */
+export async function proposeInvite(node: any, body: ProposeInviteBody, now = new Date()): Promise<InviteRelayAnswer> {
+  if (body.roleLabel !== undefined && !ROLE_LABEL.test(body.roleLabel)) {
+    return refuse(422, 'invalid_role_label', 'A role label is letters, digits and spaces, at most 120 characters.')
+  }
+  const tenancy = await tenancyRefusal(node, body.orgId)
+  if (tenancy) return tenancy
+  const repeat = await repeatOf(node, body)
+  if (repeat) return repeat
+  const targetEmail = String(body.targetEmail ?? '').trim()
+  if (!isEmailAddress(targetEmail) || targetEmail.length > 254) return refuse(422, 'invalid_email', 'An invitation names one valid address.')
+  const inviter = await inviterOf(body.orgId, body.inviterIid)
+  if (!inviter) return refuse(403, 'inviter_unknown', 'The cloud does not know the inviter as an active member of that organization.')
+  const address = normalizeEmail(targetEmail)
+  if (await isMemberAlready(body.orgId, address)) return refuse(409, 'already_member', 'That address is a member of the organization already.')
+  const live = await liveInvitationOf(body.orgId, address, body.proposalId, now)
+  if (live) {
+    return refuse(409, 'already_invited', 'That address has an invitation of the organization already.', {
+      inviteId: String(live._id), proposalId: String(live.proposalId), expiresAt: live.expiresAt,
+    })
+  }
+  // The id names the membership the join will make: never one that exists, in any org (B40 lifts this
+  // for a membership whose person the cloud never sanctioned, and names the org when it does).
+  if (await User.exists({ _id: body.proposalId }).exec()) return refuse(409, 'member_id_taken', 'That id is a membership already.')
+  const overBudget = await mailBudgetRefusal(String(node._id), now)
+  if (overBudget) return overBudget
+
+  // An insert, never an update keyed on the proposal: what is recorded is never rewritten by a request.
+  const fields: Record<string, unknown> = {
+    code: nanoid(21),
+    orgId: body.orgId,
+    inviterId: inviter.memberId,
+    targetEmail: address,
+    maxUses: 1,
+    useCount: 0,
+    status: 'active',
+    ...(body.assignRoleId ? { assignRoleId: body.assignRoleId } : {}),
+    expiresAt: new Date(now.getTime() + (body.expiresInHours ?? DEFAULT_EXPIRY_HOURS) * 3600_000),
+    origin: 'node',
+    nodeId: String(node._id),
+    proposalId: body.proposalId,
+    inviterIdentityId: inviter.identityId,
+    ...(body.roleLabel !== undefined ? { roleLabel: body.roleLabel } : {}),
+  }
+  let row: any
+  try {
+    row = await Invite.create(fields)
+  } catch (e: any) {
+    // The same proposal twice at once: the unique index let one in, and the other answers from its row.
+    if (e?.code === 11000 && e?.keyPattern?.proposalId) {
+      const raced = await repeatOf(node, body)
+      if (raced) return raced
+    }
+    throw e
+  }
+  // Spent before the mail: an invitation counts whether or not its mail went.
+  await spendMailBudget(String(node._id), body.orgId, body.proposalId, now)
+
+  // Global's template: its org row's name and its person's name. The server's words never reach the mail.
+  const org: any = await Org.findById(body.orgId, { name: 1, 'settings.locale': 1, 'settings.timezone': 1 }).lean().exec()
+  const outcome = org ? await mailInvite(row, org, inviter.name) : null
+  const mail = outcome?.sent ? 'sent' : 'not_sent'
+  await Invite.updateOne({ _id: row._id }, { $set: { mailOutcome: mail } }).exec()
+  return recorded(row, mail)
+}
+
+export interface RevokeInviteBody {
+  proposalId: string
+  orgId: string
+  byIid: string
+}
+
+/**
+ * Route 2: revoke an invitation a server proposed, with route 1's checks on the server, the org and the
+ * person. It is found by its id and its org together, never by the server that proposed it: after a
+ * move, the org's new server revokes what the old one proposed. An accepted one stays accepted.
+ */
+export async function revokeInvite(node: any, body: RevokeInviteBody): Promise<InviteRelayAnswer> {
+  const tenancy = await tenancyRefusal(node, body.orgId)
+  if (tenancy) return tenancy
+  if (!(await inviterOf(body.orgId, body.byIid))) return refuse(403, 'inviter_unknown', 'The cloud does not know who revokes as an active member of that organization.')
+  const done = await Invite.findOneAndUpdate(
+    { proposalId: body.proposalId, orgId: body.orgId, status: { $in: ['active', 'expired'] }, useCount: { $lt: 1 } },
+    { $set: { status: 'revoked' } },
+  ).lean().exec()
+  if (done) return { status: 200, body: { state: 'revoked' } }
+  const row: any = await Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId }, { status: 1 }).lean().exec()
+  if (!row) return refuse(409, 'unknown_proposal', 'The cloud has no invitation of that organization under this id.')
+  if (row.status === 'revoked') return { status: 200, body: { state: 'revoked' } }
+  return refuse(409, 'already_accepted', 'The invitation was accepted already: once the person arrives, deactivate them on the server.')
+}

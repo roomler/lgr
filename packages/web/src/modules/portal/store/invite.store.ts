@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useAppStore } from './app.store'
+import type { InviteAnswer } from '../views/invite/join-view'
 
 export interface Invite {
   _id: string
@@ -15,15 +16,8 @@ export interface Invite {
   createdAt: string
 }
 
-export interface InviteInfo {
-  code: string
-  orgName: string
-  orgSlug: string
-  inviterName: string
-  isValid: boolean
-  status: string
-  targetEmail?: string | null
-}
+/** `GET /invite/:code`, with the fields of an invitation that an organisation's own server proposed (FR-20 B29). */
+export type InviteInfo = InviteAnswer
 
 export const useInviteStore = defineStore('invite', () => {
   const appStore = useAppStore()
