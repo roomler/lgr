@@ -5229,6 +5229,7 @@
   "identity": {
     "toAccount": "Mein Konto öffnen",
     "errors": {
+      "found_on_lgrai": "Dieser Server ist mit lgrai.app verbunden: Eine neue Organisation wird auf lgrai.app gegründet und dann auf diesen Server verschoben.",
       "accept_on_cloud": "Dieser Server ist mit lgrai.app verbunden: Eine Einladung wird auf lgrai.app angenommen, und von dort wird das neue Mitglied diesem Server hinzugefügt.",
       "invite_only": "Dieser Server ist mit lgrai.app verbunden: Eine neue Person wird per Einladung hinzugefügt, die sie auf lgrai.app annimmt.",
       "create_on_lgrai": "Dieser Server ist mit lgrai.app verbunden: Eine Person kommt per Einladung hinzu, und ihr Konto wird auf lgrai.app angelegt.",

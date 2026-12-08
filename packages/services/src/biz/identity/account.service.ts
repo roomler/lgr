@@ -249,6 +249,9 @@ export async function createOrgForPerson(
   identityId: unknown,
   input: { name: string; slug: string; baseCurrency?: string; locale?: string },
 ): Promise<{ member: IUser; org: IOrg }> {
+  // FR-20.42 (B29): a linked master founds no org: one is founded on lgrai.app and moved to it. Refused before
+  // anything is read or written.
+  if (isLinkedMaster()) throw new IdentityError('found_on_lgrai')
   const identity = await Identity.findById(identityId).select('+password').exec()
   if (!identity) throw new IdentityError('own_password_required')
   if (!hasOwnCredential(identity)) throw new IdentityError('own_password_required')

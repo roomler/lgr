@@ -59,6 +59,8 @@ export type IdentityRefusal =
   | 'invite_only'
   // FR-20.42 (B29): a linked master's invitations are accepted on lgrai.app, never at the master
   | 'accept_on_cloud'
+  // FR-20.42 (B29): a linked master founds no org; one is founded on lgrai.app and moved to it
+  | 'found_on_lgrai'
   // FR-20.42 (B29): the org's server cannot take a join now (not registered, a clone alarm, the org not active on it)
   | 'home_unavailable'
 
@@ -117,6 +119,10 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   accept_on_cloud: {
     status: 409,
     message: 'This server is linked to lgrai.app: an invitation is accepted on lgrai.app, and from there the new member is added to this server.',
+  },
+  found_on_lgrai: {
+    status: 409,
+    message: 'This server is linked to lgrai.app: a new organization is founded on lgrai.app and then moved to this server.',
   },
   home_unavailable: {
     status: 409,
@@ -321,6 +327,15 @@ export async function identityForOperatorJoin(
 export async function operatorJoinRefusal(email: string): Promise<IdentityError | null> {
   if (!isLinkedMaster() || (await Identity.exists({ email: normalizeEmail(email) }).exec())) return null
   return new IdentityError('create_on_lgrai')
+}
+
+/**
+ * B29: a linked master founds no org (`found_on_lgrai`): one is founded on lgrai.app and moved to the server. Asked by
+ * an operator script before it founds one, so that the refusal leaves nothing behind (`createOrgForPerson` refuses the
+ * same way for the person who founds one).
+ */
+export function foundingRefusal(): IdentityError | null {
+  return isLinkedMaster() ? new IdentityError('found_on_lgrai') : null
 }
 
 export interface AdminIdentityEdit {

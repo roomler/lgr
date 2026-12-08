@@ -52,7 +52,7 @@ import {
 import { MODULES, APP_IDS } from '../packages/config/src/constants.js'
 import { PURCHASE_BASIS_TIER_NAME, purchasePriceFromTier2 } from '../packages/config/src/price-tiers.js'
 import { allocateOperatorCode } from '../packages/services/src/biz/sequence.service.js'
-import { discardIdentity, identityForOperatorJoin, operatorJoinRefusal } from '../packages/services/src/biz/identity/identity.service.js'
+import { discardIdentity, foundingRefusal, identityForOperatorJoin, operatorJoinRefusal } from '../packages/services/src/biz/identity/identity.service.js'
 import ExcelJS from 'exceljs'
 import path from 'path'
 
@@ -216,6 +216,9 @@ async function bootstrapOrg() {
     console.log(`Org exists: ${org.name} (${org._id})`)
     await assertScriptHome(org._id, ORG_SLUG)
   } else {
+    // B29: a linked master founds no org: it is founded on lgrai.app and moved here. Asked before anything is written.
+    const founding = foundingRefusal()
+    if (founding) { console.error(`Refused (${founding.code}): ${founding.message} Nothing was written.`); process.exit(2) }
     const { CUSTOMER_ORG_NAME, CUSTOMER_EIK } = customerEnv('CUSTOMER_ORG_NAME', 'CUSTOMER_EIK')
     org = await Org.create({
       name: CUSTOMER_ORG_NAME,

@@ -10,7 +10,7 @@ import { createTestOrg, createTestUser } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { withFakeGoogle, type FakeIdentity } from '../helpers/fake-oauth-provider'
 import { createApiApp } from '../../../api/src/api.js'
-import { AuditLog, Code, EmailLog, Identity, Invite, Org, OrgHome, Role, Sequence, User } from 'db/models'
+import { AuditLog, Code, EmailLog, Identity, Invite, Org, OrgApp, OrgHome, Role, Sequence, User } from 'db/models'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
 import { IdentityError, createIdentity, identityForOperatorJoin } from 'services/biz/identity/identity.service'
 import { sessionFor } from 'services/biz/auth.service'
@@ -434,12 +434,69 @@ describe('an invitation row of this server (accepted on the cloud; on a linked s
   }
 })
 
+/** What founding an organisation writes: the org, its admin's membership, its roles, its app rows and its home. */
+const founded = async () => ({
+  ...(await counts()),
+  roles: await Role.countDocuments().exec(),
+  apps: await OrgApp.countDocuments().exec(),
+  homes: await OrgHome.countDocuments().exec(),
+})
+
+describe('founding an organisation', () => {
+  for (const side of SIDES) {
+    it(`${side}: POST /api/auth/orgs ${side === 'linked' ? 'is refused with found_on_lgrai before anything is written' : 'founds it with the person as its admin'}`, async () => {
+      const { person, headers } = await aPerson(side)
+      const app = new Elysia().use(createApiApp())
+      const slug = `nova-${randomBytes(3).toString('hex')}`
+      const before = await founded()
+      const res = await send(app, 'POST', '/api/auth/orgs', { name: 'Nova Co', slug }, headers)
+      const body: any = await res.json()
+      if (side === 'linked') {
+        expect([res.status, body.code]).toEqual([409, 'found_on_lgrai'])
+        expect(body).toEqual({ code: 'found_on_lgrai', message: new IdentityError('found_on_lgrai').message })
+        expect(await founded()).toEqual(before)
+        expect(await Org.exists({ slug }).exec()).toBeNull()
+      } else {
+        expect(res.status).toBe(200)
+        const after = await founded()
+        expect([after.orgs, after.members]).toEqual([before.orgs + 1, before.members + 1])
+        expect(after.roles).toBeGreaterThan(before.roles)
+        const org: any = await Org.findOne({ slug }).lean().exec()
+        expect(await memberOf(org, person)).toBeTruthy()
+      }
+    })
+
+    it(`${side}: an operator script that would found one asks first, and ${side === 'linked' ? 'is refused with found_on_lgrai' : 'may'}`, async () => {
+      await becomeSide(side)
+      const { foundingRefusal } = await import('services/biz/identity/identity.service')
+      const refusal = foundingRefusal()
+      if (side === 'linked') {
+        expect(refusal).toBeInstanceOf(IdentityError)
+        expect([refusal?.status, refusal?.code]).toEqual([409, 'found_on_lgrai'])
+      } else {
+        expect(refusal).toBeNull()
+      }
+    })
+  }
+
+  it('scripts/import-regal-pz.ts asks before it founds a missing org, and nothing is written before it asks', async () => {
+    // The script reads a private workbook before it connects, so it cannot run here: its order is read instead.
+    const { readFileSync } = await import('fs')
+    const source = readFileSync(join(import.meta.dir, '..', '..', '..', '..', 'scripts', 'import-regal-pz.ts'), 'utf8')
+    const bootstrap = source.slice(source.indexOf('async function bootstrapOrg('))
+    const asked = bootstrap.indexOf('foundingRefusal()')
+    expect(asked).toBeGreaterThan(0)
+    expect(asked).toBeLessThan(bootstrap.indexOf('Org.create('))
+    expect(bootstrap.slice(0, asked)).not.toMatch(/\.(create|insertMany|updateOne|updateMany|findOneAndUpdate|save|deleteMany|bulkWrite)\(/)
+  })
+})
+
 describe('the words of the refusals', () => {
   it('stand in the four languages, where the login page, the Users page and the invitation page look them up', async () => {
     const { readFileSync } = await import('fs')
     for (const locale of ['en', 'bg', 'de', 'mk']) {
       const texts = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales', `${locale}.json`), 'utf8'))
-      for (const code of ['create_on_lgrai', 'invite_only', 'accept_on_cloud']) expect({ locale, code, text: typeof texts.identity.errors[code] }).toEqual({ locale, code, text: 'string' })
+      for (const code of ['create_on_lgrai', 'invite_only', 'accept_on_cloud', 'found_on_lgrai']) expect({ locale, code, text: typeof texts.identity.errors[code] }).toEqual({ locale, code, text: 'string' })
     }
   })
 })
