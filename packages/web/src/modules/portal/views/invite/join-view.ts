@@ -55,6 +55,26 @@ export function joinReasonKey(state: 'refused' | 'ended', reason?: string | null
 }
 
 /**
+ * What the landing page offers beside a refusal of the acceptance (its text is `identity.errors.<code>`). Only what can
+ * work: the account page or a password reset for a password that is not the person's own, a sign-out for an account
+ * that is not the invited one, the organisation for a member of a cloud organisation (a membership that its server
+ * keeps cannot be entered here: the switch answers `kept_on_server`, so the account page instead, where its local
+ * password or PIN is set), and a fresh read of the invitation for one that no longer waits. Anything else: the text.
+ */
+export type RefusalAction = 'account' | 'forgotPassword' | 'openOrg' | 'signOut' | 'reload' | null
+
+export function refusalAction(code: string, ctx: { onServer: boolean; hasOrgSession: boolean }): RefusalAction {
+  switch (code) {
+    case 'own_password_required': return ctx.hasOrgSession ? 'account' : 'forgotPassword'
+    case 'already_member': return ctx.onServer ? 'account' : 'openOrg'
+    case 'invite_for_other_email':
+    case 'not_a_person': return 'signOut'
+    case 'invite_invalid': return 'reload'
+    default: return null
+  }
+}
+
+/**
  * Which card the landing page shows. `acceptedNow`: this tab's acceptance was just answered as pending, so the join is
  * recorded whatever the answer read before it said. A cloud invitation (`joinsOn` is `here`, or absent from an older
  * answer) renders as it always did: offered while valid, "no longer valid" with its status after.

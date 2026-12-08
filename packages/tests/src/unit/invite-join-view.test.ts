@@ -7,6 +7,7 @@ import {
   JOIN_REFUSALS,
   joinReasonKey,
   landingCard,
+  refusalAction,
   type InviteAnswer,
 } from '../../../web/src/modules/portal/views/invite/join-view'
 
@@ -147,6 +148,11 @@ describe('the landing page tells where the person stands (property 2)', () => {
     expect(missingTexts(keys)).toEqual([])
   })
 
+  it('never imports a server file: the lists are mirrored', () => {
+    const view = readFileSync(join(PACKAGES, 'web', 'src', 'modules', 'portal', 'views', 'invite', 'join-view.ts'), 'utf8')
+    expect(view).not.toMatch(/from ['"]services\//)
+  })
+
   it('mirrors the server lists of reasons exactly', () => {
     const service = readFileSync(join(PACKAGES, 'services', 'src', 'biz', 'identity', 'member-join.service.ts'), 'utf8')
     const list = (name: string) => {
@@ -155,5 +161,42 @@ describe('the landing page tells where the person stands (property 2)', () => {
     }
     expect([...JOIN_REFUSALS]).toEqual(list('JOIN_REFUSALS'))
     expect([...JOIN_ENDINGS]).toEqual(list('JOIN_ENDINGS'))
+  })
+})
+
+describe('the refusals of this journey have texts, and no action that cannot work (property 3)', () => {
+  const ACCEPT_REFUSALS = [
+    'bearer_required',
+    'not_a_person',
+    'invite_invalid',
+    'invite_for_other_email',
+    'own_password_required',
+    'already_member',
+    'membership_deactivated',
+    'home_unavailable',
+    'org_home_elsewhere',
+  ]
+  const OTHER_REFUSALS = ['not_activated', 'kept_on_server', 'no_operator_code']
+
+  it('has a text for every refusal code in all four languages', () => {
+    expect(missingTexts([...ACCEPT_REFUSALS, ...OTHER_REFUSALS].map(c => `identity.errors.${c}`))).toEqual([])
+  })
+
+  it('offers only an action that can work', () => {
+    const here = { onServer: false, hasOrgSession: true }
+    const server = { onServer: true, hasOrgSession: true }
+    expect(refusalAction('own_password_required', here)).toBe('account')
+    expect(refusalAction('own_password_required', { onServer: false, hasOrgSession: false })).toBe('forgotPassword')
+    expect(refusalAction('already_member', here)).toBe('openOrg')
+    // Its server keeps that membership: a switch into it answers kept_on_server, so it is not offered.
+    expect(refusalAction('already_member', server)).toBe('account')
+    expect(refusalAction('invite_for_other_email', server)).toBe('signOut')
+    expect(refusalAction('not_a_person', here)).toBe('signOut')
+    // A join that no longer waits: the invitation is read again, and its card says where it stands.
+    expect(refusalAction('invite_invalid', server)).toBe('reload')
+    for (const code of ['home_unavailable', 'org_home_elsewhere', 'membership_deactivated', 'bearer_required', 'kept_on_server', 'something_new', '']) {
+      expect(refusalAction(code, server)).toBeNull()
+      expect(refusalAction(code, here)).toBeNull()
+    }
   })
 })

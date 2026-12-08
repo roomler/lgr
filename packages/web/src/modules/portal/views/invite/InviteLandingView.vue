@@ -95,14 +95,17 @@
               </v-btn>
               <v-alert v-if="joinError" type="error" variant="tonal" density="compact" class="mt-4 text-left">
                 {{ joinError }}
-                <div v-if="joinCode === 'own_password_required'" class="mt-1">
-                  <router-link v-if="hasOrgSession()" :to="{ name: 'account' }">{{ $t('identity.toAccount') }}</router-link>
-                  <router-link v-else :to="{ name: 'auth.forgot-password' }">{{ $t('auth.forgotPassword') }}</router-link>
+                <!-- Only an action that can work for this refusal (join-view.ts#refusalAction). -->
+                <div v-if="joinAction === 'account'" class="mt-1">
+                  <router-link :to="{ name: 'account' }">{{ $t('identity.toAccount') }}</router-link>
                 </div>
-                <div v-else-if="joinCode === 'already_member'" class="mt-2">
+                <div v-else-if="joinAction === 'forgotPassword'" class="mt-1">
+                  <router-link :to="{ name: 'auth.forgot-password' }">{{ $t('auth.forgotPassword') }}</router-link>
+                </div>
+                <div v-else-if="joinAction === 'openOrg'" class="mt-2">
                   <v-btn size="small" color="primary" variant="tonal" @click="openOrg">{{ $t('invite.openOrg', { org: inviteInfo.orgName }) }}</v-btn>
                 </div>
-                <div v-else-if="joinCode === 'invite_for_other_email' || joinCode === 'not_a_person'" class="mt-2">
+                <div v-else-if="joinAction === 'signOut'" class="mt-2">
                   <v-btn size="small" variant="tonal" @click="signOutAndLogin">{{ $t('invite.signOutAndLogin') }}</v-btn>
                 </div>
               </v-alert>
@@ -123,7 +126,7 @@ import { useInviteStore } from '../../store/invite.store'
 import { useAppStore } from '../../store/app.store'
 import { claims, hasOrgSession } from 'ui-shared/session/session'
 import { acceptInvite, fetchMyOrgs, isPendingJoin, refusalCode, switchOrg } from 'ui-shared/session/useOrgSession'
-import { landingCard } from './join-view'
+import { landingCard, refusalAction } from './join-view'
 
 /**
  * An invitation to an org. Signed out: sign in (or register) and come back here. Signed in as a
@@ -168,6 +171,7 @@ const card = computed(() => (inviteInfo.value ? landingCard(inviteInfo.value, ac
 const unavailable = computed(() => (card.value?.kind === 'unavailable' ? card.value : null))
 const offer = computed(() => (card.value?.kind === 'offer' ? card.value : null))
 const joinCard = computed(() => (card.value && card.value.kind !== 'offer' && card.value.kind !== 'unavailable' ? card.value : null))
+const joinAction = computed(() => refusalAction(joinCode.value, { onServer: !!offer.value?.onServer, hasOrgSession: hasOrgSession() }))
 
 function statusColor(status: string) {
   const map: Record<string, string> = { active: 'success', revoked: 'error', exhausted: 'warning', expired: 'grey' }
@@ -195,13 +199,23 @@ async function join() {
     }
     enterApps()
   } catch (err) {
-    const refusal = refusalCode(err)
-    joinCode.value = refusal
-    joinError.value = refusal && te(`identity.errors.${refusal}`)
-      ? t(`identity.errors.${refusal}`)
-      : (err as any)?.response?.data?.message || t('invite.joinFailed')
+    joinCode.value = refusalCode(err)
+    joinError.value = refusalText(err, t('invite.joinFailed'))
     joining.value = false
+    // A join that no longer waits (accepted elsewhere, refused, ended): read it again, and its card says where it stands.
+    if (joinAction.value === 'reload') {
+      void inviteStore.fetchInviteInfo(code.value).catch(() => {
+        /* The card stays as it was: the refusal's text above already says the invitation no longer waits. */
+      })
+    }
   }
+}
+
+/** A refusal's text by its code (`identity.errors.<code>`), else the server's message. */
+function refusalText(err: unknown, fallback: string): string {
+  const refusal = refusalCode(err)
+  if (refusal && te(`identity.errors.${refusal}`)) return t(`identity.errors.${refusal}`)
+  return (err as { response?: { data?: { message?: string } } })?.response?.data?.message || fallback
 }
 
 /** Already a member: enter that org instead of joining it again. */
@@ -213,7 +227,7 @@ async function openOrg() {
     if (!target.current) await switchOrg(target.orgId)
     enterApps()
   } catch (err) {
-    joinError.value = (err as any)?.response?.data?.message || t('orgSwitcher.failed')
+    joinError.value = refusalText(err, t('orgSwitcher.failed'))
   }
 }
 
