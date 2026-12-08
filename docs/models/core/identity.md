@@ -62,6 +62,37 @@ A token naming a person is live only while they are active and its `tv` equals t
 `tokenVersion` (checked by all eight auth plugins, cached a minute per process). A password change
 bumps it.
 
+### Staying signed in: refresh tokens (2026-12)
+
+A session token lives 24 hours. Every sign-in that yields a person (a token with `iid`: password
+login, the legacy `orgSlug` path when linked, the OAuth code redeem and OAuth sign-up, "Sign in with
+LGR" on a master, joining by invite, founding an org) also sets the httpOnly cookie
+`__Host-refresh` (Secure, `Path=/`, no Domain, `SameSite=Strict`, 30 days). No session without a
+person gets one, nor a till PIN session, a desktop or a node. A switch keeps the cookie the browser has.
+
+`POST /api/auth/refresh` trades it: the bearer is the tab's own token, verified but possibly expired
+(it only names which session goes on), and the cookie is the credential. Refused with **401**, and
+the cookie cleared, unless the token's record is live, the bearer names the same person, the
+person's CURRENT `tokenVersion` is the one the family began with, and (for an org session) the
+membership is still theirs and live. The answer is a fresh 24-hour token minted from current data
+(`sessionFor(member, identity)`; an identity-only bearer gets an identity-only token), the session
+cookie, and a new refresh token: **rotated on every use**, each valid 30 days from its own issue.
+No cookie at all answers **400 `no_refresh_token`** (a public route never answers 401 anonymously).
+
+| Event | Effect |
+|-------|--------|
+| A rotated token presented again within 60 s | Traded once more: a sibling in the same family (two tabs, a lost answer) |
+| ... after 60 s | Taken as stolen: the whole family is revoked, 401 |
+| `POST /auth/logout` | The presented token's family is revoked, the cookie cleared |
+| Password change or reset | Every family of the person is revoked; the browser that changed it gets a new one |
+
+Records live in `refresh_tokens` (model `RefreshToken`, global, no `tenantPlugin`): `identityId`,
+`familyId`, `tokenHash` (SHA-256 only, unique), `tv`, `expiresAt` (TTL index), `rotatedAt`/
+`replacedBy`, `revokedAt`/`revokeReason`, `ip`, `userAgent`. Replication class N (node-local: each
+node keeps its own) and not in any backup: a restore brings back no one's sign-in. Service:
+`services/biz/identity/refresh-token.service.ts`; route: `api/controllers/session-refresh.controller.ts`;
+the browser's half: `ui-shared/session/refresh.ts`.
+
 ## Who may write what
 
 | Path | Effect on the person |
@@ -138,6 +169,7 @@ interface IIdentity extends Document {
 | Direction | Entity | Description |
 |-----------|--------|-------------|
 | hasMany | User | Memberships, one per org (`User.identityId`) |
+| hasMany | RefreshToken | Refresh-token families, one per signed-in browser (`RefreshToken.identityId`) |
 | belongsTo | Org | `lastOrgId`, the landing preference (not a membership) |
 
 ## Migration

@@ -14,6 +14,7 @@ import {
   getToken,
   lastOrgId,
   logoutEverywhere,
+  onTokenChange,
   setSession,
   updateOrg,
 } from '../session/session'
@@ -117,6 +118,10 @@ export interface SignInAnswer {
 export const useAppStore = defineStore('app', () => {
   // Auth state: this tab's session (multi-org: each tab keeps its own org, see ui-shared/session).
   const token = ref(getToken())
+  // A refresh (2026-12), a sign-out elsewhere or a 401 changes the tab's token outside this store.
+  onTokenChange(() => {
+    token.value = getToken()
+  })
   const user = ref<User | null>(null)
   const currentOrg = ref<Organization | null>(getOrg<Organization>())
   /** The signed-in person, when known (a linked account). */

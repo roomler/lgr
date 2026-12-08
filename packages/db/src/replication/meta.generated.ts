@@ -94,6 +94,7 @@ export const REPLICATION_META: Readonly<Record<string, Readonly<MetaEntry>>> = {
   ProductCategory: { collection: 'productcategories', class: 'R', orgPath: 'orgId' },
   ProductGroupMap: { collection: 'productgroupmaps', class: 'R', orgPath: 'orgId' },
   ProductSupplier: { collection: 'productsuppliers', class: 'R', orgPath: 'orgId' },
+  RefreshToken: { collection: 'refresh_tokens', class: 'N', orgPath: null },
   RelayJob: { collection: 'relay_jobs', class: 'N', orgPath: 'orgId' },
   RelayReceipt: { collection: 'relay_receipts', class: 'N', orgPath: 'orgId' },
   ReplEngine: { collection: 'repl_engine', class: 'N', orgPath: null },

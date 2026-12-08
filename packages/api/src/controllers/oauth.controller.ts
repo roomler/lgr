@@ -28,11 +28,12 @@ import {
   clearFlowCookie,
 } from '../auth/oauth-cookies.js'
 import { setSessionCookie, SESSION_TTL_SECONDS } from '../auth/session-cookie.js'
+import { grantRefreshToken } from '../auth/session-answer.js'
 import { IdentityError, emailInUse } from 'services/biz/identity/identity.service'
 import { isLinkedMaster } from 'services/biz/node/link'
 import { identityClaims, type IdentityClaims } from 'services/biz/identity/session.service'
 import { accessAnswerFor } from 'services/biz/access/live'
-import type { UserTokenized } from 'services/biz/auth.service'
+import type { SessionUser, UserTokenized } from 'services/biz/auth.service'
 import { config } from 'config'
 
 const VALID_PROVIDERS = ['google', 'facebook', 'github', 'linkedin', 'microsoft']
@@ -307,6 +308,8 @@ export const oauthController = new Elysia({ prefix: '/oauth' })
         const ttl = SESSION_TTL_SECONDS
         const token: string = await jwt.sign({ ...(user as any), exp: Math.floor(Date.now() / 1000) + ttl })
         setSessionCookie(cookie, token)
+        // Founding an org makes a person (`sessionFor` names them): kept signed in like any other sign-in.
+        await grantRefreshToken(cookie, user as SessionUser, headers)
 
         return { user, token, org: { id: user.orgId, name: body.orgName, slug: body.orgSlug }, access: await accessAnswerFor(user) }
       } catch (err: any) {

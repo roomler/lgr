@@ -17,7 +17,8 @@
 
 import { ref } from 'vue'
 import { IslResponseCollector } from './fiscalIslResponse'
-import { getOrg, getToken } from '../session/session'
+import { getOrg } from '../session/session'
+import { freshToken } from '../session/refresh'
 import { registerSwitchGuard } from '../session/switch-guards'
 
 import { fiscalBridgeStatus, type FiscalBridgeStatus } from './fiscalBridgeStatus'
@@ -353,6 +354,10 @@ async function connect(orgId: string, devNumber: string, warehouseId?: string, o
   status.value = opts.reconnecting ? 'reconnecting' : 'connecting'
 
   try {
+    // A live token (2026-12): a till left open overnight holds one that ran out, and the socket reads it only once.
+    const token = await freshToken()
+    // A disconnect while the token was being refreshed wins: no socket for a port it closed meanwhile.
+    if (stopped || !serialPort) return false
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     ws = new WebSocket(`${protocol}//${location.host}/ws/fiscal-bridge`)
 
@@ -372,7 +377,7 @@ async function connect(orgId: string, devNumber: string, warehouseId?: string, o
       deviceNumber: devNumber,
       orgId,
       warehouseId: warehouseId || '',
-      token: getToken(),
+      token,
       // FR-24.49: a reconnect of this tab takes its own presence row over at once.
       instanceId: tabInstanceId(),
     }))

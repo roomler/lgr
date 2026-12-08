@@ -88,10 +88,10 @@ export const idpSignInController = new Elysia({ prefix: '/auth/idp' })
   .get('/config', () => idpConfig())
   .post(
     '/redeem',
-    async ({ body, jwt, cookie, status }: any) => {
+    async ({ body, jwt, cookie, headers, status }: any) => {
       try {
         const { member, identity } = await signInWithLgr(body)
-        return await enterOrg({ jwt, cookie }, member, identity, undefined, 'lgr')
+        return await enterOrg({ jwt, cookie, headers }, member, identity, undefined, 'lgr')
       } catch (e) {
         return failed(status, e)
       }

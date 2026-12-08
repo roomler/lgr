@@ -153,6 +153,8 @@ describe('signing in with it', () => {
     expect(r.status).toBe(200)
     expect(r.json.user.amr).toEqual(['pin'])
     expect(r.json.user.orgId).toBe(orgId)
+    // A shift ends with its session: a PIN never gives the browser a refresh token (2026-12).
+    expect(r.headers.getSetCookie().find(c => c.startsWith('__Host-refresh='))).toBeUndefined()
     const token = r.json.token
 
     expect((await call('GET', `/api/org/${orgId}/trade/pos/catalog`, { token })).status).toBe(200)

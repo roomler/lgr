@@ -1,6 +1,7 @@
-import axios, { type AxiosInstance } from 'axios'
+import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axios'
 import { useSnackbar } from './useSnackbar'
 import { getToken, recoverFrom401 } from '../session/session'
+import { after401, freshToken, startSessionRefresh, type RefusalStep } from '../session/refresh'
 import { portalHref } from '../nav/navigate'
 import { currentReturnPath, signInPath } from '../nav/return-path'
 import { followAccessVersion } from '../access/live-grant'
@@ -32,6 +33,24 @@ export function setRefusalTranslator(fn: RefusalTranslator): () => void {
   }
 }
 
+/** Calls that never refresh the session: signing in, signing out, and the refresh itself. */
+const SESSION_CALL = /\/auth\/(?:login|logout|refresh)(?:[?#]|$)/
+type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean }
+const bearerOf = (config?: RetriableConfig) => String(config?.headers?.Authorization ?? '').replace(/^Bearer\s+/i, '')
+
+/**
+ * Refresh tokens (2026-12): what a 401 does before anyone is signed out. Once per request, the tab's session is
+ * refreshed from the refresh cookie (or a newer token the tab already holds for the same session is used) and the
+ * request is sent again (`after401` in `session/refresh.ts`). A request that was already sent again, and the calls that
+ * sign in, sign out or refresh, are never retried: their 401 is the answer.
+ */
+async function afterRefusal(config: RetriableConfig | undefined): Promise<RefusalStep> {
+  if (!config || config.lgrRetried || SESSION_CALL.test(String(config.url ?? ''))) return 'give-up'
+  const step = await after401(bearerOf(config))
+  if (step === 'retry') config.lgrRetried = true
+  return step
+}
+
 /**
  * Factory function to create a configured HTTP client with auth interceptors.
  * Each app can call this with its own baseURL (e.g., 'http://localhost:4010/api').
@@ -45,10 +64,12 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
     },
   })
 
-  // Request interceptor: send THIS tab's session as a bearer token (multi-org: each tab has its own).
+  // Request interceptor: send THIS tab's session as a bearer token (multi-org: each tab has its own). A token that
+  // has run out is refreshed first (2026-12), rather than sent to be refused.
   client.interceptors.request.use(
-    (config) => {
-      const token = getToken()
+    async (config) => {
+      startSessionRefresh()
+      const token = SESSION_CALL.test(String(config.url ?? '')) ? getToken() : await freshToken(30_000)
       if (token) {
         config.headers.Authorization = `Bearer ${token}`
       }
@@ -57,14 +78,15 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
     (error) => Promise.reject(error)
   )
 
-  // Response interceptor: on 401, sign this tab out (only this tab); show snackbar for other errors
+  // Response interceptor: on 401, refresh and retry once, else sign this tab out (only this tab); show snackbar for
+  // other errors
   client.interceptors.response.use(
     (response) => {
       // FR-27.5: a role edited or changed shows in the next response; `/auth/me` is asked again, once.
       followAccessVersion(response.headers?.['x-access-version'] ?? undefined, /^\/?org\//.test(String(response.config?.url ?? '')))
       return response
     },
-    (error) => {
+    async (error) => {
       const data = error.response?.data
       // FR-31.9: a coded refusal the shell knows is said in the reader's language, whatever its status (it was a
       // 409's only); the server's English sentence is kept for a code the UI does not know.
@@ -73,7 +95,11 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
         if (said) error.response.data = { ...data, message: said }
       }
       if (error.response?.status === 401) {
-        const sent = String(error.config?.headers?.Authorization ?? '').replace(/^Bearer\s+/i, '')
+        const config: RetriableConfig | undefined = error.config
+        const next = await afterRefusal(config)
+        if (next === 'retry' && config) return client(config)
+        if (next === 'keep') return Promise.reject(error)
+        const sent = bearerOf(config)
         if (recoverFrom401(sent)) {
           // This tab still has a session: a newer token for the same org, or the refusal was about
           // a token it no longer holds. Reload so every view runs on the token it has now.

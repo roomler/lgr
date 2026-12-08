@@ -7,6 +7,7 @@ import { mongoose } from 'db/connection'
 
 // Portal controllers
 import { authController } from './controllers/auth.controller.js'
+import { sessionRefreshController } from './controllers/session-refresh.controller.js'
 import { localAuthController } from './controllers/local-auth.controller.js'
 import { onpremCredentialsController } from './controllers/onprem-credentials.controller.js'
 import { oauthController } from './controllers/oauth.controller.js'
@@ -210,6 +211,7 @@ export function createApiApp() {
         })
         // Portal
         .use(authController)
+        .use(sessionRefreshController)
         .use(localAuthController)
         .use(onpremCredentialsController)
         .use(oauthController)
