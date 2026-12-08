@@ -226,9 +226,17 @@ describe('FR-30.11: one indexed search field', () => {
     expect(await ids(buildProductSearchFilter('болтове'))).not.toEqual([])
     await run18()
 
+    // The dry run counts what 0028 would rewrite, per org, and writes nothing.
+    const preview28 = () => productSearchWithoutCategory.preview!({ db: db() as any, log, orgFilter: {} })
+    const lines = await preview28()
+    expect(lines.reduce((n, l) => n + Number(/: (\d+) article/.exec(l)?.[1] ?? 0), 0)).toBe(everything)
+    expect(lines).toContain(`products of product-search-field: ${await Product.countDocuments({ orgId: orgOid }).exec()} article(s) to rebuild without the category`)
+    expect(await ids(buildProductSearchFilter('болтове'))).not.toEqual([])
+
     // 0028 takes it out again, from the stored mirrors: the field is the model's, and a category's name finds nothing.
     const run28 = () => productSearchWithoutCategory.up({ db: db() as any, log, orgFilter: {} })
     await run28()
+    expect(await preview28()).toEqual(['nothing to change'])
     for (const d of await Product.find({}).lean().exec()) {
       expect((d as any).searchLower).toBe(joinedValue(d as any, PRODUCT_SEARCH_FIELD.parts, PRODUCT_SEARCH_FIELD.optional, PRODUCT_SEARCH_FIELD.fromStart))
     }
