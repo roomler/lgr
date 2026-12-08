@@ -1624,3 +1624,23 @@ describe('the identity feed: a join that a reader finds taken places its person 
     expect([next.status, next.body.items]).toEqual([200, [{ iid: String(who._id), email: who.email, firstName: 'Joe', lastName: 'Newcomer', tv: 1, active: false }]])
   })
 })
+
+describe('the cloud: route 4 records each join\'s own time', () => {
+  it('two joins in one call: each records the time of its own update, not the time the call began', async () => {
+    const s = await aLinkedServer()
+    const [one, two] = [await aJoin(s), await aJoin(s)]
+    // The first join's update takes 50 ms to reach the database.
+    const realUpdateOne: any = Invite.updateOne.bind(Invite)
+    const slow = spyOn(Invite, 'updateOne') as any
+    slow.mockImplementationOnce((...args: any[]) => ({ exec: async () => { await Bun.sleep(50); return realUpdateOne(...args).exec() } }))
+    let r: any
+    try {
+      r = await ack(s, [one, two].map(j => ({ joinId: String(j.row._id), outcome: 'joined' })))
+    } finally {
+      slow.mockRestore()
+    }
+    expect(r.body.acked).toBe(2)
+    const [first, second] = [await joinOf(one.row), await joinOf(two.row)]
+    expect(second.joinedAt.getTime() - first.joinedAt.getTime()).toBeGreaterThanOrEqual(50)
+  })
+})

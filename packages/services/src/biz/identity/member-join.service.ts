@@ -276,9 +276,11 @@ function answer(joinId: string, result: JoinAckResultKind, join: Pick<Join, 'sta
  * written: one bad item refuses the call (422). It answers the count it moved and one result for every
  * item, in the order sent ({@link JoinAckResult}). A join moves only in an org that lives on the asking
  * server now, by a conditional update, out of `accepted`, or out of `ended` by a `joined` (the copy
- * first, as for an accepted join). `refused` writes the state and the reason, nothing else.
+ * first, as for an accepted join). `refused` writes the state and the reason, nothing else. A move to
+ * `joined` records `join.joinedAt`: the `now` a caller passes, or else the time taken right before that
+ * join's own update.
  */
-export async function acknowledgeJoins(node: any, items: readonly JoinAck[], now = new Date()): Promise<MemberJoinsAnswer> {
+export async function acknowledgeJoins(node: any, items: readonly JoinAck[], now?: Date): Promise<MemberJoinsAnswer> {
   if (node.cloneAlarm?.at) return CLONE_ALARM
   if (items.length > JOINS_PER_CALL) return { status: 422, body: { code: 'invalid_ack', message: `At most ${JOINS_PER_CALL} items in one call.` } }
   for (const [n, item] of items.entries()) {
@@ -292,7 +294,7 @@ export async function acknowledgeJoins(node: any, items: readonly JoinAck[], now
 }
 
 /** One item of route 4. `again` is the one retry of an item whose join another writer moved between the read and the update. */
-async function acknowledgeOne(item: JoinAck, orgIds: unknown[], now: Date, again = true): Promise<JoinAckResult> {
+async function acknowledgeOne(item: JoinAck, orgIds: unknown[], now: Date | undefined, again = true): Promise<JoinAckResult> {
   // Global's own row: every value of the copy comes from it, never from the acknowledgement's body.
   const row: any = orgIds.length
     ? await Invite.findOne({ _id: item.joinId, orgId: { $in: orgIds }, origin: 'node', 'join.state': { $exists: true } }, { orgId: 1, proposalId: 1, join: 1 }).lean().exec()
@@ -304,12 +306,12 @@ async function acknowledgeOne(item: JoinAck, orgIds: unknown[], now: Date, again
   if (item.outcome === 'joined') {
     // The copy first, then the state: a stop between the two lists the join again.
     const born = await bornMembership(mongoose.connection.db as unknown as Parameters<typeof bornMembership>[0], { orgId: row.orgId, userId: row.proposalId, identityId: row.join.identityId }, { operatorCode: item.operatorCode, now })
-    if (born === 'collision') await raiseCollision(row, now)
+    if (born === 'collision') await raiseCollision(row, now ?? new Date())
     if (born !== 'written' && born !== 'present') return answer(item.joinId, 'collision', row.join)
   }
   const update = item.outcome === 'refused'
     ? { $set: { 'join.state': 'refused', 'join.reason': item.reason } }
-    : { $set: { 'join.state': 'joined', 'join.joinedAt': now }, $unset: { 'join.reason': 1 } }
+    : { $set: { 'join.state': 'joined', 'join.joinedAt': now ?? new Date() }, $unset: { 'join.reason': 1 } }
   if ((await Invite.updateOne({ _id: row._id, ...from }, update).exec()).modifiedCount) {
     return answer(item.joinId, 'moved', { state: named, reason: item.outcome === 'refused' ? item.reason : undefined })
   }
