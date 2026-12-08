@@ -91,7 +91,10 @@ export async function lookupThroughCloud(orgId: string, vatNumber: string): Prom
     return { reason: 'cloud_unreachable' }
   }
   if (res.status === 404) return { reason: 'cloud_too_old' }
-  const body: any = await res.json().catch(() => null)
+  const body: any = await res.json().catch(() => {
+    // Not JSON (a router's page, a proxy's 5xx): the status decides, and the warning below names it.
+    return null
+  })
   if (res.status === 200 && body?.company && typeof body.company === 'object') return { company: relayedCompany(body.company) }
   if (res.status === 503 && body?.code === 'lookup_unavailable') return { reason: 'cloud_lookup_unavailable' }
   if (res.status === 403 && body?.code === 'org_not_on_node') return { reason: 'not_linked' }
