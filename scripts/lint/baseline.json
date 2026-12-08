@@ -584,7 +584,7 @@
     "lgr/no-as-any": 11
   },
   "packages/services/src/biz/move/move-worker.service.ts": {
-    "lgr/catch-drops-error": 13,
+    "lgr/catch-drops-error": 12,
     "lgr/no-as-any": 13
   },
   "packages/services/src/biz/move/move.service.ts": {

@@ -122,6 +122,11 @@ export interface Phase {
   rowBefore?: { epoch: number; since?: Date }
   /** K7, a move from `imported` on, when it kept any: the files here whose other bytes lgrai.app's replaced, kept in `folder` (under the org's folder). */
   keptFiles?: { count: number; folder: string }
+  /**
+   * What the move waits on here. A move back's `draining`: lgrai.app's word. L7, a plain move whose half import could
+   * not be removed: since when, and what failed, until a round removes it.
+   */
+  waiting?: string | { on: 'removal'; since: Date; detail: string }
 }
 
 const DOWNLOAD_MS = 30 * 60_000
@@ -206,6 +211,25 @@ async function unfreezePlain(m: MoveView, rowBefore: Phase['rowBefore']): Promis
   if (rowBefore) await OrgHome.updateOne(frozen, { $set: { home: 'global', epoch: rowBefore.epoch, state: 'active', since: rowBefore.since ?? new Date() } })
   else await OrgHome.deleteOne(frozen)
   forgetHome(orgId)
+}
+
+/**
+ * L7 (B31): what a plain move imported here, removed before the move ends or imports again. A removal that fails keeps
+ * the move where it is: its row stays frozen for it, nothing is reported as ended, its phase stays, and the next round
+ * takes the step up again. What failed is said in the log and in the phase's `waiting`, once a round; null then.
+ */
+async function removeHalfImport(m: MoveView, orgId: ObjectId, people: readonly string[]): Promise<number | null> {
+  try {
+    return await discardOrg(orgId, people)
+  } catch (e: any) {
+    const err = String(e?.message ?? e)
+    logger.error({ orgId: m.orgId, moveId: m.id, err }, 'Move: what this move imported here could not be removed; the move waits, and the next round tries again')
+    const was = (await phaseOf(m.id))?.waiting
+    const since = typeof was === 'object' && was.on === 'removal' ? was.since : new Date()
+    const waiting = { on: 'removal', since, detail: `what this move imported here could not be removed: ${err.slice(0, 400)}` }
+    await NodeState.updateOne({ _id: key(m.id) }, { $set: { 'value.waiting': waiting } })
+    return null
+  }
 }
 
 /**
@@ -318,8 +342,9 @@ async function takeCopy(call: Call, m: MoveView) {
   const rowBefore: Phase['rowBefore'] = mine ? before?.rowBefore : home ? { epoch: home.epoch, since: home.since } : undefined
   const carry: Partial<Phase> = rowBefore ? { rowBefore } : {}
   // A retry of this worker's own import starts clean; anything else in the org refuses the move.
-  if (mine) await discardOrg(orgId, people)
-  else if (await orgHasData(db, orgId)) {
+  if (mine) {
+    if ((await removeHalfImport(m, orgId, people)) === null) return
+  } else if (await orgHasData(db, orgId)) {
     await report(call, m.id, 'failed', { reason: 'this server already holds data of the org' })
     await setPhase(m.id, 'refused', await keptAtEnd(m, before))
     return
@@ -345,7 +370,8 @@ async function takeCopy(call: Call, m: MoveView) {
     // K7c: what the import kept before it failed stays in its folder; the record and the log say what, once.
     const kept = await keptOf(m)
     logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e), ...(kept && { keptFiles: kept.count, keptIn: kept.folder }) }, 'Move: the copy could not be taken')
-    await discardOrg(orgId, held.people).catch(() => {})
+    // L7: the half import goes before the move ends. One that cannot be removed keeps the move where it is.
+    if ((await removeHalfImport(m, orgId, held.people)) === null) return
     await unfreezePlain(m, rowBefore)
     await report(call, m.id, 'failed', { reason: String(e?.message ?? e).slice(0, 500) }).catch(() => {})
     await setPhase(m.id, 'failed', { people: held.people, ...carry, ...(kept && { keptFiles: kept }) })
@@ -443,7 +469,9 @@ async function discard(call: Call, m: MoveView, at: Phase) {
   if (at.takeOver) return discardTakeOver(call, m, at)
   const orgId = oid(m.orgId)
   if (await OrgHome.exists({ orgId, home: thisNode(), epoch: m.epochTo, state: 'frozen' })) {
-    const n = await discardOrg(orgId, at.people ?? [])
+    // L7: the abort is not taken while what the move imported is still here.
+    const n = await removeHalfImport(m, orgId, at.people ?? [])
+    if (n === null) return
     await unfreezePlain(m, at.rowBefore)
     logger.warn({ orgId: m.orgId, moveId: m.id, documents: n }, 'Move: aborted on lgrai.app; what was imported here is removed')
   }

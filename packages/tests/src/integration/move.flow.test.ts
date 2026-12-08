@@ -1705,6 +1705,78 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(readFileSync(join(orgDir(m.orgId), folder, 'docs', 'differ.txt'), 'utf8')).toBe(server)
       await emptied(m)
     }, 90_000)
+
+    // L7: what a plain move imported and could not remove is not forgotten. The move stays where it is (its row frozen
+    // for it, its phase, nothing said as ended), and the next round takes the step up again.
+    /** The removal of what a move imported fails, once: at the credentials it delivered, after its documents went. */
+    const removalFailsOnce = () => {
+      const deleteMany = LocalCredential.deleteMany.bind(LocalCredential)
+      let failed = false
+      return spyOn(LocalCredential, 'deleteMany').mockImplementation(((f: any, ...rest: any[]) => {
+        if (failed || f?.source !== 'lgrai') return (deleteMany as any)(f, ...rest)
+        failed = true
+        return Promise.reject(new Error('the database went away'))
+      }) as any)
+    }
+    /** A plain move whose import fails on a damaged file, and whose half import cannot be removed then. */
+    const failedNotRemoved = async () => {
+      const m = await onTheMaster()
+      const whole = { bytes: readFileSync(m.served.files), files: { ...m.lgrai.moves[0].files } }
+      damageFiles(m)
+      const failing = removalFailsOnce()
+      try {
+        expect(await m.tick()).toBe(1)
+      } finally {
+        failing.mockRestore()
+      }
+      await stillThere(m)
+      return { m, whole }
+    }
+    const stillThere = async (m: Awaited<ReturnType<typeof onTheMaster>>) => {
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 1, state: 'frozen' })
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'importing', waiting: { on: 'removal', detail: expect.stringContaining('the database went away') } })
+      expect(await LocalCredential.countDocuments({ forOrgId: m.orgId })).toBeGreaterThan(0)
+      expect(m.reported('/failed')).toHaveLength(0)
+    }
+    const nothingOfTheOrg = async (m: Awaited<ReturnType<typeof onTheMaster>>) => {
+      expect(await orgHasData(db(), m.orgId)).toBeNull()
+      expect(await Identity.exists({ _id: m.ana.person._id })).toBeNull()
+      expect(await LocalCredential.countDocuments({ forOrgId: m.orgId })).toBe(0)
+      expect(await OrgHome.exists({ orgId: m.orgId })).toBeNull()
+    }
+
+    it('a plain move whose half import cannot be removed after a failure stays where it is; the next round removes it and ends the move', async () => {
+      const { m, whole } = await failedNotRemoved()
+      // The next round: the half import goes, the damaged copy fails again, and the move ends as a failure does.
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed').map(c => c.body.reason)).toEqual([expect.stringContaining('1 files arrived damaged')])
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'failed' })
+      await nothingOfTheOrg(m)
+      // A new move of the org to this server, with the copy whole, is taken.
+      writeFileSync(m.served.files, whole.bytes)
+      const next = String(new mongoose.Types.ObjectId())
+      m.lgrai.moves = [{ ...m.lgrai.moves[0], id: next, files: whole.files }]
+      expect(await m.tick()).toBe(1)
+      expect(await recordOf(next)).toMatchObject({ phase: 'reported' })
+      expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
+    }, 120_000)
+
+    it('an abort is not taken while what the move imported is still here: a removal that fails again waits, the next one discards', async () => {
+      const { m } = await failedNotRemoved()
+      m.lgrai.moves[0].state = 'aborted'
+      const failing = removalFailsOnce()
+      try {
+        expect(await m.tick()).toBe(1)
+      } finally {
+        failing.mockRestore()
+      }
+      await stillThere(m)
+      expect(await m.tick()).toBe(1)
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'discarded' })
+      await nothingOfTheOrg(m)
+      expect(await m.tick()).toBe(0)
+    }, 120_000)
   })
 })
 
