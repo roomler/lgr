@@ -160,6 +160,9 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   entityKey: 'cashOrders',
   filters,
   urlSync: true,
+  // Owner, 2026-12-08: the highest number first, until the user sorts by a column.
+  defaultSortBy: 'number',
+  defaultSortOrder: 'desc',
 })
 
 const emptyForm = () => ({ type: 'receipt', party: '', date: new Date().toISOString().split('T')[0], amount: 0, accountId: '', counterAccountId: '', description: '' })

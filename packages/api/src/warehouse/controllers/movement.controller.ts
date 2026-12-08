@@ -188,7 +188,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     // does not order the list by it: asked to, the list comes in its usual order.
     const grant = grantOf(user as any)
     const usual = !seesCosts(grant) && sortsByMovementTotal(query.sortBy as string)
-    // FR-30.2: a sort the list declares, else the list's default (the newest first).
+    // FR-30.2: a sort the list declares, else the list's default (the highest number first).
     const sort = usual ? chooseListSort('movements', undefined, undefined) : chooseListSort('movements', query.sortBy, query.sortOrder)
 
     const byRef = MOVEMENT_SORT_BY_REF[sort.key]

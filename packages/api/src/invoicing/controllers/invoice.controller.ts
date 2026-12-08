@@ -112,10 +112,12 @@ const orderRefBody = t.Object({
  * № column is `number`, which the list adds to each row only after the query: Mongo sorted on a
  * field no document has, so the rows stayed as found in both directions (FR-22.10). The stored
  * field is `invoiceNumber`. The list exports take the grid's sort too, so they map it the same way.
+ * With none named, the number, as the lists open (owner, 2026-12-08; the order is the caller's, desc
+ * when it names none).
  */
 export function invoiceSortField(sortBy: unknown): string {
   if (sortBy === 'number') return 'invoiceNumber'
-  return typeof sortBy === 'string' && sortBy ? sortBy : 'createdAt'
+  return typeof sortBy === 'string' && sortBy ? sortBy : 'invoiceNumber'
 }
 
 /** Companion documents printed alongside a sales document, each with its own counter. */
@@ -280,7 +282,7 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
 
     const page = Math.max(0, Number(query.page) || 0)
     const size = query.size !== undefined ? Number(query.size) : 10
-    // FR-30.2: a sort the list declares (`config/list-sorts`: the № column is `invoiceNumber`), else the newest first.
+    // FR-30.2: a sort the list declares (`config/list-sorts`: the № column is `invoiceNumber`), else the highest number first.
     const sort = chooseListSort('invoices', query.sortBy, query.sortOrder)
 
     // FR-30.7: `fields=list` (the grids) answers rows, without the lines; without it, the whole document as before.

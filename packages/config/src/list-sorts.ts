@@ -17,9 +17,9 @@
  * import and audit tooling (`fetchAll` in `scripts/compare-stock-api.ts`, `.claude/skills/daily-import/predict.ts`
  * and others) sends `page=N&sortBy=_id&sortOrder=asc` until a page adds nothing. Pages need an order with no ties:
  * rows whose sort keys are equal come in whatever order the database finds them, which may differ for another skip,
- * so a page can repeat a row and leave another out, and nothing tells the reader. Every default sort here has ties
- * (a name, the moment a batch was inserted, a movement's day); the id has none. `unit/list-sorts.test.ts` holds
- * what the scripts and skills send to this table.
+ * so a page can repeat a row and leave another out, and nothing tells the reader. A default sort here can have ties
+ * (a name, the moment a batch was inserted, a number issued twice: FR-20.51); the id has none. `unit/list-sorts.test.ts`
+ * holds what the scripts and skills send to this table.
  *
  * Import-pure: the API and the grids read the same table.
  */
@@ -82,8 +82,13 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
     special: (key) => PRODUCT_SPECIAL_SORT.test(key),
   },
   // `GET /invoices`: Sales invoices, Bills, and every other list of documents (proforma, offers, cash sales).
+  // Owner, 2026-12-08: a list opens on the number, the highest first, and so do the grids. The number is text: a draft's
+  // `DRF-…` and another prefix of the series sort where their letters fall.
+  // ⚠ A list of one `type` and no direction (Proforma, Offers, the cash register's documents) is not ordered by the
+  // direction's index: its documents are read through `{ orgId, type, issueDate }` and sorted in memory, as they were
+  // by `createdAt` before. They are few beside the sales documents; `integration/list-plans.flow.test.ts` holds it.
   invoices: {
-    defaultKey: 'createdAt',
+    defaultKey: 'invoiceNumber',
     defaultOrder: 'desc',
     keys: {
       _id: BY_ID,
@@ -115,9 +120,9 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
       quantity: { field: 'quantity', served: { scan: SCAN_FIGURE } },
     },
   },
-  // `GET /warehouse/movement`. The API's own default is the date; the grid asks for the newest made first.
+  // `GET /warehouse/movement`. Owner, 2026-12-08: the list opens on the number, the highest first, and so does the grid.
   movements: {
-    defaultKey: 'date',
+    defaultKey: 'number',
     defaultOrder: 'desc',
     keys: {
       _id: BY_ID,
