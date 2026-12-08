@@ -364,6 +364,28 @@ describe('"Add user" (POST /api/org/:orgId/user)', () => {
   })
 })
 
+/**
+ * The administrator's pages (Users, Invitations) learn from the lists themselves that people come through the
+ * cloud: an empty list says nothing. `viaCloud: true` on a linked server; absent on the other two sides.
+ */
+describe('the lists say that people come through the cloud (viaCloud)', () => {
+  const viaCloudOf = async (res: Response) => {
+    const body = await res.json() as Record<string, unknown>
+    return { status: res.status, viaCloud: 'viaCloud' in body ? body.viaCloud : 'absent' }
+  }
+  for (const side of SIDES) {
+    const expected = { status: 200, viaCloud: side === 'linked' ? true : 'absent' }
+    it(`${side}: the invitations (GET /api/org/:orgId/invite) ${side === 'linked' ? 'say viaCloud: true' : 'carry no viaCloud'}`, async () => {
+      const { org, admin, app } = await anOrg(side)
+      expect(await viaCloudOf(await send(app, 'GET', `/api/org/${org._id}/invite`, undefined, await bearer(admin)))).toEqual(expected)
+    })
+    it(`${side}: the users (GET /api/org/:orgId/user) ${side === 'linked' ? 'say viaCloud: true' : 'carry no viaCloud'}`, async () => {
+      const { org, admin, app } = await anOrg(side)
+      expect(await viaCloudOf(await send(app, 'GET', `/api/org/${org._id}/user`, undefined, await bearer(admin)))).toEqual(expected)
+    })
+  }
+})
+
 /** A person this side holds, who signs in with a provider and is a member of another org here (the accept is Bearer only). */
 async function aPerson(side: Side) {
   const home = await createTestOrg({ slug: `home-${randomBytes(3).toString('hex')}` } as any)

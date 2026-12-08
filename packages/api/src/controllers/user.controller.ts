@@ -64,7 +64,9 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       : []
     const shared = new Set(elsewhere.map(String))
     const users = result.items.map((u: any) => ({ ...u, multiOrg: !!u.identityId && shared.has(String(u.identityId)) }))
-    return { ...result, users, items: users }
+    // FR-20.42 (B29): on a linked server a newcomer is invited and accepts on lgrai.app; the page offers that instead
+    // of the user form. Absent on the cloud and on a server that is not linked.
+    return { ...result, users, items: users, ...(isLinkedMaster() ? { viaCloud: true } : {}) }
   }, { isSignIn: true })
   .post(
     '/',

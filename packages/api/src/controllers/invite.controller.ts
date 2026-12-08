@@ -104,7 +104,8 @@ export const inviteController = new Elysia()
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'invites.manage')) return status(403, { message: 'Admin only' })
       // B29: a linked server's invitations are its proposals to the cloud (its `invite` items), never rows.
-      if (isLinkedMaster()) return await listInvitations(orgId, query)
+      // `viaCloud` tells the page that people come through the cloud, which an empty list cannot.
+      if (isLinkedMaster()) return { ...(await listInvitations(orgId, query)), viaCloud: true }
 
       const filter: Record<string, any> = { orgId }
       // FR-27 P3-7: an invite's `legacyArchive` (migration 0017) is never sent. No schema names it since P3-9, and
