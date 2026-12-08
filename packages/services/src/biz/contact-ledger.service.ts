@@ -1,8 +1,9 @@
 import { MOVEMENT_TYPES, QUOTE_TYPES, isQuoteType } from 'config/constants'
 import { Invoice, Product, StockMovement } from 'db/models'
 import { isDateOnly, localDayEnd, localDayStart } from './local-day.js'
+import { buildProductListFilter, listProductCategory } from './product-list-filter.js'
 import { NOT_PAYMENT_RECEIPT, NOT_UNPROVED_STORNO, saleScopeFilter } from './sale-counting.js'
-import { buildProductSearchFilter, buildSearchFilter } from './search.utils.js'
+import { buildSearchFilter } from './search.utils.js'
 import { mongoose } from 'db/connection'
 const { Types } = mongoose
 
@@ -118,6 +119,11 @@ export interface ContactLedgerOptions {
    * (`buildProductSearchFilter`). The rows and the summary both count those lines alone.
    */
   productSearch?: string
+  /**
+   * Owner, 2026-12-08: only the lines of the articles of this category, by its name, as the Products list's category
+   * filter matches it (`buildProductListFilter`). With `productSearch` too, a line's article must satisfy both.
+   */
+  productCategory?: string
   /**
    * #526: only the documents whose number contains this text, case-insensitive, as the invoice list matches it. A
    * stock movement is found by its number or by the document it was booked from (`reference`), and brings the
@@ -330,9 +336,11 @@ export async function getContactLedger(
   }
   let productIds: unknown[] | null = null
   const productQuery = options.productSearch?.trim()
-  if (productQuery) {
-    // The tenant plugin filters nothing: the org is named here.
-    const found = await Product.find({ orgId: orgOid, ...buildProductSearchFilter(productQuery) }, { _id: 1 }).lean().exec()
+  const productCategory = listProductCategory(options.productCategory)
+  if (productQuery || productCategory) {
+    // The Products list's search and category filter, an article satisfying both when both are asked. It names the
+    // org: the tenant plugin filters nothing.
+    const found = await Product.find(buildProductListFilter(orgId, { search: productQuery, category: productCategory }), { _id: 1 }).lean().exec()
     productIds = found.map((p: any) => p._id)
     narrowing.push({ 'lines.productId': { $in: productIds } })
     movementNarrowing.push({ 'lines.productId': { $in: productIds } })
