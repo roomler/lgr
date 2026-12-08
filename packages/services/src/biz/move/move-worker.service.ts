@@ -626,6 +626,12 @@ async function rollBackReseed(m: MoveView): Promise<void> {
  * flips the move, and the org is unfrozen with a new chain to send. An abort puts back what it held.
  */
 async function reseedHere(call: Call, m: MoveView, at: Phase | null, now: Date, fiscalBusy: () => number): Promise<boolean> {
+  // K9b: both ids name the re-seed's downloads and kept copy here and its address on lgrai.app: first their shape,
+  // before the org freezes and before anything is asked, written or removed.
+  if (!isIdShape(m.id) || !isIdShape(m.orgId)) {
+    refuseMalformed(m)
+    return false
+  }
   const orgId = oid(m.orgId)
   const home: any = await OrgHome.findOne({ orgId }).lean()
   const frozenHere = home?.home === thisNode() && home.state === 'frozen' && home.epoch === m.epochTo
@@ -701,7 +707,10 @@ async function reseedHere(call: Call, m: MoveView, at: Phase | null, now: Date, 
   return true
 }
 
-/** Keep what the org holds (once), then replace it with the copy and its files, and report. */
+/**
+ * Keep what the org holds (once), then replace it with the copy and its files, and report. Its paths are built from
+ * both ids, which `reseedHere` holds to an id's shape first (K9b).
+ */
 async function replaceHere(call: Call, m: MoveView, frozenAt: Date, already?: Kept): Promise<void> {
   const orgId = oid(m.orgId)
   const db = mongoose.connection.db as any
