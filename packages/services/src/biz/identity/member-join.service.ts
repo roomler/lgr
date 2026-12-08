@@ -308,7 +308,7 @@ async function acknowledgeOne(item: JoinAck, orgIds: unknown[], now: Date, again
   }
   const update = item.outcome === 'refused'
     ? { $set: { 'join.state': 'refused', 'join.reason': item.reason } }
-    : { $set: { 'join.state': 'joined' }, $unset: { 'join.reason': 1 } }
+    : { $set: { 'join.state': 'joined', 'join.joinedAt': now }, $unset: { 'join.reason': 1 } }
   if ((await Invite.updateOne({ _id: row._id, ...from }, update).exec()).modifiedCount) {
     return answer(item.joinId, 'moved', { state: named, reason: item.outcome === 'refused' ? item.reason : undefined })
   }

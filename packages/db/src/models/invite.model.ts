@@ -48,6 +48,11 @@ export interface IInvite extends Document {
     reason?: string
     /** When global first raised `join_collision` for it: the alarm is raised once a join, not once a round. */
     alarmedAt?: Date
+    /**
+     * When the server's acknowledgement made it `joined` (route 4), which is when global's copy links the
+     * person to the server's org: the identity feed carries the person from then on (`identity-feed.service.ts`).
+     */
+    joinedAt?: Date
   }
   createdAt: Date
   updatedAt: Date
@@ -84,6 +89,7 @@ const inviteSchema = new Schema<IInvite>(
           state: { type: String, enum: ['accepted', 'joined', 'refused', 'ended'] },
           reason: { type: String },
           alarmedAt: Date,
+          joinedAt: Date,
         },
         { _id: false },
       ),

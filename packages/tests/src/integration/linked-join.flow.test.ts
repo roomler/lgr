@@ -1171,7 +1171,7 @@ describe('the cloud: route 4 answers every join it was sent, and takes a late jo
     const r = await ack(s, [{ joinId: String(row._id), outcome: 'joined', operatorCode: '0427' }])
     expect([r.status, r.body]).toEqual([200, { acked: 1, results: [{ joinId: String(row._id), result: 'moved', state: 'joined' }] }])
     expect(await copyOf(row)).toMatchObject({ _id: row.proposalId, orgId: s.oid, identityId: who._id, operatorCode: '0427' })
-    expect(await joinOf(row)).toEqual({ ...row.join, state: 'joined' })
+    expect(await joinOf(row)).toEqual({ ...row.join, state: 'joined', joinedAt: expect.any(Date) })
     expect(await pageOf(s, row)).toEqual({ joinState: 'joined' })
 
     // The mirror's next page for that membership keeps its link, and raises no alarm.
@@ -1206,7 +1206,7 @@ describe('the cloud: route 4 answers every join it was sent, and takes a late jo
     const r = await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])
     expect([r.status, r.body]).toEqual([200, { acked: 1, results: [{ joinId: String(row._id), result: 'moved', state: 'joined' }] }])
     expect((await copyOf(row)).identityId).toEqual(who._id)
-    expect(await joinOf(row)).toEqual({ ...row.join, state: 'joined' })
+    expect(await joinOf(row)).toEqual({ ...row.join, state: 'joined', joinedAt: expect.any(Date) })
   })
 
   it('a joined acknowledgement of a refused join, and a refused one of an ended join, answer kept and change nothing', async () => {
@@ -1290,5 +1290,35 @@ describe('the cloud: route 4 answers every join it was sent, and takes a late jo
     expect([r.status, r.body]).toEqual([200, { acked: 1, results: [{ joinId: String(row._id), result: 'moved', state: 'joined' }] }])
     expect(await copyOf(row)).toMatchObject({ identityId: who._id, operatorCode: '0500' })
     expect(await pageOf(s, row)).toEqual({ joinState: 'joined' })
+  })
+})
+
+// ── Stint C2a: a person who changed while their join was on its way still reaches the server ──────
+
+const feedOf = (s: LinkedServer, after?: string) =>
+  call(s, 'GET', `/api/node/v1/identity-changes${after ? `?after=${encodeURIComponent(after)}` : ''}`, s.nodeToken)
+
+describe('the identity feed: a person who changed while their join was on its way still reaches the server', () => {
+  it('the first page after the acknowledgement carries them as they are now, though their change is behind the cursor; another server gets nothing; the next page does not repeat them', async () => {
+    const s = await aLinkedServer()
+    const other = await aLinkedServer()
+    const { who, row } = await aJoin(s)
+    expect(await listedIds(s)).toEqual([String(row._id)])
+
+    // Between route 3 and route 4 the token version rises and the person is deactivated; then someone the
+    // server already has changes, so that the server's cursor is ahead of the person's change.
+    await Identity.updateOne({ _id: who._id }, { $inc: { tokenVersion: 1 }, $set: { isActive: false } }).exec()
+    await Bun.sleep(5)
+    await Identity.updateOne({ _id: s.ana._id }, { $set: { lastName: 'Later' } }).exec()
+    const [ours, theirs] = [await feedOf(s), await feedOf(other)]
+    expect(ours.body.items.map((i: any) => i.iid)).not.toContain(String(who._id))
+    expect(ours.body.cursor.split('|')[1]).toBe(String(s.ana._id))
+
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])).body.acked).toBe(1)
+    const next = await feedOf(s, ours.body.cursor)
+    expect([next.status, next.body.items]).toEqual([200, [{ iid: String(who._id), email: who.email, firstName: 'Joe', lastName: 'Newcomer', tv: 1, active: false }]])
+    expect((await feedOf(other, theirs.body.cursor)).body.items).toEqual([])
+    const again = await feedOf(s, next.body.cursor)
+    expect([again.body.items, again.body.more]).toEqual([[], false])
   })
 })
