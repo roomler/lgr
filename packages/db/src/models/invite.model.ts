@@ -49,8 +49,9 @@ export interface IInvite extends Document {
     /** When global first raised `join_collision` for it: the alarm is raised once a join, not once a round. */
     alarmedAt?: Date
     /**
-     * When the server's acknowledgement made it `joined` (route 4), which is when global's copy links the
-     * person to the server's org: the identity feed carries the person from then on (`identity-feed.service.ts`).
+     * When it became `joined`: by the server's acknowledgement (route 4), or by a reader that found the
+     * membership made (`settleJoin`). Global's copy links the person to the server's org by then, and the
+     * identity feed carries the person from then on (`identity-feed.service.ts`).
      */
     joinedAt?: Date
   }

@@ -114,7 +114,8 @@ async function livesOnRegisteredServer(orgId: unknown): Promise<boolean> {
  * state but `refused`. A join in `accepted` ends `home_changed` when its org no longer lives on a
  * registered server, and otherwise `not_taken` once it has waited {@link JOIN_WAIT_MS}. Before one is
  * ended, the org's own data is read: a membership there with the join's id, org and person means a
- * server took it, and the join becomes `joined` instead. Every move is a conditional update out of
+ * server took it, and the join becomes `joined` instead, recording `join.joinedAt` as route 4's move does
+ * (the identity feed places the person by it). Every move is a conditional update out of
  * `accepted`, so a second settle, or one that meets an acknowledgement, changes nothing. Answers the
  * join as it stands after.
  */
@@ -129,7 +130,7 @@ export async function settleJoin(
     : now.getTime() - new Date(join.acceptedAt).getTime() >= JOIN_WAIT_MS ? 'not_taken' : null
   if (!ending) return join
   const taken = await User.exists({ _id: row.proposalId, orgId: row.orgId, identityId: join.identityId }).exec()
-  const set = taken ? { 'join.state': 'joined' } : { 'join.state': 'ended', 'join.reason': ending }
+  const set = taken ? { 'join.state': 'joined', 'join.joinedAt': now } : { 'join.state': 'ended', 'join.reason': ending }
   await Invite.updateOne({ _id: row._id, 'join.state': 'accepted' }, { $set: set }).exec()
   const settled: any = await Invite.findById(row._id, { join: 1 }).lean().exec()
   return settled?.join ?? undefined

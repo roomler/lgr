@@ -14,7 +14,7 @@ import { forgetIdentity } from './session.service.js'
  *   are members of the node's orgs and changed after a cursor (`updatedAt`, then `_id`), oldest
  *   first. Every Identity writer moves `updatedAt`, so nothing has to remember to emit an event; a
  *   daily pass from the start catches whatever a raw write could have missed. A person whose join of
- *   one of those orgs a server acknowledged after the cursor is given again, at that time (B29).
+ *   one of those orgs became `joined` after the cursor is given again, at that time (B29).
  * - ⚠ **Only who the person is**: email, names, `tokenVersion`, active (FR-20.44). Never a password
  *   hash, an OAuth link or a reset token. A test scans the payload.
  * - **The master** (`identityFeedTick`, every 30 s) applies them to the people it holds, and a
@@ -62,11 +62,12 @@ const ownKey = (r: any): FeedKey => ({ at: new Date(r.updatedAt), id: String(r._
 
 /**
  * Global: the node's people changed after `after`, oldest first, at most `limit`. A person is at their
- * own time of change, or later at the time a server's acknowledgement made their join of one of the
- * node's orgs `joined` (B29): only then does global's copy link them to the node, so a change made
- * while the join was on its way (route 3 read the person, route 4 came after) can lie behind the
- * node's cursor. Such a person is given once more, as they are now. The person is not written for it,
- * and the feeds of other nodes, whose orgs that join is not of, do not change.
+ * own time of change, or later at the time their join of one of the node's orgs became `joined` (B29:
+ * by a server's acknowledgement, or by a reader that found the membership made). Until then global's
+ * copy may not link them to the node, so a change made while the join was on its way (route 3 read the
+ * person, route 4 came after) can lie behind the node's cursor. Such a person is given once more, as
+ * they are now. The person is not written for it, and the feeds of other nodes, whose orgs that join
+ * is not of, do not change.
  */
 export async function identityChangesFor(node: any, after: unknown, limit = PAGE): Promise<{ items: IdentityChange[]; cursor: string | null; more: boolean }> {
   const orgIds: unknown[] = node.orgIds ?? []
@@ -96,7 +97,7 @@ export async function identityChangesFor(node: any, after: unknown, limit = PAGE
   }
 }
 
-/** Who joined one of these orgs by an acknowledgement at or after the cursor's time (`join.joinedAt`), and when: the latest. */
+/** Who joined one of these orgs at or after the cursor's time (`join.joinedAt`), and when: the latest. */
 async function joinedSince(orgIds: unknown[], from: FeedKey): Promise<Map<string, Date>> {
   const joins: any[] = await Invite.find(
     { orgId: { $in: orgIds }, origin: 'node', 'join.state': 'joined', 'join.joinedAt': { $gte: from.at } },

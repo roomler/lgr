@@ -1270,7 +1270,7 @@ describe('the cloud: a join that no server takes ends, with a reason a person ca
     await User.collection.insertOne({ ...homeMembership(s, taken.row, taken.who), email: taken.who.email } as any)
     await User.collection.insertOne({ ...homeMembership(s, other.row, s.stranger, { username: 'stranger' }), email: s.stranger.email } as any)
     expect(await listedIds(s)).toEqual([])
-    expect(await joinOf(taken.row)).toEqual({ ...taken.row.join, state: 'joined' })
+    expect(await joinOf(taken.row)).toEqual({ ...taken.row.join, state: 'joined', joinedAt: expect.any(Date) })
     expect(await joinOf(other.row)).toMatchObject({ state: 'ended', reason: 'not_taken' })
     expect(await pageOf(s, taken.row)).toEqual({ joinState: 'joined' })
   })
@@ -1595,5 +1595,32 @@ describe('the cloud: route 4 when another writer moves the join between its read
     expect([r.status, r.body]).toEqual([200, { acked: 1, results: [{ joinId: String(row._id), result: 'moved', state: 'joined' }] }])
     expect(await joinOf(row)).toEqual({ ...row.join, state: 'joined', joinedAt: expect.any(Date) })
     expect((await copyOf(row)).identityId).toEqual(who._id)
+  })
+})
+
+describe('the identity feed: a join that a reader finds taken places its person too', () => {
+  it('an acknowledgement stopped between the copy and the state, the join settled joined by a reader after its wait: the next page carries the person as they are now', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s, { at: daysAgo(29) })
+    await Identity.updateOne({ _id: who._id }, { $inc: { tokenVersion: 1 }, $set: { isActive: false } }).exec()
+    await changes(s.ana, 'Later')
+    const ours = await feedOf(s)
+    expect(ours.body.cursor.split('|')[1]).toBe(String(s.ana._id))
+
+    const stop = spyOn(Invite, 'updateOne') as any
+    stop.mockImplementationOnce(() => { throw new Error('the cloud stopped here') })
+    let first: any
+    try {
+      first = await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])
+    } finally {
+      stop.mockRestore()
+    }
+    expect(first.status).not.toBe(200)
+    expect(await settleJoin(row, inTwoDays())).toMatchObject({ state: 'joined' })
+    const again = await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])
+    expect(again.body.results).toEqual([{ joinId: String(row._id), result: 'already', state: 'joined' }])
+
+    const next = await feedOf(s, ours.body.cursor)
+    expect([next.status, next.body.items]).toEqual([200, [{ iid: String(who._id), email: who.email, firstName: 'Joe', lastName: 'Newcomer', tv: 1, active: false }]])
   })
 })
