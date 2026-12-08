@@ -1,6 +1,7 @@
 import { rolesFromSets } from 'migrations/migrations/0015-roles-from-sets'
 import { tokenize } from 'services/biz/auth.service'
 import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,6 +19,7 @@ import { HOME_CACHE_MS, forgetAllHomes, homeOf } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 import { generateSealKey, openSealed } from 'services/biz/crypto/node-seal'
 import { credentialAad } from 'services/biz/identity/onprem-credentials.service'
+import { FILES_SIDECAR_FORMAT_ORG, KEEPING_FILE, restoreFilesSidecar } from 'services/biz/backup/backup-files.service'
 import { PEOPLE_FIELDS, collectionDigests, discardMoveImport, importMoveBundle, orgHasData, writeMoveBundle } from 'services/biz/move/move-bundle'
 import { MoveError, abortMove, copied, copyFor, currentMove, moveTick, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
@@ -1483,6 +1485,52 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await m.phase()).toMatchObject({ phase: 'active', keptFiles: { count: 1, folder } })
       const entry: any = await AuditLog.findOne({ orgId: m.orgId, entityType: 'org_move', entityName: `from lgrai.app, replacing the copy of the move back ${m.back}` }).lean()
       expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: `1 file with other bytes than lgrai.app's, kept in ${folder}`, newValue: "lgrai.app's bytes" })
+    }, 90_000)
+
+    /** lgrai.app's files for `orgId`: a sidecar of the org's whole tree with each path's bytes. */
+    const sidecarOf = (orgId: string, files: Record<string, string>) => {
+      const path = join(scratch, `kept-${++n}.files.ndjson.zst`)
+      const entry = (p: string, b: string) => JSON.stringify({ path: p, size: Buffer.byteLength(b), sha256: createHash('sha256').update(b).digest('hex'), b64: Buffer.from(b).toString('base64') })
+      writeFileSync(path, zlib.zstdCompressSync(Buffer.from([JSON.stringify({ format: FILES_SIDECAR_FORMAT_ORG, orgId }), ...Object.entries(files).map(([p, b]) => entry(p, b))].join('\n') + '\n')))
+      return path
+    }
+
+    // K7a: a stop in the middle of writing a path leaves its target cut short; what was kept before the write stays.
+    it("a kept file is never replaced: the restore after a stop that cut the target short leaves this server's bytes kept", async () => {
+      const orgId = String(new mongoose.Types.ObjectId())
+      const cloud = "the order as lgrai.app holds it"
+      const server = 'the order as this server changed it, never sent'
+      const folder = join(orgDir(orgId), 'backups', 'moves', `move-${new mongoose.Types.ObjectId()}.kept`)
+      mkdirSync(join(folder, 'docs'), { recursive: true })
+      writeFileSync(join(folder, 'docs', 'differ.txt'), server)
+      mkdirSync(join(orgDir(orgId), 'docs'), { recursive: true })
+      writeFileSync(join(orgDir(orgId), 'docs', 'differ.txt'), cloud.slice(0, 9))
+      const res = await restoreFilesSidecar(sidecarOf(orgId, { 'docs/differ.txt': cloud }), orgId, { keepDiffering: folder })
+      expect(res).toMatchObject({ written: 1, checksumFailures: [], refused: [] })
+      expect(readFileSync(join(folder, 'docs', 'differ.txt')).equals(Buffer.from(server))).toBe(true)
+      expect(readFileSync(join(orgDir(orgId), 'docs', 'differ.txt'), 'utf8')).toBe(cloud)
+      rmSync(orgDir(orgId), { recursive: true, force: true })
+    })
+
+    // K7a: a stop in the middle of a copy leaves it under its temporary name, which is no kept file.
+    it("a copy that a stop cut short is no kept file: the next copy of its path keeps this server's bytes whole, counted once", async () => {
+      const cloud = "the order as lgrai.app holds it"
+      const m = await onTheMasterAgain(async s => {
+        mkdirSync(join(orgDir(s.orgId), 'docs'), { recursive: true })
+        writeFileSync(join(orgDir(s.orgId), 'docs', 'differ.txt'), cloud)
+      })
+      const server = 'the order as this server changed it, never sent'
+      const docs = join(orgDir(m.orgId), 'docs')
+      mkdirSync(docs, { recursive: true })
+      writeFileSync(join(docs, 'differ.txt'), server)
+      const folder = `backups/moves/move-${m.moveId}.kept`
+      mkdirSync(join(orgDir(m.orgId), folder), { recursive: true })
+      writeFileSync(join(orgDir(m.orgId), folder, KEEPING_FILE), server.slice(0, 12))
+      expect(await m.tick()).toBe(1)
+      expect(readFileSync(join(docs, 'differ.txt'), 'utf8')).toBe(cloud)
+      expect(readFileSync(join(orgDir(m.orgId), folder, 'docs', 'differ.txt'), 'utf8')).toBe(server)
+      expect(readdirSync(join(orgDir(m.orgId), folder))).toEqual(['docs'])
+      expect(await m.phase()).toMatchObject({ phase: 'reported', keptFiles: { count: 1, folder } })
     }, 90_000)
   })
 })

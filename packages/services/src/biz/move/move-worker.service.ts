@@ -54,7 +54,7 @@ import { logger } from '../../logger/logger.js'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken, type NodeToken } from '../relay/outbox-worker.js'
-import { restoreFilesSidecar } from '../backup/backup-files.service.js'
+import { KEEPING_FILE, restoreFilesSidecar } from '../backup/backup-files.service.js'
 import { forgetFeedCursors } from '../identity/identity-feed.service.js'
 import { applyCredentialChanges } from '../identity/onprem-credentials.service.js'
 import { masterSealKey } from '../node/node-seal-key.js'
@@ -254,12 +254,18 @@ export const removeDownloads = (paths: Paths) => Promise.all([rm(paths.bundle, {
  * beside the downloads: outside the upload tree, so neither a backup nor a move back carries it. Built from both ids.
  */
 const keptFilesFolder = (m: MoveView) => `backups/moves/move-${m.id}.kept`
-/** How many files a folder holds at any depth; none when it is not there. Counted, so a resumed import says them all. */
-async function filesIn(dir: string): Promise<number> {
+/**
+ * How many files a folder holds at any depth; none when it is not there. Counted, so a resumed import says them all.
+ * K7a: a copy that a stop left under its temporary name at the top is no kept file.
+ */
+async function filesIn(dir: string, top = true): Promise<number> {
   // No folder: this move kept nothing. A count is never a reason to fail an import that is already in.
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => /* nothing to count */ [])
   let n = 0
-  for (const e of entries) n += e.isDirectory() ? await filesIn(join(dir, e.name)) : e.isFile() ? 1 : 0
+  for (const e of entries) {
+    if (top && e.name === KEEPING_FILE) continue
+    n += e.isDirectory() ? await filesIn(join(dir, e.name), false) : e.isFile() ? 1 : 0
+  }
   return n
 }
 

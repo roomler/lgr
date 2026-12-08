@@ -29,7 +29,7 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, open, readdir, readFile, rename, stat, writeFile, type FileHandle } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { StringDecoder } from 'node:string_decoder'
@@ -295,15 +295,57 @@ export interface FilesRestoreOptions {
   keepDiffering?: string
 }
 
-/** K7: the file at `target` copied to `keepAt` when it holds other bytes than `content`; nothing when absent or equal. */
-async function keepIfDiffering(target: string, content: Buffer, keepAt: string): Promise<void> {
-  const held = await stat(target).catch((e: any) => {
+/**
+ * K7a: the name a kept file's bytes are first written under, at the top of the folder that keeps them. It is `backups`,
+ * the one name at the top of the org's tree that no restore writes (`NOT_UPLOADS`; a `docs/` sidecar writes under
+ * `docs`), so no kept file can have it. One that a stop left is no kept file, and the next copy writes over it.
+ */
+export const KEEPING_FILE = 'backups'
+
+/** A path's stat, or null when nothing is there. */
+const statOrNull = (path: string) =>
+  stat(path).catch((e: any) => {
     if (e?.code === 'ENOENT') return null
     throw e
   })
+
+/** K7a: what a platform answers when it cannot flush a folder; the file in it is flushed already. */
+const CANNOT_FLUSH_FOLDER = new Set(['EISDIR', 'EINVAL', 'ENOTSUP', 'EPERM'])
+
+/** K7a: a file's bytes, or a folder's entries, on the disk. A folder only where the platform can: never on Windows, and never a failure. */
+async function flushToDisk(path: string, folder = false): Promise<void> {
+  if (folder && WINDOWS) return
+  let fh: FileHandle | undefined
+  try {
+    fh = await open(path, folder ? 'r' : 'r+')
+    await fh.sync()
+  } catch (e: any) {
+    if (!folder || !CANNOT_FLUSH_FOLDER.has(e?.code)) throw e
+  } finally {
+    await fh?.close()
+  }
+}
+
+/**
+ * K7a: the file at `target` kept at `rel` in `keepRoot` when it holds other bytes than `content`, written once and
+ * whole before the target is: copied under `KEEPING_FILE`, flushed, renamed to its kept name, and its folders up to
+ * `keepRoot` flushed. A kept file that exists is left as it is: it was made before the first write to its path, so it
+ * holds this server's bytes, where the target may hold a write that a stop cut short.
+ */
+async function keepIfDiffering(target: string, content: Buffer, keepRoot: string, rel: string): Promise<void> {
+  const keepAt = join(keepRoot, rel)
+  if (await statOrNull(keepAt)) return
+  const held = await statOrNull(target)
   if (!held || (held.size === content.length && (await readFile(target)).equals(content))) return
+  const keeping = join(keepRoot, KEEPING_FILE)
   await mkdir(dirname(keepAt), { recursive: true })
-  await copyFile(target, keepAt)
+  await copyFile(target, keeping)
+  await flushToDisk(keeping)
+  await rename(keeping, keepAt)
+  for (let dir = dirname(keepAt); ; dir = dirname(dir)) {
+    await flushToDisk(dir, true)
+    if (dir === keepRoot || dir === dirname(dir)) break
+  }
 }
 
 /**
@@ -331,6 +373,7 @@ export async function restoreFilesSidecar(
   let root = resolve(orgDocsDir(targetOrgId))
   let wholeTree = false
   const res: FilesRestoreResult = { written: 0, bytes: 0, checksumFailures: [], refused: [] }
+  const keepRoot = opts.keepDiffering ? resolve(opts.keepDiffering) : undefined
   let header = true
 
   for await (const line of iterateSidecarLines(absolutePath)) {
@@ -368,7 +411,7 @@ export async function restoreFilesSidecar(
       res.checksumFailures.push(entry.path)
     }
     await mkdir(dirname(target), { recursive: true })
-    if (opts.keepDiffering) await keepIfDiffering(target, content, join(opts.keepDiffering, relative(resolve(orgUploadDir(targetOrgId)), target)))
+    if (keepRoot) await keepIfDiffering(target, content, keepRoot, relative(resolve(orgUploadDir(targetOrgId)), target))
     await writeFile(target, content)
     res.written++
     res.bytes += content.length
