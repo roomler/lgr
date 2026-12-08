@@ -285,11 +285,12 @@ export type TenureEnd =
   | { kind: 'take_over'; moveBackId: string; epoch: number; verified: VerifiedCopy }
   | { kind: 'refused'; code: TenureEndCode; reason: string }
 
-const TENURE_REFUSED: Readonly<Record<TenureEndCode, string>> = {
-  no_record: 'lgrai.app moved the organisation to this server and has no record of that time ending',
-  ended_in_promotion: "this server's time as the organisation's home ended when lgrai.app's copy was promoted: its copy may hold what lgrai.app never received",
+/** K4: each refusal of the record is permanent in this release, and its words say so (R16). */
+export const TENURE_REFUSED: Readonly<Record<TenureEndCode, string>> = {
+  no_record: 'this server cannot take the organisation again in this release: lgrai.app moved the organisation to this server and has no record of that time ending',
+  ended_in_promotion: "this server cannot take the organisation again in this release: its time as the organisation's home ended when lgrai.app's copy was promoted, so its copy may hold what lgrai.app never received",
   digests_not_kept: 'this server cannot take the organisation again in this release: when the organisation moved back from it, lgrai.app, or the release the server ran then, kept no record of what its copy held, so the copy cannot be proven unchanged',
-  tenure_open: 'the organisation moved to this server again after its last move back, and lgrai.app has no record of that time ending',
+  tenure_open: 'this server cannot take the organisation again in this release: the organisation moved to this server again after its last move back, and lgrai.app has no record of that time ending',
 }
 
 /**

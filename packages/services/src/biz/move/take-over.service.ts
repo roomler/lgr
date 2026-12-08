@@ -16,18 +16,41 @@ import {
   removeDownloads, report, sendCopied, setPhase, type Call, type MoveView, type ObjectId, type Paths, type Phase, type TakeOver,
 } from './move-worker.service.js'
 
-/** B31, R16: what every refusal of a take-over says, until an administrator can remove an old copy here. */
-const NOTHING_REMOVED = 'nothing was removed, and this server cannot take the organization again in this release'
+/**
+ * K4: every refusal of a take-over, by what a new move to this server can do. `permanent`: it is refused the same
+ * way in this release, so its words carry R16's sentence, until an administrator can remove an old copy here.
+ * `retryable`: it can pass (the seal key arrives, the download comes whole, the error passes), so its words say
+ * what happened and that nothing was removed, and never that this server cannot take the organization again.
+ */
+export const TAKE_OVER_REFUSALS = {
+  home_row: 'permanent',
+  no_record: 'permanent',
+  not_left: 'permanent',
+  no_digests: 'permanent',
+  records_differ: 'permanent',
+  line_version: 'permanent',
+  copy_changed: 'permanent',
+  no_seal_key: 'retryable',
+  download: 'retryable',
+  error: 'retryable',
+} as const satisfies Readonly<Record<string, 'permanent' | 'retryable'>>
 
-/** `words`: what the refusal says it left, when that is not `NOTHING_REMOVED` (a failure, not a refusal of the copy). */
-type Refusal = { code: string; why: string; words?: string }
+export type TakeOverRefusalCode = keyof typeof TAKE_OVER_REFUSALS
+
+/** What a refusal of a take-over says it left, by its kind (K4, R16). */
+export function refusalWords(code: TakeOverRefusalCode): string {
+  return TAKE_OVER_REFUSALS[code] === 'permanent' ? 'nothing was removed, and this server cannot take the organization again in this release' : 'nothing was removed'
+}
+
+type Refusal = { code: TakeOverRefusalCode; why: string }
 
 /**
  * A take-over refused before its licence. `frozen`: after this take-over froze the row, which goes back to what the
  * move back left; a row it never froze is not touched. The copy itself was not touched either way.
  */
-async function refuseTakeOver(call: Call, m: MoveView, { code, why, words = NOTHING_REMOVED }: Refusal, frozen = false): Promise<void> {
+async function refuseTakeOver(call: Call, m: MoveView, { code, why }: Refusal, frozen = false): Promise<void> {
   // lgrai.app takes 500 characters of a reason (`/moves/:id/failed`): the cause is cut, never what it leaves.
+  const words = refusalWords(code)
   const reason = `${why.slice(0, 500 - words.length - 2)}: ${words}`
   if (frozen) {
     // R1: of a refusal and the licence exactly one is written, each by a conditional write out of `takingOver`. A
@@ -121,7 +144,7 @@ export async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<vo
       outcome = await proveTwice(call, m, T, paths)
     } catch (e: any) {
       // Before the licence a failure is refused like the rest: the row goes back, and the copy stays whole.
-      outcome = { code: 'error', why: String(e?.message ?? e), words: 'nothing was removed' }
+      outcome = { code: 'error', why: String(e?.message ?? e) }
     }
     // Another process of this server holds the licence: it goes on, this one stops.
     if (outcome === 'elsewhere') return

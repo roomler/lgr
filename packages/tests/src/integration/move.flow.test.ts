@@ -24,6 +24,8 @@ import { moveWorkerTick } from 'services/biz/move/move-worker.service'
 import * as moveWorker from 'services/biz/move/move-worker.service'
 import { HOME_LINE_VERSION, homeDigests } from 'services/biz/move/home-digest'
 import * as masterVersion from 'services/biz/move/master-version'
+import { TENURE_REFUSED } from 'services/biz/move/move-back.service'
+import { TAKE_OVER_REFUSALS, refusalWords } from 'services/biz/move/take-over.service'
 import { noteWentBack } from 'services/biz/home/series-lock.service'
 import { keptImportTick } from 'services/biz/move/kept-import.service'
 import { legalSeriesOf, recordLastNumbers } from 'services/biz/move/promote.service'
@@ -380,6 +382,36 @@ describe('a server that held the org before (B31)', () => {
     for (const lang of ['en', 'bg', 'de', 'mk']) {
       const check = JSON.parse(readFileSync(join(dir, `${lang}.json`), 'utf8')).servers.move.check
       expect({ lang, missing: names.filter(k => typeof check[k] !== 'string') }).toEqual({ lang, missing: [] })
+    }
+  })
+
+  // K4: a refusal's words follow what a new move can do. Permanent in this release: R16's sentence. Retryable:
+  // what happened and that nothing was removed, never that this server cannot take the organisation again.
+  it("each refusal on the take-over's path, with its kind, says what a new move can do", () => {
+    const R16 = /cannot take the organi[sz]ation again in this release/
+    const P = 'permanent', R = 'retryable'
+    // The server's, refused at its take-over: their words in English.
+    const server = { home_row: P, no_record: P, not_left: P, no_digests: P, records_differ: P, line_version: P, copy_changed: P, no_seal_key: R, download: R, error: R }
+    expect({ ...TAKE_OVER_REFUSALS }).toEqual(server)
+    for (const [code, kind] of Object.entries(server)) {
+      const words = refusalWords(code as keyof typeof server)
+      expect({ code, carries: R16.test(words), removed: words.startsWith('nothing was removed') }).toEqual({ code, carries: kind === P, removed: true })
+    }
+    // lgrai.app's, refused at the preflight before anything freezes: a line of the page in four languages.
+    const cloud = { no_record: P, ended_in_promotion: P, digests_not_kept: P, tenure_open: P, version: R }
+    expect(Object.keys(TENURE_REFUSED).sort()).toEqual(Object.keys(cloud).filter(c => c !== 'version').sort())
+    for (const [code, reason] of Object.entries(TENURE_REFUSED)) expect({ code, carries: R16.test(reason) }).toEqual({ code, carries: true })
+    const version = masterVersion.takeOverVersionRefusal({ health: { versions: { app: '0.1.9' } } }) ?? ''
+    expect({ carries: R16.test(version), update: version.includes('update') }).toEqual({ carries: false, update: true })
+    for (const [code, kind] of Object.entries(cloud)) {
+      const words = en(`old_copy_${code}`)
+      // K2: only the retryable one tells a person to update: a permanent one has nothing an update could change.
+      expect({ code, carries: R16.test(words), update: /updat/i.test(words) }).toEqual({ code, carries: kind === P, update: kind === R })
+    }
+    const dir = join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales')
+    for (const lang of ['en', 'bg', 'de', 'mk']) {
+      const check = JSON.parse(readFileSync(join(dir, `${lang}.json`), 'utf8')).servers.move.check
+      expect({ lang, missing: Object.keys(cloud).map(c => `old_copy_${c}`).filter(k => typeof check[k] !== 'string' || !check[k]) }).toEqual({ lang, missing: [] })
     }
   })
 })
@@ -865,6 +897,8 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await m.tick()).toBe(1)
       await m.refusedKeeping('another sha256', m.kept, undefined, 1)
       expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'download' })
+      // K4: a new move can pass, so the words never say that this server cannot take the org again.
+      expect(m.reported('/failed')[0].body.reason).not.toContain('cannot take')
     }, 60_000)
 
     it('of two processes at the licence, exactly one writes it', async () => {
