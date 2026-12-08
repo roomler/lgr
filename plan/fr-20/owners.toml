@@ -95,6 +95,14 @@ paths = [
 ]
 
 [[shared]]
+rule = "The portal's table of routes and its guard. A block adds or changes the route of a page of its own, and no other."
+paths = ["lgr:packages/web/src/modules/portal/routes.ts"]
+
+[[shared]]
+rule = "The ratchets' own lists: the files that may use the raw driver, the long files, the counted casts. A block changes the entry that its own change forces and no other, and never raises a count."
+paths = ["lgr:packages/tests/src/unit/code-ratchets.test.ts"]
+
+[[shared]]
 rule = "What a home is assembled from: the pins, and the scripts that fetch them and assemble a home. A block adds its own platform or its own key and changes no other."
 paths = [
   "lgr:packages/server/runtime.lock.json",
@@ -365,6 +373,16 @@ paths = [
   "lgr:packages/services/src/dao/invite.dao.ts",
   "lgr:packages/api/src/controllers/auth.controller.ts",
   "lgr:packages/db/src/models/outbox.model.ts",
+  "lgr:packages/tests/src/integration/linked-server.ts",
+  "lgr:packages/db/src/models/auth-token.model.ts",
+  "lgr:packages/api/src/auth/session-answer.ts",
+  "lgr:packages/services/src/biz/node/node-traffic.ts",
+  "lgr:packages/ui-shared/src/session/useOrgSession.ts",
+  "lgr:packages/web/src/modules/portal/views/OrgPickerView.vue",
+  "lgr:packages/web/src/modules/portal/views/auth/ActivateView.vue",
+  "lgr:packages/web/src/modules/portal/views/account/AccountView.vue",
+  "lgr:packages/web/src/modules/portal/views/invite/join-view.ts",
+  "lgr:packages/tests/src/unit/invite-join-view.test.ts",
 ]
 
 [blocks.B30]
@@ -387,6 +405,7 @@ paths = [
   "lgr:packages/tests/src/integration/kept-import.flow.test.ts",
   "lgr:packages/tests/src/two-node/move-e2e.script.ts",
   "lgr:packages/e2e/tests/node-second-move.spec.ts",
+  "lgr:packages/services/src/biz/move/take-over.service.ts",
 ]
 
 [blocks.B32]
