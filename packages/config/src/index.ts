@@ -494,9 +494,6 @@ export const config = {
     /** Where an EU VAT number is checked. A stand-in's address in a test; the service's own by default. */
     verifyVatUrl: process.env.VERIFYVAT_URL || 'https://api.verifyvat.com/v1/verify',
   },
-  exchangeRate: {
-    apiKey: process.env.EXCHANGE_RATE_API_KEY || '',
-  },
   stripe: {
     secretKey: process.env.STRIPE_SECRET_KEY || '',
     publishableKey: process.env.STRIPE_PUBLISHABLE_KEY || '',
