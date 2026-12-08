@@ -33,6 +33,11 @@ describe('FR-30.7: a list\'s rows', () => {
     expect(listProjection('stockLevels', 'list')).toBeUndefined()
   })
 
+  it('a product row keeps the article’s codes, which the Products list and the product dialog offer as columns', () => {
+    const left = Object.keys(listProjection('products', LIST_FIELDS) ?? {})
+    expect(left.filter((f) => ['sku', 'code', 'tariffCode'].includes(f))).toEqual([])
+  })
+
   it('every projection excludes, so a field a grid reads that nobody listed is still sent', () => {
     for (const [list, p] of Object.entries(LIST_ROW_EXCLUDES)) {
       expect({ list, values: [...new Set(Object.values(p))] }).toEqual({ list, values: Object.keys(p).length ? [0] : [] })

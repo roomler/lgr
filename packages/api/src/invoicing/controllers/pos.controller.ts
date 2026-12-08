@@ -333,7 +333,7 @@ async function toCatalogProducts(orgId: string, items: any[], warehouseId: unkno
   return items.map((p: any) => ({
     productId: p.id,
     productName: p.name,
-    sku: p.sku,
+    sku: p.sku, code: p.code, tariffCode: p.tariffCode, // the codes: columns of the till's product dialog
     barcode: p.barcode,
     unitPrice: p.sellingPrice,
     taxRate: p.taxRate ?? 0,

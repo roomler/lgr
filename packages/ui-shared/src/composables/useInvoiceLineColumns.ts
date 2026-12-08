@@ -19,9 +19,12 @@ import { orderColumnKeys } from './useGridColumns'
  *     after the one before it in the catalog (`orderColumnKeys`).
  * On the first load with nothing stored there, the choice starts from what the two old dialogs saved — the line's
  * columns (`lgr:invoice-line-cols:<user>:<org>:<docType>`, `{order, hidden}` or the older string[] of shown keys) and
- * the bill's product columns (`lgr:gr-columns:<user>:<org>`, shared with the receipt form, which keeps it) — each also
- * under `anon`, where a preference went before the user was known; and it is stored at once, so a later reset sticks.
+ * the bill's product columns (`lgr:gr-columns:<user>:<org>`, which the receipt form read too) — each also under `anon`,
+ * where a preference went before the user was known; and it is stored at once, so a later reset sticks.
  * `description` is the anchor: never hidden, never moved, always first.
+ *
+ * The choice itself is `useLineColumnChoice`, which the stock movement's grid (`useMovementLineColumns`) and the order
+ * trees (`useTreeCodeColumns`) keep theirs with too.
  */
 
 export type InvoiceDocType =
@@ -67,10 +70,24 @@ export interface LineColumnEntry {
   locked: boolean
 }
 
+/**
+ * The article's codes as two columns of every line grid (2026-12-07): the code the previous system knew it by (`code`)
+ * and its customs tariff code (`tariffCode`). Off by default and read only: a line stores neither, so a cell shows the
+ * article's CURRENT code (`line-product-codes.ts`), blank on a line without an article or for an article without one.
+ * The widths read a 13-digit code (an EAN) and a 10-digit tariff code whole, on one line; the article's column, which
+ * takes what the fixed columns leave, is what gives them the room.
+ */
+export const PRODUCT_CODE_COLUMNS: LineColumn[] = [
+  { key: 'code',        i18n: 'warehouse.code',       defaultOn: false, width: '124px' },
+  { key: 'tariffCode',  i18n: 'warehouse.tariffCode', defaultOn: false, width: '112px' },
+]
+
 // Widths are as narrow as each column's content allows (the cells carry 6px gutters): the
 // description column takes whatever is left, so every pixel saved here shows more of the row.
 export const INVOICE_LINE_COLUMNS: LineColumn[] = [
   { key: 'description', i18n: 'common.description',  defaultOn: true },
+  // The article's codes, beside the article (2026-12-07).
+  ...PRODUCT_CODE_COLUMNS,
   { key: 'qty',         i18n: 'invoicing.qty',       defaultOn: true,  align: 'end',  width: '84px' },
   { key: 'unit',        i18n: 'invoicing.unit',      defaultOn: true,                  width: '84px' },
   // the price picker icon + a combobox that shows the price to four decimals ("19.6000")
@@ -87,6 +104,14 @@ export const INVOICE_LINE_COLUMNS: LineColumn[] = [
   { key: 'lineTotal',   i18n: 'common.total',        defaultOn: false, align: 'end',  width: '100px' },
 ]
 
+/**
+ * The line columns the old "Columns" dialog knew. It stored what it HID, so a column it listed and did not hide was
+ * shown — but a column added since was never in it, and starts as its own default says.
+ */
+const LEGACY_LINE_KEYS = new Set([
+  'description', 'qty', 'unit', 'unitPrice', 'discount', 'taxRate', 'warehouse', 'lineSubtotal', 'lineTotal',
+])
+
 /** A product column's key in the line grid: its own key would clash with the line's (`unit`, `taxRate`). */
 export const PRODUCT_COLUMN_PREFIX = 'gr:'
 
@@ -102,8 +127,6 @@ export const PRODUCT_UPDATE_COLUMNS: LineGridColumn[] = GR_COLUMNS.map((c) => ({
   gr: c,
 }))
 
-const ANCHOR = 'description'
-
 export interface UseInvoiceLineColumnsOpts {
   userId?: Ref<string | undefined> | (() => string | undefined)
   orgId?: Ref<string | undefined> | (() => string | undefined)
@@ -114,7 +137,7 @@ export interface UseInvoiceLineColumnsOpts {
   productUpdate?: Ref<boolean> | (() => boolean)
 }
 
-function unwrap<T>(v: Ref<T> | (() => T) | undefined): T | undefined {
+export function unwrap<T>(v: Ref<T> | (() => T) | undefined): T | undefined {
   if (!v) return undefined
   return typeof v === 'function' ? (v as () => T)() : v.value
 }
@@ -142,23 +165,25 @@ function readJson(key: string): unknown {
 
 /**
  * The line columns' order as the old "Columns" dialog drew it: the saved keys, then each one it lacks put in before the
- * first saved key the catalog lists after it. With nothing saved, the catalog's order.
+ * first saved key the catalog lists after it. With nothing saved, the catalog's order. The anchor stays first.
  */
 function legacyLineOrder(catalog: readonly string[], saved: readonly string[]): string[] {
+  const anchor = catalog[0]
   const out = saved.filter((k) => catalog.includes(k))
   for (const k of catalog) {
     if (out.includes(k)) continue
     const at = out.findIndex((o) => catalog.indexOf(o) > catalog.indexOf(k))
     out.splice(at === -1 ? out.length : at, 0, k)
   }
-  return [ANCHOR, ...out.filter((k) => k !== ANCHOR)]
+  return [anchor, ...out.filter((k) => k !== anchor)]
 }
 
 /**
  * The one choice, built from what the two old dialogs stored (`null`: neither stored anything).
  *
- * - The line columns' `{order, hidden}`: every column `hidden` does not name was shown, whatever its default (the old
- *   reading). The older string[]: the shown keys, in catalog order.
+ * - The line columns' `{order, hidden}`: every column it knew (`LEGACY_LINE_KEYS`) and does not hide was shown,
+ *   whatever its default (the old reading); a column added since starts as its default says (the codes, off). The
+ *   older string[]: the shown keys.
  * - The product columns' string[]: the shown ones. They stood after every line column, in catalog order, so with a
  *   line order saved they go after it; without one, the catalog's order already puts them there.
  */
@@ -169,9 +194,10 @@ export function migrateLineGridPref(
   oldProduct: readonly string[] | null,
 ): LineGridPref | null {
   if (oldLine === null && oldProduct === null) return null
+  const anchor = lineColumns[0]?.key
   const pref: LineGridPref = { order: [], hidden: [], shown: [] }
   const note = (col: LineGridColumn, visible: boolean) => {
-    if (col.key === ANCHOR) return
+    if (col.key === anchor) return
     if (col.defaultOn && !visible) pref.hidden.push(col.key)
     if (!col.defaultOn && visible) pref.shown.push(col.key)
   }
@@ -181,7 +207,7 @@ export function migrateLineGridPref(
     for (const col of lineColumns) note(col, shown.has(col.key))
   } else if (oldLine && typeof oldLine === 'object') {
     const hidden = new Set(strings((oldLine as { hidden?: unknown }).hidden))
-    for (const col of lineColumns) note(col, !hidden.has(col.key))
+    for (const col of lineColumns) note(col, LEGACY_LINE_KEYS.has(col.key) ? !hidden.has(col.key) : col.defaultOn)
     const saved = strings((oldLine as { order?: unknown }).order).filter((k) => lineKeys.includes(k))
     if (saved.length) pref.order = [...legacyLineOrder(lineKeys, saved), ...productColumns.map((c) => c.key)]
   }
@@ -192,20 +218,34 @@ export function migrateLineGridPref(
   return pref
 }
 
-export function useInvoiceLineColumns(
-  docType: InvoiceDocType,
-  opts: UseInvoiceLineColumnsOpts = {},
-) {
-  const lineColumns: LineGridColumn[] = INVOICE_LINE_COLUMNS.filter((c) => !c.docs || c.docs.includes(docType))
-    .map(({ docs: _docs, ...c }) => c)
-  const productColumns: LineGridColumn[] = opts.productUpdate ? PRODUCT_UPDATE_COLUMNS : []
-  const catalog = [...lineColumns, ...productColumns]
+/** What a grid's one column choice is made of (`useLineColumnChoice`). */
+export interface LineColumnChoiceSpec {
+  /** The grid's own columns, its anchor first: the anchor is never hidden, never moved, always first. */
+  lineColumns: readonly LineGridColumn[]
+  /** The product-update columns (`gr`), after them in the catalog. */
+  productColumns?: readonly LineGridColumn[]
+  /**
+   * Whether a column is in the grid's mode now (absent: every one is). A column that is not — a product column while
+   * the document updates no product, a cost the role does not see — is neither listed nor drawn, and keeps its place
+   * and its tick meanwhile.
+   */
+  offered?: (col: LineGridColumn) => boolean
+  /** Where the choice is kept: `lgr:line-grid-cols:<user>:<org>:<grid>`. */
+  storageKey: () => string
+  /** The choice to start from while nothing is kept there yet (what older dialogs saved); null: the defaults. */
+  migrate?: () => LineGridPref | null
+}
+
+/**
+ * ONE column choice for a line grid: which columns are shown and in what order, kept per user, org and grid, as
+ * described at the head of this file. The supplier bill's (#1096), and since 2026-12-07 every line grid's.
+ */
+export function useLineColumnChoice(spec: LineColumnChoiceSpec) {
+  const catalog = [...spec.lineColumns, ...(spec.productColumns ?? [])]
+  const anchor = catalog[0]?.key ?? ''
   const catalogKeys = catalog.map((c) => c.key)
   const byKey = new Map(catalog.map((c) => [c.key, c]))
-
-  const userId = () => unwrap(opts.userId) || 'anon'
-  const orgId = () => unwrap(opts.orgId) || 'no-org'
-  const storageKey = computed(() => `lgr:line-grid-cols:${userId()}:${orgId()}:${docType}`)
+  const storageKey = computed(spec.storageKey)
 
   const pref = ref<LineGridPref>({ ...EMPTY })
 
@@ -223,11 +263,8 @@ export function useInvoiceLineColumns(
       pref.value = { order: strings(stored.order), hidden: strings(stored.hidden), shown: strings(stored.shown) }
       return
     }
-    // Nothing of its own yet: start from what the two old dialogs saved, and keep it, so it is read once.
-    const oldLine = readJson(`lgr:invoice-line-cols:${userId()}:${orgId()}:${docType}`)
-      ?? readJson(`lgr:invoice-line-cols:anon:${orgId()}:${docType}`)
-    const oldProduct = productColumns.length ? savedGRSelection(unwrap(opts.userId), unwrap(opts.orgId)) : null
-    const migrated = migrateLineGridPref(lineColumns, productColumns, oldLine, oldProduct)
+    // Nothing of its own yet: start from what the old dialogs saved, and keep it, so it is read once.
+    const migrated = spec.migrate?.() ?? null
     pref.value = migrated ?? { ...EMPTY }
     if (migrated) save()
   }
@@ -236,13 +273,15 @@ export function useInvoiceLineColumns(
 
   /** Every column of the catalog, in the person's order, the anchor first. */
   const orderedKeys = computed<string[]>(() =>
-    [ANCHOR, ...orderColumnKeys(catalogKeys, pref.value.order).filter((k) => k !== ANCHOR)])
+    [anchor, ...orderColumnKeys(catalogKeys, pref.value.order).filter((k) => k !== anchor)])
 
-  const productColumnsOn = computed(() => !!unwrap(opts.productUpdate))
-  const inMode = (key: string) => !byKey.get(key)?.gr || productColumnsOn.value
+  const inMode = (key: string) => {
+    const col = byKey.get(key)
+    return !!col && (key === anchor || !spec.offered || spec.offered(col))
+  }
 
   function isVisible(key: string): boolean {
-    if (key === ANCHOR) return true
+    if (key === anchor) return true
     const col = byKey.get(key)
     if (!col) return false
     return col.defaultOn ? !pref.value.hidden.includes(key) : pref.value.shown.includes(key)
@@ -260,11 +299,11 @@ export function useInvoiceLineColumns(
 
   /** The mode's columns in order with visible/locked flags (drives the reorderable picker). */
   const entries = computed<LineColumnEntry[]>(() =>
-    availableColumns.value.map((c) => ({ key: c.key, i18n: c.i18n, gr: c.gr, visible: isVisible(c.key), locked: c.key === ANCHOR })))
+    availableColumns.value.map((c) => ({ key: c.key, i18n: c.i18n, gr: c.gr, visible: isVisible(c.key), locked: c.key === anchor })))
 
   function setVisible(next: LineGridPref, key: string, visible: boolean) {
     const col = byKey.get(key)
-    if (!col || key === ANCHOR) return
+    if (!col || key === anchor) return
     next.hidden = next.hidden.filter((k) => k !== key)
     next.shown = next.shown.filter((k) => k !== key)
     if (col.defaultOn && !visible) next.hidden.push(key)
@@ -279,7 +318,7 @@ export function useInvoiceLineColumns(
   }
 
   function toggle(key: string) {
-    if (key === ANCHOR || !byKey.has(key)) return
+    if (key === anchor || !byKey.has(key)) return
     update((next) => setVisible(next, key, !isVisible(key)))
   }
 
@@ -289,16 +328,16 @@ export function useInvoiceLineColumns(
    */
   function placeInOrder(keys: string[]) {
     const all = orderedKeys.value
-    const movable = all.filter((k) => k !== ANCHOR && inMode(k))
+    const movable = all.filter((k) => k !== anchor && inMode(k))
     const order = [...new Set(keys)].filter((k) => movable.includes(k))
     for (const k of movable) if (!order.includes(k)) order.push(k)
     let i = 0
-    update((next) => { next.order = all.map((k) => (k !== ANCHOR && inMode(k) ? order[i++] : k)) })
+    update((next) => { next.order = all.map((k) => (k !== anchor && inMode(k) ? order[i++] : k)) })
   }
 
   /** One place up (-1) or down (1) among the columns the dialog lists. */
   function move(key: string, dir: -1 | 1) {
-    const order = availableColumns.value.map((c) => c.key).filter((k) => k !== ANCHOR)
+    const order = availableColumns.value.map((c) => c.key).filter((k) => k !== anchor)
     const idx = order.indexOf(key)
     const to = idx + dir
     if (idx === -1 || to < 0 || to >= order.length) return
@@ -309,7 +348,7 @@ export function useInvoiceLineColumns(
 
   /** FR-05 (#12): drag & drop reorder. The anchor stays pinned first regardless of input. */
   function reorder(keys: string[]) {
-    placeInOrder(keys.filter((k) => k !== ANCHOR))
+    placeInOrder(keys.filter((k) => k !== anchor))
   }
 
   /** Every column the dialog lists, shown. */
@@ -343,4 +382,28 @@ export function useInvoiceLineColumns(
     selectNone,
     resetDefaults,
   }
+}
+
+export function useInvoiceLineColumns(
+  docType: InvoiceDocType,
+  opts: UseInvoiceLineColumnsOpts = {},
+) {
+  const lineColumns: LineGridColumn[] = INVOICE_LINE_COLUMNS.filter((c) => !c.docs || c.docs.includes(docType))
+    .map(({ docs: _docs, ...c }) => c)
+  const productColumns: LineGridColumn[] = opts.productUpdate ? PRODUCT_UPDATE_COLUMNS : []
+  const userId = () => unwrap(opts.userId) || 'anon'
+  const orgId = () => unwrap(opts.orgId) || 'no-org'
+
+  return useLineColumnChoice({
+    lineColumns,
+    productColumns,
+    offered: (col) => !col.gr || !!unwrap(opts.productUpdate),
+    storageKey: () => `lgr:line-grid-cols:${userId()}:${orgId()}:${docType}`,
+    migrate: () => migrateLineGridPref(
+      lineColumns,
+      productColumns,
+      readJson(`lgr:invoice-line-cols:${userId()}:${orgId()}:${docType}`) ?? readJson(`lgr:invoice-line-cols:anon:${orgId()}:${docType}`),
+      productColumns.length ? savedGRSelection(unwrap(opts.userId), unwrap(opts.orgId)) : null,
+    ),
+  })
 }

@@ -108,11 +108,11 @@
           <v-switch :model-value="grWithUpdate" density="compact" hide-details class="mr-2" color="white" style="width: 36px" @update:model-value="onGrSwitch" />
           {{ $t(grWithUpdate ? 'warehouse.withProductUpdate' : 'warehouse.withoutProductUpdate') }}
         </v-chip>
-        <v-btn v-if="grWithUpdate && !readonly" class="ml-2" size="small" variant="outlined" prepend-icon="mdi-view-column-outline" @click="columnPickerOpen = true">
-          {{ $t('warehouse.grPicker.button', { n: activeColumns.length }) }}
-        </v-btn>
         <v-spacer />
         <v-btn v-if="!readonly" variant="outlined" size="small" prepend-icon="mdi-plus" @click="addLine">{{ $t('invoicing.addLine') }}</v-btn>
+        <!-- The grid's one column dialog (2026-12-07), as a document's: the line's columns, the article's codes and, on a
+             receipt updating its products, the product ones. -->
+        <v-btn class="ml-2" variant="outlined" size="small" icon="mdi-cog" :title="$t('invoicing.linePicker.title')" :aria-label="$t('invoicing.linePicker.title')" data-testid="line-columns-button" @click="columnPickerOpen = true" />
       </div>
       <!-- Owner, 2026-12-07: an adjustment's quantity carries its sign into „To Warehouse", said where it is typed. -->
       <v-alert v-if="isAdjustment && !readonly" type="info" variant="tonal" density="compact" class="mb-2" data-testid="adjustment-sign-hint">
@@ -126,14 +126,10 @@
           <thead>
             <tr>
               <th style="min-width:220px">{{ $t('warehouse.product') }}</th>
-              <th style="width:76px">{{ $t('warehouse.stock') }}</th>
-              <th class="text-end" style="width:90px;min-width:80px">{{ $t('warehouse.quantity') }}</th>
-              <th v-if="seesCosts" class="text-end" :style="offersDischargePrice && !readonly ? 'width:136px;min-width:128px' : 'width:104px;min-width:96px'">{{ $t('warehouse.unitCost') }}</th>
-              <th v-if="seesCosts" class="text-end" style="width:96px">{{ $t('common.total') }}</th>
-              <!-- A fixed width: the room they leave goes to the article's name, which is what a line is read by. 88 px,
-                   never less, holds a price of four digits and four decimals (9999.9999) in the field (see the style). -->
-              <th v-for="col in (grWithUpdate ? activeColumns : [])" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''" style="width: 88px; min-width: 88px">
-                {{ grColumnLabel(col, $t, $i18n.locale) }}
+              <!-- Fixed widths (`movementColumnStyle`): the room they leave goes to the article's name, which is what a line
+                   is read by. A product column is headed as the article's field: a tier by its label. -->
+              <th v-for="col in lineCells" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''" :style="movementColumnStyle(col, offersDischargePrice && !readonly)">
+                {{ col.gr ? grColumnLabel(col.gr, $t, $i18n.locale) : $t(col.i18n || '') }}
               </th>
               <th v-if="!readonly" style="width:32px"></th>
             </tr>
@@ -160,52 +156,68 @@
                 </div>
                 <span v-else>{{ line.productName || line.productId }}</span>
               </td>
-              <td>
-                <v-chip v-if="line.stockQty != null" size="small" label color="info" variant="tonal">{{ line.stockQty }}</v-chip>
-                <span v-else class="text-grey">&mdash;</span>
-              </td>
-              <td><DecimalField v-model="line.quantity" :decimals="QTY_DECIMALS" :min-decimals="0" density="compact" hide-details variant="underlined" :disabled="readonly" /></td>
-              <td v-if="seesCosts">
-                <!-- A dispatch's or a transfer's „Цена на изписване" is picked with the tag icon, as on an invoice line. -->
-                <MovementCostField
-                  v-model="line.unitCost" :product-id="line.productId" :warehouse-id="stockWarehouseId" :quantity="line.quantity"
-                  :discharge="offersDischargePrice" :disabled="readonly" :org-url="appStore.orgUrl()" :currency="baseCurrency"
-                  @update:model-value="onUnitCostChange(idx)"
-                />
-              </td>
-              <td v-if="seesCosts" class="text-end text-no-wrap">{{ fmtCurrency(line.quantity * (line.unitCost || 0)) }}</td>
-
-              <!-- Extra product-update columns (only when grWithUpdate is ON): the cell a supplier bill's product columns
-                   use, so the two show a price alike, at four decimals (owner, 2026-12-07). A tier goes by its NAME, blank
-                   when the article holds none of that name. -->
-              <td v-for="col in (grWithUpdate ? activeColumns : [])" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''">
-                <GRProductUpdateCell
-                  :col="col"
-                  :product-update="productUpdateFor(line)"
-                  :price-tiers="line.priceTiers || []"
-                  :categories="categories"
-                  :uom-options="uomOptions"
-                  @set-field="(field, value) => setUpdate(line, field, value)"
-                  @set-tier="(name, value) => setTierPrice(line, name, value)"
-                />
-              </td>
+              <!-- The cells in the order of their headings: the catalog's, or the one the person put them in. -->
+              <template v-for="col in lineCells" :key="col.key">
+                <!-- The tariff code while the receipt updates its products: the article's, to edit (LineTariffCodeField). -->
+                <td v-if="col.key === 'tariffCode' && grWithUpdate && !readonly && line.productId" :data-col="col.key">
+                  <LineTariffCodeField :model-value="line.productUpdate?.tariffCode ?? lineCodes.codeOf(line.productId, 'tariffCode')"
+                    @update:model-value="setUpdate(line, 'tariffCode', $event)" />
+                </td>
+                <!-- The article's codes: its current ones, read only, read whole on one line (a longer one is cut). -->
+                <td v-else-if="isProductCodeKey(col.key)" :data-col="col.key">
+                  <div class="text-truncate" style="max-width: 180px" :title="lineCodes.codeOf(line.productId, col.key) || undefined" :data-testid="`line-${col.key}`">{{ lineCodes.codeOf(line.productId, col.key) }}</div>
+                </td>
+                <td v-else-if="col.key === 'stock'" data-col="stock">
+                  <v-chip v-if="line.stockQty != null" size="small" label color="info" variant="tonal">{{ line.stockQty }}</v-chip>
+                  <span v-else class="text-grey">&mdash;</span>
+                </td>
+                <td v-else-if="col.key === 'qty'" data-col="qty"><DecimalField v-model="line.quantity" :decimals="QTY_DECIMALS" :min-decimals="0" density="compact" hide-details variant="underlined" :disabled="readonly" /></td>
+                <td v-else-if="col.key === 'unitCost'" data-col="unitCost">
+                  <!-- A dispatch's or a transfer's „Цена на изписване" is picked with the tag icon, as on an invoice line. -->
+                  <MovementCostField
+                    v-model="line.unitCost" :product-id="line.productId" :warehouse-id="stockWarehouseId" :quantity="line.quantity"
+                    :discharge="offersDischargePrice" :disabled="readonly" :org-url="appStore.orgUrl()" :currency="baseCurrency"
+                    @update:model-value="onUnitCostChange(idx)"
+                  />
+                </td>
+                <td v-else-if="col.key === 'total'" class="text-end text-no-wrap" data-col="total">{{ fmtCurrency(line.quantity * (line.unitCost || 0)) }}</td>
+                <!-- A product column (a receipt with product update ON): the cell a supplier bill's product columns use, so
+                     the two show a price alike, at four decimals (owner, 2026-12-07). A tier goes by its NAME, blank when
+                     the article holds none of that name. -->
+                <td v-else-if="col.gr" :class="col.align === 'end' ? 'text-end' : ''">
+                  <GRProductUpdateCell
+                    :col="col.gr"
+                    :product-update="productUpdateFor(line)"
+                    :price-tiers="line.priceTiers || []"
+                    :categories="categories"
+                    :uom-options="uomOptions"
+                    @set-field="(field, value) => setUpdate(line, field, value)"
+                    @set-tier="(name, value) => setTierPrice(line, name, value)"
+                  />
+                </td>
+              </template>
 
               <td v-if="!readonly"><v-btn icon="mdi-close" size="x-small" variant="text" tabindex="-1" :title="$t('common.remove')" @click="form.lines.splice(idx, 1)" /></td>
             </tr>
           </tbody>
           <tfoot>
-            <tr>
-              <td v-if="seesCosts" :colspan="4" class="text-end text-subtitle-2">{{ $t('common.total') }}</td>
-              <td v-if="seesCosts" class="text-end text-subtitle-2 text-no-wrap">{{ fmtCurrency(computedTotal) }}</td>
-              <td v-else :colspan="3"></td>
-              <td v-if="grWithUpdate" :colspan="activeColumns.length"></td>
-              <td v-if="!readonly"></td>
+            <!-- The total under the Total column, its label in the cells before it (at the end while Total is hidden). -->
+            <tr v-if="seesCosts">
+              <td v-if="footer.label" :colspan="footer.label" class="text-end text-subtitle-2">{{ $t('common.total') }}</td>
+              <td class="text-end text-subtitle-2 text-no-wrap">{{ fmtCurrency(computedTotal) }}</td>
+              <td v-if="footer.after" :colspan="footer.after"></td>
             </tr>
+            <tr v-else><td :colspan="footer.all"></td></tr>
           </tfoot>
         </v-table>
       </div>
 
-      <GRColumnPicker v-model="columnPickerOpen" />
+      <LineColumnPickerDialog
+        v-if="columnPickerOpen"
+        v-model="columnPickerOpen"
+        :entries="colEntries"
+        @toggle="toggleCol" @reorder="reorderCol" @move="moveCol" @select-all="selectAllCols" @select-none="selectNoCols" @reset-defaults="resetColDefaults"
+      />
 
       <v-textarea v-model="form.notes" :label="$t('invoicing.notes')" rows="2" class="mt-4" :disabled="readonly" density="compact" />
     </v-form>
@@ -316,9 +328,11 @@ import { intlLocale } from 'ui-shared/format'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import MovementCostField from '../components/MovementCostField.vue'
 import NoWarehouseQuestion from '../components/NoWarehouseQuestion.vue'
+// FR-30.23: the drag library comes with the column dialog, when it opens, and not with the screen.
+const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
 import MovementReversal from '../components/MovementReversal.vue'
 import { QTY_DECIMALS } from 'ui-shared/composables/price-precision'
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
@@ -332,7 +346,7 @@ import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
 import { pinnedWarehouseId, rememberedFlag } from 'ui-shared/composables/useUserDefaults'
 import { appHref, goTo } from 'ui-shared/nav/navigate'
-import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
+import { jwtUserId, sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { isTransferOnly } from 'ui-shared/nav/page-registry'
 import { useAccess } from 'ui-shared/access/useAccess'
 import EntityFormShell from 'ui-shared/components/EntityFormShell'
@@ -346,8 +360,9 @@ import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompl
 import { useContactSearch } from 'ui-shared/composables/useContactSearch'
 import type { FormAction, StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
-import GRColumnPicker from '../components/GRColumnPicker.vue'
-import { useGRColumns } from '../composables/useGRColumns'
+import LineTariffCodeField from 'ui-shared/components/LineTariffCodeField.vue'
+import { movementColumnStyle, movementFooter, useMovementLineColumns } from 'ui-shared/composables/useMovementLineColumns'
+import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'
 import {
   confirmMovement, createMovement, createReceiptWithUpdate, getMovement, revertEndsOf, updateMovement,
@@ -610,8 +625,24 @@ const askNoWarehouse = (action: 'save' | 'confirm') => noWarehouseQuestion.value
 
 // ── GR-with-update state ──
 const grWithUpdate = ref(false)
+
+// ── the line grid's one column choice (2026-12-07): the line's columns, the article's codes, the product columns ──
 const columnPickerOpen = ref(false)
-const { activeColumns } = useGRColumns()
+const {
+  activeColumns, selected: selectedCols, entries: colEntries, toggle: toggleCol, move: moveCol, reorder: reorderCol,
+  selectAll: selectAllCols, selectNone: selectNoCols, resetDefaults: resetColDefaults,
+} = useMovementLineColumns({
+  userId: jwtUserId, orgId: () => appStore.currentOrg?.id, productUpdate: () => grWithUpdate.value, seesCosts: () => seesCosts.value,
+})
+/** The columns after the article, in the order the headings and every line's cells share. */
+const lineCells = computed(() => activeColumns.value.filter((c) => c.key !== 'product'))
+const footer = computed(() => movementFooter(lineCells.value, !readonly.value))
+// The article's codes, for their two columns: read only while one of them is shown (`line-product-codes.ts`).
+const lineCodes = useLineProductCodes({
+  productIds: () => form.value.lines.map((l: any) => l.productId),
+  enabled: () => selectedCols.value.some(isProductCodeKey),
+  read: async (ids) => (await listProducts({ ids: ids.join(','), size: ids.length })).products,
+})
 const categories = ref<Array<{ _id: string; name: string }>>([])
 const uomCodes = ['pcs', 'pair', 'set', 'box', 'pack', 'dozen', 'g', 'kg', 'ton', 'lb', 'oz', 'ml', 'L', 'm3', 'gal', 'mm', 'cm', 'm', 'km', 'in', 'ft', 'm2', 'ha', 'hr', 'day', 'month']
 const uomOptions = computed(() => uomCodes.map(code => ({ title: `${t(`warehouse.uom.${code}`, code)} (${code})`, value: code })))
@@ -1118,6 +1149,7 @@ async function onLineProductSelected(idx: number, product: any) {
   if (!line) return
   line.productId = product._id
   line.productName = product.name
+  lineCodes.remember(product)
   line.unitCost = product.purchasePrice ?? 0
   line.stockQty = null
   line.productUpdate = {}
@@ -1141,7 +1173,8 @@ const lineTableRef = ref<HTMLElement>()
 function focusQuantity(idx: number) {
   setTimeout(() => {
     const row = lineTableRef.value?.querySelectorAll('tbody > tr')[idx]
-    const input = row?.querySelectorAll('td')[2]?.querySelector('input') as HTMLInputElement | null
+    // By its column, not its place: the columns are the person's to show and order.
+    const input = row?.querySelector('td[data-col="qty"] input') as HTMLInputElement | null
     if (!input || input.disabled) return
     input.focus()
     try { input.select() } catch { /* number inputs may refuse select() */ }

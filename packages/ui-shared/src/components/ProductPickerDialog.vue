@@ -178,8 +178,10 @@ const { headers: listHeaders } = useProductColumns({
   source: props.source,
 })
 // The same columns as the list, and a dialog is narrower than a page: a code with no break in it must not be wrapped
-// letter by letter over five lines. (The titles and keys — what the user's saved choice names — are the list's.)
-const headers = computed(() => listHeaders.value.map((h: any) => (h.key === 'sku' ? { ...h, minWidth: '120px' } : h)))
+// letter by letter over five lines — the SKU, the article's code (an EAN is 13 digits) or its tariff code. (The titles
+// and keys — what the user's saved choice names — are the list's.)
+const CODE_COLUMNS = new Set(['sku', 'code', 'tariffCode'])
+const headers = computed(() => listHeaders.value.map((h: any) => (CODE_COLUMNS.has(h.key) ? { ...h, minWidth: '120px' } : h)))
 
 // D-8: the SAME per-user choice as the Products list (`lgr:grid-cols:<userId>:<orgId>:inventory.products`), so a user
 // sets their columns once. The till's catalog has columns of its own, and keeps its own choice.

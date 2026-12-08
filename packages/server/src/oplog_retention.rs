@@ -840,12 +840,21 @@ mod tests {
         spec
     }
 
+    /// The test's own client, for what the routines never send (writes, the oplog's own collection),
+    /// made after each start. ⚠ A client kept across a restart may be refused (211) until mongod can
+    /// verify the cluster time it sends back: `mongod::Admin` gives its own up and asks again, and its
+    /// own test proves that; the test's reads and writes are not what is under test.
+    async fn writer(plan: &Plan) -> mongodb::Client {
+        mongod::Admin::new(plan.clone()).client().await.unwrap()
+    }
+
     /// FR-20.15 on a real mongod 7.0 made with the old size (a cap, no minimum). The routine takes the
     /// minimum up while mongod runs, and every start carries it; entries outlive the cap while the
     /// rule holds; under the floor (an injected disk reading) it is given up, said, and the cap
     /// enforced again, also after a restart that brought the start's minimum back; and a restart
     /// after the thirty days were taken up again cuts nothing (review finding 2). Every value is read
-    /// back from mongod itself, through the administrator's one client the routines share.
+    /// back from mongod itself, through the administrator's one client the routines share, kept
+    /// across the restarts as in the field (lgr#1068's flake: refused once, on CI, right after one).
     #[tokio::test]
     async fn the_oplog_keeps_its_entries_past_the_old_size_and_gives_them_up_under_the_floor_on_a_real_mongod() {
         let Some(binary) = real_mongod() else {
@@ -866,7 +875,7 @@ mod tests {
         // The old shape, as a release from before this block starts it: the cap is enforced.
         let child = crate::child::spawn(&bare).unwrap();
         mongod::bootstrap(&plan).await.unwrap();
-        let admin = db.client().await.unwrap();
+        let admin = writer(&plan).await;
         assert_eq!(db.hours().await.unwrap(), 0.0);
         let (first, _, max) = oplog(&admin).await;
         assert_eq!(max, 16 << 20);
@@ -887,6 +896,7 @@ mod tests {
         assert!(child.stop(&bare.stop, Duration::from_secs(20)).await.is_some());
         let child = crate::child::spawn(&flagged).unwrap();
         mongod::bootstrap(&plan).await.unwrap();
+        let admin = writer(&plan).await;
         assert_eq!(db.hours().await.unwrap(), WANT_HOURS, "set at start, before any pass");
         assert_eq!(pass(&db, roomy, roomy).await.sent, None, "held: nothing to send");
         assert_eq!(oplog(&admin).await.0, first, "the restart cut nothing");
@@ -911,6 +921,7 @@ mod tests {
         assert!(child.stop(&flagged.stop, Duration::from_secs(20)).await.is_some());
         let child = crate::child::spawn(&flagged).unwrap();
         mongod::bootstrap(&plan).await.unwrap();
+        let admin = writer(&plan).await;
         assert_eq!(db.hours().await.unwrap(), WANT_HOURS, "the start's minimum came back");
         assert_eq!(pass(&db, low, low).await.sent, Some(0.0));
         assert_eq!(db.hours().await.unwrap(), 0.0);
@@ -928,6 +939,7 @@ mod tests {
         assert!(child.stop(&flagged.stop, Duration::from_secs(20)).await.is_some());
         let child = crate::child::spawn(&flagged).unwrap();
         mongod::bootstrap(&plan).await.unwrap();
+        let admin = writer(&plan).await;
         write(&admin, max).await;
         assert!(!moves(&admin, first, Duration::from_secs(5)).await, "a restart after a retake cut the history before the first pass");
         let (_, size, _) = oplog(&admin).await;
