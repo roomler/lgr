@@ -210,6 +210,27 @@ describe('a TAKE makes the person, then the membership', () => {
     const after = await everything()
     expect({ ...after, audit: 0 }).toEqual({ ...before, audit: 0 })
   })
+
+  it('writes no membership whose person it cannot read back: the person\'s write writes nothing (forced), and no membership, no record and no operator code is used', async () => {
+    const s = await anOrg()
+    await applyMemberJoins([aJoin(s)])
+    const counter = async () => ((await Sequence.findOne({ orgId: s.org._id, prefix: 'OPERATOR', year: 0 }).lean().exec()) as any)?.lastNumber
+    const before = await counter()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    const spy = spyOn(Identity, 'create').mockImplementation((async () => []) as any)
+    let out: any
+    let calls = 0
+    try {
+      ;[out] = await applyMemberJoins([j], T1)
+      calls = spy.mock.calls.length
+    } finally {
+      spy.mockRestore()
+    }
+    expect({ calls, out }).toEqual({ calls: 1, out: { joinId: j.joinId, verdict: 'wait', why: 'failed', detail: 'the person cannot be read back' } })
+    expect({ person: await Identity.exists({ _id: j.person.iid }).exec(), member: await User.exists({ _id: j.userId }).exec(), record: await recordOf(j.userId), counter: await counter() })
+      .toEqual({ person: null, member: null, record: undefined, counter: before })
+  })
 })
 
 describe('the same join twice', () => {
@@ -353,6 +374,30 @@ describe('the item knows what became of its join', () => {
       spy.mockRestore()
     }
     expect(out).toEqual({ joinId: j.joinId, verdict: 'wait', why: 'failed', detail: 'the record write fails' })
+    expect({ person: await Identity.exists({ _id: j.person.iid }).exec(), member: await User.exists({ _id: j.userId }).exec(), record: await recordOf(j.userId) })
+      .toEqual({ person: null, member: null, record: undefined })
+  })
+
+  it('the record and the membership exist together or not at all: the take fails after the record is written (forced), and no membership and no record is left', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    const real = Outbox.updateOne.bind(Outbox) as any
+    const spy = spyOn(Outbox, 'updateOne').mockImplementation(((...args: any[]) => ({
+      exec: async () => {
+        await real(...args).exec()
+        throw new Error('the take fails after the record is written')
+      },
+    })) as any)
+    let out: any
+    let calls = 0
+    try {
+      ;[out] = await applyMemberJoins([j], T1)
+      calls = spy.mock.calls.length
+    } finally {
+      spy.mockRestore()
+    }
+    expect({ calls, out }).toEqual({ calls: 1, out: { joinId: j.joinId, verdict: 'wait', why: 'failed', detail: 'the take fails after the record is written' } })
     expect({ person: await Identity.exists({ _id: j.person.iid }).exec(), member: await User.exists({ _id: j.userId }).exec(), record: await recordOf(j.userId) })
       .toEqual({ person: null, member: null, record: undefined })
   })
@@ -652,6 +697,31 @@ describe('the round asks, takes, and acknowledges in one call', () => {
     expect(acks.map(a => ackProblem(a))).toEqual([null, null])
   })
 
+  it('an item withdrawn while its take runs (forced): no membership and no record, nothing acknowledged in that round; the next round refuses the join as withdrawn', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    const cloud = aCloud({ list: [listed(j), listed(j)], ack: [{ status: 200, body: { acked: 1 } }] })
+    const real = User.create.bind(User) as any
+    let withdrawn = 0
+    const spy = spyOn(User, 'create').mockImplementation((async (docs: unknown, opts: unknown) => {
+      // Withdrawn by a direct update, outside the take's transaction, after the round read the item.
+      if (!withdrawn++) await Outbox.updateOne({ _id: j.userId }, { $set: { state: 'withdrawn' } }).exec()
+      return real(docs, opts)
+    }) as any)
+    let first = ''
+    try {
+      first = await memberJoinsTick(new Date(), cloud.fetchImpl)
+    } finally {
+      spy.mockRestore()
+    }
+    expect({ first, withdrawn: withdrawn > 0, acks: cloud.calls.filter(c => c.url === ACK_URL).length, member: await User.exists({ _id: j.userId }).exec(), record: await recordOf(j.userId) })
+      .toEqual({ first: 'nothing', withdrawn: true, acks: 0, member: null, record: undefined })
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('acknowledged')
+    expect(cloud.calls.filter(c => c.url === ACK_URL).map(c => c.body)).toEqual([{ items: [{ joinId: j.joinId, outcome: 'refused', reason: 'withdrawn' }] }])
+    expect({ member: await User.exists({ _id: j.userId }).exec(), record: (await recordOf(j.userId))?.reason }).toEqual({ member: null, record: 'withdrawn' })
+  })
+
   it('a lost acknowledgement: the next round finds the membership present and acknowledges it again', async () => {
     const s = await anOrg()
     const j = aJoin(s)
@@ -665,6 +735,55 @@ describe('the round asks, takes, and acknowledges in one call', () => {
       { items: [{ joinId: j.joinId, outcome: 'joined', operatorCode: code }] },
     ])
     expect(await User.countDocuments({ identityId: j.person.iid }).exec()).toBe(1)
+  })
+})
+
+describe('a membership is acknowledged only beside its person', () => {
+  beforeEach(() => forgetJoinRound())
+
+  /** A join taken, then its person removed and the item's record with it: the membership is here without its person. */
+  async function memberWithoutPerson() {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    expect((await applyMemberJoins([j], T1)).map(o => o.verdict)).toEqual(['take'])
+    await Identity.deleteOne({ _id: j.person.iid }).exec()
+    await Outbox.updateOne({ _id: j.userId }, { $unset: { join: 1 } }).exec()
+    return { j, code: await codeOf(j.userId) }
+  }
+  const acks = (cloud: ReturnType<typeof aCloud>) => cloud.calls.filter(c => c.url === ACK_URL).map(c => c.body)
+
+  it('a membership here without its person: one round writes the person from the join\'s message, then records the join and acknowledges it', async () => {
+    const { j, code } = await memberWithoutPerson()
+    const cloud = aCloud({ list: [listed(j)], ack: [{ status: 200, body: { acked: 1 } }] })
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('acknowledged')
+    expect(await Identity.findById(j.person.iid, { _id: 0, email: 1, firstName: 1, lastName: 1 }).lean().exec())
+      .toEqual({ email: j.person.email, firstName: j.person.firstName, lastName: j.person.lastName })
+    expect(acks(cloud)).toEqual([{ items: [{ joinId: j.joinId, outcome: 'joined', operatorCode: code }] }])
+    expect({ record: (await recordOf(j.userId))?.outcome, members: await User.countDocuments({ identityId: j.person.iid }).exec() })
+      .toEqual({ record: 'joined', members: 1 })
+  })
+
+  it('the same with the person\'s write writing nothing (forced): the join waits as a failed take, unrecorded and unacknowledged; the next round writes the person and acknowledges it', async () => {
+    const { j, code } = await memberWithoutPerson()
+    const cloud = aCloud({ list: [listed(j), listed(j)], ack: [{ status: 200, body: { acked: 1 } }] })
+    const create = spyOn(Identity, 'create').mockImplementation((async () => []) as any)
+    const warn = spyOn(logger, 'warn')
+    let first = ''
+    let failed: unknown[] = []
+    try {
+      first = await memberJoinsTick(new Date(), cloud.fetchImpl)
+      failed = (warn.mock.calls as any[][]).filter(args => args.some(a => typeof a === 'string' && a.includes('its take failed'))).map(args => args[0]?.err)
+    } finally {
+      create.mockRestore()
+      warn.mockRestore()
+    }
+    expect({ first, failed, acks: acks(cloud), person: await Identity.exists({ _id: j.person.iid }).exec(), record: await recordOf(j.userId) })
+      .toEqual({ first: 'nothing', failed: ['the person cannot be read back'], acks: [], person: null, record: undefined })
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('acknowledged')
+    expect(acks(cloud)).toEqual([{ items: [{ joinId: j.joinId, outcome: 'joined', operatorCode: code }] }])
+    expect({ person: !!(await Identity.exists({ _id: j.person.iid }).exec()), record: (await recordOf(j.userId))?.outcome })
+      .toEqual({ person: true, record: 'joined' })
   })
 })
 
