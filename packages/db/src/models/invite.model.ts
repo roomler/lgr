@@ -40,7 +40,13 @@ export interface IInvite extends Document {
    * the one conditional update of the acceptance, which also claims the use. Global makes no membership then:
    * the org's server makes it when it takes the join.
    */
-  join?: { identityId: Types.ObjectId; acceptedAt: Date; state: InviteJoinState }
+  join?: {
+    identityId: Types.ObjectId
+    acceptedAt: Date
+    state: InviteJoinState
+    /** Why a join was `refused` (the server's code) or `ended` (global's): shown to the newcomer and the administrator. */
+    reason?: string
+  }
   createdAt: Date
   updatedAt: Date
 }
@@ -74,6 +80,7 @@ const inviteSchema = new Schema<IInvite>(
           identityId: { type: Schema.Types.ObjectId, ref: 'Identity' },
           acceptedAt: Date,
           state: { type: String, enum: ['accepted', 'joined', 'refused', 'ended'] },
+          reason: { type: String },
         },
         { _id: false },
       ),

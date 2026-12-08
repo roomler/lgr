@@ -720,3 +720,98 @@ describe('the cloud: the joins a server is given (route 3)', () => {
     }
   })
 })
+
+const ack = (s: LinkedServer, items: unknown[]) => call(s, 'POST', '/api/node/v1/member-joins/ack', s.nodeToken, { items })
+const joinOf = async (row: any) => ((await Invite.findById(row._id).lean().exec()) as any).join
+/** The invitation's row as it was, but for its join and when it last changed. */
+const besidesJoin = ({ join: _j, updatedAt: _u, ...rest }: any) => rest
+
+describe('the cloud: a server acknowledges the joins it took (route 4)', () => {
+  it('moves each join out of accepted, joined or refused with its reason, and counts only what it moved', async () => {
+    const s = await aLinkedServer()
+    const taken = await aJoin(s)
+    const reasons = ['address_held', 'member_id_taken', 'already_member', 'withdrawn']
+    const refused = await Promise.all(reasons.map(() => aJoin(s)))
+    const r = await ack(s, [
+      { joinId: String(taken.row._id), outcome: 'joined', operatorCode: '0427' },
+      ...refused.map((j, n) => ({ joinId: String(j.row._id), outcome: 'refused', reason: reasons[n] })),
+      { joinId: oidHex(), outcome: 'joined' },
+    ])
+    expect([r.status, r.body]).toEqual([200, { acked: 5 }])
+    expect((await joinOf(taken.row)).state).toBe('joined')
+    for (const [n, j] of refused.entries()) {
+      // The state and the reason, and nothing else: no membership either.
+      const after: any = await Invite.findById(j.row._id).lean().exec()
+      expect(besidesJoin(after)).toEqual(besidesJoin(j.row))
+      expect(after.join).toEqual({ ...j.row.join, state: 'refused', reason: reasons[n] })
+      expect(await User.collection.countDocuments({ _id: j.row.proposalId })).toBe(0)
+    }
+    expect(await listedIds(s)).toEqual([])
+
+    // The invitation's page says where the join stands, and why it was refused.
+    const page = await call(s, 'GET', `/api/invite/${refused[0].row.code}`)
+    expect([page.status, page.body.joinState, page.body.joinReason]).toEqual([200, 'refused', 'address_held'])
+    const joinedPage = await call(s, 'GET', `/api/invite/${taken.row.code}`)
+    expect([joinedPage.body.joinState, 'joinReason' in joinedPage.body]).toEqual(['joined', false])
+  })
+
+  it('a second acknowledgement changes nothing and counts nothing', async () => {
+    const s = await aLinkedServer()
+    const one = await aJoin(s)
+    const two = await aJoin(s)
+    expect((await ack(s, [{ joinId: String(one.row._id), outcome: 'joined' }, { joinId: String(two.row._id), outcome: 'refused', reason: 'withdrawn' }])).body).toEqual({ acked: 2 })
+    const before = await Promise.all([Invite.findById(one.row._id).lean().exec(), Invite.findById(two.row._id).lean().exec()])
+    const again = await ack(s, [
+      { joinId: String(one.row._id), outcome: 'refused', reason: 'already_member' },
+      { joinId: String(two.row._id), outcome: 'joined' },
+      { joinId: String(one.row._id), outcome: 'joined' },
+    ])
+    expect([again.status, again.body]).toEqual([200, { acked: 0 }])
+    expect(await Promise.all([Invite.findById(one.row._id).lean().exec(), Invite.findById(two.row._id).lean().exec()])).toEqual(before)
+  })
+
+  it('another server\'s acknowledgement changes nothing, and after a move only the new home moves it', async () => {
+    const s = await aLinkedServer()
+    const { row } = await aJoin(s)
+    const other = await aLinkedServer()
+    expect((await ack(other, [{ joinId: String(row._id), outcome: 'joined' }])).body).toEqual({ acked: 0 })
+    await movedTo(s, other)
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'refused', reason: 'withdrawn' }])).body).toEqual({ acked: 0 })
+    expect(await joinOf(row)).toEqual(row.join)
+    expect((await ack(other, [{ joinId: String(row._id), outcome: 'refused', reason: 'withdrawn' }])).body).toEqual({ acked: 1 })
+  })
+
+  it('a bad reason, a code where it does not belong, or more than 100 items is 422, and nothing is written', async () => {
+    const s = await aLinkedServer()
+    const good = await aJoin(s)
+    const { row } = await aJoin(s)
+    const joinId = String(row._id)
+    const bad: unknown[][] = [
+      [{ joinId, outcome: 'refused' }],
+      [{ joinId, outcome: 'refused', reason: 'the shop is closed' }],
+      [{ joinId, outcome: 'refused', reason: 'withdrawn', operatorCode: '1234' }],
+      [{ joinId, outcome: 'joined', reason: 'withdrawn' }],
+      [{ joinId, outcome: 'joined', operatorCode: '12345' }],
+      [{ joinId, outcome: 'joined', operatorCode: '12a4' }],
+      [{ joinId, outcome: 'gone' }],
+      // A good item beside a bad one is not written either.
+      [{ joinId: String(good.row._id), outcome: 'joined' }, { joinId, outcome: 'refused', reason: 'nope' }],
+      [{ joinId: String(good.row._id), outcome: 'joined' }, ...Array.from({ length: 100 }, () => ({ joinId: oidHex(), outcome: 'joined' }))],
+    ]
+    for (const items of bad) {
+      const r = await ack(s, items)
+      expect(r.status).toBe(422)
+      expect(await joinOf(row)).toEqual(row.join)
+      expect(await joinOf(good.row)).toEqual(good.row.join)
+    }
+  })
+
+  it('a server with a clone alarm is refused', async () => {
+    const s = await aLinkedServer()
+    const { row } = await aJoin(s)
+    await ServerNode.updateOne({ _id: s.nodeId }, { $set: { cloneAlarm: { at: new Date(), channel: 'bulk', bootNonces: ['a', 'b'] } } })
+    const r = await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])
+    expect([r.status, r.body?.code]).toEqual([409, 'clone_alarm'])
+    expect(await joinOf(row)).toEqual(row.join)
+  })
+})

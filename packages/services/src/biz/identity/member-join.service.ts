@@ -154,3 +154,51 @@ export async function memberJoinsFor(node: any): Promise<MemberJoinsAnswer> {
   }
   return { status: 200, body: { items } }
 }
+
+/** Why a server could not add the person: a fixed list, because the newcomer is shown it. */
+export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn'] as const
+export type JoinRefusal = (typeof JOIN_REFUSALS)[number]
+
+/** One item of route 4: a join the server took (`joined`, with the operator code it gave) or could not take. */
+export interface JoinAck {
+  joinId: string
+  outcome: string
+  reason?: string
+  operatorCode?: string
+}
+
+/** What is wrong with an item, or null: a reason only with `refused` and from the list, a code only with `joined`, four digits. */
+function ackProblem(item: JoinAck): string | null {
+  if (item.outcome === 'refused') {
+    if (!JOIN_REFUSALS.includes(item.reason as JoinRefusal)) return `a refusal names one of ${JOIN_REFUSALS.join(', ')}`
+    return item.operatorCode === undefined ? null : 'a refusal names no operator code'
+  }
+  if (item.outcome !== 'joined') return 'the outcome is joined or refused'
+  if (item.reason !== undefined) return 'a join that was made names no reason'
+  return item.operatorCode === undefined || /^[0-9]{4}$/.test(item.operatorCode) ? null : 'an operator code is four digits'
+}
+
+/**
+ * Route 4: the server took these joins, or could not. Every item is checked before anything is
+ * written: one bad item refuses the call (422). A join moves only out of `accepted`, by a conditional
+ * update, and only in an org that lives on the asking server now; an unknown id, a join in another
+ * state and another server's join are left as they are and not counted. `refused` writes the state
+ * and the reason, nothing else.
+ */
+export async function acknowledgeJoins(node: any, items: readonly JoinAck[]): Promise<MemberJoinsAnswer> {
+  if (node.cloneAlarm?.at) return CLONE_ALARM
+  if (items.length > JOINS_PER_CALL) return { status: 422, body: { code: 'invalid_ack', message: `At most ${JOINS_PER_CALL} items in one call.` } }
+  for (const [n, item] of items.entries()) {
+    const problem = ackProblem(item)
+    if (problem) return { status: 422, body: { code: 'invalid_ack', message: `Item ${n}: ${problem}.` } }
+  }
+  const orgIds = await homedOn(node)
+  let acked = 0
+  for (const item of items) {
+    if (!orgIds.length) break
+    const waiting = { _id: item.joinId, orgId: { $in: orgIds }, origin: 'node', 'join.state': 'accepted' }
+    const set = item.outcome === 'refused' ? { 'join.state': 'refused', 'join.reason': item.reason } : { 'join.state': 'joined' }
+    acked += (await Invite.updateOne(waiting, { $set: set }).exec()).modifiedCount
+  }
+  return { status: 200, body: { acked } }
+}

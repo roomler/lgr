@@ -8,7 +8,7 @@ import { NodeError, enrollNode, issueNodeToken, nodeSelf, recordOrgState } from 
 import { relayMail } from 'services/biz/relay/mail-relay.service'
 import { documentJob, startDocumentJob } from 'services/biz/relay/documents-relay.service'
 import { proposeInvite, revokeInvite } from 'services/biz/relay/invite-relay.service'
-import { memberJoinsFor } from 'services/biz/identity/member-join.service'
+import { acknowledgeJoins, memberJoinsFor } from 'services/biz/identity/member-join.service'
 import { ServerReleaseError, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
 import { IdpError, redeem as redeemIdpCode } from 'services/biz/idp/idp.service'
 import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
@@ -298,6 +298,24 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
     const r = await memberJoinsFor(node)
     return r.status === 200 ? r.body : status(r.status, r.body)
   })
+  /** FR-20.42 (B29): the joins this server took, or could not take, with a reason code. ⚠ Never 404 of its own. */
+  .post(
+    '/member-joins/ack',
+    async ({ node, body, status }: any) => {
+      const r = await acknowledgeJoins(node, body.items)
+      return r.status === 200 ? r.body : status(r.status, r.body)
+    },
+    {
+      body: t.Object({
+        items: t.Array(t.Object({
+          joinId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+          outcome: t.String({ maxLength: 20 }),
+          reason: t.Optional(t.String({ maxLength: 40 })),
+          operatorCode: t.Optional(t.String({ maxLength: 20 })),
+        }), { maxItems: 1000 }),
+      }),
+    },
+  )
 
   /**
    * FR-20.39 (plan step P2-4): "Sign in with LGR". This server redeems the code a person's browser

@@ -24,6 +24,11 @@ async function inviteRoleDisplay(invite: Pick<IInvite, 'orgId' | 'assignRoleId'>
   return role ? roleDisplay(role) : ''
 }
 
+/** B29: where a join stands, and the code of why it was refused or ended (`joinReason`), never more. */
+function joinShown(join: NonNullable<IInvite['join']>): { joinState: string; joinReason?: string } {
+  return { joinState: join.state, ...(join.reason ? { joinReason: join.reason } : {}) }
+}
+
 export const inviteController = new Elysia()
   .use(AuthService)
   // Public: get invite info by code
@@ -56,7 +61,7 @@ export const inviteController = new Elysia()
         // from before names only its legacy key.
         role: await inviteRoleDisplay(invite),
         joinsOn: fromServer ? 'server' : 'here',
-        ...(fromServer ? { roleLabel: invite.roleLabel ?? null, ...(invite.join ? { joinState: invite.join.state } : {}) } : {}),
+        ...(fromServer ? { roleLabel: invite.roleLabel ?? null, ...(invite.join ? joinShown(invite.join) : {}) } : {}),
       }
     },
   )
