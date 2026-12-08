@@ -45,8 +45,7 @@
         <template v-else-if="move.kind === 'to_global'">
           <!-- FR-20.80 (P3-6c): back to lgrai.app. -->
           <div v-if="LIVE.includes(move.state)">
-            {{ $t('servers.moveBack.live', { state: $t(`servers.moveBack.state.${move.state}`) }) }}
-            <span v-if="move.state === 'copying' && move.waiting" data-test="move-back-waiting"> · {{ $t('servers.moveBack.waitingFor', { what: $t(`servers.moveBack.waiting.${move.waiting.on}`) }) }}</span>
+            {{ $t('servers.moveBack.live', { state: $t(`servers.moveBack.state.${move.state}`) }) }}<MoveBackWaiting :move="move" />
           </div>
           <div v-else-if="move.state === 'done'">
             {{ $t('servers.moveBack.done') }}
@@ -571,6 +570,7 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import { announceHomeChanged } from 'ui-shared/composables/useHomeChanged'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
+import MoveBackWaiting from './MoveBackWaiting.vue'
 import type { ServerRow } from './servers.types'
 import { updateAlarmed, updateLine } from './update-line'
 

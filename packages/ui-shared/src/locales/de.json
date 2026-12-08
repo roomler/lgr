@@ -4791,6 +4791,10 @@
         "digests": "einen letzten Vergleich"
       },
       "waitingFor": "wartet auf {what}",
+      "salesOnlyHere": "Ausgestellte Verkäufe in der Kopie von lgrai.app, die auf dem Server fehlen: {n} ({numbers}).",
+      "salesMore": "{numbers} und {more} weitere",
+      "salesHold": "Der Umzug zurück kann nicht abgeschlossen werden, solange sie auf dem Server fehlen.",
+      "salesToday": "Was Sie heute tun können: den Umzug zurück mit „{abort}“ abbrechen und auf dem Server weiterarbeiten.",
       "desktopsNote": "Die Desktops im Geschäft melden, dass die Organisation umgezogen ist: Koppeln Sie sie wieder mit lgrai.app.",
       "live": "Ein Umzug zurück zu lgrai.app läuft: {state}",
       "done": "lgrai.app ist wieder das Zuhause der Organisation"

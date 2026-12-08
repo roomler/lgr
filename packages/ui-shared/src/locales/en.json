@@ -4791,6 +4791,10 @@
         "digests": "a last comparison"
       },
       "waitingFor": "waiting for {what}",
+      "salesOnlyHere": "Issued sales on lgrai.app's copy that are missing on the server: {n} ({numbers}).",
+      "salesMore": "{numbers} and {more} more",
+      "salesHold": "The move back cannot finish while they are missing on the server.",
+      "salesToday": "What you can do today: cancel the move back with “{abort}” and keep working on the server.",
       "desktopsNote": "The shop's desktops will say the organization moved: pair them with lgrai.app again.",
       "live": "A move back to lgrai.app is under way: {state}",
       "done": "lgrai.app is the organization's home again"

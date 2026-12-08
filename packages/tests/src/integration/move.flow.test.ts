@@ -1836,6 +1836,11 @@ describe('the routes (FR-20.79)', () => {
     expect(move).toMatchObject({ state: 'freezing', to: s.nodeId })
     expect(JSON.stringify(move)).not.toContain('ndjson')
     expect((await (await call(`${base}/current`, { headers: { authorization: `Bearer ${admin}` } })).json()).move.id).toBe(move.id)
+    // B31 (R11): the page reads the issued sales a move back's digest wait named; a move without them says null.
+    expect(move.salesOnlyHere).toBeNull()
+    await OrgMove.updateOne({ _id: move.id }, { $set: { salesOnlyHere: { askedAt: new Date(), of: ['invoices'], at: new Date(), count: 51, numbers: ['INV-2026-00099'] } } })
+    expect((await (await call(`${base}/current`, { headers: { authorization: `Bearer ${admin}` } })).json()).move.salesOnlyHere).toEqual({ count: 51, numbers: ['INV-2026-00099'], over: null })
+    await OrgMove.updateOne({ _id: move.id }, { $unset: { salesOnlyHere: '' } })
 
     // The server's own routes: its moves, and the copy only once it is built.
     const node = { authorization: `Bearer ${s.token}` }
