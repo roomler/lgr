@@ -2,7 +2,9 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun
 import { createHash, randomBytes } from 'crypto'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
-import { AuthToken, Identity, Invite, OnpremCredential, Org, OrgHome, ServerNode, User } from 'db/models'
+import { AuthToken, Identity, Invite, MirrorState, OnpremCredential, Org, OrgHome, ServerNode, User } from 'db/models'
+import { BSON, chainHash } from 'services/biz/replication/pages'
+import { applyPage } from 'services/biz/replication/apply'
 import { acceptedIdpKeys, verifyAssertion } from 'services/biz/idp/idp-token'
 import { forgetAllHomes, homeOf } from 'db/home/home'
 import { inviteDao } from 'services/dao/invite.dao'
@@ -813,5 +815,167 @@ describe('the cloud: a server acknowledges the joins it took (route 4)', () => {
     const r = await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])
     expect([r.status, r.body?.code]).toEqual([409, 'clone_alarm'])
     expect(await joinOf(row)).toEqual(row.join)
+  })
+})
+
+const copyOf = (row: any) => User.collection.findOne({ _id: row.proposalId }) as Promise<any>
+const joinAlarms = async (s: LinkedServer) => ((await MirrorState.findOne({ orgId: s.oid }).lean().exec()) as any)?.alarms?.filter((a: any) => a.kind === 'join_collision') ?? []
+
+/**
+ * A page from the org's server that carries these memberships, continuing the mirror's chain: what the
+ * mirror applies when the server sends its `users` (the home's fields, and a link to a person).
+ */
+async function sendPage(s: LinkedServer, docs: Record<string, unknown>[]) {
+  const st: any = await MirrorState.findOne({ orgId: s.oid }).lean().exec()
+  const fromSeq = st?.chainHash ? st.watermark : 0
+  const page: any = {
+    v: 1, orgId: s.oid, nodeId: s.nodeId, epoch: 1, instanceEpoch: 'instance-one', journalEpoch: 1,
+    fromSeq, toSeq: fromSeq + docs.length, prevHash: st?.chainHash ?? '', builtAt: new Date(),
+    rows: docs.map((doc, n) => ({ seq: fromSeq + n + 1, coll: 'users', id: doc._id, op: 'u', doc: new BSON.Binary(BSON.serialize(doc)) })),
+  }
+  page.chainHash = chainHash(page, page.rows)
+  return applyPage(mongoose.connection.getClient() as any, mongoose.connection.db as any, page, { nodeId: s.nodeId })
+}
+/** The membership as the org's server holds it, under the join's id. */
+const homeMembership = (s: LinkedServer, row: any, who: any, extra: Record<string, unknown> = {}) => ({
+  _id: row.proposalId, orgId: s.oid, identityId: who._id, username: 'joe', roleId: new mongoose.Types.ObjectId(), isActive: true,
+  createdAt: new Date(), updatedAt: new Date(), ...extra,
+})
+
+describe('the cloud: its copy of the membership, written at joined and nowhere else', () => {
+  it('is written before the join moves, from the cloud\'s own rows, field by field, with no role; a repeated acknowledgement changes nothing', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s)
+    expect(await copyOf(row)).toBeNull()
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined', operatorCode: '0427' }])).body).toEqual({ acked: 1 })
+    const copy = await copyOf(row)
+    expect(copy).toEqual({
+      _id: row.proposalId, orgId: s.oid, identityId: who._id, email: who.email, firstName: 'Joe', lastName: 'Newcomer',
+      username: `~join~${String(row.proposalId)}`, isActive: true, operatorCode: '0427', createdAt: expect.any(Date), updatedAt: expect.any(Date),
+    })
+    expect((await joinOf(row)).state).toBe('joined')
+
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined', operatorCode: '9999' }])).body).toEqual({ acked: 0 })
+    expect(await copyOf(row)).toEqual(copy)
+  })
+
+  it('a stop between the copy and the state lists the join again, and the next acknowledgement leaves one row and the state joined', async () => {
+    const s = await aLinkedServer()
+    const { row } = await aJoin(s)
+    const stop = spyOn(Invite, 'updateOne') as any
+    stop.mockImplementationOnce(() => { throw new Error('the cloud stopped here') })
+    let first: any
+    try {
+      first = await ack(s, [{ joinId: String(row._id), outcome: 'joined', operatorCode: '1111' }])
+    } finally {
+      stop.mockRestore()
+    }
+    expect(first.status).not.toBe(200)
+    expect((await copyOf(row))?.operatorCode).toBe('1111')
+    expect(await listedIds(s)).toEqual([String(row._id)])
+
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined', operatorCode: '2222' }])).body).toEqual({ acked: 1 })
+    expect(await User.collection.countDocuments({ _id: row.proposalId })).toBe(1)
+    expect((await copyOf(row)).operatorCode).toBe('1111')
+    expect((await joinOf(row)).state).toBe('joined')
+  })
+
+  it('a membership the mirror wrote first, under the join\'s id, org and person, is left as it is', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s)
+    await User.collection.insertOne({ ...homeMembership(s, row, who, { operatorCode: '0500' }), email: who.email, firstName: 'Joe', lastName: 'Newcomer' } as any)
+    const before = await copyOf(row)
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined', operatorCode: '0427' }])).body).toEqual({ acked: 1 })
+    expect(await copyOf(row)).toEqual(before)
+  })
+
+  it('a page that comes later replaces the home\'s fields, and the link to the person stays', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s)
+    await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])
+    const sent = homeMembership(s, row, who, { operatorCode: '0427' })
+    const r: any = await sendPage(s, [sent])
+    expect([r.ok, r.alarms]).toEqual([true, []])
+    expect(await copyOf(row)).toMatchObject({
+      identityId: who._id, username: 'joe', roleId: sent.roleId, operatorCode: '0427', email: who.email, firstName: 'Joe', lastName: 'Newcomer',
+    })
+  })
+
+  it('a collision with another row leaves the join accepted and uncounted, with one alarm a join, not one a round', async () => {
+    const s = await aLinkedServer()
+    const [inOtherOrg, otherPerson, secondMembership] = [await aJoin(s), await aJoin(s), await aJoin(s)]
+    // The id in another org, the same org with another person, and the person's other membership there.
+    await User.collection.insertOne({ _id: inOtherOrg.row.proposalId, orgId: new mongoose.Types.ObjectId(s.otherOrgId), email: 'x@other.test', username: 'x' } as any)
+    await User.collection.insertOne({ _id: otherPerson.row.proposalId, orgId: s.oid, identityId: s.stranger._id, email: s.stranger.email, username: 'stranger' } as any)
+    await User.collection.insertOne({ orgId: s.oid, identityId: secondMembership.who._id, email: secondMembership.who.email, username: 'joe-before' } as any)
+    const all = [inOtherOrg, otherPerson, secondMembership].map(j => ({ joinId: String(j.row._id), outcome: 'joined' }))
+    const users = await usersRows()
+    for (let round = 0; round < 2; round++) {
+      expect((await ack(s, all)).body).toEqual({ acked: 0 })
+      expect(await usersRows()).toBe(users)
+      expect((await listedIds(s)).sort()).toEqual(all.map(a => a.joinId).sort())
+      expect((await joinAlarms(s)).map((a: any) => a.detail.split(':')[0])).toEqual(all.map(a => `join ${a.joinId}`))
+    }
+  })
+})
+
+describe('the cloud: the operator code that comes with the acknowledgement', () => {
+  it('a code another member of the organisation holds is left out, the join still becomes joined, and one warn line says so', async () => {
+    const s = await aLinkedServer()
+    await User.collection.updateOne({ _id: s.anaMember._id }, { $set: { operatorCode: '0427' } })
+    const { row } = await aJoin(s)
+    const warn = spyOn(logger, 'warn')
+    let r: any
+    let warned = -1
+    try {
+      r = await ack(s, [{ joinId: String(row._id), outcome: 'joined', operatorCode: '0427' }])
+      warned = warn.mock.calls.filter(c => JSON.stringify(c).includes('operator code')).length
+    } finally {
+      warn.mockRestore()
+    }
+    expect(r.body).toEqual({ acked: 1 })
+    expect('operatorCode' in (await copyOf(row))).toBe(false)
+    expect((await joinOf(row)).state).toBe('joined')
+    expect(warned).toBe(1)
+    expect(await joinAlarms(s)).toEqual([])
+  })
+
+  it('lets the person set a PIN on the cloud: refused no_operator_code before the code, taken after it', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s)
+    // The first acknowledgement names no code, and the cloud stops before the join moves: the copy has no code.
+    const stop = spyOn(Invite, 'updateOne') as any
+    stop.mockImplementationOnce(() => { throw new Error('the cloud stopped here') })
+    try {
+      await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])
+    } finally {
+      stop.mockRestore()
+    }
+    const token = await signIn(s, who)
+    const pin = () => call(s, 'PUT', `/api/auth/onprem/${s.orgId}/pin`, token, { secret: '583014', currentPassword: PW })
+    const before = await pin()
+    expect([before.status, before.body?.code]).toEqual([422, 'no_operator_code'])
+
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined', operatorCode: '0427' }])).body).toEqual({ acked: 1 })
+    const after = await pin()
+    expect([after.status, after.body?.set]).toEqual([200, true])
+  })
+})
+
+describe('the cloud: a join through the real path, end to end', () => {
+  it('accept, list, acknowledge: the copy has no code, and a sign-in on the cloud shows the membership kept on its server', async () => {
+    const s = await aLinkedServer()
+    const joe = await aPerson()
+    const row = await proposed(s, joe.email)
+    expect((await accept(s, row.code, await signIn(s, joe))).status).toBe(202)
+    const listed = (await joinsOf(s)).body.items
+    expect(listed.map((i: any) => [i.joinId, i.userId, i.person.iid])).toEqual([[String(row._id), String(row.proposalId), String(joe._id)]])
+    expect((await ack(s, [{ joinId: listed[0].joinId, outcome: 'joined' }])).body).toEqual({ acked: 1 })
+    expect('operatorCode' in (await copyOf(row))).toBe(false)
+
+    const org: any = await Org.findById(s.orgId).lean().exec()
+    const r = await login(s, joe)
+    expect([r.status, r.body.needsOrgChoice]).toEqual([200, true])
+    expect(r.body.orgs).toEqual([{ orgId: s.orgId, name: 'Shop Co', slug: org.slug, role: '', current: false, keptOnServer: true }])
   })
 })

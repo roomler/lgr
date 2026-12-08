@@ -1,5 +1,8 @@
-import { Identity, Invite, ServerNode, User, type IIdentity, type IInvite, type IOrg } from 'db/models'
+import { Identity, Invite, MirrorState, ServerNode, User, type IIdentity, type IInvite, type IOrg } from 'db/models'
+import { mongoose } from 'db/connection'
 import { homeOf } from 'db/home/home'
+import { logger } from '../../logger/logger.js'
+import { bornMembership } from '../replication/apply.js'
 import { IdentityError } from './identity.service.js'
 import { PERSON_FIELDS, identityChangeOf, type IdentityChange } from './identity-feed.service.js'
 
@@ -185,7 +188,7 @@ function ackProblem(item: JoinAck): string | null {
  * state and another server's join are left as they are and not counted. `refused` writes the state
  * and the reason, nothing else.
  */
-export async function acknowledgeJoins(node: any, items: readonly JoinAck[]): Promise<MemberJoinsAnswer> {
+export async function acknowledgeJoins(node: any, items: readonly JoinAck[], now = new Date()): Promise<MemberJoinsAnswer> {
   if (node.cloneAlarm?.at) return CLONE_ALARM
   if (items.length > JOINS_PER_CALL) return { status: 422, body: { code: 'invalid_ack', message: `At most ${JOINS_PER_CALL} items in one call.` } }
   for (const [n, item] of items.entries()) {
@@ -196,9 +199,41 @@ export async function acknowledgeJoins(node: any, items: readonly JoinAck[]): Pr
   let acked = 0
   for (const item of items) {
     if (!orgIds.length) break
-    const waiting = { _id: item.joinId, orgId: { $in: orgIds }, origin: 'node', 'join.state': 'accepted' }
+    // Global's own row: every value of the copy comes from it, never from the acknowledgement's body.
+    const row: any = await Invite.findOne(
+      { _id: item.joinId, orgId: { $in: orgIds }, origin: 'node', 'join.state': 'accepted' },
+      { orgId: 1, proposalId: 1, join: 1 },
+    ).lean().exec()
+    if (!row) continue
+    if (item.outcome === 'joined') {
+      // The copy first, then the state: a stop between the two lists the join again.
+      const born = await bornMembership(mongoose.connection.db as unknown as Parameters<typeof bornMembership>[0], { orgId: row.orgId, userId: row.proposalId, identityId: row.join.identityId }, { operatorCode: item.operatorCode, now })
+      if (born === 'collision') await raiseCollision(row, now)
+      if (born !== 'written' && born !== 'present') continue
+    }
     const set = item.outcome === 'refused' ? { 'join.state': 'refused', 'join.reason': item.reason } : { 'join.state': 'joined' }
-    acked += (await Invite.updateOne(waiting, { $set: set }).exec()).modifiedCount
+    acked += (await Invite.updateOne({ _id: row._id, 'join.state': 'accepted' }, { $set: set }).exec()).modifiedCount
   }
   return { status: 200, body: { acked } }
+}
+
+/** The alarms the mirror keeps for an org (`apply.ts`): the newest, at most this many. */
+const ALARMS_KEPT = 20
+
+/**
+ * A join whose membership global cannot copy: the id is another org's or another person's, or the
+ * person holds another membership there. The join waits, and global records `join_collision` where
+ * the mirror records `membership_unsanctioned` (the org's `mirror_state` alarms), once a join: the
+ * first time is marked on the join, and every later round finds the mark.
+ */
+async function raiseCollision(row: any, now: Date): Promise<void> {
+  const first = await Invite.updateOne({ _id: row._id, 'join.state': 'accepted', 'join.alarmedAt': { $exists: false } }, { $set: { 'join.alarmedAt': now } }).exec()
+  if (!first.modifiedCount) return
+  const detail = `join ${String(row._id)}: membership ${String(row.proposalId)} of person ${String(row.join.identityId)} collides with a row global holds, and the join waits`
+  await MirrorState.updateOne(
+    { orgId: row.orgId },
+    { $push: { alarms: { $each: [{ kind: 'join_collision', at: now, detail }], $slice: -ALARMS_KEPT } }, $setOnInsert: { watermark: 0, chainHash: '' } },
+    { upsert: true, setDefaultsOnInsert: false },
+  ).exec()
+  logger.warn({ orgId: String(row.orgId), joinId: String(row._id) }, `Join: ${detail}`)
 }

@@ -259,6 +259,60 @@ async function serially<T>(key: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** A join's membership as global's own rows name it: the invitation's `proposalId` and org, the join's person. */
+export interface BornJoin {
+  orgId: ObjectId
+  userId: ObjectId
+  identityId: ObjectId
+}
+
+/**
+ * FR-20.42 (B29): global's copy of a membership its home made for a person who joined by invitation,
+ * written ONCE, when the server acknowledges the join, and by nothing else outside a page. Global's
+ * account pages, both feeds and "Sign in with LGR" decide who is a member by this row, and at Control
+ * no page ever brings it. Every value is global's own (the person's address and names read here),
+ * never the server's word, but the operator code: a field of the home's that the acknowledgement
+ * carries and no page brings at Control. Under the org's page lock, with `$setOnInsert` only: a page
+ * that came first leaves nothing to write, and a page that comes later replaces the home's fields.
+ *
+ * `written` or `present` (the row there has this id, org and person) let the join move; `collision`
+ * (anything else holds the id, or the person's membership there, or the address) and `no_person`
+ * leave it waiting. A code another member of the org holds is left out, with a warn line.
+ */
+export async function bornMembership(db: Db, join: BornJoin, { operatorCode, now = new Date() }: { operatorCode?: string; now?: Date } = {}): Promise<'written' | 'present' | 'collision' | 'no_person'> {
+  return serially(String(join.orgId), async () => {
+    const person = await db.collection<any>('identities').findOne({ _id: join.identityId }, { projection: { email: 1, firstName: 1, lastName: 1 } })
+    if (!person) return 'no_person'
+    const key = { _id: join.userId, orgId: join.orgId, identityId: join.identityId }
+    let outcome: 'written' | 'present'
+    try {
+      const r = await db.collection<any>('users').updateOne(key, {
+        $setOnInsert: {
+          email: person.email, firstName: person.firstName ?? '', lastName: person.lastName ?? '',
+          // The unique `{username, orgId}` index allows one row without a name: `~` is the mirror's own parking mark.
+          username: `~join~${String(join.userId)}`, isActive: true, createdAt: now, updatedAt: now,
+        },
+      }, { upsert: true })
+      outcome = r.upsertedCount ? 'written' : 'present'
+    } catch (e: any) {
+      if (e?.code !== 11000) throw e
+      // Two at once lose to each other here; the row that won is this one only with this id, org and person.
+      const there = await db.collection<any>('users').findOne({ _id: join.userId }, { projection: { orgId: 1, identityId: 1 } })
+      if (!(there && String(there.orgId) === String(join.orgId) && String(there.identityId) === String(join.identityId))) return 'collision'
+      outcome = 'present'
+    }
+    if (operatorCode) {
+      try {
+        await db.collection<any>('users').updateOne({ ...key, operatorCode: { $not: { $type: 'string' } } }, { $set: { operatorCode } })
+      } catch (e: any) {
+        if (e?.code !== 11000) throw e
+        logger.warn({ orgId: String(join.orgId), userId: String(join.userId) }, 'Join: the operator code the server gave is another member\'s in global\'s copy: the copy stands without it')
+      }
+    }
+    return outcome
+  })
+}
+
 async function where(db: Db, orgId: ObjectId): Promise<{ watermark: number; chainHash: string }> {
   const st = await db.collection<any>(MIRROR).findOne({ orgId }, { projection: { watermark: 1, chainHash: 1 } })
   return { watermark: st?.watermark ?? 0, chainHash: st?.chainHash ?? '' }

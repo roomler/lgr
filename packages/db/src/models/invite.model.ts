@@ -46,6 +46,8 @@ export interface IInvite extends Document {
     state: InviteJoinState
     /** Why a join was `refused` (the server's code) or `ended` (global's): shown to the newcomer and the administrator. */
     reason?: string
+    /** When global first raised `join_collision` for it: the alarm is raised once a join, not once a round. */
+    alarmedAt?: Date
   }
   createdAt: Date
   updatedAt: Date
@@ -81,6 +83,7 @@ const inviteSchema = new Schema<IInvite>(
           acceptedAt: Date,
           state: { type: String, enum: ['accepted', 'joined', 'refused', 'ended'] },
           reason: { type: String },
+          alarmedAt: Date,
         },
         { _id: false },
       ),
