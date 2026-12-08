@@ -132,6 +132,38 @@ export function keepsInviteAfterRegistration(info: { joinsOn?: string } | null |
   return info?.joinsOn === 'server'
 }
 
+/** The registration page's fields. The organisation's two are shown only to someone founding one. */
+export interface RegistrationForm {
+  orgName: string
+  orgSlug: string
+  email: string
+  username: string
+  password: string
+  firstName: string
+  lastName: string
+  baseCurrency: string
+  locale: string
+}
+
+/** What `POST /api/auth/register` is sent: an organisation to found, or the invitation to join one. */
+export type RegistrationBody = Omit<RegistrationForm, 'orgName' | 'orgSlug'> & {
+  orgName?: string
+  orgSlug?: string
+  inviteCode?: string
+}
+
+/**
+ * What the registration page posts. An invited person joins an organisation that exists, so the page shows no
+ * field for a new one and sends none: the route takes a name and a slug only from someone founding an organisation.
+ */
+export function registrationBody(form: RegistrationForm, inviteCode: string): RegistrationBody {
+  if (!inviteCode) return { ...form }
+  const body: RegistrationBody = { ...form, inviteCode }
+  delete body.orgName
+  delete body.orgSlug
+  return body
+}
+
 /**
  * A membership that its organisation's server keeps (`keptOnServer: true` on `GET /auth/orgs`): the cloud holds a copy
  * of it without a role, and a switch into it answers 409 `kept_on_server`. It is shown, never offered to enter: the
