@@ -1041,10 +1041,15 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
     }, 120_000)
 
-    /** What a stop of a plain move mid-import leaves: its phase with no take-over, some documents in, the row frozen for it. */
+    /**
+     * What a stop of a plain move mid-import leaves, as the move writes it: its phase with no take-over and with the row
+     * as it was before the freeze (K3: `rowBefore`, when there was one), then the row frozen for it, some documents in.
+     */
     const stoppedMidImport = async (m: Awaited<ReturnType<typeof onTheMaster>>, moveId: string, epoch: number) => {
+      const row: any = await OrgHome.findOne({ orgId: m.orgId }).lean()
+      const rowBefore = row ? { rowBefore: { epoch: row.epoch, since: row.since } } : {}
+      await NodeState.updateOne({ _id: `move:${moveId}` }, { $set: { value: { phase: 'importing', at: new Date(), people: [], ...rowBefore } } }, { upsert: true })
       await OrgHome.updateOne({ orgId: m.orgId }, { $set: { home: m.nodeId, epoch, state: 'frozen', since: new Date() } }, { upsert: true })
-      await NodeState.updateOne({ _id: `move:${moveId}` }, { $set: { value: { phase: 'importing', at: new Date(), people: [] } } }, { upsert: true })
       await db().collection('contacts').insertOne({ orgId: m.orgId, companyName: 'Half of an import' })
       forgetAllHomes()
     }
@@ -1131,6 +1136,18 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(((await NodeState.findById(`move:${id}`).lean()) as any).value.phase).toBe('reported')
       m.lgrai.moves[0].state = 'aborted'
       expect(await m.tick()).toBe(1)
+      await emptied(m)
+      expect(await lockOf()).toMatchObject(lock)
+    }, 90_000)
+
+    it('a numbering lock of the old tenure stays on the row when the plain move after R6 stops mid-import and then fails', async () => {
+      const { m, lock, lockOf, next } = await lockedAndEmptied()
+      const id = next()
+      await stoppedMidImport(m, id, 3)
+      // Someone still holds Ana's email here: the import the next round resumes fails.
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')[0]?.body.reason).toContain('the email of another person')
+      expect(((await NodeState.findById(`move:${id}`).lean()) as any).value.phase).toBe('failed')
       await emptied(m)
       expect(await lockOf()).toMatchObject(lock)
     }, 90_000)
