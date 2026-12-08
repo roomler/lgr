@@ -31,15 +31,17 @@
           class="mb-2"
           data-testid="invite-role-select"
         />
-        <v-text-field
-          v-model.number="form.expiresInHours"
+        <!-- Whole hours; emptied is lgrai.app's default (`cleared`), not 0. -->
+        <DecimalField
+          v-model="form.expiresInHours"
+          :decimals="0"
           :label="$t('settings.inviteResult.expiresIn')"
-          :rules="[v => hoursAllowed(v) || $t('settings.inviteErrors.invalid_expiry')]"
-          type="number"
+          :rules="[(v: unknown) => hoursAllowed(v) || $t('settings.inviteErrors.invalid_expiry')]"
           variant="outlined"
           density="compact"
           class="mb-2"
           data-testid="invite-hours"
+          @cleared="form.expiresInHours = null"
         />
         <v-alert v-if="refusal" type="error" variant="tonal" density="compact" data-testid="invite-refused">{{ refusal }}</v-alert>
       </v-card-text>
@@ -57,6 +59,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
 import { useInviteStore } from '../../store/invite.store'
 import { hoursAllowed, linkedInviteBody, outcomeOfAnswer, outcomeOfRefusal, type InviteOutcome } from './invite-admin-view'
 
@@ -66,8 +69,8 @@ const { t } = useI18n()
 const inviteStore = useInviteStore()
 const sending = ref(false)
 const refusal = ref('')
-/** The hours as the number field gives them: a number, or `''` once emptied (lgrai.app's default). */
-const form = reactive<{ targetEmail: string; assignRoleId: string; expiresInHours: number | string | null }>({ targetEmail: '', assignRoleId: '', expiresInHours: null })
+/** The hours: a number, or null when none is given (lgrai.app's default). */
+const form = reactive<{ targetEmail: string; assignRoleId: string; expiresInHours: number | null }>({ targetEmail: '', assignRoleId: '', expiresInHours: null })
 const body = computed(() => linkedInviteBody(form))
 
 // A fresh form each time it opens, on the organisation's default role.

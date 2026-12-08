@@ -149,6 +149,9 @@ describe('inviting on a linked server (property 4)', () => {
     expect(dialog).toContain('linkedInviteBody(form)')
     expect(dialog).toContain("$t('settings.inviteResult.expiresIn')")
     for (const gone of ['maxUses', 'createMode', 'Shareable']) expect({ gone, found: dialog.includes(gone) }).toEqual({ gone, found: false })
+    // The hours in the house's number field (FR-31.16: no new raw number input), where emptied means lgrai.app's default.
+    expect({ raw: dialog.includes('type="number"'), field: dialog.includes('<DecimalField'), cleared: dialog.includes('@cleared="form.expiresInHours = null"') })
+      .toEqual({ raw: false, field: true, cleared: true })
     expect(source('InviteResultDialog.vue')).toContain('resultView(props.outcome)')
     const invites = source('InvitesView.vue')
     expect(invites).toContain('onAnswer: data => { viaCloud.value = viaCloudOf(data) }')
