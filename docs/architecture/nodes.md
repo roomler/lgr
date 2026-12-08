@@ -949,9 +949,9 @@ A master's package carries no OCR sidecar and none of the model credentials, so 
   a clone alarm, within per-server daily caps (500 extracts, 200 drafts, 300 matches: the model runs
   on the subscription lgrai.app's own imports use), a 15 MB PDF and 200 000 characters of text.
   Only the answer is kept, for two days.
-- Without the org's consent, or lgrai.app, the import says so per document. An EU VAT lookup, which
-  needs a key a master does not have, answers 503 `lookup_unavailable` instead of "not found"; a
-  Bulgarian EIK is looked up directly.
+- Without the org's consent, or lgrai.app, the import says so per document. An EU VAT lookup asks
+  lgrai.app by its own route (*A VAT number through lgrai.app*, below); a Bulgarian EIK is looked up
+  directly.
 - **Extraction stays on the master when it can** (FR-20.88, plan step P2-6c, `doc-import/local-extract.ts`):
   text out of a PDF needs no model, so a master with poppler and tesseract (Bulgarian) reads it
   itself, offline, with the sidecar's own algorithm (the text layer from 40 non-space characters,
@@ -960,6 +960,51 @@ A master's package carries no OCR sidecar and none of the model credentials, so 
   that text alone. The .deb depends on poppler-utils, tesseract-ocr and tesseract-ocr-bul; a master
   without them (the Windows package, until it carries them) relays extraction as above.
   `LGR_PDF_TOOLS_DIR` names a directory of them instead of `PATH`.
+
+## A VAT number through lgrai.app (FR-20.59, FR-20.86, B37)
+
+A contact's EU VAT number is checked by an outside service (VerifyVAT) whose key only lgrai.app
+holds (`VERIFYVAT_TOKEN`, FR-20 D-12), so a server asks lgrai.app to check it.
+- **At the server**, the contact lookup (`contact.controller.ts`, `/lookup/:vatNumber`) asks
+  lgrai.app (`relay/vat-relay.service.ts`, `lookupThroughCloud`) when the process is a master with
+  no key of its own and the number has an EU country prefix other than BG (`takesEuCheck`). A
+  Bulgarian EIK or BG VAT number never goes up: the server reads it from the public registry, as
+  before.
+- **Only over a link at Full**, which both sides check: the server before it asks, lgrai.app before
+  it looks anything up. A server that is not linked asks nothing, nor one whose link level, as the
+  supervisor last wrote it (`state/status.json`, `registration.linkLevel`, read through
+  `tunnelReach`), is not `full` or cannot be read. Otherwise it posts the org and the number to
+  `/api/node/v1/relay/vat-lookup` with the node token the supervisor keeps, and waits 15 s.
+- **At lgrai.app** (`relayVatLookup`) the route refuses, in this order: a server under a clone alarm
+  (409 `clone_alarm`), an org that does not live on the asking server (403 `org_not_on_node`), a
+  link not at Full (403 `relay_disabled`), and a number that does not take the EU check, such as a
+  BG prefix or a bare EIK (422 `not_eu_vat`). Then it runs the lookup its own clerk runs
+  (`lookupCompany`) and answers `{ company }`: address, companyName, isValid, taxNumber and
+  vatNumber, by name, and nothing of its configuration. A number the service does not confirm is a
+  200 with `isValid: false`, which the server answers with its 404 "Company not found"; the route
+  never answers 404 of its own.
+- **A failed call is never "not found".** A service answer of 401 or 403 (a refused key), 429 (a
+  spent quota) or any 5xx, and a call that throws, make the result `unavailable`: lgrai.app answers
+  503 `lookup_unavailable`, and its own clerk gets a 503 too. Any other answer still reads as not
+  found.
+- **What a clerk reads.** The server still answers 503 `lookup_unavailable`, now with a `reason` and
+  its sentence (`VAT_LOOKUP_UNAVAILABLE`): `not_linked` (not linked, a level it cannot read, or
+  `org_not_on_node`), `link_not_full` (its own level, or `relay_disabled`), `cloud_unreachable` (no
+  node token, no answer within 15 s, or an answer it does not know), `cloud_too_old` (lgrai.app
+  answered 404: it does not have the route yet) and `cloud_lookup_unavailable`. The contact form
+  and the contact picker's create dialog show the sentence in the clerk's language
+  (`invoicing.vatLookupUnavailable.*`, in en, bg, de and mk), and the shell's refusal translator
+  (`HomeBanner.vue`) says the 5xx in the same words, so a clerk reads them once.
+- **The level** is the one the server registered with (`upsertNode`, Control when none is given).
+  The `link_not_full` sentence tells an admin to register the server again at Full, with a code from
+  lgrai.app's Servers page.
+- `ROUTE_CARRIES` (`node/node-traffic.ts`) does not list the route, so its traffic counts as
+  `unknown`, which AC 26 reads as an org's data.
+- `VERIFYVAT_URL` (`config.companyLookup.verifyVatUrl`) names where lgrai.app sends the check;
+  unset or empty, it is the service's own address. `.env.example` has it beside `VERIFYVAT_TOKEN`.
+  A server needs neither.
+- **Order of release:** lgrai.app's half is live before a server release carries the server's half.
+  A server whose lgrai.app is older gets a 404, says `cloud_too_old`, and checks nothing.
 
 ## Sign in with LGR (FR-20.39)
 
@@ -1416,9 +1461,8 @@ a server linked at Full). lgrai.app runs the move (`services/biz/move/move.servi
 ## Not built yet
 
 What FR-20 names and the code does not have, as of 2026-12-06:
-- relayed through lgrai.app besides mail and documents: EU VAT lookups (a master answers 503
-  `lookup_unavailable`), invitations to an on-prem org (plan A.6.8), off-site backups, reference
-  data;
+- relayed through lgrai.app besides mail, documents and VAT numbers: invitations to an on-prem org
+  (plan A.6.8), off-site backups, reference data;
 - reading documents without the internet on Windows: the package carrying poppler and tesseract
   (P2-6c did Linux, where the .deb depends on the distribution's);
 - setting a local credential on the master itself, right after a Sign in with LGR, and sending it up
@@ -1432,6 +1476,7 @@ Built since this list was first written, and described above or in the code:
 - the setup console's step for the registration code (`packages/server/src/setup.rs`);
 - replication on the uplink (*The mirror*), and the tunnel (`packages/server/src/tunnel.rs`,
   FR-20.73);
+- an EU VAT number checked through lgrai.app (*A VAT number through lgrai.app*);
 - a number that a server and lgrai.app both issued, resolved by a credit note and a re-issue
   (*Moving an org to its master*).
 
