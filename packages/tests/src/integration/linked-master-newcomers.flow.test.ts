@@ -436,6 +436,17 @@ describe('an invitation row of this server (accepted on the cloud; on a linked s
         expect(await memberOf(org, person)).toBeTruthy()
       }
     })
+
+    it(`${side}: the organisation picker (GET /api/auth/orgs) ${side === 'linked' ? 'lists no invitation of this server' : 'lists it, with its code'}`, async () => {
+      const { org, admin, app } = await anOrg(side)
+      const { person, headers } = await aPerson(side)
+      const invite = await anInvite(org, admin, { targetEmail: person.email })
+      const res = await send(app, 'GET', '/api/auth/orgs', undefined, headers)
+      const body: any = await res.json()
+      expect(res.status).toBe(200)
+      expect(body.orgs.map((o: any) => o.slug)).toEqual([expect.stringMatching(/^home-/)])
+      expect(body.invitations.map((i: any) => [i.code, i.slug])).toEqual(side === 'linked' ? [] : [[invite.code, org.slug]])
+    })
   }
 })
 

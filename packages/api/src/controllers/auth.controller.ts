@@ -62,6 +62,8 @@ import { config, nodeRole } from 'config'
 
 /** Open invitations pinned to this address, with their org: what the person may join. */
 async function invitationsFor(email: string) {
+  // B29: on a linked server an invitation is accepted on the cloud, and a row of this server admits nobody.
+  if (isLinkedMaster()) return []
   const invites = await Invite.find({
     targetEmail: email,
     status: 'active',
