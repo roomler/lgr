@@ -193,8 +193,18 @@ describe('the role label is made to fit the cloud\'s rule', () => {
   })
 })
 
-/** The words of every code the invitation route answers on a linked server, where the invitation dialog looks them up. */
-const WORDED = { inviteErrors: ['one_address', 'inviter_unknown', 'invalid_expiry'], inviteResult: ['waiting'] }
+/**
+ * The words of every code the invitation route answers on a linked server, where the invitation dialog
+ * looks them up: its own refusals and the cloud's that it passes on, the waiting answer and its reasons.
+ */
+const WORDED = {
+  'settings.inviteErrors': [
+    'one_address', 'inviter_unknown', 'invalid_expiry',
+    'org_not_on_node', 'invalid_email', 'invalid_role_label', 'already_member', 'already_invited', 'member_id_taken', 'proposal_conflict',
+  ],
+  'settings.inviteResult': ['waiting'],
+  'settings.inviteResult.waitReasons': ['cloud_unreachable', 'cloud_too_old', 'rate_limited', 'not_home', 'clone_alarm'],
+}
 
 describe('the words of the route\'s answers', () => {
   it('stand in the four languages, under settings.inviteErrors and settings.inviteResult', async () => {
@@ -202,7 +212,8 @@ describe('the words of the route\'s answers', () => {
     for (const locale of ['en', 'bg', 'de', 'mk']) {
       const texts = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales', `${locale}.json`), 'utf8'))
       for (const [block, codes] of Object.entries(WORDED)) {
-        for (const code of codes) expect({ locale, block, code, text: typeof texts.settings[block][code] }).toEqual({ locale, block, code, text: 'string' })
+        const words = block.split('.').reduce((at: any, key) => at?.[key], texts)
+        for (const code of codes) expect({ locale, block, code, text: typeof words?.[code] }).toEqual({ locale, block, code, text: 'string' })
       }
     }
   })
@@ -408,3 +419,71 @@ function theCloudInThisProcess(nodeId: string) {
   globalThis.fetch = impl
   return { asked, mails, impl }
 }
+
+describe('the route sends the item at once and tells the administrator what happened', () => {
+  /** A linked server whose token is current, the cloud faked as `answers`, and one invitation proposed through the route. */
+  async function proposed(...answers: Answer[]) {
+    const s = await anOrg('linked', true)
+    const cloud = fakeCloud(...answers)
+    globalThis.fetch = cloud.impl
+    const started = Date.now()
+    const res = await invite(s, { targetEmail: 'Nova@Shop.test' })
+    const body: any = await res.json()
+    return { s, cloud, status: res.status, body, item: await itemOf(body.id), took: Date.now() - started }
+  }
+
+  it('recorded: 200 with the item\'s id, the address, the expiry, whether the mail went and the link; the item is sent', async () => {
+    const { cloud, status, body, item } = await proposed({ status: 200, body: RECORDED })
+    expect({ status, body }).toEqual({
+      status: 200,
+      body: { state: 'recorded', id: item._id, targetEmail: 'nova@shop.test', inviteId: RECORDED.inviteId, expiresAt: RECORDED.expiresAt, mail: 'sent', link: RECORDED.link },
+    })
+    expect([item.state, item.attempts, cloud.asked.length, cloud.asked[0].url]).toEqual(['sent', 1, 1, 'https://lgrai.test/api/node/v1/relay/invites'])
+  })
+
+  it('a refusal of the cloud: its status and code passed on with what came with it; the item is kept, refused with its code', async () => {
+    const other = { inviteId: 'b'.repeat(24), proposalId: 'c'.repeat(24), expiresAt: '2026-12-20T00:00:00.000Z' }
+    const { status, body, item } = await proposed({ status: 409, body: { code: 'already_invited', message: 'invited', ...other } })
+    expect({ status, body }).toEqual({ status: 409, body: { code: 'already_invited', message: 'invited', id: item._id, targetEmail: 'nova@shop.test', ...other } })
+    expect([item.state, item.answer.code]).toEqual(['failed', 'already_invited'])
+  })
+
+  it('not reached, or an answer that means later: 202 waiting with the item\'s id and the reason; the item leaves on a later round', async () => {
+    for (const [answer, reason] of [
+      ['down', 'cloud_unreachable'],
+      [{ status: 503, body: 'Service Unavailable' }, 'cloud_unreachable'],
+      [{ status: 401, body: { message: 'Unauthorized' } }, 'cloud_unreachable'],
+      [{ status: 404, body: 'NOT_FOUND' }, 'cloud_too_old'],
+      [{ status: 429, body: { code: 'rate_limited', message: 'over', retryAfterSecs: 3600 } }, 'rate_limited'],
+      [{ status: 409, body: { code: 'not_home', message: 'moving' } }, 'not_home'],
+      [{ status: 409, body: { code: 'clone_alarm', message: 'a twin' } }, 'clone_alarm'],
+    ] as Array<[Answer, string]>) {
+      Object.assign(config.node, { role: saved.role, id: saved.id })
+      forgetAllHomes()
+      const { status, body, item } = await proposed(answer)
+      expect({ reason, status, body }).toEqual({ reason, status: 202, body: { state: 'waiting', code: 'waiting', message: expect.any(String), id: item._id, targetEmail: 'nova@shop.test', reason } })
+      expect([item.state, item.attempts, item.nextAt.getTime() > Date.now() + 50_000]).toEqual(['queued', 1, true])
+    }
+  })
+
+  it('a server whose token has run out: 202 waiting, and the cloud is not called', async () => {
+    const s = await anOrg('linked', false)
+    const cloud = fakeCloud({ status: 200, body: RECORDED })
+    globalThis.fetch = cloud.impl
+    const res = await invite(s, { targetEmail: 'nova@shop.test' })
+    const body: any = await res.json()
+    expect([res.status, body.state, body.reason, cloud.asked.length, (await itemOf(body.id)).attempts]).toEqual([202, 'waiting', 'cloud_unreachable', 0, 0])
+  })
+
+  it('the attempt is bounded to a few seconds: a cloud that does not answer leaves the item waiting', async () => {
+    const s = await anOrg('linked', true)
+    globalThis.fetch = (async (_url: any, init: any) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason))
+    })) as any
+    const started = Date.now()
+    const res = await invite(s, { targetEmail: 'nova@shop.test' })
+    const body: any = await res.json()
+    expect([res.status, body.reason, Date.now() - started < 9_000]).toEqual([202, 'cloud_unreachable', true])
+    expect((await itemOf(body.id)).state).toBe('queued')
+  }, 20_000)
+})

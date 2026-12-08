@@ -3,6 +3,8 @@ import { Outbox, Role } from 'db/models'
 import { normalizeEmail } from '../identity/email.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ROLE_LABEL } from './invite-relay.service.js'
+import { CLOUD_UNREACHABLE } from './outbox-invite.js'
+import { sendNow } from './outbox-worker.js'
 
 /**
  * FR-20.42 (B29, the server's half): on a LINKED server an invitation is an outbox item of kind
@@ -93,5 +95,26 @@ export async function proposeInvitation(req: InvitationRequest): Promise<RouteAn
     nextAt: new Date(Date.now() + 60_000),
   })
   createAuditEntry({ orgId: req.orgId, userId: req.inviter.id, action: 'create', module: 'admin', entityType: 'invite', entityId: proposalId, entityName: targetEmail })
-  return { status: 202, body: { state: 'waiting', code: 'waiting', message: WORDS.waiting, id: proposalId, targetEmail } }
+
+  // Sent at once, through the worker's own sender, for a few seconds at most.
+  const outcome = await sendNow(proposalId)
+  const item = await Outbox.findById(proposalId, { state: 1, answer: 1, lastError: 1 }).lean<{ state: string; answer?: Record<string, unknown>; lastError?: string }>().exec()
+  return answerOf(proposalId, targetEmail, item, outcome === 'no_token')
+}
+
+/**
+ * What the administrator is told of an item just sent: recorded (200), the cloud's refusal passed on
+ * with what came with it, or waiting (202) with the reason when there is one. The item leaves on a later round.
+ */
+function answerOf(id: string, targetEmail: string, item: { state: string; answer?: Record<string, unknown>; lastError?: string } | null, noToken: boolean): RouteAnswer {
+  const { status, ...answer } = item?.answer ?? {}
+  if (item?.state === 'sent') {
+    return { status: 200, body: { state: 'recorded', id, targetEmail, inviteId: answer.inviteId, expiresAt: answer.expiresAt, mail: answer.mail, link: answer.link } }
+  }
+  if (item?.state === 'failed' && typeof status === 'number') {
+    // An answer the cloud gave as a success but this server does not understand is still not an invitation.
+    return { status: status >= 400 ? status : 502, body: { ...answer, id, targetEmail } }
+  }
+  const reason = noToken ? CLOUD_UNREACHABLE : item?.lastError?.split(':')[0]
+  return { status: 202, body: { state: 'waiting', code: 'waiting', message: WORDS.waiting, id, targetEmail, ...(reason ? { reason } : {}) } }
 }

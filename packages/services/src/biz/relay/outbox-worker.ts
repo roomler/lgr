@@ -175,6 +175,25 @@ export async function drainOne(now = new Date(), fetchImpl: typeof fetch = fetch
   return 'retry'
 }
 
+/** How long the invitation route waits for its own attempt before it answers that the item waits. */
+export const SEND_NOW_TIMEOUT_MS = 5_000
+
+/**
+ * B29: one attempt of this `invite` item now, bounded to `timeoutMs`: the invitation route's, right
+ * after it queued the item, through the same sender as the rounds. An item a round has already taken,
+ * or a server with no current token, is left to the rounds.
+ */
+export async function sendNow(
+  id: string,
+  { now = new Date(), fetchImpl = fetch, timeoutMs = SEND_NOW_TIMEOUT_MS }: { now?: Date; fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<DrainOutcome> {
+  const token = readNodeToken(config.outbox.tokenFile, now.getTime())
+  if (!token) return 'no_token'
+  const item: any = await claim({ _id: id, kind: 'invite', state: 'queued' }, now)
+  if (!item) return 'idle'
+  return deliverInvite(item, token, now, fetchImpl, timeoutMs)
+}
+
 /** B29: an `invite` item is message 1 of the invitation relay; what the answer does to it is `inviteVerdict`'s. */
 async function deliverInvite(item: any, token: NodeToken, now: Date, fetchImpl: typeof fetch, timeoutMs: number): Promise<DrainOutcome> {
   let res: Response

@@ -1938,6 +1938,13 @@
     "inviteInstead": "Stattdessen einladen",
     "inviteSent": "Einladung gesendet.",
     "inviteResult": {
+      "waitReasons": {
+        "cloud_unreachable": "Dieser Server erreicht lgrai.app gerade nicht.",
+        "cloud_too_old": "lgrai.app nimmt noch keine Einladungen von einem Server an. Die Einladung wartet, bis es das tut.",
+        "rate_limited": "Dieser Server hat über lgrai.app vorerst so viele E-Mails gesendet, wie er darf.",
+        "not_home": "lgrai.app sieht diese Organisation gerade nicht auf diesem Server, etwa während sie verschoben wird.",
+        "clone_alarm": "lgrai.app sieht einen anderen Rechner, der als dieser Server verbunden ist, und leitet nichts weiter, bis ein Administrator den echten erneut registriert."
+      },
       "waiting": "Die Einladung an {email} wartet auf diesem Server und geht an lgrai.app, sobald es erreichbar ist. lgrai.app sendet sie dann per E-Mail.",
       "title": "Einladung erstellt",
       "link": "Einladungslink",
@@ -1950,6 +1957,12 @@
       "emailFailed": "Die E-Mail an {email} konnte nicht gesendet werden. Senden Sie den Link bitte selbst."
     },
     "inviteErrors": {
+      "org_not_on_node": "lgrai.app kennt diese Organisation auf diesem Server nicht und kann daher nicht in sie einladen.",
+      "invalid_role_label": "lgrai.app hat den Namen der Rolle nicht angenommen. Benennen Sie die Rolle mit Buchstaben, Ziffern und Leerzeichen um und laden Sie erneut ein.",
+      "already_member": "Diese Adresse ist bereits Mitglied dieser Organisation.",
+      "already_invited": "Diese Adresse hat bereits eine Einladung in diese Organisation. Ziehen Sie sie zurück, bevor Sie erneut einladen.",
+      "member_id_taken": "lgrai.app führt unter der Kennung dieser Einladung bereits eine Mitgliedschaft. Laden Sie erneut ein: Die neue Einladung erhält eine neue Kennung.",
+      "proposal_conflict": "lgrai.app hat unter dieser Kennung bereits eine andere Einladung erfasst. Laden Sie erneut ein: Die neue Einladung erhält eine neue Kennung.",
       "one_address": "Auf einem mit lgrai.app verbundenen Server gilt eine Einladung für eine Adresse und wird einmal verwendet.",
       "inviter_unknown": "lgrai.app kennt Sie nicht als aktives Mitglied dieser Organisation und kann daher keine Einladung in Ihrem Namen senden. Melden Sie sich ab und wieder an.",
       "invalid_expiry": "Eine Einladung gilt 1 bis 720 Stunden.",
