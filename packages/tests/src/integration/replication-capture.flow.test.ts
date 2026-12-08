@@ -188,6 +188,126 @@ describe('the capture (FR-20.61)', () => {
 })
 
 /**
+ * FR-20.61: a batch is cut by its age while the writes keep coming, not only once the stream goes
+ * quiet, so a master that is written to all day (several tills, an import, a device that reports
+ * every second) does not hold its own journal back for as long as it is busy.
+ *
+ * Each write here is one raw insert: exactly one change event and one journal row. A write's wait
+ * runs from the moment the write returned to the moment its batch was journaled (the row's
+ * `updatedAt`, one per batch), both on this process's clock, so a write that was slow on a loaded
+ * machine does not count against the capture.
+ */
+describe('a batch is cut by its age while writes keep arriving', () => {
+  /** One write every 100 ms: far less than the second a read of the stream waits by default. */
+  const EVERY_MS = 100
+  /**
+   * The longest a write of a steady stream may wait for its batch. A batch is due for its cut 200 ms
+   * after it started, and the cut is taken at the next event (100 ms later at most here) or at the next
+   * read of the stream that comes back empty; a journal transaction comes on top. Two seconds is
+   * several times that, for a loaded machine. A capture that cut a batch by its age only on a quiet
+   * stream made the first write of this four-second run wait the whole run and a second more.
+   */
+  const MAX_WAIT_MS = 2_000
+
+  interface Write { id: unknown; at: number }
+  const batchAt = (r: any): number => new Date(r.updatedAt).getTime()
+
+  /** `count` single raw inserts, `EVERY_MS` apart on the clock (a slow one does not push the rest later), each with the moment it returned. */
+  async function steadyWrites(orgId: unknown, tag: string, count: number, out: Write[] = []): Promise<Write[]> {
+    const start = Date.now()
+    for (let i = 0; i < count; i++) {
+      const due = start + i * EVERY_MS - Date.now()
+      if (due > 0) await Bun.sleep(due)
+      const r = await mongoose.connection.db!.collection('contacts').insertOne({ orgId, companyName: `${tag} ${i}`, type: 'customer', isActive: true })
+      out.push({ id: r.insertedId, at: Date.now() })
+    }
+    return out
+  }
+
+  /** The journal rows of `writes`, once every one of them is there. */
+  function journaledAll(orgId: unknown, writes: Write[]): Promise<any[]> {
+    return until(`${writes.length} writes journaled`, async () => {
+      const rs = await ReplJournal.find({ orgId, coll: 'contacts', docId: { $in: writes.map(w => w.id) } }).lean().exec()
+      return rs.length === writes.length && rs
+    })
+  }
+
+  it('a steady stream is journaled while it runs, and no write waits long for its batch', async () => {
+    asCapturingMaster()
+    const orgId = await homedOrg('steady-co')
+    await captureTick()
+    const writes = await steadyWrites(orgId, 'Steady', 40)
+    const lastAt = writes[writes.length - 1].at
+    const rows = await journaledAll(orgId, writes)
+    const at = new Map(rows.map(r => [String(r.docId), batchAt(r)]))
+    const waits = writes.map(w => at.get(String(w.id))! - w.at)
+    const during = new Set(rows.map(batchAt).filter(t => t < lastAt)).size
+    const seen = `batches journaled while the writes ran: ${during}; the longest wait: ${Math.max(...waits)} ms`
+    // The margin a timing test keeps, for whoever reads a run of it on a loaded machine.
+    console.info(`the capture, a steady stream: ${seen}`)
+    // Several batches reached the journal while the writes still ran (a cut is due every 200 ms of a four-second run).
+    expect(during, seen).toBeGreaterThanOrEqual(3)
+    expect(Math.max(...waits), seen).toBeLessThanOrEqual(MAX_WAIT_MS)
+  }, 60_000)
+
+  it('a transaction that commits in the middle of a steady stream is journaled whole, in one batch, while the stream runs', async () => {
+    asCapturingMaster()
+    const orgId = await homedOrg('txn-stream-co')
+    await captureTick()
+    const writes = await steadyWrites(orgId, 'Before', 15)
+    const ids: unknown[] = []
+    const session = await mongoose.startSession()
+    try {
+      await session.withTransaction(async () => {
+        const docs = Array.from({ length: 50 }, (_, i) => ({ orgId, companyName: `Txn ${i}`, type: 'customer', isActive: true }))
+        const r = await mongoose.connection.db!.collection('contacts').insertMany(docs, { session })
+        ids.splice(0, ids.length, ...Object.values(r.insertedIds))
+      })
+    } finally {
+      await session.endSession()
+    }
+    await steadyWrites(orgId, 'After', 15, writes)
+    const lastAt = writes[writes.length - 1].at
+    const rows: any[] = await until('the transaction', async () => {
+      const rs = await ReplJournal.find({ orgId, coll: 'contacts', docId: { $in: ids } }).lean().exec()
+      return rs.length === ids.length && rs
+    })
+    // One batch: contiguous seqs, and one batch time for all fifty...
+    const seqs = rows.map(r => r.seq).sort((a, b) => a - b)
+    expect(seqs[seqs.length - 1] - seqs[0]).toBe(ids.length - 1)
+    const batches = [...new Set(rows.map(batchAt))]
+    expect(batches.length).toBe(1)
+    // ...journaled while the writes around it still ran, not once they had stopped.
+    expect(batches[0]).toBeLessThan(lastAt)
+    await journaledAll(orgId, writes)
+  }, 60_000)
+
+  it('across the cuts nothing is journaled twice or lost, and a tail stopped in the middle goes on from its last batch', async () => {
+    asCapturingMaster()
+    const orgId = await homedOrg('cuts-co')
+    await captureTick()
+    const seq0 = ((await ReplOrg.findOne({ orgId }).lean()) as any).seq as number
+    const writes = await steadyWrites(orgId, 'First', 15)
+    await stopCapture()
+    // The stopped tail had journaled batches while the writes ran: the first of them, in order.
+    const atStop: any[] = await ReplJournal.find({ orgId, coll: 'contacts', docId: { $in: writes.map(w => w.id) } }).sort({ seq: 1 }).lean().exec()
+    expect(atStop.length).toBeGreaterThan(0)
+    expect(atStop.map(r => String(r.docId))).toEqual(writes.slice(0, atStop.length).map(w => String(w.id)))
+    // Written while nothing tails, then more once it tails again: the stream holds them all.
+    await steadyWrites(orgId, 'Stopped', 5, writes)
+    await captureTick()
+    await steadyWrites(orgId, 'Second', 15, writes)
+    const rows = (await journaledAll(orgId, writes)).sort((a, b) => a.seq - b.seq)
+    // Exactly the writes, in their order, one seq each: nothing journaled twice, nothing lost.
+    expect(rows.map(r => String(r.docId))).toEqual(writes.map(w => String(w.id)))
+    expect(rows.map(r => r.seq)).toEqual(writes.map((_, i) => seq0 + 1 + i))
+    expect(((await ReplOrg.findOne({ orgId }).lean()) as any).seq).toBe(seq0 + writes.length)
+    // The rows journaled before the stop are as they were: the tail went on after its last batch.
+    expect(rows.slice(0, atStop.length).map(r => [r.seq, batchAt(r)])).toEqual(atStop.map(r => [r.seq, batchAt(r)]))
+  }, 60_000)
+})
+
+/**
  * FR-20.15 (plan step P1-2): every replicated collection is created explicitly, with pre- and
  * post-images, from the metadata, before the stream opens. A collection left to its first write
  * would carry no pre-image, and a delete in it could not be routed to its org.

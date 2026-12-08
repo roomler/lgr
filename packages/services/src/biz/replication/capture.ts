@@ -8,9 +8,10 @@
  *   (`ensureCapturable`, FR-20.15): the API's user holds `dbAdmin` for it.
  * - **It journals every write, whatever issued it**: a route, a script, a `bulkWrite`, a `mongosh`
  *   fix. There is no write path to forget.
- * - **One transaction per batch** (up to 1,000 events or 200 ms): each org's `seq` advanced by its
- *   share, a journal row upserted per document, and the resume token saved, together. A batch is cut
- *   only where the commit time changes, so a transaction's writes are never split across two.
+ * - **One transaction per batch** (up to 1,000 events or 200 ms, whether the writes keep coming or
+ *   stop): each org's `seq` advanced by its share, a journal row upserted per document, and the resume
+ *   token saved, together. A batch is cut only where the commit time changes, so a transaction's
+ *   writes are never split across two.
  * - **One tailer per master**: a lease on `repl_engine`, renewed every 5 s and gone after 15.
  * - **Seeding** an org journals every document it already has, with `$setOnInsert`: a live change
  *   that got there first keeps its row.
@@ -392,10 +393,13 @@ export async function tail(o: TailerOptions): Promise<void> {
             restart = true
             break
           }
-          // Cut only where the commit time changes: a transaction's events share it.
+          // Cut only where the commit time changes: a transaction's events share it. By size, and by age
+          // while events keep arriving: the cut below runs only on a read that comes back empty, which a
+          // stream written to more often than one read waits never gives, and the batch would grow
+          // until its size. The batch goes with its own last event's token; this event starts the next.
           const last = batch[batch.length - 1] as any
           const sameCommit = last && String(last.clusterTime) === String((ev as any).clusterTime)
-          if (batch.length >= BATCH_EVENTS && !sameCommit) {
+          if (batch.length && !sameCommit && (batch.length >= BATCH_EVENTS || Date.now() - batchStarted >= BATCH_MS)) {
             await flush(batch)
             batch = []
           }
