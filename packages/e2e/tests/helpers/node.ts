@@ -27,8 +27,8 @@ import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../../../tests/src/
  *   only the move's journey, which runs before it, needs it unset.
  * - `E2E_HOMED_ORG_SLUG` lives on the server: the stack moved it there through the API before
  *   Playwright started, with its admin's local password (`E2E_HOMED_LOCAL_PASSWORD`). No spec moves it.
- *   `node-invite` leaves a newcomer a member of it, and their invitation Joined: no spec after it
- *   counts that org's users or invitations.
+ *   `node-invite` leaves a newcomer a member of it with a local password, and their invitation
+ *   Joined: no spec after it counts that org's users or invitations.
  * A spec that changes anything else a later one reads (a cut, a registration) puts it back before it
  * ends, in a `finally` or an `afterAll`. ⚠ The cut (`node-promote-wizard`) takes the ONE server offline
  * for both orgs: it links it again in a `finally` and waits until the cloud says it is online, because

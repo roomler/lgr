@@ -6,7 +6,8 @@ import { openSelect } from './helpers/vuetify'
  * B29 (#1098): a person joins an org that lives on its own server, by invitation. The org's admin,
  * signed in at the server in the shop, invites an address; lgrai.app records the invitation and mails
  * its link; the person accepts there (a newcomer registers and activates first); the server's round
- * takes the join with its person, and the admin's list on the server says Joined. A linked server
+ * takes the join with its person, and the admin's list on the server says Joined. With a local password
+ * set on lgrai.app, the newcomer then signs in at the server in the shop. A linked server
  * makes nobody locally: its "add user" opens the invitation, and its API refuses the local form.
  *
  * The org is `E2E_HOMED_ORG_SLUG`, which lives on the server from the start. The newcomer stays a
@@ -21,6 +22,8 @@ const JOINED_WITHIN = 90_000
  * and not the admin's, so the users page naming it at the end proves the role travelled with the join.
  */
 const ROLE = 'Accountant'
+/** How often the newcomer's local password is tried at the server before it must have arrived (the lock counts refusals). */
+const SIGN_IN_TRIES = 4
 
 /** The org's admin, signed in on the server's own sign-in page with the local password. */
 async function adminAtServer(page: Parameters<typeof fillSignIn>[0]) {
@@ -137,6 +140,60 @@ test.describe('a person joins the org on the server by invitation', () => {
       const member = page.getByRole('row').filter({ hasText: email })
       await expect(member).toHaveCount(1, { timeout: 15_000 })
       await expect(member, 'the newcomer has the role they were invited with').toContainText(ROLE)
+    })
+
+    // The newcomer in the shop: a local password set on lgrai.app, which the server's credential feed takes.
+    const local = `nc-local-${stamp}-${Math.random().toString(36).slice(2, 10)}`
+    const later = await browser.newContext({ baseURL: node.cloudUrl, ignoreHTTPSErrors: true })
+    try {
+      const guest = await later.newPage()
+      await test.step('on lgrai.app the newcomer sets a local password for the org on the server', async () => {
+        await guest.goto('/auth/login', { waitUntil: 'domcontentloaded' })
+        await fillSignIn(guest, email, password)
+        await guest.waitForURL(u => !u.pathname.startsWith('/auth/'), { timeout: 30_000 })
+        await guest.goto('/account', { waitUntil: 'domcontentloaded' })
+        const card = guest.locator('[data-testid="onprem-credentials"]')
+        const row = card.locator(`[data-testid="onprem-${node.homed.orgSlug}-password"]`)
+        await expect(row, 'the account page lists the org on the server, with no local password yet').toContainText('Not set', { timeout: 15_000 })
+        await row.getByRole('button', { name: 'Set' }).click()
+        const dialog = guest.getByRole('dialog')
+        await dialog.getByLabel('Current password').fill(password)
+        await dialog.getByLabel('Local password', { exact: true }).fill(local)
+        await dialog.getByLabel('Repeat the local password').fill(local)
+        await dialog.locator('[data-testid="onprem-save"]').click()
+        await expect(dialog).toBeHidden()
+        await expect(card).toContainText('Saved. The server receives it within a minute while it is online.')
+      })
+    } finally {
+      await later.close()
+    }
+
+    await test.step("at the server, once its credential feed has the password, it signs the newcomer in, into the org", async () => {
+      // As node-onprem-credentials asks: each refused sign-in counts toward the lock (a success clears
+      // the count), so at most `SIGN_IN_TRIES` of them, 30 s apart, the feed's own tick.
+      let tries = 0
+      let answer = 0
+      let orgName = ''
+      await expect.poll(async () => {
+        if (tries < SIGN_IN_TRIES) {
+          tries += 1
+          const r = await server('/api/auth/login', { body: { orgSlug: node.homed.orgSlug, username: email, password: local } })
+          answer = r.status
+          orgName = String(r.json?.org?.name ?? '')
+        }
+        return answer
+      }, { message: `the server holds the newcomer's local password (asked ${SIGN_IN_TRIES} times at most)`, timeout: 120_000, intervals: [30_000] }).toBe(200)
+      const shop = await browser.newContext({ ignoreHTTPSErrors: true })
+      try {
+        const there = await shop.newPage()
+        await there.goto(`${node.masterUrl}/auth/login`, { waitUntil: 'domcontentloaded' })
+        await fillSignIn(there, email, local)
+        await there.waitForURL(u => u.origin === new URL(node.masterUrl).origin && !u.pathname.startsWith('/auth/'), { timeout: 30_000 })
+        expect(orgName, 'the server names the org it signs the newcomer into').not.toBe('')
+        await expect(there.getByTestId('org-switcher')).toContainText(orgName, { timeout: 15_000 })
+      } finally {
+        await shop.close()
+      }
     })
   })
 
