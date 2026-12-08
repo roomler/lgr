@@ -64,6 +64,8 @@ export const STOCK_REFUSAL_CODES = [
   'not_a_stock_receipt',
   'stock_receipt_voided',
   'no_goods_received',
+  // Owner, 2026-12-08: a deactivated contact as a new document's party (`services/biz/inactive-contact.ts`).
+  'contact_inactive',
 ] as const
 
 type Translate = (key: string, params?: Record<string, unknown>) => string

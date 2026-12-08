@@ -230,3 +230,22 @@ describe('who reaches it', () => {
     expect(status).toBe(403)
   })
 })
+
+// The till's product dialog offers the article's Code and Tariff Code as columns (2026-12-07): the grid answers them,
+// and the lookup, whose product is the grid's own, too. Last in the file: the article it makes is in no other search.
+describe('the article’s codes', () => {
+  it('the grid and the lookup carry its Code and its Tariff Code; an article without them carries neither', async () => {
+    const hook = await createTestProduct(new mongoose.Types.ObjectId(orgId) as any, {
+      name: 'Кука с кодове', sku: 'LK-HOOK', category: 'Куки', code: '0004294', tariffCode: '7318159500',
+    } as any)
+    const { product } = await lookup('LK-HOOK')
+    expect(product).toMatchObject({ productId: String(hook._id), code: '0004294', tariffCode: '7318159500' })
+    const grid = await get(`/org/${orgId}/trade/pos/catalog?size=50&search=LK-HOOK`)
+    expect(grid.status).toBe(200)
+    expect(grid.json.products.find((p: any) => p.productId === String(hook._id))).toEqual(product)
+
+    const { product: plain } = await lookup('LK-NUT8')
+    expect(plain.productId).toBe(ids.nut)
+    expect([plain.code, plain.tariffCode]).toEqual([undefined, undefined])
+  })
+})

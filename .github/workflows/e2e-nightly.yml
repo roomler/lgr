@@ -11,8 +11,10 @@ name: e2e (nightly)
 #
 # Not on every pull request: it holds a mars runner for about 40 minutes, against CI's 5. To run it
 # for a branch: `gh workflow run e2e-nightly.yml --ref <branch>`. A pull request that changes this
-# file or its script runs it by itself, so such a change is proven before it becomes the night's
-# problem.
+# file or its scripts runs it by itself, so such a change is proven before it becomes the night's
+# problem. One whose only files on the paths below are the master and node projects' own runs just
+# those two projects, about 2 minutes, and lists the suite without running it: the suite proves
+# nothing about them (#1121, `night-scope.ts`).
 #
 # The stubs, the seed and the server are `packages/e2e/scripts/nightly.ts`, which runs the same way
 # on a developer's machine.
@@ -40,8 +42,12 @@ on:
       - 'packages/e2e/scripts/nightly.ts'
       - 'packages/e2e/scripts/night-summary.ts'
       - 'packages/e2e/scripts/night-findings.ts'
+      - 'packages/e2e/scripts/night-scope.ts'
+      # The master and node projects' own files (`night-scope.ts#PROJECT_FILES`): on its own, a change
+      # to them runs only those projects.
       - 'packages/e2e/scripts/master-stack.ts'
       - 'packages/e2e/tests/master-*.spec.ts'
+      - 'packages/e2e/tests/helpers/master.ts'
       - 'packages/e2e/scripts/node-stack.ts'
       - 'packages/e2e/tests/node-*.spec.ts'
       - 'packages/e2e/tests/helpers/node.ts'
@@ -89,12 +95,24 @@ jobs:
           find /tmp -mindepth 1 -maxdepth 1 -name 'lgr-*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
           df -h /tmp | tail -1
 
+      # Two deep: a pull request's test merge commit and both its parents. `night-scope.ts` reads what
+      # the pull request changes as that commit against its first parent, the base branch.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
 
       - name: Install Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
+
+      # #1121: everything for a night or a run by hand. A pull request whose only files on the paths
+      # are the master and node projects' own runs those two projects and only lists the suite. It
+      # reads git and this file, nothing installed. Its output `suite`: anything but `false`, none
+      # included, runs the suite.
+      - name: Decide what this run covers
+        id: scope
+        run: bun packages/e2e/scripts/night-scope.ts
 
       # ⚠ Playwright spawns its workers with `process.execPath`. With no Node on PATH, which is the
       # mars runner image, every worker dies with code=143 before a browser launches (CLAUDE.md,
@@ -125,11 +143,24 @@ jobs:
         run: bunx playwright install --with-deps chromium --only-shell
 
       - name: Run the suite
+        if: steps.scope.outputs.suite != 'false'
         run: bun packages/tests/src/with-test-mongo.ts bun packages/e2e/scripts/nightly.ts
         env:
           # Chrome's sandbox needs user namespaces this runner's AppArmor refuses, as in `ci.yml`.
           # Without it every PDF fails, and a spec reads that as a download that never comes.
           PDF_CHROME_NO_SANDBOX: '1'
+
+      # The suite left out (#1121): every spec must still load as the night's suite loads it, with no
+      # project's stack. A spec that throws there would fail the whole night; here it fails the pull
+      # request. Playwright only collects the tests: no server, no browser. `--reporter=null`: the
+      # config's html reporter would write an empty report, which the upload below would take.
+      - name: List the suite without running it
+        if: steps.scope.outputs.suite == 'false'
+        working-directory: packages/e2e
+        shell: bash
+        run: |
+          bunx playwright test --list --reporter=null > "$RUNNER_TEMP/suite-list.txt" 2>&1 || { cat "$RUNNER_TEMP/suite-list.txt"; exit 1; }
+          tail -n 1 "$RUNNER_TEMP/suite-list.txt"
 
       # FR-20 Part F.3: a master, as a till on its LAN sees it, on its own replica set behind its own
       # stand-in LAN front (`master-stack.ts`). Run whatever the suite said: it shares nothing with it.

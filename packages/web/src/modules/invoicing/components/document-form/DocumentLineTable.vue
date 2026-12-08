@@ -170,7 +170,19 @@
                the column picker. They kept an order of their own (subtotal before tax rate and warehouse), so with
                one of those two switched on a heading stood over another column's cells. -->
           <template v-for="col in lineCells" :key="col.key">
-          <td v-if="col.key === 'qty'">
+          <!-- The tariff code while the bill updates its products: the article's, to edit (LineTariffCodeField). -->
+          <td v-if="col.key === 'tariffCode' && grColumnsVisible && line.productId">
+            <LineTariffCodeField
+              :model-value="line.productUpdate?.tariffCode ?? codeOf(line.productId, 'tariffCode')"
+              @update:model-value="setGRField(line, 'tariffCode', $event)"
+            />
+          </td>
+          <!-- The article's codes (2026-12-07): its current ones, read only; blank without an article or a code. A code
+               is read whole, on one line (a 13-digit EAN fits the column); only one longer than the box is cut. -->
+          <td v-else-if="isProductCodeKey(col.key)">
+            <div class="text-truncate" style="max-width: 180px" :title="codeOf(line.productId, col.key) || undefined" :data-testid="`line-${col.key}`">{{ codeOf(line.productId, col.key) }}</div>
+          </td>
+          <td v-else-if="col.key === 'qty'">
             <!-- the column width (catalog) fits 5-digit quantities plus the number-input spinner -->
             <!-- FR-31.5: the price follows the quantity once the typing stops; leaving the field looks it up at once. -->
             <DecimalField v-model="line.quantity" :decimals="QTY_DECIMALS" :min-decimals="0" min="0" density="compact" hide-details variant="underlined" @blur="flushPriceLookups" />
@@ -299,7 +311,9 @@ import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 // FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
 const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
+import LineTariffCodeField from 'ui-shared/components/LineTariffCodeField.vue'
 import type { LineGridColumn } from 'ui-shared/composables/useInvoiceLineColumns'
+import { isProductCodeKey } from 'ui-shared/composables/line-product-codes'
 import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'
 import { computed, ref, defineAsyncComponent } from 'vue'
 import type { DocumentFormApi } from '../../composables/document-form/useDocumentForm'
@@ -352,6 +366,7 @@ const {
   lastPriceLoading,
   onUseLastPriceChange,
   isColActive,
+  codeOf,
   columnPickerOpen,
   activeLineColumns,
   lineColumnEntries,
@@ -366,6 +381,7 @@ const {
   productUpdateOffered,
   foreignBillCurrency,
   grCategories,
+  grColumnsVisible,
   setGRField,
   setGRTierPrice,
   lineRefusalOf,

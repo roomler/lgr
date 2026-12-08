@@ -47,7 +47,7 @@ function seededLine(over: Record<string, any> = {}): GRLine & Record<string, any
 describe('seeding a line from its product', () => {
   it('stages the product as it is, tiers by name and none padded in', () => {
     const line = seededLine()
-    expect(line.productUpdate).toEqual({ type: 'goods', categoryId: 'c1', unit: 'pcs', purchasePrice: 10, sellingPrice: 20, taxRate: 20 })
+    expect(line.productUpdate).toEqual({ type: 'goods', categoryId: 'c1', unit: 'pcs', purchasePrice: 10, sellingPrice: 20, taxRate: 20, tariffCode: '' })
     expect(line.priceTiers!.map(t => t.name)).toEqual(['Цена 1', 'Цена 2', 'Цена 3'])
     expect(line.productBase!.productId).toBe('p1')
     // An article with no tiers stays with none: the 13-slot padding with „Price N" junk is gone.
@@ -182,6 +182,54 @@ describe('a line staged without a base (the receipt form\'s import of a разп
   it('sends no tiers when none carries a price or a fixing', () => {
     const line: GRLine = { productId: 'p1', productUpdate: {}, priceTiers: [{ name: 'Цена 1', percent: 0, finalPrice: 0, manualOverride: false }] }
     expect(productUpdateOf(line)).toBeNull()
+  })
+})
+
+describe('the tariff code (owner, 2026-12-07: editable while the document updates its products)', () => {
+  it('is seeded from the article, and sends nothing until it is changed', () => {
+    const line = seededLine({ tariffCode: '73181588' })
+    expect(line.productUpdate!.tariffCode).toBe('73181588')
+    expect(line.productBase!.fields.tariffCode).toBe('73181588')
+    expect(productUpdateOf(line)).toBeNull()
+    // An article with none is seeded with none, never with `undefined` read as a change.
+    expect(seededLine().productUpdate!.tariffCode).toBe('')
+  })
+
+  it('a changed one is sent trimmed, and one typed back to what it was is no change', () => {
+    const line = seededLine({ tariffCode: '73181588' })
+    setProductField(line, 'tariffCode', ' 73181542 ')
+    expect(productUpdateOf(line)).toEqual({ productId: 'p1', tariffCode: '73181542' })
+    setProductField(line, 'tariffCode', '73181588 ')
+    expect(productUpdateOf(line)).toBeNull()
+  })
+
+  it('emptied, it clears the article\'s — and where the article had none, emptying it is no change', () => {
+    const coded = seededLine({ tariffCode: '73181588' })
+    setProductField(coded, 'tariffCode', '')
+    expect(productUpdateOf(coded)).toEqual({ productId: 'p1', tariffCode: '' })
+    setProductField(coded, 'tariffCode', null) // a cleared Vuetify field hands over null
+    expect(productUpdateOf(coded)).toEqual({ productId: 'p1', tariffCode: '' })
+
+    const uncoded = seededLine()
+    setProductField(uncoded, 'tariffCode', '9')
+    setProductField(uncoded, 'tariffCode', '')
+    expect(productUpdateOf(uncoded)).toBeNull()
+  })
+
+  it('on a line with no base, a typed one is sent and an empty one changes nothing', () => {
+    const line: GRLine = { productId: 'p1', productUpdate: {}, priceTiers: [] }
+    setProductField(line, 'tariffCode', '')
+    expect(productUpdateOf(line)).toBeNull()
+    setProductField(line, 'tariffCode', '82032000')
+    expect(productUpdateOf(line)).toEqual({ productId: 'p1', tariffCode: '82032000' })
+  })
+
+  it('goes with the other fields a line changes, and never on a free-text line', () => {
+    const line = seededLine({ tariffCode: '73181588' })
+    setProductField(line, 'sellingPrice', '24')
+    setProductField(line, 'tariffCode', '73182200')
+    expect(productUpdateOf(line)).toEqual({ productId: 'p1', sellingPrice: 24, tariffCode: '73182200' })
+    expect(productUpdateOf({ productUpdate: { tariffCode: '73182200' } })).toBeNull()
   })
 })
 

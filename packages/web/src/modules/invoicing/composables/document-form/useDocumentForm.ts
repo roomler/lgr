@@ -46,7 +46,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     formRef, issueDateRef, loading, loadingContacts, contacts, warehouses, invoices, invoiceStatus, invoiceNumber,
     invoiceData, ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText, importDialogOpen,
     columnPickerOpen, selectedCols, availableLineColumns, activeLineColumns, lineColumnEntries, toggleCol, moveCol,
-    reorderCol, selectAllCols, selectNoCols, resetColDefaults, isColActive, uomOptions, withProductUpdate,
+    reorderCol, selectAllCols, selectNoCols, resetColDefaults, isColActive, codeOf, uomOptions, withProductUpdate,
     onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered, grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, form, selectedContact, paymentMethods, notesModel, markSaved, rules, orgUrl,
     printNote, companionNote, companionNumbers, isDirtyNow,
@@ -350,6 +350,8 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // columns
     selectedCols, availableLineColumns, activeLineColumns, lineColumnEntries, toggleCol, moveCol, reorderCol,
     selectAllCols, selectNoCols, resetColDefaults, isColActive,
+    // the article's codes, for their two line columns
+    codeOf,
     // GR product-update (purchase bills): its columns are among the line columns above
     withProductUpdate, onWithProductUpdateChange, productUpdateOffered, foreignBillCurrency,
     grColumnsVisible, grCategories, setGRField, setGRTierPrice, uomOptions, paymentMethods, vatRates, defaultVatRate,

@@ -14,6 +14,7 @@
             :items="clientOptions"
             item-title="companyName"
             item-value="_id"
+            :item-props="itemProps"
             :label="$t('invoicing.customer')"
             density="compact"
             variant="outlined"
@@ -59,14 +60,19 @@
  * is the form's (`useStagedReservations#reserveDialog`), since the wide contact picker fills its client too.
  * Moved out of `OrderFormView` (FR-32.23).
  */
+import { useI18n } from 'vue-i18n'
+import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
 import type { ClientChangeState } from '../../composables/order-form/useStagedReservations'
 
-defineProps<{
+const props = defineProps<{
   state: ClientChangeState
   clientOptions: any[]
   loadingContacts: boolean
   warehouseName: (id: string) => string
 }>()
+const { t } = useI18n()
+/** A deactivated contact is marked, and choosable only as the client the reservation holds now. */
+const itemProps = inactiveContactItemProps(() => t('common.inactive'), () => [props.state.contactId])
 const emit = defineEmits<{
   /** Text typed in the client field: the form searches its client pool. */
   search: [text: string]

@@ -285,7 +285,7 @@
     </template>
 
     <ContactLedgerDialog v-model="ledgerDialog" :contact-id="form.contactId || ''" :org-url="orgUrl()" :selectable="!readonly" @add-lines="onAddLedgerLines" />
-    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" @select="onContactPicked" />
+    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" :keep-ids="[form.contactId]" @select="onContactPicked" />
 
     <!-- Escape hatch for the wrapper's StockTransferDialog — same contract as DocumentForm. -->
     <slot name="dialogs" :submitCreate="submitCreate" :form="form" :orgUrl="orgUrl" :loading="loading" :config="config" />

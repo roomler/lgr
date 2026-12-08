@@ -2768,18 +2768,6 @@
     "withProductUpdate": "Mit Produktaktualisierung",
     "foreignCurrencyNoUpdate": "In {currency}: diese Rechnung aktualisiert keine Produkte",
     "withoutProductUpdate": "Ohne Produktaktualisierung",
-    "grPicker": {
-      "title": "Spalten konfigurieren",
-      "hint": "Wählen Sie, welche Produktfelder als bearbeitbare Spalten in den Positionen angezeigt werden. Auswahl wird auf diesem Gerät gespeichert.",
-      "button": "Spalten ({n})",
-      "selected": "ausgewählt",
-      "reset": "Standard",
-      "section": {
-        "basic": "Basis",
-        "pricing": "Preise",
-        "tier": "Preisstufen"
-      }
-    },
     "grCol": {
       "type": "Typ",
       "category": "Kategorie",
@@ -3127,7 +3115,8 @@
       "invoice_not_draft": "Die Rechnung ist kein Entwurf mehr.",
       "invoice_already_linked": "Die Rechnung ist bereits mit dem Dokument verknüpft, das ihre Ware bewegt hat, oder wurde inzwischen geändert: Laden Sie sie neu.",
       "nothing_to_invoice": "Die Warenausgänge enthalten keine zu fakturierenden Mengen.",
-      "dispatch_quantity_mismatch": "„{name}“: geliefert {dispatched}, fakturiert {invoiced}. Eine Rechnung zu einem Warenausgang fakturiert das Gelieferte: Eine Differenz mit dem Kunden wird per Gutschrift oder Lastschrift ausgeglichen."
+      "dispatch_quantity_mismatch": "„{name}“: geliefert {dispatched}, fakturiert {invoiced}. Eine Rechnung zu einem Warenausgang fakturiert das Gelieferte: Eine Differenz mit dem Kunden wird per Gutschrift oder Lastschrift ausgeglichen.",
+      "contact_inactive": "„{name}“ ist deaktiviert. Aktivieren Sie den Kontakt auf der Seite „Kontakte“ wieder, um ihn in einem neuen Beleg zu verwenden."
     },
     "supply": {
       "reserved": "Reserviert",

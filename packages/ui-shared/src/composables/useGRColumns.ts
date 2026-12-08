@@ -7,9 +7,10 @@ import { tierLabel } from 'config/price-tiers'
  * One row per user × org. Selection survives reloads.
  *
  * The composable is pure: caller passes user/org IDs (typically from its own app store).
- * The goods-receipt movement form keeps its selection here, one per user × org. The supplier
- * bill shared it until 2026-12-07: its product columns are now columns of its line grid, in the
- * grid's one column choice (`useInvoiceLineColumns`), which starts from this selection once.
+ * The goods-receipt movement form and the supplier bill kept their selection here, one per
+ * user × org, until 2026-12-07: their product columns are now columns of their line grids, in
+ * each grid's one column choice (`useInvoiceLineColumns`, `useMovementLineColumns`), which
+ * starts from this selection once (`savedGRSelection`). No screen writes it any more.
  */
 
 export type GRColumnSection = 'basic' | 'pricing' | 'tier'
@@ -92,8 +93,9 @@ function unwrap(v: Ref<string | undefined> | (() => string | undefined) | undefi
 
 /**
  * The columns a user picked, as `lgr:gr-columns:<user>:<org>` keeps them (in catalog order), or null when nothing is
- * saved there. Also what the line grid of a supplier bill reads once, the first time it opens, to start its own
- * column choice from it (`useInvoiceLineColumns`): the bill's „Configure columns" dialog saved here.
+ * saved there. What the line grids of a supplier bill and of a stock movement read once, the first time each opens, to
+ * start its own column choice from it (`useInvoiceLineColumns`, `useMovementLineColumns`): both forms' „Configure
+ * columns" dialogs saved here.
  */
 export function savedGRSelection(userId: string | undefined, orgId: string | undefined): string[] | null {
   try {

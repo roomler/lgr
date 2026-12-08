@@ -248,7 +248,8 @@ test.describe('Quick create, favourites and form keys (FR-22.49–.52)', () => {
     await page.goto('/invoicing/invoices/new', { waitUntil: 'networkidle' })
 
     await page.getByRole('button', { name: 'Columns' }).first().click()
-    const dialog = page.getByText('Choose which columns to show on line items.')
+    // By its test id, not its hint: #1096 reworded the hint this used to find.
+    const dialog = page.getByTestId('line-column-picker')
     await expect(dialog).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()

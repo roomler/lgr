@@ -88,6 +88,8 @@ function tillRow(r: any): ProductRow {
   return {
     _id: String(r.productId),
     sku: r.sku || '',
+    code: r.code || undefined,
+    tariffCode: r.tariffCode || undefined,
     name: r.productName || '',
     category: r.category || '',
     type: r.type || 'goods',

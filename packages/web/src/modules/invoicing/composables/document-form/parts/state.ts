@@ -18,6 +18,8 @@ import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaymentMethods } from 'ui-shared/composables/usePaymentMethods'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { useInvoiceLineColumns } from 'ui-shared/composables/useInvoiceLineColumns'
+import { useLineProductCodes } from 'ui-shared/composables/line-product-codes'
+import { listProducts } from '../../../api/products'
 import { useProductUnits } from 'ui-shared/composables/useProductUnits'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { rememberedFlag, rememberedSetting } from 'ui-shared/composables/useUserDefaults'
@@ -234,6 +236,13 @@ export function useFormState(config: DocumentTypeConfig) {
     lines: [emptyLine()],
   })
 
+  // ── the article's codes for their two line columns (`line-product-codes.ts`): read only while one is shown ──
+  const lineCodes = useLineProductCodes({
+    productIds: () => form.lines.map((l) => l.productId),
+    enabled: () => isColActive('code') || isColActive('tariffCode'),
+    read: async (ids) => (await listProducts({ ids: ids.join(','), size: ids.length })).products,
+  })
+
   const selectedContact = computed(() => contacts.value.find((c: any) => c._id === form.contactId) || null)
 
   // A cash sale is paid at the till, so cash on delivery is not one of its choices.
@@ -337,6 +346,7 @@ export function useFormState(config: DocumentTypeConfig) {
     ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText, importDialogOpen,
     columnPickerOpen, selectedCols, availableLineColumns, activeLineColumns, lineColumnEntries,
     toggleCol, moveCol, reorderCol, selectAllCols, selectNoCols, resetColDefaults, isColActive, uomOptions,
+    codeOf: lineCodes.codeOf, rememberCodes: lineCodes.remember,
     withProductUpdate, onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered,
     grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
