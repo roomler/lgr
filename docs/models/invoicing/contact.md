@@ -152,7 +152,7 @@ interface IContact extends Document {
 
 ### A deleted (deactivated) contact
 
-Since 2026-12-08 (regal-pz deleted „САМСАРА ООД" and could still pick it on new invoices):
+Since 2026-12-08 ((regal-pz deleted a customer and could still pick it on new invoices)):
 
 - Every party picker still LISTS it, so a search for it says why it cannot be had: marked „Inactive" in the error
   colour, last in a partner picker's `prefer=` order, and disabled, except the contact the field already holds

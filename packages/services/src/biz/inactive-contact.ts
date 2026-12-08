@@ -3,7 +3,7 @@ import { mongoose } from 'db/connection'
 
 /**
  * A deactivated contact is no party to new business. Deleting a contact on the Contacts page only deactivates it
- * (`isActive: false`, the soft delete), and every picker still offered it: regal-pz deleted „САМСАРА ООД" on 2026-12-08
+ * (`isActive: false`, the soft delete), and every picker still offered it: regal-pz deleted a customer on 2026-12-08
  * and could still choose it on invoices, proformas and notes. The pickers now list such a contact marked and let
  * nothing choose it (`ui-shared/composables/inactive-contact.ts`); this refuses a client that sends one anyway, the way
  * `orders-from-products` refuses `client_inactive` and the cash-sale invoice an inactive customer.
