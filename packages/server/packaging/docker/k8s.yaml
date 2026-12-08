@@ -1,4 +1,4 @@
-# LGR Server on Kubernetes (FR-20.12, gjovanov/lgr#367): one master, on k3s, on the node it runs on.
+# LGR Server on Kubernetes (FR-20.12, roomler/lgr#367): one master, on k3s, on the node it runs on.
 #
 #   LGR_SERVER_VERSION=<v> envsubst '$LGR_SERVER_VERSION' < k8s.yaml | kubectl apply -f -
 #   (the release's copy, lgr-server-<v>-k8s.yaml, names its version already: kubectl apply -f it)
@@ -66,7 +66,7 @@ spec:
       initContainers:
         # A new local-path volume is root's, mode 0777: the server's, 0750, as the .deb makes it.
         - name: data-owner
-          image: ghcr.io/gjovanov/lgr-server:${LGR_SERVER_VERSION}
+          image: ghcr.io/roomler/lgr-server:${LGR_SERVER_VERSION}
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c", "chown 10001:10001 /var/lib/lgr && chmod 0750 /var/lib/lgr"]
           securityContext:
@@ -78,13 +78,13 @@ spec:
               mountPath: /var/lib/lgr
       containers:
         - name: lgr-server
-          image: ghcr.io/gjovanov/lgr-server:${LGR_SERVER_VERSION}
+          image: ghcr.io/roomler/lgr-server:${LGR_SERVER_VERSION}
           imagePullPolicy: IfNotPresent
           env:
             # The shop's time zone, for the server's own maintenance times (e.g. Europe/Sofia).
             - name: TZ
               value: UTC
-            # PDFs print without the PDF browser's sandbox in the image (gjovanov/lgr#905). To keep it,
+            # PDFs print without the PDF browser's sandbox in the image (roomler/lgr#905). To keep it,
             # give the pod a Localhost seccomp (and AppArmor) profile that allows user namespaces, and
             # PDF_CHROME_NO_SANDBOX=0. The install guide's "PDFs in a container" says how.
           # A machine with 4 GB is the floor. A memory LIMIT is honoured: the server sizes mongod's

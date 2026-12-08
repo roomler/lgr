@@ -332,7 +332,7 @@ jobs:
       - name: Sign the app executable
         if: runner.os == 'Windows'
         id: sign-exe
-        uses: gjovanov/roomler-ai/.github/actions/sign-windows@855b9279ae54e8c0985fc8572b4b15c11f94ed54
+        uses: roomler/roomler-ai/.github/actions/sign-windows@855b9279ae54e8c0985fc8572b4b15c11f94ed54
         with:
           files: |
             packages/desktop/src-tauri/target/${{ matrix.target }}/release/stamped/nsis/lgr-desktop.exe
@@ -399,7 +399,7 @@ jobs:
 
       - name: Sign the installers
         if: runner.os == 'Windows'
-        uses: gjovanov/roomler-ai/.github/actions/sign-windows@855b9279ae54e8c0985fc8572b4b15c11f94ed54
+        uses: roomler/roomler-ai/.github/actions/sign-windows@855b9279ae54e8c0985fc8572b4b15c11f94ed54
         with:
           files-folder: packages/desktop/src-tauri/target/${{ matrix.target }}/release/bundle
           files-folder-filter: exe,msi
@@ -706,7 +706,7 @@ jobs:
           # the FR-14.28 updater, will actually make.
           export GNUPGHOME="$RUNNER_TEMP/gnupg-verify"
           mkdir -m 700 -p "$GNUPGHOME"
-          curl -fsSL https://github.com/gjovanov/roomler-ai/releases/latest/download/roomler-release-pubkey.asc \
+          curl -fsSL https://github.com/roomler/roomler-ai/releases/latest/download/roomler-release-pubkey.asc \
             | gpg --batch --import
           for f in "${pkgs[@]}"; do
             gpg --batch --status-fd 1 --verify "$f.asc" "$f" | tee "$RUNNER_TEMP/v.txt"
@@ -829,7 +829,7 @@ jobs:
           # Publish the key the `.asc` files verify against, so "check the signature" does not
           # begin with "first find the right public key in another repository".
           curl -fsSL -o release/roomler-release-pubkey.asc \
-            https://github.com/gjovanov/roomler-ai/releases/latest/download/roomler-release-pubkey.asc
+            https://github.com/roomler/roomler-ai/releases/latest/download/roomler-release-pubkey.asc
           echo "Release files:"
           ls -lh release/
 
@@ -1000,7 +1000,7 @@ jobs:
           cat >> "$N" <<'EOF'
           - **All platforms** — each installer also has SLSA build provenance, which ties its
             bytes to this repository and the workflow run that built them:
-            `gh attestation verify <file> --repo gjovanov/lgr`
+            `gh attestation verify <file> --repo roomler/lgr`
 
           ### First Launch
 
@@ -1037,7 +1037,7 @@ jobs:
       # installers, their minisign signatures, the version each was signed for), then commits the
       # offer with that repository's own token. Until 2026-12 this step pushed the offer itself with
       # `LGR_DEPLOY_TOKEN`, a cross-repository token that was never set, so every offer was a hand
-      # edit anyway (gjovanov/lgr-deploy#157). A draft is skipped: `desktop-promote.yml` publishes it.
+      # edit anyway (roomler/lgr-deploy#157). A draft is skipped: `desktop-promote.yml` publishes it.
       - name: What offers it to the tills
         if: steps.version.outputs.draft != 'true'
         env:

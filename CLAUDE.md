@@ -23,12 +23,12 @@ An agent does not write code for a GitHub issue until the issue is assigned:
    just as an assignee does.
 2. If the issue is assigned to someone else, stop and ask the human you work for. Don't implement it.
 3. Otherwise assign it to the human you work for (the account `gh` is signed in as), then begin:
-   `gh issue edit <n> -R gjovanov/lgr --add-assignee @me`
-4. Confirm it took (`gh issue view <n> -R gjovanov/lgr --json assignees`), then branch, and put
+   `gh issue edit <n> -R roomler/lgr --add-assignee @me`
+4. Confirm it took (`gh issue view <n> -R roomler/lgr --json assignees`), then branch, and put
    `Closes #<n>` in the PR.
 
 Assigning first stops two agents from working the same issue in parallel. It applies to issues in
-`gjovanov/lgr-deploy` too.
+`roomler/lgr-deploy` too.
 
 ## Project Overview
 
@@ -170,7 +170,7 @@ Before changing an area, read its rule file: it loads only once a file it names 
 
 Every data model uses `tenantPlugin`, which adds an indexed, required `orgId` field — **and nothing else**. It does **not** filter queries (`packages/db/src/plugins/tenant.plugin.ts`). A `Model.find({})` returns every org's rows; passing `{ orgId }` is on the caller.
 
-All API routes are scoped: `/api/org/:orgId/[module]/[resource]`, and **that is where tenancy is enforced**. `isForeignOrg` (`packages/services/src/biz/tenant-guard.ts`) is registered as a `beforeHandle` hook by `AuthService` and by `AppAuthService` (`services/http/app-auth.service.ts`, one copy since FR-24.30, re-exported by each domain's `api/src/<domain>/auth/`), so every authenticated route whose path carries `:orgId` rejects a caller whose JWT names a different org with **403**. It is applied by default — there is nothing for a new controller to opt into, and no exception list (gjovanov/lgr#41). The property is asserted over the real route table by `packages/tests/src/integration/tenant-isolation.flow.test.ts`.
+All API routes are scoped: `/api/org/:orgId/[module]/[resource]`, and **that is where tenancy is enforced**. `isForeignOrg` (`packages/services/src/biz/tenant-guard.ts`) is registered as a `beforeHandle` hook by `AuthService` and by `AppAuthService` (`services/http/app-auth.service.ts`, one copy since FR-24.30, re-exported by each domain's `api/src/<domain>/auth/`), so every authenticated route whose path carries `:orgId` rejects a caller whose JWT names a different org with **403**. It is applied by default — there is nothing for a new controller to opt into, and no exception list (roomler/lgr#41). The property is asserted over the real route table by `packages/tests/src/integration/tenant-isolation.flow.test.ts`.
 
 **A write needs the capability its route names** (S-28, FR-27.2). Every non-GET route under `/api/org/:orgId` resolves to a rule in `packages/config/src/access/routes.ts`: the capabilities it needs (`anyOf`: `sales-docs.create`, `journal.post`, …), `self` (the controller guards itself, e.g. `canAccessReport`; its `floor` is refused first) or `member` (any member, e.g. a note). The two auth plugins (`AuthService`, `AppAuthService`) enforce it in a **transform** hook (`access/evaluate.ts#decideAccess`, on the person's role), so a caller without it gets 403 before the body is validated; the Administrator (`grant.all`) always passes. (FR-27 P3-6: the legacy permission rules of `route-permission.ts` and `permissionRefusal` are gone.) ⚠ A new write route fails `route-permission.flow.test.ts` until it has a rule, and is refused at runtime meanwhile. ⚠ The refusal is THROWN (a transform hook cannot return one), and `spaErrorHandler` passes a thrown status through; anything else it is handed becomes a 500.
 
@@ -442,16 +442,16 @@ The Portal's main authenticated view is the **App Hub** — a grid of available 
 ## Deployment
 
 **Repos & remote checkouts:**
-- **Source**: https://github.com/gjovanov/lgr — this repo; also checked out on the build host at `gjovanov@mars:/home/gjovanov/lgr` (used for image builds)
-- **Deploy**: https://github.com/gjovanov/lgr-deploy — checked out at `gjovanov@mars:/home/gjovanov/lgr-deploy` (k8s cluster manifests)
+- **Source**: https://github.com/roomler/lgr — this repo; also checked out on the build host at `gjovanov@mars:/home/gjovanov/lgr` (used for image builds)
+- **Deploy**: https://github.com/roomler/lgr-deploy — checked out at `gjovanov@mars:/home/gjovanov/lgr-deploy` (k8s cluster manifests)
 - **tmux on mars** (`ssh mars`): sessions named `lgr` and `lgr-deploy` for working in the two checkouts
 - **OAuth keys**: `gjovanov@mars:/home/gjovanov/.lgr.oauth` — OAuth provider client IDs/secrets (not in git)
 
-Deployment configuration lives in a **separate repo**: https://github.com/gjovanov/lgr-deploy (typically cloned as a sibling folder `../lgr-deploy/`). This repo contains Kustomize manifests (`k8s/base/` + `k8s/overlays/prod/`), Ansible playbooks (host-level only), and legacy Docker Compose for local dev.
+Deployment configuration lives in a **separate repo**: https://github.com/roomler/lgr-deploy (typically cloned as a sibling folder `../lgr-deploy/`). This repo contains Kustomize manifests (`k8s/base/` + `k8s/overlays/prod/`), Ansible playbooks (host-level only), and legacy Docker Compose for local dev.
 
 The production infrastructure runs on **Kubernetes**, managed via: https://github.com/gjovanov/k8s-cluster-multi. Cluster-wide infra (VMs, WireGuard, CNI, coturn) belongs here; per-app deploys belong in `lgr-deploy`.
 
-**GitOps**: ArgoCD at [argocd.roomler.ai](https://argocd.roomler.ai) reconciles the `lgr` Application from `github.com/gjovanov/lgr-deploy @ master` path `k8s/overlays/prod`. Sync policy is **automated** (`prune` + `selfHeal`, 60s reconcile) — pushing the tag bump deploys it; `kubectl set image`/`kubectl edit` on the cluster is reverted by selfHeal.
+**GitOps**: ArgoCD at [argocd.roomler.ai](https://argocd.roomler.ai) reconciles the `lgr` Application from `github.com/roomler/lgr-deploy @ master` path `k8s/overlays/prod`. Sync policy is **automated** (`prune` + `selfHeal`, 60s reconcile) — pushing the tag bump deploys it; `kubectl set image`/`kubectl edit` on the cluster is reverted by selfHeal.
 
 **Image registry**: `registry.roomler.ai` (self-hosted Docker Registry v2 on mars). Pull secret `regcred` exists in the `lgr` namespace.
 

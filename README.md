@@ -2,6 +2,8 @@
 
 Multi-tenant ERP system with 7 business modules, 48 data models, AI document recognition, cloud storage integrations, and comprehensive role-based access control.
 
+> **Moved.** Until 2026-12-08 this repository was `github.com/gjovanov/lgr`. It is now `github.com/roomler/lgr`. Old links, clones and API paths redirect; new ones should name `roomler/lgr`.
+
 ## Features
 
 | Category | Feature | Status |

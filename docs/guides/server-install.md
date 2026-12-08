@@ -10,7 +10,7 @@ updater and the field lanes have run it.
 | Windows 10/11, Server 2019+, x64 | `lgr-server-<v>-x86_64-pc-windows-msvc.msi` | `C:\Program Files\LGR Server` | `C:\ProgramData\LGR` |
 | Ubuntu 22.04+, Debian 12, x64 | `lgr-server_<v>_amd64.deb` | `/opt/lgr-server` | `/var/lib/lgr` |
 | other Linux, x64 | `lgr-server-<v>-x86_64-unknown-linux-gnu.tar.gz` | where you unpack it | `/var/lib/lgr` |
-| Docker Compose, Kubernetes (k3s), x64 | `ghcr.io/gjovanov/lgr-server:<v>`, or `lgr-server-<v>-image-amd64.tar.zst` with `lgr-server-<v>-compose.yaml` and `lgr-server-<v>-k8s.yaml` | the image | a volume at `/var/lib/lgr` |
+| Docker Compose, Kubernetes (k3s), x64 | `ghcr.io/roomler/lgr-server:<v>`, or `lgr-server-<v>-image-amd64.tar.zst` with `lgr-server-<v>-compose.yaml` and `lgr-server-<v>-k8s.yaml` | the image | a volume at `/var/lib/lgr` |
 
 Each asset has a `.sha256` and a `.asc`, and the release carries SLSA build provenance (the image
 on GHCR too).
@@ -70,10 +70,10 @@ runs it.
   says `Valid`, and its signer is `CN=G ROX LTD`.
 - **Any asset:** the `.asc` verifies against roomler's release key:
   ```bash
-  curl -fsSL https://github.com/gjovanov/roomler-ai/releases/latest/download/roomler-release-pubkey.asc | gpg --import
+  curl -fsSL https://github.com/roomler/roomler-ai/releases/latest/download/roomler-release-pubkey.asc | gpg --import
   gpg --verify lgr-server_<v>_amd64.deb.asc lgr-server_<v>_amd64.deb
   ```
-- **Provenance:** `gh attestation verify <asset> --repo gjovanov/lgr`.
+- **Provenance:** `gh attestation verify <asset> --repo roomler/lgr`.
 
 ## Windows
 
@@ -131,7 +131,7 @@ prints the same reminder when it applies.
 `apt remove` stops the service and removes every version and **keeps the data**.
 
 On Ubuntu 24.04 the package also installs an AppArmor profile for its PDF browser,
-`/etc/apparmor.d/lgr-server-chrome` (gjovanov/lgr#901). The browser's sandbox needs a user namespace,
+`/etc/apparmor.d/lgr-server-chrome` (roomler/lgr#901). The browser's sandbox needs a user namespace,
 which 24.04 lets a program make only when a profile says it may, and without one the server sells
 and books but prints no PDF. The profile goes in only where AppArmor 4 is (22.04 restricts nothing),
 covers the browser of every version, confines nothing else, and `apt remove` takes it away. At every
@@ -155,7 +155,7 @@ Its `mongod` is MongoDB's Ubuntu 22.04 build: it needs glibc 2.35, OpenSSL 3 and
 
 ## Docker Compose and Kubernetes
 
-The image is the .deb's own home (gjovanov/lgr#367): Ubuntu 24.04, `/opt/lgr-server/versions/<v>/`,
+The image is the .deb's own home (roomler/lgr#367): Ubuntu 24.04, `/opt/lgr-server/versions/<v>/`,
 the supervisor as its main process with `mongod` and the API as its children, exactly as on a .deb,
 all running as `lgr` (uid and gid **10001**, fixed from one image to the next). Everything the
 server keeps is on **one volume at `/var/lib/lgr`**: the database, the keys, the backups and
@@ -228,7 +228,7 @@ Chrome. Chrome's sandbox needs a user namespace, and a container does not get on
 Docker's default seccomp profile refuses `clone`/`unshare` with `CLONE_NEWUSER` to a container
 without `CAP_SYS_ADMIN`, and on an AppArmor host (Ubuntu 24.04) the container's AppArmor profile can
 refuse it as well. With the sandbox the browser stops with `No usable sandbox!` and every PDF answers
-503 (gjovanov/lgr#905).
+503 (roomler/lgr#905).
 
 So **the image runs the browser without its sandbox by default.** The supervisor gives the API
 `PDF_CHROME_NO_SANDBOX=1` when it runs from the image and nobody set the variable, and its start
@@ -306,7 +306,7 @@ can stay or go.
 - **A bind mount the container cannot write**: a host folder for `/var/lib/lgr` must belong to
   10001:10001 (`sudo chown -R 10001:10001 <folder>`). A named volume needs nothing.
 - **Dropping `NET_RAW`** (`cap_drop`, or Kubernetes' `restricted` Pod Security level). The
-  address-conflict check (gjovanov/lgr#356) runs in the container as on a .deb install: the
+  address-conflict check (roomler/lgr#356) runs in the container as on a .deb install: the
   binary carries `CAP_NET_RAW` as a file capability, which Docker's and containerd's default
   capabilities let through. Without `NET_RAW` the server still runs, but nothing watches for
   another machine at its address. `lgr-server status` says so.
@@ -505,7 +505,7 @@ other.
   `/etc/machine-id`, the DHCP client id comes from it, and the router gives both machines one
   address. `PROBABLY A CLONE` at the end of the line means the machine that claims the address also
   announces itself as this server, from another start.
-  - That announcement is read off the wire (from 0.1.6, gjovanov/lgr#380): it comes from this
+  - That announcement is read off the wire (from 0.1.6, roomler/lgr#380): it comes from this
     machine's own address, so the system drops it before any program could hear it.
   - A server that sees a new conflict announces itself again, so that each copy hears the other.
   - Until it is dealt with, both machines are homes of the same orgs and issue the same numbers.
@@ -603,8 +603,8 @@ always wins, and setup never edits this file. Set something here only to change 
 | `SETUP_PORT` | The setup console's port on loopback, 4480 by default. |
 | `BACKUP_LOCAL_PATH` | A second disk, a USB drive or a share, for a copy of every night's backup (`<path>/LGR/Backups/<org>/<kind>/`), and of the legal numbering's mark (`<path>/LGR/State/`, see [Restored from a disk image or a snapshot](#restored-from-a-disk-image-or-a-snapshot)). It must be **another disk** than the server's data. A folder on the same disk is refused, because a copy beside the database is no copy, and so is a drive that is not there (unplugged, or a share that is down). Mount the drive where the service can write. |
 | `BACKUP_LOCAL_KEEP` | How many generations the local copy keeps. |
-| `BACKUP_HOUR` | The hour of the nightly backup, 0 to 23, in each organisation's own time zone (default 3). The server backs up every organisation it holds each night, from 0.1.11 (gjovanov/lgr#581: before it, none was ever due). |
-| `INVOICE_NUMBER_CHECK_HOUR` | The hour of the nightly check that every invoice's stored running number still matches its number, 0 to 23, Sofia time (default 2, before the backup). It covers every organisation homed on this server and only reads: one that does not match gets an error line in the API's log under `logs/` and an audit row under `invoice-number-check`, and nothing is repaired. Not in 0.1.14 or earlier (gjovanov/lgr#994). |
+| `BACKUP_HOUR` | The hour of the nightly backup, 0 to 23, in each organisation's own time zone (default 3). The server backs up every organisation it holds each night, from 0.1.11 (roomler/lgr#581: before it, none was ever due). |
+| `INVOICE_NUMBER_CHECK_HOUR` | The hour of the nightly check that every invoice's stored running number still matches its number, 0 to 23, Sofia time (default 2, before the backup). It covers every organisation homed on this server and only reads: one that does not match gets an error line in the API's log under `logs/` and an audit row under `invoice-number-check`, and nothing is repaired. Not in 0.1.14 or earlier (roomler/lgr#994). |
 | `INVOICE_NUMBER_CHECK_INTERVAL_MS` | How often the server looks whether that check is due, in milliseconds (default 600000, ten minutes). `0` turns the check off. |
 | `UPDATE_WINDOW`, `UPDATE_AUTO` | The nightly update window: see [Versions and updates](#versions-and-updates). |
 | `NIGHT_RESTART` | Linux: `off` stops the server restarting itself at night for a library a security update replaced. See [Security updates](#security-updates-on-ubuntu-and-debian). |
@@ -633,7 +633,7 @@ If it does not, name the CA (a PEM file) in the **server service's** environment
 - **In a container:** the compose or k8s file's environment. The image is updated by its tag.
 
 The update helper reads the CA from the service's own configuration, so the one setting covers
-updates as well (gjovanov/lgr#965: before it, the helper never saw the CA, and a server set up this
+updates as well (roomler/lgr#965: before it, the helper never saw the CA, and a server set up this
 way ran but never updated).
 
 - Keep the file where only administrators can write. Never put it under the data directory, which
