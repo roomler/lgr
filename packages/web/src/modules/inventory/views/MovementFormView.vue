@@ -13,6 +13,7 @@
     :back-label="$t('nav.stockMovements')"
   >
     <MovementReversal v-if="isEdit" ref="reversalPanel" :movement-id="String(route.params.id)" :number="movement.number" :ends="movement.revert" :has-count="!!movement.inventoryCountId" @reverted="onReverted" @refused="e => refused(stockRefusalMessage(e, t))" />
+    <v-alert v-if="bookedEditing" type="warning" variant="tonal" density="compact" class="mb-3" icon="mdi-pencil-lock" data-testid="movement-booked-editing">{{ $t('warehouse.bookedEdit.banner') }}</v-alert>
     <!-- FR-04 (#11): the linked inventory count, when this adjustment has one. -->
     <v-alert v-if="movement.inventoryCountId" type="info" variant="tonal" density="compact" class="mb-3">
       {{ $t('nav.inventoryCount') }}:
@@ -102,7 +103,7 @@
 
       <div class="d-flex align-center mt-4 mb-2">
         <span class="text-subtitle-2">{{ $t('invoicing.lineItems') }}</span>
-        <v-chip v-if="form.type === 'receipt' && !readonly" class="ml-3" size="small" :color="grWithUpdate ? 'primary' : undefined" :variant="grWithUpdate ? 'flat' : 'outlined'">
+        <v-chip v-if="form.type === 'receipt' && !readonly && !bookedEditing" class="ml-3" size="small" :color="grWithUpdate ? 'primary' : undefined" :variant="grWithUpdate ? 'flat' : 'outlined'">
           <!-- FR-22.28: remembered per user and org, so a receipt that carries prices every day
                does not cost a click every day. -->
           <v-switch :model-value="grWithUpdate" density="compact" hide-details class="mr-2" color="white" style="width: 36px" @update:model-value="onGrSwitch" />
@@ -159,7 +160,7 @@
               <!-- The cells in the order of their headings: the catalog's, or the one the person put them in. -->
               <template v-for="col in lineCells" :key="col.key">
                 <!-- The tariff code while the receipt updates its products: the article's, to edit (LineTariffCodeField). -->
-                <td v-if="col.key === 'tariffCode' && grWithUpdate && !readonly && line.productId" :data-col="col.key">
+                <td v-if="col.key === 'tariffCode' && grWithUpdate && !readonly && !bookedEditing && line.productId" :data-col="col.key">
                   <LineTariffCodeField :model-value="line.productUpdate?.tariffCode ?? lineCodes.codeOf(line.productId, 'tariffCode')"
                     @update:model-value="setUpdate(line, 'tariffCode', $event)" />
                 </td>
@@ -364,6 +365,7 @@ import LineTariffCodeField from 'ui-shared/components/LineTariffCodeField.vue'
 import { movementColumnStyle, movementFooter, useMovementLineColumns } from 'ui-shared/composables/useMovementLineColumns'
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'
+import { useBookedEdit } from '../composables/useBookedEdit'
 import {
   confirmMovement, createMovement, createReceiptWithUpdate, getMovement, revertEndsOf, updateMovement,
   type MovementCreateBody, type MovementReverted, type MovementType, type MovementUpdateBody, type ReceiptWithUpdateBody, type RevertEnds,
@@ -425,6 +427,7 @@ const invoicing = ref(false)
 const formRef = ref()
 const warehouses = ref<Warehouse[]>([])
 const movement = ref<MovementState>({ status: 'draft' })
+const { editing: bookedEditing, revision: bookedRevision, loaded: bookedLoaded, actions: bookedActions } = useBookedEdit()
 /**
  * FR-26.8.5: a session that writes transfers only (a Seller, `inventory.transfer` without
  * `inventory.write`). The server refuses it every other type (`movement.controller#transferRefusal`).
@@ -432,9 +435,9 @@ const movement = ref<MovementState>({ status: 'draft' })
 const transferOnly = isTransferOnly(sessionViewer())
 // FR-27.11.D: cost figures only for a role that holds them (the server sends none otherwise).
 const seesCosts = computed(() => useAccess().can('products.costs'))
-// Draft movements stay editable; confirmed/completed are read-only (stock already applied). A
+// Draft movements stay editable; a completed one only while it is edited and booked again (`useBookedEdit`). A
 // transfer-only session reads a movement of any other type and changes nothing on it.
-const readonly = computed(() => (isEdit.value && movement.value.status !== 'draft') || (transferOnly && form.value.type !== 'transfer'))
+const readonly = computed(() => (isEdit.value && movement.value.status !== 'draft' && !bookedEditing.value) || (transferOnly && form.value.type !== 'transfer'))
 
 /**
  * The status pipeline. EntityFormShell translates each step as an i18n KEY, so the bare
@@ -632,7 +635,7 @@ const {
   activeColumns, selected: selectedCols, entries: colEntries, toggle: toggleCol, move: moveCol, reorder: reorderCol,
   selectAll: selectAllCols, selectNone: selectNoCols, resetDefaults: resetColDefaults,
 } = useMovementLineColumns({
-  userId: jwtUserId, orgId: () => appStore.currentOrg?.id, productUpdate: () => grWithUpdate.value, seesCosts: () => seesCosts.value,
+  userId: jwtUserId, orgId: () => appStore.currentOrg?.id, productUpdate: () => grWithUpdate.value && !bookedEditing.value, seesCosts: () => seesCosts.value,
 })
 /** The columns after the article, in the order the headings and every line's cells share. */
 const lineCells = computed(() => activeColumns.value.filter((c) => c.key !== 'product'))
@@ -706,6 +709,8 @@ const notInvoiceableText = computed(() => {
  * from it. One that names no supplier asks for it first (FR-22.31a).
  */
 const formActions = computed<FormAction[]>(() => {
+  // Owner, 2026-12-08: a booked movement being edited offers its Save and Cancel only (`useBookedEdit`).
+  if (bookedEditing.value) return bookedActions(handleSubmit, () => void fetchItem(), saving.value)
   const actions: FormAction[] = []
   if (!readonly.value) {
     actions.push({ label: t('warehouse.saveAndConfirm'), color: 'primary', icon: 'mdi-check-all', handler: saveAndConfirm, loading: saving.value, primary: true })
@@ -725,22 +730,14 @@ const formActions = computed<FormAction[]>(() => {
     // FR-22.61: a completed dispatch no document holds offers its customer's invoice, made from it.
     actions.push({ label: t('warehouse.salesInvoice'), color: 'primary', icon: 'mdi-receipt-text-plus-outline', handler: onSalesInvoice, loading: invoicing.value })
   }
-  // Owner, 2026-12-07: a booked movement taken back by its mirror image, for the Administrator and a role ticked for it.
+  // Owner, 2026-12-08: Edit books a completed movement again in place; 12-07: Revert takes it back by its mirror image.
+  actions.push(...bookedActions(handleSubmit, () => void fetchItem(), saving.value))
   if (isEdit.value && movement.value.status === 'completed' && movement.value.revert && !movement.value.revert.blocked && useAccess().can('movements.revert')) {
     actions.push({ label: t('warehouse.revert.action'), color: 'error', variant: 'outlined', icon: 'mdi-undo-variant', key: 'revert', testId: 'movement-revert', handler: () => reversalPanel.value?.ask() })
   }
   // „Печат": the movement as a document, for whoever reads it. Any saved one, a draft too (the sheet
   // says it is one); it prints what is saved, so a new movement has none until its first save.
-  if (isEdit.value) actions.push({
-    label: t('common.print'),
-    color: '',
-    variant: 'outlined',
-    icon: 'mdi-printer',
-    key: 'print',
-    testId: 'movement-print',
-    handler: onPrint,
-    loading: !!printing.value,
-  })
+  if (isEdit.value) actions.push({ label: t('common.print'), color: '', variant: 'outlined', icon: 'mdi-printer', key: 'print', testId: 'movement-print', handler: onPrint, loading: !!printing.value })
   return actions
 })
 
@@ -831,6 +828,7 @@ async function fetchItem() {
       toExternal: !!detail.toExternal,
       revert: revertEndsOf(detail),
     }
+    bookedLoaded(detail)
     // ⚠ A booked movement names an external side in `externalFromWarehouseId` / `externalToWarehouseId`:
     // its stock fields name only the warehouses whose stock it moved. The page shows the side either way.
     await markLoaded(async () => {
@@ -884,13 +882,13 @@ async function save(): Promise<string | null> {
     })),
   }
 
-  if (grWithUpdate.value && form.value.type === 'receipt') {
+  if (grWithUpdate.value && form.value.type === 'receipt' && !bookedEditing.value) {
     // Only what the lines change on their products (`gr-product-update.ts`).
     basePayload.productUpdates = buildProductUpdates(form.value.lines)
   }
 
   if (isEdit.value) {
-    // Draft edit: type is immutable after create — PUT does not accept it. An emptied warehouse or
+    // Draft or booked edit: type is immutable after create — PUT does not accept it. An emptied warehouse or
     // partner is sent as `null`: left out, PUT keeps the one the draft has, and clearing it did
     // nothing. Once confirmed a receipt's wrong supplier refuses every other one for good.
     const { type: _type, ...fields } = basePayload
@@ -898,6 +896,7 @@ async function save(): Promise<string | null> {
     updateBody.fromWarehouseId = form.value.fromWarehouseId || null
     updateBody.toWarehouseId = form.value.toWarehouseId || null
     updateBody.contactId = form.value.contactId || null
+    if (bookedEditing.value) updateBody.revision = bookedRevision.value
     await updateMovement(route.params.id as string, updateBody)
     markSaved()
     return route.params.id as string

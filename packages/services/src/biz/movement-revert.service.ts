@@ -23,6 +23,7 @@
  */
 import type { RepositoryRegistry } from 'dal'
 import type { IStockMovement, IStockMovementLine } from 'dal/entities'
+import type { ClientSession } from 'mongoose'
 import { DocFile, Invoice, Org, POSTransaction, Product, StockLevel, Warehouse } from 'db/models'
 import { getRepos } from '../context.js'
 import { createAuditEntry } from './audit-log.service.js'
@@ -41,6 +42,7 @@ export type MovementRevertRefusalCode =
   | 'revert_referenced'
   | 'revert_layered_costing'
   | 'revert_short_stock'
+  | 'movement_changed'
 
 /** Why a movement is not reverted, as the API answers it: a code the screens word, and what it names. */
 export class MovementRevertError extends Error {
@@ -99,8 +101,11 @@ export function reversalShape(m: BookedSides): ReversalShape | null {
 const round2 = (n: number) => Math.round(n * 100) / 100
 const fmtQty = (n: number) => String(+n.toFixed(4))
 
-/** The document that holds this movement, by its number or name, or null. It is undone there, with its document. */
-async function holderOf(orgId: string, m: IStockMovement): Promise<string | null> {
+/**
+ * The document that holds this movement, by its number or name, or null. It is undone there, with its document, and
+ * changed there too: an edit of a booked movement refuses it as well (`movement-edit.service`).
+ */
+export async function movementHolderOf(orgId: string, m: IStockMovement): Promise<string | null> {
   const id = String(m.id)
   if (m.invoiceId) {
     const inv = await Invoice.findOne({ _id: m.invoiceId, orgId }, { invoiceNumber: 1 }).lean().exec()
@@ -129,6 +134,40 @@ async function holderOf(orgId: string, m: IStockMovement): Promise<string | null
 async function nameOfArticle(orgId: string, productId: string): Promise<{ product: string; sku: string }> {
   const p = await Product.findOne({ _id: productId, orgId }, { name: 1, sku: 1 }).lean().exec()
   return { product: String(p?.name ?? ''), sku: String(p?.sku ?? '') }
+}
+
+/**
+ * The lines that take `original`'s goods back on `shape`'s sides, each at what it moved at. A line booked before the
+ * booking wrote its cost: what it says, but never a dispatch's, whose `unitCost` is the sale price; there the level's
+ * average today, which a return then leaves alone. A revert books them as a new movement; an edit of a booked movement
+ * books them in place, in its own transaction (`movement-edit.service`).
+ */
+export async function mirrorLines(orgId: string, original: IStockMovement, shape: ReversalShape, session?: ClientSession) {
+  const back = shape.toWarehouseId ?? shape.fromWarehouseId
+  const uncosted = original.type === 'dispatch' ? original.lines.filter(l => l.resolvedUnitCost == null).map(l => String(l.productId)) : []
+  const today = new Map<string, number>()
+  if (uncosted.length) {
+    const levels = await StockLevel.find({ orgId, warehouseId: back, productId: { $in: uncosted } }, { productId: 1, avgCost: 1 }, session ? { session } : {}).lean().exec()
+    for (const l of levels) today.set(String(l.productId), Number(l.avgCost) || 0)
+  }
+  const costOf = (l: IStockMovementLine): number => {
+    if (l.resolvedUnitCost != null) return Number(l.resolvedUnitCost) || 0
+    return original.type === 'dispatch' ? today.get(String(l.productId)) ?? 0 : Number(l.unitCost) || 0
+  }
+  return original.lines.map(l => {
+    const cost = costOf(l)
+    const quantity = shape.negate ? -Number(l.quantity) : Number(l.quantity)
+    return {
+      productId: l.productId,
+      quantity,
+      unitCost: cost,
+      resolvedUnitCost: cost,
+      totalCost: round2(quantity * cost),
+      ...(l.batchNumber ? { batchNumber: l.batchNumber } : {}),
+      ...(l.expiryDate ? { expiryDate: l.expiryDate } : {}),
+      ...(l.serialNumbers?.length ? { serialNumbers: l.serialNumbers } : {}),
+    }
+  })
 }
 
 export interface MovementRevertResult {
@@ -167,7 +206,7 @@ export async function revertMovement(orgId: string, movementId: string, userId: 
   if (!shape) {
     throw new MovementRevertError(409, 'revert_nothing_booked', `${movementNumber} names no warehouse: it moved no stock to put back`, { movementNumber })
   }
-  const holder = await holderOf(orgId, original)
+  const holder = await movementHolderOf(orgId, original)
   if (holder) {
     throw new MovementRevertError(409, 'revert_referenced', `${movementNumber} belongs to ${holder}: undo it there, with its document`, { movementNumber, document: holder })
   }
@@ -182,33 +221,7 @@ export async function revertMovement(orgId: string, movementId: string, userId: 
     throw new MovementRevertError(422, 'revert_layered_costing', `„${named.product}“ (${named.sku}) is costed ${method}: only an average cost is put back by a reversal`, { ...named, method })
   }
 
-  // Each line at what it moved at. A line booked before the booking wrote its cost: what it says, but never a
-  // dispatch's, whose `unitCost` is the sale price; there the level's average today, which a return then leaves alone.
-  const back = shape.toWarehouseId ?? shape.fromWarehouseId
-  const uncosted = original.type === 'dispatch' ? original.lines.filter(l => l.resolvedUnitCost == null).map(l => String(l.productId)) : []
-  const today = new Map<string, number>()
-  if (uncosted.length) {
-    const levels = await StockLevel.find({ orgId, warehouseId: back, productId: { $in: uncosted } }, { productId: 1, avgCost: 1 }).lean().exec()
-    for (const l of levels) today.set(String(l.productId), Number(l.avgCost) || 0)
-  }
-  const costOf = (l: IStockMovementLine): number => {
-    if (l.resolvedUnitCost != null) return Number(l.resolvedUnitCost) || 0
-    return original.type === 'dispatch' ? today.get(String(l.productId)) ?? 0 : Number(l.unitCost) || 0
-  }
-  const lines = original.lines.map(l => {
-    const cost = costOf(l)
-    const quantity = shape.negate ? -Number(l.quantity) : Number(l.quantity)
-    return {
-      productId: l.productId,
-      quantity,
-      unitCost: cost,
-      resolvedUnitCost: cost,
-      totalCost: round2(quantity * cost),
-      ...(l.batchNumber ? { batchNumber: l.batchNumber } : {}),
-      ...(l.expiryDate ? { expiryDate: l.expiryDate } : {}),
-      ...(l.serialNumbers?.length ? { serialNumbers: l.serialNumbers } : {}),
-    }
-  })
+  const lines = await mirrorLines(orgId, original, shape)
 
   // What the reversal takes away, and from where: its From side, and the lines its To side takes back out.
   const external = await externalWarehouseIds(orgId, [shape.fromWarehouseId, shape.toWarehouseId])
@@ -259,9 +272,10 @@ export async function revertMovement(orgId: string, movementId: string, userId: 
       createdBy: userId,
     }, { session })
 
-    // ⚠ The claim: one reversal per movement. A second revert under way meets the first one's mark here.
+    // ⚠ The claim: one reversal per movement. A second revert under way meets the first one's mark here. And the
+    // version it mirrored: an edit that committed since this read the lines (`movement-edit.service`) changed them.
     const claimed = await r.stockMovements.findOneAndUpdate(
-      { id: String(original.id), orgId, status: 'completed', reversedBy: { $exists: false } },
+      { id: String(original.id), orgId, status: 'completed', reversedBy: { $exists: false }, revision: original.revision ?? { $exists: false } },
       { reversedBy: String(draft.id), reversedAt: new Date() },
       { session },
     )
@@ -279,6 +293,9 @@ export async function revertMovement(orgId: string, movementId: string, userId: 
     // Lost to a revert at the same moment: named by the one that won, which has committed by now.
     if (e instanceof MovementRevertError && e.code === 'revert_already_reverted' && !e.params.reversalNumber) {
       const now = await r.stockMovements.findById(String(original.id), { select: ['reversedBy'] })
+      if (!now?.reversedBy) {
+        throw new MovementRevertError(409, 'movement_changed', `${movementNumber} was changed a moment ago: open it again`, { movementNumber })
+      }
       const reversalNumber = await numberOf(now?.reversedBy)
       throw new MovementRevertError(409, 'revert_already_reverted', `${movementNumber} was reverted by ${reversalNumber}`, { movementNumber, reversalNumber })
     }
