@@ -256,7 +256,8 @@ export const removeDownloads = (paths: Paths) => Promise.all([rm(paths.bundle, {
 const keptFilesFolder = (m: MoveView) => `backups/moves/move-${m.id}.kept`
 /** How many files a folder holds at any depth; none when it is not there. Counted, so a resumed import says them all. */
 async function filesIn(dir: string): Promise<number> {
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  // No folder: this move kept nothing. A count is never a reason to fail an import that is already in.
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => /* nothing to count */ [])
   let n = 0
   for (const e of entries) n += e.isDirectory() ? await filesIn(join(dir, e.name)) : e.isFile() ? 1 : 0
   return n
