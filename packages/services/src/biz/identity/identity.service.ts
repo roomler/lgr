@@ -168,6 +168,7 @@ export interface NewIdentity {
  *
  * FR-20.42 (B29): the product's one maker of a person, and a linked master makes none (`create_on_lgrai`):
  * its people are lgrai.app's, and one reaches it only with an invitation's join, the move or a restore.
+ * `unit/person-writers.test.ts` holds the list of every other insert of a person, each with its reason.
  */
 export async function createIdentity(fields: NewIdentity, refusal: IdentityRefusal): Promise<IIdentity> {
   if (isLinkedMaster()) throw new IdentityError('create_on_lgrai')
