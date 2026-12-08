@@ -278,14 +278,19 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
   be one a receipt may name (422 `supplier_not_found`), and the receipts take it with the bill. The
   invoice made from stock notes likewise (`customer_not_found`).
 
-- ⚠ **A movement names its document's party** (owner, 2026-12-08, `document/movement-party.ts`).
-  Every save of a document (`updateDocument`) and `scripts/lib/invoice-customer.ts` carry the
-  document's `contactId` onto each movement whose `invoiceId` is that document, its own and the
-  receipts or notes it was made from, each write conditional and audit-logged. The one exception: a
-  made-from movement that names nobody stays nobody's (an older import linked a reconcile correction
-  that way). Any NEW path that changes a document's party must call `carryPartyToMovements` too: a
-  completed movement cannot be edited, so a missed carry leaves its page and every report naming a
-  contact the document no longer names (a regal-pz dispatch named a deleted contact, 2026-12-08). ⚠ A release
+- ⚠ **A movement, and a register receipt, names its document's party** (owner, 2026-12-08,
+  `document/movement-party.ts`). Every save of a document (`updateDocument`) and
+  `scripts/lib/invoice-customer.ts` carry the document's `contactId` onto each movement whose `invoiceId`
+  is that document, its own and the receipts or notes it was made from, and onto each register receipt
+  of it: the payment receipt (CSR) of an invoice or debit note (`register.paidInvoiceId`) and the storno
+  of a credit note's refund (`register.refundOf`), voided ones too. Each write is conditional and
+  audit-logged. A receipt follows because the slip handed over names nobody: whom it was for lives only
+  in our record. The one exception: a made-from movement that names nobody stays nobody's (an older
+  import linked a reconcile correction that way). Any NEW path that changes a document's party must
+  call `carryDocumentParty` too: a completed movement and a printed receipt cannot be edited, so a
+  missed carry leaves their pages and every report naming a contact the document no longer names, and
+  keeps that contact from being deleted for good (a regal-pz dispatch and receipt named a deleted
+  contact, 2026-12-08). ⚠ A release
   (void, delete) takes off only a party the claim GAVE (`supplierGivenTo` / `customerGivenTo`): a
   receipt that named its own supplier keeps the one the bill carried last. To put another back, make
   a bill from it and change that bill's supplier.

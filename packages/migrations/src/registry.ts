@@ -27,6 +27,7 @@ import { importedLineTotalsGross } from './migrations/0023-imported-line-totals-
 import { invoiceNumberParts } from './migrations/0024-invoice-number-parts.js'
 import { leaveBalanceYearKey } from './migrations/0025-leave-balance-year-key.js'
 import { movementPartyFollowsDocument } from './migrations/0026-movement-party-follows-document.js'
+import { receiptPartyFollowsDocument } from './migrations/0027-receipt-party-follows-document.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -72,6 +73,7 @@ export const RELEASED: Migration[] = [
   invoiceNumberParts,
   leaveBalanceYearKey,
   movementPartyFollowsDocument,
+  receiptPartyFollowsDocument,
 ]
 
 /**

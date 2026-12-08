@@ -18,7 +18,7 @@
  */
 import { AuditLog, Contact, DocFile, Invoice } from '../../packages/db/src/models/index.js'
 import { recordAuditEntry, type AuditEntry } from '../../packages/services/src/biz/audit-log.service.js'
-import { carryPartyToMovements } from '../../packages/services/src/biz/document/movement-party.js'
+import { carryDocumentParty } from '../../packages/services/src/biz/document/movement-party.js'
 import { partyAddressEntry } from '../../packages/services/src/biz/doc-import/matching.js'
 import { draftFromLayoutText } from '../../packages/services/src/biz/doc-import/parse-table.js'
 import { parsePartyAddresses } from '../../packages/services/src/biz/doc-import/parse-text.js'
@@ -209,9 +209,10 @@ export async function applyInvoiceCustomer(orgId: unknown, plan: CustomerPlan, t
       { field: 'reason', oldValue: null, newValue: reason },
     ],
   })
-  // Its stock movements name the customer it moved to (owner, 2026-12-08): until then they kept the old one.
-  const saved = await Invoice.findById(plan.id, { contactId: 1, stockSource: 1 }).lean().exec()
-  await carryPartyToMovements(String(orgId), saved, String(by), audited)
+  // Its stock movements and register receipts name the customer it moved to (owner, 2026-12-08): until then they kept
+  // the old one.
+  const saved = await Invoice.findById(plan.id, { contactId: 1, stockSource: 1, type: 1, direction: 1, status: 1 }).lean().exec()
+  await carryDocumentParty(String(orgId), saved, String(by), audited)
   return true
 }
 
