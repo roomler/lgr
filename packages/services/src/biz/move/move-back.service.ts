@@ -40,7 +40,7 @@ import { TAKE_OVER_MASTER_VERSION, masterVersionOf } from './master-version.js'
 import { digestMismatch, type Digests } from './move-bundle.js'
 import { MoveError, abortMove, type PreflightCheck } from './move.service.js'
 import { ISSUED_SALE_FIELDS, issuedSale } from '../replication/issued-sales.js'
-import { SALE_COLLECTIONS, type SaleIds } from './sale-ids.js'
+import { SALE_COLLECTIONS, SALE_IDS_MAX, type SaleIds } from './sale-ids.js'
 
 type ObjectId = mongo.ObjectId
 
@@ -167,19 +167,25 @@ async function salesOnlyHere(orgId: ObjectId, colls: string[], theirs: Record<st
 /**
  * R10: what the server's ids name, kept on the move (`salesOnlyHere`), or what an earlier answer named. Only an answer
  * to an ask counts, and one that says the server holds more than it sends names nothing.
+ * L10: and only what was asked: ids of a collection not asked for name nothing, and more than `SALE_IDS_MAX` in all
+ * are taken as `over`.
  */
 async function namedSales(m: any, colls: string[], got: SaleIds | undefined, now: Date) {
   if (!got || !m.salesOnlyHere?.askedAt) return m.salesOnlyHere
-  const named = typeof got.over === 'number' ? { over: got.over } : got.ids ? await salesOnlyHere(m.orgId, colls, got.ids) : {}
-  const kept = { askedAt: m.salesOnlyHere.askedAt, at: now, ...named }
+  const asked: string[] = m.salesOnlyHere.of ?? colls
+  const lists = Object.entries(got.ids ?? {})
+  const all = lists.reduce((n, [, ids]) => n + (Array.isArray(ids) ? ids.length : 0), 0)
+  const named = typeof got.over === 'number' || all > SALE_IDS_MAX ? { over: typeof got.over === 'number' ? got.over : SALE_IDS_MAX }
+    : got.ids && lists.every(([coll]) => asked.includes(coll)) ? await salesOnlyHere(m.orgId, colls, got.ids) : {}
+  const kept = { askedAt: m.salesOnlyHere.askedAt, ...(m.salesOnlyHere.of ? { of: m.salesOnlyHere.of } : {}), at: now, ...named }
   await OrgMove.updateOne({ _id: m._id, state: 'copying' }, { $set: { salesOnlyHere: kept } })
   return kept
 }
 
 /** R10: lgrai.app asks for the ids at most once in `SALES_ASK_EVERY_MS`; claimed, so two answers never both ask. */
-async function askForSales(m: any, now: Date): Promise<boolean> {
+async function askForSales(m: any, of: string[], now: Date): Promise<boolean> {
   const due = { $or: [{ 'salesOnlyHere.askedAt': { $exists: false } }, { 'salesOnlyHere.askedAt': { $lte: new Date(now.getTime() - SALES_ASK_EVERY_MS) } }] }
-  return (await OrgMove.updateOne({ _id: m._id, state: 'copying', ...due }, { $set: { 'salesOnlyHere.askedAt': now } })).modifiedCount === 1
+  return (await OrgMove.updateOne({ _id: m._id, state: 'copying', ...due }, { $set: { 'salesOnlyHere.askedAt': now, 'salesOnlyHere.of': of } })).modifiedCount === 1
 }
 
 /** The detail of a digest wait: the collections that differ, and the issued sales only this copy holds, once named. */
@@ -231,7 +237,7 @@ export async function drained(nodeId: string, moveId: string, report: DrainRepor
     const sales = bad.filter(c => SALE_COLLECTIONS.includes(c))
     const named = sales.length ? await namedSales(m, sales, report.sales, now) : undefined
     await waitOn(m, 'digests', digestDetail(bad, named), now)
-    if (sales.length && !report.sales && (await askForSales(m, now))) return { wait: 'digests', mismatch: bad, need: 'sales', of: sales }
+    if (sales.length && !report.sales && (await askForSales(m, sales, now))) return { wait: 'digests', mismatch: bad, need: 'sales', of: sales }
     return { wait: 'digests', mismatch: bad }
   }
   // B31: what was found equal is kept, with its line's version: a later move to this server proves its

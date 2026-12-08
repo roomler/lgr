@@ -21,6 +21,7 @@ import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, recordOrgState } fr
 import { HOME_LINE_VERSION, canonical, homeDigests, homeLine } from 'services/biz/move/home-digest'
 import { collectionDigests, moveCollections } from 'services/biz/move/move-bundle'
 import { DRAIN_WAIT_MS, FREEZE_WAIT_MS, drained, moveBackTick, preflightMoveBack, startMoveBack, tenureEnd as tenureEndOf } from 'services/biz/move/move-back.service'
+import { SALE_IDS_MAX } from 'services/biz/move/sale-ids'
 import { abortMove, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
 import { TAKE_OVER_MASTER_VERSION } from 'services/biz/move/master-version'
 import { DRAIN_AFTER_MS, moveWorkerTick } from 'services/biz/move/move-worker.service'
@@ -637,6 +638,44 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
     expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
     expect(((await OrgMove.findById(move._id).lean()) as any).error).toBe('the mirror never caught up (digests: invoices)')
+  }, 120_000)
+
+  /** The server's drain report through its route, as `k`'s server, with `sales`. */
+  const postDrained = (k: Awaited<ReturnType<typeof keptByReconcile>>, id: string, report: object, sales: unknown) =>
+    createApiApp().handle(new Request(`http://localhost/api/node/v1/moves/${id}/drained`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${k.token}` }, body: JSON.stringify({ ...report, sales }) }))
+  const fakeIds = (n: number, from = 0) => Array.from({ length: n }, (_, i) => (from + i).toString(16).padStart(24, '0'))
+
+  it('L10: the route takes the ids of the two collections that hold sales, and ids no longer than an id is', async () => {
+    const k = await keptByReconcile()
+    const { id, report } = await startedOn(k)
+    expect(await drained(k.nodeId, id, report)).toEqual(asked)
+    expect((await postDrained(k, id, report, { ids: { invoices: k.serverSales, postransactions: [], contacts: [] } })).status).toBe(422)
+    expect((await postDrained(k, id, report, { ids: { invoices: [...k.serverSales, 'a'.repeat(25)] } })).status).toBe(422)
+    expect((await postDrained(k, id, report, { ids: { invoices: k.serverSales, postransactions: [] } })).status).toBe(200)
+  }, 120_000)
+
+  it('L10: ids of a collection lgrai.app did not ask for are not compared: the wait names nothing, as for `over`', async () => {
+    const k = await keptByReconcile()
+    const { move, id, report } = await startedOn(k)
+    const t0 = Date.now()
+    expect(await drained(k.nodeId, id, report, new Date(t0))).toEqual(asked)
+    expect(await drained(k.nodeId, id, { ...report, sales: { ids: { invoices: k.serverSales, postransactions: [] } } }, new Date(t0 + 60_000))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
+    expect(((await OrgMove.findById(move._id).lean()) as any).salesOnlyHere.count).toBeUndefined()
+  }, 120_000)
+
+  it('L10: more ids in all than the cap, though fewer in each collection, are taken as `over`: the wait names nothing', async () => {
+    const k = await keptByReconcile()
+    // A till sale only lgrai.app's copy holds: the digests of both collections that hold sales differ.
+    await db().collection('postransactions').insertOne({ orgId: k.orgId, transactionNumber: 'POS-2026-000001' })
+    const { move, id, report } = await startedOn(k)
+    const ask: any = await drained(k.nodeId, id, report)
+    expect([ask.need, [...ask.of].sort()]).toEqual(['sales', ['invoices', 'postransactions']])
+    const half = SALE_IDS_MAX / 2
+    const res = await postDrained(k, id, report, { ids: { invoices: [...k.serverSales, ...fakeIds(half)], postransactions: fakeIds(half, half) } })
+    expect(res.status).toBe(200)
+    const m: any = await OrgMove.findById(move._id).lean()
+    expect([m.waiting.on, m.waiting.detail.includes('issued sales'), m.salesOnlyHere.over, m.salesOnlyHere.count]).toEqual(['digests', false, SALE_IDS_MAX, undefined])
   }, 120_000)
 })
 
