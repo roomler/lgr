@@ -36,6 +36,8 @@
  *   - `/api/oauth/*` is the pre-login handshake, by definition tokenless.
  *   - `/api/auth/logout` clears a cookie; refusing an expired session the ability to log out
  *     is a bug, not a protection.
+ *   - `/api/auth/refresh` is asked exactly when a session has run out. Its credential is the
+ *     `__Host-refresh` cookie; the expired bearer only names the session (refresh-token.service).
  *   - `/api/invite/:code` is the one deliberately cross-org read (CLAUDE.md, #41) — the code
  *     IS the credential, and it is unguessable, single-purpose and use-counted.
  *   - `/api/stripe/plans` is the public price list shown before anyone has an account.
@@ -64,6 +66,8 @@ const PUBLIC_ROUTES = new Set<string>([
   // the same for every address and mails only the address's own inbox, so it reveals nothing.
   'POST /api/auth/activate/resend',
   'POST /api/auth/logout',
+  // A fresh session for a tab whose own ran out: the refresh cookie is the credential (see above).
+  'POST /api/auth/refresh',
 
   // OAuth handshake — tokenless by definition (the token is what it produces).
   'GET /api/oauth/:provider',

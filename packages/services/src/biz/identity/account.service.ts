@@ -12,6 +12,7 @@ import { IdentityError } from './identity.service.js'
 import { acceptNodeInvite, assertNotMember, isOwnWaitingJoin, settleJoin, type NodeJoinAnswer } from './member-join.service.js'
 import { normalizeEmail } from './email.js'
 import { forgetIdentity, verifyPassword } from './session.service.js'
+import { revokeRefreshTokensOf } from './refresh-token.service.js'
 import { isLinkedMaster } from '../node/link.js'
 import { recordAuditEntry } from '../audit-log.service.js'
 
@@ -43,10 +44,12 @@ export async function hasGlobalPassword(identityId: string): Promise<boolean> {
 
 /**
  * Set a password the person chose (a change or a reset): it becomes theirs (`passwordSetBy: self`),
- * every session they hold ends (`tokenVersion`), and the legacy per-org copy follows on every
- * membership so a rollback still signs them in.
+ * every session they hold ends (`tokenVersion`) and so does every refresh family (2026-12; a change
+ * gives its own browser a new one), and the legacy per-org copy follows on every membership so a
+ * rollback still signs them in.
  */
 async function setOwnPassword(identityId: unknown, hash: string, extra: Record<string, unknown> = {}): Promise<void> {
+  await revokeRefreshTokensOf(identityId, 'password')
   await Identity.updateOne(
     { _id: identityId },
     {

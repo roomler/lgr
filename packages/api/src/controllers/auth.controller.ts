@@ -21,10 +21,14 @@ import {
   bearerPresent,
   callerOf,
   enterOrg,
+  grantRefreshToken,
   orgBrief,
   orgList,
   personSummary,
 } from '../auth/session-answer.js'
+import { revokeRefreshFamilyOf } from 'services/biz/identity/refresh-token.service'
+import { logger } from 'services/logger'
+import { bearerPersonOf } from '../auth/refresh-bearer.js'
 import {
   changeOwnName,
   changePassword,
@@ -50,7 +54,13 @@ import {
   HANDOFF_REFUSED,
 } from 'services/biz/oauth.service'
 import { OAUTH_HANDOFF, readFlowCookie, clearFlowCookie } from '../auth/oauth-cookies.js'
-import { setSessionCookie, clearSessionCookie, SESSION_TTL_SECONDS } from '../auth/session-cookie.js'
+import {
+  setSessionCookie,
+  clearSessionCookie,
+  clearRefreshCookie,
+  refreshCookieValue,
+  SESSION_TTL_SECONDS,
+} from '../auth/session-cookie.js'
 import { orgDao } from 'services/dao/org.dao'
 import { userDao } from 'services/dao/user.dao'
 import { Identity, Invite, Org, Role, User, settingsForClient, type IIdentity } from 'db/models'
@@ -188,8 +198,11 @@ export const authController = new Elysia({ prefix: '/auth' })
         if (result.kind === 'choose') {
           // Signed in as a person, in no org yet (rule 5: nothing to land in that they chose). The
           // token names the person and reaches the identity routes only. No cookie: it is not a
-          // session, and must never replace the cookie another tab's session uses.
-          const token: string = await jwt.sign({ ...identityClaims(result.identity), exp })
+          // session, and must never replace the cookie another tab's session uses. It names a person, so
+          // the browser gets a refresh token: an identity-only session runs out too.
+          const person = identityClaims(result.identity)
+          const token: string = await jwt.sign({ ...person, exp })
+          await grantRefreshToken(cookie, person, headers)
           return {
             token,
             needsOrgChoice: true,
@@ -201,6 +214,8 @@ export const authController = new Elysia({ prefix: '/auth' })
         const { user, org } = result
         const token: string = await jwt.sign({ ...user, exp })
         setSessionCookie(cookie, token)
+        // Both paths, the person's and the legacy org one: a linked membership's session names its person.
+        await grantRefreshToken(cookie, user, headers)
         await auditSignIn(user, 'password')
 
         return {
@@ -274,7 +289,8 @@ export const authController = new Elysia({ prefix: '/auth' })
    * the tenant guard and every permission check work on it exactly as on a sign-in's.
    *
    * ⚠ Bearer only (rule 7): the switch must be what this tab's token asked for, never what a stale
-   * cookie named. ⚠ It never extends a session: the new token ends when the one it came from does.
+   * cookie named. ⚠ It never extends a session: the new token ends when the one it came from does,
+   * and the browser keeps the refresh token it has (`POST /auth/refresh` extends it).
    */
   .post(
     '/switch',
@@ -316,6 +332,8 @@ export const authController = new Elysia({ prefix: '/auth' })
         return status(429, { message: 'Too many attempts. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
       }
       try {
+        // Every refresh family of the person ended with the change (`setOwnPassword`); this browser gets a new one,
+        // so the session that made the change stays signed in.
         const identity = await changePassword(caller.iid, body.currentPassword, body.newPassword)
         await clearLoginFailures(attempt).catch(() => undefined)
         const exp = caller.exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS
@@ -325,9 +343,12 @@ export const authController = new Elysia({ prefix: '/auth' })
           const claims = await sessionFor(member, identity)
           const token: string = await jwt.sign({ ...claims, exp })
           setSessionCookie(cookie, token, Math.max(0, exp - Math.floor(Date.now() / 1000)))
+          await grantRefreshToken(cookie, claims, headers)
           return { token, user: claims }
         }
-        return { token: await jwt.sign({ ...identityClaims(identity), exp }) }
+        const personClaims = identityClaims(identity)
+        await grantRefreshToken(cookie, personClaims, headers)
+        return { token: await jwt.sign({ ...personClaims, exp }) }
       } catch (err) {
         if (err instanceof IdentityError) {
           if (err.code === 'wrong_password') await recordLoginFailure(attempt).catch(() => undefined)
@@ -441,7 +462,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       try {
         const { member } = await createOrgForPerson(caller.iid, body)
         const identity = await Identity.findById(caller.iid, { tokenVersion: 1 }).exec()
-        return await enterOrg({ jwt, cookie }, member, identity!, caller.exp, 'new_org')
+        return await enterOrg({ jwt, cookie, headers }, member, identity!, caller.exp, 'new_org')
       } catch (err) {
         if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
         throw err
@@ -585,6 +606,7 @@ export const authController = new Elysia({ prefix: '/auth' })
         const identity = await Identity.findById(redeemed.person.iid).lean().exec()
         if (!identity) throw new HandoffError(HANDOFF_REFUSED)
         const token: string = await jwt.sign({ ...redeemed.person, exp })
+        await grantRefreshToken(cookie, redeemed.person, headers)
         return {
           token,
           needsOrgChoice: true,
@@ -596,6 +618,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       const { user, org } = redeemed
       const token: string = await jwt.sign({ ...user, exp })
       setSessionCookie(cookie, token)
+      await grantRefreshToken(cookie, user, headers)
 
       // Audit: login event (Appendix 29 requirement). An OAuth sign-in was never recorded — only
       // `POST /auth/login` was — so the audit log showed no login for anyone using Google.
@@ -670,7 +693,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       }),
     },
   )
-  .post('/logout', async ({ cookie, user }) => {
+  .post('/logout', async ({ cookie, user, headers, jwt }) => {
     // Audit: logout event (Appendix 29 requirement)
     if (user) {
       createAuditEntry({
@@ -683,6 +706,16 @@ export const authController = new Elysia({ prefix: '/auth' })
         entityId: user.id,
         entityName: `${user.firstName} ${user.lastName}`,
       })
+    }
+    // The refresh family this browser holds ends: no tab of it signs in again without a password or a provider. Not
+    // when it is another person's, who signed in later in this browser (`revokeRefreshFamilyOf`): their cookie stays.
+    const refresh = refreshCookieValue(cookie, headers)
+    if (refresh) {
+      const ended = await revokeRefreshFamilyOf(refresh, await bearerPersonOf(jwt, headers.authorization)).catch(err => {
+        logger.warn({ err }, 'Revoking the refresh family on sign-out failed')
+        return 'unknown' as const
+      })
+      if (ended !== 'other_person') clearRefreshCookie(cookie)
     }
     clearSessionCookie(cookie)
     return { message: 'Logged out' }
