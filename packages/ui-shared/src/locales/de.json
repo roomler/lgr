@@ -5369,6 +5369,29 @@
     "openLgrai": "Mein Konto auf lgrai.app öffnen"
   },
   "invite": {
+    "onServer": "Diese Organisation wird auf einem eigenen Server geführt. Nehmen Sie die Einladung hier an, und ihr Server fügt Sie bei seiner nächsten Verbindung hinzu.",
+    "roleLabel": "Rolle: {role}",
+    "join": {
+      "acceptedTitle": "Einladung angenommen",
+      "accepted": "Ihre Annahme ist erfasst. Der Server der Organisation fügt Sie bei seiner nächsten Verbindung hinzu: Bis dahin ist nichts zu tun.",
+      "joinedTitle": "Sie sind Mitglied",
+      "joined": "Der Server der Organisation hat Sie hinzugefügt: Melden Sie sich an diesem Server an. Ein lokales Passwort oder eine PIN dafür legen Sie auf Ihrer Kontoseite fest.",
+      "refusedTitle": "Der Server konnte Sie nicht hinzufügen",
+      "refusedReasons": {
+        "address_held": "Ihre E-Mail-Adresse gehört auf dem Server der Organisation einer anderen Person.",
+        "member_id_taken": "Der Server der Organisation hat unter dieser Einladung bereits ein anderes Mitglied.",
+        "already_member": "Sie sind auf dem Server dieser Organisation bereits Mitglied: Melden Sie sich dort an.",
+        "withdrawn": "Die Administration hat die Einladung auf dem Server der Organisation zurückgezogen.",
+        "other": "Der Server der Organisation konnte Sie nicht hinzufügen."
+      },
+      "endedTitle": "Die Einladung ist beendet",
+      "endedReasons": {
+        "home_changed": "Die Organisation wird nicht mehr auf dem Server geführt, der Sie hinzufügen sollte.",
+        "not_taken": "Der Server der Organisation hat Ihre Annahme nicht innerhalb von 30 Tagen übernommen.",
+        "other": "Ihre Annahme wurde nicht übernommen."
+      },
+      "inviteAgain": "Die Administration kann Sie erneut einladen."
+    },
     "loading": "Einladung wird geladen…",
     "notFound": "Einladung nicht gefunden",
     "goToLogin": "Zur Anmeldung",

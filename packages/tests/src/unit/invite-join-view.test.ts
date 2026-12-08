@@ -1,0 +1,159 @@
+import { describe, it, expect } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { isPendingJoin } from 'ui-shared/session/useOrgSession'
+import {
+  JOIN_ENDINGS,
+  JOIN_REFUSALS,
+  joinReasonKey,
+  landingCard,
+  type InviteAnswer,
+} from '../../../web/src/modules/portal/views/invite/join-view'
+
+/**
+ * The cloud's pages for an invitation that an organisation's own server proposed (FR-20 B29). Accepting one records a
+ * join and enters nothing: the server adds the person on its next connection. Every decision the pages make is in
+ * `join-view.ts`, and is held here.
+ */
+
+const UNIT = import.meta.dir
+const PACKAGES = join(UNIT, '..', '..', '..')
+
+const cloudInvite: InviteAnswer = {
+  code: 'c1',
+  orgName: 'Shop',
+  orgSlug: 'shop',
+  inviterName: 'An Admin',
+  isValid: true,
+  status: 'active',
+  targetEmail: null,
+  role: '',
+  joinsOn: 'here',
+}
+const serverInvite: InviteAnswer = { ...cloudInvite, targetEmail: 'p@example.test', joinsOn: 'server', roleLabel: 'Cashier' }
+const used = { isValid: false, status: 'exhausted' }
+
+/** A missing key renders literally (there is no fallback): every text of these pages is in en, bg, de and mk. */
+const LOCALES = ['en', 'bg', 'de', 'mk'].map(l => ({
+  l,
+  json: JSON.parse(readFileSync(join(PACKAGES, 'ui-shared', 'src', 'locales', `${l}.json`), 'utf8')) as Record<string, unknown>,
+}))
+function missingTexts(keys: string[]): string[] {
+  const out: string[] = []
+  for (const { l, json } of LOCALES) {
+    for (const key of keys) {
+      const value = key.split('.').reduce<unknown>((node, part) => (node && typeof node === 'object' ? (node as Record<string, unknown>)[part] : undefined), json)
+      if (typeof value !== 'string' || !value.trim()) out.push(`${l}: ${key}`)
+    }
+  }
+  return out
+}
+
+describe('accepting a server invitation enters no organisation (property 1)', () => {
+  it('tells the pending answer from a session', () => {
+    expect(isPendingJoin({ joined: 'pending', org: { name: 'Shop', slug: 'shop' } })).toBe(true)
+    expect(isPendingJoin({ token: 't', org: { id: 'o1', name: 'O', slug: 'o' }, user: {}, orgs: [], needsOrgChoice: false })).toBe(false)
+    expect(isPendingJoin(null)).toBe(false)
+    expect(isPendingJoin(undefined)).toBe(false)
+    expect(isPendingJoin('pending')).toBe(false)
+  })
+
+  it('leaves the tab in the session it had on a pending answer, and enters on a session (a cloud invitation)', () => {
+    const script = `
+import { httpClient } from 'ui-shared/composables/useHttpClient'
+import { getOrg, getToken, setSession } from 'ui-shared/session/session'
+import { acceptInvite } from 'ui-shared/session/useOrgSession'
+class Mem { m = new Map(); getItem(k) { return this.m.has(k) ? this.m.get(k) : null } setItem(k, v) { this.m.set(k, v) } removeItem(k) { this.m.delete(k) } }
+globalThis.window = { sessionStorage: new Mem(), localStorage: new Mem(), addEventListener() {}, location: { pathname: '/invite/c1' } }
+globalThis.document = { addEventListener() {}, visibilityState: 'visible' }
+const tok = c => 'h.' + btoa(JSON.stringify(c)).replace(/=+$/, '') + '.s'
+const person = tok({ type: 'identity', iid: 'p1', tv: 0, email: 'p@example.test', exp: 4102444800 })
+setSession(person, null)
+httpClient.post = async () => ({ status: 202, data: { joined: 'pending', org: { name: 'Shop', slug: 'shop' } } })
+const pending = await acceptInvite('c1')
+const kept = { token: getToken() === person, org: getOrg() }
+const entered = tok({ id: 'u1', orgId: 'o1', iid: 'p1', tv: 0, exp: 4102444800 })
+httpClient.post = async () => ({ status: 200, data: { token: entered, org: { id: 'o1', name: 'O1', slug: 'o1' }, user: {}, orgs: [], needsOrgChoice: false } })
+await acceptInvite('c2')
+console.log(JSON.stringify({ pending, kept, entered: { token: getToken() === entered, org: getOrg()?.id ?? null } }))
+process.exit(0)
+`
+    const r = Bun.spawnSync([process.execPath, '-e', script], { cwd: join(UNIT, '..', '..'), stdout: 'pipe', stderr: 'pipe' })
+    expect(r.stderr.toString()).toBe('')
+    expect(JSON.parse(r.stdout.toString().trim())).toEqual({
+      pending: { joined: 'pending', org: { name: 'Shop', slug: 'shop' } },
+      kept: { token: true, org: null },
+      entered: { token: true, org: 'o1' },
+    })
+  })
+
+  it('shows the accepted card right after a pending answer', () => {
+    expect(landingCard(serverInvite, true)).toEqual({ kind: 'accepted' })
+  })
+})
+
+describe('the landing page tells where the person stands (property 2)', () => {
+  it('renders a cloud invitation as today', () => {
+    expect(landingCard(cloudInvite)).toEqual({ kind: 'offer', onServer: false, roleLabel: '' })
+    expect(landingCard({ ...cloudInvite, ...used })).toEqual({ kind: 'unavailable', status: 'exhausted' })
+    const { joinsOn: _absent, ...older } = cloudInvite
+    expect(landingCard(older)).toEqual({ kind: 'offer', onServer: false, roleLabel: '' })
+    // A field of a server's join on a cloud invitation changes nothing.
+    expect(landingCard({ ...cloudInvite, ...used, joinState: 'joined' })).toEqual({ kind: 'unavailable', status: 'exhausted' })
+  })
+
+  it('offers a server invitation with its role and says the server adds the person', () => {
+    expect(landingCard(serverInvite)).toEqual({ kind: 'offer', onServer: true, roleLabel: 'Cashier' })
+    expect(landingCard({ ...serverInvite, roleLabel: null })).toEqual({ kind: 'offer', onServer: true, roleLabel: '' })
+    expect(landingCard({ ...serverInvite, isValid: false, status: 'expired' })).toEqual({ kind: 'unavailable', status: 'expired' })
+  })
+
+  it('replaces the used invitation card with the state of its join', () => {
+    expect(landingCard({ ...serverInvite, ...used, joinState: 'accepted' })).toEqual({ kind: 'accepted' })
+    expect(landingCard({ ...serverInvite, ...used, joinState: 'joined' })).toEqual({ kind: 'joined' })
+    expect(landingCard({ ...serverInvite, ...used, joinState: 'refused', joinReason: 'address_held' })).toEqual({
+      kind: 'refused',
+      reasonKey: 'invite.join.refusedReasons.address_held',
+    })
+    expect(landingCard({ ...serverInvite, ...used, joinState: 'ended', joinReason: 'not_taken' })).toEqual({
+      kind: 'ended',
+      reasonKey: 'invite.join.endedReasons.not_taken',
+    })
+  })
+
+  it('never shows a raw reason code: an unknown or missing one has a general sentence', () => {
+    expect(joinReasonKey('refused', 'something_new')).toBe('invite.join.refusedReasons.other')
+    expect(joinReasonKey('refused', undefined)).toBe('invite.join.refusedReasons.other')
+    expect(joinReasonKey('ended', 'address_held')).toBe('invite.join.endedReasons.other')
+    expect(joinReasonKey('ended', 'home_changed')).toBe('invite.join.endedReasons.home_changed')
+    for (const r of JOIN_REFUSALS) expect(joinReasonKey('refused', r)).toBe(`invite.join.refusedReasons.${r}`)
+    for (const r of JOIN_ENDINGS) expect(joinReasonKey('ended', r)).toBe(`invite.join.endedReasons.${r}`)
+  })
+
+  it('has every text it shows in all four languages', () => {
+    const keys = [
+      'invite.onServer',
+      'invite.roleLabel',
+      'invite.join.acceptedTitle',
+      'invite.join.accepted',
+      'invite.join.joinedTitle',
+      'invite.join.joined',
+      'invite.join.refusedTitle',
+      'invite.join.endedTitle',
+      'invite.join.inviteAgain',
+      ...[...JOIN_REFUSALS, 'other'].map(r => joinReasonKey('refused', r === 'other' ? 'x' : r)),
+      ...[...JOIN_ENDINGS, 'other'].map(r => joinReasonKey('ended', r === 'other' ? 'x' : r)),
+    ]
+    expect(missingTexts(keys)).toEqual([])
+  })
+
+  it('mirrors the server lists of reasons exactly', () => {
+    const service = readFileSync(join(PACKAGES, 'services', 'src', 'biz', 'identity', 'member-join.service.ts'), 'utf8')
+    const list = (name: string) => {
+      const m = service.match(new RegExp(`export const ${name} = \\[([^\\]]*)\\] as const`))
+      return (m?.[1] ?? '').split(',').map(s => s.trim().replace(/^'|'$/g, '')).filter(Boolean)
+    }
+    expect([...JOIN_REFUSALS]).toEqual(list('JOIN_REFUSALS'))
+    expect([...JOIN_ENDINGS]).toEqual(list('JOIN_ENDINGS'))
+  })
+})

@@ -5369,6 +5369,29 @@
     "openLgrai": "Open my account on lgrai.app"
   },
   "invite": {
+    "onServer": "This organization is kept on its own server. Accept the invitation here, and its server adds you the next time it connects.",
+    "roleLabel": "Role: {role}",
+    "join": {
+      "acceptedTitle": "Invitation accepted",
+      "accepted": "Your acceptance is recorded. The organization's server adds you the next time it connects: there is nothing to do until then.",
+      "joinedTitle": "You are a member",
+      "joined": "The organization's server has added you: sign in at that server. Set a local password or a PIN for it on your account page.",
+      "refusedTitle": "The server could not add you",
+      "refusedReasons": {
+        "address_held": "Your email address belongs to another person on the organization's server.",
+        "member_id_taken": "The organization's server already has another member under this invitation.",
+        "already_member": "You are already a member of this organization on its server: sign in there.",
+        "withdrawn": "The administrator withdrew the invitation on the organization's server.",
+        "other": "The organization's server could not add you."
+      },
+      "endedTitle": "The invitation ended",
+      "endedReasons": {
+        "home_changed": "The organization no longer lives on the server that was to add you.",
+        "not_taken": "The organization's server did not take your acceptance within 30 days.",
+        "other": "Your acceptance was not taken."
+      },
+      "inviteAgain": "The administrator can invite you again."
+    },
     "loading": "Loading invitation…",
     "notFound": "Invitation not found",
     "goToLogin": "Go to sign in",

@@ -55,6 +55,10 @@
           </v-list>
         </template>
 
+        <v-alert v-if="accepted" type="info" density="compact" variant="tonal" class="mt-4" data-testid="org-picker-accepted">
+          <div class="font-weight-medium">{{ $t('invite.join.acceptedTitle') }}: {{ accepted }}</div>
+          {{ $t('invite.join.accepted') }}
+        </v-alert>
         <v-alert v-if="error" type="error" density="compact" variant="tonal" class="mt-4">
           {{ error }}
           <div v-if="errorCode === 'own_password_required' && canOpenAccount" class="mt-1">
@@ -89,6 +93,7 @@ import EnvBadge from 'ui-shell/components/EnvBadge'
 import {
   acceptInvite,
   fetchMyOrgs,
+  isPendingJoin,
   refusalCode,
   switchOrg,
   type Invitation,
@@ -119,6 +124,8 @@ const invitations = ref<Invitation[]>([])
 const busy = ref('')
 const error = ref('')
 const errorCode = ref('')
+/** The organisation whose server invitation was just accepted: its server adds the person later. */
+const accepted = ref('')
 const newOrgOpen = ref(false)
 /** The account page needs an org session; a person in no org yet resets the password instead. */
 const canOpenAccount = computed(() => hasOrgSession())
@@ -175,7 +182,14 @@ async function join(i: Invitation) {
   busy.value = i.code
   error.value = ''
   try {
-    await acceptInvite(i.code)
+    const answer = await acceptInvite(i.code)
+    if (isPendingJoin(answer)) {
+      // FR-20 B29: a server's invitation. Nothing to enter until its server adds the person.
+      invitations.value = invitations.value.filter(x => x.code !== i.code)
+      accepted.value = answer.org?.name || i.name
+      busy.value = ''
+      return
+    }
     enterApps()
   } catch (err) {
     fail(err)

@@ -62,9 +62,26 @@ export async function switchOrg(orgId: string): Promise<OrgSessionAnswer> {
   return enter(data)
 }
 
-/** Join an org by invitation, as the signed-in person, and enter it. */
-export async function acceptInvite(code: string): Promise<OrgSessionAnswer> {
+/**
+ * FR-20 B29: the answer to accepting an invitation that an organisation's own server proposed (202). The cloud
+ * recorded the join and made no membership: there is no token, and nothing to enter until the server adds the person.
+ */
+export interface PendingJoin {
+  joined: 'pending'
+  org: { name: string; slug: string }
+}
+
+export function isPendingJoin(data: unknown): data is PendingJoin {
+  return !!data && typeof data === 'object' && (data as { joined?: unknown }).joined === 'pending'
+}
+
+/**
+ * Join an org by invitation, as the signed-in person, and enter it. A server's invitation answers a pending join
+ * instead, and the tab keeps exactly the session it had.
+ */
+export async function acceptInvite(code: string): Promise<OrgSessionAnswer | PendingJoin> {
   const { data } = await httpClient.post(`/invite/${encodeURIComponent(code)}/accept`)
+  if (isPendingJoin(data)) return data
   return enter(data)
 }
 

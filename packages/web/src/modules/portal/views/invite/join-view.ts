@@ -1,0 +1,75 @@
+/**
+ * What the cloud's pages show for an invitation that an organisation's own server proposed (FR-20 B29): plain
+ * functions from the API's answers to what a page renders. No Vue, no store, no HTTP, so
+ * `unit/invite-join-view.test.ts` holds every decision.
+ *
+ * Accepting such an invitation records a JOIN and makes no membership: the organisation's server takes the join on
+ * its next connection and adds the person, and only then is the person a member. So the landing page never enters an
+ * organisation for it; it says where the person stands.
+ */
+
+/**
+ * Why a server could not add the person. A MIRROR of `JOIN_REFUSALS` in
+ * `services/biz/identity/member-join.service.ts`: the web package never imports a server file, and the unit test
+ * compares the two lists.
+ */
+export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn'] as const
+/** Why nobody took an acceptance. A MIRROR of `JOIN_ENDINGS` in the same file. */
+export const JOIN_ENDINGS = ['home_changed', 'not_taken'] as const
+
+export type JoinState = 'accepted' | 'joined' | 'refused' | 'ended'
+
+/** `GET /api/invite/:code`. The last four fields come only with `joinsOn: 'server'`; an older answer has none. */
+export interface InviteAnswer {
+  code: string
+  orgName: string
+  orgSlug: string
+  inviterName: string
+  isValid: boolean
+  /** `active`, `expired`, `revoked` or `exhausted` (an accepted invitation is `exhausted`). */
+  status: string
+  targetEmail?: string | null
+  /** A display string, `''` when there is none. */
+  role?: string
+  joinsOn?: 'server' | 'here'
+  roleLabel?: string | null
+  /** Once a server's invitation was accepted: where its join stands. */
+  joinState?: JoinState
+  /** With `refused` or `ended` only: one of the lists above, or a newer code. */
+  joinReason?: string
+}
+
+/** The one card the landing page shows. */
+export type LandingCard =
+  | { kind: 'unavailable'; status: string }
+  | { kind: 'offer'; onServer: boolean; roleLabel: string }
+  | { kind: 'accepted' }
+  | { kind: 'joined' }
+  | { kind: 'refused'; reasonKey: string }
+  | { kind: 'ended'; reasonKey: string }
+
+/** The text of a refused or ended join, by its code. An unknown or missing code has a general sentence, never the code. */
+export function joinReasonKey(state: 'refused' | 'ended', reason?: string | null): string {
+  const known: readonly string[] = state === 'refused' ? JOIN_REFUSALS : JOIN_ENDINGS
+  return `invite.join.${state}Reasons.${reason && known.includes(reason) ? reason : 'other'}`
+}
+
+/**
+ * Which card the landing page shows. `acceptedNow`: this tab's acceptance was just answered as pending, so the join is
+ * recorded whatever the answer read before it said. A cloud invitation (`joinsOn` is `here`, or absent from an older
+ * answer) renders as it always did: offered while valid, "no longer valid" with its status after.
+ */
+export function landingCard(info: InviteAnswer, acceptedNow = false): LandingCard {
+  if (acceptedNow) return { kind: 'accepted' }
+  const onServer = info.joinsOn === 'server'
+  if (onServer) {
+    switch (info.joinState) {
+      case 'accepted': return { kind: 'accepted' }
+      case 'joined': return { kind: 'joined' }
+      case 'refused': return { kind: 'refused', reasonKey: joinReasonKey('refused', info.joinReason) }
+      case 'ended': return { kind: 'ended', reasonKey: joinReasonKey('ended', info.joinReason) }
+    }
+  }
+  if (!info.isValid) return { kind: 'unavailable', status: info.status }
+  return { kind: 'offer', onServer, roleLabel: onServer ? (info.roleLabel ?? '') : '' }
+}
