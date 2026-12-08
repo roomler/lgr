@@ -10,6 +10,8 @@ import { master, masterSignIn } from './helpers/master'
  * ready to copy. Here the supervisor's file is the stack's, in its shape (`status_file.rs`); the VM
  * lanes are where a real supervisor writes it. A supervisor that stopped writing is called out: the
  * page must never present an old status as the server's present.
+ *
+ * (#1121 proof: a pull request that changes only this file runs the master and node projects alone.)
  */
 test.skip(!master.url, 'no master to run against: run packages/e2e/scripts/master-stack.ts')
 
