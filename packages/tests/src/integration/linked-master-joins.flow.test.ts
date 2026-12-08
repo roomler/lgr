@@ -15,7 +15,7 @@ import { forgetAllHomes, homeNewOrg } from 'db/home/home'
 import { sessionFor } from 'services/biz/auth.service'
 import { acknowledgementOf, applyMemberJoins, forgetJoinRound, memberJoinsTick } from 'services/biz/identity/member-join-take.service'
 import { ackProblem, type JoinAck, type MemberJoinItem } from 'services/biz/identity/member-join.service'
-import { listedInvite, withdrawInvitation } from 'services/biz/relay/invite-items.service'
+import { listInvitations, listedInvite, withdrawInvitation } from 'services/biz/relay/invite-items.service'
 import { logger } from 'services/logger'
 
 /**
@@ -317,6 +317,28 @@ describe('the item knows what became of its join', () => {
     await applyMemberJoins([j], T1)
     expect(await recordOf(j.userId)).toEqual({ outcome: 'joined', joinId: j.joinId, iid: j.person.iid, at: T1, withoutRole: true })
     expect(await shown(j.userId)).toMatchObject({ state: 'joined', joinedAt: T1, withoutRole: true })
+  })
+
+  it('says "without a role" only while the membership has none: the list reads the roles now, in one query for all its joined items, and the record stays', async () => {
+    const s = await anOrg()
+    const [a, b] = [aJoin(s), aJoin(s)]
+    for (const j of [a, b]) await anItem(s, j.userId, roleGone(s, j.userId))
+    await applyMemberJoins([a, b], T1)
+    const page = async () => {
+      const reads = spyOn(User, 'find')
+      try {
+        const answer: any = await listInvitations(s.orgId, {})
+        return { rows: Object.fromEntries(answer.invites.map((r: any) => [String(r.id), r.withoutRole])), reads: reads.mock.calls.length }
+      } finally {
+        reads.mockRestore()
+      }
+    }
+    const before = await page()
+    expect(before.rows).toEqual({ [a.userId]: true, [b.userId]: true })
+    await User.updateOne({ _id: a.userId }, { $set: { roleId: s.memberRole } }).exec()
+    const after = await page()
+    expect(after.rows).toEqual({ [a.userId]: undefined, [b.userId]: true })
+    expect({ reads: [before.reads, after.reads], record: (await recordOf(a.userId))?.withoutRole }).toEqual({ reads: [1, 1], record: true })
   })
 
   it('the record and the membership exist together or not at all: the record\'s write fails (forced), and no person and no membership is left', async () => {

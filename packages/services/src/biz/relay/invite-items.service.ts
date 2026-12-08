@@ -1,5 +1,5 @@
 import { config } from 'config'
-import { Identity, Outbox } from 'db/models'
+import { Identity, Outbox, User } from 'db/models'
 import { paginateQuery } from '../../utils/pagination.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { refusal, type RouteAnswer } from './invite-proposal.service.js'
@@ -37,11 +37,12 @@ function reasonOf(lastError: unknown): string | undefined {
  *
  * Ahead of them, what became of the join of an invitation the person accepted (the item's `join`, written by
  * `identity/member-join-take.service.ts`), unless the item is withdrawn:
- * - `joined`: a member here since `joinedAt`; `withoutRole` when the membership was made without one;
+ * - `joined`: a member here since `joinedAt`; `withoutRole` when the membership was made without one and,
+ *   when `roleless` is given (the list reads it now), only while it still has none;
  * - `join_refused`: this server refused the join, by its `reason`;
  * - `join_waiting`: the join waits here since `waitingSince`, by its `reason`, until a person ends it.
  */
-export function listedInvite(item: any, now: Date, name?: string): Record<string, unknown> {
+export function listedInvite(item: any, now: Date, name?: string, roleless?: boolean): Record<string, unknown> {
   const p = item.payload ?? {}
   const a = item.answer ?? {}
   const row = {
@@ -53,7 +54,7 @@ export function listedInvite(item: any, now: Date, name?: string): Record<string
     createdAt: item.createdAt,
   }
   const join = item.state === 'withdrawn' ? undefined : item.join
-  if (join?.outcome === 'joined') return { ...row, state: 'joined', joinedAt: join.at, ...(join.withoutRole ? { withoutRole: true } : {}) }
+  if (join?.outcome === 'joined') return { ...row, state: 'joined', joinedAt: join.at, ...(join.withoutRole && roleless !== false ? { withoutRole: true } : {}) }
   if (join?.outcome === 'refused') return { ...row, state: 'join_refused', reason: join.reason }
   if (join?.outcome === 'waiting') return { ...row, state: 'join_waiting', reason: join.reason, waitingSince: join.at }
   switch (item.state) {
@@ -75,12 +76,25 @@ export function listedInvite(item: any, now: Date, name?: string): Record<string
   }
 }
 
-/** The items as listed, each with the name of the person who asked. */
+/**
+ * Of the items whose join made the membership without a role, those whose membership still has none: read
+ * now, in one query for them all. The item's record keeps the moment of the join and is not rewritten.
+ */
+async function stillRoleless(items: any[]): Promise<Set<string>> {
+  const made = items.filter(i => i.state !== 'withdrawn' && i.join?.outcome === 'joined' && i.join.withoutRole)
+  if (!made.length) return new Set()
+  const orgIds = [...new Set(made.map(i => String(i.orgId)))]
+  const members = await User.find({ _id: { $in: made.map(i => i._id) }, orgId: { $in: orgIds }, roleId: null }, { _id: 1 }).lean().exec()
+  return new Set(members.map(m => String(m._id)))
+}
+
+/** The items as listed, each with the name of the person who asked, and a membership without a role said so while it has none. */
 async function shown(items: any[], now: Date): Promise<Array<Record<string, unknown>>> {
   const iids = [...new Set(items.map(i => i.payload?.inviterIid).filter((iid: unknown) => typeof iid === 'string' && /^[0-9a-f]{24}$/i.test(iid)))]
   const people = iids.length ? await Identity.find({ _id: { $in: iids } }, { firstName: 1, lastName: 1 }).lean().exec() : []
   const names = new Map(people.map((p: any) => [String(p._id), `${p.firstName ?? ''} ${p.lastName ?? ''}`.trim()]))
-  return items.map(i => listedInvite(i, now, names.get(String(i.payload?.inviterIid)) || undefined))
+  const roleless = await stillRoleless(items)
+  return items.map(i => listedInvite(i, now, names.get(String(i.payload?.inviterIid)) || undefined, roleless.has(String(i._id))))
 }
 
 /** The list of a linked server: its org's invite items, newest first, in pages as every list. */
