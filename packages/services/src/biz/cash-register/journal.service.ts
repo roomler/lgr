@@ -41,6 +41,8 @@ export interface JournalQuery {
   paymentMethod?: string
   /** Owner, 2026-12-07: the sales with an article on a line that the product search finds (`productIdsForList`). */
   productSearch?: string
+  /** Owner, 2026-12-08: the sales with an article of this category on a line (`productIdsForList`). */
+  productCategory?: string
   /**
    * #171: sales an invoice was issued for (`yes`), or not (`no`). Only a cash sale held as a
    * document can be invoiced, so `yes` lists no POS row; neither lists a storno.
@@ -349,7 +351,7 @@ export async function listJournal(q: JournalQuery): Promise<JournalPage> {
   const by = q.sortBy || 'date'
 
   const invoiced = q.invoiced === 'yes' || q.invoiced === 'no' ? await invoicedCashSaleIds(q.orgId) : null
-  const productIds = await productIdsForList(q.orgId, { productSearch: q.productSearch })
+  const productIds = await productIdsForList(q.orgId, { productSearch: q.productSearch, productCategory: q.productCategory })
   const docMatch = documentMatch(q, invoiced, productIds)
   const docSort: Record<string, 1 | -1> = by === 'number' ? { invoiceNumber: dir, _id: dir } : by === 'total' ? { total: dir, _id: dir } : { issueDate: dir, createdAt: dir, _id: dir }
 

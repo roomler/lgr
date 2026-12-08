@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { loginForApp } from './helpers/login'
-import { activeContact, apiLogin, apiPost } from './helpers/api'
+import { activeContact, apiDelete, apiLogin, apiPost } from './helpers/api'
 import { rowAction, rowOffers, rowOf } from './helpers/row-actions'
 import { listGeometry } from './helpers/list-geometry'
 import { lineValues } from './helpers/document-form'
@@ -142,4 +142,90 @@ test('sales list: Create offers the notes beside the invoice, and a notes list c
 
   await page.goto('/invoicing/debit-notes')
   await expect(page.getByTestId('create-button').first()).toHaveText(/^new debit note$/i)
+})
+
+/**
+ * Owner, 2026-12-08: the category of the articles on a document's lines is chosen from a dropdown beside the product
+ * search, never typed (the search no longer reads it, #1152). A category shows the documents with an article of it on
+ * a line, the address keeps it (`pcategory`) so a reload shows the same, and clearing it shows every document again.
+ * The routes are held to it in `integration/document-product-category.flow`.
+ */
+test('sales list: the product category dropdown shows the documents with an article of it on a line', async ({ page }) => {
+  const session = await apiLogin()
+  const contact = await activeContact(session, 'customer')
+  expect(contact, 'a seeded, active customer').toBeTruthy()
+  const stamp = Date.now().toString(36)
+  const docs = { a: { category: '', number: '' }, b: { category: '', number: '' } }
+  /** What the test made, to delete afterwards: each document before its article, each article before its category. */
+  const made: string[] = []
+  try {
+    for (const key of ['a', 'b'] as const) {
+      const category = `E2E Категория ${key.toUpperCase()} ${stamp}`
+      // First in the menu, whose list is virtual: an option outside its window is not in the page.
+      const cat = await apiPost(session, '/warehouse/product-category', { name: category, sortOrder: -1 })
+      expect(cat.ok, `category ${key}: ${cat.status}`).toBe(true)
+      const { productCategory } = await cat.json()
+      made.unshift(`/warehouse/product-category/${productCategory._id || productCategory.id}`)
+      const prod = await apiPost(session, '/warehouse/product', {
+        sku: `E2E-DLC-${key}-${stamp}`, name: `E2E Артикул ${key.toUpperCase()} ${stamp}`, category, type: 'goods', unit: 'pcs', sellingPrice: 10, taxRate: 20,
+      })
+      expect(prod.ok, `product ${key}: ${prod.status}`).toBe(true)
+      const { product } = await prod.json()
+      made.unshift(`/warehouse/product/${product._id || product.id}`)
+      const inv = await apiPost(session, '/invoices', {
+        type: 'invoice', direction: 'outgoing', contactId: contact._id, issueDate: new Date().toISOString().split('T')[0],
+        currency: 'EUR', exchangeRate: 1, paymentMethod: 'bank_transfer',
+        lines: [{ productId: product._id || product.id, description: product.name, quantity: 1, unit: 'pcs', unitPrice: 10, discount: 0, taxRate: 20, taxAmount: 2, lineTotal: 12 }],
+        subtotal: 10, discountTotal: 0, taxTotal: 2, total: 12,
+      })
+      expect(inv.status, `invoice ${key}: ${inv.status}`).toBeLessThan(300)
+      const { invoice } = await inv.json()
+      made.unshift(`/invoices/${invoice._id || invoice.id}`)
+      docs[key] = { category, number: invoice.invoiceNumber }
+    }
+
+    await loginForApp(page)
+    await page.goto('/invoicing/invoices')
+    const rows = page.locator('.v-data-table tbody tr')
+    await expect(rows.first()).toBeVisible({ timeout: 10000 })
+    await page.waitForLoadState('networkidle')
+    const field = page.getByTestId('product-category-filter')
+    /** The list's answer to a request for the documents of `category`; null: a request with no category. */
+    const listAnswer = (category: string | null) => page.waitForResponse((r) => {
+      const url = new URL(r.url())
+      return r.request().method() === 'GET' && /\/invoices$/.test(url.pathname) && url.searchParams.get('productCategory') === category
+    })
+    async function choose(category: string) {
+      const answer = listAnswer(category)
+      await field.locator('.v-field').click()
+      await page.getByRole('option', { name: category, exact: true }).click()
+      await answer
+    }
+
+    await choose(docs.a.category)
+    await expect(rows).toHaveCount(1)
+    await expect(rowOf(page, docs.a.number)).toBeVisible()
+    await expect(page).toHaveURL(/[?&]pcategory=/)
+
+    // The address keeps it: a reload asks for the same documents, and the dropdown shows the category.
+    const again = listAnswer(docs.a.category)
+    await page.reload()
+    await again
+    await expect(rows).toHaveCount(1)
+    await expect(rowOf(page, docs.a.number)).toBeVisible()
+    await expect(field).toContainText(docs.a.category)
+
+    await choose(docs.b.category)
+    await expect(rowOf(page, docs.b.number)).toBeVisible()
+    await expect(rows).toHaveCount(1)
+
+    // Cleared: the documents of every category again.
+    const all = listAnswer(null)
+    await field.locator('.v-field__clearable .v-icon').click()
+    await all
+    await expect(page).not.toHaveURL(/[?&]pcategory=/)
+    await expect.poll(() => rows.count()).toBeGreaterThan(1)
+  } finally {
+    for (const path of made) await apiDelete(session, path)
+  }
 })

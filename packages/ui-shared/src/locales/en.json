@@ -349,6 +349,7 @@
     "create": "Create",
     "search": "Search",
     "searchProducts": "Search by product",
+    "productCategory": "Product category",
     "filter": "Filter",
     "export": "Export",
     "import": "Import",

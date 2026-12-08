@@ -78,6 +78,8 @@ export function useContactLedger(contactId: Ref<string>, orgUrl: Ref<string>) {
   // the second.
   const { search: productSearch, debouncedSearch: productQuery } = useSearchDebounce()
   const { search: documentNumber, debouncedSearch: numberQuery } = useSearchDebounce()
+  // Owner, 2026-12-08: the lines of the articles of one category, chosen (`ProductCategoryFilterField`), never typed.
+  const productCategory = ref<string | null>(null)
   const summary = ref<ContactLedgerSummary>({ totalSales: 0, totalPurchases: 0, balance: 0 })
 
   // The documents, and the stock movements no document carries (a row each, when asked for or when nothing is).
@@ -136,6 +138,7 @@ export function useContactLedger(contactId: Ref<string>, orgUrl: Ref<string>) {
       if (dateTo.value) params.dateTo = dateTo.value
       if (docTypes.value.length) params.documentTypes = docTypes.value.join(',')
       if (productQuery.value.trim()) params.productSearch = productQuery.value.trim()
+      if (productCategory.value) params.productCategory = productCategory.value
       if (numberQuery.value.trim()) params.documentNumber = numberQuery.value.trim()
 
       const { data } = await httpClient.get(`${orgUrl.value}/invoicing/contact-ledger/${contactId.value}`, { params })
@@ -161,13 +164,14 @@ export function useContactLedger(contactId: Ref<string>, orgUrl: Ref<string>) {
     documentNumber.value = ''
     productQuery.value = ''
     numberQuery.value = ''
+    productCategory.value = null
     page.value = 0
     void fetchLedger() // it reports its own failure
   }
 
   return {
     loading, entries, total, page, pageSize, dateFrom, dateTo, docTypes, summary,
-    productSearch, productQuery, documentNumber, numberQuery,
+    productSearch, productQuery, productCategory, documentNumber, numberQuery,
     docTypeOptions, headers, docTypeColor, docTypeLabel, movementTypeLabel, typeLabel, typeColor,
     fetchLedger, onUpdateOptions, resetFilters,
   }

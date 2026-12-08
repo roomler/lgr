@@ -23,6 +23,9 @@
         <v-col cols="12" sm="6" md="3">
           <ProductFilterField v-model="productSearch" />
         </v-col>
+        <v-col cols="12" sm="6" md="2">
+          <ProductCategoryFilterField v-model="productCategory" :org-url="appStore.orgUrl()" />
+        </v-col>
         <v-col cols="12" sm="6" md="3">
           <ContactFilterField v-model="contactFilter" :org-url="appStore.orgUrl()" side="customer" />
         </v-col>
@@ -117,6 +120,7 @@ import StatusChip from 'ui-shared/components/StatusChip'
 import ListScaffold from 'ui-shared/components/ListScaffold.vue'
 import FilterBar from 'ui-shared/components/FilterBar.vue'
 import ProductFilterField from 'ui-shared/components/ProductFilterField.vue'
+import ProductCategoryFilterField from 'ui-shared/components/ProductCategoryFilterField.vue'
 import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import DocEmailBar from '../components/DocEmailBar.vue'
@@ -149,7 +153,7 @@ const ticked = ref<string[]>([])
 const mailsTicked = useDocEmailAccess().internalOrders()
 
 const { search, debouncedSearch } = useSearchDebounce()
-const { productSearch, debouncedProductSearch, productQueryParam, withProductSearch } = useProductFilter()
+const { productSearch, productCategory, productQueryParam, productCategoryQueryParam, productFilterActive, withProductSearch } = useProductFilter()
 const { contactFilter, contactQueryParam, withContactFilter } = useContactFilter()
 const deleteDialog = ref(false)
 const selectedId = ref('')
@@ -162,7 +166,7 @@ const statusOptions = computed(() => STATUSES.map((value) => ({ value, title: t(
 const allStatusesSelected = computed(() =>
   statusFilter.value.length === 0 || statusFilter.value.length === statusOptions.value.length,
 )
-const hasActiveFilters = computed(() => !!debouncedSearch.value || !!debouncedProductSearch.value || !!contactFilter.value || !allStatusesSelected.value)
+const hasActiveFilters = computed(() => !!debouncedSearch.value || productFilterActive.value || !!contactFilter.value || !allStatusesSelected.value)
 
 const filters = computed(() => {
   const f: Record<string, any> = {}
@@ -175,6 +179,7 @@ const filters = computed(() => {
 useListQueryState([
   { key: 'q', ref: search, mirror: debouncedSearch },
   productQueryParam,
+  productCategoryQueryParam,
   contactQueryParam,
   allOptionsParam('status', statusFilter, STATUSES),
 ])
