@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as view from '../../../web/src/modules/portal/views/settings/invite-admin-view'
 import { CODES, inviteErrorKey, inviteErrorText } from '../../../web/src/modules/portal/views/settings/invite-errors'
+import { JOIN_REFUSALS } from 'services/biz/identity/member-join.service'
+import { RECORDED_WAITS } from 'services/biz/identity/member-join-verdict'
 
 /**
  * The administrator's pages of a LINKED server for its invitations (FR-20 B29): Users and Invitations. People of
@@ -205,8 +207,39 @@ describe('the list of a linked server (property 5)', () => {
     for (const [row, shown] of cases) expect({ row, shown: view.rowView({ ...base, ...row }, date) }).toEqual({ row, shown: { role: 'r1', by: 'An Admin', ...shown } })
   })
 
+  it('labels the states of a join, with what belongs to them (S1d)', () => {
+    const S = (s: string) => `settings.inviteResult.states.${s}`
+    const R = (k: string) => `settings.inviteResult.${k}`
+    const at = '2026-12-08T12:00:00.000Z'
+    const on = { key: R('joinedOn'), params: { date: '[2026-12-08]' } }
+    const cases: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+      [{ state: 'joined', joinedAt: at }, { stateKey: S('joined'), color: 'success', details: [on], link: null }],
+      [{ state: 'joined', joinedAt: at, withoutRole: true }, { stateKey: S('joined'), color: 'success', details: [on, { key: R('joinedWithoutRole') }], link: null }],
+      ...view.JOIN_REFUSALS.map((reason): [Record<string, unknown>, Record<string, unknown>] =>
+        [{ state: 'join_refused', reason }, { stateKey: S('join_refused'), color: 'error', details: [{ key: R(`joinRefusals.${reason}`) }], link: null }]),
+      [{ state: 'join_refused', reason: 'later' }, { stateKey: S('join_refused'), color: 'error', details: [], link: null }],
+      ...view.JOIN_WAITS.map((reason): [Record<string, unknown>, Record<string, unknown>] =>
+        [{ state: 'join_waiting', reason, waitingSince: at }, { stateKey: S('join_waiting'), color: 'warning', details: [{ key: R(`joinWaits.${reason}`) }, { key: R('waitingSince'), params: { date: '[2026-12-08]' } }], link: null }]),
+    ]
+    expect(cases.length).toBe(9)
+    for (const [row, shown] of cases) expect({ row, shown: view.rowView({ ...base, ...row }, date) }).toEqual({ row, shown: { role: 'r1', by: 'An Admin', ...shown } })
+  })
+
+  it('knows the reasons the server records: the four refusals, and the two waits a person can end', () => {
+    expect([...view.JOIN_REFUSALS]).toEqual([...JOIN_REFUSALS])
+    expect([...view.JOIN_WAITS]).toEqual([...RECORDED_WAITS])
+  })
+
+  it('has the words of a join\'s states and lines in the four languages', () => {
+    expect(missingTexts([
+      ...['joinedOn', 'joinedWithoutRole', 'waitingSince'].map(k => `settings.inviteResult.${k}`),
+      ...view.JOIN_REFUSALS.map(r => `settings.inviteResult.joinRefusals.${r}`),
+      ...view.JOIN_WAITS.map(r => `settings.inviteResult.joinWaits.${r}`),
+    ])).toEqual([])
+  })
+
   it('shows a state it does not know as a general label, never a blank or an error', () => {
-    for (const state of ['accepted', 'joined', '', undefined]) {
+    for (const state of ['accepted', 'gone', '', undefined]) {
       expect({ state, shown: view.rowView({ ...base, state }, date) })
         .toEqual({ state, shown: { role: 'r1', by: 'An Admin', stateKey: 'settings.inviteResult.states.other', color: 'grey', details: [], link: null } })
     }
@@ -232,6 +265,10 @@ describe('withdrawing on a linked server (property 6)', () => {
   it('is offered on waiting, not sent, active and expired rows; not on refused or withdrawn ones', () => {
     const states = ['waiting', 'not_sent', 'active', 'expired', 'refused', 'withdrawn', 'accepted', '', undefined]
     expect(states.filter(state => view.canWithdraw({ state }))).toEqual(['waiting', 'not_sent', 'active', 'expired'])
+  })
+
+  it('is offered on a join that waits; not on one joined or refused here', () => {
+    expect(['joined', 'join_refused', 'join_waiting'].filter(state => view.canWithdraw({ state }))).toEqual(['join_waiting'])
   })
 
   it('asks first, naming the address', () => {

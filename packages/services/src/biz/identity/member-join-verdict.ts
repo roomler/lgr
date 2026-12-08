@@ -42,6 +42,12 @@ export interface JoinFacts {
 /** Why a join waits: never sent. */
 export type JoinWait = 'not_linked' | 'not_home' | 'address_governed' | 'address_untold' | 'address_member'
 
+/**
+ * The waits a person can end, which the invite item records: another person here has the address, or another
+ * membership of the org has it. The join goes on once that address is changed, or the invitation is withdrawn.
+ */
+export const RECORDED_WAITS: readonly JoinWait[] = ['address_untold', 'address_member']
+
 export type JoinVerdict =
   | { verdict: 'take' }
   | { verdict: 'present' }

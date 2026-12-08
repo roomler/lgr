@@ -1937,12 +1937,28 @@
     "inviteInstead": "Stattdessen einladen",
     "inviteSent": "Einladung gesendet.",
     "inviteResult": {
+      "joinedOn": "Beigetreten am {date}.",
+      "joinedWithoutRole": "Ohne Rolle: Die Person kann sich bei dieser Organisation erst anmelden, wenn ein Administrator ihr auf der Seite „Benutzer & Rollen“ eine Rolle gibt.",
+      "waitingSince": "Wartet seit {date}.",
+      "joinRefusals": {
+        "address_held": "Eine Person dieses Servers hat diese Adresse, und lgrai.app kennt sie nicht.",
+        "member_id_taken": "Eine andere Mitgliedschaft auf diesem Server hat bereits die ID dieser Einladung.",
+        "already_member": "Die Person ist bereits Mitglied dieser Organisation.",
+        "withdrawn": "Die Einladung wurde auf diesem Server zurückgezogen."
+      },
+      "joinWaits": {
+        "address_untold": "Die Person hat auf lgrai.app angenommen, aber eine andere Person auf diesem Server hat diese Adresse bereits. Der Beitritt geht von selbst weiter, sobald diese Adresse geändert ist, oder Sie ziehen die Einladung zurück.",
+        "address_member": "Die Person hat auf lgrai.app angenommen, aber ein anderes Mitglied dieser Organisation hat diese Adresse bereits. Der Beitritt geht von selbst weiter, sobald diese Adresse geändert ist, oder Sie ziehen die Einladung zurück."
+      },
       "withdraw": "Zurückziehen",
       "withdrawConfirm": "Die Einladung an {email} zurückziehen?",
       "withdrawFailed": "Die Einladung konnte nicht zurückgezogen werden, und es wurde nichts geändert.",
       "invitedBy": "Eingeladen von",
       "created": "Erstellt",
       "states": {
+        "joined": "Beigetreten",
+        "join_refused": "Beitritt abgelehnt",
+        "join_waiting": "Beitritt wartet",
         "waiting": "Wartet",
         "active": "Aktiv",
         "expired": "Abgelaufen",

@@ -1366,12 +1366,28 @@
     "inviteInstead": "Send an invitation instead",
     "inviteSent": "Invitation sent.",
     "inviteResult": {
+      "joinedOn": "Joined {date}.",
+      "joinedWithoutRole": "Without a role: they cannot sign in to this organization until an administrator gives them one on the Users & Roles page.",
+      "waitingSince": "Waiting since {date}.",
+      "joinRefusals": {
+        "address_held": "A person of this server holds that address, and lgrai.app does not know them.",
+        "member_id_taken": "Another membership on this server already has the id of this invitation.",
+        "already_member": "The person is already a member of this organization.",
+        "withdrawn": "The invitation was withdrawn on this server."
+      },
+      "joinWaits": {
+        "address_untold": "The person accepted on lgrai.app, but another person already has that address on this server. The join goes on by itself once that address is changed, or you can withdraw the invitation.",
+        "address_member": "The person accepted on lgrai.app, but another member of this organization already has that address. The join goes on by itself once that address is changed, or you can withdraw the invitation."
+      },
       "withdraw": "Withdraw",
       "withdrawConfirm": "Withdraw the invitation to {email}?",
       "withdrawFailed": "The invitation could not be withdrawn, and nothing was changed.",
       "invitedBy": "Invited by",
       "created": "Created",
       "states": {
+        "joined": "Joined",
+        "join_refused": "Join refused",
+        "join_waiting": "Join waiting",
         "waiting": "Waiting",
         "active": "Active",
         "expired": "Expired",

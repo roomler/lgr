@@ -1,5 +1,5 @@
 import { config } from 'config'
-import { Identity, Outbox, Role, User } from 'db/models'
+import { Identity, Outbox, Role, User, type OutboxJoin } from 'db/models'
 import { homeOf, thisNode } from 'db/home/home'
 import type { ClientSession } from 'mongoose'
 import { logger } from '../../logger/logger.js'
@@ -14,7 +14,7 @@ import { freeUsername, preferredUsername } from './account.service.js'
 import { normalizeEmail } from './email.js'
 import { afterPersonChange, personChanges, type IdentityChange } from './identity-feed.service.js'
 import { JOINS_PER_CALL, ackProblem, type JoinAck, type JoinRefusal, type MemberJoinItem } from './member-join.service.js'
-import { joinVerdict, type JoinFacts, type JoinWait } from './member-join-verdict.js'
+import { RECORDED_WAITS, joinVerdict, type JoinFacts, type JoinWait } from './member-join-verdict.js'
 
 /**
  * FR-20.42 (B29, the server's half): a linked server takes the joins the cloud lists (message 3). The
@@ -31,6 +31,9 @@ import { joinVerdict, type JoinFacts, type JoinWait } from './member-join-verdic
  *   until an administrator gives one.
  * - A join already taken (its acknowledgement was lost) is present: it gets its starting role if it has
  *   none, by the same rule, and nothing else changes.
+ * - The invite item of the join, when this server holds it, records what became of it (`OutboxJoin`):
+ *   joined (in the take's own transaction), refused, or waiting for a person to end the wait. The list
+ *   of invitations shows that record (`relay/invite-items.service.ts`).
  */
 
 const HEX = /^[0-9a-f]{24}$/
@@ -64,12 +67,32 @@ function personOf(p: any): IdentityChange {
   }
 }
 
+/** This server's invite item of a join: the one of its `proposalId`, in its org. */
+function itemOf(j: MemberJoinItem) {
+  return { _id: j.userId, kind: 'invite', orgId: j.orgId }
+}
+
+type JoinRecord = Omit<OutboxJoin, 'joinId' | 'iid'>
+
+function recordOf(j: MemberJoinItem, r: JoinRecord): OutboxJoin {
+  return { ...r, joinId: j.joinId, iid: j.person.iid }
+}
+
+/**
+ * The item's record of what became of its join, written when the outcome is new or changes (a refusal's or a
+ * wait's reason with it), never once more in every round. None when this server holds no item of the join.
+ */
+async function record(j: MemberJoinItem, item: any, r: JoinRecord): Promise<void> {
+  if (!item || (item.join?.outcome === r.outcome && item.join?.reason === r.reason)) return
+  await Outbox.updateOne(itemOf(j), { $set: { join: recordOf(j, r) } }).exec()
+}
+
 /** What this server holds of a join: the facts of its verdict, and its item and id row for the action. */
 async function readJoin(j: MemberJoinItem, person: IdentityChange) {
   const home = await homeOf(j.orgId, { fresh: true })
   const here = thisNode()
-  const item: any = await Outbox.findOne({ _id: j.userId, kind: 'invite', orgId: j.orgId }, { state: 1, payload: 1 }).lean().exec()
-  const row: any = await User.findById(j.userId, { orgId: 1, identityId: 1, operatorCode: 1, roleId: 1 }).lean().exec()
+  const item: any = await Outbox.findOne(itemOf(j), { state: 1, payload: 1, join: 1 }).lean().exec()
+  const row: any = await User.findById(j.userId, { orgId: 1, identityId: 1, operatorCode: 1, roleId: 1, createdAt: 1 }).lean().exec()
   const other = await User.exists({ orgId: j.orgId, identityId: person.iid, _id: { $ne: j.userId } }).exec()
   const holder: any = await Identity.findOne({ email: person.email, _id: { $ne: person.iid } }, { _id: 1 }).lean().exec()
   // A membership of the org with the address, not this person's: the membership could not be written beside it.
@@ -135,6 +158,13 @@ async function take(j: MemberJoinItem, person: IdentityChange, item: any, now: D
       isActive: true,
       ...(role ? { roleId: role._id, roleHistory: [roleHistoryEntry(role, now, actor)] } : {}),
     }], { session })
+    // The item's record is written with the membership, or neither is. An item withdrawn since it was read
+    // ends the take: the next round refuses the join as withdrawn.
+    if (item) {
+      const joined: JoinRecord = { outcome: 'joined', at: now, ...(role ? {} : { withoutRole: true as const }) }
+      const written = await Outbox.updateOne({ ...itemOf(j), state: { $ne: 'withdrawn' } }, { $set: { join: recordOf(j, joined) } }, { session }).exec()
+      if (!written.matchedCount) throw new Error('the invitation was withdrawn meanwhile')
+    }
   })
   if (changed && Object.keys(changed).length) await afterPersonChange(person, changed)
   createAuditEntry({
@@ -145,13 +175,15 @@ async function take(j: MemberJoinItem, person: IdentityChange, item: any, now: D
   return { joinId: j.joinId, verdict: 'take', operatorCode, ...(role ? {} : { withoutRole: true as const }) }
 }
 
-async function present(j: MemberJoinItem, item: any, row: any): Promise<JoinApplied> {
+async function present(j: MemberJoinItem, item: any, row: any, now: Date): Promise<JoinApplied> {
   let withoutRole = false
   if (!row.roleId) {
     const role = await startingRole(j, item)
     if (role) await giveStartingRole(j.orgId, j.userId, { role, chosen: true }, await inviterHere(j))
     else withoutRole = true
   }
+  // A record the take did not write (the item arrived later, or an older version took the join): written once.
+  await record(j, item, { outcome: 'joined', at: row.createdAt ?? now, ...(withoutRole ? { withoutRole: true as const } : {}) })
   return { joinId: j.joinId, verdict: 'present', ...(row.operatorCode ? { operatorCode: String(row.operatorCode) } : {}), ...(withoutRole ? { withoutRole: true as const } : {}) }
 }
 
@@ -167,9 +199,16 @@ async function applyOne(raw: { joinId?: unknown } | null | undefined, now: Date)
     const person = personOf(j.person)
     const { facts, item, row } = await readJoin(j, person)
     const v = joinVerdict(j, facts)
-    if (v.verdict === 'wait') return { joinId, verdict: 'wait', why: v.why }
-    if (v.verdict === 'refuse') return { joinId, verdict: 'refuse', reason: v.reason }
-    if (v.verdict === 'present') return await present(j, item, row)
+    if (v.verdict === 'wait') {
+      // Only a wait a person can end is recorded; the record of an earlier outcome stays as it is otherwise.
+      if (RECORDED_WAITS.includes(v.why)) await record(j, item, { outcome: 'waiting', at: now, reason: v.why })
+      return { joinId, verdict: 'wait', why: v.why }
+    }
+    if (v.verdict === 'refuse') {
+      await record(j, item, { outcome: 'refused', at: now, reason: v.reason })
+      return { joinId, verdict: 'refuse', reason: v.reason }
+    }
+    if (v.verdict === 'present') return await present(j, item, row, now)
     return await take(j, person, item, now)
   } catch (e: any) {
     const detail = String(e?.message ?? e).slice(0, 300)

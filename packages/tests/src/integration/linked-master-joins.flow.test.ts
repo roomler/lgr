@@ -15,6 +15,7 @@ import { forgetAllHomes, homeNewOrg } from 'db/home/home'
 import { sessionFor } from 'services/biz/auth.service'
 import { acknowledgementOf, applyMemberJoins, forgetJoinRound, memberJoinsTick } from 'services/biz/identity/member-join-take.service'
 import { ackProblem, type JoinAck, type MemberJoinItem } from 'services/biz/identity/member-join.service'
+import { listedInvite, withdrawInvitation } from 'services/biz/relay/invite-items.service'
 import { logger } from 'services/logger'
 
 /**
@@ -93,9 +94,9 @@ async function anItem(s: Org, id: string, over: Record<string, unknown> = {}) {
   })
 }
 
-/** Everything a join may write, as it stands. */
-async function everything() {
-  const plain = (rows: any[]) => JSON.stringify(rows.map(r => ({ ...r, updatedAt: undefined })))
+/** Everything a join may write, as it stands; `records: false` leaves out the items' records of their joins. */
+async function everything(opts: { records?: false } = {}) {
+  const plain = (rows: any[]) => JSON.stringify(rows.map(r => ({ ...r, updatedAt: undefined, ...(opts.records === false ? { join: undefined } : {}) })))
   return {
     people: plain(await Identity.find().sort({ _id: 1 }).lean().exec()),
     members: plain(await User.find().sort({ _id: 1 }).lean().exec()),
@@ -265,13 +266,175 @@ describe('no write of any kind for a refusal or a wait', () => {
       const s = await anOrg()
       const j = aJoin(s)
       await arrange(s, j)
-      const before = await everything()
-      const [out] = await applyMemberJoins([j])
+      const before = await everything({ records: false })
+      const at = new Date()
+      const [out] = await applyMemberJoins([j], at)
       expect(out).toEqual({ joinId: j.joinId, ...verdict } as any)
       await Bun.sleep(50)
-      expect(await everything()).toEqual(before)
+      expect(await everything({ records: false })).toEqual(before)
+      // Only the item's record of its join: here, the withdrawn item's (the other cases hold no item).
+      expect(await recordOf(j.userId)).toEqual(name === 'a withdrawn item: refused' ? { outcome: 'refused', joinId: j.joinId, iid: j.person.iid, at, reason: 'withdrawn' } : undefined)
     })
   }
+})
+
+/** The record an item keeps of what became of its join. */
+const recordOf = async (id: string) => ((await Outbox.findById(id).lean().exec()) as any)?.join
+/** An item as the list shows it. */
+const shown = async (id: string) => listedInvite(await Outbox.findById(id).lean().exec(), new Date()) as any
+/** How many times the items were written while `run` ran. */
+async function itemWrites(run: () => Promise<unknown>): Promise<number> {
+  const spy = spyOn(Outbox, 'updateOne')
+  try {
+    await run()
+    return spy.mock.calls.length
+  } finally {
+    spy.mockRestore()
+  }
+}
+const T1 = new Date('2026-12-08T10:00:00.000Z')
+const T2 = new Date('2026-12-08T10:00:30.000Z')
+const T3 = new Date('2026-12-08T10:01:00.000Z')
+/** An item whose own record of the role is a role this org does not have. */
+const roleGone = (s: Org, id: string) => ({ payload: { proposalId: id, orgId: s.orgId, inviterIid: String(s.person._id), targetEmail: 'x@home.test', assignRoleId: hex() } })
+
+describe('the item knows what became of its join', () => {
+  it('a take records joined, when, in its own transaction; the list shows joined', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    const [out] = await applyMemberJoins([j], T1)
+    expect(out.verdict).toBe('take')
+    expect(await recordOf(j.userId)).toEqual({ outcome: 'joined', joinId: j.joinId, iid: j.person.iid, at: T1 })
+    const row = await shown(j.userId)
+    expect({ state: row.state, joinedAt: row.joinedAt, withoutRole: row.withoutRole }).toEqual({ state: 'joined', joinedAt: T1, withoutRole: undefined })
+  })
+
+  it('a membership made without a role: the record and the list say so', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId, roleGone(s, j.userId))
+    await applyMemberJoins([j], T1)
+    expect(await recordOf(j.userId)).toEqual({ outcome: 'joined', joinId: j.joinId, iid: j.person.iid, at: T1, withoutRole: true })
+    expect(await shown(j.userId)).toMatchObject({ state: 'joined', joinedAt: T1, withoutRole: true })
+  })
+
+  it('the record and the membership exist together or not at all: the record\'s write fails (forced), and no person and no membership is left', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    const spy = spyOn(Outbox, 'updateOne').mockImplementation((() => { throw new Error('the record write fails') }) as any)
+    let out: any
+    try {
+      ;[out] = await applyMemberJoins([j], T1)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(out).toEqual({ joinId: j.joinId, verdict: 'wait', why: 'failed', detail: 'the record write fails' })
+    expect({ person: await Identity.exists({ _id: j.person.iid }).exec(), member: await User.exists({ _id: j.userId }).exec(), record: await recordOf(j.userId) })
+      .toEqual({ person: null, member: null, record: undefined })
+  })
+
+  it('present: a missing record is written once, with the membership\'s time; it is not written again', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await applyMemberJoins([j], T1)
+    // The item arrives after the take (a server that took the join before it recorded joins).
+    await anItem(s, j.userId)
+    const member: any = await User.findById(j.userId).lean().exec()
+    const [out] = await applyMemberJoins([j], T2)
+    expect(out.verdict).toBe('present')
+    expect(await recordOf(j.userId)).toEqual({ outcome: 'joined', joinId: j.joinId, iid: j.person.iid, at: member.createdAt })
+    expect(await itemWrites(() => applyMemberJoins([j], T3))).toBe(0)
+  })
+
+  it('refused: the reason and when; written once, never again in every round', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    await createTestUser(s.org._id, { _id: j.userId, role: 'member' } as any)
+    await applyMemberJoins([j], T1)
+    expect(await recordOf(j.userId)).toEqual({ outcome: 'refused', joinId: j.joinId, iid: j.person.iid, at: T1, reason: 'member_id_taken' })
+    expect(await shown(j.userId)).toMatchObject({ state: 'join_refused', reason: 'member_id_taken' })
+    expect(await itemWrites(() => applyMemberJoins([j], T2))).toBe(0)
+    expect((await recordOf(j.userId)).at).toEqual(T1)
+  })
+
+  it('a withdrawn item stays withdrawn in the list, whatever its record says', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId, { state: 'withdrawn', withdrawnAt: T1, withdrawnBy: String(s.admin._id) })
+    await applyMemberJoins([j], T2)
+    expect((await recordOf(j.userId))?.reason).toBe('withdrawn')
+    expect(await shown(j.userId)).toMatchObject({ state: 'withdrawn', withdrawnAt: T1 })
+  })
+
+  it('waiting: the reason and since when, for the two waits a person can end; the record changes with the reason and goes when the join is taken', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    const holder: any = await Identity.create({ email: j.person.email, firstName: 'Shop', lastName: 'Made', isActive: true })
+    await applyMemberJoins([j], T1)
+    expect(await recordOf(j.userId)).toEqual({ outcome: 'waiting', joinId: j.joinId, iid: j.person.iid, at: T1, reason: 'address_untold' })
+    expect(await shown(j.userId)).toMatchObject({ state: 'join_waiting', reason: 'address_untold', waitingSince: T1 })
+    expect(await itemWrites(() => applyMemberJoins([j], T2))).toBe(0)
+    // The address moves from that person to a membership of the org: the reason changes, and since when.
+    await Identity.updateOne({ _id: holder._id }, { $set: { email: `moved-${randomBytes(3).toString('hex')}@home.test` } }).exec()
+    const legacy = await createTestUser(s.org._id, { role: 'member', email: j.person.email } as any)
+    await applyMemberJoins([j], T2)
+    expect(await recordOf(j.userId)).toEqual({ outcome: 'waiting', joinId: j.joinId, iid: j.person.iid, at: T2, reason: 'address_member' })
+    // That address is changed: the join is taken, and the record says joined.
+    await User.updateOne({ _id: legacy._id }, { $set: { email: `gone-${randomBytes(3).toString('hex')}@home.test` } }).exec()
+    const [out] = await applyMemberJoins([j], T3)
+    expect(out.verdict).toBe('take')
+    expect(await recordOf(j.userId)).toEqual({ outcome: 'joined', joinId: j.joinId, iid: j.person.iid, at: T3 })
+  })
+
+  it('a wait nobody here can end is not recorded: the org does not live here', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    const { OrgHome } = await import('db/models')
+    await OrgHome.updateOne({ orgId: s.org._id }, { $set: { state: 'moving' } }).exec()
+    forgetAllHomes()
+    const [out] = await applyMemberJoins([j], T1)
+    expect(out).toEqual({ joinId: j.joinId, verdict: 'wait', why: 'not_home' })
+    expect(await recordOf(j.userId)).toBeUndefined()
+  })
+})
+
+describe('withdrawing an item whose join this server decided', () => {
+  const by = (s: Org) => ({ id: String(s.admin._id), iid: String(s.person._id) })
+  const noCloud = (calls: string[]) => (async (url: unknown) => { calls.push(String(url)); throw new Error('the cloud is not called') }) as unknown as typeof fetch
+
+  it('joined: 409 already_accepted, and nothing changes', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    await applyMemberJoins([j], T1)
+    const before = await Outbox.findById(j.userId).lean().exec()
+    const calls: string[] = []
+    const answer = await withdrawInvitation(s.orgId, j.userId, by(s), { now: T2, fetchImpl: noCloud(calls) })
+    expect({ status: answer?.status, code: answer?.body.code, calls }).toEqual({ status: 409, code: 'already_accepted', calls: [] })
+    expect(await Outbox.findById(j.userId).lean().exec()).toEqual(before)
+  })
+
+  it('waiting: withdrawn here without asking lgrai.app; the next round refuses the join as withdrawn, and the record says so', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    await anItem(s, j.userId)
+    await Identity.create({ email: j.person.email, firstName: 'Shop', lastName: 'Made', isActive: true })
+    await applyMemberJoins([j], T1)
+    const calls: string[] = []
+    const answer = await withdrawInvitation(s.orgId, j.userId, by(s), { now: T2, fetchImpl: noCloud(calls) })
+    expect({ status: answer?.status, state: (answer?.body.invite as any)?.state, calls }).toEqual({ status: 200, state: 'withdrawn', calls: [] })
+    const item: any = await Outbox.findById(j.userId).lean().exec()
+    expect({ state: item.state, withdrawnAt: item.withdrawnAt, revoke: item.revoke }).toEqual({ state: 'withdrawn', withdrawnAt: T2, revoke: undefined })
+    const [out] = await applyMemberJoins([j], T3)
+    expect(out).toEqual({ joinId: j.joinId, verdict: 'refuse', reason: 'withdrawn' })
+    expect(await recordOf(j.userId)).toEqual({ outcome: 'refused', joinId: j.joinId, iid: j.person.iid, at: T3, reason: 'withdrawn' })
+    expect(await shown(j.userId)).toMatchObject({ state: 'withdrawn', withdrawnAt: T2 })
+  })
 })
 
 describe('an address another membership of the organisation holds is a wait the decision knows', () => {

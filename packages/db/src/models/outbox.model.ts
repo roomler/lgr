@@ -31,6 +31,23 @@ export interface OutboxRevoke {
   doneAt?: Date
 }
 
+/**
+ * B29, an `invite` item of a join this server decided (`identity/member-join-take.service.ts`): what became of
+ * it. `joined` (when; `withoutRole` when the membership was made without one), `refused` (the reason, one of
+ * `JOIN_REFUSALS`, and when) or `waiting` (the reason and since when, for a wait a person can end). Written when
+ * the outcome is new or changes; a take writes it in its own transaction.
+ */
+export interface OutboxJoin {
+  outcome: 'joined' | 'refused' | 'waiting'
+  /** The cloud's id of the join. */
+  joinId: string
+  /** The person who accepted. */
+  iid: string
+  at: Date
+  reason?: string
+  withoutRole?: true
+}
+
 export interface IOutbox extends Omit<Document, '_id'> {
   _id: string
   orgId: Types.ObjectId
@@ -61,6 +78,8 @@ export interface IOutbox extends Omit<Document, '_id'> {
    * `answer` (revoked, it had none, or it was accepted already), or `given_up` after 45 days unanswered.
    */
   revoke?: OutboxRevoke
+  /** B29, an `invite` item: what became of the join of its invitation, when this server decided one. */
+  join?: OutboxJoin
   createdAt: Date
   updatedAt: Date
 }
@@ -81,6 +100,7 @@ const outboxSchema = new Schema<IOutbox>(
     withdrawnAt: Date,
     withdrawnBy: String,
     revoke: Schema.Types.Mixed,
+    join: Schema.Types.Mixed,
   },
   { timestamps: true, collection: 'outbox', minimize: false },
 )

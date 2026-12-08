@@ -139,7 +139,15 @@ export function resultView(o: InviteOutcome): ResultView {
 }
 
 /** The states a linked server's list names (`ListedState` in `services/biz/relay/invite-items.service.ts`). */
-export const LISTED_STATES = ['waiting', 'active', 'expired', 'refused', 'not_sent', 'withdrawn'] as const
+export const LISTED_STATES = ['waiting', 'active', 'expired', 'refused', 'not_sent', 'withdrawn', 'joined', 'join_refused', 'join_waiting'] as const
+
+/** Why the server refused a join (`JOIN_REFUSALS` in `services/biz/identity/member-join.service.ts`). */
+export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn'] as const
+
+/** Why a join waits for a person to end it (`RECORDED_WAITS` in `services/biz/identity/member-join-verdict.ts`). */
+export const JOIN_WAITS = ['address_untold', 'address_member'] as const
+
+const known = (list: readonly string[], v: unknown): v is string => typeof v === 'string' && list.includes(v)
 
 /** One row of `GET /org/:orgId/invite` on a linked server. */
 export interface ListedInvite {
@@ -157,6 +165,9 @@ export interface ListedInvite {
   code?: string
   withdrawnAt?: string
   revoke?: string
+  joinedAt?: string
+  withoutRole?: boolean
+  waitingSince?: string
 }
 
 /**
@@ -188,7 +199,10 @@ export interface RowView {
   link: string | null
 }
 
-const STATE_COLORS: Record<string, string> = { waiting: 'info', active: 'success', expired: 'grey', refused: 'error', not_sent: 'warning', withdrawn: 'grey' }
+const STATE_COLORS: Record<string, string> = {
+  waiting: 'info', active: 'success', expired: 'grey', refused: 'error', not_sent: 'warning', withdrawn: 'grey',
+  joined: 'success', join_refused: 'error', join_waiting: 'warning',
+}
 
 /** The lines that belong to a state. `when` formats a moment the page's way. */
 function detailsOf(row: ListedInvite, state: string, when: (iso: string) => string): RowDetail[] {
@@ -213,6 +227,19 @@ function detailsOf(row: ListedInvite, state: string, when: (iso: string) => stri
         // The cloud may hold it, and this server still has to tell it so (the revoke is owed).
         ...(row.revoke === 'owed' ? [{ key: 'settings.inviteResult.revokeOwed' }] : []),
       ]
+    case 'joined':
+      return [
+        ...(row.joinedAt ? [{ key: 'settings.inviteResult.joinedOn', params: { date: when(row.joinedAt) } }] : []),
+        // Without a role the person cannot sign in to the org until an administrator gives one on the Users page.
+        ...(row.withoutRole === true ? [{ key: 'settings.inviteResult.joinedWithoutRole' }] : []),
+      ]
+    case 'join_refused':
+      return known(JOIN_REFUSALS, row.reason) ? [{ key: `settings.inviteResult.joinRefusals.${row.reason}` }] : []
+    case 'join_waiting':
+      return [
+        ...(known(JOIN_WAITS, row.reason) ? [{ key: `settings.inviteResult.joinWaits.${row.reason}` }] : []),
+        ...(row.waitingSince ? [{ key: 'settings.inviteResult.waitingSince', params: { date: when(row.waitingSince) } }] : []),
+      ]
     default:
       return []
   }
@@ -235,8 +262,11 @@ export function rowView(row: ListedInvite, date: (iso: string) => string): RowVi
   }
 }
 
-/** The states an invitation can be withdrawn from. Not a refused one (it reached nobody), nor a withdrawn one. */
-export const WITHDRAWABLE = ['waiting', 'not_sent', 'active', 'expired'] as const
+/**
+ * The states an invitation can be withdrawn from. Not a refused one (it reached nobody), nor a withdrawn one; nor one
+ * whose person joined, or whose join was refused. One whose join waits can: the server then refuses the join.
+ */
+export const WITHDRAWABLE = ['waiting', 'not_sent', 'active', 'expired', 'join_waiting'] as const
 
 export function canWithdraw(row: Pick<ListedInvite, 'state'>): boolean {
   return typeof row.state === 'string' && (WITHDRAWABLE as readonly string[]).includes(row.state)

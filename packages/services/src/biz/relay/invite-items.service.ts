@@ -14,7 +14,7 @@ import { GIVE_UP_DAYS, LEASE_MS, SEND_NOW_TIMEOUT_MS, readNodeToken } from './ou
  */
 
 /** What this server knows of an invitation it proposed. The words are `settings.inviteResult`'s. */
-export type ListedState = 'waiting' | 'active' | 'expired' | 'refused' | 'not_sent' | 'withdrawn'
+export type ListedState = 'waiting' | 'active' | 'expired' | 'refused' | 'not_sent' | 'withdrawn' | 'joined' | 'join_refused' | 'join_waiting'
 
 /** Why an item waits (`<reason>: <detail>` in its `lastError`), as the worker writes it. */
 const WAIT_REASONS = new Set([CLOUD_UNREACHABLE, CLOUD_TOO_OLD, 'rate_limited', 'not_home', 'clone_alarm'])
@@ -34,6 +34,12 @@ function reasonOf(lastError: unknown): string | undefined {
  * - `refused`: the cloud's refusal, by its code;
  * - `not_sent`: no answer in {@link GIVE_UP_DAYS} days, never sent again, with its last reason;
  * - `withdrawn`: by an administrator of this server.
+ *
+ * Ahead of them, what became of the join of an invitation the person accepted (the item's `join`, written by
+ * `identity/member-join-take.service.ts`), unless the item is withdrawn:
+ * - `joined`: a member here since `joinedAt`; `withoutRole` when the membership was made without one;
+ * - `join_refused`: this server refused the join, by its `reason`;
+ * - `join_waiting`: the join waits here since `waitingSince`, by its `reason`, until a person ends it.
  */
 export function listedInvite(item: any, now: Date, name?: string): Record<string, unknown> {
   const p = item.payload ?? {}
@@ -46,6 +52,10 @@ export function listedInvite(item: any, now: Date, name?: string): Record<string
     invitedBy: { iid: p.inviterIid, ...(name ? { name } : {}) },
     createdAt: item.createdAt,
   }
+  const join = item.state === 'withdrawn' ? undefined : item.join
+  if (join?.outcome === 'joined') return { ...row, state: 'joined', joinedAt: join.at, ...(join.withoutRole ? { withoutRole: true } : {}) }
+  if (join?.outcome === 'refused') return { ...row, state: 'join_refused', reason: join.reason }
+  if (join?.outcome === 'waiting') return { ...row, state: 'join_waiting', reason: join.reason, waitingSince: join.at }
   switch (item.state) {
     case 'withdrawn':
       // `revoke`: whether the cloud, which may hold it, is still to be told (`owed`), was told (`done`), or never answered (`given_up`).
@@ -102,8 +112,9 @@ const UNANSWERED = { $or: [{ state: { $in: ['queued', 'sending'] } }, { state: '
  * never sent again. One that was ever sent (`attempts`) may have been recorded without the answer
  * arriving: the worker's rounds ask the cloud to revoke it (`revokeOne`), in the name of the session's
  * person. One the cloud recorded needs the link ({@link revokeRecorded}); one it refused holds nothing to
- * withdraw (409 `invite_refused`); a withdrawn one is answered as it stands. `null`: this org has no
- * invite item of that id.
+ * withdraw (409 `invite_refused`); a withdrawn one is answered as it stands. One whose person joined here
+ * is refused 409 `already_accepted`; one whose join waits here is withdrawn here alone, and the next round
+ * refuses the join as `withdrawn`. `null`: this org has no invite item of that id.
  */
 export async function withdrawInvitation(orgId: string, id: string, by: Withdrawer, opts: CallOptions = {}): Promise<RouteAnswer | null> {
   const now = opts.now ?? new Date()
@@ -112,15 +123,25 @@ export async function withdrawInvitation(orgId: string, id: string, by: Withdraw
     const item: any = await Outbox.findOne({ _id: id, orgId, kind: 'invite' }).lean().exec()
     if (!item) return null
     if (item.state === 'withdrawn') return { status: 200, body: { invite: (await shown([item], now))[0] } }
-    // Recorded, whether or not its expiry has passed by this server's clock: only the cloud can end it.
-    if (item.state === 'sent') return revokeRecorded(item, by, now, opts)
-    if (item.answer) return refusal(409, 'invite_refused')
-    if (item.attempts > 0 && !by.iid) return refusal(403, 'inviter_unknown')
+    // The person joined here: nothing is left to withdraw.
+    if (item.join?.outcome === 'joined') return refusal(409, 'already_accepted')
+    // The person accepted and the join waits here: lgrai.app holds the acceptance, so it is withdrawn here alone,
+    // and the next round refuses the join as withdrawn, which tells lgrai.app.
+    const joinWaits = item.join?.outcome === 'waiting'
+    if (!joinWaits) {
+      // Recorded, whether or not its expiry has passed by this server's clock: only the cloud can end it.
+      if (item.state === 'sent') return revokeRecorded(item, by, now, opts)
+      if (item.answer) return refusal(409, 'invite_refused')
+      if (item.attempts > 0 && !by.iid) return refusal(403, 'inviter_unknown')
+    }
     const withdrawn = { state: 'withdrawn', withdrawnAt: now, withdrawnBy: by.id }
+    const owed = !joinWaits && item.attempts > 0
     const after: any = await Outbox.findOneAndUpdate(
-      { _id: item._id, kind: 'invite', ...UNANSWERED, attempts: item.attempts > 0 ? { $gt: 0 } : 0 },
+      joinWaits
+        ? { _id: item._id, kind: 'invite', state: item.state, 'join.outcome': 'waiting' }
+        : { _id: item._id, kind: 'invite', ...UNANSWERED, attempts: item.attempts > 0 ? { $gt: 0 } : 0 },
       {
-        $set: item.attempts > 0 ? { ...withdrawn, revoke: { state: 'owed', byIid: by.iid, attempts: 0, nextAt: new Date(now.getTime() + REVOKE_AFTER_MS) } } : withdrawn,
+        $set: owed ? { ...withdrawn, revoke: { state: 'owed', byIid: by.iid, attempts: 0, nextAt: new Date(now.getTime() + REVOKE_AFTER_MS) } } : withdrawn,
         $unset: { leaseUntil: 1 },
       },
       { new: true },
