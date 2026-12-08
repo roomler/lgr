@@ -332,11 +332,13 @@ async function takeCopy(call: Call, m: MoveView) {
     await downloadBoth(call, m, paths)
     await importCopy(m, held, paths, seal, carry)
   } catch (e: any) {
-    logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e) }, 'Move: the copy could not be taken')
+    // K7c: what the import kept before it failed stays in its folder; the record and the log say what, once.
+    const kept = await keptOf(m)
+    logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e), ...(kept && { keptFiles: kept.count, keptIn: kept.folder }) }, 'Move: the copy could not be taken')
     await discardOrg(orgId, held.people).catch(() => {})
     await unfreezePlain(m, rowBefore)
     await report(call, m.id, 'failed', { reason: String(e?.message ?? e).slice(0, 500) }).catch(() => {})
-    await setPhase(m.id, 'failed', { people: held.people, ...carry })
+    await setPhase(m.id, 'failed', { people: held.people, ...carry, ...(kept && { keptFiles: kept }) })
   } finally {
     await removeDownloads(paths)
   }

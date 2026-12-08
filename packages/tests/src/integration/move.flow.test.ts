@@ -611,7 +611,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
     }) as unknown as typeof fetch
     const tick = () => moveWorkerTick(new Date(), fetchImpl)
     const reported = (path: string) => lgrai.calls.filter(c => c.path.endsWith(path))
-    return { ...s, moveId: String(built._id), digests, lgrai, tick, reported }
+    return { ...s, moveId: String(built._id), digests, lgrai, tick, reported, served: { bundle, files } }
   }
 
   it('takes the copy with its people and their credentials, and makes the org home when lgrai.app says so', async () => {
@@ -1575,6 +1575,34 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       const entry: any = await AuditLog.findOne({ orgId: m.orgId, entityType: 'org_move', entityName: 'from lgrai.app' }).lean()
       expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: `1 file with other bytes than lgrai.app's, kept in ${folder}`, newValue: "lgrai.app's bytes" })
     }, 120_000)
+
+    // K7c: a move whose import fails after it kept files says what it kept, and nothing is removed from its folder.
+    it('a take-over whose import fails after it kept a file says so in its failed record, and the file stays', async () => {
+      const cloud = "the order as lgrai.app holds it"
+      const m = await onTheMasterAgain(async s => {
+        mkdirSync(join(orgDir(s.orgId), 'docs'), { recursive: true })
+        writeFileSync(join(orgDir(s.orgId), 'docs', 'differ.txt'), cloud)
+      })
+      const server = 'the order as this server changed it, never sent'
+      mkdirSync(join(orgDir(m.orgId), 'docs'), { recursive: true })
+      writeFileSync(join(orgDir(m.orgId), 'docs', 'differ.txt'), server)
+      // One of lgrai.app's files arrives with another checksum than recorded: the import fails once every file is written.
+      const lines = zlib.zstdDecompressSync(readFileSync(m.served.files)).toString('utf8').split('\n')
+      const damaged = zlib.zstdCompressSync(Buffer.from(lines.map(l => (l.includes('"docs/receipt.txt"') ? JSON.stringify({ ...JSON.parse(l), sha256: '0'.repeat(64) }) : l)).join('\n')))
+      writeFileSync(m.served.files, damaged)
+      m.lgrai.moves[0].files = { ...m.lgrai.moves[0].files, sha256: createHash('sha256').update(damaged).digest('hex'), bytes: damaged.length }
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')[0]?.body.reason).toContain('1 files arrived damaged')
+      const folder = `backups/moves/move-${m.moveId}.kept`
+      const kept = join(orgDir(m.orgId), folder, 'docs', 'differ.txt')
+      expect(await m.phase()).toMatchObject({ phase: 'failed', keptFiles: { count: 1, folder } })
+      expect(existsSync(kept) && readFileSync(kept, 'utf8')).toBe(server)
+      // Nor does the abort remove it.
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      expect(await m.phase()).toMatchObject({ phase: 'discarded', keptFiles: { count: 1, folder } })
+      expect(readFileSync(kept, 'utf8')).toBe(server)
+    }, 90_000)
   })
 })
 

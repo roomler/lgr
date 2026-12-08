@@ -12,7 +12,7 @@ import { masterSealKey } from '../node/node-seal-key.js'
 import { digestMismatch } from './move-bundle.js'
 import { HOME_LINE_VERSION, homeDigests } from './home-digest.js'
 import {
-  NO_COPY, carried, discardOrg, downloadBoth, downloadsOf, finishEnding, giveRowBack, importCopy, key, oid, phaseOf,
+  NO_COPY, carried, discardOrg, downloadBoth, downloadsOf, finishEnding, giveRowBack, importCopy, keptOf, key, oid, phaseOf,
   removeDownloads, report, sendCopied, setPhase, type Call, type MoveView, type ObjectId, type Paths, type Phase, type TakeOver,
 } from './move-worker.service.js'
 
@@ -216,10 +216,12 @@ async function replaceOldCopy(call: Call, m: MoveView, at: Phase, downloaded?: P
     await importCopy(m, held, paths, seal, carry)
   } catch (e: any) {
     const reason = `${String(e?.message ?? e).slice(0, 500 - NO_COPY.length - 2)}: ${NO_COPY}`
-    logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e) }, 'Take-over: failed after its licence; the org is emptied here')
+    // K7c: what the import kept before it failed stays in its folder; the record and the log say what, once.
+    const kept = await keptOf(m)
+    logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e), ...(kept && { keptFiles: kept.count, keptIn: kept.folder }) }, 'Take-over: failed after its licence; the org is emptied here')
     // In this order: a stop before the row goes back finds the move frozen here and resumes; one after it says it again.
     await discardOrg(orgId, held.people)
-    await setPhase(m.id, 'failed', { people: held.people, reason, ...carry })
+    await setPhase(m.id, 'failed', { people: held.people, reason, ...carry, ...(kept && { keptFiles: kept }) })
     await giveRowBack(m, at.takeOver!)
     await report(call, m.id, 'failed', { reason })
   } finally {
