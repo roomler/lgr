@@ -115,8 +115,10 @@ export async function keptSalesFor(node: any, ask: KeptSalesAsk, o: GlobalSide =
   const db = (o.db ?? mongoose.connection.db) as unknown as mongo.Db | undefined
   if (!db) throw new Error('the database is not connected')
   const org = oid(orgId)
-  const st: any = await db.collection('mirror_state').findOne({ orgId: org }, { projection: { 'reconcile.doneAt': 1, reconcileRequired: 1 } })
-  if (!st?.reconcile?.doneAt || st.reconcileRequired) {
+  const st: any = await db.collection('mirror_state').findOne({ orgId: org }, { projection: { 'reconcile.journalEpoch': 1, 'reconcile.doneAt': 1, reconcileRequired: 1 } })
+  // Reconciling as the check before a move back reads it (`preflightMoveBack`): a repair is asked for, or one runs.
+  // A copy that never had a repair is not reconciling: it keeps an issued sale on any page that deletes one.
+  if (st?.reconcileRequired || (st?.reconcile && !st.reconcile.doneAt)) {
     throw new ReconcileRefused(409, 'reconciling', 'lgrai.app has not finished reconciling its copy of the organization: ask again once it has.')
   }
   // The copy's issued sales in the range that the server's ids lack, read by the fields that say a sale is issued.

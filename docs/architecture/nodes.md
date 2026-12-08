@@ -1266,8 +1266,9 @@ answered. The refusals, by code:
 - 404 `not_found`: the org is not the server's;
 - 409 `clone_alarm`, `not_full` (not linked at Full) and `not_home`: the reconcile's own proof, so only
   the org's home asks;
-- 409 `reconciling`: the copy's reconcile is not done, and the copy may still hold what it is about to
-  delete;
+- 409 `reconciling`: a reconcile of the copy is asked for or not done, and the copy may still hold what
+  it is about to delete. A copy that never had a reconcile is answered: it keeps an issued sale on any
+  page that deletes one;
 - 400 `bad_request`: a collection that holds no sales;
 - 422, by the route's body schema: a missing collection or list, ids that are not ids or more than
   50 000, or an `after` or `through` that is not an id.

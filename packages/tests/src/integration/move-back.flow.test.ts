@@ -833,6 +833,11 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     expect(await refused(await askKept(k))).toEqual([409, 'reconciling'])
     await db().collection('mirror_state').updateOne({ orgId: o }, { $set: { 'reconcile.doneAt': new Date(), reconcileRequired: true } })
     expect(await refused(await askKept(k))).toEqual([409, 'reconciling'])
+    // A copy that never had a repair is not reconciling, as the check before a move back reads it: such a copy keeps
+    // an issued sale on any page that deletes one, and its server must be able to ask for it.
+    await db().collection('mirror_state').updateOne({ orgId: o }, { $unset: { reconcile: '', reconcileRequired: '' } })
+    const never = await askKept(k)
+    expect([never.status, (await keptPage(never)).sales.map((s: any) => s.invoiceNumber).includes('INV-2026-00099')]).toEqual([200, true])
   }, 120_000)
 
   it('B41: a page carries at most 100 sales and names the last when more follow; a sale that would carry it past its bytes starts the next page, alone however large; a range ends at the server\'s `through`', async () => {
