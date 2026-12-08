@@ -2,8 +2,19 @@ import { config } from 'config'
 import { logger } from '../logger/logger.js'
 import { fetchWithTimeout } from './outbound-fetch.js'
 
+type LookupFetch = (url: string, init?: RequestInit) => Promise<Response>
+
 /** FR-20.53: a registry lookup is a convenience; 10 s, then the form carries on without it. */
-const lookupFetch = (url: string, init?: RequestInit) => fetchWithTimeout(url, init, { timeoutMs: 10_000 })
+const liveFetch: LookupFetch = (url, init) => fetchWithTimeout(url, init, { timeoutMs: 10_000 })
+let lookupFetch: LookupFetch = liveFetch
+
+/**
+ * B37: the one outbound call of a lookup, the seam a test's double stands in (no test reaches the
+ * live services). Called with nothing, it puts the live call back.
+ */
+export function resetLookupFetch(fn: LookupFetch = liveFetch): void {
+  lookupFetch = fn
+}
 
 export interface CompanyInfo {
   companyName: string
@@ -19,7 +30,8 @@ export interface CompanyInfo {
   owners?: string[]
   isValid: boolean
   /**
-   * The EU check could not run here (no VerifyVAT key: an on-prem server has none, FR-20 D-12).
+   * The EU check could not run here (no VerifyVAT key: an on-prem server has none, FR-20 D-12), or
+   * the service checked nothing (a refused key, a quota, its own failure, a call that failed).
    * Not found is then unknown, and the route says so rather than "Company not found".
    */
   unavailable?: boolean
@@ -45,6 +57,20 @@ function detectCountryPrefix(value: string): { prefix: string; number: string } 
     if (upper.startsWith(p)) return { prefix: p, number: upper.slice(p.length) }
   }
   return null
+}
+
+/** A number as the EU check sends it: upper case, without spaces, dots and dashes. */
+export function normalizeVatNumber(value: string): string {
+  return value.trim().toUpperCase().replace(/[\s.-]/g, '')
+}
+
+/**
+ * B37: whether a number takes the EU check, an EU country prefix other than BG. A Bulgarian EIK or
+ * BG VAT number is read from the public registry by whoever holds the record, never through the cloud.
+ */
+export function takesEuCheck(value: string): boolean {
+  const detected = detectCountryPrefix(normalizeVatNumber(value))
+  return !!detected && detected.prefix !== 'BG'
 }
 
 // ----- Bulgaria adapter: eik.bg -----
@@ -155,6 +181,13 @@ export async function lookupBulgaria(eik: string): Promise<CompanyInfo> {
 }
 
 // ----- EU VAT adapter: verifyvat.com -----
+
+/**
+ * B37: a VerifyVAT answer that checked nothing: a refused key (401, 403), a spent quota (429), or a
+ * failure of the service's own (5xx). A 400, 404 or 422 is its answer about the number, its own no.
+ */
+const notChecked = (status: number) => status === 401 || status === 403 || status === 429 || status >= 500
+
 export async function lookupEU(vatNumber: string): Promise<CompanyInfo> {
   const token = config.companyLookup.verifyVatToken
   if (!token) {
@@ -162,7 +195,7 @@ export async function lookupEU(vatNumber: string): Promise<CompanyInfo> {
     return { ...EMPTY, unavailable: true }
   }
 
-  const cleaned = vatNumber.trim().toUpperCase().replace(/[\s.-]/g, '')
+  const cleaned = normalizeVatNumber(vatNumber)
   const detected = detectCountryPrefix(cleaned)
   if (!detected) return { ...EMPTY }
 
@@ -170,7 +203,7 @@ export async function lookupEU(vatNumber: string): Promise<CompanyInfo> {
   if (!vatType) return { ...EMPTY }
 
   try {
-    const resp = await lookupFetch('https://api.verifyvat.com/v1/verify', {
+    const resp = await lookupFetch(config.companyLookup.verifyVatUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -182,7 +215,7 @@ export async function lookupEU(vatNumber: string): Promise<CompanyInfo> {
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '')
       logger.error(`verifyvat.com returned ${resp.status}: ${errText}`)
-      return { ...EMPTY }
+      return notChecked(resp.status) ? { ...EMPTY, unavailable: true } : { ...EMPTY }
     }
 
     const data = await resp.json() as any
@@ -242,7 +275,7 @@ export async function lookupEU(vatNumber: string): Promise<CompanyInfo> {
     }
   } catch (err) {
     logger.error({ err }, 'verifyvat.com lookup failed')
-    return { ...EMPTY }
+    return { ...EMPTY, unavailable: true }
   }
 }
 

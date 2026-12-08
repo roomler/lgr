@@ -72,7 +72,6 @@ server's pod (it was `/app/packages/web/dist/`), and `/app/packages/web/dist/` i
 | `DROPBOX_APP_SECRET` | — | Dropbox application secret |
 | `ONEDRIVE_CLIENT_ID` | — | OneDrive client ID |
 | `ONEDRIVE_CLIENT_SECRET` | — | OneDrive client secret |
-| `EXCHANGE_RATE_API_KEY` | — | External exchange rate API key |
 
 ## Environment Files
 

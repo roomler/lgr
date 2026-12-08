@@ -7,6 +7,7 @@ import { acceptableTokenAudiences, configuredRelease } from './desktop-v1.contro
 import { NodeError, enrollNode, issueNodeToken, nodeSelf, recordOrgState } from 'services/biz/node/node.service'
 import { relayMail } from 'services/biz/relay/mail-relay.service'
 import { documentJob, startDocumentJob } from 'services/biz/relay/documents-relay.service'
+import { relayVatLookup } from 'services/biz/relay/vat-relay.service'
 import { proposeInvite, revokeInvite } from 'services/biz/relay/invite-relay.service'
 import { acknowledgeJoins, memberJoinsFor } from 'services/biz/identity/member-join.service'
 import { ServerReleaseError, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
@@ -252,6 +253,26 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
     const r = await documentJob(node, params.requestId)
     return status(r.status as any, r.body)
   })
+
+  /**
+   * B37: one EU VAT number checked for this server with global's own key, which a server never holds,
+   * by the lookup global's own clerk runs. The answer is its result only; a Bulgarian number is the
+   * server's own to check (`vat-relay.service.ts`). ⚠ Never 404 of its own: a 404 here means this
+   * cloud does not have the route.
+   */
+  .post(
+    '/relay/vat-lookup',
+    async ({ node, body, status }: any) => {
+      const r = await relayVatLookup(node, body)
+      return r.status === 200 ? r.body : status(r.status, r.body)
+    },
+    {
+      body: t.Object({
+        orgId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        vatNumber: t.String({ minLength: 1, maxLength: 40 }),
+      }),
+    },
+  )
 
   /**
    * FR-20.42 (B29): an invitation an administrator made on this server. Global checks the server, the

@@ -199,7 +199,7 @@ import { cleanContactAliases, contactAliasesFit, MAX_CONTACT_ALIASES, MAX_CONTAC
 import { representativeMoveOf } from 'config/contact-representative'
 import { MAX_REPRESENTATIVE_LENGTH } from 'config/party-identity'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
@@ -404,7 +404,11 @@ async function doLookup(value: string) {
     }
     showSuccess(info.companyName ? t('invoicing.companyFound') : t('invoicing.vatConfirmed'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('invoicing.companyNotFound'))
+    // Why the check could not run, in the person's language. An answer with no reason it knows (an
+    // older server) reads as before.
+    const reason = e?.response?.data?.reason
+    const why = typeof reason === 'string' ? `invoicing.vatLookupUnavailable.${reason}` : ''
+    showError(why && te(why) ? t(why) : (e?.response?.data?.message || t('invoicing.companyNotFound')))
   } finally {
     lookingUp.value = false
   }
