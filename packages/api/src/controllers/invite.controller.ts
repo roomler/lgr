@@ -15,6 +15,7 @@ import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
 import { joinOrgByInvite } from 'services/biz/identity/account.service'
 import { personNameOf, settleJoin } from 'services/biz/identity/member-join.service'
 import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email.service'
+import { proposeInvitation } from 'services/biz/relay/invite-proposal.service'
 import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg } from '../auth/session-answer.js'
 
 /** The role an invitation gives, for display (`roleDisplay`); empty when it names none (FR-27 P3-9: no legacy key). */
@@ -144,6 +145,13 @@ export const inviteController = new Elysia()
       } catch (e) {
         if (e instanceof RoleRefusal) return status(e.status, e.body)
         throw e
+      }
+      // B29: on a linked server an invitation is a proposal to the cloud (an outbox item), never a row of this server.
+      if (isLinkedMaster()) {
+        const answer = await proposeInvitation({
+          orgId, inviter: { id: user.id, iid: user.iid }, targetEmail, maxUses: body.maxUses, assignRoleId, expiresInHours: body.expiresInHours,
+        })
+        return status(answer.status, answer.body)
       }
       // FR-27 P3-5 (#529): the role alone, by id. Its legacy key (`assignRole`) is no longer written.
       const invite = await inviteDao.createInvite({

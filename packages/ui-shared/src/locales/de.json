@@ -1938,6 +1938,7 @@
     "inviteInstead": "Stattdessen einladen",
     "inviteSent": "Einladung gesendet.",
     "inviteResult": {
+      "waiting": "Die Einladung an {email} wartet auf diesem Server und geht an lgrai.app, sobald es erreichbar ist. lgrai.app sendet sie dann per E-Mail.",
       "title": "Einladung erstellt",
       "link": "Einladungslink",
       "copy": "Link kopieren",
@@ -1949,6 +1950,9 @@
       "emailFailed": "Die E-Mail an {email} konnte nicht gesendet werden. Senden Sie den Link bitte selbst."
     },
     "inviteErrors": {
+      "one_address": "Auf einem mit lgrai.app verbundenen Server gilt eine Einladung für eine Adresse und wird einmal verwendet.",
+      "inviter_unknown": "lgrai.app kennt Sie nicht als aktives Mitglied dieser Organisation und kann daher keine Einladung in Ihrem Namen senden. Melden Sie sich ab und wieder an.",
+      "invalid_expiry": "Eine Einladung gilt 1 bis 720 Stunden.",
       "invalid_email": "Geben Sie die E-Mail-Adresse ein, für die die Einladung gilt."
     },
     "cashRegister": {

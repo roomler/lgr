@@ -11,8 +11,10 @@ import { replicate } from '../replication/declare.js'
  *   after an answer that never arrived is not sent again.
  * - ⚠ NODE STATE (`home/node-state.ts`), never the org's data: restored on another node, a queued
  *   mail would leave twice.
+ * - **`invite`** (B29): a linked server's invitation, proposed to global (`relay/invite-proposal.service.ts`).
+ *   Its id is the proposal's id, and its payload is message 1 as global takes it.
  */
-export const OUTBOX_KINDS = ['mail'] as const
+export const OUTBOX_KINDS = ['mail', 'invite'] as const
 export type OutboxKind = (typeof OUTBOX_KINDS)[number]
 export const OUTBOX_STATES = ['queued', 'sending', 'sent', 'failed'] as const
 export type OutboxState = (typeof OUTBOX_STATES)[number]
