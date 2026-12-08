@@ -207,7 +207,11 @@ async function deliverInvite(item: any, token: NodeToken, now: Date, fetchImpl: 
     await retryLater(item, now, backoff(item.attempts), `${CLOUD_UNREACHABLE}: lgrai.app could not be reached: ${e?.message ?? e}`)
     return 'retry'
   }
-  const v = inviteVerdict(res.status, await res.json().catch(() => null), res.statusText)
+  const answer = await res.json().catch(() => {
+    // Not JSON (a router's 404, a proxy's 5xx): the status decides.
+    return null
+  })
+  const v = inviteVerdict(res.status, answer, res.statusText)
   if (v.verdict === 'sent') {
     await settle(item, 'sent', now, undefined, 'sending', v.answer)
     return 'sent'
