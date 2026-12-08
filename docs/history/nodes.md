@@ -1843,3 +1843,29 @@ row's path is the master's to choose.
     completes the server's setup through the supervisor's own setup calls after the first move,
     because setup cannot finish before an org lives on the server. With `--second-move` it prints one
     line saying which version its front reports to lgrai.app in the binary's place.
+
+## A VAT number through lgrai.app (2026-12-08, FR-20.59/86, B37)
+
+- A server with no key of its own asks lgrai.app to check an EU VAT number
+  (`relay/vat-relay.service.ts`, `lookupThroughCloud`, 15 s), and only when the supervisor's
+  `status.json` puts its link at Full. A Bulgarian EIK or BG VAT number stays at the server
+  (`takesEuCheck`).
+- lgrai.app answers at `POST /api/node/v1/relay/vat-lookup` (`relayVatLookup`) with the lookup its
+  own clerk runs, field by field. It refuses a clone alarm, an org not on the server, a link not at
+  Full (403 `relay_disabled`) and a number that does not take the EU check (422 `not_eu_vat`), in
+  that order, and answers 503 `lookup_unavailable` when the service could not check.
+- The service's 401, 403, 429 or 5xx, and a call that throws, now read as unavailable and never as
+  "not found", for lgrai.app's own clerk too.
+- The server's 503 `lookup_unavailable` carries a `reason` (`not_linked`, `link_not_full`,
+  `cloud_unreachable`, `cloud_too_old`, `cloud_lookup_unavailable`) with a sentence in en, bg, de
+  and mk (`invoicing.vatLookupUnavailable.*`). The contact form, the contact picker's create dialog
+  and the shell's refusal translator (`HomeBanner.vue`) say it, and a clerk reads it once.
+- `VERIFYVAT_URL` (`config.companyLookup.verifyVatUrl`) names where lgrai.app sends the check;
+  unset, it is the service's own address. `.env.example` lists it beside `VERIFYVAT_TOKEN`.
+- The route is not in `ROUTE_CARRIES`, so its traffic counts as `unknown`.
+- Tests:
+  - `vat-lookup-relay.flow` (16): the refusals in their order, the Full gate on both sides, each
+    reason, the service's failures read as unavailable, and the setting;
+  - `node-vat-lookup.spec` (3), in the `node` project's stack with a stand-in for the service: a
+    known number fills the form, a failure shows the sentence of `cloud_lookup_unavailable`, and an
+    unknown number shows "Company not found".

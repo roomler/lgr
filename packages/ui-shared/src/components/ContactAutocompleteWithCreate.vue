@@ -179,7 +179,7 @@ const emit = defineEmits<{
   'contact-created': [contact: Contact]
 }>()
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const { showSuccess, showError } = useSnackbar()
 
 /**
@@ -254,8 +254,12 @@ async function doLookup(value: string) {
       if (!newContact.value.addresses.includes(billing)) newContact.value.addresses.push(billing)
     }
     showSuccess(info.companyName ? t('invoicing.companyFound') : t('invoicing.vatConfirmed'))
-  } catch {
-    showError(t('invoicing.companyNotFound'))
+  } catch (e: any) {
+    // Why the check could not run, in the person's language. An answer with no reason it knows (an
+    // older server) reads as before.
+    const reason = e?.response?.data?.reason
+    const why = typeof reason === 'string' ? `invoicing.vatLookupUnavailable.${reason}` : ''
+    showError(why && te(why) ? t(why) : t('invoicing.companyNotFound'))
   } finally {
     lookingUp.value = false
   }

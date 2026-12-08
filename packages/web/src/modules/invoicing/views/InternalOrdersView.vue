@@ -184,6 +184,9 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   entityKey: 'internalOrders',
   filters,
   urlSync: true,
+  // Owner, 2026-12-08: the highest number first, until the user sorts by a column.
+  defaultSortBy: 'number',
+  defaultSortOrder: 'desc',
 })
 
 const headers = computed(() => [

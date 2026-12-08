@@ -510,7 +510,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         return status(res.error.code, { message: res.error.message, ...(res.error.detail ? { detail: res.error.detail } : {}) })
       }
 
-      // Default sort matches usePaginatedTable defaults → createdAt desc. Accept explicit
+      // With no sort named, the lists' own: the number, the highest first. Accept explicit
       // overrides from the caller so the export row order mirrors what the user sees on screen.
       // The grid's sort, № included (`number` is the column, `invoiceNumber` the field).
       const sortBy = invoiceSortField((body as any).sortBy)

@@ -254,6 +254,9 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   entityKey: 'paymentOrders',
   filters,
   urlSync: true,
+  // Owner, 2026-12-08: the highest number first, until the user sorts by a column.
+  defaultSortBy: 'number',
+  defaultSortOrder: 'desc',
 })
 
 const typeOptions = computed(() => [
@@ -376,8 +379,8 @@ async function fetchBankAccounts() {
 }
 
 /**
- * The unpaid invoices the order may pay: the chosen contact's, searched by number on the server, the newest first
- * (FR-31.10). Those the order already names stay listed, so a saved order shows what it pays.
+ * The unpaid invoices the order may pay: the chosen contact's, searched by number on the server, the highest number
+ * first (FR-31.10; the list's own order). Those the order already names stay listed, so a saved order shows what it pays.
  */
 const unpaidRequest = latestOnly((signal, params: Record<string, string | number>) => listDocuments(params, signal))
 async function fetchUnpaidInvoices() {

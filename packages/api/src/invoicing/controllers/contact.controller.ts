@@ -2,7 +2,8 @@ import { seesBills } from 'services/biz/access/partition'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
-import { lookupCompany } from 'services/biz/company-lookup.service'
+import { lookupCompany, takesEuCheck } from 'services/biz/company-lookup.service'
+import { VAT_LOOKUP_UNAVAILABLE, checksVatThroughCloud, lookupThroughCloud } from 'services/biz/relay/vat-relay.service'
 import { moneySign } from 'services/biz/money-sign'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { buildSearchFilter } from 'services/biz/search.utils'
@@ -345,8 +346,16 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
       }),
     },
   )
-  .get('/lookup/:vatNumber', async ({ params: { vatNumber }, user, status }) => {
+  .get('/lookup/:vatNumber', async ({ params: { orgId, vatNumber }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
+    // B37: a server with no key of its own asks the cloud for an EU number, over its link. A Bulgarian
+    // number stays here, as does every number on the cloud.
+    if (checksVatThroughCloud() && takesEuCheck(vatNumber)) {
+      const r = await lookupThroughCloud(orgId, vatNumber)
+      if ('reason' in r) return status(503, { code: 'lookup_unavailable', reason: r.reason, message: VAT_LOOKUP_UNAVAILABLE[r.reason] })
+      if (!r.company.isValid) return status(404, { message: 'Company not found' })
+      return { company: r.company }
+    }
     const company = await lookupCompany(vatNumber)
     if (!company.isValid && company.unavailable) {
       return status(503, { code: 'lookup_unavailable', message: 'EU VAT numbers cannot be checked on this server. A Bulgarian EIK still can be.' })

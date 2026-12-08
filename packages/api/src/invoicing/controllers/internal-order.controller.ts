@@ -209,7 +209,8 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     const size = query.size !== undefined ? Number(query.size) : 10
     // The grid's № column is `number`, which only the rows built below carry: sort on the
     // stored number, or Mongo sorts on a field no document has and nothing moves (B-12).
-    const sortBy = query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string) || 'createdAt'
+    // With no sort named, the number too, the highest first (owner, 2026-12-08).
+    const sortBy = query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string) || 'orderNumber'
     const sortOrder = (query.sortOrder as string) === 'asc' ? 1 : -1
 
     const [items, total] = await Promise.all([
