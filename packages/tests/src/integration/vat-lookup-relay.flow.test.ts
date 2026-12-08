@@ -90,8 +90,11 @@ const call = (app: any, method: string, path: string, token?: string, body?: unk
   body: body !== undefined ? JSON.stringify(body) : undefined,
 }))
 
-/** The cloud, an org on it, its admin's session, and a server registered for that org with its token. */
-async function aServer() {
+/**
+ * The cloud, an org on it, its admin's session, and a server registered for that org with its token,
+ * at the link level the cloud holds for it (Full unless a case says Control).
+ */
+async function aServer(level: 'control' | 'full' = 'full') {
   const org = await createTestOrg()
   const identity: any = await Identity.create({ email: `admin-${randomBytes(3).toString('hex')}@shop.test`, firstName: 'Ana', lastName: 'Shop' })
   const admin: any = await createTestUser(org._id, { role: 'admin', identityId: identity._id, email: identity.email } as any)
@@ -99,6 +102,7 @@ async function aServer() {
   const { code } = await mintNodeEnrollmentCode(String(org._id), String(admin._id))
   await enrollNode({ ...nodeEnrollBody(stub, ENROLL), code } as any, [ENROLL])
   const nodeToken = (await issueNodeToken(stub.assertion({ sub: stub.nodeId, audience: TOKEN }), [TOKEN])).token
+  await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { linkLevel: level } })
   const session = await (await jwt()).sign({ ...(await sessionFor(admin, identity)), exp: Math.floor(Date.now() / 1000) + 3600 })
   const app = new Elysia().use(createApiApp())
   return { orgId: String(org._id), nodeId: stub.nodeId, nodeToken, session, app }
@@ -172,19 +176,46 @@ describe('P1: the cloud checks one EU VAT number for a linked server', () => {
     expect([r.status, (await r.json()).code]).toEqual([503, 'lookup_unavailable'])
     expect(seen).toEqual([])
   })
+
+  it('carries a lookup only on a link at Full: a server at Control is refused after the clone alarm and the org, and nothing is looked up', async () => {
+    const s = await aServer('control')
+    ;(config.companyLookup as any).verifyVatToken = CLOUD_KEY
+    resetLookupFetch(verifyVat())
+    const r = await relay(s, 'ATU12345678')
+    const body = await r.json()
+    expect([r.status, body.code]).toEqual([403, 'relay_disabled'])
+    expect(body.message).toContain('level Full')
+    expect(seen).toEqual([])
+
+    // The org and the clone alarm are refused first, as the relays beside it do.
+    const other = await relay(s, 'ATU12345678', s.nodeToken, OTHER_ORG)
+    expect([other.status, (await other.json()).code]).toEqual([403, 'org_not_on_node'])
+    await ServerNode.updateOne({ _id: s.nodeId }, { $set: { 'cloneAlarm.at': new Date() } })
+    const clone = await relay(s, 'ATU12345678')
+    expect([clone.status, (await clone.json()).code]).toEqual([409, 'clone_alarm'])
+    expect(seen).toEqual([])
+  })
 })
 
 /**
  * A linked server in this same process. Its clerk's route runs as a master with no key of its own;
  * what reaches lgrai.test runs as the cloud, with the cloud's key. `cloud` is what answers there: this
- * cloud, the same app as a cloud without the route (an older one), or nothing at all.
+ * cloud, the same app as a cloud without the route (an older one), or nothing at all. `level` is the
+ * link level the server knows it has (the supervisor's status beside its token; `null`: no status at
+ * all), `cloudLevel` the one the cloud holds for it. Both are Full unless a case says otherwise.
  */
-async function aLinkedServer(opts: { cloud?: 'current' | 'without-route' | 'down'; cloudKey?: string } = {}) {
-  const s = await aServer()
+async function aLinkedServer(opts: { cloud?: 'current' | 'without-route' | 'down'; cloudKey?: string; level?: 'control' | 'full' | null; cloudLevel?: 'control' | 'full' } = {}) {
+  const s = await aServer(opts.cloudLevel)
   tmp = mkdtempSync(join(tmpdir(), 'lgr-vat-'))
   const tokenFile = join(tmp, 'node-token.json')
   const writeToken = (expiresAt: number) => writeFileSync(tokenFile, JSON.stringify({ server: 'https://lgrai.test', token: s.nodeToken, expiresAt }))
   writeToken(Math.floor(Date.now() / 1000) + 600)
+  const statusFile = join(tmp, 'status.json')
+  const writeLevel = (level: 'control' | 'full' | null) => {
+    if (level === null) rmSync(statusFile, { force: true })
+    else writeFileSync(statusFile, JSON.stringify({ writtenAt: new Date().toISOString(), registration: { linkLevel: level } }))
+  }
+  writeLevel(opts.level === undefined ? 'full' : opts.level)
   ;(config.outbox as any).tokenFile = tokenFile
   ;(config.node as any).role = 'master'
   ;(config.node as any).id = s.nodeId
@@ -210,7 +241,7 @@ async function aLinkedServer(opts: { cloud?: 'current' | 'without-route' | 'down
   }) as any
   /** The clerk's check at the server, with the clerk's session (or none: `null`). */
   const lookup = (vatNumber: string, session: string | null = s.session) => call(s.app, 'GET', `/api/org/${s.orgId}/invoicing/contact/lookup/${encodeURIComponent(vatNumber)}`, session ?? undefined)
-  return { ...s, lookup, writeToken }
+  return { ...s, lookup, writeToken, writeLevel }
 }
 
 /** A 503 as the clerk gets it: its status, code and reason. */
@@ -282,6 +313,30 @@ describe('P2: a clerk at a linked server checks an EU VAT number through the clo
     resetLookupFetch(verifyVat())
     expect(await unavailable(await m.lookup('ATU12345678'))).toEqual([503, 'lookup_unavailable', 'cloud_lookup_unavailable'])
     expect(asked.map(a => a.status)).toEqual([503])
+    expect(seen).toEqual([])
+  })
+
+  it('link_not_full: a server whose own link is not at Full asks nothing, and one that cannot learn its level asks nothing either', async () => {
+    const m = await aLinkedServer({ level: 'control' })
+    resetLookupFetch(verifyVat())
+    const r = await m.lookup('ATU12345678')
+    const body = await r.json()
+    expect([r.status, body.code, body.reason]).toEqual([503, 'lookup_unavailable', 'link_not_full'])
+    expect(body.message).toContain('not at the level Full')
+    expect(body.message).toContain("lgrai.app's Servers page")
+    expect(asked).toEqual([])
+
+    m.writeLevel(null)
+    expect(await unavailable(await m.lookup('ATU12345678'))).toEqual([503, 'lookup_unavailable', 'not_linked'])
+    expect(asked).toEqual([])
+    expect(seen).toEqual([])
+  })
+
+  it('link_not_full: a cloud that holds the server at Control refuses it, and the server says so', async () => {
+    const m = await aLinkedServer({ cloudLevel: 'control' })
+    resetLookupFetch(verifyVat())
+    expect(await unavailable(await m.lookup('ATU12345678'))).toEqual([503, 'lookup_unavailable', 'link_not_full'])
+    expect(asked.map(a => a.status)).toEqual([403])
     expect(seen).toEqual([])
   })
 })
