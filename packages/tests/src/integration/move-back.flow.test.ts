@@ -25,6 +25,7 @@ import { SALE_IDS_MAX } from 'services/biz/move/sale-ids'
 import { abortMove, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
 import { TAKE_OVER_MASTER_VERSION } from 'services/biz/move/master-version'
 import { DRAIN_AFTER_MS, moveWorkerTick } from 'services/biz/move/move-worker.service'
+import { fencedExportPath } from 'services/biz/move/fenced-export.service'
 import { blobPath, filesMirrored } from 'services/biz/replication/mirror-blobs'
 import { movedFor } from 'services/biz/desktop/repoint.service'
 import { homeStatus } from 'services/biz/home/home-status.service'
@@ -927,6 +928,29 @@ describe("the master's side (FR-20.80)", () => {
     forgetAllHomes()
     expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'fenced' })
     expect(await m.phase()).toMatchObject({ phase: 'exported' })
+  }, 60_000)
+
+  it('a move whose id is not an id, listed after a promotion that fences its org at its epoch, builds no export: no file, no record, nothing asked', async () => {
+    const m = await onTheMaster()
+    Object.assign(m.lgrai.move, { kind: 'promote', state: 'done', epochTo: 2, fenceCutoff: 0 })
+    // The same org at the same epoch, named by an id that climbs out of the fenced folder (K9).
+    const bad = { ...m.lgrai.move, id: MALFORMED[0][1] }
+    m.lgrai.later.push(bad)
+    const target = fencedExportPath(String(m.orgId), bad.id)
+    const before = filesUnder(root)
+    // One round: the promotion fences the org's row at epoch 2, so for the move after it the export's own check of
+    // the ids is the only one left.
+    const acted = await moveWorkerTick(new Date(), m.fetchImpl)
+    forgetAllHomes()
+    expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'fenced' })
+    expect({
+      acted,
+      calls: [...new Set(m.lgrai.calls.map(c => c.path))],
+      climbsOut: !target.startsWith(join(root, String(m.orgId), 'docs', 'fenced')),
+      written: existsSync(target),
+      files: filesUnder(root),
+      record: await NodeState.findById(`fenced-export:${bad.id}`).lean(),
+    }).toEqual({ acted: 1, calls: ['/api/node/v1/moves'], climbsOut: true, written: false, files: before, record: null })
   }, 60_000)
 
   it('refuses while a till session is open, and unfreezes when the move is aborted', async () => {
