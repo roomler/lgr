@@ -35,7 +35,7 @@ const FOUND = {
   isValid: true,
 }
 
-const saved = { role: config.node.role, id: config.node.id, tokenFile: config.outbox.tokenFile, verifyVat: config.companyLookup.verifyVatToken }
+const saved = { role: config.node.role, id: config.node.id, tokenFile: config.outbox.tokenFile, verifyVat: config.companyLookup.verifyVatToken, verifyVatUrl: config.companyLookup.verifyVatUrl }
 /** What the live services were asked, as the double saw it. */
 const seen: Array<{ url: string; key: string | null; id?: string }> = []
 /** What a server sent up its line, and what the cloud answered it. */
@@ -43,12 +43,12 @@ const asked: Array<{ url: string; auth: string | null; body: any; status?: numbe
 const realFetch = globalThis.fetch
 let tmp = ''
 
-/** The double at the lookup's seam: verifyvat.com confirming FOUND (or not), nothing else answers. */
-function verifyVat(found = true) {
+/** The double at the lookup's seam: verifyvat.com (or what stands in at `at`) confirming FOUND (or not), nothing else answers. */
+function verifyVat(found = true, at = VERIFY_URL) {
   return async (url: string, init?: RequestInit) => {
     const sent = init?.body ? JSON.parse(String(init.body)) : {}
     seen.push({ url, key: new Headers(init?.headers).get('x-api-key'), id: sent.id })
-    if (url !== VERIFY_URL) return new Response('not here', { status: 404 })
+    if (url !== at) return new Response('not here', { status: 404 })
     if (!found) return Response.json({ success: false, message: 'Not found' })
     return Response.json({
       success: true,
@@ -88,6 +88,7 @@ afterEach(async () => {
   ;(config.node as any).id = saved.id
   ;(config.outbox as any).tokenFile = saved.tokenFile
   ;(config.companyLookup as any).verifyVatToken = saved.verifyVat
+  ;(config.companyLookup as any).verifyVatUrl = saved.verifyVatUrl
   await clearCollections()
   if (tmp) rmSync(tmp, { recursive: true, force: true })
   tmp = ''
@@ -377,4 +378,38 @@ describe('F: a call to the service that failed is "unavailable", never "not foun
     expect(asked.map(a => a.status)).toEqual([503])
     expect(seen.map(x => [x.url, x.key])).toEqual([[VERIFY_URL, CLOUD_KEY]])
   })
+})
+
+describe('C: where the EU check is sent is a setting, VERIFYVAT_URL', () => {
+  const STAND_IN = 'https://vat-lookup.example.test/v1/verify'
+  /** The setting as a fresh process reads it from `env`. */
+  async function settingWith(env: Record<string, string>) {
+    const code = "import { config } from 'config'; console.log('URL=' + config.companyLookup.verifyVatUrl)"
+    const p = Bun.spawn([process.execPath, '-e', code], { cwd: import.meta.dir, env, stdout: 'pipe', stderr: 'pipe' })
+    const out = await new Response(p.stdout).text()
+    await p.exited
+    return /URL=(\S*)/.exec(out)?.[1]
+  }
+
+  it('set, the check goes to its address; unset, it goes where it went before', async () => {
+    const env: Record<string, string> = {}
+    for (const [k, v] of Object.entries(process.env)) if (k !== 'VERIFYVAT_URL' && v !== undefined) env[k] = v
+    expect(await settingWith({ ...env, VERIFYVAT_URL: STAND_IN })).toBe(STAND_IN)
+    expect(await settingWith(env)).toBe(VERIFY_URL)
+    expect(saved.verifyVatUrl).toBe(VERIFY_URL)
+
+    const s = await aServer()
+    ;(config.companyLookup as any).verifyVatToken = CLOUD_KEY
+    const clerk = async () => {
+      const r = await call(s.app, 'GET', `/api/org/${s.orgId}/invoicing/contact/lookup/ATU12345678`, s.session)
+      return [r.status, (await r.json()).company?.companyName]
+    }
+    ;(config.companyLookup as any).verifyVatUrl = STAND_IN
+    resetLookupFetch(verifyVat(true, STAND_IN))
+    expect(await clerk()).toEqual([200, FOUND.companyName])
+    ;(config.companyLookup as any).verifyVatUrl = saved.verifyVatUrl
+    resetLookupFetch(verifyVat())
+    expect(await clerk()).toEqual([200, FOUND.companyName])
+    expect(seen.map(x => [x.url, x.key])).toEqual([[STAND_IN, CLOUD_KEY], [VERIFY_URL, CLOUD_KEY]])
+  }, 60_000)
 })

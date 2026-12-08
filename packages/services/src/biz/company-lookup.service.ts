@@ -203,7 +203,7 @@ export async function lookupEU(vatNumber: string): Promise<CompanyInfo> {
   if (!vatType) return { ...EMPTY }
 
   try {
-    const resp = await lookupFetch('https://api.verifyvat.com/v1/verify', {
+    const resp = await lookupFetch(config.companyLookup.verifyVatUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

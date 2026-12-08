@@ -491,6 +491,8 @@ export const config = {
   },
   companyLookup: {
     verifyVatToken: process.env.VERIFYVAT_TOKEN || '',
+    /** Where an EU VAT number is checked. A stand-in's address in a test; the service's own by default. */
+    verifyVatUrl: process.env.VERIFYVAT_URL || 'https://api.verifyvat.com/v1/verify',
   },
   exchangeRate: {
     apiKey: process.env.EXCHANGE_RATE_API_KEY || '',
