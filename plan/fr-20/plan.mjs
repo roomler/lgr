@@ -27,7 +27,7 @@ import { execFileSync } from "node:child_process";
 import BLOCKS, { PHASES, BOXES, OPEN, DECIDED } from "./blocks.mjs";
 import OWNERS from "./owners.toml";
 
-export const REPO = "gjovanov/lgr";
+export const REPO = "roomler/lgr";
 export const FEATURE = 159;
 export const TRIGGER_LABEL = "ready-for-agent";
 export const TRACKING_TITLE = "FR-20: build plan for the remaining work";
