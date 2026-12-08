@@ -1086,6 +1086,54 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await m.tick()).toBe(0)
       expect(m.reported('/failed')).toHaveLength(0)
     }, 60_000)
+
+    // R1: the note `takingOver` never replaces a phase that carries the licence.
+    it('a note written after another process here wrote the licence changes nothing: nothing removed, nothing said', async () => {
+      const m = await onTheMasterAgain()
+      const updateOne = NodeState.updateOne.bind(NodeState)
+      let late = true
+      const writes = spyOn(NodeState, 'updateOne').mockImplementation((async (f: any, u: any, o: any) => {
+        // This process read the row as the move back left it; the other one froze it and wrote the licence before its note.
+        if (late && u?.$set?.value?.phase === 'takingOver') {
+          late = false
+          await stoppedAfterTheLicence(m, 'removing', false)
+        }
+        return updateOne(f, u, o)
+      }) as any)
+      try {
+        expect(await m.tick()).toBe(1)
+      } finally {
+        writes.mockRestore()
+      }
+      const at = await m.phase()
+      expect(at.phase).toBe('removing')
+      expect(at.takeOver).toMatchObject({ moveBackId: m.back, epoch: 2 })
+      expect(at.licence?.at).toBeInstanceOf(Date)
+      expect(await homeDigests(db(), m.orgId)).toEqual(m.kept)
+      expect(m.lgrai.calls.filter(c => c.path !== '/api/node/v1/moves')).toEqual([])
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 3, state: 'frozen' })
+    }, 60_000)
+
+    it('with no phase noted yet, the note is written as before', async () => {
+      const m = await onTheMasterAgain()
+      const updateOne = OrgHome.updateOne.bind(OrgHome)
+      // The process stops at the freeze, right after its note.
+      const stopped = spyOn(OrgHome, 'updateOne').mockImplementation(((f: any, u: any, o: any) =>
+        u?.$set?.state === 'frozen' ? Promise.reject(new Error('stopped here')) : updateOne(f, u, o)) as any)
+      try {
+        expect(await m.tick()).toBe(0)
+      } finally {
+        stopped.mockRestore()
+      }
+      const at = await m.phase()
+      expect(at).toMatchObject({ phase: 'takingOver', people: [], takeOver: m.lgrai.moves[0].takeOver })
+      expect(at.at).toBeInstanceOf(Date)
+      expect(at.licence).toBeUndefined()
+      expect(await homeDigests(db(), m.orgId)).toEqual(m.kept)
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+    }, 60_000)
   })
 })
 

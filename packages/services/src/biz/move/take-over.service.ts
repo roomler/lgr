@@ -91,8 +91,22 @@ export async function takeOver(call: Call, m: MoveView, T: TakeOver): Promise<vo
     const refusal = await notWhatTheMoveBackLeft(home, T)
     if (refusal) return refuseTakeOver(call, m, refusal)
     // The note first, then the freeze: a stop between the two finds the row as the move back left it, and starts again.
-    await setPhase(m.id, 'takingOver', { people: [], takeOver: T })
-    const r = await OrgHome.updateOne({ orgId, home: 'global', state: 'active', epoch: T.epoch }, { $set: { home: thisNode(), epoch: m.epochTo, state: 'frozen', since: new Date() } })
+    // R1: the note never replaces a phase that carries the licence. A process here that read the row before another
+    // one wrote the licence finds that phase, and stops as the loser of the licence does: it writes, removes and says
+    // nothing more. Its upsert then does not match the row and fails on the row's key: that error, and no other.
+    const noted = await NodeState.updateOne(
+      { _id: key(m.id), 'value.licence': { $exists: false } },
+      { $set: { value: { phase: 'takingOver', at: new Date(), people: [], takeOver: T } } },
+      { upsert: true },
+    ).then(() => true, (e: any) => {
+      if (e?.code === 11000) return false
+      throw e
+    })
+    if (!noted) {
+      logger.warn({ orgId: m.orgId, moveId: m.id }, 'Take-over: another process here holds its licence; this one stops')
+      return
+    }
+    const r =await OrgHome.updateOne({ orgId, home: 'global', state: 'active', epoch: T.epoch }, { $set: { home: thisNode(), epoch: m.epochTo, state: 'frozen', since: new Date() } })
     forgetHome(orgId)
     // Changed since it was read: frozen by another process of this server for this move, or by something the next round refuses.
     if (!r.modifiedCount) return
