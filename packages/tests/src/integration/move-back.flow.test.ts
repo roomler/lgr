@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -493,11 +493,13 @@ describe("the master's side (FR-20.80)", () => {
       move: { id: moveId, orgId: String(orgId), kind: 'to_global', state: 'freezing', epochFrom: 1, epochTo: 2, startedBy: String(admin._id) } as any,
       answers: [...(opts.answers ?? [])] as any[],
       calls: [] as any[],
+      /** Moves listed after the move back, in the order lgrai.app lists them (by their start). */
+      later: [] as any[],
     }
     const fetchImpl = (async (input: any, init: any = {}) => {
       const url = new URL(String(input))
       lgrai.calls.push({ path: url.pathname, body: init.body ? JSON.parse(init.body) : undefined })
-      if (url.pathname === '/api/node/v1/moves') return Response.json({ moves: [lgrai.move] })
+      if (url.pathname === '/api/node/v1/moves') return Response.json({ moves: [lgrai.move, ...lgrai.later] })
       if (url.pathname.endsWith('/drained')) return Response.json(lgrai.answers.shift() ?? { wait: 'pages', watermark: 0, head: 17 })
       if (url.pathname.endsWith('/failed')) return Response.json({ ok: true })
       return new Response('{}', { status: 404 })
@@ -541,6 +543,49 @@ describe("the master's side (FR-20.80)", () => {
     expect(await movedFor(String(new mongoose.Types.ObjectId()), String(m.orgId))).toEqual({ kind: 'moved', node: 'global', name: 'lgrai.app' })
     expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 40_000), m.fetchImpl)).toBe(0)
   }, 60_000)
+
+  it('B31: a stop at either write of leaving, then the next round: left, with the record and the digests lgrai.app verified; a take-over here then passes this server\'s own checks', async () => {
+    // The process stops AT the write: what came before it is written, nothing after it is.
+    const stops: Array<[string, any, (u: any) => boolean]> = [
+      ['the record of leaving', NodeState, u => u?.$set?.value?.phase === 'left'],
+      ['the home row', OrgHome, u => u?.$set?.home === 'global'],
+    ]
+    for (const [where, model, isIt] of stops) {
+      await clearCollections()
+      const m = await onTheMaster({ answers: [{ need: 'digests' }, { ok: true, epoch: 2, repoints: [] }] })
+      await createTestContact(m.orgId, { companyName: 'Kept in the copy' })
+      const t0 = Date.now()
+      expect(await moveWorkerTick(new Date(t0), m.fetchImpl)).toBe(1)
+      const updateOne = model.updateOne.bind(model)
+      const stop = spyOn(model, 'updateOne').mockImplementation(((f: any, u: any, o: any) =>
+        isIt(u) ? Promise.reject(new Error(`stopped at ${where}`)) : updateOne(f, u, o)) as any)
+      try {
+        expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 1), m.fetchImpl)).toBe(0)
+      } finally {
+        stop.mockRestore()
+      }
+      const verified = m.lgrai.calls.filter(c => c.path.endsWith('/drained')).at(-1)!.body.digests
+      expect(verified).toBeTruthy()
+
+      m.lgrai.move.state = 'done'
+      expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 20_000), m.fetchImpl), where).toBe(1)
+      forgetAllHomes()
+      expect(await homeOf(m.orgId, { fresh: true })).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+      expect(await m.phase()).toMatchObject({ phase: 'left', digests: verified })
+      expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 30_000), m.fetchImpl)).toBe(0)
+
+      // A move here again, carrying what lgrai.app verified at this move back: this server's records agree, the copy is
+      // unchanged, and the take-over goes on to the download, which this stand-in for lgrai.app does not serve.
+      const again = String(new mongoose.Types.ObjectId())
+      m.lgrai.later.push({
+        id: again, orgId: String(m.orgId), kind: 'to_master', state: 'copying', epochFrom: 2, epochTo: 3, startedBy: String(m.admin._id),
+        bundle: { sha256: 'a'.repeat(64), bytes: 1 }, files: { sha256: 'b'.repeat(64), bytes: 1 },
+        takeOver: { moveBackId: m.moveId, epoch: 2, digests: verified, lineVersion: HOME_LINE_VERSION },
+      })
+      expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 40_000), m.fetchImpl)).toBe(1)
+      expect(((await NodeState.findById(`move:${again}`).lean()) as any)?.value, where).toMatchObject({ phase: 'refused', code: 'download' })
+    }
+  }, 120_000)
 
   it('refuses while a till session is open, and unfreezes when the move is aborted', async () => {
     const busy = await onTheMaster()

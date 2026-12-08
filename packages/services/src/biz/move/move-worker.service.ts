@@ -485,11 +485,13 @@ async function leave(m: MoveView, repoints?: unknown): Promise<void> {
   }
   const orgId = oid(m.orgId)
   // B31: this server's own record of the copy it leaves behind. The org is frozen, so these are the digests lgrai.app
-  // verified; a later move here that takes the copy over checks first that the two records agree.
+  // verified; a later move here that takes the copy over checks first that the two records agree. ⚠ The record
+  // first, while the row still says freezing: a stop between the two finds the org frozen here and leaves again on
+  // the next round, so the row never says lgrai.app without this record beside it.
   const digests = await homeDigests(mongoose.connection.db!, orgId)
+  await setPhase(m.id, 'left', { digests })
   const r = await OrgHome.updateOne({ orgId, home: thisNode(), state: 'freezing', epoch: m.epochFrom }, { $set: { home: 'global', epoch: m.epochTo, state: 'active', since: new Date() } })
   forgetHome(orgId)
-  await setPhase(m.id, 'left', { digests })
   if (r.modifiedCount) logger.info({ orgId: m.orgId, epoch: m.epochTo }, 'Move back: the organisation lives on lgrai.app again; this server keeps a read-only copy')
 }
 
@@ -508,7 +510,8 @@ async function moveBack(call: Call, m: MoveView, at: Phase | null, now: Date, fi
   const home: any = await OrgHome.findOne({ orgId }).lean()
   const frozenHere = home?.home === thisNode() && home.state === 'freezing' && home.epoch === m.epochFrom
   if (m.state === 'done') {
-    if (!frozenHere || at?.phase === 'left') return false
+    // Still frozen here, whatever the phase says: `leave` was never reached, or stopped before the row (its record first).
+    if (!frozenHere) return false
     // The answer that said so was lost: global signs the desktops' re-points again when asked.
     let repoints: unknown
     if (!(await cloudRepointsKept(m.orgId, m.epochTo))) {
