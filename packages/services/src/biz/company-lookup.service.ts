@@ -2,8 +2,19 @@ import { config } from 'config'
 import { logger } from '../logger/logger.js'
 import { fetchWithTimeout } from './outbound-fetch.js'
 
+type LookupFetch = (url: string, init?: RequestInit) => Promise<Response>
+
 /** FR-20.53: a registry lookup is a convenience; 10 s, then the form carries on without it. */
-const lookupFetch = (url: string, init?: RequestInit) => fetchWithTimeout(url, init, { timeoutMs: 10_000 })
+const liveFetch: LookupFetch = (url, init) => fetchWithTimeout(url, init, { timeoutMs: 10_000 })
+let lookupFetch: LookupFetch = liveFetch
+
+/**
+ * B37: the one outbound call of a lookup, the seam a test's double stands in (no test reaches the
+ * live services). Called with nothing, it puts the live call back.
+ */
+export function resetLookupFetch(fn: LookupFetch = liveFetch): void {
+  lookupFetch = fn
+}
 
 export interface CompanyInfo {
   companyName: string
@@ -45,6 +56,20 @@ function detectCountryPrefix(value: string): { prefix: string; number: string } 
     if (upper.startsWith(p)) return { prefix: p, number: upper.slice(p.length) }
   }
   return null
+}
+
+/** A number as the EU check sends it: upper case, without spaces, dots and dashes. */
+export function normalizeVatNumber(value: string): string {
+  return value.trim().toUpperCase().replace(/[\s.-]/g, '')
+}
+
+/**
+ * B37: whether a number takes the EU check, an EU country prefix other than BG. A Bulgarian EIK or
+ * BG VAT number is read from the public registry by whoever holds the record, never through the cloud.
+ */
+export function takesEuCheck(value: string): boolean {
+  const detected = detectCountryPrefix(normalizeVatNumber(value))
+  return !!detected && detected.prefix !== 'BG'
 }
 
 // ----- Bulgaria adapter: eik.bg -----
@@ -162,7 +187,7 @@ export async function lookupEU(vatNumber: string): Promise<CompanyInfo> {
     return { ...EMPTY, unavailable: true }
   }
 
-  const cleaned = vatNumber.trim().toUpperCase().replace(/[\s.-]/g, '')
+  const cleaned = normalizeVatNumber(vatNumber)
   const detected = detectCountryPrefix(cleaned)
   if (!detected) return { ...EMPTY }
 
