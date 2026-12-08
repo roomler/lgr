@@ -34,9 +34,15 @@ export function drainWaitKept(answer: { wait?: unknown; since?: unknown; detail?
   return kept ? { orgId, waitingSince: kept, ...(keptDetail ? { waitingDetail: keptDetail } : {}) } : {}
 }
 
-/** The banner's: what the org's move back waits on here, since when and the latest detail; null while none was said. */
-export async function drainWaitOf(orgId: string): Promise<DrainWait | null> {
-  const row = await NodeState.findOne({ _id: /^move:/, 'value.phase': 'draining', 'value.orgId': orgId, 'value.waitingSince': { $type: 'string' } }, { value: 1 }).sort({ 'value.at': -1 }).lean()
+/**
+ * The banner's: what the org's move back waits on here, since when and the latest detail; null while none was said.
+ * Only the move back that froze the home row now counts: the freeze writes the row's `since` and the phase's `frozenAt`
+ * at the same instant (a phase written again after a restart has a later one), and a phase an earlier move back left
+ * here has an earlier one.
+ */
+export async function drainWaitOf(orgId: string, frozenSince: Date | undefined): Promise<DrainWait | null> {
+  if (!frozenSince) return null
+  const row = await NodeState.findOne({ _id: /^move:/, 'value.phase': 'draining', 'value.orgId': orgId, 'value.waitingSince': { $type: 'string' }, 'value.frozenAt': { $gte: new Date(frozenSince) } }, { value: 1 }).sort({ 'value.at': -1 }).lean()
   const v = row?.value
   const on = text(v?.waiting, 40)
   const since = text(v?.waitingSince, 40)

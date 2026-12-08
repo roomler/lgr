@@ -823,6 +823,21 @@ describe("the master's side (FR-20.80)", () => {
     expect(await homeStatus(String(m.orgId))).toEqual({ home: 'here', state: 'freezing', epoch: 1, moving: true })
   }, 60_000)
 
+  it('L11: its status says only the wait of the move back that froze the org now, never one an earlier move back left here', async () => {
+    const since = new Date(Date.now() - 60_000).toISOString()
+    const m = await onTheMaster({ answers: [{ need: 'digests' }, { wait: 'digests', mismatch: ['invoices'], since, detail: 'invoices' }] })
+    const t0 = Date.now()
+    expect(await moveWorkerTick(new Date(t0), m.fetchImpl)).toBe(1)
+    // An earlier move back of this org, whose end this server never saw, left its draining phase with the wait it was told.
+    const before = new Date(t0 - 86_400_000)
+    await NodeState.collection.insertOne({ _id: `move:${new mongoose.Types.ObjectId()}`, value: { phase: 'draining', at: new Date(t0 - 3_600_000), frozenAt: before, orgId: String(m.orgId), waiting: 'files', waitingSince: before.toISOString(), waitingDetail: '2 of 9' } } as any)
+    const today = { home: 'here', state: 'freezing', epoch: 1, moving: true }
+    expect(await homeStatus(String(m.orgId))).toEqual(today)
+    // The wait of the move back that froze it, once lgrai.app says it.
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 1), m.fetchImpl)).toBe(1)
+    expect(await homeStatus(String(m.orgId))).toEqual({ ...today, waiting: { on: 'digests', since, detail: 'invoices' } })
+  }, 60_000)
+
   it('B31: a stop at either write of leaving, then the next round: left, with the record and the digests lgrai.app verified; a take-over here then passes this server\'s own checks', async () => {
     // The process stops AT the write: what came before it is written, nothing after it is.
     const stops: Array<[string, any, (u: any) => boolean]> = [

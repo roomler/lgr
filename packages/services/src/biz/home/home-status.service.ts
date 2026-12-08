@@ -50,8 +50,8 @@ export async function homeStatus(orgId: string): Promise<HomeStatus> {
   const moving = (home.state !== 'active' && home.state !== 'fenced') || !!(await OrgMove.exists({ orgId, state: { $in: [...LIVE_MOVE_STATES] } }))
   const base = { state: home.state, epoch: home.epoch, moving }
   if (home.home === thisNode()) {
-    const row: any = await OrgHome.findOne({ orgId }, { seriesFrozen: 1 }).lean()
-    const waiting = home.state === 'freezing' && nodeRole() === 'master' ? await drainWaitOf(orgId) : null
+    const row: any = await OrgHome.findOne({ orgId }, { seriesFrozen: 1, since: 1 }).lean()
+    const waiting = home.state === 'freezing' && nodeRole() === 'master' ? await drainWaitOf(orgId, row?.since) : null
     return { home: 'here', ...base, ...(row?.seriesFrozen?.since ? { seriesFrozen: { since: new Date(row.seriesFrozen.since).toISOString() } } : {}), ...(waiting ? { waiting } : {}) }
   }
 
