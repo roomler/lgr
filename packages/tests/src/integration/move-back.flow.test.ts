@@ -151,8 +151,13 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
       homeLine(entry('orgs'), { _id: orgId, name: 'Fixture', slug: 'fixture', homeEpochHighWater: new B.Int32(3), settings: { node: { mirrorFiles: false }, timezone: 'Europe/Sofia' } }),
       // Nor what each server derives for itself.
       homeLine(entry('invoices'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d3'), orgId, invoiceNumber: 'INV-2026-00001', numberHead: 'INV-2026-', numberSeq: new B.Int32(1), total: B.Decimal128.fromString('1.10'), issueDate: new Date('2026-12-01T00:00:00Z') }),
+      // K8: the documents whose fields are split between the home, global and the server they are on. Each fixture
+      // holds fields of every owner, so a change of how they split is a change of the line.
+      homeLine(entry('users'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d4'), orgId, identityId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d5'), roleId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d6'), username: 'ana', operatorCode: '0007', isActive: true, email: 'ana@fixture.test', firstName: 'Ana', lastName: 'Shop', password: 'a word, not a hash', lastLoginAt: new Date('2026-12-02T08:00:00Z'), createdAt: new Date('2026-12-01T10:00:00Z') }),
+      homeLine(entry('desktops'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d7'), orgId, name: 'Till 1', hostname: 'till-1', status: 'active', keyEpoch: new B.Int32(2), fiscalDeviceIds: [new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8')], lastSeenAt: new Date('2026-12-02T09:00:00Z'), lastPresence: { at: new Date('2026-12-02T09:00:00Z'), online: true } }),
+      homeLine(entry('fiscaldevices'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8'), orgId, name: 'Till printer', deviceNumber: 'DT000001', manufacturer: 'eltrade', connectionType: 'desktop', connectionParams: { port: 'COM3', baudRate: new B.Int32(115200) }, isActive: true, status: 'online', lastCommunicationAt: new Date('2026-12-02T09:00:00Z'), bridgeLostAt: null, clockHeld: true }),
     ]
-    expect({ version: HOME_LINE_VERSION, sha256: createHash('sha256').update(lines.join('')).digest('hex') }).toEqual({ version: 1, sha256: '8c759445402e5c358062be961c1a91d250f39cb0fcb7b01cc281a28723268282' })
+    expect({ version: HOME_LINE_VERSION, sha256: createHash('sha256').update(lines.join('')).digest('hex') }).toEqual({ version: 1, sha256: '7d277b9116553bc82e3b42c8cfa52019e61fb4e6dd57baa93b07a48435850524' })
   })
 })
 
