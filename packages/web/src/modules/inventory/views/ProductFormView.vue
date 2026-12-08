@@ -491,14 +491,7 @@ const trailingColumns = computed(() =>
  * contacts — so an older one could not be chosen, and a tier that already named one showed its
  * id. One list serves every tier row; the contacts any tier names stay in it.
  */
-const tierContacts = useContactSearch({
-  orgUrl: () => orgUrl(),
-  selected: () => priceTiers.value.flatMap(t => t.contactIds || []),
-})
-/**
- * A tier's contacts: a deactivated contact is marked, and is no new choice. One the tier already names stays, and its
- * chip stays closable (Vuetify disables the chip of a disabled item).
- */
+const tierContacts = useContactSearch({ orgUrl: () => orgUrl(), selected: () => priceTiers.value.flatMap(t => t.contactIds || []) })
 const tierContactItemProps = (tier: { contactIds?: string[] }) => inactiveContactItemProps(() => t('common.inactive'), () => tier.contactIds || [])
 const sellingPricePercent = ref(0)
 let updatingFromPercent = false

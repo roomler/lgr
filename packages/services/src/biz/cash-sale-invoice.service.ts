@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { mongoose } from 'db/connection'
-import { BOOKS_LEDGER, Invoice, Contact, StockMovement, JournalEntry } from 'db/models'
+import { BOOKS_LEDGER, Invoice, StockMovement, JournalEntry } from 'db/models'
 import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
@@ -13,7 +13,7 @@ import { freezeRefusal } from './cash-register/payment-receipt.service.js'
 import { releaseOrphanClaims } from './cash-register/register.service.js'
 import { leftByMethod, lineKey, returnedByLine } from './cash-register/storno-lines.js'
 import { heldOn, notBeingVoided } from './invoice-payment.js'
-import { inactiveContactsRefusal } from './inactive-contact.js'
+import { loadNewParty } from './inactive-contact.js'
 import { invoiceTotalsOf } from './document-amounts.js'
 import { localDayEnd, localDayOf, localDayStart } from './local-day.js'
 import { upsertAmountInWords } from 'config/amount-in-words'
@@ -704,12 +704,7 @@ export async function createInvoiceForCashSale(
       orgId, [CASH_SALE_REF_ID]: cs._id, invoiceNumber: { $regex: `^${PENDING_NUMBER}` }, leaseUntil: { $lt: new Date() },
     } as any).exec()
     if (!input.contactId) throw new CashSaleInvoiceError(422, 'contact_required', 'Choose the customer the invoice is for')
-    const contact: any = await Contact.findOne({ _id: input.contactId, orgId } as any).lean().exec()
-    if (!contact) throw new CashSaleInvoiceError(404, 'contact_not_found', 'Customer not found')
-    // A deactivated customer is refused as every new document refuses one (`inactive-contact.ts`): it used to read
-    // „Customer not found", for a contact the user could see on the Contacts page.
-    const inactive = inactiveContactsRefusal(contact.isActive === false ? [{ id: String(contact._id), name: contact.companyName || [contact.firstName, contact.lastName].filter(Boolean).join(' ') || String(contact._id) }] : [])
-    if (inactive) throw new CashSaleInvoiceError(422, inactive.code, inactive.message, { name: inactive.name, contactIds: inactive.contactIds })
+    const contact: any = await loadNewParty(orgId, input.contactId, (r) => r ? new CashSaleInvoiceError(422, r.code, r.message, r) : new CashSaleInvoiceError(404, 'contact_not_found', 'Customer not found'))
     if (contact.type === 'supplier') throw new CashSaleInvoiceError(422, 'contact_not_customer', 'The contact is a supplier only — choose a customer')
     if (input.issueDate && isoDay(input.issueDate) < isoDay(cs.issueDate)) {
       throw new CashSaleInvoiceError(422, 'issue_date_before_sale', `The invoice cannot be dated before the sale (${isoDay(cs.issueDate)})`)

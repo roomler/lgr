@@ -10,7 +10,7 @@ import { Contact, Invoice, InternalOrder, Order, Reservation } from 'db/models'
 import { mongoose } from 'db/connection'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
-import { createReservation, generateExternalOrder } from 'services/biz/reservation-ops.service'
+import { createReservation, generateExternalOrder, updateReservation } from 'services/biz/reservation-ops.service'
 // The form's own code, reached by path (`web/src/modules/invoicing` is not a workspace package): each document is
 // posted exactly as its form posts it.
 import { buildPayload } from '../../../web/src/modules/invoicing/composables/document-form/document-payload'
@@ -175,6 +175,34 @@ describe('a deactivated contact is no client of a new reservation, nor the suppl
       source: 'stock', productId: String(product._id), quantity: 5, contactId: String(w.other._id), warehouseId: String(wh._id),
     })
     expect(ok.status).toBe('active')
+  })
+
+  it('a reservation keeps the client it holds for, may not move to a deactivated one, and a missing one is still not found', async () => {
+    const w = await world()
+    const { product, wh } = await stocked(w)
+    const reserve = (contactId: string, quantity = 5) => createReservation(w.orgId, String(w.user._id), {
+      source: 'stock', productId: String(product._id), quantity, contactId, warehouseId: String(wh._id),
+    })
+    const held = await reserve(String(w.samsara._id))
+    const moving = await reserve(String(w.other._id))
+    await w.deactivate(w.samsara)
+    const nobody = String(new Types.ObjectId())
+
+    // Its own client, deactivated since, stays through an edit that names it again.
+    const kept = await updateReservation(w.orgId, String(w.user._id), String(held._id), { quantity: 4, contactId: String(w.samsara._id) })
+    expect([String(kept.contactId), kept.quantity]).toEqual([String(w.samsara._id), 4])
+
+    const toGone: any = await captureRejection(updateReservation(w.orgId, String(w.user._id), String(moving._id), { contactId: String(w.samsara._id) }))
+    expect([toGone?.statusCode, toGone?.details?.code, toGone?.details?.name]).toEqual([422, 'contact_inactive', 'САМСАРА ООД'])
+    // The lookup that refuses a deactivated client still answers a missing one as before.
+    const toNobody: any = await captureRejection(updateReservation(w.orgId, String(w.user._id), String(moving._id), { contactId: nobody }))
+    expect([toNobody?.statusCode, toNobody?.message, toNobody?.details]).toEqual([404, 'Client not found', undefined])
+    const forNobody: any = await captureRejection(reserve(nobody, 1))
+    expect([forNobody?.statusCode, forNobody?.message, forNobody?.details]).toEqual([404, 'Client not found', undefined])
+
+    const after: any = await Reservation.findById(moving._id).lean().exec()
+    expect(String(after?.contactId)).toBe(String(w.other._id))
+    expect(await Reservation.countDocuments({ orgId: w.org._id }).exec()).toBe(2)
   })
 
   it('a client order\'s shortfall cannot go to a deactivated supplier; a draft order\'s own supplier group can still take it', async () => {

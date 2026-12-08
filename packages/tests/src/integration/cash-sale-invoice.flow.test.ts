@@ -384,6 +384,8 @@ describe('an invoice for a cash sale', () => {
     const gone = await createTestContact(w.org._id, { companyName: 'Спрян ЕООД', type: 'customer', isActive: false } as any)
     const inactive = await w.toInvoice(cs._id, { contactId: String(gone._id) })
     expect([inactive.status, inactive.json.code, inactive.json.name, inactive.json.contactIds]).toEqual([422, 'contact_inactive', 'Спрян ЕООД', [String(gone._id)]])
+    const nobody = await w.toInvoice(cs._id, { contactId: '6a0000000000000000000001' })
+    expect([nobody.status, nobody.json.code]).toEqual([404, 'contact_not_found'])
 
     const early = await w.toInvoice(cs._id, { contactId: String(w.customer._id), issueDate: '2026-10-19' })
     expect([early.status, early.json.code]).toEqual([422, 'issue_date_before_sale'])

@@ -55,7 +55,8 @@ export function inactiveContactRefusalText(e: unknown, t: Translate): string | n
 /**
  * A contact picker's `item-props` (Vuetify `v-autocomplete` / `v-select`): a deactivated contact reads `label`
  * („Inactive", translated) under its name in the error colour, and is disabled, which Vuetify's list, keyboard and
- * auto-select all honour, unless it is among `held`. Every other contact keeps Vuetify's own props.
+ * auto-select all honour, unless it is among `held`. Every other contact keeps Vuetify's own props. A held one stays
+ * enabled, which also keeps its chip in a `multiple` field closable: Vuetify disables the chip of a disabled item.
  *
  * `markOnly`: a field that names a contact without making it a party to anything new (an accounting analytic's link,
  * which the books of a former customer need) marks a deactivated one and lets it be chosen.

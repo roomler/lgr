@@ -69,6 +69,33 @@ export async function inactiveContactRefusal(orgId: string, ids: Iterable<unknow
 }
 
 /**
+ * `inactiveContactRefusal` for a service whose own error type carries the refusal: throws `fail(refusal)` when a
+ * contact among `ids` that `keep` does not hold is deactivated.
+ */
+export async function refuseInactiveContacts(
+  orgId: string,
+  ids: Iterable<unknown>,
+  fail: (refusal: InactiveContactRefusal) => Error,
+  keep: Iterable<unknown> = [],
+): Promise<void> {
+  const refusal = await inactiveContactRefusal(orgId, ids, keep)
+  if (refusal) throw fail(refusal)
+}
+
+/**
+ * The contact a save names as a NEW party, loaded whole. Throws `fail()` when the org has no such contact and
+ * `fail(refusal)` when it is deactivated, so a service answers both from the one lookup it already made for the first
+ * (a reservation's client, the customer of a cash sale's invoice).
+ */
+export async function loadNewParty(orgId: string, id: string, fail: (refusal?: InactiveContactRefusal) => Error) {
+  const contact = await Contact.findOne({ _id: id, orgId }).lean().exec()
+  if (!contact) throw fail()
+  const refusal = contact.isActive === false ? inactiveContactsRefusal([{ id: String(contact._id), name: nameOf(contact) }]) : null
+  if (refusal) throw fail(refusal)
+  return contact
+}
+
+/**
  * A document's party (`contactId`). `keeps`: the party the stored document already has, which an edit may keep. A
  * credit or debit note may also name the contact of the invoice it corrects: that invoice was made out to it, and a
  * correction of it is no new business.
