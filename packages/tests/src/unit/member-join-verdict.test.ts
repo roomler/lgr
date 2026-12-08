@@ -1,0 +1,99 @@
+import { describe, it, expect } from 'bun:test'
+import { joinVerdict, type JoinFacts, type JoinVerdict } from 'services/biz/identity/member-join-verdict'
+import { JOIN_REFUSALS } from 'services/biz/identity/member-join.service'
+
+/**
+ * FR-20.42 (B29): what a linked server does with one join the cloud lists (message 3). One pure decision
+ * from the join and what the server holds: TAKE (make the person and the membership), PRESENT (the
+ * membership is already this person's: acknowledge again), REFUSE with one of the four reasons, or WAIT
+ * (nothing written, nothing acknowledged, a later round decides). The order of the rules is their
+ * precedence, and every row where two apply is here.
+ */
+
+const ORG = 'a00000000000000000000001'
+const OTHER_ORG = 'a00000000000000000000002'
+const PERSON = 'b00000000000000000000001'
+const SOMEONE = 'b00000000000000000000002'
+const JOIN = { orgId: ORG, person: { iid: PERSON } }
+
+/** A linked server where the org lives, holding nothing of this join: TAKE. */
+const clear: JoinFacts = { linked: true, homeHere: true, item: null, memberRow: null, otherMembership: false, addressHeldBy: null }
+const facts = (over: Partial<JoinFacts>): JoinFacts => ({ ...clear, ...over })
+
+const TAKE: JoinVerdict = { verdict: 'take' }
+const PRESENT: JoinVerdict = { verdict: 'present' }
+const refuse = (reason: (typeof JOIN_REFUSALS)[number]): JoinVerdict => ({ verdict: 'refuse', reason })
+const wait = (why: Extract<JoinVerdict, { verdict: 'wait' }>['why']): JoinVerdict => ({ verdict: 'wait', why })
+
+const mine = { orgId: ORG, identityId: PERSON }
+const withdrawn = { state: 'withdrawn' }
+const heldKnown = { iid: SOMEONE, cloudKnows: true }
+const heldUnknown = { iid: SOMEONE, cloudKnows: false }
+const heldUntold = { iid: SOMEONE, cloudKnows: null }
+
+const ROWS: Array<[string, Partial<JoinFacts>, JoinVerdict]> = [
+  ['nothing of the join is here: take', {}, TAKE],
+
+  // The server is not linked: it takes nothing and refuses nothing.
+  ['a server that is not linked waits', { linked: false }, wait('not_linked')],
+  ['a server that is not linked waits, even for a withdrawn item', { linked: false, item: withdrawn }, wait('not_linked')],
+  ['a server that is not linked waits, even for a membership that is present', { linked: false, memberRow: mine }, wait('not_linked')],
+
+  // The organisation does not live here in the active state.
+  ['an org that does not live here, active, waits', { homeHere: false }, wait('not_home')],
+  ['an org that does not live here waits, even for a withdrawn item', { homeHere: false, item: withdrawn }, wait('not_home')],
+  ['an org that does not live here waits, even when the id is taken', { homeHere: false, memberRow: { orgId: ORG, identityId: SOMEONE } }, wait('not_home')],
+  ['an org that does not live here waits, even when the address is held by a person the cloud does not know', { homeHere: false, addressHeldBy: heldUnknown }, wait('not_home')],
+
+  // The item for this proposalId.
+  ['a withdrawn item refuses', { item: withdrawn }, refuse('withdrawn')],
+  ['a withdrawn item refuses, even when the membership is present', { item: withdrawn, memberRow: mine }, refuse('withdrawn')],
+  ['a withdrawn item refuses, even when the id is taken', { item: withdrawn, memberRow: { orgId: OTHER_ORG, identityId: PERSON } }, refuse('withdrawn')],
+  ['a withdrawn item refuses, even when the person is a member already', { item: withdrawn, otherMembership: true }, refuse('withdrawn')],
+  ['a withdrawn item refuses, even when the address is held by a person the cloud knows', { item: withdrawn, addressHeldBy: heldKnown }, refuse('withdrawn')],
+  ['a waiting item does not refuse', { item: { state: 'queued' } }, TAKE],
+  ['an item being sent does not refuse', { item: { state: 'sending' } }, TAKE],
+  ['a recorded item does not refuse', { item: { state: 'sent' } }, TAKE],
+  ['a failed item does not refuse (given up after 45 days, or refused)', { item: { state: 'failed' } }, TAKE],
+
+  // The row under the membership's id.
+  ['the membership is this person\'s, in this org: present', { memberRow: mine }, PRESENT],
+  ['present, even when the person has another membership here', { memberRow: mine, otherMembership: true }, PRESENT],
+  ['present, even when the address is held by a person the cloud does not know', { memberRow: mine, addressHeldBy: heldUnknown }, PRESENT],
+  ['present, whatever the item\'s state but withdrawn', { memberRow: mine, item: { state: 'sent' } }, PRESENT],
+  ['the id is another person\'s, in this org: refused', { memberRow: { orgId: ORG, identityId: SOMEONE } }, refuse('member_id_taken')],
+  ['the id is this person\'s, in another org: refused', { memberRow: { orgId: OTHER_ORG, identityId: PERSON } }, refuse('member_id_taken')],
+  ['the id is a membership without a person: refused', { memberRow: { orgId: ORG, identityId: null } }, refuse('member_id_taken')],
+  ['the id is taken, even when the person is a member already', { memberRow: { orgId: ORG, identityId: SOMEONE }, otherMembership: true }, refuse('member_id_taken')],
+  ['the id is taken, even when the address is held by a person the cloud knows', { memberRow: { orgId: OTHER_ORG, identityId: SOMEONE }, addressHeldBy: heldKnown }, refuse('member_id_taken')],
+
+  // Another membership of that person in this org.
+  ['the person is a member here already: refused', { otherMembership: true }, refuse('already_member')],
+  ['a member already, even when the address is held by a person the cloud does not know', { otherMembership: true, addressHeldBy: heldUnknown }, refuse('already_member')],
+  ['a member already, even when the address is held by a person the cloud knows', { otherMembership: true, addressHeldBy: heldKnown }, refuse('already_member')],
+
+  // The address is held here by another person.
+  ['the address is held by a person the cloud knows: wait for the identity feed', { addressHeldBy: heldKnown }, wait('address_governed')],
+  ['the address is held by a person the cloud does not know: refused', { addressHeldBy: heldUnknown }, refuse('address_held')],
+  ['the address is held by a person nothing here says the cloud knows or not: wait', { addressHeldBy: heldUntold }, wait('address_untold')],
+  ['the address held by a person the cloud does not know, the item waiting: refused', { addressHeldBy: heldUnknown, item: { state: 'queued' } }, refuse('address_held')],
+]
+
+describe('what a linked server does with a join (joinVerdict)', () => {
+  for (const [name, over, expected] of ROWS) {
+    it(name, () => {
+      expect(joinVerdict(JOIN, facts(over))).toEqual(expected)
+    })
+  }
+
+  it('refuses only with a reason of the cloud\'s list', () => {
+    const reasons = ROWS.map(([, over]) => joinVerdict(JOIN, facts(over))).flatMap(v => (v.verdict === 'refuse' ? [v.reason] : []))
+    expect([...new Set(reasons)].sort()).toEqual([...JOIN_REFUSALS].sort())
+  })
+
+  it('reads no other field of the join than its org and its person', () => {
+    // A join of another org whose id row is this person's in OUR org is not present: the org is the join's.
+    expect(joinVerdict({ orgId: OTHER_ORG, person: { iid: PERSON } }, facts({ memberRow: mine }))).toEqual(refuse('member_id_taken'))
+    expect(joinVerdict({ orgId: ORG, person: { iid: SOMEONE } }, facts({ memberRow: { orgId: ORG, identityId: SOMEONE } }))).toEqual(PRESENT)
+  })
+})
