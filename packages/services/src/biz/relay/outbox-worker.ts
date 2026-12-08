@@ -62,7 +62,7 @@ export function readNodeToken(file = config.outbox.tokenFile, now = Date.now()):
   }
 }
 
-function backoff(attempts: number): number {
+export function backoff(attempts: number): number {
   return Math.min(MAX_BACKOFF_MS, 60_000 * 2 ** Math.max(0, attempts - 1))
 }
 

@@ -435,6 +435,12 @@ setTimeout(async () => {
       name: 'identity-feed', where: 'one', intervalMs: config.node.role === 'master' ? config.identityFeed.intervalMs : 0, immediate: true,
       ...lazy(() => import('services/biz/identity/identity-feed.service'), m => m.identityFeedTick()),
     },
+    // FR-20.42 (B29) — on a linked master, the joins of its invitations accepted on lgrai.app: the person, then the
+    // membership, then the acknowledgement. People come down at the identity feed's pace (IDENTITY_FEED_INTERVAL_MS).
+    {
+      name: 'member-joins', where: 'one', intervalMs: config.node.role === 'master' ? config.identityFeed.intervalMs : 0, immediate: true,
+      ...lazy(() => import('services/biz/identity/member-join-take.service'), m => m.memberJoinsTick()),
+    },
     // FR-20.40 (P2-4c) — on a master, its seal key's public half where the supervisor signs it into
     // its token assertions: before registration too, so the first token already carries it.
     {

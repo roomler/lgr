@@ -1,3 +1,4 @@
+import { config } from 'config'
 import { Identity, Outbox, Role, User } from 'db/models'
 import { homeOf, thisNode } from 'db/home/home'
 import type { ClientSession } from 'mongoose'
@@ -5,12 +6,14 @@ import { logger } from '../../logger/logger.js'
 import { giveStartingRole, roleHistoryEntry } from '../access/role.service.js'
 import { createAuditEntry, systemActor } from '../audit-log.service.js'
 import { isLinkedMaster } from '../node/link.js'
+import { fetchWithTimeout } from '../outbound-fetch.js'
+import { backoff, readNodeToken, type NodeToken } from '../relay/outbox-worker.js'
 import { allocateOperatorCode } from '../sequence.service.js'
 import { inTransaction } from '../transaction.js'
 import { freeUsername, preferredUsername } from './account.service.js'
 import { normalizeEmail } from './email.js'
 import { afterPersonChange, personChanges, type IdentityChange } from './identity-feed.service.js'
-import type { JoinRefusal, MemberJoinItem } from './member-join.service.js'
+import { JOINS_PER_CALL, ackProblem, type JoinAck, type JoinRefusal, type MemberJoinItem } from './member-join.service.js'
 import { joinVerdict, type JoinFacts, type JoinWait } from './member-join-verdict.js'
 
 /**
@@ -181,4 +184,136 @@ export async function applyMemberJoins(items: readonly MemberJoinItem[], now = n
   const out: JoinApplied[] = []
   for (const j of items) out.push(await applyOne(j, now))
   return out
+}
+
+// ── The round ───────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The round's memory, in this process only: a restart asks at once. `failures` counts the rounds in a row
+ * that the cloud did not answer, and the next asks no sooner than the outbox's backoff for that many.
+ */
+const round = { running: false, failures: 0, nextAt: 0 }
+/** What was said once in this process: the 404, the clone alarm, and the cloud's results per join. */
+const said = new Set<string>()
+
+/** Forget the round's memory, as a restart does (tests). */
+export function forgetJoinRound(): void {
+  Object.assign(round, { running: false, failures: 0, nextAt: 0 })
+  said.clear()
+}
+
+function once(key: string, say: () => void): void {
+  if (said.has(key)) return
+  said.add(key)
+  say()
+}
+
+/** What one round did: for the log and the tests. */
+export type JoinRound = 'idle' | 'not_due' | 'unreachable' | 'cloud_too_old' | 'clone_alarm' | 'nothing' | 'acknowledged' | 'unacknowledged'
+
+/**
+ * The acknowledgement of what was decided: `joined` for a take and for a present one (with the member's
+ * operator code when it has four digits), `refused` with its reason; a wait is in no call. Each item is
+ * checked against the cloud's own rule first (`ackProblem`): one it would refuse is left out and logged,
+ * so that it can never refuse the others.
+ */
+export function acknowledgementOf(applied: readonly JoinApplied[]): JoinAck[] {
+  const acks: JoinAck[] = []
+  const seen = new Set<string>()
+  for (const a of applied) {
+    if (a.verdict === 'wait' || seen.has(a.joinId)) continue
+    const ack: JoinAck = a.verdict === 'refuse'
+      ? { joinId: a.joinId, outcome: 'refused', reason: a.reason }
+      : { joinId: a.joinId, outcome: 'joined', ...(a.operatorCode && /^[0-9]{4}$/.test(a.operatorCode) ? { operatorCode: a.operatorCode } : {}) }
+    const problem = HEX.test(ack.joinId) ? ackProblem(ack) : 'a join id is an id'
+    if (problem) {
+      logger.warn({ joinId: a.joinId }, `Joins: left out of the acknowledgement, as ${problem}`)
+      continue
+    }
+    seen.add(a.joinId)
+    acks.push(ack)
+  }
+  return acks
+}
+
+/** A call to the cloud with the node token: its status and body, or null when it could not be reached in time. */
+async function callCloud(token: NodeToken, path: string, init: RequestInit, fetchImpl: typeof fetch): Promise<{ status: number; body: any } | null> {
+  try {
+    const res = await fetchWithTimeout(new URL(path, token.server), { ...init, headers: { ...(init.headers as Record<string, string>), authorization: `Bearer ${token.token}` } }, { timeoutMs: 20_000, fetchImpl })
+    const body = await res.json().catch(() => {
+      // Not JSON (a router's 404, a proxy's 5xx): the status decides.
+      return null
+    })
+    return { status: res.status, body }
+  } catch (e: any) {
+    logger.warn({ err: String(e?.message ?? e) }, 'Joins: lgrai.app could not be reached this round')
+    return null
+  }
+}
+
+/** A call that was not answered 200: the round backs off, and says why. */
+function stopped(r: { status: number; body: any } | null, now: number): JoinRound | null {
+  if (r && r.status === 200) return null
+  round.failures++
+  round.nextAt = now + backoff(round.failures)
+  if (!r) return 'unreachable'
+  if (r.status === 404) {
+    once('cloud_too_old', () => logger.info('Joins: lgrai.app does not hand joins to servers yet; this server asks again later'))
+    return 'cloud_too_old'
+  }
+  if (r.status === 409 && r.body?.code === 'clone_alarm') {
+    once('clone_alarm', () => logger.warn('Joins: lgrai.app holds a clone alarm for this server and gives no join until an administrator registers the real one again'))
+    return 'clone_alarm'
+  }
+  logger.warn({ status: r.status, code: typeof r.body?.code === 'string' ? r.body.code : undefined }, 'Joins: lgrai.app did not answer this round')
+  return 'unreachable'
+}
+
+/** What a newer cloud says of each acknowledged join. The membership stands whatever it says: this server is its home. */
+function readResults(body: any): void {
+  if (!Array.isArray(body?.results)) return
+  for (const r of body.results) {
+    const joinId = typeof r?.joinId === 'string' ? r.joinId : ''
+    if (r?.result === 'collision' || r?.result === 'unknown') {
+      once(`${r.result}:${joinId}`, () => logger.warn({ joinId, result: r.result }, `Joins: lgrai.app answered ${r.result} for a join this server took; the membership stands here`))
+    } else if (r?.result === 'kept' && typeof r.state === 'string') {
+      once(`kept:${joinId}`, () => logger.info({ joinId, state: r.state }, `Joins: lgrai.app kept the join as ${r.state}`))
+    }
+  }
+}
+
+/**
+ * The linked server's round (every 30 seconds): ask for the joins (message 3), decide and apply each in the
+ * order given, then acknowledge in one call (message 4). A server without a current node token calls
+ * nothing. Unreachable, a timeout, a 5xx, 401 and 404 leave everything as it is and back off as the outbox
+ * does; a 404 means the cloud does not hand joins out yet. A lost acknowledgement is found on the next
+ * round: the membership is present, and acknowledged again.
+ */
+export async function memberJoinsTick(now = new Date(), fetchImpl: typeof fetch = fetch): Promise<JoinRound> {
+  if (round.running || !isLinkedMaster()) return 'idle'
+  const token = readNodeToken(config.outbox.tokenFile, now.getTime())
+  if (!token) return 'idle'
+  if (now.getTime() < round.nextAt) return 'not_due'
+  round.running = true
+  try {
+    const listed = await callCloud(token, '/api/node/v1/member-joins', { method: 'GET' }, fetchImpl)
+    const notListed = stopped(listed, now.getTime())
+    if (notListed) return notListed
+    const items: MemberJoinItem[] = Array.isArray(listed!.body?.items) ? listed!.body.items.slice(0, JOINS_PER_CALL) : []
+    round.failures = 0
+    round.nextAt = 0
+    if (!items.length) return 'nothing'
+    const acks = acknowledgementOf(await applyMemberJoins(items, now))
+    if (!acks.length) return 'nothing'
+    const answer = await callCloud(token, '/api/node/v1/member-joins/ack', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: acks }) }, fetchImpl)
+    if (stopped(answer, now.getTime())) return 'unacknowledged'
+    readResults(answer!.body)
+    logger.info({ acknowledged: acks.length, acked: answer!.body?.acked }, 'Joins: acknowledged to lgrai.app')
+    return 'acknowledged'
+  } catch (e: any) {
+    logger.warn({ err: String(e?.message ?? e) }, 'Joins: the round failed')
+    return 'unreachable'
+  } finally {
+    round.running = false
+  }
 }

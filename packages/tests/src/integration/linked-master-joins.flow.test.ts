@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, spyOn } from 'bun:test'
+import { Elysia } from 'elysia'
 import { randomBytes } from 'crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -7,11 +8,14 @@ import { config } from 'config'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
 import { captureRejection, expectRejection } from '../helpers/capture-rejection'
-import { AuditLog, Identity, Outbox, Role, User } from 'db/models'
+import { createApiApp } from '../../../api/src/api.js'
+import { AuditLog, Identity, Invite, Outbox, Role, User } from 'db/models'
 import { mongoose } from 'db/connection'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
-import { applyMemberJoins } from 'services/biz/identity/member-join-take.service'
-import type { MemberJoinItem } from 'services/biz/identity/member-join.service'
+import { sessionFor } from 'services/biz/auth.service'
+import { acknowledgementOf, applyMemberJoins, forgetJoinRound, memberJoinsTick } from 'services/biz/identity/member-join-take.service'
+import { ackProblem, type JoinAck, type MemberJoinItem } from 'services/biz/identity/member-join.service'
+import { logger } from 'services/logger'
 
 /**
  * FR-20.42 (B29, the server's half): a linked server takes a join the cloud lists (message 3). It makes
@@ -23,11 +27,13 @@ import type { MemberJoinItem } from 'services/biz/identity/member-join.service'
 
 const NODE_ID = 'master-abcdefghijklmnop'
 const saved = { role: config.node.role, id: config.node.id, tokenFile: config.outbox.tokenFile }
+const realFetch = globalThis.fetch
 let tmp = ''
 
 beforeAll(async () => { await setupTestDB() }, 60_000)
 afterAll(async () => { await teardownTestDB() }, 60_000)
 afterEach(async () => {
+  globalThis.fetch = realFetch
   Object.assign(config.node, { role: saved.role, id: saved.id })
   Object.assign(config.outbox, { tokenFile: saved.tokenFile })
   forgetAllHomes()
@@ -278,4 +284,228 @@ describe('where the joins are taken', () => {
       expect(await everything()).toEqual(before)
     })
   }
+})
+
+// ── The round (property 3) ──────────────────────────────────────────────────────────────────
+
+const LIST_URL = 'https://lgrai.test/api/node/v1/member-joins'
+const ACK_URL = 'https://lgrai.test/api/node/v1/member-joins/ack'
+const SECOND = 1_000
+
+type Reply = { status: number; body?: unknown } | 'unreachable' | 'timeout'
+
+/** The cloud as a stub, never a network: each route answers its replies in order and records what it was asked. */
+function aCloud(replies: { list?: Reply[]; ack?: Reply[] }) {
+  const calls: Array<{ method: string; url: string; auth: string | null; body?: any }> = []
+  const queues = { list: [...(replies.list ?? [])], ack: [...(replies.ack ?? [])] }
+  const fetchImpl = (async (input: unknown, init: RequestInit = {}) => {
+    const url = String(input)
+    calls.push({ method: init.method ?? 'GET', url, auth: new Headers(init.headers).get('authorization'), ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) })
+    const reply = url === LIST_URL ? queues.list.shift() : url === ACK_URL ? queues.ack.shift() : undefined
+    if (!reply) throw new Error(`the stub has no answer for ${init.method ?? 'GET'} ${url}`)
+    if (reply === 'unreachable') throw new TypeError('fetch failed')
+    if (reply === 'timeout') throw new DOMException('The operation timed out.', 'TimeoutError')
+    return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), { status: reply.status, headers: { 'content-type': 'application/json' } })
+  }) as unknown as typeof fetch
+  return { calls, fetchImpl, route: () => calls.map(c => `${c.method} ${c.url}`) }
+}
+
+const listed = (...items: MemberJoinItem[]): Reply => ({ status: 200, body: { items } })
+const codeOf = async (userId: string) => (await User.findById(userId, { operatorCode: 1 }).lean().exec() as any)?.operatorCode as string
+
+/** How often `logger.<level>` was called with a message containing `text`. */
+function said(spy: ReturnType<typeof spyOn>, text: string): number {
+  return spy.mock.calls.filter(args => args.some(a => typeof a === 'string' && a.includes(text))).length
+}
+
+describe('the round asks, takes, and acknowledges in one call', () => {
+  beforeEach(() => forgetJoinRound())
+
+  it('decides the joins in the order given: joined with the operator code, present again, refused with its reason; a wait in no call', async () => {
+    const s = await anOrg()
+    const taken = aJoin(s)
+    const present = aJoin(s)
+    await applyMemberJoins([present])
+    const withdrawn = aJoin(s)
+    await anItem(s, withdrawn.userId, { state: 'withdrawn', withdrawnAt: new Date(), withdrawnBy: String(s.admin._id) })
+    const held = aJoin(s)
+    await Identity.create({ email: held.person.email, firstName: 'Shop', lastName: 'Made', isActive: true })
+    const cloud = aCloud({ list: [listed(taken, present, withdrawn, held)], ack: [{ status: 200, body: { acked: 3 } }] })
+
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('acknowledged')
+    expect(cloud.route()).toEqual([`GET ${LIST_URL}`, `POST ${ACK_URL}`])
+    expect(cloud.calls.map(c => c.auth)).toEqual(['Bearer node-token', 'Bearer node-token'])
+    const sent = cloud.calls[1].body
+    expect(sent).toEqual({
+      items: [
+        { joinId: taken.joinId, outcome: 'joined', operatorCode: await codeOf(taken.userId) },
+        { joinId: present.joinId, outcome: 'joined', operatorCode: await codeOf(present.userId) },
+        { joinId: withdrawn.joinId, outcome: 'refused', reason: 'withdrawn' },
+      ],
+    })
+    // The cloud's own check passes every item of the body as sent.
+    expect(sent.items.map((i: JoinAck) => ackProblem(i))).toEqual([null, null, null])
+    expect(await User.exists({ _id: held.userId }).exec()).toBeNull()
+    expect(await User.exists({ _id: withdrawn.userId }).exec()).toBeNull()
+  })
+
+  it('works with the cloud of today (acked only) and reads a newer cloud\'s results: logged once per join and process, nothing changed here', async () => {
+    const s = await anOrg()
+    const collides = aJoin(s)
+    const unknown = aJoin(s)
+    const kept = aJoin(s)
+    const results = [
+      { joinId: collides.joinId, result: 'collision' },
+      { joinId: unknown.joinId, result: 'unknown' },
+      { joinId: kept.joinId, result: 'kept', state: 'ended' },
+    ]
+    const cloud = aCloud({
+      list: [listed(collides, unknown, kept), listed(collides, unknown, kept)],
+      ack: [{ status: 200, body: { acked: 0, results } }, { status: 200, body: { acked: 0, results } }],
+    })
+    const warn = spyOn(logger, 'warn')
+    const info = spyOn(logger, 'info')
+    try {
+      expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('acknowledged')
+      expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('acknowledged')
+      expect({ collision: said(warn, 'answered collision'), unknown: said(warn, 'answered unknown'), kept: said(info, 'kept the join as ended') })
+        .toEqual({ collision: 1, unknown: 1, kept: 1 })
+    } finally {
+      warn.mockRestore()
+      info.mockRestore()
+    }
+    for (const j of [collides, unknown, kept]) expect(String((await User.findById(j.userId).lean().exec() as any)?.identityId)).toBe(j.person.iid)
+    expect(cloud.calls[3].body.items.map((i: JoinAck) => i.outcome)).toEqual(['joined', 'joined', 'joined'])
+  })
+
+  it('leaves out an item the cloud would refuse, so that it refuses none of the others', () => {
+    const good = hex()
+    const also = hex()
+    const acks = acknowledgementOf([
+      { joinId: hex(), verdict: 'refuse', reason: 'nobody_knows' as any },
+      { joinId: 'not-an-id', verdict: 'take', operatorCode: '0001' },
+      { joinId: good, verdict: 'take', operatorCode: '12345' },
+      { joinId: also, verdict: 'present', operatorCode: '0007' },
+      { joinId: hex(), verdict: 'wait', why: 'not_home' },
+    ])
+    expect(acks).toEqual([{ joinId: good, outcome: 'joined' }, { joinId: also, outcome: 'joined', operatorCode: '0007' }])
+    expect(acks.map(a => ackProblem(a))).toEqual([null, null])
+  })
+
+  it('a lost acknowledgement: the next round finds the membership present and acknowledges it again', async () => {
+    const s = await anOrg()
+    const j = aJoin(s)
+    const cloud = aCloud({ list: [listed(j), listed(j)], ack: ['unreachable', { status: 200, body: { acked: 1 } }] })
+    const t0 = new Date()
+    expect(await memberJoinsTick(t0, cloud.fetchImpl)).toBe('unacknowledged')
+    expect(await memberJoinsTick(new Date(t0.getTime() + 61 * SECOND), cloud.fetchImpl)).toBe('acknowledged')
+    const code = await codeOf(j.userId)
+    expect(cloud.calls.filter(c => c.url === ACK_URL).map(c => c.body)).toEqual([
+      { items: [{ joinId: j.joinId, outcome: 'joined', operatorCode: code }] },
+      { items: [{ joinId: j.joinId, outcome: 'joined', operatorCode: code }] },
+    ])
+    expect(await User.countDocuments({ identityId: j.person.iid }).exec()).toBe(1)
+  })
+})
+
+describe('the round when the cloud does not answer', () => {
+  beforeEach(() => forgetJoinRound())
+
+  const failures: Array<[string, Reply, string]> = [
+    ['unreachable', 'unreachable', 'unreachable'],
+    ['a timeout', 'timeout', 'unreachable'],
+    ['a 5xx', { status: 503, body: { message: 'down' } }, 'unreachable'],
+    ['401', { status: 401, body: { message: 'Unauthorized' } }, 'unreachable'],
+    ['404: the cloud does not hand joins out yet', { status: 404, body: { message: 'NOT_FOUND' } }, 'cloud_too_old'],
+  ]
+  for (const [name, reply, outcome] of failures) {
+    it(`${name}: everything stays as it is, and the round backs off a minute, then two`, async () => {
+      const s = await anOrg()
+      aJoin(s)
+      const before = await everything()
+      const cloud = aCloud({ list: [reply, reply, reply] })
+      const t0 = Date.now()
+      const at = (ms: number) => new Date(t0 + ms)
+      expect(await memberJoinsTick(at(0), cloud.fetchImpl)).toBe(outcome as any)
+      expect(await memberJoinsTick(at(30 * SECOND), cloud.fetchImpl)).toBe('not_due')
+      expect(await memberJoinsTick(at(61 * SECOND), cloud.fetchImpl)).toBe(outcome as any)
+      expect(await memberJoinsTick(at(150 * SECOND), cloud.fetchImpl)).toBe('not_due')
+      expect(await memberJoinsTick(at(182 * SECOND), cloud.fetchImpl)).toBe(outcome as any)
+      expect(cloud.route()).toEqual([`GET ${LIST_URL}`, `GET ${LIST_URL}`, `GET ${LIST_URL}`])
+      expect(await everything()).toEqual(before)
+    })
+  }
+
+  it('says the 404 once per process, in words that blame nobody', async () => {
+    await anOrg()
+    const cloud = aCloud({ list: [{ status: 404 }, { status: 404 }] })
+    const info = spyOn(logger, 'info')
+    try {
+      await memberJoinsTick(new Date(), cloud.fetchImpl)
+      await memberJoinsTick(new Date(Date.now() + 61 * SECOND), cloud.fetchImpl)
+      expect(said(info, 'does not hand joins to servers yet')).toBe(1)
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('409 clone_alarm: nothing is taken, said once', async () => {
+    const s = await anOrg()
+    aJoin(s)
+    const before = await everything()
+    const alarm: Reply = { status: 409, body: { code: 'clone_alarm', message: 'Another machine is connected as this server.' } }
+    const cloud = aCloud({ list: [alarm, alarm] })
+    const warn = spyOn(logger, 'warn')
+    try {
+      expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('clone_alarm')
+      expect(await memberJoinsTick(new Date(Date.now() + 61 * SECOND), cloud.fetchImpl)).toBe('clone_alarm')
+      expect(said(warn, 'clone alarm')).toBe(1)
+    } finally {
+      warn.mockRestore()
+    }
+    expect(await everything()).toEqual(before)
+  })
+
+  it('no server without a current node token calls anything; nor the cloud, nor a server that is not linked', async () => {
+    const s = await anOrg()
+    writeFileSync(config.outbox.tokenFile, JSON.stringify({ server: 'https://lgrai.test', token: 'node-token', expiresAt: Math.floor(Date.now() / 1000) - 60 }))
+    const cloud = aCloud({ list: [listed(aJoin(s))] })
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('idle')
+    Object.assign(config.outbox, { tokenFile: '' })
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('idle')
+    Object.assign(config.node, { role: saved.role })
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('idle')
+    expect(cloud.calls).toEqual([])
+  })
+})
+
+describe('while the cloud is an older version', () => {
+  beforeEach(() => forgetJoinRound())
+
+  const jwt = async () => ((new Elysia().use((await import('@elysiajs/jwt')).default({ name: 'jwt', secret: config.jwt.secret })) as any).decorator.jwt)
+  const bearer = async (member: any, person: any) => `Bearer ${await (await jwt()).sign({ ...(await sessionFor(member, person)), exp: Math.floor(Date.now() / 1000) + 3600 })}`
+
+  it('both calls answer 404, and no person and no invitation was written', async () => {
+    const s = await anOrg()
+    const app = new Elysia().use(createApiApp())
+    const counted = async () => ({ people: await Identity.countDocuments().exec(), members: await User.countDocuments().exec(), invitations: await Invite.countDocuments().exec() })
+    const before = await counted()
+    const calls: string[] = []
+    const older = (async (input: unknown, init: RequestInit = {}) => {
+      calls.push(`${init.method ?? 'GET'} ${String(input)}`)
+      return new Response(JSON.stringify({ message: 'NOT_FOUND' }), { status: 404, headers: { 'content-type': 'application/json' } })
+    }) as unknown as typeof fetch
+    globalThis.fetch = older
+    const res = await app.handle(new Request(`http://localhost/api/org/${s.orgId}/invite`, {
+      method: 'POST',
+      headers: { authorization: await bearer(s.admin, s.person), 'content-type': 'application/json' },
+      body: JSON.stringify({ targetEmail: 'newbie@home.test', assignRoleId: s.memberRole }),
+    }))
+    expect(res.status).toBe(202)
+    expect(await memberJoinsTick(new Date(), older)).toBe('cloud_too_old')
+    expect(calls).toEqual(['POST https://lgrai.test/api/node/v1/relay/invites', `GET ${LIST_URL}`])
+    expect(await counted()).toEqual(before)
+    const item: any = await Outbox.findOne({ kind: 'invite' }).lean().exec()
+    expect({ state: item?.state, reason: String(item?.lastError).split(':')[0] }).toEqual({ state: 'queued', reason: 'cloud_too_old' })
+  })
 })
