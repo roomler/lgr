@@ -141,23 +141,76 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
 
   // B31: a server proves its old copy against digests a cloud verified, maybe releases ago. A line read
   // another way would call an unchanged copy changed, so the line carries a version.
+  const entry = (name: string) => moveCollections().find(e => e.collection === name)!
+  const B = mongoose.mongo.BSON
+  const fixtureOrg = new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d1')
+  /**
+   * K8: the documents whose fields are split between the home, global and the server they are on. Each fixture holds
+   * fields of every owner, so a change of how they split is a change of the line.
+   */
+  const splitFixtures = (orgId = fixtureOrg): [string, Record<string, unknown>][] => [
+    ['users', { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d4'), orgId, identityId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d5'), roleId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d6'), username: 'ana', operatorCode: '0007', isActive: true, email: 'ana@fixture.test', firstName: 'Ana', lastName: 'Shop', password: 'a word, not a hash', lastLoginAt: new Date('2026-12-02T08:00:00Z'), createdAt: new Date('2026-12-01T10:00:00Z') }],
+    ['desktops', { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d7'), orgId, name: 'Till 1', hostname: 'till-1', status: 'active', keyEpoch: new B.Int32(2), fiscalDeviceIds: [new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8')], lastSeenAt: new Date('2026-12-02T09:00:00Z'), lastPresence: { at: new Date('2026-12-02T09:00:00Z'), online: true } }],
+    ['fiscaldevices', { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8'), orgId, name: 'Till printer', deviceNumber: 'DT000001', manufacturer: 'eltrade', connectionType: 'desktop', connectionParams: { port: 'COM3', baudRate: new B.Int32(115200) }, isActive: true, status: 'online', lastCommunicationAt: new Date('2026-12-02T09:00:00Z'), bridgeLostAt: null, clockHeld: true }],
+  ]
+  /** L3: the paths of the same models that the fixtures above lack, each document again with fields of every owner. */
+  const morePaths = (orgId = fixtureOrg): [string, Record<string, unknown>][] => {
+    const at = (day: number) => new Date(`2026-12-0${day}T10:00:00Z`)
+    const id = (last: string) => new B.ObjectId(`6750a1b2c3d4e5f6a7b8c9${last}`)
+    return [
+      ['users', {
+        _id: id('e4'), orgId, identityId: id('e5'), username: 'boris', middleName: 'Petrov', position: 'Cashier', avatar: 'avatars/boris.png',
+        isActive: false, deactivatedAt: at(3), preferences: { locale: 'bg', theme: 'dark', dashboard: { tiles: ['sales', 'stock'] } },
+        roleHistory: [{ roleId: id('d6'), roleName: 'Cashier', startDate: at(1), endDate: at(3), assignedBy: id('d4'), assignedAt: at(1) }],
+        oauthProviders: [{ provider: 'google', providerId: 'a provider id' }], email: 'boris@fixture.test', lastLoginAt: at(2), createdAt: at(1), updatedAt: at(3),
+      }],
+      ['desktops', {
+        _id: id('e7'), orgId, name: 'Till 2', nameAdminSet: true, machineId: 'a machine id', installationId: 'an installation id',
+        os: { platform: 'windows', version: '11', arch: 'x64' }, publicKey: 'a public key, in words', keyRotatedAt: at(2), ephemeral: false,
+        ephemeralTtlSec: new B.Int32(3600), enrollKeyId: id('e8'), enrolledBy: id('d4'), enrolledAt: at(1), revokedAt: at(3), revokedBy: id('d4'),
+        revokeReason: 'replaced by till 3', appVersion: '0.1.16', capabilities: { fiscalBridge: true, serialPorts: ['COM3'] }, startPath: '/pos/',
+        updateRequestedAt: at(2), updateRecovery: { kind: 'rolled_back', version: '0.1.16', fallback: '0.1.15', failedStarts: new B.Int32(2), reason: 'did not start', occurredAt: at(2), reportedAt: at(2) },
+        lastSeenAt: at(3), createdAt: at(1), updatedAt: at(3),
+      }],
+      ['fiscaldevices', {
+        _id: id('e9'), orgId, name: 'Back office printer', firmwareVersion: '1.04', warehouseId: id('ea'), workstationId: id('eb'), isActive: false,
+        deactivatedAt: at(3), status: 'offline', createdAt: at(1), updatedAt: at(3),
+      }],
+    ]
+  }
   it('the line of a document is pinned to its version: a change of the line is a change of the version', () => {
-    const entry = (name: string) => moveCollections().find(e => e.collection === name)!
-    const B = mongoose.mongo.BSON
-    const orgId = new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d1')
+    const orgId = fixtureOrg
     const lines = [
       homeLine(entry('contacts'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d2'), orgId, type: 'customer', companyName: 'Fixture Ltd', isActive: true, creditLimit: new B.Int32(5), balance: new B.Double(5), tags: ['b', 'a'], address: { street: 'Main 1', city: 'Sofia' }, createdAt: new Date('2026-12-01T10:00:00Z') }),
       // Global's own parts never count.
       homeLine(entry('orgs'), { _id: orgId, name: 'Fixture', slug: 'fixture', homeEpochHighWater: new B.Int32(3), settings: { node: { mirrorFiles: false }, timezone: 'Europe/Sofia' } }),
       // Nor what each server derives for itself.
       homeLine(entry('invoices'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d3'), orgId, invoiceNumber: 'INV-2026-00001', numberHead: 'INV-2026-', numberSeq: new B.Int32(1), total: B.Decimal128.fromString('1.10'), issueDate: new Date('2026-12-01T00:00:00Z') }),
-      // K8: the documents whose fields are split between the home, global and the server they are on. Each fixture
-      // holds fields of every owner, so a change of how they split is a change of the line.
-      homeLine(entry('users'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d4'), orgId, identityId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d5'), roleId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d6'), username: 'ana', operatorCode: '0007', isActive: true, email: 'ana@fixture.test', firstName: 'Ana', lastName: 'Shop', password: 'a word, not a hash', lastLoginAt: new Date('2026-12-02T08:00:00Z'), createdAt: new Date('2026-12-01T10:00:00Z') }),
-      homeLine(entry('desktops'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d7'), orgId, name: 'Till 1', hostname: 'till-1', status: 'active', keyEpoch: new B.Int32(2), fiscalDeviceIds: [new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8')], lastSeenAt: new Date('2026-12-02T09:00:00Z'), lastPresence: { at: new Date('2026-12-02T09:00:00Z'), online: true } }),
-      homeLine(entry('fiscaldevices'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8'), orgId, name: 'Till printer', deviceNumber: 'DT000001', manufacturer: 'eltrade', connectionType: 'desktop', connectionParams: { port: 'COM3', baudRate: new B.Int32(115200) }, isActive: true, status: 'online', lastCommunicationAt: new Date('2026-12-02T09:00:00Z'), bridgeLostAt: null, clockHeld: true }),
+      ...splitFixtures(orgId).map(([name, doc]) => homeLine(entry(name), doc)),
     ]
     expect({ version: HOME_LINE_VERSION, sha256: createHash('sha256').update(lines.join('')).digest('hex') }).toEqual({ version: 1, sha256: '7d277b9116553bc82e3b42c8cfa52019e61fb4e6dd57baa93b07a48435850524' })
+    // L3: the paths those fixtures lack, pinned the same way.
+    const more = morePaths(orgId).map(([name, doc]) => homeLine(entry(name), doc))
+    expect({ version: HOME_LINE_VERSION, sha256: createHash('sha256').update(more.join('')).digest('hex') }).toEqual({ version: 1, sha256: '63f684a48b1186bcfc0a1ef5bbfb07c9ce53c63b613b2a167b9eba1ad2ea4230' })
+  })
+
+  // L3: the pin sees a change of how a path splits only where a fixture holds the path. Every path the three split
+  // models declare is in a pinned fixture or listed with why not, and a path a model gains fails here until it is
+  // placed in one of the two.
+  it('every path the split models declare is in a pinned fixture, or listed with why not', () => {
+    /** A declared path no fixture holds, as `<collection>.<path>`, with why not. None so far. */
+    const unheld: Record<string, string> = {}
+    const holds = (doc: Record<string, unknown>, path: string) =>
+      path.split('.').reduce<unknown>((v, k) => (v !== null && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined), doc) !== undefined
+    const fixtures = [...splitFixtures(), ...morePaths()]
+    const missing = ['users', 'desktops', 'fiscaldevices'].flatMap(name => {
+      const e = entry(name)
+      const docs = fixtures.filter(([n]) => n === name).map(([, d]) => d)
+      return [...(e.home ?? []), ...(e.global ?? []), ...(e.node ?? [])]
+        .filter(p => !docs.some(d => holds(d, p)) && !(`${name}.${p}` in unheld))
+        .map(p => `${name}.${p}`)
+    })
+    expect(missing).toEqual([])
   })
 })
 
