@@ -54,7 +54,7 @@ export interface IStockMovement extends TenantEntity {
 | toWarehouseId | string | No | - | Ref to Warehouse (destination). On a completed movement: a warehouse whose stock it added to |
 | externalFromWarehouseId | string | No | - | Ref to an external Warehouse the goods came from. Set when the movement is completed; a draft keeps the form's choice in `fromWarehouseId` |
 | externalToWarehouseId | string | No | - | Ref to an external Warehouse the goods went to. Set when the movement is completed; a draft keeps the form's choice in `toWarehouseId` |
-| contactId | string | No | - | Ref to Contact (supplier/customer) |
+| contactId | string | No | - | Ref to Contact (supplier/customer). A movement of a document (`invoiceId`) names the document's party, and follows it when the document moves to another contact (since 2026-12-08, `services/biz/document/movement-party.ts`; migration `0026` put the older ones right). A correction the document was made from that names nobody stays nobody's |
 | invoiceId | string | No | - | Ref to Invoice (linked invoice) |
 | productionOrderId | string | No | - | Ref to ProductionOrder (ERP cross-module) |
 | lines | IStockMovementLine[] | Yes | - | Movement line items (child table in SQLite) |

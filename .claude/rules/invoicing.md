@@ -273,8 +273,19 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
   link naming it), which is why a GET can write here.
 
 - ⚠ PUT keeps the bill to what was received (D-2: billed once and whole): every stock-tracked
-  quantity must equal the receipts' (422 `receipt_quantity_mismatch`), the supplier cannot change.
-  Prices, text and lines that hold no stock (a fee, a service) stay free.
+  quantity must equal the receipts' (422 `receipt_quantity_mismatch`). Prices, text and lines that
+  hold no stock (a fee, a service) stay free. The supplier MAY change since 2026-12-08 (owner): it must
+  be one a receipt may name (422 `supplier_not_found`), and the receipts take it with the bill. The
+  invoice made from stock notes likewise (`customer_not_found`).
+
+- ⚠ **A movement names its document's party** (owner, 2026-12-08, `document/movement-party.ts`).
+  Every save of a document (`updateDocument`) and `scripts/lib/invoice-customer.ts` carry the
+  document's `contactId` onto each movement whose `invoiceId` is that document, its own and the
+  receipts or notes it was made from, each write conditional and audit-logged. The one exception: a
+  made-from movement that names nobody stays nobody's (an older import linked a reconcile correction
+  that way). Any NEW path that changes a document's party must call `carryPartyToMovements` too: a
+  completed movement cannot be edited, so a missed carry leaves its page and every report naming a
+  contact the document no longer names (regal-pz SM-2026-03148 named a deleted contact).
 
 - Receiving it moves `purchasePrice` to the billed price for future receipts — only where it still
   equals the receipts' cost (a newer price stays), or the „Цена 2" / 1.2 approximation when the bill

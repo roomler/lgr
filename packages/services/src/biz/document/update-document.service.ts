@@ -20,6 +20,8 @@ import { syncOrderForInvoice } from '../reservation.service.js'
 import { typedPriceRefusal, withArticleUnits } from '../sales-lines.js'
 import { ISSUE_IN_PROGRESS, draftTaken, receiptPrinting, ruleSettles } from './document-claims.js'
 import { inactivePartyRefusal } from '../inactive-contact.js'
+import { logger } from '../../logger/logger.js'
+import { carryPartyToMovements } from './movement-party.js'
 import { correctsAnother, foreignCurrencyRefusal, orderLinkRefusal, round2, validateRelatedInvoiceRef, validateReservationLineRefs } from './document-checks.js'
 import { refuse } from './refused.js'
 
@@ -266,6 +268,10 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
 
   // Quantity edits on ORD-linked documents shift the derived reservation/receipt state.
   await syncOrderForInvoice(orgId, updated || existing, user.id)
+  // The movements the document holds name its party (owner, 2026-12-08). The document is saved by now: a failure here
+  // is put right by its next save, never a refused edit.
+  await carryPartyToMovements(orgId, updated || existing, user.id)
+    .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-party: the movements kept their party'))
 
   // An issued invoice edited to cash (or its total changed while cash) is paid; one edited
   // away from cash gives back the payment that rule recorded. A debit note the same, and a

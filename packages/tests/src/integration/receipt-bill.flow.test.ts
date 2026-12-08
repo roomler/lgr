@@ -332,8 +332,13 @@ describe('a bill made from a goods receipt (FR-22.31)', () => {
     expect(less.json.lines[0]).toMatchObject({ received: 10, billed: 9 })
     const extra = await w.call('PUT', `/invoices/${bill.id}`, { lines: [line(), line({ productId: String(w.nut._id), description: 'Гайка М8', quantity: 1 })] })
     expect([extra.status, extra.json.code]).toEqual([422, 'receipt_quantity_mismatch'])
+    // Owner, 2026-12-08: another supplier is taken by the bill and by its receipt; a customer is nobody's supplier.
+    const customer = await createTestContact(w.org._id, { companyName: 'Клиент ООД', type: 'customer' } as any)
+    const notSupplier = await w.call('PUT', `/invoices/${bill.id}`, { contactId: String(customer._id) })
+    expect([notSupplier.status, notSupplier.json.code]).toEqual([422, 'supplier_not_found'])
     const other = await w.call('PUT', `/invoices/${bill.id}`, { contactId: String(w.other._id) })
-    expect([other.status, other.json.code]).toEqual([422, 'supplier_mismatch'])
+    expect(other.status).toBe(200)
+    expect(String((await w.mv(r._id)).contactId)).toBe(String(w.other._id))
   }, 60_000)
 
   it('receiving it carries the billed price forward to future receipts, and re-costs nothing', async () => {
@@ -1752,5 +1757,21 @@ describe('a billed receipt keeps its own day in the reports', () => {
     const loaded = async (day: string) => ((await buildDailyDigest(w.orgId, day)).materials as any).loaded.rowCount
     expect(await loaded('2026-05-10')).toBe(1)
     expect(await loaded('2026-05-15')).toBe(0)
+  }, 60_000)
+})
+
+describe('a bill\'s supplier is its receipts\' supplier (owner, 2026-12-08)', () => {
+  it('a bill that received its own goods: its receipt takes the supplier it is moved to', async () => {
+    const w = await world()
+    const bill = await w.typedBill([[w.bolt, 4, 5]])
+    expect((await w.receive(bill)).status).toBe(200)
+    const own = await StockMovement.findOne({ orgId: w.orgId, invoiceId: bill.id, type: 'receipt' }).lean().exec() as any
+    expect(String(own.contactId)).toBe(String(w.supplier._id))
+
+    expect((await w.call('PUT', `/invoices/${bill.id}`, { contactId: String(w.other._id) })).status).toBe(200)
+    expect(String((await w.mv(own._id)).contactId)).toBe(String(w.other._id))
+    const audit = await auditRow({ orgId: w.org._id, action: 'update', entityId: own._id, 'changes.newValue': String(w.other._id) })
+    expect([audit?.entityType, String(audit?.correlationId)]).toEqual(['stock_movement', String(bill.id)])
+    expect(audit.changes[0]).toMatchObject({ field: 'contactId', oldValue: String(w.supplier._id) })
   }, 60_000)
 })

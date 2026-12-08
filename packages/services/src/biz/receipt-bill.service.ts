@@ -862,13 +862,12 @@ async function receivedByProduct(orgId: string, movementIds: string[]): Promise<
  * received, would be paid for and never be put in stock; less of one would leave received goods
  * that no bill can ever pay for (the receipt is claimed whole). Prices, units, tax rates, the
  * text and lines that hold no stock (a service, a fee, free text) stay free — the bill keeps the
- * supplier's prices as typed. Nor may the bill change supplier: the goods came from that one.
+ * supplier's prices as typed. A new supplier is one a receipt may name: the receipts take it (owner, 2026-12-08,
+ * `document/movement-party.ts`), where until then the change was refused.
  */
 export async function checkLinkedBillEdit(orgId: string, existing: any, body: { contactId?: string; lines?: any[] }): Promise<void> {
   if (!isReceiptLinked(existing)) return
-  if (body.contactId !== undefined && body.contactId && idOf(body.contactId) !== idOf(existing.contactId)) {
-    throw new ReceiptBillError(422, 'supplier_mismatch', `${existing.invoiceNumber} pays for goods received from its supplier on ${existing.stockSource.docNumber} — it cannot change supplier`)
-  }
+  if (body.contactId && idOf(body.contactId) !== idOf(existing.contactId)) await assertSupplier(orgId, body.contactId)
   if (!Array.isArray(body.lines)) return
   const { qty: received, numbers } = await receivedByProduct(orgId, linkedMovementIds(existing))
   const billedIds = body.lines.map(l => idOf(l.productId)).filter(Boolean)

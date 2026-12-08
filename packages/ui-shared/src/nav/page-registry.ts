@@ -350,7 +350,7 @@ export function readsDocuments(who: PageViewer | null | undefined): boolean {
  *
  * Reservations join once FR-22.37 gives them a create form.
  */
-export const NEW_DOCUMENT_MENU: ReadonlyArray<ReadonlyArray<{ pageId: string; labelKey: string; transferOnlyLabelKey?: string }>> = [
+export const NEW_DOCUMENT_MENU: ReadonlyArray<ReadonlyArray<{ pageId: string; labelKey: string }>> = [
   [
     { pageId: '/invoicing/invoices/new', labelKey: 'nav.newDoc.salesInvoice' },
     { pageId: '/invoicing/invoices/new?type=credit_note', labelKey: 'nav.newDoc.creditNote' },
@@ -360,8 +360,9 @@ export const NEW_DOCUMENT_MENU: ReadonlyArray<ReadonlyArray<{ pageId: string; la
   [{ pageId: '/invoicing/cash-sales/new', labelKey: 'nav.newDoc.cashSale' }],
   [
     { pageId: '/invoicing/bills/new', labelKey: 'nav.newDoc.bill' },
-    // FR-26.8.6: whoever can make a receipt keeps the receipt's name; a transfer-only session sees "stock movement".
-    { pageId: '/inventory/movements/new', labelKey: 'nav.newDoc.goodsReceipt', transferOnlyLabelKey: 'nav.newDoc.stockMovement' },
+    // Owner, 2026-12-08: the form makes every kind of movement, so the entry reads „Стоково движение" for everyone
+    // (FR-26.8.6 had kept „Стокова разписка" for whoever could make a receipt).
+    { pageId: '/inventory/movements/new', labelKey: 'nav.newDoc.stockMovement' },
   ],
   [
     { pageId: '/invoicing/internal-orders/new', labelKey: 'nav.newDoc.customerOrder' },
@@ -378,10 +379,10 @@ export interface NewDocumentItem {
 /** „+ Нов" as this person sees it: entries they may not open are left out, and so are empty groups. */
 export function newDocumentMenu(who: PageViewer | null | undefined): NewDocumentItem[][] {
   return NEW_DOCUMENT_MENU.map((group) =>
-    group.flatMap(({ pageId, labelKey, transferOnlyLabelKey }) => {
+    group.flatMap(({ pageId, labelKey }) => {
       const p = pageById(pageId)
       if (!p || !canOpenPage(p, who)) return []
-      return [{ page: p, labelKey: transferOnlyLabelKey && isTransferOnly(who) ? transferOnlyLabelKey : labelKey }]
+      return [{ page: p, labelKey }]
     }),
   ).filter((group) => group.length > 0)
 }
