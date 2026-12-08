@@ -14,8 +14,7 @@
  * - **N** node-local: never leaves the node that wrote it (claims, codes, the journal itself).
  * - **G** global-only: people's or everyone's (identities, invites, reference data). A master holds
  *   at most a sanitised cache, and never writes it. One exception: the DIN catalogue, which a master
- *   fills from the rows its own package carries (`seed-din-catalog`). Those rows are the release's, the
- *   same on every node.
+ *   fills from the rows its own package carries, when its operator runs the packaged `seed-din-catalog`.
  *
  * Import-pure: no models, no mongoose import, so the metadata can be read anywhere.
  */

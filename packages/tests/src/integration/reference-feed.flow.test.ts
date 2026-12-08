@@ -20,8 +20,9 @@
  * - The DIN catalogue is read and written by two maintenance scripts and by nothing else: no route, task
  *   or service touches it. A server's package carries both scripts (`SCRIPT_ALLOW_LIST`), and the one that
  *   fills the catalogue holds its rows inside itself. So a server gets the catalogue with its release and
- *   fills its own copy from its own package, and the script that reads it refuses an empty copy with a
- *   line that names the other. `server-package.flow.test.ts` runs both from a built package.
+ *   fills its own copy from its own package when its operator runs that script, and the script that reads
+ *   it refuses an empty copy with a line that names the other. `server-package.flow.test.ts` runs both
+ *   from a built package.
  *
  * So a reference feed to linked servers would have no reader to serve, and none is built: nothing reads a
  * system rate, and the catalogue's one reader is served by the package. When a census below fails, a reader
@@ -72,7 +73,20 @@ const NO_ORG = /\borgId\s*:\s*null\b/
 /** An import of the conversion's file, written at the top of a file or made at run time. */
 const CURRENCY_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)['"][^'"\n]*currency\.service(?:\.[jt]s)?['"]/
 /** A read or write of DIN catalogue rows, in the same ways. */
-const CATALOGUE_ROWS = /\bDinCatalog\s*\.\s*\w+\s*\(|\bnew\s+DinCatalog\s*\(|\bmodels?\s*[.([]\s*['"]?DinCatalog\b|(?:\bcollection\s*\(|\bfrom\s*:)\s*['"]din_catalog['"]/
+const CATALOGUE_ROWS = /\bDinCatalog\s*\.\s*\w+\s*\(|\bDinCatalog\s*\.\s*collection\b|\bnew\s+DinCatalog\s*\(|\bmodels?\s*[.([]\s*['"]?DinCatalog\b|(?:\bcollection\s*\(|\bfrom\s*:)\s*['"]din_catalog['"]/
+
+/** The browser's packages. Their code cannot reach a database. */
+const BROWSER = /^packages\/(?:web|ui-shared|ui-shell|desktop-ui|desktop)\//
+/** Any naming of the rate rows in code: the model, the repository's key, or the collection. */
+const RATE_NAMED = /\bExchangeRate\b|\bexchangeRates\b|\bexchangerates\b/
+/** Any naming of the catalogue in code: the model or the collection. */
+const CATALOGUE_NAMED = /\bDinCatalog\b|\bdin_catalog\b/
+
+/** A source without its comments, so that a mention in prose does not count as code. */
+const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '')
+/** The sources outside the browser's packages whose code matches `pattern`. */
+const named = (all: Array<[string, string]>, pattern: RegExp) =>
+  all.filter(([f, text]) => !BROWSER.test(f) && pattern.test(code(text))).map(([f]) => f).sort()
 
 /** How often `pattern` occurs, for each source that holds it. */
 function census(all: Array<[string, string]>, pattern: RegExp): Record<string, number> {
@@ -109,6 +123,29 @@ describe('who reads a system exchange rate or the DIN catalogue (the census)', (
     // The same three, however a filter is built. The route names the words once more, in a comment.
     const rateFiles = all.filter(([f]) => f === RATE_ROUTE || f === CURRENCY)
     expect(census(rateFiles, NO_ORG)).toEqual({ [RATE_ROUTE]: 2, [CURRENCY]: 2 })
+  })
+
+  it('in code, the rates and the catalogue are named only where they are defined and where this census counts them', () => {
+    // However a reader is spelled, it names the model, the repository's key or the collection. A file that
+    // is new on either list is read before anything else: it may hold a reader that no pattern above knows.
+    expect(named(all, RATE_NAMED)).toEqual([
+      RATE_ROUTE, // reads and writes the organisation's rows
+      'packages/dal-mongo/src/index.ts', // makes the repository
+      'packages/dal/src/registry.ts', // the repository's type
+      'packages/db/src/models/exchange-rate.model.ts', // the model
+      'packages/db/src/models/index.ts', // the models' list
+      'packages/db/src/replication/meta.generated.ts', // its replication class
+      CURRENCY, // the conversion
+      'packages/services/src/biz/server-owned.ts', // the fields a client may not set
+    ].sort())
+    expect(named(all, CATALOGUE_NAMED)).toEqual([
+      'packages/db/src/models/din-catalog.model.ts', // the model
+      'packages/db/src/models/index.ts', // the models' list
+      'packages/db/src/replication/meta.generated.ts', // its replication class
+      'packages/migrations/src/migrations/0022-drop-unused-indexes-fr30-5.ts', // drops two of its indexes, no row
+      TAGS, // reads the rows
+      SEED, // writes the rows
+    ].sort())
   })
 
   it('the DIN catalogue is read and written by two maintenance scripts only, and a server\'s package carries both with the rows', () => {
