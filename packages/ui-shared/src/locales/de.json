@@ -5304,6 +5304,7 @@
     "failed": "Die Organisation konnte nicht erstellt werden."
   },
   "account": {
+    "personOnly": "Sie sind ohne Organisation angemeldet, daher zeigt diese Seite nur die lokalen Passwörter und PINs für die Server Ihrer Organisationen. Name, Passwort und Anmeldemethoden erscheinen hier, sobald Sie eine Organisation betreten; um Ihr Passwort jetzt zu ändern, nutzen Sie „Passwort vergessen“.",
     "menu": "Mein Konto",
     "title": "Mein Konto",
     "subtitle": "Ein Konto für alle Organisationen, in denen Sie arbeiten.",

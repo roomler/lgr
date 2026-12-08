@@ -2,7 +2,9 @@ import { describe, it, expect } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isPendingJoin } from 'ui-shared/session/useOrgSession'
+import { isIdentityRoute } from 'services/biz/identity-routes'
 import {
+  accountParts,
   activationBody,
   JOIN_ENDINGS,
   JOIN_REFUSALS,
@@ -256,5 +258,33 @@ describe('a membership that its server keeps is shown as one (property 5)', () =
 
   it('has its texts in all four languages', () => {
     expect(missingTexts(['orgPicker.keptOnServer', 'orgPicker.localCredentials'])).toEqual([])
+  })
+})
+
+describe('the account page opens for a person who is in no organisation (property 6)', () => {
+  const PORTAL = join(PACKAGES, 'web', 'src', 'modules', 'portal')
+
+  it('is a person page: a session in no organisation is not sent away from it', () => {
+    const routes = readFileSync(join(PORTAL, 'routes.ts'), 'utf8')
+    const entry = routes.split(/\r?\n/).find(l => l.includes("path: 'account'"))
+    expect(entry).toContain("name: 'account'")
+    expect(entry).toContain('meta: { person: true }')
+  })
+
+  it('shows only what that session can reach, and says why the rest is not there', () => {
+    expect(accountParts(true)).toEqual({ personCards: true, onprem: true, personOnlyNote: false })
+    expect(accountParts(false)).toEqual({ personCards: false, onprem: true, personOnlyNote: true })
+    // Why: the person's own cards are read from /auth/me, which refuses a session in no organisation.
+    expect(isIdentityRoute('GET', '/api/auth/me')).toBe(false)
+    expect(missingTexts(['account.personOnly'])).toEqual([])
+  })
+
+  it('calls from the credential card only routes that take a session in no organisation', () => {
+    const card = readFileSync(join(PORTAL, 'views', 'account', 'OnpremCredentialsCard.vue'), 'utf8')
+    const calls = [...card.matchAll(/httpClient\.(get|put|post|delete)\(\s*[`'"]([^`'"]+)[`'"]/g)].map(
+      ([, method, path]) => [method!.toUpperCase(), `/api${path!.replace(/\$\{org\.orgId\}/g, ':org').replace(/\$\{kind\}/g, ':kind')}`] as const,
+    )
+    expect(calls.length).toBeGreaterThanOrEqual(3)
+    for (const [method, path] of calls) expect(`${method} ${path}: ${isIdentityRoute(method, path)}`).toBe(`${method} ${path}: true`)
   })
 })

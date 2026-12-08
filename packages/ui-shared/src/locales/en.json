@@ -5304,6 +5304,7 @@
     "failed": "Could not create the organization."
   },
   "account": {
+    "personOnly": "You are signed in without an organization, so this page shows only the local passwords and PINs for your organizations' servers. Your name, password and sign-in methods show here once you enter an organization; to change your password now, use “Forgot password”.",
     "menu": "My account",
     "title": "My account",
     "subtitle": "One account for every organization you work in.",

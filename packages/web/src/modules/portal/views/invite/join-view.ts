@@ -148,3 +148,22 @@ export function keptOnServer(org: { keptOnServer?: boolean }): boolean {
 export function pickerShows(orgs: readonly { orgId: string }[]): 'list' | 'none' {
   return orgs.length ? 'list' : 'none'
 }
+
+/**
+ * What the account page shows. A session in no organisation (a person whose memberships their servers keep, or who
+ * has not chosen one yet) reaches the person's routes only: `/auth/me`, which the profile, the password, the sign-in
+ * methods and the till PIN are read from, answers it 401, and a 401 signs the tab out. So that session gets the local
+ * passwords and PINs for its organisations' servers (`/auth/onprem` takes it) and one sentence that says why the rest
+ * is not there.
+ */
+export interface AccountParts {
+  personCards: boolean
+  onprem: boolean
+  personOnlyNote: boolean
+}
+
+export function accountParts(hasOrgSession: boolean): AccountParts {
+  return hasOrgSession
+    ? { personCards: true, onprem: true, personOnlyNote: false }
+    : { personCards: false, onprem: true, personOnlyNote: true }
+}
