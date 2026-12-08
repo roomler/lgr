@@ -46,14 +46,15 @@ export type JoinVerdict =
 export function joinVerdict(join: { orgId: string; person: { iid: string } }, facts: JoinFacts): JoinVerdict {
   if (!facts.linked) return { verdict: 'wait', why: 'not_linked' }
   if (!facts.homeHere) return { verdict: 'wait', why: 'not_home' }
-  // Only a withdrawal refuses: after a move the new server holds no item of what the old one proposed, and an
-  // item given up after 45 days was never withdrawn by anybody.
-  if (facts.item?.state === 'withdrawn') return { verdict: 'refuse', reason: 'withdrawn' }
+  // What exists is acknowledged, whatever the item says: a membership already this person's is present.
   const row = facts.memberRow
   if (row) {
     const theirs = row.orgId === join.orgId && row.identityId !== null && row.identityId === join.person.iid
     return theirs ? { verdict: 'present' } : { verdict: 'refuse', reason: 'member_id_taken' }
   }
+  // Only a withdrawal refuses: after a move the new server holds no item of what the old one proposed, and an
+  // item given up after 45 days was never withdrawn by anybody.
+  if (facts.item?.state === 'withdrawn') return { verdict: 'refuse', reason: 'withdrawn' }
   if (facts.otherMembership) return { verdict: 'refuse', reason: 'already_member' }
   const holder = facts.addressHeldBy
   if (holder) {

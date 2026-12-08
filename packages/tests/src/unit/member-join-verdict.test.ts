@@ -45,27 +45,30 @@ const ROWS: Array<[string, Partial<JoinFacts>, JoinVerdict]> = [
   ['an org that does not live here waits, even when the id is taken', { homeHere: false, memberRow: { orgId: ORG, identityId: SOMEONE } }, wait('not_home')],
   ['an org that does not live here waits, even when the address is held by a person the cloud does not know', { homeHere: false, addressHeldBy: heldUnknown }, wait('not_home')],
 
-  // The item for this proposalId.
-  ['a withdrawn item refuses', { item: withdrawn }, refuse('withdrawn')],
-  ['a withdrawn item refuses, even when the membership is present', { item: withdrawn, memberRow: mine }, refuse('withdrawn')],
-  ['a withdrawn item refuses, even when the id is taken', { item: withdrawn, memberRow: { orgId: OTHER_ORG, identityId: PERSON } }, refuse('withdrawn')],
-  ['a withdrawn item refuses, even when the person is a member already', { item: withdrawn, otherMembership: true }, refuse('withdrawn')],
-  ['a withdrawn item refuses, even when the address is held by a person the cloud knows', { item: withdrawn, addressHeldBy: heldKnown }, refuse('withdrawn')],
-  ['a waiting item does not refuse', { item: { state: 'queued' } }, TAKE],
-  ['an item being sent does not refuse', { item: { state: 'sending' } }, TAKE],
-  ['a recorded item does not refuse', { item: { state: 'sent' } }, TAKE],
-  ['a failed item does not refuse (given up after 45 days, or refused)', { item: { state: 'failed' } }, TAKE],
-
-  // The row under the membership's id.
+  // The row under the membership's id: what exists is acknowledged, whatever the item says.
   ['the membership is this person\'s, in this org: present', { memberRow: mine }, PRESENT],
   ['present, even when the person has another membership here', { memberRow: mine, otherMembership: true }, PRESENT],
   ['present, even when the address is held by a person the cloud does not know', { memberRow: mine, addressHeldBy: heldUnknown }, PRESENT],
-  ['present, whatever the item\'s state but withdrawn', { memberRow: mine, item: { state: 'sent' } }, PRESENT],
+  ['present, whatever the item\'s state', { memberRow: mine, item: { state: 'sent' } }, PRESENT],
+  ['present, even when the item is withdrawn', { memberRow: mine, item: withdrawn }, PRESENT],
   ['the id is another person\'s, in this org: refused', { memberRow: { orgId: ORG, identityId: SOMEONE } }, refuse('member_id_taken')],
   ['the id is this person\'s, in another org: refused', { memberRow: { orgId: OTHER_ORG, identityId: PERSON } }, refuse('member_id_taken')],
   ['the id is a membership without a person: refused', { memberRow: { orgId: ORG, identityId: null } }, refuse('member_id_taken')],
   ['the id is taken, even when the person is a member already', { memberRow: { orgId: ORG, identityId: SOMEONE }, otherMembership: true }, refuse('member_id_taken')],
   ['the id is taken, even when the address is held by a person the cloud knows', { memberRow: { orgId: OTHER_ORG, identityId: SOMEONE }, addressHeldBy: heldKnown }, refuse('member_id_taken')],
+  ['the id is this person\'s in another org: member_id_taken, even when the item is withdrawn', { item: withdrawn, memberRow: { orgId: OTHER_ORG, identityId: PERSON } }, refuse('member_id_taken')],
+  ['the id is another person\'s: member_id_taken, even when the item is withdrawn', { item: withdrawn, memberRow: { orgId: ORG, identityId: SOMEONE } }, refuse('member_id_taken')],
+  ['the id is a membership without a person: member_id_taken, even when the item is withdrawn', { item: withdrawn, memberRow: { orgId: ORG, identityId: null } }, refuse('member_id_taken')],
+
+  // The item for this proposalId.
+  ['a withdrawn item refuses', { item: withdrawn }, refuse('withdrawn')],
+  ['a withdrawn item refuses, even when the person is a member already', { item: withdrawn, otherMembership: true }, refuse('withdrawn')],
+  ['a withdrawn item refuses, even when the address is held by a person the cloud knows', { item: withdrawn, addressHeldBy: heldKnown }, refuse('withdrawn')],
+  ['a withdrawn item refuses, even when the address is held by a person the cloud does not know', { item: withdrawn, addressHeldBy: heldUnknown }, refuse('withdrawn')],
+  ['a waiting item does not refuse', { item: { state: 'queued' } }, TAKE],
+  ['an item being sent does not refuse', { item: { state: 'sending' } }, TAKE],
+  ['a recorded item does not refuse', { item: { state: 'sent' } }, TAKE],
+  ['a failed item does not refuse (given up after 45 days, or refused)', { item: { state: 'failed' } }, TAKE],
 
   // Another membership of that person in this org.
   ['the person is a member here already: refused', { otherMembership: true }, refuse('already_member')],
