@@ -176,8 +176,8 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
     why: 'node-local: a re-seed (FR-20.71) clears the org\'s page chain when it freezes the org, and its went-back record when done; an org that arrives by a move clears an earlier tenure\'s went-back record (repl_orgs)',
   },
   'services/src/biz/move/take-over.service.ts': {
-    count: 1,
-    why: 'node-local: a take-over (FR-20.80, B31) clears the org\'s page chain when it freezes the copy a move back left (repl_orgs)',
+    count: 3,
+    why: 'node-local: a take-over (FR-20.80, B31) clears the org\'s page chain when it freezes the copy a move back left (repl_orgs), and after its licence removes this server\'s own desktop enrollment keys and codes of the org with that copy, while the org is frozen',
   },
   'services/src/biz/move/reseed.service.ts': {
     count: 1,

@@ -1199,6 +1199,29 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await keptImportTick()).toBe(0)
       expect(await keptRow(ours)).toEqual(ended)
     }, 90_000)
+
+    // (d) This server's own desktop enrollment keys and codes of the org are credentials into it: they go with the copy.
+    it("the server's own enrollment keys and codes of the old tenure go with the copy, and no other org's", async () => {
+      const m = await onTheMasterAgain()
+      const other = new mongoose.Types.ObjectId()
+      const enrollment = (orgId: unknown) => Promise.all([
+        db().collection('desktopenrollmentkeys').countDocuments({ orgId }),
+        db().collection('desktopenrollmentcodes').countDocuments({ orgId }),
+      ])
+      for (const orgId of [m.orgId, other]) {
+        await db().collection('desktopenrollmentkeys').insertOne({ orgId, name: 'from the old tenure', keyHash: `key-${orgId}`, createdAt: new Date(), revokedAt: null })
+        await db().collection('desktopenrollmentcodes').insertOne({ orgId, codeHash: `code-${orgId}`, createdAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000), usedAt: null })
+      }
+      let beforeTheLicence: number[] = []
+      m.lgrai.onBundle = async () => {
+        beforeTheLicence = await enrollment(m.orgId)
+      }
+      expect(await m.tick()).toBe(1)
+      expect(beforeTheLicence).toEqual([1, 1])
+      expect(await enrollment(m.orgId)).toEqual([0, 0])
+      expect(await enrollment(other)).toEqual([1, 1])
+      expect((await m.phase())?.phase).toBe('reported')
+    }, 60_000)
   })
 })
 

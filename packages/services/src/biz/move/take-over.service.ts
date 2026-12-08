@@ -5,7 +5,7 @@
  */
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { NodeState, OrgHome, ReplOrg } from 'db/models'
+import { DesktopEnrollmentCode, DesktopEnrollmentKey, NodeState, OrgHome, ReplOrg } from 'db/models'
 import { forgetHome, thisNode } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { masterSealKey } from '../node/node-seal-key.js'
@@ -181,6 +181,10 @@ async function replaceOldCopy(call: Call, m: MoveView, at: Phase, downloaded?: P
       { _id: { $regex: '^kept-import:' }, 'value.orgId': m.orgId, 'value.state': { $in: ['requested', 'running'] } },
       { $set: { 'value.state': 'done', 'value.doneAt': new Date(), 'value.leaseUntil': null, 'value.error': `ended by the take-over of the copy of the move back ${at.takeOver!.moveBackId}, which replaced the books it was for; what it kept is still in its file here` } },
     )
+    // R2d: this server's own desktop enrollment keys and codes of the org (node-local, never in a copy) are credentials
+    // into it: they go with the old copy. Raw, as the org is frozen here and the write guard refuses its writes.
+    await DesktopEnrollmentKey.collection.deleteMany({ orgId })
+    await DesktopEnrollmentCode.collection.deleteMany({ orgId })
     const removed = await discardOrg(orgId, held.people)
     logger.info({ orgId: m.orgId, moveId: m.id, documents: removed }, 'Take-over: the old copy is removed')
     await importCopy(m, held, paths, seal, carry)
