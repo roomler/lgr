@@ -288,9 +288,11 @@ export interface FilesRestoreResult {
 
 export interface FilesRestoreOptions {
   /**
-   * B31 (K7), passed by a move's take-over only: before an entry is written over a file that holds OTHER bytes, that
-   * file is copied into this folder at its path under the org's upload tree. Equal bytes are not kept twice. Without
-   * it a restore overwrites, as a backup restore does.
+   * B31 (K7), passed by every move to a server, the plain one and the take-over: before an entry is written over a file
+   * that holds OTHER bytes, that file is kept in this folder at its path under the org's upload tree. A kept file is
+   * written once and whole, before the entry (`keepIfDiffering`), and never replaced; equal bytes are not kept. The
+   * move's record says how many the folder holds, its failed record too. Without it a restore overwrites, as a backup
+   * restore and the re-seed do.
    */
   keepDiffering?: string
 }
