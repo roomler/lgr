@@ -609,8 +609,11 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
   }
   /** lgrai.app's answer that asks the server for the ids of its issued sales: an older server reads only `wait`. */
   const asked = { wait: 'digests', mismatch: ['invoices'], need: 'sales', of: ['invoices'] }
+  /** B41 (D10): the action lgrai.app names, in words, when the server's complete ids show sales only its copy holds. */
+  const KEPT_WORDS = 'bring them into the server\'s books with its import of lgrai.app\'s kept sales, then move back again'
+  const DIFFER = 'invoices; issued sales lgrai.app holds and the server does not: INV-2026-00099'
 
-  it('R9, R10: made by a real reconcile, the preflight passes; while the sales\' digests differ lgrai.app asks the server for the ids of its issued sales, at most once in ten minutes, and names the one its copy holds and the server lacks', async () => {
+  it('R9, R10, B41: made by a real reconcile, the preflight passes; while the sales\' digests differ lgrai.app asks the server for the ids of its issued sales, at most once in ten minutes; the one its copy holds and the server lacks is named with the action that brings it into the server\'s books, and the move back ends at once', async () => {
     const k = await keptByReconcile()
     const pre = await preflightMoveBack(String(k.orgId))
     expect({ ok: pre.ok, failed: pre.checks.filter(c => !c.ok).map(c => c.name), names: JSON.stringify(pre.checks).includes('INV-2026-00099') }).toEqual({ ok: true, failed: [], names: false })
@@ -618,27 +621,41 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     const t0 = Date.now()
     expect(bare(await drained(k.nodeId, id, report, new Date(t0)))).toEqual(asked)
     expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
-    // The server's answer, through its route: ids only. lgrai.app names what its copy holds and the server's list lacks.
+    // Not asked again inside ten minutes while they still differ; asked again after them.
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS - 1_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS + 1_000)))).toEqual(asked)
+    // The server's answer, through its route: ids only. lgrai.app names what its copy holds and the server's list lacks,
+    // and the action that brings it into the server's books.
     const res = await createApiApp().handle(new Request(`http://localhost/api/node/v1/moves/${id}/drained`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${k.token}` }, body: JSON.stringify({ ...report, sales: { ids: { invoices: k.serverSales } } }) }))
     const answer = await res.json()
-    expect(bare(answer)).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(bare(answer)).toEqual({ wait: 'digests', mismatch: ['invoices'], action: 'import_kept_sales' })
     const named = await waitingOf(move._id)
-    expect(named.on).toBe('digests')
-    expect(named.detail).toContain('INV-2026-00099')
-    expect(named.detail).not.toContain('INV-2026-00098')
-    // R12: the answer says since when and the latest detail, the sale named: the server's banner shows them so.
+    expect([named.on, named.detail]).toEqual(['digests', `${DIFFER}; ${KEPT_WORDS}`])
+    // R12: the answer says since when and the latest detail, the sale and the action named: the server's banner shows them so.
     expect([answer.since, answer.detail]).toEqual([new Date(named.since).toISOString(), named.detail])
-    // Not asked again inside ten minutes while they still differ, and the sale stays named; asked again after them.
-    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS - 1_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
-    expect((await waitingOf(move._id)).detail).toBe(named.detail)
-    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS + 1_000)))).toEqual(asked)
-    expect((await waitingOf(move._id)).detail).toBe(named.detail)
-    // The abort after six hours quotes what the move waited on, the sale named.
-    expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
-    expect(((await OrgMove.findById(move._id).lean()) as any).error).toBe(`the mirror never caught up (digests: ${named.detail})`)
+    // B41 (D11): at once, not after six hours. The move back ends, its error naming the action, and the server's next
+    // report is answered that it ended, on which the server unfreezes.
+    const ended: any = await OrgMove.findById(move._id).lean()
+    expect([ended.state, ended.error]).toEqual(['aborted', `the mirror cannot catch up (digests: ${DIFFER}); ${KEPT_WORDS}`])
+    expect(await drained(k.nodeId, id, report)).toEqual({ ok: false, state: 'aborted', error: ended.error })
+    expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(0)
   }, 120_000)
 
-  it('R10: a server that does not answer the ask (an earlier release), or holds more sales than it sends ids for, leaves the wait as it was: the collections, and the abort says so', async () => {
+  it('B41: however many sales only the copy holds, the detail stays within its bounds, names as many as fit and counts the rest, and ends with the action; so does the error', async () => {
+    const k = await keptByReconcile()
+    const many = Array.from({ length: 60 }, (_, i) => ({ _id: new mongoose.Types.ObjectId(), orgId: k.oid, status: 'sent', invoiceNumber: `INV-2026-2${String(i).padStart(4, '0')}` }))
+    await db().collection('invoices').insertMany(many)
+    const { move, id, report } = await startedOn(k)
+    expect(bare(await drained(k.nodeId, id, report))).toEqual(asked)
+    const answer = await (await postDrained(k, id, report, { ids: { invoices: k.serverSales } })).json()
+    expect(bare(answer)).toEqual({ wait: 'digests', mismatch: ['invoices'], action: 'import_kept_sales' })
+    const [, list, more] = answer.detail.match(/does not: (.*) and (\d+) more; /)
+    expect([answer.detail.length <= 500, answer.detail.endsWith(`; ${KEPT_WORDS}`), list.split(', ').length + Number(more)]).toEqual([true, true, 61])
+    const ended: any = await OrgMove.findById(move._id).lean()
+    expect([ended.state, ended.error.endsWith(`); ${KEPT_WORDS}`)]).toEqual(['aborted', true])
+  }, 120_000)
+
+  it('R10, B41: a server that does not answer the ask (an earlier release), holds more sales than it sends ids for, or whose complete ids name no sale only the copy holds, leaves the wait as it was: the collections, no action, no end before the wait\'s, and the abort says so', async () => {
     const k = await keptByReconcile()
     const { move, id, report } = await startedOn(k)
     const t0 = Date.now()
@@ -647,7 +664,11 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     expect(bare(await drained(k.nodeId, id, report, new Date(t0 + 60_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
     // A server that holds more than it sends ids for says so: nothing is named.
     expect(bare(await drained(k.nodeId, id, { ...report, sales: { over: 50_000 } }, new Date(t0 + 120_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(((await OrgMove.findById(move._id).lean()) as any).state).toBe('copying')
+    // Complete ids that hold the kept sale too: the digests still differ, and nothing is named.
+    expect(bare(await drained(k.nodeId, id, { ...report, sales: { ids: { invoices: [...k.serverSales, String(k.sale._id)] } } }, new Date(t0 + 180_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
     expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
+    expect(((await OrgMove.findById(move._id).lean()) as any).state).toBe('copying')
     expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
     expect(((await OrgMove.findById(move._id).lean()) as any).error).toBe('the mirror never caught up (digests: invoices)')
   }, 120_000)
