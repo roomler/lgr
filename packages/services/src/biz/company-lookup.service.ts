@@ -30,7 +30,8 @@ export interface CompanyInfo {
   owners?: string[]
   isValid: boolean
   /**
-   * The EU check could not run here (no VerifyVAT key: an on-prem server has none, FR-20 D-12).
+   * The EU check could not run here (no VerifyVAT key: an on-prem server has none, FR-20 D-12), or
+   * the service checked nothing (a refused key, a quota, its own failure, a call that failed).
    * Not found is then unknown, and the route says so rather than "Company not found".
    */
   unavailable?: boolean
@@ -180,6 +181,13 @@ export async function lookupBulgaria(eik: string): Promise<CompanyInfo> {
 }
 
 // ----- EU VAT adapter: verifyvat.com -----
+
+/**
+ * B37: a VerifyVAT answer that checked nothing: a refused key (401, 403), a spent quota (429), or a
+ * failure of the service's own (5xx). A 400, 404 or 422 is its answer about the number, its own no.
+ */
+const notChecked = (status: number) => status === 401 || status === 403 || status === 429 || status >= 500
+
 export async function lookupEU(vatNumber: string): Promise<CompanyInfo> {
   const token = config.companyLookup.verifyVatToken
   if (!token) {
@@ -207,7 +215,7 @@ export async function lookupEU(vatNumber: string): Promise<CompanyInfo> {
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '')
       logger.error(`verifyvat.com returned ${resp.status}: ${errText}`)
-      return { ...EMPTY }
+      return notChecked(resp.status) ? { ...EMPTY, unavailable: true } : { ...EMPTY }
     }
 
     const data = await resp.json() as any
@@ -267,7 +275,7 @@ export async function lookupEU(vatNumber: string): Promise<CompanyInfo> {
     }
   } catch (err) {
     logger.error({ err }, 'verifyvat.com lookup failed')
-    return { ...EMPTY }
+    return { ...EMPTY, unavailable: true }
   }
 }
 

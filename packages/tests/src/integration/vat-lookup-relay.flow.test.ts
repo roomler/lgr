@@ -63,6 +63,16 @@ function verifyVat(found = true) {
   }
 }
 
+/** The double, failing: verifyvat.com answering with `how` as its status, or the call throwing. */
+function verifyVatFailing(how: number | 'throw') {
+  return async (url: string, init?: RequestInit) => {
+    const sent = init?.body ? JSON.parse(String(init.body)) : {}
+    seen.push({ url, key: new Headers(init?.headers).get('x-api-key'), id: sent.id })
+    if (how === 'throw') throw new TypeError('fetch failed')
+    return Response.json({ success: false, message: `answered ${how}` }, { status: how })
+  }
+}
+
 beforeAll(async () => {
   await setupTestDB()
 })
@@ -338,5 +348,33 @@ describe('P2: a clerk at a linked server checks an EU VAT number through the clo
     expect(await unavailable(await m.lookup('ATU12345678'))).toEqual([503, 'lookup_unavailable', 'link_not_full'])
     expect(asked.map(a => a.status)).toEqual([403])
     expect(seen).toEqual([])
+  })
+})
+
+describe('F: a call to the service that failed is "unavailable", never "not found"', () => {
+  it("the cloud's clerk: a refused key, a quota, a failure of the service and a call that throws answer 503; the service's own no stays not found", async () => {
+    const s = await aServer()
+    ;(config.companyLookup as any).verifyVatToken = CLOUD_KEY
+    const clerk = async (how: number | 'throw') => {
+      resetLookupFetch(verifyVatFailing(how))
+      const r = await call(s.app, 'GET', `/api/org/${s.orgId}/invoicing/contact/lookup/ATU12345678`, s.session)
+      const body = await r.json()
+      return [how, r.status, body.code ?? body.message]
+    }
+    for (const how of [500, 429, 'throw', 401, 403, 503] as const) expect(await clerk(how)).toEqual([how, 503, 'lookup_unavailable'])
+    for (const how of [404, 400, 422]) expect(await clerk(how)).toEqual([how, 404, 'Company not found'])
+    // An answer that says the number is not there is the service's own no.
+    resetLookupFetch(verifyVat(false))
+    const missing = await call(s.app, 'GET', `/api/org/${s.orgId}/invoicing/contact/lookup/ATU12345678`, s.session)
+    expect([missing.status, await missing.json()]).toEqual([404, { message: 'Company not found' }])
+    expect(seen.length).toBe(10)
+  })
+
+  it('a server: the same failure at the cloud arrives as cloud_lookup_unavailable', async () => {
+    const m = await aLinkedServer()
+    resetLookupFetch(verifyVatFailing(500))
+    expect(await unavailable(await m.lookup('ATU12345678'))).toEqual([503, 'lookup_unavailable', 'cloud_lookup_unavailable'])
+    expect(asked.map(a => a.status)).toEqual([503])
+    expect(seen.map(x => [x.url, x.key])).toEqual([[VERIFY_URL, CLOUD_KEY]])
   })
 })
