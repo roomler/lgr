@@ -4829,6 +4829,7 @@
         "digests": "einen letzten Vergleich"
       },
       "waitingFor": "wartet auf {what}",
+      "waitingSince": "wartet seit {since} auf {what}",
       "salesOnlyHere": "Ausgestellte Verkäufe in der Kopie von lgrai.app, die auf dem Server fehlen: {n} ({numbers}).",
       "salesMore": "{numbers} und {more} weitere",
       "salesHold": "Der Umzug zurück kann nicht abgeschlossen werden, solange sie auf dem Server fehlen.",

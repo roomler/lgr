@@ -4829,6 +4829,7 @@
         "digests": "a last comparison"
       },
       "waitingFor": "waiting for {what}",
+      "waitingSince": "waiting for {what} since {since}",
       "salesOnlyHere": "Issued sales on lgrai.app's copy that are missing on the server: {n} ({numbers}).",
       "salesMore": "{numbers} and {more} more",
       "salesHold": "The move back cannot finish while they are missing on the server.",

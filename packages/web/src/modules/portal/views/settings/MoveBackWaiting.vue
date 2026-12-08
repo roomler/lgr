@@ -7,11 +7,13 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from 'ui-shared/format'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { moveBackWait, type MoveBackRow } from './move-back-wait'
 
 const props = defineProps<{ move: MoveBackRow }>()
 const { t } = useI18n()
-const wait = computed(() => moveBackWait(props.move, t))
+// Since when, said with the time format of the server's banner (HomeBanner.vue's `when`).
+const wait = computed(() => moveBackWait(props.move, t, formatDateTime))
 </script>

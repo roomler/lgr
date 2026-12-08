@@ -4829,6 +4829,7 @@
         "digests": "последно сравнение"
       },
       "waitingFor": "чака {what}",
+      "waitingSince": "чака {what} от {since}",
       "salesOnlyHere": "Издадени продажби в копието на lgrai.app, които липсват на сървъра: {n} ({numbers}).",
       "salesMore": "{numbers} и още {more}",
       "salesHold": "Преместването обратно не може да завърши, докато те липсват на сървъра.",

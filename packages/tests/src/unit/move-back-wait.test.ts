@@ -16,7 +16,10 @@ function tOf(cat: unknown): Translate {
   return t as unknown as Translate
 }
 const t = tOf(en)
-const wait = (m: Partial<MoveBackRow>) => moveBackWait({ state: 'copying', ...m }, t)
+/** A time as the page's caller says it, marked here so a case shows where the line puts it. */
+const when = (v: string) => `<${v}>`
+const wait = (m: Partial<MoveBackRow>) => moveBackWait({ state: 'copying', ...m }, t, when)
+const ISO = '2026-12-08T10:00:00.000Z'
 const sentence = '; issued sales lgrai.app holds and the server does not: INV-2026-00099'
 
 describe('a move back that waits, on the Servers page (FR-20.80, B31 R11)', () => {
@@ -53,9 +56,35 @@ describe('a move back that waits, on the Servers page (FR-20.80, B31 R11)', () =
 
   it('says it in every language, naming the card\'s own button in that language', () => {
     for (const [lang, cat] of Object.entries({ en, bg, de, mk })) {
-      const shown = moveBackWait({ state: 'copying', waiting: { on: 'digests', detail: `invoices${sentence}` }, salesOnlyHere: { count: 51, numbers: ['INV-2026-00099'] } }, tOf(cat))
+      const shown = moveBackWait({ state: 'copying', waiting: { on: 'digests', detail: `invoices${sentence}` }, salesOnlyHere: { count: 51, numbers: ['INV-2026-00099'] } }, tOf(cat), when)
       const abort = (cat as { servers: { move: { abort: string } } }).servers.move.abort
       expect({ lang, keys: [shown?.waiting ?? '', ...(shown?.sales ?? [])].filter(s => s.includes('servers.')), button: shown?.sales[2].includes(abort), numbers: shown?.sales[0].includes('INV-2026-00099') }).toEqual({ lang, keys: [], button: true, numbers: true })
     }
+  })
+
+  it('a wait with a time says since when, as the server\'s banner says it, in every language', () => {
+    expect(wait({ waiting: { on: 'pages', since: ISO, detail: '40 of 52' } })).toEqual({ waiting: `waiting for its documents since <${ISO}> (40 of 52)`, sales: [] })
+    expect(wait({ waiting: { on: 'files', since: ISO, detail: null } })).toEqual({ waiting: `waiting for its files since <${ISO}>`, sales: [] })
+    for (const [lang, cat] of Object.entries({ en, bg, de, mk })) {
+      const shown = moveBackWait({ state: 'copying', waiting: { on: 'files', since: ISO } }, tOf(cat), when)
+      expect({ lang, key: shown?.waiting.includes('servers.'), time: shown?.waiting.includes(`<${ISO}>`) }).toEqual({ lang, key: false, time: true })
+    }
+  })
+
+  it('a wait without a time says exactly today\'s line', () => {
+    for (const since of [undefined, null, '']) {
+      expect(wait({ waiting: { on: 'pages', since, detail: '40 of 52' } })).toEqual({ waiting: 'waiting for its documents (40 of 52)', sales: [] })
+      expect(wait({ waiting: { on: 'files', since } })).toEqual({ waiting: 'waiting for its files', sales: [] })
+    }
+    // A time the caller cannot say is no time either.
+    expect(moveBackWait({ state: 'copying', waiting: { on: 'files', since: 'not a time' } }, t, () => '')).toEqual({ waiting: 'waiting for its files', sales: [] })
+  })
+
+  it('a wait whose sales are named keeps its three sentences and says since when', () => {
+    const sales = { count: 1, numbers: ['INV-2026-00099'] }
+    const today = wait({ waiting: { on: 'digests', detail: `invoices, contacts${sentence}` }, salesOnlyHere: sales })
+    const shown = wait({ waiting: { on: 'digests', since: ISO, detail: `invoices, contacts${sentence}` }, salesOnlyHere: sales })
+    expect(today?.sales).toHaveLength(3)
+    expect(shown).toEqual({ waiting: `waiting for a last comparison since <${ISO}> (invoices, contacts)`, sales: today?.sales ?? [] })
   })
 })
