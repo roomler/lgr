@@ -13,7 +13,8 @@
  *   master sends only the home's fields, and the mirror writes only those (FR-20.63).
  * - **N** node-local: never leaves the node that wrote it (claims, codes, the journal itself).
  * - **G** global-only: people's or everyone's (identities, invites, reference data). A master holds
- *   at most a sanitised cache, and never writes it.
+ *   at most a sanitised cache, and never writes it. One exception: the DIN catalogue, which a master
+ *   fills from the rows its own package carries, when its operator runs the packaged `seed-din-catalog`.
  *
  * Import-pure: no models, no mongoose import, so the metadata can be read anywhere.
  */
