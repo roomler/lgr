@@ -5229,6 +5229,7 @@
   "identity": {
     "toAccount": "Open my account",
     "errors": {
+      "create_on_lgrai": "This server is linked to lgrai.app: a person joins it by an invitation, and their account is made on lgrai.app.",
       "home_unavailable": "The organization's server cannot take new members right now. Try again later, or ask its administrator.",
       "org_home_elsewhere": "This organization is now kept on its own server, so this invitation no longer applies. Ask its administrator for a new invitation.",
       "not_activated": "Your account is not activated yet. Check your email for the activation link.",
