@@ -1461,3 +1461,79 @@ describe('the identity feed: a person who changed while their join was on its wa
     expect([again.body.items, again.body.more]).toEqual([[], false])
   })
 })
+
+// ── Stint C2c: every page of the feed moves the server on ─────────────────────────────────────
+
+/**
+ * The server reads the feed from `after`, `limit` people a call, as its tick does, until a page says there is
+ * no more. `stalls` counts the calls that gave nobody, said more and kept the cursor.
+ */
+async function walkFeed(s: LinkedServer, after: string, limit: number) {
+  const iids: string[] = []
+  let [cursor, stalls] = [after, 0]
+  for (let calls = 0; calls < 30; calls++) {
+    const r = await call(s, 'GET', `/api/node/v1/identity-changes?after=${encodeURIComponent(cursor)}&limit=${limit}`, s.nodeToken)
+    expect(r.status).toBe(200)
+    iids.push(...r.body.items.map((i: any) => i.iid))
+    if (!r.body.items.length && r.body.more && r.body.cursor === cursor) stalls++
+    cursor = r.body.cursor ?? cursor
+    if (!r.body.more) return { iids, ended: true, stalls }
+  }
+  return { iids, ended: false, stalls }
+}
+/** A change of the person's own, at a time of its own. */
+async function changes(who: any, lastName: string) {
+  await Bun.sleep(5)
+  await Identity.updateOne({ _id: who._id }, { $set: { lastName } }).exec()
+}
+/** The server acknowledges one join `joined`, at a time of its own. */
+async function takes(s: LinkedServer, row: any) {
+  await Bun.sleep(5)
+  expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])).body.acked).toBe(1)
+}
+const idsOf = (...people: any[]) => people.map(p => String(p._id))
+
+describe('the identity feed: every page moves the server on', () => {
+  it('more than a page of people whose joins were taken after the last of their changes: the pages end, each person once, in the order they were taken', async () => {
+    const s = await aLinkedServer()
+    const joins = [await aJoin(s), await aJoin(s), await aJoin(s)]
+    const from = (await feedOf(s)).body.cursor
+    for (const j of joins) await changes(j.who, 'Changed')
+    for (const j of joins) await takes(s, j.row)
+    expect(await walkFeed(s, from, 2)).toEqual({ iids: idsOf(...joins.map(j => j.who)), ended: true, stalls: 0 })
+  })
+
+  it('a person whose own change lies past the page is given, once, though two joiners on the page were taken after it', async () => {
+    const s = await aLinkedServer()
+    const [first, second] = [await aJoin(s), await aJoin(s)]
+    const from = (await feedOf(s)).body.cursor
+    await changes(first.who, 'One')
+    await changes(second.who, 'Two')
+    await changes(s.ana, 'Three')
+    await changes(s.dora, 'Four')
+    await takes(s, first.row)
+    await takes(s, second.row)
+    expect(await walkFeed(s, from, 2)).toEqual({ iids: idsOf(s.ana, s.dora, first.who, second.who), ended: true, stalls: 0 })
+  })
+
+  it('a walk two and three at a time over people who changed, were taken, or changed after they were taken: each person placed after the cursor once, in order, and no call stands still', async () => {
+    const s = await aLinkedServer()
+    const j: { who: any; row: any }[] = []
+    for (let n = 0; n < 6; n++) j.push(await aJoin(s))
+    // The sixth joiner's own change is behind the server's cursor, which is Cleo's.
+    await changes(j[5].who, 'Before')
+    await changes(s.cleo, 'Before')
+    const from = (await feedOf(s)).body.cursor
+    expect(from.split('|')[1]).toBe(String(s.cleo._id))
+    for (const n of [0, 1, 2, 3]) await changes(j[n].who, `Own ${n}`)
+    for (const n of [0, 1, 2, 3]) await takes(s, j[n].row)
+    await changes(s.dora, 'Later')
+    await changes(j[4].who, 'Later')
+    await takes(s, j[4].row)
+    await changes(s.ana, 'Later')
+    await takes(s, j[5].row)
+    await changes(j[5].who, 'After')
+    const order = idsOf(j[0].who, j[1].who, j[2].who, j[3].who, s.dora, j[4].who, s.ana, j[5].who)
+    for (const limit of [2, 3]) expect({ limit, ...(await walkFeed(s, from, limit)) }).toEqual({ limit, iids: order, ended: true, stalls: 0 })
+  })
+})

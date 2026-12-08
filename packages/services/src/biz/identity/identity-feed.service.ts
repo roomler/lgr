@@ -51,7 +51,7 @@ export function identityChangeOf(r: { _id: unknown; email: string; firstName?: s
   return { iid: String(r._id), email: r.email, firstName: r.firstName ?? '', lastName: r.lastName ?? '', tv: r.tokenVersion ?? 0, active: !!r.isActive }
 }
 
-/** A place in the feed: a time, then a person's id. The cursor is the last one given. */
+/** A place in the feed: a time, then a person's id. The cursor is the place up to which the answer is complete. */
 interface FeedKey {
   at: Date
   id: string
@@ -85,13 +85,13 @@ export async function identityChangesFor(node: any, after: unknown, limit = PAGE
     .sort({ updatedAt: 1, _id: 1 })
     .limit(n + 1)
     .lean()
-  const { page, more } = joined.size && from
+  const own = rows.slice(0, n).map(r => ({ r, key: ownKey(r) }))
+  const { page, more, cursor } = joined.size && from
     ? await withJoiners(rows, joined, ids, from, n)
-    : { page: rows.slice(0, n).map(r => ({ r, key: ownKey(r) })), more: rows.length > n }
-  const last = page[page.length - 1]
+    : { page: own, more: rows.length > n, cursor: own[own.length - 1]?.key }
   return {
     items: page.map(p => identityChangeOf(p.r)),
-    cursor: last ? `${last.key.at.toISOString()}|${last.key.id}` : typeof after === 'string' && from ? after : null,
+    cursor: cursor ? `${cursor.at.toISOString()}|${cursor.id}` : typeof after === 'string' && from ? after : null,
     more,
   }
 }
@@ -115,7 +115,10 @@ async function joinedSince(orgIds: unknown[], from: FeedKey): Promise<Map<string
 /**
  * The page when people joined after the cursor: each person at the later of their own change and their
  * join's acknowledgement, in the feed's order. A person who changed later than the (n+1)th row of their
- * own times is past this page, so nothing beyond that row is given yet.
+ * own times is past this page, so nothing beyond that row (the horizon) is given yet. The cursor is the
+ * horizon when everyone placed at or before it is on the page, so that a page which gives nobody still
+ * moves on: such a person changed no later than the horizon, so they are among the rows or the joiners
+ * read. Otherwise it is the last one given.
  */
 async function withJoiners(rows: any[], joined: Map<string, Date>, ids: unknown[], from: FeedKey, n: number) {
   const linked = new Set(ids.map(String))
@@ -131,7 +134,9 @@ async function withJoiners(rows: any[], joined: Map<string, Date>, ids: unknown[
     })
     .filter(({ key }) => byKey(key, from) > 0 && (!horizon || byKey(key, horizon) <= 0))
     .sort((a, b) => byKey(a.key, b.key))
-  return { page: keyed.slice(0, n), more: rows.length > n || keyed.length > n }
+  const page = keyed.slice(0, n)
+  const cursor: FeedKey | undefined = horizon && keyed.length <= n ? horizon : page[page.length - 1]?.key
+  return { page, more: rows.length > n || keyed.length > n, cursor }
 }
 
 /** The master: apply changes to the people it holds. Returns how many changed. */
