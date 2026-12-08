@@ -1,12 +1,13 @@
 import { test, expect } from '@playwright/test'
-import { NO_CLOUD_LOG, NO_SERVER_FRONT, NO_STACK, activationLink, adminSession, fillSignIn, homeOf, node } from './helpers/node'
+import { NO_CLOUD_LOG, NO_SERVER_FRONT, NO_STACK, activationLink, adminSession, fillSignIn, homeOf, node, server } from './helpers/node'
 import { openSelect } from './helpers/vuetify'
 
 /**
  * B29 (#1098): a person joins an org that lives on its own server, by invitation. The org's admin,
  * signed in at the server in the shop, invites an address; lgrai.app records the invitation and mails
  * its link; the person accepts there (a newcomer registers and activates first); the server's round
- * takes the join with its person, and the admin's list on the server says Joined.
+ * takes the join with its person, and the admin's list on the server says Joined. A linked server
+ * makes nobody locally: its "add user" opens the invitation, and its API refuses the local form.
  *
  * The org is `E2E_HOMED_ORG_SLUG`, which lives on the server from the start. The newcomer stays a
  * member of it (the state rule in `helpers/node.ts`).
@@ -136,6 +137,34 @@ test.describe('a person joins the org on the server by invitation', () => {
       const member = page.getByRole('row').filter({ hasText: email })
       await expect(member).toHaveCount(1, { timeout: 15_000 })
       await expect(member, 'the newcomer has the role they were invited with').toContainText(ROLE)
+    })
+  })
+
+  test('a linked server makes nobody locally: "add user" opens the invitation, and the API refuses the form', async ({ page }) => {
+    test.skip(!node.masterUrl, NO_SERVER_FRONT)
+    test.setTimeout(120_000)
+
+    await test.step('on the users page, "add user" opens the invitation through lgrai.app and no local form', async () => {
+      await adminAtServer(page)
+      await page.goto(`${node.masterUrl}/settings/users`, { waitUntil: 'domcontentloaded' })
+      await page.getByRole('button', { name: 'Create', exact: true }).click()
+      const dialog = page.getByRole('dialog')
+      await expect(dialog.locator('[data-testid="invite-via-cloud"]')).toBeVisible()
+      await expect(dialog.locator('[data-testid="invite-email"]')).toBeVisible()
+      await expect(dialog.getByLabel('Password', { exact: true }), 'the local form asks for a password').toHaveCount(0)
+    })
+
+    await test.step("the admin's own session asking the server for a local user is answered 409 invite_only", async () => {
+      const signIn = await server('/api/auth/login', { body: { orgSlug: node.homed.orgSlug, username: node.homed.email, password: node.homed.localPassword } })
+      expect(signIn.status, JSON.stringify(signIn.json).slice(0, 200)).toBe(200)
+      const orgId = String(signIn.json.org?.id ?? signIn.json.user?.orgId ?? '')
+      const stamp = Date.now().toString(36)
+      const r = await server(`/api/org/${orgId}/user`, {
+        token: String(signIn.json.token),
+        body: { email: `local-${stamp}@e2e.invalid`, username: `local${stamp}`, password: `local-${stamp}-password`, firstName: 'Local', lastName: 'Person' },
+      })
+      expect(r.status, JSON.stringify(r.json).slice(0, 300)).toBe(409)
+      expect(r.json?.code, JSON.stringify(r.json).slice(0, 300)).toBe('invite_only')
     })
   })
 })
