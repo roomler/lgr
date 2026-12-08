@@ -640,7 +640,9 @@ role.
 
 **On a linked master, every new person comes this way** (FR-20.42). "Add user" answers 409
 `invite_only`, accepting an invitation there answers `accept_on_cloud`, and founding an org there is
-refused: it is founded on lgrai.app and moved. The master's half makes `createIdentity` refuse on a
+refused: it is founded on lgrai.app and moved. An invitation of a linked org names one address and is
+used once: there is no open link and no number of uses, and an address has one live invitation per
+org. The master's half makes `createIdentity` refuse on a
 linked master, with a unit test that fails on any other insert of a person.
 
 **Left to tickets of their own:** an org on a linked master that global does not know (#1113, trap
