@@ -600,25 +600,51 @@ browser / desktop     master                          global (lgrai.app)
 | `identity-changes {cursor, items[]}` | g → m | `{iid, email, firstName, lastName, tv, active}` for members; the master updates its copies and ends sessions. |
 | `cred-sync {identityId, orgId, kind, sealed}` | g → m | Local-credential verifiers, sealed to the node key (FR-20.40). |
 | `idp-redeem` / `idp-assertion` | m ↔ g | A.6.6. |
-| `relay {outboxId, kind, payload}` → `relay-result` | m → g → m | Mail, VAT, LLM, invite-create; idempotent by `outboxId`, 7-day dedupe. |
+| `relay {outboxId, kind, payload}` → `relay-result` | m → g → m | Mail, VAT, LLM; idempotent by `outboxId`, 7-day dedupe. An invitation is not relayed this way: it has routes of its own, keyed by a `proposalId` that never expires (A.6.8, B29). |
 | `reference {kind: 'din' \| 'fx-system', since, items[]}` | g → m | FR-20.87. |
 | `update-offer {component, channel, version, supto, declared}` | g → m | The helper resolves and verifies it itself; undeclared SUPTO versions wait. |
 | `home {orgId, epoch, state, fenceCutoff?}` | g → m | Freeze, unfreeze, fence, hold. |
 | `master_outdated` | g → m | FR-20.58. |
 | `clone-alarm {nodeId, addresses}` | g → m | FR-20.51. |
-| `member-join {orgId, inviteId, iid, role}` | g → m | A.6.8. |
+| `member-join` | g → m | Not a socket message (B29): the master pulls joins over HTTP and acknowledges each, as it pulls `/identity-changes` and `/credential-changes` (A.6.8). |
 | `resend {orgId, coll, ids}` | g → m | A.6.4 collisions. |
 | `desktop-repoint` | old home → its desktops (`/ws/desktop`) | FR-20.82: signed by the old home; `{server, caPem}`; the desktop keeps its id and key. |
 
 #### A.6.8 Joining an on-prem org
 
-1. **The admin creates the invite on the master.** The master asks global to create the global
-   `Invite` row (`relay {kind:'invite-create'}`).
-2. **The person accepts at lgrai.app** (`invite.controller.ts:17,48` → `account.service.ts:138`).
-   Global sanctions `(iid, orgId)` but does **not** create the `User` (FR-20.5). It sends
-   `member-join`, and the master creates the membership.
-3. **If the master is offline,** the acceptance is recorded as pending and delivered on reconnect.
-4. **The person sets their local credential** under their account. It is delivered by `cred-sync`.
+Block B29 changed this (gjovanov/lgr#1098; the design and the review it passed are in that ticket).
+The cloud's half is on master (#1129); the master's half follows in a server release. The routes are
+in `node-v1.controller.ts`, called by the master with its node token. A cloud without them answers
+404, and the master then keeps the invitation waiting and makes nobody.
+
+1. **The admin invites on the master.** The master checks `invites.manage` and that the role may be
+   given, makes a `proposalId`, keeps the request as an outbox item of kind `invite`, and sends it to
+   `POST /api/node/v1/relay/invites`. It writes no invitation row. Global checks the server, the org
+   and the inviter, records the invitation under a unique index on `proposalId` that never expires
+   (a repeat is answered from the row), and mails the link from its own sender. A withdrawal goes to
+   `POST /api/node/v1/relay/invites/revoke`.
+2. **The person accepts at lgrai.app.** Global records the join on its invitation and makes no
+   membership.
+3. **The master pulls the join** (`GET /api/node/v1/member-joins`, every 30 s) and writes the person,
+   then the membership, in one transaction (`applyMemberJoins`), with the role, an operator code and a
+   user name of its own. It acknowledges (`POST /api/node/v1/member-joins/ack`). Global then writes its
+   copy of the membership and marks the join done, in that order (FR-20.5).
+4. **If the link is down,** an invitation waits in the master's outbox (45 days) and a join waits on
+   global. Nobody is made locally in the meantime.
+5. **The person sets their local credential** under their account. It is delivered by `cred-sync`.
+
+**Who may invite.** Whoever holds `invites.manage` in the org. The master checks the permission,
+because roles are the home's. Global checks only what it governs: the inviter is an active person
+with an active membership in that org, in its copy or through a join it recorded. It never judges a
+role.
+
+**On a linked master, every new person comes this way** (FR-20.42). "Add user" answers 409
+`invite_only`, accepting an invitation there answers `accept_on_cloud`, and founding an org there is
+refused: it is founded on lgrai.app and moved. The master's half makes `createIdentity` refuse on a
+linked master, with a unit test that fails on any other insert of a person.
+
+**Left to tickets of their own:** an org on a linked master that global does not know (#1113, trap
+37) and a membership global calls joined that its master lost (#1114, trap 38).
 
 #### A.6.9 The move state machine (on global, per org)
 
@@ -1307,7 +1333,7 @@ sequenceDiagram
 - **Master:** `outbox` with deterministic ids. `email.service.ts`, the company lookup, LLM steps and
   off-site pushes are enqueued. The digest completes only after its send.
 - **Global:** relay handlers for mail, VAT, LLM and invite-create; a 7-day dedupe; the reference
-  feeds.
+  feeds. (B29 moved invitations to routes of their own: A.6.8.)
 - **AC 27.**
 
 **P2-7 — Desktop updates through the master** (FR-20.56) · M

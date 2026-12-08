@@ -38,7 +38,7 @@ does not want its data in the cloud can run LGR on its own machines.
 
 | Document | What it is |
 |---|---|
-| [`FR-20-offline-lan-master.md`](FR-20-offline-lan-master.md) | The requirement: 116 requirements, 67 acceptance criteria, 15 decisions, 36 traps, 11 questions |
+| [`FR-20-offline-lan-master.md`](FR-20-offline-lan-master.md) | The requirement: 116 requirements, 67 acceptance criteria, 15 decisions, 38 traps, 11 questions |
 | [`FR-20-IMPLEMENTATION-PLAN.md`](FR-20-IMPLEMENTATION-PLAN.md) | Architecture (A), the steps (B), migration and the regal rollout (C), risks (D), questions (E), coverage (F), what changed after review (G), and Progress |
 | [`FR-20-PROMPT.md`](FR-20-PROMPT.md) | The brief the plan was written from; it holds the original request |
 | [`README.md`](README.md) | The FR-20 row, and the constraints FR-20 adds for everyone |

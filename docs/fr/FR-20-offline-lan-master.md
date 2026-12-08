@@ -428,7 +428,7 @@ exposes them to the internet:
 
 | # | Decision | Rejected alternatives, and why |
 |---|---|---|
-| **D-1** | **Every org has exactly one home, and only the home writes the org's data.** The home is `global` by default, and becomes a master when the org moves on-prem (FR-20.3). Every other copy is a read-only mirror. | *Multi-master* (global and master both writable, merged later): an ERP's invariants do not merge. Gapless legal numbers, stock that cannot be summed from history (FR-16 §1.6), weighted-average cost and journal-entry posting all break. FR-16 needed field-level CAS, five conflict policies, projections, overlays and number bands to make two writers safe for a *subset* of the product, and that is what was judged too big. *Automatic failover of the home* (whichever side is reachable writes): a partition makes both sides home, and two allocators then issue the same invoice number. A duplicate legal number cannot be taken back (ЗДДС 114, ППЗДДС 78(2)). |
+| **D-1** | **Every org has exactly one home, and only the home writes the org's data.** The home is `global` by default, and becomes a master when the org moves on-prem (FR-20.3). Every other copy is a read-only mirror. One kind of row of an on-prem org is written by global outside a page (B29): its copy of a membership, written once the home has acknowledged the join (FR-20.5). It is written only after the home said the membership exists, so it never holds a membership its home lacks, and it carries no role. | *Multi-master* (global and master both writable, merged later): an ERP's invariants do not merge. Gapless legal numbers, stock that cannot be summed from history (FR-16 §1.6), weighted-average cost and journal-entry posting all break. FR-16 needed field-level CAS, five conflict policies, projections, overlays and number bands to make two writers safe for a *subset* of the product, and that is what was judged too big. *Automatic failover of the home* (whichever side is reachable writes): a partition makes both sides home, and two allocators then issue the same invoice number. A duplicate legal number cannot be taken back (ЗДДС 114, ППЗДДС 78(2)). |
 | **D-2** | **A master runs the same server as global**: the unified Bun API over MongoDB (a single-node replica set), the same built UIs and the same migrations. One codebase, one data plane, a role switch. | *SQLite:* the business layer is Mongoose (60 % of `services` imports it directly, and every subsystem since April does). SQLite would mean a second data plane, an offline route manifest and parity tests: the FR-16 cost, and the reason the 2026-03 prototype rotted. *FerretDB on SQLite:* no multi-document transactions and no change streams, and LGR needs both. *Postgres + DocumentDB:* the same objection, plus a new engine to run. |
 | **D-3** | **Locals are thin.** A local is LGR Desktop (FR-14) registered to the master instead of to lgrai.app. Every request, every number and every fiscal command goes to the master over the LAN. A local holds no business data. | *A full LGR server with its own database on every workstation* (the request's "local server"). It helps only when the master is unreachable, and in that moment it cannot get numbers from the master, which the request requires. So it cannot issue an invoice or a receipt. Working around that means writing while disconnected: multi-writer again (D-1), one level down. It also puts `mongod` on every till (AVX, RAM, a service, backups ×N). The failure it would cover is better handled by a standby master (FR-20.102) and, if field data shows the need, by a narrow **offline till** that issues fiscal receipts only (FR-20.104). Inside a working LAN, a thin local loses nothing: it gets the number from the master on every request, exactly as the request asks. |
 | **D-4** | **Master → global is one-way state replication of the whole org.** A change-stream tailer captures it from the master's oplog into a per-document journal (FR-16 D-1, kept). It is pushed in pages over an outbound connection, and global applies each page atomically and idempotently. | *Native MongoDB replication* into the multi-tenant cluster: a replica-set member replicates a whole deployment, not one org, and global serves 80 orgs from one set. *Periodic `mongodump`:* not real time, and a full copy every run. *A Mongoose middleware outbox:* 60+ bulk and raw write sites and every ops script bypass it, and a sync that misses writes diverges silently. *Polling `updatedAt`:* 81 % of regal-pz per week because of catalog rewrites, and it cannot see deletes (FR-13 §3.4). |
@@ -526,7 +526,12 @@ routes without an `:orgId`, or from sweeps:
   (`identity.service.ts:290-336`). On global, both skip memberships of on-prem orgs. The master
   updates its own copies from the identity feed (FR-20.43).
 - **Org creation, invites and OAuth registration** never create a membership in an org whose home is
-  elsewhere. Joining an on-prem org is carried to the master (plan Part A.6.8).
+  elsewhere. Joining an on-prem org is carried to the master (plan Part A.6.8): global records the
+  join, and the master makes the membership.
+  - Once the master has acknowledged a join, global writes **its own copy** of that membership
+    (B29). Global's account pages, both feeds and "Sign in with LGR" decide who is a member by that
+    copy. It carries no role and grants nothing on global: a sign-in there never lands in it, and
+    the person is shown the org as kept on its server.
 - **Desktop enrollment** is refused for an org whose home is elsewhere. A move revokes the org's
   outstanding enrollment codes and keys on the old home.
 - **Sweeps** filter by home. Today, two sweeps cover every org:
@@ -994,7 +999,14 @@ plus memberships). An admin resets passwords, or email does, when the master has
 - Roles, permission sets and operator codes are org data on the master.
 - A remote user who comes through the tunnel is authorised by the master, not by global.
 - **On a linked master, the admin manages memberships:** role, permissions and operator code.
-  - People join by invitation (plan Part A.6.8).
+  - People join by invitation (plan Part A.6.8), and only that way (B29). A linked master makes no
+    person: "Add user" answers that the org is invitation only, and an org is founded on lgrai.app
+    and moved, never founded on the master. While the link is down, an invitation waits on the
+    master and is sent when the link returns.
+  - **Who may invite:** whoever holds `invites.manage` in the org. The master checks the
+    permission, because roles are the home's. Global checks only that the inviter is an active
+    person with an active membership in that org, and never judges a role: its copy of the roles
+    can be as old as the move.
   - Person fields (name, email, password) are changed on lgrai.app, never on the master.
   - `applyAdminIdentityEdit` (`identity.service.ts:288-336`) writes the global `Identity`, so a
     linked master refuses it and points to lgrai.app.
@@ -1286,9 +1298,13 @@ by the home, by global, or by the node (§2.6.1).
   overwrite it. Blob state, for example, lives in a global collection of its own.
 - **A membership's link to a person is global's to sanction.** A page may carry a `User` whose
   `identityId` global never sanctioned. Sanctioned means through an invitation accepted on global,
-  the move's initial copy, or a `member-join` global started. An unsanctioned link is applied
-  without the `identityId`, so it is inert and never lists the org for that person on lgrai.app,
-  and an alarm is raised. Otherwise a compromised master could attach any person to its org.
+  the move's initial copy, or a join global recorded, for that membership and that org (plan
+  A.6.8). An unsanctioned link is applied without the `identityId`, so it is inert and never lists
+  the org for that person on lgrai.app, and an alarm is raised. Otherwise a compromised master could
+  attach any person to its org.
+- **Global's own copy of a membership** is the one kind of row of an on-prem org written outside a
+  page (D-1, FR-20.5). Global writes it once, at a join's acknowledgement, and it must never reach a
+  master as data, by a move or a re-seed from the mirror (#1114).
 
 A Stripe webhook updating `Org.subscription` on global survives every later page (acceptance 33).
 
@@ -1558,6 +1574,9 @@ the same numbers to other customers. So promotion requires evidence, not just a 
 1. The org is created on global as a mirror, and renamed if its slug is taken.
 2. People are linked by verified email, as each signs in at lgrai.app.
 3. The mirror is seeded.
+
+Until this is built (#1055), registration refuses a server that holds an org global does not know,
+and says why (#1113, trap 37).
 
 **FR-20.84 — A fenced master's work is exported, then imported on purpose.**
 - **Export.** A fenced master puts everything it captured **above the fence cutoff** (FR-20.8) into a
@@ -2004,6 +2023,17 @@ Two details decide whether the impairments test the product or the host:
     to lgrai.app; a master's JavaScript can set `Domain=lgrai.app` cookies that no router can strip;
     and a password manager offers lgrai.app passwords on the subdomain. FR-20.72's hardening closes
     the cookie and session paths. The phishing credibility remains, and D-13 says so.
+37. **An org that global does not know, on a linked master.** A master that ran Air-gapped and holds
+    an org of its own can be registered with global. A linked master makes no person (FR-20.42), and
+    global refuses an invitation to an org it does not know, so such an org can never gain a user.
+    Registration refuses such a server until FR-20.83 brings the org to global, and a server linked
+    before that says so on its status page and in the refusal of "Add user" (#1113).
+38. **A membership global calls joined and its master lost.** A restore of an older database on the
+    master is the ordinary way. Global still calls the person a member, so inviting the address again
+    is refused as a member already, and the person cannot sign in on the master. The repair is
+    #1114: the master takes such joins again through the function that takes a new one (the person
+    first, the membership second), and global never sends its copy of the membership to a master as
+    data, since it carries a placeholder user name and no role.
 
 ---
 
