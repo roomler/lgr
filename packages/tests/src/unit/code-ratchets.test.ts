@@ -48,6 +48,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/move/kept-import.service.ts': COPY,
   'services/src/biz/move/move-back.service.ts': COPY,
   'services/src/biz/move/move-worker.service.ts': COPY,
+  'services/src/biz/move/take-over.service.ts': COPY,
   'services/src/biz/move/move.service.ts': COPY,
   'services/src/biz/move/reseed.service.ts': COPY,
   'services/src/biz/home/home-hold.service.ts': HOME,
