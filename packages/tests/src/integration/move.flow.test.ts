@@ -11,7 +11,7 @@ import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestContact } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
-import { LOCAL_PASSWORD, type Shop, db, member, orgDir, shop, socket, sockets } from '../helpers/move-fixtures'
+import { LOCAL_PASSWORD, type Shop, copying, db, member, orgDir, recorded, shop, shopWithCopy, socket, sockets, verifiedCopy } from '../helpers/move-fixtures'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { AuditLog, Identity, LocalCredential, NodeState, Org, OrgHome, OrgMove, ServerNode, User } from 'db/models'
@@ -68,13 +68,6 @@ afterEach(async () => {
   forgetAllHomes()
   await clearCollections()
 }, 60_000)
-
-/** Start a move and run the tick past the home cache's lifetime: the copy is built. */
-async function copying(s: Shop) {
-  const move: any = await startMove(String(s.orgId), s.nodeId, { id: String(s.ana.user._id) }, s.allow)
-  expect(await moveTick(new Date(Date.now() + 2 * HOME_CACHE_MS + 1_000))).toBe(1)
-  return (await OrgMove.findById(move._id).lean()) as any
-}
 
 describe('the copy (FR-20.79 step 3)', () => {
   it('is type-exact, carries the people as who they are, and nothing a master must never hold', async () => {
@@ -214,13 +207,6 @@ describe('preflight (FR-20.79 step 1)', () => {
   }, 60_000)
 })
 
-/** The record of a move of `s`'s org that ended `minutesAgo`. */
-function recorded(s: Shop, kind: string, from: string, to: string, minutesAgo: number, extra: Record<string, unknown> = {}) {
-  const at = new Date(Date.now() - minutesAgo * 60_000)
-  return OrgMove.create({ orgId: s.orgId, kind, state: 'done', from, to, epochFrom: 1, epochTo: 2, startedBy: s.ana.user._id, startedAt: at, endedAt: at, steps: [], ...extra } as any)
-}
-/** What a move back verified, from a server whose release kept a record of what it left. */
-const verifiedCopy = () => ({ digests: { contacts: { count: 1, sha256: 'b'.repeat(64) } }, at: new Date(Date.now() - 10 * 60_000), lineVersion: HOME_LINE_VERSION, serverReleaseWhenLeft: masterVersion.TAKE_OVER_MASTER_VERSION })
 /** The preflight's line about the server's old copy of the org: the one that carries a `code`. */
 const oldCopy = async (s: Shop) => (await preflightMove(String(s.orgId), s.nodeId, s.allow, 0)).checks.find(c => c.code) as any
 /** The title the page shows for a line, in English. */
@@ -344,20 +330,6 @@ describe('a server that held the org before (B31)', () => {
     }
   })
 })
-
-/** A built move, and the report a master that imported it would send. */
-async function shopWithCopy() {
-  const s = await shop()
-  const built = await copying(s)
-  const target = mongoose.connection.getClient().db(`${db().databaseName}-copy-${n}`)
-  try {
-    const paths = await copyFor(s.nodeId, String(built._id))
-    const imported = await importMoveBundle(target as any, s.orgId, paths.bundle, { applyCredentials: async xs => ({ live: xs.map(String), unopened: 0 }) })
-    return { ...s, built, report: { digests: imported.digests, people: imported.people, credentials: imported.credentials } }
-  } finally {
-    await target.dropDatabase()
-  }
-}
 
 describe("global's move (FR-20.79 steps 2–5)", () => {
   it('freezes the org, builds the copy once the home cache has run out, and flips on equal digests', async () => {

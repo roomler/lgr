@@ -14,7 +14,7 @@ import { IdpError, redeem as redeemIdpCode } from 'services/biz/idp/idp.service'
 import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
 import { OnpremCredentialError, credentialChangesFor } from 'services/biz/identity/onprem-credentials.service'
 import { MoveError, copied, copyFailed, copyFor, movesForNode } from 'services/biz/move/move.service'
-import { orgHomeForNode } from 'services/biz/move/old-copy.service'
+import { orgHomeForNode, recordOldCopyRemoval } from 'services/biz/move/old-copy.service'
 import { drained } from 'services/biz/move/move-back.service'
 import { SALE_COLLECTIONS, SALE_IDS_MAX } from 'services/biz/move/sale-ids'
 import { legalSeriesOf } from 'services/biz/move/promote.service'
@@ -520,6 +520,33 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
    */
   .get('/org-home', async ({ node, query, status }: any) =>
     (await orgHomeForNode(node, String(query.orgId ?? ''))) ?? status(404, { code: 'not_found' }))
+
+  /**
+   * FR-20 (B42): a server the org's history names says that its administrator removed its old copy of
+   * the org (`recordOldCopyRemoval`): kept on the server's row, one per org, and audited once per
+   * removal. A removal heard after the server's last time as the org's home makes the next move to it
+   * plain (`tenureEnd`). 409 `lives_here` or `moving`; any other server gets the 404 an unknown org gets.
+   * The bounds below are all lgrai.app keeps of what the server says.
+   */
+  .post(
+    '/old-copy-removed',
+    async ({ node, body, status }: any) => {
+      const heard = await recordOldCopyRemoval(node, body)
+      return heard.ok ? heard : status(heard.status, { code: heard.code })
+    },
+    {
+      body: t.Object({
+        orgId: t.String({ maxLength: 64 }),
+        removalId: t.String({ pattern: '^[A-Za-z0-9_-]{1,64}$' }),
+        at: t.String({ maxLength: 64 }),
+        by: t.String({ maxLength: 200 }),
+        documents: t.Array(
+          t.Object({ name: t.String({ pattern: '^[A-Za-z0-9_-]{1,64}$' }), count: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }) }),
+          { maxItems: 200 },
+        ),
+      }),
+    },
+  )
 
   /**
    * FR-20.51 (P3-7): the master's account of the orgs it writes, every minute: its journal's head, a

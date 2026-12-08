@@ -49,6 +49,8 @@ const ROUTE_CARRIES: Readonly<Record<string, TrafficCarries>> = {
   'GET /legal-series': 'control',
   // B42: where an org lives, asked before a server removes its old copy: an answer about the org, none of its data.
   'GET /org-home': 'control',
+  // B42: a server's word that it removed its old copy of an org: who, when and how many documents, none of them.
+  'POST /old-copy-removed': 'control',
   'POST /org-state': 'control',
   'GET /self': 'control',
   'DELETE /self': 'control',

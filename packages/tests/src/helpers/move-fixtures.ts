@@ -1,10 +1,16 @@
+import { expect } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { Identity, OnpremCredential, Org, ServerNode, User } from 'db/models'
+import { HOME_CACHE_MS } from 'db/home/home'
+import { Identity, OnpremCredential, Org, OrgMove, ServerNode, User } from 'db/models'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 import { generateSealKey } from 'services/biz/crypto/node-seal'
+import { importMoveBundle } from 'services/biz/move/move-bundle'
+import { copyFor, moveTick, startMove } from 'services/biz/move/move.service'
+import { HOME_LINE_VERSION } from 'services/biz/move/home-digest'
+import * as masterVersion from 'services/biz/move/master-version'
 import { createTestContact, createTestOrg } from './factories'
 import { makeNodeStub, nodeEnrollBody } from './node-stub'
 import { handleUplinkMessage, handleUplinkOpen } from '../../../api/src/websocket/uplink'
@@ -93,3 +99,32 @@ export async function shop() {
 }
 
 export type Shop = Awaited<ReturnType<typeof shop>>
+
+/** The record of a move of `s`'s org that ended `minutesAgo`. */
+export function recorded(s: Shop, kind: string, from: string, to: string, minutesAgo: number, extra: Record<string, unknown> = {}) {
+  const at = new Date(Date.now() - minutesAgo * 60_000)
+  return OrgMove.create({ orgId: s.orgId, kind, state: 'done', from, to, epochFrom: 1, epochTo: 2, startedBy: s.ana.user._id, startedAt: at, endedAt: at, steps: [], ...extra } as any)
+}
+/** What a move back verified, from a server whose release kept a record of what it left. */
+export const verifiedCopy = () => ({ digests: { contacts: { count: 1, sha256: 'b'.repeat(64) } }, at: new Date(Date.now() - 10 * 60_000), lineVersion: HOME_LINE_VERSION, serverReleaseWhenLeft: masterVersion.TAKE_OVER_MASTER_VERSION })
+
+/** Start a move and run the tick past the home cache's lifetime: the copy is built. */
+export async function copying(s: Shop) {
+  const move: any = await startMove(String(s.orgId), s.nodeId, { id: String(s.ana.user._id) }, s.allow)
+  expect(await moveTick(new Date(Date.now() + 2 * HOME_CACHE_MS + 1_000))).toBe(1)
+  return (await OrgMove.findById(move._id).lean()) as any
+}
+
+/** A built move, and the report a master that imported it would send. */
+export async function shopWithCopy() {
+  const s = await shop()
+  const built = await copying(s)
+  const target = mongoose.connection.getClient().db(`${db().databaseName}-copy-${n}`)
+  try {
+    const paths = await copyFor(s.nodeId, String(built._id))
+    const imported = await importMoveBundle(target as any, s.orgId, paths.bundle, { applyCredentials: async xs => ({ live: xs.map(String), unopened: 0 }) })
+    return { ...s, built, report: { digests: imported.digests, people: imported.people, credentials: imported.credentials } }
+  } finally {
+    await target.dropDatabase()
+  }
+}
