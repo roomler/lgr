@@ -520,8 +520,9 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
    * Global builds a move's copy; its files are kept outside the upload tree, and then this database
    * becomes the master's: empty, with the node's id and seal key and a node token for lgrai.app.
    */
-  async function onTheMaster(prepare?: (s: Shop, copy: { bundle: string; files: string }) => Promise<void>) {
+  async function onTheMaster(prepare?: (s: Shop, copy: { bundle: string; files: string }) => Promise<void>, onLgrai?: (s: Shop) => Promise<void>) {
     const s = await shop()
+    await onLgrai?.(s)
     const built = await copying(s)
     const [view] = await movesForNode(s.nodeId)
     const paths = await copyFor(s.nodeId, String(built._id))
@@ -673,7 +674,8 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
    * home row is lgrai.app's at the move back's epoch, and this server's record of that move back keeps the digests
    * it left with. lgrai.app's next move here carries what it verified at that move back.
    */
-  async function onTheMasterAgain() {
+  /** `onLgrai` runs on lgrai.app before it builds the copy. */
+  async function onTheMasterAgain(onLgrai?: (s: Shop) => Promise<void>) {
     const back = String(new mongoose.Types.ObjectId())
     let kept: Record<string, { count: number; sha256: string }> = {}
     const m = await onTheMaster(async (s, copy) => {
@@ -681,7 +683,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       kept = await homeDigests(db(), s.orgId)
       await OrgHome.create({ orgId: s.orgId, home: 'global', epoch: 2, state: 'active', since: new Date() } as any)
       await NodeState.create({ _id: `move:${back}`, value: { phase: 'left', at: new Date(), digests: kept } } as any)
-    })
+    }, onLgrai)
     Object.assign(m.lgrai.moves[0], { epochFrom: 2, epochTo: 3, takeOver: { moveBackId: back, epoch: 2, digests: kept, lineVersion: HOME_LINE_VERSION } })
     forgetAllHomes()
     const phase = async () => ((await NodeState.findById(`move:${m.moveId}`).lean()) as any)?.value
@@ -1245,6 +1247,31 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       await recordLastNumbers(orgId, { id: String(m.ana.user._id) }, series)
       expect(await frozen()).toBeUndefined()
       expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${new Date().getFullYear()}-00901`)
+    }, 90_000)
+
+    // R3: a file the move back left behind is on this server only. A take-over deletes no file from its disk.
+    it("deletes no file from the server's disk: a file only this server holds is whole again under its row from lgrai.app", async () => {
+      const bytes = Buffer.from('a delivery note that only this server holds')
+      let storagePath = ''
+      // On lgrai.app its row is in the copy and its bytes are not: the move back took only the files it could get.
+      const m = await onTheMasterAgain(async s => {
+        storagePath = `${s.orgId}/docs/left-behind.txt`
+        await db().collection('files').insertOne({ orgId: s.orgId, uploadedBy: s.ana.user._id, originalName: 'left-behind.txt', storagePath, storageProvider: 'local', mimeType: 'text/plain', size: bytes.length, module: 'documents', createdAt: new Date(), updatedAt: new Date() })
+      })
+      const file = join(config.upload.dir, storagePath)
+      mkdirSync(join(orgDir(m.orgId), 'docs'), { recursive: true })
+      writeFileSync(file, bytes)
+      expect(await db().collection('files').countDocuments({ orgId: m.orgId, storagePath })).toBe(1)
+      expect(await m.tick()).toBe(1)
+      m.lgrai.moves[0].state = 'done'
+      expect(await m.tick()).toBe(1)
+      expect((await m.phase())?.phase).toBe('active')
+      // Its row came back with lgrai.app's copy, and the same bytes are under the same path.
+      expect(await db().collection('files').countDocuments({ orgId: m.orgId, storagePath })).toBe(1)
+      expect(existsSync(file)).toBe(true)
+      expect(readFileSync(file).equals(bytes)).toBe(true)
+      // lgrai.app's own files arrived beside it.
+      expect(readFileSync(join(orgDir(m.orgId), 'docs', 'receipt.txt'), 'utf8')).toBe('касова бележка 7')
     }, 90_000)
   })
 })
