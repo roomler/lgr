@@ -17,10 +17,15 @@
  *   system row. On a server it answers 404 for one, and the organisation's own rows as on the cloud.
  * - Nothing writes a system rate: the create route takes the organisation from its path, and no seed,
  *   task or script writes one.
- * - The DIN catalogue has no reader at run time. Two operator scripts fill and read it.
+ * - The DIN catalogue is read and written by two maintenance scripts and by nothing else: no route, task
+ *   or service touches it. A server's package carries both scripts (`SCRIPT_ALLOW_LIST`), and the one that
+ *   fills the catalogue holds its rows inside itself. So a server gets the catalogue with its release and
+ *   fills its own copy from its own package, and the script that reads it refuses an empty copy with a
+ *   line that names the other. `server-package.flow.test.ts` runs both from a built package.
  *
- * So a reference feed to linked servers would have no reader to serve, and none is built. When a census
- * below fails, a reader has appeared: the feed of FR-20.87 is owed before that reader reaches a server.
+ * So a reference feed to linked servers would have no reader to serve, and none is built: nothing reads a
+ * system rate, and the catalogue's one reader is served by the package. When a census below fails, a reader
+ * or a writer has appeared: the feed of FR-20.87 is owed before it reaches a server.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
 import { Glob } from 'bun'
@@ -37,6 +42,7 @@ import { setupTestDB, teardownTestDB } from '../setup'
 import { createTestOrg, createTestUser, createTestExchangeRate } from '../helpers/factories'
 import { captureRejection, expectRejection } from '../helpers/capture-rejection'
 import { createApiApp } from '../../../api/src/api.js'
+import { SCRIPT_ALLOW_LIST } from '../../../../scripts/lib/server-package.ts'
 
 const ROOT = resolve(import.meta.dir, '../../../..')
 
@@ -54,35 +60,73 @@ function sources(): Array<[string, string]> {
   return out.sort(([a], [b]) => a.localeCompare(b))
 }
 
-/** A read or write of exchange rate rows: through the repository, the model, or the collection by name. */
-const RATE_ROWS = /\bexchangeRates\s*\.\s*\w+\s*\(|\bExchangeRate\s*\.\s*(?:find\w*|create|insert\w*|update\w*|delete\w*|replace\w*|bulkWrite|aggregate|countDocuments|exists|distinct|collection)\b|collection\(\s*['"]exchangerates['"]/
+/**
+ * A read or write of exchange rate rows: through the repository, through the model (its statics, a new
+ * document, or the model looked up by its name), or through the collection by its name, a `$lookup` too.
+ */
+const RATE_ROWS = /\bexchangeRates\s*\.\s*\w+\s*\(|\bExchangeRate\s*\.\s*(?:find\w*|create|insert\w*|update\w*|delete\w*|replace\w*|bulkWrite|aggregate|countDocuments|exists|distinct|collection)\b|\bnew\s+ExchangeRate\s*\(|\bmodels?\s*[.([]\s*['"]?ExchangeRate\b|(?:\bcollection\s*\(|\bfrom\s*:)\s*['"]exchangerates['"]/
 /** A query of the rate rows whose filter names the rows of no organisation. */
 const SYSTEM_ROW_QUERY = /\bexchangeRates\s*\.\s*(\w+)\s*\(\s*\{[^}]*\borgId\s*:\s*null/g
-/** A read or write of DIN catalogue rows. */
-const CATALOGUE_ROWS = /\bDinCatalog\s*\.\s*\w+\s*\(|collection\(\s*['"]din_catalog['"]/
+/** The words that name the rows of no organisation in a filter, however the filter is built. */
+const NO_ORG = /\borgId\s*:\s*null\b/
+/** An import of the conversion's file, written at the top of a file or made at run time. */
+const CURRENCY_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)['"][^'"\n]*currency\.service(?:\.[jt]s)?['"]/
+/** A read or write of DIN catalogue rows, in the same ways. */
+const CATALOGUE_ROWS = /\bDinCatalog\s*\.\s*\w+\s*\(|\bnew\s+DinCatalog\s*\(|\bmodels?\s*[.([]\s*['"]?DinCatalog\b|(?:\bcollection\s*\(|\bfrom\s*:)\s*['"]din_catalog['"]/
+
+/** How often `pattern` occurs, for each source that holds it. */
+function census(all: Array<[string, string]>, pattern: RegExp): Record<string, number> {
+  const counted: Record<string, number> = {}
+  for (const [file, text] of all) {
+    const n = text.match(new RegExp(pattern.source, 'g'))?.length ?? 0
+    if (n) counted[file] = n
+  }
+  return counted
+}
 
 const CURRENCY = 'packages/services/src/biz/currency.service.ts'
 const RATE_ROUTE = 'packages/api/src/accounting/controllers/exchange-rate.controller.ts'
+const SEED = 'scripts/seed-din-catalog.ts'
+const TAGS = 'scripts/assign-din-tags.ts'
 
 describe('who reads a system exchange rate or the DIN catalogue (the census)', () => {
   const all = sources()
 
-  it('nothing calls the conversion that falls back to a system rate', () => {
+  it('nothing calls the conversion that falls back to a system rate, and nothing imports its file', () => {
     const callers = all.filter(([f, text]) => f !== CURRENCY && /\bgetExchangeRate\b/.test(text)).map(([f]) => f)
     expect(callers).toEqual([])
+    // A second conversion beside it, under any name, would be reached through an import of this file.
+    expect(all.filter(([, text]) => CURRENCY_IMPORT.test(text)).map(([f]) => f)).toEqual([])
   })
 
-  it('rate rows are read and written in two files, and a system row is read in exactly three queries', () => {
-    expect(all.filter(([, text]) => RATE_ROWS.test(text)).map(([f]) => f)).toEqual([RATE_ROUTE, CURRENCY])
+  it('rate rows are read and written in two files, call by call, and a system row is read in exactly three queries', () => {
+    // Counted for each file: a new query in a file that is already here fails as a new file would.
+    expect(census(all, RATE_ROWS)).toEqual({ [RATE_ROUTE]: 8, [CURRENCY]: 4 })
 
     const systemReads = all.flatMap(([f, text]) => [...text.matchAll(SYSTEM_ROW_QUERY)].map(m => `${f} ${m[1]}`))
     // The route's read by id, and the conversion's two fallbacks (the pair and its inverse).
     expect(systemReads).toEqual([`${RATE_ROUTE} findOne`, `${CURRENCY} findMany`, `${CURRENCY} findMany`])
+    // The same three, however a filter is built. The route names the words once more, in a comment.
+    const rateFiles = all.filter(([f]) => f === RATE_ROUTE || f === CURRENCY)
+    expect(census(rateFiles, NO_ORG)).toEqual({ [RATE_ROUTE]: 2, [CURRENCY]: 2 })
   })
 
-  it('the DIN catalogue has no reader at run time: only the two operator scripts touch it', () => {
-    expect(all.filter(([, text]) => CATALOGUE_ROWS.test(text)).map(([f]) => f))
-      .toEqual(['scripts/assign-din-tags.ts', 'scripts/seed-din-catalog.ts'])
+  it('the DIN catalogue is read and written by two maintenance scripts only, and a server\'s package carries both with the rows', () => {
+    // Counted for each file, as the rates are: the script that reads has one read.
+    expect(census(all, CATALOGUE_ROWS)).toEqual({ [TAGS]: 1, [SEED]: 3 })
+
+    // Both are on the list of scripts a server's package carries, so both run on a server.
+    expect([...SCRIPT_ALLOW_LIST]).toEqual(expect.arrayContaining(['assign-din-tags', 'seed-din-catalog']))
+
+    // The one that writes takes its rows from a file it imports, so a bundle of it holds the catalogue:
+    // a server gets the rows with its release and asks nobody for them.
+    const text = new Map(all)
+    expect(text.get(SEED)).toMatch(/^import catalogRows from '\.\/data\/din-catalog\.json' with \{ type: 'json' \}\r?$/m)
+    const rows: unknown = JSON.parse(readFileSync(join(ROOT, 'scripts/data/din-catalog.json'), 'utf8'))
+    expect(Array.isArray(rows) && rows.length > 0).toBe(true)
+
+    // The one that reads refuses an empty catalogue with a line that names the other.
+    expect(text.get(TAGS)).toMatch(/if \(!catalog\.length\) \{\s*console\.error\('[^'\r\n]*seed-din-catalog[^'\r\n]*'\)\s*process\.exit\(1\)\s*\}/)
   })
 })
 
@@ -149,7 +193,7 @@ describe('what each reader does on a database shaped like a server after a move'
     expect(read.body.exchangeRate.rate).toBe(1.08)
   })
 
-  it('the one route that writes a rate writes it into the organisation of its path, so a server never makes a system row', async () => {
+  it('the one route that writes a rate writes it into the organisation of its path, whatever its body names', async () => {
     const res = await app.handle(new Request(`http://localhost/api/org/${orgId}/accounting/exchange-rate`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
