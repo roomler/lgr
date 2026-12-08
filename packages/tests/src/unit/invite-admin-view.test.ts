@@ -276,3 +276,49 @@ describe('withdrawing on a linked server (property 6)', () => {
     expect(missingTexts(['withdraw', 'withdrawConfirm', 'withdrawFailed'].map(k => `settings.inviteResult.${k}`))).toEqual([])
   })
 })
+
+describe('the texts of this stint, in the four languages (property 7)', () => {
+  const textAt = (json: Record<string, unknown>, key: string) =>
+    key.split('.').reduce<unknown>((node, part) => (node && typeof node === 'object' ? (node as Record<string, unknown>)[part] : undefined), json)
+  /** Every key under a block of en.json. */
+  const keysUnder = (block: string): string[] => {
+    const walk = (node: unknown, at: string): string[] =>
+      typeof node === 'object' && node !== null ? Object.entries(node).flatMap(([k, v]) => walk(v, `${at}.${k}`)) : [at]
+    return walk(textAt(LOCALES[0].json, block), block)
+  }
+  /**
+   * The keys of this stint: the two blocks of the administrator's words, the keys the module and the pages write out,
+   * and those the module builds (a code's words, a reason's, a state's, a column's title).
+   */
+  const stintKeys = (): string[] => {
+    const files = ['invite-admin-view.ts', 'LinkedInviteDialog.vue', 'InviteResultDialog.vue', 'UsersView.vue', 'InvitesView.vue']
+    const written = files.flatMap(f => [...source(f).matchAll(/'(settings\.invite(?:Errors|Result)\.[A-Za-z_.]*[A-Za-z_])'/g)].map(m => m[1]))
+    const built = [
+      ...CODES.map(c => `settings.inviteErrors.${c}`),
+      ...view.WAIT_REASONS.map(r => `settings.inviteResult.waitReasons.${r}`),
+      ...[...view.LISTED_STATES, 'other'].map(s => `settings.inviteResult.states.${s}`),
+      ...view.LINKED_COLUMNS.map(c => c.titleKey).filter(k => k),
+    ]
+    return [...new Set([...keysUnder('settings.inviteErrors'), ...keysUnder('settings.inviteResult'), ...written, ...built])].sort()
+  }
+
+  it('finds the keys of every property', () => {
+    const keys = stintKeys()
+    for (const key of ['settings.inviteErrors.rate_limited', 'settings.inviteErrors.invite_only', 'settings.inviteResult.viaCloud',
+      'settings.inviteResult.expiresIn', 'settings.inviteResult.states.other', 'settings.inviteResult.withdrawFailed']) {
+      expect(keys).toContain(key)
+    }
+  })
+
+  it('has each of them in en, bg, de and mk', () => {
+    expect(missingTexts(stintKeys())).toEqual([])
+  })
+
+  it('gives each the same placeholders in the four languages', () => {
+    const holes = (text: unknown) => (typeof text === 'string' ? [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort().join() : '')
+    const differing = stintKeys().flatMap(key => LOCALES.slice(1)
+      .filter(({ json }) => holes(textAt(json, key)) !== holes(textAt(LOCALES[0].json, key)))
+      .map(({ l }) => `${l}: ${key}`))
+    expect(differing).toEqual([])
+  })
+})
