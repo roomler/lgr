@@ -894,6 +894,26 @@ async function exportFenced(call: Call, m: MoveView, at: Phase | null): Promise<
   return true
 }
 
+/**
+ * A plain move's step this round (a take-over's too). B31 (R1): one stopped before its licence resumes at its proofs
+ * (`takingOver`); one stopped after it, at the removal (`removing`); one that ended before it and stopped before its row
+ * went back, there (`pending`). A throw ends this move's round only, said once with what failed.
+ */
+async function plainStep(call: Call, m: MoveView, at: Phase | null): Promise<boolean> {
+  try {
+    if (at?.pending && at.takeOver) await finishEnding(call, m, at)
+    else if (m.state === 'copying' && m.bundle && m.files && (at === null || ['importing', 'failed', 'takingOver', 'removing'].includes(at.phase))) await takeCopy(call, m)
+    else if (m.state === 'copying' && at?.phase === 'imported') await sendCopied(call, m)
+    else if (m.state === 'done' && (at?.phase === 'reported' || at?.phase === 'imported')) await activate(m, at)
+    else if (m.state === 'aborted' && at !== null && !['discarded', 'refused'].includes(at.phase)) await discard(call, m, at)
+    else return false
+    return true
+  } catch (e: any) {
+    logger.warn({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e) }, 'Move: this round failed; the next one tries again')
+    return false
+  }
+}
+
 /** The master's scheduler tick. One pass at a time; a failure is retried on the next. */
 export async function moveWorkerTick(now = new Date(), fetchImpl: Fetch = fetch, fiscalBusy: () => number = () => 0): Promise<number> {
   if (nodeRole() !== 'master' || running) return 0
@@ -903,9 +923,15 @@ export async function moveWorkerTick(now = new Date(), fetchImpl: Fetch = fetch,
   let acted = 0
   try {
     const call = caller(token, fetchImpl)
-    const res = await call('/api/node/v1/moves')
-    if (!res.ok) return 0
-    const moves: MoveView[] = ((await res.json()) as any)?.moves ?? []
+    let moves: MoveView[]
+    try {
+      const res = await call('/api/node/v1/moves')
+      if (!res.ok) return 0
+      moves = ((await res.json()) as any)?.moves ?? []
+    } catch (e: any) {
+      logger.warn({ err: e?.message ?? String(e) }, 'Move: lgrai.app could not be asked about moves this round')
+      return 0
+    }
     for (const m of moves) {
       const at = await phaseOf(m.id)
       // FR-20.71 (P3-7): this server's copy of the org replaced by lgrai.app's. The home stays here.
@@ -932,27 +958,10 @@ export async function moveWorkerTick(now = new Date(), fetchImpl: Fetch = fetch,
         })) acted++
         continue
       }
-      // B31: a take-over stopped before its licence resumes at its proofs (`takingOver`); one stopped after it, at the
-      // removal (`removing`); one that ended before it and stopped before its row went back, there (`pending`).
-      if (at?.pending && at.takeOver) {
-        await finishEnding(call, m, at)
-        acted++
-      } else if (m.state === 'copying' && m.bundle && m.files && (at === null || ['importing', 'failed', 'takingOver', 'removing'].includes(at.phase))) {
-        await takeCopy(call, m)
-        acted++
-      } else if (m.state === 'copying' && at?.phase === 'imported') {
-        await sendCopied(call, m)
-        acted++
-      } else if (m.state === 'done' && (at?.phase === 'reported' || at?.phase === 'imported')) {
-        await activate(m, at)
-        acted++
-      } else if (m.state === 'aborted' && at !== null && !['discarded', 'refused'].includes(at.phase)) {
-        await discard(call, m, at)
-        acted++
-      }
+      if (await plainStep(call, m, at)) acted++
     }
   } catch (e: any) {
-    logger.warn({ err: e?.message ?? String(e) }, 'Move: lgrai.app could not be asked about moves this round')
+    logger.warn({ err: e?.message ?? String(e) }, 'Move: this round stopped early; the next one tries again')
   } finally {
     running = false
   }

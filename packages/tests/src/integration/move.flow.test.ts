@@ -23,6 +23,7 @@ import { FILES_SIDECAR_FORMAT_ORG, KEEPING_FILE, restoreFilesSidecar } from 'ser
 import { PEOPLE_FIELDS, collectionDigests, discardMoveImport, importMoveBundle, orgHasData, writeMoveBundle } from 'services/biz/move/move-bundle'
 import { MoveError, abortMove, copied, copyFor, currentMove, moveTick, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
+import { logger } from 'services/logger'
 import * as moveWorker from 'services/biz/move/move-worker.service'
 import { HOME_LINE_VERSION, homeDigests } from 'services/biz/move/home-digest'
 import * as masterVersion from 'services/biz/move/master-version'
@@ -1777,6 +1778,32 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       await nothingOfTheOrg(m)
       expect(await m.tick()).toBe(0)
     }, 120_000)
+
+    // L8: one move whose step throws ends that move's round only. It is said once, with its id and what failed.
+    it('a plain move whose step throws is said with its id, and the move listed after it is taken in the same round', async () => {
+      const m = await onTheMaster()
+      // Listed first: another org's plain move, whose step fails at its first read of that org's home row here.
+      const other = { id: String(new mongoose.Types.ObjectId()), orgId: String(new mongoose.Types.ObjectId()) }
+      m.lgrai.moves.unshift({ ...m.lgrai.moves[0], ...other })
+      const findOne = OrgHome.findOne.bind(OrgHome)
+      const reads = spyOn(OrgHome, 'findOne').mockImplementation(((f: any, ...rest: any[]) => {
+        if (String(f?.orgId) === other.orgId) throw new Error('the database did not answer')
+        return (findOne as any)(f, ...rest)
+      }) as any)
+      const warn = spyOn(logger, 'warn')
+      try {
+        expect(await m.tick()).toBe(1)
+        expect(warn.mock.calls.filter(([o]: any[]) => o?.moveId === other.id)).toEqual([[expect.objectContaining({ err: 'the database did not answer' }), expect.any(String)]])
+        expect(warn.mock.calls.some(([, words]: any[]) => String(words).includes('could not be asked'))).toBe(false)
+      } finally {
+        reads.mockRestore()
+        warn.mockRestore()
+      }
+      // The move listed after it was taken in that round; the one that failed wrote nothing and is tried again.
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'reported' })
+      expect(m.reported('/copied')).toHaveLength(1)
+      expect(await recordOf(other.id)).toBeUndefined()
+    }, 90_000)
   })
 })
 
