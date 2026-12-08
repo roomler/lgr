@@ -180,15 +180,45 @@ export function announceMovementConfirmed(movement: IStockMovement): void {
   })
 }
 
+/** The writes of one booking, in `session`: the levels and cost layers (`bookLines`), the movement's status, its posting. */
+async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opts: ConfirmMovementOptions | undefined, session: ClientSession): Promise<IStockMovement> {
+  const movementId = String(movement.id)
+  const orgId = movement.orgId
+  const { lines: updatedLines, fromExternal, toExternal } = await bookLines(movement, r, opts, session)
+
+  const updated = await r.stockMovements.update(movementId, {
+    status: 'completed',
+    lines: updatedLines,
+    claimedUntil: null,
+    // An external side leaves the stock fields: completed, they name what moved (see above).
+    ...(fromExternal ? { fromWarehouseId: null, externalFromWarehouseId: movement.fromWarehouseId } : {}),
+    ...(toExternal ? { toWarehouseId: null, externalToWarehouseId: movement.toWarehouseId } : {}),
+  } as any, { session })
+  if (!updated) throw new Error('Failed to update movement status')
+  // FR-29.15: the valuation entry it owes, in the booking's own transaction (`postings/posting.service`).
+  await enqueuePosting(orgId, { event: 'stock.movement.confirmed', movementId, movementType: movement.type }, { session })
+  return updated
+}
+
+/** What one booking moved: its lines with what each moved at, and which side named an external warehouse. */
+export interface BookedLines {
+  lines: any[]
+  fromExternal: boolean
+  toExternal: boolean
+}
+
 /**
- * The writes of one booking, in `session`: the levels, the cost layers and the movement's status.
+ * The levels and cost layers of one booking, in `session`, and nothing else: no status, no posting. A draft's confirm
+ * books with it (`bookMovement`), and so does an edit of a booked movement (`movement-edit.service`), which books the
+ * old lines' mirror and then the new lines in one transaction. A movement carrying `reversalOf` books as a reversal:
+ * what leaves takes its own cost with it, and the average goes back (`moveLevel`).
  *
  * FR-29.5: what it reads does not grow with the lines: the warehouses' external flags, the articles'
  * costing (`costingOfArticles`, two reads) and, for goods from an external warehouse, what they cost
  * here (`costsAt`, two). Per line it writes the level (one round trip, two when the level is new) and,
  * on a layered method, reads and takes the layers.
  */
-async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opts: ConfirmMovementOptions | undefined, session: ClientSession): Promise<IStockMovement> {
+export async function bookLines(movement: IStockMovement, r: RepositoryRegistry, opts: ConfirmMovementOptions | undefined, session: ClientSession): Promise<BookedLines> {
   const movementId = String(movement.id)
   const orgId = movement.orgId
   const movementDate = movement.date || new Date()
@@ -270,28 +300,17 @@ async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opt
       costingMethod: consumptionResult?.costingMethod,
     })
   }
-
-  const updated = await r.stockMovements.update(movementId, {
-    status: 'completed',
-    lines: updatedLines,
-    claimedUntil: null,
-    // An external side leaves the stock fields: completed, they name what moved (see above).
-    ...(fromExternal ? { fromWarehouseId: null, externalFromWarehouseId: movement.fromWarehouseId } : {}),
-    ...(toExternal ? { toWarehouseId: null, externalToWarehouseId: movement.toWarehouseId } : {}),
-  } as any, { session })
-  if (!updated) throw new Error('Failed to update movement status')
-  // FR-29.15: the valuation entry it owes, in the booking's own transaction (`postings/posting.service`).
-  await enqueuePosting(orgId, { event: 'stock.movement.confirmed', movementId, movementType: movement.type }, { session })
-  return updated
+  return { lines: updatedLines, fromExternal, toExternal }
 }
 
 /**
  * What each of these articles costs in a warehouse, for goods that arrive saying nothing of their own:
  * today's average of its level there, so their arrival moves no average, then what the article is
  * bought at (as a return no dispatch prices, `invoicing.service#costNoDispatchSays`). An article with
- * neither is not in the answer.
+ * neither is not in the answer. Also what an edit by a role that sees no costs prices a line it adds at
+ * (`movement-edit.service`).
  */
-async function costsAt(orgId: string, warehouseId: string, productIds: unknown[], r: RepositoryRegistry, session?: ClientSession): Promise<Map<string, number>> {
+export async function costsAt(orgId: string, warehouseId: string, productIds: unknown[], r: RepositoryRegistry, session?: ClientSession): Promise<Map<string, number>> {
   const ids = [...new Set(productIds.map(String))]
   // In order, not at once: both run in the booking's transaction (see `costingOfArticles`).
   const levels = await r.stockLevels.findMany({ orgId, warehouseId, productId: { $in: ids } } as any, undefined, { select: ['productId', 'avgCost'], session })

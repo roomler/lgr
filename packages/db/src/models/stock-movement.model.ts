@@ -77,6 +77,13 @@ export interface IStockMovement extends Document {
    */
   reversalOf?: Types.ObjectId
   /**
+   * How many times this BOOKED movement was edited (owner, 2026-12-08, `movement-edit.service`); absent until the first.
+   * An edit and a revert each name the revision they read, so neither acts on lines the other changed meanwhile.
+   */
+  revision?: number
+  editedAt?: Date
+  editedBy?: Types.ObjectId
+  /**
    * FR-29.13: the `Idempotency-Key` of the request that created this movement (the movement form sends one), so a
    * second request with it is answered with this movement instead of making another. Absent on every other movement.
    */
@@ -141,6 +148,9 @@ const stockMovementSchema = new Schema<IStockMovement>(
     reversedBy: { type: Schema.Types.ObjectId, ref: 'StockMovement' },
     reversedAt: Date,
     reversalOf: { type: Schema.Types.ObjectId, ref: 'StockMovement' },
+    revision: Number,
+    editedAt: Date,
+    editedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     requestId: { type: String },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
