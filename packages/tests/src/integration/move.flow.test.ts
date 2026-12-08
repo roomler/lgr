@@ -9,15 +9,14 @@ import zlib from 'node:zlib'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestOrg } from '../helpers/factories'
+import { createTestContact } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
-import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
+import { LOCAL_PASSWORD, type Shop, db, member, orgDir, shop, socket, sockets } from '../helpers/move-fixtures'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, Identity, LocalCredential, NodeState, OnpremCredential, Org, OrgHome, OrgMove, ServerNode, User } from 'db/models'
+import { AuditLog, Identity, LocalCredential, NodeState, Org, OrgHome, OrgMove, ServerNode, User } from 'db/models'
 import { HOME_CACHE_MS, forgetAllHomes, homeOf } from 'db/home/home'
-import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
-import { generateSealKey, openSealed } from 'services/biz/crypto/node-seal'
+import { openSealed } from 'services/biz/crypto/node-seal'
 import { credentialAad } from 'services/biz/identity/onprem-credentials.service'
 import { FILES_SIDECAR_FORMAT_ORG, KEEPING_FILE, restoreFilesSidecar } from 'services/biz/backup/backup-files.service'
 import { PEOPLE_FIELDS, collectionDigests, discardMoveImport, importMoveBundle, orgHasData, writeMoveBundle } from 'services/biz/move/move-bundle'
@@ -34,7 +33,7 @@ import { keptImportTick } from 'services/biz/move/kept-import.service'
 import { legalSeriesOf, recordLastNumbers } from 'services/biz/move/promote.service'
 import { getNextNumber } from 'services/biz/sequence.service'
 import { createApiApp } from '../../../api/src/api.js'
-import { CLOSE, handleUplinkClose, handleUplinkMessage, handleUplinkOpen, rewelcomeNode, tickConn } from '../../../api/src/websocket/uplink'
+import { CLOSE, handleUplinkClose, rewelcomeNode, tickConn } from '../../../api/src/websocket/uplink'
 
 /**
  * Moving an org from lgrai.app to its master (FR-20.79, plan step P3-6a).
@@ -46,12 +45,8 @@ import { CLOSE, handleUplinkClose, handleUplinkMessage, handleUplinkOpen, rewelc
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
 
-const ENROLL = 'https://lgrai.app/api/node/v1/enroll'
-const TOKEN = 'https://lgrai.app/api/node/v1/token'
-const LOCAL_PASSWORD = 'site-only-password-42'
 const saved = { role: config.node.role, id: (config.node as any).id, tokenFile: config.outbox.tokenFile }
 const scratch = mkdtempSync(join(tmpdir(), 'lgr-move-'))
-const sockets: any[] = []
 let n = 0
 
 let app: any
@@ -73,80 +68,6 @@ afterEach(async () => {
   forgetAllHomes()
   await clearCollections()
 }, 60_000)
-
-const db = () => mongoose.connection.db as any
-const orgDir = (orgId: unknown) => join(config.upload.dir, String(orgId))
-
-function fakeWs() {
-  const closed: Array<{ code?: number; reason?: string }> = []
-  return {
-    raw: { id: Math.random() },
-    send: () => {},
-    close: (code?: number, reason?: string) => { closed.push({ code, reason }) },
-    closed,
-  }
-}
-
-async function socket(token: string, ch: 'bulk' | 'interactive') {
-  const ws = fakeWs()
-  handleUplinkOpen(ws, ch)
-  await handleUplinkMessage(ws, JSON.stringify({ t: 'hello', v: 1, ch, token, bootNonce: 'boot-move', versions: { app: '0.1.0', protocol: 1 } }))
-  sockets.push(ws)
-  return ws
-}
-
-/** A person and their membership of `orgId`, with everything a master must never hold set. */
-async function member(orgId: unknown, name: string, opts: { role?: string; tokenVersion?: number; credential?: boolean } = {}) {
-  const k = ++n
-  const person = await Identity.create({
-    email: `${name.toLowerCase()}-${k}@move.test`, emailVerified: true, firstName: name, lastName: 'Shop', tokenVersion: opts.tokenVersion ?? 3,
-    password: await Bun.password.hash('global-password'), passwordSetBy: 'self',
-    oauthProviders: [{ provider: 'google', providerId: `g-${k}`, verified: true, linkedAt: new Date() }],
-    lastOrgId: orgId, isActive: true,
-  } as any)
-  const user = await User.create({
-    orgId, identityId: person._id, email: person.email, username: `${name.toLowerCase()}${k}`, firstName: name, lastName: 'Shop',
-    isActive: true, password: await Bun.password.hash('per-org-copy'),
-    oauthProviders: [{ provider: 'google', providerId: `g-${k}` }], lastLoginAt: new Date(),
-  } as any)
-  // The legacy key 0015 gives the role by (`userToken` below), through the driver: no schema names it (FR-27 P3-9).
-  await User.collection.updateOne({ _id: user._id }, { $set: { role: opts.role ?? 'member', permissions: [] } })
-  if (opts.credential) {
-    await OnpremCredential.create({ identityId: person._id, orgId, kind: 'password', verifier: await Bun.password.hash(LOCAL_PASSWORD, { algorithm: 'argon2id' }), tvAtSet: opts.tokenVersion ?? 3, setAt: new Date() })
-  }
-  return { person, user }
-}
-
-/**
- * A shop on lgrai.app, its master registered at Full and connected, healthy, with a seal key: a
- * move to it passes every preflight check.
- */
-async function shop() {
-  ;(config.node as any).role = 'global'
-  const org = await createTestOrg({ slug: `move-${++n}` } as any)
-  const orgId = org._id as any
-  await Org.collection.updateOne({ _id: orgId }, { $set: { 'settings.integrations': { drive: { refreshToken: 'only-on-lgrai' } } } })
-  const ana = await member(orgId, 'Ana', { role: 'admin', credential: true })
-  const boris = await member(orgId, 'Boris', { tokenVersion: 4 })
-  // Boris has no local credential: the admin acknowledges him.
-  const contact = await createTestContact(orgId, { companyName: 'Typed Ltd' })
-  const B = mongoose.mongo.BSON
-  await db().collection('contacts').updateOne({ _id: contact._id }, { $set: { extra: { whole: new B.Double(5), long: B.Long.fromNumber(7), money: B.Decimal128.fromString('1.10'), ref: new B.ObjectId() } } })
-  mkdirSync(join(orgDir(orgId), 'docs'), { recursive: true })
-  writeFileSync(join(orgDir(orgId), 'docs', 'receipt.txt'), 'касова бележка 7')
-
-  const stub = makeNodeStub()
-  const { code } = await mintNodeEnrollmentCode(String(orgId), String(ana.user._id))
-  await enrollNode({ ...nodeEnrollBody(stub, ENROLL, { linkLevel: 'full' }), code } as any, [ENROLL])
-  const token = (await issueNodeToken(stub.assertion({ sub: stub.nodeId, audience: TOKEN }), [TOKEN])).token
-  const seal = generateSealKey()
-  await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { sealKey: seal.publicKey, health: { at: new Date(), api: { ok: true }, disk: { freeBytes: 50 * 1024 ** 3 } } } })
-  const interactive = await socket(token, 'interactive')
-  const bulk = await socket(token, 'bulk')
-  return { orgId, ana, boris, contact, stub, nodeId: stub.nodeId, token, seal, interactive, bulk, allow: [String(boris.person._id)] }
-}
-
-type Shop = Awaited<ReturnType<typeof shop>>
 
 /** Start a move and run the tick past the home cache's lifetime: the copy is built. */
 async function copying(s: Shop) {

@@ -14,6 +14,7 @@ import { IdpError, redeem as redeemIdpCode } from 'services/biz/idp/idp.service'
 import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
 import { OnpremCredentialError, credentialChangesFor } from 'services/biz/identity/onprem-credentials.service'
 import { MoveError, copied, copyFailed, copyFor, movesForNode } from 'services/biz/move/move.service'
+import { orgHomeForNode } from 'services/biz/move/old-copy.service'
 import { drained } from 'services/biz/move/move-back.service'
 import { SALE_COLLECTIONS, SALE_IDS_MAX } from 'services/biz/move/sale-ids'
 import { legalSeriesOf } from 'services/biz/move/promote.service'
@@ -511,6 +512,14 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
     if (!OBJECT_ID.test(orgId) || !(node.orgIds ?? []).some((id: unknown) => String(id) === orgId)) return status(404, { code: 'not_found' })
     return { series: await legalSeriesOf(orgId) }
   })
+
+  /**
+   * FR-20 (B42): where an org lives now, for a server its history names (`orgHomeForNode`), asked
+   * before the server removes its old copy of the org. Any other server gets the 404 an unknown org
+   * gets. The org is a query parameter, as for `/legal-series`.
+   */
+  .get('/org-home', async ({ node, query, status }: any) =>
+    (await orgHomeForNode(node, String(query.orgId ?? ''))) ?? status(404, { code: 'not_found' }))
 
   /**
    * FR-20.51 (P3-7): the master's account of the orgs it writes, every minute: its journal's head, a
