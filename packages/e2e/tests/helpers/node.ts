@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
 import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../../../tests/src/helpers/node-stub'
 
@@ -27,6 +27,8 @@ import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../../../tests/src/
  *   only the move's journey, which runs before it, needs it unset.
  * - `E2E_HOMED_ORG_SLUG` lives on the server: the stack moved it there through the API before
  *   Playwright started, with its admin's local password (`E2E_HOMED_LOCAL_PASSWORD`). No spec moves it.
+ *   `node-invite` leaves a newcomer a member of it, and their invitation Joined: no spec after it
+ *   counts that org's users or invitations.
  * A spec that changes anything else a later one reads (a cut, a registration) puts it back before it
  * ends, in a `finally` or an `afterAll`. ⚠ The cut (`node-promote-wizard`) takes the ONE server offline
  * for both orgs: it links it again in a `finally` and waits until the cloud says it is online, because
@@ -81,12 +83,43 @@ export const node = {
    * supervisor holds. Unset on the stand-in stack.
    */
   addressUrl: process.env.E2E_NODE_ADDRESS_URL || '',
+  /**
+   * The file the stand-in stack writes the cloud's output to as it arrives: where a link the cloud
+   * would have mailed is read (`activationLink`). A lane on real machines hands none over.
+   */
+  cloudLog: process.env.E2E_NODE_CLOUD_LOG || '',
 }
 
 /** Why a spec of this project skips: nothing to run against. */
 export const NO_STACK = 'no cloud to run against: run packages/e2e/scripts/node-stack.ts, or point E2E_NODE_* at a lane'
 /** Why a step on the server's own pages skips: no front for a browser in the shop. */
 export const NO_SERVER_FRONT = 'no front of the server for a browser in the shop: E2E_NODE_MASTER_URL'
+/** Why a journey that opens a link the cloud mails skips: no mailbox, and no log of the cloud to read it in. */
+export const NO_CLOUD_LOG = 'no log of the cloud to read a mailed link in: only the stand-in stack hands one over (E2E_NODE_CLOUD_LOG)'
+
+/**
+ * The newest activation link the cloud mailed to `to`, read from its log (`node.cloudLog`): a cloud
+ * with no mail key logs the link instead (`auth.service.ts#sendPersonActivationEmail`), one JSON line
+ * whose object holds `to` and `activationUrl`. As the link's path and fragment: it names the address
+ * the cloud listens on, and a browser opens the cloud on its front.
+ */
+export async function activationLink(to: string): Promise<string> {
+  const newest = () => {
+    let link = ''
+    for (const line of readFileSync(node.cloudLog, 'utf8').split('\n')) {
+      if (!line.includes('"activationUrl"')) continue
+      try {
+        const entry = JSON.parse(line)
+        if (String(entry.to).toLowerCase() !== to.toLowerCase()) continue
+        const url = new URL(String(entry.activationUrl))
+        link = `${url.pathname}${url.hash}`
+      } catch { /* not one JSON object: not a line of the cloud's logger */ }
+    }
+    return link
+  }
+  await expect.poll(newest, { message: `the cloud logs an activation link for ${to}`, timeout: 30_000 }).not.toBe('')
+  return newest()
+}
 
 type Init = { method?: string; body?: unknown; token?: string }
 
