@@ -61,7 +61,10 @@ export interface IProduct extends Document {
   sku: string
   barcode?: string
   name: string
-  /** The customs tariff number of the goods (HS / CN / TARIC), as the org writes it. Free text; empty when not kept. */
+  /**
+   * The customs tariff number of the goods (HS / CN / TARIC), as the org writes it. Free text; empty when not kept.
+   * Searched like the code since 2026-12-08 (owner): the last optional part of `searchLower`.
+   */
   tariffCode?: string
   /**
    * The article's code from the org's previous system (an internal number, an EAN, a customs number). Text, so its
@@ -102,9 +105,11 @@ export interface IProduct extends Document {
   descriptionLower?: string
   categoryLower?: string
   codeLower?: string
+  tariffCodeLower?: string
   /**
-   * FR-30.11: the five mirrors joined (`plugins/search-field.ts`), the one field the product search reads, and the
-   * code's mirror after them when the article has a code (an optional part: an article without one keeps its value).
+   * FR-30.11: the five mirrors joined (`plugins/search-field.ts`), the one field the product search reads, then the
+   * code's and the tariff code's mirrors, each only when the article has one (optional parts: an article without them
+   * keeps its value).
    */
   searchLower?: string
   createdAt: Date
@@ -210,8 +215,9 @@ const productSchema = new Schema<IProduct>(
     categoryLower: { type: String },
     // Trimmed like its source: an update's mirror is written from the text as sent, before the source's own trim.
     codeLower: { type: String, trim: true },
-    // FR-30.11: the five mirrors joined, the one field the product search reads (`plugins/search-field.ts`), and the
-    // code's mirror after them when the article has a code.
+    tariffCodeLower: { type: String, trim: true },
+    // FR-30.11: the five mirrors joined, the one field the product search reads (`plugins/search-field.ts`), then the
+    // code's and the tariff code's mirrors when the article has them.
     searchLower: String,
   },
   { timestamps: true },
@@ -226,10 +232,12 @@ productSchema.plugin(loweredFieldsPlugin, {
     description: 'descriptionLower',
     category: 'categoryLower',
     code: 'codeLower',
+    tariffCode: 'tariffCodeLower',
   },
-  // The code is an optional part: most articles have none, and an article without one keeps the value it had, so the
-  // code needed no backfill (`scripts/backfill-product-search-field.ts` declares the same).
-  joined: { field: 'searchLower', parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower'], optional: ['codeLower'] },
+  // The code (2026-12-07) and the tariff code (2026-12-08, owner) are optional parts: an article without them keeps
+  // the value it had. The tariff codes stored before the part existed have no mirror yet:
+  // `scripts/backfill-product-search-field.ts` (which declares the same parts) fills it, and the field after it.
+  joined: { field: 'searchLower', parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower'], optional: ['codeLower', 'tariffCodeLower'] },
 })
 productSchema.index({ orgId: 1, sku: 1 }, { unique: true })
 productSchema.index({ orgId: 1, barcode: 1 })

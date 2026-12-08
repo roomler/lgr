@@ -12,10 +12,11 @@ import { mongoose } from 'db/connection'
 import { AuditLog, MirrorBlob, NodeState, OrgHome, OrgMove, POSSession, ServerNode } from 'db/models'
 import { forgetAllHomes, homeOf } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
-import { canonical, homeDigests } from 'services/biz/move/home-digest'
-import { collectionDigests } from 'services/biz/move/move-bundle'
-import { DRAIN_WAIT_MS, FREEZE_WAIT_MS, drained, moveBackTick, preflightMoveBack, startMoveBack } from 'services/biz/move/move-back.service'
-import { abortMove, movesForNode } from 'services/biz/move/move.service'
+import { HOME_LINE_VERSION, canonical, homeDigests, homeLine } from 'services/biz/move/home-digest'
+import { collectionDigests, moveCollections } from 'services/biz/move/move-bundle'
+import { DRAIN_WAIT_MS, FREEZE_WAIT_MS, drained, moveBackTick, preflightMoveBack, startMoveBack, tenureEnd as tenureEndOf } from 'services/biz/move/move-back.service'
+import { abortMove, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
+import { TAKE_OVER_MASTER_VERSION } from 'services/biz/move/master-version'
 import { DRAIN_AFTER_MS, moveWorkerTick } from 'services/biz/move/move-worker.service'
 import { blobPath, filesMirrored } from 'services/biz/replication/mirror-blobs'
 import { movedFor } from 'services/biz/desktop/repoint.service'
@@ -87,7 +88,8 @@ async function mirrored(opts: { health?: Record<string, unknown> } = {}) {
   const { code } = await mintNodeEnrollmentCode(String(orgId), String(admin._id))
   await enrollNode({ ...nodeEnrollBody(stub, ENROLL, { linkLevel: 'full' }), code } as any, [ENROLL])
   const token = (await issueNodeToken(stub.assertion({ sub: stub.nodeId, audience: TOKEN }), [TOKEN])).token
-  await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { health: { at: new Date(), api: { ok: true, posOpen: 0, fiscalInFlight: 0 }, disk: { freeBytes: 50 * 1024 ** 3 }, ...(opts.health ?? {}) } } })
+  // B31: a release that keeps what it leaves with, so a move back confirmed here can be taken over later.
+  await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { health: { at: new Date(), api: { ok: true, posOpen: 0, fiscalInFlight: 0 }, disk: { freeBytes: 50 * 1024 ** 3 }, versions: { app: TAKE_OVER_MASTER_VERSION }, ...(opts.health ?? {}) } } })
   for (const ch of ['interactive', 'bulk'] as const) {
     const ws = fakeWs()
     handleUplinkOpen(ws, ch)
@@ -135,6 +137,147 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
     expect((await homeDigests(db(), m.oid)).contacts.sha256).not.toBe(withInt.contacts.sha256)
     expect(canonical({ b: 1, a: { d: [{ z: 1, y: 2 }], c: 3 } })).toEqual({ a: { c: 3, d: [{ y: 2, z: 1 }] }, b: 1 })
     expect(JSON.stringify(canonical({ b: 1, a: { d: [{ z: 1, y: 2 }], c: 3 } }))).toBe('{"a":{"c":3,"d":[{"y":2,"z":1}]},"b":1}')
+  }, 60_000)
+
+  // B31: a server proves its old copy against digests a cloud verified, maybe releases ago. A line read
+  // another way would call an unchanged copy changed, so the line carries a version.
+  it('the line of a document is pinned to its version: a change of the line is a change of the version', () => {
+    const entry = (name: string) => moveCollections().find(e => e.collection === name)!
+    const B = mongoose.mongo.BSON
+    const orgId = new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d1')
+    const lines = [
+      homeLine(entry('contacts'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d2'), orgId, type: 'customer', companyName: 'Fixture Ltd', isActive: true, creditLimit: new B.Int32(5), balance: new B.Double(5), tags: ['b', 'a'], address: { street: 'Main 1', city: 'Sofia' }, createdAt: new Date('2026-12-01T10:00:00Z') }),
+      // Global's own parts never count.
+      homeLine(entry('orgs'), { _id: orgId, name: 'Fixture', slug: 'fixture', homeEpochHighWater: new B.Int32(3), settings: { node: { mirrorFiles: false }, timezone: 'Europe/Sofia' } }),
+      // Nor what each server derives for itself.
+      homeLine(entry('invoices'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d3'), orgId, invoiceNumber: 'INV-2026-00001', numberHead: 'INV-2026-', numberSeq: new B.Int32(1), total: B.Decimal128.fromString('1.10'), issueDate: new Date('2026-12-01T00:00:00Z') }),
+      // K8: the documents whose fields are split between the home, global and the server they are on. Each fixture
+      // holds fields of every owner, so a change of how they split is a change of the line.
+      homeLine(entry('users'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d4'), orgId, identityId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d5'), roleId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d6'), username: 'ana', operatorCode: '0007', isActive: true, email: 'ana@fixture.test', firstName: 'Ana', lastName: 'Shop', password: 'a word, not a hash', lastLoginAt: new Date('2026-12-02T08:00:00Z'), createdAt: new Date('2026-12-01T10:00:00Z') }),
+      homeLine(entry('desktops'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d7'), orgId, name: 'Till 1', hostname: 'till-1', status: 'active', keyEpoch: new B.Int32(2), fiscalDeviceIds: [new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8')], lastSeenAt: new Date('2026-12-02T09:00:00Z'), lastPresence: { at: new Date('2026-12-02T09:00:00Z'), online: true } }),
+      homeLine(entry('fiscaldevices'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8'), orgId, name: 'Till printer', deviceNumber: 'DT000001', manufacturer: 'eltrade', connectionType: 'desktop', connectionParams: { port: 'COM3', baudRate: new B.Int32(115200) }, isActive: true, status: 'online', lastCommunicationAt: new Date('2026-12-02T09:00:00Z'), bridgeLostAt: null, clockHeld: true }),
+    ]
+    expect({ version: HOME_LINE_VERSION, sha256: createHash('sha256').update(lines.join('')).digest('hex') }).toEqual({ version: 1, sha256: '7d277b9116553bc82e3b42c8cfa52019e61fb4e6dd57baa93b07a48435850524' })
+  })
+})
+
+describe('what a confirmed move back keeps (FR-20.80, B31)', () => {
+  it('the digests it verified, when, and the version of their line, through the flip', async () => {
+    const m = await mirrored()
+    const id = String((await startMoveBack(String(m.orgId), { id: String(m.admin._id) }) as any)._id)
+    const ours = await homeDigests(db(), m.oid)
+    // A difference waits, and keeps nothing.
+    expect(await drained(m.nodeId, id, { head: 10, journalEpoch: 1, digests: { ...ours, contacts: { count: 5, sha256: 'a'.repeat(64) } } })).toEqual({ wait: 'digests', mismatch: ['contacts'] })
+    expect(((await OrgMove.findById(id).lean()) as any).verified).toBeUndefined()
+
+    const before = Date.now()
+    expect(await drained(m.nodeId, id, { head: 10, journalEpoch: 1, digests: ours })).toEqual({ wait: 'placing' })
+    const kept: any = ((await OrgMove.findById(id).lean()) as any).verified
+    expect(kept).toEqual({ digests: ours, at: expect.any(Date), lineVersion: HOME_LINE_VERSION, serverReleaseWhenLeft: TAKE_OVER_MASTER_VERSION })
+    expect(kept.at.getTime()).toBeGreaterThanOrEqual(before)
+    expect(Number.isSafeInteger(HOME_LINE_VERSION) && HOME_LINE_VERSION > 0).toBe(true)
+
+    // The flip keeps it: it is what a later move to this server reads.
+    expect(await moveBackTick()).toBe(1)
+    const done: any = await OrgMove.findById(id).lean()
+    expect(done.state).toBe('done')
+    expect(done.verified).toEqual(kept)
+  }, 60_000)
+})
+
+/** A move back run to its flip: the master drained, its digests equal. The move's id. */
+async function confirmedMoveBack(m: Awaited<ReturnType<typeof mirrored>>) {
+  const id = String((await startMoveBack(String(m.orgId), { id: String(m.admin._id) }) as any)._id)
+  expect(await drained(m.nodeId, id, { head: 10, journalEpoch: 1, digests: await homeDigests(db(), m.oid) })).toEqual({ wait: 'placing' })
+  expect(await moveBackTick()).toBe(1)
+  return id
+}
+
+/** One more move in the org's record, ended `minutes` from now. */
+const ended = (orgId: unknown, kind: string, from: string, to: string, minutes: number, state = 'done') => {
+  const at = new Date(Date.now() + minutes * 60_000)
+  return OrgMove.create({ orgId, kind, state, from, to, epochFrom: 2, epochTo: 3, startedBy: new mongoose.Types.ObjectId(), startedAt: at, endedAt: at, steps: [] } as any)
+}
+
+describe('a move to the same server again: take-over, plain or refused, from the record (B31)', () => {
+  const tenureEnd = (orgId: unknown, nodeId: string): Promise<any> => tenureEndOf(String(orgId), nodeId)
+
+  it('takes over the copy a confirmed move back left; another server between, or a take-over aborted, change nothing', async () => {
+    const m = await mirrored()
+    const id = await confirmedMoveBack(m)
+    const kept: any = ((await OrgMove.findById(id).lean()) as any).verified
+    // The release it left on stays on the cloud: the server proves its copy against the rest.
+    const takeOver = { kind: 'take_over', moveBackId: id, epoch: 2, verified: { digests: kept.digests, at: kept.at, lineVersion: kept.lineVersion } }
+    expect(await tenureEnd(m.orgId, m.nodeId)).toEqual(takeOver)
+    // Nothing of another server on record: a plain move, whatever it holds.
+    expect(await tenureEnd(m.orgId, 'another-server')).toEqual({ kind: 'plain' })
+
+    // A take-over to this server that was aborted, and a tenure of another server since.
+    await ended(m.orgId, 'to_master', 'global', m.nodeId, 1, 'aborted')
+    await ended(m.orgId, 'to_master', 'global', 'another-server', 2)
+    await ended(m.orgId, 'to_global', 'another-server', 'global', 3)
+    expect(await tenureEnd(m.orgId, m.nodeId)).toEqual(takeOver)
+  }, 60_000)
+
+  // K2: a server that ran a release below the take-over's when it left kept no record of what it left, and no
+  // update brings one back. So the release it reported then decides, by numbers, before anything freezes.
+  it('a server that left on a release below the take-over is refused before anything freezes, by numbers', async () => {
+    const m = await mirrored()
+    const runs = (app: string) => ServerNode.updateOne({ _id: m.nodeId }, { $set: { 'health.versions.app': app } })
+    await runs('0.1.16')
+    const id = await confirmedMoveBack(m)
+    // Updated since: what it runs now does not bring back what it did not keep.
+    await runs(TAKE_OVER_MASTER_VERSION)
+    const row = async () => {
+      const h: any = await OrgHome.findOne({ orgId: m.oid }).lean()
+      return { home: h?.home, state: h?.state, epoch: h?.epoch }
+    }
+    const before = await row()
+    expect(before).toEqual({ home: 'global', state: 'active', epoch: 2 })
+    const line = async () => (await preflightMove(String(m.orgId), m.nodeId, [], 0)).checks.find(c => c.code) as any
+    expect(await line()).toMatchObject({ name: 'old_copy_digests_not_kept', ok: false, code: 'digests_not_kept' })
+    expect((await captureRejection(startMove(String(m.orgId), m.nodeId, { id: String(m.admin._id) })))?.code).toBe('preflight_failed')
+    expect(await OrgMove.countDocuments({ orgId: m.oid, kind: 'to_master' })).toBe(0)
+    forgetAllHomes()
+    expect(await row()).toEqual(before)
+    expect(await homeOf(m.oid, { fresh: true })).toMatchObject({ home: 'global', state: 'active', epoch: 2 })
+
+    // The record decides, by numbers and never by text: 0.1.9 is below the constant, 0.1.100 above it.
+    const left = (release: string) => OrgMove.updateOne({ _id: id }, { $set: { 'verified.serverReleaseWhenLeft': release } })
+    await left('0.1.9')
+    expect((await line())?.code).toBe('digests_not_kept')
+    await left(TAKE_OVER_MASTER_VERSION)
+    expect(await line()).toMatchObject({ name: 'take_over', ok: true, code: 'take_over' })
+    await left('0.1.100')
+    expect((await line())?.code).toBe('take_over')
+    // A move back verified before the cloud kept the release: it kept nothing.
+    await OrgMove.updateOne({ _id: id }, { $unset: { 'verified.serverReleaseWhenLeft': '' } })
+    expect((await line())?.code).toBe('digests_not_kept')
+  }, 60_000)
+
+  it('refuses, each with its code: a promotion, a move back confirmed before B31, a tenure here since, a tenure with no end', async () => {
+    const m = await mirrored()
+    const id = await confirmedMoveBack(m)
+    const refused = async (nodeId = m.nodeId) => {
+      const r = await tenureEnd(m.orgId, nodeId)
+      expect(r.reason).toEqual(expect.any(String))
+      return [r.kind, r.code]
+    }
+
+    const promoted = await ended(m.orgId, 'promote', m.nodeId, 'global', 1)
+    expect(await refused()).toEqual(['refused', 'ended_in_promotion'])
+    await OrgMove.deleteOne({ _id: promoted._id })
+
+    const again = await ended(m.orgId, 'to_master', 'global', m.nodeId, 1)
+    expect(await refused()).toEqual(['refused', 'tenure_open'])
+    await OrgMove.deleteOne({ _id: again._id })
+
+    await OrgMove.updateOne({ _id: id }, { $unset: { verified: '' } })
+    expect(await refused()).toEqual(['refused', 'digests_not_kept'])
+
+    // A server lgrai.app moved the org to, and no end of that time on record.
+    await ended(m.orgId, 'to_master', 'global', 'third-server', 1)
+    expect(await refused('third-server')).toEqual(['refused', 'no_record'])
   }, 60_000)
 })
 
@@ -337,6 +480,9 @@ describe("the master's side (FR-20.80)", () => {
     forgetAllHomes()
     expect(await homeOf(m.orgId, { fresh: true })).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
     expect(await m.phase()).toMatchObject({ phase: 'left' })
+    // B31: this server's own record of the move back keeps what it left with, which lgrai.app verified: a later
+    // move here that takes the copy over proves its records agree.
+    expect((await m.phase()).digests).toEqual(reports[1].body.digests)
     // Each desktop is handed its own; one global signed nothing for is told the org moved.
     expect(await movedFor(till, String(m.orgId))).toEqual({ kind: 'repoint', instruction: 'signed.by.global', node: 'global', name: 'lgrai.app' })
     expect(await movedFor(String(new mongoose.Types.ObjectId()), String(m.orgId))).toEqual({ kind: 'moved', node: 'global', name: 'lgrai.app' })

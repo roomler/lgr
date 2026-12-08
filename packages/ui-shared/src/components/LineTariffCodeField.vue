@@ -1,7 +1,7 @@
 <template>
   <!-- The article's tariff code, typed in a line grid while the document updates its products (owner, 2026-12-07):
-       a supplier bill's and a goods receipt's. Emptied, it clears the article's (`gr-product-update.ts`); it is
-       never searched. One component for the two grids, so they cannot drift. It reads at the size of the read-only
+       a supplier bill's and a goods receipt's. Emptied, it clears the article's (`gr-product-update.ts`); the product
+       search finds an article by it since 2026-12-08. One component for the two grids, so they cannot drift. It reads at the size of the read-only
        codes beside it, so a 10-digit TARIC code is whole in the column the read-only one fits. -->
   <v-text-field
     :model-value="modelValue"
