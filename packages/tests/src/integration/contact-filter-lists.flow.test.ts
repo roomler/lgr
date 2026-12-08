@@ -123,11 +123,11 @@ beforeAll(async () => {
   await res('RES-2026-00002', beta)
 
   await createTestPaymentOrder(org._id, alpha._id, new Types.ObjectId(), { orderNumber: 'PO-2026-00001' } as any)
-  await createTestPaymentOrder(org._id, beta._id, new Types.ObjectId(), { orderNumber: 'PO-2026-00002' } as any)
+  await createTestPaymentOrder(org._id, beta._id, new Types.ObjectId(), { orderNumber: 'PO-2026-00002', status: 'approved' } as any)
 
   // A cash order may name its party as text only: no contact finds it.
   await createTestCashOrder(org._id, { orderNumber: 'CO-2026-00001', contactId: alpha._id } as any)
-  await createTestCashOrder(org._id, { orderNumber: 'CO-2026-00002', contactId: beta._id } as any)
+  await createTestCashOrder(org._id, { orderNumber: 'CO-2026-00002', contactId: beta._id, type: 'disbursement' } as any)
   await createTestCashOrder(org._id, { orderNumber: 'CO-2026-00003', party: 'Минувач' } as any)
 
   const sm = (n: number, contact: any) => StockMovement.create({
@@ -224,6 +224,23 @@ describe('the other document lists', () => {
     await expectFilteredBy((qs) => numbers(`/invoicing/cash-order?${qs}`, 'cashOrders', 'orderNumber'), {
       alpha: ['CO-2026-00001'], beta: ['CO-2026-00002'], all: ['CO-2026-00001', 'CO-2026-00002', 'CO-2026-00003'],
     })
+  })
+
+  it("payment orders: the list's Status filter, which the route ignored until 2026-12-08", async () => {
+    const list = (qs: string) => numbers(`/invoicing/payment-order?${qs}`, 'paymentOrders', 'orderNumber')
+    expect(await list('status=draft')).toEqual(['PO-2026-00001'])
+    expect(await list('status=approved')).toEqual(['PO-2026-00002'])
+    expect(await list(`status=approved&contactId=${C.alpha}`)).toEqual([])
+    expect(await list('status=')).toEqual(['PO-2026-00001', 'PO-2026-00002'])
+    expect(await list('status=paid')).toEqual([])
+  })
+
+  it("cash orders: the list's Type filter, which the route ignored until 2026-12-08", async () => {
+    const list = (qs: string) => numbers(`/invoicing/cash-order?${qs}`, 'cashOrders', 'orderNumber')
+    expect(await list('type=receipt')).toEqual(['CO-2026-00001', 'CO-2026-00003'])
+    expect(await list('type=disbursement')).toEqual(['CO-2026-00002'])
+    expect(await list(`type=disbursement&contactId=${C.alpha}`)).toEqual([])
+    expect(await list('type=')).toEqual(['CO-2026-00001', 'CO-2026-00002', 'CO-2026-00003'])
   })
 
   it('stock movements: an empty value too finds nothing there (the contact form counts by it)', async () => {

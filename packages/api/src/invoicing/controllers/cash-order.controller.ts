@@ -46,6 +46,9 @@ export const cashOrderController = new Elysia({ prefix: '/org/:orgId/invoicing/c
     // a party typed as text names no contact, and no contact finds it.
     const contactId = listContactId(query.contactId)
     if (contactId) filter.contactId = contactId
+    // The list's Type filter (receipt, disbursement): the list has always sent it, and the route ignored it until
+    // 2026-12-08. A value the model does not know finds nothing.
+    if (typeof query.type === 'string' && query.type) filter.type = query.type
 
     const result = await r.cashOrders.findAll(filter, { page, size, sort: { [sortBy]: sortOrder } })
 
