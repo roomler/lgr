@@ -17,7 +17,7 @@ const SOMEONE = 'b00000000000000000000002'
 const JOIN = { orgId: ORG, person: { iid: PERSON } }
 
 /** A linked server where the org lives, holding nothing of this join: TAKE. */
-const clear: JoinFacts = { linked: true, homeHere: true, item: null, memberRow: null, otherMembership: false, addressHeldBy: null }
+const clear: JoinFacts = { linked: true, homeHere: true, item: null, memberRow: null, otherMembership: false, addressHeldBy: null, addressInOrg: false }
 const facts = (over: Partial<JoinFacts>): JoinFacts => ({ ...clear, ...over })
 
 const TAKE: JoinVerdict = { verdict: 'take' }
@@ -80,6 +80,19 @@ const ROWS: Array<[string, Partial<JoinFacts>, JoinVerdict]> = [
   ['the address is held by a person the cloud does not know: refused', { addressHeldBy: heldUnknown }, refuse('address_held')],
   ['the address is held by a person nothing here says the cloud knows or not: wait', { addressHeldBy: heldUntold }, wait('address_untold')],
   ['the address held by a person the cloud does not know, the item waiting: refused', { addressHeldBy: heldUnknown, item: { state: 'queued' } }, refuse('address_held')],
+
+  // Another membership of this org (another person's, or no person's) has the address: the take would fail on it.
+  ['a membership of this org has the address: wait', { addressInOrg: true }, wait('address_member')],
+  ['a membership of this org has the address, the item recorded: wait', { addressInOrg: true, item: { state: 'sent' } }, wait('address_member')],
+  ['a server that is not linked waits, even when a membership of this org has the address', { linked: false, addressInOrg: true }, wait('not_linked')],
+  ['an org that does not live here waits, even when a membership of this org has the address', { homeHere: false, addressInOrg: true }, wait('not_home')],
+  ['present, even when a membership of this org has the address', { memberRow: mine, addressInOrg: true }, PRESENT],
+  ['the id is taken, even when a membership of this org has the address', { memberRow: { orgId: ORG, identityId: SOMEONE }, addressInOrg: true }, refuse('member_id_taken')],
+  ['a withdrawn item refuses, even when a membership of this org has the address', { item: withdrawn, addressInOrg: true }, refuse('withdrawn')],
+  ['a member already, even when a membership of this org has the address', { otherMembership: true, addressInOrg: true }, refuse('already_member')],
+  ['the address held by a person the cloud knows, and in this org: wait for the identity feed', { addressHeldBy: heldKnown, addressInOrg: true }, wait('address_governed')],
+  ['the address held by a person the cloud does not know, and in this org: refused', { addressHeldBy: heldUnknown, addressInOrg: true }, refuse('address_held')],
+  ['the address held by a person nothing here tells of, and in this org: wait', { addressHeldBy: heldUntold, addressInOrg: true }, wait('address_untold')],
 ]
 
 describe('what a linked server does with a join (joinVerdict)', () => {

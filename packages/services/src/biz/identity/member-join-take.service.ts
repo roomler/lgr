@@ -72,6 +72,8 @@ async function readJoin(j: MemberJoinItem, person: IdentityChange) {
   const row: any = await User.findById(j.userId, { orgId: 1, identityId: 1, operatorCode: 1, roleId: 1 }).lean().exec()
   const other = await User.exists({ orgId: j.orgId, identityId: person.iid, _id: { $ne: j.userId } }).exec()
   const holder: any = await Identity.findOne({ email: person.email, _id: { $ne: person.iid } }, { _id: 1 }).lean().exec()
+  // A membership of the org with the address, not this person's: the membership could not be written beside it.
+  const sameAddress = await User.exists({ orgId: j.orgId, email: person.email, _id: { $ne: j.userId }, identityId: { $ne: person.iid } }).exec()
   const facts: JoinFacts = {
     linked: isLinkedMaster(),
     homeHere: !!here && home.home === here && home.state === 'active',
@@ -82,6 +84,7 @@ async function readJoin(j: MemberJoinItem, person: IdentityChange) {
     // recognise a person by id only, and no field of a person says where they came from. Null, so such a join
     // waits; a refusal could not be taken back.
     addressHeldBy: holder ? { iid: String(holder._id), cloudKnows: null } : null,
+    addressInOrg: !!sameAddress,
   }
   return { facts, item, row }
 }

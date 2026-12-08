@@ -32,10 +32,15 @@ export interface JoinFacts {
    * person, or null when nothing on this server tells.
    */
   addressHeldBy: { iid: string; cloudKnows: boolean | null } | null
+  /**
+   * Another membership of the join's org has the join's address: one of another person, or of no person. The
+   * join's membership cannot be written beside it (an address is one membership's in an org).
+   */
+  addressInOrg: boolean
 }
 
-/** Why a join waits: for the log only, never sent. */
-export type JoinWait = 'not_linked' | 'not_home' | 'address_governed' | 'address_untold'
+/** Why a join waits: never sent. */
+export type JoinWait = 'not_linked' | 'not_home' | 'address_governed' | 'address_untold' | 'address_member'
 
 export type JoinVerdict =
   | { verdict: 'take' }
@@ -64,5 +69,8 @@ export function joinVerdict(join: { orgId: string; person: { iid: string } }, fa
     if (holder.cloudKnows === false) return { verdict: 'refuse', reason: 'address_held' }
     return { verdict: 'wait', why: 'address_untold' }
   }
+  // Another membership of the org has the address: the join goes on once that address is changed there, or
+  // the invitation is withdrawn.
+  if (facts.addressInOrg) return { verdict: 'wait', why: 'address_member' }
   return { verdict: 'take' }
 }

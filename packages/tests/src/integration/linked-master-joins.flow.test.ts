@@ -9,7 +9,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
 import { captureRejection, expectRejection } from '../helpers/capture-rejection'
 import { createApiApp } from '../../../api/src/api.js'
-import { AuditLog, Identity, Invite, Outbox, Role, User } from 'db/models'
+import { AuditLog, Identity, Invite, Outbox, Role, Sequence, User } from 'db/models'
 import { mongoose } from 'db/connection'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
 import { sessionFor } from 'services/biz/auth.service'
@@ -270,6 +270,38 @@ describe('no write of any kind for a refusal or a wait', () => {
       expect(out).toEqual({ joinId: j.joinId, ...verdict } as any)
       await Bun.sleep(50)
       expect(await everything()).toEqual(before)
+    })
+  }
+})
+
+describe('an address another membership of the organisation holds is a wait the decision knows', () => {
+  const cases: Array<[string, (s: Org, j: MemberJoinItem) => Promise<void>]> = [
+    ['a membership without a person', async (s, j) => { await createTestUser(s.org._id, { role: 'member', email: j.person.email } as any) }],
+    ['another person\'s membership', async (s, j) => {
+      const other: any = await Identity.create({ email: `olga-${randomBytes(3).toString('hex')}@home.test`, firstName: 'Olga', lastName: 'Other', isActive: true })
+      await createTestUser(s.org._id, { role: 'member', identityId: other._id, email: j.person.email } as any)
+    }],
+  ]
+  for (const [name, arrange] of cases) {
+    it(`${name} has the joiner's address: the join waits, and no write of any kind is attempted`, async () => {
+      const s = await anOrg()
+      const j = aJoin(s)
+      await arrange(s, j)
+      const counters = async () => JSON.stringify(await Sequence.find().sort({ _id: 1 }).lean().exec())
+      const before = { ...(await everything()), counters: await counters() }
+      const spies = [spyOn(mongoose, 'startSession'), spyOn(Identity, 'create'), spyOn(User, 'create'), spyOn(Sequence, 'findOneAndUpdate')]
+      let out: any
+      let calls: number[] = []
+      try {
+        ;[out] = await applyMemberJoins([j])
+        calls = spies.map(spy => spy.mock.calls.length)
+      } finally {
+        for (const spy of spies) spy.mockRestore()
+      }
+      expect(out).toEqual({ joinId: j.joinId, verdict: 'wait', why: 'address_member' })
+      expect({ transactions: calls[0], people: calls[1], members: calls[2], operatorCodes: calls[3] }).toEqual({ transactions: 0, people: 0, members: 0, operatorCodes: 0 })
+      await Bun.sleep(50)
+      expect({ ...(await everything()), counters: await counters() }).toEqual(before)
     })
   }
 })
