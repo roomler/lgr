@@ -396,7 +396,7 @@
     "lgr/catch-drops-error": 1
   },
   "packages/services/src/biz/cash-sale-invoice.service.ts": {
-    "lgr/no-as-any": 42
+    "lgr/no-as-any": 41
   },
   "packages/services/src/biz/cash-settlement.service.ts": {
     "lgr/no-as-any": 4
@@ -710,7 +710,7 @@
     "lgr/no-as-any": 2
   },
   "packages/services/src/biz/reservation-ops.service.ts": {
-    "lgr/no-as-any": 58
+    "lgr/no-as-any": 56
   },
   "packages/services/src/biz/reservation.service.ts": {
     "lgr/no-as-any": 45

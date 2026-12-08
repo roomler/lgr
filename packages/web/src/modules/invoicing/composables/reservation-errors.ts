@@ -1,3 +1,5 @@
+import { inactiveContactRefusalText } from 'ui-shared/composables/inactive-contact'
+
 /**
  * Why the API refused a reservation or order operation, in the user's language (FR-22.37).
  *
@@ -45,6 +47,9 @@ export function reservationErrorMessage(e: any, t: Translate): string {
   if (typeof code === 'string' && KNOWN.includes(code)) {
     return t(`invoicing.reservations.errors.${code}`, body)
   }
+  // A deactivated client or supplier, in the one sentence every screen refusing it uses.
+  const inactive = inactiveContactRefusalText(e, t)
+  if (inactive) return inactive
   return body?.message || t('common.operationFailed')
 }
 

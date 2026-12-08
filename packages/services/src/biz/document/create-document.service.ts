@@ -13,6 +13,7 @@ import { typedPriceRefusal, withArticleUnits } from '../sales-lines.js'
 import { PendingTransferError, checkPendingTransfers, discardPendingTransfers } from '../stock-transfer.service.js'
 import { upsertTags } from '../tag.service.js'
 import { personNameOf } from '../creator-name.js'
+import { inactivePartyRefusal } from '../inactive-contact.js'
 import { foreignCurrencyRefusal, statusEntry, validateRelatedInvoiceRef, validateReservationLineRefs } from './document-checks.js'
 import { refuse } from './refused.js'
 
@@ -224,6 +225,13 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
   if (typed) {
     await discardRequested()
     return refuse(403, typed)
+  }
+  // A deactivated contact (deleted on the Contacts page) is no party to a new document; a note may still name the
+  // contact of the invoice it corrects (`inactive-contact.ts`). A definitive answer too, so the transfers go (#454).
+  const inactiveParty = await inactivePartyRefusal(orgId, { contactId: body.contactId, relatedInvoiceId: body.relatedInvoiceId })
+  if (inactiveParty) {
+    await discardRequested()
+    return refuse(422, inactiveParty)
   }
   if (pendingTransferIds?.length) {
     // Checked before the insert, so a refused list draws no CS number.

@@ -40,6 +40,7 @@
                 :items="clientOptions"
                 item-title="companyName"
                 item-value="_id"
+                :item-props="clientItemProps"
                 :label="$t('invoicing.customer')"
                 :rules="[rules.required]"
                 no-filter
@@ -325,7 +326,7 @@
       :initial-search="productPickerText"
       @select-many="onProductsPicked"
     />
-    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" :type="contactPickerTarget?.kind === 'supplier' ? 'supplier' : 'customer'" @select="onContactPicked" />
+    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" :type="contactPickerTarget?.kind === 'supplier' ? 'supplier' : 'customer'" :keep-ids="contactPickerTarget?.kind === 'supplier' ? [] : [form.contactId]" @select="onContactPicked" />
 
     <!-- Cover shortages, and a supplier order for them: opened from the Reservations card and from a line's + Reserve. -->
     <ShortageDialogs
@@ -406,10 +407,13 @@ import {
 import {
   customerActionColor, customerActionIcon, customerActionTitle, customerStatusChips, customerTreeColumns, figureOf, invoicedAndDelivered as invoicedAndDeliveredOf,
 } from '../composables/order-form/customer-tree-view'
+import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
 
 // The customer order (ORDI). What it shares with the supplier order's form is `useOrderFormBase` and
 // `components/order-form` (FR-32.23); what is its own is here and in `composables/order-form`.
 const { t } = useI18n()
+/** The client picker's items: a deactivated contact is marked, and choosable only as the client the order holds. */
+const clientItemProps = inactiveContactItemProps(() => t('common.inactive'), () => [form.contactId])
 const route = useRoute()
 const router = useRouter()
 const {

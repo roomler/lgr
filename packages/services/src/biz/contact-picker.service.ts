@@ -13,11 +13,20 @@ const { Types } = mongoose
  * customer at the counter was typed every time.
  *
  * Order: the contacts of this side's most recent documents (the latest first), then the rest of the
- * side by name, then everyone else by name. `filter` is the list's own (search, tags, an explicit
- * type): the order applies within what it matches. "Recent" is the org's documents, not the user's:
- * the staff at one counter serve the same customers.
+ * side by name, then everyone else by name, and the deactivated contacts last, by name. `filter` is the
+ * list's own (search, tags, an explicit type): the order applies within what it matches. "Recent" is
+ * the org's documents, not the user's: the staff at one counter serve the same customers.
+ *
+ * A deactivated contact (deleted on the Contacts page) is still listed, so a search for it says why it
+ * cannot be chosen: the pickers mark it and disable it (`ui-shared/composables/inactive-contact.ts`). It
+ * never leads the list, however recently it was used: regal-pz's „САМСАРА ООД" was deleted with a year
+ * of invoices behind it (2026-12-08).
  */
 export type PickerSide = 'customer' | 'supplier'
+
+/** Whatever a filter says, a contact without the field counts as active: the model defaults it, older rows may lack it. */
+const ACTIVE = { isActive: { $ne: false } } as const
+const INACTIVE = { isActive: false } as const
 
 /** How far back "recently used" looks, and how many recently used contacts lead the list at most. */
 const RECENT_DAYS = 365
@@ -80,15 +89,16 @@ export async function pickerContacts(orgId: string, filter: Record<string, any>,
   const recent = await rankedContactIds(orgId, side)
   const rank = new Map(recent.map((id, i) => [id, i]))
 
-  const used = recent.length ? await r.contacts.findMany({ ...filter, id: { $in: recent } } as any, undefined, select ? { select } : undefined) : []
+  const used = recent.length ? await r.contacts.findMany({ ...filter, ...ACTIVE, id: { $in: recent } } as any, undefined, select ? { select } : undefined) : []
   used.sort((a: any, b: any) => (rank.get(String(a.id)) ?? 0) - (rank.get(String(b.id)) ?? 0))
   const out: any[] = used.slice(0, want)
   const exclude = used.map((c: any) => c.id)
 
   // An explicit type in the filter is the caller's own choice of side: nothing else is listed.
-  const groups = filter.type
-    ? [filter]
-    : [{ ...filter, type: { $in: [side, 'both'] } }, { ...filter, type: { $nin: [side, 'both'] } }]
+  const groups: Record<string, any>[] = filter.type
+    ? [{ ...filter, ...ACTIVE }]
+    : [{ ...filter, ...ACTIVE, type: { $in: [side, 'both'] } }, { ...filter, ...ACTIVE, type: { $nin: [side, 'both'] } }]
+  groups.push({ ...filter, ...INACTIVE })
   for (const group of groups) {
     if (out.length >= want) break
     const rest = await r.contacts.findAll({ ...group, ...(exclude.length ? { id: { $nin: exclude } } : {}) } as any, {

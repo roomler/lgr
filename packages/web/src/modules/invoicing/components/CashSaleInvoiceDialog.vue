@@ -160,6 +160,7 @@ import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import DateField from 'ui-shared/components/DateField.vue'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompleteWithCreate.vue'
+import { inactiveContactRefusalText } from 'ui-shared/composables/inactive-contact'
 import { useAppStore } from '../store/app.store'
 
 /**
@@ -320,7 +321,8 @@ async function submit(issue: boolean) {
     emit('issued', invoice)
     emit('update:modelValue', false)
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    // A deactivated customer — the sale's own included — in the reader's language (`inactive-contact.ts`).
+    showError(inactiveContactRefusalText(e, t) ?? (e?.response?.data?.message || t('common.operationFailed')))
     // A refusal can mean someone else invoiced part of the sale meanwhile: show the fresh state.
     if (e?.response?.status === 409) await load()
   } finally {
