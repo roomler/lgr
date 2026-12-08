@@ -4,7 +4,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestProduct, createTestWarehouse } from '../helpers/factories'
 import { createMovementWithProductUpdates, updateMovementWithProductUpdates, GRValidationError } from 'services/biz/movement-with-update.service'
 import { Product, StockMovement } from 'db/models'
-import { MAX_PRICE_TIERS, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
+import { MAX_PRICE_TIERS, PRODUCT_CODE_MAX, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
 import { SEARCH_FIELD_START_MARK } from 'db/plugins/search-field'
 import { buildProductSearchFilter } from 'services/biz/search.utils'
 
@@ -275,6 +275,48 @@ describe('GR-with-update tariff code', () => {
 
     expect(await StockMovement.countDocuments({ orgId: org._id })).toBe(0)
     expect(((await Product.findById(id).lean()) as any).tariffCode).toBe('73181588')
+  })
+
+  it('edits the article code the same way (2026-12-08): trimmed, searched through its mirror, cleared when empty', async () => {
+    const org = await createTestOrg()
+    const user = await createTestUser(org._id)
+    const wh = await createTestWarehouse(org._id)
+    const p = await createTestProduct(org._id, { sellingPrice: 10, code: 'qx-old-77' } as any)
+    const id = String(p._id)
+
+    const first = await receipt(org, user, wh, id, { code: ' 4006209012345 ' }, '7')
+    expect(first.updatedProductIds).toEqual([id])
+    const after: any = await Product.findById(id).lean()
+    expect([after.code, after.codeLower]).toEqual(['4006209012345', '4006209012345'])
+    expect(after.searchLower).toContain('4006209012345')
+    expect(after.searchLower).not.toContain('qx-old-77')
+    const found = await Product.find({ orgId: org._id, ...buildProductSearchFilter('4006209012345') }, { _id: 1 }).lean().exec()
+    expect(found.map((d: any) => String(d._id))).toEqual([id])
+
+    // The two codes are separate: setting one leaves the other as it is.
+    await receipt(org, user, wh, id, { tariffCode: '73181588' }, '8')
+    expect(((await Product.findById(id).lean()) as any).code).toBe('4006209012345')
+
+    await receipt(org, user, wh, id, { code: '' }, '9')
+    const cleared: any = await Product.findById(id).lean()
+    expect([cleared.code, cleared.codeLower, cleared.tariffCode]).toEqual(['', '', '73181588'])
+    expect(cleared.searchLower).not.toContain('4006209012345')
+  })
+
+  it('refuses an article code that is not text, or too long — no movement, the article unchanged', async () => {
+    const org = await createTestOrg()
+    const user = await createTestUser(org._id)
+    const wh = await createTestWarehouse(org._id)
+    const p = await createTestProduct(org._id, { sellingPrice: 10, code: 'qx-old-77' } as any)
+    const id = String(p._id)
+
+    const notText = await captureRejection(receipt(org, user, wh, id, { code: 4006209012345 }, '10'))
+    expect(notText).toBeInstanceOf(GRValidationError)
+    const tooLong = await captureRejection(receipt(org, user, wh, id, { code: '9'.repeat(PRODUCT_CODE_MAX + 1) }, '11'))
+    expect(tooLong).toBeInstanceOf(GRValidationError)
+
+    expect(await StockMovement.countDocuments({ orgId: org._id })).toBe(0)
+    expect(((await Product.findById(id).lean()) as any).code).toBe('qx-old-77')
   })
 })
 

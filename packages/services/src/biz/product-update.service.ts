@@ -1,5 +1,5 @@
 import type { ClientSession } from 'mongoose'
-import { MAX_PRICE_TIERS, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
+import { MAX_PRICE_TIERS, PRODUCT_CODE_MAX, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
 import { Product, ProductCategory } from 'db/models'
 
 /** One price tier an update changes: its name, and the fields it sets on it. */
@@ -24,6 +24,8 @@ export interface ProductUpdateInput {
   categoryId?: string | null
   unit?: string
   type?: string
+  /** The article's code (2026-12-08, as the tariff code): text, trimmed; an empty one clears the article's. */
+  code?: string
   /** The customs tariff code (owner, 2026-12-07): text, trimmed; an empty one clears the article's. */
   tariffCode?: string
   /**
@@ -36,11 +38,14 @@ export interface ProductUpdateInput {
 }
 
 const PRODUCT_UPDATE_ALLOWED_KEYS = new Set([
-  'purchasePrice', 'sellingPrice', 'taxRate', 'categoryId', 'unit', 'type', 'tariffCode', 'priceTiers',
+  'purchasePrice', 'sellingPrice', 'taxRate', 'categoryId', 'unit', 'type', 'code', 'tariffCode', 'priceTiers',
 ])
 
 /** The numeric fields: a value that is not a number would fail the write as a cast error, a 500. */
 const NUMERIC_KEYS = ['purchasePrice', 'sellingPrice', 'taxRate'] as const
+
+/** The article's codes an update may set or clear, each with the longest one the product form takes. */
+const TEXT_CODE_KEYS = [['code', PRODUCT_CODE_MAX], ['tariffCode', PRODUCT_TARIFF_CODE_MAX]] as const
 
 export class GRValidationError extends Error {
   constructor(message: string, public details?: unknown) { super(message) }
@@ -130,16 +135,15 @@ export function sanitizeProductUpdates(
     }
     if (u.purchasePrice != null && u.purchasePrice < 0) throw new GRValidationError('purchasePrice must be ≥ 0')
     if (u.sellingPrice != null && u.sellingPrice < 0) throw new GRValidationError('sellingPrice must be ≥ 0')
-    // The tariff code is text, as the product form keeps it: a number has lost its leading zeros. Trimmed here, so the
-    // length is checked on what is stored; an empty one clears the article's, and a missing one leaves it alone.
-    if ('tariffCode' in u) {
-      if (u.tariffCode == null) delete u.tariffCode
-      else if (typeof u.tariffCode !== 'string') throw new GRValidationError(`Product ${u.productId}: tariffCode must be text`)
+    // The article's codes are text, as the product form keeps them: a number has lost its leading zeros. Trimmed here,
+    // so the length is checked on what is stored; an empty one clears the article's, and a missing one leaves it alone.
+    for (const [key, max] of TEXT_CODE_KEYS) {
+      if (!(key in u)) continue
+      if (u[key] == null) delete u[key]
+      else if (typeof u[key] !== 'string') throw new GRValidationError(`Product ${u.productId}: ${key} must be text`)
       else {
-        u.tariffCode = u.tariffCode.trim()
-        if (u.tariffCode.length > PRODUCT_TARIFF_CODE_MAX) {
-          throw new GRValidationError(`Product ${u.productId}: tariffCode is longer than ${PRODUCT_TARIFF_CODE_MAX} characters`)
-        }
+        u[key] = u[key].trim()
+        if (u[key].length > max) throw new GRValidationError(`Product ${u.productId}: ${key} is longer than ${max} characters`)
       }
     }
   }
@@ -213,8 +217,9 @@ export async function applyProductUpdates(
       set.category = name
       set.categoryLower = name.toLocaleLowerCase('bg')
     }
-    // The tariff code is searched (owner, 2026-12-08) through its mirror, written here for the same reason. An empty
-    // code empties the mirror too, and the search field then drops the part.
+    // Both codes are searched through their mirrors (the tariff code since 2026-12-08), written here for the same
+    // reason. An empty code empties its mirror too, and the search field then drops the part.
+    if (typeof set.code === 'string') set.codeLower = set.code.toLocaleLowerCase('bg')
     if (typeof set.tariffCode === 'string') set.tariffCodeLower = set.tariffCode.toLocaleLowerCase('bg')
     if (!Object.keys(set).length) continue
     ops.push({ updateOne: { filter: { _id: productId, orgId }, update: { $set: set } } })

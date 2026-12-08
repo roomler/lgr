@@ -47,7 +47,7 @@ function seededLine(over: Record<string, any> = {}): GRLine & Record<string, any
 describe('seeding a line from its product', () => {
   it('stages the product as it is, tiers by name and none padded in', () => {
     const line = seededLine()
-    expect(line.productUpdate).toEqual({ type: 'goods', categoryId: 'c1', unit: 'pcs', purchasePrice: 10, sellingPrice: 20, taxRate: 20, tariffCode: '' })
+    expect(line.productUpdate).toEqual({ type: 'goods', categoryId: 'c1', unit: 'pcs', purchasePrice: 10, sellingPrice: 20, taxRate: 20, code: '', tariffCode: '' })
     expect(line.priceTiers!.map(t => t.name)).toEqual(['Цена 1', 'Цена 2', 'Цена 3'])
     expect(line.productBase!.productId).toBe('p1')
     // An article with no tiers stays with none: the 13-slot padding with „Price N" junk is gone.
@@ -230,6 +230,27 @@ describe('the tariff code (owner, 2026-12-07: editable while the document update
     setProductField(line, 'tariffCode', '73182200')
     expect(productUpdateOf(line)).toEqual({ productId: 'p1', sellingPrice: 24, tariffCode: '73182200' })
     expect(productUpdateOf({ productUpdate: { tariffCode: '73182200' } })).toBeNull()
+  })
+})
+
+describe('the article code (2026-12-08: editable as the tariff code is)', () => {
+  it('is seeded from the article, sends nothing until it is changed, and is sent trimmed', () => {
+    const line = seededLine({ code: '00123' })
+    expect(line.productUpdate!.code).toBe('00123')
+    expect(productUpdateOf(line)).toBeNull()
+    expect(seededLine().productUpdate!.code).toBe('')
+    setProductField(line, 'code', ' 4006209012345 ')
+    expect(productUpdateOf(line)).toEqual({ productId: 'p1', code: '4006209012345' })
+    setProductField(line, 'code', '00123 ')
+    expect(productUpdateOf(line)).toBeNull()
+  })
+
+  it('emptied, it clears the article\'s, and goes with the tariff code when both change', () => {
+    const line = seededLine({ code: '00123', tariffCode: '73181588' })
+    setProductField(line, 'code', null) // a cleared Vuetify field hands over null
+    expect(productUpdateOf(line)).toEqual({ productId: 'p1', code: '' })
+    setProductField(line, 'tariffCode', '73182200')
+    expect(productUpdateOf(line)).toEqual({ productId: 'p1', code: '', tariffCode: '73182200' })
   })
 })
 
