@@ -44,9 +44,12 @@
  * lgrai.app takes the epoch's pages because they continue its chain, and the master's tick asks for
  * every id lgrai.app's copy holds and journals each again. The copy loses what the master deleted,
  * keeps the issued sale with an alarm, and is the master's again, document for document. Numbering
- * stays open: the master lost a record, not its data. Then (FR-20.65, plan step P3-2c) a document
- * whose id another org holds on lgrai.app is set aside: what the shop writes next still reaches the
- * copy, the Servers page lists it, and a move back waits for it.
+ * stays open: the master lost a record, not its data. A move back then waits on the sale the copy
+ * kept (FR-20.80, B31): lgrai.app's move names it by its number, and the master's banner says what
+ * the move waits on and since when. The admin cancels it, and the shop writes on the master again.
+ * Then (FR-20.65, plan step P3-2c) a document whose id another org holds on lgrai.app is set aside:
+ * what the shop writes next still reaches the copy, the Servers page lists it, and a move back waits
+ * for it.
  *
  * Or, with `--second-move` (FR-20.80, B31): the shop issues a sale through the org's address, and
  * after the move back the org moves to the SAME server again. The server proves that the read-only
@@ -75,6 +78,7 @@ import { chaosProxy } from './chaos-proxy'
 import { PERMISSIONS } from 'config/constants'
 import { mongoose } from 'db/connection'
 import { REPLICATION_META } from 'db/replication/meta.generated'
+import { withoutDerivedFields } from 'db/plugins/invoice-number-parts'
 import { Identity, OnpremCredential, OrgAddress } from 'db/models'
 import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
 import { mintNodeEnrollmentCode } from 'services/biz/node/node.service'
@@ -311,7 +315,8 @@ try {
     for (const e of Object.values(REPLICATION_META)) {
       if ((e.class !== 'R' && e.class !== 'S') || !e.orgPath) continue
       const docs = await db.collection(e.collection).find(e.orgPath === '_id' ? { _id: orgId } : { orgId }, { promoteValues: false }).toArray()
-      if (docs.length) out[e.collection] = Object.fromEntries(docs.map((d: any) => [idKey(d._id), createHash('sha256').update(BSON.serialize(homePart(d, e))).digest('hex')]))
+      // Without what each server derives for itself (#929, an invoice's running number), as the move's digests compare.
+      if (docs.length) out[e.collection] = Object.fromEntries(docs.map((d: any) => [idKey(d._id), createHash('sha256').update(BSON.serialize(homePart(withoutDerivedFields(e.collection, d), e))).digest('hex')]))
     }
     return out
   }
@@ -320,7 +325,19 @@ try {
       const head = await headOf()
       return head > 0 && (await mirrorAt()) >= head && JSON.stringify(await digest(mdb)) === JSON.stringify(await digest(gdb))
     }, ms, 1500)
-    check(label, !!ok, `journal head ${await headOf()}, mirror ${await mirrorAt()}`)
+    check(label, !!ok, `journal head ${await headOf()}, mirror ${await mirrorAt()}${ok ? '' : await unequal()}`)
+  }
+  // What a failed comparison names: each document that differs, and for the first, how.
+  const unequal = async () => {
+    const [m, g] = [await digest(mdb), await digest(gdb)]
+    const ids = [...new Set([...Object.keys(m), ...Object.keys(g)])].flatMap(c => [...new Set([...Object.keys(m[c] ?? {}), ...Object.keys(g[c] ?? {})])].filter(id => m[c]?.[id] !== g[c]?.[id]).map(id => [c, id]))
+    if (!ids.length) return ''
+    const [c, id] = ids[0]
+    const e: any = Object.values(REPLICATION_META).find(x => x.collection === c)
+    const [a, b] = await Promise.all([mdb, gdb].map(async db => { const d = (await db.collection(c).find(e.orgPath === '_id' ? { _id: orgId } : { orgId }, { promoteValues: false }).toArray()).find((x: any) => idKey(x._id) === id); return d && homePart(withoutDerivedFields(c, d), e) }))
+    const keys = [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])].filter(k => JSON.stringify(a?.[k]) !== JSON.stringify(b?.[k]))
+    const how = !a || !b ? `only on ${a ? 'the master' : 'lgrai.app'}` : keys.length ? `fields ${keys.map(k => `${k}: ${JSON.stringify(a[k])} / ${JSON.stringify(b[k])}`).join(', ')}` : `the same fields, master order ${Object.keys(a).join(',')} / lgrai.app ${Object.keys(b).join(',')}`
+    return `; differ: ${ids.map(([x, y]) => `${x} ${y}`).join(', ')}; ${c} ${id}: ${how}`
   }
   await caughtUp('the master pages the org from the move on, and the mirror holds it whole')
   await mdb.collection('contacts').insertMany(Array.from({ length: 20 }, (_, i) => ({ _id: new mongoose.Types.ObjectId(), orgId, companyName: `Written at the shop ${i}`, type: 'customer', isActive: true })))
@@ -722,6 +739,27 @@ try {
     await mdb.collection('contacts').insertOne({ _id: new mongoose.Types.ObjectId(), orgId, companyName: 'Written after the reconcile', type: 'customer', isActive: true })
     const after = await until(async () => (await mirrorAt()) >= (await headOf()) && (await sameButTheSale()), 120_000, 1500)
     check('what the shop writes next reaches the copy', !!after, `journal head ${await headOf()}, mirror ${await mirrorAt()}`)
+
+    // ── FR-20.80 (B31): a move back waits on the sale the copy kept; both sides say so, and it is cancelled ──
+    const keptBack = await asAdmin('POST', `/org/${orgId}/moves/`, { to: 'global' })
+    check('the admin starts a move back while the copy keeps that sale', keptBack.status === 200 && keptBack.body?.move?.kind === 'to_global', JSON.stringify(keptBack.body?.move ? { state: keptBack.body.move.state } : keptBack.body))
+    const waits: any = await until(async () => {
+      const r = await asAdmin('GET', `/org/${orgId}/moves/current`)
+      return r.body?.move?.waiting?.on === 'digests' && (r.body.move.salesOnlyHere?.numbers ?? []).includes('INV-2026-00077') ? r.body.move : false
+    }, 300_000, 3000)
+    check('…it waits on the digests, and lgrai.app\'s move names the kept sale by its number', !!waits && String(waits.waiting.detail ?? '').includes('issued sales lgrai.app holds and the server does not: INV-2026-00077'), JSON.stringify(waits ? { waiting: waits.waiting, salesOnlyHere: waits.salesOnlyHere } : 'no such wait'))
+    const banner: any = await until(async () => {
+      const b: any = await (await viaAddress(`/api/org/${orgId}/home`, { headers: bearer })).json().catch(() => null)
+      return b?.waiting?.on === 'digests' && String(b.waiting.detail ?? '').includes('INV-2026-00077') ? b : false
+    }, 120_000, 3000)
+    check('…and the master\'s banner says what the move back waits on, since when, and the sale', !!banner && banner.home === 'here' && banner.state === 'freezing' && !!waits && new Date(banner.waiting.since).getTime() === new Date(waits.waiting.since).getTime(), JSON.stringify(banner?.waiting ?? null))
+    const cancelled = waits ? await asAdmin('POST', `/org/${orgId}/moves/${waits.id}/abort`) : null
+    check('the admin cancels the move back', cancelled?.body?.move?.state === 'aborted', JSON.stringify(cancelled?.body?.move ? { state: cancelled.body.move.state, error: cancelled.body.move.error } : cancelled?.body ?? null))
+    const again = await until(async () => {
+      const r = await viaAddress(`/api/org/${orgId}/invoicing/contact`, { method: 'POST', headers: { ...bearer, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'customer', companyName: 'Written after the cancelled move back' }) })
+      return r.status === 200 ? r : false
+    }, 120_000, 3000)
+    check('…and the shop writes on the master again', !!again && ((await mdb.collection('org_homes').findOne({ orgId })) as any)?.state === 'active')
 
     // ── FR-20.65 (P3-2c): a document lgrai.app cannot write is set aside, and the org goes on ────────
     // Another org on lgrai.app holds the id the shop's next contact gets (an org copied under another id).
