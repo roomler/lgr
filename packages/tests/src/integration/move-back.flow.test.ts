@@ -13,7 +13,7 @@ import { AuditLog, Contact, Invoice, MirrorBlob, MirrorState, NodeState, Org, Or
 import { forgetAllHomes, homeNewOrg, homeOf } from 'db/home/home'
 import { ENGINE_ID, enableOrgs, historyLost, seedOrg } from 'services/biz/replication/capture'
 import { stopCapture } from 'services/biz/replication/engine'
-import { BSON, buildPage, rejournal } from 'services/biz/replication/pages'
+import { BSON, PAGE_BYTES, buildPage, rejournal } from 'services/biz/replication/pages'
 import { applyPage } from 'services/biz/replication/apply'
 import { mirrorIdsFor, mirrorReconcileTick, reconcileReported } from 'services/biz/replication/reconcile'
 import { issuedSale } from 'services/biz/replication/issued-sales'
@@ -688,6 +688,91 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     expect(res.status).toBe(200)
     const m: any = await OrgMove.findById(move._id).lean()
     expect([m.waiting.on, m.waiting.detail.includes('issued sales'), m.salesOnlyHere.over, m.salesOnlyHere.count]).toEqual(['digests', false, SALE_IDS_MAX, undefined])
+  }, 120_000)
+
+  /** B41: `k`'s server asks for the issued sales lgrai.app's copy holds and its own list lacks, through the route. */
+  const askKept = (k: Awaited<ReturnType<typeof keptByReconcile>>, body: Record<string, unknown> = {}) =>
+    createApiApp().handle(new Request('http://localhost/api/node/v1/reconcile/kept-sales', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${k.token}` }, body: JSON.stringify({ orgId: String(k.orgId), coll: 'invoices', ids: k.serverSales, ...body }) }))
+  /** The answer as the server reads it (canonical EJSON), and a refusal as its status and code. */
+  const keptPage = async (res: Response) => BSON.EJSON.parse(await res.text(), { relaxed: false }) as any
+  const refused = async (res: Response) => [res.status, (await res.json()).code]
+
+  it('B41: kept sales are answered only for the org that lives on the asking server, at Full, with no clone alarm; never another org\'s', async () => {
+    const k = await keptByReconcile()
+    // Another org's issued sale in the same collection, above every id the server sends, held on lgrai.app only.
+    const other = (await createTestOrg({ slug: `kept-other-${++n}` } as any))._id as any
+    await db().collection('org_homes').insertOne({ orgId: other, home: 'global', epoch: 1, state: 'active' })
+    const theirs = await createTestInvoice(other, (await createTestContact(other, { companyName: 'Other' } as any))._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00100' } as any)
+    const page = await keptPage(await askKept(k))
+    expect(page.sales.map((s: any) => s.invoiceNumber)).toEqual(['INV-2026-00099'])
+    expect(JSON.stringify(page)).not.toContain(String(theirs._id))
+    // The other org: not the server's (404); registered for it, but it lives on lgrai.app (409).
+    expect(await refused(await askKept(k, { orgId: String(other) }))).toEqual([404, 'not_found'])
+    await ServerNode.updateOne({ _id: k.nodeId }, { $addToSet: { orgIds: other } })
+    expect(await refused(await askKept(k, { orgId: String(other) }))).toEqual([409, 'not_home'])
+    // Its own org, while two live uplinks share the server's id, or while it is not linked at Full.
+    await ServerNode.collection.updateOne({ _id: k.nodeId } as any, { $set: { cloneAlarm: { at: new Date() } } })
+    expect(await refused(await askKept(k))).toEqual([409, 'clone_alarm'])
+    await ServerNode.collection.updateOne({ _id: k.nodeId } as any, { $unset: { cloneAlarm: 1 }, $set: { linkLevel: 'control' } })
+    expect(await refused(await askKept(k))).toEqual([409, 'not_full'])
+  }, 120_000)
+
+  it('B41: a kept sale is answered whole, its BSON types kept, with what it names that the copy holds, once each; never a sale the server listed, a draft, a sale without its number, or another org\'s document; not while the copy\'s reconcile is not done', async () => {
+    const k = await keptByReconcile()
+    const o = k.oid
+    const id = () => new mongoose.Types.ObjectId()
+    const other = (await createTestOrg({ slug: `kept-named-${++n}` } as any))._id as any
+    const category = { _id: id(), orgId: o, name: 'Bolts' }
+    const product = { _id: id(), orgId: o, name: 'Bolt M8', categoryId: category._id }
+    const foreign = { _id: id(), orgId: other, name: 'Theirs' }
+    const store = { _id: id(), orgId: o, name: 'Store' }
+    const till = { _id: id(), orgId: o, warehouseId: store._id, status: 'closed' }
+    for (const [coll, doc] of [['productcategories', category], ['products', product], ['products', foreign], ['warehouses', store], ['possessions', till]] as const) await db().collection(coll).insertOne(doc)
+    const line = { productId: product._id, warehouseId: store._id, quantity: mongoose.Types.Decimal128.fromString('2.5') }
+    const sale = (number: string, more: object = {}) => ({ _id: id(), orgId: o, type: 'cash_sale', direction: 'outgoing', status: 'paid', invoiceNumber: number, contactId: k.sale.contactId, issueDate: new Date('2026-12-01T10:00:00Z'), lines: [line], register: { warehouseId: store._id, sessionId: till._id }, ...more })
+    const sold = sale('CS-2026-00007')
+    const listed = sale('CS-2026-00009')
+    await db().collection('invoices').insertMany([sold, sale('CS-2026-00008', { lines: [line, { productId: foreign._id }] }), listed, sale('DRF-INV-2026-00001', { status: 'draft' }), sale('~pending:7')])
+    const page = await keptPage(await askKept(k, { ids: [...k.serverSales, String(listed._id)] }))
+    expect(page.sales.map((s: any) => s.invoiceNumber)).toEqual(['INV-2026-00099', 'CS-2026-00007', 'CS-2026-00008'])
+    expect(BSON.EJSON.stringify(page.sales[1], { relaxed: false })).toBe(BSON.EJSON.stringify(await db().collection('invoices').findOne({ _id: sold._id }), { relaxed: false }))
+    expect([page.sales[1]._id._bsontype, page.sales[1].issueDate instanceof Date, page.sales[1].lines[0].quantity._bsontype]).toEqual(['ObjectId', true, 'Decimal128'])
+    const idsOf = (named: Record<string, any[]>) => Object.fromEntries(Object.entries(named).map(([c, docs]) => [c, docs.map(d => String(d._id))]))
+    const goods = { productcategories: [String(category._id)], warehouses: [String(store._id)], products: [String(product._id)], possessions: [String(till._id)] }
+    expect(idsOf(page.named)).toEqual({ ...goods, contacts: [String(k.sale.contactId)] })
+    // A till's sale, of the other collection: its session with its store, and its goods.
+    await db().collection('postransactions').insertOne({ _id: id(), orgId: o, transactionNumber: 'T-1', sessionId: till._id, lines: [{ productId: product._id }] })
+    const tills = await keptPage(await askKept(k, { coll: 'postransactions', ids: [] }))
+    expect([tills.sales.map((s: any) => s.transactionNumber), idsOf(tills.named)]).toEqual([['T-1'], { ...goods, contacts: [] }])
+    // Not while the copy's reconcile is not done, nor while the copy waits for one.
+    await db().collection('mirror_state').updateOne({ orgId: o }, { $unset: { 'reconcile.doneAt': '' } })
+    expect(await refused(await askKept(k))).toEqual([409, 'reconciling'])
+    await db().collection('mirror_state').updateOne({ orgId: o }, { $set: { 'reconcile.doneAt': new Date(), reconcileRequired: true } })
+    expect(await refused(await askKept(k))).toEqual([409, 'reconciling'])
+  }, 120_000)
+
+  it('B41: a page carries at most 100 sales and names the last when more follow; a sale that would carry it past its bytes starts the next page, alone however large; a range ends at the server\'s `through`', async () => {
+    const k = await keptByReconcile()
+    const many = Array.from({ length: 101 }, (_, i) => ({ _id: new mongoose.Types.ObjectId(), orgId: k.oid, status: 'sent', invoiceNumber: `INV-2026-1${String(i).padStart(4, '0')}` }))
+    await db().collection('invoices').insertMany(many)
+    const ids = [...k.serverSales, String(k.sale._id)]
+    const ask = async (more: object) => {
+      const page = await keptPage(await askKept(k, { ids, ...more }))
+      return [page.sales.length, page.sales.at(-1)?.invoiceNumber, page.next]
+    }
+    expect(await ask({})).toEqual([100, 'INV-2026-10099', String(many[99]._id)])
+    expect(await ask({ after: String(many[99]._id) })).toEqual([1, 'INV-2026-10100', null])
+    expect(await ask({ through: String(many[49]._id) })).toEqual([50, 'INV-2026-10049', null])
+    await db().collection('invoices').insertOne({ _id: new mongoose.Types.ObjectId(), orgId: k.oid, status: 'sent', invoiceNumber: 'INV-2026-20000', notes: 'x'.repeat(PAGE_BYTES) })
+    expect(await ask({ after: String(many[99]._id) })).toEqual([1, 'INV-2026-10100', String(many[100]._id)])
+    expect(await ask({ after: String(many[100]._id) })).toEqual([1, 'INV-2026-20000', null])
+  }, 120_000)
+
+  it('B41: an ask that is not one is refused (400): a collection that holds no sales, an id that is not one, more ids than one ask carries', async () => {
+    const k = await keptByReconcile()
+    const asks = [{ coll: 'contacts' }, { coll: undefined }, { ids: [...k.serverSales, 'a'.repeat(25)] }, { ids: ['z'.repeat(24)] }, { ids: String(k.sale._id) }, { after: 7 }, { through: 'x' }, { ids: fakeIds(SALE_IDS_MAX + 1) }]
+    for (const body of asks) expect([JSON.stringify(body).slice(0, 60), ...(await refused(await askKept(k, body)))]).toEqual([JSON.stringify(body).slice(0, 60), 400, 'bad_request'])
+    expect((await askKept(k, { ids: fakeIds(SALE_IDS_MAX) })).status).toBe(200)
   }, 120_000)
 })
 
