@@ -187,11 +187,15 @@ async function present(j: MemberJoinItem, item: any, row: any, now: Date): Promi
   return { joinId: j.joinId, verdict: 'present', ...(row.operatorCode ? { operatorCode: String(row.operatorCode) } : {}), ...(withoutRole ? { withoutRole: true as const } : {}) }
 }
 
+/**
+ * One join, decided and acted on. A join that waits, or whose take failed, is said in the log the first time
+ * this process sees it with that reason (`once`), never again in every round: each round decides it afresh.
+ */
 async function applyOne(raw: { joinId?: unknown } | null | undefined, now: Date): Promise<JoinApplied> {
   const joinId = String(raw?.joinId ?? '')
   const bad = malformed(raw)
   if (bad) {
-    logger.warn({ joinId }, `Join: not taken, as ${bad}`)
+    once(`wait:${joinId}:malformed`, () => logger.warn({ joinId }, `Join: not taken, as ${bad}; every round reads it again`))
     return { joinId, verdict: 'wait', why: 'malformed', detail: bad }
   }
   const j = raw as MemberJoinItem
@@ -200,6 +204,7 @@ async function applyOne(raw: { joinId?: unknown } | null | undefined, now: Date)
     const { facts, item, row } = await readJoin(j, person)
     const v = joinVerdict(j, facts)
     if (v.verdict === 'wait') {
+      once(`wait:${joinId}:${v.why}`, () => logger.info({ joinId, orgId: j.orgId, why: v.why }, `Join: waits, as ${v.why}; every round decides it again`))
       // Only a wait a person can end is recorded; the record of an earlier outcome stays as it is otherwise.
       if (RECORDED_WAITS.includes(v.why)) await record(j, item, { outcome: 'waiting', at: now, reason: v.why })
       return { joinId, verdict: 'wait', why: v.why }
@@ -212,7 +217,7 @@ async function applyOne(raw: { joinId?: unknown } | null | undefined, now: Date)
     return await take(j, person, item, now)
   } catch (e: any) {
     const detail = String(e?.message ?? e).slice(0, 300)
-    logger.warn({ joinId, orgId: j.orgId, err: detail }, 'Join: not taken this round')
+    once(`wait:${joinId}:failed`, () => logger.warn({ joinId, orgId: j.orgId, err: detail }, 'Join: not taken, as its take failed; every round tries it again'))
     return { joinId, verdict: 'wait', why: 'failed', detail }
   }
 }
@@ -235,7 +240,7 @@ export async function applyMemberJoins(items: readonly MemberJoinItem[], now = n
  * that the cloud did not answer, and the next asks no sooner than the outbox's backoff for that many.
  */
 const round = { running: false, failures: 0, nextAt: 0 }
-/** What was said once in this process: the 404, the clone alarm, and the cloud's results per join. */
+/** What was said once in this process: the 404, the clone alarm, the cloud's results per join, and each join's wait per reason. */
 const said = new Set<string>()
 
 /** Forget the round's memory, as a restart does (tests). */

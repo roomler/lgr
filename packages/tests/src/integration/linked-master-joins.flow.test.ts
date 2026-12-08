@@ -573,6 +573,29 @@ describe('the round asks, takes, and acknowledges in one call', () => {
     expect(cloud.calls[3].body.items.map((i: JoinAck) => i.outcome)).toEqual(['joined', 'joined', 'joined'])
   })
 
+  it('says a join that waits, one it cannot read, and one whose take failed once per join and reason in a process, not in every round', async () => {
+    const s = await anOrg()
+    const waits = aJoin(s)
+    await Identity.create({ email: waits.person.email, firstName: 'Shop', lastName: 'Made', isActive: true })
+    const fails = aJoin(s)
+    const unread = { ...aJoin(s), userId: 'not-an-id' }
+    const cloud = aCloud({ list: [listed(waits, fails, unread), listed(waits, fails, unread)] })
+    const create = spyOn(User, 'create').mockImplementation((async () => { throw new Error('the membership write fails') }) as any)
+    const warn = spyOn(logger, 'warn')
+    const info = spyOn(logger, 'info')
+    const about = (joinId: string) => [...warn.mock.calls, ...info.mock.calls].filter(args => (args[0] as any)?.joinId === joinId).length
+    try {
+      expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('nothing')
+      expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('nothing')
+      expect({ waits: about(waits.joinId), fails: about(fails.joinId), unread: about(unread.joinId) }).toEqual({ waits: 1, fails: 1, unread: 1 })
+    } finally {
+      create.mockRestore()
+      warn.mockRestore()
+      info.mockRestore()
+    }
+    expect(cloud.route()).toEqual([`GET ${LIST_URL}`, `GET ${LIST_URL}`])
+  })
+
   it('leaves out an item the cloud would refuse, so that it refuses none of the others', () => {
     const good = hex()
     const also = hex()
