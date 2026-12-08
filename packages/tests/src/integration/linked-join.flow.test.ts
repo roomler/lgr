@@ -9,7 +9,7 @@ import { acceptedIdpKeys, verifyAssertion } from 'services/biz/idp/idp-token'
 import { forgetAllHomes, homeOf } from 'db/home/home'
 import { inviteDao } from 'services/dao/invite.dao'
 import { revokeNodeForOrg } from 'services/biz/node/node.service'
-import { acceptNodeInvite } from 'services/biz/identity/member-join.service'
+import { acceptNodeInvite, settleJoin } from 'services/biz/identity/member-join.service'
 import { register } from 'services/biz/auth.service'
 import { getOrCreateUser, inviteOrgSlug, signInWithOAuth, type OAuthUserInfo } from 'services/biz/oauth.service'
 import { identityClaims } from 'services/biz/identity/session.service'
@@ -1071,5 +1071,88 @@ describe('the cloud: a member who joined by invitation invites in turn', () => {
     expect([r.status, r.body.state]).toEqual([200, 'recorded'])
     const recorded: any = await Invite.findOne({ proposalId: body.proposalId }).lean().exec()
     expect([String(recorded.inviterIdentityId), String(recorded.inviterId)]).toEqual([String(who._id), String(row.proposalId)])
+  })
+})
+
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000)
+const pageOf = async (s: LinkedServer, row: any) => {
+  const r = await call(s, 'GET', `/api/invite/${row.code}`)
+  expect(r.status).toBe(200)
+  return { joinState: r.body.joinState, joinReason: r.body.joinReason }
+}
+/** The server proposes another invitation for the joiner's address (route 1). */
+const proposeAgain = (s: LinkedServer, who: any) => call(s, 'POST', '/api/node/v1/relay/invites', s.nodeToken, {
+  proposalId: oidHex(), orgId: s.orgId, inviterIid: String(s.ana._id), targetEmail: who.email, roleLabel: 'Cashier',
+})
+
+describe('the cloud: a join that no server takes ends, with a reason a person can read', () => {
+  it('ends not_taken 30 days after the acceptance: route 3 settles it and does not list it, a join of 29 days is listed, and a second settle changes nothing', async () => {
+    const s = await aLinkedServer()
+    const old = await aJoin(s, { at: daysAgo(31) })
+    const young = await aJoin(s, { at: daysAgo(29) })
+    expect(await listedIds(s)).toEqual([String(young.row._id)])
+    expect(await joinOf(old.row)).toMatchObject({ state: 'ended', reason: 'not_taken' })
+    expect(await joinOf(young.row)).toEqual(young.row.join)
+    expect(await pageOf(s, old.row)).toEqual({ joinState: 'ended', joinReason: 'not_taken' })
+
+    const after = await Invite.findById(old.row._id).lean().exec()
+    expect(await settleJoin(old.row)).toMatchObject({ state: 'ended', reason: 'not_taken' })
+    expect(await listedIds(s)).toEqual([String(young.row._id)])
+    expect(await Invite.findById(old.row._id).lean().exec()).toEqual(after)
+  })
+
+  it('ends home_changed at once when its organisation no longer lives on a registered server, and waits while it is on one', async () => {
+    const unlinks: ((s: LinkedServer) => Promise<unknown>)[] = [
+      s => OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { home: 'global', epoch: 2 } }),
+      s => ServerNode.updateOne({ _id: s.nodeId }, { $pull: { orgIds: s.oid } }).exec(),
+      s => ServerNode.updateOne({ _id: s.nodeId }, { $set: { status: 'revoked' } }).exec(),
+    ]
+    for (const unlink of unlinks) {
+      const s = await aLinkedServer()
+      const { row } = await aJoin(s)
+      await unlink(s)
+      forgetAllHomes()
+      expect(await pageOf(s, row)).toEqual({ joinState: 'ended', joinReason: 'home_changed' })
+      expect(await joinOf(row)).toMatchObject({ state: 'ended', reason: 'home_changed' })
+    }
+    // An org on its way to another server still lives on a registered one: its join waits.
+    const s = await aLinkedServer()
+    const { row } = await aJoin(s)
+    await OrgHome.collection.updateOne({ orgId: s.oid }, { $set: { state: 'freezing' } })
+    forgetAllHomes()
+    expect(await pageOf(s, row)).toEqual({ joinState: 'accepted' })
+    expect(await joinOf(row)).toEqual(row.join)
+  })
+
+  it('becomes joined instead when the membership is in the organisation\'s data under the join\'s id, organisation and person, and only then', async () => {
+    const s = await aLinkedServer()
+    const taken = await aJoin(s, { at: daysAgo(31) })
+    const other = await aJoin(s, { at: daysAgo(31) })
+    await User.collection.insertOne({ ...homeMembership(s, taken.row, taken.who), email: taken.who.email } as any)
+    await User.collection.insertOne({ ...homeMembership(s, other.row, s.stranger, { username: 'stranger' }), email: s.stranger.email } as any)
+    expect(await listedIds(s)).toEqual([])
+    expect(await joinOf(taken.row)).toEqual({ ...taken.row.join, state: 'joined' })
+    expect(await joinOf(other.row)).toMatchObject({ state: 'ended', reason: 'not_taken' })
+    expect(await pageOf(s, taken.row)).toEqual({ joinState: 'joined' })
+  })
+
+  it('an ended join holds the address no longer: the server can propose it again, and a join that waits still holds it', async () => {
+    const s = await aLinkedServer()
+    const waiting = await aJoin(s, { at: daysAgo(29) })
+    const again = await proposeAgain(s, waiting.who)
+    expect([again.status, again.body?.code]).toEqual([409, 'already_invited'])
+
+    const old = await aJoin(s, { at: daysAgo(31) })
+    const r = await proposeAgain(s, old.who)
+    expect([r.status, r.body?.state]).toEqual([200, 'recorded'])
+    expect(await joinOf(old.row)).toMatchObject({ state: 'ended', reason: 'not_taken' })
+  })
+
+  it('a repeated acceptance settles the join first: an ended join answers invite_invalid and waits no longer', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s, { at: daysAgo(31) })
+    const r = await accept(s, row.code, await signIn(s, who))
+    expect([r.status, r.body?.code]).toEqual([400, 'invite_invalid'])
+    expect(await joinOf(row)).toMatchObject({ state: 'ended', reason: 'not_taken' })
   })
 })

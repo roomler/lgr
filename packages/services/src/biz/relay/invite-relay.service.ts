@@ -4,6 +4,7 @@ import { Identity, Invite, Org, RelayReceipt, User } from 'db/models'
 import { homeOf } from 'db/home/home'
 import { inviteUrl, isEmailAddress, mailInvite } from '../invite-email.service.js'
 import { normalizeEmail } from '../identity/email.js'
+import { settleJoin } from '../identity/member-join.service.js'
 
 /**
  * FR-20.42 (B29, the cloud's half): an invitation that an administrator made on a linked server.
@@ -85,16 +86,21 @@ async function isMemberAlready(orgId: string, address: string): Promise<boolean>
 /**
  * The org's live invitation for this address under another proposal: one a server proposed, still
  * active and not expired, or accepted with its join waiting for the server, past its expiry too. One
- * address has one live invitation per org.
+ * address has one live invitation per org. A join that no server took is settled first (B29,
+ * `settleJoin`): once it has ended, it holds the address no longer.
  */
 async function liveInvitationOf(orgId: string, address: string, proposalId: string, now: Date): Promise<any> {
-  return Invite.findOne(
+  const live: any = await Invite.findOne(
     {
       orgId, targetEmail: address, origin: 'node', proposalId: { $ne: proposalId },
       $or: [{ status: 'active', expiresAt: { $gt: now } }, { 'join.state': 'accepted' }],
     },
-    { _id: 1, proposalId: 1, expiresAt: 1 },
+    { _id: 1, proposalId: 1, expiresAt: 1, orgId: 1, join: 1 },
   ).lean().exec()
+  if (live?.join?.state === 'accepted' && (await settleJoin(live, now))?.state !== 'accepted') {
+    return liveInvitationOf(orgId, address, proposalId, now)
+  }
+  return live
 }
 
 /**

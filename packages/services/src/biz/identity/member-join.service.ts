@@ -88,6 +88,50 @@ export async function acceptNodeInvite(
   return { joined: 'pending', org }
 }
 
+// ── A join that no server takes ─────────────────────────────────────────────────────────────────
+
+/** How long a join waits for its org's server after the acceptance, before it ends `not_taken`. */
+export const JOIN_WAIT_MS = 30 * 86_400_000
+
+/** Why global ended a join that no server took: a fixed list, because the newcomer is shown it. */
+export const JOIN_ENDINGS = ['home_changed', 'not_taken'] as const
+export type JoinEnding = (typeof JOIN_ENDINGS)[number]
+
+type Join = NonNullable<IInvite['join']>
+
+/** The org lives on a server registered for it, in whatever state of a move: its joins can still be taken. */
+async function livesOnRegisteredServer(orgId: unknown): Promise<boolean> {
+  const home = await homeOf(orgId, { fresh: true })
+  return home.home !== 'global' && !!(await ServerNode.exists({ _id: home.home, orgIds: orgId, status: 'active' }).exec())
+}
+
+/**
+ * The ONE place a join that no server takes is settled. There is no scheduler: every reader of a join
+ * calls this first (route 3, the invitation's page, a repeated acceptance, the check for a live
+ * invitation of an address). A join in `accepted` ends `home_changed` when its org no longer lives on a
+ * registered server, and otherwise `not_taken` once it has waited {@link JOIN_WAIT_MS}. Before one is
+ * ended, the org's own data is read: a membership there with the join's id, org and person means a
+ * server took it, and the join becomes `joined` instead. Every move is a conditional update out of
+ * `accepted`, so a second settle, or one that meets an acknowledgement, changes nothing. Answers the
+ * join as it stands after.
+ */
+export async function settleJoin(
+  row: { _id: unknown; orgId: unknown; proposalId?: unknown; join?: Join | null },
+  now = new Date(),
+): Promise<Join | undefined> {
+  const join = row.join ?? undefined
+  if (join?.state !== 'accepted') return join
+  const ending: JoinEnding | null = !(await livesOnRegisteredServer(row.orgId))
+    ? 'home_changed'
+    : now.getTime() - new Date(join.acceptedAt).getTime() >= JOIN_WAIT_MS ? 'not_taken' : null
+  if (!ending) return join
+  const taken = await User.exists({ _id: row.proposalId, orgId: row.orgId, identityId: join.identityId }).exec()
+  const set = taken ? { 'join.state': 'joined' } : { 'join.state': 'ended', 'join.reason': ending }
+  await Invite.updateOne({ _id: row._id, 'join.state': 'accepted' }, { $set: set }).exec()
+  const settled: any = await Invite.findById(row._id, { join: 1 }).lean().exec()
+  return settled?.join ?? undefined
+}
+
 // ── The server takes the joins (routes 3 and 4) ─────────────────────────────────────────────────
 
 /** A join as a server is given it (route 3): the whole message, the person read when it is listed. */
@@ -126,14 +170,21 @@ async function homedOn(node: any): Promise<unknown[]> {
 /**
  * Route 3: the accepted joins of the orgs that live on the asking server, oldest acceptance first, at
  * most {@link JOINS_PER_CALL}. Selected by where the org lives now, never by the server that proposed
- * the invitation: after a move the new server takes what waits. Nothing of another org is read.
+ * the invitation: after a move the new server takes what waits. Nothing of another org is read. A join
+ * that has waited its time is settled first ({@link settleJoin}) and never listed.
  */
-export async function memberJoinsFor(node: any): Promise<MemberJoinsAnswer> {
+export async function memberJoinsFor(node: any, now = new Date()): Promise<MemberJoinsAnswer> {
   if (node.cloneAlarm?.at) return CLONE_ALARM
   const orgIds = await homedOn(node)
   if (!orgIds.length) return { status: 200, body: { items: [] } }
+  const waitedFrom = new Date(now.getTime() - JOIN_WAIT_MS)
+  const waited: any[] = await Invite.find(
+    { orgId: { $in: orgIds }, origin: 'node', 'join.state': 'accepted', 'join.acceptedAt': { $lte: waitedFrom } },
+    { orgId: 1, proposalId: 1, join: 1 },
+  ).limit(JOINS_PER_CALL).lean().exec()
+  for (const row of waited) await settleJoin(row, now)
   const rows: any[] = await Invite.find(
-    { orgId: { $in: orgIds }, origin: 'node', 'join.state': 'accepted' },
+    { orgId: { $in: orgIds }, origin: 'node', 'join.state': 'accepted', 'join.acceptedAt': { $gt: waitedFrom } },
     { orgId: 1, proposalId: 1, inviterId: 1, assignRoleId: 1, join: 1 },
   ).sort({ 'join.acceptedAt': 1, _id: 1 }).limit(JOINS_PER_CALL).lean().exec()
   const people: any[] = rows.length
