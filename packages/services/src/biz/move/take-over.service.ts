@@ -33,6 +33,8 @@ export const TAKE_OVER_REFUSALS = {
   no_seal_key: 'retryable',
   download: 'retryable',
   error: 'retryable',
+  // K9: refused before the path is chosen (`takeCopy`), a plain move's as well; a new move with ids passes.
+  malformed_id: 'retryable',
 } as const satisfies Readonly<Record<string, 'permanent' | 'retryable'>>
 
 export type TakeOverRefusalCode = keyof typeof TAKE_OVER_REFUSALS

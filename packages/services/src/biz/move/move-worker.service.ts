@@ -64,7 +64,7 @@ import { homeDigests } from './home-digest.js'
 import { cloudRepointsKept, keepCloudRepoints } from '../desktop/repoint.service.js'
 import { FENCED_CHUNK, fencedExportPath, writeFencedExport } from './fenced-export.service.js'
 import { resetJournalHwm } from '../home/series-lock.service.js'
-import { takeOver } from './take-over.service.js'
+import { refusalWords, takeOver } from './take-over.service.js'
 // The take-over (B31) lives in its own file; its licence is reached from here as well.
 export { writeTakeOverLicence } from './take-over.service.js'
 
@@ -216,7 +216,25 @@ export async function finishEnding(call: Call, m: MoveView, at: Phase): Promise<
   await NodeState.updateOne({ _id: key(m.id) }, { $unset: { 'value.pending': 1 } })
 }
 
+/** K9: the shape of an id that names a folder, a file or an address here: 24 hexadecimal characters, never a separator. */
+export const isIdShape = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{24}$/i.test(v)
+
+const malformedSaid = new Set<string>()
+/**
+ * K9: a move to this server whose id or organization id is not an id. Nothing is read, written or removed by them,
+ * nothing is asked of lgrai.app (the move's address there is built from its id), and this server's log says why,
+ * once per process. The same move with its ids passes.
+ */
+function refuseMalformed(m: MoveView): void {
+  const said = `${m.id}\n${m.orgId}`
+  if (malformedSaid.has(said)) return
+  malformedSaid.add(said)
+  const why = 'lgrai.app named this move or its organization by something that is not an id'
+  logger.warn({ code: 'malformed_id', moveId: String(m.id).slice(0, 80), orgId: String(m.orgId).slice(0, 80) }, `Move: refused here: ${why}: ${refusalWords('malformed_id')}`)
+}
+
 export type Paths = { bundle: string; files: string }
+/** Built from both ids, which `takeCopy` holds to an id's shape first (K9). */
 export function downloadsOf(m: MoveView): Paths {
   const dir = join(config.upload.dir, m.orgId, 'backups', 'moves')
   return { bundle: join(dir, `move-${m.id}.ndjson.zst`), files: join(dir, `move-${m.id}.files.ndjson.zst`) }
@@ -232,6 +250,8 @@ export const removeDownloads = (paths: Paths) => Promise.all([rm(paths.bundle, {
 export const NO_COPY = 'this server holds no copy of the organization now, and its home is lgrai.app again'
 
 async function takeCopy(call: Call, m: MoveView) {
+  // K9: both ids name the downloads' folder and files here and the move's address on lgrai.app: first their shape.
+  if (!isIdShape(m.id) || !isIdShape(m.orgId)) return refuseMalformed(m)
   // B31: lgrai.app names the copy this server's move back left. Only a take-over replaces it; the rest below is a
   // plain move's. ⚠ A take-over stays one when a later view lacks it (a cloud of an older release): the plain path
   // would remove a copy it finds frozen for this move with no proof.

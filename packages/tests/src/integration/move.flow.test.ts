@@ -396,7 +396,7 @@ describe('a server that held the org before (B31)', () => {
     const R16 = /cannot take the organi[sz]ation again in this release/
     const P = 'permanent', R = 'retryable'
     // The server's, refused at its take-over: their words in English.
-    const server = { home_row: P, no_record: P, not_left: P, no_digests: P, records_differ: P, line_version: P, copy_changed: P, no_seal_key: R, download: R, error: R }
+    const server = { home_row: P, no_record: P, not_left: P, no_digests: P, records_differ: P, line_version: P, copy_changed: P, no_seal_key: R, download: R, error: R, malformed_id: R }
     expect({ ...TAKE_OVER_REFUSALS }).toEqual(server)
     for (const [code, kind] of Object.entries(server)) {
       const words = refusalWords(code as keyof typeof server)
@@ -1143,6 +1143,28 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       await recordLastNumbers(orgId, { id: String(m.ana.user._id) }, series)
       expect(await lockOf()).toBeUndefined()
       expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${new Date().getFullYear()}-00901`)
+    }, 90_000)
+
+    // K9: both ids name the downloads' folder and files here, and the move's address on lgrai.app.
+    it('a move whose id carries a path separator is refused before anything: nothing asked, written or removed', async () => {
+      const m = await onTheMasterAgain()
+      const good = { id: m.lgrai.moves[0].id, orgId: m.lgrai.moves[0].orgId }
+      const bad: Array<[string, string]> = [['id', `${'a'.repeat(12)}/../../../${'b'.repeat(6)}`], ['orgId', `..\\${'c'.repeat(22)}`]]
+      for (const [field, value] of bad) {
+        Object.assign(m.lgrai.moves[0], good, { [field]: value })
+        m.lgrai.calls.length = 0
+        await m.tick()
+        expect({ field, calls: m.lgrai.calls.map(c => c.path) }).toEqual({ field, calls: ['/api/node/v1/moves'] })
+        expect(await NodeState.findById(`move:${m.lgrai.moves[0].id}`).lean()).toBeNull()
+        forgetAllHomes()
+        expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+        expect(await homeDigests(db(), m.orgId)).toEqual(m.kept)
+        expect(existsSync(join(orgDir(m.orgId), 'backups'))).toBe(false)
+      }
+      // A new move with its ids passes: nothing of the refusal stands in its way.
+      Object.assign(m.lgrai.moves[0], good)
+      expect(await m.tick()).toBe(1)
+      expect((await m.phase())?.phase).toBe('reported')
     }, 90_000)
 
     it('an abort before the licence puts the row back and removes nothing', async () => {
