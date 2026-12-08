@@ -18,7 +18,7 @@ import { HOME_CACHE_MS, forgetAllHomes, homeOf } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 import { generateSealKey, openSealed } from 'services/biz/crypto/node-seal'
 import { credentialAad } from 'services/biz/identity/onprem-credentials.service'
-import { PEOPLE_FIELDS, collectionDigests, importMoveBundle, orgHasData, writeMoveBundle } from 'services/biz/move/move-bundle'
+import { PEOPLE_FIELDS, collectionDigests, discardMoveImport, importMoveBundle, orgHasData, writeMoveBundle } from 'services/biz/move/move-bundle'
 import { MoveError, abortMove, copied, copyFor, currentMove, moveTick, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
 import * as moveWorker from 'services/biz/move/move-worker.service'
@@ -1133,6 +1133,20 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await homeDigests(db(), m.orgId)).toEqual(m.kept)
       forgetAllHomes()
       expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+    }, 60_000)
+
+    // R6: only a server that holds nothing of the org takes a take-over as a plain move. Some of it is not nothing.
+    it('a server that holds some of the org, with no licence, is refused: nothing removed, nothing imported', async () => {
+      const m = await onTheMasterAgain()
+      // The org's own row gone, and one document left in another of its collections.
+      await discardMoveImport(db(), m.orgId)
+      await db().collection('contacts').insertOne({ orgId: m.orgId, companyName: 'Left here' })
+      const before = await homeDigests(db(), m.orgId)
+      expect(await m.tick()).toBe(1)
+      await m.refusedKeeping('changed in', before)
+      expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'copy_changed' })
+      expect(m.reported('/copied')).toHaveLength(0)
+      expect(await db().collection('orgs').countDocuments({ _id: m.orgId })).toBe(0)
     }, 60_000)
   })
 })
