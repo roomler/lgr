@@ -17,8 +17,8 @@
 # as a part of its own change.
 
 [workspaces]
-lgr = "gjovanov/lgr"                # the product
-deploy = "gjovanov/lgr-deploy"      # the field harness (vmtest/), production's manifests, promotion
+lgr = "roomler/lgr"                 # the product
+deploy = "roomler/lgr-deploy"       # the field harness (vmtest/), production's manifests, promotion
 infra = "gjovanov/k8s-cluster-multi" # the cluster's hosts: the role that makes a host fit for the harness
 
 # ---- shared paths, each under its rule -----------------------------------------------------------
@@ -99,8 +99,8 @@ rule = "The portal's table of routes and its guard. A block adds or changes the 
 paths = ["lgr:packages/web/src/modules/portal/routes.ts"]
 
 [[shared]]
-rule = "The ratchets' own lists: the files that may use the raw driver, the long files, the counted casts. A block changes the entry that its own change forces and no other, and never raises a count."
-paths = ["lgr:packages/tests/src/unit/code-ratchets.test.ts"]
+rule = "The ratchets' own lists: the files that may use the raw driver, the long files, the counted casts, and the lint's baseline of open findings. A block changes the entry that its own change forces and no other, and never raises a count."
+paths = ["lgr:packages/tests/src/unit/code-ratchets.test.ts", "lgr:scripts/lint/baseline.json"]
 
 [[shared]]
 rule = "What a home is assembled from: the pins, and the scripts that fetch them and assemble a home. A block adds its own platform or its own key and changes no other."
@@ -406,6 +406,13 @@ paths = [
   "lgr:packages/tests/src/two-node/move-e2e.script.ts",
   "lgr:packages/e2e/tests/node-second-move.spec.ts",
   "lgr:packages/services/src/biz/move/take-over.service.ts",
+  "lgr:packages/services/src/biz/move/drain-wait.ts",
+  "lgr:packages/services/src/biz/move/sale-ids.ts",
+  "lgr:packages/tests/src/unit/home-wait.test.ts",
+  "lgr:packages/tests/src/unit/move-back-wait.test.ts",
+  "lgr:packages/ui-shell/src/components/home-wait.ts",
+  "lgr:packages/web/src/modules/portal/views/settings/MoveBackWaiting.vue",
+  "lgr:packages/web/src/modules/portal/views/settings/move-back-wait.ts",
 ]
 
 [blocks.B32]

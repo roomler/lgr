@@ -1059,26 +1059,26 @@ export default [
     id: "B30",
     title: "The reference feed reaches a linked server: the system exchange rates and the catalogue of standards",
     phase: 0, area: "api", workflow: "block", klass: "B", mix: "contract", lanes: 1, person: 5, deps: [], after: ["B12"],
-    goal: "An organisation that relies on a system exchange rate converts on its own server as it did on the cloud: the cloud's reference feed brings every linked server the system rates and, with them, the DIN catalogue (FR-20.87, Part A.6.7). If nothing on a server can read a system rate, a test says so, and that is the block.",
+    goal: "An organisation that relies on a system exchange rate converts on its own server as it did on the cloud: the cloud's reference feed brings every linked server the system rates (FR-20.87, Part A.6.7). The DIN catalogue, the other reference data that part names, reaches a server inside its package. If nothing on a server can read a system rate, a test says so, and that is the block.",
     tasks: [
       [0.5, "Who reads a system rate on a server. A conversion falls back to a system rate, an exchange rate that belongs to no organisation (`currency.service.ts:25`). Such a row is never journaled (`capture.ts:24`), and today nothing delivers it, so an organisation that relies on one converts differently after its move. This step finds every place where an organisation on a linked server can meet a system rate. If there is none, the block says so on its ticket and closes with a test that says it, and the next step is not built."],
-      [0.5, "The feed. The cloud sends the system exchange rates and the DIN catalogue to every linked server, and the server keeps them as reference that nobody writes there. The catalogue has no reader at run time yet, and travels with the rates so that a reader added later finds it. Proven by its integration test and by `node-reference-feed.spec.ts`."],
+      [0.5, "The feed, owed only where the first step finds a reader. The cloud sends the system exchange rates to every linked server, and the server keeps them as reference that nobody writes there. The DIN catalogue does not travel in it: a server's package carries the catalogue's rows and the two scripts that fill and read them. Proven by its integration test and by `node-reference-feed.spec.ts`."],
     ],
     out: [
       "A field lane of its own. The rehearsal (B19) is where the journey meets real machines.",
-      "A reader of the DIN catalogue on a server. That is a feature of its own.",
+      "A new reader of the DIN catalogue on a server. The packaged tagging script is the only one, and the package serves it.",
       "The VAT lookup (B37), the grace mail (B38) and a PIN set at the server (B39). Each is a block of its own.",
     ],
     constraints: [
       "The cloud's half is rolled before a server release carries the server's half. A server whose cloud lacks the route says so.",
-      "The reference data is the cloud's. A server never writes it, and an organisation's own rates stay the organisation's.",
+      "A system exchange rate is the cloud's: a server never writes one, and an organisation's own rates stay the organisation's. The DIN catalogue is the release's: a server fills its own copy only through the packaged seed script, from the rows its package carries.",
       "A spec keeps the `node` project's state rule: one stack, the files in name order (`tests/helpers/node.ts`).",
       ...PRODUCT,
     ],
     done: [
-      ["script", "The suite is green with the first step's test, which names who reads a system rate on a server or says that nothing does. Where something does, the feed's tests are green as well: the rates and the catalogue reach a linked server, and a moved organisation converts as before its move."],
+      ["script", "The suite is green with the first step's test, which names who reads a system rate on a server or says that nothing does. Where something does, the feed's tests are green as well: the rates reach a linked server, and a moved organisation converts as before its move."],
       ["script", "Where something on a server reads a system rate, `node-reference-feed.spec.ts` passes in the `node` project of the nightly workflow, started by dispatch on the block's branch. Where nothing does, the run of the first step's test is linked in its place."],
-      ["verifier", "A reviewer in a fresh session, given the change and this brief, finds no reader of a system rate on a server that the first step left out, and no reference row that a server writes."],
+      ["verifier", "A reviewer in a fresh session, given the change and this brief, finds no reader of a system rate on a server that the first step left out, no system rate that a server writes, and no catalogue row that a server writes except through the packaged seed script, from the rows its package carries."],
     ],
     tests: [
       ["integration", "The first step's test: who reads a system rate on a server. The feed across a cloud and a server, with the link up and cut."],
@@ -1086,7 +1086,7 @@ export default [
     ],
     needs: ["A roll of production with the cloud's half, under `deploy-on-merge`, before the server release that carries the server's half."],
     open: [
-      ["Which reference data travels?", "The system exchange rates and the DIN catalogue, the two that FR-20.87 names, and nothing an organisation writes."],
+      ["Which reference data travels?", "The system exchange rates, where the first step finds a reader of one, and nothing an organisation writes. The DIN catalogue, the other reference data FR-20.87 names, does not travel: it reaches a server inside its package."],
     ],
     refs: [
       FR + " (Part A.6.7 and FR-20.87)",
