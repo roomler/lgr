@@ -1880,6 +1880,13 @@
     "companyFound": "Company info found",
     "vatConfirmed": "VAT number confirmed",
     "companyNotFound": "Company not found",
+    "vatLookupUnavailable": {
+      "not_linked": "This server is not linked to lgrai.app for this organization, so it cannot check EU VAT numbers. A Bulgarian EIK can still be checked.",
+      "link_not_full": "This server's link to lgrai.app is not at the level Full, so it cannot check EU VAT numbers. An admin of the organization registers the server again at Full, with a code from lgrai.app's Servers page.",
+      "cloud_unreachable": "lgrai.app cannot be reached right now, so EU VAT numbers cannot be checked. A Bulgarian EIK can still be checked.",
+      "cloud_too_old": "lgrai.app does not check EU VAT numbers for servers yet. A Bulgarian EIK can still be checked.",
+      "cloud_lookup_unavailable": "lgrai.app cannot check EU VAT numbers right now. Try again later; a Bulgarian EIK can still be checked."
+    },
     "cashSales": "Cash Register Sales",
     "cashSale": "Cash Register Sale",
     "newCashSale": "New Cash Register Sale",

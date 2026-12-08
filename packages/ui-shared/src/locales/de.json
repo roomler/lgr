@@ -2451,6 +2451,13 @@
     "companyFound": "Unternehmensdaten gefunden",
     "vatConfirmed": "USt-IdNr. bestätigt",
     "companyNotFound": "Unternehmen nicht gefunden",
+    "vatLookupUnavailable": {
+      "not_linked": "Dieser Server ist für diese Organisation nicht mit lgrai.app verbunden und kann daher keine EU-USt-IdNr. prüfen. Eine bulgarische EIK kann weiterhin geprüft werden.",
+      "link_not_full": "Die Verbindung dieses Servers zu lgrai.app ist nicht auf der Stufe „Vollständig“, daher kann er keine EU-USt-IdNr. prüfen. Ein Administrator der Organisation registriert den Server erneut auf der Stufe „Vollständig“, mit einem Code von der Seite „Server“ auf lgrai.app.",
+      "cloud_unreachable": "lgrai.app ist gerade nicht erreichbar, daher können keine EU-USt-IdNr. geprüft werden. Eine bulgarische EIK kann weiterhin geprüft werden.",
+      "cloud_too_old": "lgrai.app prüft EU-USt-IdNr. für Server noch nicht. Eine bulgarische EIK kann weiterhin geprüft werden.",
+      "cloud_lookup_unavailable": "lgrai.app kann EU-USt-IdNr. gerade nicht prüfen. Versuchen Sie es später erneut; eine bulgarische EIK kann weiterhin geprüft werden."
+    },
     "cashSales": "Kassenverkäufe",
     "cashSale": "Kassenverkauf",
     "newCashSale": "Neuer Kassenverkauf",
