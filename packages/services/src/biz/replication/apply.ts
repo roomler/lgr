@@ -225,22 +225,36 @@ function decide(st: Record<string, any> | null, page: Page): 'genesis' | 'apply'
 
 /**
  * A membership's link to a person, as global sanctions it (FR-20.63), and the person fields a
- * membership the mirror has never seen starts with. ⚠ Sanctioned today means the mirror's copy
- * already names that person: the move's initial copy, or a link global made. A.6.8's `member-join`
- * will be the other way in.
+ * membership the mirror has never seen starts with. ⚠ Sanctioned means the mirror's copy already
+ * names that person (the move's initial copy, or a link global made), or a join global recorded
+ * names them (FR-20.42, B29): an invitation of THIS org, under THIS membership's id, accepted or
+ * joined by THIS person. Nothing else: not the same person under another id or in another org.
  */
 async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: Record<string, any>): Promise<{ doc: Record<string, any>; fallbacks: Record<string, unknown>; alarm?: string }> {
   const current = await db.collection<any>('users').findOne({ _id: doc._id, orgId }, { session, projection: { identityId: 1 } })
   let out = doc
   let alarm: string | undefined
+  let joiner: Record<string, any> | null = null
   if (doc.identityId != null && !(current?.identityId != null && String(current.identityId) === String(doc.identityId))) {
-    out = { ...doc }
-    delete out.identityId
-    alarm = `membership ${String(doc._id)} names a person global never linked to it (${String(doc.identityId)}): applied without the link`
+    const join = await db.collection<any>('invites').findOne(
+      { orgId, proposalId: doc._id, 'join.identityId': doc.identityId, 'join.state': { $in: ['accepted', 'joined'] } },
+      { session, projection: { _id: 1 } },
+    )
+    joiner = join && await db.collection<any>('identities').findOne({ _id: doc.identityId }, { session, projection: { email: 1, firstName: 1, lastName: 1 } })
+    if (!join) {
+      out = { ...doc }
+      delete out.identityId
+      alarm = `membership ${String(doc._id)} names a person global never linked to it (${String(doc.identityId)}): applied without the link`
+    }
   }
-  // The person fields are global's: a membership seen for the first time has none yet. Inert ones
-  // keep the mirror's own rules (required, unique per org) without naming anybody.
-  const fallbacks = current ? {} : { email: `${String(doc._id)}@inert.invalid`, firstName: String(out.username ?? ''), lastName: '' }
+  // The person fields are global's: a membership seen for the first time has none yet, but that of a
+  // join, whose person global knows. Inert ones keep the mirror's own rules (required, unique per
+  // org) without naming anybody.
+  const fallbacks = current
+    ? {}
+    : joiner
+      ? { email: joiner.email, firstName: joiner.firstName ?? '', lastName: joiner.lastName ?? '' }
+      : { email: `${String(doc._id)}@inert.invalid`, firstName: String(out.username ?? ''), lastName: '' }
   return { doc: out, fallbacks, alarm }
 }
 

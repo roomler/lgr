@@ -825,11 +825,11 @@ const joinAlarms = async (s: LinkedServer) => ((await MirrorState.findOne({ orgI
  * A page from the org's server that carries these memberships, continuing the mirror's chain: what the
  * mirror applies when the server sends its `users` (the home's fields, and a link to a person).
  */
-async function sendPage(s: LinkedServer, docs: Record<string, unknown>[]) {
-  const st: any = await MirrorState.findOne({ orgId: s.oid }).lean().exec()
+async function sendPage(s: LinkedServer, docs: Record<string, unknown>[], orgId: any = s.oid) {
+  const st: any = await MirrorState.findOne({ orgId }).lean().exec()
   const fromSeq = st?.chainHash ? st.watermark : 0
   const page: any = {
-    v: 1, orgId: s.oid, nodeId: s.nodeId, epoch: 1, instanceEpoch: 'instance-one', journalEpoch: 1,
+    v: 1, orgId, nodeId: s.nodeId, epoch: 1, instanceEpoch: 'instance-one', journalEpoch: 1,
     fromSeq, toSeq: fromSeq + docs.length, prevHash: st?.chainHash ?? '', builtAt: new Date(),
     rows: docs.map((doc, n) => ({ seq: fromSeq + n + 1, coll: 'users', id: doc._id, op: 'u', doc: new BSON.Binary(BSON.serialize(doc)) })),
   }
@@ -977,5 +977,55 @@ describe('the cloud: a join through the real path, end to end', () => {
     const r = await login(s, joe)
     expect([r.status, r.body.needsOrgChoice]).toEqual([200, true])
     expect(r.body.orgs).toEqual([{ orgId: s.orgId, name: 'Shop Co', slug: org.slug, role: '', current: false, keptOnServer: true }])
+  })
+})
+
+describe('the mirror: a link to a person that a join sanctions, and only that one', () => {
+  const mirrorAlarms = async (orgId: unknown) => (((await MirrorState.findOne({ orgId }).lean().exec()) as any)?.alarms ?? []).map((a: any) => a.kind)
+
+  it('a page that comes before the acknowledgement keeps the join\'s link, starts with the person\'s address and names, and the copy is then a no-op', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s)
+    const sent = homeMembership(s, row, who, { operatorCode: '0500' })
+    const r: any = await sendPage(s, [sent])
+    expect([r.ok, r.alarms]).toEqual([true, []])
+    const mirrored = await copyOf(row)
+    expect(mirrored).toMatchObject({ identityId: who._id, email: who.email, firstName: 'Joe', lastName: 'Newcomer', username: 'joe', operatorCode: '0500', roleId: sent.roleId })
+
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined', operatorCode: '0427' }])).body).toEqual({ acked: 1 })
+    expect(await copyOf(row)).toEqual(mirrored)
+    expect(await mirrorAlarms(s.oid)).toEqual([])
+  })
+
+  it('a link nobody sanctioned is applied without it, inert, with the alarm, as before', async () => {
+    const s = await aLinkedServer()
+    const nobody = await aPerson()
+    const id = new mongoose.Types.ObjectId()
+    const r: any = await sendPage(s, [{ _id: id, orgId: s.oid, identityId: nobody._id, username: 'nobody', isActive: true }])
+    expect([r.ok, r.alarms.length]).toEqual([true, 1])
+    const row: any = await User.collection.findOne({ _id: id })
+    expect([row.identityId, row.email]).toEqual([undefined, `${String(id)}@inert.invalid`])
+    expect(await mirrorAlarms(s.oid)).toEqual(['membership_unsanctioned'])
+  })
+
+  it('a join sanctions its person under its own membership id only: under another id the link is stripped', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s)
+    const elsewhere = new mongoose.Types.ObjectId()
+    const r: any = await sendPage(s, [homeMembership(s, { proposalId: elsewhere }, who)])
+    expect([r.ok, r.alarms.length]).toEqual([true, 1])
+    expect((await User.collection.findOne({ _id: elsewhere }) as any).identityId).toBeUndefined()
+    expect(await copyOf(row)).toBeNull()
+  })
+
+  it('and in its own organisation only: the same id and person in another organisation of the server is stripped', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s)
+    const second = new mongoose.Types.ObjectId(await aSecondOrgOn(s))
+    const r: any = await sendPage(s, [homeMembership(s, row, who, { orgId: second })], second)
+    expect([r.ok, r.alarms.length]).toEqual([true, 1])
+    const there: any = await User.collection.findOne({ _id: row.proposalId })
+    expect([String(there.orgId), there.identityId]).toEqual([String(second), undefined])
+    expect(await mirrorAlarms(second)).toEqual(['membership_unsanctioned'])
   })
 })
