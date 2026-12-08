@@ -29,6 +29,7 @@ import {
 } from '../auth/oauth-cookies.js'
 import { setSessionCookie, SESSION_TTL_SECONDS } from '../auth/session-cookie.js'
 import { IdentityError, emailInUse } from 'services/biz/identity/identity.service'
+import { isLinkedMaster } from 'services/biz/node/link'
 import { identityClaims, type IdentityClaims } from 'services/biz/identity/session.service'
 import { accessAnswerFor } from 'services/biz/access/live'
 import type { UserTokenized } from 'services/biz/auth.service'
@@ -167,6 +168,9 @@ export const oauthController = new Elysia({ prefix: '/oauth' })
           // when it already has an account (that person signs in, then founds the org as themselves).
           if (!userInfo.emailVerified) throw new IdentityError('unverified_email')
           if (await emailInUse(userInfo.email)) throw new IdentityError('account_exists')
+          // B29: a linked master makes no person (`createIdentity`), so the sign-up ends here, in
+          // `registerWithOAuth`'s order, before a pending record is kept or a form is shown.
+          if (isLinkedMaster()) throw new IdentityError('create_on_lgrai')
 
           // ⚠ No credential in this redirect either. It used to be
           // `/auth/register?oauth_token=<JWT>`, and the register form posted back whatever token

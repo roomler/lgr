@@ -162,8 +162,9 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function register(payload: {
-    orgName: string
-    orgSlug: string
+    /** The organisation's two fields come only from someone founding one, the invitation from someone joining one. */
+    orgName?: string
+    orgSlug?: string
     email: string
     username: string
     password: string
@@ -171,6 +172,7 @@ export const useAppStore = defineStore('app', () => {
     lastName: string
     baseCurrency: string
     locale: string
+    inviteCode?: string
   }) {
     // ⚠ A password registration does NOT sign anyone in. The account is created inactive and is
     // activated from the emailed link (S-06), so there is no token to store. This used to write

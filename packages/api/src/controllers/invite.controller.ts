@@ -11,9 +11,12 @@ import { Identity, Invite } from 'db/models'
 import { paginateQuery } from 'services/utils/pagination'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { IdentityError } from 'services/biz/identity/identity.service'
+import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
 import { joinOrgByInvite } from 'services/biz/identity/account.service'
 import { personNameOf, settleJoin } from 'services/biz/identity/member-join.service'
 import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email.service'
+import { proposeInvitation } from 'services/biz/relay/invite-proposal.service'
+import { listInvitations, withdrawInvitation } from 'services/biz/relay/invite-items.service'
 import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg } from '../auth/session-answer.js'
 
 /** The role an invitation gives, for display (`roleDisplay`); empty when it names none (FR-27 P3-9: no legacy key). */
@@ -74,6 +77,12 @@ export const inviteController = new Elysia()
    * consumed before the membership exists, so a single-use one cannot admit two. ⚠ Bearer only.
    */
   .post('/invite/:code/accept', async ({ params: { code }, jwt, user, person, headers, cookie, status }) => {
+    // FR-20.42 (B29): a linked master's invitations are accepted on lgrai.app (`manageOn`), whatever the code: it is
+    // not looked up, and nothing is written. Its own invitation rows admit nobody on any path (`inviteDao.findByCode`).
+    if (isLinkedMaster()) {
+      const refusal = new IdentityError('accept_on_cloud')
+      return status(refusal.status, { code: refusal.code, message: refusal.message, manageOn: linkedServer() })
+    }
     if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
     const caller = callerOf(user, person)
     if (!caller?.iid) return status(403, NOT_A_PERSON)
@@ -94,6 +103,9 @@ export const inviteController = new Elysia()
     async ({ params: { orgId }, user, status, query }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'invites.manage')) return status(403, { message: 'Admin only' })
+      // B29: a linked server's invitations are its proposals to the cloud (its `invite` items), never rows.
+      // `viaCloud` tells the page that people come through the cloud, which an empty list cannot.
+      if (isLinkedMaster()) return { ...(await listInvitations(orgId, query)), viaCloud: true }
 
       const filter: Record<string, any> = { orgId }
       // FR-27 P3-7: an invite's `legacyArchive` (migration 0017) is never sent. No schema names it since P3-9, and
@@ -138,6 +150,13 @@ export const inviteController = new Elysia()
         if (e instanceof RoleRefusal) return status(e.status, e.body)
         throw e
       }
+      // B29: on a linked server an invitation is a proposal to the cloud (an outbox item), never a row of this server.
+      if (isLinkedMaster()) {
+        const answer = await proposeInvitation({
+          orgId, inviter: { id: user.id, iid: user.iid }, targetEmail, maxUses: body.maxUses, assignRoleId, expiresInHours: body.expiresInHours,
+        })
+        return status(answer.status, answer.body)
+      }
       // FR-27 P3-5 (#529): the role alone, by id. Its legacy key (`assignRole`) is no longer written.
       const invite = await inviteDao.createInvite({
         orgId,
@@ -175,6 +194,11 @@ export const inviteController = new Elysia()
     async ({ params: { orgId, inviteId }, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'invites.manage')) return status(403, { message: 'Admin only' })
+      // B29: a linked server withdraws its own proposals (its `invite` items); an invitation row is not its to revoke.
+      if (isLinkedMaster()) {
+        const answer = await withdrawInvitation(orgId, inviteId, { id: user.id, iid: user.iid })
+        return answer ? status(answer.status, answer.body) : status(404, { message: 'Invite not found or already revoked' })
+      }
 
       const invite = await inviteDao.revoke(inviteId, orgId)
       if (!invite) return status(404, { message: 'Invite not found or already revoked' })

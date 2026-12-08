@@ -1366,6 +1366,53 @@
     "inviteInstead": "Send an invitation instead",
     "inviteSent": "Invitation sent.",
     "inviteResult": {
+      "joinedOn": "Joined {date}.",
+      "joinedWithoutRole": "Without a role: they cannot sign in to this organization until an administrator gives them one on the Users & Roles page.",
+      "waitingSince": "Waiting since {date}.",
+      "joinRefusals": {
+        "address_held": "A person of this server holds that address, and lgrai.app does not know them.",
+        "member_id_taken": "Another membership on this server already has the id of this invitation.",
+        "already_member": "The person is already a member of this organization.",
+        "withdrawn": "The invitation was withdrawn on this server."
+      },
+      "joinWaits": {
+        "address_untold": "The person accepted on lgrai.app, but another person already has that address on this server. The join goes on by itself once that address is changed, or you can withdraw the invitation.",
+        "address_member": "The person accepted on lgrai.app, but another member of this organization already has that address. The join goes on by itself once that address is changed, or you can withdraw the invitation."
+      },
+      "withdraw": "Withdraw",
+      "withdrawConfirm": "Withdraw the invitation to {email}?",
+      "withdrawFailed": "The invitation could not be withdrawn, and nothing was changed.",
+      "invitedBy": "Invited by",
+      "created": "Created",
+      "states": {
+        "joined": "Joined",
+        "join_refused": "Join refused",
+        "join_waiting": "Join waiting",
+        "waiting": "Waiting",
+        "active": "Active",
+        "expired": "Expired",
+        "refused": "Refused",
+        "not_sent": "Not sent",
+        "withdrawn": "Withdrawn",
+        "other": "Other"
+      },
+      "expiresOn": "Expires {date}.",
+      "expiredOn": "Expired {date}.",
+      "mailWent": "The email went out.",
+      "mailNotWent": "The email did not go out: hand over the link.",
+      "withdrawnOn": "Withdrawn {date}.",
+      "revokeOwed": "lgrai.app is still to be told.",
+      "expiresIn": "Expires in (hours, 1 to 720; empty = 168)",
+      "refused": "The invitation was refused, and nothing was sent.",
+      "viaCloud": "People join this organization by invitation, and they accept it on lgrai.app.",
+      "waitReasons": {
+        "cloud_unreachable": "This server cannot reach lgrai.app right now.",
+        "cloud_too_old": "lgrai.app does not take invitations from a server yet. The invitation waits until it does.",
+        "rate_limited": "This server has sent as many emails through lgrai.app as it may for now.",
+        "not_home": "lgrai.app does not see this organization on this server right now, for example while it is being moved.",
+        "clone_alarm": "lgrai.app sees another machine connected as this server, and relays nothing until an administrator registers the real one again."
+      },
+      "waiting": "The invitation to {email} waits on this server and goes to lgrai.app as soon as it can be reached. lgrai.app then emails it.",
       "title": "Invitation created",
       "link": "Invitation link",
       "copy": "Copy link",
@@ -1377,6 +1424,23 @@
       "emailFailed": "The email to {email} could not be sent. Send them this link yourself."
     },
     "inviteErrors": {
+      "invite_only": "On a server linked to lgrai.app, people join this organization by invitation and accept it on lgrai.app. Invite them instead.",
+      "cloud_unreachable": "This server cannot reach lgrai.app right now, so nothing was changed. Try again later.",
+      "invite_refused": "lgrai.app refused this invitation, so it reached nobody and there is nothing to withdraw. The list shows why.",
+      "already_accepted": "The invitation was already accepted, so it cannot be withdrawn. Once the person appears among the users of this organization, you can deactivate them there.",
+      "unknown_proposal": "lgrai.app holds no such invitation of this organization, so there is nothing to withdraw.",
+      "not_home": "lgrai.app does not see this organization on this server right now, for example while it is being moved. Try again later.",
+      "clone_alarm": "lgrai.app sees another machine connected as this server, and takes nothing from this server until an administrator registers the real one again.",
+      "rate_limited": "This server has reached its limit on lgrai.app for now. Try again later.",
+      "org_not_on_node": "lgrai.app does not know this organization on this server, so it cannot invite to it.",
+      "invalid_role_label": "lgrai.app did not take the role's name. Rename the role with letters, digits and spaces, and invite again.",
+      "already_member": "That address is already a member of this organization.",
+      "already_invited": "That address already has an invitation to this organization. Withdraw it before you invite again.",
+      "member_id_taken": "lgrai.app already holds a membership under this invitation's id. Invite again: the new invitation gets a new id.",
+      "proposal_conflict": "lgrai.app already recorded another invitation under this id. Invite again: the new invitation gets a new id.",
+      "one_address": "On a server linked to lgrai.app an invitation names one address and is used once.",
+      "inviter_unknown": "lgrai.app does not know you as an active member of this organization, so it cannot send an invitation in your name. Sign out and sign in again.",
+      "invalid_expiry": "An invitation lasts from 1 to 720 hours.",
       "invalid_email": "Enter the email address the invitation is for."
     },
     "cashRegister": {
@@ -5279,6 +5343,10 @@
   "identity": {
     "toAccount": "Open my account",
     "errors": {
+      "found_on_lgrai": "This server is linked to lgrai.app: a new organization is founded on lgrai.app and then moved to this server.",
+      "accept_on_cloud": "This server is linked to lgrai.app: an invitation is accepted on lgrai.app, and from there the new member is added to this server.",
+      "invite_only": "This server is linked to lgrai.app: a new person is added by an invitation, which they accept on lgrai.app.",
+      "create_on_lgrai": "This server is linked to lgrai.app: a person joins it by an invitation, and their account is made on lgrai.app.",
       "home_unavailable": "The organization's server cannot take new members right now. Try again later, or ask its administrator.",
       "org_home_elsewhere": "This organization is now kept on its own server, so this invitation no longer applies. Ask its administrator for a new invitation.",
       "not_activated": "Your account is not activated yet. Check your email for the activation link.",

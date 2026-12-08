@@ -62,6 +62,11 @@ const SEAL_PUB_FILE = join(STATE, 'seal.pub')
 const CA_FILE = join(scratch, 'ca', 'ca.crt')
 /** The cut (`E2E_NODE_CUT_FILE`): while it exists the stand-in supervisor holds no socket to the cloud. */
 const CUT_FILE = join(STATE, 'cut')
+/**
+ * Everything the cloud prints, as it arrives (`E2E_NODE_CLOUD_LOG`): with no mail key it logs the links
+ * it would have mailed, and `node-invite` reads a newcomer's activation link there.
+ */
+const CLOUD_LOG = join(STATE, 'cloud.log')
 /** What the supervisor stamps on every request it passes to the server's API (FR-20.32). */
 const FRONT_SECRET = randomBytes(36).toString('base64url')
 
@@ -158,7 +163,12 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { void s
 try {
   mkdirSync(STATE, { recursive: true })
   const ca = makeTestCa(join(scratch, 'ca'))
-  cloud = await startNode('global', scratch)
+  // ⚠ The cloud alone runs outside production: only there does a cloud with no mail key log the links it
+  // would have mailed (`auth.service.ts`), and `node-invite` opens a newcomer's activation link from that
+  // log. What else differs on it: swagger is served, CORS admits the local dev ports, and a key left unset
+  // (personal data, licence and IdP signing) takes its development stand-in. `test`, not `development`,
+  // keeps the log one JSON object a line. The server stays in production.
+  cloud = await startNode('global', scratch, { logFile: CLOUD_LOG, env: { NODE_ENV: 'test' } })
   front = httpsFront(cloud.url, ca)
   const CLOUD_URL = `https://127.0.0.1:${front.port}`
   /** As the server calls the cloud: through the front, trusting the run's CA. */
@@ -388,6 +398,7 @@ try {
       E2E_NODE_CLOUD_URL: CLOUD_URL,
       E2E_NODE_MASTER_URL: MASTER_URL,
       E2E_NODE_CUT_FILE: CUT_FILE,
+      E2E_NODE_CLOUD_LOG: CLOUD_LOG,
       E2E_ORG_SLUG: SLUG,
       E2E_NODE_NAME: NODE_NAME,
       E2E_NODE_ADMIN_EMAIL: EMAIL,

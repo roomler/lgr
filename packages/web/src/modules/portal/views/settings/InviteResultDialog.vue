@@ -3,16 +3,20 @@
     #510: what became of an invitation. It used to be a snackbar ("Saved successfully"), and no
     email ever went out, so the person was never told. The link shows in every case: an admin can
     always send it themselves.
+    FR-20 B29: on a linked server the page passes `outcome` instead (`resultView`): recorded, with the link only when
+    the email did not go out, or waiting on this server, with the reason's words.
   -->
-  <v-dialog :model-value="!!result" max-width="520" @update:model-value="v => { if (!v) emit('close') }">
-    <v-card v-if="result">
+  <v-dialog :model-value="!!result || !!linked" max-width="520" @update:model-value="v => { if (!v) emit('close') }">
+    <v-card v-if="result || linked">
       <v-card-title>{{ $t('settings.inviteResult.title') }}</v-card-title>
       <v-card-text>
         <v-alert :type="alertType" variant="tonal" density="compact" class="mb-4" data-testid="invite-result-status">
           {{ statusText }}
         </v-alert>
+        <div v-if="linked?.reasonKey" class="text-body-2 mb-4" data-testid="invite-result-reason">{{ $t(linked.reasonKey) }}</div>
         <v-text-field
-          :model-value="result.link"
+          v-if="link !== null"
+          :model-value="link"
           :label="$t('settings.inviteResult.link')"
           readonly
           density="compact"
@@ -39,6 +43,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { resultView, type InviteOutcome } from './invite-admin-view'
 
 /** `POST /org/:orgId/invite`'s answer: the link, and for an invite that names an address, the mail. */
 export interface InviteResult {
@@ -47,20 +52,27 @@ export interface InviteResult {
   email?: { sent: true; queued?: true } | { sent: false; reason: 'not_configured' | 'provider_error' }
 }
 
-const props = defineProps<{ result: InviteResult | null }>()
+const props = defineProps<{ result: InviteResult | null; outcome?: InviteOutcome | null }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const copied = ref(false)
 
-watch(() => props.result, () => { copied.value = false })
+watch(() => [props.result, props.outcome], () => { copied.value = false })
+
+/** A linked server's invitation, recorded or waiting (a refusal stays in the dialog that sent it). */
+const linked = computed(() => (props.outcome && props.outcome.kind !== 'refused' ? resultView(props.outcome) : null))
+/** The link to show: always for a link invitation (#510), on a linked server only when the email did not go out. */
+const link = computed(() => (linked.value ? linked.value.link : props.result?.link ?? null))
 
 const alertType = computed(() => {
+  if (linked.value) return linked.value.alert
   const r = props.result
   if (!r?.targetEmail) return 'info'
   return r.email?.sent ? 'success' : 'warning'
 })
 
 const statusText = computed(() => {
+  if (linked.value) return t(linked.value.textKey, { email: linked.value.email })
   const r = props.result
   if (!r) return ''
   if (!r.targetEmail) return t('settings.inviteResult.shareLink')
@@ -71,9 +83,9 @@ const statusText = computed(() => {
 })
 
 async function copy() {
-  if (!props.result) return
+  if (!link.value) return
   try {
-    await navigator.clipboard.writeText(props.result.link)
+    await navigator.clipboard.writeText(link.value)
     copied.value = true
   } catch { /* the field is selectable; the admin copies it by hand */ }
 }

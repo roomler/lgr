@@ -4,10 +4,10 @@
       <h1 class="text-h4">{{ $t('settings.users') }}</h1>
       <v-spacer />
       <div class="d-flex ga-2">
-        <responsive-btn v-cap="'invites.manage'" icon="mdi-email-plus" variant="outlined" @click="inviteDialog = true">
+        <responsive-btn v-cap="'invites.manage'" icon="mdi-email-plus" variant="outlined" @click="openInvite">
           {{ $t('settings.inviteUser') }}
         </responsive-btn>
-        <responsive-btn v-cap="'users.edit'" icon="mdi-plus" color="primary" @click="openDialog()">
+        <responsive-btn v-cap="'users.edit'" icon="mdi-plus" color="primary" @click="openAdd">
           {{ $t('common.create') }}
         </responsive-btn>
       </div>
@@ -137,7 +137,10 @@
       </v-card>
     </v-dialog>
 
-    <InviteResultDialog :result="inviteResult" @close="inviteResult = null" />
+    <!-- FR-20 B29: on a linked server both buttons open the invitation dialog (`usersPageButtons`). -->
+    <LinkedInviteDialog v-model="linkedInvite" :roles="orgRoles" :default-role-id="defaultRoleId" @done="inviteOutcome = $event" />
+
+    <InviteResultDialog :result="inviteResult" :outcome="inviteOutcome" @close="inviteResult = null; inviteOutcome = null" />
   </v-container>
 </template>
 
@@ -154,19 +157,36 @@ import { jwtUserId, sessionViewer } from 'ui-shared/composables/useStorageIdenti
 import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { can, grantOfRole, summarize } from 'config/access'
 import InviteResultDialog, { type InviteResult } from './InviteResultDialog.vue'
+import LinkedInviteDialog from './LinkedInviteDialog.vue'
 import { inviteErrorText } from './invite-errors'
+import { userFormRefusalKey, usersPageButtons, viaCloudOf, type InviteOutcome } from './invite-admin-view'
 
 const { t, te } = useI18n()
 const store = useSettingsStore()
 const appStore = useAppStore()
 const { showSuccess, showError } = useSnackbar()
 
+/** FR-20 B29: the list says that people of this organisation come through lgrai.app (a linked server). */
+const viaCloud = ref(false)
 const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginatedTable({
   url: computed(() => `${appStore.orgUrl()}/user`),
   entityKey: 'users',
   // FR-31.18: the page, its size and the sort in the address.
   urlSync: true,
+  onAnswer: data => { viaCloud.value = viaCloudOf(data) },
 })
+const buttons = computed(() => usersPageButtons(viaCloud.value))
+const linkedInvite = ref(false)
+/** What became of the invitation the linked dialog sent: recorded or waiting. */
+const inviteOutcome = ref<InviteOutcome | null>(null)
+function openInvite() {
+  if (buttons.value.invite === 'linkedInvite') linkedInvite.value = true
+  else inviteDialog.value = true
+}
+function openAdd() {
+  if (buttons.value.add === 'linkedInvite') linkedInvite.value = true
+  else openDialog()
+}
 
 const dialog = ref(false)
 const inviteDialog = ref(false)
@@ -329,7 +349,11 @@ async function save() {
     await fetchItems()
   } catch (e: any) {
     if (!editing.value && e?.response?.data?.code === 'identity_exists') existingPerson.value = form.email
-    else showError(e?.response?.data?.message || t('common.operationFailed'))
+    else {
+      // FR-20 B29: a page loaded before its server was linked still posts this form; a linked server refuses it.
+      const key = userFormRefusalKey(e)
+      showError(key ? t(key) : e?.response?.data?.message || t('common.operationFailed'))
+    }
   } finally {
     saving.value = false
   }

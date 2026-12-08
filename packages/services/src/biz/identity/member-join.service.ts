@@ -226,7 +226,7 @@ export interface JoinAck {
 }
 
 /** What is wrong with an item, or null: a reason only with `refused` and from the list, a code only with `joined`, four digits. */
-function ackProblem(item: JoinAck): string | null {
+export function ackProblem(item: JoinAck): string | null {
   if (item.outcome === 'refused') {
     if (!JOIN_REFUSALS.includes(item.reason as JoinRefusal)) return `a refusal names one of ${JOIN_REFUSALS.join(', ')}`
     return item.operatorCode === undefined ? null : 'a refusal names no operator code'

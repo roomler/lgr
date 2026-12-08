@@ -31,6 +31,8 @@ import { connectDB, disconnectDB, mongoose } from '../packages/db/src/connection
 import { requireUniqueIndexes } from './lib/require-indexes.js'
 import { Contact, Identity, Org, Product, ProductCategory, Sequence, Tag, User, Warehouse } from '../packages/db/src/models/index.js'
 import { register } from '../packages/services/src/biz/auth.service.js'
+import { IdentityError } from '../packages/services/src/biz/identity/identity.service.js'
+import { isLinkedMaster } from '../packages/services/src/biz/node/link.js'
 import { initServiceContext } from '../packages/services/src/context.js'
 import { createMongoRepositories } from '../packages/dal-mongo/src/index.js'
 import { assertScriptHome } from './lib/home-guard.js'
@@ -119,6 +121,13 @@ await connectDB({ readOnly: true })
 await requireUniqueIndexes([Org, User, Identity, Sequence, Warehouse, ProductCategory, Tag, Product, Contact])
 // register() provisions the org's permission sets through the repositories, as the server's own start does.
 initServiceContext(await createMongoRepositories({ backend: 'mongo' }))
+// B29: a linked master makes no person, and `register()` below makes one (`createIdentity`). Refused before the
+// password file, the wipe and the clean-up below, so that nothing is written.
+if (isLinkedMaster()) {
+  const refusal = new IdentityError('create_on_lgrai')
+  console.error(`Refused (${refusal.code}): ${refusal.message} Nothing was written.`)
+  process.exit(2)
+}
 const password = adminPassword()
 const existing = await Org.findOne({ slug }).lean()
 if (existing) {

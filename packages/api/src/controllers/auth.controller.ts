@@ -62,6 +62,8 @@ import { config, nodeRole } from 'config'
 
 /** Open invitations pinned to this address, with their org: what the person may join. */
 async function invitationsFor(email: string) {
+  // B29: on a linked server an invitation is accepted on the cloud, and a row of this server admits nobody.
+  if (isLinkedMaster()) return []
   const invites = await Invite.find({
     targetEmail: email,
     status: 'active',
@@ -132,6 +134,15 @@ export const authController = new Elysia({ prefix: '/auth' })
       }
     },
     {
+      // The registration page hides the organisation's two fields from an invited person and still posts
+      // them, empty. An empty one is an absent one: only someone founding an organisation names it, and
+      // `register` says so when it is missing. An invited person cannot fill a field the page does not show.
+      transform({ body }) {
+        const sent: unknown = body
+        if (!sent || typeof sent !== 'object') return
+        const fields = sent as Record<string, unknown>
+        for (const field of ['orgName', 'orgSlug']) if (fields[field] === '') delete fields[field]
+      },
       body: t.Object({
         orgName: t.Optional(t.String({ minLength: 2 })),
         orgSlug: t.Optional(t.String({ minLength: 2 })),
