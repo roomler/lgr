@@ -159,10 +159,10 @@
               </td>
               <!-- The cells in the order of their headings: the catalog's, or the one the person put them in. -->
               <template v-for="col in lineCells" :key="col.key">
-                <!-- The tariff code while the receipt updates its products: the article's, to edit (LineTariffCodeField). -->
-                <td v-if="col.key === 'tariffCode' && grWithUpdate && !readonly && !bookedEditing && line.productId" :data-col="col.key">
-                  <LineTariffCodeField :model-value="line.productUpdate?.tariffCode ?? lineCodes.codeOf(line.productId, 'tariffCode')"
-                    @update:model-value="setUpdate(line, 'tariffCode', $event)" />
+                <!-- The article's codes while the receipt updates its products: its own, to edit (LineCodeField). -->
+                <td v-if="isProductCodeKey(col.key) && grWithUpdate && !readonly && !bookedEditing && line.productId" :data-col="col.key">
+                  <LineCodeField :field="col.key" :model-value="line.productUpdate?.[col.key] ?? lineCodes.codeOf(line.productId, col.key)"
+                    @update:model-value="setUpdate(line, col.key, $event)" />
                 </td>
                 <!-- The article's codes: its current ones, read only, read whole on one line (a longer one is cut). -->
                 <td v-else-if="isProductCodeKey(col.key)" :data-col="col.key">
@@ -361,7 +361,7 @@ import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompl
 import { useContactSearch } from 'ui-shared/composables/useContactSearch'
 import type { FormAction, StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
-import LineTariffCodeField from 'ui-shared/components/LineTariffCodeField.vue'
+import LineCodeField from 'ui-shared/components/LineCodeField.vue'
 import { movementColumnStyle, movementFooter, useMovementLineColumns } from 'ui-shared/composables/useMovementLineColumns'
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'

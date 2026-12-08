@@ -121,7 +121,7 @@ groups: `buildProductSearchFilter` reads the part before the mark as it reads ev
 word starts; the per-field search does the same (`PRODUCT_SEARCH_FROM_START`), and `unit/search-text.test.ts` holds the
 two equal. A field written before the mark (the code after a separator) is matched anywhere, as before, until its next
 write or the backfill moves it. A `bulkWrite` sets the mirror itself (the mirrors' plugin runs no hook
-there: `applyProductUpdates` writes `tariffCodeLower` beside the code); the model's `bulkWrite` then refreshes
+there: `applyProductUpdates` writes `codeLower` and `tariffCodeLower` beside the codes); the model's `bulkWrite` then refreshes
 `searchLower`. ⚠ A part added after its source already held values starts with no mirror, and the field, computed from
 the mirrors, does not look stale: `scripts/backfill-product-search-field.ts` fills the parts' mirrors from their sources
 (`OPTIONAL_SOURCES`) before the field. The tariff codes stored while it was display only needed exactly that.

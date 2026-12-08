@@ -170,11 +170,12 @@
                the column picker. They kept an order of their own (subtotal before tax rate and warehouse), so with
                one of those two switched on a heading stood over another column's cells. -->
           <template v-for="col in lineCells" :key="col.key">
-          <!-- The tariff code while the bill updates its products: the article's, to edit (LineTariffCodeField). -->
-          <td v-if="col.key === 'tariffCode' && grColumnsVisible && line.productId">
-            <LineTariffCodeField
-              :model-value="line.productUpdate?.tariffCode ?? codeOf(line.productId, 'tariffCode')"
-              @update:model-value="setGRField(line, 'tariffCode', $event)"
+          <!-- The article's codes while the bill updates its products: its own, to edit (LineCodeField). -->
+          <td v-if="isProductCodeKey(col.key) && grColumnsVisible && line.productId">
+            <LineCodeField
+              :field="col.key"
+              :model-value="line.productUpdate?.[col.key] ?? codeOf(line.productId, col.key)"
+              @update:model-value="setGRField(line, col.key, $event)"
             />
           </td>
           <!-- The article's codes (2026-12-07): its current ones, read only; blank without an article or a code. A code
@@ -311,7 +312,7 @@ import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 // FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
 const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
-import LineTariffCodeField from 'ui-shared/components/LineTariffCodeField.vue'
+import LineCodeField from 'ui-shared/components/LineCodeField.vue'
 import type { LineGridColumn } from 'ui-shared/composables/useInvoiceLineColumns'
 import { isProductCodeKey } from 'ui-shared/composables/line-product-codes'
 import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'

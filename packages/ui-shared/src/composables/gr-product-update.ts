@@ -23,17 +23,18 @@ import { followsPurchasePrice, priceAtMargin } from './price-precision'
  */
 
 /** The product fields the forms stage, in the order of their columns. */
-export const GR_PRODUCT_FIELDS = ['type', 'categoryId', 'unit', 'purchasePrice', 'sellingPrice', 'taxRate', 'tariffCode'] as const
+export const GR_PRODUCT_FIELDS = ['type', 'categoryId', 'unit', 'purchasePrice', 'sellingPrice', 'taxRate', 'code', 'tariffCode'] as const
 
 const NUMERIC_FIELDS = new Set<string>(['purchasePrice', 'sellingPrice', 'taxRate'])
 
 /**
- * The text fields a line may also EMPTY (owner, 2026-12-07: the tariff code, which the line grids' Tariff Code column
- * edits while the document updates its products). Kept as typed, trimmed when the payload is built (the server trims it
- * too). Emptied on a seeded line whose article holds one, it clears the article's; on a line with no base there is
- * nothing known to clear, and an empty one changes nothing.
+ * The text fields a line may also EMPTY: the article's two codes, which the line grids' Code and Tariff Code columns
+ * edit while the document updates its products (the tariff code since 2026-12-07 at the owner's word, the code since
+ * 2026-12-08). Kept as typed, trimmed when the payload is built (the server trims them too). Emptied on a seeded line
+ * whose article holds one, it clears the article's; on a line with no base there is nothing known to clear, and an
+ * empty one changes nothing.
  */
-const CLEARABLE_TEXT_FIELDS = new Set<string>(['tariffCode'])
+const CLEARABLE_TEXT_FIELDS = new Set<string>(['code', 'tariffCode'])
 
 export interface GRTier {
   name: string
@@ -115,6 +116,7 @@ export function seedFromProduct(product: any, productId?: string): Required<Pick
     purchasePrice: num(product?.purchasePrice),
     sellingPrice: num(product?.sellingPrice),
     taxRate: num(product?.taxRate),
+    code: typeof product?.code === 'string' ? product.code : '',
     tariffCode: typeof product?.tariffCode === 'string' ? product.tariffCode : '',
   }
   const tiers = (product?.priceTiers || []).map((t: any) => ({
