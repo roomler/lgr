@@ -263,7 +263,7 @@ export async function drained(nodeId: string, moveId: string, report: DrainRepor
     // server's books while it is frozen, so the move back ends at once, its detail and its error naming the action.
     if (report.sales?.ids && named?.over === undefined && named?.count > 0) {
       const waited = await waitOn(m, 'digests', digestDetail(bad, named, KEPT_SALES_WORDS), now)
-      await abortMove(String(m._id), `the mirror cannot catch up (digests: ${digestDetail(bad, named)}); ${KEPT_SALES_WORDS}`).catch(() => {})
+      await abortMove(String(m._id), `the mirror cannot catch up (digests: ${digestDetail(bad, named)}); ${KEPT_SALES_WORDS}`).catch((e: unknown) => logger.warn({ moveId, err: String(e) }, 'Move back: it was over before it could end at once'))
       return { wait: 'digests', mismatch: bad, action: KEPT_SALES_ACTION, ...waited }
     }
     const waited = await waitOn(m, 'digests', digestDetail(bad, named), now)

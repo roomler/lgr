@@ -17,6 +17,7 @@ import { BSON, PAGE_BYTES, buildPage, rejournal } from 'services/biz/replication
 import { applyPage } from 'services/biz/replication/apply'
 import { mirrorIdsFor, mirrorReconcileTick, reconcileReported } from 'services/biz/replication/reconcile'
 import { issuedSale } from 'services/biz/replication/issued-sales'
+import { salesNaming } from 'services/biz/replication/named-by-sales'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, recordOrgState } from 'services/biz/node/node.service'
 import { HOME_LINE_VERSION, canonical, homeDigests, homeLine } from 'services/biz/move/home-digest'
 import { collectionDigests, moveCollections } from 'services/biz/move/move-bundle'
@@ -522,7 +523,7 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
    * home no longer has: the server lost the record of its changes and the sale with it. This database is the server's
    * while that happens, then lgrai.app's, holding the mirror as the reconcile left it. The server's digests are kept.
    */
-  async function keptByReconcile() {
+  async function keptByReconcile(opts: { named?: boolean } = {}) {
     const stub = makeNodeStub()
     const client = mongoose.connection.getClient() as any
     mirror = client.db(`${db().databaseName}-mirror`)
@@ -545,7 +546,15 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     // R10: a sale both still hold, which is not what holds the move back.
     await createTestInvoice(orgId, contact._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00098' } as any)
     const sale = await createTestInvoice(orgId, contact._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00099' } as any)
-    const side = { db: mirror, home: async () => ({ home: stub.nodeId, epoch: 1, state: 'active' as const }) }
+    // B41 (D9): the kept sale goes to a contact, of an article, at a till session, all made in the window the server
+    // loses; and a contact made there that no sale names.
+    const named = opts.named ? { contact: (await createTestContact(orgId, { companyName: 'New client' } as any))._id as any, unnamed: (await createTestContact(orgId, { companyName: 'Nobody' } as any))._id as any, product: new mongoose.Types.ObjectId(), till: new mongoose.Types.ObjectId() } : null
+    if (named) {
+      await db().collection('products').insertOne({ _id: named.product, orgId, name: 'Bolt M8' })
+      await db().collection('possessions').insertOne({ _id: named.till, orgId, status: 'closed' })
+      await db().collection('invoices').updateOne({ _id: sale._id }, { $set: { contactId: named.contact, lines: [{ productId: named.product, quantity: 1 }], register: { sessionId: named.till } } })
+    }
+    const side ={ db: mirror, home: async () => ({ home: stub.nodeId, epoch: 1, state: 'active' as const }) }
     const sync = async () => {
       for (let i = 0; i < 50; i++) {
         const st = await mirror.collection('mirror_state').findOne({ orgId })
@@ -572,6 +581,7 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     await sync()
     // The gap: the sale goes from the server with writes its capture never saw, and then the record of its changes.
     await db().collection('invoices').deleteOne({ _id: sale._id })
+    if (named) for (const [coll, gone] of [['contacts', named.contact], ['contacts', named.unnamed], ['products', named.product], ['possessions', named.till]] as const) await db().collection(coll).deleteOne({ _id: gone })
     await db().collection('repl_engine').updateOne({ _id: ENGINE_ID }, { $set: { holder: 'test' }, $setOnInsert: { journalEpoch: 1 } }, { upsert: true })
     const journalEpoch = await historyLost(db(), 'test', 'the test lost it')
     await seedOrg(db(), orgId, 'upsert')
@@ -595,8 +605,26 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     ;(config.node as any).role = 'global'
     forgetAllHomes()
     const { token } = await connectServer(orgId, admin._id, stub)
-    return { orgId, oid: orgId, admin, nodeId: stub.nodeId, token, sale, server, serverSales, head, journalEpoch }
+    return { orgId, oid: orgId, admin, nodeId: stub.nodeId, token, sale, server, serverSales, head, journalEpoch, named }
   }
+
+  it('B41 (D9): a repair of the copy keeps the contact, the article and the till session a kept sale names, each with an alarm of its own; a contact no sale names is deleted as before', async () => {
+    const k = await keptByReconcile({ named: true })
+    const n = k.named!
+    const has = async (coll: string, id: unknown) => !!(await db().collection(coll).findOne({ _id: id as any }))
+    expect([await has('contacts', n.contact), await has('products', n.product), await has('possessions', n.till), await has('contacts', n.unnamed)]).toEqual([true, true, true, false])
+    const st: any = await db().collection('mirror_state').findOne({ orgId: k.oid })
+    const alarms = st.alarms.filter((a: any) => a.kind === 'named_kept')
+    expect(alarms.map((a: any) => a.detail.split(':')[0]).sort()).toEqual([`contacts ${n.contact}`, `possessions ${n.till}`, `products ${n.product}`].sort())
+    expect(alarms.every((a: any) => a.detail.includes('INV-2026-00099'))).toBe(true)
+    // Each lookup is one that an index of the copy's invoices serves within the org, bounded by the one id. (On three
+    // invoices the planner may take any index that starts with the org; the lookup names none, so a missing index
+    // never stops the apply.)
+    for (const [coll, id, key] of [['contacts', n.contact, { orgId: 1, contactId: 1 }], ['products', n.product, { orgId: 1, direction: 1, 'lines.productId': 1 }], ['possessions', n.till, { orgId: 1, 'register.sessionId': 1 }]] as const) {
+      const plan = JSON.stringify(((await mirror.collection('invoices').find(salesNaming(k.oid, coll, id)).hint(key).explain()) as any).queryPlanner.winningPlan)
+      expect([coll, plan.includes('IXSCAN'), plan.includes(String(id))]).toEqual([coll, true, true])
+    }
+  }, 120_000)
 
   const ASK_AGAIN_MS = 10 * 60_000
   const waitingOf = async (id: unknown) => ((await OrgMove.findById(id).lean()) as any)?.waiting

@@ -46,6 +46,7 @@ import { logger } from '../../logger/logger.js'
 import { validateStored } from '../files/stored-path.js'
 import { DEAD_MAX, dueForResend, recordSetAside, resolveWritten, type SetAside } from './dead-letters.js'
 import { ISSUED_SALE_FIELDS, issuedSale } from './issued-sales.js'
+import { namedBySale } from './named-by-sales.js'
 import { mirrorPipeline } from './project.js'
 import { PAGE_DOCS, chainHash, decodeDoc, decodePage, idKey, metaOf, type Page, type PageRow } from './pages.js'
 
@@ -426,6 +427,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       let deleted = 0
       let alarms: string[] = []
       let kept: Array<{ coll: string; id: string; number: string }> = []
+      let keptNamed: Array<{ coll: string; id: string; number: string }> = []
       let freshAside: SetAside[] = []
       // Set inside the transaction's callback: the assertion keeps the compiler from narrowing it to null.
       let reconciling = null as 'started' | 'done' | null
@@ -438,6 +440,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
             deleted = 0
             alarms = []
             kept = []
+            keptNamed = []
             freshAside = []
             reconciling = null
             const mirror = db.collection<any>(MIRROR)
@@ -469,6 +472,14 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
                       keptKeys.add(rowKey(p))
                       continue
                     }
+                  }
+                  // B41: and a contact, an article or a till session an issued sale here names, so that the home's
+                  // import of lgrai.app's kept sales can book that sale.
+                  const by = await namedBySale(db, session, page.orgId, p.row.coll, p.row.id)
+                  if (by !== null) {
+                    keptNamed.push({ coll: p.row.coll, id: String(p.row.id), number: by })
+                    keptKeys.add(rowKey(p))
+                    continue
                   }
                   deleted += (await coll.deleteOne({ _id: p.row.id, orgId: page.orgId }, { session })).deletedCount
                 } else if (p.entry.class === 'R') {
@@ -515,6 +526,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
             const raised = [
               ...alarms.map(detail => ({ kind: 'membership_unsanctioned', at: now, detail: detail.slice(0, 500) })),
               ...kept.map(k => ({ kind: 'sale_kept', at: now, detail: `${k.coll} ${k.id} (${k.number}): the home no longer has this issued sale, and lgrai.app keeps it`.slice(0, 500) })),
+              ...keptNamed.map(k => ({ kind: 'named_kept', at: now, detail: `${k.coll} ${k.id}: the home no longer has it, and lgrai.app keeps it, named by the issued sale ${k.number}`.slice(0, 500) })),
               ...freshAside.map(a => ({ kind: 'dead_letter', at: now, detail: `${a.coll} ${String(a.id)} (${a.reason}): ${a.detail}`.slice(0, 500) })),
             ]
             if (raised.length) update.$push = { alarms: { $each: raised, $slice: -ALARMS_KEPT } }
@@ -589,6 +601,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       if (duplicate) return { ok: true, duplicate: true, ...(await where(db, page.orgId)), applied: 0, deleted: 0, setAside: 0, resend: [], alarms: [] }
       for (const a of alarms) logger.warn({ orgId: String(page.orgId), nodeId: page.nodeId }, `Mirror: ${a}`)
       for (const k of kept) logger.warn({ orgId: String(page.orgId), nodeId: page.nodeId, ...k }, 'Mirror: the home no longer has an issued sale; lgrai.app keeps it (FR-20.51)')
+      for (const k of keptNamed) logger.warn({ orgId: String(page.orgId), nodeId: page.nodeId, ...k }, 'Mirror: the home no longer has a document an issued sale here names; lgrai.app keeps it')
       for (const a of setAside.values()) logger.warn({ orgId: String(page.orgId), nodeId: page.nodeId, coll: a.coll, id: String(a.id), reason: a.reason, detail: a.detail }, 'Mirror: a document is set aside; the rest of the page applied')
       // The org's set-aside documents whose time has come: the master journals them again.
       for (const d of await dueForResend(db, page.orgId, now, new Set([...inPage, ...setAside.keys()]))) {
