@@ -258,10 +258,12 @@ async function postRefresh(bearer: string): Promise<{ status: number; token?: st
 }
 
 /** One refresh at a time across the browser's tabs, where the browser has Web Locks (a secure context does). */
-function browserLock<T>(fn: () => Promise<T>): Promise<T> {
+async function browserLock<T>(fn: () => Promise<T>): Promise<T> {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
   if (!locks || typeof locks.request !== 'function') return fn()
-  return locks.request(LOCK_NAME, () => fn())
+  // The lock is held until the callback's promise settles, and `request` resolves with that promise's value. The DOM
+  // typing says Promise<Promise<T>>; `await` unwraps it to what it is.
+  return await locks.request(LOCK_NAME, () => fn())
 }
 
 let browser: ReturnType<typeof createRefresher> | null = null
