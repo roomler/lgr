@@ -1938,6 +1938,8 @@
     "inviteInstead": "Stattdessen einladen",
     "inviteSent": "Einladung gesendet.",
     "inviteResult": {
+      "expiresIn": "Läuft ab in (Stunden, 1 bis 720; leer = 168)",
+      "refused": "Die Einladung wurde abgelehnt, und es wurde nichts gesendet.",
       "viaCloud": "Personen treten dieser Organisation per Einladung bei und nehmen sie auf lgrai.app an.",
       "waitReasons": {
         "cloud_unreachable": "Dieser Server erreicht lgrai.app gerade nicht.",

@@ -105,3 +105,61 @@ describe('the Users page (property 3)', () => {
     expect(missingTexts(['settings.inviteResult.viaCloud', 'settings.inviteErrors.invite_only'])).toEqual([])
   })
 })
+
+describe('inviting on a linked server (property 4)', () => {
+  it('opens the linked dialog on the Invitations page too, and the page\'s own dialog elsewhere', () => {
+    expect(view.inviteDialogOf(true)).toBe('linkedInvite')
+    expect(view.inviteDialogOf(false)).toBe('inviteDialog')
+  })
+
+  it('sends one address, the role and, when given, whole hours from 1 to 720; never an open link or a number of uses', () => {
+    expect(view.linkedInviteBody({ targetEmail: '  new@shop.test ', assignRoleId: 'r1', expiresInHours: '' })).toEqual({ targetEmail: 'new@shop.test', assignRoleId: 'r1' })
+    expect(view.linkedInviteBody({ targetEmail: 'new@shop.test', assignRoleId: '', expiresInHours: 48 })).toEqual({ targetEmail: 'new@shop.test', expiresInHours: 48 })
+    expect(view.linkedInviteBody({ targetEmail: 'new@shop.test', assignRoleId: 'r1', expiresInHours: '720' })).toEqual({ targetEmail: 'new@shop.test', assignRoleId: 'r1', expiresInHours: 720 })
+    for (const targetEmail of ['', '   ']) expect(view.linkedInviteBody({ targetEmail, assignRoleId: 'r1', expiresInHours: null })).toBeNull()
+    for (const hours of [0, 721, 1.5, -1, 'x', '12h']) {
+      expect({ hours, body: view.linkedInviteBody({ targetEmail: 'a@b.test', assignRoleId: '', expiresInHours: hours }) }).toEqual({ hours, body: null })
+      expect({ hours, ok: view.hoursAllowed(hours) }).toEqual({ hours, ok: false })
+    }
+    for (const hours of [null, undefined, '', 1, 720, '24']) expect({ hours, ok: view.hoursAllowed(hours) }).toEqual({ hours, ok: true })
+    expect(view.EXPIRY_HOURS).toEqual({ min: 1, max: 720 })
+  })
+
+  it('tells the three outcomes apart: recorded (whether the mail went, else the link), waiting (and why), refused', () => {
+    const link = 'https://lgrai.test/invite/c1'
+    expect(view.resultView(view.outcomeOfAnswer({ state: 'recorded', id: 'p1', targetEmail: 'a@b.test', inviteId: 'i1', expiresAt: '2026-12-15T00:00:00.000Z', mail: 'sent', link })))
+      .toEqual({ alert: 'success', textKey: 'settings.inviteResult.emailSent', email: 'a@b.test', reasonKey: null, link: null })
+    expect(view.resultView(view.outcomeOfAnswer({ state: 'recorded', id: 'p1', targetEmail: 'a@b.test', mail: 'not_sent', link })))
+      .toEqual({ alert: 'warning', textKey: 'settings.inviteResult.emailFailed', email: 'a@b.test', reasonKey: null, link })
+    expect(view.resultView(view.outcomeOfAnswer({ state: 'waiting', code: 'waiting', message: 'raw', id: 'p1', targetEmail: 'a@b.test', reason: 'cloud_unreachable' })))
+      .toEqual({ alert: 'info', textKey: 'settings.inviteResult.waiting', email: 'a@b.test', reasonKey: 'settings.inviteResult.waitReasons.cloud_unreachable', link: null })
+    for (const reason of view.WAIT_REASONS) expect(view.waitReasonKey(reason)).toBe(`settings.inviteResult.waitReasons.${reason}`)
+    for (const data of [{ state: 'waiting', targetEmail: 'a@b.test' }, { state: 'waiting', targetEmail: 'a@b.test', reason: 'a_new_reason' }, { targetEmail: 'a@b.test' }]) {
+      expect(view.resultView(view.outcomeOfAnswer(data))).toEqual({ alert: 'info', textKey: 'settings.inviteResult.waiting', email: 'a@b.test', reasonKey: null, link: null })
+    }
+    expect(view.resultView(view.outcomeOfRefusal(err({ code: 'already_invited', message: 'raw', id: 'p1', targetEmail: 'a@b.test' }))))
+      .toEqual({ alert: 'error', textKey: 'settings.inviteErrors.already_invited', email: '', reasonKey: null, link: null })
+    for (const e of [err({ code: 'http_500', message: 'raw' }), err({ message: 'raw' }), err(undefined), new Error('network')]) {
+      expect(view.resultView(view.outcomeOfRefusal(e)).textKey).toBe('settings.inviteResult.refused')
+    }
+  })
+
+  it('the dialog asks for what the module sends, and both pages show its result', () => {
+    const dialog = source('LinkedInviteDialog.vue')
+    expect(dialog).toContain('linkedInviteBody(form)')
+    expect(dialog).toContain("$t('settings.inviteResult.expiresIn')")
+    for (const gone of ['maxUses', 'createMode', 'Shareable']) expect({ gone, found: dialog.includes(gone) }).toEqual({ gone, found: false })
+    expect(source('InviteResultDialog.vue')).toContain('resultView(props.outcome)')
+    const invites = source('InvitesView.vue')
+    expect(invites).toContain('onAnswer: data => { viaCloud.value = viaCloudOf(data) }')
+    expect(invites).toContain('inviteDialogOf(viaCloud.value)')
+    for (const page of ['UsersView.vue', 'InvitesView.vue']) {
+      expect({ page, dialog: source(page).includes('<LinkedInviteDialog'), outcome: source(page).includes(':outcome="inviteOutcome"') }).toEqual({ page, dialog: true, outcome: true })
+    }
+  })
+
+  it('has the words of every result in the four languages', () => {
+    const keys = ['settings.inviteResult.expiresIn', 'settings.inviteResult.refused', 'settings.inviteResult.emailSent', 'settings.inviteResult.emailFailed', 'settings.inviteResult.waiting']
+    expect(missingTexts([...keys, ...view.WAIT_REASONS.map(r => `settings.inviteResult.waitReasons.${r}`)])).toEqual([])
+  })
+})

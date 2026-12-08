@@ -28,14 +28,25 @@
           item-value="value"
           variant="outlined"
           density="compact"
+          class="mb-2"
           data-testid="invite-role-select"
+        />
+        <v-text-field
+          v-model.number="form.expiresInHours"
+          :label="$t('settings.inviteResult.expiresIn')"
+          :rules="[v => hoursAllowed(v) || $t('settings.inviteErrors.invalid_expiry')]"
+          type="number"
+          variant="outlined"
+          density="compact"
+          class="mb-2"
+          data-testid="invite-hours"
         />
         <v-alert v-if="refusal" type="error" variant="tonal" density="compact" data-testid="invite-refused">{{ refusal }}</v-alert>
       </v-card-text>
       <v-card-actions>
         <v-spacer />
         <v-btn @click="close">{{ $t('common.cancel') }}</v-btn>
-        <v-btn color="primary" :loading="sending" :disabled="!form.targetEmail.trim()" data-testid="invite-send" @click="send">
+        <v-btn color="primary" :loading="sending" :disabled="!body" data-testid="invite-send" @click="send">
           {{ $t('settings.sendInvite') }}
         </v-btn>
       </v-card-actions>
@@ -44,23 +55,25 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useInviteStore } from '../../store/invite.store'
-import { inviteErrorText } from './invite-errors'
+import { hoursAllowed, linkedInviteBody, outcomeOfAnswer, outcomeOfRefusal, type InviteOutcome } from './invite-admin-view'
 
 const props = defineProps<{ modelValue: boolean; roles: Array<{ id: string; name: string }>; defaultRoleId: string }>()
-const emit = defineEmits<{ 'update:modelValue': [open: boolean]; done: [answer: unknown] }>()
+const emit = defineEmits<{ 'update:modelValue': [open: boolean]; done: [outcome: InviteOutcome] }>()
 const { t } = useI18n()
 const inviteStore = useInviteStore()
 const sending = ref(false)
 const refusal = ref('')
-const form = reactive({ targetEmail: '', assignRoleId: '' })
+/** The hours as the number field gives them: a number, or `''` once emptied (lgrai.app's default). */
+const form = reactive<{ targetEmail: string; assignRoleId: string; expiresInHours: number | string | null }>({ targetEmail: '', assignRoleId: '', expiresInHours: null })
+const body = computed(() => linkedInviteBody(form))
 
 // A fresh form each time it opens, on the organisation's default role.
 watch(() => props.modelValue, open => {
   if (!open) return
-  Object.assign(form, { targetEmail: '', assignRoleId: props.defaultRoleId })
+  Object.assign(form, { targetEmail: '', assignRoleId: props.defaultRoleId, expiresInHours: null })
   refusal.value = ''
 })
 
@@ -68,16 +81,18 @@ function close() {
   emit('update:modelValue', false)
 }
 
+/** Recorded or waiting: closed, and the page shows the result. Refused: open, with its words, to change and send again. */
 async function send() {
+  const request = body.value
+  if (!request) return
   sending.value = true
   refusal.value = ''
   try {
-    const answer = await inviteStore.createInvite({ targetEmail: form.targetEmail.trim(), ...(form.assignRoleId ? { assignRoleId: form.assignRoleId } : {}) })
+    const answer = await inviteStore.createInvite(request)
     close()
-    emit('done', answer)
+    emit('done', outcomeOfAnswer(answer))
   } catch (e) {
-    // The dialog stays open with the refusal's words: the address or the role can be changed and sent again.
-    refusal.value = inviteErrorText(e, t)
+    refusal.value = t(outcomeOfRefusal(e).textKey)
   } finally {
     sending.value = false
   }

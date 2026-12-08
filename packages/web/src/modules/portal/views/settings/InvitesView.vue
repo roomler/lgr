@@ -5,7 +5,7 @@
         <div class="d-flex align-center mb-4">
           <h1 class="text-h5">Invites</h1>
           <v-spacer />
-          <v-btn color="primary" @click="showCreateDialog = true">
+          <v-btn color="primary" @click="openCreate">
             <v-icon start>mdi-plus</v-icon>
             Create Invite
           </v-btn>
@@ -123,7 +123,10 @@
       </v-card>
     </v-dialog>
 
-    <InviteResultDialog :result="inviteResult" @close="inviteResult = null" />
+    <!-- FR-20 B29: a linked server's invitation names one address, is used once and is accepted on lgrai.app. -->
+    <LinkedInviteDialog v-model="linkedInvite" :roles="orgRoles" :default-role-id="defaultRoleId" @done="onLinkedInvite" />
+
+    <InviteResultDialog :result="inviteResult" :outcome="inviteOutcome" @close="inviteResult = null; inviteOutcome = null" />
 
     <v-snackbar v-model="copySnackbar" :timeout="2000" color="success">
       Invite link copied to clipboard!
@@ -141,7 +144,9 @@ import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import InviteResultDialog, { type InviteResult } from './InviteResultDialog.vue'
+import LinkedInviteDialog from './LinkedInviteDialog.vue'
 import { inviteErrorText } from './invite-errors'
+import { inviteDialogOf, viaCloudOf, type InviteOutcome } from './invite-admin-view'
 
 const inviteStore = useInviteStore()
 const appStore = useAppStore()
@@ -150,14 +155,28 @@ const { showError } = useSnackbar()
 const creating = ref(false)
 /** #510: what became of the invitation just made: its link, and whether the email went out. */
 const inviteResult = ref<InviteResult | null>(null)
+/** FR-20 B29: what became of one a linked server sent: recorded, or waiting on this server. */
+const inviteOutcome = ref<InviteOutcome | null>(null)
 
+/** FR-20 B29: the list says that people of this organisation come through lgrai.app (a linked server). */
+const viaCloud = ref(false)
 const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginatedTable({
   url: computed(() => `${appStore.orgUrl()}/invite`),
   entityKey: 'invites',
   // FR-31.18: the page, its size and the sort in the address.
   urlSync: true,
+  onAnswer: data => { viaCloud.value = viaCloudOf(data) },
 })
 const showCreateDialog = ref(false)
+const linkedInvite = ref(false)
+function openCreate() {
+  if (inviteDialogOf(viaCloud.value) === 'linkedInvite') linkedInvite.value = true
+  else showCreateDialog.value = true
+}
+async function onLinkedInvite(outcome: InviteOutcome) {
+  inviteOutcome.value = outcome
+  await fetchItems()
+}
 const copySnackbar = ref(false)
 const createMode = ref('link')
 
@@ -170,13 +189,13 @@ const createForm = reactive({
 
 /** FR-27.4: the org's roles. None (no right to read them): the invite takes the org's default role. */
 const orgRoles = ref<any[]>([])
-let defaultRoleId = ''
+const defaultRoleId = ref('')
 async function fetchRoles() {
   try {
     const { data } = await httpClient.get(`${appStore.orgUrl()}/roles`)
     orgRoles.value = data.roles || []
-    defaultRoleId = data.defaultRoleId || orgRoles.value.find(r => r.templateKey === 'member')?.id || ''
-    createForm.assignRoleId = defaultRoleId
+    defaultRoleId.value = data.defaultRoleId || orgRoles.value.find(r => r.templateKey === 'member')?.id || ''
+    createForm.assignRoleId = defaultRoleId.value
   } catch {
     orgRoles.value = []
   }
@@ -221,7 +240,7 @@ async function handleCreate() {
     createForm.targetEmail = ''
     createForm.maxUses = null
     createForm.expiresInHours = null
-    createForm.assignRoleId = defaultRoleId
+    createForm.assignRoleId = defaultRoleId.value
     inviteResult.value = { link: data.link, targetEmail: data.invite?.targetEmail, email: data.email }
     await fetchItems()
   } catch (e: any) {

@@ -138,9 +138,9 @@
     </v-dialog>
 
     <!-- FR-20 B29: on a linked server both buttons open the invitation dialog (`usersPageButtons`). -->
-    <LinkedInviteDialog v-model="linkedInvite" :roles="orgRoles" :default-role-id="defaultRoleId" />
+    <LinkedInviteDialog v-model="linkedInvite" :roles="orgRoles" :default-role-id="defaultRoleId" @done="inviteOutcome = $event" />
 
-    <InviteResultDialog :result="inviteResult" @close="inviteResult = null" />
+    <InviteResultDialog :result="inviteResult" :outcome="inviteOutcome" @close="inviteResult = null; inviteOutcome = null" />
   </v-container>
 </template>
 
@@ -159,7 +159,7 @@ import { can, grantOfRole, summarize } from 'config/access'
 import InviteResultDialog, { type InviteResult } from './InviteResultDialog.vue'
 import LinkedInviteDialog from './LinkedInviteDialog.vue'
 import { inviteErrorText } from './invite-errors'
-import { userFormRefusalKey, usersPageButtons, viaCloudOf } from './invite-admin-view'
+import { userFormRefusalKey, usersPageButtons, viaCloudOf, type InviteOutcome } from './invite-admin-view'
 
 const { t, te } = useI18n()
 const store = useSettingsStore()
@@ -177,6 +177,8 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
 })
 const buttons = computed(() => usersPageButtons(viaCloud.value))
 const linkedInvite = ref(false)
+/** What became of the invitation the linked dialog sent: recorded or waiting. */
+const inviteOutcome = ref<InviteOutcome | null>(null)
 function openInvite() {
   if (buttons.value.invite === 'linkedInvite') linkedInvite.value = true
   else inviteDialog.value = true
