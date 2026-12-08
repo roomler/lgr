@@ -401,6 +401,32 @@ describe("the server's side (FR-20.71)", () => {
     expect(await m.tick()).toBe(0)
   }, 60_000)
 
+  // K9b: both ids name the re-seed's downloads here and its address on lgrai.app: their shape first, before the freeze.
+  it('a re-seed whose id carries a path separator is refused before anything: nothing asked, written or removed', async () => {
+    const m = await onTheServer()
+    const good = { id: m.lgrai.moves[0].id, orgId: m.lgrai.moves[0].orgId }
+    const bad: Array<[string, string]> = [['id', `${'a'.repeat(12)}/../../../${'b'.repeat(6)}`], ['orgId', `..\\${'c'.repeat(22)}`]]
+    const contacts = async () => db().collection('contacts').find({ orgId: m.orgId }).sort({ _id: 1 }).toArray()
+    const before = await contacts()
+    for (const [field, value] of bad) {
+      Object.assign(m.lgrai.moves[0], good, { [field]: value })
+      m.lgrai.calls.length = 0
+      const acted = await m.tick()
+      forgetAllHomes()
+      expect({ field, home: await OrgHome.findOne({ orgId: m.orgId }).lean() }).toMatchObject({ field, home: { home: m.nodeId, epoch: 1, state: 'active', seriesFrozen: { reason: 'went_back' } } })
+      expect(await NodeState.findById(`move:${m.lgrai.moves[0].id}`).lean()).toBeNull()
+      expect({ field, calls: m.lgrai.calls.map(c => c.path), acted }).toEqual({ field, calls: ['/api/node/v1/moves'], acted: 0 })
+      expect(((await ReplOrg.findOne({ orgId: m.orgId }).lean()) as any).pages).toHaveLength(1)
+      expect(await contacts()).toEqual(before)
+      expect(existsSync(join(orgDir(m.orgId), 'backups'))).toBe(false)
+    }
+    // The same re-seed with its ids passes: nothing of the refusal stands in its way.
+    Object.assign(m.lgrai.moves[0], good)
+    expect(await m.tick()).toBe(1)
+    forgetAllHomes()
+    expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 1, state: 'frozen' })
+  }, 60_000)
+
   it('an abort after the copy was taken puts back what the server held, then unfreezes', async () => {
     const m = await onTheServer()
     // lgrai.app finds the server's copy differs, and aborts.

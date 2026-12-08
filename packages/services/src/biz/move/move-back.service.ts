@@ -34,7 +34,9 @@ import { presenceOfNodes } from '../node/node.service.js'
 import { cloudRepointsFor } from '../desktop/repoint.service.js'
 import { mirrorDeadLetterStatus } from '../replication/dead-letters.js'
 import { dropMirrorBlobs, mirrorFilesStatus, placeFilesBack, type MirrorFilesStatus } from '../replication/mirror-blobs.js'
-import { homeDigests } from './home-digest.js'
+import { meetsMinimum } from '../desktop/version.js'
+import { HOME_LINE_VERSION, homeDigests } from './home-digest.js'
+import { TAKE_OVER_MASTER_VERSION, masterVersionOf } from './master-version.js'
 import { digestMismatch, type Digests } from './move-bundle.js'
 import { MoveError, abortMove, type PreflightCheck } from './move.service.js'
 
@@ -163,12 +165,19 @@ export async function drained(nodeId: string, moveId: string, report: DrainRepor
   }
   if (!report.digests) return { need: 'digests' }
   // ⚠ Order-insensitive, over the home's parts: the mirror orders split documents its own way.
-  const bad = digestMismatch(await homeDigests(mongoose.connection.db as any, m.orgId), report.digests)
+  const ours = await homeDigests(mongoose.connection.db!, m.orgId)
+  const bad = digestMismatch(ours, report.digests)
   if (bad.length) {
     await waitOn(m, 'digests', bad.join(', '))
     return { wait: 'digests', mismatch: bad }
   }
-  await OrgMove.updateOne({ _id: m._id, state: 'copying' }, { $set: { state: 'verifying', verifiedAt: new Date() }, $unset: { waiting: '' }, $push: { steps: step('verified', true, `${Object.keys(report.digests).length} collections equal, ${files.held} files`) } })
+  // B31: what was found equal is kept, with its line's version: a later move to this server proves its
+  // old copy against it. Ours, which equal the server's count for count, and carry nothing else it sent.
+  // And the release the server reports as it leaves: one below the take-over's keeps no record of its copy.
+  const at = new Date()
+  const release = masterVersionOf(await ServerNode.findById(nodeId, { health: 1, versions: 1 }).lean())
+  const verified = { digests: ours, at, lineVersion: HOME_LINE_VERSION, ...(release ? { serverReleaseWhenLeft: String(release).slice(0, 40) } : {}) }
+  await OrgMove.updateOne({ _id: m._id, state: 'copying' }, { $set: { state: 'verifying', verifiedAt: at, verified }, $unset: { waiting: '' }, $push: { steps: step('verified', true, `${Object.keys(report.digests).length} collections equal, ${files.held} files`) } })
   logger.info({ orgId: String(m.orgId), moveId, head: report.head }, 'Move back: the mirror holds everything; its files go back in place')
   return { wait: 'placing' }
 }
@@ -258,4 +267,56 @@ async function flipBack(m: any): Promise<boolean> {
   }
   if (flipped) forgetHome(m.orgId)
   return flipped
+}
+
+/** Why a move to a server that held the org before is no take-over (B31). */
+export type TenureEndCode = 'no_record' | 'ended_in_promotion' | 'digests_not_kept' | 'tenure_open'
+
+/** What a confirmed move back verified, as a take-over carries it to the server (B31). */
+export interface VerifiedCopy {
+  digests: Digests
+  at: Date
+  /** `HOME_LINE_VERSION` of the cloud that verified them: a server whose line is another refuses. */
+  lineVersion: number
+}
+
+export type TenureEnd =
+  | { kind: 'plain' }
+  | { kind: 'take_over'; moveBackId: string; epoch: number; verified: VerifiedCopy }
+  | { kind: 'refused'; code: TenureEndCode; reason: string }
+
+/** K4: each refusal of the record is permanent in this release, and its words say so (R16). */
+export const TENURE_REFUSED: Readonly<Record<TenureEndCode, string>> = {
+  no_record: 'this server cannot take the organisation again in this release: lgrai.app moved the organisation to this server and has no record of that time ending',
+  ended_in_promotion: "this server cannot take the organisation again in this release: its time as the organisation's home ended when lgrai.app's copy was promoted, so its copy may hold what lgrai.app never received",
+  digests_not_kept: 'this server cannot take the organisation again in this release: when the organisation moved back from it, lgrai.app, or the release the server ran then, kept no record of what its copy held, so the copy cannot be proven unchanged',
+  tenure_open: 'this server cannot take the organisation again in this release: the organisation moved to this server again after its last move back, and lgrai.app has no record of that time ending',
+}
+
+/**
+ * B31: is a move of the org to `nodeId` a take-over of the read-only copy its last move back left there, a
+ * plain move, or refused? From lgrai.app's record alone (`org_moves`), so it is said before anything freezes.
+ *
+ * A take-over: the latest end of this server's time as the org's home is a move back that reached `done`
+ * (which only equal digests lead to), no move to this server ended after it, and the move back kept what it
+ * verified. Nothing of this server on record is a plain move: what the server holds, its import decides.
+ * Moves to other servers, and moves that were aborted, are not this server's time.
+ *
+ * ⚠ The server's release when it left decides too, by numbers: one below `TAKE_OVER_MASTER_VERSION` kept no
+ * record of its copy, and updating it brings none back. Refused here, the org never freezes for a move whose
+ * server would refuse it after the freeze.
+ */
+export async function tenureEnd(orgId: string, nodeId: string): Promise<TenureEnd> {
+  const org = oid(orgId)
+  const latest = (q: Record<string, unknown>) => OrgMove.findOne({ orgId: org, state: 'done', ...q }).sort({ endedAt: -1, startedAt: -1 }).lean()
+  const end: any = await latest({ from: nodeId, kind: { $in: ['to_global', 'promote'] } })
+  const start: any = await latest({ to: nodeId, kind: 'to_master' })
+  const refused = (code: TenureEndCode): TenureEnd => ({ kind: 'refused', code, reason: TENURE_REFUSED[code] })
+  const endOf = (m: any) => new Date(m.endedAt ?? m.startedAt).getTime()
+  if (!end) return start ? refused('no_record') : { kind: 'plain' }
+  if (start && endOf(start) > endOf(end)) return refused('tenure_open')
+  if (end.kind === 'promote') return refused('ended_in_promotion')
+  const v = end.verified
+  if (!v?.digests || !Number.isSafeInteger(v.lineVersion) || !meetsMinimum(v.serverReleaseWhenLeft, TAKE_OVER_MASTER_VERSION)) return refused('digests_not_kept')
+  return { kind: 'take_over', moveBackId: String(end._id), epoch: end.epochTo, verified: { digests: v.digests, at: v.at, lineVersion: v.lineVersion } }
 }
