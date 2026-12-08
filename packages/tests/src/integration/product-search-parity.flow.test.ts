@@ -99,13 +99,25 @@ describe('product search parity: Inventory = POS = Cash Sales', () => {
     })
   }
 
-  it('the catalog also matches by SKU and category, like Inventory', async () => {
+  it('the catalog also matches by SKU, like Inventory, and neither by the category, which only its filter chooses (owner, 2026-12-08)', async () => {
     const p = await createTestProduct((await getRepos().products.findById(ids.nut) as any).orgId, {
       name: 'Шайба DIN 125 М10', sku: 'ШБ-125-10', category: 'Шайби',
     } as any)
     expect(await catalogSearch('шб-125')).toEqual([String(p._id)])
-    expect(await catalogSearch('шайби')).toEqual([String(p._id)])
     expect(await inventorySearch('шб-125')).toEqual([String(p._id)])
+    // A word of the category's name, typed: nothing, on either page.
+    expect(await catalogSearch('шайби')).toEqual([])
+    expect(await inventorySearch('шайби')).toEqual([])
+    // The category's own filter finds it, alone and beside the text.
+    const filtered = async (path: string, key: 'productId' | 'id', extra = '') => {
+      const { status, json } = await get(`/org/${orgId}/${path}?size=50&category=${encodeURIComponent('Шайби')}${extra}`)
+      expect(status).toBe(200)
+      return json.products.map((x: any) => String(x[key] ?? x._id)).sort()
+    }
+    expect(await filtered('trade/pos/catalog', 'productId')).toEqual([String(p._id)])
+    expect(await filtered('warehouse/product', 'id')).toEqual([String(p._id)])
+    expect(await filtered('warehouse/product', 'id', `&search=${encodeURIComponent('din 125')}`)).toEqual([String(p._id)])
+    expect(await filtered('warehouse/product', 'id', `&search=${encodeURIComponent('болт')}`)).toEqual([])
   })
 })
 

@@ -131,11 +131,20 @@ Summary: All 6 UIs build green. Phases shipped 2026-04-29: single-line `StatusMu
 
 ## Cyrillic-Safe Search (2026-04-28)
 
-⚠ **The product search reads one field, `Product.searchLower`** (FR-30.11): the five mirrors joined by U+001F, kept by
-the plugin's `joined` option (`db/plugins/search-field.ts`) on save, `insertMany`, the update queries and `bulkWrite`,
-with an index `{ orgId, searchLower, isActive, _id }` (`findAll`'s `hint`). A raw driver write leaves it unset: the
-search still reads such an article by its mirrors, slower, until migration 0018 or
-`scripts/backfill-product-search-field.ts` fills it. `PRODUCT_SEARCH_FIELD=off` is the switch back to the five fields.
+⚠ **The product search reads one field, `Product.searchLower`** (FR-30.11): the name, SKU, barcode and description
+mirrors joined by U+001F, kept by the plugin's `joined` option (`db/plugins/search-field.ts`) on save, `insertMany`, the
+update queries and `bulkWrite`, with an index `{ orgId, searchLower, isActive, _id }` (`findAll`'s `hint`). A raw driver
+write leaves it unset: the search still reads such an article by its mirrors, slower, until migration 0018 (0028 since
+the category left) or `scripts/backfill-product-search-field.ts` fills it. `PRODUCT_SEARCH_FIELD=off` is the switch back
+to the per-field search.
+
+⚠ **Typed text never matches the CATEGORY** (owner, 2026-12-08). The category is chosen in the screen's category
+filter (`category` on the product lists, the pickers and the terminals' grid; `productCategory` on the movements list)
+and never by a word of the search box: „болт" used to bring every article of a category „Болтове" whatever its name.
+`categoryLower` is out of `searchLower`'s parts and of `PRODUCT_SEARCH_FIELDS`; the mirror itself stays (the plugin
+still writes it). Migration 0028 rebuilt the field without it. ⚠ Migration 0018's frozen config still names it: run
+again, it puts the category back on every article (and cuts the code and tariff code off) until 0028, the backfill or
+the article's next write.
 
 `packages/db/src/plugins/lowered-fields.plugin.ts` maintains `*Lower` mirror fields via Mongoose pre-save / pre-insertMany / pre-(findOneAndUpdate|updateOne|updateMany) hooks (locale='bg'). `buildSearchFilter(search, fields, { lowered: { name: 'nameLower', ... } })` lowercases the keyword and queries the mirrors without `$options:'i'`. Backfill: `bun run scripts/backfill-search-lowercase.ts --execute`. Models with mirrors: Product (name/sku/barcode/description/category), Contact (companyName/firstName/lastName/email/taxId/vatNumber), Warehouse (name/code), ProductCategory (name/description).
 

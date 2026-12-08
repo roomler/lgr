@@ -28,6 +28,7 @@ import { invoiceNumberParts } from './migrations/0024-invoice-number-parts.js'
 import { leaveBalanceYearKey } from './migrations/0025-leave-balance-year-key.js'
 import { movementPartyFollowsDocument } from './migrations/0026-movement-party-follows-document.js'
 import { receiptPartyFollowsDocument } from './migrations/0027-receipt-party-follows-document.js'
+import { productSearchWithoutCategory } from './migrations/0028-product-search-without-category.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -74,6 +75,7 @@ export const RELEASED: Migration[] = [
   leaveBalanceYearKey,
   movementPartyFollowsDocument,
   receiptPartyFollowsDocument,
+  productSearchWithoutCategory,
 ]
 
 /**
