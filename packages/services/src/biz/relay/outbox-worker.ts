@@ -3,6 +3,7 @@ import { config, nodeRole } from 'config'
 import { EmailLog, Invoice, Outbox } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
+import { CLOUD_UNREACHABLE, INVITE_ROUTE, inviteVerdict } from './outbox-invite.js'
 
 /**
  * FR-20.86 (plan step P2-6) — a master's outbox, drained through global's relay (FR-20.59).
@@ -22,6 +23,8 @@ import { fetchWithTimeout } from '../outbound-fetch.js'
  *   here (`relay-receipt.model.ts`), so the retry of an item whose answer was lost sends nothing.
  * - **A clock that went back strands nothing** (AC 27): an item last written after now was written by
  *   a clock that has since been corrected, its retry time and its lease with it, and is taken now.
+ * - **An `invite` item** (B29) goes to `relay/invites` instead, as message 1 of the invitation relay; what
+ *   its answer does to it is `outbox-invite.ts`'s. It keeps its payload and gets no EmailLog row.
  */
 
 const LEASE_MS = 2 * 60_000
@@ -59,7 +62,15 @@ function backoff(attempts: number): number {
   return Math.min(MAX_BACKOFF_MS, 60_000 * 2 ** Math.max(0, attempts - 1))
 }
 
-async function settle(item: any, state: 'sent' | 'failed', now: Date, error?: string, from: 'sending' | 'queued' = 'sending'): Promise<void> {
+async function settle(item: any, state: 'sent' | 'failed', now: Date, error?: string, from: 'sending' | 'queued' = 'sending', answer?: Record<string, unknown>): Promise<void> {
+  // B29: an invitation keeps its payload (its address and id) and the cloud's answer, and the cloud mails it: no EmailLog here.
+  if (item.kind === 'invite') {
+    await Outbox.updateOne(
+      { _id: item._id, state: from },
+      { $set: { state, doneAt: now, ...(answer ? { answer } : {}), ...(error ? { lastError: error.slice(0, 1000) } : {}) }, $unset: { leaseUntil: 1 } },
+    )
+    return
+  }
   const p = item.payload ?? {}
   // A mail of several documents names each (`sendEmail`'s `entities`); one of a single document names it flat.
   const entities: Array<{ entityType?: string; entityId?: string }> = Array.isArray(p.entities) && p.entities.length ? p.entities : []
@@ -102,24 +113,30 @@ async function retryLater(item: any, now: Date, delayMs: number, error: string):
 
 export type DrainOutcome = 'sent' | 'failed' | 'retry' | 'idle' | 'no_token'
 
+/** Take an item to send: `sending` under a lease, one attempt more. */
+function claim(filter: Record<string, unknown>, now: Date): Promise<any> {
+  return Outbox.findOneAndUpdate(
+    filter,
+    { $set: { state: 'sending', leaseUntil: new Date(now.getTime() + LEASE_MS) }, $inc: { attempts: 1 } },
+    { sort: { nextAt: 1 }, new: true },
+  ).lean().exec()
+}
+
 /** Send the next due item, if there is one and a token to send it with. */
 export async function drainOne(now = new Date(), fetchImpl: typeof fetch = fetch): Promise<DrainOutcome> {
   const token = readNodeToken(config.outbox.tokenFile, now.getTime())
   if (!token) return 'no_token'
-  const item: any = await Outbox.findOneAndUpdate(
-    {
-      $or: [
-        { state: 'queued', nextAt: { $lte: now } },
-        { state: 'sending', leaseUntil: { $lt: now } },
-        // Last written by a clock that has gone back since (AC 27): its retry time or its lease was dated by that clock.
-        // Never "further ahead than a backoff": a rate-limited item waits the hours global asked for.
-        { state: { $in: ['queued', 'sending'] }, updatedAt: { $gt: now } },
-      ],
-    },
-    { $set: { state: 'sending', leaseUntil: new Date(now.getTime() + LEASE_MS) }, $inc: { attempts: 1 } },
-    { sort: { nextAt: 1 }, new: true },
-  ).lean()
+  const item: any = await claim({
+    $or: [
+      { state: 'queued', nextAt: { $lte: now } },
+      { state: 'sending', leaseUntil: { $lt: now } },
+      // Last written by a clock that has gone back since (AC 27): its retry time or its lease was dated by that clock.
+      // Never "further ahead than a backoff": a rate-limited item waits the hours global asked for.
+      { state: { $in: ['queued', 'sending'] }, updatedAt: { $gt: now } },
+    ],
+  }, now)
   if (!item) return 'idle'
+  if (item.kind === 'invite') return deliverInvite(item, token, now, fetchImpl, 90_000)
   const p = item.payload ?? {}
   let res: Response
   try {
@@ -156,6 +173,33 @@ export async function drainOne(now = new Date(), fetchImpl: typeof fetch = fetch
   // 401 (a new token is coming), 409 in_progress, 5xx: later.
   await retryLater(item, now, res.status === 401 || res.status === 409 ? 60_000 : backoff(item.attempts), why)
   return 'retry'
+}
+
+/** B29: an `invite` item is message 1 of the invitation relay; what the answer does to it is `inviteVerdict`'s. */
+async function deliverInvite(item: any, token: NodeToken, now: Date, fetchImpl: typeof fetch, timeoutMs: number): Promise<DrainOutcome> {
+  let res: Response
+  try {
+    res = await fetchWithTimeout(`${token.server}${INVITE_ROUTE}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(item.payload),
+    }, { timeoutMs, fetchImpl })
+  } catch (e: any) {
+    await retryLater(item, now, backoff(item.attempts), `${CLOUD_UNREACHABLE}: lgrai.app could not be reached: ${e?.message ?? e}`)
+    return 'retry'
+  }
+  const v = inviteVerdict(res.status, await res.json().catch(() => null), res.statusText)
+  if (v.verdict === 'sent') {
+    await settle(item, 'sent', now, undefined, 'sending', v.answer)
+    return 'sent'
+  }
+  if (v.verdict === 'wait') {
+    await retryLater(item, now, v.delay === 'minute' ? 60_000 : backoff(item.attempts), v.reason)
+    return 'retry'
+  }
+  await settle(item, 'failed', now, v.reason, 'sending', v.answer)
+  logger.warn({ outboxId: item._id, status: res.status, code: v.answer.code }, 'lgrai.app refused a proposed invitation')
+  return 'failed'
 }
 
 /**

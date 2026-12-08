@@ -32,6 +32,13 @@ export interface IOutbox extends Omit<Document, '_id'> {
   leaseUntil?: Date
   lastError?: string
   doneAt?: Date
+  /**
+   * B29, an `invite` item: the cloud's answer that settled it (`relay/outbox-invite.ts`). Recorded: its
+   * `status` 200, `state: 'recorded'`, the invitation's `inviteId`, its `expiresAt`, whether the `mail`
+   * went and the `link`. Refused: its `status`, `code` and what came with it (`already_invited` names
+   * the other invitation and its expiry). None while it waits, nor when it was given up unanswered.
+   */
+  answer?: Record<string, unknown>
   createdAt: Date
   updatedAt: Date
 }
@@ -48,6 +55,7 @@ const outboxSchema = new Schema<IOutbox>(
     leaseUntil: Date,
     lastError: { type: String, maxlength: 1000 },
     doneAt: Date,
+    answer: Schema.Types.Mixed,
   },
   { timestamps: true, collection: 'outbox', minimize: false },
 )

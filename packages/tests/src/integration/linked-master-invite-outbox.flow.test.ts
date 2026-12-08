@@ -8,11 +8,14 @@ import { config } from 'config'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
-import { Identity, Invite, Outbox, Role, User } from 'db/models'
+import { EmailLog, Identity, Invite, Outbox, Role, ServerNode, User } from 'db/models'
+import { mongoose } from 'db/connection'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
 import { sessionFor } from 'services/biz/auth.service'
-import { ROLE_LABEL } from 'services/biz/relay/invite-relay.service'
+import { ROLE_LABEL, proposeInvite } from 'services/biz/relay/invite-relay.service'
 import { fitRoleLabel } from 'services/biz/relay/invite-proposal.service'
+import { drainOne, giveUp } from 'services/biz/relay/outbox-worker'
+import { aLinkedServer } from './linked-server'
 
 /**
  * FR-20.42 (B29, the server's half): on a LINKED server an invitation is an outbox item of kind
@@ -23,7 +26,7 @@ import { fitRoleLabel } from 'services/biz/relay/invite-proposal.service'
  */
 
 const NODE_ID = 'master-abcdefghijklmnop'
-const saved = { role: config.node.role, id: config.node.id, tokenFile: config.outbox.tokenFile }
+const saved = { role: config.node.role, id: config.node.id, tokenFile: config.outbox.tokenFile, sendgrid: config.email.sendgridApiKey }
 const realFetch = globalThis.fetch
 let tmp = ''
 
@@ -33,6 +36,7 @@ afterEach(async () => {
   globalThis.fetch = realFetch
   Object.assign(config.node, { role: saved.role, id: saved.id })
   Object.assign(config.outbox, { tokenFile: saved.tokenFile })
+  Object.assign(config.email, { sendgridApiKey: saved.sendgrid })
   forgetAllHomes()
   await clearCollections()
   if (tmp) rmSync(tmp, { recursive: true, force: true })
@@ -203,3 +207,204 @@ describe('the words of the route\'s answers', () => {
     }
   })
 })
+
+const MINUTE = 60_000
+const DAY = 86_400_000
+const later = (ms: number) => new Date(Date.now() + ms)
+const itemOf = (id: string) => Outbox.findById(id).lean().exec() as Promise<any>
+
+/** An invite item as the route writes it, due now, on a linked server whose token is current. */
+async function anInviteItem() {
+  const s = await anOrg('linked', true)
+  const id = new mongoose.Types.ObjectId().toHexString()
+  const payload = {
+    proposalId: id, orgId: s.orgId, inviterIid: String(s.person._id), targetEmail: 'nova@shop.test',
+    assignRoleId: await builtinRoleIdOf(s.org._id, 'member'), roleLabel: 'Member',
+  }
+  await Outbox.create({ _id: id, orgId: s.orgId, kind: 'invite', payload, state: 'queued', nextAt: new Date(Date.now() - 1000) })
+  return { ...s, id, payload }
+}
+
+type Answer = { status: number; body: unknown } | 'down'
+/** The cloud, faked: keeps what it was asked and gives the answers in turn, the last one from then on ('down': not reached). */
+function fakeCloud(...answers: Answer[]) {
+  const asked: Array<{ url: string; auth: string; body: any }> = []
+  const impl = (async (url: any, init: any) => {
+    asked.push({ url: String(url), auth: init.headers.authorization, body: JSON.parse(init.body) })
+    const answer = answers[Math.min(asked.length, answers.length) - 1]
+    if (answer === 'down') throw new Error('connect ECONNREFUSED')
+    return typeof answer.body === 'string' ? new Response(answer.body, { status: answer.status }) : Response.json(answer.body, { status: answer.status })
+  }) as any
+  return { asked, impl }
+}
+
+const RECORDED = { state: 'recorded', inviteId: 'a'.repeat(24), expiresAt: '2026-12-15T10:00:00.000Z', mail: 'sent', link: 'https://lgrai.test/invite/abc' }
+const beside = async () => ({ ...(await counts()), items: await Outbox.countDocuments().exec(), mails: await EmailLog.countDocuments().exec() })
+
+/** Rounds of the worker on one item: each answered by the cloud in turn; what each left on the item. */
+async function rounds(id: string, cloud: ReturnType<typeof fakeCloud>, n: number) {
+  const seen: Array<{ outcome: string; state: string; waits: number; reason: string }> = []
+  let now = new Date()
+  for (let i = 0; i < n; i++) {
+    const outcome = await drainOne(now, cloud.impl)
+    const item = await itemOf(id)
+    seen.push({ outcome, state: item.state, waits: item.nextAt.getTime() - now.getTime(), reason: String(item.lastError ?? '').split(':')[0] })
+    now = item.nextAt
+  }
+  return seen
+}
+
+describe('the worker knows the kind of an item', () => {
+  it('an invite item goes to the invitation route with message 1 as its body; a mail item where it goes today', async () => {
+    const s = await anInviteItem()
+    await Outbox.create({ _id: 'mail-1', orgId: s.orgId, kind: 'mail', payload: { to: 'customer@buyer.test', subject: 'Invoice 1', html: '<p>Hi</p>' }, state: 'queued', nextAt: new Date(Date.now() - 5000) })
+    const cloud = fakeCloud({ status: 200, body: { state: 'sent' } }, { status: 200, body: RECORDED })
+    expect([await drainOne(new Date(), cloud.impl), await drainOne(new Date(), cloud.impl)]).toEqual(['sent', 'sent'])
+    expect(cloud.asked.map(a => [a.url, a.auth])).toEqual([
+      ['https://lgrai.test/api/node/v1/relay/mail', 'Bearer node-token'],
+      ['https://lgrai.test/api/node/v1/relay/invites', 'Bearer node-token'],
+    ])
+    expect(cloud.asked[0].body).toMatchObject({ outboxId: 'mail-1', orgId: s.orgId, to: 'customer@buyer.test', subject: 'Invoice 1', html: '<p>Hi</p>' })
+    expect(cloud.asked[1].body).toEqual(s.payload)
+  })
+
+  it('recorded: the item is sent and keeps the cloud\'s answer; no EmailLog row, and it is never sent again', async () => {
+    const s = await anInviteItem()
+    const cloud = fakeCloud({ status: 200, body: RECORDED })
+    expect(await drainOne(new Date(), cloud.impl)).toBe('sent')
+    const item = await itemOf(s.id)
+    expect({ state: item.state, answer: item.answer, payload: item.payload }).toEqual({
+      state: 'sent', payload: s.payload,
+      answer: { status: 200, state: 'recorded', inviteId: RECORDED.inviteId, expiresAt: new Date(RECORDED.expiresAt), mail: 'sent', link: RECORDED.link },
+    })
+    expect(await drainOne(later(DAY), cloud.impl)).toBe('idle')
+    expect([cloud.asked.length, await EmailLog.countDocuments().exec()]).toEqual([1, 0])
+  })
+
+  it('rate_limited, not_home and clone_alarm: it waits with the worker\'s own backoff, its last reason saying which', async () => {
+    const s = await anInviteItem()
+    const cloud = fakeCloud(
+      { status: 429, body: { code: 'rate_limited', message: 'over the limit', retryAfterSecs: 3600 } },
+      { status: 409, body: { code: 'not_home', message: 'moving' } },
+      { status: 409, body: { code: 'clone_alarm', message: 'a twin' } },
+    )
+    expect(await rounds(s.id, cloud, 3)).toEqual([
+      { outcome: 'retry', state: 'queued', waits: MINUTE, reason: 'rate_limited' },
+      { outcome: 'retry', state: 'queued', waits: 2 * MINUTE, reason: 'not_home' },
+      { outcome: 'retry', state: 'queued', waits: 4 * MINUTE, reason: 'clone_alarm' },
+    ])
+    expect((await itemOf(s.id)).answer).toBeUndefined()
+  })
+
+  it('401: it waits a minute, as a mail does', async () => {
+    const s = await anInviteItem()
+    expect(await rounds(s.id, fakeCloud({ status: 401, body: { message: 'Unauthorized' } }), 2)).toEqual([
+      { outcome: 'retry', state: 'queued', waits: MINUTE, reason: 'cloud_unreachable' },
+      { outcome: 'retry', state: 'queued', waits: MINUTE, reason: 'cloud_unreachable' },
+    ])
+  })
+
+  it('404, the cloud does not take invitations yet: it waits with the backoff, says so, and nothing is written beside the item', async () => {
+    const s = await anInviteItem()
+    const before = await beside()
+    expect(await rounds(s.id, fakeCloud({ status: 404, body: 'NOT_FOUND' }), 2)).toEqual([
+      { outcome: 'retry', state: 'queued', waits: MINUTE, reason: 'cloud_too_old' },
+      { outcome: 'retry', state: 'queued', waits: 2 * MINUTE, reason: 'cloud_too_old' },
+    ])
+    expect(await beside()).toEqual(before)
+    expect((await itemOf(s.id)).answer).toBeUndefined()
+  })
+
+  it('not reached, or a 5xx: it waits with the backoff, as a mail does', async () => {
+    const s = await anInviteItem()
+    expect(await rounds(s.id, fakeCloud('down', { status: 503, body: 'Service Unavailable' }), 3)).toEqual([
+      { outcome: 'retry', state: 'queued', waits: MINUTE, reason: 'cloud_unreachable' },
+      { outcome: 'retry', state: 'queued', waits: 2 * MINUTE, reason: 'cloud_unreachable' },
+      { outcome: 'retry', state: 'queued', waits: 4 * MINUTE, reason: 'cloud_unreachable' },
+    ])
+  })
+
+  it('every other refusal: the item fails, keeps the code and what came with it, and is never sent again', async () => {
+    const other = { inviteId: 'b'.repeat(24), proposalId: 'c'.repeat(24), expiresAt: '2026-12-20T00:00:00.000Z' }
+    const refusals: Array<{ status: number; body: Record<string, unknown>; kept: Record<string, unknown> }> = [
+      ...([[403, 'org_not_on_node'], [422, 'invalid_email'], [422, 'invalid_role_label'], [403, 'inviter_unknown'], [409, 'already_member'],
+        [409, 'member_id_taken'], [409, 'proposal_conflict'], [409, 'a_code_of_a_later_cloud']] as const)
+        .map(([status, code]) => ({ status, body: { code, message: `no: ${code}` }, kept: { status, code, message: `no: ${code}` } })),
+      { status: 409, body: { code: 'already_invited', message: 'invited', ...other }, kept: { status: 409, code: 'already_invited', message: 'invited', ...other, expiresAt: new Date(other.expiresAt) } },
+      { status: 400, body: { message: 'no code at all' }, kept: { status: 400, code: 'http_400', message: 'no code at all' } },
+    ]
+    for (const refusal of refusals) {
+      // Each in an org of its own, made as the test's other orgs are: before this process is a server.
+      Object.assign(config.node, { role: saved.role, id: saved.id })
+      forgetAllHomes()
+      const s = await anInviteItem()
+      const cloud = fakeCloud({ status: refusal.status, body: refusal.body })
+      expect(await drainOne(new Date(), cloud.impl)).toBe('failed')
+      const item = await itemOf(s.id)
+      expect({ state: item.state, answer: item.answer, reason: item.lastError.split(':')[0], payload: item.payload })
+        .toEqual({ state: 'failed', answer: refusal.kept, reason: refusal.kept.code as string, payload: s.payload })
+      expect(await drainOne(later(DAY), cloud.impl)).toBe('idle')
+      expect(cloud.asked.length).toBe(1)
+    }
+    expect(await EmailLog.countDocuments().exec()).toBe(0)
+  })
+
+  it('45 days without an answer: it fails with its reason and keeps its address and id; no EmailLog row', async () => {
+    const s = await anInviteItem()
+    expect(await drainOne(new Date(), fakeCloud('down').impl)).toBe('retry')
+    expect(await giveUp(later(46 * DAY))).toBe(1)
+    const item = await itemOf(s.id)
+    expect([item.state, item.lastError.split(':').slice(0, 2).join(':'), item.payload, item.answer]).toEqual(['failed', 'Not sent in 45 days: cloud_unreachable', s.payload, undefined])
+    expect(await EmailLog.countDocuments().exec()).toBe(0)
+  })
+
+  it('the cloud as its route\'s own function: the item ends sent, the cloud holds one invitation with its id, and a second sending makes neither a second invitation nor a second mail', async () => {
+    const s = await aLinkedServer()
+    // This process is also the server the org lives on, linked. Its token has run out: the route only queues.
+    Object.assign(config.node, { role: 'master', id: s.nodeId })
+    Object.assign(config.outbox, { tokenFile: tokenFile(false) })
+    const app = new Elysia().use(createApiApp())
+    const res = await send(app, 'POST', `/api/org/${s.orgId}/invite`, { targetEmail: ' Nova@Shop.test', assignRoleId: await builtinRoleIdOf(s.oid, 'member') }, await bearer(s.anaMember, s.ana))
+    const { id } = (await res.json()) as any
+    expect(res.status).toBe(202)
+
+    Object.assign(config.outbox, { tokenFile: tokenFile(true) })
+    const cloud = theCloudInThisProcess(s.nodeId)
+    expect(await drainOne(later(2 * MINUTE), cloud.impl)).toBe('sent')
+    await Outbox.updateOne({ _id: id }, { $set: { state: 'queued', nextAt: new Date() } }).exec()
+    expect(await drainOne(later(2 * MINUTE), cloud.impl)).toBe('sent')
+
+    const rows: any[] = await Invite.find({ proposalId: id }).lean().exec()
+    const item = await itemOf(id)
+    expect(rows.map(r => [r.targetEmail, r.origin, r.nodeId])).toEqual([['nova@shop.test', 'node', s.nodeId]])
+    expect([item.state, item.answer.inviteId, item.answer.mail]).toEqual(['sent', String(rows[0]._id), 'sent'])
+    expect([cloud.asked.length, cloud.mails.length]).toEqual([2, 1])
+  })
+})
+
+/** The cloud as its own route's function, in this process: route 1 is `proposeInvite`, and its mail goes to a faked SendGrid. */
+function theCloudInThisProcess(nodeId: string) {
+  const asked: any[] = []
+  const mails: any[] = []
+  Object.assign(config.email, { sendgridApiKey: 'SG.test' })
+  const impl = (async (url: any, init: any) => {
+    const target = String(url)
+    if (target.startsWith('https://api.sendgrid.com/')) {
+      mails.push(JSON.parse(init.body))
+      return new Response('', { status: 202 })
+    }
+    if (target !== 'https://lgrai.test/api/node/v1/relay/invites') throw new Error(`not the cloud's route 1: ${target}`)
+    const body = JSON.parse(init.body)
+    asked.push(body)
+    const server = { role: config.node.role, id: config.node.id }
+    Object.assign(config.node, { role: saved.role, id: saved.id })
+    try {
+      const answer = await proposeInvite(await ServerNode.findById(nodeId).lean().exec(), body)
+      return Response.json(answer.body, { status: answer.status })
+    } finally {
+      Object.assign(config.node, server)
+    }
+  }) as any
+  globalThis.fetch = impl
+  return { asked, mails, impl }
+}
