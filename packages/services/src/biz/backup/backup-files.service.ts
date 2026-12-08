@@ -331,8 +331,10 @@ async function flushToDisk(path: string, folder = false): Promise<void> {
 /**
  * K7a: the file at `target` kept at `rel` in `keepRoot` when it holds other bytes than `content`, written once and
  * whole before the target is: copied under `KEEPING_FILE`, flushed, renamed to its kept name, and its folders up to
- * `keepRoot` flushed. A kept file that exists is left as it is: it was made before the first write to its path, so it
- * holds this server's bytes, where the target may hold a write that a stop cut short.
+ * `keepRoot` flushed. A kept file that exists is left as it is, never replaced. When the target held other bytes before
+ * the first write to its path, its kept file was made then and holds this server's bytes, whatever a stop later left in
+ * the target. When it held `content` or nothing, nothing was kept before that write: a stop that cut the write short
+ * leaves a target that differs from `content`, and the next restore keeps that cut target here as one more kept file.
  */
 async function keepIfDiffering(target: string, content: Buffer, keepRoot: string, rel: string): Promise<void> {
   const keepAt = join(keepRoot, rel)
