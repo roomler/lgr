@@ -16,7 +16,8 @@ import { replicate } from '../replication/declare.js'
  */
 export const OUTBOX_KINDS = ['mail', 'invite'] as const
 export type OutboxKind = (typeof OUTBOX_KINDS)[number]
-export const OUTBOX_STATES = ['queued', 'sending', 'sent', 'failed'] as const
+/** `withdrawn` (B29): an `invite` item its administrator withdrew before the cloud answered it. Never sent again. */
+export const OUTBOX_STATES = ['queued', 'sending', 'sent', 'failed', 'withdrawn'] as const
 export type OutboxState = (typeof OUTBOX_STATES)[number]
 
 export interface IOutbox extends Omit<Document, '_id'> {
@@ -39,6 +40,8 @@ export interface IOutbox extends Omit<Document, '_id'> {
    * the other invitation and its expiry). None while it waits, nor when it was given up unanswered.
    */
   answer?: Record<string, unknown>
+  /** B29, a `withdrawn` invite item: when. */
+  withdrawnAt?: Date
   createdAt: Date
   updatedAt: Date
 }
@@ -56,6 +59,7 @@ const outboxSchema = new Schema<IOutbox>(
     lastError: { type: String, maxlength: 1000 },
     doneAt: Date,
     answer: Schema.Types.Mixed,
+    withdrawnAt: Date,
   },
   { timestamps: true, collection: 'outbox', minimize: false },
 )

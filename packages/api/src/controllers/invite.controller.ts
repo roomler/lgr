@@ -16,6 +16,7 @@ import { joinOrgByInvite } from 'services/biz/identity/account.service'
 import { personNameOf, settleJoin } from 'services/biz/identity/member-join.service'
 import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email.service'
 import { proposeInvitation } from 'services/biz/relay/invite-proposal.service'
+import { listInvitations } from 'services/biz/relay/invite-items.service'
 import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg } from '../auth/session-answer.js'
 
 /** The role an invitation gives, for display (`roleDisplay`); empty when it names none (FR-27 P3-9: no legacy key). */
@@ -102,6 +103,8 @@ export const inviteController = new Elysia()
     async ({ params: { orgId }, user, status, query }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'invites.manage')) return status(403, { message: 'Admin only' })
+      // B29: a linked server's invitations are its proposals to the cloud (its `invite` items), never rows.
+      if (isLinkedMaster()) return await listInvitations(orgId, query)
 
       const filter: Record<string, any> = { orgId }
       // FR-27 P3-7: an invite's `legacyArchive` (migration 0017) is never sent. No schema names it since P3-9, and

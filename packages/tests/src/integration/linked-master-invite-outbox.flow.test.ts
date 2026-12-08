@@ -15,6 +15,7 @@ import { sessionFor } from 'services/biz/auth.service'
 import { ROLE_LABEL, proposeInvite } from 'services/biz/relay/invite-relay.service'
 import { fitRoleLabel } from 'services/biz/relay/invite-proposal.service'
 import { drainOne, giveUp } from 'services/biz/relay/outbox-worker'
+import { inviteDao } from 'services/dao/invite.dao'
 import { aLinkedServer } from './linked-server'
 
 /**
@@ -486,4 +487,64 @@ describe('the route sends the item at once and tells the administrator what happ
     expect([res.status, body.reason, Date.now() - started < 9_000]).toEqual([202, 'cloud_unreachable', true])
     expect((await itemOf(body.id)).state).toBe('queued')
   }, 20_000)
+})
+
+describe('the list is the server\'s own (GET /api/org/:orgId/invite)', () => {
+  /** An invite item of `s`'s org, made `age` minutes ago, with `fields` (its state and what comes with it). */
+  async function anItemOf(s: Org, email: string, age: number, fields: Record<string, unknown>) {
+    const id = new mongoose.Types.ObjectId().toHexString()
+    const payload = { proposalId: id, orgId: s.orgId, inviterIid: String(s.person._id), targetEmail: email, assignRoleId: await builtinRoleIdOf(s.org._id, 'member'), roleLabel: 'Member' }
+    const at = new Date(Date.now() - age * MINUTE)
+    await Outbox.collection.insertOne({ _id: id, orgId: s.org._id, kind: 'invite', payload, attempts: 1, nextAt: later(MINUTE), createdAt: at, updatedAt: at, ...fields } as any)
+    return id
+  }
+  const answered = (expiresAt: Date, mail: string) => ({ status: 200, state: 'recorded', inviteId: 'a'.repeat(24), expiresAt, mail, link: 'https://lgrai.test/invite/abc' })
+
+  for (const side of SIDES) {
+    it(`${side}: ${side === 'linked' ? 'the org\'s invite items, newest first, each in a state this server knows; no invitation row' : 'the invitation rows, as today'}`, async () => {
+      const s = await anOrg(side)
+      await inviteDao.createInvite({ orgId: s.orgId, inviterId: String(s.admin._id), targetEmail: 'row@shop.test', maxUses: 1, assignRoleId: await builtinRoleIdOf(s.org._id, 'member') } as any)
+      const ends = later(DAY)
+      const ids = {
+        fresh: await anItemOf(s, 'fresh@shop.test', 8, { state: 'queued', attempts: 0 }),
+        later: await anItemOf(s, 'later@shop.test', 7, { state: 'queued', lastError: 'cloud_too_old: lgrai.app does not take invitations from a server yet (404: Not Found)' }),
+        sending: await anItemOf(s, 'sending@shop.test', 6, { state: 'sending', leaseUntil: later(MINUTE), lastError: 'not_home: moving' }),
+        active: await anItemOf(s, 'active@shop.test', 5, { state: 'sent', doneAt: new Date(), answer: answered(ends, 'sent') }),
+        expired: await anItemOf(s, 'expired@shop.test', 4, { state: 'sent', doneAt: new Date(), answer: answered(new Date(Date.now() - MINUTE), 'not_sent') }),
+        refused: await anItemOf(s, 'refused@shop.test', 3, { state: 'failed', doneAt: new Date(), answer: { status: 409, code: 'already_member', message: 'member' }, lastError: 'already_member: member' }),
+        gaveUp: await anItemOf(s, 'gave-up@shop.test', 2, { state: 'failed', doneAt: new Date(), lastError: 'Not sent in 45 days: cloud_unreachable: lgrai.app could not be reached: connect ECONNREFUSED' }),
+        withdrawn: await anItemOf(s, 'withdrawn@shop.test', 1, { state: 'withdrawn', withdrawnAt: new Date(), attempts: 0 }),
+      }
+      // Neither another org's item nor a mail is an invitation of this org.
+      await Outbox.collection.insertOne({ _id: new mongoose.Types.ObjectId().toHexString(), orgId: new mongoose.Types.ObjectId(), kind: 'invite', payload: { targetEmail: 'elsewhere@shop.test' }, state: 'queued', attempts: 0, nextAt: new Date(), createdAt: new Date(), updatedAt: new Date() } as any)
+      await Outbox.collection.insertOne({ _id: 'mail-of-this-org', orgId: s.org._id, kind: 'mail', payload: { to: 'mail@shop.test' }, state: 'queued', attempts: 0, nextAt: new Date(), createdAt: new Date(), updatedAt: new Date() } as any)
+
+      const res = await send(s.app, 'GET', `/api/org/${s.orgId}/invite`, undefined, s.headers)
+      const body: any = await res.json()
+      expect(res.status).toBe(200)
+      if (side !== 'linked') {
+        expect([body.invites.map((r: any) => r.targetEmail), body.total]).toEqual([['row@shop.test'], 1])
+        return
+      }
+      expect(body.invites.map((r: any) => [r.targetEmail, r.state, r.reason ?? r.code ?? null])).toEqual([
+        ['withdrawn@shop.test', 'withdrawn', null],
+        ['gave-up@shop.test', 'not_sent', 'cloud_unreachable'],
+        ['refused@shop.test', 'refused', 'already_member'],
+        ['expired@shop.test', 'expired', null],
+        ['active@shop.test', 'active', null],
+        ['sending@shop.test', 'waiting', 'not_home'],
+        ['later@shop.test', 'waiting', 'cloud_too_old'],
+        ['fresh@shop.test', 'waiting', null],
+      ])
+      expect(body.total).toBe(8)
+      const byId = (id: string) => body.invites.find((r: any) => r.id === id)
+      expect(byId(ids.active)).toEqual({
+        id: ids.active, targetEmail: 'active@shop.test', assignRoleId: await builtinRoleIdOf(s.org._id, 'member'), roleLabel: 'Member',
+        invitedBy: { iid: String(s.person._id), name: 'Ana Shop' }, createdAt: expect.any(String),
+        state: 'active', expiresAt: ends.toISOString(), mail: 'sent', link: 'https://lgrai.test/invite/abc',
+      })
+      expect([byId(ids.expired).expiresAt, byId(ids.expired).mail, byId(ids.withdrawn).withdrawnAt]).toEqual([expect.any(String), 'not_sent', expect.any(String)])
+      expect(Object.keys(byId(ids.fresh)).sort()).toEqual(['assignRoleId', 'createdAt', 'id', 'invitedBy', 'roleLabel', 'state', 'targetEmail'])
+    })
+  }
 })
