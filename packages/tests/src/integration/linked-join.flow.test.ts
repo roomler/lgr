@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
-import { randomBytes } from 'crypto'
+import { createHash, randomBytes } from 'crypto'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
-import { AuthToken, Identity, Invite, Org, OrgHome, ServerNode, User } from 'db/models'
+import { AuthToken, Identity, Invite, OnpremCredential, Org, OrgHome, ServerNode, User } from 'db/models'
+import { acceptedIdpKeys, verifyAssertion } from 'services/biz/idp/idp-token'
 import { forgetAllHomes, homeOf } from 'db/home/home'
 import { inviteDao } from 'services/dao/invite.dao'
 import { revokeNodeForOrg } from 'services/biz/node/node.service'
@@ -466,14 +467,14 @@ describe('the cloud: a person who signs in with a provider', () => {
   })
 })
 
-describe('the cloud: a sign-in never lands in a membership without a role in an org that lives on a server', () => {
-  const login = (s: LinkedServer, who: any) => call(s, 'POST', '/api/auth/login', undefined, { username: who.email, password: PW })
-  /** The cloud's copy of a membership the org's server made for a person who joined: no role. Stint C1c writes it. */
-  const aCopyOf = (who: any, orgId: unknown) => User.collection.insertOne({
-    orgId, identityId: who._id, email: who.email, username: `copy-${randomBytes(3).toString('hex')}`,
-    firstName: who.firstName, lastName: who.lastName, isActive: true, createdAt: new Date(), updatedAt: new Date(),
-  } as any)
+const login = (s: LinkedServer, who: any) => call(s, 'POST', '/api/auth/login', undefined, { username: who.email, password: PW })
+/** The cloud's copy of a membership the org's server made for a person who joined: no role. Stint C1c writes it. */
+const aCopyOf = (who: any, orgId: unknown) => User.collection.insertOne({
+  orgId, identityId: who._id, email: who.email, username: `copy-${randomBytes(3).toString('hex')}`,
+  firstName: who.firstName, lastName: who.lastName, isActive: true, createdAt: new Date(), updatedAt: new Date(),
+} as any)
 
+describe('the cloud: a sign-in never lands in a membership without a role in an org that lives on a server', () => {
   it('with no other membership the person chooses, the list marks it kept on its server, and a switch into it is refused', async () => {
     const s = await aLinkedServer()
     const joe = await aPerson()
@@ -523,5 +524,50 @@ describe('the cloud: a sign-in never lands in a membership without a role in an 
     const landed = await login(s, cy)
     expect([landed.status, landed.body.needsOrgChoice, landed.body.user?.orgId]).toEqual([200, false, s.orgId])
     expect(landed.body.orgs[0].keptOnServer).toBeUndefined()
+  })
+})
+
+describe('the cloud: a person whose only membership is the copy their server keeps', () => {
+  const LOCAL_PW = 'local-password-4567'
+  const REDIRECT = 'http://127.0.0.1:47123/auth/idp/callback'
+
+  /** Joined, and the copy is all the cloud holds of them: the sign-in is in no org. */
+  async function aJoiner(s: LinkedServer) {
+    const joe = await aPerson()
+    const copy = await aCopyOf(joe, s.oid)
+    const r = await login(s, joe)
+    expect([r.status, r.body.needsOrgChoice]).toEqual([200, true])
+    return { joe, copyId: String(copy.insertedId), token: r.body.token as string }
+  }
+
+  it('sets the local password on the account page, and it is stored for the membership the copy names', async () => {
+    const s = await aLinkedServer()
+    const { joe, token } = await aJoiner(s)
+
+    const set = await call(s, 'PUT', `/api/auth/onprem/${s.orgId}/password`, token, { secret: LOCAL_PW, currentPassword: PW })
+    expect([set.status, set.body?.set]).toEqual([200, true])
+    const stored: any = await OnpremCredential.findOne({ identityId: joe._id, orgId: s.oid, kind: 'password' }).select('+verifier').lean().exec()
+    expect(await Bun.password.verify(LOCAL_PW, stored.verifier)).toBe(true)
+    const listed = await call(s, 'GET', '/api/auth/onprem', token)
+    expect(listed.body.orgs.map((o: any) => [o.orgId, !!o.password?.live])).toEqual([[s.orgId, true]])
+  })
+
+  it('starts "Sign in with LGR", and the code is issued for that membership', async () => {
+    const s = await aLinkedServer()
+    const { joe, copyId, token } = await aJoiner(s)
+
+    const client = await call(s, 'GET', `/api/idp/client?client_id=${s.nodeId}&redirect_uri=${encodeURIComponent(REDIRECT)}`, token)
+    expect([client.status, client.body.orgs?.map((o: any) => o.id)]).toEqual([200, [s.orgId]])
+    const verifier = randomBytes(32).toString('base64url')
+    const challenge = createHash('sha256').update(verifier).digest('base64url')
+    const agreed = await call(s, 'POST', '/api/idp/authorize', token, {
+      clientId: s.nodeId, orgId: s.orgId, redirectUri: REDIRECT, state: 'state-0123456789abcdef', codeChallenge: challenge, codeChallengeMethod: 'S256',
+    })
+    expect(agreed.status).toBe(200)
+    const code = new URL(agreed.body.redirect).searchParams.get('code')
+    const redeemed = await call(s, 'POST', '/api/node/v1/idp/redeem', s.nodeToken, { code, codeVerifier: verifier, redirectUri: REDIRECT })
+    expect(redeemed.status).toBe(200)
+    const v = verifyAssertion(redeemed.body.assertion, s.nodeId, acceptedIdpKeys())
+    expect(v.ok && { sub: v.claims.sub, org: v.claims.org, uid: v.claims.uid }).toEqual({ sub: String(joe._id), org: s.orgId, uid: copyId })
   })
 })
