@@ -617,6 +617,9 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
   it('takes the copy with its people and their credentials, and makes the org home when lgrai.app says so', async () => {
     const m = await onTheMaster()
     expect(await m.tick()).toBe(1)
+    // K7b: a first move finds no file here and keeps none: no folder, and its record says nothing of one.
+    expect(existsSync(join(orgDir(m.orgId), 'backups', 'moves', `move-${m.moveId}.kept`))).toBe(false)
+    expect(((await NodeState.findById(`move:${m.moveId}`).lean()) as any).value.keptFiles).toBeUndefined()
     expect(m.lgrai.calls.every(c => c.auth === 'Bearer node-token')).toBe(true)
     const [report] = m.reported('/copied')
     expect(report.body).toEqual({ digests: m.digests, people: 2, credentials: 1 })
@@ -779,6 +782,9 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
         m.lgrai.moves[0].state = 'done'
         expect(await m.tick()).toBe(1)
         expect(await m.phase()).toMatchObject({ phase: 'active', ...carries })
+        // K7b: no file here held other bytes than lgrai.app's: no folder, and the record says nothing of one, as a first move's.
+        expect(existsSync(join(orgDir(m.orgId), 'backups', 'moves', `move-${m.moveId}.kept`))).toBe(false)
+        expect((await m.phase()).keptFiles).toBeUndefined()
 
         const written = writes.mock.calls.filter(([f]: any) => f?._id === `move:${m.moveId}`).map(([, u]: any) => u.$set.value ?? { phase: u.$set['value.phase'] })
         const licensed = written.slice(written.findIndex(v => v.phase === 'removing'))
@@ -1532,6 +1538,43 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(readdirSync(join(orgDir(m.orgId), folder))).toEqual(['docs'])
       expect(await m.phase()).toMatchObject({ phase: 'reported', keptFiles: { count: 1, folder } })
     }, 90_000)
+
+    // K7b: every move to this server keeps, also the plain one after a take-over that failed past its licence.
+    it("the plain move after a take-over failed past its licence keeps the old copy's file whose bytes differ, in its own folder", async () => {
+      const cloud = "the order as lgrai.app holds it"
+      const m = await onTheMasterAgain(async s => {
+        mkdirSync(join(orgDir(s.orgId), 'docs'), { recursive: true })
+        writeFileSync(join(orgDir(s.orgId), 'docs', 'differ.txt'), cloud)
+      })
+      const server = 'the order as this server changed it, never sent'
+      const docs = join(orgDir(m.orgId), 'docs')
+      mkdirSync(docs, { recursive: true })
+      writeFileSync(join(docs, 'differ.txt'), server)
+      // Someone else holds Ana's email here: the take-over fails in its import, before a file is restored.
+      await Identity.deleteOne({ _id: m.ana.person._id })
+      const someone = await db().collection('identities').insertOne({ email: m.ana.person.email, firstName: 'Someone', lastName: 'Else', tokenVersion: 0, isActive: true, emailVerified: true })
+      expect(await m.tick()).toBe(1)
+      expect(await m.phase()).toMatchObject({ phase: 'failed', takeOver: { moveBackId: m.back } })
+      expect(readFileSync(join(docs, 'differ.txt'), 'utf8')).toBe(server)
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      await db().collection('identities').deleteOne({ _id: someone.insertedId })
+      // lgrai.app's next move, offered as a take-over again, runs plain here.
+      const next = String(new mongoose.Types.ObjectId())
+      Object.assign(m.lgrai.moves[0], { id: next, state: 'copying' })
+      expect(await m.tick()).toBe(1)
+      const folder = `backups/moves/move-${next}.kept`
+      const kept = join(orgDir(m.orgId), folder, 'docs', 'differ.txt')
+      expect(existsSync(kept) && readFileSync(kept, 'utf8')).toBe(server)
+      expect(readFileSync(join(docs, 'differ.txt'), 'utf8')).toBe(cloud)
+      m.lgrai.moves[0].state = 'done'
+      expect(await m.tick()).toBe(1)
+      const record = ((await NodeState.findById(`move:${next}`).lean()) as any).value
+      expect(record).toMatchObject({ phase: 'active', keptFiles: { count: 1, folder } })
+      expect(record.takeOver).toBeUndefined()
+      const entry: any = await AuditLog.findOne({ orgId: m.orgId, entityType: 'org_move', entityName: 'from lgrai.app' }).lean()
+      expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: `1 file with other bytes than lgrai.app's, kept in ${folder}`, newValue: "lgrai.app's bytes" })
+    }, 120_000)
   })
 })
 
