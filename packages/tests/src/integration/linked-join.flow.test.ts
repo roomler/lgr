@@ -917,6 +917,32 @@ describe('the cloud: its copy of the membership, written at joined and nowhere e
       expect((await joinAlarms(s)).map((a: any) => a.detail.split(':')[0])).toEqual(all.map(a => `join ${a.joinId}`))
     }
   })
+
+  it('the alarm is raised before the join is marked: a stop between the two keeps the alarm, and the next acknowledgement marks the join', async () => {
+    const s = await aLinkedServer()
+    const { row } = await aJoin(s)
+    await User.collection.insertOne({ _id: row.proposalId, orgId: new mongoose.Types.ObjectId(s.otherOrgId), email: 'x@other.test', username: 'x' } as any)
+    const items = [{ joinId: String(row._id), outcome: 'joined' }]
+    const stop = spyOn(Invite, 'updateOne') as any
+    stop.mockImplementationOnce(() => { throw new Error('the cloud stopped here') })
+    let first: any
+    try {
+      first = await ack(s, items)
+    } finally {
+      stop.mockRestore()
+    }
+    expect(first.status).not.toBe(200)
+    expect((await joinAlarms(s)).length).toBe(1)
+    expect((await joinOf(row)).alarmedAt).toBeUndefined()
+
+    expect((await ack(s, items)).body).toEqual({ acked: 0 })
+    const join = await joinOf(row)
+    expect([join.state, join.alarmedAt]).toEqual(['accepted', expect.any(Date)])
+    const raised = (await joinAlarms(s)).length
+    expect(raised).toBeLessThanOrEqual(2)
+    expect((await ack(s, items)).body).toEqual({ acked: 0 })
+    expect((await joinAlarms(s)).length).toBe(raised)
+  })
 })
 
 describe('the cloud: the operator code that comes with the acknowledgement', () => {

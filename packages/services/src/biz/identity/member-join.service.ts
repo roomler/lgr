@@ -223,12 +223,13 @@ const ALARMS_KEPT = 20
 /**
  * A join whose membership global cannot copy: the id is another org's or another person's, or the
  * person holds another membership there. The join waits, and global records `join_collision` where
- * the mirror records `membership_unsanctioned` (the org's `mirror_state` alarms), once a join: the
- * first time is marked on the join, and every later round finds the mark.
+ * the mirror records `membership_unsanctioned` (the org's `mirror_state` alarms), once a join. The
+ * alarm is pushed first and the join is marked second, and a round that finds the mark raises
+ * nothing: a round that stops between the two leaves the alarm, and the next one raises it again
+ * and marks the join.
  */
 async function raiseCollision(row: any, now: Date): Promise<void> {
-  const first = await Invite.updateOne({ _id: row._id, 'join.state': 'accepted', 'join.alarmedAt': { $exists: false } }, { $set: { 'join.alarmedAt': now } }).exec()
-  if (!first.modifiedCount) return
+  if (row.join?.alarmedAt) return
   const detail = `join ${String(row._id)}: membership ${String(row.proposalId)} of person ${String(row.join.identityId)} collides with a row global holds, and the join waits`
   await MirrorState.updateOne(
     { orgId: row.orgId },
@@ -236,4 +237,5 @@ async function raiseCollision(row: any, now: Date): Promise<void> {
     { upsert: true, setDefaultsOnInsert: false },
   ).exec()
   logger.warn({ orgId: String(row.orgId), joinId: String(row._id) }, `Join: ${detail}`)
+  await Invite.updateOne({ _id: row._id, 'join.state': 'accepted', 'join.alarmedAt': { $exists: false } }, { $set: { 'join.alarmedAt': now } }).exec()
 }
