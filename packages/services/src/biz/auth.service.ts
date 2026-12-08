@@ -15,6 +15,7 @@ import { IdentityError, createIdentity, discardIdentity, emailInUse, normalizeEm
 import {
   chooseLanding,
   findLoginCandidates,
+  keptOnServer,
   membershipsOf,
   verifyPassword,
   type Membership,
@@ -587,7 +588,10 @@ export async function resendActivation(email: string): Promise<void> {
  * Why a sign-in was refused. `invalid_credentials` is the ONLY answer anyone gets without the
  * password; the other two are said only to someone who has just proven it.
  */
-export type LoginRefusal = 'invalid_credentials' | 'not_activated' | 'disabled' | 'ambiguous_login' | 'no_role'
+export type LoginRefusal = 'invalid_credentials' | 'not_activated' | 'disabled' | 'ambiguous_login' | 'no_role' | 'kept_on_server'
+
+/** B29: the cloud's copy of a membership that its server keeps, as the switch says it (`auth.controller.ts`). */
+export const KEPT_ON_SERVER = 'This organization keeps your membership on its own server. Sign in there.'
 
 /** Several people sign in with this username; the UI asks for an email or an org instead. */
 export const AMBIGUOUS_LOGIN = 'Several accounts use this username. Sign in with your email address, or choose the organization.'
@@ -729,7 +733,12 @@ export async function stampLastLogin(member: IUser): Promise<void> {
 /** The session for one membership: its claims, the person's landing preference, the timestamps. Every sign-in that lands in an org goes through here (password, OAuth). */
 export async function landInOrg(member: IUser, identity: IIdentity | null, org: IOrg, memberships?: Membership[]): Promise<LoginResult> {
   // FR-27 P3-2: the role decides every request, so a membership without one is told so here, not by a 403 on each page.
-  if (!member.roleId) throw new LoginRefusedError('no_role', NO_ROLE_MESSAGE)
+  // B29: without a role in an org that lives on a server, it is the copy of a membership that server keeps, and the
+  // answer is the switch's (`kept_on_server`): the person signs in there.
+  if (!member.roleId) {
+    if (await keptOnServer(member)) throw new LoginRefusedError('kept_on_server', KEPT_ON_SERVER)
+    throw new LoginRefusedError('no_role', NO_ROLE_MESSAGE)
+  }
   await stampLastLogin(member)
   if (identity) {
     // The person's own sign-in into this org: where they land next time.

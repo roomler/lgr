@@ -528,6 +528,32 @@ describe('the cloud: a sign-in never lands in a membership without a role in an 
     expect([landed.status, landed.body.needsOrgChoice, landed.body.user?.orgId]).toEqual([200, false, s.orgId])
     expect(landed.body.orgs[0].keptOnServer).toBeUndefined()
   })
+
+  it('the one-organisation sign-in (orgSlug) into the copy answers kept_on_server as the switch does, and a membership with a role there signs in', async () => {
+    const s = await aLinkedServer()
+    const org: any = await Org.findById(s.orgId).lean().exec()
+    const bySlug = (who: any, orgSlug: string) => call(s, 'POST', '/api/auth/login', undefined, { username: who.email, password: PW, orgSlug })
+    const joe = await aPerson()
+    await aCopyOf(joe, s.oid)
+    const kept = await bySlug(joe, org.slug)
+    expect([kept.status, kept.body?.code, kept.body?.token, kept.cookie]).toEqual([409, 'kept_on_server', undefined, null])
+
+    const cy = await aPerson()
+    await User.collection.insertOne({
+      orgId: s.oid, identityId: cy._id, email: cy.email, username: 'cy', firstName: 'Cy', lastName: 'Shop', isActive: true,
+      roleId: await builtinRoleIdOf(s.oid, 'admin'), createdAt: new Date(), updatedAt: new Date(),
+    } as any)
+    const landed = await bySlug(cy, org.slug)
+    expect([landed.status, landed.body.user?.orgId]).toEqual([200, s.orgId])
+
+    // A membership without a role in an org that lives here is told no_role, as before.
+    const bea = await aPerson()
+    const bare: any = await createTestOrg({ name: 'Bare Co' } as any)
+    const member: any = await createTestUser(bare._id, { identityId: bea._id, email: bea.email } as any)
+    await User.collection.updateOne({ _id: member._id }, { $unset: { roleId: 1 } })
+    const refused = await bySlug(bea, bare.slug)
+    expect([refused.status, refused.body?.code]).toEqual([403, 'no_role'])
+  })
 })
 
 describe('the cloud: a person whose only membership is the copy their server keeps', () => {
@@ -802,7 +828,8 @@ describe('the cloud: a server acknowledges the joins it took (route 4)', () => {
     ]
     for (const items of bad) {
       const r = await ack(s, items)
-      expect(r.status).toBe(422)
+      // The route's own refusal, not the framework's validator, which answers 422 too.
+      expect([r.status, r.body?.code]).toEqual([422, 'invalid_ack'])
       expect(await joinOf(row)).toEqual(row.join)
       expect(await joinOf(good.row)).toEqual(good.row.join)
     }
