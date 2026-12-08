@@ -1148,6 +1148,45 @@ copy travels: lgrai.app's mirror already holds the org, and the move waits until
 
 Until the switch, an abort leaves the org on its server, which unfreezes it.
 
+## Moving to the same server again (FR-20.80)
+
+A move back leaves the server a read-only copy of the org. A later move to the same server takes that
+copy over when lgrai.app's record of the move back allows it: the move back ended done, lgrai.app kept
+the digests of the copy it verified then, collection by collection, and the server ran 0.1.17 or later
+when the org left it (`TAKE_OVER_MASTER_VERSION`, the first release that keeps that record). The
+preflight says it in a line of its own: the take-over, or why this server cannot take the org again in
+this release. A server that reports an older release today is asked to update first.
+
+The server removes nothing until it has proven both copies, in this order:
+1. Its own record of the move back agrees with lgrai.app's.
+2. It freezes the org, by a conditional write on the row the move back left.
+3. Its old copy still equals the digests lgrai.app kept. A copy written to since the move back is
+   refused, and the refusal names the collections that changed.
+4. It downloads lgrai.app's copy and its files, and proves them against what lgrai.app froze.
+5. Only then does it record that it may remove the old copy, remove it, and import the new one.
+
+Before step 5, a stop or a refusal leaves the old copy as it was and puts the row back as the move back
+left it; lgrai.app aborts the move and unfreezes the org. From step 5 the import refuses an org that
+still holds any document, so the server holds the old copy or the new one, never part of each. Once
+imported, the server is the org's home at the next epoch, the mirror starts again from the move, and
+the org's audit trail records the arrival with the move back whose copy it replaced. The people the
+copy named stay: a person is shared with the other orgs they belong to.
+
+## What holds a move back
+
+| While | What a person reads | Where |
+|---|---|---|
+| the preflight | each check that fails, in its words; among them legal numbering locked on the server, until a person records the site's last numbers there | the move-back dialog |
+| the server freezes the org | that it freezes; after 30 minutes the move back is aborted: the server never froze the organisation | the Servers page |
+| the server will not leave | a till is open, a fiscal command prints, a job runs, or the org is not home there | the aborted move's reason |
+| lgrai.app catches up | its documents (how far the mirror is), its files (how many are held), a last comparison (the collections that differ, and the issued sales lgrai.app holds that the server does not, by their numbers) | the Servers page, with since when; the server's banner, with since when |
+| the files go back in place | the move's state | the Servers page |
+| six hours without catching up | the move back is aborted: the mirror never caught up, with what it waited on | the aborted move's reason |
+
+A sale lgrai.app's copy kept after a reconcile, which the server no longer has, holds the move back at
+the last comparison and is named there. What a person can do today is cancel the move back on the
+Servers page: the server unfreezes the org, and it is written there again.
+
 ## A server whose database went back (FR-20.51)
 
 A server restored from a backup, rolled back to a VM snapshot, or cloned onto another machine could

@@ -29,6 +29,10 @@ import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../../../tests/src/
  *   Playwright started, with its admin's local password (`E2E_HOMED_LOCAL_PASSWORD`). No spec moves it.
  *   `node-invite` leaves a newcomer a member of it with a local password, and their invitation
  *   Joined: no spec after it counts that org's users or invitations.
+ * - `E2E_SPARE_ORG_SLUG` lives on the cloud, and only `node-second-move` reads it: it moves it to the
+ *   server, back, and to the server again, and leaves it there. No spec makes it, because a server
+ *   joins an org by a request signed with its own key, which only its supervisor holds: a lane hands
+ *   it over with the server registered for it at Full. The stand-in stack hands over none.
  * A spec that changes anything else a later one reads (a cut, a registration) puts it back before it
  * ends, in a `finally` or an `afterAll`. ⚠ The cut (`node-promote-wizard`) takes the ONE server offline
  * for both orgs: it links it again in a `finally` and waits until the cloud says it is online, because
@@ -58,6 +62,16 @@ export const node = {
     password: process.env.E2E_HOMED_ADMIN_PASSWORD || '',
     /** On the server: the local password the admin set before the move (FR-20.40). */
     localPassword: process.env.E2E_HOMED_LOCAL_PASSWORD || '',
+  },
+  /**
+   * An org of `node-second-move`'s own and its admin on the cloud, which a lane hands over (the rule
+   * above): on the cloud when the run starts, the server registered for it at Full. Unset on the
+   * stand-in stack.
+   */
+  spare: {
+    orgSlug: process.env.E2E_SPARE_ORG_SLUG || '',
+    email: process.env.E2E_SPARE_ADMIN_EMAIL || '',
+    password: process.env.E2E_SPARE_ADMIN_PASSWORD || '',
   },
   /**
    * Set where a real supervisor (`lgr-server`) runs the server: its tunnel and its mirror. The

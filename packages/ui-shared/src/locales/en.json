@@ -4872,6 +4872,7 @@
         "healthy": "The server reports healthy",
         "no_till_open": "No till session is open",
         "no_fiscal_command": "No fiscal device is printing",
+        "numbering_open": "Legal numbering is not locked on the server (a lock is lifted there, by recording the last numbers issued at the site)",
         "mirror_live": "lgrai.app keeps a mirror of it",
         "mirror_whole": "Every document is on lgrai.app's copy",
         "files": "Every file is on lgrai.app, or on its way"
@@ -4892,6 +4893,11 @@
         "digests": "a last comparison"
       },
       "waitingFor": "waiting for {what}",
+      "waitingSince": "waiting for {what} since {since}",
+      "salesOnlyHere": "Issued sales on lgrai.app's copy that are missing on the server: {n} ({numbers}).",
+      "salesMore": "{numbers} and {more} more",
+      "salesHold": "The move back cannot finish while they are missing on the server.",
+      "salesToday": "What you can do today: cancel the move back with “{abort}” and keep working on the server.",
       "desktopsNote": "The shop's desktops will say the organization moved: pair them with lgrai.app again.",
       "live": "A move back to lgrai.app is under way: {state}",
       "done": "lgrai.app is the organization's home again"
@@ -5527,6 +5533,7 @@
     "serverOffline": "The organization's server {name} is offline since {since}: this is a read-only copy, as of {asOf}.",
     "livesOnCloud": "This organization lives on lgrai.app now: this server keeps a read-only copy.",
     "moving": "This organization is moving: nothing can be written until the move ends.",
+    "movingBack": "This organization is moving back to lgrai.app: nothing can be written until the move ends. lgrai.app has been waiting for {what} since {since}{detail}.",
     "writeRefused": "Read-only here: this organization is written on its server.",
     "unknown": "an unknown time",
     "seriesFrozen": "Legal numbering waits: record the last numbers issued at the site, on the Servers page.",

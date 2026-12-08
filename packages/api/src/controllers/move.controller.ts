@@ -58,6 +58,8 @@ function toWire(m: any) {
     copy: m.bundle ? { documents: m.bundle.documents, bytes: m.bundle.bytes, files: m.files?.count ?? 0 } : null,
     // A move back: what it waits for now, and what putting the files back found.
     waiting: m.waiting ? { on: m.waiting.on, since: m.waiting.since, detail: m.waiting.detail ?? null } : null,
+    // B31 (R11): the issued sales lgrai.app's copy holds that the server lacks, once the server's ids named them.
+    salesOnlyHere: m.salesOnlyHere ? { count: m.salesOnlyHere.count ?? null, numbers: m.salesOnlyHere.numbers ?? [], over: m.salesOnlyHere.over ?? null } : null,
     placed: m.placed ?? null,
     // A promotion: what was attested, and from when the mirror's copy is all there is.
     evidence: m.evidence ? { hardware: m.evidence.hardware, silenceSince: m.evidence.silenceSince ?? null } : null,

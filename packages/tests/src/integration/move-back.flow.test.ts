@@ -1,27 +1,37 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
+import { createTestContact, createTestInvoice, createTestOrg, createTestUser } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, MirrorBlob, NodeState, OrgHome, OrgMove, POSSession, ServerNode } from 'db/models'
-import { forgetAllHomes, homeOf } from 'db/home/home'
-import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
+import { AuditLog, Contact, Invoice, MirrorBlob, MirrorState, NodeState, Org, OrgHome, OrgMove, POSSession, ServerNode } from 'db/models'
+import { forgetAllHomes, homeNewOrg, homeOf } from 'db/home/home'
+import { ENGINE_ID, enableOrgs, historyLost, seedOrg } from 'services/biz/replication/capture'
+import { stopCapture } from 'services/biz/replication/engine'
+import { BSON, buildPage, rejournal } from 'services/biz/replication/pages'
+import { applyPage } from 'services/biz/replication/apply'
+import { mirrorIdsFor, mirrorReconcileTick, reconcileReported } from 'services/biz/replication/reconcile'
+import { issuedSale } from 'services/biz/replication/issued-sales'
+import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, recordOrgState } from 'services/biz/node/node.service'
 import { HOME_LINE_VERSION, canonical, homeDigests, homeLine } from 'services/biz/move/home-digest'
 import { collectionDigests, moveCollections } from 'services/biz/move/move-bundle'
 import { DRAIN_WAIT_MS, FREEZE_WAIT_MS, drained, moveBackTick, preflightMoveBack, startMoveBack, tenureEnd as tenureEndOf } from 'services/biz/move/move-back.service'
+import { SALE_IDS_MAX } from 'services/biz/move/sale-ids'
 import { abortMove, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
 import { TAKE_OVER_MASTER_VERSION } from 'services/biz/move/master-version'
 import { DRAIN_AFTER_MS, moveWorkerTick } from 'services/biz/move/move-worker.service'
+import { fencedExportPath } from 'services/biz/move/fenced-export.service'
 import { blobPath, filesMirrored } from 'services/biz/replication/mirror-blobs'
 import { movedFor } from 'services/biz/desktop/repoint.service'
+import { homeStatus } from 'services/biz/home/home-status.service'
 import { acceptedRepointKeys, verifyRepoint } from 'services/biz/desktop/repoint-token'
 import { handleUplinkClose, handleUplinkMessage, handleUplinkOpen } from '../../../api/src/websocket/uplink'
+import { createApiApp } from '../../../api/src/api.js'
 
 /**
  * Moving an org from its master back to lgrai.app (FR-20.80, plan step P3-6c).
@@ -38,6 +48,8 @@ const saved = { role: config.node.role, id: (config.node as any).id, tokenFile: 
 const sockets: any[] = []
 let root = ''
 let n = 0
+/** A drain answer without R12's since and latest detail, which every wait carries: asserted where they are the point. */
+const bare = ({ since: _since, detail: _detail, ...rest }: any) => rest
 
 beforeAll(async () => {
   await setupTestDB()
@@ -79,23 +91,28 @@ function fakeWs() {
  * till open), the org's mirror at watermark 10, a mirrored document whose file arrived as a blob (its
  * stored path holds nothing on global), and the org's own documents.
  */
-async function mirrored(opts: { health?: Record<string, unknown> } = {}) {
-  ;(config.node as any).role = 'global'
-  const org = await createTestOrg({ slug: `move-back-${++n}` } as any)
-  const orgId = org._id as any
-  const admin = await createTestUser(orgId, { role: 'admin' } as any)
-  const stub = makeNodeStub()
-  const { code } = await mintNodeEnrollmentCode(String(orgId), String(admin._id))
+/** The org's server enrolled here at Full, healthy, connected on both sockets. */
+async function connectServer(orgId: unknown, adminId: unknown, stub = makeNodeStub(), health: Record<string, unknown> = {}) {
+  const { code } = await mintNodeEnrollmentCode(String(orgId), String(adminId))
   await enrollNode({ ...nodeEnrollBody(stub, ENROLL, { linkLevel: 'full' }), code } as any, [ENROLL])
   const token = (await issueNodeToken(stub.assertion({ sub: stub.nodeId, audience: TOKEN }), [TOKEN])).token
   // B31: a release that keeps what it leaves with, so a move back confirmed here can be taken over later.
-  await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { health: { at: new Date(), api: { ok: true, posOpen: 0, fiscalInFlight: 0 }, disk: { freeBytes: 50 * 1024 ** 3 }, versions: { app: TAKE_OVER_MASTER_VERSION }, ...(opts.health ?? {}) } } })
+  await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { health: { at: new Date(), api: { ok: true, posOpen: 0, fiscalInFlight: 0 }, disk: { freeBytes: 50 * 1024 ** 3 }, versions: { app: TAKE_OVER_MASTER_VERSION }, ...health } } })
   for (const ch of ['interactive', 'bulk'] as const) {
     const ws = fakeWs()
     handleUplinkOpen(ws, ch)
     await handleUplinkMessage(ws, JSON.stringify({ t: 'hello', v: 1, ch, token, bootNonce: 'boot-move-back', versions: { app: '0.1.0', protocol: 1 } }))
     sockets.push(ws)
   }
+  return { stub, token }
+}
+
+async function mirrored(opts: { health?: Record<string, unknown> } = {}) {
+  ;(config.node as any).role = 'global'
+  const org = await createTestOrg({ slug: `move-back-${++n}` } as any)
+  const orgId = org._id as any
+  const admin = await createTestUser(orgId, { role: 'admin' } as any)
+  const { stub, token } = await connectServer(orgId, admin._id, makeNodeStub(), opts.health)
   // The flip of the move here (P3-6a), as it left things.
   await OrgHome.collection.insertOne({ orgId, home: stub.nodeId, epoch: 1, state: 'active', since: new Date() } as any)
   await db().collection('orgs').updateOne({ _id: orgId }, { $set: { homeEpochHighWater: 1 } })
@@ -141,23 +158,76 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
 
   // B31: a server proves its old copy against digests a cloud verified, maybe releases ago. A line read
   // another way would call an unchanged copy changed, so the line carries a version.
+  const entry = (name: string) => moveCollections().find(e => e.collection === name)!
+  const B = mongoose.mongo.BSON
+  const fixtureOrg = new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d1')
+  /**
+   * K8: the documents whose fields are split between the home, global and the server they are on. Each fixture holds
+   * fields of every owner, so a change of how they split is a change of the line.
+   */
+  const splitFixtures = (orgId = fixtureOrg): [string, Record<string, unknown>][] => [
+    ['users', { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d4'), orgId, identityId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d5'), roleId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d6'), username: 'ana', operatorCode: '0007', isActive: true, email: 'ana@fixture.test', firstName: 'Ana', lastName: 'Shop', password: 'a word, not a hash', lastLoginAt: new Date('2026-12-02T08:00:00Z'), createdAt: new Date('2026-12-01T10:00:00Z') }],
+    ['desktops', { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d7'), orgId, name: 'Till 1', hostname: 'till-1', status: 'active', keyEpoch: new B.Int32(2), fiscalDeviceIds: [new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8')], lastSeenAt: new Date('2026-12-02T09:00:00Z'), lastPresence: { at: new Date('2026-12-02T09:00:00Z'), online: true } }],
+    ['fiscaldevices', { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8'), orgId, name: 'Till printer', deviceNumber: 'DT000001', manufacturer: 'eltrade', connectionType: 'desktop', connectionParams: { port: 'COM3', baudRate: new B.Int32(115200) }, isActive: true, status: 'online', lastCommunicationAt: new Date('2026-12-02T09:00:00Z'), bridgeLostAt: null, clockHeld: true }],
+  ]
+  /** L3: the paths of the same models that the fixtures above lack, each document again with fields of every owner. */
+  const morePaths = (orgId = fixtureOrg): [string, Record<string, unknown>][] => {
+    const at = (day: number) => new Date(`2026-12-0${day}T10:00:00Z`)
+    const id = (last: string) => new B.ObjectId(`6750a1b2c3d4e5f6a7b8c9${last}`)
+    return [
+      ['users', {
+        _id: id('e4'), orgId, identityId: id('e5'), username: 'boris', middleName: 'Petrov', position: 'Cashier', avatar: 'avatars/boris.png',
+        isActive: false, deactivatedAt: at(3), preferences: { locale: 'bg', theme: 'dark', dashboard: { tiles: ['sales', 'stock'] } },
+        roleHistory: [{ roleId: id('d6'), roleName: 'Cashier', startDate: at(1), endDate: at(3), assignedBy: id('d4'), assignedAt: at(1) }],
+        oauthProviders: [{ provider: 'google', providerId: 'a provider id' }], email: 'boris@fixture.test', lastLoginAt: at(2), createdAt: at(1), updatedAt: at(3),
+      }],
+      ['desktops', {
+        _id: id('e7'), orgId, name: 'Till 2', nameAdminSet: true, machineId: 'a machine id', installationId: 'an installation id',
+        os: { platform: 'windows', version: '11', arch: 'x64' }, publicKey: 'a public key, in words', keyRotatedAt: at(2), ephemeral: false,
+        ephemeralTtlSec: new B.Int32(3600), enrollKeyId: id('e8'), enrolledBy: id('d4'), enrolledAt: at(1), revokedAt: at(3), revokedBy: id('d4'),
+        revokeReason: 'replaced by till 3', appVersion: '0.1.16', capabilities: { fiscalBridge: true, serialPorts: ['COM3'] }, startPath: '/pos/',
+        updateRequestedAt: at(2), updateRecovery: { kind: 'rolled_back', version: '0.1.16', fallback: '0.1.15', failedStarts: new B.Int32(2), reason: 'did not start', occurredAt: at(2), reportedAt: at(2) },
+        lastSeenAt: at(3), createdAt: at(1), updatedAt: at(3),
+      }],
+      ['fiscaldevices', {
+        _id: id('e9'), orgId, name: 'Back office printer', firmwareVersion: '1.04', warehouseId: id('ea'), workstationId: id('eb'), isActive: false,
+        deactivatedAt: at(3), status: 'offline', createdAt: at(1), updatedAt: at(3),
+      }],
+    ]
+  }
   it('the line of a document is pinned to its version: a change of the line is a change of the version', () => {
-    const entry = (name: string) => moveCollections().find(e => e.collection === name)!
-    const B = mongoose.mongo.BSON
-    const orgId = new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d1')
+    const orgId = fixtureOrg
     const lines = [
       homeLine(entry('contacts'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d2'), orgId, type: 'customer', companyName: 'Fixture Ltd', isActive: true, creditLimit: new B.Int32(5), balance: new B.Double(5), tags: ['b', 'a'], address: { street: 'Main 1', city: 'Sofia' }, createdAt: new Date('2026-12-01T10:00:00Z') }),
       // Global's own parts never count.
       homeLine(entry('orgs'), { _id: orgId, name: 'Fixture', slug: 'fixture', homeEpochHighWater: new B.Int32(3), settings: { node: { mirrorFiles: false }, timezone: 'Europe/Sofia' } }),
       // Nor what each server derives for itself.
       homeLine(entry('invoices'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d3'), orgId, invoiceNumber: 'INV-2026-00001', numberHead: 'INV-2026-', numberSeq: new B.Int32(1), total: B.Decimal128.fromString('1.10'), issueDate: new Date('2026-12-01T00:00:00Z') }),
-      // K8: the documents whose fields are split between the home, global and the server they are on. Each fixture
-      // holds fields of every owner, so a change of how they split is a change of the line.
-      homeLine(entry('users'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d4'), orgId, identityId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d5'), roleId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d6'), username: 'ana', operatorCode: '0007', isActive: true, email: 'ana@fixture.test', firstName: 'Ana', lastName: 'Shop', password: 'a word, not a hash', lastLoginAt: new Date('2026-12-02T08:00:00Z'), createdAt: new Date('2026-12-01T10:00:00Z') }),
-      homeLine(entry('desktops'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d7'), orgId, name: 'Till 1', hostname: 'till-1', status: 'active', keyEpoch: new B.Int32(2), fiscalDeviceIds: [new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8')], lastSeenAt: new Date('2026-12-02T09:00:00Z'), lastPresence: { at: new Date('2026-12-02T09:00:00Z'), online: true } }),
-      homeLine(entry('fiscaldevices'), { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8'), orgId, name: 'Till printer', deviceNumber: 'DT000001', manufacturer: 'eltrade', connectionType: 'desktop', connectionParams: { port: 'COM3', baudRate: new B.Int32(115200) }, isActive: true, status: 'online', lastCommunicationAt: new Date('2026-12-02T09:00:00Z'), bridgeLostAt: null, clockHeld: true }),
+      ...splitFixtures(orgId).map(([name, doc]) => homeLine(entry(name), doc)),
     ]
     expect({ version: HOME_LINE_VERSION, sha256: createHash('sha256').update(lines.join('')).digest('hex') }).toEqual({ version: 1, sha256: '7d277b9116553bc82e3b42c8cfa52019e61fb4e6dd57baa93b07a48435850524' })
+    // L3: the paths those fixtures lack, pinned the same way.
+    const more = morePaths(orgId).map(([name, doc]) => homeLine(entry(name), doc))
+    expect({ version: HOME_LINE_VERSION, sha256: createHash('sha256').update(more.join('')).digest('hex') }).toEqual({ version: 1, sha256: '63f684a48b1186bcfc0a1ef5bbfb07c9ce53c63b613b2a167b9eba1ad2ea4230' })
+  })
+
+  // L3: the pin sees a change of how a path splits only where a fixture holds the path. Every path the three split
+  // models declare is in a pinned fixture or listed with why not, and a path a model gains fails here until it is
+  // placed in one of the two.
+  it('every path the split models declare is in a pinned fixture, or listed with why not', () => {
+    /** A declared path no fixture holds, as `<collection>.<path>`, with why not. None so far. */
+    const unheld: Record<string, string> = {}
+    const holds = (doc: Record<string, unknown>, path: string) =>
+      path.split('.').reduce<unknown>((v, k) => (v !== null && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined), doc) !== undefined
+    const fixtures = [...splitFixtures(), ...morePaths()]
+    const missing = ['users', 'desktops', 'fiscaldevices'].flatMap(name => {
+      const e = entry(name)
+      const docs = fixtures.filter(([n]) => n === name).map(([, d]) => d)
+      return [...(e.home ?? []), ...(e.global ?? []), ...(e.node ?? [])]
+        .filter(p => !docs.some(d => holds(d, p)) && !(`${name}.${p}` in unheld))
+        .map(p => `${name}.${p}`)
+    })
+    expect(missing).toEqual([])
   })
 })
 
@@ -167,7 +237,7 @@ describe('what a confirmed move back keeps (FR-20.80, B31)', () => {
     const id = String((await startMoveBack(String(m.orgId), { id: String(m.admin._id) }) as any)._id)
     const ours = await homeDigests(db(), m.oid)
     // A difference waits, and keeps nothing.
-    expect(await drained(m.nodeId, id, { head: 10, journalEpoch: 1, digests: { ...ours, contacts: { count: 5, sha256: 'a'.repeat(64) } } })).toEqual({ wait: 'digests', mismatch: ['contacts'] })
+    expect(bare(await drained(m.nodeId, id, { head: 10, journalEpoch: 1, digests: { ...ours, contacts: { count: 5, sha256: 'a'.repeat(64) } } }))).toEqual({ wait: 'digests', mismatch: ['contacts'] })
     expect(((await OrgMove.findById(id).lean()) as any).verified).toBeUndefined()
 
     const before = Date.now()
@@ -307,6 +377,23 @@ describe("global's side (FR-20.80)", () => {
     expect((await preflightMoveBack(String(m.orgId))).checks.find(c => c.name === 'home_master')?.ok).toBe(false)
   }, 60_000)
 
+  it('B31 (R13): does not start while the server reports its numbering locked for the org; the words say to record the last numbers there first', async () => {
+    const m = await mirrored()
+    const node: any = await ServerNode.findById(m.nodeId).lean()
+    // What the server reports of the org each minute (`reportOrgState`): here, legal numbering locked since a restore.
+    const report = (numbering?: Record<string, unknown>) =>
+      recordOrgState(node, { orgs: [{ orgId: String(m.orgId), head: 10, epoch: 1, state: 'active', ...(numbering ? { numbering } : {}) }] })
+    expect(await report({ since: new Date(), reason: 'restored' })).toBe(1)
+    const pre = await preflightMoveBack(String(m.orgId))
+    expect(pre.ok).toBe(false)
+    expect(pre.checks.filter(c => !c.ok)).toEqual([expect.objectContaining({ name: 'numbering_open', detail: expect.stringContaining('records the last numbers') })])
+    expect((await captureRejection(startMoveBack(String(m.orgId), { id: String(m.admin._id) })))?.code).toBe('preflight_failed')
+    expect(await OrgMove.countDocuments({ orgId: m.oid })).toBe(0)
+    // Recorded there: the server's next report carries no lock, and the move back may start.
+    await report()
+    expect((await preflightMoveBack(String(m.orgId))).ok).toBe(true)
+  }, 60_000)
+
   it('drains: pages up to the frozen head, every file, then equal digests; then puts the files back and flips', async () => {
     const m = await mirrored()
     const move: any = await startMoveBack(String(m.orgId), { id: String(m.admin._id) })
@@ -320,20 +407,25 @@ describe("global's side (FR-20.80)", () => {
 
     const id = String(move._id)
     // The master froze; its journal ends at 14. The mirror is at 10.
-    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1 })).toEqual({ wait: 'pages', watermark: 10, head: 14 })
+    const t0 = Date.now()
+    const pages = await drained(m.nodeId, id, { head: 14, journalEpoch: 1 }, new Date(t0))
     expect(await OrgMove.findById(id).lean()).toMatchObject({ state: 'copying', head: 14, waiting: { on: 'pages' } })
+    // R12: each answer that says to wait says since when, and the latest detail; the since stays while the detail moves.
+    expect(pages).toEqual({ wait: 'pages', watermark: 10, head: 14, since: new Date(t0).toISOString(), detail: '10 of 14' })
+    await db().collection('mirror_state').updateOne({ orgId: m.oid }, { $set: { watermark: 12 } })
+    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1 }, new Date(t0 + 60_000))).toEqual({ wait: 'pages', watermark: 12, head: 14, since: new Date(t0).toISOString(), detail: '12 of 14' })
     await db().collection('mirror_state').updateOne({ orgId: m.oid }, { $set: { watermark: 14 } })
     // A file a row names that has not arrived.
     const late = randomBytes(100)
     await db().collection('files').insertOne({ orgId: m.oid, uploadedBy: new mongoose.Types.ObjectId(), originalName: 'late.pdf', storagePath: `${String(m.orgId)}/docs/late.pdf`, storageProvider: 'local', mimeType: 'application/pdf', size: 100, sha256: sha(late), module: 'files' })
-    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1 })).toMatchObject({ wait: 'files', files: { referenced: 2, held: 1 } })
+    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1 }, new Date(t0 + 120_000))).toMatchObject({ wait: 'files', files: { referenced: 2, held: 1 }, since: new Date(t0 + 120_000).toISOString(), detail: '1 of 2' })
     const latePath = blobPath(String(m.orgId), sha(late))
     writeFileSync(latePath, late)
     await MirrorBlob.create({ orgId: m.oid, sha256: sha(late), size: 100, state: 'ok', offset: 100, source: 'master' })
     expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1 })).toEqual({ need: 'digests' })
     // The master's digests: one contact differs (a page still on its way): wait.
     const ours = await homeDigests(db(), m.oid)
-    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1, digests: { ...ours, contacts: { count: 5, sha256: 'a'.repeat(64) } } })).toEqual({ wait: 'digests', mismatch: ['contacts'] })
+    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1, digests: { ...ours, contacts: { count: 5, sha256: 'a'.repeat(64) } } }, new Date(t0 + 180_000))).toEqual({ wait: 'digests', mismatch: ['contacts'], since: new Date(t0 + 180_000).toISOString(), detail: 'contacts' })
     expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1, digests: ours })).toEqual({ wait: 'placing' })
     expect(await OrgMove.findById(id).lean()).toMatchObject({ state: 'verifying' })
 
@@ -416,6 +508,189 @@ describe("global's side (FR-20.80)", () => {
   }, 60_000)
 })
 
+describe('a sale a reconcile kept, and a move back (B31)', () => {
+  const savedCapture = config.replication.capture
+  let mirror: any
+  afterEach(async () => {
+    await stopCapture()
+    ;(config.replication as any).capture = savedCapture
+    await mirror?.dropDatabase()
+  }, 60_000)
+
+  /**
+   * R9: by a REAL reconcile (FR-20.70, the way `mirror-reconcile.flow` makes one), lgrai.app keeps an issued sale that its
+   * home no longer has: the server lost the record of its changes and the sale with it. This database is the server's
+   * while that happens, then lgrai.app's, holding the mirror as the reconcile left it. The server's digests are kept.
+   */
+  async function keptByReconcile() {
+    const stub = makeNodeStub()
+    const client = mongoose.connection.getClient() as any
+    mirror = client.db(`${db().databaseName}-mirror`)
+    await mirror.dropDatabase()
+    for (const model of [Contact, Invoice, MirrorState, Org] as any[]) {
+      for (const [keys, o] of model.schema.indexes()) await mirror.collection(model.collection.collectionName).createIndex(keys, o)
+    }
+    ;(config.node as any).role = 'master'
+    ;(config.node as any).id = stub.nodeId
+    ;(config.replication as any).capture = true
+    ;(config.outbox as any).tokenFile = join(root, 'node-token.json')
+    writeFileSync(config.outbox.tokenFile, JSON.stringify({ server: 'https://lgrai.test', token: 'node-token', expiresAt: Math.floor(Date.now() / 1000) + 3600 }))
+    const orgId = (await createTestOrg({ slug: `kept-sale-${++n}` } as any))._id as any
+    await homeNewOrg(String(orgId))
+    const admin = await createTestUser(orgId, { role: 'admin' } as any)
+    await mirror.collection('orgs').insertOne(await db().collection('orgs').findOne({ _id: orgId }))
+    await mirror.collection('org_homes').insertOne({ orgId, home: stub.nodeId, epoch: 1, state: 'active' })
+    await mirror.collection('nodes').updateOne({ _id: stub.nodeId }, { $set: { status: 'active', linkLevel: 'full' }, $addToSet: { orgIds: orgId } }, { upsert: true })
+    const contact = await createTestContact(orgId, { companyName: 'Client' } as any)
+    // R10: a sale both still hold, which is not what holds the move back.
+    await createTestInvoice(orgId, contact._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00098' } as any)
+    const sale = await createTestInvoice(orgId, contact._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00099' } as any)
+    const side = { db: mirror, home: async () => ({ home: stub.nodeId, epoch: 1, state: 'active' as const }) }
+    const sync = async () => {
+      for (let i = 0; i < 50; i++) {
+        const st = await mirror.collection('mirror_state').findOne({ orgId })
+        const built = await buildPage(client, db(), orgId, { after: st?.watermark ?? 0, afterHash: st?.chainHash ?? '', nodeId: stub.nodeId })
+        if ('empty' in built) return
+        if ('refused' in built) throw new Error(`the server would not build: ${built.refused}`)
+        const r = await applyPage(client, mirror, built.bytes, { nodeId: stub.nodeId, home: side.home })
+        if (!r.ok) throw new Error(`the mirror refused a page: ${r.refused}`)
+        for (const rs of r.resend) await rejournal(client, db(), orgId, rs.coll, rs.ids)
+      }
+    }
+    // lgrai.app's two reconcile routes, as its controller answers them.
+    const routes = (async (input: any, init?: any) => {
+      const url = new URL(String(input))
+      const node = await mirror.collection('nodes').findOne({ _id: stub.nodeId })
+      if (url.pathname === '/api/node/v1/reconcile/done') return Response.json(await reconcileReported(node, String(orgId), JSON.parse(String(init?.body)), side))
+      const q = url.searchParams
+      const after = q.has('after') ? BSON.EJSON.parse(q.get('after')!, { relaxed: false }) : undefined
+      const page = await mirrorIdsFor(node, String(orgId), { ...(q.has('coll') ? { coll: q.get('coll')! } : {}), ...(after !== undefined ? { after } : {}) }, side)
+      return new Response(BSON.EJSON.stringify(page as any, { relaxed: false }), { headers: { 'content-type': 'application/json' } })
+    }) as unknown as typeof fetch
+
+    await enableOrgs(db(), [orgId])
+    await sync()
+    // The gap: the sale goes from the server with writes its capture never saw, and then the record of its changes.
+    await db().collection('invoices').deleteOne({ _id: sale._id })
+    await db().collection('repl_engine').updateOne({ _id: ENGINE_ID }, { $set: { holder: 'test' }, $setOnInsert: { journalEpoch: 1 } }, { upsert: true })
+    const journalEpoch = await historyLost(db(), 'test', 'the test lost it')
+    await seedOrg(db(), orgId, 'upsert')
+    await sync()
+    await mirrorReconcileTick(routes)
+    await sync()
+    const st: any = await mirror.collection('mirror_state').findOne({ orgId })
+    expect(st.reconcile).toMatchObject({ doneAt: expect.any(Date), kept: [expect.objectContaining({ number: 'INV-2026-00099' })] })
+    const server = await homeDigests(db(), orgId)
+    // R10: the ids of the issued sales the server still holds, which it sends when lgrai.app asks.
+    const serverSales = (await db().collection('invoices').find({ orgId }).toArray()).filter((d: any) => issuedSale('invoices', d)).map((d: any) => String(d._id))
+    const head = Number(((await db().collection('repl_orgs').findOne({ orgId })) as any).seq)
+    await stopCapture()
+
+    // This database becomes lgrai.app's: the mirror as the reconcile left it, and the server connected.
+    await clearCollections()
+    for (const c of await mirror.listCollections().toArray()) {
+      const docs = c.name === 'nodes' ? [] : await mirror.collection(c.name).find({}).toArray()
+      if (docs.length) await db().collection(c.name).insertMany(docs)
+    }
+    ;(config.node as any).role = 'global'
+    forgetAllHomes()
+    const { token } = await connectServer(orgId, admin._id, stub)
+    return { orgId, oid: orgId, admin, nodeId: stub.nodeId, token, sale, server, serverSales, head, journalEpoch }
+  }
+
+  const ASK_AGAIN_MS = 10 * 60_000
+  const waitingOf = async (id: unknown) => ((await OrgMove.findById(id).lean()) as any)?.waiting
+  /** The kept sale's move back, started and drained up to its digests. */
+  async function startedOn(k: Awaited<ReturnType<typeof keptByReconcile>>) {
+    const move: any = await startMoveBack(String(k.orgId), { id: String(k.admin._id) })
+    const report = { head: k.head, journalEpoch: k.journalEpoch }
+    expect(await drained(k.nodeId, String(move._id), report)).toEqual({ need: 'digests' })
+    return { move, id: String(move._id), report: { ...report, digests: k.server } }
+  }
+  /** lgrai.app's answer that asks the server for the ids of its issued sales: an older server reads only `wait`. */
+  const asked = { wait: 'digests', mismatch: ['invoices'], need: 'sales', of: ['invoices'] }
+
+  it('R9, R10: made by a real reconcile, the preflight passes; while the sales\' digests differ lgrai.app asks the server for the ids of its issued sales, at most once in ten minutes, and names the one its copy holds and the server lacks', async () => {
+    const k = await keptByReconcile()
+    const pre = await preflightMoveBack(String(k.orgId))
+    expect({ ok: pre.ok, failed: pre.checks.filter(c => !c.ok).map(c => c.name), names: JSON.stringify(pre.checks).includes('INV-2026-00099') }).toEqual({ ok: true, failed: [], names: false })
+    const { move, id, report } = await startedOn(k)
+    const t0 = Date.now()
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0)))).toEqual(asked)
+    expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
+    // The server's answer, through its route: ids only. lgrai.app names what its copy holds and the server's list lacks.
+    const res = await createApiApp().handle(new Request(`http://localhost/api/node/v1/moves/${id}/drained`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${k.token}` }, body: JSON.stringify({ ...report, sales: { ids: { invoices: k.serverSales } } }) }))
+    const answer = await res.json()
+    expect(bare(answer)).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    const named = await waitingOf(move._id)
+    expect(named.on).toBe('digests')
+    expect(named.detail).toContain('INV-2026-00099')
+    expect(named.detail).not.toContain('INV-2026-00098')
+    // R12: the answer says since when and the latest detail, the sale named: the server's banner shows them so.
+    expect([answer.since, answer.detail]).toEqual([new Date(named.since).toISOString(), named.detail])
+    // Not asked again inside ten minutes while they still differ, and the sale stays named; asked again after them.
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS - 1_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect((await waitingOf(move._id)).detail).toBe(named.detail)
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS + 1_000)))).toEqual(asked)
+    expect((await waitingOf(move._id)).detail).toBe(named.detail)
+    // The abort after six hours quotes what the move waited on, the sale named.
+    expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
+    expect(((await OrgMove.findById(move._id).lean()) as any).error).toBe(`the mirror never caught up (digests: ${named.detail})`)
+  }, 120_000)
+
+  it('R10: a server that does not answer the ask (an earlier release), or holds more sales than it sends ids for, leaves the wait as it was: the collections, and the abort says so', async () => {
+    const k = await keptByReconcile()
+    const { move, id, report } = await startedOn(k)
+    const t0 = Date.now()
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0)))).toEqual(asked)
+    // It reports its digests again a minute later, without the ids: not asked again, the detail as before.
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + 60_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    // A server that holds more than it sends ids for says so: nothing is named.
+    expect(bare(await drained(k.nodeId, id, { ...report, sales: { over: 50_000 } }, new Date(t0 + 120_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
+    expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
+    expect(((await OrgMove.findById(move._id).lean()) as any).error).toBe('the mirror never caught up (digests: invoices)')
+  }, 120_000)
+
+  /** The server's drain report through its route, as `k`'s server, with `sales`. */
+  const postDrained = (k: Awaited<ReturnType<typeof keptByReconcile>>, id: string, report: object, sales: unknown) =>
+    createApiApp().handle(new Request(`http://localhost/api/node/v1/moves/${id}/drained`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${k.token}` }, body: JSON.stringify({ ...report, sales }) }))
+  const fakeIds = (n: number, from = 0) => Array.from({ length: n }, (_, i) => (from + i).toString(16).padStart(24, '0'))
+
+  it('L10: the route takes the ids of the two collections that hold sales, and ids no longer than an id is', async () => {
+    const k = await keptByReconcile()
+    const { id, report } = await startedOn(k)
+    expect(bare(await drained(k.nodeId, id, report))).toEqual(asked)
+    expect((await postDrained(k, id, report, { ids: { invoices: k.serverSales, postransactions: [], contacts: [] } })).status).toBe(422)
+    expect((await postDrained(k, id, report, { ids: { invoices: [...k.serverSales, 'a'.repeat(25)] } })).status).toBe(422)
+    expect((await postDrained(k, id, report, { ids: { invoices: k.serverSales, postransactions: [] } })).status).toBe(200)
+  }, 120_000)
+
+  it('L10: ids of a collection lgrai.app did not ask for are not compared: the wait names nothing, as for `over`', async () => {
+    const k = await keptByReconcile()
+    const { move, id, report } = await startedOn(k)
+    const t0 = Date.now()
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0)))).toEqual(asked)
+    expect(bare(await drained(k.nodeId, id, { ...report, sales: { ids: { invoices: k.serverSales, postransactions: [] } } }, new Date(t0 + 60_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
+    expect(((await OrgMove.findById(move._id).lean()) as any).salesOnlyHere.count).toBeUndefined()
+  }, 120_000)
+
+  it('L10: more ids in all than the cap, though fewer in each collection, are taken as `over`: the wait names nothing', async () => {
+    const k = await keptByReconcile()
+    // A till sale only lgrai.app's copy holds: the digests of both collections that hold sales differ.
+    await db().collection('postransactions').insertOne({ orgId: k.orgId, transactionNumber: 'POS-2026-000001' })
+    const { move, id, report } = await startedOn(k)
+    const ask: any = await drained(k.nodeId, id, report)
+    expect([ask.need, [...ask.of].sort()]).toEqual(['sales', ['invoices', 'postransactions']])
+    const half = SALE_IDS_MAX / 2
+    const res = await postDrained(k, id, report, { ids: { invoices: [...k.serverSales, ...fakeIds(half)], postransactions: fakeIds(half, half) } })
+    expect(res.status).toBe(200)
+    const m: any = await OrgMove.findById(move._id).lean()
+    expect([m.waiting.on, m.waiting.detail.includes('issued sales'), m.salesOnlyHere.over, m.salesOnlyHere.count]).toEqual(['digests', false, SALE_IDS_MAX, undefined])
+  }, 120_000)
+})
+
 describe("the master's side (FR-20.80)", () => {
   /** This database as the master's, home of an org; a stand-in for lgrai.app's node routes. */
   async function onTheMaster(opts: { answers?: any[] } = {}) {
@@ -440,11 +715,13 @@ describe("the master's side (FR-20.80)", () => {
       move: { id: moveId, orgId: String(orgId), kind: 'to_global', state: 'freezing', epochFrom: 1, epochTo: 2, startedBy: String(admin._id) } as any,
       answers: [...(opts.answers ?? [])] as any[],
       calls: [] as any[],
+      /** Moves listed after the move back, in the order lgrai.app lists them (by their start). */
+      later: [] as any[],
     }
     const fetchImpl = (async (input: any, init: any = {}) => {
       const url = new URL(String(input))
       lgrai.calls.push({ path: url.pathname, body: init.body ? JSON.parse(init.body) : undefined })
-      if (url.pathname === '/api/node/v1/moves') return Response.json({ moves: [lgrai.move] })
+      if (url.pathname === '/api/node/v1/moves') return Response.json({ moves: [lgrai.move, ...lgrai.later] })
       if (url.pathname.endsWith('/drained')) return Response.json(lgrai.answers.shift() ?? { wait: 'pages', watermark: 0, head: 17 })
       if (url.pathname.endsWith('/failed')) return Response.json({ ok: true })
       return new Response('{}', { status: 404 })
@@ -452,6 +729,9 @@ describe("the master's side (FR-20.80)", () => {
     const phase = async () => ((await NodeState.findById(`move:${moveId}`).lean()) as any)?.value
     return { orgId, admin, nodeId, moveId, lgrai, fetchImpl, phase }
   }
+  /** K9's ids that are not ids: one that climbs out of a folder, one with a separator of another system. */
+  const MALFORMED: Array<[string, string]> = [['id', `${'a'.repeat(12)}/../../../${'b'.repeat(6)}`], ['orgId', `..\\${'c'.repeat(22)}`]]
+  const filesUnder = (dir: string) => (readdirSync(dir, { recursive: true }) as string[]).map(String).sort()
 
   it('freezes the org, reports its journal head once the last writes are captured, its digests when asked, and leaves on done', async () => {
     const till = String(new mongoose.Types.ObjectId())
@@ -487,6 +767,190 @@ describe("the master's side (FR-20.80)", () => {
     expect(await movedFor(till, String(m.orgId))).toEqual({ kind: 'repoint', instruction: 'signed.by.global', node: 'global', name: 'lgrai.app' })
     expect(await movedFor(String(new mongoose.Types.ObjectId()), String(m.orgId))).toEqual({ kind: 'moved', node: 'global', name: 'lgrai.app' })
     expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 40_000), m.fetchImpl)).toBe(0)
+  }, 60_000)
+
+  it('R10: asked for the ids of its issued sales, sends them in the same round, ids only, of the collections asked; a need it does not know changes nothing', async () => {
+    const m = await onTheMaster({ answers: [{ need: 'digests' }, { wait: 'digests', mismatch: ['invoices'], need: 'sales', of: ['invoices', 'contacts'] }, { wait: 'digests', mismatch: ['invoices'] }] })
+    const contact = await createTestContact(m.orgId, { companyName: 'Client' } as any)
+    const issued = await createTestInvoice(m.orgId, contact._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00007' } as any)
+    await createTestInvoice(m.orgId, contact._id as any, { status: 'draft', invoiceNumber: 'DRF-2026-00001' } as any)
+    const till = await db().collection('postransactions').insertOne({ orgId: m.orgId, transactionNumber: 'POS-2026-000001' })
+    const t0 = Date.now()
+    expect(await moveWorkerTick(new Date(t0), m.fetchImpl)).toBe(1)
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 1), m.fetchImpl)).toBe(1)
+    const reports = m.lgrai.calls.filter(c => c.path.endsWith('/drained')).map(c => c.body)
+    expect(reports.map(r => Object.keys(r).sort())).toEqual([['head', 'journalEpoch'], ['digests', 'head', 'journalEpoch'], ['digests', 'head', 'journalEpoch', 'sales']])
+    // Of the collections asked, only those that hold sales; of their documents, only the issued sales' ids.
+    expect(reports[2].sales).toEqual({ ids: { invoices: [String(issued._id)] } })
+    expect(reports[2].digests).toEqual(reports[1].digests)
+    expect(await m.phase()).toMatchObject({ phase: 'draining', waiting: 'digests' })
+    // A need this server does not know: nothing more is sent, and it waits on what lgrai.app said.
+    m.lgrai.answers.push({ wait: 'digests', mismatch: ['invoices'], need: 'something_later' })
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 20_000), m.fetchImpl)).toBe(1)
+    expect(m.lgrai.calls.filter(c => c.path.endsWith('/drained'))).toHaveLength(4)
+    expect(await m.phase()).toMatchObject({ phase: 'draining', waiting: 'digests' })
+    // More issued sales than it sends ids for: it says so, and sends none.
+    const { issuedSaleIds } = await import('services/biz/move/sale-ids')
+    expect(await issuedSaleIds(db(), m.orgId, ['invoices', 'postransactions'], 1)).toEqual({ over: 1 })
+    expect(await issuedSaleIds(db(), m.orgId, ['invoices', 'postransactions'], 2)).toEqual({ ids: { invoices: [String(issued._id)], postransactions: [String(till.insertedId)] } })
+  }, 60_000)
+
+  it('R12: its status says what the move back waits on, since when and the latest detail, as lgrai.app last said them; kept while lgrai.app asks for the digests again', async () => {
+    const since = new Date(Date.now() - 3_600_000).toISOString()
+    const detail = 'invoices; issued sales lgrai.app holds and the server does not: INV-2026-00099'
+    const m = await onTheMaster({ answers: [{ need: 'digests' }, { wait: 'digests', mismatch: ['invoices'], since, detail }, { need: 'digests' }, { wait: 'pages', watermark: 3, head: 17 }] })
+    const today = { home: 'here', state: 'freezing', epoch: 1, moving: true }
+    const t0 = Date.now()
+    expect(await moveWorkerTick(new Date(t0), m.fetchImpl)).toBe(1)
+    expect(await homeStatus(String(m.orgId))).toEqual(today)
+    // After its next report: as lgrai.app's answer said them, the sales named as lgrai.app's detail names them.
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 1), m.fetchImpl)).toBe(1)
+    expect(await homeStatus(String(m.orgId))).toEqual({ ...today, waiting: { on: 'digests', since, detail } })
+    // Its digests were sent 20 seconds ago: lgrai.app's ask for them again changes nothing of the wait.
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 20_000), m.fetchImpl)).toBe(1)
+    expect(await m.phase()).toMatchObject({ phase: 'draining', waiting: 'digests' })
+    expect((await homeStatus(String(m.orgId))).waiting).toEqual({ on: 'digests', since, detail })
+    // A wait on something else, said without them: what it showed before.
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 40_000), m.fetchImpl)).toBe(1)
+    expect(await homeStatus(String(m.orgId))).toEqual(today)
+  }, 60_000)
+
+  it('R12: answers without since and detail (lgrai.app of an earlier release): its status is what it was', async () => {
+    const m = await onTheMaster({ answers: [{ need: 'digests' }, { wait: 'digests', mismatch: ['invoices'] }] })
+    const t0 = Date.now()
+    expect(await moveWorkerTick(new Date(t0), m.fetchImpl)).toBe(1)
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 1), m.fetchImpl)).toBe(1)
+    expect(await m.phase()).toMatchObject({ phase: 'draining', waiting: 'digests' })
+    expect(await homeStatus(String(m.orgId))).toEqual({ home: 'here', state: 'freezing', epoch: 1, moving: true })
+  }, 60_000)
+
+  it('L11: its status says only the wait of the move back that froze the org now, never one an earlier move back left here', async () => {
+    const since = new Date(Date.now() - 60_000).toISOString()
+    const m = await onTheMaster({ answers: [{ need: 'digests' }, { wait: 'digests', mismatch: ['invoices'], since, detail: 'invoices' }] })
+    const t0 = Date.now()
+    expect(await moveWorkerTick(new Date(t0), m.fetchImpl)).toBe(1)
+    // An earlier move back of this org, whose end this server never saw, left its draining phase with the wait it was told.
+    const before = new Date(t0 - 86_400_000)
+    await NodeState.collection.insertOne({ _id: `move:${new mongoose.Types.ObjectId()}`, value: { phase: 'draining', at: new Date(t0 - 3_600_000), frozenAt: before, orgId: String(m.orgId), waiting: 'files', waitingSince: before.toISOString(), waitingDetail: '2 of 9' } } as any)
+    const today = { home: 'here', state: 'freezing', epoch: 1, moving: true }
+    expect(await homeStatus(String(m.orgId))).toEqual(today)
+    // The wait of the move back that froze it, once lgrai.app says it.
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 1), m.fetchImpl)).toBe(1)
+    expect(await homeStatus(String(m.orgId))).toEqual({ ...today, waiting: { on: 'digests', since, detail: 'invoices' } })
+  }, 60_000)
+
+  it('B31: a stop at either write of leaving, then the next round: left, with the record and the digests lgrai.app verified; a take-over here then passes this server\'s own checks', async () => {
+    // The process stops AT the write: what came before it is written, nothing after it is.
+    const stops: Array<[string, any, (u: any) => boolean]> = [
+      ['the record of leaving', NodeState, u => u?.$set?.value?.phase === 'left'],
+      ['the home row', OrgHome, u => u?.$set?.home === 'global'],
+    ]
+    for (const [where, model, isIt] of stops) {
+      await clearCollections()
+      const m = await onTheMaster({ answers: [{ need: 'digests' }, { ok: true, epoch: 2, repoints: [] }] })
+      await createTestContact(m.orgId, { companyName: 'Kept in the copy' })
+      const t0 = Date.now()
+      expect(await moveWorkerTick(new Date(t0), m.fetchImpl)).toBe(1)
+      const updateOne = model.updateOne.bind(model)
+      const stop = spyOn(model, 'updateOne').mockImplementation(((f: any, u: any, o: any) =>
+        isIt(u) ? Promise.reject(new Error(`stopped at ${where}`)) : updateOne(f, u, o)) as any)
+      try {
+        expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 1), m.fetchImpl)).toBe(0)
+      } finally {
+        stop.mockRestore()
+      }
+      const verified = m.lgrai.calls.filter(c => c.path.endsWith('/drained')).at(-1)!.body.digests
+      expect(verified).toBeTruthy()
+
+      m.lgrai.move.state = 'done'
+      expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 20_000), m.fetchImpl), where).toBe(1)
+      forgetAllHomes()
+      expect(await homeOf(m.orgId, { fresh: true })).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+      expect(await m.phase()).toMatchObject({ phase: 'left', digests: verified })
+      expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 30_000), m.fetchImpl)).toBe(0)
+
+      // A move here again, carrying what lgrai.app verified at this move back: this server's records agree, the copy is
+      // unchanged, and the take-over goes on to the download, which this stand-in for lgrai.app does not serve.
+      const again = String(new mongoose.Types.ObjectId())
+      m.lgrai.later.push({
+        id: again, orgId: String(m.orgId), kind: 'to_master', state: 'copying', epochFrom: 2, epochTo: 3, startedBy: String(m.admin._id),
+        bundle: { sha256: 'a'.repeat(64), bytes: 1 }, files: { sha256: 'b'.repeat(64), bytes: 1 },
+        takeOver: { moveBackId: m.moveId, epoch: 2, digests: verified, lineVersion: HOME_LINE_VERSION },
+      })
+      expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 40_000), m.fetchImpl)).toBe(1)
+      expect(((await NodeState.findById(`move:${again}`).lean()) as any)?.value, where).toMatchObject({ phase: 'refused', code: 'download' })
+    }
+  }, 120_000)
+
+  // K9 (B31): a move back's addresses on lgrai.app are built from its ids, and so is its record here.
+  it('a move back whose id or org id is not an id is refused before anything: nothing asked, written or frozen', async () => {
+    const m = await onTheMaster()
+    const good = { id: m.lgrai.move.id, orgId: m.lgrai.move.orgId }
+    for (const [field, value] of MALFORMED) {
+      Object.assign(m.lgrai.move, good, { [field]: value })
+      m.lgrai.calls.length = 0
+      const acted = await moveWorkerTick(new Date(), m.fetchImpl)
+      forgetAllHomes()
+      expect({ field, acted, calls: m.lgrai.calls.map(c => c.path) }).toEqual({ field, acted: 0, calls: ['/api/node/v1/moves'] })
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 1, state: 'active' })
+      expect(await NodeState.findById(`move:${m.lgrai.move.id}`).lean()).toBeNull()
+      expect(await AuditLog.exists({ orgId: m.orgId, entityType: 'org_move' })).toBeNull()
+    }
+    // The same move back with its ids passes: nothing of the refusal stands in its way.
+    Object.assign(m.lgrai.move, good)
+    expect(await moveWorkerTick(new Date(), m.fetchImpl)).toBe(1)
+    forgetAllHomes()
+    expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 1, state: 'freezing' })
+  }, 60_000)
+
+  // K9 (B31): a fenced export's file here and its address on lgrai.app are built from both ids, and the fence before it
+  // writes the move's record by its id.
+  it('a promotion whose id or org id is not an id fences nothing and builds no export: no file, no record, nothing asked', async () => {
+    const m = await onTheMaster()
+    Object.assign(m.lgrai.move, { kind: 'promote', state: 'done', epochTo: 2, fenceCutoff: 0 })
+    const good = { id: m.lgrai.move.id, orgId: m.lgrai.move.orgId }
+    const before = filesUnder(root)
+    for (const [field, value] of MALFORMED) {
+      Object.assign(m.lgrai.move, good, { [field]: value })
+      m.lgrai.calls.length = 0
+      // Two rounds: the fence's, then the export's.
+      const acted = [await moveWorkerTick(new Date(), m.fetchImpl), await moveWorkerTick(new Date(), m.fetchImpl)]
+      forgetAllHomes()
+      expect({ field, acted, calls: [...new Set(m.lgrai.calls.map(c => c.path))] }).toEqual({ field, acted: [0, 0], calls: ['/api/node/v1/moves'] })
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 1, state: 'active' })
+      expect(await NodeState.findById(`move:${m.lgrai.move.id}`).lean()).toBeNull()
+      expect(await NodeState.findById(`fenced-export:${m.lgrai.move.id}`).lean()).toBeNull()
+      expect(filesUnder(root)).toEqual(before)
+    }
+    // The same promotion with its ids fences the org here, and its export is built.
+    Object.assign(m.lgrai.move, good)
+    expect([await moveWorkerTick(new Date(), m.fetchImpl), await moveWorkerTick(new Date(), m.fetchImpl)]).toEqual([1, 1])
+    forgetAllHomes()
+    expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'fenced' })
+    expect(await m.phase()).toMatchObject({ phase: 'exported' })
+  }, 60_000)
+
+  it('a move whose id is not an id, listed after a promotion that fences its org at its epoch, builds no export: no file, no record, nothing asked', async () => {
+    const m = await onTheMaster()
+    Object.assign(m.lgrai.move, { kind: 'promote', state: 'done', epochTo: 2, fenceCutoff: 0 })
+    // The same org at the same epoch, named by an id that climbs out of the fenced folder (K9).
+    const bad = { ...m.lgrai.move, id: MALFORMED[0][1] }
+    m.lgrai.later.push(bad)
+    const target = fencedExportPath(String(m.orgId), bad.id)
+    const before = filesUnder(root)
+    // One round: the promotion fences the org's row at epoch 2, so for the move after it the export's own check of
+    // the ids is the only one left.
+    const acted = await moveWorkerTick(new Date(), m.fetchImpl)
+    forgetAllHomes()
+    expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'fenced' })
+    expect({
+      acted,
+      calls: [...new Set(m.lgrai.calls.map(c => c.path))],
+      climbsOut: !target.startsWith(join(root, String(m.orgId), 'docs', 'fenced')),
+      written: existsSync(target),
+      files: filesUnder(root),
+      record: await NodeState.findById(`fenced-export:${bad.id}`).lean(),
+    }).toEqual({ acted: 1, calls: ['/api/node/v1/moves'], climbsOut: true, written: false, files: before, record: null })
   }, 60_000)
 
   it('refuses while a till session is open, and unfreezes when the move is aborted', async () => {

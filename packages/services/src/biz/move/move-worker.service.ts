@@ -24,7 +24,8 @@
  *   files still go).
  * - **Frozen** for twice the home cache's lifetime plus a capture's round, so every write is
  *   journaled: the journal head goes to global (`drained`), again on every tick, and this server's
- *   digests of the org once global asks for them (`need: 'digests'`, at most once a minute).
+ *   digests of the org once global asks for them (`need: 'digests'`, at most once a minute), and with
+ *   them the ids of its issued sales in the collections that differ when it asks for those (`need: 'sales'`).
  * - **Done**: the org's home here becomes lgrai.app, at the move's epoch. This server keeps a
  *   read-only copy, and the cloud re-points global signed for the org's desktops (FR-20.82): each
  *   desktop that connects here is handed its own, and follows the org back.
@@ -61,6 +62,8 @@ import { masterSealKey } from '../node/node-seal-key.js'
 import { discardMoveImport, fileSha256, importMoveBundle, moveCollections, orgHasData, readMoveBundle, writeMoveBundle, type Digests } from './move-bundle.js'
 import { idKey } from '../replication/pages.js'
 import { homeDigests } from './home-digest.js'
+import { issuedSaleIds } from './sale-ids.js'
+import { drainWaitKept } from './drain-wait.js'
 import { cloudRepointsKept, keepCloudRepoints } from '../desktop/repoint.service.js'
 import { FENCED_CHUNK, fencedExportPath, writeFencedExport } from './fenced-export.service.js'
 import { resetJournalHwm } from '../home/series-lock.service.js'
@@ -122,6 +125,11 @@ export interface Phase {
   rowBefore?: { epoch: number; since?: Date }
   /** K7, a move from `imported` on, when it kept any: the files here whose other bytes lgrai.app's replaced, kept in `folder` (under the org's folder). */
   keptFiles?: { count: number; folder: string }
+  /**
+   * What the move waits on here. A move back's `draining`: lgrai.app's word. L7, a plain move whose half import could
+   * not be removed: since when, and what failed, until a round removes it.
+   */
+  waiting?: string | { on: 'removal'; since: Date; detail: string }
 }
 
 const DOWNLOAD_MS = 30 * 60_000
@@ -209,6 +217,25 @@ async function unfreezePlain(m: MoveView, rowBefore: Phase['rowBefore']): Promis
 }
 
 /**
+ * L7 (B31): what a plain move imported here, removed before the move ends or imports again. A removal that fails keeps
+ * the move where it is: its row stays frozen for it, nothing is reported as ended, its phase stays, and the next round
+ * takes the step up again. What failed is said in the log and in the phase's `waiting`, once a round; null then.
+ */
+async function removeHalfImport(m: MoveView, orgId: ObjectId, people: readonly string[]): Promise<number | null> {
+  try {
+    return await discardOrg(orgId, people)
+  } catch (e: any) {
+    const err = String(e?.message ?? e)
+    logger.error({ orgId: m.orgId, moveId: m.id, err }, 'Move: what this move imported here could not be removed; the move waits, and the next round tries again')
+    const was = (await phaseOf(m.id))?.waiting
+    const since = typeof was === 'object' && was.on === 'removal' ? was.since : new Date()
+    const waiting = { on: 'removal', since, detail: `what this move imported here could not be removed: ${err.slice(0, 400)}` }
+    await NodeState.updateOne({ _id: key(m.id) }, { $set: { 'value.waiting': waiting } })
+    return null
+  }
+}
+
+/**
  * A take-over that ended before its licence (`pending`: refused or discarded, its row not yet given back). A round
  * that stopped there ends it on the next: the row goes back if it is still frozen for this move, and a refusal is
  * said once to lgrai.app, while it still copies.
@@ -224,9 +251,9 @@ export const isIdShape = (v: unknown): v is string => typeof v === 'string' && /
 
 const malformedSaid = new Set<string>()
 /**
- * K9: a move to this server whose id or organization id is not an id. Nothing is read, written or removed by them,
- * nothing is asked of lgrai.app (the move's address there is built from its id), and this server's log says why,
- * once per process. The same move with its ids passes.
+ * K9: a move of this server (to it, back from it, a re-seed, a promotion and its export) whose id or organization id
+ * is not an id. Nothing is read, written or removed by them, nothing is asked of lgrai.app (the move's address there
+ * is built from its id), and this server's log says why, once per process. The same move with its ids passes.
  */
 function refuseMalformed(m: MoveView): void {
   const said = `${m.id}\n${m.orgId}`
@@ -276,6 +303,16 @@ export async function keptOf(m: MoveView): Promise<Phase['keptFiles']> {
   return count ? { count, folder } : undefined
 }
 
+/**
+ * L1: what a phase that ends a move to this server (refused, failed, discarded) says of the files the move kept: what
+ * its record says, else what its folder holds. A stop in the middle of the restore, or a retry, leaves a record that
+ * names none while the folder keeps them. A take-over's ends before its licence keep nothing: nothing is restored before it.
+ */
+export async function keptAtEnd(m: MoveView, at: Phase | null): Promise<Pick<Phase, 'keptFiles'>> {
+  const keptFiles = at?.keptFiles ?? (await keptOf(m))
+  return keptFiles ? { keptFiles } : {}
+}
+
 /** R6: what a failure or an abort past the licence leaves, said to the administrator. */
 export const NO_COPY = 'this server holds no copy of the organization now, and its home is lgrai.app again'
 
@@ -298,7 +335,7 @@ async function takeCopy(call: Call, m: MoveView) {
   const mine = home && home.home === thisNode() && home.state === 'frozen' && home.epoch === m.epochTo
   if (home && !mine && (home.home !== 'global' || home.state !== 'active')) {
     await report(call, m.id, 'failed', { reason: `this server holds the org already (${home.state})` })
-    await setPhase(m.id, 'refused')
+    await setPhase(m.id, 'refused', await keptAtEnd(m, at))
     return
   }
   const before = await phaseOf(m.id)
@@ -308,17 +345,18 @@ async function takeCopy(call: Call, m: MoveView) {
   const rowBefore: Phase['rowBefore'] = mine ? before?.rowBefore : home ? { epoch: home.epoch, since: home.since } : undefined
   const carry: Partial<Phase> = rowBefore ? { rowBefore } : {}
   // A retry of this worker's own import starts clean; anything else in the org refuses the move.
-  if (mine) await discardOrg(orgId, people)
-  else if (await orgHasData(db, orgId)) {
+  if (mine) {
+    if ((await removeHalfImport(m, orgId, people)) === null) return
+  } else if (await orgHasData(db, orgId)) {
     await report(call, m.id, 'failed', { reason: 'this server already holds data of the org' })
-    await setPhase(m.id, 'refused')
+    await setPhase(m.id, 'refused', await keptAtEnd(m, before))
     return
   }
   const seal = await masterSealKey()
   const nodeId = config.node.id
   if (!seal || !nodeId) {
     await report(call, m.id, 'failed', { reason: 'this server has no seal key or node id yet' })
-    await setPhase(m.id, 'failed', { people, ...carry })
+    await setPhase(m.id, 'failed', { people, ...carry, ...(await keptAtEnd(m, before)) })
     return
   }
   // The phase first, then the freeze: a stop between the two finds the row as it was, and reads it again.
@@ -335,7 +373,8 @@ async function takeCopy(call: Call, m: MoveView) {
     // K7c: what the import kept before it failed stays in its folder; the record and the log say what, once.
     const kept = await keptOf(m)
     logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e), ...(kept && { keptFiles: kept.count, keptIn: kept.folder }) }, 'Move: the copy could not be taken')
-    await discardOrg(orgId, held.people).catch(() => {})
+    // L7: the half import goes before the move ends. One that cannot be removed keeps the move where it is.
+    if ((await removeHalfImport(m, orgId, held.people)) === null) return
     await unfreezePlain(m, rowBefore)
     await report(call, m.id, 'failed', { reason: String(e?.message ?? e).slice(0, 500) }).catch(() => {})
     await setPhase(m.id, 'failed', { people: held.people, ...carry, ...(kept && { keptFiles: kept }) })
@@ -426,18 +465,20 @@ async function discardTakeOver(call: Call, m: MoveView, at: Phase): Promise<void
   }
   await discardOrg(oid(m.orgId), at.people ?? [])
   await giveRowBack(m, T)
-  await setPhase(m.id, 'discarded', { people: at.people ?? [], reason: `lgrai.app ended the move after the old copy was removed: ${NO_COPY}`, ...carried(at) })
+  await setPhase(m.id, 'discarded', { people: at.people ?? [], reason: `lgrai.app ended the move after the old copy was removed: ${NO_COPY}`, ...carried(at), ...(await keptAtEnd(m, at)) })
 }
 
 async function discard(call: Call, m: MoveView, at: Phase) {
   if (at.takeOver) return discardTakeOver(call, m, at)
   const orgId = oid(m.orgId)
   if (await OrgHome.exists({ orgId, home: thisNode(), epoch: m.epochTo, state: 'frozen' })) {
-    const n = await discardOrg(orgId, at.people ?? [])
+    // L7: the abort is not taken while what the move imported is still here.
+    const n = await removeHalfImport(m, orgId, at.people ?? [])
+    if (n === null) return
     await unfreezePlain(m, at.rowBefore)
     logger.warn({ orgId: m.orgId, moveId: m.id, documents: n }, 'Move: aborted on lgrai.app; what was imported here is removed')
   }
-  await setPhase(m.id, 'discarded')
+  await setPhase(m.id, 'discarded', await keptAtEnd(m, at))
 }
 
 // ── A move back to lgrai.app (FR-20.80, plan step P3-6c) ─────────────────────────────────────────
@@ -475,11 +516,13 @@ async function leave(m: MoveView, repoints?: unknown): Promise<void> {
   }
   const orgId = oid(m.orgId)
   // B31: this server's own record of the copy it leaves behind. The org is frozen, so these are the digests lgrai.app
-  // verified; a later move here that takes the copy over checks first that the two records agree.
+  // verified; a later move here that takes the copy over checks first that the two records agree. ⚠ The record
+  // first, while the row still says freezing: a stop between the two finds the org frozen here and leaves again on
+  // the next round, so the row never says lgrai.app without this record beside it.
   const digests = await homeDigests(mongoose.connection.db!, orgId)
+  await setPhase(m.id, 'left', { digests })
   const r = await OrgHome.updateOne({ orgId, home: thisNode(), state: 'freezing', epoch: m.epochFrom }, { $set: { home: 'global', epoch: m.epochTo, state: 'active', since: new Date() } })
   forgetHome(orgId)
-  await setPhase(m.id, 'left', { digests })
   if (r.modifiedCount) logger.info({ orgId: m.orgId, epoch: m.epochTo }, 'Move back: the organisation lives on lgrai.app again; this server keeps a read-only copy')
 }
 
@@ -494,11 +537,17 @@ async function unfreezeHere(m: MoveView): Promise<void> {
 
 /** One step of a move back. True when something was done. */
 async function moveBack(call: Call, m: MoveView, at: Phase | null, now: Date, fiscalBusy: () => number): Promise<boolean> {
+  // K9: both ids name the move's addresses on lgrai.app and its record here: first their shape, before the freeze.
+  if (!isIdShape(m.id) || !isIdShape(m.orgId)) {
+    refuseMalformed(m)
+    return false
+  }
   const orgId = oid(m.orgId)
   const home: any = await OrgHome.findOne({ orgId }).lean()
   const frozenHere = home?.home === thisNode() && home.state === 'freezing' && home.epoch === m.epochFrom
   if (m.state === 'done') {
-    if (!frozenHere || at?.phase === 'left') return false
+    // Still frozen here, whatever the phase says: `leave` was never reached, or stopped before the row (its record first).
+    if (!frozenHere) return false
     // The answer that said so was lost: global signs the desktops' re-points again when asked.
     let repoints: unknown
     if (!(await cloudRepointsKept(m.orgId, m.epochTo))) {
@@ -545,17 +594,22 @@ async function moveBack(call: Call, m: MoveView, at: Phase | null, now: Date, fi
   const { head, journalEpoch } = await journalHead(orgId)
   let answer: any = await report(call, m.id, 'drained', { head, ...(journalEpoch ? { journalEpoch } : {}) })
   let digestsAt = (at as any).digestsAt as string | undefined
+  let digests: Digests | undefined
   if (answer?.need === 'digests' && (!digestsAt || now.getTime() - new Date(digestsAt).getTime() >= DIGESTS_EVERY_MS)) {
-    const digests = await homeDigests(mongoose.connection.db as any, orgId)
+    digests = await homeDigests(mongoose.connection.db as any, orgId)
     digestsAt = now.toISOString()
     answer = await report(call, m.id, 'drained', { head, ...(journalEpoch ? { journalEpoch } : {}), digests })
   }
+  // B31 (R10): asked in the answer to those digests, the ids of the issued sales in the collections that differ.
+  if (answer?.need === 'sales' && digests) answer = await report(call, m.id, 'drained', { head, ...(journalEpoch ? { journalEpoch } : {}), digests, sales: await issuedSaleIds(mongoose.connection.db!, orgId, Array.isArray(answer.of) ? answer.of : []) })
   if (answer?.ok === true) {
     await leave(m, answer.repoints)
   } else if (answer?.ok === false) {
     await unfreezeHere(m)
   } else {
-    await setPhase(m.id, 'draining', { frozenAt, waiting: answer?.wait ?? answer?.need ?? 'unknown', ...(digestsAt ? { digestsAt } : {}) })
+    // R12: with since when and the latest detail, when lgrai.app says them (`drain-wait.ts`): the banner reads them.
+    const waiting = answer?.wait ?? answer?.need ?? 'unknown'
+    await setPhase(m.id, 'draining', { frozenAt, waiting, ...(digestsAt ? { digestsAt } : {}), ...drainWaitKept(answer, waiting, at, m.orgId) })
   }
   return true
 }
@@ -568,6 +622,9 @@ async function moveBack(call: Call, m: MoveView, at: Phase | null, now: Date, fi
  */
 async function fenceHere(m: MoveView): Promise<boolean> {
   if (m.state !== 'done') return false
+  // K9: the fence writes the move's record by its id, and its export (`exportFenced`) is built from both ids. A
+  // promotion that names either by something that is not an id fences nothing here; the export refuses and says so.
+  if (!isIdShape(m.id) || !isIdShape(m.orgId)) return false
   const orgId = oid(m.orgId)
   const r = await OrgHome.updateOne(
     { orgId, home: thisNode(), epoch: { $lt: m.epochTo } },
@@ -792,6 +849,11 @@ const CHUNKS_PER_TICK = 16
  * global holds, so a cut link resumes. Global never imports it on its own.
  */
 async function exportFenced(call: Call, m: MoveView, at: Phase | null): Promise<boolean> {
+  // K9: both ids name the export's file here and its address on lgrai.app: first their shape.
+  if (!isIdShape(m.id) || !isIdShape(m.orgId)) {
+    refuseMalformed(m)
+    return false
+  }
   if (m.state !== 'done' || at?.phase === 'uploaded' || at?.phase === 'refused_by_global') return false
   const orgId = oid(m.orgId)
   const home: any = await OrgHome.findOne({ orgId }).lean()
@@ -840,6 +902,35 @@ async function exportFenced(call: Call, m: MoveView, at: Phase | null): Promise<
   return true
 }
 
+/**
+ * A plain move's step this round (a take-over's too). B31 (R1): one stopped before its licence resumes at its proofs
+ * (`takingOver`); one stopped after it, at the removal (`removing`); one that ended before it and stopped before its row
+ * went back, there (`pending`).
+ */
+async function plainStep(call: Call, m: MoveView, at: Phase | null): Promise<boolean> {
+  if (at?.pending && at.takeOver) await finishEnding(call, m, at)
+  else if (m.state === 'copying' && m.bundle && m.files && (at === null || ['importing', 'failed', 'takingOver', 'removing'].includes(at.phase))) await takeCopy(call, m)
+  else if (m.state === 'copying' && at?.phase === 'imported') await sendCopied(call, m)
+  else if (m.state === 'done' && (at?.phase === 'reported' || at?.phase === 'imported')) await activate(m, at)
+  else if (m.state === 'aborted' && at !== null && !['discarded', 'refused'].includes(at.phase)) await discard(call, m, at)
+  else return false
+  return true
+}
+
+/**
+ * L9: everything this round does for one move, from the read of its phase on. A throw ends this move's round only: the
+ * round says it once, with the move's id, and goes on to the next move.
+ */
+async function oneMove(call: Call, m: MoveView, now: Date, fiscalBusy: () => number): Promise<boolean> {
+  const at = await phaseOf(m.id)
+  // FR-20.71 (P3-7): this server's copy of the org replaced by lgrai.app's. The home stays here.
+  if (m.kind === 'reseed') return reseedHere(call, m, at, now, fiscalBusy)
+  if (m.kind === 'promote') return (await fenceHere(m)) || exportFenced(call, m, at)
+  // ⚠ First: a move back is left from here, never imported or discarded.
+  if (m.kind === 'to_global') return moveBack(call, m, at, now, fiscalBusy)
+  return plainStep(call, m, at)
+}
+
 /** The master's scheduler tick. One pass at a time; a failure is retried on the next. */
 export async function moveWorkerTick(now = new Date(), fetchImpl: Fetch = fetch, fiscalBusy: () => number = () => 0): Promise<number> {
   if (nodeRole() !== 'master' || running) return 0
@@ -849,56 +940,23 @@ export async function moveWorkerTick(now = new Date(), fetchImpl: Fetch = fetch,
   let acted = 0
   try {
     const call = caller(token, fetchImpl)
-    const res = await call('/api/node/v1/moves')
-    if (!res.ok) return 0
-    const moves: MoveView[] = ((await res.json()) as any)?.moves ?? []
+    let moves: MoveView[]
+    try {
+      const res = await call('/api/node/v1/moves')
+      if (!res.ok) return 0
+      moves = ((await res.json()) as any)?.moves ?? []
+    } catch (e: any) {
+      logger.warn({ err: e?.message ?? String(e) }, 'Move: lgrai.app could not be asked about moves this round')
+      return 0
+    }
     for (const m of moves) {
-      const at = await phaseOf(m.id)
-      // FR-20.71 (P3-7): this server's copy of the org replaced by lgrai.app's. The home stays here.
-      if (m.kind === 'reseed') {
-        if (await reseedHere(call, m, at, now, fiscalBusy).catch(e => {
-          logger.warn({ moveId: m.id, err: e?.message ?? String(e) }, 'Re-seed: this round failed; the next one tries again')
-          return false
-        })) acted++
-        continue
-      }
-      if (m.kind === 'promote') {
-        if (await fenceHere(m)) acted++
-        else if (await exportFenced(call, m, at).catch(e => {
-          logger.warn({ moveId: m.id, err: e?.message ?? String(e) }, 'Fenced export: not sent this time; again on the next tick')
-          return false
-        })) acted++
-        continue
-      }
-      // ⚠ First: a move back is left from here, never imported or discarded.
-      if (m.kind === 'to_global') {
-        if (await moveBack(call, m, at, now, fiscalBusy).catch(e => {
-          logger.warn({ moveId: m.id, err: e?.message ?? String(e) }, 'Move back: this round failed; the next one tries again')
-          return false
-        })) acted++
-        continue
-      }
-      // B31: a take-over stopped before its licence resumes at its proofs (`takingOver`); one stopped after it, at the
-      // removal (`removing`); one that ended before it and stopped before its row went back, there (`pending`).
-      if (at?.pending && at.takeOver) {
-        await finishEnding(call, m, at)
-        acted++
-      } else if (m.state === 'copying' && m.bundle && m.files && (at === null || ['importing', 'failed', 'takingOver', 'removing'].includes(at.phase))) {
-        await takeCopy(call, m)
-        acted++
-      } else if (m.state === 'copying' && at?.phase === 'imported') {
-        await sendCopied(call, m)
-        acted++
-      } else if (m.state === 'done' && (at?.phase === 'reported' || at?.phase === 'imported')) {
-        await activate(m, at)
-        acted++
-      } else if (m.state === 'aborted' && at !== null && !['discarded', 'refused'].includes(at.phase)) {
-        await discard(call, m, at)
-        acted++
-      }
+      if (await oneMove(call, m, now, fiscalBusy).catch(e => {
+        logger.warn({ orgId: m?.orgId, moveId: m?.id, kind: m?.kind, err: e?.message ?? String(e) }, 'Move: this round failed for this move; the next round tries again')
+        return false
+      })) acted++
     }
   } catch (e: any) {
-    logger.warn({ err: e?.message ?? String(e) }, 'Move: lgrai.app could not be asked about moves this round')
+    logger.warn({ err: e?.message ?? String(e) }, 'Move: this round stopped early; the next one tries again')
   } finally {
     running = false
   }

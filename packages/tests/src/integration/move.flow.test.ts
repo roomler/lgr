@@ -23,6 +23,7 @@ import { FILES_SIDECAR_FORMAT_ORG, KEEPING_FILE, restoreFilesSidecar } from 'ser
 import { PEOPLE_FIELDS, collectionDigests, discardMoveImport, importMoveBundle, orgHasData, writeMoveBundle } from 'services/biz/move/move-bundle'
 import { MoveError, abortMove, copied, copyFor, currentMove, moveTick, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
+import { logger } from 'services/logger'
 import * as moveWorker from 'services/biz/move/move-worker.service'
 import { HOME_LINE_VERSION, homeDigests } from 'services/biz/move/home-digest'
 import * as masterVersion from 'services/biz/move/master-version'
@@ -1041,10 +1042,15 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
     }, 120_000)
 
-    /** What a stop of a plain move mid-import leaves: its phase with no take-over, some documents in, the row frozen for it. */
+    /**
+     * What a stop of a plain move mid-import leaves, as the move writes it: its phase with no take-over and with the row
+     * as it was before the freeze (K3: `rowBefore`, when there was one), then the row frozen for it, some documents in.
+     */
     const stoppedMidImport = async (m: Awaited<ReturnType<typeof onTheMaster>>, moveId: string, epoch: number) => {
+      const row: any = await OrgHome.findOne({ orgId: m.orgId }).lean()
+      const rowBefore = row ? { rowBefore: { epoch: row.epoch, since: row.since } } : {}
+      await NodeState.updateOne({ _id: `move:${moveId}` }, { $set: { value: { phase: 'importing', at: new Date(), people: [], ...rowBefore } } }, { upsert: true })
       await OrgHome.updateOne({ orgId: m.orgId }, { $set: { home: m.nodeId, epoch, state: 'frozen', since: new Date() } }, { upsert: true })
-      await NodeState.updateOne({ _id: `move:${moveId}` }, { $set: { value: { phase: 'importing', at: new Date(), people: [] } } }, { upsert: true })
       await db().collection('contacts').insertOne({ orgId: m.orgId, companyName: 'Half of an import' })
       forgetAllHomes()
     }
@@ -1131,6 +1137,18 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(((await NodeState.findById(`move:${id}`).lean()) as any).value.phase).toBe('reported')
       m.lgrai.moves[0].state = 'aborted'
       expect(await m.tick()).toBe(1)
+      await emptied(m)
+      expect(await lockOf()).toMatchObject(lock)
+    }, 90_000)
+
+    it('a numbering lock of the old tenure stays on the row when the plain move after R6 stops mid-import and then fails', async () => {
+      const { m, lock, lockOf, next } = await lockedAndEmptied()
+      const id = next()
+      await stoppedMidImport(m, id, 3)
+      // Someone still holds Ana's email here: the import the next round resumes fails.
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')[0]?.body.reason).toContain('the email of another person')
+      expect(((await NodeState.findById(`move:${id}`).lean()) as any).value.phase).toBe('failed')
       await emptied(m)
       expect(await lockOf()).toMatchObject(lock)
     }, 90_000)
@@ -1603,6 +1621,213 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await m.phase()).toMatchObject({ phase: 'discarded', keptFiles: { count: 1, folder } })
       expect(readFileSync(kept, 'utf8')).toBe(server)
     }, 90_000)
+
+    // L1: whatever phase ends a move to this server says how many files it kept and where, read from its folder when
+    // no earlier record says it, on the plain path and the take-over's.
+    const receiptHere = 'the receipt as this server changed it, never sent'
+    /** A first move, plain, to a server whose disk holds other bytes at a path of lgrai.app's copy. */
+    const plainKeeping = () =>
+      onTheMaster(async s => {
+        mkdirSync(join(orgDir(s.orgId), 'docs'), { recursive: true })
+        writeFileSync(join(orgDir(s.orgId), 'docs', 'receipt.txt'), receiptHere)
+      })
+    /** The copy's files arrive with one checksum other than recorded: the import fails once every file is written. */
+    const damageFiles = (m: Awaited<ReturnType<typeof onTheMaster>>) => {
+      const lines = zlib.zstdDecompressSync(readFileSync(m.served.files)).toString('utf8').split('\n')
+      const damaged = zlib.zstdCompressSync(Buffer.from(lines.map(l => (l.includes('"docs/receipt.txt"') ? JSON.stringify({ ...JSON.parse(l), sha256: '0'.repeat(64) }) : l)).join('\n')))
+      writeFileSync(m.served.files, damaged)
+      m.lgrai.moves[0].files = { ...m.lgrai.moves[0].files, sha256: createHash('sha256').update(damaged).digest('hex'), bytes: damaged.length }
+    }
+    /** What a stop in the middle of the file restore leaves of a move's record: its phase before `imported`, naming no kept file. */
+    const stopMidRestore = (moveId: string) =>
+      NodeState.updateOne({ _id: `move:${moveId}` }, { $set: { 'value.phase': 'importing' }, $unset: { 'value.keptFiles': 1, 'value.copy': 1 } })
+    const recordOf = async (moveId: string) => ((await NodeState.findById(`move:${moveId}`).lean()) as any)?.value
+
+    it('a plain move whose import fails after it kept a file says so in its failed record, and its abort says it too', async () => {
+      const m = await plainKeeping()
+      damageFiles(m)
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')[0]?.body.reason).toContain('1 files arrived damaged')
+      const folder = `backups/moves/move-${m.moveId}.kept`
+      const kept = join(orgDir(m.orgId), folder, 'docs', 'receipt.txt')
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'failed', keptFiles: { count: 1, folder } })
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'discarded', keptFiles: { count: 1, folder } })
+      expect(readFileSync(kept, 'utf8')).toBe(receiptHere)
+    }, 90_000)
+
+    it('a plain move that failed after it kept a file, retried and refused here, says what it kept in its refusal', async () => {
+      const m = await plainKeeping()
+      damageFiles(m)
+      expect(await m.tick()).toBe(1)
+      const folder = `backups/moves/move-${m.moveId}.kept`
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'failed', keptFiles: { count: 1, folder } })
+      // lgrai.app did not end the move, and something of the org is here now: the next round refuses it.
+      await db().collection('contacts').insertOne({ orgId: m.orgId, companyName: 'Written here meanwhile' })
+      m.lgrai.calls.length = 0
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')[0]?.body.reason).toContain('already holds data of the org')
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'refused', keptFiles: { count: 1, folder } })
+    }, 90_000)
+
+    it('a plain move stopped in the middle of its file restore and then aborted says what it kept, read from its folder', async () => {
+      const m = await plainKeeping()
+      expect(await m.tick()).toBe(1)
+      const folder = `backups/moves/move-${m.moveId}.kept`
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'reported', keptFiles: { count: 1, folder } })
+      await stopMidRestore(m.moveId)
+      expect((await recordOf(m.moveId)).keptFiles).toBeUndefined()
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'discarded', keptFiles: { count: 1, folder } })
+      expect(readFileSync(join(orgDir(m.orgId), folder, 'docs', 'receipt.txt'), 'utf8')).toBe(receiptHere)
+      expect(await OrgHome.exists({ orgId: m.orgId })).toBeNull()
+    }, 90_000)
+
+    it('a take-over stopped in the middle of its file restore and then aborted says what it kept, read from its folder', async () => {
+      const cloud = "the order as lgrai.app holds it"
+      const m = await onTheMasterAgain(async s => {
+        mkdirSync(join(orgDir(s.orgId), 'docs'), { recursive: true })
+        writeFileSync(join(orgDir(s.orgId), 'docs', 'differ.txt'), cloud)
+      })
+      const server = 'the order as this server changed it, never sent'
+      mkdirSync(join(orgDir(m.orgId), 'docs'), { recursive: true })
+      writeFileSync(join(orgDir(m.orgId), 'docs', 'differ.txt'), server)
+      expect(await m.tick()).toBe(1)
+      const folder = `backups/moves/move-${m.moveId}.kept`
+      expect(await m.phase()).toMatchObject({ phase: 'reported', keptFiles: { count: 1, folder } })
+      await stopMidRestore(m.moveId)
+      expect(await m.phase()).toMatchObject({ phase: 'importing', takeOver: { moveBackId: m.back }, licence: { at: expect.any(Date) } })
+      expect((await m.phase()).keptFiles).toBeUndefined()
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      expect(await m.phase()).toMatchObject({ phase: 'discarded', licence: { at: expect.any(Date) }, keptFiles: { count: 1, folder } })
+      expect(readFileSync(join(orgDir(m.orgId), folder, 'docs', 'differ.txt'), 'utf8')).toBe(server)
+      await emptied(m)
+    }, 90_000)
+
+    // L7: what a plain move imported and could not remove is not forgotten. The move stays where it is (its row frozen
+    // for it, its phase, nothing said as ended), and the next round takes the step up again.
+    /** The removal of what a move imported fails, once: at the credentials it delivered, after its documents went. */
+    const removalFailsOnce = () => {
+      const deleteMany = LocalCredential.deleteMany.bind(LocalCredential)
+      let failed = false
+      return spyOn(LocalCredential, 'deleteMany').mockImplementation(((f: any, ...rest: any[]) => {
+        if (failed || f?.source !== 'lgrai') return (deleteMany as any)(f, ...rest)
+        failed = true
+        return Promise.reject(new Error('the database went away'))
+      }) as any)
+    }
+    /** A plain move whose import fails on a damaged file, and whose half import cannot be removed then. */
+    const failedNotRemoved = async () => {
+      const m = await onTheMaster()
+      const whole = { bytes: readFileSync(m.served.files), files: { ...m.lgrai.moves[0].files } }
+      damageFiles(m)
+      const failing = removalFailsOnce()
+      try {
+        expect(await m.tick()).toBe(1)
+      } finally {
+        failing.mockRestore()
+      }
+      await stillThere(m)
+      return { m, whole }
+    }
+    const stillThere = async (m: Awaited<ReturnType<typeof onTheMaster>>) => {
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 1, state: 'frozen' })
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'importing', waiting: { on: 'removal', detail: expect.stringContaining('the database went away') } })
+      expect(await LocalCredential.countDocuments({ forOrgId: m.orgId })).toBeGreaterThan(0)
+      expect(m.reported('/failed')).toHaveLength(0)
+    }
+    const nothingOfTheOrg = async (m: Awaited<ReturnType<typeof onTheMaster>>) => {
+      expect(await orgHasData(db(), m.orgId)).toBeNull()
+      expect(await Identity.exists({ _id: m.ana.person._id })).toBeNull()
+      expect(await LocalCredential.countDocuments({ forOrgId: m.orgId })).toBe(0)
+      expect(await OrgHome.exists({ orgId: m.orgId })).toBeNull()
+    }
+
+    it('a plain move whose half import cannot be removed after a failure stays where it is; the next round removes it and ends the move', async () => {
+      const { m, whole } = await failedNotRemoved()
+      // The next round: the half import goes, the damaged copy fails again, and the move ends as a failure does.
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed').map(c => c.body.reason)).toEqual([expect.stringContaining('1 files arrived damaged')])
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'failed' })
+      await nothingOfTheOrg(m)
+      // A new move of the org to this server, with the copy whole, is taken.
+      writeFileSync(m.served.files, whole.bytes)
+      const next = String(new mongoose.Types.ObjectId())
+      m.lgrai.moves = [{ ...m.lgrai.moves[0], id: next, files: whole.files }]
+      expect(await m.tick()).toBe(1)
+      expect(await recordOf(next)).toMatchObject({ phase: 'reported' })
+      expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
+    }, 120_000)
+
+    it('an abort is not taken while what the move imported is still here: a removal that fails again waits, the next one discards', async () => {
+      const { m } = await failedNotRemoved()
+      m.lgrai.moves[0].state = 'aborted'
+      const failing = removalFailsOnce()
+      try {
+        expect(await m.tick()).toBe(1)
+      } finally {
+        failing.mockRestore()
+      }
+      await stillThere(m)
+      expect(await m.tick()).toBe(1)
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'discarded' })
+      await nothingOfTheOrg(m)
+      expect(await m.tick()).toBe(0)
+    }, 120_000)
+
+    // L8: one move whose step throws ends that move's round only. It is said once, with its id and what failed.
+    it('a plain move whose step throws is said with its id, and the move listed after it is taken in the same round', async () => {
+      const m = await onTheMaster()
+      // Listed first: another org's plain move, whose step fails at its first read of that org's home row here.
+      const other = { id: String(new mongoose.Types.ObjectId()), orgId: String(new mongoose.Types.ObjectId()) }
+      m.lgrai.moves.unshift({ ...m.lgrai.moves[0], ...other })
+      const findOne = OrgHome.findOne.bind(OrgHome)
+      const reads = spyOn(OrgHome, 'findOne').mockImplementation(((f: any, ...rest: any[]) => {
+        if (String(f?.orgId) === other.orgId) throw new Error('the database did not answer')
+        return (findOne as any)(f, ...rest)
+      }) as any)
+      const warn = spyOn(logger, 'warn')
+      try {
+        expect(await m.tick()).toBe(1)
+        expect(warn.mock.calls.filter(([o]: any[]) => o?.moveId === other.id)).toEqual([[expect.objectContaining({ err: 'the database did not answer' }), expect.any(String)]])
+        expect(warn.mock.calls.some(([, words]: any[]) => String(words).includes('could not be asked'))).toBe(false)
+      } finally {
+        reads.mockRestore()
+        warn.mockRestore()
+      }
+      // The move listed after it was taken in that round; the one that failed wrote nothing and is tried again.
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'reported' })
+      expect(m.reported('/copied')).toHaveLength(1)
+      expect(await recordOf(other.id)).toBeUndefined()
+    }, 90_000)
+
+    // L9: everything the round does for one move is in one catch, the read of its phase too.
+    it('a move that throws where its phase is read is said with its id, and the move listed after it is taken in the same round', async () => {
+      const m = await onTheMaster()
+      const other = { id: String(new mongoose.Types.ObjectId()), orgId: String(new mongoose.Types.ObjectId()) }
+      m.lgrai.moves.unshift({ ...m.lgrai.moves[0], ...other })
+      const findById = NodeState.findById.bind(NodeState)
+      const reads = spyOn(NodeState, 'findById').mockImplementation(((id: any, ...rest: any[]) => {
+        if (id === `move:${other.id}`) throw new Error('the database did not answer')
+        return (findById as any)(id, ...rest)
+      }) as any)
+      const warn = spyOn(logger, 'warn')
+      try {
+        expect(await m.tick()).toBe(1)
+        expect(warn.mock.calls.filter(([o]: any[]) => o?.moveId === other.id)).toEqual([[expect.objectContaining({ err: 'the database did not answer' }), expect.any(String)]])
+        expect(warn.mock.calls.some(([, words]: any[]) => /could not be asked|stopped early/.test(String(words)))).toBe(false)
+      } finally {
+        reads.mockRestore()
+        warn.mockRestore()
+      }
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'reported' })
+      expect(m.reported('/copied')).toHaveLength(1)
+      expect(await recordOf(other.id)).toBeUndefined()
+    }, 90_000)
   })
 })
 
@@ -1635,6 +1860,11 @@ describe('the routes (FR-20.79)', () => {
     expect(move).toMatchObject({ state: 'freezing', to: s.nodeId })
     expect(JSON.stringify(move)).not.toContain('ndjson')
     expect((await (await call(`${base}/current`, { headers: { authorization: `Bearer ${admin}` } })).json()).move.id).toBe(move.id)
+    // B31 (R11): the page reads the issued sales a move back's digest wait named; a move without them says null.
+    expect(move.salesOnlyHere).toBeNull()
+    await OrgMove.updateOne({ _id: move.id }, { $set: { salesOnlyHere: { askedAt: new Date(), of: ['invoices'], at: new Date(), count: 51, numbers: ['INV-2026-00099'] } } })
+    expect((await (await call(`${base}/current`, { headers: { authorization: `Bearer ${admin}` } })).json()).move.salesOnlyHere).toEqual({ count: 51, numbers: ['INV-2026-00099'], over: null })
+    await OrgMove.updateOne({ _id: move.id }, { $unset: { salesOnlyHere: '' } })
 
     // The server's own routes: its moves, and the copy only once it is built.
     const node = { authorization: `Bearer ${s.token}` }

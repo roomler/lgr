@@ -30,7 +30,7 @@ import { LIVE_MOVE_STATES, MirrorState, Org, OrgHome, OrgMove, POSSession, Serve
 import { forgetHome, homeOf } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { recordAuditEntry } from '../audit-log.service.js'
-import { presenceOfNodes } from '../node/node.service.js'
+import { orgStateFor, presenceOfNodes } from '../node/node.service.js'
 import { cloudRepointsFor } from '../desktop/repoint.service.js'
 import { mirrorDeadLetterStatus } from '../replication/dead-letters.js'
 import { dropMirrorBlobs, mirrorFilesStatus, placeFilesBack, type MirrorFilesStatus } from '../replication/mirror-blobs.js'
@@ -39,6 +39,8 @@ import { HOME_LINE_VERSION, homeDigests } from './home-digest.js'
 import { TAKE_OVER_MASTER_VERSION, masterVersionOf } from './master-version.js'
 import { digestMismatch, type Digests } from './move-bundle.js'
 import { MoveError, abortMove, type PreflightCheck } from './move.service.js'
+import { ISSUED_SALE_FIELDS, issuedSale } from '../replication/issued-sales.js'
+import { SALE_COLLECTIONS, SALE_IDS_MAX, type SaleIds } from './sale-ids.js'
 
 type ObjectId = mongo.ObjectId
 
@@ -48,6 +50,10 @@ const HEALTH_FRESH_MS = 3 * 60_000
 export const FREEZE_WAIT_MS = 30 * 60_000
 /** A mirror that never drained: given up after this (files may be large; a slow uplink is slow). */
 export const DRAIN_WAIT_MS = 6 * 3600_000
+/** B31 (R10): while the digests of the sales' collections differ, the server is asked for their ids at most this often. */
+export const SALES_ASK_EVERY_MS = 10 * 60_000
+/** B31 (R10): the issued sales only this copy holds are named by their numbers, at most this many. */
+const SALES_NAMED = 50
 
 const oid = (v: unknown) => new mongoose.Types.ObjectId(String(v)) as unknown as ObjectId
 const step = (name: string, ok = true, detail?: string) => ({ name, at: new Date(), ok, ...(detail ? { detail: detail.slice(0, 500) } : {}) })
@@ -75,6 +81,10 @@ export async function preflightMoveBack(orgId: string, allowMissingFiles = false
   const tillsOpen = await POSSession.exists({ orgId: org, status: { $in: ['opening_control', 'open', 'closing_control'] } })
   add('no_till_open', node?.health?.api?.posOpen === 0 && !tillsOpen, node?.health?.api?.posOpen == null ? 'the server cannot say whether a till is open' : 'a till session is open on the server: close it first')
   add('no_fiscal_command', node?.health?.api?.fiscalInFlight === 0, 'a fiscal device is printing on the server, or the server cannot say')
+  // B31 (R13): the server's own account of the org (`recordOrgState`, every minute). Its numbering locked means the site's
+  // last numbers were never recorded there: that is answered at the server, before the org leaves it.
+  const lock = node ? orgStateFor(node, orgId)?.numbering : undefined
+  add('numbering_open', !lock, `legal numbering is locked on the server${lock?.since ? ` since ${new Date(lock.since).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}: a person records the last numbers issued at the site there first, then the move back can start`)
 
   const mirror: any = await MirrorState.findOne({ orgId: org }, { watermark: 1, reconcileRequired: 1, reconcile: 1 }).lean()
   // FR-20.70 (P3-7f): while a reconcile runs, the copy may still hold what the server deleted.
@@ -116,27 +126,86 @@ export interface DrainReport {
   journalEpoch?: number
   /** The master's `homeDigests`, sent once global asks for them (`need: 'digests'`). */
   digests?: Digests
+  /** B31 (R10): the ids of the master's issued sales, sent with its digests once global asks for them (`need: 'sales'`). */
+  sales?: SaleIds
 }
 
 export type DrainAnswer =
   | { ok: true; epoch: number; orgId: string; repoints?: Array<{ desktopId: string; instruction: string }> }
   | { ok: false; state: 'aborted'; error?: string }
-  | { wait: 'pages'; watermark: number; head: number }
-  | { wait: 'files'; files: MirrorFilesStatus }
+  | ({ wait: 'pages'; watermark: number; head: number } & Waited)
+  | ({ wait: 'files'; files: MirrorFilesStatus } & Waited)
   | { need: 'digests' }
-  | { wait: 'digests'; mismatch: string[] }
+  // R10: `need: 'sales'` asks for the ids of the issued sales in `of`. A server that does not know it reads `wait`.
+  | ({ wait: 'digests'; mismatch: string[]; need?: 'sales'; of?: string[] } & Waited)
   | { wait: 'placing' }
 
-async function waitOn(m: any, on: string, detail?: string) {
-  if (m.waiting?.on === on) return
-  await OrgMove.updateOne({ _id: m._id, state: { $in: ['freezing', 'copying'] } }, { $set: { waiting: { on, since: new Date(), ...(detail ? { detail: detail.slice(0, 500) } : {}) } }, $push: { steps: step(`waiting_${on}`, true, detail) } })
+/** R12: since when the move waits on what the answer names, and the latest detail of it. A server of an earlier release ignores both. */
+type Waited = { since?: string; detail?: string }
+
+/** What the move waits on, since when it first did, and the latest detail of it (R12): returned for the answer. */
+async function waitOn(m: any, on: string, detail?: string, now = new Date()): Promise<Waited> {
+  const said = detail?.slice(0, 500)
+  if (m.waiting?.on === on) {
+    if (said !== undefined && said !== m.waiting.detail) await OrgMove.updateOne({ _id: m._id, state: { $in: ['freezing', 'copying'] }, 'waiting.on': on }, { $set: { 'waiting.detail': said } })
+    const latest = said ?? m.waiting.detail
+    return { since: (m.waiting.since ? new Date(m.waiting.since) : now).toISOString(), ...(latest ? { detail: latest } : {}) }
+  }
+  await OrgMove.updateOne({ _id: m._id, state: { $in: ['freezing', 'copying'] } }, { $set: { waiting: { on, since: now, ...(said ? { detail: said } : {}) } }, $push: { steps: step(`waiting_${on}`, true, detail) } })
+  return { since: now.toISOString(), ...(said ? { detail: said } : {}) }
+}
+
+/** R10: the issued sales of the org in `colls` this copy holds and the server's ids lack, by their numbers here. */
+async function salesOnlyHere(orgId: ObjectId, colls: string[], theirs: Record<string, string[]>) {
+  const out = { count: 0, numbers: [] as string[] }
+  for (const coll of colls.filter(c => Array.isArray(theirs[c]))) {
+    const held = new Set(theirs[coll])
+    for await (const doc of mongoose.connection.db!.collection(coll).find({ orgId }, { projection: ISSUED_SALE_FIELDS[coll] })) {
+      const number = issuedSale(coll, doc)
+      if (number === null || held.has(String(doc._id))) continue
+      if (++out.count <= SALES_NAMED) out.numbers.push(number)
+    }
+  }
+  return out
+}
+
+/**
+ * R10: what the server's ids name, kept on the move (`salesOnlyHere`), or what an earlier answer named. Only an answer
+ * to an ask counts, and one that says the server holds more than it sends names nothing.
+ * L10: and only what was asked: ids of a collection not asked for name nothing, and more than `SALE_IDS_MAX` in all
+ * are taken as `over`.
+ */
+async function namedSales(m: any, colls: string[], got: SaleIds | undefined, now: Date) {
+  if (!got || !m.salesOnlyHere?.askedAt) return m.salesOnlyHere
+  const asked: string[] = m.salesOnlyHere.of ?? colls
+  const lists = Object.entries(got.ids ?? {})
+  const all = lists.reduce((n, [, ids]) => n + (Array.isArray(ids) ? ids.length : 0), 0)
+  const named = typeof got.over === 'number' || all > SALE_IDS_MAX ? { over: typeof got.over === 'number' ? got.over : SALE_IDS_MAX }
+    : got.ids && lists.every(([coll]) => asked.includes(coll)) ? await salesOnlyHere(m.orgId, colls, got.ids) : {}
+  const kept = { askedAt: m.salesOnlyHere.askedAt, ...(m.salesOnlyHere.of ? { of: m.salesOnlyHere.of } : {}), at: now, ...named }
+  await OrgMove.updateOne({ _id: m._id, state: 'copying' }, { $set: { salesOnlyHere: kept } })
+  return kept
+}
+
+/** R10: lgrai.app asks for the ids at most once in `SALES_ASK_EVERY_MS`; claimed, so two answers never both ask. */
+async function askForSales(m: any, of: string[], now: Date): Promise<boolean> {
+  const due = { $or: [{ 'salesOnlyHere.askedAt': { $exists: false } }, { 'salesOnlyHere.askedAt': { $lte: new Date(now.getTime() - SALES_ASK_EVERY_MS) } }] }
+  return (await OrgMove.updateOne({ _id: m._id, state: 'copying', ...due }, { $set: { 'salesOnlyHere.askedAt': now, 'salesOnlyHere.of': of } })).modifiedCount === 1
+}
+
+/** The detail of a digest wait: the collections that differ, and the issued sales only this copy holds, once named. */
+function digestDetail(bad: string[], named?: { count?: number; numbers?: string[] }): string {
+  const numbers = named?.numbers ?? []
+  if (!named?.count || !numbers.length) return bad.join(', ')
+  const more = named.count - numbers.length
+  return `${bad.join(', ')}; issued sales lgrai.app holds and the server does not: ${numbers.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
 
 /**
  * The master is frozen and has captured its last writes (FR-20.80 step 2): what global still waits
  * for, or the flip's outcome once it ran. Sent again on every one of the master's ticks.
  */
-export async function drained(nodeId: string, moveId: string, report: DrainReport): Promise<DrainAnswer> {
+export async function drained(nodeId: string, moveId: string, report: DrainReport, now = new Date()): Promise<DrainAnswer> {
   const m: any = await OrgMove.findOne({ _id: oid(moveId), kind: 'to_global', from: nodeId }).lean()
   if (!m) throw new MoveError(404, 'not_found', 'No such move back for this server.')
   // Signed afresh on every answer: they last 30 days, and the master may ask again after a restart.
@@ -154,22 +223,25 @@ export async function drained(nodeId: string, moveId: string, report: DrainRepor
   const st: any = await MirrorState.findOne({ orgId: m.orgId }, { watermark: 1, journalEpoch: 1 }).lean()
   const watermark = st?.watermark ?? 0
   if (watermark < report.head || (report.journalEpoch && st?.journalEpoch && st.journalEpoch !== report.journalEpoch)) {
-    await waitOn(m, 'pages', `${watermark} of ${report.head}`)
-    return { wait: 'pages', watermark, head: report.head }
+    return { wait: 'pages', watermark, head: report.head, ...(await waitOn(m, 'pages', `${watermark} of ${report.head}`, now)) }
   }
   // Every file its rows name, or every one the server can still send when the admin left the rest.
   const files = await mirrorFilesStatus(String(m.orgId))
   if (!files.complete && (!m.allowMissingFiles || files.waiting + files.arriving > 0)) {
-    await waitOn(m, 'files', `${files.held} of ${files.referenced}`)
-    return { wait: 'files', files }
+    return { wait: 'files', files, ...(await waitOn(m, 'files', `${files.held} of ${files.referenced}`, now)) }
   }
   if (!report.digests) return { need: 'digests' }
   // ⚠ Order-insensitive, over the home's parts: the mirror orders split documents its own way.
   const ours = await homeDigests(mongoose.connection.db!, m.orgId)
   const bad = digestMismatch(ours, report.digests)
   if (bad.length) {
-    await waitOn(m, 'digests', bad.join(', '))
-    return { wait: 'digests', mismatch: bad }
+    // R10: where sales' collections differ, the issued sales this copy holds and the server lacks are named from the
+    // difference itself: the server's ids of its own, asked for in this answer.
+    const sales = bad.filter(c => SALE_COLLECTIONS.includes(c))
+    const named = sales.length ? await namedSales(m, sales, report.sales, now) : undefined
+    const waited = await waitOn(m, 'digests', digestDetail(bad, named), now)
+    if (sales.length && !report.sales && (await askForSales(m, sales, now))) return { wait: 'digests', mismatch: bad, need: 'sales', of: sales, ...waited }
+    return { wait: 'digests', mismatch: bad, ...waited }
   }
   // B31: what was found equal is kept, with its line's version: a later move to this server proves its
   // old copy against it. Ours, which equal the server's count for count, and carry nothing else it sent.

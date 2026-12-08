@@ -54,9 +54,10 @@ const sendable = (code: number) => (code === 1000 || (code >= 1001 && code <= 10
 
 /**
  * Terminates TLS on its own port and forwards to `target` (plain HTTP): requests as requests, and a
- * WebSocket upgrade as a WebSocket to the same path on `target`, message for message.
+ * WebSocket upgrade as a WebSocket to the same path on `target`, message for message. `fromClient`,
+ * when given, is what it passes on of each message the client sends.
  */
-export function tlsFront(target: { hostname: string; port: number }, tls: TestCa): TlsFront {
+export function tlsFront(target: { hostname: string; port: number }, tls: TestCa, opts: { fromClient?: (m: string | Buffer) => string | Buffer } = {}): TlsFront {
   const base = `${target.hostname}:${target.port}`
   const server = Bun.serve<Upgrade, never>({
     hostname: '127.0.0.1',
@@ -95,8 +96,9 @@ export function tlsFront(target: { hostname: string; port: number }, tls: TestCa
       },
       message(ws, message) {
         const upstream: WebSocket = (ws as any).upstream
-        if ((ws as any).pending) (ws as any).pending.push(message)
-        else upstream.send(message)
+        const m = opts.fromClient ? opts.fromClient(message) : message
+        if ((ws as any).pending) (ws as any).pending.push(m)
+        else upstream.send(m)
       },
       close(ws, code, reason) {
         const upstream: WebSocket | undefined = (ws as any).upstream

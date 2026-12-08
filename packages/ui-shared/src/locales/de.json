@@ -4872,6 +4872,7 @@
         "healthy": "Der Server meldet sich gesund",
         "no_till_open": "Keine Kassensitzung ist offen",
         "no_fiscal_command": "Kein Fiskalgerät druckt",
+        "numbering_open": "Die gesetzliche Nummerierung ist auf dem Server nicht gesperrt (eine Sperre wird dort aufgehoben, indem die letzten am Standort vergebenen Nummern erfasst werden)",
         "mirror_live": "lgrai.app hält einen Spiegel der Organisation",
         "mirror_whole": "Jedes Dokument ist in der Kopie auf lgrai.app",
         "files": "Jede Datei ist auf lgrai.app oder unterwegs"
@@ -4892,6 +4893,11 @@
         "digests": "einen letzten Vergleich"
       },
       "waitingFor": "wartet auf {what}",
+      "waitingSince": "wartet seit {since} auf {what}",
+      "salesOnlyHere": "Ausgestellte Verkäufe in der Kopie von lgrai.app, die auf dem Server fehlen: {n} ({numbers}).",
+      "salesMore": "{numbers} und {more} weitere",
+      "salesHold": "Der Umzug zurück kann nicht abgeschlossen werden, solange sie auf dem Server fehlen.",
+      "salesToday": "Was Sie heute tun können: den Umzug zurück mit „{abort}“ abbrechen und auf dem Server weiterarbeiten.",
       "desktopsNote": "Die Desktops im Geschäft melden, dass die Organisation umgezogen ist: Koppeln Sie sie wieder mit lgrai.app.",
       "live": "Ein Umzug zurück zu lgrai.app läuft: {state}",
       "done": "lgrai.app ist wieder das Zuhause der Organisation"
@@ -5527,6 +5533,7 @@
     "serverOffline": "Der Server {name} der Organisation ist seit {since} offline: Dies ist eine schreibgeschützte Kopie, Stand {asOf}.",
     "livesOnCloud": "Diese Organisation lebt jetzt auf lgrai.app: Dieser Server behält eine schreibgeschützte Kopie.",
     "moving": "Diese Organisation zieht um: Bis der Umzug endet, kann nichts geschrieben werden.",
+    "movingBack": "Diese Organisation zieht zurück zu lgrai.app: Bis der Umzug endet, kann nichts geschrieben werden. lgrai.app wartet seit {since} auf {what}{detail}.",
     "writeRefused": "Hier nur lesbar: Diese Organisation wird auf ihrem Server geschrieben.",
     "unknown": "unbekannt",
     "seriesFrozen": "Die gesetzliche Nummerierung wartet: Erfassen Sie die letzten am Standort vergebenen Nummern auf der Seite Server.",
