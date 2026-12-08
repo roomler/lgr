@@ -26,6 +26,8 @@ import { HOME_LINE_VERSION, homeDigests } from 'services/biz/move/home-digest'
 import * as masterVersion from 'services/biz/move/master-version'
 import { noteWentBack } from 'services/biz/home/series-lock.service'
 import { keptImportTick } from 'services/biz/move/kept-import.service'
+import { legalSeriesOf, recordLastNumbers } from 'services/biz/move/promote.service'
+import { getNextNumber } from 'services/biz/sequence.service'
 import { createApiApp } from '../../../api/src/api.js'
 import { CLOSE, handleUplinkClose, handleUplinkMessage, handleUplinkOpen, rewelcomeNode, tickConn } from '../../../api/src/websocket/uplink'
 
@@ -1222,6 +1224,28 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await enrollment(other)).toEqual([1, 1])
       expect((await m.phase())?.phase).toBe('reported')
     }, 60_000)
+
+    // (b) A numbering lock of the old tenure is carried: which numbers this site issued last was never answered.
+    it('a numbering lock of the old tenure is carried: legal numbers wait until a person records the last ones here', async () => {
+      const m = await onTheMasterAgain()
+      const orgId = String(m.orgId)
+      const lock = { since: new Date(Date.now() - 86_400_000), reason: 'restored', detail: 'set in the old tenure' }
+      await OrgHome.updateOne({ orgId: m.orgId }, { $set: { seriesFrozen: lock } })
+      const frozen = async () => ((await OrgHome.findOne({ orgId: m.orgId }).lean()) as any)?.seriesFrozen
+      expect(await m.tick()).toBe(1)
+      m.lgrai.moves[0].state = 'done'
+      expect(await m.tick()).toBe(1)
+      expect((await m.phase())?.phase).toBe('active')
+      forgetAllHomes()
+      expect(await homeOf(m.orgId, { fresh: true })).toMatchObject({ home: m.nodeId, epoch: 3, state: 'active' })
+      expect(await frozen()).toMatchObject(lock)
+      expect((await captureRejection(getNextNumber(orgId, 'SALES_DOC')))?.code).toBe('series_frozen')
+      // The product's own unlock: a person records the last numbers issued here, and numbering resumes above them.
+      const series = (await legalSeriesOf(orgId)).map(s => ({ ...s, last: s.prefix === 'SALES_DOC' ? 900 : s.last }))
+      await recordLastNumbers(orgId, { id: String(m.ana.user._id) }, series)
+      expect(await frozen()).toBeUndefined()
+      expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${new Date().getFullYear()}-00901`)
+    }, 90_000)
   })
 })
 
