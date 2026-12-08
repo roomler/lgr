@@ -51,7 +51,7 @@ import { SCRIPT_ALLOW_LIST } from '../../../../scripts/lib/server-package.ts'
 
 const ROOT = resolve(import.meta.dir, '../../../..')
 
-/** Every TypeScript source that runs against a database: each package's `src` but the suites', and `scripts/`. */
+/** Every source that runs against a database (.ts, .js, .mjs, .cjs): each package's `src` but the suites', and `scripts/`. */
 function sources(): Array<[string, string]> {
   const out: Array<[string, string]> = []
   const add = (base: string, prefix: string, pattern: string, skip?: RegExp) => {
@@ -72,7 +72,7 @@ function sources(): Array<[string, string]> {
 const RATE_ROWS = /\bexchangeRates\s*\.\s*\w+\s*\(|\bExchangeRate\s*\.\s*(?:find\w*|create|insert\w*|update\w*|delete\w*|replace\w*|bulkWrite|aggregate|countDocuments|exists|distinct|collection)\b|\bnew\s+ExchangeRate\s*\(|\bmodels?\s*[.([]\s*['"]?ExchangeRate\b|(?:\bcollection\s*\(|\bfrom\s*:)\s*['"]exchangerates['"]/
 /** A query of the rate rows whose filter names the rows of no organisation. */
 const SYSTEM_ROW_QUERY = /\bexchangeRates\s*\.\s*(\w+)\s*\(\s*\{[^}]*\borgId\s*:\s*null/g
-/** The words that name the rows of no organisation in a filter, however the filter is built. */
+/** The words `orgId: null`, which name the rows of no organisation in a filter. Another spelling is not seen. */
 const NO_ORG = /\borgId\s*:\s*null\b/
 /** An import of the conversion's file, written at the top of a file or made at run time. */
 const CURRENCY_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)['"][^'"\n]*currency\.service(?:\.[jt]s)?['"]/
@@ -128,9 +128,10 @@ describe('who reads a system exchange rate or the DIN catalogue (the census)', (
 
   it('every source that names the rates or the catalogue is listed, with how often it names them', () => {
     // Raw text, comments included: nothing is parsed, so nothing can hide behind a comment mark in a string.
-    // However a reader is spelled, it names the model, the repository's key or the collection. A file that
-    // is new here, or one more naming in a file already here, is read before a number changes: it may hold
-    // a reader that no pattern above knows (a renamed repository, a lookup through the model's collection).
+    // A reader that names the model, the repository's key or the collection is counted however it is
+    // spelled. A file that is new here, or one more naming in a file already here, is read before a number
+    // changes: it may hold a reader that no pattern above knows (a renamed repository, a lookup through the
+    // model's collection). An edit that adds one naming and removes another in the same file is not seen.
     expect(census(serverSide(all), RATE_NAMED)).toEqual({
       [RATE_ROUTE]: 11, // reads and writes the organisation's rows
       'packages/dal-mongo/src/index.ts': 3, // makes the repository
