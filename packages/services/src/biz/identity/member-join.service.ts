@@ -106,9 +106,12 @@ async function livesOnRegisteredServer(orgId: unknown): Promise<boolean> {
 }
 
 /**
- * The ONE place a join that no server takes is settled. There is no scheduler: every reader of a join
- * calls this first (route 3, the invitation's page, a repeated acceptance, the check for a live
- * invitation of an address). A join in `accepted` ends `home_changed` when its org no longer lives on a
+ * The ONE place a join that no server takes is settled. There is no scheduler: the readers that show a
+ * join or decide by it call this first: route 3, the invitation's page, a repeated acceptance, and the
+ * check for a live invitation of an address. Route 4 and the mirror need not, because they act on the
+ * server's own word: an acknowledgement moves an `accepted` join whatever its age, and its `joined`
+ * takes back a join that ended here; a page sanctions a link by the join's person, id and org in any
+ * state but `refused`. A join in `accepted` ends `home_changed` when its org no longer lives on a
  * registered server, and otherwise `not_taken` once it has waited {@link JOIN_WAIT_MS}. Before one is
  * ended, the org's own data is read: a membership there with the join's id, org and person means a
  * server took it, and the join becomes `joined` instead. Every move is a conditional update out of
@@ -233,11 +236,46 @@ function ackProblem(item: JoinAck): string | null {
 }
 
 /**
+ * What route 4 answers for each join it was sent, in the order sent, so that a server tells "moved now",
+ * "was already so" and "not moved" apart without a second request: `moved` (this call moved it),
+ * `already` (it was in the named state before: a repeat, or a first answer that was lost), `kept` (it is
+ * in another final state and stays there), `collision` (global's copy could not be written: the join
+ * stays where it was, with the alarm) or `unknown` (no join of an org that lives on the asking server:
+ * another server's join answers exactly this, so that nothing is told about it).
+ */
+export type JoinAckResultKind = 'moved' | 'already' | 'kept' | 'collision' | 'unknown'
+
+/** One join's answer: `state` and `reason` are the join's after the call, both absent for `unknown`. */
+export interface JoinAckResult {
+  joinId: string
+  result: JoinAckResultKind
+  state?: string
+  reason?: string
+}
+
+/** A join global ended that a `joined` still takes: the server's word that the membership exists outranks it. */
+const ENDED_HERE = { 'join.state': 'ended', 'join.reason': { $in: [...JOIN_ENDINGS] } }
+
+/**
+ * The filter that moves this join for this outcome, or null when it stays as it is: out of `accepted`
+ * either way, and out of `ended` (`not_taken`, `home_changed`) by `joined` only. Nothing leaves `joined`
+ * or `refused`, and a `refused` changes no ended join.
+ */
+function movableFrom(join: Join, outcome: string): Record<string, unknown> | null {
+  if (join.state === 'accepted') return { 'join.state': 'accepted' }
+  return outcome === 'joined' && join.state === 'ended' && JOIN_ENDINGS.includes(join.reason as JoinEnding) ? ENDED_HERE : null
+}
+
+function answer(joinId: string, result: JoinAckResultKind, join: Pick<Join, 'state' | 'reason'>): JoinAckResult {
+  return { joinId, result, state: join.state, ...(join.reason ? { reason: join.reason } : {}) }
+}
+
+/**
  * Route 4: the server took these joins, or could not. Every item is checked before anything is
- * written: one bad item refuses the call (422). A join moves only out of `accepted`, by a conditional
- * update, and only in an org that lives on the asking server now; an unknown id, a join in another
- * state and another server's join are left as they are and not counted. `refused` writes the state
- * and the reason, nothing else.
+ * written: one bad item refuses the call (422). It answers the count it moved and one result for every
+ * item, in the order sent ({@link JoinAckResult}). A join moves only in an org that lives on the asking
+ * server now, by a conditional update, out of `accepted`, or out of `ended` by a `joined` (the copy
+ * first, as for an accepted join). `refused` writes the state and the reason, nothing else.
  */
 export async function acknowledgeJoins(node: any, items: readonly JoinAck[], now = new Date()): Promise<MemberJoinsAnswer> {
   if (node.cloneAlarm?.at) return CLONE_ALARM
@@ -247,25 +285,37 @@ export async function acknowledgeJoins(node: any, items: readonly JoinAck[], now
     if (problem) return { status: 422, body: { code: 'invalid_ack', message: `Item ${n}: ${problem}.` } }
   }
   const orgIds = await homedOn(node)
-  let acked = 0
-  for (const item of items) {
-    if (!orgIds.length) break
-    // Global's own row: every value of the copy comes from it, never from the acknowledgement's body.
-    const row: any = await Invite.findOne(
-      { _id: item.joinId, orgId: { $in: orgIds }, origin: 'node', 'join.state': 'accepted' },
-      { orgId: 1, proposalId: 1, join: 1 },
-    ).lean().exec()
-    if (!row) continue
-    if (item.outcome === 'joined') {
-      // The copy first, then the state: a stop between the two lists the join again.
-      const born = await bornMembership(mongoose.connection.db as unknown as Parameters<typeof bornMembership>[0], { orgId: row.orgId, userId: row.proposalId, identityId: row.join.identityId }, { operatorCode: item.operatorCode, now })
-      if (born === 'collision') await raiseCollision(row, now)
-      if (born !== 'written' && born !== 'present') continue
-    }
-    const set = item.outcome === 'refused' ? { 'join.state': 'refused', 'join.reason': item.reason } : { 'join.state': 'joined' }
-    acked += (await Invite.updateOne({ _id: row._id, 'join.state': 'accepted' }, { $set: set }).exec()).modifiedCount
+  const results: JoinAckResult[] = []
+  for (const item of items) results.push(await acknowledgeOne(item, orgIds, now))
+  return { status: 200, body: { acked: results.filter(r => r.result === 'moved').length, results } }
+}
+
+/** One item of route 4. `again` is the one retry of an item whose join another writer moved between the read and the update. */
+async function acknowledgeOne(item: JoinAck, orgIds: unknown[], now: Date, again = true): Promise<JoinAckResult> {
+  // Global's own row: every value of the copy comes from it, never from the acknowledgement's body.
+  const row: any = orgIds.length
+    ? await Invite.findOne({ _id: item.joinId, orgId: { $in: orgIds }, origin: 'node', 'join.state': { $exists: true } }, { orgId: 1, proposalId: 1, join: 1 }).lean().exec()
+    : null
+  if (!row) return { joinId: item.joinId, result: 'unknown' }
+  const named = item.outcome === 'refused' ? 'refused' : 'joined'
+  const from = movableFrom(row.join, item.outcome)
+  if (!from) return answer(item.joinId, row.join.state === named ? 'already' : 'kept', row.join)
+  if (item.outcome === 'joined') {
+    // The copy first, then the state: a stop between the two lists the join again.
+    const born = await bornMembership(mongoose.connection.db as unknown as Parameters<typeof bornMembership>[0], { orgId: row.orgId, userId: row.proposalId, identityId: row.join.identityId }, { operatorCode: item.operatorCode, now })
+    if (born === 'collision') await raiseCollision(row, now)
+    if (born !== 'written' && born !== 'present') return answer(item.joinId, 'collision', row.join)
   }
-  return { status: 200, body: { acked } }
+  const update = item.outcome === 'refused'
+    ? { $set: { 'join.state': 'refused', 'join.reason': item.reason } }
+    : { $set: { 'join.state': 'joined' }, $unset: { 'join.reason': 1 } }
+  if ((await Invite.updateOne({ _id: row._id, ...from }, update).exec()).modifiedCount) {
+    return answer(item.joinId, 'moved', { state: named, reason: item.outcome === 'refused' ? item.reason : undefined })
+  }
+  // Another writer moved it first (a settle, a second acknowledgement): once more, from where it stands now.
+  if (again) return acknowledgeOne(item, orgIds, now, false)
+  const stands: any = await Invite.findById(row._id, { join: 1 }).lean().exec()
+  return answer(item.joinId, stands?.join?.state === named ? 'already' : 'kept', stands?.join ?? row.join)
 }
 
 /** The alarms the mirror keeps for an org (`apply.ts`): the newest, at most this many. */
@@ -288,5 +338,6 @@ async function raiseCollision(row: any, now: Date): Promise<void> {
     { upsert: true, setDefaultsOnInsert: false },
   ).exec()
   logger.warn({ orgId: String(row.orgId), joinId: String(row._id) }, `Join: ${detail}`)
-  await Invite.updateOne({ _id: row._id, 'join.state': 'accepted', 'join.alarmedAt': { $exists: false } }, { $set: { 'join.alarmedAt': now } }).exec()
+  // Marked in the state it was read in: an accepted join, or one ended here that a late `joined` names.
+  await Invite.updateOne({ _id: row._id, 'join.state': row.join.state, 'join.alarmedAt': { $exists: false } }, { $set: { 'join.alarmedAt': now } }).exec()
 }
