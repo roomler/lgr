@@ -215,8 +215,11 @@ async function takeCopy(call: Call, m: MoveView) {
   const T = m.takeOver ?? at?.takeOver
   const orgId = oid(m.orgId)
   const db = mongoose.connection.db as any
-  // R6: an org that a take-over emptied here (it failed past its licence) holds no copy to take over: a plain move.
-  if (T && (at?.takeOver || (await orgHasData(db, orgId)))) return takeOver(call, { ...m, takeOver: T }, T)
+  // K1: once this move has a phase, its phase decides the path: a take-over's carries `takeOver` from its first write
+  // on, a plain move's never does. A plain move stopped mid-import here (R6: a take-over that failed past its licence
+  // emptied the org, and the next move ran plain) resumes as one. Only a move with no phase yet is decided by what the
+  // org holds here: the copy the move back left is taken over, an org with nothing here is a plain move.
+  if (T && (at ? !!at.takeOver : await orgHasData(db, orgId))) return takeOver(call, { ...m, takeOver: T }, T)
   const home: any = await OrgHome.findOne({ orgId }).lean()
   const mine = home && home.home === thisNode() && home.state === 'frozen' && home.epoch === m.epochTo
   if (home && !mine && (home.home !== 'global' || home.state !== 'active')) {

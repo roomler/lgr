@@ -1033,6 +1033,52 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
     }, 120_000)
 
+    /** What a stop of a plain move mid-import leaves: its phase with no take-over, some documents in, the row frozen for it. */
+    const stoppedMidImport = async (m: Awaited<ReturnType<typeof onTheMaster>>, moveId: string, epoch: number) => {
+      await OrgHome.updateOne({ orgId: m.orgId }, { $set: { home: m.nodeId, epoch, state: 'frozen', since: new Date() } }, { upsert: true })
+      await NodeState.updateOne({ _id: `move:${moveId}` }, { $set: { value: { phase: 'importing', at: new Date(), people: [] } } }, { upsert: true })
+      await db().collection('contacts').insertOne({ orgId: m.orgId, companyName: 'Half of an import' })
+      forgetAllHomes()
+    }
+    /** The rounds after such a stop: the same move, plain, to `reported` and then `active`, with lgrai.app's copy whole. */
+    const resumesPlain = async (m: Awaited<ReturnType<typeof onTheMaster>>, moveId: string, epoch: number) => {
+      const phase = async () => ((await NodeState.findById(`move:${moveId}`).lean()) as any).value
+      m.lgrai.calls.length = 0
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')).toHaveLength(0)
+      expect((await phase()).phase).toBe('reported')
+      expect((await phase()).takeOver).toBeUndefined()
+      expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
+      m.lgrai.moves[0].state = 'done'
+      expect(await m.tick()).toBe(1)
+      expect((await phase()).phase).toBe('active')
+      forgetAllHomes()
+      expect(await homeOf(m.orgId, { fresh: true })).toMatchObject({ home: m.nodeId, epoch, state: 'active' })
+    }
+
+    it('the plain move after a failure past the licence, offered as a take-over and stopped mid-import, resumes plain: its record decides', async () => {
+      const m = await onTheMasterAgain()
+      await Identity.deleteOne({ _id: m.ana.person._id })
+      const someone = await db().collection('identities').insertOne({ email: m.ana.person.email, firstName: 'Someone', lastName: 'Else', tokenVersion: 0, isActive: true, emailVerified: true })
+      expect(await m.tick()).toBe(1)
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      await emptied(m)
+      await db().collection('identities').deleteOne({ _id: someone.insertedId })
+      // lgrai.app offers the next move as a take-over again; it ran plain here and stopped mid-import.
+      const next = String(new mongoose.Types.ObjectId())
+      Object.assign(m.lgrai.moves[0], { id: next, state: 'copying' })
+      expect(m.lgrai.moves[0].takeOver).toBeTruthy()
+      await stoppedMidImport(m, next, 3)
+      await resumesPlain(m, next, 3)
+    }, 120_000)
+
+    it('the same stop of a plain first move resumes as before', async () => {
+      const m = await onTheMaster()
+      await stoppedMidImport(m, m.moveId, m.lgrai.moves[0].epochTo)
+      await resumesPlain(m, m.moveId, m.lgrai.moves[0].epochTo)
+    }, 60_000)
+
     it('an abort before the licence puts the row back and removes nothing', async () => {
       const m = await onTheMasterAgain()
       await OrgHome.updateOne({ orgId: m.orgId }, { $set: { home: m.nodeId, epoch: 3, state: 'frozen' } })
