@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'crypto'
-import { AuthToken, Code, Identity, LocalCredential, Org, User, OrgApp, type IIdentity, type IOrg, type IUser } from 'db/models'
+import { AuthToken, Code, Identity, Invite, LocalCredential, Org, User, OrgApp, type IIdentity, type IOrg, type IUser } from 'db/models'
 import { giveStartingRole, seedBuiltinRoles, startingRoleOf } from './access/role.service'
 import { HomeElsewhereError, homeNewOrg, isHomeHere, unhomeNewOrg } from 'db/home/home'
 import { MODULES, APP_IDS } from 'config/constants'
@@ -359,9 +359,9 @@ export function personActivationUrl(identityId: string, code: string): string {
 /**
  * Store a new activation code for the person and mail its link. The code is kept where a reset link's
  * is (`AuthToken`, only its SHA-256, single use) and ends any earlier one. Lives as long as a
- * membership's activation link.
+ * membership's activation link. `org` is the one the invitation names, when it can still be read.
  */
-async function issuePersonActivation(identity: IIdentity, org: IOrg): Promise<string> {
+async function issuePersonActivation(identity: IIdentity, org: IOrg | null): Promise<string> {
   const code = randomBytes(32).toString('base64url')
   const now = new Date()
   await AuthToken.updateMany({ identityId: identity._id, purpose: 'identity_activation', usedAt: null }, { $set: { usedAt: now } }).exec()
@@ -400,10 +400,11 @@ export async function activatePerson(identityId: string, code: string): Promise<
 
 type MailLocale = 'en' | 'bg' | 'de' | 'mk'
 
-const PERSON_ACTIVATION_EMAIL: Record<MailLocale, { subject: string; intro: string; button: string; expires: string; ignore: string }> = {
+const PERSON_ACTIVATION_EMAIL: Record<MailLocale, { subject: string; intro: string; introAlone: string; button: string; expires: string; ignore: string }> = {
   en: {
     subject: 'Activate your LGR account',
     intro: 'Welcome to LGR, {name}! Activate your account, then sign in to accept the invitation to {org}.',
+    introAlone: 'Welcome to LGR, {name}! Activate your account, then sign in to accept your invitation.',
     button: 'Activate account',
     expires: 'The link works for {minutes} minutes.',
     ignore: 'If you did not create an account, ignore this email.',
@@ -411,6 +412,7 @@ const PERSON_ACTIVATION_EMAIL: Record<MailLocale, { subject: string; intro: stri
   bg: {
     subject: 'Активирайте акаунта си в LGR',
     intro: 'Добре дошли в LGR, {name}! Активирайте акаунта си, след това влезте, за да приемете поканата за {org}.',
+    introAlone: 'Добре дошли в LGR, {name}! Активирайте акаунта си, след това влезте, за да приемете поканата.',
     button: 'Активиране на акаунта',
     expires: 'Връзката е валидна {minutes} минути.',
     ignore: 'Ако не сте създавали акаунт, пренебрегнете този имейл.',
@@ -418,6 +420,7 @@ const PERSON_ACTIVATION_EMAIL: Record<MailLocale, { subject: string; intro: stri
   de: {
     subject: 'Aktivieren Sie Ihr LGR-Konto',
     intro: 'Willkommen bei LGR, {name}! Aktivieren Sie Ihr Konto und melden Sie sich dann an, um die Einladung zu {org} anzunehmen.',
+    introAlone: 'Willkommen bei LGR, {name}! Aktivieren Sie Ihr Konto und melden Sie sich dann an, um die Einladung anzunehmen.',
     button: 'Konto aktivieren',
     expires: 'Der Link ist {minutes} Minuten gültig.',
     ignore: 'Wenn Sie kein Konto angelegt haben, ignorieren Sie diese E-Mail.',
@@ -425,6 +428,7 @@ const PERSON_ACTIVATION_EMAIL: Record<MailLocale, { subject: string; intro: stri
   mk: {
     subject: 'Активирајте ја вашата сметка во LGR',
     intro: 'Добредојдовте во LGR, {name}! Активирајте ја сметката, а потоа најавете се за да ја прифатите поканата за {org}.',
+    introAlone: 'Добредојдовте во LGR, {name}! Активирајте ја сметката, а потоа најавете се за да ја прифатите поканата.',
     button: 'Активирај ја сметката',
     expires: 'Врската важи {minutes} минути.',
     ignore: 'Ако не сте создале сметка, игнорирајте ја оваа порака.',
@@ -435,21 +439,22 @@ const PERSON_ACTIVATION_EMAIL: Record<MailLocale, { subject: string; intro: stri
  * Mail a person's activation link in the org's language. Never throws: a failed send must not fail
  * the registration. With no mail key, outside production, the link is logged at warn level as
  * `{ to, activationUrl }`, as a membership's is: the one copy of it that exists without a mailbox.
+ * With no org (a resend whose invitation can no longer be read) it is in English and names none.
  */
-async function sendPersonActivationEmail(identity: IIdentity, org: IOrg, url: string): Promise<void> {
-  const wanted = org.settings?.locale
+async function sendPersonActivationEmail(identity: IIdentity, org: IOrg | null, url: string): Promise<void> {
+  const wanted = org?.settings?.locale
   const text = PERSON_ACTIVATION_EMAIL[(wanted && wanted in PERSON_ACTIVATION_EMAIL ? wanted : 'en') as MailLocale]
   // Function replacers: a `$` in a name is text, never a replacement pattern.
   const fill = (s: string) => s
     .replace('{name}', () => identity.firstName)
-    .replace('{org}', () => org.name)
+    .replace('{org}', () => org?.name ?? '')
     .replace('{minutes}', () => String(config.email.activationTokenTtlMinutes))
   try {
     const result = await sendEmail({
       to: identity.email,
       subject: text.subject,
       html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-<p>${esc(fill(text.intro))}</p>
+<p>${esc(fill(org ? text.intro : text.introAlone))}</p>
 <p style="margin: 32px 0;">
   <a href="${esc(url)}" style="background:#1976d2;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:bold;">${esc(text.button)}</a>
 </p>
@@ -537,6 +542,8 @@ const RESEND_COOLDOWN_MS = 60_000
  *
  * "Waiting" means `isActive: false` and never deactivated by an admin (`deactivatedAt` unset).
  * An admin-deactivated account must not be revivable by its owner asking for a link.
+ * B29: a person who registered through a server's invitation waits in no membership; they get a new
+ * link of the person's kind (`resendPersonActivation`).
  *
  * Callers answer the HTTP request identically whatever this finds, so it cannot be used to
  * learn whether an address has an account. It resolves to nothing for the same reason.
@@ -582,6 +589,39 @@ export async function resendActivation(email: string): Promise<void> {
       code: token,
     })
   }
+  await resendPersonActivation(typed)
+}
+
+/**
+ * B29: a new link of the person's kind (`issuePersonActivation`) for a person who registered through a
+ * server's invitation and never opened theirs: inactive, the address not proven, and in no membership.
+ * By a membership's rules: the new link ends the older one, and a request while the last link works
+ * is ignored in its first minute. A person who has a membership is left to it: a waiting membership's
+ * link proves the address and activates the person too, and a membership an administrator switched
+ * off is not brought back by its owner asking for a link.
+ */
+async function resendPersonActivation(typed: string): Promise<void> {
+  const address = normalizeEmail(typed)
+  if (!address) return
+  const person = await Identity.findOne({ email: address, isActive: false, emailVerified: { $ne: true } }).exec()
+  if (!person || (await User.exists({ identityId: person._id }).exec())) return
+
+  const latest = await AuthToken.findOne({ identityId: person._id, purpose: 'identity_activation' })
+    .sort({ createdAt: -1 })
+    .lean()
+    .exec()
+  if (
+    latest &&
+    latest.expiresAt.getTime() > Date.now() &&
+    Date.now() - new Date(latest.createdAt).getTime() < RESEND_COOLDOWN_MS
+  ) {
+    return
+  }
+
+  // The invitation they registered through names the org, which sets the mail's language.
+  const invite = await Invite.findOne({ origin: 'node', targetEmail: address }, { orgId: 1 }).sort({ createdAt: -1 }).lean().exec()
+  const org = invite ? await Org.findById(invite.orgId).exec() : null
+  await issuePersonActivation(person, org)
 }
 
 /**

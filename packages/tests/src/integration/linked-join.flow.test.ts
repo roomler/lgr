@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun
 import { createHash, randomBytes } from 'crypto'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
-import { AuthToken, Identity, Invite, MirrorState, OnpremCredential, Org, OrgHome, ServerNode, User } from 'db/models'
+import { AuthToken, Code, Identity, Invite, MirrorState, OnpremCredential, Org, OrgHome, ServerNode, User } from 'db/models'
 import { BSON, chainHash } from 'services/biz/replication/pages'
 import { applyPage } from 'services/biz/replication/apply'
 import { acceptedIdpKeys, verifyAssertion } from 'services/biz/idp/idp-token'
@@ -419,6 +419,96 @@ describe('the cloud: the activation link that names a person', () => {
     expect(await isActive(String(user.identityId))).toBe(true)
     const twice = await activate(s, body)
     expect([twice.status, twice.body.message]).toEqual([400, INVALID])
+  })
+
+  // A person's link is asked for again by the rules a membership's link follows.
+  const RESENT = 'If an account with this email is waiting for activation, a new activation link is on its way.'
+  /** The resend route for each address in turn, and every link it mailed. A failure inside it would answer the same, so it is caught here. */
+  async function resends(s: LinkedServer, ...emails: string[]) {
+    const warn = spyOn(logger, 'warn')
+    const failed = spyOn(console, 'warn')
+    try {
+      const answers: unknown[] = []
+      for (const email of emails) {
+        const r = await call(s, 'POST', '/api/auth/activate/resend', undefined, { email })
+        answers.push([r.status, r.body])
+      }
+      expect(failed.mock.calls.filter(c => String(c[0]).includes('Activation resend failed'))).toEqual([])
+      const links = warn.mock.calls.map(c => c[0] as { to?: unknown; activationUrl?: unknown } | undefined)
+        .filter(o => o?.activationUrl).map(o => ({ to: String(o!.to), url: String(o!.activationUrl) }))
+      return { answers, links }
+    } finally {
+      warn.mockRestore()
+      failed.mockRestore()
+    }
+  }
+  const linkOf = (url: string) => {
+    const fragment = new URLSearchParams(new URL(url).hash.slice(1))
+    return { identityId: fragment.get('identityId')!, token: fragment.get('code')! }
+  }
+
+  it('a lapsed link is sent again: one new mail, its link activates the person, the lapsed one does not', async () => {
+    const s = await aLinkedServer()
+    const email = newAddress()
+    const { link: lapsed } = await registered(s, email)
+    await AuthToken.updateMany({ identityId: lapsed.identityId }, { $set: { expiresAt: new Date(Date.now() - 1000) } })
+
+    // Asked twice: the second, while the new link works and within the minute, is ignored, as a membership's is.
+    const { answers, links } = await resends(s, email, email)
+    expect(answers).toEqual([[200, { message: RESENT }], [200, { message: RESENT }]])
+    expect(links.map(l => l.to)).toEqual([email])
+    const fresh = linkOf(links[0]!.url)
+    expect([fresh.identityId, fresh.token === lapsed.token]).toEqual([lapsed.identityId, false])
+
+    expect((await activate(s, lapsed)).body.message).toBe(INVALID)
+    expect(await isActive(lapsed.identityId)).toBe(false)
+    const res = await activate(s, fresh)
+    expect([res.status, res.body.message]).toEqual([200, ACTIVATED])
+    expect(await isActive(lapsed.identityId)).toBe(true)
+    // Active now: nothing more is sent.
+    expect((await resends(s, email)).links).toEqual([])
+  })
+
+  it('a link that still works but is older than a minute is replaced, and the one it replaced ends', async () => {
+    const s = await aLinkedServer()
+    const email = newAddress()
+    const { link: older } = await registered(s, email)
+    await AuthToken.collection.updateMany({ identityId: new mongoose.Types.ObjectId(older.identityId) }, { $set: { createdAt: new Date(Date.now() - 120_000) } })
+
+    const { links } = await resends(s, email)
+    expect(links.map(l => l.to)).toEqual([email])
+    expect((await activate(s, older)).body.message).toBe(INVALID)
+    expect((await activate(s, linkOf(links[0]!.url))).status).toBe(200)
+  })
+
+  it('an address nobody registered, an active person and a person whose membership was switched off get the same answer and no mail', async () => {
+    const s = await aLinkedServer()
+    const active = await aPerson()
+    // Never activated, and their only membership switched off by an administrator: no link brings them back.
+    const { user: off } = await register({
+      orgName: 'Off Co', orgSlug: `off-${randomBytes(3).toString('hex')}`, email: newAddress(), username: 'off', password: PW, firstName: 'Of', lastName: 'F',
+    })
+    await User.updateOne({ _id: off._id }, { $set: { deactivatedAt: new Date() } })
+    await Code.updateMany({ userId: off._id }, { $set: { validTo: new Date(Date.now() - 1000) } })
+    const tokens = await AuthToken.countDocuments()
+
+    const { answers, links } = await resends(s, newAddress(), active.email, off.email)
+    expect(answers).toEqual([[200, { message: RESENT }], [200, { message: RESENT }], [200, { message: RESENT }]])
+    expect(links).toEqual([])
+    expect(await AuthToken.countDocuments()).toBe(tokens)
+  })
+
+  it('a person waiting in a membership gets that membership\'s link, and no second one of the person\'s kind', async () => {
+    const s = await aLinkedServer()
+    const { user } = await register({
+      orgName: 'Wait Co', orgSlug: `wait-${randomBytes(3).toString('hex')}`, email: newAddress(), username: 'wait', password: PW, firstName: 'Wa', lastName: 'It',
+    })
+    await Code.updateMany({ userId: user._id }, { $set: { validTo: new Date(Date.now() - 1000) } })
+
+    const { links } = await resends(s, user.email)
+    expect(links).toHaveLength(1)
+    expect(links[0]!.url).toContain(`/auth/activate#userId=${user._id}&code=`)
+    expect(await AuthToken.countDocuments({ identityId: user.identityId })).toBe(0)
   })
 })
 
