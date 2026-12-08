@@ -34,7 +34,9 @@ export const cashOrderController = new Elysia({ prefix: '/org/:orgId/invoicing/c
 
     const page = Math.max(0, Number(query.page) || 0)
     const size = query.size !== undefined ? Number(query.size) : 10
-    const sortBy = (query.sortBy as string) || 'createdAt'
+    // The grid's # column is `number`, which the rows below carry: sort on the stored `orderNumber`, and on it, the
+    // highest first, when no sort is named (owner, 2026-12-08). The rows had no `number` and the column stood empty.
+    const sortBy = !query.sortBy || query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string)
     const sortOrder = (query.sortOrder as string) === 'desc' ? -1 : ((query.sortOrder as string) === 'asc' ? 1 : -1)
 
     const filter: Record<string, any> = { orgId: params.orgId }
@@ -80,6 +82,7 @@ export const cashOrderController = new Elysia({ prefix: '/org/:orgId/invoicing/c
       const counterAccountName = counterAccount ? ((counterAccount as any).name || (counterAccount as any).code || '') : ''
       return {
         ...m,
+        number: m.orderNumber,
         contactName,
         accountName,
         counterAccountName,

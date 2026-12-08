@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import ExcelJS from 'exceljs'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -17,6 +18,9 @@ import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
  * so „№" left the rows as found in both directions; and the list export refused the same key
  * outright (400 „Invalid sortBy: number"). The documents are created out of numbering order here,
  * so neither creation order nor natural order can pass for a sort.
+ *
+ * Owner, 2026-12-08: a list, and its export, that names no sort opens on the number, the highest first; a sort the
+ * grid names wins.
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -45,20 +49,23 @@ async function world() {
     firstName: 'Test', lastName: 'Admin', permissions: DEFAULT_ROLE_PERMISSIONS.admin, ownRecordsModules: [],
   })
 
-  async function make(prefix: string, extra: Record<string, any>) {
+  async function make(prefix: string, extra: Record<string, any>, each: (n: number) => Record<string, any> = () => ({})) {
     for (const n of OUT_OF_ORDER) {
-      await createTestInvoice(org._id, contact._id, { invoiceNumber: numbered(prefix, n), status: 'sent', ...extra } as any)
+      await createTestInvoice(org._id, contact._id, { invoiceNumber: numbered(prefix, n), status: 'sent', ...extra, ...each(n) } as any)
     }
   }
 
-  /** The numbers `GET /invoices` lists, sorted by the grid's № column. */
-  async function list(filter: string, sortOrder: 'asc' | 'desc'): Promise<string[]> {
-    const res = await app.handle(new Request(`http://localhost/org/${orgId}/invoices?${filter}&page=0&size=10&sortBy=number&sortOrder=${sortOrder}`, {
+  /** The numbers `GET /invoices` lists for a query, the sort it names or none. */
+  async function numbers(query: string): Promise<string[]> {
+    const res = await app.handle(new Request(`http://localhost/org/${orgId}/invoices?${query}&page=0&size=10`, {
       headers: { authorization: `Bearer ${token}` },
     }))
     expect(res.status).toBe(200)
     return ((await res.json()) as any).invoices.map((row: any) => row.number)
   }
+
+  /** The numbers `GET /invoices` lists, sorted by the grid's № column. */
+  const list = (filter: string, sortOrder: 'asc' | 'desc') => numbers(`${filter}&sortBy=number&sortOrder=${sortOrder}`)
 
   async function exportList(path: string, body: Record<string, any>) {
     return app.handle(new Request(`http://localhost/org/${orgId}/invoicing/export${path}`, {
@@ -68,7 +75,7 @@ async function world() {
     }))
   }
 
-  return { make, list, exportList }
+  return { make, numbers, list, exportList }
 }
 
 const ascending = (prefix: string) => [1, 2, 3].map((n) => numbered(prefix, n))
@@ -112,5 +119,57 @@ describe('№ sorting on the document lists (FR-22.10)', () => {
     expect(list.status).toBe(200)
     const kind = await w.exportList('/kind/outgoing', {})
     expect(kind.status).toBe(200)
+  })
+})
+
+/** The document numbers of an exported workbook, in the order of its rows. */
+async function exportedNumbers(res: Response, prefix: string): Promise<string[]> {
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(await res.arrayBuffer())
+  const found: string[] = []
+  wb.eachSheet((ws) => ws.eachRow((r) => r.eachCell((c) => {
+    const v = String(c.value ?? '')
+    if (v.startsWith(`${prefix}-`)) found.push(v)
+  })))
+  return found
+}
+
+describe('a list that names no sort opens on the number, the highest first (owner, 2026-12-08)', () => {
+  it('sales documents, bills, proformas and cash sales: not in the order they were made', async () => {
+    const w = await world()
+    await w.make('INV', { type: 'invoice', direction: 'outgoing' })
+    await w.make('BILL', { type: 'invoice', direction: 'incoming', status: 'received' })
+    await w.make('PRF', { type: 'proforma', direction: 'outgoing', status: 'draft' })
+    await w.make('CS', { type: 'cash_sale', direction: 'outgoing', status: 'paid' })
+    expect(await w.numbers('direction=outgoing&types=invoice,credit_note,debit_note')).toEqual(descending('INV'))
+    expect(await w.numbers('direction=incoming&types=invoice,credit_note,debit_note')).toEqual(descending('BILL'))
+    expect(await w.numbers('type=proforma')).toEqual(descending('PRF'))
+    expect(await w.numbers('type=cash_sale')).toEqual(descending('CS'))
+    // A sort the list does not declare (a name looked up after the page) is answered the same way.
+    expect(await w.numbers('direction=outgoing&types=invoice,credit_note,debit_note&sortBy=contactName&sortOrder=asc')).toEqual(descending('INV'))
+  })
+
+  it('a sort the grid names wins', async () => {
+    const w = await world()
+    // Issued in yet another order: № 1 first, then № 3, then № 2.
+    const issued: Record<number, string> = { 1: '2026-01-10', 3: '2026-02-10', 2: '2026-03-10' }
+    await w.make('INV', { type: 'invoice', direction: 'outgoing' }, (n) => ({ issueDate: new Date(issued[n]!) }))
+    const filter = 'direction=outgoing&types=invoice,credit_note,debit_note'
+    expect(await w.numbers(`${filter}&sortBy=issueDate&sortOrder=asc`)).toEqual([1, 3, 2].map((n) => numbered('INV', n)))
+    expect(await w.list(filter, 'asc')).toEqual(ascending('INV'))
+  })
+
+  it('so do the list exports that name no sort', async () => {
+    const w = await world()
+    await w.make('INV', { type: 'invoice', direction: 'outgoing' })
+    const kind = await w.exportList('/kind/outgoing', { sortBy: undefined, sortOrder: undefined })
+    expect(kind.status).toBe(200)
+    expect(await exportedNumbers(kind, 'INV')).toEqual(descending('INV'))
+    const list = await w.exportList('/list', { docType: 'invoice', direction: 'outgoing', types: 'invoice,credit_note,debit_note', sortBy: undefined, sortOrder: undefined })
+    expect(list.status).toBe(200)
+    expect(await exportedNumbers(list, 'INV')).toEqual(descending('INV'))
+    // And the grid's own sort, as before.
+    const asked = await w.exportList('/kind/outgoing', {})
+    expect(await exportedNumbers(asked, 'INV')).toEqual(ascending('INV'))
   })
 })

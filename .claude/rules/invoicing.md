@@ -744,3 +744,12 @@ A movement is in the ledger one of two ways, never both (`services/biz/contact-l
   recorded is never touched, and bank transfer and cash on delivery stay due.
 - ⚠ **A debit note paid as it was issued takes no second payment** (400: it is `paid`), and `/void` refuses it, as for
   an invoice paid at the counter: to take the money another way, or to void it, change its method first.
+
+## The document lists open on the number, the highest first (2026-12-08)
+
+A list of documents that names no sort answers by its number, the highest first (`config/list-sorts`), and its grid
+asks for the same; a column the user sorts by wins. The default and the grids: `web-app.md`.
+
+- ⚠ A list of one `type` and no direction (Proforma, Offers, the register's documents in Reports) is not ordered by the
+  direction's index: it is read through `{ orgId, type, issueDate }` and sorted in memory, as it was by `createdAt`.
+  `integration/list-plans.flow.test.ts` holds that, beside the direction lists' index-only pages.

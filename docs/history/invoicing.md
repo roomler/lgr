@@ -958,3 +958,29 @@ A movement is in the ledger one of two ways, never both (`services/biz/contact-l
   and internal orders list the documents with a line whose article that search finds (`productSearch`, kept in the
   URL as `product`; `productId` picks ids). One resolver, `product-list-filter#productIdsForList`; the list's Export is
   unchanged (it never took the text search either). Tests: `integration/document-product-search.flow.test.ts`.
+
+## The document lists open on the number, the highest first (2026-12-08)
+
+The owner asked for every search of documents and stock movements to be sorted by number by default. A list that
+names no sort, or one outside its keys, now answers in number order, highest first; it was the moment a document was
+made (`createdAt`), or a movement's day (`date`) on the API and the moment it was made in the grid.
+
+- **The server's default** (`config/list-sorts`): `invoices` → `invoiceNumber` desc, served by `{ orgId, direction,
+  invoiceNumber }` read backwards; `movements` → `number` (`movementNumber`) desc, by `{ orgId, movementNumber }`. The
+  list exports (`/invoicing/export/list`, `/kind/:kind`) take the same default. ORDO, ORDI and RES fall back to their
+  number too, and so do the payment and cash orders, whose rows now carry `number`: their grids' № column read it, the
+  rows had only `orderNumber`, so the column stood empty and sorting by it moved nothing.
+- **The grids ask for it**: Sales, Bills, Proforma, Offers, the three orders lists, payment and cash orders, the Reports
+  export tab and Movements pass `defaultSortBy: 'number'` to `usePaginatedTable`; every other list keeps `createdAt`.
+  A column the user sorts by wins, and is kept in the URL as before. The pickers that name no sort (a note's related
+  invoice, a payment order's unpaid invoices, the import's order) get the server's default.
+- ⚠ A list of one `type` and no direction (Proforma, Offers, the register's documents in Reports) is not ordered by the
+  direction's index: it is read through `{ orgId, type, issueDate }` and sorted in memory, as it was by `createdAt`.
+  `integration/list-plans.flow.test.ts` holds that, beside the direction lists' index-only pages.
+- The number is text. A draft's `DRF-…` and a series' older prefixes (the notes' `CRN-`/`DBN-` from before they joined
+  the `INV` series, the till's `TXN-`) sort where their letters fall: on Bills the drafts lead (`DRF-BILL` sorts after
+  `BILL`), on the other lists they follow the issued numbers. A continuous ten-digit series beside a yearly one sorts by
+  its digits. Accepted.
+- **Unchanged, on purpose**: the cash-register journal (`journal.service`, by date) and the ledgers (contact, product)
+  are chronological by definition. The POS transactions and inventory counts were not part of the ask.
+- Tests: `unit/list-sorts`, `integration/list-plans.flow`, `invoice-list-sort.flow`, `order-list-sort.flow`.

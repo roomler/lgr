@@ -478,6 +478,9 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   entityKey: 'stockMovements',
   filters,
   urlSync: true,
+  // Owner, 2026-12-08: the highest number first, until the user sorts by a column.
+  defaultSortBy: 'number',
+  defaultSortOrder: 'desc',
   // FR-30.7: rows, not whole documents.
   listFields: true,
 })

@@ -99,6 +99,14 @@ Why each one exists, and what was built around it: [`docs/history/web-app.md`](.
   direction, createdAt }` / `{ orgId, direction, invoiceNumber }`, `StockLevel { orgId, createdAt }`,
   `StockMovement { orgId, date }` / `{ orgId, createdAt }`. What is left in a list's time is its `countDocuments`.
 
+- ⚠ **The documents and the stock movements open on their number, the highest first** (owner, 2026-12-08), in
+  place of the `createdAt` and `date` defaults above: `{ orgId, direction, invoiceNumber }` and
+  `{ orgId, movementNumber }` read backwards; ORDO, ORDI, RES and the payment and cash orders on their unique number
+  index. Their grids ask for it (`usePaginatedTable({ defaultSortBy: 'number' })`), and a column the user sorts by
+  wins. A list of one `type` and no direction (Proforma, Offers, the register's documents) is read through
+  `{ orgId, type, issueDate }` and sorted in memory, as before. The number is text: a `DRF-…` draft and a series'
+  other prefixes sort where their letters fall. The cash-register journal and the ledgers stay in time order.
+
 - **A list answer carries at most 1 000 rows** (FR-30.8, `config/list-rows.ts#LIST_CEILING`): `findAll`,
   `paginateQuery` and the sorted-page helpers read "All" (`size <= 0`) and any larger size as the ceiling, and a cut
   answer says `truncated: true` with the real `total`. ⚠ Server code that needs every row uses `findMany`, or passes
