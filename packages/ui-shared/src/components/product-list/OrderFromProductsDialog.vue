@@ -32,6 +32,7 @@
                 :loading="clientSearch.loading.value"
                 :item-title="contactTitle"
                 item-value="_id"
+                :item-props="newPartyItemProps"
                 :label="$t('productOrders.dialog.client')"
                 :rules="[(v: unknown) => !!v || $t('validation.required')]"
                 no-filter
@@ -133,6 +134,7 @@
                         :items="supplierItems(row)"
                         item-title="name"
                         item-value="supplierId"
+                        :item-props="newPartyItemProps"
                         :placeholder="$t('productOrders.dialog.chooseSupplier')"
                         density="compact"
                         variant="outlined"
@@ -187,6 +189,7 @@
                 :items="allSupplierItems"
                 item-title="name"
                 item-value="supplierId"
+                :item-props="newPartyItemProps"
                 :label="$t('productOrders.dialog.setAllSuppliers')"
                 :placeholder="$t('productOrders.dialog.chooseSupplier')"
                 density="compact"
@@ -246,6 +249,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from '../../composables/useHttpClient'
 import { contactTitle, useContactSearch } from '../../composables/useContactSearch'
+import { inactiveContactItemProps } from '../../composables/inactive-contact'
 import { PRICE_DECIMALS } from '../../composables/price-precision'
 import DecimalField from '../DecimalField.vue'
 
@@ -318,14 +322,22 @@ const supplierSearch = useContactSearch({ orgUrl: () => props.orgUrl, type: () =
 const fmt = (n: number) => formatNumber(n || 0, { lang: props.locale, maxDecimals: 3 })
 const validQuantity = (q: string) => Number.isFinite(Number(q)) && Number(q) > 0 && String(q).trim() !== ''
 
+/**
+ * A new order's parties: a deactivated contact is listed marked and is never choosable (`inactive-contact.ts`; the
+ * server refuses it too, `client_inactive` / `supplier_inactive`).
+ */
+const newPartyItemProps = inactiveContactItemProps(() => t('common.inactive'), () => [])
+/** A searched supplier as an option: named by its id, and saying whether it is still active. */
+const supplierOption = (c: { _id: string; isActive?: unknown }) => ({ _id: c._id, supplierId: c._id, name: contactTitle(c), isActive: c.isActive })
+
 /** The supplier a row offers: the article's own suppliers first (default order), then every supplier contact found. */
 function supplierItems(row: Row): Array<{ supplierId: string; name: string }> {
   const own = (row.suppliers ?? []).map((s) => ({ supplierId: s.supplierId, name: s.name }))
   const known = new Set(own.map((s) => s.supplierId))
-  const rest = supplierSearch.contacts.value.filter((c) => !known.has(c._id)).map((c) => ({ supplierId: c._id, name: contactTitle(c) }))
+  const rest = supplierSearch.contacts.value.filter((c) => !known.has(c._id)).map(supplierOption)
   return [...own, ...rest]
 }
-const allSupplierItems = computed(() => supplierSearch.contacts.value.map((c) => ({ supplierId: c._id, name: contactTitle(c) })))
+const allSupplierItems = computed(() => supplierSearch.contacts.value.map(supplierOption))
 const draftItems = computed(() => [
   { value: null as string | null, title: t('productOrders.dialog.newOrder') },
   ...drafts.value.map((d) => ({ value: d._id as string | null, title: d.orderNumber })),

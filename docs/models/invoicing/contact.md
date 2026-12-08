@@ -145,9 +145,26 @@ interface IContact extends Document {
 | POST | `/` | Create contact | Yes | - |
 | GET | `/:id` | Get contact by ID | Yes | - |
 | PUT | `/:id` | Update contact | Yes | - |
-| DELETE | `/:id` | Delete contact | Yes | - |
+| DELETE | `/:id` | Delete contact: a soft delete, `isActive: false` + `deactivatedAt` | Yes | - |
 
 **List response key:** `contacts`
+
+### A deleted (deactivated) contact
+
+Since 2026-12-08 (regal-pz deleted „САМСАРА ООД" and could still pick it on new invoices):
+
+- Every party picker still LISTS it, so a search for it says why it cannot be had: marked „Inactive" in the error
+  colour, last in a partner picker's `prefer=` order, and disabled, except the contact the field already holds
+  (`ui-shared/composables/inactive-contact.ts`). The „Search Contact" dialog tints its row and explains instead of
+  choosing.
+- The server refuses it as the party of a NEW document, reservation or supplier order: 422 `contact_inactive`, with
+  `name` and `contactIds` (`services/biz/inactive-contact.ts`; orders from products answer `client_inactive` /
+  `supplier_inactive`). A document already made out to it keeps it: edits, the form's whole re-save and issuing go
+  through, and a credit or debit note may name the customer of the invoice it corrects.
+- No supplier hint or order prefill names it (`getDefaultSuppliers` reads on past it).
+- Report and ledger filters, and an accounting analytic's link, still take it: those name history, not new business.
+
+Reactivating it (`PUT /:id` with `isActive: true`) makes it a party again.
 
 **MongoDB indexes:**
 - `{ orgId: 1, type: 1 }`

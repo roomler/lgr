@@ -19,6 +19,7 @@ import { ReceiptBillError, checkLinkedBillEdit, isReceiptLinked } from '../recei
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { typedPriceRefusal, withArticleUnits } from '../sales-lines.js'
 import { ISSUE_IN_PROGRESS, draftTaken, receiptPrinting, ruleSettles } from './document-claims.js'
+import { inactivePartyRefusal } from '../inactive-contact.js'
 import { correctsAnother, foreignCurrencyRefusal, orderLinkRefusal, round2, validateRelatedInvoiceRef, validateReservationLineRefs } from './document-checks.js'
 import { refuse } from './refused.js'
 
@@ -135,6 +136,16 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
     relatedInvoiceId: body.relatedInvoiceId !== undefined ? body.relatedInvoiceId : existing.relatedInvoiceId,
   })
   if (relErr) return refuse(422, { message: relErr })
+
+  // A document keeps the party it was made out to, whatever became of the contact since; a party the edit brings in
+  // may not be a deactivated contact (`inactive-contact.ts`).
+  if (body.contactId !== undefined) {
+    const inactiveParty = await inactivePartyRefusal(orgId, {
+      contactId: body.contactId,
+      relatedInvoiceId: body.relatedInvoiceId !== undefined ? body.relatedInvoiceId : existing.relatedInvoiceId,
+    }, existing.contactId)
+    if (inactiveParty) return refuse(422, inactiveParty)
+  }
 
   // #171: an invoice issued for a cash sale keeps the sale's lines, prices and payment — the
   // service says what an edit may still change and recomputes the rest. Any other document

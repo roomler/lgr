@@ -282,6 +282,7 @@
                         :items="tierContacts.contacts.value"
                         :item-title="contactTitle"
                         item-value="_id"
+                        :item-props="tierContactItemProps(tier)"
                         :loading="tierContacts.loading.value"
                         density="compact"
                         hide-details
@@ -355,6 +356,7 @@ import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { useProductUnits } from 'ui-shared/composables/useProductUnits'
 import { useContactSearch, contactTitle } from 'ui-shared/composables/useContactSearch'
+import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
 import { useProductTypes } from 'ui-shared/composables/useProductTypes'
 import TagInput from 'ui-shared/components/TagInput.vue'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
@@ -493,6 +495,11 @@ const tierContacts = useContactSearch({
   orgUrl: () => orgUrl(),
   selected: () => priceTiers.value.flatMap(t => t.contactIds || []),
 })
+/**
+ * A tier's contacts: a deactivated contact is marked, and is no new choice. One the tier already names stays, and its
+ * chip stays closable (Vuetify disables the chip of a disabled item).
+ */
+const tierContactItemProps = (tier: { contactIds?: string[] }) => inactiveContactItemProps(() => t('common.inactive'), () => tier.contactIds || [])
 const sellingPricePercent = ref(0)
 let updatingFromPercent = false
 

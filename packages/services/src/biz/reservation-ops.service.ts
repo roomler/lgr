@@ -1,6 +1,7 @@
 import { mongoose } from 'db/connection'
 import { Order, InternalOrder, Invoice, Reservation, StockLevel, Contact, Product, Warehouse } from 'db/models'
 import { getNextNumber } from './sequence.service.js'
+import { inactiveContactRefusal } from './inactive-contact.js'
 import { getDefaultSuppliers } from './product-suppliers.service.js'
 import { addLineToSupplierGroup } from './order-builder.js'
 import { sequenceDefFor, resolveSequencePrefix } from './sequence-registry.js'
@@ -116,6 +117,9 @@ async function validateDemand(orgId: string, input: CreateReservationInput): Pro
     if (!input.contactId) throw new ReservationOpsError(422, 'contactId is required (or link an incoming order)')
     const contact = await Contact.findOne({ _id: input.contactId, orgId } as any, { _id: 1 }).lean().exec()
     if (!contact) throw new ReservationOpsError(404, 'Client not found')
+    // A deactivated contact is no client of a new reservation (`inactive-contact.ts`).
+    const inactive = await inactiveContactRefusal(orgId, [input.contactId])
+    if (inactive) throw new ReservationOpsError(422, inactive.message, inactive)
     return { ordi: null, contactId: input.contactId }
   }
   const ordi: any = await InternalOrder.findOne({ _id: input.internalOrderId, orgId } as any).lean().exec()
@@ -457,6 +461,9 @@ export async function updateReservation(
     }
     const contact = await Contact.findOne({ _id: input.contactId, orgId } as any, { _id: 1 }).lean().exec()
     if (!contact) throw new ReservationOpsError(404, 'Client not found')
+    // The client it holds for stays, whatever became of it; the one it moves to may not be deactivated.
+    const inactive = await inactiveContactRefusal(orgId, [input.contactId])
+    if (inactive) throw new ReservationOpsError(422, inactive.message, inactive)
     reasons.push('client')
     res.contactId = input.contactId
   }
@@ -1059,6 +1066,11 @@ export async function generateExternalOrder(
       createdBy: userId,
     })
   }
+
+  // A deactivated contact is no supplier of new lines; a group the draft order already has keeps its own
+  // (`inactive-contact.ts`). Before a reservation number is drawn.
+  const inactive = await inactiveContactRefusal(orgId, input.lines.map((l) => l.supplierId), (order.supplierGroups || []).map((g: any) => g.supplierId))
+  if (inactive) throw new ReservationOpsError(422, inactive.message, inactive)
 
   const resNumbers: string[] = []
   for (let i = 0; i < input.lines.length; i++) resNumbers.push(await getNextReservationNumber(orgId))

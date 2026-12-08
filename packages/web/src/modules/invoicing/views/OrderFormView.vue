@@ -60,6 +60,7 @@
                   :items="supplierOptions"
                   item-title="companyName"
                   item-value="_id"
+                  :item-props="contactItemProps(group.supplierId)"
                   :label="$t('invoicing.supplier')"
                   :rules="[rules.required]"
                   no-filter
@@ -169,6 +170,7 @@
                         :items="clientOptions"
                         item-title="companyName"
                         item-value="_id"
+                        :item-props="contactItemProps(draft.contactId)"
                         :label="$t('invoicing.customer')"
                         density="compact"
                         variant="underlined"
@@ -414,7 +416,7 @@
       :initial-search="productPickerText"
       @select-many="onProductsPicked"
     />
-    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" :type="contactPickerTarget?.kind === 'supplier' ? 'supplier' : 'customer'" @select="onContactPicked" />
+    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" :type="contactPickerTarget?.kind === 'supplier' ? 'supplier' : 'customer'" :keep-ids="[contactPickerHeld]" @select="onContactPicked" />
 
     <ClientChangeDialog
       :state="reserveDialog"
@@ -486,10 +488,13 @@ import { useAddingRow } from '../composables/order-form/useAddingRow'
 import {
   invoicedAndDispatched as invoicedAndDispatchedOf, supplierActionIcon, supplierActionText, supplierActionTitle, supplierStatusChips, supplierTreeColumns,
 } from '../composables/order-form/supplier-tree-view'
+import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
 
 // The supplier order (ORDO). What it shares with the customer order's form is `useOrderFormBase` and
 // `components/order-form` (FR-32.23); what is its own is here and in `composables/order-form`.
 const { t } = useI18n()
+/** A contact picker's items: a deactivated contact is marked, and choosable only as the value its field holds. */
+const contactItemProps = (held: unknown) => inactiveContactItemProps(() => t('common.inactive'), () => [held])
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
@@ -566,6 +571,13 @@ function openContactPicker(target: ContactPickTarget) {
   contactPickerTarget.value = target
   contactPickerOpen.value = true
 }
+/** What the field the picker fills holds now: a deactivated contact stays choosable there, and nowhere else. */
+const contactPickerHeld = computed(() => {
+  const at = contactPickerTarget.value
+  if (!at) return null
+  if (at.kind === 'supplier') return form.supplierGroups[at.gi]?.supplierId ?? null
+  return at.kind === 'draftClient' ? draft.contactId : reserveDialog.contactId
+})
 function onContactPicked(c: any) {
   const at = contactPickerTarget.value
   if (!at) return

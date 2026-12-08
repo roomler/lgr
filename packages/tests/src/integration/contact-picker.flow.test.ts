@@ -5,6 +5,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestContact, createTestInvoice } from '../helpers/factories'
 import { contactController } from 'api/src/invoicing/controllers/contact.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
+import { Contact } from 'db/models'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 
@@ -64,14 +65,17 @@ async function world() {
   await doc(beta, 'outgoing', daysAgo(1))
   await doc(delta, 'incoming', daysAgo(7))
 
-  async function names(query: string): Promise<string[]> {
+  async function list(query: string): Promise<{ contacts: any[]; total: number }> {
     const res = await app.handle(new Request(`http://localhost/org/${orgId}/invoicing/contact?${query}`, {
       headers: { authorization: `Bearer ${token}` },
     }))
     expect(res.status).toBe(200)
-    return ((await res.json()) as any).contacts.map((c: any) => c.companyName)
+    return (await res.json()) as any
   }
-  return { names, alfa, beta, gama, delta, epsilon }
+  const rows = async (query: string) => (await list(query)).contacts
+  const names = async (query: string): Promise<string[]> => (await rows(query)).map((c: any) => c.companyName)
+  const total = async (query: string) => (await list(query)).total
+  return { names, rows, total, alfa, beta, gama, delta, epsilon }
 }
 
 describe('the partner picker shows its side first, by recent use (FR-22.25)', () => {
@@ -106,5 +110,20 @@ describe('the partner picker shows its side first, by recent use (FR-22.25)', ()
   it('without `prefer` the list is what it was: the newest contacts first', async () => {
     const w = await world()
     expect(await w.names('size=20')).toEqual(['Епсилон', 'Делта Доставки', 'Гама АД', 'Бета ЕООД', 'Алфа ООД'])
+  })
+
+  it('a deleted (deactivated) contact comes last, however recent, and says it is inactive (2026-12-08)', async () => {
+    const w = await world()
+    // Бета was invoiced yesterday and would lead; Делта's bill came last week.
+    await Contact.updateMany({ _id: { $in: [w.beta._id, w.delta._id] } }, { $set: { isActive: false, deactivatedAt: new Date() } })
+    // The active ones as before (Гама the latest, then by name), the deleted ones after them, by name.
+    expect(await w.names('prefer=customer&size=20')).toEqual(['Гама АД', 'Алфа ООД', 'Епсилон', 'Бета ЕООД', 'Делта Доставки'])
+    expect((await w.rows('prefer=customer&size=20&fields=list')).map((c: any) => [c.companyName, c.isActive !== false]))
+      .toEqual([['Гама АД', true], ['Алфа ООД', true], ['Епсилон', true], ['Бета ЕООД', false], ['Делта Доставки', false]])
+    // A bill's picker: the side's active suppliers first, the deleted one after them.
+    expect(await w.names('prefer=supplier&type=supplier&size=20')).toEqual(['Епсилон', 'Делта Доставки'])
+    // Still found by a search, and still counted: a picker says why it cannot be had instead of hiding it.
+    expect(await w.names('prefer=customer&size=20&search=бета')).toEqual(['Бета ЕООД'])
+    expect(await w.total('prefer=customer&size=2')).toBe(5)
   })
 })

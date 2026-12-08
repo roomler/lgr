@@ -39,6 +39,7 @@
                 :required="config.partyRequired"
                 :loading="loadingContacts"
                 :new-contact-type="config.partyRole"
+                :keep-ids="keptPartyIds"
                 class="flex-grow-1"
                 @update:model-value="onContactChange"
                 @update:search="onContactSearch"
@@ -380,7 +381,7 @@
       :initial-search="productPickerText"
       @select-many="onProductsPicked"
     />
-    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" :type="(config.contactFetchParams as any)?.type" @select="onContactPicked" />
+    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" :type="(config.contactFetchParams as any)?.type" :keep-ids="keptPartyIds" @select="onContactPicked" />
 
     <!-- FR-22.32: the supplier's receipts this bill can pay for. The list scrolls: the receipts that
          name no supplier can run long, and what linking does must stay in view beside its button. -->
@@ -581,6 +582,21 @@ const shownPreparedBy = computed(() => documentSigners(
   { direction: props.config.direction, preparedBy: doc.form.preparedBy },
   doc.isEdit.value ? doc.invoiceData.value?.createdByName : doc.appStore.fullName,
 ).preparedBy)
+
+/**
+ * The contacts the party pickers keep choosable although deactivated (`ui-shared/composables/inactive-contact.ts`), as
+ * the server does (`services/biz/inactive-contact.ts`): the field's value, the party the stored document was made out
+ * to, which an edit may keep, and on a note the party of the invoice it corrects. Any other deactivated contact is no
+ * party to a document.
+ */
+const keptPartyIds = computed(() => {
+  const idOf = (v: unknown) => (v && typeof v === 'object' ? String((v as { _id?: unknown })._id ?? '') : (v as string | undefined))
+  const stored = doc.isEdit.value ? doc.invoiceData.value?.contactId : undefined
+  // The picker's rows are whole list rows (`listDocuments`), though typed by what the picker shows.
+  const related: any = doc.form.relatedInvoiceId ? doc.invoices.value.find((i: any) => i._id === doc.form.relatedInvoiceId) : undefined
+  const corrected = related?.contactId
+  return [doc.form.contactId, idOf(stored), idOf(corrected)]
+})
 
 /**
  * Companion documents offered in the Print dialog. Outgoing documents only — on an incoming

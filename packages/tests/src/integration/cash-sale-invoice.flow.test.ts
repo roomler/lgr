@@ -380,6 +380,11 @@ describe('an invoice for a cash sale', () => {
     const supplier = await w.toInvoice(cs._id, { contactId: String(w.supplier._id) })
     expect([supplier.status, supplier.json.code]).toEqual([422, 'contact_not_customer'])
 
+    // A deleted (deactivated) customer is said as every new document says it, not as „Customer not found" (2026-12-08).
+    const gone = await createTestContact(w.org._id, { companyName: 'Спрян ЕООД', type: 'customer', isActive: false } as any)
+    const inactive = await w.toInvoice(cs._id, { contactId: String(gone._id) })
+    expect([inactive.status, inactive.json.code, inactive.json.name, inactive.json.contactIds]).toEqual([422, 'contact_inactive', 'Спрян ЕООД', [String(gone._id)]])
+
     const early = await w.toInvoice(cs._id, { contactId: String(w.customer._id), issueDate: '2026-10-19' })
     expect([early.status, early.json.code]).toEqual([422, 'issue_date_before_sale'])
 
