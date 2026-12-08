@@ -20,6 +20,9 @@
  *   carries no mirror pages and no tunnel: a journey that needs those says so and skips here
  *   (`E2E_NODE_SUPERVISOR`); the field lanes run it against a real `lgr-server`. While the cut file
  *   exists (`E2E_NODE_CUT_FILE`), it holds no socket, and the cloud sees the server offline.
+ * - **The EU VAT service is a stand-in too** (`tests/helpers/vat-stand-in.ts`, `E2E_NODE_VAT_URL`): only
+ *   the cloud gets its address and a made-up key, as only lgrai.app holds the service's key. The server
+ *   has neither and asks the cloud, which it does at Full only: the supervisor's status file says so.
  * - **The server's LAN, as a person in the shop opens it** (`E2E_NODE_MASTER_URL`): HTTPS with the
  *   run's CA, every request stamped as the supervisor's LAN ingress stamps it (`ingress.rs#stamp`),
  *   with the credential of a till paired to the org that lives there, as the desktop's proxy adds it.
@@ -38,6 +41,7 @@ import { startNode, type Node } from '../../tests/src/two-node/harness'
 import { makeTestCa, type TestCa } from '../../tests/src/two-node/tls-front'
 import { makeNodeStub, nodeEnrollBody } from '../../tests/src/helpers/node-stub'
 import { enrollBody, makeDesktopStub } from '../../tests/src/helpers/desktop-stub'
+import { VAT_STAND_IN } from '../tests/helpers/vat-stand-in'
 
 const ROOT = join(import.meta.dir, '..', '..', '..')
 /** A field-test slug: the only kind `seed-fieldtest.ts` writes. */
@@ -134,6 +138,8 @@ let master: Node | undefined
 let front: ReturnType<typeof Bun.serve> | undefined
 /** The server's LAN front, for a browser in the shop. */
 let lan: ReturnType<typeof Bun.serve> | undefined
+/** The stand-in for the EU VAT service (B37). */
+let vat: ReturnType<typeof Bun.serve> | undefined
 let playwright: ReturnType<typeof Bun.spawn> | undefined
 const timers: Array<ReturnType<typeof setInterval>> = []
 const sockets: WebSocket[] = []
@@ -155,6 +161,7 @@ async function stopAll() {
   playwright?.kill()
   front?.stop(true)
   lan?.stop(true)
+  vat?.stop(true)
   await Promise.all([master?.stop().catch(() => {}), cloud?.stop().catch(() => {})])
   rmSync(scratch, { recursive: true, force: true })
 }
@@ -163,12 +170,52 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { void s
 try {
   mkdirSync(STATE, { recursive: true })
   const ca = makeTestCa(join(scratch, 'ca'))
+  // B37: the EU VAT service, as only the cloud calls it. A stand-in on loopback that knows the made-up
+  // numbers of `helpers/vat-stand-in.ts` and keeps each call for the journeys to count; the cloud gets its
+  // address and a made-up key, the server neither (below). And the supervisor's status beside the token
+  // file, as `lgr-server` writes it: the link at Full, which the server reads before it asks the cloud.
+  const vatKey = `e2e-vat-${randomBytes(12).toString('hex')}`
+  const vatAsked: Array<{ id: string; keyed: boolean }> = []
+  vat = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (req.method === 'GET' && path === '/calls') return Response.json(vatAsked)
+      if (req.method !== 'POST' || path !== '/v1/verify') return new Response('not here', { status: 404 })
+      const id = String(((await req.json()) as { id?: unknown }).id ?? '')
+      vatAsked.push({ id, keyed: req.headers.get('x-api-key') === vatKey })
+      if (id === VAT_STAND_IN.failing) return Response.json({ success: false, message: 'the stand-in fails' }, { status: 500 })
+      if (id !== VAT_STAND_IN.known) return Response.json({ success: false, message: 'Not found' })
+      const c = VAT_STAND_IN.company
+      return Response.json({
+        success: true,
+        data: {
+          entity: {
+            names: [{ kind: 'legal', value: c.name }],
+            addresses: [{ kind: 'legal', components: { street: c.street, locality: c.city, postcode: c.postalCode, countryCode: c.country } }],
+          },
+          process: { output: { outcome: 'confirmed' } },
+        },
+      })
+    },
+  })
+  const VAT_URL = `http://127.0.0.1:${vat.port}`
+  const writeSupervisorStatus = () => writeFileSync(join(STATE, 'status.json'), JSON.stringify({
+    registration: { linkLevel: 'full' }, writtenAt: new Date().toISOString(),
+  }))
+  writeSupervisorStatus()
+  timers.push(setInterval(writeSupervisorStatus, 20_000))
+
   // ⚠ The cloud alone runs outside production: only there does a cloud with no mail key log the links it
   // would have mailed (`auth.service.ts`), and `node-invite` opens a newcomer's activation link from that
   // log. What else differs on it: swagger is served, CORS admits the local dev ports, and a key left unset
   // (personal data, licence and IdP signing) takes its development stand-in. `test`, not `development`,
   // keeps the log one JSON object a line. The server stays in production.
-  cloud = await startNode('global', scratch, { logFile: CLOUD_LOG, env: { NODE_ENV: 'test' } })
+  cloud = await startNode('global', scratch, {
+    logFile: CLOUD_LOG,
+    env: { NODE_ENV: 'test', VERIFYVAT_TOKEN: vatKey, VERIFYVAT_URL: `${VAT_URL}/v1/verify` },
+  })
   front = httpsFront(cloud.url, ca)
   const CLOUD_URL = `https://127.0.0.1:${front.port}`
   /** As the server calls the cloud: through the front, trusting the run's CA. */
@@ -218,6 +265,9 @@ try {
       MOVE_WORKER_MS: '2000',
       // The people's local passwords arrive on the identity feed's tick: every 2 s here, not 30.
       IDENTITY_FEED_INTERVAL_MS: '2000',
+      // No key for the EU VAT service and no address of it, whatever this shell holds: it asks the cloud.
+      VERIFYVAT_TOKEN: '',
+      VERIFYVAT_URL: '',
     },
   })
   // For the second org with the same key, as `lgr-server register` run again with another org's code.
@@ -399,6 +449,7 @@ try {
       E2E_NODE_MASTER_URL: MASTER_URL,
       E2E_NODE_CUT_FILE: CUT_FILE,
       E2E_NODE_CLOUD_LOG: CLOUD_LOG,
+      E2E_NODE_VAT_URL: VAT_URL,
       E2E_ORG_SLUG: SLUG,
       E2E_NODE_NAME: NODE_NAME,
       E2E_NODE_ADMIN_EMAIL: EMAIL,
