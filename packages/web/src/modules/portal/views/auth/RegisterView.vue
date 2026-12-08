@@ -75,7 +75,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../../store/app.store'
-import { keepsInviteAfterRegistration } from '../invite/join-view'
+import { keepsInviteAfterRegistration, registrationBody } from '../invite/join-view'
 
 const { t } = useI18n()
 /** S-09: the server's rule for every password a person sets (12), said before the request. */
@@ -195,11 +195,7 @@ async function handleRegister() {
       error.value = t('account.passwordRule')
       return
     }
-    const payload = { ...form }
-    if (inviteCode.value) {
-      (payload as any).inviteCode = inviteCode.value
-    }
-    await appStore.register(payload)
+    await appStore.register(registrationBody(form, inviteCode.value))
     if (!keepInvite.value) sessionStorage.removeItem('lgr_invite_code')
     // S-06: the account is inactive until its emailed link is opened. Say so, and stay here.
     sentTo.value = form.email

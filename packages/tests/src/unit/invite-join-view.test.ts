@@ -13,6 +13,7 @@ import {
   joinReasonKey,
   keptOnServer,
   keepsInviteAfterRegistration,
+  registrationBody,
   landingCard,
   pickerShows,
   readActivationLink,
@@ -321,5 +322,32 @@ describe('the account page opens for a person who is in no organisation (propert
     const card = readFileSync(join(PORTAL, 'views', 'account', 'OnpremCredentialsCard.vue'), 'utf8')
     expect(card).toContain(":to=\"{ name: 'auth.forgot-password' }\"")
     expect(missingTexts(['account.onprem.ownPasswordRequired', 'account.onprem.ownPasswordReset', 'auth.forgotPassword', ...others.map(([, k]) => k)])).toEqual([])
+  })
+})
+
+describe('what the registration page posts', () => {
+  const form = {
+    orgName: '', orgSlug: '', email: 'nia@example.com', username: 'nia', password: 'a long enough password',
+    firstName: 'Nia', lastName: 'Newcomer', baseCurrency: 'EUR', locale: 'en',
+  }
+
+  it('through an invitation: the invitation, and no field of an organisation at all', () => {
+    const body = registrationBody(form, 'CODE-1')
+    expect(body.inviteCode).toBe('CODE-1')
+    // Absent, not empty: the route refuses an organisation's name or slug shorter than two characters.
+    expect('orgName' in body).toBe(false)
+    expect('orgSlug' in body).toBe(false)
+    expect(body).toMatchObject({ email: 'nia@example.com', username: 'nia', firstName: 'Nia', lastName: 'Newcomer' })
+  })
+
+  it('founding an organisation: its name and its slug, and no invitation', () => {
+    const body = registrationBody({ ...form, orgName: 'Acme', orgSlug: 'acme' }, '')
+    expect(body).toMatchObject({ orgName: 'Acme', orgSlug: 'acme' })
+    expect('inviteCode' in body).toBe(false)
+  })
+
+  it('leaves the page\'s form as it was', () => {
+    registrationBody(form, 'CODE-1')
+    expect(form).toMatchObject({ orgName: '', orgSlug: '' })
   })
 })
