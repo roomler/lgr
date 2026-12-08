@@ -15,6 +15,7 @@ import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
 import { OnpremCredentialError, credentialChangesFor } from 'services/biz/identity/onprem-credentials.service'
 import { MoveError, copied, copyFailed, copyFor, movesForNode } from 'services/biz/move/move.service'
 import { drained } from 'services/biz/move/move-back.service'
+import { SALE_IDS_MAX } from 'services/biz/move/sale-ids'
 import { legalSeriesOf } from 'services/biz/move/promote.service'
 import { FENCED_CHUNK, fencedExportStatus, receiveFencedChunk } from 'services/biz/move/fenced-export.service'
 import { ReconcileRefused, mirrorIdsFor, reconcileReported } from 'services/biz/replication/reconcile'
@@ -471,6 +472,11 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         head: t.Integer({ minimum: 0 }),
         journalEpoch: t.Optional(t.Integer({ minimum: 0 })),
         digests: t.Optional(t.Record(t.String(), t.Object({ count: t.Integer({ minimum: 0 }), sha256: t.String({ pattern: '^[0-9a-f]{64}$' }) }), { maxProperties: 500 })),
+        // B31 (R10): the ids of the server's issued sales, once asked (`need: 'sales'`), or that it holds more.
+        sales: t.Optional(t.Object({
+          ids: t.Optional(t.Record(t.String(), t.Array(t.String({ maxLength: 64 }), { maxItems: SALE_IDS_MAX }), { maxProperties: 10 })),
+          over: t.Optional(t.Integer({ minimum: 0 })),
+        })),
       }),
     },
   )

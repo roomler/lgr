@@ -16,6 +16,7 @@ import { stopCapture } from 'services/biz/replication/engine'
 import { BSON, buildPage, rejournal } from 'services/biz/replication/pages'
 import { applyPage } from 'services/biz/replication/apply'
 import { mirrorIdsFor, mirrorReconcileTick, reconcileReported } from 'services/biz/replication/reconcile'
+import { issuedSale } from 'services/biz/replication/issued-sales'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, recordOrgState } from 'services/biz/node/node.service'
 import { HOME_LINE_VERSION, canonical, homeDigests, homeLine } from 'services/biz/move/home-digest'
 import { collectionDigests, moveCollections } from 'services/biz/move/move-bundle'
@@ -27,6 +28,7 @@ import { blobPath, filesMirrored } from 'services/biz/replication/mirror-blobs'
 import { movedFor } from 'services/biz/desktop/repoint.service'
 import { acceptedRepointKeys, verifyRepoint } from 'services/biz/desktop/repoint-token'
 import { handleUplinkClose, handleUplinkMessage, handleUplinkOpen } from '../../../api/src/websocket/uplink'
+import { createApiApp } from '../../../api/src/api.js'
 
 /**
  * Moving an org from its master back to lgrai.app (FR-20.80, plan step P3-6c).
@@ -530,6 +532,8 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     await mirror.collection('org_homes').insertOne({ orgId, home: stub.nodeId, epoch: 1, state: 'active' })
     await mirror.collection('nodes').updateOne({ _id: stub.nodeId }, { $set: { status: 'active', linkLevel: 'full' }, $addToSet: { orgIds: orgId } }, { upsert: true })
     const contact = await createTestContact(orgId, { companyName: 'Client' } as any)
+    // R10: a sale both still hold, which is not what holds the move back.
+    await createTestInvoice(orgId, contact._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00098' } as any)
     const sale = await createTestInvoice(orgId, contact._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00099' } as any)
     const side = { db: mirror, home: async () => ({ home: stub.nodeId, epoch: 1, state: 'active' as const }) }
     const sync = async () => {
@@ -567,6 +571,8 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     const st: any = await mirror.collection('mirror_state').findOne({ orgId })
     expect(st.reconcile).toMatchObject({ doneAt: expect.any(Date), kept: [expect.objectContaining({ number: 'INV-2026-00099' })] })
     const server = await homeDigests(db(), orgId)
+    // R10: the ids of the issued sales the server still holds, which it sends when lgrai.app asks.
+    const serverSales = (await db().collection('invoices').find({ orgId }).toArray()).filter((d: any) => issuedSale('invoices', d)).map((d: any) => String(d._id))
     const head = Number(((await db().collection('repl_orgs').findOne({ orgId })) as any).seq)
     await stopCapture()
 
@@ -578,18 +584,57 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     }
     ;(config.node as any).role = 'global'
     forgetAllHomes()
-    await connectServer(orgId, admin._id, stub)
-    return { orgId, oid: orgId, admin, nodeId: stub.nodeId, sale, server, head, journalEpoch }
+    const { token } = await connectServer(orgId, admin._id, stub)
+    return { orgId, oid: orgId, admin, nodeId: stub.nodeId, token, sale, server, serverSales, head, journalEpoch }
   }
 
-  it('R9: what holds the move back today, made by a real reconcile: the preflight passes, the digests differ on invoices, the abort after six hours', async () => {
+  const ASK_AGAIN_MS = 10 * 60_000
+  const waitingOf = async (id: unknown) => ((await OrgMove.findById(id).lean()) as any)?.waiting
+  /** The kept sale's move back, started and drained up to its digests. */
+  async function startedOn(k: Awaited<ReturnType<typeof keptByReconcile>>) {
+    const move: any = await startMoveBack(String(k.orgId), { id: String(k.admin._id) })
+    const report = { head: k.head, journalEpoch: k.journalEpoch }
+    expect(await drained(k.nodeId, String(move._id), report)).toEqual({ need: 'digests' })
+    return { move, id: String(move._id), report: { ...report, digests: k.server } }
+  }
+  /** lgrai.app's answer that asks the server for the ids of its issued sales: an older server reads only `wait`. */
+  const asked = { wait: 'digests', mismatch: ['invoices'], need: 'sales', of: ['invoices'] }
+
+  it('R9, R10: made by a real reconcile, the preflight passes; while the sales\' digests differ lgrai.app asks the server for the ids of its issued sales, at most once in ten minutes, and names the one its copy holds and the server lacks', async () => {
     const k = await keptByReconcile()
     const pre = await preflightMoveBack(String(k.orgId))
     expect({ ok: pre.ok, failed: pre.checks.filter(c => !c.ok).map(c => c.name), names: JSON.stringify(pre.checks).includes('INV-2026-00099') }).toEqual({ ok: true, failed: [], names: false })
-    const move: any = await startMoveBack(String(k.orgId), { id: String(k.admin._id) })
-    const id = String(move._id)
-    expect(await drained(k.nodeId, id, { head: k.head, journalEpoch: k.journalEpoch })).toEqual({ need: 'digests' })
-    expect(await drained(k.nodeId, id, { head: k.head, journalEpoch: k.journalEpoch, digests: k.server })).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    const { move, id, report } = await startedOn(k)
+    const t0 = Date.now()
+    expect(await drained(k.nodeId, id, report, new Date(t0))).toEqual(asked)
+    expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
+    // The server's answer, through its route: ids only. lgrai.app names what its copy holds and the server's list lacks.
+    const res = await createApiApp().handle(new Request(`http://localhost/api/node/v1/moves/${id}/drained`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${k.token}` }, body: JSON.stringify({ ...report, sales: { ids: { invoices: k.serverSales } } }) }))
+    expect(await res.json()).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    const named = await waitingOf(move._id)
+    expect(named.on).toBe('digests')
+    expect(named.detail).toContain('INV-2026-00099')
+    expect(named.detail).not.toContain('INV-2026-00098')
+    // Not asked again inside ten minutes while they still differ, and the sale stays named; asked again after them.
+    expect(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS - 1_000))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect((await waitingOf(move._id)).detail).toBe(named.detail)
+    expect(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS + 1_000))).toEqual(asked)
+    expect((await waitingOf(move._id)).detail).toBe(named.detail)
+    // The abort after six hours quotes what the move waited on, the sale named.
+    expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
+    expect(((await OrgMove.findById(move._id).lean()) as any).error).toBe(`the mirror never caught up (digests: ${named.detail})`)
+  }, 120_000)
+
+  it('R10: a server that does not answer the ask (an earlier release), or holds more sales than it sends ids for, leaves the wait as it was: the collections, and the abort says so', async () => {
+    const k = await keptByReconcile()
+    const { move, id, report } = await startedOn(k)
+    const t0 = Date.now()
+    expect(await drained(k.nodeId, id, report, new Date(t0))).toEqual(asked)
+    // It reports its digests again a minute later, without the ids: not asked again, the detail as before.
+    expect(await drained(k.nodeId, id, report, new Date(t0 + 60_000))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    // A server that holds more than it sends ids for says so: nothing is named.
+    expect(await drained(k.nodeId, id, { ...report, sales: { over: 50_000 } }, new Date(t0 + 120_000))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
     expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
     expect(((await OrgMove.findById(move._id).lean()) as any).error).toBe('the mirror never caught up (digests: invoices)')
   }, 120_000)
@@ -671,6 +716,32 @@ describe("the master's side (FR-20.80)", () => {
     expect(await movedFor(till, String(m.orgId))).toEqual({ kind: 'repoint', instruction: 'signed.by.global', node: 'global', name: 'lgrai.app' })
     expect(await movedFor(String(new mongoose.Types.ObjectId()), String(m.orgId))).toEqual({ kind: 'moved', node: 'global', name: 'lgrai.app' })
     expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 40_000), m.fetchImpl)).toBe(0)
+  }, 60_000)
+
+  it('R10: asked for the ids of its issued sales, sends them in the same round, ids only, of the collections asked; a need it does not know changes nothing', async () => {
+    const m = await onTheMaster({ answers: [{ need: 'digests' }, { wait: 'digests', mismatch: ['invoices'], need: 'sales', of: ['invoices', 'contacts'] }, { wait: 'digests', mismatch: ['invoices'] }] })
+    const contact = await createTestContact(m.orgId, { companyName: 'Client' } as any)
+    const issued = await createTestInvoice(m.orgId, contact._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00007' } as any)
+    await createTestInvoice(m.orgId, contact._id as any, { status: 'draft', invoiceNumber: 'DRF-2026-00001' } as any)
+    const till = await db().collection('postransactions').insertOne({ orgId: m.orgId, transactionNumber: 'POS-2026-000001' })
+    const t0 = Date.now()
+    expect(await moveWorkerTick(new Date(t0), m.fetchImpl)).toBe(1)
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 1), m.fetchImpl)).toBe(1)
+    const reports = m.lgrai.calls.filter(c => c.path.endsWith('/drained')).map(c => c.body)
+    expect(reports.map(r => Object.keys(r).sort())).toEqual([['head', 'journalEpoch'], ['digests', 'head', 'journalEpoch'], ['digests', 'head', 'journalEpoch', 'sales']])
+    // Of the collections asked, only those that hold sales; of their documents, only the issued sales' ids.
+    expect(reports[2].sales).toEqual({ ids: { invoices: [String(issued._id)] } })
+    expect(reports[2].digests).toEqual(reports[1].digests)
+    expect(await m.phase()).toMatchObject({ phase: 'draining', waiting: 'digests' })
+    // A need this server does not know: nothing more is sent, and it waits on what lgrai.app said.
+    m.lgrai.answers.push({ wait: 'digests', mismatch: ['invoices'], need: 'something_later' })
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 20_000), m.fetchImpl)).toBe(1)
+    expect(m.lgrai.calls.filter(c => c.path.endsWith('/drained'))).toHaveLength(4)
+    expect(await m.phase()).toMatchObject({ phase: 'draining', waiting: 'digests' })
+    // More issued sales than it sends ids for: it says so, and sends none.
+    const { issuedSaleIds } = await import('services/biz/move/sale-ids')
+    expect(await issuedSaleIds(db(), m.orgId, ['invoices', 'postransactions'], 1)).toEqual({ over: 1 })
+    expect(await issuedSaleIds(db(), m.orgId, ['invoices', 'postransactions'], 2)).toEqual({ ids: { invoices: [String(issued._id)], postransactions: [String(till.insertedId)] } })
   }, 60_000)
 
   it('B31: a stop at either write of leaving, then the next round: left, with the record and the digests lgrai.app verified; a take-over here then passes this server\'s own checks', async () => {

@@ -63,6 +63,13 @@ export interface IOrgMove {
   drainedAt?: Date
   /** `to_global`: what the move waits for now (`pages`, `files`, `digests`), and since when. */
   waiting?: { on: string; since: Date; detail?: string }
+  /**
+   * `to_global` (B31): while the digests of a collection that holds issued sales differ, when lgrai.app last asked the
+   * server for the ids of its issued sales there (at most once in ten minutes), and what that answer named: how many
+   * issued sales this copy holds that the server's ids lack, and their numbers here (the first 50); or `over`, the
+   * most ids a server sends, when it held more and sent none.
+   */
+  salesOnlyHere?: { askedAt: Date; at?: Date; count?: number; numbers?: string[]; over?: number }
   /** `to_global`: when the digests were equal, and what putting the files back found. */
   verifiedAt?: Date
   /**
@@ -132,6 +139,7 @@ const orgMoveSchema = new Schema<IOrgMove>(
     journalEpoch: Number,
     drainedAt: Date,
     waiting: { on: String, since: Date, detail: String },
+    salesOnlyHere: { type: new Schema({ askedAt: Date, at: Date, count: Number, numbers: { type: [String], default: undefined }, over: Number }, { _id: false }), default: undefined },
     verifiedAt: Date,
     verified: { type: new Schema({ digests: Schema.Types.Mixed, at: Date, lineVersion: Number, serverReleaseWhenLeft: String }, { _id: false }), default: undefined },
     takeOver: { type: new Schema({ moveBackId: Schema.Types.ObjectId, epoch: Number, digests: Schema.Types.Mixed, lineVersion: Number }, { _id: false }), default: undefined },

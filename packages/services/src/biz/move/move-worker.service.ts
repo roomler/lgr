@@ -24,7 +24,8 @@
  *   files still go).
  * - **Frozen** for twice the home cache's lifetime plus a capture's round, so every write is
  *   journaled: the journal head goes to global (`drained`), again on every tick, and this server's
- *   digests of the org once global asks for them (`need: 'digests'`, at most once a minute).
+ *   digests of the org once global asks for them (`need: 'digests'`, at most once a minute), and with
+ *   them the ids of its issued sales in the collections that differ when it asks for those (`need: 'sales'`).
  * - **Done**: the org's home here becomes lgrai.app, at the move's epoch. This server keeps a
  *   read-only copy, and the cloud re-points global signed for the org's desktops (FR-20.82): each
  *   desktop that connects here is handed its own, and follows the org back.
@@ -61,6 +62,7 @@ import { masterSealKey } from '../node/node-seal-key.js'
 import { discardMoveImport, fileSha256, importMoveBundle, moveCollections, orgHasData, readMoveBundle, writeMoveBundle, type Digests } from './move-bundle.js'
 import { idKey } from '../replication/pages.js'
 import { homeDigests } from './home-digest.js'
+import { issuedSaleIds } from './sale-ids.js'
 import { cloudRepointsKept, keepCloudRepoints } from '../desktop/repoint.service.js'
 import { FENCED_CHUNK, fencedExportPath, writeFencedExport } from './fenced-export.service.js'
 import { resetJournalHwm } from '../home/series-lock.service.js'
@@ -591,11 +593,14 @@ async function moveBack(call: Call, m: MoveView, at: Phase | null, now: Date, fi
   const { head, journalEpoch } = await journalHead(orgId)
   let answer: any = await report(call, m.id, 'drained', { head, ...(journalEpoch ? { journalEpoch } : {}) })
   let digestsAt = (at as any).digestsAt as string | undefined
+  let digests: Digests | undefined
   if (answer?.need === 'digests' && (!digestsAt || now.getTime() - new Date(digestsAt).getTime() >= DIGESTS_EVERY_MS)) {
-    const digests = await homeDigests(mongoose.connection.db as any, orgId)
+    digests = await homeDigests(mongoose.connection.db as any, orgId)
     digestsAt = now.toISOString()
     answer = await report(call, m.id, 'drained', { head, ...(journalEpoch ? { journalEpoch } : {}), digests })
   }
+  // B31 (R10): asked in the answer to those digests, the ids of the issued sales in the collections that differ.
+  if (answer?.need === 'sales' && digests) answer = await report(call, m.id, 'drained', { head, ...(journalEpoch ? { journalEpoch } : {}), digests, sales: await issuedSaleIds(mongoose.connection.db!, orgId, Array.isArray(answer.of) ? answer.of : []) })
   if (answer?.ok === true) {
     await leave(m, answer.repoints)
   } else if (answer?.ok === false) {
