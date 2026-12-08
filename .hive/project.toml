@@ -8,19 +8,19 @@ tags = ["lang:typescript", "lang:rust", "lang:shell"]
 
 [tracker]
 kind = "github"
-repo = "gjovanov/lgr"
+repo = "roomler/lgr"
 trigger_label = "ready-for-agent"
 
 # One workspace per repository. A plan names a path as `<key>:<path>` (plan/<plan>/owners.toml).
 [[workspace]]
 key = "lgr"
-repo = "gjovanov/lgr"
+repo = "roomler/lgr"
 node = "workstation"
 rule = "The checkout is shared by many sessions. Nobody switches or pulls there. Every worker has a worktree of its own, off the head of the main branch."
 
 [[workspace]]
 key = "deploy"
-repo = "gjovanov/lgr-deploy"
+repo = "roomler/lgr-deploy"
 node = "workstation"
 rule = "The field harness is proven on the cloud host, run detached, before a pull request. A fixture that looks like a secret is written as words."
 

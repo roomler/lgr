@@ -1,9 +1,12 @@
 name: Signing smoke
 
-# FR-14.3 (gjovanov/lgr#57). This proves the roomler signing identity is wired into THIS repo,
+# FR-14.3 (roomler/lgr#57). This proves the roomler signing identity is wired into THIS repo,
 # end to end, by signing throwaway artifacts on all three platforms. What it exercises:
 #   - the `release` environment;
-#   - the Entra federated credential for repo:gjovanov/lgr:environment:release;
+#   - the Entra federated credential for this repository's `release` environment. Since the
+#     transfer to the roomler organisation (2026-12-08) the token's subject carries ids,
+#     repo:roomler@75800390/lgr@1152464955:environment:release, and the credential must name
+#     exactly that (docs/guides/desktop-signing.md);
 #   - the AZURE_* repository variables;
 #   - the Apple and GPG secrets of the `release` environment.
 #
@@ -62,7 +65,7 @@ jobs:
       - name: Sign with roomler's identity (Azure Artifact Signing)
         id: sign
         # roomler-ai is public; pinned to master of 2026-09-29 (sign-windows last changed in 94a67cc).
-        uses: gjovanov/roomler-ai/.github/actions/sign-windows@855b9279ae54e8c0985fc8572b4b15c11f94ed54
+        uses: roomler/roomler-ai/.github/actions/sign-windows@855b9279ae54e8c0985fc8572b4b15c11f94ed54
         with:
           files: lgr-signing-smoke.exe
           mode: azure
@@ -207,7 +210,7 @@ jobs:
           # user (or the FR-14.28 updater) will make against an LGR asset.
           export GNUPGHOME="$RUNNER_TEMP/gnupg-verify"
           mkdir -m 700 -p "$GNUPGHOME"
-          curl -fsSL https://github.com/gjovanov/roomler-ai/releases/latest/download/roomler-release-pubkey.asc \
+          curl -fsSL https://github.com/roomler/roomler-ai/releases/latest/download/roomler-release-pubkey.asc \
             | gpg --batch --import
           gpg --batch --status-fd 1 --verify "$RUNNER_TEMP/smoke.txt.asc" "$RUNNER_TEMP/smoke.txt" \
             | tee "$RUNNER_TEMP/verify.txt"

@@ -184,7 +184,7 @@ these numbers blindly.
   reference doc, ever, from exploration.
 - Confirm with the user before evicting the till's live session (`disconnectClient`/
   `disconnectAll`) — it's a real, disruptive action against a store that may be mid-transaction.
-- This is `gjovanov/lgr`, a **public** repository. Never commit `pmserver.exe` itself,
+- This is `roomler/lgr`, a **public** repository. Never commit `pmserver.exe` itself,
   credentials, tokens, or anything from the credentials file.
 - Calling `document`, `docTypes`, `documentJournalEntries` (or almost certainly any other
   method) with **fewer** arguments than the real minimum panics the connection

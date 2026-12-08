@@ -29,8 +29,8 @@ cargo tauri signer generate -w "$HOME\.tauri\lgr-updater.key"
 # 2. Put both secrets in the `release` environment (the build job runs there).
 #    (piped, not `<`: PowerShell has no input redirection; and never `--body`, which puts the key
 #    on the command line and in history)
-Get-Content -Raw "$HOME\.tauri\lgr-updater.key" | gh secret set TAURI_SIGNING_PRIVATE_KEY --env release --repo gjovanov/lgr
-gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --env release --repo gjovanov/lgr
+Get-Content -Raw "$HOME\.tauri\lgr-updater.key" | gh secret set TAURI_SIGNING_PRIVATE_KEY --env release --repo roomler/lgr
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --env release --repo roomler/lgr
 #    (the second command prompts for the password, so it never lands in shell history)
 
 # 3. Commit the PUBLIC key. Exactly the file's content, one line, no newline needed.

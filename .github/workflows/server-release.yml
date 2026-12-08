@@ -26,10 +26,10 @@ name: LGR Server
 #   on its own, offline, and uninstalls cleanly, keeping its data. The .deb also goes into clean
 #   Ubuntu 22.04 and 24.04 containers (every library resolves; the supervisor starts its database and
 #   API as the lgr user).
-# - **The image** (FR-20.12, gjovanov/lgr#367): the .deb's home in an image, for Compose and
+# - **The image** (FR-20.12, roomler/lgr#367): the .deb's home in an image, for Compose and
 #   Kubernetes (packages/server/packaging/docker/). Run as Compose runs it before anything ships; a
 #   release carries it as a .tar.zst (air-gapped `docker load`) with its compose and k8s files, and
-#   pushes it to ghcr.io/gjovanov/lgr-server:<version>.
+#   pushes it to ghcr.io/roomler/lgr-server:<version>.
 #
 # A pull request that touches any of it builds it unsigned and installs it.
 #
@@ -255,7 +255,7 @@ jobs:
 
       # ⚠ Signed BEFORE the MSI is built, and no step after this one runs cargo.
       - name: Sign the supervisor
-        uses: gjovanov/roomler-ai/.github/actions/sign-windows@855b9279ae54e8c0985fc8572b4b15c11f94ed54
+        uses: roomler/roomler-ai/.github/actions/sign-windows@855b9279ae54e8c0985fc8572b4b15c11f94ed54
         with:
           files: packages/server/target/release/lgr-server.exe,packages/server/target/release/lgr_server_msi.dll
           mode: ${{ steps.v.outputs.sign == 'true' && 'azure' || 'off' }}
@@ -347,7 +347,7 @@ jobs:
           "{0:N0} MB" -f ((Get-Item $msi).Length / 1MB)
 
       - name: Sign the MSI
-        uses: gjovanov/roomler-ai/.github/actions/sign-windows@855b9279ae54e8c0985fc8572b4b15c11f94ed54
+        uses: roomler/roomler-ai/.github/actions/sign-windows@855b9279ae54e8c0985fc8572b4b15c11f94ed54
         with:
           files: ${{ steps.msi.outputs.path }}
           mode: ${{ steps.v.outputs.sign == 'true' && 'azure' || 'off' }}
@@ -954,7 +954,7 @@ jobs:
           ! loaded || fail "the removal left the profile loaded"
           echo "the profile: placed, loaded, load-bearing, and gone with the package"
 
-  # FR-20.12 (gjovanov/lgr#367, option A): a master from Compose or Kubernetes is the .deb's own home
+  # FR-20.12 (roomler/lgr#367, option A): a master from Compose or Kubernetes is the .deb's own home
   # in an image (packages/server/packaging/docker/), built from the .deb the linux job made and run
   # here the way Compose runs it: the host's network, one volume, the supervisor under tini. A tag or
   # a dispatch saves it for the sign job (a release asset, and what the field lanes `docker load`
@@ -965,7 +965,7 @@ jobs:
     if: ${{ !cancelled() && needs.linux.result == 'success' }}
     runs-on: ubuntu-24.04
     env:
-      IMAGE: ghcr.io/gjovanov/lgr-server
+      IMAGE: ghcr.io/roomler/lgr-server
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: v
@@ -1216,7 +1216,7 @@ jobs:
           # Verified in a clean keyring holding only the key roomler publishes: the check a user makes.
           export GNUPGHOME="$RUNNER_TEMP/gnupg-verify"
           mkdir -m 700 -p "$GNUPGHOME"
-          curl -fsSL https://github.com/gjovanov/roomler-ai/releases/latest/download/roomler-release-pubkey.asc | gpg --batch --import
+          curl -fsSL https://github.com/roomler/roomler-ai/releases/latest/download/roomler-release-pubkey.asc | gpg --batch --import
           for f in "${assets[@]}"; do
             gpg --batch --status-fd 1 --verify "$f.asc" "$f" > "$RUNNER_TEMP/v.txt"
             grep -q '^\[GNUPG:\] VALIDSIG' "$RUNNER_TEMP/v.txt" || { echo "::error::$f.asc does not verify"; exit 1; }
@@ -1289,7 +1289,7 @@ jobs:
           [ ${#assets[@]} -ge 7 ] || { echo "::error::expected an MSI, a zip, a .deb, a tarball, the image and its compose and k8s files, found ${#assets[@]}"; exit 1; }
           export GNUPGHOME="$RUNNER_TEMP/gnupg-verify"
           mkdir -m 700 -p "$GNUPGHOME"
-          curl -fsSL https://github.com/gjovanov/roomler-ai/releases/latest/download/roomler-release-pubkey.asc | gpg --batch --import
+          curl -fsSL https://github.com/roomler/roomler-ai/releases/latest/download/roomler-release-pubkey.asc | gpg --batch --import
           for f in "${assets[@]}"; do
             gpg --batch --status-fd 1 --verify "$f.asc" "$f" > "$RUNNER_TEMP/v.txt"
             grep -q '^\[GNUPG:\] VALIDSIG' "$RUNNER_TEMP/v.txt" || { echo "::error::$f.asc does not verify"; exit 1; }
@@ -1326,10 +1326,14 @@ jobs:
           lgr-deploy with version \`${VERSION}\` (a dry run first), or \`scripts/promote-server-release.sh ${VERSION}\` there.
           EOF
 
-  # FR-20.12: the published release's image on GHCR, `ghcr.io/gjovanov/lgr-server:<version>`: the bytes
+  # FR-20.12: the published release's image on GHCR, `ghcr.io/roomler/lgr-server:<version>`: the bytes
   # the release carries as its .tar.zst (checked against its .sha256), with build provenance. Never a
   # `latest` while server releases are previews. ⚠ The first push creates the package PRIVATE: make
-  # it public once, in its settings on GitHub.
+  # it public once, in its settings on GitHub. The last step says so when it is not.
+  #
+  # The image lives under the organisation since the repository moved there (2026-12-08). The
+  # package of before, ghcr.io/gjovanov/lgr-server, stayed in the personal account with the tags
+  # up to then: this repository's token can no longer push to it.
   image-publish:
     # After `release`, from this run's `image` or the rehearsal's (see `release`).
     needs: [adopt, package, image, release]
@@ -1343,7 +1347,7 @@ jobs:
       actions: read     # a rehearsal's artifacts are another run's
     env:
       VERSION: ${{ needs.adopt.outputs.version || needs.package.outputs.version }}
-      IMAGE: ghcr.io/gjovanov/lgr-server
+      IMAGE: ghcr.io/roomler/lgr-server
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -1367,6 +1371,25 @@ jobs:
           echo "pushed $IMAGE:$VERSION ${digest#*@}"
       - uses: actions/attest-build-provenance@8beda2b7ed98355c0e97c0a63bec38ae472e66c4 # v4
         with:
-          subject-name: ghcr.io/gjovanov/lgr-server
+          subject-name: ghcr.io/roomler/lgr-server
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+      # The release's compose.yaml and k8s.yaml pull this image with no login. A package starts
+      # private, and nothing above notices: the push and the attestation are made with a token.
+      # So ask the registry the way a customer's machine does.
+      - name: The image can be pulled without a login
+        run: |
+          set -euo pipefail
+          name="${IMAGE#ghcr.io/}"
+          # No -f: for a private package the token request itself is answered 403, and that is the
+          # answer this step is here for. An empty token then gets the manifest request its 403.
+          token="$(curl -sS "https://ghcr.io/token?service=ghcr.io&scope=repository:${name}:pull" | jq -r '.token // empty' 2>/dev/null || true)"
+          code="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${token}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${name}/manifests/${VERSION}")"
+          if [ "$code" != 200 ]; then
+            echo "::error::${IMAGE}:${VERSION} is pushed, but the registry answers ${code} to a pull without a login. Make the package public once (https://github.com/orgs/${GITHUB_REPOSITORY_OWNER}/packages/container/${name#*/}/settings, Change visibility), then run this job again."
+            exit 1
+          fi
+          echo "${IMAGE}:${VERSION} can be pulled without a login"

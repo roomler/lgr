@@ -8,7 +8,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
 if [ "${1:-}" = --dry-run ]; then
-  exec gh workflow run e2e-night.yml -R gjovanov/lgr --ref master -f dry_run=true
+  exec gh workflow run e2e-night.yml -R roomler/lgr --ref master -f dry_run=true
 fi
 
 sudo install -m 644 "$here/lgr-e2e-night.service" "$here/lgr-e2e-night.timer" /etc/systemd/system/

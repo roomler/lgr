@@ -39,7 +39,7 @@ cargo build                       # debug is enough for everything here
 Installers (slower, only when you need one): `bun run tauri:build` → NSIS + MSI under
 `target/release/bundle/`. **Unsigned**, so SmartScreen warns — that is expected, not a fault.
 
-Or take CI's: `gh run download <desktop-ci run> --repo gjovanov/lgr -n lgr-desktop-windows`.
+Or take CI's: `gh run download <desktop-ci run> --repo roomler/lgr -n lgr-desktop-windows`.
 
 ## Three things to point it at
 

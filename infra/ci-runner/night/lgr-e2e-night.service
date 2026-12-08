@@ -15,7 +15,7 @@ Type=oneshot
 User=gjovanov
 Environment=HOME=/home/gjovanov
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/env gh workflow run e2e-night.yml -R gjovanov/lgr --ref master
+ExecStart=/usr/bin/env gh workflow run e2e-night.yml -R roomler/lgr --ref master
 Restart=on-failure
 RestartSec=2min
 TimeoutStartSec=60

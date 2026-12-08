@@ -22,7 +22,7 @@ const text = (p: string) => readFileSync(join(ROOT, p), 'utf8').replace(/\r\n/g,
 const lines = (p: string) => text(p).split('\n')
 
 const run = (id: number, display_title: string, status = 'completed', conclusion: string | null = 'success'): Run =>
-  ({ id, display_title, status, conclusion, html_url: `https://github.com/gjovanov/lgr/actions/runs/${id}` })
+  ({ id, display_title, status, conclusion, html_url: `https://github.com/roomler/lgr/actions/runs/${id}` })
 
 /** GitHub as a script: what it lists, a dispatch that adds the night `after` lists later, and every call made. */
 function fakeGitHub(listed: Run[], opts: { dispatchStatus?: number; listedAfter?: number } = {}) {
@@ -65,7 +65,7 @@ describe('a start is for the night of the latest slot', () => {
     // The 12-02 slot's scheduled run came at 12-03 00:23 UTC.
     expect(slotOf(new Date('2026-12-03T00:23:01Z'))).toBe('2026-12-02')
     const gh = fakeGitHub([run(1, nightName('2026-12-02'))])
-    const outcome = await startNight({ api: gh.api, repo: 'gjovanov/lgr', now: new Date('2026-12-03T00:23:01Z'), dryRun: false, sleep: noWait })
+    const outcome = await startNight({ api: gh.api, repo: 'roomler/lgr', now: new Date('2026-12-03T00:23:01Z'), dryRun: false, sleep: noWait })
     expect(outcome.kind).toBe('found')
     expect(gh.calls.filter(c => c.method === 'POST')).toEqual([])
   })
@@ -77,7 +77,7 @@ describe('the night starts once', () => {
   it('a night that has run, or is running, or was cancelled, is not started again', async () => {
     for (const night of [run(7, nightName('2026-12-05'), 'in_progress', null), run(7, nightName('2026-12-05'), 'completed', 'cancelled')]) {
       const gh = fakeGitHub([night, run(6, nightName('2026-12-04'))])
-      const outcome = await startNight({ api: gh.api, repo: 'gjovanov/lgr', now, dryRun: false, sleep: noWait })
+      const outcome = await startNight({ api: gh.api, repo: 'roomler/lgr', now, dryRun: false, sleep: noWait })
       expect(outcome).toEqual({ kind: 'found', date: '2026-12-05', run: night })
       expect(gh.calls.map(c => c.method)).toEqual(['GET'])
     }
@@ -86,24 +86,24 @@ describe('the night starts once', () => {
   it('with none, it starts the night on master with its date, and returns once GitHub lists it', async () => {
     // Yesterday's night and a run by hand (GitHub's own name for it) are not tonight's.
     const gh = fakeGitHub([run(6, nightName('2026-12-04')), run(5, 'e2e (nightly)')], { listedAfter: 2 })
-    const outcome = await startNight({ api: gh.api, repo: 'gjovanov/lgr', now, dryRun: false, sleep: noWait })
+    const outcome = await startNight({ api: gh.api, repo: 'roomler/lgr', now, dryRun: false, sleep: noWait })
     expect(outcome.kind).toBe('started')
     expect(outcome.kind === 'started' && outcome.run.display_title).toBe('Night e2e 2026-12-05')
     const post = gh.calls.filter(c => c.method === 'POST')
     expect(post).toEqual([{
       method: 'POST',
-      path: `/repos/gjovanov/lgr/actions/workflows/${NIGHT_WORKFLOW}/dispatches`,
+      path: `/repos/roomler/lgr/actions/workflows/${NIGHT_WORKFLOW}/dispatches`,
       body: { ref: 'master', inputs: { night: '2026-12-05' } },
     }])
     // It looked until the night was listed: a start right behind it finds it there.
     expect(gh.calls.filter(c => c.method === 'GET').length).toBe(3)
     expect(gh.calls.every(c => c.method === 'POST' || c.path.includes('event=workflow_dispatch'))).toBe(true)
-    expect(outcomeLine(outcome)).toBe('Night e2e 2026-12-05 started: https://github.com/gjovanov/lgr/actions/runs/99')
+    expect(outcomeLine(outcome)).toBe('Night e2e 2026-12-05 started: https://github.com/roomler/lgr/actions/runs/99')
   })
 
   it('a dry run starts nothing, and says what it would start', async () => {
     const gh = fakeGitHub([run(6, nightName('2026-12-04'))])
-    const outcome = await startNight({ api: gh.api, repo: 'gjovanov/lgr', now, dryRun: true, sleep: noWait })
+    const outcome = await startNight({ api: gh.api, repo: 'roomler/lgr', now, dryRun: true, sleep: noWait })
     expect(outcome).toEqual({ kind: 'would-start', date: '2026-12-05' })
     expect(gh.calls.map(c => c.method)).toEqual(['GET'])
     expect(outcomeLine(outcome)).toContain(`would start ${NIGHT_WORKFLOW} on master with night=2026-12-05`)
@@ -112,7 +112,7 @@ describe('the night starts once', () => {
   it('a start GitHub refuses fails the job, saying what GitHub answered', async () => {
     const gh = fakeGitHub([], { dispatchStatus: 422 })
     let error = ''
-    try { await startNight({ api: gh.api, repo: 'gjovanov/lgr', now, dryRun: false, sleep: noWait }) } catch (e) { error = String(e) }
+    try { await startNight({ api: gh.api, repo: 'roomler/lgr', now, dryRun: false, sleep: noWait }) } catch (e) { error = String(e) }
     expect(error).toContain('answered 422')
     expect(error).toContain('Unexpected inputs')
   })
@@ -120,7 +120,7 @@ describe('the night starts once', () => {
   it('a night GitHub never lists fails the job: a start right behind could start a second one', async () => {
     const gh = fakeGitHub([])
     let error = ''
-    try { await startNight({ api: gh.api, repo: 'gjovanov/lgr', now, dryRun: false, sleep: noWait, listWaitMs: 0 }) } catch (e) { error = String(e) }
+    try { await startNight({ api: gh.api, repo: 'roomler/lgr', now, dryRun: false, sleep: noWait, listWaitMs: 0 }) } catch (e) { error = String(e) }
     expect(error).toContain('Night e2e 2026-12-05 was started, but GitHub has not listed it')
   })
 
@@ -145,7 +145,7 @@ describe('the clocks, the name and the input agree across their files', () => {
 
   it('the timer asks GitHub for e2e-night.yml on master, as the user whose gh is signed in, and asks again when refused', () => {
     const service = lines('infra/ci-runner/night/lgr-e2e-night.service').map(l => l.trim())
-    expect(service).toContain('ExecStart=/usr/bin/env gh workflow run e2e-night.yml -R gjovanov/lgr --ref master')
+    expect(service).toContain('ExecStart=/usr/bin/env gh workflow run e2e-night.yml -R roomler/lgr --ref master')
     expect(service).toContain('User=gjovanov')
     expect(service).toContain('Type=oneshot')
     expect(service).toContain('Restart=on-failure')

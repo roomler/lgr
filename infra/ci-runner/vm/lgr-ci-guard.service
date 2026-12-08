@@ -1,6 +1,6 @@
 [Unit]
 Description=LGR CI runner guard (the runner guest reaches the internet and nothing private)
-Documentation=https://github.com/gjovanov/lgr/tree/master/infra/ci-runner
+Documentation=https://github.com/roomler/lgr/tree/master/infra/ci-runner
 After=network-pre.target
 Before=libvirtd.service
 

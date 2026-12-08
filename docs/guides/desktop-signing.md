@@ -11,7 +11,7 @@ releases in the *other* repo, and the symptom appears at tag time.
 
 | Platform | Identity | Produced by |
 |---|---|---|
-| Windows | Azure Artifact Signing, publisher subject **`G ROX LTD`** | `gjovanov/roomler-ai/.github/actions/sign-windows`, pinned to a SHA |
+| Windows | Azure Artifact Signing, publisher subject **`G ROX LTD`** | `roomler/roomler-ai/.github/actions/sign-windows`, pinned to a SHA |
 | macOS | `Developer ID Application: G ROX EOOD (4TG7586MY5)`, valid to 2031-09-09, + an App Store Connect API key for notarisation | Tauri's bundler, fed the same credentials |
 | Linux | roomler's release GPG key `D654B016256FD92A81634A0E2AD1E9F025973A7F` (signing subkey `…A2C53E5FE6FA485A`) | `gpg --detach-sign` per package |
 
@@ -20,11 +20,20 @@ signing so the statement describes the bytes that ship.
 
 ## Where it lives
 
-- GitHub **environment `release`** in `gjovanov/lgr` — holds the 8 secrets (5 Apple, 3 GPG).
+- GitHub **environment `release`** in `roomler/lgr` — holds the 8 secrets (5 Apple, 3 GPG).
 - **Repository variables** — the 7 `AZURE_*` values. Not secrets: they name an endpoint, an
   account, a profile and three Azure ids. The credential itself is the OIDC exchange.
-- **Entra federated credential** `lgr-github-environment` on the app registration
-  `roomler-ai-github-signing`, subject `repo:gjovanov/lgr:environment:release`.
+- **Entra federated credential** `lgr-github-environment-roomler-org` on the app registration
+  `roomler-ai-github-signing`, subject `repo:roomler@75800390/lgr@1152464955:environment:release`.
+
+⚠ **That subject carries ids, and Azure matches it letter for letter.** The repository was
+transferred from the `gjovanov` account to the `roomler` organisation on 2026-12-08, and a
+transferred repository's tokens name the owner and the repository with their ids
+(`gh api repos/roomler/lgr/actions/oidc/customization/sub` shows `use_immutable_subject: true` and
+the prefix). A credential written with the plain names, `repo:roomler/lgr:environment:release`,
+matches nothing. The credential from before the move, `lgr-github-environment`
+(`repo:gjovanov/lgr:environment:release`), is still on the app and matches nothing either. The
+Apple and GPG secrets are plain secrets of the environment and came along untouched.
 
 ⚠ **Every job that signs must declare `environment: release`.** The federated credential is bound
 to an *environment* — roomler's tenant rejects wildcard tag subjects — so a job without that line
@@ -69,17 +78,21 @@ generated `.app`, a text file — and verifies each as a user would. It is the c
 "is the signing material still good?" without cutting a release.
 
 ```bash
-gh workflow run signing-smoke.yml --repo gjovanov/lgr
+gh workflow run signing-smoke.yml --repo roomler/lgr
 ```
 
 ⚠ lgr is private: macOS minutes bill at 10× and Windows at 2×, and notarisation alone takes
 minutes. Untick the platforms you do not need.
 
 First proven end to end in run
-[36538198352](https://github.com/gjovanov/lgr/actions/runs/36538198352): a PE `Valid` with
+[36538198352](https://github.com/roomler/lgr/actions/runs/36538198352): a PE `Valid` with
 `CN=G ROX LTD` and a Microsoft RFC3161 timestamp, an `.app` notarised `Accepted` and stapled with
 Gatekeeper reporting `source=Notarized Developer ID`, and a detached `.asc` verifying in a clean
 keyring holding only roomler's published key.
+
+Proven again after the move to the `roomler` organisation in run
+[48160082663](https://github.com/roomler/lgr/actions/runs/48160082663) (2026-12-08): all three
+platforms green, and the Windows log shows the subject above accepted by Azure.
 
 ## Rotation
 
@@ -90,10 +103,10 @@ roomler's `60-apple-setup.sh` and `70-gpg-release-key.sh` write **only** roomler
 secrets. The same values then have to be copied here:
 
 ```bash
-gh secret set APPLE_DEVELOPER_ID_APP_P12_BASE64 --repo gjovanov/lgr --env release < …
+gh secret set APPLE_DEVELOPER_ID_APP_P12_BASE64 --repo roomler/lgr --env release < …
 # …and APPLE_CERT_PASSWORD, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID, APPLE_API_KEY_P8_BASE64,
 #     GPG_PRIVATE_KEY, GPG_PASSPHRASE, GPG_KEY_ID
-gh workflow run signing-smoke.yml --repo gjovanov/lgr     # then prove it
+gh workflow run signing-smoke.yml --repo roomler/lgr     # then prove it
 ```
 
 Two checks catch a missed rotation at release time rather than at a customer's install: the
@@ -111,9 +124,9 @@ signatures must pass before an update is applied.
 bunx @tauri-apps/cli signer generate -w ~/.tauri/lgr-desktop-updater.key
 
 # the PRIVATE half -> the release environment, beside roomler's signing material
-gh secret set TAURI_SIGNING_PRIVATE_KEY --repo gjovanov/lgr --env release \
+gh secret set TAURI_SIGNING_PRIVATE_KEY --repo roomler/lgr --env release \
   < ~/.tauri/lgr-desktop-updater.key
-gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo gjovanov/lgr --env release
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo roomler/lgr --env release
 ```
 
 The **public** half is pinned in `tauri.conf.json` under `plugins.updater.pubkey` by C13 — it is

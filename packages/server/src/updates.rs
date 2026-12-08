@@ -857,11 +857,11 @@ mod tests {
     /// and never "installing", which nothing in a container would ever finish.
     #[test]
     fn an_image_says_what_is_offered_and_installs_nothing() {
-        let image = Elsewhere::Image("ghcr.io/gjovanov/lgr-server".into());
+        let image = Elsewhere::Image("ghcr.io/roomler/lgr-server".into());
         let s = image.status("0.1.5", "1", true, Some("0.1.6"), "t");
         assert_eq!(s["state"], "image");
         assert_eq!(s["available"], "0.1.6");
-        assert_eq!(s["reason"], "pull ghcr.io/gjovanov/lgr-server:0.1.6 and start the container from it");
+        assert_eq!(s["reason"], "pull ghcr.io/roomler/lgr-server:0.1.6 and start the container from it");
         let s = image.status("0.1.5", "1", true, None, "t");
         assert_eq!(s["state"], "image");
         assert!(s["available"].is_null() && s["reason"].is_null(), "{s}");
