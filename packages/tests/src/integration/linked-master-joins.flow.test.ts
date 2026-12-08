@@ -596,6 +596,26 @@ describe('the round asks, takes, and acknowledges in one call', () => {
     expect(cloud.route()).toEqual([`GET ${LIST_URL}`, `GET ${LIST_URL}`])
   })
 
+  it('uses up no operator code for a take that fails (forced, three rounds): the take that succeeds gets the code that was next before them', async () => {
+    const s = await anOrg()
+    const [first] = await applyMemberJoins([aJoin(s)])
+    const counter = async () => ((await Sequence.findOne({ orgId: s.org._id, prefix: 'OPERATOR', year: 0 }).lean().exec()) as any)?.lastNumber
+    const before = await counter()
+    const j = aJoin(s)
+    const cloud = aCloud({ list: [listed(j), listed(j), listed(j), listed(j)], ack: [{ status: 200, body: { acked: 1 } }] })
+    const create = spyOn(User, 'create').mockImplementation((async () => { throw new Error('the membership write fails') }) as any)
+    try {
+      for (let n = 0; n < 3; n++) expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('nothing')
+    } finally {
+      create.mockRestore()
+    }
+    const failed = { counter: await counter(), member: !!(await User.exists({ _id: j.userId }).exec()) }
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('acknowledged')
+    const next = String(Number((first as any).operatorCode) + 1).padStart(4, '0')
+    expect({ ...failed, code: await codeOf(j.userId), acked: cloud.calls[4].body.items[0].operatorCode })
+      .toEqual({ counter: before, member: false, code: next, acked: next })
+  })
+
   it('leaves out an item the cloud would refuse, so that it refuses none of the others', () => {
     const good = hex()
     const also = hex()

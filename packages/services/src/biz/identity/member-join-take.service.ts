@@ -140,12 +140,14 @@ async function writePerson(person: IdentityChange, session: ClientSession): Prom
 async function take(j: MemberJoinItem, person: IdentityChange, item: any, now: Date): Promise<JoinApplied> {
   const role = await startingRole(j, item)
   const actor = await inviterHere(j)
-  const operatorCode = await allocateOperatorCode(j.orgId)
+  let operatorCode = ''
   let changed: Record<string, unknown> | null = null
   await inTransaction(async session => {
     changed = await writePerson(person, session)
     const held: any = await Identity.findById(person.iid).session(session).lean().exec()
     if (!held) throw new Error('the person cannot be read back')
+    // Drawn in the take's own transaction: a take that fails, whatever fails it, uses up no code.
+    operatorCode = await allocateOperatorCode(j.orgId, { session })
     await User.create([{
       _id: j.userId,
       orgId: j.orgId,
