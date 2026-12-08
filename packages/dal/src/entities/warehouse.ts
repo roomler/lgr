@@ -238,6 +238,12 @@ export interface IStockMovement extends TenantEntity {
   reversedAt?: Date
   /** The movement this one reverts (`movement-revert.service`). */
   reversalOf?: string
+  /** How many times this booked movement was edited (`movement-edit.service`); absent until the first. */
+  revision?: number
+  /** The document it was booked from, by its number (`sklrazp_0000012698`), or what its author typed. */
+  reference?: string
+  editedAt?: Date
+  editedBy?: string
   /** FR-21.4: a record of goods another movement moved, kept for the history only (see the model). */
   recordOnly?: boolean
   movementNumber: string

@@ -15,6 +15,7 @@ import { DocFile, Invoice, StockMovement } from 'db/models'
 import { createMovementWithProductUpdates, updateMovementWithProductUpdates, GRValidationError } from 'services/biz/movement-with-update.service'
 import { createNumberedMovement, withMovementNumber } from 'services/biz/movement-number'
 import { MovementRevertError, revertMovement } from 'services/biz/movement-revert.service'
+import { editBookedMovement, MovementEditError, type BookedMovementEdit } from 'services/biz/movement-edit.service'
 import { nextCountNumber } from 'services/biz/count-number'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { isRequestIdTaken, readCreateRequestId } from 'services/biz/create-request-id'
@@ -77,6 +78,10 @@ function transferOnly(user: AccessCaller): boolean {
 }
 
 const TRANSFER_ONLY = { code: 'transfer_only', message: 'Your role moves stock between warehouses only: a transfer.' } as const
+/** Owner, 2026-12-08: a booked movement is edited only with `movements.edit-booked`, ticked on the role page. */
+const EDIT_BOOKED_REFUSED = { code: 'edit_booked_forbidden', message: 'Your role does not edit completed movements.' } as const
+/** A draft is edited by the movements work, as the route admitted it before `edit-booked` joined that route's rule. */
+const DRAFT_WORK = ['movements.create', 'movements.edit', 'movements.delete', 'movements.create:transfer'] as const
 
 /**
  * FR-29.13: the request's id (`Idempotency-Key`), or the refusal of a malformed one (a 400). `{}` when none was sent:
@@ -554,14 +559,22 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
 
       const existing = await r.stockMovements.findOne({ id, orgId } as any)
       if (!existing) return status(404, { message: 'Stock movement not found' })
-      if (existing.status !== 'draft') return status(400, { message: 'Can only edit draft movements' })
+      // Owner, 2026-12-08: a booked movement is edited too, by a role that holds `movements.edit-booked`, and booked
+      // again in place (`movement-edit.service`, which says what it refuses). Any other status is not edited.
+      const booked = existing.status === 'completed'
+      if (booked && !can(user, 'movements.edit-booked')) return status(403, EDIT_BOOKED_REFUSED)
+      if (!booked && existing.status !== 'draft') return status(400, { message: 'Can only edit draft movements' })
+      if (!booked && !DRAFT_WORK.some(c => can(user, c))) {
+        return status(403, { code: 'permission_required', permissions: [...DRAFT_WORK], message: 'Editing a draft movement needs the movements work' })
+      }
 
       // The movement as it would stand after this edit. A warehouse the body does not mention
       // stays; `null` clears it, which is how a draft saved with the wrong side gets repaired.
+      // A booked movement keeps an external side apart, in `externalFromWarehouseId` / `externalToWarehouseId`.
       const after = {
         type: existing.type,
-        fromWarehouseId: body.fromWarehouseId === undefined ? existing.fromWarehouseId : body.fromWarehouseId,
-        toWarehouseId: body.toWarehouseId === undefined ? existing.toWarehouseId : body.toWarehouseId,
+        fromWarehouseId: body.fromWarehouseId === undefined ? (existing.fromWarehouseId ?? (booked ? existing.externalFromWarehouseId : undefined)) : body.fromWarehouseId,
+        toWarehouseId: body.toWarehouseId === undefined ? (existing.toWarehouseId ?? (booked ? existing.externalToWarehouseId : undefined)) : body.toWarehouseId,
       }
       const notTransfer = transferRefusal(user, after, { warehouses: true })
       if (notTransfer) return status(notTransfer.status, notTransfer.body)
@@ -575,6 +588,28 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       // Inline product-master updates (receipts only) ride the edit in one transaction.
       const productUpdates = (body as any).productUpdates as any[] | undefined
       delete (body as any).productUpdates
+      // The version the page loaded: a booked movement's only (`movement-edit.service`), never written onto a draft.
+      const revision = body.revision
+      delete body.revision
+
+      if (booked) {
+        if (Array.isArray(productUpdates) && productUpdates.length > 0) {
+          return status(422, { message: 'productUpdates is only supported for draft goods receipts' })
+        }
+        try {
+          const edit: BookedMovementEdit = { ...(body as BookedMovementEdit), ...(revision !== undefined ? { revision } : {}) }
+          const done = await editBookedMovement(orgId, id, edit, user.id, { keepCosts: !can(user, 'products.costs') })
+          if (!done) return status(404, { message: 'Stock movement not found' })
+          // FR-27.11.C.1 / C.2: no cost and no total for a role without them, as the page reads the movement.
+          const grant = grantOf(user)
+          const m = done.stockMovement
+          const answer = redactMovementTotals(grant, { ...m, lines: m.lines.map(l => redactMovementLine(grant, l)) })
+          return { stockMovement: answer, ...(done.countId ? { countId: done.countId } : {}) }
+        } catch (e) {
+          if (e instanceof MovementEditError) return status(e.status, e.body)
+          throw e
+        }
+      }
 
       let updated: any
       if (Array.isArray(productUpdates) && productUpdates.length > 0) {
@@ -623,6 +658,8 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         notes: t.Optional(t.String()),
         // Goods receipts only: inline product-master updates applied atomically with the edit.
         productUpdates: t.Optional(t.Array(AnObject)),
+        // A booked movement's edit: the revision the page loaded (`movement-edit.service`). A draft ignores it.
+        revision: t.Optional(t.Number()),
       }),
     },
   )

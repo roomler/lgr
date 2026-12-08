@@ -53,7 +53,8 @@ export const CATALOGUE = [
   { id: 'categories', group: 'inventory', actions: ['view', 'lookup', ...WORK] },
   { id: 'warehouses', group: 'inventory', actions: ['view', 'lookup', ...WORK] },
   // `revert` (owner, 2026-12-07): book a completed movement's mirror image, which puts the stock and its average back.
-  { id: 'movements', group: 'inventory', actions: ['view', 'lookup', ...WORK, 'create:transfer', 'revert'] },
+  // `edit-booked` (owner, 2026-12-08): change a completed movement no document holds, which books it again in place.
+  { id: 'movements', group: 'inventory', actions: ['view', 'lookup', ...WORK, 'create:transfer', 'revert', 'edit-booked'] },
   { id: 'stock-levels', group: 'inventory', actions: ['view', 'lookup'] },
   { id: 'inventory-counts', group: 'inventory', actions: ['view', 'lookup', ...WORK] },
   { id: 'valuation', group: 'inventory', actions: ['view', 'lookup'] },

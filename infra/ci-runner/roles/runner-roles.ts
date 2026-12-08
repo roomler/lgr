@@ -180,7 +180,7 @@ export function planRoles(input: PlanInput, damping: Damping = DAMPING): Plan {
 
 // ── The tick: GitHub in, labels out ────────────────────────────────────────────────────────────
 
-const REPO = process.env.LGR_CI_ROLES_REPO || 'gjovanov/lgr'
+const REPO = process.env.LGR_CI_ROLES_REPO || 'roomler/lgr'
 /** systemd's StateDirectory= sets STATE_DIRECTORY; by hand, the same directory when it exists. */
 const STATE_DIR = process.env.STATE_DIRECTORY
   || (existsSync('/var/lib/lgr-ci-roles') ? '/var/lib/lgr-ci-roles' : join(homedir(), '.local', 'state', 'lgr-ci-roles'))

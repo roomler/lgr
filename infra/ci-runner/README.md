@@ -55,15 +55,15 @@ The Linux jobs (all but a fork's) read their runner from the repository variable
 On self-hosted runners each job then goes to a runner of its role ("Roles", below).
 
 ```bash
-gh variable set LGR_LINUX_RUNNER -R gjovanov/lgr --body '["self-hosted","lgr-linux"]'  # all three
-gh variable set LGR_LINUX_RUNNER -R gjovanov/lgr --body '["self-hosted","lgr-mars"]'   # mars only
-gh variable set LGR_LINUX_RUNNER -R gjovanov/lgr --body '"ubuntu-24.04"'               # hosted
+gh variable set LGR_LINUX_RUNNER -R roomler/lgr --body '["self-hosted","lgr-linux"]'  # all three
+gh variable set LGR_LINUX_RUNNER -R roomler/lgr --body '["self-hosted","lgr-mars"]'   # mars only
+gh variable set LGR_LINUX_RUNNER -R roomler/lgr --body '"ubuntu-24.04"'               # hosted
 ```
 
 A job goes to a runner that carries every label it asks for. The labels are kept by GitHub, not by
 the container: `RUNNER_LABELS` is read once, when a runner registers. The two mars runners
 registered as `lgr-mars` and were given `lgr-linux` afterwards
-(`gh api -X POST repos/gjovanov/lgr/actions/runners/<id>/labels -f 'labels[]=lgr-linux'`), and the
+(`gh api -X POST repos/roomler/lgr/actions/runners/<id>/labels -f 'labels[]=lgr-linux'`), and the
 jupiter runner registered as `lgr-linux,lgr-jupiter`. A runner that registers again gets what its
 `RUNNER_LABELS` says, which is why the commands below name every label: the pool, the host, and the
 role the host is home to ("Roles"). `lgr-jupiter` and `lgr-mars`
@@ -149,11 +149,11 @@ it, and light jobs wait until mars is back. For a long one, delete `LGR_LIGHT_RU
 afterwards.
 
 ```bash
-gh variable set LGR_SUITE_RUNNER -R gjovanov/lgr --body '["self-hosted","lgr-suite"]'
-gh variable set LGR_LIGHT_RUNNER -R gjovanov/lgr --body '["self-hosted","lgr-light"]'
-gh variable set LGR_E2E_RUNNER -R gjovanov/lgr --body '["self-hosted","lgr-e2e"]'
+gh variable set LGR_SUITE_RUNNER -R roomler/lgr --body '["self-hosted","lgr-suite"]'
+gh variable set LGR_LIGHT_RUNNER -R roomler/lgr --body '["self-hosted","lgr-light"]'
+gh variable set LGR_E2E_RUNNER -R roomler/lgr --body '["self-hosted","lgr-e2e"]'
 # Back to any runner taking any job (each one alone puts its jobs back there):
-for v in LGR_SUITE_RUNNER LGR_LIGHT_RUNNER LGR_E2E_RUNNER; do gh variable delete $v -R gjovanov/lgr; done
+for v in LGR_SUITE_RUNNER LGR_LIGHT_RUNNER LGR_E2E_RUNNER; do gh variable delete $v -R roomler/lgr; done
 ```
 
 ⚠ Set them only while the labels are on the runners: a job that asks for a role nobody carries
@@ -171,7 +171,7 @@ An update is the installer again: each tick reads the script afresh. Between tic
 `/var/lib/lgr-ci-roles` (`state.json`; `host-down.json` after a shutdown). To remove it:
 `sudo systemctl disable --now lgr-ci-roles.timer lgr-ci-roles-handover.service`, delete the three
 variables, then the role labels
-(`gh api -X DELETE repos/gjovanov/lgr/actions/runners/<id>/labels/lgr-suite`). A host added for
+(`gh api -X DELETE repos/roomler/lgr/actions/runners/<id>/labels/lgr-suite`). A host added for
 the suite goes in the `homes` of `lgr-suite` in `runner-roles.ts`'s `ROLES`, and registers with
 `lgr-suite`. Only the reconciler gives `lgr-e2e`: a mars runner registers with `lgr-light`.
 
@@ -298,7 +298,7 @@ docker build -t gh-runner-lgr:2.338.0 .
 # which on mars is a person's login, and that handed them the state dir.
 #
 # A registration token (valid 1 h) from a machine with repo-admin `gh`:
-#   gh api -X POST repos/gjovanov/lgr/actions/runners/registration-token --jq .token
+#   gh api -X POST repos/roomler/lgr/actions/runners/registration-token --jq .token
 read -rs T                             # paste the token; nothing is echoed or kept in history
 for i in 1 2; do
   docker volume create gh-runner-lgr-$i-state
@@ -318,7 +318,7 @@ for i in 1 2; do
   docker run -d --name gh-runner-lgr-$i --restart unless-stopped --network lgr-ci \
     --cpus 8 --memory 8g --pids-limit 8192 \
     --tmpfs /tmp:rw,exec,nosuid,size=3g \
-    -e REPO_URL=https://github.com/gjovanov/lgr \
+    -e REPO_URL=https://github.com/roomler/lgr \
     -e RUNNER_NAME=mars-lgr-$i \
     -e RUNNER_LABELS=lgr-linux,lgr-mars,lgr-light \
     -v gh-runner-lgr-$i-state:/runner-state \
@@ -326,7 +326,7 @@ for i in 1 2; do
 done
 ```
 
-Check: `gh api repos/gjovanov/lgr/actions/runners --jq '.runners[] | "\(.name) \(.status) \([.labels[].name] | join(","))"'`
+Check: `gh api repos/roomler/lgr/actions/runners --jq '.runners[] | "\(.name) \(.status) \([.labels[].name] | join(","))"'`
 shows `mars-lgr-1`, `mars-lgr-2` and `jupiter-lgr-1` as `online`, each with `lgr-linux` and its role
 (`lgr-light` on mars, `lgr-suite` on jupiter).
 
@@ -365,9 +365,9 @@ of a page under test.
   To move the baseline, bump `RUNNER_VERSION` and `RUNNER_SHA256` (both from the release notes)
   and rebuild.
 - **Remove:** `docker rm -f gh-runner-lgr-1 && docker volume rm gh-runner-lgr-1-state`, then delete the runner in
-  *Settings → Actions → Runners* (or `gh api -X DELETE repos/gjovanov/lgr/actions/runners/<id>`).
+  *Settings → Actions → Runners* (or `gh api -X DELETE repos/roomler/lgr/actions/runners/<id>`).
 - **Out of rotation without stopping it.** A runner's labels are GitHub's, not the container's:
-  `gh api -X PUT repos/gjovanov/lgr/actions/runners/<id>/labels -f 'labels[]=lgr-proof'` replaces
+  `gh api -X PUT repos/roomler/lgr/actions/runners/<id>/labels -f 'labels[]=lgr-proof'` replaces
   its own labels in one call (`self-hosted`, `Linux` and `X64` stay). No real job reaches it any
   more, and a scratch branch whose `runs-on` lines name `["self-hosted","lgr-proof"]` does. Back
   into rotation: the same call with `-f 'labels[]=lgr-linux' -f 'labels[]=lgr-mars'`; the reconciler gives
@@ -543,7 +543,7 @@ ssh -i ~/.ssh/lgr_ci_runner_ed25519 ops@10.10.130.10 cloud-init status        # 
 #    guest's ~/gh-runner-lgr, build the image there, and register with a token on stdin, sent from
 #    a machine with repo-admin `gh`:
 ssh -i ~/.ssh/lgr_ci_runner_ed25519 ops@10.10.130.10 'cd ~/gh-runner-lgr && sudo docker build -t gh-runner-lgr:2.338.0 .'
-gh api -X POST repos/gjovanov/lgr/actions/runners/registration-token --jq .token \
+gh api -X POST repos/roomler/lgr/actions/runners/registration-token --jq .token \
   | ssh jupiter 'ssh -i ~/.ssh/lgr_ci_runner_ed25519 ops@10.10.130.10 "bash ~/gh-runner-lgr/register.sh"'
 ```
 
@@ -624,5 +624,5 @@ not load a single page (above). The branch and its runs are deleted afterwards.
   sudo systemctl disable lgr-ci-guard.service; sudo nft delete table inet lgr_ci_guard
   sudo rm /etc/lgr-ci-guard.nft /etc/systemd/system/lgr-ci-guard.service \
           /etc/systemd/system/lgr-ci-runner.service /usr/local/sbin/lgr-ci-runner-up
-  gh api -X DELETE repos/gjovanov/lgr/actions/runners/<id>      # and the variable back to lgr-mars
+  gh api -X DELETE repos/roomler/lgr/actions/runners/<id>      # and the variable back to lgr-mars
   ```

@@ -12,7 +12,7 @@ log your reasoning, and produce a structured final report.
 ## Configuration
 
 - **App repo**: /home/gjovanov/lgr
-- **Deploy repo**: https://github.com/gjovanov/lgr-deploy (clone to /tmp/lgr-deploy)
+- **Deploy repo**: https://github.com/roomler/lgr-deploy (clone to /tmp/lgr-deploy)
 - **Production URL**: https://lgrai.app
 - **Test credentials**: acme-corp / admin / test123
 

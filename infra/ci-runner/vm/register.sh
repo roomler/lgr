@@ -10,7 +10,7 @@ sudo docker run --rm -i --user root --entrypoint sh \
 sudo docker run -d --name gh-runner-lgr-$i --restart unless-stopped \
   --cpus 8 --memory 8g --pids-limit 8192 \
   --tmpfs /tmp:rw,exec,nosuid,size=3g \
-  -e REPO_URL=https://github.com/gjovanov/lgr \
+  -e REPO_URL=https://github.com/roomler/lgr \
   -e RUNNER_NAME=jupiter-lgr-$i \
   -e RUNNER_LABELS=lgr-linux,lgr-jupiter,lgr-suite \
   -v gh-runner-lgr-$i-state:/runner-state \

@@ -1,4 +1,4 @@
-# LGR Server from Docker Compose (FR-20.12, gjovanov/lgr#367): one master on this machine.
+# LGR Server from Docker Compose (FR-20.12, roomler/lgr#367): one master on this machine.
 #
 #   1. This file in a folder of its own. The release's copy, lgr-server-<v>-compose.yaml, names its
 #      version already; this one takes it from a .env beside it (or the shell): LGR_SERVER_VERSION=<v>
@@ -23,7 +23,7 @@ name: lgr-server
 
 services:
   lgr-server:
-    image: ghcr.io/gjovanov/lgr-server:${LGR_SERVER_VERSION:?set LGR_SERVER_VERSION to the release this machine runs, for example 0.1.5}
+    image: ghcr.io/roomler/lgr-server:${LGR_SERVER_VERSION:?set LGR_SERVER_VERSION to the release this machine runs, for example 0.1.5}
     container_name: lgr-server
     network_mode: host
     restart: unless-stopped
@@ -33,7 +33,7 @@ services:
       # The shop's time zone, for the server's own maintenance times (e.g. Europe/Sofia).
       TZ: ${TZ:-UTC}
       # PDFs print without the PDF browser's sandbox here: Docker's default seccomp profile refuses a
-      # container the user namespace it needs (gjovanov/lgr#905). To keep it, grant one with
+      # container the user namespace it needs (roomler/lgr#905). To keep it, grant one with
       # `security_opt` (a seccomp profile, and an AppArmor one on Ubuntu 24.04) and set
       # PDF_CHROME_NO_SANDBOX: "0". The install guide's "PDFs in a container" says how.
     volumes:

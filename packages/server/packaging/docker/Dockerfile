@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# LGR Server as an image (FR-20.12, gjovanov/lgr#367, option A): the .deb's own home, run the way its
+# LGR Server as an image (FR-20.12, roomler/lgr#367, option A): the .deb's own home, run the way its
 # systemd unit runs it, so a master from Compose or Kubernetes is the same server as a .deb install:
 # - /opt/lgr-server/versions/<v>/ with `current` pointing at it, laid out by the package's own postinst;
 # - the supervisor as the main process, mongod and the API its children, all as the user `lgr`;
@@ -11,7 +11,7 @@
 #
 # Built by .github/workflows/server-release.yml from the .deb that run made, as the build context's
 # lgr-server.deb:
-#   docker build --build-arg VERSION=<v> -t ghcr.io/gjovanov/lgr-server:<v> \
+#   docker build --build-arg VERSION=<v> -t ghcr.io/roomler/lgr-server:<v> \
 #     -f packages/server/packaging/docker/Dockerfile <a directory holding lgr-server.deb>
 
 # The .deb's own base, pinned; its packages are brought up to date at every build, below.
@@ -25,7 +25,7 @@ ARG LGR_GID=10001
 
 LABEL org.opencontainers.image.title="LGR Server" \
       org.opencontainers.image.description="The on-premises master of LGR: the API and its apps, MongoDB, the PDF renderer and the link to lgrai.app, supervised as one process" \
-      org.opencontainers.image.source="https://github.com/gjovanov/lgr" \
+      org.opencontainers.image.source="https://github.com/roomler/lgr" \
       org.opencontainers.image.url="https://lgrai.app" \
       org.opencontainers.image.vendor="G ROX LTD" \
       org.opencontainers.image.version="${VERSION}" \
@@ -63,7 +63,7 @@ RUN --mount=type=bind,source=lgr-server.deb,target=/tmp/lgr-server.deb \
 # what makes the supervisor run the PDF browser without its sandbox unless told otherwise (#905: a
 # container gets no user namespace for it; PDF_CHROME_NO_SANDBOX=0 keeps it, config.rs#PdfSandbox).
 ENV LGR_SERVER_DATA=/var/lib/lgr \
-    LGR_SERVER_IMAGE=ghcr.io/gjovanov/lgr-server
+    LGR_SERVER_IMAGE=ghcr.io/roomler/lgr-server
 VOLUME ["/var/lib/lgr"]
 WORKDIR /var/lib/lgr
 USER lgr:lgr

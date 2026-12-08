@@ -274,6 +274,9 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   ['POST payroll/run/:id/approve', any('payroll-runs.approve')],
   // Owner, 2026-12-07: a booked movement's reversal, never through `warehouse/movement`'s `movements.create`.
   ['POST warehouse/movement/:id/revert', any('movements.revert')],
+  // Owner, 2026-12-08: a booked movement is edited with `movements.edit-booked`, which may be a role's only movement
+  // work; a draft still asks the movements work (`movement.controller` PUT tells the two apart).
+  ['PUT warehouse/movement/:id', writes('movements', 'movements.create:transfer', 'movements.edit-booked')],
   // FR-25 §3.12: reading a value out of the sealed record, audit-logged by the route.
   ['POST payroll/employee/:id/reveal', any('payroll-people.reveal')],
   ['POST payroll/run/:id/reveal', any('payroll-people.reveal')],

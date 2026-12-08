@@ -370,9 +370,9 @@ which is not the same as agreeing with the hardware.
 ### F1. A tag now publishes a DRAFT
 
 ```bash
-gh workflow run desktop-release.yml --repo gjovanov/lgr -f version=0.2.0 -f draft=true
+gh workflow run desktop-release.yml --repo roomler/lgr -f version=0.2.0 -f draft=true
 # or: git tag desktop-v0.2.0 && git push origin desktop-v0.2.0
-gh release list --repo gjovanov/lgr        # expect the new release to be a Draft
+gh release list --repo roomler/lgr        # expect the new release to be a Draft
 ```
 
 ⚠ This used to publish the release the updater serves the moment the build went green. CI green is
@@ -384,7 +384,7 @@ evidence that it compiles, not that it works.
 # Attach the lane evidence to the draft first
 gh release upload desktop-v0.2.0 lane-results.tsv lane-expected-failures.txt
 
-gh workflow run desktop-promote.yml --repo gjovanov/lgr -f tag=desktop-v0.2.0
+gh workflow run desktop-promote.yml --repo roomler/lgr -f tag=desktop-v0.2.0
 ```
 
 It re-checks three things and refuses on any of them:

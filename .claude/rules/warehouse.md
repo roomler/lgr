@@ -493,3 +493,35 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
   it would hand every manager-like role the power to undo booked stock.
 - A mirror carries no contact and no bill or invoice is ever made from it (`receipt_is_reversal`,
   `dispatch_is_reversal`); an adjustment's inventory count is cancelled with it.
+
+## Editing a booked movement (2026-12-08)
+
+`PUT /:id` on a completed movement (`services/biz/movement-edit.service.ts`) changes it in place and books it again
+under its own number: no mirror document, no event, no journal entry. The audit row (`update`, its lines as
+`SKU qty @ cost`) is the history.
+
+- ⚠ **The undo is the inverse of what `bookLines` booked, never of what the type says**: the TRACKED sides
+  (`fromWarehouseId` / `toWarehouseId` of the completed movement) swapped, `mirrorLines` costs, `reversalOf` set (so
+  `restoreAverage` puts the average back). For a movement that fits its type that is the revert's mirror; a historic
+  misfit (a dispatch naming To, FR-22.31b) booked by its sides, and `reversalShape` would add its stock a second time.
+  Never re-derive the sides from `external*` or from the warehouses' `isExternal` as it is now: a warehouse made
+  external since would be taken back from a level the movement never fed.
+- ⚠ **Only the end state is judged.** Undo-then-rebook can dip a level below zero inside the transaction, and a WAC
+  booking never refuses that (`adjustStock`). Each level is compared before and after: below zero AND below where it
+  was → `edit_short_stock`, unless the org allows negative stock.
+- ⚠ **`revision` is the lock, for edits and reverts alike.** The edit claims with `updateInOrg(…, { status:
+  'completed', reversedBy: { $exists: false }, revision: <the one it read> })` and a revert claims on the same
+  revision, so neither books on lines the other changed. The page sends the revision it loaded (`movement_changed`).
+- ⚠ **What it refuses, and why**: held by a document (`movementHolderOf`, the revert's list); an import's marker in
+  `notes` (`stokrazp:` …: the import's idempotency key, and the books pair receipts by it); a journal entry posted or
+  owed (a `PostingJob` not `done`, or `done` with an entry: revert it instead, which takes the entry back); layered
+  costing; a reversal, a reverted movement, `recordOnly`; no lines (revert instead); a count-linked correction's
+  warehouse. Transfers and corrections never have a posting job (`VALUED_MOVEMENT_TYPES`).
+- ⚠ **A role that sees no costs sends 0s.** `keepCosts` keeps each line's cost per article (one it adds costs what it
+  costs on our side: To, or From when To is another company's) and the total is recomputed from the kept lines.
+  Taking the page's 0s would revalue the stock.
+- **Access**: `movements.edit-booked`, an extra in no level (`EXTRAS`). `PUT warehouse/movement/:id` has an exact rule
+  admitting it alone; the handler keeps drafts to the movements work (`DRAFT_WORK`). FR-26.7 still holds: a role
+  without `movements.create` (a Seller) edits booked TRANSFERS only.
+- A correction's inventory count follows (`followCount`): a count made first keeps every article it counted (one no
+  longer moved, at no difference); a count the correction made lists what the correction moves.
