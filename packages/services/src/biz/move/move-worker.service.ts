@@ -115,6 +115,11 @@ export interface Phase {
   reason?: string
   /** B31, a take-over that ended before its licence: its row is still to be given back (and a refusal said). */
   pending?: boolean
+  /**
+   * K3 (R2b), a plain move: the home row it froze, as it was before (lgrai.app's, active), written before the freeze.
+   * A failure or an abort gives the row back so, with a numbering lock on it. Absent: this move made the row.
+   */
+  rowBefore?: { epoch: number; since?: Date }
 }
 
 const DOWNLOAD_MS = 30 * 60_000
@@ -132,8 +137,15 @@ export async function setPhase(moveId: string, phase: string, extra: Record<stri
   await NodeState.updateOne({ _id: key(moveId) }, { $set: { value: { phase, at: new Date(), ...extra } } }, { upsert: true })
 }
 
-/** B31 (R1): what a take-over's phase keeps into every later one, since `setPhase` replaces the whole value. */
-export const carried = (at: Phase | null): Partial<Phase> => ({ ...(at?.takeOver && { takeOver: at.takeOver }), ...(at?.licence && { licence: at.licence }) })
+/**
+ * B31: what a move's phase keeps into every later one, since `setPhase` replaces the whole value: a take-over's what
+ * lgrai.app sent and its licence (R1), a plain move's row as it was before (K3).
+ */
+export const carried = (at: Phase | null): Partial<Phase> => ({
+  ...(at?.takeOver && { takeOver: at.takeOver }),
+  ...(at?.licence && { licence: at.licence }),
+  ...(at?.rowBefore && { rowBefore: at.rowBefore }),
+})
 
 type SealKey = NonNullable<Awaited<ReturnType<typeof masterSealKey>>>
 
@@ -178,6 +190,18 @@ export async function discardOrg(orgId: ObjectId, people: readonly string[]): Pr
 export async function giveRowBack(m: MoveView, T: TakeOver): Promise<void> {
   const orgId = oid(m.orgId)
   await OrgHome.updateOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }, { $set: { home: 'global', epoch: T.epoch, state: 'active', since: new Date() } })
+  forgetHome(orgId)
+}
+
+/**
+ * K3 (R2b): the home row a plain move froze, on its failure or abort. A row that was there before the move goes back
+ * as it was, with a numbering lock of an earlier tenure on it; only a row this move made is deleted.
+ */
+async function unfreezePlain(m: MoveView, rowBefore: Phase['rowBefore']): Promise<void> {
+  const orgId = oid(m.orgId)
+  const frozen = { orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }
+  if (rowBefore) await OrgHome.updateOne(frozen, { $set: { home: 'global', epoch: rowBefore.epoch, state: 'active', since: rowBefore.since ?? new Date() } })
+  else await OrgHome.deleteOne(frozen)
   forgetHome(orgId)
 }
 
@@ -229,6 +253,10 @@ async function takeCopy(call: Call, m: MoveView) {
   }
   const before = await phaseOf(m.id)
   const people: string[] = before?.people ?? []
+  // K3 (R2b): the row as it was before this move froze it (R6 gives lgrai.app's back with a numbering lock on it). Once
+  // the row is this move's, only its phase still knows.
+  const rowBefore: Phase['rowBefore'] = mine ? before?.rowBefore : home ? { epoch: home.epoch, since: home.since } : undefined
+  const carry: Partial<Phase> = rowBefore ? { rowBefore } : {}
   // A retry of this worker's own import starts clean; anything else in the org refuses the move.
   if (mine) await discardOrg(orgId, people)
   else if (await orgHasData(db, orgId)) {
@@ -240,25 +268,25 @@ async function takeCopy(call: Call, m: MoveView) {
   const nodeId = config.node.id
   if (!seal || !nodeId) {
     await report(call, m.id, 'failed', { reason: 'this server has no seal key or node id yet' })
-    await setPhase(m.id, 'failed')
+    await setPhase(m.id, 'failed', { people, ...carry })
     return
   }
+  // The phase first, then the freeze: a stop between the two finds the row as it was, and reads it again.
+  await setPhase(m.id, 'importing', { people, ...carry })
   await OrgHome.updateOne({ orgId }, { $set: { home: thisNode(), epoch: m.epochTo, state: 'frozen', since: new Date() } }, { upsert: true })
   forgetHome(orgId)
-  await setPhase(m.id, 'importing', { people })
 
   const paths = downloadsOf(m)
   const held = { people }
   try {
     await downloadBoth(call, m, paths)
-    await importCopy(m, held, paths, seal)
+    await importCopy(m, held, paths, seal, carry)
   } catch (e: any) {
     logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e) }, 'Move: the copy could not be taken')
     await discardOrg(orgId, held.people).catch(() => {})
-    await OrgHome.deleteOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo })
-    forgetHome(orgId)
+    await unfreezePlain(m, rowBefore)
     await report(call, m.id, 'failed', { reason: String(e?.message ?? e).slice(0, 500) }).catch(() => {})
-    await setPhase(m.id, 'failed', { people: held.people })
+    await setPhase(m.id, 'failed', { people: held.people, ...carry })
   } finally {
     await removeDownloads(paths)
   }
@@ -350,8 +378,7 @@ async function discard(call: Call, m: MoveView, at: Phase) {
   const orgId = oid(m.orgId)
   if (await OrgHome.exists({ orgId, home: thisNode(), epoch: m.epochTo, state: 'frozen' })) {
     const n = await discardOrg(orgId, at.people ?? [])
-    await OrgHome.deleteOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo })
-    forgetHome(orgId)
+    await unfreezePlain(m, at.rowBefore)
     logger.warn({ orgId: m.orgId, moveId: m.id, documents: n }, 'Move: aborted on lgrai.app; what was imported here is removed')
   }
   await setPhase(m.id, 'discarded')

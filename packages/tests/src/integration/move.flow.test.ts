@@ -1079,6 +1079,72 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       await resumesPlain(m, m.moveId, m.lgrai.moves[0].epochTo)
     }, 60_000)
 
+    /**
+     * R2b after R6: a numbering lock of the old tenure is on the row, the take-over failed past its licence, lgrai.app
+     * ended it, and the row went back to lgrai.app's with the lock. Someone holds Ana's email here until `clear()`.
+     */
+    const lockedAndEmptied = async () => {
+      const m = await onTheMasterAgain()
+      const lock = { since: new Date(Date.now() - 86_400_000), reason: 'restored', detail: 'set in the old tenure' }
+      await OrgHome.updateOne({ orgId: m.orgId }, { $set: { seriesFrozen: lock } })
+      await Identity.deleteOne({ _id: m.ana.person._id })
+      const someone = await db().collection('identities').insertOne({ email: m.ana.person.email, firstName: 'Someone', lastName: 'Else', tokenVersion: 0, isActive: true, emailVerified: true })
+      expect(await m.tick()).toBe(1)
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      await emptied(m)
+      const lockOf = async () => ((await OrgHome.findOne({ orgId: m.orgId }).lean()) as any)?.seriesFrozen
+      expect(await lockOf()).toMatchObject(lock)
+      /** lgrai.app's next move here, offered as a take-over again: with nothing of the org here it runs plain. */
+      const next = () => {
+        const id = String(new mongoose.Types.ObjectId())
+        Object.assign(m.lgrai.moves[0], { id, state: 'copying' })
+        m.lgrai.calls.length = 0
+        return id
+      }
+      const clear = () => db().collection('identities').deleteOne({ _id: someone.insertedId })
+      return { m, lock, lockOf, next, clear }
+    }
+
+    it('a numbering lock of the old tenure stays on the row when the plain move after R6 fails', async () => {
+      const { m, lock, lockOf, next } = await lockedAndEmptied()
+      next()
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed')[0]?.body.reason).toContain('the email of another person')
+      await emptied(m)
+      expect(await lockOf()).toMatchObject(lock)
+    }, 90_000)
+
+    it('a numbering lock of the old tenure stays on the row when the plain move after R6 is aborted', async () => {
+      const { m, lock, lockOf, next, clear } = await lockedAndEmptied()
+      await clear()
+      const id = next()
+      expect(await m.tick()).toBe(1)
+      expect(((await NodeState.findById(`move:${id}`).lean()) as any).value.phase).toBe('reported')
+      m.lgrai.moves[0].state = 'aborted'
+      expect(await m.tick()).toBe(1)
+      await emptied(m)
+      expect(await lockOf()).toMatchObject(lock)
+    }, 90_000)
+
+    it('a plain move after R6 that succeeds carries the lock: legal numbers wait for the product\'s own unlock', async () => {
+      const { m, lock, lockOf, next, clear } = await lockedAndEmptied()
+      await clear()
+      next()
+      expect(await m.tick()).toBe(1)
+      m.lgrai.moves[0].state = 'done'
+      expect(await m.tick()).toBe(1)
+      forgetAllHomes()
+      expect(await homeOf(m.orgId, { fresh: true })).toMatchObject({ home: m.nodeId, epoch: 3, state: 'active' })
+      expect(await lockOf()).toMatchObject(lock)
+      const orgId = String(m.orgId)
+      expect((await captureRejection(getNextNumber(orgId, 'SALES_DOC')))?.code).toBe('series_frozen')
+      const series = (await legalSeriesOf(orgId)).map(s => ({ ...s, last: s.prefix === 'SALES_DOC' ? 900 : s.last }))
+      await recordLastNumbers(orgId, { id: String(m.ana.user._id) }, series)
+      expect(await lockOf()).toBeUndefined()
+      expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${new Date().getFullYear()}-00901`)
+    }, 90_000)
+
     it('an abort before the licence puts the row back and removes nothing', async () => {
       const m = await onTheMasterAgain()
       await OrgHome.updateOne({ orgId: m.orgId }, { $set: { home: m.nodeId, epoch: 3, state: 'frozen' } })
