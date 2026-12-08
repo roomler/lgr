@@ -19,6 +19,9 @@
     <template #filters>
       <FilterBar v-model:search="search">
         <v-col cols="12" sm="6" md="3">
+          <ContactFilterField v-model="contactFilter" :org-url="appStore.orgUrl()" />
+        </v-col>
+        <v-col cols="12" sm="6" md="3">
           <v-select v-model="statusFilter" :label="$t('common.status')" :items="statusOptions" item-title="title" item-value="value" clearable />
         </v-col>
       </FilterBar>
@@ -181,6 +184,8 @@ import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
 import { useListQueryState } from 'ui-shared/composables/useListQueryState'
+import { useContactFilter } from 'ui-shared/composables/useContactFilter'
+import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import CreateButton from 'ui-shared/components/CreateButton.vue'
 import DateField from 'ui-shared/components/DateField.vue'
 import EntityLink from 'ui-shared/components/EntityLink'
@@ -225,18 +230,21 @@ const statusOptions = computed(() => [
   { value: 'cancelled', title: t('invoicing.status.cancelled') },
 ])
 
-const hasActiveFilters = computed(() => !!debouncedSearch.value || !!statusFilter.value)
+const { contactFilter, contactQueryParam, withContactFilter } = useContactFilter()
+
+const hasActiveFilters = computed(() => !!debouncedSearch.value || !!contactFilter.value || !!statusFilter.value)
 
 const filters = computed(() => {
   const f: Record<string, any> = {}
   if (debouncedSearch.value) f.search = debouncedSearch.value
   if (statusFilter.value) f.status = statusFilter.value
-  return f
+  return withContactFilter(f)
 })
 
 // FR-05 (#12): grid state in the querystring; declared before usePaginatedTable.
 useListQueryState([
   { key: 'q', ref: search, mirror: debouncedSearch },
+  contactQueryParam,
   { key: 'status', ref: statusFilter },
   { key: 'view', ref: viewMode, default: 'list' },
 ])

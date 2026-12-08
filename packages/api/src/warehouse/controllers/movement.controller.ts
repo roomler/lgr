@@ -20,6 +20,7 @@ import { createAuditEntry } from 'services/biz/audit-log.service'
 import { isRequestIdTaken, readCreateRequestId } from 'services/biz/create-request-id'
 import { IdempotencyError } from 'services/biz/hot-path-key'
 import { buildSearchFilter } from 'services/biz/search.utils'
+import { listContactId, NO_CONTACT } from 'services/biz/list-contact-filter'
 import { buildProductListFilter, hasProductListFilter, productIdsMatching } from 'services/biz/product-list-filter'
 import { findPageSortedBy } from 'services/biz/sorted-page'
 import { billingByMovement, receiptBillingFor } from 'services/biz/receipt-bill.service'
@@ -65,9 +66,6 @@ const MOVEMENT_SORT_BY_REF: Record<string, Record<string, unknown>[]> = {
     },
   }),
 }
-
-/** An id no contact has: what a `contactId` that is no id is read as, so it finds nothing. */
-const NO_CONTACT = '000000000000000000000000'
 
 /**
  * FR-26.7: a session that writes movements through `inventory.transfer` alone (a Seller) writes
@@ -145,7 +143,8 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     if (query.status) filter.status = query.status
     // The movements that name one contact (the contact form's Movements button). What is no id finds nothing: the
     // button counts by the same field, and a list of everybody's movements under one contact's name is the wrong answer.
-    if (query.contactId !== undefined) filter.contactId = /^[0-9a-f]{24}$/i.test(String(query.contactId)) ? String(query.contactId) : NO_CONTACT
+    // An empty one too, here (the button never sends one): the other lists read it as no filter (`list-contact-filter`).
+    if (query.contactId !== undefined) filter.contactId = listContactId(query.contactId) ?? NO_CONTACT
     if (query.warehouseId) {
       // An external warehouse sits in the external pair once the movement is completed.
       filter.$or = [
