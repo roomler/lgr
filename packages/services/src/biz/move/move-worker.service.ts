@@ -905,21 +905,30 @@ async function exportFenced(call: Call, m: MoveView, at: Phase | null): Promise<
 /**
  * A plain move's step this round (a take-over's too). B31 (R1): one stopped before its licence resumes at its proofs
  * (`takingOver`); one stopped after it, at the removal (`removing`); one that ended before it and stopped before its row
- * went back, there (`pending`). A throw ends this move's round only, said once with what failed.
+ * went back, there (`pending`).
  */
 async function plainStep(call: Call, m: MoveView, at: Phase | null): Promise<boolean> {
-  try {
-    if (at?.pending && at.takeOver) await finishEnding(call, m, at)
-    else if (m.state === 'copying' && m.bundle && m.files && (at === null || ['importing', 'failed', 'takingOver', 'removing'].includes(at.phase))) await takeCopy(call, m)
-    else if (m.state === 'copying' && at?.phase === 'imported') await sendCopied(call, m)
-    else if (m.state === 'done' && (at?.phase === 'reported' || at?.phase === 'imported')) await activate(m, at)
-    else if (m.state === 'aborted' && at !== null && !['discarded', 'refused'].includes(at.phase)) await discard(call, m, at)
-    else return false
-    return true
-  } catch (e: any) {
-    logger.warn({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e) }, 'Move: this round failed; the next one tries again')
-    return false
-  }
+  if (at?.pending && at.takeOver) await finishEnding(call, m, at)
+  else if (m.state === 'copying' && m.bundle && m.files && (at === null || ['importing', 'failed', 'takingOver', 'removing'].includes(at.phase))) await takeCopy(call, m)
+  else if (m.state === 'copying' && at?.phase === 'imported') await sendCopied(call, m)
+  else if (m.state === 'done' && (at?.phase === 'reported' || at?.phase === 'imported')) await activate(m, at)
+  else if (m.state === 'aborted' && at !== null && !['discarded', 'refused'].includes(at.phase)) await discard(call, m, at)
+  else return false
+  return true
+}
+
+/**
+ * L9: everything this round does for one move, from the read of its phase on. A throw ends this move's round only: the
+ * round says it once, with the move's id, and goes on to the next move.
+ */
+async function oneMove(call: Call, m: MoveView, now: Date, fiscalBusy: () => number): Promise<boolean> {
+  const at = await phaseOf(m.id)
+  // FR-20.71 (P3-7): this server's copy of the org replaced by lgrai.app's. The home stays here.
+  if (m.kind === 'reseed') return reseedHere(call, m, at, now, fiscalBusy)
+  if (m.kind === 'promote') return (await fenceHere(m)) || exportFenced(call, m, at)
+  // ⚠ First: a move back is left from here, never imported or discarded.
+  if (m.kind === 'to_global') return moveBack(call, m, at, now, fiscalBusy)
+  return plainStep(call, m, at)
 }
 
 /** The master's scheduler tick. One pass at a time; a failure is retried on the next. */
@@ -941,32 +950,10 @@ export async function moveWorkerTick(now = new Date(), fetchImpl: Fetch = fetch,
       return 0
     }
     for (const m of moves) {
-      const at = await phaseOf(m.id)
-      // FR-20.71 (P3-7): this server's copy of the org replaced by lgrai.app's. The home stays here.
-      if (m.kind === 'reseed') {
-        if (await reseedHere(call, m, at, now, fiscalBusy).catch(e => {
-          logger.warn({ moveId: m.id, err: e?.message ?? String(e) }, 'Re-seed: this round failed; the next one tries again')
-          return false
-        })) acted++
-        continue
-      }
-      if (m.kind === 'promote') {
-        if (await fenceHere(m)) acted++
-        else if (await exportFenced(call, m, at).catch(e => {
-          logger.warn({ moveId: m.id, err: e?.message ?? String(e) }, 'Fenced export: not sent this time; again on the next tick')
-          return false
-        })) acted++
-        continue
-      }
-      // ⚠ First: a move back is left from here, never imported or discarded.
-      if (m.kind === 'to_global') {
-        if (await moveBack(call, m, at, now, fiscalBusy).catch(e => {
-          logger.warn({ moveId: m.id, err: e?.message ?? String(e) }, 'Move back: this round failed; the next one tries again')
-          return false
-        })) acted++
-        continue
-      }
-      if (await plainStep(call, m, at)) acted++
+      if (await oneMove(call, m, now, fiscalBusy).catch(e => {
+        logger.warn({ orgId: m?.orgId, moveId: m?.id, kind: m?.kind, err: e?.message ?? String(e) }, 'Move: this round failed for this move; the next round tries again')
+        return false
+      })) acted++
     }
   } catch (e: any) {
     logger.warn({ err: e?.message ?? String(e) }, 'Move: this round stopped early; the next one tries again')

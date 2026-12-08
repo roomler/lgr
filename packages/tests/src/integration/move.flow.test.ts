@@ -1804,6 +1804,30 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(m.reported('/copied')).toHaveLength(1)
       expect(await recordOf(other.id)).toBeUndefined()
     }, 90_000)
+
+    // L9: everything the round does for one move is in one catch, the read of its phase too.
+    it('a move that throws where its phase is read is said with its id, and the move listed after it is taken in the same round', async () => {
+      const m = await onTheMaster()
+      const other = { id: String(new mongoose.Types.ObjectId()), orgId: String(new mongoose.Types.ObjectId()) }
+      m.lgrai.moves.unshift({ ...m.lgrai.moves[0], ...other })
+      const findById = NodeState.findById.bind(NodeState)
+      const reads = spyOn(NodeState, 'findById').mockImplementation(((id: any, ...rest: any[]) => {
+        if (id === `move:${other.id}`) throw new Error('the database did not answer')
+        return (findById as any)(id, ...rest)
+      }) as any)
+      const warn = spyOn(logger, 'warn')
+      try {
+        expect(await m.tick()).toBe(1)
+        expect(warn.mock.calls.filter(([o]: any[]) => o?.moveId === other.id)).toEqual([[expect.objectContaining({ err: 'the database did not answer' }), expect.any(String)]])
+        expect(warn.mock.calls.some(([, words]: any[]) => /could not be asked|stopped early/.test(String(words)))).toBe(false)
+      } finally {
+        reads.mockRestore()
+        warn.mockRestore()
+      }
+      expect(await recordOf(m.moveId)).toMatchObject({ phase: 'reported' })
+      expect(m.reported('/copied')).toHaveLength(1)
+      expect(await recordOf(other.id)).toBeUndefined()
+    }, 90_000)
   })
 })
 
