@@ -523,7 +523,7 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
    * home no longer has: the server lost the record of its changes and the sale with it. This database is the server's
    * while that happens, then lgrai.app's, holding the mirror as the reconcile left it. The server's digests are kept.
    */
-  async function keptByReconcile(opts: { named?: boolean } = {}) {
+  async function keptByReconcile(opts: { named?: boolean; stores?: boolean } = {}) {
     const stub = makeNodeStub()
     const client = mongoose.connection.getClient() as any
     mirror = client.db(`${db().databaseName}-mirror`)
@@ -554,6 +554,15 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
       await db().collection('possessions').insertOne({ _id: named.till, orgId, status: 'closed' })
       await db().collection('invoices').updateOne({ _id: sale._id }, { $set: { contactId: named.contact, lines: [{ productId: named.product, quantity: 1 }], register: { sessionId: named.till } } })
     }
+    // B41: four stores made in that window: one on the kept sale's line, one its register's store, one that no invoice
+    // names, and one that only a draft names.
+    const stores = opts.stores ? { line: new mongoose.Types.ObjectId(), till: new mongoose.Types.ObjectId(), none: new mongoose.Types.ObjectId(), draft: new mongoose.Types.ObjectId() } : null
+    if (stores) {
+      for (const [code, id] of Object.entries(stores)) await db().collection('warehouses').insertOne({ _id: id, orgId, name: `Store ${code}`, code: `KEPT-${code}` })
+      await db().collection('invoices').updateOne({ _id: sale._id }, { $set: { lines: [{ quantity: 1, warehouseId: stores.line }], register: { warehouseId: stores.till } } })
+      const draft = await createTestInvoice(orgId, contact._id as any, { status: 'draft', invoiceNumber: 'DRF-INV-2026-00001' } as any)
+      await db().collection('invoices').updateOne({ _id: draft._id }, { $set: { lines: [{ quantity: 1, warehouseId: stores.draft }] } })
+    }
     const side ={ db: mirror, home: async () => ({ home: stub.nodeId, epoch: 1, state: 'active' as const }) }
     const sync = async () => {
       for (let i = 0; i < 50; i++) {
@@ -579,9 +588,11 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
 
     await enableOrgs(db(), [orgId])
     await sync()
+    if (stores) expect(await mirror.collection('warehouses').countDocuments({ _id: { $in: Object.values(stores) } })).toBe(4)
     // The gap: the sale goes from the server with writes its capture never saw, and then the record of its changes.
     await db().collection('invoices').deleteOne({ _id: sale._id })
     if (named) for (const [coll, gone] of [['contacts', named.contact], ['contacts', named.unnamed], ['products', named.product], ['possessions', named.till]] as const) await db().collection(coll).deleteOne({ _id: gone })
+    if (stores) for (const gone of Object.values(stores)) await db().collection('warehouses').deleteOne({ _id: gone })
     await db().collection('repl_engine').updateOne({ _id: ENGINE_ID }, { $set: { holder: 'test' }, $setOnInsert: { journalEpoch: 1 } }, { upsert: true })
     const journalEpoch = await historyLost(db(), 'test', 'the test lost it')
     await seedOrg(db(), orgId, 'upsert')
@@ -605,7 +616,7 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     ;(config.node as any).role = 'global'
     forgetAllHomes()
     const { token } = await connectServer(orgId, admin._id, stub)
-    return { orgId, oid: orgId, admin, nodeId: stub.nodeId, token, sale, server, serverSales, head, journalEpoch, named }
+    return { orgId, oid: orgId, admin, nodeId: stub.nodeId, token, sale, server, serverSales, head, journalEpoch, named, stores }
   }
 
   it('B41 (D9): a repair of the copy keeps the contact, the article and the till session a kept sale names, each with an alarm of its own; a contact no sale names is deleted as before', async () => {
@@ -624,6 +635,30 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
       const plan = JSON.stringify(((await mirror.collection('invoices').find(salesNaming(k.oid, coll, id)).hint(key).explain()) as any).queryPlanner.winningPlan)
       expect([coll, plan.includes('IXSCAN'), plan.includes(String(id))]).toEqual([coll, true, true])
     }
+  }, 120_000)
+
+  it('B41: a repair of the copy keeps a store that the kept sale names on a line or as its register store, each with an alarm; a store no invoice names, and one only a draft names, are deleted as before', async () => {
+    const k = await keptByReconcile({ stores: true })
+    const s = k.stores!
+    const has = async (id: unknown) => !!(await db().collection('warehouses').findOne({ _id: id as any }))
+    expect([await has(s.line), await has(s.till), await has(s.none), await has(s.draft)]).toEqual([true, true, false, false])
+    const st: any = await db().collection('mirror_state').findOne({ orgId: k.oid })
+    const alarms = st.alarms.filter((a: any) => a.kind === 'named_kept')
+    expect(alarms.map((a: any) => a.detail.split(':')[0]).sort()).toEqual([`warehouses ${s.line}`, `warehouses ${s.till}`].sort())
+    expect(alarms.every((a: any) => a.detail.includes('INV-2026-00099'))).toBe(true)
+  }, 120_000)
+
+  it('B41: the page that deletes the four stores reads the stores the issued invoices name once, and a page that deletes no store reads nothing', async () => {
+    // Counted at the driver, which costs the code nothing: each aggregate on the copy's invoices that asks for a store.
+    const proto = (mongoose.mongo.Collection as any).prototype
+    const aggregate = proto.aggregate
+    const reads: string[] = []
+    proto.aggregate = function (this: any, pipeline: unknown, ...rest: unknown[]) {
+      if (this.collectionName === 'invoices' && String(this.dbName).endsWith('-mirror') && JSON.stringify(pipeline).includes('warehouseId')) reads.push(JSON.stringify(pipeline))
+      return aggregate.call(this, pipeline, ...rest)
+    }
+    const k = await keptByReconcile({ stores: true }).finally(() => { proto.aggregate = aggregate })
+    expect([await db().collection('warehouses').countDocuments({ _id: { $in: Object.values(k.stores!) } }), reads.length]).toEqual([2, 1])
   }, 120_000)
 
   const ASK_AGAIN_MS = 10 * 60_000

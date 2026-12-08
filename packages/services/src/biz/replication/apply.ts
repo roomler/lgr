@@ -46,7 +46,7 @@ import { logger } from '../../logger/logger.js'
 import { validateStored } from '../files/stored-path.js'
 import { DEAD_MAX, dueForResend, recordSetAside, resolveWritten, type SetAside } from './dead-letters.js'
 import { ISSUED_SALE_FIELDS, issuedSale } from './issued-sales.js'
-import { namedBySale } from './named-by-sales.js'
+import { namedBySale, STORES, storesNamedBySales } from './named-by-sales.js'
 import { mirrorPipeline } from './project.js'
 import { PAGE_DOCS, chainHash, decodeDoc, decodePage, idKey, metaOf, type Page, type PageRow } from './pages.js'
 
@@ -456,6 +456,9 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
               else await coll.deleteOne({ _id: s.id, orgId: page.orgId }, { session })
             }
             const keptKeys = new Set<string>()
+            // B41: no index serves a store's lookup, so a page that deletes a store reads once which of them the
+            // org's issued invoices name. A page that deletes none reads nothing.
+            const namedStores = await storesNamedBySales(db, session, page.orgId, prepared.filter(p => !p.doc && p.row.coll === STORES && !setAside.has(rowKey(p))).map(p => p.row.id))
             for (const p of prepared) {
               if (setAside.has(rowKey(p))) continue
               try {
@@ -473,9 +476,9 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
                       continue
                     }
                   }
-                  // B41: and a contact, an article or a till session an issued sale here names, so that the home's
-                  // import of lgrai.app's kept sales can book that sale.
-                  const by = await namedBySale(db, session, page.orgId, p.row.coll, p.row.id)
+                  // B41: and a contact, an article, a till session or a store an issued sale here names, so that the
+                  // home's import of lgrai.app's kept sales can book that sale.
+                  const by = p.row.coll === STORES ? (namedStores.get(String(p.row.id)) ?? null) : await namedBySale(db, session, page.orgId, p.row.coll, p.row.id)
                   if (by !== null) {
                     keptNamed.push({ coll: p.row.coll, id: String(p.row.id), number: by })
                     keptKeys.add(rowKey(p))
