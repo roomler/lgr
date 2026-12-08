@@ -3,10 +3,13 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isPendingJoin } from 'ui-shared/session/useOrgSession'
 import {
+  activationBody,
   JOIN_ENDINGS,
   JOIN_REFUSALS,
   joinReasonKey,
+  keepsInviteAfterRegistration,
   landingCard,
+  readActivationLink,
   refusalAction,
   type InviteAnswer,
 } from '../../../web/src/modules/portal/views/invite/join-view'
@@ -198,5 +201,40 @@ describe('the refusals of this journey have texts, and no action that cannot wor
       expect(refusalAction(code, server)).toBeNull()
       expect(refusalAction(code, here)).toBeNull()
     }
+  })
+})
+
+describe('registration through a server invitation ends at a working activation link (property 4)', () => {
+  const identityId = '0123456789abcdef01234567'
+  const code = 'A'.repeat(43)
+
+  it('reads the link that names the person, and posts { identityId, token }', () => {
+    const link = readActivationLink(`#identityId=${identityId}&code=${code}`)
+    expect(link).toEqual({ kind: 'person', identityId, code })
+    expect(activationBody(link)).toEqual({ identityId, token: code })
+  })
+
+  it('reads the older link that names a membership exactly as before', () => {
+    const link = readActivationLink('#userId=u1&code=c1')
+    expect(link).toEqual({ kind: 'member', userId: 'u1', code: 'c1' })
+    expect(activationBody(link)).toEqual({ userId: 'u1', token: 'c1' })
+  })
+
+  it('opens the form for a new link without a fragment, and says a broken one is invalid', () => {
+    expect(readActivationLink('')).toEqual({ kind: 'none' })
+    expect(readActivationLink('#')).toEqual({ kind: 'none' })
+    expect(readActivationLink(`#identityId=${identityId}`)).toEqual({ kind: 'invalid' })
+    expect(readActivationLink('#userId=u1')).toEqual({ kind: 'invalid' })
+    expect(readActivationLink(`#code=${code}`)).toEqual({ kind: 'invalid' })
+    expect(activationBody({ kind: 'invalid' })).toBeNull()
+    expect(activationBody({ kind: 'none' })).toBeNull()
+  })
+
+  it('keeps the pending invitation after registering for a server one, so the sign-in comes back to it', () => {
+    expect(keepsInviteAfterRegistration({ joinsOn: 'server' })).toBe(true)
+    // A cloud invitation joined at the registration: nothing waits after it.
+    expect(keepsInviteAfterRegistration({ joinsOn: 'here' })).toBe(false)
+    expect(keepsInviteAfterRegistration({})).toBe(false)
+    expect(keepsInviteAfterRegistration(null)).toBe(false)
   })
 })

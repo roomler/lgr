@@ -93,3 +93,41 @@ export function landingCard(info: InviteAnswer, acceptedNow = false): LandingCar
   if (!info.isValid) return { kind: 'unavailable', status: info.status }
   return { kind: 'offer', onServer, roleLabel: onServer ? (info.roleLabel ?? '') : '' }
 }
+
+/**
+ * Where an activation email lands: `/auth/activate#identityId=<24 hex>&code=<43 characters>` names the PERSON (a
+ * registration through a server's invitation, FR-20 B29); the older `#userId=…&code=…` names a membership and is read
+ * exactly as before. Read from the URL fragment only, which no server and no log sees.
+ */
+export type ActivationLink =
+  | { kind: 'none' }
+  | { kind: 'invalid' }
+  | { kind: 'person'; identityId: string; code: string }
+  | { kind: 'member'; userId: string; code: string }
+
+export function readActivationLink(hash: string): ActivationLink {
+  const params = new URLSearchParams(hash.replace(/^#/, ''))
+  const identityId = params.get('identityId') || ''
+  const userId = params.get('userId') || ''
+  const code = params.get('code') || ''
+  if (!identityId && !userId && !code) return { kind: 'none' }
+  if (identityId && code) return { kind: 'person', identityId, code }
+  if (userId && code) return { kind: 'member', userId, code }
+  return { kind: 'invalid' }
+}
+
+/** What `POST /api/auth/activate` takes for a link: the code is sent as `token`. */
+export function activationBody(link: ActivationLink): { identityId: string; token: string } | { userId: string; token: string } | null {
+  if (link.kind === 'person') return { identityId: link.identityId, token: link.code }
+  if (link.kind === 'member') return { userId: link.userId, token: link.code }
+  return null
+}
+
+/**
+ * After a registration with an invitation, does this tab keep the pending invitation? For a server's invitation yes:
+ * the registration joins nothing, so the sign-in after the activation brings the person back to the invitation to
+ * accept it. A cloud invitation was joined by the registration itself, and nothing waits after it.
+ */
+export function keepsInviteAfterRegistration(info: { joinsOn?: string } | null | undefined): boolean {
+  return info?.joinsOn === 'server'
+}
