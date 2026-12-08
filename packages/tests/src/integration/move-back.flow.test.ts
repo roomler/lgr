@@ -15,7 +15,8 @@ import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz
 import { HOME_LINE_VERSION, canonical, homeDigests, homeLine } from 'services/biz/move/home-digest'
 import { collectionDigests, moveCollections } from 'services/biz/move/move-bundle'
 import { DRAIN_WAIT_MS, FREEZE_WAIT_MS, drained, moveBackTick, preflightMoveBack, startMoveBack, tenureEnd as tenureEndOf } from 'services/biz/move/move-back.service'
-import { abortMove, movesForNode } from 'services/biz/move/move.service'
+import { abortMove, movesForNode, preflightMove, startMove } from 'services/biz/move/move.service'
+import { TAKE_OVER_MASTER_VERSION } from 'services/biz/move/master-version'
 import { DRAIN_AFTER_MS, moveWorkerTick } from 'services/biz/move/move-worker.service'
 import { blobPath, filesMirrored } from 'services/biz/replication/mirror-blobs'
 import { movedFor } from 'services/biz/desktop/repoint.service'
@@ -87,7 +88,8 @@ async function mirrored(opts: { health?: Record<string, unknown> } = {}) {
   const { code } = await mintNodeEnrollmentCode(String(orgId), String(admin._id))
   await enrollNode({ ...nodeEnrollBody(stub, ENROLL, { linkLevel: 'full' }), code } as any, [ENROLL])
   const token = (await issueNodeToken(stub.assertion({ sub: stub.nodeId, audience: TOKEN }), [TOKEN])).token
-  await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { health: { at: new Date(), api: { ok: true, posOpen: 0, fiscalInFlight: 0 }, disk: { freeBytes: 50 * 1024 ** 3 }, ...(opts.health ?? {}) } } })
+  // B31: a release that keeps what it leaves with, so a move back confirmed here can be taken over later.
+  await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { health: { at: new Date(), api: { ok: true, posOpen: 0, fiscalInFlight: 0 }, disk: { freeBytes: 50 * 1024 ** 3 }, versions: { app: TAKE_OVER_MASTER_VERSION }, ...(opts.health ?? {}) } } })
   for (const ch of ['interactive', 'bulk'] as const) {
     const ws = fakeWs()
     handleUplinkOpen(ws, ch)
@@ -166,7 +168,7 @@ describe('what a confirmed move back keeps (FR-20.80, B31)', () => {
     const before = Date.now()
     expect(await drained(m.nodeId, id, { head: 10, journalEpoch: 1, digests: ours })).toEqual({ wait: 'placing' })
     const kept: any = ((await OrgMove.findById(id).lean()) as any).verified
-    expect(kept).toEqual({ digests: ours, at: expect.any(Date), lineVersion: HOME_LINE_VERSION })
+    expect(kept).toEqual({ digests: ours, at: expect.any(Date), lineVersion: HOME_LINE_VERSION, serverReleaseWhenLeft: TAKE_OVER_MASTER_VERSION })
     expect(kept.at.getTime()).toBeGreaterThanOrEqual(before)
     expect(Number.isSafeInteger(HOME_LINE_VERSION) && HOME_LINE_VERSION > 0).toBe(true)
 
@@ -199,7 +201,8 @@ describe('a move to the same server again: take-over, plain or refused, from the
     const m = await mirrored()
     const id = await confirmedMoveBack(m)
     const kept: any = ((await OrgMove.findById(id).lean()) as any).verified
-    const takeOver = { kind: 'take_over', moveBackId: id, epoch: 2, verified: kept }
+    // The release it left on stays on the cloud: the server proves its copy against the rest.
+    const takeOver = { kind: 'take_over', moveBackId: id, epoch: 2, verified: { digests: kept.digests, at: kept.at, lineVersion: kept.lineVersion } }
     expect(await tenureEnd(m.orgId, m.nodeId)).toEqual(takeOver)
     // Nothing of another server on record: a plain move, whatever it holds.
     expect(await tenureEnd(m.orgId, 'another-server')).toEqual({ kind: 'plain' })
@@ -209,6 +212,42 @@ describe('a move to the same server again: take-over, plain or refused, from the
     await ended(m.orgId, 'to_master', 'global', 'another-server', 2)
     await ended(m.orgId, 'to_global', 'another-server', 'global', 3)
     expect(await tenureEnd(m.orgId, m.nodeId)).toEqual(takeOver)
+  }, 60_000)
+
+  // K2: a server that ran a release below the take-over's when it left kept no record of what it left, and no
+  // update brings one back. So the release it reported then decides, by numbers, before anything freezes.
+  it('a server that left on a release below the take-over is refused before anything freezes, by numbers', async () => {
+    const m = await mirrored()
+    const runs = (app: string) => ServerNode.updateOne({ _id: m.nodeId }, { $set: { 'health.versions.app': app } })
+    await runs('0.1.16')
+    const id = await confirmedMoveBack(m)
+    // Updated since: what it runs now does not bring back what it did not keep.
+    await runs(TAKE_OVER_MASTER_VERSION)
+    const row = async () => {
+      const h: any = await OrgHome.findOne({ orgId: m.oid }).lean()
+      return { home: h?.home, state: h?.state, epoch: h?.epoch }
+    }
+    const before = await row()
+    expect(before).toEqual({ home: 'global', state: 'active', epoch: 2 })
+    const line = async () => (await preflightMove(String(m.orgId), m.nodeId, [], 0)).checks.find(c => c.code) as any
+    expect(await line()).toMatchObject({ name: 'old_copy_digests_not_kept', ok: false, code: 'digests_not_kept' })
+    expect((await captureRejection(startMove(String(m.orgId), m.nodeId, { id: String(m.admin._id) })))?.code).toBe('preflight_failed')
+    expect(await OrgMove.countDocuments({ orgId: m.oid, kind: 'to_master' })).toBe(0)
+    forgetAllHomes()
+    expect(await row()).toEqual(before)
+    expect(await homeOf(m.oid, { fresh: true })).toMatchObject({ home: 'global', state: 'active', epoch: 2 })
+
+    // The record decides, by numbers and never by text: 0.1.9 is below the constant, 0.1.100 above it.
+    const left = (release: string) => OrgMove.updateOne({ _id: id }, { $set: { 'verified.serverReleaseWhenLeft': release } })
+    await left('0.1.9')
+    expect((await line())?.code).toBe('digests_not_kept')
+    await left(TAKE_OVER_MASTER_VERSION)
+    expect(await line()).toMatchObject({ name: 'take_over', ok: true, code: 'take_over' })
+    await left('0.1.100')
+    expect((await line())?.code).toBe('take_over')
+    // A move back verified before the cloud kept the release: it kept nothing.
+    await OrgMove.updateOne({ _id: id }, { $unset: { 'verified.serverReleaseWhenLeft': '' } })
+    expect((await line())?.code).toBe('digests_not_kept')
   }, 60_000)
 
   it('refuses, each with its code: a promotion, a move back confirmed before B31, a tenure here since, a tenure with no end', async () => {

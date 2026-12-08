@@ -34,7 +34,12 @@ export function masterVersionOf(node: any): string | undefined {
   return node?.health?.versions?.app ?? node?.versions?.app ?? undefined
 }
 
-/** B31: why this master cannot take over its old copy of an org, or null when it can. By its reported version only. */
+/**
+ * B31: why this master cannot take over its old copy of an org, or null when it can. By its reported version only.
+ * A server that LEFT on a release below the constant kept no record of its copy, and updating it brings none back:
+ * `tenureEnd` refuses that one by the release lgrai.app kept at the move back (`digests_not_kept`). What remains
+ * here is a server that left on one at the constant and now reports an unknown or a lower one: updating helps it.
+ */
 export function takeOverVersionRefusal(node: any): string | null {
   const runs = masterVersionOf(node)
   if (meetsMinimum(runs, TAKE_OVER_MASTER_VERSION)) return null

@@ -68,9 +68,11 @@ export interface IOrgMove {
   /**
    * `to_global` (B31): the digests found equal, when, and the version of the line that made them
    * (`HOME_LINE_VERSION`). A later move to the same server proves its old copy against them. A move back
-   * confirmed before B31 has none, and its server cannot take the org again.
+   * confirmed before B31 has none, and its server cannot take the org again. `serverReleaseWhenLeft`: the
+   * release the server reported then. Only a release from `TAKE_OVER_MASTER_VERSION` on keeps a record of
+   * what it left, so one below it, or none (a move back verified before the cloud kept it), reads as nothing kept.
    */
-  verified?: { digests: Record<string, { count: number; sha256: string }>; at: Date; lineVersion: number }
+  verified?: { digests: Record<string, { count: number; sha256: string }>; at: Date; lineVersion: number; serverReleaseWhenLeft?: string }
   /**
    * `to_master` (B31): a move to a server that keeps the read-only copy its last move back left there. Which
    * move back, the epoch it flipped to, and what it verified: the server proves its old copy against these
@@ -131,7 +133,7 @@ const orgMoveSchema = new Schema<IOrgMove>(
     drainedAt: Date,
     waiting: { on: String, since: Date, detail: String },
     verifiedAt: Date,
-    verified: { type: new Schema({ digests: Schema.Types.Mixed, at: Date, lineVersion: Number }, { _id: false }), default: undefined },
+    verified: { type: new Schema({ digests: Schema.Types.Mixed, at: Date, lineVersion: Number, serverReleaseWhenLeft: String }, { _id: false }), default: undefined },
     takeOver: { type: new Schema({ moveBackId: Schema.Types.ObjectId, epoch: Number, digests: Schema.Types.Mixed, lineVersion: Number }, { _id: false }), default: undefined },
     placingAt: Date,
     evidence: { hardware: { type: String, enum: ['off', 'destroyed'] }, tillsDisconnected: Boolean, silenceSince: Date, attestedAt: Date },

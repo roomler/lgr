@@ -293,7 +293,8 @@ function recorded(s: Shop, kind: string, from: string, to: string, minutesAgo: n
   const at = new Date(Date.now() - minutesAgo * 60_000)
   return OrgMove.create({ orgId: s.orgId, kind, state: 'done', from, to, epochFrom: 1, epochTo: 2, startedBy: s.ana.user._id, startedAt: at, endedAt: at, steps: [], ...extra } as any)
 }
-const verifiedCopy = () => ({ digests: { contacts: { count: 1, sha256: 'b'.repeat(64) } }, at: new Date(Date.now() - 10 * 60_000), lineVersion: HOME_LINE_VERSION })
+/** What a move back verified, from a server whose release kept a record of what it left. */
+const verifiedCopy = () => ({ digests: { contacts: { count: 1, sha256: 'b'.repeat(64) } }, at: new Date(Date.now() - 10 * 60_000), lineVersion: HOME_LINE_VERSION, serverReleaseWhenLeft: masterVersion.TAKE_OVER_MASTER_VERSION })
 /** The preflight's line about the server's old copy of the org: the one that carries a `code`. */
 const oldCopy = async (s: Shop) => (await preflightMove(String(s.orgId), s.nodeId, s.allow, 0)).checks.find(c => c.code) as any
 /** The title the page shows for a line, in English. */
