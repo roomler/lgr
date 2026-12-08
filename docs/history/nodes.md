@@ -1815,3 +1815,31 @@ row's path is the master's to choose.
   - Rust `replication::tests` (6 new);
   - `two-node/mirror-e2e.script.ts`, with a real supervisor: two files, one in three chunks, reach
     global and open there; records only stops a new file, and switching back sends it.
+
+## Moving to the same server again, and what holds a move back (2026-12-08, FR-20.80, B31)
+
+- A second move to a server the org was moved back from takes over the read-only copy that move back
+  left (`move/take-over.service.ts`). lgrai.app's record of the move back (`org_moves.verified`: the
+  digests, the line's version, `serverReleaseWhenLeft`) decides the preflight's `take_over` line or
+  an `old_copy_<code>` refusal. The server proves its old copy against those digests, downloads
+  lgrai.app's copy, proves it, records its licence (`removing`) and only then replaces the copy.
+  `TAKE_OVER_MASTER_VERSION` (0.1.17) is the first release that keeps the record; its cut confirms it.
+- A move back does not start while the server's legal numbering is locked (`numbering_open`).
+- The kept sale: at the last comparison lgrai.app asks the server for the ids of its issued sales in
+  the collections that differ (`need: 'sales'`) and names the sales its copy holds that the server
+  does not (`org_moves.salesOnlyHere`). Every answer that says to wait carries since when and the
+  latest detail; the Servers page shows them, and the server keeps them in its `draining` phase for
+  its banner (`home.movingBack`), from the move back that froze the org now.
+- The server's move round acts on each move inside one catch (`oneMove`): a failure ends only that
+  move's round.
+- Not yet:
+  - bringing a kept sale into the server's books;
+  - an administrator removing an old copy at the server.
+- Tests:
+  - `move.flow`, `move-back.flow`, `home-status.flow`, unit `home-wait` and `move-back-wait`;
+  - `two-node/move-e2e.script.ts --second-move` with a real supervisor: there, back, the same server
+    again through the take-over, back once more, and a copy changed by hand refused by name;
+    `--reconcile` also starts a move back that waits on the kept sale, then cancels it. The script
+    completes the server's setup through the supervisor's own setup calls after the first move,
+    because setup cannot finish before an org lives on the server. With `--second-move` it prints one
+    line saying which version its front reports to lgrai.app in the binary's place.

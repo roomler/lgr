@@ -963,7 +963,8 @@ mirror holds ALL of it. Global: `services/biz/move/move-back.service.ts`; the ma
 
 - **The master** hears `done` (from `drained` or its moves) and sets its home record to
   `{home: 'global', epoch}`. It keeps a read-only copy (its home gate refuses writes). ⚠ A later move
-  to that master needs the copy removed first: the import refuses an org with data.
+  to that master takes the copy over when lgrai.app's record of the move back allows it (B31,
+  `take-over.service.ts`), and is refused otherwise; no administrator's removal of the copy exists yet.
 
 - the shell (`repoint.rs`) believes a pinless one ONLY for the cloud built into it (`CLOUD`, `https://lgrai.app` unless
   `LGR_CLOUD_URL` at build time): anything else is `not_our_cloud`, and a cloud one carrying a pin
