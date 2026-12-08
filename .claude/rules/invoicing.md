@@ -285,7 +285,7 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
   made-from movement that names nobody stays nobody's (an older import linked a reconcile correction
   that way). Any NEW path that changes a document's party must call `carryPartyToMovements` too: a
   completed movement cannot be edited, so a missed carry leaves its page and every report naming a
-  contact the document no longer names (regal-pz SM-2026-03148 named a deleted contact). ⚠ A release
+  contact the document no longer names (a regal-pz dispatch named a deleted contact, 2026-12-08). ⚠ A release
   (void, delete) takes off only a party the claim GAVE (`supplierGivenTo` / `customerGivenTo`): a
   receipt that named its own supplier keeps the one the bill carried last. To put another back, make
   a bill from it and change that bill's supplier.

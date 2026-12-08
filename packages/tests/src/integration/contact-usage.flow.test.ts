@@ -53,7 +53,7 @@ async function world() {
     id: String(user._id), orgId, role: 'admin', email: 'admin@test.com', username: 'admin',
     firstName: 'Test', lastName: 'Admin', permissions: DEFAULT_ROLE_PERMISSIONS.admin, ownRecordsModules: [],
   })
-  const used = await createTestContact(org._id, { companyName: 'САМСАРА ООД', type: 'both' } as any)
+  const used = await createTestContact(org._id, { companyName: 'ПРИМЕР ООД', type: 'both' } as any)
   const unused = await createTestContact(org._id, { companyName: 'Грешка ЕООД', type: 'customer' } as any)
 
   async function call(method: string, path: string) {

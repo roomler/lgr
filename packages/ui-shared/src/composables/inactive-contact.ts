@@ -1,6 +1,6 @@
 /**
  * A deactivated contact in a picker. Deleting a contact on the Contacts page only deactivates it (`isActive: false`),
- * and every picker still offered it: regal-pz deleted „САМСАРА ООД" on 2026-12-08 and could still choose it on
+ * and every picker still offered it: regal-pz deleted a customer on 2026-12-08 and could still choose it on
  * invoices, proformas and notes.
  *
  * Now a picker lists it, so a search for it says why it cannot be had, marks it inactive in the error colour, and lets

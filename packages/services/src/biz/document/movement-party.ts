@@ -7,8 +7,8 @@ import { createAuditEntry, type AuditEntry } from '../audit-log.service.js'
  *
  * Booking writes the document's contact onto every movement it makes (`createInvoiceStockMovement`; a reversal copies
  * it), and a claim writes it onto a receipt or note that named nobody (`receipt-bill`, `dispatch-invoice`). An edit of
- * the document never wrote it again. regal-pz's INV-3000102219 was moved from „САМСАРА ООД" to its twin
- * „САМСАРА - ООД", the first was then deleted, and the invoice's dispatch SM-2026-03148 went on naming the deleted one.
+ * the document never wrote it again. A regal-pz sales invoice was moved from its customer's contact to a duplicate
+ * of it, the first was then deleted, and the invoice's dispatch went on naming the deleted one.
  * A completed movement cannot be edited, so nobody could put it right.
  *
  * So after every save, each movement the document holds takes the document's party, whatever the document is: an

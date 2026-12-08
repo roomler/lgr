@@ -8,7 +8,7 @@ import type { Types } from 'mongoose'
 /**
  * 0026 — a stock movement names its document's party (owner, 2026-12-08).
  *
- * An invoice moved to another contact left its movements naming the old one (regal-pz's SM-2026-03148 named a deleted
+ * An invoice moved to another contact left its movements naming the old one (a regal-pz dispatch named a deleted
  * contact), and a script's movements named nobody. What matters is what it must NOT touch: a correction the document
  * was made from that names nobody, a movement of a document that names no party, a movement with no document, a
  * movement whose `invoiceId` points into another org, an org outside the node's `orgFilter`. And a second run is a
@@ -33,8 +33,8 @@ async function seed() {
   const org = await createTestOrg()
   const other = await createTestOrg()
   const orgId = org._id as Types.ObjectId
-  const old = await createTestContact(orgId, { companyName: 'САМСАРА ООД', type: 'customer' } as any)
-  const party = await createTestContact(orgId, { companyName: 'САМСАРА - ООД', type: 'customer' } as any)
+  const old = await createTestContact(orgId, { companyName: 'ПРИМЕР ООД', type: 'customer' } as any)
+  const party = await createTestContact(orgId, { companyName: 'ПРИМЕР - ООД', type: 'customer' } as any)
   const doc = await createTestInvoice(orgId, party._id as Types.ObjectId, { status: 'sent' } as any)
   // A document that names nobody.
   const anonymous = await createTestInvoice(orgId, party._id as Types.ObjectId, { status: 'sent' } as any)
@@ -80,8 +80,8 @@ describe('0026-movement-party-follows-document', () => {
     expect(await partyOf(s.foreign)).toBe(String(s.old._id))
 
     expect(logged[0]).toBe(`${s.org.slug}: 3 movement(s) take their document's party (2 named another, 1 nobody)`)
-    expect(logged).toContain(`  SM-2026-00001 of ${s.doc.invoiceNumber}: „САМСАРА ООД" → „САМСАРА - ООД"`)
-    expect(logged).toContain(`  SM-2026-00002 of ${s.doc.invoiceNumber}: nobody → „САМСАРА - ООД"`)
+    expect(logged).toContain(`  SM-2026-00001 of ${s.doc.invoiceNumber}: „ПРИМЕР ООД" → „ПРИМЕР - ООД"`)
+    expect(logged).toContain(`  SM-2026-00002 of ${s.doc.invoiceNumber}: nobody → „ПРИМЕР - ООД"`)
     expect(logged.at(-1)).toBe('movements that took their document\'s party: 3 of 3')
 
     // A second run finds nothing.
