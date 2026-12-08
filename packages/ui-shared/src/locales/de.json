@@ -5425,6 +5425,7 @@
     "serverOffline": "Der Server {name} der Organisation ist seit {since} offline: Dies ist eine schreibgeschützte Kopie, Stand {asOf}.",
     "livesOnCloud": "Diese Organisation lebt jetzt auf lgrai.app: Dieser Server behält eine schreibgeschützte Kopie.",
     "moving": "Diese Organisation zieht um: Bis der Umzug endet, kann nichts geschrieben werden.",
+    "movingBack": "Diese Organisation zieht zurück zu lgrai.app: Bis der Umzug endet, kann nichts geschrieben werden. lgrai.app wartet seit {since} auf {what}{detail}.",
     "writeRefused": "Hier nur lesbar: Diese Organisation wird auf ihrem Server geschrieben.",
     "unknown": "unbekannt",
     "seriesFrozen": "Die gesetzliche Nummerierung wartet: Erfassen Sie die letzten am Standort vergebenen Nummern auf der Seite Server.",

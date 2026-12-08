@@ -21,6 +21,7 @@ import { useI18n } from 'vue-i18n'
 import { httpClient, setRefusalTranslator, UNEXPECTED_ERROR_CODE } from 'ui-shared/composables/useHttpClient'
 import { STOCK_REFUSAL_CODES } from 'ui-shared/composables/stock-refusals'
 import { onHomeChanged } from 'ui-shared/composables/useHomeChanged'
+import { homeWaitText, type HomeWait } from './home-wait'
 
 /**
  * FR-20.75 (plan step P3-5) — where the org lives, above every page of every app, when it is not
@@ -47,6 +48,7 @@ interface HomeStatus {
   online?: boolean
   since?: string | null
   asOf?: string | null
+  waiting?: HomeWait | null
 }
 
 const status = ref<HomeStatus | null>(null)
@@ -111,6 +113,9 @@ const kind = computed(() => {
 const text = computed(() => {
   const s = status.value
   if (!s) return ''
+  // FR-20.80, B31 (R12): on a server, what its move back waits on and since when, while lgrai.app says them.
+  const waits = homeWaitText(s, t, when)
+  if (waits) return waits
   if (s.moving) return t('home.moving')
   if (s.home === 'here') return s.seriesFrozen ? t('home.seriesFrozen') : ''
   if (s.home === 'master') {

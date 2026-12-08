@@ -133,21 +133,26 @@ export interface DrainReport {
 export type DrainAnswer =
   | { ok: true; epoch: number; orgId: string; repoints?: Array<{ desktopId: string; instruction: string }> }
   | { ok: false; state: 'aborted'; error?: string }
-  | { wait: 'pages'; watermark: number; head: number }
-  | { wait: 'files'; files: MirrorFilesStatus }
+  | ({ wait: 'pages'; watermark: number; head: number } & Waited)
+  | ({ wait: 'files'; files: MirrorFilesStatus } & Waited)
   | { need: 'digests' }
   // R10: `need: 'sales'` asks for the ids of the issued sales in `of`. A server that does not know it reads `wait`.
-  | { wait: 'digests'; mismatch: string[]; need?: 'sales'; of?: string[] }
+  | ({ wait: 'digests'; mismatch: string[]; need?: 'sales'; of?: string[] } & Waited)
   | { wait: 'placing' }
 
-/** What the move waits on, since when it first did, and the latest detail of it (R12). */
-async function waitOn(m: any, on: string, detail?: string, now = new Date()) {
+/** R12: since when the move waits on what the answer names, and the latest detail of it. A server of an earlier release ignores both. */
+type Waited = { since?: string; detail?: string }
+
+/** What the move waits on, since when it first did, and the latest detail of it (R12): returned for the answer. */
+async function waitOn(m: any, on: string, detail?: string, now = new Date()): Promise<Waited> {
   const said = detail?.slice(0, 500)
   if (m.waiting?.on === on) {
     if (said !== undefined && said !== m.waiting.detail) await OrgMove.updateOne({ _id: m._id, state: { $in: ['freezing', 'copying'] }, 'waiting.on': on }, { $set: { 'waiting.detail': said } })
-    return
+    const latest = said ?? m.waiting.detail
+    return { since: (m.waiting.since ? new Date(m.waiting.since) : now).toISOString(), ...(latest ? { detail: latest } : {}) }
   }
   await OrgMove.updateOne({ _id: m._id, state: { $in: ['freezing', 'copying'] } }, { $set: { waiting: { on, since: now, ...(said ? { detail: said } : {}) } }, $push: { steps: step(`waiting_${on}`, true, detail) } })
+  return { since: now.toISOString(), ...(said ? { detail: said } : {}) }
 }
 
 /** R10: the issued sales of the org in `colls` this copy holds and the server's ids lack, by their numbers here. */
@@ -218,14 +223,12 @@ export async function drained(nodeId: string, moveId: string, report: DrainRepor
   const st: any = await MirrorState.findOne({ orgId: m.orgId }, { watermark: 1, journalEpoch: 1 }).lean()
   const watermark = st?.watermark ?? 0
   if (watermark < report.head || (report.journalEpoch && st?.journalEpoch && st.journalEpoch !== report.journalEpoch)) {
-    await waitOn(m, 'pages', `${watermark} of ${report.head}`, now)
-    return { wait: 'pages', watermark, head: report.head }
+    return { wait: 'pages', watermark, head: report.head, ...(await waitOn(m, 'pages', `${watermark} of ${report.head}`, now)) }
   }
   // Every file its rows name, or every one the server can still send when the admin left the rest.
   const files = await mirrorFilesStatus(String(m.orgId))
   if (!files.complete && (!m.allowMissingFiles || files.waiting + files.arriving > 0)) {
-    await waitOn(m, 'files', `${files.held} of ${files.referenced}`, now)
-    return { wait: 'files', files }
+    return { wait: 'files', files, ...(await waitOn(m, 'files', `${files.held} of ${files.referenced}`, now)) }
   }
   if (!report.digests) return { need: 'digests' }
   // ⚠ Order-insensitive, over the home's parts: the mirror orders split documents its own way.
@@ -236,9 +239,9 @@ export async function drained(nodeId: string, moveId: string, report: DrainRepor
     // difference itself: the server's ids of its own, asked for in this answer.
     const sales = bad.filter(c => SALE_COLLECTIONS.includes(c))
     const named = sales.length ? await namedSales(m, sales, report.sales, now) : undefined
-    await waitOn(m, 'digests', digestDetail(bad, named), now)
-    if (sales.length && !report.sales && (await askForSales(m, sales, now))) return { wait: 'digests', mismatch: bad, need: 'sales', of: sales }
-    return { wait: 'digests', mismatch: bad }
+    const waited = await waitOn(m, 'digests', digestDetail(bad, named), now)
+    if (sales.length && !report.sales && (await askForSales(m, sales, now))) return { wait: 'digests', mismatch: bad, need: 'sales', of: sales, ...waited }
+    return { wait: 'digests', mismatch: bad, ...waited }
   }
   // B31: what was found equal is kept, with its line's version: a later move to this server proves its
   // old copy against it. Ours, which equal the server's count for count, and carry nothing else it sent.

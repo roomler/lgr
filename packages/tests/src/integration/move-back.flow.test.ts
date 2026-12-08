@@ -27,6 +27,7 @@ import { TAKE_OVER_MASTER_VERSION } from 'services/biz/move/master-version'
 import { DRAIN_AFTER_MS, moveWorkerTick } from 'services/biz/move/move-worker.service'
 import { blobPath, filesMirrored } from 'services/biz/replication/mirror-blobs'
 import { movedFor } from 'services/biz/desktop/repoint.service'
+import { homeStatus } from 'services/biz/home/home-status.service'
 import { acceptedRepointKeys, verifyRepoint } from 'services/biz/desktop/repoint-token'
 import { handleUplinkClose, handleUplinkMessage, handleUplinkOpen } from '../../../api/src/websocket/uplink'
 import { createApiApp } from '../../../api/src/api.js'
@@ -46,6 +47,8 @@ const saved = { role: config.node.role, id: (config.node as any).id, tokenFile: 
 const sockets: any[] = []
 let root = ''
 let n = 0
+/** A drain answer without R12's since and latest detail, which every wait carries: asserted where they are the point. */
+const bare = ({ since: _since, detail: _detail, ...rest }: any) => rest
 
 beforeAll(async () => {
   await setupTestDB()
@@ -233,7 +236,7 @@ describe('what a confirmed move back keeps (FR-20.80, B31)', () => {
     const id = String((await startMoveBack(String(m.orgId), { id: String(m.admin._id) }) as any)._id)
     const ours = await homeDigests(db(), m.oid)
     // A difference waits, and keeps nothing.
-    expect(await drained(m.nodeId, id, { head: 10, journalEpoch: 1, digests: { ...ours, contacts: { count: 5, sha256: 'a'.repeat(64) } } })).toEqual({ wait: 'digests', mismatch: ['contacts'] })
+    expect(bare(await drained(m.nodeId, id, { head: 10, journalEpoch: 1, digests: { ...ours, contacts: { count: 5, sha256: 'a'.repeat(64) } } }))).toEqual({ wait: 'digests', mismatch: ['contacts'] })
     expect(((await OrgMove.findById(id).lean()) as any).verified).toBeUndefined()
 
     const before = Date.now()
@@ -403,20 +406,25 @@ describe("global's side (FR-20.80)", () => {
 
     const id = String(move._id)
     // The master froze; its journal ends at 14. The mirror is at 10.
-    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1 })).toEqual({ wait: 'pages', watermark: 10, head: 14 })
+    const t0 = Date.now()
+    const pages = await drained(m.nodeId, id, { head: 14, journalEpoch: 1 }, new Date(t0))
     expect(await OrgMove.findById(id).lean()).toMatchObject({ state: 'copying', head: 14, waiting: { on: 'pages' } })
+    // R12: each answer that says to wait says since when, and the latest detail; the since stays while the detail moves.
+    expect(pages).toEqual({ wait: 'pages', watermark: 10, head: 14, since: new Date(t0).toISOString(), detail: '10 of 14' })
+    await db().collection('mirror_state').updateOne({ orgId: m.oid }, { $set: { watermark: 12 } })
+    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1 }, new Date(t0 + 60_000))).toEqual({ wait: 'pages', watermark: 12, head: 14, since: new Date(t0).toISOString(), detail: '12 of 14' })
     await db().collection('mirror_state').updateOne({ orgId: m.oid }, { $set: { watermark: 14 } })
     // A file a row names that has not arrived.
     const late = randomBytes(100)
     await db().collection('files').insertOne({ orgId: m.oid, uploadedBy: new mongoose.Types.ObjectId(), originalName: 'late.pdf', storagePath: `${String(m.orgId)}/docs/late.pdf`, storageProvider: 'local', mimeType: 'application/pdf', size: 100, sha256: sha(late), module: 'files' })
-    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1 })).toMatchObject({ wait: 'files', files: { referenced: 2, held: 1 } })
+    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1 }, new Date(t0 + 120_000))).toMatchObject({ wait: 'files', files: { referenced: 2, held: 1 }, since: new Date(t0 + 120_000).toISOString(), detail: '1 of 2' })
     const latePath = blobPath(String(m.orgId), sha(late))
     writeFileSync(latePath, late)
     await MirrorBlob.create({ orgId: m.oid, sha256: sha(late), size: 100, state: 'ok', offset: 100, source: 'master' })
     expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1 })).toEqual({ need: 'digests' })
     // The master's digests: one contact differs (a page still on its way): wait.
     const ours = await homeDigests(db(), m.oid)
-    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1, digests: { ...ours, contacts: { count: 5, sha256: 'a'.repeat(64) } } })).toEqual({ wait: 'digests', mismatch: ['contacts'] })
+    expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1, digests: { ...ours, contacts: { count: 5, sha256: 'a'.repeat(64) } } }, new Date(t0 + 180_000))).toEqual({ wait: 'digests', mismatch: ['contacts'], since: new Date(t0 + 180_000).toISOString(), detail: 'contacts' })
     expect(await drained(m.nodeId, id, { head: 14, journalEpoch: 1, digests: ours })).toEqual({ wait: 'placing' })
     expect(await OrgMove.findById(id).lean()).toMatchObject({ state: 'verifying' })
 
@@ -607,19 +615,22 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     expect({ ok: pre.ok, failed: pre.checks.filter(c => !c.ok).map(c => c.name), names: JSON.stringify(pre.checks).includes('INV-2026-00099') }).toEqual({ ok: true, failed: [], names: false })
     const { move, id, report } = await startedOn(k)
     const t0 = Date.now()
-    expect(await drained(k.nodeId, id, report, new Date(t0))).toEqual(asked)
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0)))).toEqual(asked)
     expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
     // The server's answer, through its route: ids only. lgrai.app names what its copy holds and the server's list lacks.
     const res = await createApiApp().handle(new Request(`http://localhost/api/node/v1/moves/${id}/drained`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${k.token}` }, body: JSON.stringify({ ...report, sales: { ids: { invoices: k.serverSales } } }) }))
-    expect(await res.json()).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    const answer = await res.json()
+    expect(bare(answer)).toEqual({ wait: 'digests', mismatch: ['invoices'] })
     const named = await waitingOf(move._id)
     expect(named.on).toBe('digests')
     expect(named.detail).toContain('INV-2026-00099')
     expect(named.detail).not.toContain('INV-2026-00098')
+    // R12: the answer says since when and the latest detail, the sale named: the server's banner shows them so.
+    expect([answer.since, answer.detail]).toEqual([new Date(named.since).toISOString(), named.detail])
     // Not asked again inside ten minutes while they still differ, and the sale stays named; asked again after them.
-    expect(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS - 1_000))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS - 1_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
     expect((await waitingOf(move._id)).detail).toBe(named.detail)
-    expect(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS + 1_000))).toEqual(asked)
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS + 1_000)))).toEqual(asked)
     expect((await waitingOf(move._id)).detail).toBe(named.detail)
     // The abort after six hours quotes what the move waited on, the sale named.
     expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
@@ -630,11 +641,11 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     const k = await keptByReconcile()
     const { move, id, report } = await startedOn(k)
     const t0 = Date.now()
-    expect(await drained(k.nodeId, id, report, new Date(t0))).toEqual(asked)
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0)))).toEqual(asked)
     // It reports its digests again a minute later, without the ids: not asked again, the detail as before.
-    expect(await drained(k.nodeId, id, report, new Date(t0 + 60_000))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + 60_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
     // A server that holds more than it sends ids for says so: nothing is named.
-    expect(await drained(k.nodeId, id, { ...report, sales: { over: 50_000 } }, new Date(t0 + 120_000))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(bare(await drained(k.nodeId, id, { ...report, sales: { over: 50_000 } }, new Date(t0 + 120_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
     expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
     expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
     expect(((await OrgMove.findById(move._id).lean()) as any).error).toBe('the mirror never caught up (digests: invoices)')
@@ -648,7 +659,7 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
   it('L10: the route takes the ids of the two collections that hold sales, and ids no longer than an id is', async () => {
     const k = await keptByReconcile()
     const { id, report } = await startedOn(k)
-    expect(await drained(k.nodeId, id, report)).toEqual(asked)
+    expect(bare(await drained(k.nodeId, id, report))).toEqual(asked)
     expect((await postDrained(k, id, report, { ids: { invoices: k.serverSales, postransactions: [], contacts: [] } })).status).toBe(422)
     expect((await postDrained(k, id, report, { ids: { invoices: [...k.serverSales, 'a'.repeat(25)] } })).status).toBe(422)
     expect((await postDrained(k, id, report, { ids: { invoices: k.serverSales, postransactions: [] } })).status).toBe(200)
@@ -658,8 +669,8 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     const k = await keptByReconcile()
     const { move, id, report } = await startedOn(k)
     const t0 = Date.now()
-    expect(await drained(k.nodeId, id, report, new Date(t0))).toEqual(asked)
-    expect(await drained(k.nodeId, id, { ...report, sales: { ids: { invoices: k.serverSales, postransactions: [] } } }, new Date(t0 + 60_000))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0)))).toEqual(asked)
+    expect(bare(await drained(k.nodeId, id, { ...report, sales: { ids: { invoices: k.serverSales, postransactions: [] } } }, new Date(t0 + 60_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
     expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
     expect(((await OrgMove.findById(move._id).lean()) as any).salesOnlyHere.count).toBeUndefined()
   }, 120_000)
@@ -781,6 +792,35 @@ describe("the master's side (FR-20.80)", () => {
     const { issuedSaleIds } = await import('services/biz/move/sale-ids')
     expect(await issuedSaleIds(db(), m.orgId, ['invoices', 'postransactions'], 1)).toEqual({ over: 1 })
     expect(await issuedSaleIds(db(), m.orgId, ['invoices', 'postransactions'], 2)).toEqual({ ids: { invoices: [String(issued._id)], postransactions: [String(till.insertedId)] } })
+  }, 60_000)
+
+  it('R12: its status says what the move back waits on, since when and the latest detail, as lgrai.app last said them; kept while lgrai.app asks for the digests again', async () => {
+    const since = new Date(Date.now() - 3_600_000).toISOString()
+    const detail = 'invoices; issued sales lgrai.app holds and the server does not: INV-2026-00099'
+    const m = await onTheMaster({ answers: [{ need: 'digests' }, { wait: 'digests', mismatch: ['invoices'], since, detail }, { need: 'digests' }, { wait: 'pages', watermark: 3, head: 17 }] })
+    const today = { home: 'here', state: 'freezing', epoch: 1, moving: true }
+    const t0 = Date.now()
+    expect(await moveWorkerTick(new Date(t0), m.fetchImpl)).toBe(1)
+    expect(await homeStatus(String(m.orgId))).toEqual(today)
+    // After its next report: as lgrai.app's answer said them, the sales named as lgrai.app's detail names them.
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 1), m.fetchImpl)).toBe(1)
+    expect(await homeStatus(String(m.orgId))).toEqual({ ...today, waiting: { on: 'digests', since, detail } })
+    // Its digests were sent 20 seconds ago: lgrai.app's ask for them again changes nothing of the wait.
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 20_000), m.fetchImpl)).toBe(1)
+    expect(await m.phase()).toMatchObject({ phase: 'draining', waiting: 'digests' })
+    expect((await homeStatus(String(m.orgId))).waiting).toEqual({ on: 'digests', since, detail })
+    // A wait on something else, said without them: what it showed before.
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 40_000), m.fetchImpl)).toBe(1)
+    expect(await homeStatus(String(m.orgId))).toEqual(today)
+  }, 60_000)
+
+  it('R12: answers without since and detail (lgrai.app of an earlier release): its status is what it was', async () => {
+    const m = await onTheMaster({ answers: [{ need: 'digests' }, { wait: 'digests', mismatch: ['invoices'] }] })
+    const t0 = Date.now()
+    expect(await moveWorkerTick(new Date(t0), m.fetchImpl)).toBe(1)
+    expect(await moveWorkerTick(new Date(t0 + DRAIN_AFTER_MS + 1), m.fetchImpl)).toBe(1)
+    expect(await m.phase()).toMatchObject({ phase: 'draining', waiting: 'digests' })
+    expect(await homeStatus(String(m.orgId))).toEqual({ home: 'here', state: 'freezing', epoch: 1, moving: true })
   }, 60_000)
 
   it('B31: a stop at either write of leaving, then the next round: left, with the record and the digests lgrai.app verified; a take-over here then passes this server\'s own checks', async () => {

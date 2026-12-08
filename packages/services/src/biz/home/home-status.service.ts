@@ -8,7 +8,8 @@
  *   mirror applied).
  * - **On a master, an org that went back to lgrai.app** (FR-20.80) is the read-only copy the master
  *   keeps: the banner says so.
- * - **A move under way** freezes the org wherever it lives: nothing can be written until it ends.
+ * - **A move under way** freezes the org wherever it lives: nothing can be written until it ends. On a master during a
+ *   move back, what it waits on, since when and the latest detail, as lgrai.app's last answer said them (B31, R12).
  * - **After a promotion** (FR-20.81): on lgrai.app, legal numbering waits for the lost site's last
  *   numbers (`seriesFrozen`); on the master it replaced, the org is FENCED (`state: 'fenced'`), which
  *   is no move: the server writes nothing more of it, for good.
@@ -19,6 +20,7 @@ import { nodeRole } from 'config'
 import { LIVE_MOVE_STATES, MirrorState, OrgHome, OrgMove, ServerNode } from 'db/models'
 import { homeOf, thisNode } from 'db/home/home'
 import { presenceOfNodes } from '../node/node.service.js'
+import { drainWaitOf, type DrainWait } from '../move/drain-wait.js'
 
 export interface HomeStatus {
   /** `here`: written here. `master`: on lgrai.app, written on one of the org's servers. `global`: on a master, written on lgrai.app now. */
@@ -36,6 +38,8 @@ export interface HomeStatus {
   asOf?: string | null
   /** FR-20.81: legal numbering waits for the last numbers issued at a lost site. */
   seriesFrozen?: { since: string }
+  /** FR-20.80, B31 (R12), on a master during a move back: what it waits on, since when and the latest detail, as lgrai.app said them. */
+  waiting?: DrainWait
 }
 
 const iso = (d: unknown) => (d ? new Date(d as any).toISOString() : null)
@@ -47,7 +51,8 @@ export async function homeStatus(orgId: string): Promise<HomeStatus> {
   const base = { state: home.state, epoch: home.epoch, moving }
   if (home.home === thisNode()) {
     const row: any = await OrgHome.findOne({ orgId }, { seriesFrozen: 1 }).lean()
-    return { home: 'here', ...base, ...(row?.seriesFrozen?.since ? { seriesFrozen: { since: new Date(row.seriesFrozen.since).toISOString() } } : {}) }
+    const waiting = home.state === 'freezing' && nodeRole() === 'master' ? await drainWaitOf(orgId) : null
+    return { home: 'here', ...base, ...(row?.seriesFrozen?.since ? { seriesFrozen: { since: new Date(row.seriesFrozen.since).toISOString() } } : {}), ...(waiting ? { waiting } : {}) }
   }
 
   if (nodeRole() === 'master') {

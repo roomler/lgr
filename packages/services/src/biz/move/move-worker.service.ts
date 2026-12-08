@@ -63,6 +63,7 @@ import { discardMoveImport, fileSha256, importMoveBundle, moveCollections, orgHa
 import { idKey } from '../replication/pages.js'
 import { homeDigests } from './home-digest.js'
 import { issuedSaleIds } from './sale-ids.js'
+import { drainWaitKept } from './drain-wait.js'
 import { cloudRepointsKept, keepCloudRepoints } from '../desktop/repoint.service.js'
 import { FENCED_CHUNK, fencedExportPath, writeFencedExport } from './fenced-export.service.js'
 import { resetJournalHwm } from '../home/series-lock.service.js'
@@ -606,7 +607,9 @@ async function moveBack(call: Call, m: MoveView, at: Phase | null, now: Date, fi
   } else if (answer?.ok === false) {
     await unfreezeHere(m)
   } else {
-    await setPhase(m.id, 'draining', { frozenAt, waiting: answer?.wait ?? answer?.need ?? 'unknown', ...(digestsAt ? { digestsAt } : {}) })
+    // R12: with since when and the latest detail, when lgrai.app says them (`drain-wait.ts`): the banner reads them.
+    const waiting = answer?.wait ?? answer?.need ?? 'unknown'
+    await setPhase(m.id, 'draining', { frozenAt, waiting, ...(digestsAt ? { digestsAt } : {}), ...drainWaitKept(answer, waiting, at, m.orgId) })
   }
   return true
 }

@@ -5425,6 +5425,7 @@
     "serverOffline": "The organization's server {name} is offline since {since}: this is a read-only copy, as of {asOf}.",
     "livesOnCloud": "This organization lives on lgrai.app now: this server keeps a read-only copy.",
     "moving": "This organization is moving: nothing can be written until the move ends.",
+    "movingBack": "This organization is moving back to lgrai.app: nothing can be written until the move ends. lgrai.app has been waiting for {what} since {since}{detail}.",
     "writeRefused": "Read-only here: this organization is written on its server.",
     "unknown": "an unknown time",
     "seriesFrozen": "Legal numbering waits: record the last numbers issued at the site, on the Servers page.",
