@@ -4,13 +4,18 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
+import { createTestContact, createTestInvoice, createTestOrg, createTestUser } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, MirrorBlob, NodeState, OrgHome, OrgMove, POSSession, ServerNode } from 'db/models'
-import { forgetAllHomes, homeOf } from 'db/home/home'
+import { AuditLog, Contact, Invoice, MirrorBlob, MirrorState, NodeState, Org, OrgHome, OrgMove, POSSession, ServerNode } from 'db/models'
+import { forgetAllHomes, homeNewOrg, homeOf } from 'db/home/home'
+import { ENGINE_ID, enableOrgs, historyLost, seedOrg } from 'services/biz/replication/capture'
+import { stopCapture } from 'services/biz/replication/engine'
+import { BSON, buildPage, rejournal } from 'services/biz/replication/pages'
+import { applyPage } from 'services/biz/replication/apply'
+import { mirrorIdsFor, mirrorReconcileTick, reconcileReported } from 'services/biz/replication/reconcile'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, recordOrgState } from 'services/biz/node/node.service'
 import { HOME_LINE_VERSION, canonical, homeDigests, homeLine } from 'services/biz/move/home-digest'
 import { collectionDigests, moveCollections } from 'services/biz/move/move-bundle'
@@ -79,23 +84,28 @@ function fakeWs() {
  * till open), the org's mirror at watermark 10, a mirrored document whose file arrived as a blob (its
  * stored path holds nothing on global), and the org's own documents.
  */
-async function mirrored(opts: { health?: Record<string, unknown> } = {}) {
-  ;(config.node as any).role = 'global'
-  const org = await createTestOrg({ slug: `move-back-${++n}` } as any)
-  const orgId = org._id as any
-  const admin = await createTestUser(orgId, { role: 'admin' } as any)
-  const stub = makeNodeStub()
-  const { code } = await mintNodeEnrollmentCode(String(orgId), String(admin._id))
+/** The org's server enrolled here at Full, healthy, connected on both sockets. */
+async function connectServer(orgId: unknown, adminId: unknown, stub = makeNodeStub(), health: Record<string, unknown> = {}) {
+  const { code } = await mintNodeEnrollmentCode(String(orgId), String(adminId))
   await enrollNode({ ...nodeEnrollBody(stub, ENROLL, { linkLevel: 'full' }), code } as any, [ENROLL])
   const token = (await issueNodeToken(stub.assertion({ sub: stub.nodeId, audience: TOKEN }), [TOKEN])).token
   // B31: a release that keeps what it leaves with, so a move back confirmed here can be taken over later.
-  await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { health: { at: new Date(), api: { ok: true, posOpen: 0, fiscalInFlight: 0 }, disk: { freeBytes: 50 * 1024 ** 3 }, versions: { app: TAKE_OVER_MASTER_VERSION }, ...(opts.health ?? {}) } } })
+  await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { health: { at: new Date(), api: { ok: true, posOpen: 0, fiscalInFlight: 0 }, disk: { freeBytes: 50 * 1024 ** 3 }, versions: { app: TAKE_OVER_MASTER_VERSION }, ...health } } })
   for (const ch of ['interactive', 'bulk'] as const) {
     const ws = fakeWs()
     handleUplinkOpen(ws, ch)
     await handleUplinkMessage(ws, JSON.stringify({ t: 'hello', v: 1, ch, token, bootNonce: 'boot-move-back', versions: { app: '0.1.0', protocol: 1 } }))
     sockets.push(ws)
   }
+  return { stub, token }
+}
+
+async function mirrored(opts: { health?: Record<string, unknown> } = {}) {
+  ;(config.node as any).role = 'global'
+  const org = await createTestOrg({ slug: `move-back-${++n}` } as any)
+  const orgId = org._id as any
+  const admin = await createTestUser(orgId, { role: 'admin' } as any)
+  const { stub, token } = await connectServer(orgId, admin._id, makeNodeStub(), opts.health)
   // The flip of the move here (P3-6a), as it left things.
   await OrgHome.collection.insertOne({ orgId, home: stub.nodeId, epoch: 1, state: 'active', since: new Date() } as any)
   await db().collection('orgs').updateOne({ _id: orgId }, { $set: { homeEpochHighWater: 1 } })
@@ -484,6 +494,105 @@ describe("global's side (FR-20.80)", () => {
     const fourth: any = await startMoveBack(String(m.orgId), { id: String(m.admin._id) })
     expect((await captureRejection(drained(makeNodeStub().nodeId, String(fourth._id), { head: 1 })))?.code).toBe('not_found')
   }, 60_000)
+})
+
+describe('a sale a reconcile kept, and a move back (B31)', () => {
+  const savedCapture = config.replication.capture
+  let mirror: any
+  afterEach(async () => {
+    await stopCapture()
+    ;(config.replication as any).capture = savedCapture
+    await mirror?.dropDatabase()
+  }, 60_000)
+
+  /**
+   * R9: by a REAL reconcile (FR-20.70, the way `mirror-reconcile.flow` makes one), lgrai.app keeps an issued sale that its
+   * home no longer has: the server lost the record of its changes and the sale with it. This database is the server's
+   * while that happens, then lgrai.app's, holding the mirror as the reconcile left it. The server's digests are kept.
+   */
+  async function keptByReconcile() {
+    const stub = makeNodeStub()
+    const client = mongoose.connection.getClient() as any
+    mirror = client.db(`${db().databaseName}-mirror`)
+    await mirror.dropDatabase()
+    for (const model of [Contact, Invoice, MirrorState, Org] as any[]) {
+      for (const [keys, o] of model.schema.indexes()) await mirror.collection(model.collection.collectionName).createIndex(keys, o)
+    }
+    ;(config.node as any).role = 'master'
+    ;(config.node as any).id = stub.nodeId
+    ;(config.replication as any).capture = true
+    ;(config.outbox as any).tokenFile = join(root, 'node-token.json')
+    writeFileSync(config.outbox.tokenFile, JSON.stringify({ server: 'https://lgrai.test', token: 'node-token', expiresAt: Math.floor(Date.now() / 1000) + 3600 }))
+    const orgId = (await createTestOrg({ slug: `kept-sale-${++n}` } as any))._id as any
+    await homeNewOrg(String(orgId))
+    const admin = await createTestUser(orgId, { role: 'admin' } as any)
+    await mirror.collection('orgs').insertOne(await db().collection('orgs').findOne({ _id: orgId }))
+    await mirror.collection('org_homes').insertOne({ orgId, home: stub.nodeId, epoch: 1, state: 'active' })
+    await mirror.collection('nodes').updateOne({ _id: stub.nodeId }, { $set: { status: 'active', linkLevel: 'full' }, $addToSet: { orgIds: orgId } }, { upsert: true })
+    const contact = await createTestContact(orgId, { companyName: 'Client' } as any)
+    const sale = await createTestInvoice(orgId, contact._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00099' } as any)
+    const side = { db: mirror, home: async () => ({ home: stub.nodeId, epoch: 1, state: 'active' as const }) }
+    const sync = async () => {
+      for (let i = 0; i < 50; i++) {
+        const st = await mirror.collection('mirror_state').findOne({ orgId })
+        const built = await buildPage(client, db(), orgId, { after: st?.watermark ?? 0, afterHash: st?.chainHash ?? '', nodeId: stub.nodeId })
+        if ('empty' in built) return
+        if ('refused' in built) throw new Error(`the server would not build: ${built.refused}`)
+        const r = await applyPage(client, mirror, built.bytes, { nodeId: stub.nodeId, home: side.home })
+        if (!r.ok) throw new Error(`the mirror refused a page: ${r.refused}`)
+        for (const rs of r.resend) await rejournal(client, db(), orgId, rs.coll, rs.ids)
+      }
+    }
+    // lgrai.app's two reconcile routes, as its controller answers them.
+    const routes = (async (input: any, init?: any) => {
+      const url = new URL(String(input))
+      const node = await mirror.collection('nodes').findOne({ _id: stub.nodeId })
+      if (url.pathname === '/api/node/v1/reconcile/done') return Response.json(await reconcileReported(node, String(orgId), JSON.parse(String(init?.body)), side))
+      const q = url.searchParams
+      const after = q.has('after') ? BSON.EJSON.parse(q.get('after')!, { relaxed: false }) : undefined
+      const page = await mirrorIdsFor(node, String(orgId), { ...(q.has('coll') ? { coll: q.get('coll')! } : {}), ...(after !== undefined ? { after } : {}) }, side)
+      return new Response(BSON.EJSON.stringify(page as any, { relaxed: false }), { headers: { 'content-type': 'application/json' } })
+    }) as unknown as typeof fetch
+
+    await enableOrgs(db(), [orgId])
+    await sync()
+    // The gap: the sale goes from the server with writes its capture never saw, and then the record of its changes.
+    await db().collection('invoices').deleteOne({ _id: sale._id })
+    await db().collection('repl_engine').updateOne({ _id: ENGINE_ID }, { $set: { holder: 'test' }, $setOnInsert: { journalEpoch: 1 } }, { upsert: true })
+    const journalEpoch = await historyLost(db(), 'test', 'the test lost it')
+    await seedOrg(db(), orgId, 'upsert')
+    await sync()
+    await mirrorReconcileTick(routes)
+    await sync()
+    const st: any = await mirror.collection('mirror_state').findOne({ orgId })
+    expect(st.reconcile).toMatchObject({ doneAt: expect.any(Date), kept: [expect.objectContaining({ number: 'INV-2026-00099' })] })
+    const server = await homeDigests(db(), orgId)
+    const head = Number(((await db().collection('repl_orgs').findOne({ orgId })) as any).seq)
+    await stopCapture()
+
+    // This database becomes lgrai.app's: the mirror as the reconcile left it, and the server connected.
+    await clearCollections()
+    for (const c of await mirror.listCollections().toArray()) {
+      const docs = c.name === 'nodes' ? [] : await mirror.collection(c.name).find({}).toArray()
+      if (docs.length) await db().collection(c.name).insertMany(docs)
+    }
+    ;(config.node as any).role = 'global'
+    forgetAllHomes()
+    await connectServer(orgId, admin._id, stub)
+    return { orgId, oid: orgId, admin, nodeId: stub.nodeId, sale, server, head, journalEpoch }
+  }
+
+  it('R9: what holds the move back today, made by a real reconcile: the preflight passes, the digests differ on invoices, the abort after six hours', async () => {
+    const k = await keptByReconcile()
+    const pre = await preflightMoveBack(String(k.orgId))
+    expect({ ok: pre.ok, failed: pre.checks.filter(c => !c.ok).map(c => c.name), names: JSON.stringify(pre.checks).includes('INV-2026-00099') }).toEqual({ ok: true, failed: [], names: false })
+    const move: any = await startMoveBack(String(k.orgId), { id: String(k.admin._id) })
+    const id = String(move._id)
+    expect(await drained(k.nodeId, id, { head: k.head, journalEpoch: k.journalEpoch })).toEqual({ need: 'digests' })
+    expect(await drained(k.nodeId, id, { head: k.head, journalEpoch: k.journalEpoch, digests: k.server })).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
+    expect(((await OrgMove.findById(move._id).lean()) as any).error).toBe('the mirror never caught up (digests: invoices)')
+  }, 120_000)
 })
 
 describe("the master's side (FR-20.80)", () => {
