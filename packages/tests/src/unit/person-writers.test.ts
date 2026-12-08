@@ -38,6 +38,11 @@ const ALLOWED: Allowed[] = [
     why: 'A restore inserts the people of its bundle that are missing here, and never updates or remaps one.',
   },
   {
+    file: 'packages/services/src/biz/identity/member-join-take.service.ts',
+    kind: 'Identity.create',
+    why: 'The join: a linked server copies the person the cloud names with a join it takes, in the transaction that makes their membership.',
+  },
+  {
     file: 'packages/services/src/biz/identity/identity-migration.service.ts',
     kind: 'Identity.create',
     why: 'The identity migration gives a person to the memberships that were made before people existed; on a linked master it makes none and counts them.',

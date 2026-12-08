@@ -312,14 +312,14 @@ async function createMembership(identity: IIdentity, org: IOrg): Promise<IUser> 
 }
 
 /** The name the person already goes by in another org, else their address's local part. */
-async function preferredUsername(identity: IIdentity): Promise<string> {
+export async function preferredUsername(identity: Pick<IIdentity, '_id' | 'email'>): Promise<string> {
   const other = await User.findOne({ identityId: identity._id }, { username: 1 }).sort({ createdAt: 1 }).lean().exec()
   const base = other?.username || identity.email.split('@')[0]
   return base.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 30) || 'user'
 }
 
 /** `base`, or `base2`, `base3`… whichever is free in this org (usernames are unique per org). */
-async function freeUsername(orgId: unknown, base: string): Promise<string> {
+export async function freeUsername(orgId: unknown, base: string): Promise<string> {
   for (let n = 1; n < 100; n++) {
     const candidate = n === 1 ? base : `${base}${n}`
     if (!(await User.exists({ orgId, username: candidate }).exec())) return candidate

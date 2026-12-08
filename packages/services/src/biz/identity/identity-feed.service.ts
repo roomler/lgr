@@ -74,18 +74,39 @@ export async function identityChangesFor(node: any, after: unknown, limit = PAGE
   }
 }
 
+/**
+ * What the feed changes on a person a master holds: the address, the names, a higher token version (it only
+ * ever goes up here), active. The join of an invitation (`member-join-take.service.ts`) writes a person it
+ * holds the same way.
+ */
+export function personChanges(
+  local: { email?: string; firstName?: string; lastName?: string; tokenVersion?: number; isActive?: boolean },
+  it: IdentityChange,
+): Record<string, unknown> {
+  const set: Record<string, unknown> = {}
+  if (it.email && local.email !== it.email) set.email = it.email
+  if (local.firstName !== it.firstName) set.firstName = it.firstName
+  if (local.lastName !== it.lastName) set.lastName = it.lastName
+  if ((local.tokenVersion ?? 0) < it.tv) set.tokenVersion = it.tv
+  if (!!local.isActive !== it.active) set.isActive = it.active
+  return set
+}
+
+/** After `set` changed a person here: their cached session state goes, and a bump or a deactivation ends their local credentials. */
+export async function afterPersonChange(it: IdentityChange, set: Record<string, unknown>): Promise<void> {
+  forgetIdentity(it.iid)
+  // FR-20.40: a password change or a sign-out everywhere on lgrai.app, or a deactivation, ends the
+  // person's local credentials here too.
+  if (set.tokenVersion !== undefined || set.isActive === false) await dropDeadCredentials(it.iid, it.tv, it.active)
+}
+
 /** The master: apply changes to the people it holds. Returns how many changed. */
 export async function applyIdentityChanges(items: readonly IdentityChange[]): Promise<number> {
   let changed = 0
   for (const it of items) {
     const local: any = await Identity.findById(it.iid).select('email firstName lastName tokenVersion isActive').lean()
     if (!local) continue
-    const set: Record<string, unknown> = {}
-    if (it.email && local.email !== it.email) set.email = it.email
-    if (local.firstName !== it.firstName) set.firstName = it.firstName
-    if (local.lastName !== it.lastName) set.lastName = it.lastName
-    if ((local.tokenVersion ?? 0) < it.tv) set.tokenVersion = it.tv
-    if (!!local.isActive !== it.active) set.isActive = it.active
+    const set = personChanges(local, it)
     if (!Object.keys(set).length) continue
     try {
       await Identity.updateOne({ _id: it.iid }, { $set: set })
@@ -96,10 +117,7 @@ export async function applyIdentityChanges(items: readonly IdentityChange[]): Pr
       delete set.email
       if (Object.keys(set).length) await Identity.updateOne({ _id: it.iid }, { $set: set })
     }
-    forgetIdentity(it.iid)
-    // FR-20.40: a password change or a sign-out everywhere on lgrai.app, or a deactivation, ends the
-    // person's local credentials here too.
-    if (set.tokenVersion !== undefined || set.isActive === false) await dropDeadCredentials(it.iid, it.tv, it.active)
+    await afterPersonChange(it, set)
     changed++
   }
   return changed
