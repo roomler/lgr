@@ -1,9 +1,11 @@
+import { config } from 'config'
 import { Identity, Outbox } from 'db/models'
 import { paginateQuery } from '../../utils/pagination.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { refusal, type RouteAnswer } from './invite-proposal.service.js'
 import { CLOUD_TOO_OLD, CLOUD_UNREACHABLE } from './outbox-invite.js'
-import { GIVE_UP_DAYS, LEASE_MS } from './outbox-worker.js'
+import { postRevoke } from './outbox-revoke.js'
+import { GIVE_UP_DAYS, LEASE_MS, SEND_NOW_TIMEOUT_MS, readNodeToken } from './outbox-worker.js'
 
 /**
  * FR-20.42 (B29, the server's half): on a LINKED server the invitations are the server's own `invite`
@@ -99,15 +101,20 @@ const UNANSWERED = { $or: [{ state: { $in: ['queued', 'sending'] } }, { state: '
  * `DELETE /api/org/:orgId/invite/:id` on a linked server: an item not answered yet is withdrawn, kept and
  * never sent again. One that was ever sent (`attempts`) may have been recorded without the answer
  * arriving: the worker's rounds ask the cloud to revoke it (`revokeOne`), in the name of the session's
- * person. `null`: this org has no invite item of that id.
+ * person. One the cloud recorded needs the link ({@link revokeRecorded}); one it refused holds nothing to
+ * withdraw (409 `invite_refused`); a withdrawn one is answered as it stands. `null`: this org has no
+ * invite item of that id.
  */
-export async function withdrawInvitation(orgId: string, id: string, by: Withdrawer, now = new Date()): Promise<RouteAnswer | null> {
+export async function withdrawInvitation(orgId: string, id: string, by: Withdrawer, opts: CallOptions = {}): Promise<RouteAnswer | null> {
+  const now = opts.now ?? new Date()
   // An item moves on while it is read (a round takes it, the cloud answers it): read again and decide on what it is then.
   for (let look = 0; look < 3; look++) {
     const item: any = await Outbox.findOne({ _id: id, orgId, kind: 'invite' }).lean().exec()
     if (!item) return null
     if (item.state === 'withdrawn') return { status: 200, body: { invite: (await shown([item], now))[0] } }
-    if (item.state === 'sent' || item.answer) return null
+    // Recorded, whether or not its expiry has passed by this server's clock: only the cloud can end it.
+    if (item.state === 'sent') return revokeRecorded(item, by, now, opts)
+    if (item.answer) return refusal(409, 'invite_refused')
     if (item.attempts > 0 && !by.iid) return refusal(403, 'inviter_unknown')
     const withdrawn = { state: 'withdrawn', withdrawnAt: now, withdrawnBy: by.id }
     const after: any = await Outbox.findOneAndUpdate(
@@ -123,4 +130,40 @@ export async function withdrawInvitation(orgId: string, id: string, by: Withdraw
     return { status: 200, body: { invite: (await shown([after], now))[0] } }
   }
   return null
+}
+
+export interface CallOptions {
+  now?: Date
+  fetchImpl?: typeof fetch
+  /** How long the route waits for the cloud's answer. */
+  timeoutMs?: number
+}
+
+/**
+ * An item the cloud recorded ends only by the cloud's revoke (message 2), asked at once in the name of
+ * the session's person. It is withdrawn here when the cloud says nothing live remains under its id
+ * (`revoked`, `unknown_proposal`); otherwise nothing changes: `already_accepted` and the cloud's other
+ * refusals are passed on, and a cloud not reached is 503 `cloud_unreachable`, to be tried again.
+ */
+async function revokeRecorded(item: any, by: Withdrawer, now: Date, { fetchImpl = fetch, timeoutMs = SEND_NOW_TIMEOUT_MS }: CallOptions): Promise<RouteAnswer> {
+  if (!by.iid) return refusal(403, 'inviter_unknown')
+  const token = readNodeToken(config.outbox.tokenFile, now.getTime())
+  if (!token) return refusal(503, 'cloud_unreachable')
+  const v = await postRevoke(token, { proposalId: item._id, orgId: String(item.orgId), byIid: by.iid }, { fetchImpl, timeoutMs })
+  if (v.verdict === 'unreachable') return refusal(503, 'cloud_unreachable')
+  if (v.verdict !== 'revoked') {
+    const { status, ...answer } = v.answer
+    const code = v.verdict === 'accepted' ? 409 : v.status
+    // An answer the cloud gave as a success but this server does not understand revokes nothing.
+    return { status: code >= 400 ? code : 502, body: { ...answer, id: item._id } }
+  }
+  const after: any = await Outbox.findOneAndUpdate(
+    { _id: item._id, kind: 'invite', state: 'sent' },
+    { $set: { state: 'withdrawn', withdrawnAt: now, withdrawnBy: by.id, revoke: { state: 'done', byIid: by.iid, attempts: 1, nextAt: now, answer: v.answer, doneAt: now } } },
+    { new: true },
+  ).lean().exec()
+  // Withdrawn by another request meanwhile: answered as it stands.
+  const shownItem = after ?? (await Outbox.findById(item._id).lean().exec())
+  if (after) createAuditEntry({ orgId: String(item.orgId), userId: by.id, action: 'revoke', module: 'admin', entityType: 'invite', entityId: String(item._id), entityName: item.payload?.targetEmail })
+  return { status: 200, body: { invite: (await shown([shownItem], now))[0] } }
 }

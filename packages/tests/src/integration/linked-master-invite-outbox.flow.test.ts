@@ -658,3 +658,99 @@ function afterEachLike() {
   Object.assign(config.node, { role: saved.role, id: saved.id })
   forgetAllHomes()
 }
+
+/** An invite item the cloud recorded, `expiresAt` its expiry, on a linked server whose token is current. */
+async function aRecordedItem(expiresAt = later(DAY)) {
+  const s = await anInviteItem()
+  await Outbox.updateOne({ _id: s.id }, { $set: { state: 'sent', attempts: 1, doneAt: new Date(), answer: { status: 200, state: 'recorded', inviteId: 'a'.repeat(24), expiresAt, mail: 'sent', link: 'https://lgrai.test/invite/abc' } } })
+  return s
+}
+
+describe('revoking an invitation the cloud recorded needs the link (DELETE /api/org/:orgId/invite/:id)', () => {
+  /** What a revoke may change on the item. */
+  const held = async (id: string) => {
+    const i = await itemOf(id)
+    return { state: i.state, withdrawnAt: i.withdrawnAt, withdrawnBy: i.withdrawnBy, revoke: i.revoke, answer: i.answer }
+  }
+  const refusalOf = async (res: Response) => [res.status, ((await res.json()) as any).code]
+
+  it('revoked, or the cloud holds none: withdrawn, the cloud asked at once in the session\'s name; an expiry past by this server\'s clock is revoked too', async () => {
+    for (const [answer, expiresAt] of [
+      [{ status: 200, body: { state: 'revoked' } }, later(DAY)],
+      [{ status: 409, body: { code: 'unknown_proposal', message: 'none' } }, later(DAY)],
+      [{ status: 200, body: { state: 'revoked' } }, new Date(Date.now() - DAY)],
+    ] as Array<[Answer, Date]>) {
+      afterEachLike()
+      const s = await aRecordedItem(expiresAt)
+      const cloud = fakeCloud(answer)
+      globalThis.fetch = cloud.impl
+      const res = await withdraw(s, s.id)
+      const body: any = await res.json()
+      expect([res.status, body.invite?.id, body.invite?.state, body.invite?.revoke]).toEqual([200, s.id, 'withdrawn', 'done'])
+      expect(cloud.asked.map(a => [a.url, a.auth, a.body])).toEqual([[REVOKE_URL, 'Bearer node-token', { proposalId: s.id, orgId: s.orgId, byIid: String(s.person._id) }]])
+      const item = await itemOf(s.id)
+      expect([item.state, item.withdrawnBy, item.revoke.state, item.revoke.byIid, item.answer.state]).toEqual(['withdrawn', String(s.admin._id), 'done', String(s.person._id), 'recorded'])
+      expect(await revokeOne(later(DAY), cloud.impl)).toBe('idle')
+    }
+  })
+
+  it('already_accepted: 409 with the cloud\'s code; nothing changes', async () => {
+    const s = await aRecordedItem()
+    const before = await held(s.id)
+    globalThis.fetch = fakeCloud({ status: 409, body: { code: 'already_accepted', message: 'accepted' } }).impl
+    expect([...(await refusalOf(await withdraw(s, s.id))), await held(s.id)]).toEqual([409, 'already_accepted', before])
+  })
+
+  it('the cloud not reached (a network error, a 5xx, 401, 404, a token run out): 503 cloud_unreachable; nothing changes', async () => {
+    for (const answer of ['down', { status: 503, body: 'down' }, { status: 401, body: { message: 'Unauthorized' } }, { status: 404, body: 'NOT_FOUND' }] as Answer[]) {
+      afterEachLike()
+      const s = await aRecordedItem()
+      const before = await held(s.id)
+      globalThis.fetch = fakeCloud(answer).impl
+      expect([...(await refusalOf(await withdraw(s, s.id))), await held(s.id)]).toEqual([503, 'cloud_unreachable', before])
+    }
+    afterEachLike()
+    const s = await aRecordedItem()
+    writeFileSync(config.outbox.tokenFile, JSON.stringify({ server: 'https://lgrai.test', token: 'node-token', expiresAt: 0 }))
+    const cloud = fakeCloud({ status: 200, body: { state: 'revoked' } })
+    globalThis.fetch = cloud.impl
+    expect([...(await refusalOf(await withdraw(s, s.id))), cloud.asked.length, (await itemOf(s.id)).state]).toEqual([503, 'cloud_unreachable', 0, 'sent'])
+  })
+
+  it('any other refusal of the cloud: its status and code passed on; nothing changes', async () => {
+    for (const [status, code] of [[403, 'inviter_unknown'], [409, 'not_home'], [409, 'clone_alarm'], [403, 'org_not_on_node']] as Array<[number, string]>) {
+      afterEachLike()
+      const s = await aRecordedItem()
+      const before = await held(s.id)
+      globalThis.fetch = fakeCloud({ status, body: { code, message: 'no' } }).impl
+      expect([...(await refusalOf(await withdraw(s, s.id))), await held(s.id)]).toEqual([status, code, before])
+    }
+  })
+
+  it('a session that names no person: 403 inviter_unknown; the cloud is not called and nothing changes', async () => {
+    const s = await aRecordedItem()
+    const before = await held(s.id)
+    const cloud = fakeCloud({ status: 200, body: { state: 'revoked' } })
+    globalThis.fetch = cloud.impl
+    expect([...(await refusalOf(await withdraw(s, s.id, await bearer(s.admin)))), cloud.asked.length, await held(s.id)]).toEqual([403, 'inviter_unknown', 0, before])
+  })
+
+  it('one the cloud refused: 409 invite_refused; the cloud is not called and nothing changes', async () => {
+    const s = await anInviteItem()
+    await drainOne(new Date(), fakeCloud({ status: 409, body: { code: 'already_member', message: 'member' } }).impl)
+    const before = await held(s.id)
+    const cloud = fakeCloud({ status: 200, body: { state: 'revoked' } })
+    globalThis.fetch = cloud.impl
+    expect([...(await refusalOf(await withdraw(s, s.id))), cloud.asked.length, await held(s.id)]).toEqual([409, 'invite_refused', 0, before])
+  })
+
+  it('the call is bounded to a few seconds: a cloud that does not answer is 503, and nothing changes', async () => {
+    const s = await aRecordedItem()
+    globalThis.fetch = (async (_url: any, init: any) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason))
+    })) as any
+    const started = Date.now()
+    const res = await withdraw(s, s.id)
+    expect([res.status, Date.now() - started < 9_000, (await itemOf(s.id)).state]).toEqual([503, true, 'sent'])
+  }, 20_000)
+})
