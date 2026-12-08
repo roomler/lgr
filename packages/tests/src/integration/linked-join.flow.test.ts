@@ -1536,4 +1536,64 @@ describe('the identity feed: every page moves the server on', () => {
     const order = idsOf(j[0].who, j[1].who, j[2].who, j[3].who, s.dora, j[4].who, s.ana, j[5].who)
     for (const limit of [2, 3]) expect({ limit, ...(await walkFeed(s, from, limit)) }).toEqual({ limit, iids: order, ended: true, stalls: 0 })
   })
+
+  it('a joiner of one server\'s organisation who is also a member on a second server: that join puts nobody on the second server\'s next page', async () => {
+    const [a, b] = [await aLinkedServer(), await aLinkedServer()]
+    const { who, row } = await aJoin(a)
+    await aCopyOf(who, b.oid)
+    const first = await feedOf(b)
+    expect(first.body.cursor.split('|')[1]).toBe(String(who._id))
+    await takes(a, row)
+    expect((await feedOf(b, first.body.cursor)).body.items).toEqual([])
+  })
+})
+
+/**
+ * Route 4's read of `row`, with another writer's move between that read and the route's update: the read
+ * answers the row as it was, and `move` has changed it before the route writes.
+ */
+function movedAfterTheRead(row: any, move: (old: any) => Promise<unknown>) {
+  const realFindOne: any = Invite.findOne.bind(Invite)
+  const read = spyOn(Invite, 'findOne') as any
+  let moved = false
+  read.mockImplementation((filter: any, ...rest: any[]) => {
+    const query = realFindOne(filter, ...rest)
+    if (moved || filter?.origin !== 'node' || String(filter?._id) !== String(row._id)) return query
+    moved = true
+    return { lean: () => ({ exec: async () => { const old = await query.lean().exec(); await move(old); return old } }) }
+  })
+  return read
+}
+
+describe('the cloud: route 4 when another writer moves the join between its read and its update', () => {
+  it('a refusal that comes first: the joined acknowledgement answers kept, and the join stays refused', async () => {
+    const s = await aLinkedServer()
+    const { row } = await aJoin(s)
+    const read = movedAfterTheRead(row, () => Invite.updateOne({ _id: row._id, 'join.state': 'accepted' }, { $set: { 'join.state': 'refused', 'join.reason': 'withdrawn' } }).exec())
+    let r: any
+    try {
+      r = await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])
+    } finally {
+      read.mockRestore()
+    }
+    expect([r.status, r.body]).toEqual([200, { acked: 0, results: [{ joinId: String(row._id), result: 'kept', state: 'refused', reason: 'withdrawn' }] }])
+    expect(await joinOf(row)).toEqual({ ...row.join, state: 'refused', reason: 'withdrawn' })
+  })
+
+  it('a reader that ends the join not_taken first: the acknowledgement takes it once more, answers moved, and the join is joined with its time', async () => {
+    const s = await aLinkedServer()
+    const { who, row } = await aJoin(s, { at: daysAgo(29) })
+    let settled: any
+    const read = movedAfterTheRead(row, async old => { settled = await settleJoin(old, inTwoDays()) })
+    let r: any
+    try {
+      r = await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])
+    } finally {
+      read.mockRestore()
+    }
+    expect(settled).toMatchObject({ state: 'ended', reason: 'not_taken' })
+    expect([r.status, r.body]).toEqual([200, { acked: 1, results: [{ joinId: String(row._id), result: 'moved', state: 'joined' }] }])
+    expect(await joinOf(row)).toEqual({ ...row.join, state: 'joined', joinedAt: expect.any(Date) })
+    expect((await copyOf(row)).identityId).toEqual(who._id)
+  })
 })
