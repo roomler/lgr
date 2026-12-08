@@ -18,6 +18,7 @@ import {
   normalizeEmail,
 } from 'services/biz/identity/identity.service'
 import { endSessionsOf, forgetMembership } from 'services/biz/identity/session.service'
+import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
 
 /** An identity refusal as the HTTP answer: its status, and a code the UI can act on. */
 const refused = (err: unknown) =>
@@ -70,6 +71,12 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
     async ({ params: { orgId }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'users.edit')) return status(403, { message: 'Admin only' })
+      // FR-20.42 (B29): a linked master's people are lgrai.app's, so a new one is invited and accepts there. Answered
+      // before a person is read, so nothing is written and no operator code is taken. `manageOn` names lgrai.app.
+      if (isLinkedMaster()) {
+        const r = refused(new IdentityError('invite_only'))!
+        return status(r.status, { ...r.body, manageOn: linkedServer() })
+      }
       if (body.role !== undefined) return status(422, LEGACY_ROLE)
 
       // ⚠ Multi-org: an admin never attaches a person who already has an account (here or, before

@@ -55,6 +55,8 @@ export type IdentityRefusal =
   | 'edit_on_lgrai'
   // FR-20.42 (B29): a linked master makes no person; they join it by an invitation accepted on lgrai.app
   | 'create_on_lgrai'
+  // FR-20.42 (B29): "Add user" on a linked master; the person is invited instead
+  | 'invite_only'
   // FR-20.42 (B29): the org's server cannot take a join now (not registered, a clone alarm, the org not active on it)
   | 'home_unavailable'
 
@@ -105,6 +107,10 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   create_on_lgrai: {
     status: 409,
     message: 'This server is linked to lgrai.app: a person joins it by an invitation, and their account is made on lgrai.app.',
+  },
+  invite_only: {
+    status: 409,
+    message: 'This server is linked to lgrai.app: a new person is added by an invitation, which they accept on lgrai.app.',
   },
   home_unavailable: {
     status: 409,

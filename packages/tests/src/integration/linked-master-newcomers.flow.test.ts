@@ -10,9 +10,10 @@ import { createTestOrg, createTestUser } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { withFakeGoogle, type FakeIdentity } from '../helpers/fake-oauth-provider'
 import { createApiApp } from '../../../api/src/api.js'
-import { Code, EmailLog, Identity, Invite, Org, OrgHome, Role, Sequence, User } from 'db/models'
+import { AuditLog, Code, EmailLog, Identity, Invite, Org, OrgHome, Role, Sequence, User } from 'db/models'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
 import { IdentityError, createIdentity, identityForOperatorJoin } from 'services/biz/identity/identity.service'
+import { sessionFor } from 'services/biz/auth.service'
 
 /**
  * FR-20.42 (B29): a LINKED server (registered with the cloud) makes no person. A person is made on the
@@ -310,4 +311,53 @@ describe('an operator script that adds a person (identityForOperatorJoin)', () =
       }
     }, 60_000)
   }
+})
+
+const jwt = async () => ((new Elysia().use((await import('@elysiajs/jwt')).default({ name: 'jwt', secret: config.jwt.secret })) as any).decorator.jwt)
+const bearer = async (member: any) => ({ authorization: `Bearer ${await (await jwt()).sign({ ...(await sessionFor(member)), exp: Math.floor(Date.now() / 1000) + 3600 })}` })
+/** The operator code counter of the org, and the audit entries of a creation of a member. */
+const operatorCounter = async (org: any) => ((await Sequence.findOne({ orgId: org._id, prefix: 'OPERATOR', year: 0 }).lean().exec()) as any)?.lastNumber ?? null
+const creations = () => AuditLog.countDocuments({ action: 'create', entityType: 'user' }).exec()
+
+describe('"Add user" (POST /api/org/:orgId/user)', () => {
+  for (const side of SIDES) {
+    it(`${side}: ${side === 'linked' ? 'answers 409 invite_only with the cloud\'s address; nothing is written and no operator code is taken' : 'adds the member'}`, async () => {
+      const { org, admin, app } = await anOrg(side)
+      const headers = await bearer(admin)
+      const before = { ...(await counts()), counter: await operatorCounter(org), creations: await creations() }
+      const res = await send(app, 'POST', `/api/org/${org._id}/user`, newcomer(), headers)
+      const body: any = await res.json()
+      if (side === 'linked') {
+        expect([res.status, body.code, body.manageOn]).toEqual([409, 'invite_only', 'https://lgrai.test'])
+        expect(body).toEqual({ code: 'invite_only', message: new IdentityError('invite_only').message, manageOn: 'https://lgrai.test' })
+        expect({ ...(await counts()), counter: await operatorCounter(org), creations: await creations() }).toEqual(before)
+      } else {
+        expect(res.status).toBe(200)
+        expect(await counts()).toEqual({ people: before.people + 1, members: before.members + 1, orgs: before.orgs })
+        expect(await operatorCounter(org)).not.toBe(before.counter)
+      }
+    })
+  }
+
+  it('linked: a member who exists is still changed and deactivated there (the membership is the server\'s)', async () => {
+    const { org, admin, app } = await anOrg('linked')
+    const headers = await bearer(admin)
+    const clerk = await createTestUser(org._id, { role: 'member' } as any)
+    const changed = await send(app, 'PUT', `/api/org/${org._id}/user/${clerk._id}`, { position: 'Cashier' }, headers)
+    expect(changed.status).toBe(200)
+    expect(((await User.findById(clerk._id).lean().exec()) as any).position).toBe('Cashier')
+    const ended = await send(app, 'DELETE', `/api/org/${org._id}/user/${clerk._id}`, undefined, headers)
+    expect(ended.status).toBe(200)
+    expect(((await User.findById(clerk._id).lean().exec()) as any).isActive).toBe(false)
+  })
+})
+
+describe('the words of the two refusals', () => {
+  it('stand in the four languages, where the login page and the Users page look them up', async () => {
+    const { readFileSync } = await import('fs')
+    for (const locale of ['en', 'bg', 'de', 'mk']) {
+      const texts = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales', `${locale}.json`), 'utf8'))
+      for (const code of ['create_on_lgrai', 'invite_only']) expect({ locale, code, text: typeof texts.identity.errors[code] }).toEqual({ locale, code, text: 'string' })
+    }
+  })
 })

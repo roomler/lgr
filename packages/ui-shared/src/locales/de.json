@@ -5229,6 +5229,7 @@
   "identity": {
     "toAccount": "Mein Konto öffnen",
     "errors": {
+      "invite_only": "Dieser Server ist mit lgrai.app verbunden: Eine neue Person wird per Einladung hinzugefügt, die sie auf lgrai.app annimmt.",
       "create_on_lgrai": "Dieser Server ist mit lgrai.app verbunden: Eine Person kommt per Einladung hinzu, und ihr Konto wird auf lgrai.app angelegt.",
       "home_unavailable": "Der Server der Organisation kann gerade keine neuen Mitglieder aufnehmen. Versuchen Sie es später erneut, oder wenden Sie sich an deren Administration.",
       "org_home_elsewhere": "Diese Organisation wird jetzt auf einem eigenen Server geführt, daher gilt diese Einladung nicht mehr. Bitten Sie deren Administration um eine neue Einladung.",
