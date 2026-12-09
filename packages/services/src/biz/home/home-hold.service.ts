@@ -78,8 +78,10 @@ export async function noteReportedHomes(node: { _id: unknown; orgIds?: unknown[]
       }
       const from = row ? (row.state === 'hold' ? (row.hold?.from ?? 'active') : row.state) : 'active'
       const hold = { reason: 'higher_epoch' as const, since: now, from, claim, detail: `${nodeId} reports home epoch ${r.epoch}; this database knows ${known}` }
+      // A missing row is written at the epoch global knows, never 0: a release makes the high-water mark
+      // agree with the row, and must not lower it.
       if (row) await OrgHome.updateOne({ _id: row._id }, { $set: { state: 'hold', hold } })
-      else await OrgHome.updateOne({ orgId }, { $setOnInsert: { orgId, home: 'global', epoch: 0, since: now }, $set: { state: 'hold', hold } }, { upsert: true })
+      else await OrgHome.updateOne({ orgId }, { $setOnInsert: { orgId, home: 'global', epoch: known, since: now }, $set: { state: 'hold', hold } }, { upsert: true })
       forgetAllHomes()
       out.held++
       logger.error({ orgId: r.orgId, nodeId, epoch: r.epoch, known }, 'A server reports a newer home record than lgrai.app holds: the org is on hold until a sys-admin settles it (FR-20.3)')

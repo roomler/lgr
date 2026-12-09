@@ -377,4 +377,22 @@ describe('a server reporting the epoch lgrai.app knows settles a record lgrai.ap
     const stands: any = await OrgHome.findOne({ orgId: newer.org._id }).lean()
     expect(stands.hold).toMatchObject({ reason: 'higher_epoch', claim: { nodeId: NODE, epoch: 4 } })
   }, 60_000)
+
+  it('a newer record for an org whose row is lost: the row is written at the epoch lgrai.app knows, and a release keeps the high-water mark', async () => {
+    const { org, orgId } = await rowlessOrg('claim-newer-release', 3)
+    const node = await register(NODE, [org._id])
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 4 }])).toEqual({ held: 1, released: 0 })
+    const held: any = await OrgHome.findOne({ orgId: org._id }).lean()
+    expect(held).toMatchObject({ home: 'global', epoch: 3, state: 'hold', hold: { reason: 'higher_epoch', claim: { nodeId: NODE, epoch: 4 } } })
+    // lgrai.app's record stands: the mark stays where it was, so the org is still known to have moved.
+    expect(await releaseHold(orgId, 'ops@lgr.test')).toEqual({ home: 'global', epoch: 3, state: 'active' })
+    const after: any = await Org.findById(org._id).lean()
+    expect(after.homeEpochHighWater).toBe(3)
+    // The server still reports its newer record: the org is held again, and adopting makes the server home at 4.
+    forgetAllHomes()
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 4 }])).toEqual({ held: 1, released: 0 })
+    expect(await releaseHold(orgId, 'ops@lgr.test', { adopt: true })).toEqual({ home: NODE, epoch: 4, state: 'active' })
+    const adopted: any = await Org.findById(org._id).lean()
+    expect(adopted.homeEpochHighWater).toBe(4)
+  }, 60_000)
 })
