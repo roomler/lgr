@@ -5349,16 +5349,18 @@
       "lastTry": "Last try to tell lgrai.app: {when}, result: {answer}",
       "noAnswer": "no answer",
       "byUnknown": "an administrator",
-      "moving": "A move holds the organization now. The old copy can be removed once the move has ended.",
-      "nothingHere": "Nothing of the organization is in this server's database.",
+      "moving": "A move or a restore holds the organization now. The old copy can be removed once that has ended.",
+      "fenced": "This server fenced the organization when lgrai.app's copy was promoted. An old copy left by a promotion cannot be removed on this page in this release.",
+      "nothingHere":"Nothing of the organization is in this server's database.",
       "lastTitle": "The last removal",
       "documents": "{count} documents in {collections} collections were removed.",
       "gone": "This server no longer admits you to this organization: the removal has taken its memberships here. lgrai.app's audit log of the organization records it.",
       "refused": {
         "name_differs": "That is not the organization's name.",
         "lives_here": "The organization lives on this server: there is no old copy to remove.",
-        "moving": "A move holds the organization now. The old copy can be removed once the move has ended.",
-        "nothing_here": "Nothing of the organization is in this server's database.",
+        "moving": "A move or a restore holds the organization now. The old copy can be removed once that has ended.",
+        "fenced": "This server fenced the organization when lgrai.app's copy was promoted. An old copy left by a promotion cannot be removed on this page in this release.",
+        "nothing_here":"Nothing of the organization is in this server's database.",
         "already_requested": "A removal has already been asked for."
       }
     }

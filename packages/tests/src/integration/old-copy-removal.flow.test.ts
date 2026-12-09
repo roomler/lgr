@@ -24,7 +24,7 @@ import {
 import { forgetAllHomes } from 'db/home/home'
 import { logger } from 'services/logger'
 import { orgHasData } from 'services/biz/move/move-bundle'
-import { OLD_COPY_WORDS, oldCopyHere, oldCopyRound, oldCopyTick, reportOf, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
+import { OLD_COPY_WORDS, oldCopyHere, oldCopyRound, oldCopyState, oldCopyTick, reportOf, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
 
 /**
  * An administrator removes an organisation's old copy from a server (FR-20, block B42). The server's
@@ -117,17 +117,36 @@ describe('an administrator asks to remove an old copy (requestOldCopyRemoval)', 
     expect(await records()).toEqual([])
   })
 
-  it('refuses moving while a move freezes the home row, and writes nothing', async () => {
+  it('refuses moving while a move freezes the home row or a restore holds it, and writes nothing', async () => {
     const orgId = await oldCopy()
     for (const [home, state] of [[SERVER, 'frozen'], ['global', 'freezing'], ['global', 'hold']]) {
       await homeRow(orgId, home, state)
       expect(await refused(requestOldCopyRemoval(orgId, 'Old Copy Ltd', ASKER))).toEqual({
         status: 409,
         code: 'moving',
-        message: 'A move of the organization is under way; nothing was removed.',
+        message: 'A move or a restore holds the organization here, or its home record changed after the removal was asked for; nothing was removed.',
       })
+      expect(await oldCopyState(orgId)).toEqual({ state: 'moving', name: 'Old Copy Ltd' })
     }
     expect(await records()).toEqual([])
+  })
+
+  it('refuses fenced where this server fenced the organization when the copy on lgrai.app was promoted, at once and in the tick, and removes nothing', async () => {
+    const orgId = await oldCopy()
+    await homeRow(orgId, 'global', 'fenced', 4)
+    expect(await refused(requestOldCopyRemoval(orgId, 'Old Copy Ltd', ASKER))).toEqual({
+      status: 409,
+      code: 'fenced',
+      message: "This server fenced the organization when lgrai.app's copy was promoted; an old copy left by a promotion cannot be removed in this release. Nothing was removed.",
+    })
+    expect(await oldCopyState(orgId)).toEqual({ state: 'fenced', name: 'Old Copy Ltd' })
+    expect(await records()).toEqual([])
+
+    // A request written before the promotion reached this server: the tick refuses it fenced and asks nobody.
+    await homeRow(orgId, 'global', 'active', 3)
+    const d = await decide(orgId, says(orgId, {}), () => homeRow(orgId, 'global', 'fenced', 4))
+    expect(d).toMatchObject({ first: 1, second: 0, questions: [], row: { phase: 'refused', refusal: refusalOf('fenced') } })
+    expect(await orgHasData(mongoose.connection.db!, new mongoose.Types.ObjectId(orgId))).not.toBeNull()
   })
 
   it('refuses nothing_here when this server holds no data of the organisation, and writes nothing', async () => {

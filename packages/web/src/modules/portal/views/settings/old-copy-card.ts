@@ -36,8 +36,9 @@ export interface OldCopyRequest {
 
 /**
  * The old copy as the route answers it. `state` is `lives_here` where the organization lives on this server, `moving`
- * while a move holds its home, `nothing_here` where this server's database holds nothing of it, and `removable` where
- * it still holds the copy. `open` is the request under way, `last` the newest finished one.
+ * while a move or a restore holds its home, `fenced` where this server fenced it when lgrai.app's copy was promoted,
+ * `nothing_here` where this server's database holds nothing of it, and `removable` where it still holds the copy.
+ * `open` is the request under way, `last` the newest finished one.
  */
 export interface OldCopy {
   state: string
@@ -47,7 +48,7 @@ export interface OldCopy {
 }
 
 /** The refusals the page says in its own words. Any other says the server's message. */
-const REFUSED = new Set(['name_differs', 'lives_here', 'moving', 'nothing_here', 'already_requested'])
+const REFUSED = new Set(['name_differs', 'lives_here', 'moving', 'fenced', 'nothing_here', 'already_requested'])
 
 /** Whether the card is there: once the read answered, unless the organization lives here and no removal was asked for. */
 export function oldCopyShown(copy: OldCopy | null | undefined): boolean {

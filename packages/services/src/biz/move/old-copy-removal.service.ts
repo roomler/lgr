@@ -34,7 +34,8 @@ export type OldCopyPhase = 'requested' | 'confirmed' | 'refused' | 'removing' | 
 export const OLD_COPY_WORDS = {
   not_found: 'No such organization here.',
   lives_here: 'This organization lives on this server; this action removes only the copy it left when it moved away.',
-  moving: 'A move of the organization is under way; nothing was removed.',
+  moving: 'A move or a restore holds the organization here, or its home record changed after the removal was asked for; nothing was removed.',
+  fenced: "This server fenced the organization when lgrai.app's copy was promoted; an old copy left by a promotion cannot be removed in this release. Nothing was removed.",
   nothing_here: 'This server holds no data of the organization; there is nothing to remove.',
   name_differs: 'The name typed is not the name of the organization in the copy this server holds; nothing was removed.',
   already_requested: 'The removal of this copy was already asked for, and that request is not finished.',
@@ -110,11 +111,14 @@ function serverId(): string | null {
 /**
  * What this server checks itself, when the request is made and again before lgrai.app is asked: the
  * org's home row here is exactly `global` and `active`, the org has data here, and the name typed is
- * the name of the org in that data.
+ * the name of the org in that data. A row this server fenced for good when lgrai.app's copy was promoted
+ * refuses `fenced`; any other row that is not `global` and `active` (a move's freeze, a restore's hold)
+ * refuses `moving`.
  */
 export async function localRefusal(orgId: string, typed: string, here: string): Promise<{ code: OldCopyRefusalCode | null; home: OrgHomeInfo }> {
   const home = await homeOf(orgId, { fresh: true })
   if (home.home === here && home.state === 'active') return { code: 'lives_here', home }
+  if (home.state === 'fenced') return { code: 'fenced', home }
   if (home.home !== 'global' || home.state !== 'active') return { code: 'moving', home }
   const db = mongoose.connection.db
   if (!db) throw new Error('the database is not connected')
@@ -180,7 +184,7 @@ export async function oldCopyHere(orgId: string): Promise<{ open: OldCopyRemoval
 }
 
 /** What the org's server page offers about the copy here. */
-export type OldCopyState = 'lives_here' | 'moving' | 'nothing_here' | 'removable'
+export type OldCopyState = 'lives_here' | 'moving' | 'fenced' | 'nothing_here' | 'removable'
 
 /**
  * Whether the copy here can be asked away, and the name the administrator types to ask: the checks
@@ -194,7 +198,7 @@ export async function oldCopyState(orgId: string): Promise<{ state: OldCopyState
   const name = norm(org?.name) || null
   // The copy's own name passes the name check, so what decides is the home row and the data.
   const { code } = await localRefusal(orgId, name ?? '', here)
-  if (code === 'lives_here' || code === 'moving' || code === 'nothing_here') return { state: code, name }
+  if (code === 'lives_here' || code === 'moving' || code === 'fenced' || code === 'nothing_here') return { state: code, name }
   return { state: 'removable', name }
 }
 

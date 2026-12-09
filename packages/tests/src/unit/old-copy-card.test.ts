@@ -56,7 +56,7 @@ describe('whether the old copy card is there (FR-20, B42)', () => {
   })
 
   it('is there for every other state, with and without a request open or finished', () => {
-    for (const state of ['removable', 'moving', 'nothing_here']) {
+    for (const state of ['removable', 'moving', 'fenced', 'nothing_here']) {
       expect(oldCopyShown(copy({ state }))).toBe(true)
       expect(oldCopyShown(copy({ state, open: request() }))).toBe(true)
       expect(oldCopyShown(copy({ state, last: request({ phase: 'refused' }) }))).toBe(true)
@@ -136,10 +136,13 @@ describe('what a removal took', () => {
 })
 
 describe('a refused request to remove the old copy', () => {
-  it('says the five refusals the page knows in its own words', () => {
+  it('says the six refusals the page knows in its own words', () => {
     expect(oldCopyRefusal({ code: 'name_differs', message: 'name differs' }, t)).toBe("That is not the organization's name.")
     expect(oldCopyRefusal({ code: 'lives_here' }, t)).toBe('The organization lives on this server: there is no old copy to remove.')
-    expect(oldCopyRefusal({ code: 'moving' }, t)).toBe('A move holds the organization now. The old copy can be removed once the move has ended.')
+    expect(oldCopyRefusal({ code: 'moving' }, t)).toBe('A move or a restore holds the organization now. The old copy can be removed once that has ended.')
+    expect(oldCopyRefusal({ code: 'fenced', message: 'fenced' }, t)).toBe(
+      "This server fenced the organization when lgrai.app's copy was promoted. An old copy left by a promotion cannot be removed on this page in this release.",
+    )
     expect(oldCopyRefusal({ code: 'nothing_here' }, t)).toBe("Nothing of the organization is in this server's database.")
     expect(oldCopyRefusal({ code: 'already_requested' }, t)).toBe('A removal has already been asked for.')
   })
@@ -173,8 +176,8 @@ describe('the old copy block in each language', () => {
   const KEYS = [
     'title', 'intro', 'goes', 'stays', 'asksFirst', 'after', 'nameLabel', 'action', 'confirm', 'asked',
     'phase.requested', 'phase.confirmed', 'phase.removing', 'phase.removedNotHeard', 'phase.removedHeard', 'phase.refused',
-    'lastTry', 'noAnswer', 'byUnknown', 'moving', 'nothingHere', 'lastTitle', 'documents', 'gone',
-    'refused.name_differs', 'refused.lives_here', 'refused.moving', 'refused.nothing_here', 'refused.already_requested',
+    'lastTry', 'noAnswer', 'byUnknown', 'moving', 'fenced', 'nothingHere', 'lastTitle', 'documents', 'gone',
+    'refused.name_differs', 'refused.lives_here', 'refused.moving', 'refused.fenced', 'refused.nothing_here', 'refused.already_requested',
   ]
   const byKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
   const block = (cat: unknown) => lines(at(cat, 'serverStatus.oldCopy')).sort(([a], [b]) => byKey(a, b))

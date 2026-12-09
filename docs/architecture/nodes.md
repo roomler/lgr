@@ -1264,24 +1264,27 @@ An administrator of the org (the permission `servers.manage`), signed in at the 
 for the old copy to be removed. Two routes of the server's API serve it, and answer 404 anywhere but
 on a server (`server-status.controller.ts`):
 - `GET /api/org/:orgId/server/old-copy` answers `{ oldCopy: { state, name, open, last } }`: whether
-  the copy can be asked away (`removable`, or `lives_here`, `moving`, `nothing_here`), the org's name
+  the copy can be asked away (`removable`, or `lives_here`, `moving`, `fenced`, `nothing_here`), the org's name
   in the copy, the request under way and the newest finished one;
 - `POST /api/org/:orgId/server/old-copy` with `{ name }` writes a request, numbered from 1.
 
 **At once, and again.** A request is refused at once, with a code and its words, when the org lives
-on this server (`lives_here`), when its home row here is not exactly `global` and `active`
-(`moving`), when the server holds no data of it (`nothing_here`), when the name typed is not the
-org's name in the copy (`name_differs`; trimmed, NFC, then exact), or while another request of the
-org is under way (`already_requested`). The server's round checks the same again before it asks
-lgrai.app, and reads the home row once more after the answer: any change refuses the request
-(`localRefusal`, `verdictOn`, `move/old-copy-removal.service.ts`).
+on this server (`lives_here`), when this server fenced the org for good, as it does once it learns
+that lgrai.app's copy was promoted (`fenced`, below), when its home row here is otherwise not exactly `global` and `active`, as
+under a move's freeze or a restore's hold (`moving`), when the server holds no data of it
+(`nothing_here`), when the name typed is not the org's name in the copy (`name_differs`; trimmed,
+NFC, then exact), or while another request of the org is under way (`already_requested`). The
+server's round checks the same again before it asks lgrai.app, and reads the home row once more after
+the answer: any change refuses the request `moving` (`localRefusal`, `verdictOn`,
+`move/old-copy-removal.service.ts`).
 
 **lgrai.app decides.** The round asks lgrai.app where the org lives (`org-home`, previous section).
 Only a plain answer confirms: a 200 whose `home` is not `this`, whose `state` is exactly `active` and
 whose `moving` is false (`judgeOrgHome`). The org on this server refuses the request
 `home_not_elsewhere`, a move under way `moving`, any other state `home_not_active`, and an answer the
-server cannot read (none within 15 seconds, a body that is not JSON, an earlier cloud's 404)
-`cloud_unreachable`. Nothing is removed on a refusal.
+server cannot read (none within 15 seconds, a body that is not JSON, an earlier cloud's 404) or an
+answer about another org than the one asked, even one that confirms, `cloud_unreachable`. Nothing is
+removed on a refusal.
 
 **The fence.** A confirmed request first freezes the home row here, by one conditional update that
 holds only while the row is what the request was confirmed against (`global`, `active`, the same
@@ -1319,9 +1322,10 @@ record (`reportTry`). The report names the 200 largest collections at most and c
 move.
 
 **The exception.** A server whose time as the org's home ended when lgrai.app's copy was promoted
-(*Promoting lgrai.app's copy*) fences itself once it learns of it, and stays fenced. Its row is not
-`active`, so a request there is refused `moving` (before the server learns, `lives_here`): such a
-copy is not removed, and the line of a refused move says that it cannot be removed on the Server page.
+(*Promoting lgrai.app's copy*) fences itself once it learns of it, and stays fenced. Its row is
+`fenced`, so a request there is refused `fenced` (before the server learns, `lives_here`): such a
+copy is not removed in this release, and the line of a refused move says that it cannot be removed
+on the Server page.
 
 The server's Server page carries a card for all of this.
 
