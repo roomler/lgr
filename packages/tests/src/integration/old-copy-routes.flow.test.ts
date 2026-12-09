@@ -171,6 +171,10 @@ describe('GET /org/:orgId/server/old-copy: what the server holds of the org, and
     const { orgId, admin } = await oldCopy()
     expect((await call('GET', page(orgId), admin)).json.oldCopy?.state).toBe('removable')
     // The session's role was read on that first call and is kept for a minute, so it still signs in.
+    // Another file of this process may have left the profiler's collection behind, which refuses every write:
+    // it is made here, so that the emptying meets it in every run and not only in some.
+    await mongoose.connection.db?.setProfilingLevel('all')
+    await mongoose.connection.db?.setProfilingLevel('off')
     await emptied(orgId)
     const res = await call('GET', page(orgId), admin)
     expect([res.status, res.json.oldCopy]).toEqual([200, { state: 'nothing_here', name: null, open: null, last: null }])
@@ -251,14 +255,17 @@ describe('POST /org/:orgId/server/old-copy: the administrator asks for the copy 
   })
 })
 
-/** Every row of the org here but its home row, deleted: the server holds no data of it any more. */
+/**
+ * Every row of the org here but its home row, deleted: the server holds no data of it any more. The database's own
+ * `system.*` collections are left alone: they hold no row of an org, and they refuse a plain delete.
+ */
 async function emptied(orgId: string) {
   const db = mongoose.connection.db
   if (!db) throw new Error('the database is not connected')
   const id = new mongoose.Types.ObjectId(orgId)
   const filter = { $or: [{ _id: id }, { orgId: id }, { orgId }, { forOrgId: id }] }
   for (const c of await db.listCollections({ type: 'collection' }).toArray()) {
-    if (c.name !== OrgHome.collection.collectionName) await db.collection(c.name).deleteMany(filter)
+    if (c.name !== OrgHome.collection.collectionName && !c.name.startsWith('system.')) await db.collection(c.name).deleteMany(filter)
   }
 }
 
