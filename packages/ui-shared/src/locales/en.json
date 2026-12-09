@@ -5346,7 +5346,7 @@
         "removedHeard": "Removed {when}, asked for by {by}. lgrai.app recorded it {heard}.",
         "refused": "Refused {when}: {why}"
       },
-      "lastTry": "Last try to tell lgrai.app: {when}, answer {answer}",
+      "lastTry": "Last try to tell lgrai.app: {when}, result: {answer}",
       "noAnswer": "no answer",
       "byUnknown": "an administrator",
       "moving": "A move holds the organization now. The old copy can be removed once the move has ended.",

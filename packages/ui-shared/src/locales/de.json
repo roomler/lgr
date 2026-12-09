@@ -5346,7 +5346,7 @@
         "removedHeard": "Entfernt {when}, angefordert von {by}. lgrai.app hat es {heard} eingetragen.",
         "refused": "Abgelehnt {when}: {why}"
       },
-      "lastTry": "Letzter Versuch, lgrai.app zu benachrichtigen: {when}, Antwort {answer}",
+      "lastTry": "Letzter Versuch, lgrai.app zu benachrichtigen: {when}, Ergebnis: {answer}",
       "noAnswer": "keine Antwort",
       "byUnknown": "einem Administrator",
       "moving": "Die Organisation zieht gerade um. Die alte Kopie kann entfernt werden, sobald der Umzug beendet ist.",

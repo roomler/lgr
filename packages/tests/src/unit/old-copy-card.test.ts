@@ -111,15 +111,15 @@ describe('the last try to tell lgrai.app of a removal', () => {
   })
 
   it('says the status of the answer', () => {
-    expect(oldCopyLastTry({ triedAt: TRIED, status: 503, code: null }, t, when)).toBe(`Last try to tell lgrai.app: <${TRIED}>, answer 503`)
+    expect(oldCopyLastTry({ triedAt: TRIED, status: 503, code: null }, t, when)).toBe(`Last try to tell lgrai.app: <${TRIED}>, result: 503`)
   })
 
   it('says the code of the answer with its status', () => {
-    expect(oldCopyLastTry({ triedAt: TRIED, status: 409, code: 'not_known' }, t, when)).toBe(`Last try to tell lgrai.app: <${TRIED}>, answer 409 (not_known)`)
+    expect(oldCopyLastTry({ triedAt: TRIED, status: 409, code: 'not_known' }, t, when)).toBe(`Last try to tell lgrai.app: <${TRIED}>, result: 409 (not_known)`)
   })
 
   it('says no answer where nothing answered', () => {
-    expect(oldCopyLastTry({ triedAt: TRIED, status: null, code: null }, t, when)).toBe(`Last try to tell lgrai.app: <${TRIED}>, answer no answer`)
+    expect(oldCopyLastTry({ triedAt: TRIED, status: null, code: null }, t, when)).toBe(`Last try to tell lgrai.app: <${TRIED}>, result: no answer`)
   })
 })
 
