@@ -19,6 +19,17 @@ const baseInvoice = {
   lines: [{ description: 'Item', quantity: 1, unit: 'бр', unitPrice: 100, taxRate: 20, lineTotal: 120 }],
 }
 
+/** A PNG as far as its header: all `imagePixelSize` reads to know how wide a logo prints. */
+function pngHeader(width: number, height: number): string {
+  const b = Buffer.alloc(33)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0)
+  b.writeUInt32BE(13, 8)
+  b.write('IHDR', 12, 'latin1')
+  b.writeUInt32BE(width, 16)
+  b.writeUInt32BE(height, 20)
+  return `data:image/png;base64,${b.toString('base64')}`
+}
+
 function build(invoice: Record<string, unknown> = {}, org: Record<string, unknown> = {}, options: any = {}) {
   return buildInvoiceHtml(
     { ...baseInvoice, ...invoice } as any,
@@ -62,12 +73,17 @@ describe('a note names the invoice it corrects', () => {
 })
 
 describe('printed invoice form', () => {
-  it('prints the bundled logo on its own line above the title when the org has none of its own', () => {
+  it('prints the letterhead at the left of the title line, the bundled logo when the org has none of its own', () => {
     const html = build()
-    expect(html).toContain('<div class="logo-bar"><img class="org-logo" src="data:image/png;base64,')
-    // The letterhead line comes first; the title and the number/date block share the next one.
-    expect(html.indexOf('logo-bar')).toBeLessThan(html.indexOf('top-bar'))
-    expect(html.indexOf('org-logo')).toBeLessThan(html.indexOf('doc-title'))
+    expect(html).toContain('<div class="title-row-logo"><img class="org-logo" src="data:image/png;base64,')
+    expect(html).not.toContain('logo-bar')
+    // One line, in this order: the logo, the title with its copy mark under it, the number/date block.
+    const at = (s: string) => html.indexOf(s)
+    expect(at('<div class="title-row"')).toBeGreaterThan(-1)
+    expect(at('title-row-logo')).toBeLessThan(at('doc-title'))
+    expect(at('doc-title')).toBeLessThan(at('copy-mark'))
+    expect(at('copy-mark')).toBeLessThan(at('title-row-meta'))
+    expect(at('title-row-meta')).toBeLessThan(at('<table class="meta">'))
   })
 
   it("uses the org's own logo when it is an inline image", () => {
@@ -98,10 +114,16 @@ describe('printed invoice form', () => {
     }
   })
 
-  it('centres the title by balancing the meta column with an empty side column', () => {
-    const html = build()
-    expect(html).toContain('side-cell')
-    expect(html.indexOf('side-cell')).toBeLessThan(html.indexOf('title-cell'))
+  it('knows how wide the letterhead prints before Chrome lays the page out, so the centred title keeps clear of it', () => {
+    // Where the title's column may reach is set from it (`logoTitleRow`); Chrome's own measurement of the line is in
+    // pdf-logo-size.test.ts. The box bounds a logo with its proportions kept, and never blows a small one up.
+    const width = (html: string) => Number(/--logo-w:([\d.]+)mm/.exec(html)?.[1])
+    expect(width(build())).toBeCloseTo(25.5 * 480 / 197, 2) // the bundled logo, bounded by the height
+    expect(width(build({}, { logo: pngHeader(1374, 854) }))).toBeCloseTo(25.5 * 1374 / 854, 2)
+    expect(width(build({}, { logo: pngHeader(1200, 200) }))).toBeCloseTo(67.5, 2) // bounded by the width
+    expect(width(build({}, { logo: pngHeader(120, 40) }))).toBeCloseTo(120 * 25.4 / 96, 2) // its own size
+    // A header that cannot be read counts as the whole box: the title's column can only come out narrower.
+    expect(width(build({}, { logo: 'data:image/png;base64,AAAA' }))).toBeCloseTo(67.5, 2)
   })
 
   it('boxes the totals and emphasises the amount due', () => {

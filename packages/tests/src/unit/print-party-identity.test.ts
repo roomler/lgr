@@ -134,17 +134,23 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  * The six invoice forms were re-taken on 2026-12-07, when a unit price went to four decimals (`1.5000`, `4.0000`).
  * With `1.50` and `4.00` put back in their cells, every form hashed to its value from the 67.5 x 25.5 mm box again:
  * eef295cd…, 962354ed…, a960b734…, 1e937d21…, 974803fe…, 1eb3bd35…. The companions print no price and keep theirs.
+ *
+ * All eight forms were re-taken on 2026-12-09, when the letterhead moved onto the title's line (`logoTitleRow`,
+ * `reporting/pdf/logo.ts`). With the old letterhead CSS, the old top-bar margin rule and the old title blocks put back
+ * in place of the new ones (and the new ref-part rule taken out), every form hashed to its value from 2026-12-07 again,
+ * and each title block read the same words: cdbf0c6d…, d59d95f7…, 90a838ba…, 344a3e63…, fa6244bb…, 255405d8…,
+ * 878742d7…, e4aa0b98…. The worksheets print no letterhead and keep their hashes.
  */
 const BEFORE: Record<string, string> = {
-  'invoice: sales invoice, with its place (bg)': 'cdbf0c6dcf10c8c5893564f16d7faf9a06817072ee499060d5976bdb9e3b6ebc',
-  'invoice: sales invoice, no place (en)': 'd59d95f7eabf7db0635c5238f9388650bc4bd01094ae25507b8fc8bd88c59ab8',
-  'invoice: bill (bg)': '90a838ba318916cc0f7b3fbb770fc73c63ef01efa9a4f7af60b61de48db4d2b5',
-  'invoice: credit note (de)': '344a3e634692bbdaf6a20adf7c697bb81338b8c9536aaef99f10d4e9dbe63026',
-  'invoice: draft proforma (mk)': 'fa6244bb7f9c00b1fc5a71edcf2c87c081763eb897ea391a1b8b8e46bed00b2e',
-  'invoice: cash sale (bg)': '255405d8360de8d36cf71bba1942d364a8a26ccb9436f2d3921ed9e226b3487e',
-  'companion: certificate (bg)': '878742d74a392eaba2e6f14d65e39c41a8495adc36dfbc4a235abf1ccace6166',
+  'invoice: sales invoice, with its place (bg)': '25ee22a16a8077cc751ec7e73d56fecc606dcc5241dbb0c67e7468b1603fb31c',
+  'invoice: sales invoice, no place (en)': '73c6ef735891c9dbb84347924e1d4cef3e52efdc43022cd646d1d43b902becde',
+  'invoice: bill (bg)': '9eff645e560b4cfa49c544368c746d76ca938e28547c2efbea0d22bd0128f668',
+  'invoice: credit note (de)': '51daa37116c701542ba387d5751fa7f3ef22592c893f625f70a6903c73c08811',
+  'invoice: draft proforma (mk)': '45b583ab572c204590f1a84d2b69546bcec79cc4d7619e5209f78ddff40ea8b7',
+  'invoice: cash sale (bg)': '630e30eae154cd0b86c08a004283ba4a1a047e6932fda0606271945bc2da2c9c',
+  'companion: certificate (bg)': '6932e3da911c7a89c963c0357eb2ffa3fc468830cb86f6d553f32a56dfd68ca4',
   'sheet: certificate (bg)': 'd51cf1b8fa0e7416406ee488150af298b7d8fea6d63b617e9476d04134bb7cdb',
-  'companion: handover protocol (en)': 'e4aa0b98809c1f10bcb645aa01b13f071ec0bfee27e0eecb90ef7bebd1139056',
+  'companion: handover protocol (en)': '1cfe5c2e40a4aac6e552443573f9fba4c40c125a1df425ed0e0faf6654515164',
   'sheet: handover protocol (en)': '699fb60609388606190d75f8b33ce85594f0565b5ae67bd4619288eaa4fe3b07',
 }
 

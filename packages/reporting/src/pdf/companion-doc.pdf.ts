@@ -1,6 +1,6 @@
 import { representativeOf } from 'config/party-identity'
 import { markdownToPdf } from './base.pdf.js'
-import { logoImgTag, LOGO_CSS } from './logo.js'
+import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_PX, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
 import { productCredit } from '../product-credit.js'
@@ -82,7 +82,7 @@ const CSS = `
   table { border-collapse: collapse; border: 0; display: table; width: 100%; margin: 0; }
   table tr, table tbody tr, table tbody tr:nth-child(2n) { background: transparent; border: 0; }
   table td, table th { border: 0; }
-  table.top-bar { margin-bottom: 16px; }
+  table.top-bar, div.title-row { margin-bottom: 16px; }
   table.top-bar td.title-cell { text-align: center; vertical-align: top; width: 70%; }
   table.top-bar td.meta-cell { vertical-align: top; width: 30%; }
   h1.doc-title { font-size: 15pt; font-weight: 700; margin: 0; letter-spacing: .3px; line-height: 1.25; }
@@ -273,18 +273,19 @@ export function buildCompanionHtml(data: CompanionDocData): { html: string; css:
          </tr>
        </table>`
 
-  // Letterhead on its own line above the title, as on the invoice form and the list report.
-  const logoImg = logoImgTag(data.logo)
-  const topBar = `
-    ${logoImg ? `<div class="logo-bar">${logoImg}</div>` : ''}
-    <table class="top-bar">
-      <tr>
-        <td class="title-cell"><h1 class="doc-title">${esc(i18n.title[data.kind])}</h1></td>
-        <td class="meta-cell">
+  const title = `<h1 class="doc-title">${esc(i18n.title[data.kind])}</h1>`
+  const meta = `
           <table class="meta">
             <tr><td class="k">${esc(L.number)}:</td><td class="v">${esc(data.number)}</td></tr>
             <tr><td class="k">${esc(L.date)}:</td><td class="v">${fmtDate(data.date)}</td></tr>
-          </table>
+          </table>`
+  // The letterhead, the title and the number/date block share one line, as on the invoice form and the list report
+  // (`logoTitleRow`). Without a logo the title line is the one it always was.
+  const topBar = logoTitleRow({ logo: data.logo, title, meta }) ?? `
+    <table class="top-bar">
+      <tr>
+        <td class="title-cell">${title}</td>
+        <td class="meta-cell">${meta}
         </td>
       </tr>
     </table>`

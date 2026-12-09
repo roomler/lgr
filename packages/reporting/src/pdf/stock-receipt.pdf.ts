@@ -1,5 +1,5 @@
 import { markdownToPdf, escHtml as esc, fmtDate, currencyMark, flattenHtml } from './base.pdf.js'
-import { logoImgTag, LOGO_CSS } from './logo.js'
+import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_FIT_CLASS, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
 import { tierLabel } from 'config/price-tiers'
@@ -125,7 +125,7 @@ const CSS = `
   table { border-collapse: collapse; border: 0; display: table; width: 100%; margin: 0; }
   table tr, table tbody tr, table tbody tr:nth-child(2n) { background: transparent; border: 0; }
   table td, table th { border: 0; }
-  table.top-bar { margin-bottom: 14px; }
+  table.top-bar, div.title-row { margin-bottom: 14px; }
   /* The spacer and the meta cell are equal, so the title sits centred on the page. */
   table.top-bar td.side-cell { width: 27%; }
   table.top-bar td.title-cell { text-align: center; vertical-align: top; width: 46%; }
@@ -171,7 +171,7 @@ export function buildStockReceiptHtml(data: StockReceiptData): { html: string; c
   const L = i18n.label
   const H = i18n.header
   const cur = currencyMark(data.currency)
-  const logoImg = logoImgTag(data.logo)
+  const title = `<h1 class="doc-title">${esc(i18n.title)}</h1>`
 
   const bill = data.bill
   const billRow = bill
@@ -196,20 +196,24 @@ export function buildStockReceiptHtml(data: StockReceiptData): { html: string; c
         <td class="c-price ${fit}">${hasPrice(l) ? fmtPrice(l.unitPrice) : NO_PRICE}</td>
         <td class="c-amount ${fit}">${hasPrice(l) ? fmtMoney(lineAmount(l)) : NO_PRICE}</td>
       </tr>`).join('')
-    return `
-      ${logoImg ? `<div class="logo-bar">${logoImg}</div>` : ''}
-      <table class="top-bar">
-        <tr>
-          <td class="side-cell"></td>
-          <td class="title-cell"><h1 class="doc-title">${esc(i18n.title)}</h1></td>
-          <td class="meta-cell">
+    const meta = `
             <table class="meta">
               <tr><td class="k">${esc(L.number)}:</td><td class="v">${esc(s.number)}</td></tr>
               <tr><td class="k">${esc(L.date)}:</td><td class="v">${fmtDate(s.date)}</td></tr>
-            </table>
+            </table>`
+    // The letterhead, the title and the number/date block share one line (`logoTitleRow`). Without a logo the title
+    // line is the one it always was.
+    const topBar = logoTitleRow({ logo: data.logo, title, meta }) ?? `
+      <table class="top-bar">
+        <tr>
+          <td class="side-cell"></td>
+          <td class="title-cell">${title}</td>
+          <td class="meta-cell">${meta}
           </td>
         </tr>
-      </table>
+      </table>`
+    return `
+      ${topBar}
       <table class="info">
         <tr><td class="k">${esc(L.warehouse)}:</td><td class="v">${esc(s.warehouse)}</td></tr>
         ${fromRow}${billRow}

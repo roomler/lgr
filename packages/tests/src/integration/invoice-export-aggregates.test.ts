@@ -208,12 +208,17 @@ describe('Export aggregates', () => {
     expect(box).not.toContain('Cash on delivery')
   })
 
-  it('PDF: the report prints the letterhead logo above the title', async () => {
+  it('PDF: the report prints the letterhead logo at the left of the title line', async () => {
     const { buildListHtml } = await import('reporting/pdf/invoicing-list.pdf')
     const rows = [{ ...row('INV-A', 120, { cash: 120 }), subtotal: 100, taxTotal: 20 }]
     const bundled = buildListHtml({ title: 'Invoices', orgName: 'Test Org', mode: 'compact', rows })
-    expect(bundled.html).toContain('<div class="logo-bar"><img class="org-logo" src="data:image/png;base64,')
-    expect(bundled.html.indexOf('logo-bar')).toBeLessThan(bundled.html.indexOf('doc-title'))
+    expect(bundled.html).toContain('<div class="title-row-logo"><img class="org-logo" src="data:image/png;base64,')
+    expect(bundled.html).not.toContain('logo-bar')
+    // One line: the logo, the title with the org's name under it, the period block.
+    const at = (s: string) => bundled.html.indexOf(s)
+    expect(at('org-logo')).toBeLessThan(at('doc-title'))
+    expect(at('doc-title')).toBeLessThan(at('org-name'))
+    expect(at('org-name')).toBeLessThan(at('title-row-meta'))
 
     const own = buildListHtml({
       title: 'Invoices', orgName: 'Test Org', mode: 'compact', rows,

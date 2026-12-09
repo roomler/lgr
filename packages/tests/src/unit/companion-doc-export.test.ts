@@ -211,16 +211,20 @@ describe('Companion document export', () => {
     expect(buildCompanionHtml({ ...fixture('ppprotocol'), lines: [] }).html).not.toContain('totals-box')
   })
 
-  it('prints the letterhead logo above the title, as the invoice form does', () => {
+  it('prints the letterhead at the left of the title line, as the invoice form does', () => {
     // Own logo (a data URI Chromium can render) wins…
     const own = buildCompanionHtml({ ...fixture('certificate'), logo: 'data:image/png;base64,AAAA' }).html
-    expect(own).toContain('<div class="logo-bar"><img class="org-logo" src="data:image/png;base64,AAAA"')
+    expect(own).toContain('<div class="title-row-logo"><img class="org-logo" src="data:image/png;base64,AAAA"')
+    expect(own).not.toContain('logo-bar')
+    // One line: the logo, the title, the number/date block.
     expect(own.indexOf('org-logo')).toBeLessThan(own.indexOf('doc-title'))
+    expect(own.indexOf('doc-title')).toBeLessThan(own.indexOf('title-row-meta'))
+    expect(own.indexOf('title-row-meta')).toBeLessThan(own.indexOf('<table class="meta">'))
 
     // …and an org without one still gets the bundled asset, on both companion kinds.
     for (const kind of ['certificate', 'ppprotocol'] as const) {
       const html = buildCompanionHtml(fixture(kind)).html
-      expect(html).toContain('<div class="logo-bar"><img class="org-logo" src="data:image/png;base64,')
+      expect(html).toContain('<div class="title-row-logo"><img class="org-logo" src="data:image/png;base64,')
     }
   })
 

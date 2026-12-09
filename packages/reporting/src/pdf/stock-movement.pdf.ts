@@ -1,5 +1,5 @@
 import { markdownToPdf, escHtml as esc, fmtDate, flattenHtml } from './base.pdf.js'
-import { logoImgTag, LOGO_CSS } from './logo.js'
+import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_FIT_CLASS, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
 import { productCredit } from '../product-credit.js'
@@ -86,7 +86,7 @@ const CSS = `
   table { border-collapse: collapse; border: 0; display: table; width: 100%; margin: 0; }
   table tr, table tbody tr, table tbody tr:nth-child(2n) { background: transparent; border: 0; }
   table td, table th { border: 0; }
-  table.top-bar { margin-bottom: 14px; }
+  table.top-bar, div.title-row { margin-bottom: 14px; }
   /* The spacer and the meta cell are equal, so the title sits centred on the page. */
   table.top-bar td.side-cell { width: 27%; }
   table.top-bar td.title-cell { text-align: center; vertical-align: top; width: 46%; }
@@ -131,7 +131,6 @@ export function buildStockMovementHtml(data: StockMovementData): { html: string;
   const i18n = stockMovementI18n(data.locale)
   const L = i18n.label
   const H = i18n.header
-  const logoImg = logoImgTag(data.logo)
   const kind = stockMovementTitleKind(data.type)
 
   const warehouse = (w?: StockMovementWarehouse | null) =>
@@ -162,20 +161,26 @@ export function buildStockMovementHtml(data: StockMovementData): { html: string;
         <td class="c-qty ${fit}">${fmtQty(l.quantity)}</td>
       </tr>`).join('')
 
-  const html = `
-      ${logoImg ? `<div class="logo-bar">${logoImg}</div>` : ''}
-      <table class="top-bar">
-        <tr>
-          <td class="side-cell"></td>
-          <td class="title-cell"><h1 class="doc-title">${esc(i18n.title[kind])}</h1></td>
-          <td class="meta-cell">
+  const title = `<h1 class="doc-title">${esc(i18n.title[kind])}</h1>`
+  const meta = `
             <table class="meta">
               <tr><td class="k">${esc(L.number)}:</td><td class="v">${esc(data.number)}${data.draft ? ` (${esc(L.draft)})` : ''}</td></tr>
               <tr><td class="k">${esc(L.date)}:</td><td class="v">${fmtDate(data.date)}</td></tr>
-            </table>
+            </table>`
+  // The letterhead, the title and the number/date block share one line (`logoTitleRow`). Without a logo the title
+  // line is the one it always was.
+  const topBar = logoTitleRow({ logo: data.logo, title, meta }) ?? `
+      <table class="top-bar">
+        <tr>
+          <td class="side-cell"></td>
+          <td class="title-cell">${title}</td>
+          <td class="meta-cell">${meta}
           </td>
         </tr>
-      </table>
+      </table>`
+
+  const html = `
+      ${topBar}
       ${infoRows ? `<table class="info">${infoRows}</table>` : ''}
       <table class="lines">
         <thead>
