@@ -21,6 +21,9 @@
         <v-col cols="12" sm="6" md="3">
           <ProductFilterField v-model="productSearch" />
         </v-col>
+        <v-col cols="12" sm="6" md="2">
+          <ProductCategoryFilterField v-model="productCategory" :org-url="orgUrl" />
+        </v-col>
         <v-col cols="12" sm="6" md="3">
           <ContactFilterField v-model="contactFilter" :org-url="orgUrl" side="customer" />
         </v-col>
@@ -154,6 +157,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import ListScaffold from '../ListScaffold.vue'
 import FilterBar from '../FilterBar.vue'
 import ProductFilterField from '../ProductFilterField.vue'
+import ProductCategoryFilterField from '../ProductCategoryFilterField.vue'
 import ContactFilterField from '../ContactFilterField.vue'
 import DateField from '../DateField.vue'
 import EntityLink from '../EntityLink.vue'
@@ -192,7 +196,7 @@ const METHODS = ['cash', 'card', 'cash_on_delivery', 'bank_transfer', 'other']
 const INVOICED = ['yes', 'no']
 
 const { search, debouncedSearch } = useSearchDebounce()
-const { productSearch, debouncedProductSearch, productQueryParam, withProductSearch } = useProductFilter()
+const { productSearch, productCategory, productQueryParam, productCategoryQueryParam, productFilterActive, withProductSearch } = useProductFilter()
 const { contactFilter, contactQueryParam, withContactFilter } = useContactFilter()
 const kind = ref<string | null>(null)
 const origin = ref<string | null>(null)
@@ -221,7 +225,7 @@ function paymentText(row: { payments?: { method: string }[] }): string {
 }
 
 const hasActiveFilters = computed(() =>
-  !!debouncedSearch.value || !!debouncedProductSearch.value || !!contactFilter.value || !!kind.value || !!origin.value || !!status.value || !!fiscalState.value || !!method.value
+  !!debouncedSearch.value || productFilterActive.value || !!contactFilter.value || !!kind.value || !!origin.value || !!status.value || !!fiscalState.value || !!method.value
   || !!invoiced.value || !!dateFrom.value || !!dateTo.value || !!session.value)
 
 const filters = computed(() => {
@@ -248,6 +252,7 @@ const known = (list: string[]) => (v: any) => (typeof v === 'string' && list.inc
 useListQueryState([
   { key: 'q', ref: search, mirror: debouncedSearch },
   productQueryParam,
+  productCategoryQueryParam,
   contactQueryParam,
   { key: 'kind', ref: kind, sanitize: known(KINDS) },
   { key: 'origin', ref: origin, sanitize: known(ORIGINS) },

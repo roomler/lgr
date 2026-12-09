@@ -71,7 +71,7 @@ function globalDb(o: GlobalSide): Db {
 }
 
 /** Only the org's home, registered for it at Full and with no clone alarm, may ask (FR-20.66). */
-async function mayReconcile(node: any, orgId: string, o: GlobalSide): Promise<void> {
+export async function mayReconcile(node: any, orgId: string, o: GlobalSide): Promise<void> {
   if (!OBJECT_ID.test(orgId) || !(node?.orgIds ?? []).some((id: unknown) => String(id) === orgId)) {
     throw new ReconcileRefused(404, 'not_found', 'No such organization on this server.')
   }

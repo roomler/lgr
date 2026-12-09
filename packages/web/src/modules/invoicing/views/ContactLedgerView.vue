@@ -22,6 +22,9 @@
             <v-text-field v-model="productSearch" :label="$t('warehouse.product')" prepend-inner-icon="mdi-magnify" density="compact" hide-details clearable data-testid="ledger-product-search" />
           </v-col>
           <v-col cols="12" sm="6" md="2">
+            <ProductCategoryFilterField v-model="productCategory" :org-url="orgUrl" />
+          </v-col>
+          <v-col cols="12" sm="6" md="2">
             <v-text-field v-model="documentNumber" :label="$t('invoicing.invoiceNumber')" prepend-inner-icon="mdi-magnify" density="compact" hide-details clearable data-testid="ledger-number-search" />
           </v-col>
         </v-row>
@@ -125,6 +128,7 @@ import EntityLink from 'ui-shared/components/EntityLink'
 import LedgerMovementLinks from 'ui-shared/components/LedgerMovementLinks.vue'
 import DateField from 'ui-shared/components/DateField.vue'
 import EmptyState from 'ui-shared/components/EmptyState.vue'
+import ProductCategoryFilterField from 'ui-shared/components/ProductCategoryFilterField.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -140,7 +144,7 @@ const contactName = ref('')
 
 const {
   loading, entries, total, page, pageSize, dateFrom, dateTo, docTypes, summary,
-  productSearch, productQuery, documentNumber, numberQuery,
+  productSearch, productQuery, productCategory, documentNumber, numberQuery,
   docTypeOptions, headers, typeColor, typeLabel,
   fetchLedger, onUpdateOptions,
 } = useContactLedger(contactId, orgUrl)
@@ -176,5 +180,5 @@ onMounted(async () => {
   await fetchLedger()
 })
 
-watch([dateFrom, dateTo, docTypes, productQuery, numberQuery], () => { page.value = 0; fetchLedger() })
+watch([dateFrom, dateTo, docTypes, productQuery, productCategory, numberQuery], () => { page.value = 0; fetchLedger() })
 </script>

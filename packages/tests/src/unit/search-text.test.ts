@@ -180,7 +180,8 @@ const TARIFFED = [
 }))
 
 describe('the tariff code is matched from its start (owner, 2026-12-08)', () => {
-  const PARTS = ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower']
+  // The model's parts: no category since 2026-12-08 (owner).
+  const PARTS = ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower']
   const joined = (q: string, a: (typeof TARIFFED)[number]) =>
     matchesFilter(buildProductSearchFilter(q, { complete: true }), { [PRODUCT_SEARCH_FIELD]: joinedValue(a, PARTS, ['codeLower'], ['tariffCodeLower']) })
   const perField = (q: string, a: (typeof TARIFFED)[number]) => matchesFilter(legacyProductSearchFilter(q), a)

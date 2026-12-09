@@ -26,6 +26,9 @@
             <v-text-field v-model="productSearch" :label="$t('warehouse.product')" prepend-inner-icon="mdi-magnify" density="compact" hide-details clearable />
           </v-col>
           <v-col cols="12" sm="6" md="2">
+            <ProductCategoryFilterField v-model="productCategory" :org-url="orgUrl" />
+          </v-col>
+          <v-col cols="12" sm="6" md="2">
             <v-text-field v-model="documentNumber" :label="$t('invoicing.invoiceNumber')" prepend-inner-icon="mdi-magnify" density="compact" hide-details clearable />
           </v-col>
         </v-row>
@@ -121,6 +124,7 @@ import { ref, computed, watch } from 'vue'
 import { isMovementRow, useContactLedger, type ContactLedgerEntry } from '../composables/useContactLedger'
 import EntityLink from './EntityLink.vue'
 import LedgerMovementLinks from './LedgerMovementLinks.vue'
+import ProductCategoryFilterField from './ProductCategoryFilterField.vue'
 
 const props = defineProps<{
   modelValue: boolean
@@ -143,7 +147,7 @@ const orgUrlRef = computed(() => props.orgUrl)
 
 const {
   loading, entries, total, page, pageSize, dateFrom, dateTo, docTypes, summary,
-  productSearch, productQuery, documentNumber, numberQuery,
+  productSearch, productQuery, productCategory, documentNumber, numberQuery,
   docTypeOptions, headers, typeColor, typeLabel,
   fetchLedger, onUpdateOptions,
 } = useContactLedger(contactIdRef, orgUrlRef)
@@ -201,5 +205,5 @@ watch(() => props.modelValue, (open) => {
     fetchLedger()
   }
 })
-watch([dateFrom, dateTo, docTypes, productQuery, numberQuery], () => { page.value = 0; fetchLedger() })
+watch([dateFrom, dateTo, docTypes, productQuery, productCategory, numberQuery], () => { page.value = 0; fetchLedger() })
 </script>

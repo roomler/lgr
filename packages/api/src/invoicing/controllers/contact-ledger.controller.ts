@@ -19,6 +19,8 @@ export const contactLedgerController = new Elysia({ prefix: '/org/:orgId/invoici
     if (!seesBills(user as any)) options.outgoingOnly = true
     // #526: they narrow the ledger; the area check above still decides which documents it holds.
     if (typeof query.productSearch === 'string') options.productSearch = query.productSearch
+    // Owner, 2026-12-08: the lines of the articles of one category, chosen from the category list, never typed.
+    if (typeof query.productCategory === 'string') options.productCategory = query.productCategory
     if (typeof query.documentNumber === 'string') options.documentNumber = query.documentNumber
     options.page = Math.max(0, Number(query.page) || 0)
     options.size = query.size !== undefined ? Number(query.size) : 25
