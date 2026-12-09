@@ -4170,9 +4170,12 @@ describe('the issue holds its claim until the receipt does (the third read, find
 })
 
 describe('a /send that will not issue leaves no transfer behind (the third read, finding 8)', () => {
+  // A number the server never gives (its own are `SM-<year>-` and five digits), from a counter: one drawn up here is
+  // never the number of another, nor of a movement the server numbers in the same organization.
+  let drawn = 0
   async function drafted(w: TillWorld) {
     const m: any = await StockMovement.create({
-      orgId: w.oid, movementNumber: `SM-2026-${Math.floor(Math.random() * 90000) + 10000}`, type: 'transfer', status: 'draft', date: new Date(),
+      orgId: w.oid, movementNumber: `DRAWN-${++drawn}`, type: 'transfer', status: 'draft', date: new Date(),
       fromWarehouseId: w.warehouse._id, toWarehouseId: w.warehouse._id, createdBy: w.user._id,
       lines: [{ productId: w.product._id, quantity: 1, unitCost: 1, totalCost: 1 }],
     })
