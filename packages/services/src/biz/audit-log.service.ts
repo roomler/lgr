@@ -9,27 +9,14 @@ import { currentRequest } from 'db/home/request-context'
 import { logger } from '../logger/logger.js'
 import { buildSearchFilter } from './search.utils.js'
 import { BULGARIAN_TIME_ZONE, isDateOnly, knownTimeZone, localDayEnd, localDayStart } from './local-day.js'
-import { capsOfSortKey, seesCosts, seesEveryPrice, seesLevel, type Grant } from 'config/access'
+import { capCreatedValues, createdRecord } from './audit-create-values.js'
+import { visibleChanges } from './audit-visible.js'
+import { type Grant } from 'config/access'
 import { isRecordId } from 'config/audit-search'
 import { escapeSearchRegex } from 'config/search-text'
 
-/** Records whose `lines` carry a cost (`unitCost`, `varianceCost`, an order's expected price). */
-const COST_LINE_ENTITIES = new Set(['stock_movement', 'inventory_count', 'order', 'StockMovement', 'InventoryCount', 'Order'])
-
-/**
- * FR-27.11.C.5 (#529): what changed is itself a figure. For a caller whose role does not see a price level or the cost
- * figures, a change of such a field is dropped from an entry (its field named as a sort key is: `purchasePrice`,
- * `priceTiers`, `sellingPrice`…, and a movement's, a count's or an order's `lines` without the costs). No grant: the
- * system's own reader (the digest), which sees everything.
- */
-export function visibleChanges<C extends { field: string }>(grant: Grant | null | undefined, entityType: string | undefined, changes: readonly C[] | null | undefined): C[] {
-  const list = Array.isArray(changes) ? [...changes] : []
-  if (!grant || seesEveryPrice(grant)) return list
-  return list.filter(c => {
-    if (c?.field === 'lines' && COST_LINE_ENTITIES.has(String(entityType)) && !seesCosts(grant)) return false
-    return capsOfSortKey(c?.field).every(cap => seesLevel(grant, cap))
-  })
-}
+// FR-27.11.C.5: the changes a reader is given, down to a key inside a value (`audit-visible.ts`).
+export { visibleChanges }
 const { Types } = mongoose
 
 const SENSITIVE_FIELDS = new Set(['password', 'token', 'secret', 'apiKey', 'creditCard', 'oauthProviders'])
@@ -176,6 +163,8 @@ async function writeEntry(entry: AuditEntry, keep: boolean): Promise<'trail' | '
   let doc: ReturnType<typeof auditDoc> | undefined
   try {
     doc = auditDoc(entry)
+    // A create that says nothing of what it made carries the values the record was made with. Never throws.
+    if (entry.action === 'create' && !doc.changes?.length) doc.changes = await createdValues(entry)
     await AuditLog.create(doc)
     return 'trail'
   } catch (err) {
@@ -192,6 +181,23 @@ async function writeEntry(entry: AuditEntry, keep: boolean): Promise<'trail' | '
     keptHere.count++
     keptHere.lastAt = new Date()
     return 'kept'
+  }
+}
+
+/**
+ * The values a record was created with, as changes from nothing (`audit-create-values.ts`: which records, which fields,
+ * the size caps). Undefined when the type names no record, the record is not found or cannot be read: the entry is
+ * then written without them. Looked up after the request's own writes, in the entry's fire-and-forget write.
+ */
+async function createdValues(entry: AuditEntry): Promise<AuditChange[] | undefined> {
+  try {
+    const made = await createdRecord(entry.orgId, entry.entityType, entry.entityId)
+    if (!made) return undefined
+    const changes = capCreatedValues(diffChanges({}, made).map(c => ({ ...c, oldValue: null })))
+    return changes.length ? changes : undefined
+  } catch (err) {
+    logger.warn({ entityType: entry.entityType, error: err instanceof Error ? err.message : String(err) }, 'Audit: the values of a created record were left out')
+    return undefined
   }
 }
 

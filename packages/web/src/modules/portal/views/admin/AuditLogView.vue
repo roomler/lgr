@@ -134,7 +134,25 @@
           <template #expanded-row="{ columns, item }">
             <tr>
               <td :colspan="columns.length" class="pa-4">
-                <div v-if="item.changes?.length" class="mb-2">
+                <!-- A create: the values the record was made with, Field | Value. -->
+                <div v-if="item.action === 'create' && shown(item.changes).length" class="mb-2" data-testid="audit-created-values">
+                  <div class="text-subtitle-2 mb-2">{{ $t('admin.audit.createdWith') }}</div>
+                  <v-table density="compact">
+                    <thead>
+                      <tr>
+                        <th>{{ $t('admin.field') }}</th>
+                        <th>{{ $t('common.value') }}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="(change, i) in shown(item.changes)" :key="i">
+                        <td class="font-weight-medium" :title="change.field">{{ label('field', change.field) }}</td>
+                        <td class="text-caption" style="max-width:600px;overflow:hidden;text-overflow:ellipsis">{{ formatValue(change.newValue) }}</td>
+                      </tr>
+                    </tbody>
+                  </v-table>
+                </div>
+                <div v-else-if="shown(item.changes).length" class="mb-2">
                   <div class="text-subtitle-2 mb-2">{{ $t('admin.changeDetails') }}</div>
                   <v-table density="compact">
                     <thead>
@@ -145,7 +163,7 @@
                       </tr>
                     </thead>
                     <tbody>
-                      <tr v-for="(change, i) in item.changes" :key="i">
+                      <tr v-for="(change, i) in shown(item.changes)" :key="i">
                         <td class="font-weight-medium" :title="change.field">{{ label('field', change.field) }}</td>
                         <td class="text-error text-caption" style="max-width:300px;overflow:hidden;text-overflow:ellipsis">{{ formatValue(change.oldValue) }}</td>
                         <td class="text-success text-caption" style="max-width:300px;overflow:hidden;text-overflow:ellipsis">{{ formatValue(change.newValue) }}</td>
@@ -176,10 +194,10 @@
                         </td>
                         <td><v-chip :color="actionColor(ce.action)" size="x-small" label>{{ label('action', ce.action) }}</v-chip></td>
                         <td>
-                          <span v-for="(c, ci) in (ce.changes || []).slice(0, 3)" :key="ci" class="text-caption">
-                            {{ label('field', c.field) }}: {{ formatValue(c.oldValue) }} → {{ formatValue(c.newValue) }}<br>
+                          <span v-for="(c, ci) in shown(ce.changes).slice(0, 3)" :key="ci" class="text-caption">
+                            {{ label('field', c.field) }}: <template v-if="ce.action !== 'create'">{{ formatValue(c.oldValue) }} → </template>{{ formatValue(c.newValue) }}<br>
                           </span>
-                          <span v-if="(ce.changes || []).length > 3" class="text-caption text-medium-emphasis">{{ $t('admin.audit.more', { n: ce.changes.length - 3 }) }}</span>
+                          <span v-if="shown(ce.changes).length > 3" class="text-caption text-medium-emphasis">{{ $t('admin.audit.more', { n: shown(ce.changes).length - 3 }) }}</span>
                         </td>
                       </tr>
                     </tbody>
@@ -211,6 +229,7 @@ import { reportError } from 'ui-shared/composables/report-error'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { readsDocuments } from 'ui-shared/nav/page-registry'
 import { AUDIT_SEARCH_MAX_TERMS, auditSearchTerms } from 'config/audit-search'
+import { shownChanges } from 'config/audit-changes'
 import { useAppStore } from '../../store/app.store'
 import { auditItems, auditLabel, type AuditI18n, type AuditLabelKind } from './audit-labels'
 import { auditEntryRoute, type AuditEntryRoute, type LinkedEntry } from './audit-links'
@@ -256,6 +275,12 @@ watch(() => filters.entityTypes.join(','), () => {
 const i18n: AuditI18n = { t: key => t(key), te: key => te(key) }
 function label(kind: AuditLabelKind, value: unknown): string {
   return auditLabel(i18n, kind, value)
+}
+/** One stored change, as the trail sends it. */
+interface AuditChangeRow { field: string; oldValue?: unknown; newValue?: unknown }
+/** The changes shown: never a row with no field nor a search mirror (`config/audit-changes`), whatever the action. */
+function shown(changes: readonly AuditChangeRow[] | null | undefined): AuditChangeRow[] {
+  return shownChanges(changes)
 }
 const moduleItems = computed(() => auditItems(i18n, 'module', filterOptions.modules))
 const entityTypeItems = computed(() => auditItems(i18n, 'entityType', filterOptions.entityTypes))

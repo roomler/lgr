@@ -55,7 +55,9 @@
             <span class="font-weight-medium">{{ entry.action }}</span>
             <template v-if="entry.changes?.length">
               <div v-for="change in entry.changes" :key="change.field" class="change-item">
-                {{ change.field }}: <span class="text-decoration-line-through">{{ change.oldValue }}</span> → {{ change.newValue }}
+                <!-- A create holds the values the record was made with: each one, shortened. -->
+                <template v-if="entry.action === 'create'">{{ change.field }}: {{ shortValue(change.newValue) }}</template>
+                <template v-else>{{ change.field }}: <span class="text-decoration-line-through">{{ change.oldValue }}</span> → {{ change.newValue }}</template>
               </div>
             </template>
           </div>
@@ -140,6 +142,13 @@ async function submitNote() {
   } catch (e) { reportError(e) } finally {
     saving.value = false
   }
+}
+
+/** A created value on one line: a list or a record as the start of its JSON. */
+function shortValue(value: unknown): string {
+  if (value === null || value === undefined) return '-'
+  const text = typeof value === 'object' ? JSON.stringify(value) : String(value)
+  return text.length > 120 ? `${text.slice(0, 120)}…` : text
 }
 
 function formatRelativeTime(date: Date): string {
