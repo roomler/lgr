@@ -22,8 +22,9 @@ import {
   User,
 } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
+import { logger } from 'services/logger'
 import { orgHasData } from 'services/biz/move/move-bundle'
-import { OLD_COPY_WORDS, oldCopyHere, oldCopyRound, oldCopyTick, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
+import { OLD_COPY_WORDS, oldCopyHere, oldCopyRound, oldCopyTick, reportOf, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
 
 /**
  * An administrator removes an organisation's old copy from a server (FR-20, block B42). The server's
@@ -290,14 +291,25 @@ describe('the tick asks lgrai.app and confirms or refuses (oldCopyTick)', () => 
   })
 })
 
-/** lgrai.app, standing in: the org lives on lgrai.app, active and not moving. It keeps every question. */
+/** When lgrai.app, standing in, says it heard of a removal: its own clock. */
+const HEARD_AT = new Date('2026-06-01T10:00:00.000Z')
+
+/**
+ * lgrai.app, standing in: the org lives on lgrai.app, active and not moving. It keeps every question, and
+ * hears every report of a removal at `HEARD_AT`, keeping the reports apart from the questions.
+ */
 function cloud(orgId: string) {
   const questions: string[] = []
-  const fetchImpl = (async (input: unknown) => {
+  const reports: any[] = []
+  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+    if (init?.method === 'POST') {
+      reports.push({ url: String(input), authorization: (init.headers as Record<string, string>)?.authorization, body: JSON.parse(String(init.body)) })
+      return Response.json({ ok: true, heardAt: HEARD_AT.toISOString() })
+    }
     questions.push(String(input))
     return says(orgId, { epoch: 5 })()
   }) as unknown as typeof fetch
-  return { questions, fetchImpl }
+  return { questions, reports, fetchImpl }
 }
 
 const recordOf = async (key: string): Promise<any> => {
@@ -615,5 +627,145 @@ describe('the removal owes its proofs (oldCopyRound)', () => {
     const record = await recordOf(w.key)
     expect(kinds.map(c => record.counts[c.collectionName])).toEqual([1, 1])
     expect(await Promise.all(kinds.map(c => c.find({ orgId: w.otherOid }).toArray()))).toEqual(theirs)
+  })
+})
+
+/** lgrai.app taking each report of a removal by `answer`, one call per try; where the org lives it answers as `cloud` does. */
+function hears(orgId: string, answer: () => Response) {
+  const reports: any[] = []
+  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+    if (init?.method !== 'POST') return says(orgId, { epoch: 5 })()
+    reports.push({ url: String(input), body: JSON.parse(String(init.body)) })
+    return answer()
+  }) as unknown as typeof fetch
+  return { reports, fetchImpl }
+}
+
+describe('the report of the removal to lgrai.app (oldCopyRound)', () => {
+  it('a 200 ends it: the record holds when lgrai.app heard, by its clock, and the next round sends nothing', async () => {
+    const w = await world()
+    const at = new Date()
+    const { questions, reports, fetchImpl } = cloud(w.orgId)
+    expect(await oldCopyRound(at, fetchImpl)).toEqual({ decided: 0, removed: 1 })
+    const record = await recordOf(w.key)
+    expect(record).toMatchObject({ phase: 'removed', removedAt: at, liftedAt: at, heardAt: HEARD_AT })
+    expect(record.reportTry).toBeUndefined()
+    expect(questions).toEqual([])
+    expect(reports).toHaveLength(1)
+    const { url, authorization, body } = reports[0]
+    expect([url, authorization]).toEqual(['https://lgrai.test/api/node/v1/old-copy-removed', 'Bearer node-token'])
+    const removalId = `${w.orgId}-1-${new Date(record.requestedAt).getTime().toString(36)}`
+    expect(body).toMatchObject({ orgId: w.orgId, removalId, at: at.toISOString(), by: 'Ana Petrova' })
+    expect(Object.fromEntries(body.documents.map((d: any) => [d.name, d.count]))).toEqual(record.counts)
+
+    const next = cloud(w.orgId)
+    expect(await oldCopyRound(new Date(at.getTime() + 60_000), next.fetchImpl)).toEqual({ decided: 0, removed: 0 })
+    expect([next.questions, next.reports]).toEqual([[], []])
+    expect(await recordOf(w.key)).toEqual(record)
+  })
+
+  it('a thrown call, a 500, a 404 and a 409 of either code each leave it to the next round, with what the try met written and logged once while it stands', async () => {
+    const answers: [() => Response, number | null, string | null][] = [
+      [() => { throw new Error('the network is down') }, null, null],
+      [() => new Response('broken', { status: 500 }), 500, null],
+      [() => Response.json({ code: 'not_found' }, { status: 404 }), 404, 'not_found'],
+      [() => Response.json({ code: 'lives_here' }, { status: 409 }), 409, 'lives_here'],
+      [() => Response.json({ code: 'moving' }, { status: 409 }), 409, 'moving'],
+    ]
+    const warn = spyOn(logger, 'warn')
+    const logged = () => warn.mock.calls.filter(c => String(c[1]).includes('has not taken the report')).length
+    try {
+      for (const [answer, status, code] of answers) {
+        const orgId = await oldCopy()
+        const key = await confirmed(orgId)
+        const at = new Date()
+        const first = hears(orgId, answer)
+        const before = logged()
+        expect(await oldCopyRound(at, first.fetchImpl)).toEqual({ decided: 0, removed: 1 })
+        const record = await recordOf(key)
+        expect(record).toMatchObject({ phase: 'removed', liftedAt: at, reportTry: { triedAt: at, status, code } })
+        expect(record.heardAt).toBeUndefined()
+        const again = hears(orgId, answer)
+        expect(await oldCopyRound(new Date(at.getTime() + 60_000), again.fetchImpl)).toEqual({ decided: 0, removed: 0 })
+        expect([first.reports.length, again.reports.length, logged() - before]).toEqual([1, 1, 1])
+        expect(await recordOf(key)).toEqual(record)
+        forgetAllHomes()
+        await clearCollections()
+      }
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('sends the same removalId on every try, another for another removal of the org, and keeps each field inside the route bounds', async () => {
+    const orgId = await oldCopy()
+    await requestOldCopyRemoval(orgId, 'Old Copy Ltd', { ...ASKER, firstName: 'Ana'.repeat(80), lastName: '' })
+    expect(await oldCopyTick(new Date(), cloud(orgId).fetchImpl)).toBe(1)
+    const key = `old-copy:${orgId}:1`
+    const at = new Date()
+    const failing = hears(orgId, () => new Response('broken', { status: 500 }))
+    expect(await oldCopyRound(at, failing.fetchImpl)).toEqual({ decided: 0, removed: 1 })
+    const later = new Date(at.getTime() + 60_000)
+    const taking = hears(orgId, () => new Response(null, { status: 200 }))
+    expect(await oldCopyRound(later, taking.fetchImpl)).toEqual({ decided: 0, removed: 0 })
+    const [one, two] = [...failing.reports, ...taking.reports].map(r => r.body)
+    expect(two).toEqual(one)
+    expect(one.removalId).toMatch(/^[A-Za-z0-9_-]{1,64}$/)
+    expect([one.at.length <= 64, one.by.length, one.documents.length > 0, one.documents.length <= 200]).toEqual([true, 200, true, true])
+    expect(one.documents.every((d: any) => /^[A-Za-z0-9_-]{1,64}$/.test(d.name) && Number.isSafeInteger(d.count) && d.count >= 0)).toBe(true)
+    // An answer that carries no time of its own is written with this server's.
+    const record = await recordOf(key)
+    expect(record).toMatchObject({ phase: 'removed', heardAt: later })
+    // Another removal of the same org here, even one numbered 1 again, sends another id.
+    for (const another of [{ requestId: '2', seq: 2 }, { requestedAt: new Date(record.requestedAt.getTime() + 1) }]) {
+      expect(reportOf({ ...record, ...another }).report.removalId).not.toBe(one.removalId)
+    }
+  })
+
+  it('does not report a removal whose fence is not lifted, and reports it in the round that lifts the fence', async () => {
+    const w = await world()
+    const at = new Date()
+    // A removal done up to its fence, which a restore holds meanwhile: the home row keeps the mark.
+    await NodeState.updateOne({ _id: w.key }, { $set: { 'value.phase': 'removed', 'value.removingAt': at, 'value.removedAt': at } })
+    await OrgHome.collection.updateOne({ orgId: w.oid }, { $set: { state: 'hold', fencedBy: w.key } })
+    forgetAllHomes()
+    const held = cloud(w.orgId)
+    expect(await oldCopyRound(at, held.fetchImpl)).toEqual({ decided: 0, removed: 0 })
+    expect(held.reports).toEqual([])
+    const waiting = await recordOf(w.key)
+    expect([waiting.liftedAt, waiting.heardAt, waiting.reportTry]).toEqual([undefined, undefined, undefined])
+    await OrgHome.collection.updateOne({ orgId: w.oid }, { $set: { state: 'frozen' } })
+    forgetAllHomes()
+    const later = new Date(at.getTime() + 60_000)
+    const freed = cloud(w.orgId)
+    expect(await oldCopyRound(later, freed.fetchImpl)).toEqual({ decided: 0, removed: 0 })
+    expect(freed.reports).toHaveLength(1)
+    expect(await recordOf(w.key)).toMatchObject({ liftedAt: later, heardAt: HEARD_AT })
+  })
+
+  it('oldCopyHere shows a removal that lgrai.app has not heard of yet: no heardAt, and what the last try met', async () => {
+    const w = await world()
+    const at = new Date()
+    expect(await oldCopyRound(at, hears(w.orgId, () => new Response('broken', { status: 500 })).fetchImpl)).toEqual({ decided: 0, removed: 1 })
+    const shown = await oldCopyHere(w.orgId)
+    expect(shown).toMatchObject({ open: null, last: { phase: 'removed', liftedAt: at, reportTry: { triedAt: at, status: 500, code: null } } })
+    expect(shown.last?.heardAt).toBeUndefined()
+    expect(await oldCopyRound(new Date(at.getTime() + 60_000), cloud(w.orgId).fetchImpl)).toEqual({ decided: 0, removed: 0 })
+    const heard = await oldCopyHere(w.orgId)
+    expect(heard).toMatchObject({ open: null, last: { phase: 'removed', heardAt: HEARD_AT } })
+    expect(heard.last?.reportTry).toBeUndefined()
+  })
+
+  it('cuts a count list of more than 200 collections to the 200 largest, and counts the cut on the record', async () => {
+    const w = await world()
+    const at = new Date()
+    expect(await oldCopyRound(at, hears(w.orgId, () => new Response('broken', { status: 500 })).fetchImpl)).toEqual({ decided: 0, removed: 1 })
+    const counts = Object.fromEntries(Array.from({ length: 205 }, (_, i) => [`c${i}`, i + 1]))
+    await NodeState.updateOne({ _id: w.key }, { $set: { 'value.counts': counts } })
+    const { reports, fetchImpl } = cloud(w.orgId)
+    expect(await oldCopyRound(new Date(at.getTime() + 60_000), fetchImpl)).toEqual({ decided: 0, removed: 0 })
+    const sent: { name: string; count: number }[] = reports[0].body.documents
+    expect([sent.length, sent[0].name, Math.min(...sent.map(d => d.count))]).toEqual([200, 'c204', 6])
+    expect(await recordOf(w.key)).toMatchObject({ heardAt: HEARD_AT, reportCut: 5 })
   })
 })

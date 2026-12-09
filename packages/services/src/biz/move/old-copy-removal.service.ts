@@ -14,7 +14,7 @@
  * new request is written only once no request of the org is open.
  *
  * The removal (`oldCopyRound`) is the one destructive step, and it runs only past the fence and the
- * licence.
+ * licence. lgrai.app hears of it only once the fence is lifted (`reportRemoval`).
  */
 import { config } from 'config'
 import { mongoose } from 'db/connection'
@@ -22,7 +22,7 @@ import { DesktopEnrollmentCode, DesktopEnrollmentKey, DesktopEnrollmentKeyUse, L
 import { forgetHome, homeOf, thisNode, type OrgHomeInfo } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
-import type { OrgHomeAnswer } from './old-copy.service.js'
+import type { OldCopyRemovalReport, OrgHomeAnswer } from './old-copy.service.js'
 import { discardMoveImport, orgHasData } from './move-bundle.js'
 import { MoveError } from './move.service.js'
 import { caller } from './move-worker.service.js'
@@ -82,6 +82,12 @@ export interface OldCopyRemoval {
   removedAt?: Date
   /** When the fence came off the home row, after the removal. */
   liftedAt?: Date
+  /** When lgrai.app heard of the removal, by its own clock when its answer says so. A removed record without it: lgrai.app has not heard yet. */
+  heardAt?: Date
+  /** What the last report lgrai.app did not take met: when that answer was first met, its status (null: no answer) and its code. */
+  reportTry?: { triedAt: Date; status: number | null; code: string | null }
+  /** How many collections the report left out to stay within lgrai.app's bounds. */
+  reportCut?: number
 }
 
 const PREFIX = 'old-copy:'
@@ -357,22 +363,109 @@ async function removeCopy(id: string, req: OldCopyRemoval, now: Date): Promise<b
 async function lift(id: string, req: OldCopyRemoval, now: Date): Promise<void> {
   await unfence(id, req)
   if (await homes().findOne({ orgId: new mongoose.Types.ObjectId(req.orgId), fencedBy: id })) return
-  await NodeState.updateOne({ _id: id, 'value.phase': 'removed' }, { $set: { 'value.liftedAt': now } })
+  await NodeState.updateOne({ _id: id, 'value.phase': 'removed', 'value.liftedAt': { $exists: false } }, { $set: { 'value.liftedAt': now } })
+}
+
+/** The route of lgrai.app that hears of a removal, the time it is given, and the route's bounds on the report. */
+const REPORT_PATH = '/api/node/v1/old-copy-removed'
+const REPORT_MS = 15_000
+const REPORT_DOCUMENTS = 200
+const PLAIN = /^[A-Za-z0-9_-]{1,64}$/
+
+/** A string cut to `max` UTF-16 units, without leaving half of a surrogate pair at its end. */
+function clip(s: string, max: number): string {
+  const t = s.slice(0, max)
+  return /[\uD800-\uDBFF]$/.test(t) ? t.slice(0, -1) : t
+}
+
+/** A time an answer carries, or `or` when it carries none that reads as a time. */
+function timeOr(v: unknown, or: Date): Date {
+  const d = typeof v === 'string' ? new Date(v) : null
+  return d && !Number.isNaN(d.getTime()) ? d : or
+}
+
+/**
+ * The report of a removal, inside the bounds lgrai.app's route sets. `removalId` is the org's id, the
+ * request's number and the time of the request in base 36: the same on every try of one removal, and
+ * another for each removal of the org here, even if the numbering started over. Only collections with a
+ * plain name and a whole count are sent, the 200 largest; `cut` counts the ones left out.
+ */
+export function reportOf(req: OldCopyRemoval): { report: OldCopyRemovalReport; cut: number } {
+  const all = Object.entries(req.counts ?? {})
+  const documents = all
+    .filter(([name, count]) => PLAIN.test(name) && Number.isSafeInteger(count) && count >= 0)
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+    .slice(0, REPORT_DOCUMENTS)
+    .map(([name, count]) => ({ name, count }))
+  const by = req.requestedBy
+  const report: OldCopyRemovalReport = {
+    orgId: req.orgId,
+    removalId: `${req.orgId}-${req.requestId}-${new Date(req.requestedAt).getTime().toString(36)}`,
+    at: new Date(req.removedAt ?? req.liftedAt ?? 0).toISOString(),
+    by: clip(by?.name || by?.username || by?.userId || '', 200),
+    documents,
+  }
+  return { report, cut: all.length - documents.length }
+}
+
+/**
+ * A removed record whose fence is lifted is reported to lgrai.app, one try per round, until lgrai.app
+ * answers 200: `heardAt` is then written (lgrai.app's own time when its answer carries one) and the record
+ * is not reported again. Any other answer, or none, leaves the report to the next round. What the try met
+ * is written as `reportTry` only when it differs from what the record holds, and logged only then, so a
+ * refusal that stands costs one write. The call is made as the tick makes its own.
+ */
+async function reportRemoval(id: string, now: Date, fetchImpl: typeof fetch): Promise<void> {
+  const row = await NodeState.findById(id).lean()
+  const req = row?.value as unknown as OldCopyRemoval | undefined
+  if (req?.phase !== 'removed' || !req.liftedAt || req.heardAt) return
+  const { report, cut } = reportOf(req)
+  let status: number | null = null
+  let answer: { heardAt?: unknown; code?: unknown } | null = null
+  let err: string | null = null
+  try {
+    const token = readNodeToken(config.outbox.tokenFile, now.getTime())
+    if (!token) throw new Error('this server holds no token for lgrai.app')
+    const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) }
+    const res = await caller(token, fetchImpl)(REPORT_PATH, init, REPORT_MS)
+    status = res.status
+    // A body that is not JSON carries no time and no code: the status alone decides, and the log says why.
+    answer = await res.json().catch((e: unknown) => {
+      err = `the answer is not JSON: ${String(e)}`
+      return null
+    })
+  } catch (e) {
+    err = String(e)
+  }
+  const unheard = { _id: id, 'value.phase': 'removed', 'value.heardAt': { $exists: false } }
+  const counted = cut ? { 'value.reportCut': cut } : {}
+  const who = { orgId: req.orgId, requestId: req.requestId, removalId: report.removalId }
+  if (status === 200) {
+    const heardAt = timeOr(answer?.heardAt, now)
+    await NodeState.updateOne(unheard, { $set: { 'value.heardAt': heardAt, ...counted }, $unset: { 'value.reportTry': '' } })
+    logger.info({ ...who, heardAt }, 'Old copy: lgrai.app heard of the removal')
+    return
+  }
+  const code = typeof answer?.code === 'string' ? clip(answer.code, 64) : null
+  if (req.reportTry && req.reportTry.status === status && req.reportTry.code === code) return
+  await NodeState.updateOne(unheard, { $set: { 'value.reportTry': { triedAt: now, status, code }, ...counted } })
+  logger.warn({ ...who, status, code, err }, 'Old copy: lgrai.app has not taken the report of the removal; each round tries again')
 }
 
 /**
  * One round of the old copy's work on a server, in this order: the requests are decided (`oldCopyTick`);
  * each `confirmed` one is fenced, licensed and removed; a `removing` one is finished without asking
  * lgrai.app again, since past the licence the copy may be partly gone; the fence of a `removed` one is
- * lifted. A step that fails leaves its request where it stands, with the error on the record, for the next
- * round. Answers how many requests it decided and how many removals it finished.
+ * lifted, and once it is, the removal is reported to lgrai.app until lgrai.app has heard of it. A step that
+ * fails leaves its request where it stands, with the error on the record, for the next round. Answers how
+ * many requests it decided and how many removals it finished.
  */
 export async function oldCopyRound(now = new Date(), fetchImpl: typeof fetch = fetch): Promise<{ decided: number; removed: number }> {
   const decided = await oldCopyTick(now, fetchImpl)
   if (!serverId()) return { decided, removed: 0 }
   const rows = await NodeState.find({
     _id: { $regex: `^${PREFIX}` },
-    $or: [{ 'value.phase': { $in: ['confirmed', 'removing'] } }, { 'value.phase': 'removed', 'value.liftedAt': { $exists: false } }],
+    $or: [{ 'value.phase': { $in: ['confirmed', 'removing'] } }, { 'value.phase': 'removed', 'value.heardAt': { $exists: false } }],
   }).lean()
   let removed = 0
   for (const row of rows) {
@@ -384,7 +477,10 @@ export async function oldCopyRound(now = new Date(), fetchImpl: typeof fetch = f
         removed++
         logger.info({ orgId: req.orgId, requestId: req.requestId }, 'Old copy: removed from this server')
       }
-      await lift(row._id, req, now)
+      if (!req.liftedAt) await lift(row._id, req, now)
+      await reportRemoval(row._id, now, fetchImpl).catch((e: unknown) => {
+        logger.warn({ orgId: req.orgId, requestId: req.requestId, err: String(e) }, 'Old copy: the report of the removal could not be made; the next round tries again')
+      })
     } catch (err) {
       const message = String((err as Error | null)?.message ?? err).slice(0, 500)
       await NodeState.updateOne({ _id: row._id, 'value.phase': 'removing' }, { $set: { 'value.error': { at: now, message } } }).catch((e: unknown) => {
