@@ -8,24 +8,26 @@
  * written down; a tick checks it all again and asks lgrai.app where the org lives.
  *
  * The record is the `NodeState` row `old-copy:<orgId>:<requestId>`. A node row is no data of the org,
- * so no removal of the org's data touches it. Its phase is `requested`, then `confirmed` or `refused`.
- * A refusal is final for its request: the administrator asks again, and a new request is written only
- * once no request of the org is open.
+ * so no removal of the org's data touches it. Its phase is `requested`, then `confirmed` or `refused`;
+ * a confirmed request is fenced and licensed (`removing`), then `removed`, or `refused` when the fence
+ * finds the home row changed. A refusal is final for its request: the administrator asks again, and a
+ * new request is written only once no request of the org is open.
  *
- * Nothing in this file removes anything.
+ * The removal (`oldCopyRound`) is the one destructive step, and it runs only past the fence and the
+ * licence.
  */
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { NodeState, Org } from 'db/models'
-import { homeOf, thisNode, type OrgHomeInfo } from 'db/home/home'
+import { DesktopEnrollmentCode, DesktopEnrollmentKey, LocalCredential, NodeState, Org, OrgHome, ReplOrg } from 'db/models'
+import { forgetHome, homeOf, thisNode, type OrgHomeInfo } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
 import type { OrgHomeAnswer } from './old-copy.service.js'
-import { orgHasData } from './move-bundle.js'
+import { discardMoveImport, orgHasData } from './move-bundle.js'
 import { MoveError } from './move.service.js'
 import { caller } from './move-worker.service.js'
 
-export type OldCopyPhase = 'requested' | 'confirmed' | 'refused'
+export type OldCopyPhase = 'requested' | 'confirmed' | 'refused' | 'removing' | 'removed'
 
 /** The words of every refusal, kept on the record with its code. */
 export const OLD_COPY_WORDS = {
@@ -69,10 +71,21 @@ export interface OldCopyRemoval {
   localEpoch?: number
   decidedAt?: Date
   refusal?: { code: OldCopyRefusalCode; message: string }
+  /** The licence: when the fence was set and the phase became `removing`, before anything went. */
+  removingAt?: Date
+  /** What went, by collection, added as each delete ran. */
+  counts?: Record<string, number>
+  /** How many kept imports of the org the removal ended. */
+  endedImports?: number
+  /** Why the last round stopped short of `removed`; the next round goes on. */
+  error?: { at: Date; message: string }
+  removedAt?: Date
+  /** When the fence came off the home row, after the removal. */
+  liftedAt?: Date
 }
 
 const PREFIX = 'old-copy:'
-const OPEN: OldCopyPhase[] = ['requested', 'confirmed']
+const OPEN: OldCopyPhase[] = ['requested', 'confirmed', 'removing']
 const isId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{24}$/.test(v)
 const keyOf = (orgId: string, requestId: string) => `${PREFIX}${orgId}:${requestId}`
 /** The comparison a typed name gets: trimmed, NFC, then exact. The copy's name is read the same way. */
@@ -250,4 +263,123 @@ export async function oldCopyTick(now = new Date(), fetchImpl: typeof fetch = fe
     }
   }
   return decided
+}
+
+/** The home rows here, raw: the fence marks a row with a field the model does not declare. */
+const homes = () => OrgHome.collection
+
+/** Why a kept import of the org ended, in its own record. */
+const ENDED = 'ended by the removal of the old copy of the org on this server; what it kept is still in its file here'
+
+/**
+ * Before anything goes: the fence, then the licence. The fence is ONE conditional update that freezes the
+ * home row here only while it is exactly what the request was confirmed against (`global`, `active`, its
+ * `localEpoch`). `home` stays `global`, so the home gate still reads the org as not here, and a take-over
+ * or a move cannot freeze the row for itself meanwhile. The row is marked with the record's key, so a
+ * round that stopped between the fence and the licence knows the fence as its own; a row frozen by
+ * anything else is not. Any other row refuses the request `moving`, and nothing is removed. The licence
+ * is the phase `removing`, written out of `confirmed` by a conditional write, so one process goes on.
+ * Answers whether this one holds it.
+ */
+async function fence(id: string, req: OldCopyRemoval, now: Date): Promise<boolean> {
+  const orgId = new mongoose.Types.ObjectId(req.orgId)
+  const epoch = req.localEpoch
+  let ours = false
+  if (typeof epoch === 'number') {
+    const r = await homes().updateOne({ orgId, home: 'global', state: 'active', epoch }, { $set: { state: 'frozen', fencedBy: id } })
+    forgetHome(orgId)
+    ours = r.modifiedCount === 1 || !!(await homes().findOne({ orgId, home: 'global', state: 'frozen', epoch, fencedBy: id }))
+  }
+  if (!ours) {
+    const refusal = { code: 'moving', message: OLD_COPY_WORDS.moving }
+    const r = await NodeState.updateOne({ _id: id, 'value.phase': 'confirmed' }, { $set: { 'value.phase': 'refused', 'value.decidedAt': now, 'value.refusal': refusal } })
+    if (r.modifiedCount) logger.warn({ orgId: req.orgId, requestId: req.requestId }, 'Old copy: the home row changed after the request was confirmed; nothing was removed')
+    return false
+  }
+  const r = await NodeState.updateOne({ _id: id, 'value.phase': 'confirmed' }, { $set: { 'value.phase': 'removing', 'value.removingAt': now } })
+  return r.modifiedCount === 1
+}
+
+/**
+ * Past the licence, what goes, in this order, each step safe to run again: the kept imports of the org end
+ * as a take-over ends them; the desktop enrollment keys and codes of the org go; then the credentials
+ * lgrai.app delivered for it; the mirror's pages of the org are emptied; and LAST the org's documents, by
+ * the delete a take-over uses. Every delete is filtered by the org's id. No person goes, no credential
+ * without a source, no file and no node row. Each count is added to the record as its delete runs. It goes
+ * on only while the home row still carries this request's fence: without the fence a move may have
+ * brought the org here since, and what it brought is no old copy.
+ */
+async function removeCopy(id: string, req: OldCopyRemoval, now: Date): Promise<boolean> {
+  const db = mongoose.connection.db
+  if (!db) throw new Error('the database is not connected')
+  const orgId = new mongoose.Types.ObjectId(req.orgId)
+  if (!(await homes().findOne({ orgId, home: 'global', state: 'frozen', epoch: req.localEpoch, fencedBy: id }))) {
+    throw new Error('the home row here no longer carries the fence of this removal; nothing more is removed without it')
+  }
+  const add = async (field: string, n: number) => {
+    if (n) await NodeState.updateOne({ _id: id, 'value.phase': 'removing' }, { $inc: { [`value.${field}`]: n } })
+  }
+  const tally = (collection: string, n: number) => add(`counts.${collection}`, n)
+  const ended = await NodeState.updateMany(
+    { _id: { $regex: '^kept-import:' }, 'value.orgId': req.orgId, 'value.state': { $in: ['requested', 'running'] } },
+    { $set: { 'value.state': 'done', 'value.doneAt': now, 'value.leaseUntil': null, 'value.error': ENDED } },
+  )
+  await add('endedImports', ended.modifiedCount)
+  // Raw, as a take-over removes them: the org is frozen here and the write guard refuses its writes.
+  await tally(DesktopEnrollmentKey.collection.collectionName, (await DesktopEnrollmentKey.collection.deleteMany({ orgId })).deletedCount)
+  await tally(DesktopEnrollmentCode.collection.collectionName, (await DesktopEnrollmentCode.collection.deleteMany({ orgId })).deletedCount)
+  await tally(LocalCredential.collection.collectionName, (await LocalCredential.deleteMany({ forOrgId: orgId, source: 'lgrai' })).deletedCount)
+  await ReplOrg.collection.updateOne({ orgId }, { $set: { pages: [] } })
+  await discardMoveImport(db, orgId, tally)
+  const r = await NodeState.updateOne({ _id: id, 'value.phase': 'removing' }, { $set: { 'value.phase': 'removed', 'value.removedAt': now }, $unset: { 'value.error': '' } })
+  return r.modifiedCount === 1
+}
+
+/**
+ * After `removed`, the fence comes off by a conditional update: only from a row still `global`, `frozen`,
+ * at the fenced epoch and with this request's mark. The row ends as it began. A row held meanwhile (by a
+ * restore) keeps the mark, and a later round lifts it.
+ */
+async function lift(id: string, req: OldCopyRemoval, now: Date): Promise<void> {
+  const orgId = new mongoose.Types.ObjectId(req.orgId)
+  await homes().updateOne({ orgId, home: 'global', state: 'frozen', epoch: req.localEpoch, fencedBy: id }, { $set: { state: 'active' }, $unset: { fencedBy: '' } })
+  forgetHome(orgId)
+  if (await homes().findOne({ orgId, fencedBy: id })) return
+  await NodeState.updateOne({ _id: id, 'value.phase': 'removed' }, { $set: { 'value.liftedAt': now } })
+}
+
+/**
+ * One round of the old copy's work on a server, in this order: the requests are decided (`oldCopyTick`);
+ * each `confirmed` one is fenced, licensed and removed; a `removing` one is finished without asking
+ * lgrai.app again, since past the licence the copy may be partly gone; the fence of a `removed` one is
+ * lifted. A step that fails leaves its request where it stands, with the error on the record, for the next
+ * round. Answers how many requests it decided and how many removals it finished.
+ */
+export async function oldCopyRound(now = new Date(), fetchImpl: typeof fetch = fetch): Promise<{ decided: number; removed: number }> {
+  const decided = await oldCopyTick(now, fetchImpl)
+  if (!serverId()) return { decided, removed: 0 }
+  const rows = await NodeState.find({
+    _id: { $regex: `^${PREFIX}` },
+    $or: [{ 'value.phase': { $in: ['confirmed', 'removing'] } }, { 'value.phase': 'removed', 'value.liftedAt': { $exists: false } }],
+  }).lean()
+  let removed = 0
+  for (const row of rows) {
+    const req = row.value as unknown as OldCopyRemoval
+    try {
+      if (req.phase !== 'removed') {
+        if (req.phase === 'confirmed' && !(await fence(row._id, req, now))) continue
+        if (!(await removeCopy(row._id, req, now))) continue
+        removed++
+        logger.info({ orgId: req.orgId, requestId: req.requestId }, 'Old copy: removed from this server')
+      }
+      await lift(row._id, req, now)
+    } catch (err) {
+      const message = String((err as Error | null)?.message ?? err).slice(0, 500)
+      await NodeState.updateOne({ _id: row._id, 'value.phase': 'removing' }, { $set: { 'value.error': { at: now, message } } }).catch((e: unknown) => {
+        logger.warn({ orgId: req.orgId, requestId: req.requestId, err: String(e) }, 'Old copy: the error could not be written on the record')
+      })
+      logger.error({ orgId: req.orgId, requestId: req.requestId, err: message }, 'Old copy: the removal stopped short; the next round goes on')
+    }
+  }
+  return { decided, removed }
 }

@@ -7,9 +7,10 @@ import { createTestContact, createTestOrg } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { NodeState, Org, OrgHome } from 'db/models'
+import { DesktopEnrollmentCode, DesktopEnrollmentKey, Identity, LocalCredential, NodeState, Org, OrgHome, ReplOrg } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
-import { OLD_COPY_WORDS, oldCopyHere, oldCopyTick, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
+import { orgHasData } from 'services/biz/move/move-bundle'
+import { OLD_COPY_WORDS, oldCopyHere, oldCopyRound, oldCopyTick, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
 
 /**
  * An administrator removes an organisation's old copy from a server (FR-20, block B42). The server's
@@ -273,5 +274,116 @@ describe('the tick asks lgrai.app and confirms or refuses (oldCopyTick)', () => 
       expect(d.questions).toHaveLength(1)
       expect(await oldCopyHere(orgId)).toMatchObject({ open: { phase: 'confirmed' }, last: null })
     }
+  })
+})
+
+/** lgrai.app, standing in: the org lives on lgrai.app, active and not moving. It keeps every question. */
+function cloud(orgId: string) {
+  const questions: string[] = []
+  const fetchImpl = (async (input: unknown) => {
+    questions.push(String(input))
+    return says(orgId, { epoch: 5 })()
+  }) as unknown as typeof fetch
+  return { questions, fetchImpl }
+}
+
+const recordOf = async (key: string): Promise<any> => {
+  const row: any = await NodeState.findById(key).lean()
+  return row?.value
+}
+
+/** The home row here, read raw: the fence marks it with a field the model does not declare. */
+const rowOf = (orgId: string) => OrgHome.collection.findOne({ orgId: new mongoose.Types.ObjectId(orgId) }, { projection: { _id: 0, home: 1, state: 1, epoch: 1, fencedBy: 1 } })
+
+/** A request of the org, confirmed against the home row here at epoch 3: where a removal starts. */
+async function confirmed(orgId: string) {
+  const asked = await requestOldCopyRemoval(orgId, 'Old Copy Ltd', ASKER)
+  expect(await oldCopyTick(new Date(), cloud(orgId).fetchImpl)).toBe(1)
+  const key = `old-copy:${orgId}:${asked.requestId}`
+  expect(await recordOf(key)).toMatchObject({ phase: 'confirmed', localEpoch: 3 })
+  return key
+}
+
+/**
+ * An old copy with what a removal takes and what it keeps, beside a second org that lives on this
+ * server with rows of the same kinds. The old copy's request is confirmed.
+ */
+async function world() {
+  const orgId = await oldCopy()
+  const other = await oldCopy('Lives Here Ltd')
+  await homeRow(other, SERVER, 'active', 2)
+  const oid = new mongoose.Types.ObjectId(orgId)
+  const otherOid = new mongoose.Types.ObjectId(other)
+  const person = new mongoose.Types.ObjectId()
+  const neighbour = new mongoose.Types.ObjectId()
+  await Identity.collection.insertMany([
+    { _id: person, email: 'ana@example.test', firstName: 'Ana', lastName: 'Petrova' },
+    { _id: neighbour, email: 'ivo@example.test', firstName: 'Ivo', lastName: 'Ivanov' },
+  ])
+  await LocalCredential.collection.insertMany([
+    { forOrgId: oid, source: 'lgrai', identityId: person, kind: 'pin', verifier: 'v1' },
+    { forOrgId: oid, identityId: person, kind: 'password', verifier: 'v2' },
+    { forOrgId: otherOid, source: 'lgrai', identityId: neighbour, kind: 'pin', verifier: 'v3' },
+  ])
+  for (const [org, tag] of [[oid, 'a'], [otherOid, 'b']] as const) {
+    await DesktopEnrollmentKey.collection.insertOne({ orgId: org, name: `key ${tag}`, keyHash: `key-${tag}`, keyPrefix: tag })
+    await DesktopEnrollmentCode.collection.insertOne({ orgId: org, codeHash: `code-${tag}`, codePrefix: tag, expiresAt: new Date(Date.now() + 3_600_000) })
+    await ReplOrg.collection.insertOne({ orgId: org, pages: [{ from: 1, to: 2 }] })
+    await NodeState.create({ _id: `kept-import:${tag}`, value: { orgId: String(org), state: 'running', leaseUntil: new Date() } })
+  }
+  await NodeState.create({ _id: 'kept-import:a-done', value: { orgId, state: 'done', doneAt: new Date(0) } })
+  await NodeState.create({ _id: `move:${orgId}`, value: { orgId, phase: 'done' } })
+  const key = await confirmed(orgId)
+  return { orgId, oid, other, otherOid, person, neighbour, key }
+}
+
+describe('the removal: the fence first, then what goes (oldCopyRound)', () => {
+  it('refuses moving a confirmed request whose home row changed since, asks nobody, and removes nothing', async () => {
+    const changed: [string, string, number][] = [[SERVER, 'frozen', 4], ['global', 'frozen', 3], ['global', 'active', 4], ['global', 'hold', 3]]
+    for (const [home, state, epoch] of changed) {
+      const orgId = await oldCopy()
+      const key = await confirmed(orgId)
+      await homeRow(orgId, home, state, epoch)
+      const before = await documentsOf(orgId)
+      const { questions, fetchImpl } = cloud(orgId)
+      expect(await oldCopyRound(new Date(), fetchImpl)).toEqual({ decided: 0, removed: 0 })
+      expect(await recordOf(key)).toMatchObject({ phase: 'refused', localEpoch: 3, refusal: refusalOf('moving') })
+      expect(await documentsOf(orgId)).toEqual(before)
+      expect(await rowOf(orgId)).toEqual({ home, state, epoch })
+      expect(questions).toEqual([])
+    }
+  })
+
+  it('removes the copy: kept imports ended, enrollment keys, codes and delivered credentials gone, pages emptied, documents last', async () => {
+    const w = await world()
+    const before = await documentsOf(w.orgId)
+    const { questions, fetchImpl } = cloud(w.orgId)
+    const at = new Date()
+    expect(await oldCopyRound(at, fetchImpl)).toEqual({ decided: 0, removed: 1 })
+    expect(questions).toEqual([])
+    expect(await orgHasData(mongoose.connection.db!, w.oid)).toBeNull()
+    const stays = [OrgHome.collection.collectionName, ReplOrg.collection.collectionName]
+    expect(await documentsOf(w.orgId)).toEqual(Object.fromEntries(stays.map(c => [c, 1])))
+    expect(await LocalCredential.collection.countDocuments({ forOrgId: w.oid, source: 'lgrai' })).toBe(0)
+    expect(await DesktopEnrollmentKey.collection.countDocuments({ orgId: w.oid })).toBe(0)
+    expect(await DesktopEnrollmentCode.collection.countDocuments({ orgId: w.oid })).toBe(0)
+    const kept: any = await NodeState.findById('kept-import:a').lean()
+    expect(kept.value).toMatchObject({ orgId: w.orgId, state: 'done', doneAt: at, leaseUntil: null })
+    const mirror: any = await ReplOrg.collection.findOne({ orgId: w.oid })
+    expect(mirror.pages).toEqual([])
+
+    const went = Object.fromEntries(Object.entries(before).filter(([c]) => !stays.includes(c)))
+    const record = await recordOf(w.key)
+    expect(record).toMatchObject({
+      phase: 'removed',
+      localEpoch: 3,
+      removingAt: at,
+      removedAt: at,
+      endedImports: 1,
+      requestedBy: { userId: ASKER.id, identityId: ASKER.iid, name: 'Ana Petrova', username: 'ana' },
+    })
+    expect(record.counts).toEqual({ ...went, [LocalCredential.collection.collectionName]: 1 })
+    expect(record.error).toBeUndefined()
+    expect(await oldCopyHere(w.orgId)).toMatchObject({ open: null, last: { phase: 'removed' } })
   })
 })
