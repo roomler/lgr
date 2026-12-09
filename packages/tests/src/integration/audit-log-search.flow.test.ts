@@ -177,15 +177,15 @@ describe('search by numbers', () => {
       // A number that only begins with one asked for is another document.
       entry('SM-2026-012340', at(6), { module: 'warehouse', entityType: 'stock_movement', action: 'confirm' }),
       entry('Widget', at(7), { module: 'warehouse', entityType: 'product', entityId: product, action: 'update' }),
-      // A document gone from the books is still found by the name its entries keep.
-      entry('BILL-GONE-1', at(8), { module: 'invoicing', entityType: 'invoice', action: 'delete' }),
+      // A document gone from the books is still found by the name its entries keep, and a space around a name is no part of it.
+      entry(' BILL-GONE-1 ', at(8), { module: 'invoicing', entityType: 'invoice', action: 'delete' }),
     ])
   })
 
   it('finds by entityName in any case, by id, and by the record a number names, whatever separates the terms', async () => {
     const res = await list({ numbers: `inv-2026-00002;\ncsr-2026-00042 , SM-2026-01234\r\n${ids.product};;  bill-gone-1`, size: '50' })
     expect(res.status).toBe(200)
-    expect(names(res.json)).toEqual(['BILL-GONE-1', 'Widget', 'SM-2026-01234', 'CSR-2026-00042', 'INV-2026-00002', 'DRF-INV-2026-00007'])
+    expect(names(res.json)).toEqual([' BILL-GONE-1 ', 'Widget', 'SM-2026-01234', 'CSR-2026-00042', 'INV-2026-00002', 'DRF-INV-2026-00007'])
     expect(res.json.total).toBe(6)
   })
 

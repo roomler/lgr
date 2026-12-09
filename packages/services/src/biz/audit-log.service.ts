@@ -322,12 +322,13 @@ async function auditPage(filter: Record<string, any>, skip: number, size: number
 }
 
 /**
- * The search by numbers as a condition: the entry's `entityName` is one of the terms, in any case (one anchored
- * pattern, each term escaped), or its `entityId` is a term that is an id or a record a number names. Null: no search.
+ * The search by numbers as a condition: the entry's `entityName` is one of the terms, in any case and whatever space
+ * surrounds it (one anchored pattern, each term escaped), or its `entityId` is a term that is an id or a record a
+ * number names. Null: no search.
  */
 function termsFilter(terms: readonly string[] | undefined, termIds: readonly string[] | undefined): Record<string, unknown>[] | null {
   if (!terms?.length) return null
-  const or: Record<string, unknown>[] = [{ entityName: new RegExp(`^(?:${terms.map(escapeSearchRegex).join('|')})$`, 'i') }]
+  const or: Record<string, unknown>[] = [{ entityName: new RegExp(`^\\s*(?:${terms.map(escapeSearchRegex).join('|')})\\s*$`, 'i') }]
   const ids = [...new Set([...terms.filter(isRecordId), ...(termIds ?? [])].map(id => id.toLowerCase()))]
   // `entityId` is Mixed: an id is stored as an ObjectId (`idOrString`), and is matched as its string too.
   if (ids.length) or.push({ entityId: { $in: ids.flatMap(id => [new Types.ObjectId(id), id]) } })
