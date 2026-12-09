@@ -14,12 +14,16 @@
  *
  * Nothing in this file removes anything.
  */
+import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { NodeState, Org } from 'db/models'
 import { homeOf, thisNode, type OrgHomeInfo } from 'db/home/home'
+import { logger } from '../../logger/logger.js'
+import { readNodeToken } from '../relay/outbox-worker.js'
 import type { OrgHomeAnswer } from './old-copy.service.js'
 import { orgHasData } from './move-bundle.js'
 import { MoveError } from './move.service.js'
+import { caller } from './move-worker.service.js'
 
 export type OldCopyPhase = 'requested' | 'confirmed' | 'refused'
 
@@ -58,8 +62,9 @@ export interface OldCopyRemoval {
   requestedAt: Date
   /** The name typed, trimmed and NFC-normalised: what was compared. */
   typedName: string
-  /** When lgrai.app was asked, what it answered, and the epoch of this server's own home row of the org then. */
+  /** When lgrai.app was asked, the status it answered with (null: no answer), what it said, and the epoch of this server's own home row of the org then. */
   askedAt?: Date
+  status?: number | null
   answer?: OrgHomeAnswer | null
   localEpoch?: number
   decidedAt?: Date
@@ -152,4 +157,97 @@ export async function oldCopyHere(orgId: string): Promise<{ open: OldCopyRemoval
   if (!serverId() || !isId(orgId)) return { open: null, last: null }
   const mine = await requestsOf(orgId)
   return { open: mine.find(r => OPEN.includes(r.phase)) ?? null, last: mine.find(r => !OPEN.includes(r.phase)) ?? null }
+}
+
+/** How long lgrai.app is given to say where an org lives. */
+const ASK_MS = 15_000
+const HOMES: readonly unknown[] = ['global', 'this', 'other']
+
+/**
+ * lgrai.app's answer, judged. It confirms only by a 200 whose body has `home`, `state` and `moving`,
+ * with `home` not `this`, `state` exactly `active` and `moving` false. Anything else refuses: an answer
+ * that cannot be read is `cloud_unreachable`, an earlier cloud's 404 among them.
+ */
+export function judgeOrgHome(status: number | null, body: unknown): { answer: OrgHomeAnswer | null; code: OldCopyRefusalCode | null } {
+  const b = (body !== null && typeof body === 'object' ? body : {}) as Record<string, unknown>
+  if (status !== 200 || !HOMES.includes(b.home) || typeof b.state !== 'string' || typeof b.moving !== 'boolean') return { answer: null, code: 'cloud_unreachable' }
+  const answer: OrgHomeAnswer = {
+    orgId: String(b.orgId ?? ''),
+    name: String(b.name ?? ''),
+    home: b.home as OrgHomeAnswer['home'],
+    state: b.state as OrgHomeAnswer['state'],
+    epoch: Number(b.epoch ?? 0),
+    moving: b.moving === true,
+  }
+  if (answer.home === 'this') return { answer, code: 'home_not_elsewhere' }
+  if (answer.moving) return { answer, code: 'moving' }
+  if (answer.state !== 'active') return { answer, code: 'home_not_active' }
+  return { answer, code: null }
+}
+
+/** Asks lgrai.app where the org lives. A network error, a timeout or a body that is not JSON is no answer (status null). */
+async function askHome(orgId: string, now: Date, fetchImpl: typeof fetch): Promise<{ asked: boolean; status: number | null; body: unknown }> {
+  const token = readNodeToken(config.outbox.tokenFile, now.getTime())
+  if (!token) return { asked: false, status: null, body: null }
+  try {
+    const res = await caller(token, fetchImpl)(`/api/node/v1/org-home?orgId=${orgId}`, {}, ASK_MS)
+    return { asked: true, status: res.status, body: res.status === 200 ? await res.json() : null }
+  } catch (err) {
+    logger.warn({ orgId, err: String(err) }, 'Old copy: lgrai.app could not be asked where the organisation lives')
+    return { asked: true, status: null, body: null }
+  }
+}
+
+interface Verdict {
+  code: OldCopyRefusalCode | null
+  localEpoch: number
+  asked?: { at: Date; status: number | null; answer: OrgHomeAnswer | null }
+}
+
+/** One request, checked here again and then put to lgrai.app; the home row here is read once more after the answer. */
+async function verdictOn(req: OldCopyRemoval, here: string, now: Date, fetchImpl: typeof fetch): Promise<Verdict> {
+  if (!isId(req.orgId)) return { code: 'not_found', localEpoch: 0 }
+  const before = await localRefusal(req.orgId, req.typedName, here)
+  if (before.code) return { code: before.code, localEpoch: before.home.epoch }
+  const heard = await askHome(req.orgId, now, fetchImpl)
+  if (!heard.asked) return { code: 'cloud_unreachable', localEpoch: before.home.epoch }
+  const { answer, code } = judgeOrgHome(heard.status, heard.body)
+  // A move may have frozen the home row here while lgrai.app was asked: any change refuses.
+  const after = await homeOf(req.orgId, { fresh: true })
+  const moved = after.home !== before.home.home || after.state !== before.home.state || after.epoch !== before.home.epoch
+  return { code: code ?? (moved ? 'moving' : null), localEpoch: after.epoch, asked: { at: now, status: heard.status, answer } }
+}
+
+/** The request's phase, set once: only a request still `requested` is decided, so two ticks never decide one twice. */
+async function settle(id: string, v: Verdict, now: Date): Promise<number> {
+  const set: Record<string, unknown> = { 'value.phase': v.code ? 'refused' : 'confirmed', 'value.localEpoch': v.localEpoch, 'value.decidedAt': now }
+  if (v.asked) Object.assign(set, { 'value.askedAt': v.asked.at, 'value.status': v.asked.status, 'value.answer': v.asked.answer })
+  if (v.code) set['value.refusal'] = { code: v.code, message: OLD_COPY_WORDS[v.code] }
+  const res = await NodeState.updateOne({ _id: id, 'value.phase': 'requested' }, { $set: set })
+  return res.modifiedCount
+}
+
+/**
+ * The tick, on a server: each request in phase `requested` is checked here again (the home row, the
+ * data, the name) and then put to lgrai.app. It is `confirmed`, with lgrai.app's answer and the epoch
+ * of this server's home row of the org, or `refused` with its code and words. A request that fails to
+ * be decided stays `requested` for the next tick. Answers how many requests it decided.
+ */
+export async function oldCopyTick(now = new Date(), fetchImpl: typeof fetch = fetch): Promise<number> {
+  const here = serverId()
+  if (!here) return 0
+  const rows = await NodeState.find({ _id: { $regex: `^${PREFIX}` }, 'value.phase': 'requested' }).lean()
+  let decided = 0
+  for (const row of rows) {
+    const req = row.value as unknown as OldCopyRemoval
+    try {
+      const v = await verdictOn(req, here, now, fetchImpl)
+      const n = await settle(row._id, v, now)
+      decided += n
+      if (n) logger.info({ orgId: req.orgId, requestId: req.requestId, phase: v.code ? 'refused' : 'confirmed', code: v.code }, 'Old copy: a removal request is decided')
+    } catch (err) {
+      logger.error({ orgId: req.orgId, requestId: req.requestId, err: String(err) }, 'Old copy: a removal request could not be decided; the next tick tries again')
+    }
+  }
+  return decided
 }

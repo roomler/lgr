@@ -162,7 +162,7 @@ type SealKey = NonNullable<Awaited<ReturnType<typeof masterSealKey>>>
 
 type Fetch = typeof fetch
 
-function caller(token: NodeToken, fetchImpl: Fetch) {
+export function caller(token: NodeToken, fetchImpl: Fetch) {
   return (path: string, init: RequestInit = {}, timeoutMs = 30_000) =>
     fetchWithTimeout(new URL(path, token.server), { ...init, headers: { authorization: `Bearer ${token.token}`, ...(init.headers ?? {}) } }, { timeoutMs, fetchImpl })
 }

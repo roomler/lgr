@@ -1,4 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestContact, createTestOrg } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
@@ -6,7 +9,7 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { NodeState, Org, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
-import { oldCopyHere, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
+import { OLD_COPY_WORDS, oldCopyHere, oldCopyTick, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
 
 /**
  * An administrator removes an organisation's old copy from a server (FR-20, block B42). The server's
@@ -15,7 +18,8 @@ import { oldCopyHere, requestOldCopyRemoval } from 'services/biz/move/old-copy-r
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
 
-const saved = { role: config.node.role, id: (config.node as any).id }
+const saved = { role: config.node.role, id: (config.node as any).id, tokenFile: config.outbox.tokenFile }
+let root = ''
 const SERVER = new mongoose.Types.ObjectId().toHexString()
 const ASKER = { id: new mongoose.Types.ObjectId().toHexString(), iid: new mongoose.Types.ObjectId().toHexString(), username: 'ana', firstName: 'Ana', lastName: 'Petrova' }
 let n = 0
@@ -31,11 +35,18 @@ afterAll(async () => {
 beforeEach(() => {
   ;(config.node as any).role = 'master'
   ;(config.node as any).id = SERVER
+  // The server's token for lgrai.app, as enrolment leaves it.
+  root = mkdtempSync(join(tmpdir(), 'lgr-old-copy-'))
+  ;(config.outbox as any).tokenFile = join(root, 'node-token.json')
+  writeFileSync(config.outbox.tokenFile, JSON.stringify({ server: 'https://lgrai.test', token: 'node-token', expiresAt: Math.floor(Date.now() / 1000) + 3600 }))
 })
 
 afterEach(async () => {
   ;(config.node as any).role = saved.role
   ;(config.node as any).id = saved.id
+  ;(config.outbox as any).tokenFile = saved.tokenFile
+  if (root) rmSync(root, { recursive: true, force: true })
+  root = ''
   forgetAllHomes()
   await clearCollections()
 }, 60_000)
@@ -163,5 +174,104 @@ describe('an administrator asks to remove an old copy (requestOldCopyRemoval)', 
     expect(await oldCopyHere('not-an-id')).toEqual({ open: null, last: null })
     ;(config.node as any).role = 'global'
     expect(await oldCopyHere(orgId)).toEqual({ open: null, last: null })
+  })
+})
+
+/** Every document of the org here, by collection: what a removal would take. */
+async function documentsOf(orgId: string) {
+  const db = mongoose.connection.db!
+  const id = new mongoose.Types.ObjectId(orgId)
+  const out: Record<string, number> = {}
+  for (const c of await db.listCollections({ type: 'collection' }).toArray()) {
+    const n = await db.collection(c.name).countDocuments(c.name === 'orgs' ? { _id: id } : { orgId: id })
+    if (n) out[c.name] = n
+  }
+  return out
+}
+
+/** lgrai.app's answer about an org, as `GET /api/node/v1/org-home` gives it. */
+const says = (orgId: string, fields: Record<string, unknown>) => () => Response.json({ orgId, name: 'Old Copy Ltd', home: 'global', state: 'active', epoch: 3, moving: false, ...fields })
+
+/**
+ * A request of the org decided by the tick against `answer`, which stands in for lgrai.app and keeps
+ * every question. A second tick follows, and the org's documents here are counted around both.
+ */
+async function decide(orgId: string, answer: () => Response, between?: () => Promise<unknown>) {
+  const asked = await requestOldCopyRemoval(orgId, 'Old Copy Ltd', ASKER)
+  if (between) await between()
+  const before = await documentsOf(orgId)
+  expect(before.contacts).toBeGreaterThan(0)
+  const questions: { url: string; authorization: string | null }[] = []
+  const fetchImpl = (async (input: any, init: any) => {
+    questions.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization') })
+    return answer()
+  }) as unknown as typeof fetch
+  const first = await oldCopyTick(new Date(), fetchImpl)
+  const second = await oldCopyTick(new Date(), fetchImpl)
+  expect(await documentsOf(orgId)).toEqual(before)
+  const row: any = ((await NodeState.findById(`old-copy:${orgId}:${asked.requestId}`).lean()) as any)?.value
+  return { first, second, questions, row }
+}
+
+const refusalOf = (code: keyof typeof OLD_COPY_WORDS) => ({ code, message: OLD_COPY_WORDS[code] })
+
+describe('the tick asks lgrai.app and confirms or refuses (oldCopyTick)', () => {
+  it('refuses cloud_unreachable unless lgrai.app answers a 200 with home, state and moving', async () => {
+    const orgId = await oldCopy()
+    const answers: (() => Response)[] = [
+      () => {
+        throw new TypeError('fetch failed')
+      },
+      () => Response.json({ code: 'not_found' }, { status: 404 }),
+      () => new Response('', { status: 404 }),
+      () => new Response('upstream', { status: 500 }),
+      () => Response.json({ orgId, name: 'Old Copy Ltd', home: 'global', state: 'active', epoch: 3 }),
+      () => new Response('not json', { status: 200 }),
+    ]
+    for (const answer of answers) {
+      const d = await decide(orgId, answer)
+      expect(d).toMatchObject({ first: 1, second: 0, row: { phase: 'refused', refusal: refusalOf('cloud_unreachable'), answer: null } })
+      expect(d.questions).toEqual([{ url: `https://lgrai.test/api/node/v1/org-home?orgId=${orgId}`, authorization: 'Bearer node-token' }])
+    }
+  })
+
+  it('refuses cloud_unreachable with nothing asked when this server holds no token for lgrai.app', async () => {
+    const orgId = await oldCopy()
+    const d = await decide(orgId, says(orgId, {}), async () => rmSync(config.outbox.tokenFile, { force: true }))
+    expect(d).toMatchObject({ first: 1, second: 0, questions: [], row: { phase: 'refused', refusal: refusalOf('cloud_unreachable') } })
+  })
+
+  it('refuses home_not_elsewhere, home_not_active and moving on what lgrai.app says', async () => {
+    const orgId = await oldCopy()
+    const cases: [Record<string, unknown>, keyof typeof OLD_COPY_WORDS][] = [
+      [{ home: 'this' }, 'home_not_elsewhere'],
+      [{ state: 'frozen' }, 'home_not_active'],
+      [{ home: 'other', state: 'hold' }, 'home_not_active'],
+      [{ moving: true }, 'moving'],
+    ]
+    for (const [fields, code] of cases) {
+      const d = await decide(orgId, says(orgId, fields))
+      expect(d).toMatchObject({ first: 1, second: 0, row: { phase: 'refused', refusal: refusalOf(code), answer: { home: 'global', state: 'active', moving: false, ...fields } } })
+      expect(d.questions).toHaveLength(1)
+    }
+  })
+
+  it('refuses moving with nothing asked when the home row here froze after the request', async () => {
+    const orgId = await oldCopy()
+    const d = await decide(orgId, says(orgId, {}), () => homeRow(orgId, 'global', 'frozen'))
+    expect(d).toMatchObject({ first: 1, second: 0, questions: [], row: { phase: 'refused', refusal: refusalOf('moving') } })
+    expect(d.row.askedAt).toBeUndefined()
+  })
+
+  it('confirms when lgrai.app says the org lives on lgrai.app or on another server, active and not moving', async () => {
+    for (const home of ['global', 'other']) {
+      const orgId = await oldCopy()
+      const d = await decide(orgId, says(orgId, { home, epoch: 5 }))
+      expect(d).toMatchObject({ first: 1, second: 0, row: { phase: 'confirmed', localEpoch: 3, answer: { orgId, home, state: 'active', epoch: 5, moving: false } } })
+      expect(d.row.refusal).toBeUndefined()
+      expect(d.row.askedAt).toBeDefined()
+      expect(d.questions).toHaveLength(1)
+      expect(await oldCopyHere(orgId)).toMatchObject({ open: { phase: 'confirmed' }, last: null })
+    }
   })
 })
