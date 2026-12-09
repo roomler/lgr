@@ -110,7 +110,8 @@ const tickPage = (table: any) => table.locator('thead .v-selection-control').fir
  */
 async function choose(page: any, field: any, text: string) {
   await field.locator('.v-field').click()
-  await field.getByRole('combobox').fill(text)
+  // The text input: Vuetify gives its `.v-field` box the combobox role too.
+  await field.locator('input[role="combobox"]').fill(text)
   await page.locator('.v-overlay--active .v-list-item').filter({ hasText: text }).first().click()
 }
 
@@ -309,7 +310,8 @@ test('a role that may not create an order ticks articles and sees no order butto
   await loginForApp(page, 'acme-corp', memberName, PASSWORD)
   const table = await openList(page)
   await expect(table.locator('tbody tr').first()).toBeVisible({ timeout: 15000 })
-  await tickRow(table, 12)
+  // The first row: the list opens by name, so article 01 (owner, 2026-12-08).
+  await tickRow(table, 1)
   await expect(page.getByTestId('selection-count')).toContainText('1')
   await expect(page.getByTestId('create-supplier-order')).toHaveCount(0)
   await expect(page.getByTestId('create-customer-order')).toHaveCount(0)
