@@ -234,7 +234,7 @@ describe('a server that held the org before (B31)', () => {
     await OrgMove.updateOne({ _id: back._id }, { $unset: { verified: '' } })
     const refused = await oldCopy(s)
     expect(refused).toMatchObject({ name: 'old_copy_digests_not_kept', ok: false, code: 'digests_not_kept' })
-    expect(en(refused.name)).toContain('cannot take the organization again in this release')
+    expect(en(refused.name)).toContain("can remove the old copy on the server's own Server page")
     expect((await captureRejection(startMove(String(s.orgId), s.nodeId, { id: String(s.ana.user._id) }, s.allow)))?.code).toBe('preflight_failed')
     expect(await OrgMove.countDocuments({ orgId: s.orgId, kind: 'to_master', state: { $ne: 'done' } })).toBe(0)
     forgetAllHomes()
@@ -301,33 +301,52 @@ describe('a server that held the org before (B31)', () => {
     }
   })
 
-  // K4: a refusal's words follow what a new move can do. Permanent in this release: R16's sentence. Retryable:
-  // what happened and that nothing was removed, never that this server cannot take the organisation again.
+  // K4: a refusal's words follow what a new move can do. Permanent: a new move is refused the same way for as long as
+  // the old copy is there, so its words name the way on: an administrator of the organisation removes the old copy on
+  // the server's own Server page, and a new move is then a plain one. Retryable: what happened and that nothing was
+  // removed, never the removal, since a new move can pass without it.
   it("each refusal on the take-over's path, with its kind, says what a new move can do", () => {
-    const R16 = /cannot take the organi[sz]ation again in this release/
+    const WAY_ON = /remove (this server's|the) old copy on the server's own Server page/
+    const AGAIN = /cannot take the organi[sz]ation again in this release/
     const P = 'permanent', R = 'retryable'
     // The server's, refused at its take-over: their words in English.
     const server = { home_row: P, no_record: P, not_left: P, no_digests: P, records_differ: P, line_version: P, copy_changed: P, no_seal_key: R, download: R, error: R, malformed_id: R }
     expect({ ...TAKE_OVER_REFUSALS }).toEqual(server)
     for (const [code, kind] of Object.entries(server)) {
       const words = refusalWords(code as keyof typeof server)
-      expect({ code, carries: R16.test(words), removed: words.startsWith('nothing was removed') }).toEqual({ code, carries: kind === P, removed: true })
+      expect({ code, carries: WAY_ON.test(words), again: AGAIN.test(words), removed: words.startsWith('nothing was removed') }).toEqual({ code, carries: kind === P, again: false, removed: true })
     }
-    // lgrai.app's, refused at the preflight before anything freezes: a line of the page in four languages.
+    // lgrai.app's, refused at the preflight before anything freezes: a line of the page in four languages. After a
+    // promotion the server fences the organisation, and the removal refuses a fenced home: that one names no way on
+    // and says that the server cannot take the organisation again.
     const cloud = { no_record: P, ended_in_promotion: P, digests_not_kept: P, tenure_open: P, version: R }
+    const wayOn = (code: string) => cloud[code as keyof typeof cloud] === P && code !== 'ended_in_promotion'
     expect(Object.keys(TENURE_REFUSED).sort()).toEqual(Object.keys(cloud).filter(c => c !== 'version').sort())
-    for (const [code, reason] of Object.entries(TENURE_REFUSED)) expect({ code, carries: R16.test(reason) }).toEqual({ code, carries: true })
+    for (const [code, reason] of Object.entries(TENURE_REFUSED)) {
+      expect({ code, carries: WAY_ON.test(reason), again: AGAIN.test(reason) }).toEqual({ code, carries: wayOn(code), again: !wayOn(code) })
+    }
     const version = masterVersion.takeOverVersionRefusal({ health: { versions: { app: '0.1.9' } } }) ?? ''
-    expect({ carries: R16.test(version), update: version.includes('update') }).toEqual({ carries: false, update: true })
+    expect({ carries: WAY_ON.test(version), update: version.includes('update') }).toEqual({ carries: false, update: true })
+    // The way on is the last sentence of a line that names it, word for word the same in those lines of a language.
+    const wayOf = (line: string) => line.slice(line.lastIndexOf('. ') + 2)
+    const enWay = wayOf(en('old_copy_no_record'))
     for (const [code, kind] of Object.entries(cloud)) {
       const words = en(`old_copy_${code}`)
-      // K2: only the retryable one tells a person to update: a permanent one has nothing an update could change.
-      expect({ code, carries: R16.test(words), update: /updat/i.test(words) }).toEqual({ code, carries: kind === P, update: kind === R })
+      const cause = words.endsWith(` ${enWay}`) ? words.slice(0, -enWay.length) : words
+      // K2: only the retryable one tells a person to update before the move: a permanent one has nothing an update
+      // could change, and names an update only as what a server needs before its page offers the removal.
+      expect({ code, carries: WAY_ON.test(words), again: AGAIN.test(words), update: /updat/i.test(cause) })
+        .toEqual({ code, carries: wayOn(code), again: kind === P && !wayOn(code), update: kind === R })
     }
     const dir = join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales')
     for (const lang of ['en', 'bg', 'de', 'mk']) {
       const check = JSON.parse(readFileSync(join(dir, `${lang}.json`), 'utf8')).servers.move.check
       expect({ lang, missing: Object.keys(cloud).map(c => `old_copy_${c}`).filter(k => typeof check[k] !== 'string' || !check[k]) }).toEqual({ lang, missing: [] })
+      const lines = Object.keys(cloud).filter(wayOn).map(c => String(check[`old_copy_${c}`]))
+      const way = wayOf(lines[0])
+      const ends = lines.every(line => line.endsWith(` ${way}`))
+      const holds = Object.keys(cloud).filter(c => !wayOn(c)).filter(c => String(check[`old_copy_${c}`]).includes(way))
+      expect({ lang, lines: lines.length, ends, long: way.length > 80, holds }).toEqual({ lang, lines: 3, ends: true, long: true, holds: [] })
     }
   })
 })
@@ -821,12 +840,12 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await m.tick()).toBe(1)
       await m.refusedKeeping('unfrozen', m.kept)
 
-      // Left by a release that kept no digests with it: no proof of what it left, and (R16) no way on in this release.
+      // Left by a release that kept no digests with it: no proof of what it left, and the way on is to remove the old copy.
       await m.afresh()
       await NodeState.updateOne({ _id: record }, { $set: { value: { phase: 'left', at: new Date() } } })
       expect(await m.tick()).toBe(1)
       await m.refusedKeeping('holds no proof of what it left', m.kept)
-      expect(m.reported('/failed')[0].body.reason).toContain('cannot take the organization again in this release')
+      expect(m.reported('/failed')[0].body.reason).toContain("can remove this server's old copy on the server's own Server page")
       expect(await m.phase()).toMatchObject({ phase: 'refused', code: 'no_digests' })
 
       await m.afresh()

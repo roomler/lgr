@@ -385,12 +385,19 @@ export type TenureEnd =
   | { kind: 'take_over'; moveBackId: string; epoch: number; verified: VerifiedCopy }
   | { kind: 'refused'; code: TenureEndCode; reason: string }
 
-/** K4: each refusal of the record is permanent in this release, and its words say so (R16). */
+/**
+ * K4: each refusal of the record is permanent: a new move is refused the same way for as long as the server keeps
+ * its old copy. Its words name the way on, which is the removal of that copy on the server's own Server page,
+ * except after a promotion: a server fences the organisation when it learns of the promotion, and the removal
+ * refuses a fenced home, so those words say only that the server cannot take the organisation again.
+ */
+const WAY_ON = "An administrator of the organisation can remove the old copy on the server's own Server page (a server whose page does not offer that must be updated first); a new move to it is then a plain one"
+const KEEPS = 'this server keeps an old copy of the organisation that it cannot take over'
 export const TENURE_REFUSED: Readonly<Record<TenureEndCode, string>> = {
-  no_record: 'this server cannot take the organisation again in this release: lgrai.app moved the organisation to this server and has no record of that time ending',
-  ended_in_promotion: "this server cannot take the organisation again in this release: its time as the organisation's home ended when lgrai.app's copy was promoted, so its copy may hold what lgrai.app never received",
-  digests_not_kept: 'this server cannot take the organisation again in this release: when the organisation moved back from it, lgrai.app, or the release the server ran then, kept no record of what its copy held, so the copy cannot be proven unchanged',
-  tenure_open: 'this server cannot take the organisation again in this release: the organisation moved to this server again after its last move back, and lgrai.app has no record of that time ending',
+  no_record: `${KEEPS}: lgrai.app moved the organisation to this server and has no record of that time ending. ${WAY_ON}`,
+  ended_in_promotion: `${KEEPS}: its time as the organisation's home ended when lgrai.app's copy was promoted, so its copy may hold what lgrai.app never received. An old copy left by a promotion cannot be removed on the server's Server page, so this server cannot take the organisation again in this release`,
+  digests_not_kept: `${KEEPS}: when the organisation moved back from it, lgrai.app, or the release the server ran then, kept no record of what its copy held, so the copy cannot be proven unchanged. ${WAY_ON}`,
+  tenure_open: `${KEEPS}: the organisation moved to this server again after its last move back, and lgrai.app has no record of that time ending. ${WAY_ON}`,
 }
 
 /**
