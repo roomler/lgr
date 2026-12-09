@@ -68,7 +68,7 @@ export interface StockMovementDetail extends StockMovement {
   needsCustomer?: boolean
   notInvoiceable?: MovementRefusalRef
   sale?: MovementDocumentRef
-  /** A revert's two ends (`revertEndsOf`): the reversal that took this one back, or the movement this one takes back. */
+  /** A revert's two ends (`movement-actions#revertEndsOf`): the reversal that took this one back, or the one this takes back. */
   reversedBy?: string
   reversedByNumber?: string
   reversalOf?: string
@@ -190,22 +190,6 @@ export interface MovementReverted {
 export async function revertMovement(id: string): Promise<MovementReverted> {
   const { data } = await httpClient.post(orgPath(`${BASE}/${id}/revert`), {})
   return data
-}
-
-/** The two ends of a revert, as the page links them, and whether the movement may be reverted at all. */
-export interface RevertEnds {
-  reversedBy?: MovementDocumentRef
-  reversalOf?: MovementDocumentRef
-  /** A reversal, one already reverted, or a record of goods another movement moved. */
-  blocked: boolean
-}
-
-export function revertEndsOf(m: Pick<StockMovementDetail, 'reversedBy' | 'reversedByNumber' | 'reversalOf' | 'reversalOfNumber' | 'recordOnly'>): RevertEnds {
-  return {
-    ...(m.reversedBy ? { reversedBy: { id: m.reversedBy, number: m.reversedByNumber || '' } } : {}),
-    ...(m.reversalOf ? { reversalOf: { id: m.reversalOf, number: m.reversalOfNumber || '' } } : {}),
-    blocked: !!(m.reversedBy || m.reversalOf || m.recordOnly),
-  }
 }
 
 /** Deletes a draft; the API names what holds one it refuses. */
