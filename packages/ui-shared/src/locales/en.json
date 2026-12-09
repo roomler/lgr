@@ -5326,6 +5326,41 @@
           "not_imported_kind": "this kind of document is brought in by a person"
         }
       }
+    },
+    "oldCopy": {
+      "title": "This server's old copy of the organization",
+      "intro": "The organization no longer lives on this server. This server still holds, read-only, the copy it had when the organization moved away. A move back here takes that copy over when lgrai.app can prove it unchanged. When it cannot, the copy is removed first and the move is then a plain one.",
+      "goes": "What is removed: everything of the organization in this server's database. Its documents and books, its settings, its users' memberships here, the sign-in credentials lgrai.app delivered for it and its desktop enrollment keys. An import of kept sales that is still going is ended.",
+      "stays": "What stays: every file on this server's disk and its backups, the people's own accounts, this server's records of the organization's moves and imports, and the record of this removal.",
+      "asksFirst": "This server asks lgrai.app first, and removes nothing unless lgrai.app confirms that the organization does not live here and is not being moved.",
+      "after": "When the removal is done, the organization is no longer on this server: nobody can sign in to it here, you included, and this page of it is gone. lgrai.app records the removal in the organization's audit log.",
+      "nameLabel": "Type the organization's name to ask: {name}",
+      "action": "Remove this server's old copy",
+      "confirm": "Ask for the removal",
+      "asked": "The removal was asked for. This server carries it out by itself.",
+      "phase": {
+        "requested": "Asked for {when} by {by}. This server asks lgrai.app first.",
+        "confirmed": "lgrai.app confirmed. The removal starts by itself.",
+        "removing": "The removal is under way.",
+        "removedNotHeard": "Removed {when}. lgrai.app has not heard of it yet: this server tells it again by itself.",
+        "removedHeard": "Removed {when}, asked for by {by}. lgrai.app recorded it {heard}.",
+        "refused": "Refused {when}: {why}"
+      },
+      "lastTry": "Last try to tell lgrai.app: {when}, result: {answer}",
+      "noAnswer": "no answer",
+      "byUnknown": "an administrator",
+      "moving": "A move holds the organization now. The old copy can be removed once the move has ended.",
+      "nothingHere": "Nothing of the organization is in this server's database.",
+      "lastTitle": "The last removal",
+      "documents": "{count} documents in {collections} collections were removed.",
+      "gone": "This server no longer admits you to this organization: the removal has taken its memberships here. lgrai.app's audit log of the organization records it.",
+      "refused": {
+        "name_differs": "That is not the organization's name.",
+        "lives_here": "The organization lives on this server: there is no old copy to remove.",
+        "moving": "A move holds the organization now. The old copy can be removed once the move has ended.",
+        "nothing_here": "Nothing of the organization is in this server's database.",
+        "already_requested": "A removal has already been asked for."
+      }
     }
   },
   "desktops": {
