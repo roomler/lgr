@@ -26,6 +26,7 @@ import type { OldCopyRemovalReport, OrgHomeAnswer } from './old-copy.service.js'
 import { discardMoveImport, orgHasData } from './move-bundle.js'
 import { MoveError } from './move.service.js'
 import { caller } from './move-worker.service.js'
+import { OPEN_OLD_COPY_PHASES } from './old-copy-wait.js'
 
 export type OldCopyPhase = 'requested' | 'confirmed' | 'refused' | 'removing' | 'removed'
 
@@ -91,7 +92,7 @@ export interface OldCopyRemoval {
 }
 
 const PREFIX = 'old-copy:'
-const OPEN: OldCopyPhase[] = ['requested', 'confirmed', 'removing']
+const OPEN: readonly OldCopyPhase[] = OPEN_OLD_COPY_PHASES
 const isId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{24}$/.test(v)
 const keyOf = (orgId: string, requestId: string) => `${PREFIX}${orgId}:${requestId}`
 /** The comparison a typed name gets: trimmed, NFC, then exact. The copy's name is read the same way. */

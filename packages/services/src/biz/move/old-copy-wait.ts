@@ -6,7 +6,10 @@
  */
 import { NodeState } from 'db/models'
 
-/** A removal in one of these phases is open. A `removed` one stays open until its fence is lifted (`liftedAt`). */
+/**
+ * The phases of an open removal, one list for the removal's own requests (old-copy-removal.service) and for a move
+ * here. A move also waits on a `removed` one until its fence is lifted (`liftedAt`).
+ */
 export const OPEN_OLD_COPY_PHASES = ['requested', 'confirmed', 'removing'] as const
 
 const ON = 'old_copy_removal'
