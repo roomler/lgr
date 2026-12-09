@@ -1381,7 +1381,31 @@ answered. The refusals, by code:
 - 422, by the route's body schema: a missing collection or list, ids that are not ids or more than
   50 000, or an `after` or `through` that is not an id.
 
-The server's import of these sales into its own books is a later change.
+### A server brings its kept sales in (B41)
+
+An admin of the org (`servers.manage`) asks on the server's Server page,
+`POST /api/org/:orgId/server/kept/from-cloud` (`move/kept-import.service.ts`); on lgrai.app the route
+answers 404. The ask is refused with 409 while the org is not written here (the home's own code),
+`not_full` below Full, and `already_running` while a run of the org is requested or running: one run,
+however many ask. A done or ended run does not stop a new one, since a later reconcile may keep more.
+
+The server's tick takes the run under a lease and, while the org is written here at Full, asks lgrai.app
+for invoices page by page, with the ids of the issued ones it holds, the sales this run brought in left
+out. Of each page the named documents come in first, then the sales, each sale's outcome recorded once:
+- a sale of another org is skipped as `not_this_org`; a named document of another org is passed over;
+- a sale this server holds, in any state, is skipped as `held_here` and stays exactly as it is, as does
+  a named document it holds;
+- a sale naming a document this server does not hold is skipped as `missing_reference`;
+- every other sale comes in with its id, its types and its number, booked as a re-seed's kept sale is:
+  its stock, its entry, its payment's entry, and its number series raised to it.
+`GET /kept` lists the org's last ten runs under `cloud`, with their counts and what is left for a person.
+
+A run cut between a sale's insert and its booking leaves the sale unbooked; lgrai.app answers it again,
+since the run's own sales are left out of the ids, and the next round books it once. A 404 with no code
+of the route's ends a run lgrai.app never answered (`ended`, `cloud_too_old`, nothing brought in, never
+asked again): lgrai.app must be updated first. Once lgrai.app has answered a page of the run
+(`answeredAt`), the same 404 leaves it waiting with its error, as a 409, a 500 or a dropped line does,
+and the next round asks again.
 
 ## A server whose database went back (FR-20.51)
 

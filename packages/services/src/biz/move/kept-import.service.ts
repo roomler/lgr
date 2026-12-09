@@ -79,6 +79,8 @@ export interface KeptImportState {
   requestedBy: string
   requestedAt: Date
   startedAt?: Date
+  /** A run over lgrai.app's copy: when lgrai.app first answered a page of it. A run it has answered never ends as `cloud_too_old`. */
+  answeredAt?: Date
   doneAt?: Date
   endedAt?: Date
   /** Why an ended run ended: `cloud_too_old`, lgrai.app has no route for its kept sales yet. */
@@ -481,10 +483,21 @@ async function runCloudKept(key: string, st: KeptImportState, fetchImpl: typeof 
   const org = oid(orgId)
   const ctx: Ctx = { orgId, org, runId, source: { kind: 'cloud_kept', runId, nodeId: thisNode() }, by: st.requestedBy, at: new Date() }
   const handle = await onceEach(ctx)
+  // Once lgrai.app has answered this run, a 404 with no code of the route's does not end it: a sale an earlier round
+  // brought in may still wait for its booking, which a later round gives it. The run waits for the next round instead.
+  let answered = Boolean(st.answeredAt)
   let after: string | undefined
   for (;;) {
     const { ids, through } = await ownIssuedSales(org, runId, after)
-    const page = await askKeptSales(fetchImpl, { orgId, coll: CLOUD_COLL, ids, ...(after ? { after } : {}), ...(through ? { through } : {}) })
+    const page = await askKeptSales(fetchImpl, { orgId, coll: CLOUD_COLL, ids, ...(after ? { after } : {}), ...(through ? { through } : {}) }).catch((e: unknown) => {
+      if (answered && e instanceof CloudTooOld) throw new Error('lgrai.app answered this run before and now has no route for its kept sales: the run is asked again at the next round.')
+      throw e
+    })
+    // On record before anything of the first page comes in, so that a round cut short after this point is on record too.
+    if (!answered) {
+      await NodeState.updateOne({ _id: stateKey(key) }, { $set: { 'value.answeredAt': new Date() } })
+      answered = true
+    }
     // What the page's sales name first, as the file's import does; a document this server holds stays as it is.
     for (const coll of KEPT_NAMED) {
       for (const doc of page.named?.[coll] ?? []) {
