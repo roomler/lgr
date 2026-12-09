@@ -135,6 +135,9 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   entityKey: 'stockLevels',
   filters,
   urlSync: true,
+  // By the article's name, A to Z (owner, 2026-12-08), unless the user sorts by a column.
+  defaultSortBy: 'productName',
+  defaultSortOrder: 'asc',
   // FR-30.7: rows, not whole documents.
   listFields: true,
 })

@@ -114,7 +114,7 @@ test.beforeAll(async () => {
 })
 
 // Everything this spec made, undone: issued documents are voided, the draft deleted, the order cancelled, and the
-// contacts deactivated (a later spec asks for "the newest active contact", `helpers/api.ts#activeContact`).
+// contacts deactivated (a later spec asks for "an active contact", `helpers/api.ts#activeContact`).
 test.afterAll(async () => {
   for (const id of made.issued) await apiPost(admin, `/invoices/${id}/void`, {}).catch(() => null)
   for (const id of made.drafts) await apiDelete(admin, `/invoices/${id}`).catch(() => null)

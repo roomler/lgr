@@ -16,7 +16,8 @@
  * - **A SUPTO version waiting for its declaration** (P3-8c, FR-20.50): an update the server holds
  *   because its SUPTO version is not declared to НАП yet.
  * - **Orgs on hold** (P3-8d, FR-20.3): lgrai.app holds orgs of the server, homed on it or of which it
- *   reported a newer home record, until a sys-admin settles them (`home-hold.service.ts`).
+ *   reported a home record lgrai.app's own does not show (a newer one, or its own at the epoch
+ *   lgrai.app knows), until a sys-admin settles them (`home-hold.service.ts`).
  * - **An address conflict** (#356, #380): another machine claims the server's LAN address, seen in the
  *   last 15 minutes (the record outlives the conflict; while it goes on, it is renewed every few
  *   minutes). `detail` is `probable_clone` when an advert named the server there from another start: a

@@ -46,11 +46,13 @@ export interface IOrgHome extends Document {
   /**
    * FR-20.3 (P3-8d): why global holds the org, when it took the hold itself (`home-hold.service.ts`):
    * `higher_epoch` (a server registered for the org reported a newer home record: this database is
-   * older than its last move; `claim` is that record) or `dr_restore` (the runbook's step after a
-   * disaster-recovery restore). `from` is the state a release goes back to. Holds `homeOf` derives
-   * from the record are not stored.
+   * older than its last move; `claim` is that record), `home_claimed` (a server registered for the
+   * org reported that it writes the org at the epoch this database knows, while this record does not
+   * give the org to it: no row, global's own, or that server at an older epoch; `claim` is that
+   * record) or `dr_restore` (the runbook's step after a disaster-recovery restore). `from` is the
+   * state a release goes back to. Holds `homeOf` derives from the record are not stored.
    */
-  hold?: { reason: 'higher_epoch' | 'dr_restore'; since: Date; from: string; detail?: string; claim?: { nodeId: string; epoch: number; at: Date } }
+  hold?: { reason: 'higher_epoch' | 'home_claimed' | 'dr_restore'; since: Date; from: string; detail?: string; claim?: { nodeId: string; epoch: number; at: Date } }
   /** The last hold settled: by the home's own report (`reconnected`), or by a sys-admin. */
   released?: { at: Date; by: string; how: 'reconnected' | 'released' | 'adopted'; reason: string }
 }
@@ -68,7 +70,7 @@ const orgHomeSchema = new Schema<IOrgHome>(
     fenceCutoff: Number,
     hold: {
       type: new Schema(
-        { reason: { type: String, enum: ['higher_epoch', 'dr_restore'] }, since: Date, from: String, detail: String, claim: { nodeId: String, epoch: Number, at: Date } },
+        { reason: { type: String, enum: ['higher_epoch', 'home_claimed', 'dr_restore'] }, since: Date, from: String, detail: String, claim: { nodeId: String, epoch: Number, at: Date } },
         { _id: false },
       ),
       default: undefined,

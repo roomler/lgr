@@ -123,6 +123,7 @@ test('a bill: Code and Tariff Code are off until ticked, then show each line\'s 
   expect(await headings(table)).not.toContain('Code')
   expect(await headings(table)).not.toContain('Tariff Code')
   await expect(table.getByTestId('line-code')).toHaveCount(0)
+  await expect(table.getByTestId('line-code-input')).toHaveCount(0)
 
   const before = reads.length
   await showCodes(page)
@@ -130,15 +131,16 @@ test('a bill: Code and Tariff Code are off until ticked, then show each line\'s 
   expect(heads.slice(heads.indexOf('Description'), heads.indexOf('Description') + 3)).toEqual(['Description', 'Code', 'Tariff Code'])
 
   const rows = table.locator('tbody tr')
-  await expect(rows.nth(0).getByTestId('line-code')).toHaveText(w.ean)
-  // A bill opens updating its products, so its Tariff Code is the article's to edit (owner, 2026-12-07), seeded with
-  // the article's own; the Code stays read only.
+  // A bill opens updating its products, so both its codes are the article's to edit, each seeded with the article's
+  // own: the Tariff Code since 2026-12-07, the Code since 2026-12-08 (#1151).
+  const code = (row: number) => rows.nth(row).getByTestId('line-code-input').locator('input')
   const tariff = (row: number) => rows.nth(row).getByTestId('line-tariffCode-input').locator('input')
+  await expect(code(0)).toHaveValue(w.ean)
   await expect(tariff(0)).toHaveValue(w.tariff)
   // An article without codes: blank.
-  await expect(rows.nth(1).getByTestId('line-code')).toHaveText('')
+  await expect(code(1)).toHaveValue('')
   await expect(tariff(1)).toHaveValue('')
-  await readsWhole(rows.nth(0).getByTestId('line-code'))
+  await readsWhole(code(0))
   await readsWhole(tariff(0))
   // Every line's article in ONE request, never one per line.
   expect(reads.length - before, reads.join('\n')).toBe(1)
@@ -146,7 +148,7 @@ test('a bill: Code and Tariff Code are off until ticked, then show each line\'s 
 
   // Kept: the next visit shows them at once.
   await page.reload()
-  await expect(table.locator('tbody tr').first().getByTestId('line-code')).toHaveText(w.ean, { timeout: 15000 })
+  await expect(table.locator('tbody tr').first().getByTestId('line-code-input').locator('input')).toHaveValue(w.ean, { timeout: 15000 })
 })
 
 test('a new invoice: an article found by its code on a line shows its codes', async ({ page }) => {

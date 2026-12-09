@@ -99,6 +99,8 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
     const r = getRepos()
 
     const filter: Record<string, any> = { orgId }
+    // Whether a text was searched: the document party picker then orders by name, not by recent use (owner, 2026-12-08).
+    let searched = false
     if (query.search) {
       // `aliases`: a contact is found by its other names too („Also known as"), in the list and in every picker.
       // `representative`: and by its МОЛ (FR-25a), through its mirror (`scripts/backfill-contact-representative-lower.ts`).
@@ -115,6 +117,7 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
         },
       })
       Object.assign(filter, searchFilter)
+      searched = Object.keys(searchFilter).length > 0
     }
     if (query.type) {
       // 'both' contacts act as customer AND supplier — include them in either filter
@@ -131,18 +134,25 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
     const size = query.size !== undefined ? Number(query.size) : 10
 
     // FR-22.25: a document's partner picker asks for its side first, by recent use. Opt-in, and
-    // never when the caller sorts: the contacts list keeps its own columns' sort.
+    // never when the caller sorts: the contacts list keeps its own columns' sort. A typed search
+    // lists the side first by name (owner, 2026-12-08): recent use ranks only the list the box
+    // opens on.
     const prefer = query.prefer === 'customer' || query.prefer === 'supplier' ? query.prefer : null
     // FR-30.7: `fields=list` (the list and the pickers) answers rows, without the notes and the search mirrors.
     const select = listProjection('contacts', query.fields)
     if (prefer && !query.sortBy && size > 0) {
       // FR-30.12: a type-ahead (`count=none`) counts nothing.
-      const result = await pickerContacts(orgId, filter, prefer, page, size, select, query.count === 'none' ? { count: false } : {})
+      const result = await pickerContacts(orgId, filter, prefer, page, size, select, {
+        ...(query.count === 'none' ? { count: false as const } : {}),
+        ...(searched ? { byName: true } : {}),
+      })
       return { contacts: result.items, ...result }
     }
 
-    const sortBy = (query.sortBy as string) || 'createdAt'
-    const sortOrder = (query.sortOrder as string) === 'desc' ? -1 : ((query.sortOrder as string) === 'asc' ? 1 : -1)
+    // A request that names no sort lists by the company's name, A to Z (owner, 2026-12-08; it was the newest first),
+    // through `{ orgId, companyName }`. A sort named without an order runs descending, as it always did.
+    const sortBy = (query.sortBy as string) || 'companyName'
+    const sortOrder = (query.sortOrder as string) === 'desc' ? -1 : ((query.sortOrder as string) === 'asc' ? 1 : (query.sortBy ? -1 : 1))
 
     const result = await r.contacts.findAll(filter, { page, size, sort: { [sortBy]: sortOrder }, ...(query.count === 'none' ? { count: false as const } : {}) }, { select })
     return { contacts: result.items, ...result }

@@ -1200,7 +1200,8 @@ copy over when lgrai.app's record of the move back allows it: the move back ende
 the digests of the copy it verified then, collection by collection, and the server ran 0.1.17 or later
 when the org left it (`TAKE_OVER_MASTER_VERSION`, the first release that keeps that record). The
 preflight says it in a line of its own: the take-over, or why this server cannot take the org again in
-this release. A server that reports an older release today is asked to update first.
+this release. A removal of the old copy that lgrai.app recorded lifts that refusal (next section). A
+server that reports an older release today is asked to update first.
 
 The server removes nothing until it has proven both copies, in this order:
 1. Its own record of the move back agrees with lgrai.app's.
@@ -1216,6 +1217,43 @@ still holds any document, so the server holds the old copy or the new one, never
 imported, the server is the org's home at the next epoch, the mirror starts again from the move, and
 the org's audit trail records the arrival with the move back whose copy it replaced. The people the
 copy named stay: a person is shared with the other orgs they belong to.
+
+## Removing an old copy: lgrai.app's half (FR-20.80)
+
+A server of a later release lets the administrator of an old copy remove it, on record, once
+lgrai.app confirms that the org lives elsewhere. lgrai.app's half is two routes of the server API.
+Each answers only a server whose history names the org: the org is one of the server's orgs, or one
+of the org's moves went from that server or to it (`historyNames`, `move/old-copy.service.ts`). Any
+other server gets the 404 `not_found` that an unknown org gets, so it learns nothing of the org, not
+even that it exists.
+
+**Where the org lives.** `GET /api/node/v1/org-home?orgId=<id>` answers
+`{ orgId, name, home, state, epoch, moving }`, read fresh. `home` is `global`, `this` (the asking
+server) or `other`, and never names another server. `state` and `epoch` are those of the org's home,
+and `moving` says that a move of the org is under way. Nothing of the org's data travels.
+
+**A removal reported.** `POST /api/node/v1/old-copy-removed` takes the server's word:
+`{ orgId, removalId, at, by, documents }`, with its own id of the removal, when and by whom it says
+the copy was removed, and how many documents of each collection went. lgrai.app refuses it with:
+- 404 `not_found`: the org is unknown, or the server's history does not name it;
+- 409 `lives_here`: the org lives on that server;
+- 409 `moving`: a move of the org is under way;
+- 422: a report out of its bounds: a field missing, `orgId` or `at` longer than 64 characters or
+  `by` longer than 200, a removal id or a collection name other than 1 to 64 letters, digits, `_` or
+  `-`, more than 200 collections, or a count that is not a whole number from 0.
+
+Otherwise it keeps the report on the server's registration (`oldCopyRemovals`), one entry per org,
+with the time lgrai.app heard it (`heardAt`, its own clock). `at`, `by` and the counts are kept as
+the server said them, and nothing decides on them. The same report again (the same `removalId`) changes
+nothing and gets the first answer back; a new removal replaces the org's entry. Each new removal is
+one entry in the org's audit trail: the copy on that server removed, with when, by whom and how many
+documents.
+
+**Its effect.** The check before a move (`tenureEnd`, `move/move-back.service.ts`) reads the record.
+A removal heard after the latest finished move to that server and the latest finished move from it
+means that the server holds no copy: the next move to it is a plain one, with nothing to take over,
+until a later move to it finishes. A copy that is still there is not overwritten: the server's import
+refuses an org that still holds any document.
 
 ## What holds a move back
 
@@ -1480,6 +1518,8 @@ Built since this list was first written, and described above or in the code:
   FR-20.73);
 - an EU VAT number checked through lgrai.app (*A VAT number through lgrai.app*);
 - a number that a server and lgrai.app both issued, resolved by a credit note and a re-issue
-  (*Moving an org to its master*).
+  (*Moving an org to its master*);
+- lgrai.app's half of an old copy's removal: where an org lives, for a server its history names,
+  and the record of a removal that a server reports (*Removing an old copy: lgrai.app's half*).
 
 [desktop.md](desktop.md) describes the desktop as it is today: a client of the cloud.

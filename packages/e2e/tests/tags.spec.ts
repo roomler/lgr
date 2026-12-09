@@ -59,8 +59,9 @@ test.describe('Tags Feature', () => {
       return
     }
 
-    // Navigate to products and find the product
-    await page.goto('/inventory/products', { waitUntil: 'networkidle' })
+    // Navigate to products and find the product: searched, since the list opens by name (owner, 2026-12-08), not on
+    // the newest article.
+    await page.goto(`/inventory/products?q=${encodeURIComponent(sku)}`, { waitUntil: 'networkidle' })
     await waitForDataTable(page)
 
     // Click edit on the product we just created

@@ -17,6 +17,10 @@ const { Types } = mongoose
  * list's own (search, tags, an explicit type): the order applies within what it matches. "Recent" is
  * the org's documents, not the user's: the staff at one counter serve the same customers.
  *
+ * A typed search (`byName`) skips the recent ones: the side by name, everyone else by name, the
+ * deactivated last (owner, 2026-12-08: a search lists by name). Recent use ranks only the list the
+ * box opens on, where it saves typing the counter's regular customer.
+ *
  * A deactivated contact (deleted on the Contacts page) is still listed, so a search for it says why it
  * cannot be chosen: the pickers mark it and disable it (`ui-shared/composables/inactive-contact.ts`). It
  * never leads the list, however recently it was used: a customer regal-pz deleted had a year
@@ -79,14 +83,21 @@ export interface PickerPage {
   hasMore?: boolean
 }
 
+export interface PickerOptions {
+  /** FR-30.12: a type-ahead counts nothing. */
+  count?: false
+  /** A text was searched: no recent use, the side by name (see above). */
+  byName?: boolean
+}
+
 /** One page of `filter`'s contacts in the picker's order (see above); `select`: the picker's rows (FR-30.7). */
-export async function pickerContacts(orgId: string, filter: Record<string, any>, side: PickerSide, page: number, size: number, select?: Projection, opts: { count?: false } = {}): Promise<PickerPage> {
+export async function pickerContacts(orgId: string, filter: Record<string, any>, side: PickerSide, page: number, size: number, select?: Projection, opts: PickerOptions = {}): Promise<PickerPage> {
   const r = getRepos()
   // FR-30.12: a type-ahead counts nothing; one row past the page says whether more follow.
   const counted = opts.count !== false
   const end = (page + 1) * size
   const want = counted ? end : end + 1
-  const recent = await rankedContactIds(orgId, side)
+  const recent = opts.byName ? [] : await rankedContactIds(orgId, side)
   const rank = new Map(recent.map((id, i) => [id, i]))
 
   const used = recent.length ? await r.contacts.findMany({ ...filter, ...ACTIVE, id: { $in: recent } } as any, undefined, select ? { select } : undefined) : []

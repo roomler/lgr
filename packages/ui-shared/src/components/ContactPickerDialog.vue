@@ -142,6 +142,9 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   entityKey: 'contacts',
   filters,
   defaultSize: 25,
+  // By the company's name, A to Z (owner, 2026-12-08), unless the user sorts by the column.
+  defaultSortBy: 'companyName',
+  defaultSortOrder: 'asc',
   // FR-30.7: the picker's rows, not whole contacts.
   listFields: true,
 })
