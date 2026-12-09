@@ -5319,7 +5319,7 @@
           "number_taken": "dieser Server gab diese Nummer einem anderen Dokument: eine Gutschrift und eine Neuausstellung lösen das",
           "missing_reference": "es nennt etwas, das dieser Server nicht hat",
           "held_here": "dieser Server hat es bereits",
-          "same_id": "dieser Server hat ein anderes Dokument mit derselben ID",
+          "same_id": "dieser Server hat es bereits, hier geändert",
           "unique_conflict": "es kollidiert mit einem Dokument, das dieser Server hat",
           "not_this_org": "es gehört zu einer anderen Organisation",
           "not_imported_kind": "diese Art Dokument übernimmt ein Mensch"

@@ -5319,7 +5319,7 @@
           "number_taken": "this server gave this number to another document: a credit note and a re-issue resolve it",
           "missing_reference": "it names something this server does not hold",
           "held_here": "this server already holds it",
-          "same_id": "this server holds another document under the same id",
+          "same_id": "this server already holds it, changed here",
           "unique_conflict": "it clashes with a document this server holds",
           "not_this_org": "it belongs to another organization",
           "not_imported_kind": "this kind of document is brought in by a person"
