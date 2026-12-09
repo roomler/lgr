@@ -30,6 +30,7 @@ import { TENURE_REFUSED } from 'services/biz/move/move-back.service'
 import { TAKE_OVER_REFUSALS, refusalWords } from 'services/biz/move/take-over.service'
 import { noteWentBack } from 'services/biz/home/series-lock.service'
 import { keptImportTick } from 'services/biz/move/kept-import.service'
+import { oldCopyRound } from 'services/biz/move/old-copy-removal.service'
 import { legalSeriesOf, recordLastNumbers } from 'services/biz/move/promote.service'
 import { getNextNumber } from 'services/biz/sequence.service'
 import { createApiApp } from '../../../api/src/api.js'
@@ -645,6 +646,99 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
     }
     return { ...m, back, kept, phase, refusedKeeping, afresh }
   }
+
+  /**
+   * B42: an administrator removes the copy this server's move back left (old-copy-removal.service). A move here that
+   * arrives meanwhile waits until the removal has ended: it reports nothing and writes no phase. Then the path is
+   * chosen as before: a take-over while the copy is still here, a plain move once it is gone.
+   */
+  describe('a move here while the old copy is being removed (B42)', () => {
+    const WAITS = "an administrator is removing this server's old copy of the organization; the move goes on when that has ended"
+    /** A removal of the old copy here in `phase`, its record as the removal service writes it. */
+    const removal = async (orgId: unknown, phase: string, more: Record<string, unknown> = {}) => {
+      const requestId = String(new mongoose.Types.ObjectId())
+      const _id = `old-copy:${String(orgId)}:${requestId}`
+      await NodeState.updateOne({ _id }, { $set: { value: { orgId: String(orgId), requestId, seq: 1, phase, at: new Date(), ...more } } }, { upsert: true })
+      return _id
+    }
+
+    it('waits while a removal is requested: nothing is reported, no phase is written, and the wait keeps its start', async () => {
+      const m = await onTheMasterAgain()
+      const before = await homeDigests(db(), m.orgId)
+      await removal(m.orgId, 'requested')
+      await m.tick()
+      expect(m.reported('/failed')).toHaveLength(0)
+      expect(m.reported('/bundle')).toHaveLength(0)
+      const first = await m.phase()
+      expect(first?.phase).toBeUndefined()
+      expect(first?.waiting).toEqual({ on: 'old_copy_removal', since: expect.any(Date), detail: WAITS })
+      await m.tick()
+      expect(m.reported('/failed')).toHaveLength(0)
+      expect((await m.phase())?.waiting).toEqual(first.waiting)
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+      expect(await homeDigests(db(), m.orgId)).toEqual(before)
+    }, 60_000)
+
+    /** A removal past its licence: its record `removing`, and the home row fenced for it, as the removal's fence leaves them. */
+    const removing = async (orgId: unknown) => {
+      const id = await removal(orgId, 'removing', { localEpoch: 2, removingAt: new Date() })
+      await OrgHome.collection.updateOne({ orgId: new mongoose.Types.ObjectId(String(orgId)) }, { $set: { state: 'frozen', fencedBy: id } })
+      forgetAllHomes()
+      return id
+    }
+    const rowOf = (orgId: unknown) => OrgHome.collection.findOne({ orgId: new mongoose.Types.ObjectId(String(orgId)) })
+
+    it('waits while the copy is being removed, and leaves the fence of the removal as it is', async () => {
+      const m = await onTheMasterAgain()
+      const id = await removing(m.orgId)
+      await m.tick()
+      expect(m.reported('/failed')).toHaveLength(0)
+      expect(m.reported('/bundle')).toHaveLength(0)
+      expect(await m.phase()).toEqual({ waiting: { on: 'old_copy_removal', since: expect.any(Date), detail: WAITS } })
+      expect(await rowOf(m.orgId)).toMatchObject({ home: 'global', epoch: 2, state: 'frozen', fencedBy: id })
+    }, 60_000)
+
+    it("goes on as a plain move once the removal's round has removed the copy and lifted the fence", async () => {
+      const m = await onTheMasterAgain()
+      const id = await removing(m.orgId)
+      await m.tick()
+      expect((await m.phase())?.waiting?.on).toBe('old_copy_removal')
+      // The report of the removal is refused here: the round logs it and asks again later; the removal has ended.
+      const refusing = (async () => Response.json({}, { status: 503 })) as unknown as typeof fetch
+      expect(await oldCopyRound(new Date(), refusing)).toEqual({ decided: 0, removed: 1 })
+      expect((await NodeState.findById(id).lean())?.value).toMatchObject({ phase: 'removed', liftedAt: expect.any(Date) })
+      expect(await rowOf(m.orgId)).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+      expect(await orgHasData(db(), m.orgId)).toBeNull()
+      await m.tick()
+      expect(m.reported('/failed')).toHaveLength(0)
+      const at = await m.phase()
+      // A take-over's phase carries `takeOver` from its first write on; a plain move's never does.
+      expect(at).toMatchObject({ phase: 'reported', people: [], rowBefore: { epoch: 2 } })
+      expect(at.takeOver).toBeUndefined()
+      expect(at.waiting).toBeUndefined()
+      expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 3, state: 'frozen' })
+    }, 60_000)
+
+    it('goes on as a take-over, as before, once the removal was refused and the copy is still here', async () => {
+      const m = await onTheMasterAgain()
+      const id = await removal(m.orgId, 'requested')
+      await m.tick()
+      expect((await m.phase())?.waiting?.on).toBe('old_copy_removal')
+      // As the removal's round refuses it when lgrai.app says that a move of the org is under way.
+      await NodeState.updateOne({ _id: id }, { $set: { 'value.phase': 'refused', 'value.decidedAt': new Date(), 'value.refusal': { code: 'moving' } } })
+      await m.tick()
+      expect(m.reported('/failed')).toHaveLength(0)
+      const at = await m.phase()
+      expect(at).toMatchObject({ phase: 'reported', takeOver: { moveBackId: m.back, epoch: 2 }, licence: { at: expect.any(Date) } })
+      expect(at.waiting).toBeUndefined()
+      expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
+      forgetAllHomes()
+      expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, epoch: 3, state: 'frozen' })
+    }, 60_000)
+  })
 
   describe('a second move here, after a move back (B31)', () => {
     it("is a take-over when its own records agree: after the licence the old copy goes, and only lgrai.app's is here", async () => {
