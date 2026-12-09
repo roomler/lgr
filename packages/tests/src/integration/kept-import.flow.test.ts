@@ -727,6 +727,33 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     expect([asks.length, (await st()).state, await Invoice.exists({ _id: w.ids.inv50 })]).toEqual([1, 'ended', null])
   }, 120_000)
 
+  it('T: a run lgrai.app has answered is never too old: after a cut, a 404 with no code of the route\'s leaves it waiting, and the next tick books the sale once', async () => {
+    const w = await cloudWorld()
+    const run = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
+    const st = async () => ((await NodeState.findById(`kept-import:${run.runId}`).lean()) as any)?.value
+    // lgrai.app answers the first page, and the process dies right after INV-52 went in: before its series, its stock and its entries.
+    const restore = cutAfterInsert(w.ids.inv52)
+    try {
+      expect(await keptImportTick(new Date(), cloudAt(w.orgId))).toBe(0)
+    } finally {
+      restore()
+    }
+    // The next ask meets a 404 with no code of the route's, as a page in front of lgrai.app answers while it is rolled out.
+    expect(await keptImportTick(new Date(), cloudAnswering(404, { message: 'Not found' }))).toBe(0)
+    const waiting = await st()
+    expect([waiting.state, waiting.code ?? null, waiting.endedAt ?? null, waiting.leaseUntil, waiting.answeredAt instanceof Date]).toEqual(['running', null, null, null, true])
+    expect(String(waiting.error)).toContain('lgrai.app answered this run before')
+    expect([Boolean(await Invoice.exists({ _id: w.ids.inv52 })), await StockMovement.exists({ orgId: w.oid, invoiceId: w.ids.inv52 })]).toEqual([true, null])
+    // Once the route answers, the next tick finishes the run: the sale booked once, with its entry, and the series above its number.
+    const done = await runCloudToEnd(run.runId, cloudAt(w.orgId))
+    expect([done.state, done.counts]).toEqual(['done', { imported: 5, 'skipped:held_here': 1, 'skipped:missing_reference': 1 }])
+    expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.inv52 })).toBe(1)
+    expect(await JournalEntry.countDocuments({ orgId: w.oid })).toBe(3)
+    expect(await importEntries(w.oid, run.runId)).toEqual({ [String(w.ids.inv50)]: 1, [String(w.ids.inv52)]: 1 })
+    expect(Number(((await Sequence.findOne({ orgId: w.oid, prefix: 'SALES_DOC', year }).lean()) as any)?.lastNumber)).toBeGreaterThanOrEqual(52)
+    expect(Number((await getNextInvoiceNumber(w.orgId, 'outgoing', 'invoice')).split('-').pop())).toBeGreaterThan(52)
+  }, 120_000)
+
   it('T: a 404 of the route\'s own, a 409, a 500 and a dropped line each leave the run waiting; it finishes once the route answers', async () => {
     const w = await cloudWorld()
     const run = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
