@@ -64,6 +64,7 @@ import { idKey } from '../replication/pages.js'
 import { homeDigests } from './home-digest.js'
 import { issuedSaleIds } from './sale-ids.js'
 import { drainWaitKept } from './drain-wait.js'
+import { waitsForOldCopyRemoval } from './old-copy-wait.js'
 import { cloudRepointsKept, keepCloudRepoints } from '../desktop/repoint.service.js'
 import { FENCED_CHUNK, fencedExportPath, writeFencedExport } from './fenced-export.service.js'
 import { resetJournalHwm } from '../home/series-lock.service.js'
@@ -162,7 +163,7 @@ type SealKey = NonNullable<Awaited<ReturnType<typeof masterSealKey>>>
 
 type Fetch = typeof fetch
 
-function caller(token: NodeToken, fetchImpl: Fetch) {
+export function caller(token: NodeToken, fetchImpl: Fetch) {
   return (path: string, init: RequestInit = {}, timeoutMs = 30_000) =>
     fetchWithTimeout(new URL(path, token.server), { ...init, headers: { authorization: `Bearer ${token.token}`, ...(init.headers ?? {}) } }, { timeoutMs, fetchImpl })
 }
@@ -319,6 +320,8 @@ export const NO_COPY = 'this server holds no copy of the organization now, and i
 async function takeCopy(call: Call, m: MoveView) {
   // K9: both ids name the downloads' folder and files here and the move's address on lgrai.app: first their shape.
   if (!isIdShape(m.id) || !isIdShape(m.orgId)) return refuseMalformed(m)
+  // B42: while an administrator removes this server's old copy of the org, the move waits: it reports nothing.
+  if (await waitsForOldCopyRemoval(key(m.id), m.orgId)) return
   // B31: lgrai.app names the copy this server's move back left. Only a take-over replaces it; the rest below is a
   // plain move's. ⚠ A take-over stays one when a later view lacks it (a cloud of an older release): the plain path
   // would remove a copy it finds frozen for this move with no proof.

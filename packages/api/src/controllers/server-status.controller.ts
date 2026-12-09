@@ -5,6 +5,7 @@ import { AuthService } from '../auth/auth.service.js'
 import { serverStatus, tunnelReach } from 'services/biz/node/server-status'
 import { InspectionError, inspectionOf, inspectionView, setInspection } from 'services/biz/node/inspection.service'
 import { cloudKeptOf, keptOf, requestCloudKeptImport, requestKeptImport } from 'services/biz/move/kept-import.service'
+import { oldCopyHere, oldCopyState, oldCopyView, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
 import { MoveError } from 'services/biz/move/move.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { thisNode } from 'db/home/home'
@@ -24,6 +25,10 @@ import { thisNode } from 'db/home/home'
  * `POST /kept/from-cloud` (B41): a run that asks lgrai.app for the issued sales its copy of the org kept and
  * this server lacks, and brings them into the books here at the next tick. `GET /kept` lists the org's runs
  * under `cloud`, beside the re-seeds' copies under `kept`.
+ *
+ * `GET /old-copy`, `POST /old-copy` (B42): the copy an org left on this server when it moved away, and the
+ * request of its administrator to remove it (`old-copy-removal.service.ts`). The request is the one write
+ * this page makes for an org whose home is elsewhere: it writes this server's own record, never org data.
  */
 
 function canAdmin(user: any): boolean {
@@ -129,4 +134,38 @@ export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' 
       }
     },
     { isSignIn: true },
+  )
+  // The old copy an org left here when it moved away: what is here, and what was asked of it.
+  .get(
+    '/old-copy',
+    async ({ params: { orgId }, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (nodeRole() !== 'master') return status(404, { message: 'This page is on the organization\'s server' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      try {
+        const { state, name } = await oldCopyState(orgId)
+        const { open, last } = await oldCopyHere(orgId)
+        return { oldCopy: { state, name, open: oldCopyView(open), last: oldCopyView(last) } }
+      } catch (e) {
+        if (e instanceof MoveError) return refused(e)
+        throw e
+      }
+    },
+    { isSignIn: true },
+  )
+  .post(
+    '/old-copy',
+    async ({ params: { orgId }, user, body, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (nodeRole() !== 'master') return status(404, { message: 'This page is on the organization\'s server' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      try {
+        const by = { id: String(user.id), iid: user.iid ?? null, username: user.username, firstName: user.firstName, lastName: user.lastName }
+        return { oldCopy: { open: oldCopyView(await requestOldCopyRemoval(orgId, body.name, by)) } }
+      } catch (e) {
+        if (e instanceof MoveError) return refused(e)
+        throw e
+      }
+    },
+    { isSignIn: true, body: t.Object({ name: t.String({ minLength: 1, maxLength: 200 }) }) },
   )

@@ -17,10 +17,11 @@ import {
 } from './move-worker.service.js'
 
 /**
- * K4: every refusal of a take-over, by what a new move to this server can do. `permanent`: it is refused the same
- * way in this release, so its words carry R16's sentence, until an administrator can remove an old copy here.
+ * K4: every refusal of a take-over, by what a new move to this server can do. `permanent`: a new move is refused the
+ * same way for as long as the old copy is there, so its words name the way on: an administrator of the organization
+ * removes the old copy on the server's own Server page, and a new move to this server is then a plain one.
  * `retryable`: it can pass (the seal key arrives, the download comes whole, the error passes), so its words say
- * what happened and that nothing was removed, and never that this server cannot take the organization again.
+ * what happened and that nothing was removed, and never the removal.
  */
 export const TAKE_OVER_REFUSALS = {
   home_row: 'permanent',
@@ -41,9 +42,11 @@ export const TAKE_OVER_REFUSALS = {
 
 export type TakeOverRefusalCode = keyof typeof TAKE_OVER_REFUSALS
 
-/** What a refusal of a take-over says it left, by its kind (K4, R16). */
+/** What a refusal of a take-over says it left, by its kind (K4), and for a permanent one the way on. */
 export function refusalWords(code: TakeOverRefusalCode): string {
-  return TAKE_OVER_REFUSALS[code] === 'permanent' ? 'nothing was removed, and this server cannot take the organization again in this release' : 'nothing was removed'
+  return TAKE_OVER_REFUSALS[code] === 'permanent'
+    ? "nothing was removed. An administrator of the organization can remove this server's old copy on the server's own Server page; a new move to this server is then a plain one"
+    : 'nothing was removed'
 }
 
 type Refusal = { code: TakeOverRefusalCode; why: string }

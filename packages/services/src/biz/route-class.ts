@@ -41,6 +41,9 @@ export const READ_ONLY_WRITES: ReadonlySet<string> = new Set([
  * write in one throws on a node that is not the org's home rather than writing mirrored data. Its
  * models (`ServerNode`, `NodeEnrollment*`) carry no tenant plugin, and on a master every one of
  * these routes is 404.
+ *
+ * One entry is the reverse, and says so where it stands: a server's own record about an org whose home
+ * is elsewhere. It is 404 on global, and the same rule holds for it: it writes no org data.
  */
 export const GLOBAL_STATE_WRITES: ReadonlySet<string> = new Set([
   'POST /api/org/:orgId/nodes/:id/revoke',
@@ -65,6 +68,10 @@ export const GLOBAL_STATE_WRITES: ReadonlySet<string> = new Set([
   // FR-20.72 (P3-4a): asking for the org's address on lgrai.app, global's record: an org homed on its
   // server is exactly the one that needs it.
   'POST /api/org/:orgId/address/',
+  // FR-20 (B42): not global's registry but a server's own record, a `NodeState` row and no org data:
+  // the administrator asks for the old copy an org left on the server to be removed, which is asked
+  // exactly when the org's home is elsewhere. It is 404 on global.
+  'POST /api/org/:orgId/server/old-copy',
 ])
 
 /**
@@ -100,7 +107,7 @@ export function routeKey(method: string, route: string): string {
   return key(method, route)
 }
 
-/** A write of global's own state, which the home gate lets through (`GLOBAL_STATE_WRITES`). */
+/** A write of a node's own state about an org, which the home gate lets through (`GLOBAL_STATE_WRITES`). */
 export function isGlobalStateWrite(method: string, route: string): boolean {
   return GLOBAL_STATE_WRITES.has(key(method, route))
 }

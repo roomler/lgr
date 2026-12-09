@@ -496,6 +496,12 @@ setTimeout(async () => {
       name: 'kept-import-tick', where: 'one', intervalMs: config.node.role === 'master' ? config.move.tickMs : 0, immediate: true,
       ...lazy(() => import('services/biz/move/kept-import.service'), m => m.keptImportTick()),
     },
+    // B42: on a master, the round decides the requests to remove the old copy an org left here, removes each
+    // confirmed copy under its fence, lifts the fence and reports the removal to lgrai.app.
+    {
+      name: 'old-copy-round', where: 'one', intervalMs: config.node.role === 'master' ? config.move.tickMs : 0, immediate: true,
+      ...lazy(() => import('services/biz/move/old-copy-removal.service'), m => m.oldCopyRound()),
+    },
     {
       name: 'move-worker', where: 'one', intervalMs: config.node.role === 'master' ? config.move.workerMs : 0, immediate: true,
       ...lazy(

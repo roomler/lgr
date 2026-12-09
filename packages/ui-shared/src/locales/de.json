@@ -4861,10 +4861,10 @@
         "no_fiscal_command": "Kein Fiskalgerät druckt",
         "no_job_running": "Kein Import und keine andere Aufgabe läuft",
         "take_over": "Laut den Aufzeichnungen von lgrai.app ist die Organisation von diesem Server zurück zu lgrai.app umgezogen, und er behielt damals eine schreibgeschützte Kopie ihrer Dokumente. Was von dieser Kopie noch auf dem Server ist, wird durch die Kopie von lgrai.app ersetzt. Keine Datei wird von der Festplatte des Servers gelöscht. Auf diesem Server eingegebene Integrationseinstellungen werden nicht übernommen: Geben Sie sie dort nach dem Umzug erneut ein. Eine Nummernsperre, die auf diesem Server bestand, als die Organisation ihn verließ, besteht nach dem Umzug weiter: Eine Person erfasst dort die letzten Nummern.",
-        "old_copy_no_record": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: lgrai.app hat die Organisation dorthin umgezogen und hat keinen Eintrag, dass diese Zeit endete.",
-        "old_copy_ended_in_promotion": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: Seine Zeit als Zuhause der Organisation endete, als die Kopie auf lgrai.app hochgestuft wurde, daher kann seine Kopie enthalten, was lgrai.app nie erhalten hat.",
-        "old_copy_digests_not_kept": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: Als die Organisation von ihm zu lgrai.app zurückzog, hat lgrai.app oder die damals auf dem Server laufende Version nicht festgehalten, was seine Kopie enthielt, daher lässt sich nicht beweisen, dass die Kopie unverändert ist.",
-        "old_copy_tenure_open": "Dieser Server kann die Organisation in dieser Version nicht wieder übernehmen: Die Organisation ist nach ihrem letzten Umzug zurück wieder dorthin umgezogen, und lgrai.app hat keinen Eintrag, dass diese Zeit endete.",
+        "old_copy_no_record": "Dieser Server behält eine alte Kopie der Organisation, die er nicht übernehmen kann: lgrai.app hat die Organisation dorthin umgezogen und hat keinen Eintrag, dass diese Zeit endete. Ein Administrator der Organisation kann die alte Kopie auf der eigenen Seite „Server“ des Servers entfernen (ein Server, dessen Seite das nicht anbietet, muss zuerst aktualisiert werden), und ein neuer Umzug zu diesem Server ist dann ein einfacher Umzug.",
+        "old_copy_ended_in_promotion": "Dieser Server behält eine alte Kopie der Organisation, die er nicht übernehmen kann: Seine Zeit als Zuhause der Organisation endete, als die Kopie auf lgrai.app hochgestuft wurde, daher kann seine Kopie enthalten, was lgrai.app nie erhalten hat. Eine alte Kopie, die eine Hochstufung zurückgelassen hat, lässt sich nicht auf der Seite „Server“ des Servers entfernen, daher kann dieser Server die Organisation in dieser Version nicht wieder übernehmen.",
+        "old_copy_digests_not_kept": "Dieser Server behält eine alte Kopie der Organisation, die er nicht übernehmen kann: Als die Organisation von ihm zu lgrai.app zurückzog, hat lgrai.app oder die damals auf dem Server laufende Version nicht festgehalten, was seine Kopie enthielt, daher lässt sich nicht beweisen, dass die Kopie unverändert ist. Ein Administrator der Organisation kann die alte Kopie auf der eigenen Seite „Server“ des Servers entfernen (ein Server, dessen Seite das nicht anbietet, muss zuerst aktualisiert werden), und ein neuer Umzug zu diesem Server ist dann ein einfacher Umzug.",
+        "old_copy_tenure_open": "Dieser Server behält eine alte Kopie der Organisation, die er nicht übernehmen kann: Die Organisation ist nach ihrem letzten Umzug zurück wieder dorthin umgezogen, und lgrai.app hat keinen Eintrag, dass diese Zeit endete. Ein Administrator der Organisation kann die alte Kopie auf der eigenen Seite „Server“ des Servers entfernen (ein Server, dessen Seite das nicht anbietet, muss zuerst aktualisiert werden), und ein neuer Umzug zu diesem Server ist dann ein einfacher Umzug.",
         "old_copy_version": "Der Server muss aktualisiert werden, bevor er die Organisation wieder übernehmen kann: Seine Version kann seine alte Kopie nicht ersetzen.",
         "credentials": "Alle haben ein lokales Passwort für den Server"
       },
@@ -5325,6 +5325,43 @@
           "not_this_org": "es gehört zu einer anderen Organisation",
           "not_imported_kind": "diese Art Dokument übernimmt ein Mensch"
         }
+      }
+    },
+    "oldCopy": {
+      "title": "Die alte Kopie der Organisation auf diesem Server",
+      "intro": "Die Organisation ist nicht mehr auf diesem Server zu Hause. Dieser Server hält noch, schreibgeschützt, die Kopie, die er hatte, als die Organisation wegzog. Ein Umzug zurück hierher übernimmt diese Kopie, wenn lgrai.app beweisen kann, dass sie unverändert ist. Wenn nicht, wird die Kopie zuerst entfernt, und der Umzug ist dann ein gewöhnlicher.",
+      "goes": "Was entfernt wird: alles, was zur Organisation gehört, in der Datenbank dieses Servers. Ihre Dokumente und Bücher, ihre Einstellungen, die Mitgliedschaften ihrer Benutzer hier, die Anmeldedaten, die lgrai.app für sie geliefert hat, und ihre Schlüssel zur Registrierung von Desktops. Eine noch laufende Übernahme aufbewahrter Verkäufe wird beendet.",
+      "stays": "Was bleibt: jede Datei auf der Festplatte dieses Servers und seine Sicherungen, die eigenen Konten der Personen, die Aufzeichnungen dieses Servers über die Umzüge und Importe der Organisation und der Eintrag dieser Entfernung.",
+      "asksFirst": "Dieser Server fragt zuerst lgrai.app und entfernt nichts, solange lgrai.app nicht bestätigt, dass die Organisation nicht hier zu Hause ist und gerade nicht umzieht.",
+      "after": "Wenn die Entfernung erledigt ist, ist die Organisation nicht mehr auf diesem Server: niemand kann sich hier bei ihr anmelden, auch Sie nicht, und diese Seite von ihr ist weg. lgrai.app trägt die Entfernung in das Prüfprotokoll der Organisation ein.",
+      "nameLabel": "Geben Sie zum Anfordern den Namen der Organisation ein: {name}",
+      "action": "Die alte Kopie dieses Servers entfernen",
+      "confirm": "Die Entfernung anfordern",
+      "asked": "Die Entfernung wurde angefordert. Dieser Server führt sie von selbst aus.",
+      "phase": {
+        "requested": "Angefordert {when} von {by}. Dieser Server fragt zuerst lgrai.app.",
+        "confirmed": "lgrai.app hat bestätigt. Die Entfernung beginnt von selbst.",
+        "removing": "Die Entfernung läuft.",
+        "removedNotHeard": "Entfernt {when}. lgrai.app weiß noch nichts davon: dieser Server teilt es ihm von selbst erneut mit.",
+        "removedHeard": "Entfernt {when}, angefordert von {by}. lgrai.app hat es {heard} eingetragen.",
+        "refused": "Abgelehnt {when}: {why}"
+      },
+      "lastTry": "Letzter Versuch, lgrai.app zu benachrichtigen: {when}, Ergebnis: {answer}",
+      "noAnswer": "keine Antwort",
+      "byUnknown": "einem Administrator",
+      "moving": "Ein Umzug oder eine Wiederherstellung hält die Organisation gerade fest. Bis das beendet ist, kann nichts entfernt werden.",
+      "fenced": "Dieser Server hat die Organisation gesperrt, als die Kopie auf lgrai.app hochgestuft wurde. Eine alte Kopie, die eine Hochstufung zurückgelassen hat, lässt sich in dieser Version nicht auf dieser Seite entfernen.",
+      "nothingHere": "In der Datenbank dieses Servers ist nichts von der Organisation.",
+      "lastTitle": "Die letzte Entfernung",
+      "documents": "{count} Dokumente in {collections} Sammlungen wurden entfernt.",
+      "gone": "Dieser Server lässt Sie nicht mehr in diese Organisation: die Entfernung hat ihre Mitgliedschaften hier genommen. Das Prüfprotokoll der Organisation auf lgrai.app hält es fest.",
+      "refused": {
+        "name_differs": "Das ist nicht der Name der Organisation.",
+        "lives_here": "Die Organisation ist auf diesem Server zu Hause: es gibt keine alte Kopie zu entfernen.",
+        "moving": "Ein Umzug oder eine Wiederherstellung hält die Organisation gerade fest. Bis das beendet ist, kann nichts entfernt werden.",
+        "fenced": "Dieser Server hat die Organisation gesperrt, als die Kopie auf lgrai.app hochgestuft wurde. Eine alte Kopie, die eine Hochstufung zurückgelassen hat, lässt sich in dieser Version nicht auf dieser Seite entfernen.",
+        "nothing_here": "In der Datenbank dieses Servers ist nichts von der Organisation.",
+        "already_requested": "Eine Entfernung wurde bereits angefordert."
       }
     }
   },

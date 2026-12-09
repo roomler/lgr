@@ -1199,9 +1199,12 @@ A move back leaves the server a read-only copy of the org. A later move to the s
 copy over when lgrai.app's record of the move back allows it: the move back ended done, lgrai.app kept
 the digests of the copy it verified then, collection by collection, and the server ran 0.1.17 or later
 when the org left it (`TAKE_OVER_MASTER_VERSION`, the first release that keeps that record). The
-preflight says it in a line of its own: the take-over, or why this server cannot take the org again in
-this release. A removal of the old copy that lgrai.app recorded lifts that refusal (next section). A
-server that reports an older release today is asked to update first.
+preflight says it in a line of its own: the take-over, or why this server cannot take the org over.
+Where the old copy is the cause, the line says what lifts it: an administrator of the org removes the
+copy on the server's Server page, and once lgrai.app has recorded the removal the next move to the
+server is a plain one (the next two sections). A copy whose time as the org's home ended in a
+promotion is the exception: it cannot be removed there, so the server cannot take the org again in
+this release. A server that reports an older release today is asked to update first.
 
 The server removes nothing until it has proven both copies, in this order:
 1. Its own record of the move back agrees with lgrai.app's.
@@ -1254,6 +1257,79 @@ A removal heard after the latest finished move to that server and the latest fin
 means that the server holds no copy: the next move to it is a plain one, with nothing to take over,
 until a later move to it finishes. A copy that is still there is not overwritten: the server's import
 refuses an org that still holds any document.
+
+## Removing an old copy: the server's half (FR-20.80)
+
+An administrator of the org (the permission `servers.manage`), signed in at the server, asks there
+for the old copy to be removed. Two routes of the server's API serve it, and answer 404 anywhere but
+on a server (`server-status.controller.ts`):
+- `GET /api/org/:orgId/server/old-copy` answers `{ oldCopy: { state, name, open, last } }`: whether
+  the copy can be asked away (`removable`, or `lives_here`, `moving`, `fenced`, `nothing_here`), the org's name
+  in the copy, the request under way and the newest finished one;
+- `POST /api/org/:orgId/server/old-copy` with `{ name }` writes a request, numbered from 1.
+
+**At once, and again.** A request is refused at once, with a code and its words, when the org lives
+on this server (`lives_here`), when this server fenced the org for good, as it does once it learns
+that lgrai.app's copy was promoted (`fenced`, below), when its home row here is otherwise not exactly `global` and `active`, as
+under a move's freeze or a restore's hold (`moving`), when the server holds no data of it
+(`nothing_here`), when the name typed is not the org's name in the copy (`name_differs`; trimmed,
+NFC, then exact), or while another request of the org is under way (`already_requested`). The
+server's round checks the same again before it asks lgrai.app, and reads the home row once more after
+the answer: where lgrai.app confirms, any change of the row refuses the request `moving`
+(`localRefusal`, `verdictOn`, `move/old-copy-removal.service.ts`).
+
+**lgrai.app decides.** The round asks lgrai.app where the org lives (`org-home`, previous section).
+Only a plain answer confirms: a 200 whose `home` is not `this`, whose `state` is exactly `active` and
+whose `moving` is false (`judgeOrgHome`). The org on this server refuses the request
+`home_not_elsewhere`, a move under way `moving`, any other state `home_not_active`, and an answer the
+server cannot read (none within 15 seconds, a body that is not JSON, an earlier cloud's 404) or an
+answer about another org than the one asked, even one that confirms, `cloud_unreachable`. Nothing is
+removed on a refusal.
+
+**The fence.** A confirmed request first freezes the home row here, by one conditional update that
+holds only while the row is what the request was confirmed against (`global`, `active`, the same
+epoch), and marks the row with the record's key. `home` stays `global`, so the org still reads as not
+here, and neither a take-over nor a move can freeze the row meanwhile; any other row refuses the
+request `moving`. Then the licence: the phase `removing`, written out of `confirmed` by a conditional
+write, so one process goes on (`fence`). After a round that stops past the licence, a later round
+goes on without asking lgrai.app again, since the copy may be partly gone; a round removes nothing
+while the row does not carry the fence of the request, and the record says so (`oldCopyRound`).
+
+**What goes**, in this order, each delete filtered by the org's id, in a round that found this
+request's fence on the row when it began (`removeCopy`): the org's kept imports end; its desktop
+enrollment keys and codes
+go, with the record of the keys' uses; then the local credentials lgrai.app delivered for it; the
+mirror's pages of the org are emptied; and last the org's documents, by the delete a take-over uses.
+The removal deletes from the database only: no person, no credential without a source, no node row
+and no file goes, and what a kept import kept stays in its file. The fence then comes off, and the
+row ends as it began (`lift`). The org's memberships go with its documents, so the administrator who
+asked is no longer admitted to the org on that server; lgrai.app's audit trail of the org holds the
+removal.
+
+**The record.** Each request is a node row, `old-copy:<orgId>:<requestId>`, outside what a removal
+deletes. It holds who asked and the name typed, lgrai.app's answer and the epoch it was confirmed
+against, when the licence was taken, what went by collection, the kept imports ended, the last error,
+when the fence came off and how the report fares. The page shows only a projection of it
+(`oldCopyView`), with what went by collection, largest first.
+
+**The report.** Once the fence is off, each round reports the removal to lgrai.app
+(`old-copy-removed`, previous section), with the same removal id every time, until lgrai.app answers
+200; its `heardAt` is then on the record and nothing more is sent. A try that fails stays on the
+record (`reportTry`). The report names the 200 largest collections at most and counts the rest
+(`reportRemoval`, `reportOf`).
+
+**A move meanwhile.** A move to this server waits, reporting nothing, while a removal of the org is
+`requested`, `confirmed` or `removing`, and while a `removed` one still holds its fence
+(`waitsForOldCopyRemoval`, `takeCopy`). After a removal that ended `removed` it finds nothing of the
+org here and runs as a plain move.
+
+**The exception.** A server whose time as the org's home ended when lgrai.app's copy was promoted
+(*Promoting lgrai.app's copy*) fences itself once it learns of it, and stays fenced. Its row is
+`fenced`, so a request there is refused `fenced` (before the server learns, `lives_here`): such a
+copy is not removed in this release, and the line of a refused move says that it cannot be removed
+on the Server page.
+
+The server's Server page carries a card for all of this.
 
 ## What holds a move back
 
@@ -1543,7 +1619,8 @@ Built since this list was first written, and described above or in the code:
 - an EU VAT number checked through lgrai.app (*A VAT number through lgrai.app*);
 - a number that a server and lgrai.app both issued, resolved by a credit note and a re-issue
   (*Moving an org to its master*);
-- lgrai.app's half of an old copy's removal: where an org lives, for a server its history names,
-  and the record of a removal that a server reports (*Removing an old copy: lgrai.app's half*).
+- the removal of an old copy, on record, in two halves: lgrai.app answers where an org lives and
+  keeps the removal a server reports; the server takes the request on its Server page, removes the
+  copy and reports it (*Removing an old copy: lgrai.app's half* and *the server's half*).
 
 [desktop.md](desktop.md) describes the desktop as it is today: a client of the cloud.
