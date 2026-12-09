@@ -4697,6 +4697,7 @@
       "record": "lgrai.app's record: {home}, epoch {epoch}",
       "reason": {
         "higher_epoch": "{node} reports epoch {epoch}, newer than this database",
+        "home_claimed": "{node} reports that the organization lives on it, at epoch {epoch}; this database's record does not say so",
         "dr_restore": "held after a disaster-recovery restore",
         "row_missing_after_move": "the home record is missing, and the organization has moved before",
         "epoch_disagrees": "the home record disagrees with the organization's high-water mark"
