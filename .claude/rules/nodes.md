@@ -835,6 +835,20 @@ Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
   would break the move's own flip precondition. Not from a revoked server, nor for an org it is not
   registered for.
 
+- **`home_claimed`**: such a master reports the org `active` at the very epoch global knows, and
+  global's record does not give the org to it: no row (deleted, or absent from a restored database,
+  while `homeEpochHighWater` remembers the move), a row of `global` at any epoch, or a row naming
+  that master at an older epoch. Global's record then says that global writes the org, or that
+  nobody does, while the master writes it, so global holds it with the master's claim. A missing row
+  is written as `global` at the epoch global knows, never 0 (a later release must not lower the
+  high-water mark). A `dr_restore` hold gives way to it and keeps its `from`; a `higher_epoch` hold
+  stands, and a standing `home_claimed` is not written again, whichever server reports. ⚠ A row
+  naming ANOTHER server at that epoch is not this report's to weigh: nothing is written. Before
+  this hold such a report did nothing, every minute: a release recorded global as home at the epoch
+  the master goes on writing at, and adopting had nothing to take. Adopting takes the claim exactly
+  as it takes a `higher_epoch` one; a release keeps global's record, and the master's next report
+  holds the org again while it still writes it.
+
 - Settled on the sys-admin Nodes page ("Organizations on hold", `/admin/nodes/held`): **release**
   (global's record stands; the high-water mark is made to agree) or **adopt** (the server's claimed
   record becomes global's, only from a server still registered). ⚠ The routes take `:id`, never

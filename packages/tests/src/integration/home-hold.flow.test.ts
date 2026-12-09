@@ -3,6 +3,7 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg } from '../helpers/factories'
+import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { AuditLog, GlobalAuditEntry, Org, OrgHome, ServerNode } from 'db/models'
 import { forgetAllHomes, homeOf, isHomeHere } from 'db/home/home'
@@ -216,5 +217,164 @@ describe('the sys-admin routes (P3-8d)', () => {
     expect(await GlobalAuditEntry.countDocuments({ orgId: org._id }).exec()).toBe(1)
     ;(config.node as any).role = 'master'
     expect((await call('/admin/nodes/held', ops)).status).toBe(404)
+  }, 60_000)
+})
+
+/** An org that lives on its server at `epoch` while lgrai.app lost its row: only the high-water mark remembers the move. */
+async function rowlessOrg(slug: string, epoch: number) {
+  const moved = await movedOrg(slug, epoch)
+  await OrgHome.collection.deleteOne({ orgId: moved.org._id })
+  forgetAllHomes()
+  return moved
+}
+
+describe('a server reporting the epoch lgrai.app knows settles a record lgrai.app lost (FR-20.3, home_claimed)', () => {
+  it('a lost row: the server\'s report at the same epoch holds the org with its claim, and adopting makes the server home', async () => {
+    const { org, orgId } = await rowlessOrg('claim-lost', 3)
+    const node = await register(NODE, [org._id])
+    // The derived hold: the row is missing after a move.
+    expect(await homeOf(orgId, { fresh: true })).toMatchObject({ state: 'hold', reason: 'row_missing_after_move' })
+    // The server says it writes the org at the epoch lgrai.app knows: held, naming that server and epoch.
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 3 }])).toEqual({ held: 1, released: 0 })
+    const row: any = await OrgHome.findOne({ orgId: org._id }).lean()
+    expect(row).toMatchObject({ home: 'global', epoch: 3, state: 'hold', hold: { reason: 'home_claimed', from: 'active', claim: { nodeId: NODE, epoch: 3 } } })
+    const [held] = await heldHomes()
+    expect(held).toMatchObject({ orgId, slug: 'claim-lost', home: 'global', epoch: 3, reason: 'home_claimed', claim: { nodeId: NODE, epoch: 3 }, highWater: 3 })
+    expect((await alarmsOfNodes([node])).get(NODE) ?? []).toContainEqual({ kind: 'home_hold', value: 1 })
+    // Said again: still one hold.
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 3 }])).toEqual({ held: 0, released: 0 })
+
+    expect(await releaseHold(orgId, 'ops@lgr.test', { adopt: true })).toEqual({ home: NODE, epoch: 3, state: 'active' })
+    expect(await homeOf(orgId, { fresh: true })).toMatchObject({ home: NODE, epoch: 3, state: 'active' })
+    const after: any = await Org.findById(org._id).lean()
+    expect(after.homeEpochHighWater).toBe(3)
+    const adopted: any = await OrgHome.findOne({ orgId: org._id }).lean()
+    expect(adopted).toMatchObject({ home: NODE, epoch: 3, state: 'active', released: { by: 'ops@lgr.test', how: 'adopted', reason: 'home_claimed' } })
+    expect(adopted.hold).toBeUndefined()
+    expect(await heldHomes()).toEqual([])
+    // The record agrees now: the server's next report changes nothing.
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 3 }])).toEqual({ held: 0, released: 0 })
+    expect(await homeOf(orgId, { fresh: true })).toMatchObject({ home: NODE, epoch: 3, state: 'active' })
+  }, 60_000)
+
+  it('a release of the rowless org records lgrai.app at the high-water epoch; the server\'s next report holds it again', async () => {
+    const { org, orgId } = await rowlessOrg('claim-release', 4)
+    const node = await register(NODE, [org._id])
+    expect(await releaseHold(orgId, 'ops@lgr.test')).toEqual({ home: 'global', epoch: 4, state: 'active' })
+    forgetAllHomes()
+    expect(await isHomeHere(orgId)).toBe(true)
+    // Two writers at epoch 4 do not outlast the server's next report.
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 4 }])).toEqual({ held: 1, released: 0 })
+    forgetAllHomes()
+    expect(await isHomeHere(orgId)).toBe(false)
+    const row: any = await OrgHome.findOne({ orgId: org._id }).lean()
+    expect(row).toMatchObject({ home: 'global', epoch: 4, state: 'hold', hold: { reason: 'home_claimed', from: 'active', claim: { nodeId: NODE, epoch: 4 } } })
+    // Releasing is unchanged: lgrai.app's record stands, and the server's next report holds it again.
+    expect(await releaseHold(orgId, 'ops@lgr.test')).toEqual({ home: 'global', epoch: 4, state: 'active' })
+    const released: any = await OrgHome.findOne({ orgId: org._id }).lean()
+    expect(released.released).toMatchObject({ by: 'ops@lgr.test', how: 'released', reason: 'home_claimed' })
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 4 }])).toEqual({ held: 1, released: 0 })
+    const highWater: any = await Org.findById(org._id).lean()
+    expect(highWater.homeEpochHighWater).toBe(4)
+  }, 60_000)
+
+  it('a restore hold of the rowless org (lgrai.app\'s at the high-water epoch) gives way to the server\'s claim, and adopting works', async () => {
+    const { org, orgId } = await rowlessOrg('claim-restore', 5)
+    const node = await register(NODE, [org._id])
+    expect((await holdAfterRestore({ execute: true })).held).toBe(1)
+    const restored: any = await OrgHome.findOne({ orgId: org._id }).lean()
+    expect(restored).toMatchObject({ home: 'global', epoch: 5, state: 'hold', hold: { reason: 'dr_restore', from: 'active' } })
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 5 }])).toEqual({ held: 1, released: 0 })
+    const claimed: any = await OrgHome.findOne({ orgId: org._id }).lean()
+    expect(claimed).toMatchObject({ home: 'global', epoch: 5, state: 'hold', hold: { reason: 'home_claimed', from: 'active', claim: { nodeId: NODE, epoch: 5 } } })
+    expect(await releaseHold(orgId, 'ops@lgr.test', { adopt: true })).toEqual({ home: NODE, epoch: 5, state: 'active' })
+    expect(await homeOf(orgId, { fresh: true })).toMatchObject({ home: NODE, epoch: 5, state: 'active' })
+    const after: any = await Org.findById(org._id).lean()
+    expect(after.homeEpochHighWater).toBe(5)
+  }, 60_000)
+
+  it('unchanged: the record agreeing writes nothing, a restore hold is released by its server, a newer epoch is higher_epoch, an older report is nothing', async () => {
+    const { org, orgId } = await movedOrg('claim-agrees', 2)
+    const node = await register(NODE, [org._id])
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 2 }])).toEqual({ held: 0, released: 0 })
+    const agreed: any = await OrgHome.findOne({ orgId: org._id }).lean()
+    expect(agreed).toMatchObject({ home: NODE, epoch: 2, state: 'active' })
+    expect(agreed.hold).toBeUndefined()
+    // A restore hold of an org homed on that server: its report of the same record releases it.
+    expect((await holdAfterRestore({ execute: true })).held).toBe(1)
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 2 }])).toEqual({ held: 0, released: 1 })
+    expect(await homeOf(orgId, { fresh: true })).toMatchObject({ home: NODE, epoch: 2, state: 'active' })
+    // Below what lgrai.app knows: nothing.
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 1 }])).toEqual({ held: 0, released: 0 })
+    expect((await homeOf(orgId, { fresh: true })).state).toBe('active')
+    // A newer epoch: higher_epoch, and the agreeing epoch said after it leaves that hold as it is.
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 3 }])).toEqual({ held: 1, released: 0 })
+    expect(await noteReportedHomes(node, [{ orgId, epoch: 2 }])).toEqual({ held: 0, released: 0 })
+    const newer: any = await OrgHome.findOne({ orgId: org._id }).lean()
+    expect(newer).toMatchObject({ home: NODE, epoch: 2, state: 'hold', hold: { reason: 'higher_epoch', claim: { nodeId: NODE, epoch: 3 } } })
+  }, 60_000)
+
+  it('a row naming another server is left alone; a row naming the reporting server at an older epoch is held with its claim', async () => {
+    const other = await movedOrg('claim-other', 3, OTHER)
+    const older = await movedOrg('claim-older', 2)
+    await Org.collection.updateOne({ _id: older.org._id }, { $set: { homeEpochHighWater: 3 } })
+    forgetAllHomes()
+    const node = await register(NODE, [other.org._id, older.org._id])
+    await register(OTHER, [other.org._id])
+    // ANOTHER server's row at the epoch this registered server reports: nothing written, nothing held.
+    expect(await noteReportedHomes(node, [{ orgId: other.orgId, epoch: 3 }])).toEqual({ held: 0, released: 0 })
+    const untouched: any = await OrgHome.findOne({ orgId: other.org._id }).lean()
+    expect(untouched).toMatchObject({ home: OTHER, epoch: 3, state: 'active' })
+    expect(untouched.hold).toBeUndefined()
+    expect((await homeOf(other.orgId, { fresh: true })).state).toBe('active')
+    // This server at epoch 2, while the high-water mark it reports is 3: held with its claim.
+    expect(await noteReportedHomes(node, [{ orgId: older.orgId, epoch: 3 }])).toEqual({ held: 1, released: 0 })
+    const held: any = await OrgHome.findOne({ orgId: older.org._id }).lean()
+    expect(held).toMatchObject({ home: NODE, epoch: 2, state: 'hold', hold: { reason: 'home_claimed', from: 'active', claim: { nodeId: NODE, epoch: 3 } } })
+    expect(await releaseHold(older.orgId, 'ops@lgr.test', { adopt: true })).toEqual({ home: NODE, epoch: 3, state: 'active' })
+    const adopted: any = await OrgHome.findOne({ orgId: older.org._id }).lean()
+    expect(adopted).toMatchObject({ home: NODE, epoch: 3, state: 'active' })
+    const after: any = await Org.findById(older.org._id).lean()
+    expect(after.homeEpochHighWater).toBe(3)
+  }, 60_000)
+
+  it('a server revoked, or not registered for the org, claims nothing; a claim whose server was revoked since cannot be adopted', async () => {
+    const { org, orgId } = await rowlessOrg('claim-stranger', 2)
+    const stranger = await register(OTHER, [])
+    const revoked = await register('master-holdthird00000000', [org._id], 'revoked')
+    expect(await noteReportedHomes(stranger, [{ orgId, epoch: 2 }])).toEqual({ held: 0, released: 0 })
+    expect(await noteReportedHomes(revoked, [{ orgId, epoch: 2 }])).toEqual({ held: 0, released: 0 })
+    const none: any = await OrgHome.findOne({ orgId: org._id }).lean()
+    expect(none).toBeNull()
+    // Claimed by a registered server that is revoked afterwards: adopting refuses, as for a newer record.
+    const node = await register(NODE, [org._id])
+    expect((await noteReportedHomes(node, [{ orgId, epoch: 2 }])).held).toBe(1)
+    const byId: any = { _id: NODE }
+    await ServerNode.collection.updateOne(byId, { $set: { status: 'revoked' } })
+    const err = await captureRejection(releaseHold(orgId, 'ops@lgr.test', { adopt: true }))
+    expect(err).toMatchObject({ statusCode: 409, code: 'server_gone' })
+  }, 60_000)
+
+  it('a missing row is written as lgrai.app\'s at the high-water epoch, never 0; a standing claim is not written again, whichever server reports', async () => {
+    const lost = await rowlessOrg('claim-epoch', 6)
+    const newer = await rowlessOrg('claim-newer', 3)
+    const node = await register(NODE, [lost.org._id, newer.org._id])
+    const other = await register(OTHER, [lost.org._id, newer.org._id])
+    expect(await noteReportedHomes(node, [{ orgId: lost.orgId, epoch: 6 }])).toEqual({ held: 1, released: 0 })
+    const inserted: any = await OrgHome.findOne({ orgId: lost.org._id }).lean()
+    expect(inserted).toMatchObject({ home: 'global', epoch: 6, state: 'hold', hold: { reason: 'home_claimed', claim: { nodeId: NODE, epoch: 6 } } })
+    // A second server claiming the same epoch writes nothing: the first claim stands.
+    expect(await noteReportedHomes(other, [{ orgId: lost.orgId, epoch: 6 }])).toEqual({ held: 0, released: 0 })
+    const still: any = await OrgHome.findOne({ orgId: lost.org._id }).lean()
+    expect(still.hold.claim).toMatchObject({ nodeId: NODE, epoch: 6 })
+    // A release keeps lgrai.app's record at 6: the high-water mark is not lowered.
+    expect(await releaseHold(lost.orgId, 'ops@lgr.test')).toEqual({ home: 'global', epoch: 6, state: 'active' })
+    const kept: any = await Org.findById(lost.org._id).lean()
+    expect(kept.homeEpochHighWater).toBe(6)
+    // Held on a newer record: a claim at the epoch lgrai.app knows leaves that hold as it is.
+    expect(await noteReportedHomes(node, [{ orgId: newer.orgId, epoch: 4 }])).toEqual({ held: 1, released: 0 })
+    expect(await noteReportedHomes(other, [{ orgId: newer.orgId, epoch: 3 }])).toEqual({ held: 0, released: 0 })
+    const stands: any = await OrgHome.findOne({ orgId: newer.org._id }).lean()
+    expect(stands.hold).toMatchObject({ reason: 'higher_epoch', claim: { nodeId: NODE, epoch: 4 } })
   }, 60_000)
 })

@@ -4697,6 +4697,7 @@
       "record": "Eintrag von lgrai.app: {home}, Epoche {epoch}",
       "reason": {
         "higher_epoch": "{node} meldet Epoche {epoch}, neuer als diese Datenbank",
+        "home_claimed": "{node} meldet, dass die Organisation auf ihm beheimatet ist, in Epoche {epoch}; der Eintrag dieser Datenbank sagt das nicht",
         "dr_restore": "angehalten nach einer Notfall-Wiederherstellung",
         "row_missing_after_move": "der Heimat-Eintrag fehlt, und die Organisation ist schon umgezogen",
         "epoch_disagrees": "der Heimat-Eintrag stimmt nicht mit der höchsten bekannten Epoche der Organisation überein"
