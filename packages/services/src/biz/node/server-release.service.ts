@@ -1,5 +1,6 @@
 import { config } from 'config'
-import { SUPTO_DECLARED, suptoOffer, type SuptoOffer } from 'config/supto'
+import { suptoOffer, type SuptoOffer } from 'config/supto'
+import { declaredSuptoVersions } from './supto-declared.js'
 import { GithubReleaseError, openReleaseAsset, releaseByTag, type GithubSource, type ReleaseAsset } from '../github-release.js'
 
 /**
@@ -108,7 +109,7 @@ async function smallText(src: GithubSource, tag: string, asset: ReleaseAsset | u
 export async function serverReleaseOffer(version: string, over: Partial<GithubSource> & { now?: () => number; declared?: readonly string[] } = {}): Promise<ServerReleaseOffer | null> {
   const offer = (await cachedRelease(version, over))?.offer
   // Declared or not against this build's list, as it is now: a declaration needs no new release.
-  return offer ? { ...offer, supto: suptoOffer(offer.supto, over.declared ?? SUPTO_DECLARED) } : null
+  return offer ? { ...offer, supto: suptoOffer(offer.supto, over.declared ?? declaredSuptoVersions()) } : null
 }
 
 async function cachedRelease(version: string, over: Partial<GithubSource> & { now?: () => number } = {}) {

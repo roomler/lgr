@@ -852,6 +852,11 @@ release.
 
     Each is a comma-separated list of base64 Ed25519 SPKI DER. On a master they go in
     `config/api.env`, which the API and the supervisor both read.
+  - **Declared SUPTO versions** (FR-20.50): nothing is declared in `packages/config/src/supto.json`
+    yet, so no build made from it holds an update. A test build that runs as global takes the list from
+    `LGR_TEST_SUPTO_DECLARED` instead (comma-separated) when it names any, so that a lane can see a
+    master hold an undeclared version. Any other build ignores the variable
+    (`services/biz/node/supto-declared.ts`).
   - **Update keys** (`version-skew`: an outdated master updates itself to a version the lane signed):
     `<root>/update/test-update-keys.json` names a minisign public key (base64 of its `.pub` file, as
     Tauri writes `updater.pub`) and the ed25519 point of a GPG signing key (64 hex digits), each
