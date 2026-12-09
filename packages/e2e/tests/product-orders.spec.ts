@@ -98,14 +98,20 @@ async function openList(page: any, query = '') {
   await expect(table.locator('tbody tr').first()).toBeVisible({ timeout: 15000 })
   return table
 }
-// The list is newest first (its default sort): articles 12 down to 03 are on the first page, 02 and 01 on the second.
+// The list is by name (its default sort, owner 2026-12-08): articles 01 to 10 are on the first page, 11 and 12 on the
+// second.
 const rowOf = (table: any, n: number) => table.locator('tbody tr').filter({ hasText: `${prefix}-${pad(n)}` })
 const tickRow = (table: any, n: number) => rowOf(table, n).locator('.v-selection-control').first().click()
 const tickPage = (table: any) => table.locator('thead .v-selection-control').first().click()
 
-/** Pick an option of an autocomplete by what it shows. */
+/**
+ * Pick an option of an autocomplete by what it shows, typed: its list opens by name (owner, 2026-12-08), where this
+ * run's contact need not be on the first page (a database kept across runs holds every earlier run's „E2E PO" ones).
+ */
 async function choose(page: any, field: any, text: string) {
   await field.locator('.v-field').click()
+  // The text input: Vuetify gives its `.v-field` box the combobox role too.
+  await field.locator('input[role="combobox"]').fill(text)
   await page.locator('.v-overlay--active .v-list-item').filter({ hasText: text }).first().click()
 }
 
@@ -237,17 +243,17 @@ test('the selection survives paging and a filter change, and says how many ticke
   const table = await openList(page)
   await expect(table.locator('tbody tr')).toHaveCount(10, { timeout: 15000 })
 
-  await tickRow(table, 12)
+  await tickRow(table, 10)
   await expect(page.getByTestId('selection-count')).toContainText('1')
   // Paging keeps it: tick one on the second page.
   await page.getByRole('button', { name: /next page/i }).click()
   await expect(table.locator('tbody tr')).toHaveCount(2, { timeout: 15000 })
-  await tickRow(table, 2)
+  await tickRow(table, 12)
   await expect(page.getByTestId('selection-count')).toContainText('2')
   // Back on the first page the first row is still ticked.
   await page.getByRole('button', { name: /previous page/i }).click()
   await expect(table.locator('tbody tr')).toHaveCount(10, { timeout: 15000 })
-  await expect(rowOf(table, 12).locator('input[type="checkbox"]')).toBeChecked()
+  await expect(rowOf(table, 10).locator('input[type="checkbox"]')).toBeChecked()
 
   // A filter that shows neither of the two: the selection stays, and the chip says they are outside it.
   await page.getByRole('textbox', { name: /search/i }).first().fill(`${prefix}-01`)
@@ -304,7 +310,8 @@ test('a role that may not create an order ticks articles and sees no order butto
   await loginForApp(page, 'acme-corp', memberName, PASSWORD)
   const table = await openList(page)
   await expect(table.locator('tbody tr').first()).toBeVisible({ timeout: 15000 })
-  await tickRow(table, 12)
+  // The first row: the list opens by name, so article 01 (owner, 2026-12-08).
+  await tickRow(table, 1)
   await expect(page.getByTestId('selection-count')).toContainText('1')
   await expect(page.getByTestId('create-supplier-order')).toHaveCount(0)
   await expect(page.getByTestId('create-customer-order')).toHaveCount(0)

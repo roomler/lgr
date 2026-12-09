@@ -83,7 +83,7 @@ export async function findPageSortedByKeys<T extends BaseEntity>(
 }
 
 /** A page's answer. "All" answers as it always did (page 0, its rows' count as the size), cut or not. */
-function pageOf<T>(items: T[], total: number, page: number, size: number, asked: number): PageResult<T> {
+export function pageOf<T>(items: T[], total: number, page: number, size: number, asked: number): PageResult<T> {
   const cut = asked > size && total - page * size > size ? { truncated: true as const } : {}
   if (asked === Infinity) return { items, total, page: 0, size: items.length, totalPages: 1, ...cut }
   return { items, total, page, size, totalPages: Math.ceil(total / size), ...cut }
@@ -92,9 +92,9 @@ function pageOf<T>(items: T[], total: number, page: number, size: number, asked:
 /** Code-unit order, which is how `$sort` orders strings without a collation. */
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
-/** The rows with these ids, from the repository's usual read, in the order given. */
-async function loadInOrder<T extends BaseEntity>(repo: IBatchRepository<T>, ids: string[], select?: Projection): Promise<T[]> {
-  const found = ids.length ? await repo.findMany({ id: { $in: ids } } as Filter<T>, undefined, select ? { select } : undefined) : []
+/** The rows with these ids, from the repository's usual read, in the order given (so the read itself sorts nothing). */
+export async function loadInOrder<T extends BaseEntity>(repo: IBatchRepository<T>, ids: string[], select?: Projection): Promise<T[]> {
+  const found = ids.length ? await repo.findMany({ id: { $in: ids } } as Filter<T>, {}, select ? { select } : undefined) : []
   const byId = new Map(found.map((row: any) => [String(row.id ?? row._id), row]))
   return ids.map((id) => byId.get(id)).filter(Boolean) as T[]
 }

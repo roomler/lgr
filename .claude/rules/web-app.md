@@ -107,6 +107,13 @@ Why each one exists, and what was built around it: [`docs/history/web-app.md`](.
   `{ orgId, type, issueDate }` and sorted in memory, as before. The number is text: a `DRF-…` draft and a series'
   other prefixes sort where their letters fall. The cash-register journal and the ledgers stay in time order.
 
+- ⚠ **Products, stock levels and contacts open by name, A to Z** (owner, 2026-12-08), when the request or the grid
+  names no sort: `{ orgId, name }` and `{ orgId, companyName }`, and a column the user sorts by wins. A stock level
+  carries no name: `services/biz/stock-level-order.ts` reads the articles by name off `{ orgId, name }`, then their
+  levels off `{ orgId, productId, warehouseId }`, a page at a time. Never order it by a `$lookup` (`findPageSortedBy`):
+  that reads every level for every page, 1.1 s at shop size. The document party picker (`prefer=`) keeps recent use
+  first only for the list the empty box opens on; a typed search lists the document's side by name.
+
 - **A list answer carries at most 1 000 rows** (FR-30.8, `config/list-rows.ts#LIST_CEILING`): `findAll`,
   `paginateQuery` and the sorted-page helpers read "All" (`size <= 0`) and any larger size as the ceiling, and a cut
   answer says `truncated: true` with the real `total`. ⚠ Server code that needs every row uses `findMany`, or passes

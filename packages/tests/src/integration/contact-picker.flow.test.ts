@@ -15,8 +15,10 @@ import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
  * time (the P5 walk: the customer was no. 14 of 20, below the menu's fold).
  *
  * `GET /invoicing/contact?prefer=customer|supplier` lists the contacts of that side's latest
- * documents first, then the rest of the side by name, then everyone else. Without `prefer` the list
- * is what it was.
+ * documents first, then the rest of the side by name, then everyone else. A typed search lists the
+ * side by name, then everyone else by name: recent use ranks only the list the box opens on (owner,
+ * 2026-12-08). Without `prefer` the list is by the company's name, A to Z (owner, 2026-12-08; it was
+ * the newest first).
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -75,7 +77,7 @@ async function world() {
   const rows = async (query: string) => (await list(query)).contacts
   const names = async (query: string): Promise<string[]> => (await rows(query)).map((c: any) => c.companyName)
   const total = async (query: string) => (await list(query)).total
-  return { names, rows, total, alfa, beta, gama, delta, epsilon }
+  return { names, rows, total, contact, alfa, beta, gama, delta, epsilon }
 }
 
 describe('the partner picker shows its side first, by recent use (FR-22.25)', () => {
@@ -95,10 +97,22 @@ describe('the partner picker shows its side first, by recent use (FR-22.25)', ()
     expect(await w.names('prefer=supplier&type=supplier&size=20')).toEqual(['Делта Доставки', 'Епсилон'])
   })
 
-  it('a search keeps the order within what it finds', async () => {
+  it('a typed search lists the side by name, then everyone else by name (owner, 2026-12-08)', async () => {
     const w = await world()
-    // „а" matches all but Епсилон.
-    expect(await w.names('prefer=customer&size=20&search=а')).toEqual(['Бета ЕООД', 'Гама АД', 'Алфа ООД', 'Делта Доставки'])
+    // „а" matches all but Епсилон. By recent use it was Бета, Гама, Алфа, Делта.
+    expect(await w.names('prefer=customer&size=20&search=а')).toEqual(['Алфа ООД', 'Бета ЕООД', 'Гама АД', 'Делта Доставки'])
+    // The type-ahead's own request (FR-30.12, FR-30.7): the same order.
+    expect(await w.names('prefer=customer&size=20&search=а&count=none&fields=list')).toEqual(['Алфа ООД', 'Бета ЕООД', 'Гама АД', 'Делта Доставки'])
+    // „д" matches all but Епсилон too: a bill's picker lists its supplier first, though by name it would come last.
+    expect(await w.names('prefer=supplier&size=20&search=д')).toEqual(['Делта Доставки', 'Алфа ООД', 'Бета ЕООД', 'Гама АД'])
+    // In pages.
+    expect(await w.names('prefer=customer&size=2&search=а')).toEqual(['Алфа ООД', 'Бета ЕООД'])
+    expect(await w.names('prefer=customer&size=2&page=1&search=а')).toEqual(['Гама АД', 'Делта Доставки'])
+  })
+
+  it('a search with nothing in it is no search: the list the box opens on, recent first', async () => {
+    const w = await world()
+    expect(await w.names('prefer=customer&size=20&search=%20%20')).toEqual(['Бета ЕООД', 'Гама АД', 'Алфа ООД', 'Епсилон', 'Делта Доставки'])
   })
 
   it('a page of the size asked for, recent first', async () => {
@@ -107,9 +121,16 @@ describe('the partner picker shows its side first, by recent use (FR-22.25)', ()
     expect(await w.names('prefer=customer&size=2&page=1')).toEqual(['Алфа ООД', 'Епсилон'])
   })
 
-  it('without `prefer` the list is what it was: the newest contacts first', async () => {
+  it('without `prefer`: by the company\'s name, A to Z (owner, 2026-12-08), unless the request sorts', async () => {
     const w = await world()
-    expect(await w.names('size=20')).toEqual(['Епсилон', 'Делта Доставки', 'Гама АД', 'Бета ЕООД', 'Алфа ООД'])
+    // The newest contact, whose name falls between the others'.
+    await w.contact('Вега ЕТ', 'customer')
+    expect(await w.names('size=20')).toEqual(['Алфа ООД', 'Бета ЕООД', 'Вега ЕТ', 'Гама АД', 'Делта Доставки', 'Епсилон'])
+    expect(await w.names('size=20&search=а')).toEqual(['Алфа ООД', 'Бета ЕООД', 'Вега ЕТ', 'Гама АД', 'Делта Доставки'])
+    // A column's sort keeps winning, in the list and over `prefer`.
+    expect(await w.names('size=20&sortBy=createdAt&sortOrder=desc')).toEqual(['Вега ЕТ', 'Епсилон', 'Делта Доставки', 'Гама АД', 'Бета ЕООД', 'Алфа ООД'])
+    expect(await w.names('size=20&sortBy=companyName&sortOrder=desc')).toEqual(['Епсилон', 'Делта Доставки', 'Гама АД', 'Вега ЕТ', 'Бета ЕООД', 'Алфа ООД'])
+    expect(await w.names('prefer=customer&size=20&sortBy=createdAt&sortOrder=asc')).toEqual(['Алфа ООД', 'Бета ЕООД', 'Гама АД', 'Делта Доставки', 'Епсилон', 'Вега ЕТ'])
   })
 
   it('a deleted (deactivated) contact comes last, however recent, and says it is inactive (2026-12-08)', async () => {
@@ -124,6 +145,8 @@ describe('the partner picker shows its side first, by recent use (FR-22.25)', ()
     expect(await w.names('prefer=supplier&type=supplier&size=20')).toEqual(['Епсилон', 'Делта Доставки'])
     // Still found by a search, and still counted: a picker says why it cannot be had instead of hiding it.
     expect(await w.names('prefer=customer&size=20&search=бета')).toEqual(['Бета ЕООД'])
+    // A typed search lists them last too, by name.
+    expect(await w.names('prefer=customer&size=20&search=а')).toEqual(['Алфа ООД', 'Гама АД', 'Бета ЕООД', 'Делта Доставки'])
     expect(await w.total('prefer=customer&size=2')).toBe(5)
   })
 })

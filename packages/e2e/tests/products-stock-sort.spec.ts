@@ -62,7 +62,8 @@ test('sorts by the stock on hand both ways, the article without stock last', asy
   const header = table.locator('thead th').filter({ hasText: /^Stock$/ })
 
   await header.click()
-  await expect(page).toHaveURL(/sortBy=stock&sortOrder=asc/)
+  // Ascending is the list's default order (owner, 2026-12-08), so the URL carries only the key.
+  await expect(page).toHaveURL(/[?&]sortBy=stock(&|$)/)
   await expect.poll(() => skus(table)).toEqual(['c', 'a', 'b'])
   await header.click()
   await expect.poll(() => skus(table)).toEqual(['a', 'c', 'b'])
@@ -73,7 +74,7 @@ test('„Резервирано" and „Поръчано" sort too: none of the 
   const table = await openList(page)
   for (const [title, key] of [['Reserved', 'reserved'], ['On order', 'onOrder']] as const) {
     await table.locator('thead th').filter({ hasText: new RegExp(`^${title}$`) }).click()
-    await expect(page).toHaveURL(new RegExp(`sortBy=${key}&sortOrder=asc`))
+    await expect(page).toHaveURL(new RegExp(`[?&]sortBy=${key}(&|$)`))
     await expect.poll(() => skus(table)).toEqual(['a', 'b', 'c'])
   }
 })

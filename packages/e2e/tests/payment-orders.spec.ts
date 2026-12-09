@@ -11,7 +11,7 @@ test.describe('Pickers that know more than the first ten (FR-31.10)', () => {
   test('a payment order pays the eleventh contact, and lists only that contact’s unpaid invoices', async ({ page }) => {
     const api = await apiLogin()
     const stamp = Date.now().toString(36)
-    // Eleven contacts, the one to pay made FIRST: ten newer ones stand in front of it on the API's first page.
+    // Eleven contacts, the one to pay made FIRST: ten newer ones stand in front of it on the old picker's page, newest first.
     const ids: string[] = []
     for (let i = 1; i <= 11; i++) {
       const res = await apiPost(api, '/invoicing/contact', { type: 'supplier', companyName: `E2E Pick ${stamp} ${String(i).padStart(2, '0')}` })
@@ -20,7 +20,8 @@ test.describe('Pickers that know more than the first ten (FR-31.10)', () => {
       ids.push(String(contact._id || contact.id))
     }
     const target = `E2E Pick ${stamp} 01`
-    const firstPage = await apiGet(api, '/invoicing/contact')
+    // The old picker's list: the API's first page, which was its newest contacts (it opens by name since 2026-12-08).
+    const firstPage = await apiGet(api, '/invoicing/contact?sortBy=createdAt&sortOrder=desc')
     expect((firstPage.contacts || []).map((c: any) => c.companyName), 'the old picker’s list').not.toContain(target)
 
     // An issued invoice of that contact, and one of another contact.

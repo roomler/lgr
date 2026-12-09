@@ -5,7 +5,7 @@ import { latestOnly } from './latest-only'
 /**
  * A contact picker's list, searched on the server (FR-22.6).
  *
- * The goods-receipt form loaded `GET /invoicing/contact` with no size, which the API answers with
+ * The goods-receipt form loaded `GET /invoicing/contact` with no size, which the API answered with
  * the 10 NEWEST contacts of every type. The field then filtered only those 10, so a supplier older
  * than the tenth contact could not be picked at all — three of the eight in the demo org — while
  * customers filled the list (B-8). The product form loaded its price-tier contacts the same way,
@@ -41,7 +41,7 @@ export interface ContactSearchOptions {
   size?: number
   /** Debounce for typed queries, in ms. */
   delayMs?: number
-  /** The order of a page. Nothing = the API's own (newest first); a filter's choices read better by name. */
+  /** The order of a page. Nothing = the API's own: by the company's name, A to Z (owner, 2026-12-08). */
   sortBy?: string
   sortOrder?: 'asc' | 'desc'
 }
