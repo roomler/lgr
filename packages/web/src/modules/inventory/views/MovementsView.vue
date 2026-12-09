@@ -152,7 +152,7 @@
       <!-- FR-22.31: a receipt its supplier's bill already pays for — the bill, one click away. -->
       <v-chip
         v-if="item.bill"
-        :href="appHref('invoicing', `/invoicing/bills/${item.bill.id}/edit`)"
+        :href="billHref(item.bill.id)"
         size="x-small"
         color="primary"
         variant="tonal"
@@ -167,7 +167,7 @@
            away. A dispatch without the mark is a stock note nobody has invoiced yet. -->
       <v-chip
         v-if="item.sale"
-        :href="appHref('invoicing', `/invoicing/invoices/${item.sale.id}/edit`)"
+        :href="saleHref(item.sale.id)"
         size="x-small"
         color="primary"
         variant="tonal"
@@ -194,6 +194,9 @@
         <v-btn v-if="writesMovement(item)" icon="mdi-check" size="small" density="comfortable" variant="text" color="success" :title="$t('warehouse.confirm')" data-testid="movement-confirm" @click="confirmMovement(item)" />
         <!-- #448: a draft saved by mistake can go. The API refuses one another document names. -->
         <v-btn v-if="writesMovement(item)" icon="mdi-delete" size="small" density="comfortable" variant="text" color="error" :title="$t('common.delete')" data-testid="movement-delete" @click="askDelete(item)" />
+        <!-- Owner, 2026-12-09: what the movement's page offers it (`movement-actions`), read when the menu opens. A
+             draft's are the Confirm and Delete above; its page's Save and Import need the open form. -->
+        <RowActionsMenu v-else :actions="menuActions(item)" :loading="menu.loading && menu.id === item._id" @open="openMenu(item)" />
       </div>
     </template>
 
@@ -246,6 +249,10 @@
          role that sees costs (S-39); for a role that sees bills, that is every level a bill's offers. -->
     <StockReceiptPrintDialog v-model="stockReceiptOpen" source="movement" :loading="!!printingStockReceipt" @confirm="onStockReceiptConfirm" />
 
+    <!-- A row's Revert, bill and invoice: the movement page's own questions and requests. -->
+    <MovementReversal ref="reversal" :movement-id="target?.id ?? ''" :number="target?.number" :has-count="!!target?.hasCount" @reverted="onReverted" @refused="onRevertRefused" />
+    <MovementInvoicing ref="invoicingPanel" />
+
     <v-dialog v-model="deleteDialog" max-width="420">
       <v-card>
         <v-card-title>{{ $t('common.confirm') }}</v-card-title>
@@ -289,7 +296,7 @@ import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
 import BatchEmailBar from 'ui-shared/components/BatchEmailBar.vue'
 import TagInput from 'ui-shared/components/TagInput.vue'
 import { useProductTypes } from 'ui-shared/composables/useProductTypes'
-import { appHref } from 'ui-shared/nav/navigate'
+import RowActionsMenu, { type RowAction } from 'ui-shared/components/RowActionsMenu.vue'
 import { isTransferOnly } from 'ui-shared/nav/page-registry'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { useAccess } from 'ui-shared/access/useAccess'
@@ -298,7 +305,13 @@ import { useMovementPrint } from '../composables/useMovementPrint'
 // The bill's dialog, shared: one list of levels, one remembered choice (`config/stock-receipt-price`).
 import StockReceiptPrintDialog from '../../invoicing/components/StockReceiptPrintDialog.vue'
 import { mailsMovements } from '../composables/movement-email-access'
-import { confirmMovement as confirmStockMovement, deleteMovement } from '../api/movements'
+import MovementReversal from '../components/MovementReversal.vue'
+import MovementInvoicing from '../components/MovementInvoicing.vue'
+import { EDIT_BOOKED_QUERY, movementRowAction, rowActionKeys, writesDraft, type MovementActionKey, type MovementViewer } from '../composables/movement-actions'
+import { billHref, saleHref } from '../composables/movement-links'
+import {
+  confirmMovement as confirmStockMovement, deleteMovement, getMovement, type MovementReverted, type StockMovementDetail,
+} from '../api/movements'
 import { listProducts } from '../api/products'
 import { listProductCategories } from '../api/product-categories'
 import { listWarehouses } from '../api/warehouses'
@@ -312,11 +325,66 @@ const { formatCurrency } = useCurrency()
 
 /**
  * FR-26.7: a Seller or a Sales Consultant (`inventory.transfer` without `inventory.write`) confirms and
- * deletes draft transfers only, as the server allows (`movement.controller#transferRefusal`).
+ * deletes draft transfers only, as the server allows (`movement.controller#transferRefusal`). The rule the
+ * movement's page opens its form by (`movement-actions#writesDraft`).
  */
 const transferOnly = isTransferOnly(sessionViewer())
 function writesMovement(item: { status: string; type: string }): boolean {
-  return item.status === 'draft' && (!transferOnly || item.type === 'transfer')
+  return writesDraft(item, transferOnly)
+}
+
+/**
+ * Owner, 2026-12-09: a row's menu offers what the movement's page offers (`movement-actions`). What decides it (the
+ * bill or the invoice it may be made into, whether it may be edited or reverted) is the movement's own read, the
+ * page's `GET /warehouse/movement/:id`, made when the menu opens: the row and the page decide from the same answer by
+ * the same rule, and the list asks nothing more per row. Until it answers, the menu offers what any saved one does.
+ */
+const viewer: MovementViewer = { transferOnly, can: cap => useAccess().can(cap) }
+const menu = ref<{ id: string; detail: StockMovementDetail | null; loading: boolean }>({ id: '', detail: null, loading: false })
+async function openMenu(item: Item) {
+  menu.value = { id: item._id, detail: null, loading: true }
+  try {
+    const { stockMovement } = await getMovement(item._id)
+    // Another row's menu opened meanwhile: that one owns the state now.
+    if (menu.value.id === item._id) menu.value = { id: item._id, detail: stockMovement, loading: false }
+  } catch (e) {
+    if (menu.value.id === item._id) menu.value = { id: item._id, detail: null, loading: false }
+    showError(stockRefusalMessage(e, t))
+  }
+}
+
+function menuActions(item: Item): RowAction[] {
+  const detail = menu.value.id === item._id ? menu.value.detail : null
+  const keys: MovementActionKey[] = detail ? rowActionKeys(detail, viewer) : ['print']
+  return keys.map(key => ({ ...movementRowAction(key, t), ...rowRun(key, item, detail) }))
+}
+
+/** What each does from the row: the page's own flows, on the row's movement. Edit opens the page editing it. */
+function rowRun(key: MovementActionKey, item: Item, detail: StockMovementDetail | null): Partial<RowAction> {
+  switch (key) {
+    case 'edit-booked': return { to: { name: 'inventory.movements.view', params: { id: item._id }, query: { ...EDIT_BOOKED_QUERY } } }
+    case 'incoming-invoice': return { handler: () => invoicingPanel.value?.incomingInvoice({ id: item._id, needsSupplier: detail?.needsSupplier }) }
+    case 'sales-invoice': return { handler: () => invoicingPanel.value?.salesInvoice({ id: item._id, needsCustomer: detail?.needsCustomer }) }
+    case 'revert': return { handler: () => askRevert(item, detail) }
+    case 'print': return { handler: () => printMovement(item) }
+    default: return {}
+  }
+}
+
+const invoicingPanel = ref<InstanceType<typeof MovementInvoicing>>()
+const reversal = ref<InstanceType<typeof MovementReversal>>()
+/** The movement the revert dialog asks about: kept apart from the menu, which another row may open meanwhile. */
+const target = ref<{ id: string; number?: string; hasCount: boolean } | null>(null)
+function askRevert(item: Item, detail: StockMovementDetail | null) {
+  target.value = { id: item._id, number: item.number, hasCount: !!detail?.inventoryCountId }
+  reversal.value?.ask()
+}
+async function onReverted(done: MovementReverted) {
+  showSuccess(t('warehouse.revert.done', { number: done.reverted.movementNumber, reversal: done.stockMovement.movementNumber }))
+  await fetchItems()
+}
+function onRevertRefused(e: unknown) {
+  showError(stockRefusalMessage(e, t))
 }
 
 // The ticked rows by e-mail: their ids, so a tick holds across pages, sorts and filters. Every role ticks and

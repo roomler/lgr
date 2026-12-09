@@ -250,65 +250,8 @@
 
     <NoWarehouseQuestion ref="noWarehouseQuestion" />
 
-    <!-- FR-22.31a: a receipt that names no supplier is billed once someone says whose goods they were. -->
-    <v-dialog v-model="billSupplierDialog" max-width="520">
-      <v-card data-testid="bill-supplier-dialog">
-        <v-card-title>{{ $t('warehouse.billSupplier.title') }}</v-card-title>
-        <v-card-text>
-          <div class="text-body-2 text-medium-emphasis mb-3">{{ $t('warehouse.billSupplier.hint') }}</div>
-          <v-defaults-provider :defaults="{ VAutocomplete: { density: 'compact' } }">
-            <ContactAutocompleteWithCreate
-              v-model="billSupplierId"
-              :contacts="billSuppliers.contacts.value"
-              :loading="billSuppliers.loading.value"
-              :label="$t('invoicing.supplier')"
-              :org-url="appStore.orgUrl()"
-              new-contact-type="supplier"
-              data-testid="bill-supplier"
-              @update:search="billSuppliers.onSearch"
-              @contact-created="billSuppliers.add"
-            />
-          </v-defaults-provider>
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="billSupplierDialog = false">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="primary" variant="flat" :disabled="!billSupplierId" :loading="billing" data-testid="bill-supplier-confirm" @click="createBill(billSupplierId)">
-            {{ $t('warehouse.billSupplier.confirm') }}
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
-
-    <!-- FR-22.61a: a dispatch that names no customer is invoiced once someone says whose goods they were. -->
-    <v-dialog v-model="invoiceCustomerDialog" max-width="520">
-      <v-card data-testid="invoice-customer-dialog">
-        <v-card-title>{{ $t('warehouse.invoiceCustomer.title') }}</v-card-title>
-        <v-card-text>
-          <div class="text-body-2 text-medium-emphasis mb-3">{{ $t('warehouse.invoiceCustomer.hint') }}</div>
-          <v-defaults-provider :defaults="{ VAutocomplete: { density: 'compact' } }">
-            <ContactAutocompleteWithCreate
-              v-model="invoiceCustomerId"
-              :contacts="invoiceCustomers.contacts.value"
-              :loading="invoiceCustomers.loading.value"
-              :label="$t('invoicing.customer')"
-              :org-url="appStore.orgUrl()"
-              new-contact-type="customer"
-              data-testid="invoice-customer"
-              @update:search="invoiceCustomers.onSearch"
-              @contact-created="invoiceCustomers.add"
-            />
-          </v-defaults-provider>
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="invoiceCustomerDialog = false">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="primary" variant="flat" :disabled="!invoiceCustomerId" :loading="invoicing" data-testid="invoice-customer-confirm" @click="createInvoice(invoiceCustomerId)">
-            {{ $t('warehouse.invoiceCustomer.confirm') }}
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <!-- FR-22.31 / FR-22.61: the receipt's bill, the dispatch's invoice, with their supplier and customer questions. -->
+    <MovementInvoicing ref="invoicingPanel" />
 
     <!-- Single-document import: OCR one разписка and merge it into THIS movement.
          Nothing is booked — the user still has to save and confirm. -->
@@ -332,6 +275,7 @@ import NoWarehouseQuestion from '../components/NoWarehouseQuestion.vue'
 // FR-30.23: the drag library comes with the column dialog, when it opens, and not with the screen.
 const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
 import MovementReversal from '../components/MovementReversal.vue'
+import MovementInvoicing from '../components/MovementInvoicing.vue'
 import { QTY_DECIMALS } from 'ui-shared/composables/price-precision'
 import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -346,7 +290,6 @@ import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
 import { pinnedWarehouseId, rememberedFlag } from 'ui-shared/composables/useUserDefaults'
-import { appHref, goTo } from 'ui-shared/nav/navigate'
 import { jwtUserId, sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { isTransferOnly } from 'ui-shared/nav/page-registry'
 import { useAccess } from 'ui-shared/access/useAccess'
@@ -366,11 +309,12 @@ import { movementColumnStyle, movementFooter, useMovementLineColumns } from 'ui-
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'
 import { useBookedEdit } from '../composables/useBookedEdit'
+import { movementActionKeys, movementButton, revertEndsOf, type MovementActionKey, type MovementViewer, type RevertEnds } from '../composables/movement-actions'
+import { billHref, saleHref } from '../composables/movement-links'
 import {
-  confirmMovement, createMovement, createReceiptWithUpdate, getMovement, revertEndsOf, updateMovement,
-  type MovementCreateBody, type MovementReverted, type MovementType, type MovementUpdateBody, type ReceiptWithUpdateBody, type RevertEnds,
+  confirmMovement, createMovement, createReceiptWithUpdate, getMovement, updateMovement,
+  type MovementCreateBody, type MovementReverted, type MovementType, type MovementUpdateBody, type ReceiptWithUpdateBody,
 } from '../api/movements'
-import { billFromReceipt, saleFromDispatch } from '../api/invoicing'
 import { getProduct, listProducts } from '../api/products'
 import { listProductCategories } from '../api/product-categories'
 import { listStockLevels } from '../api/stock-levels'
@@ -414,7 +358,7 @@ const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
 const appStore = useAppStore()
-const { showSuccess, showError } = useSnackbar()
+const { showSuccess } = useSnackbar()
 // FR-31.6 / .8: a record that did not load says so; a refused action stays at the top of the form.
 const { loadError, refusal, loadStarted, loadFailed, refused, succeeded, dismissRefusal } = useFormFeedback()
 const { formatCurrency } = useCurrency()
@@ -422,12 +366,10 @@ const { formatCurrency } = useCurrency()
 const isEdit = computed(() => !!route.params.id)
 const loading = ref(false)
 const saving = ref(false)
-const billing = ref(false)
-const invoicing = ref(false)
 const formRef = ref()
 const warehouses = ref<Warehouse[]>([])
 const movement = ref<MovementState>({ status: 'draft' })
-const { editing: bookedEditing, revision: bookedRevision, loaded: bookedLoaded, actions: bookedActions } = useBookedEdit()
+const { editing: bookedEditing, editable: bookedEditable, revision: bookedRevision, loaded: bookedLoaded } = useBookedEdit()
 /**
  * FR-26.8.5: a session that writes transfers only (a Seller, `inventory.transfer` without
  * `inventory.write`). The server refuses it every other type (`movement.controller#transferRefusal`).
@@ -702,45 +644,44 @@ const notInvoiceableText = computed(() => {
 })
 
 /**
- * FR-22.29: an editable movement's primary action books it — „Запази и потвърди" saves and
- * confirms in one go (it was Save, then a separate „Потвърди" on the draft it left). Plain Save
- * keeps a draft. FR-22.52: Ctrl+Enter runs „Запази и потвърди", Ctrl+S the plain Save. FR-22.31: a
- * completed receipt that is not billed yet offers „Входяща фактура" — its supplier's bill, made
- * from it. One that names no supplier asks for it first (FR-22.31a).
+ * What the movement offers is `movement-actions.ts`, the rule its row in the movements list offers by too (owner,
+ * 2026-12-09). FR-22.29: an editable movement's primary action, „Запази и потвърди", saves and confirms in one go
+ * (Ctrl+Enter); Save keeps a draft (Ctrl+S, FR-22.52). FR-22.31 / FR-22.61: a completed receipt or dispatch no
+ * document holds is made into its bill or invoice (`MovementInvoicing`). Owner, 2026-12-08: Edit books a completed
+ * movement again in place (`useBookedEdit`); 12-07: Revert takes it back by its mirror image (`MovementReversal`).
  */
-const formActions = computed<FormAction[]>(() => {
-  // Owner, 2026-12-08: a booked movement being edited offers its Save and Cancel only (`useBookedEdit`).
-  if (bookedEditing.value) return bookedActions(handleSubmit, () => void fetchItem(), saving.value)
-  const actions: FormAction[] = []
-  if (!readonly.value) {
-    actions.push({ label: t('warehouse.saveAndConfirm'), color: 'primary', icon: 'mdi-check-all', handler: saveAndConfirm, loading: saving.value, primary: true })
-    actions.push({ label: t('common.save'), color: 'primary', variant: 'outlined', icon: 'mdi-content-save', handler: handleSubmit, loading: saving.value })
-    // Importing onto a confirmed movement would be pointless — its stock is already applied. A
-    // transfer-only session imports nothing: the import writes with `inventory.write` (FR-26).
-    if (!transferOnly) actions.push({
-      label: t('docImport.importFile'),
-      color: 'secondary',
-      variant: 'outlined',
-      icon: 'mdi-file-upload-outline',
-      handler: () => { importDialogOpen.value = true },
-    })
-  } else if (movement.value.billable && !transferOnly) {
-    actions.push({ label: t('warehouse.incomingInvoice'), color: 'primary', icon: 'mdi-receipt-text-plus-outline', handler: onIncomingInvoice, loading: billing.value })
-  } else if (movement.value.invoiceable && !transferOnly) {
-    // FR-22.61: a completed dispatch no document holds offers its customer's invoice, made from it.
-    actions.push({ label: t('warehouse.salesInvoice'), color: 'primary', icon: 'mdi-receipt-text-plus-outline', handler: onSalesInvoice, loading: invoicing.value })
-  }
-  // Owner, 2026-12-08: Edit books a completed movement again in place; 12-07: Revert takes it back by its mirror image.
-  actions.push(...bookedActions(handleSubmit, () => void fetchItem(), saving.value))
-  if (isEdit.value && movement.value.status === 'completed' && movement.value.revert && !movement.value.revert.blocked && useAccess().can('movements.revert')) {
-    actions.push({ label: t('warehouse.revert.action'), color: 'error', variant: 'outlined', icon: 'mdi-undo-variant', key: 'revert', testId: 'movement-revert', handler: () => reversalPanel.value?.ask() })
-  }
-  // „Печат": the movement as a document, for whoever reads it. Any saved one, a draft too (the sheet
-  // says it is one); it prints what is saved, so a new movement has none until its first save.
-  if (isEdit.value) actions.push({ label: t('common.print'), color: '', variant: 'outlined', icon: 'mdi-printer', key: 'print', testId: 'movement-print', handler: onPrint, loading: !!printing.value })
-  return actions
-})
+const viewer: MovementViewer = { transferOnly, can: cap => useAccess().can(cap) }
+const run: Record<MovementActionKey, () => void> = {
+  'save-and-confirm': saveAndConfirm,
+  'save': handleSubmit,
+  'import': () => { importDialogOpen.value = true },
+  'incoming-invoice': () => invoicingPanel.value?.incomingInvoice({ id: String(route.params.id), needsSupplier: movement.value.needsSupplier }),
+  'sales-invoice': () => invoicingPanel.value?.salesInvoice({ id: String(route.params.id), needsCustomer: movement.value.needsCustomer }),
+  'edit-booked': () => { bookedEditing.value = true },
+  'booked-save': handleSubmit,
+  'booked-cancel': () => void fetchItem(),
+  'revert': () => reversalPanel.value?.ask(),
+  'print': onPrint,
+}
+/** What shows an action busy: a save under way, its bill or invoice being made, its sheet being printed. */
+const busy: Partial<Record<MovementActionKey, () => boolean>> = {
+  'save-and-confirm': () => saving.value,
+  'save': () => saving.value,
+  'booked-save': () => saving.value,
+  'incoming-invoice': () => !!invoicingPanel.value?.billing,
+  'sales-invoice': () => !!invoicingPanel.value?.invoicing,
+  'print': () => !!printing.value,
+}
+const formActions = computed<FormAction[]>(() => movementActionKeys({
+  saved: isEdit.value, status: movement.value.status, type: form.value.type, billable: movement.value.billable,
+  invoiceable: movement.value.invoiceable, revert: movement.value.revert, editsBooked: bookedEditable.value, bookedEditing: bookedEditing.value,
+}, viewer).map((key) => {
+  const loading = busy[key]
+  // A booked movement's edit is not left while its save is under way.
+  return { ...movementButton(key, t), handler: run[key], ...(loading ? { loading: loading() } : {}), ...(key === 'booked-cancel' ? { disabled: saving.value } : {}) }
+}))
 
+const invoicingPanel = ref<InstanceType<typeof MovementInvoicing>>()
 const reversalPanel = ref<InstanceType<typeof MovementReversal>>()
 async function onReverted(done: MovementReverted) {
   succeeded()
@@ -966,116 +907,6 @@ async function saveAndConfirm() {
       saving.value = false
     }
   }
-}
-
-/**
- * FR-22.31 (#168): the supplier's bill for this receipt. The server makes it — a draft, linked,
- * so it will move no stock — and the user continues on it in invoicing: the supplier's invoice
- * number, then „Запази и получи". `contactId` is the supplier of a receipt that names none.
- */
-async function createBill(contactId?: string) {
-  billing.value = true
-  try {
-    const { invoice } = await billFromReceipt({
-      movementIds: [route.params.id as string],
-      ...(contactId ? { contactId } : {}),
-    })
-    goTo(billHref(invoice.id))
-  } catch (e: any) {
-    const res = e?.response?.data
-    // Billed meanwhile (a second click, another tab): go to that bill rather than refuse.
-    if (res?.code === 'receipt_already_billed' && res.invoiceId) {
-      goTo(billHref(res.invoiceId))
-      return
-    }
-    billing.value = false
-    // Its bill was voided in another tab, and took its supplier with it.
-    if (res?.code === 'receipt_without_supplier') {
-      askBillSupplier()
-      return
-    }
-    showError(stockRefusalMessage(e, t))
-  }
-}
-
-// ── FR-22.31a: the supplier of a receipt that names none ──
-const billSupplierDialog = ref(false)
-const billSupplierId = ref<string | undefined>(undefined)
-const billSuppliers = useContactSearch({
-  orgUrl: () => appStore.orgUrl(),
-  type: () => 'supplier',
-  selected: () => [billSupplierId.value],
-})
-
-function askBillSupplier() {
-  billSupplierId.value = undefined
-  billSupplierDialog.value = true
-  void billSuppliers.search()
-}
-
-function onIncomingInvoice() {
-  if (movement.value.needsSupplier) askBillSupplier()
-  else void createBill()
-}
-
-function billHref(id: string) {
-  return appHref('invoicing', `/invoicing/bills/${id}/edit`)
-}
-
-/**
- * FR-22.61 (#725): the customer's invoice for this dispatch. The server makes it, a draft, linked, so it will move
- * no stock, with each line at that customer's price; the user reads the prices there and issues it. `contactId` is
- * the customer of a dispatch that names none.
- */
-async function createInvoice(contactId?: string) {
-  invoicing.value = true
-  try {
-    const { invoice } = await saleFromDispatch({
-      movementIds: [route.params.id as string],
-      // „Словом" is written in the language the person works in, as the invoice form writes it.
-      locale: appStore.locale,
-      ...(contactId ? { contactId } : {}),
-    })
-    goTo(saleHref(invoice.id))
-  } catch (e: any) {
-    const res = e?.response?.data
-    // Invoiced meanwhile (a second click, another tab): go to that invoice rather than refuse.
-    if (res?.code === 'dispatch_already_invoiced' && res.invoiceId) {
-      goTo(saleHref(res.invoiceId))
-      return
-    }
-    invoicing.value = false
-    // Its invoice was voided in another tab, and took its customer with it.
-    if (res?.code === 'dispatch_without_customer') {
-      askInvoiceCustomer()
-      return
-    }
-    showError(stockRefusalMessage(e, t))
-  }
-}
-
-// ── FR-22.61a: the customer of a dispatch that names none ──
-const invoiceCustomerDialog = ref(false)
-const invoiceCustomerId = ref<string | undefined>(undefined)
-const invoiceCustomers = useContactSearch({
-  orgUrl: () => appStore.orgUrl(),
-  type: () => 'customer',
-  selected: () => [invoiceCustomerId.value],
-})
-
-function askInvoiceCustomer() {
-  invoiceCustomerId.value = undefined
-  invoiceCustomerDialog.value = true
-  void invoiceCustomers.search()
-}
-
-function onSalesInvoice() {
-  if (movement.value.needsCustomer) askInvoiceCustomer()
-  else void createInvoice()
-}
-
-function saleHref(id: string) {
-  return appHref('invoicing', `/invoicing/invoices/${id}/edit`)
 }
 
 function addLine() { form.value.lines.push(emptyLine()) }

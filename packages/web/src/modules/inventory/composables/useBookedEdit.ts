@@ -1,50 +1,38 @@
 import { ref } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
 import { useAccess } from 'ui-shared/access/useAccess'
-import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
-import { revertEndsOf, type StockMovementDetail } from '../api/movements'
-
-/** The marker an import writes into `notes`: such a movement is corrected at its source (`movement-edit.service`). */
-const IMPORT_MARKER = /\b(?:stokrazp|sklrazp|sklisk|corr|storeOperations):\S/
+import type { StockMovementDetail } from '../api/movements'
+import { EDIT_BOOKED_QUERY, editsBooked } from './movement-actions'
 
 /**
  * Owner, 2026-12-08: a completed movement no document holds (a transfer, a correction), edited in place and booked
  * again under its own number (`movement-edit.service`), by the Administrator and a role ticked for it on the role page
  * (`movements.edit-booked`). The page loads it read-only; Edit opens it, Save books it again, Cancel loads it as it is.
+ * Whether Edit is offered is `movement-actions#editsBooked`, the rule the movements list's rows offer it by too.
  *
- * Whether the action is offered is the page's best reading of what the server allows: a reversal, a reverted movement,
- * a record of goods another movement moved, one a bill or a sales invoice holds, and an import's are not offered. The
- * server has the last word and names anything else that holds it.
+ * Owner, 2026-12-09: the list's Edit opens the page with `?edit=booked` (`EDIT_BOOKED_QUERY`). The page's first load
+ * takes it, editing at once when the movement may still be edited, and drops it from the address: a reload, or the
+ * page after a save, opens read-only again.
  */
 export function useBookedEdit() {
-  const { t } = useI18n()
+  const route = useRoute()
+  const router = useRouter()
   const editing = ref(false)
   /** The revision the page loaded, sent with the save: a movement changed since is refused (`movement_changed`). */
   const revision = ref(0)
   const editable = ref(false)
+  let asked = route.query.edit === EDIT_BOOKED_QUERY.edit
 
-  /** A load: the movement as it is now, and the page out of editing. */
+  /** A load: the movement as it is now, and the page out of editing (in it, the first time the list asked). */
   function loaded(detail: StockMovementDetail) {
-    editing.value = false
     revision.value = detail.revision ?? 0
-    editable.value = detail.status === 'completed' && !revertEndsOf(detail).blocked && !detail.invoiceId && !detail.sale && !detail.bill
-      && !IMPORT_MARKER.test(detail.notes ?? '') && useAccess().can('movements.edit-booked')
+    editable.value = editsBooked(detail, cap => useAccess().can(cap))
+    editing.value = asked && editable.value
+    if (!asked) return
+    asked = false
+    const { edit: _edit, ...rest } = route.query
+    router.replace({ query: rest }).catch(() => { /* a failed navigation only leaves the query in the address */ })
   }
 
-  /** What the page offers: Edit on a booked movement it may change; Save and Cancel while it is being changed. */
-  function actions(save: () => void, cancel: () => void, saving: boolean): FormAction[] {
-    if (editing.value) {
-      return [
-        { label: t('warehouse.bookedEdit.save'), color: 'primary', icon: 'mdi-content-save', key: 'booked-save', testId: 'movement-booked-save', handler: save, loading: saving, primary: true },
-        { label: t('common.cancel'), color: '', variant: 'outlined', icon: 'mdi-close', key: 'booked-cancel', testId: 'movement-booked-cancel', handler: cancel, disabled: saving },
-      ]
-    }
-    if (!editable.value) return []
-    return [{
-      label: t('warehouse.bookedEdit.action'), color: 'primary', variant: 'outlined', icon: 'mdi-pencil', key: 'edit-booked',
-      testId: 'movement-edit-booked', title: t('warehouse.bookedEdit.hint'), handler: () => { editing.value = true },
-    }]
-  }
-
-  return { editing, revision, loaded, actions }
+  return { editing, editable, revision, loaded }
 }

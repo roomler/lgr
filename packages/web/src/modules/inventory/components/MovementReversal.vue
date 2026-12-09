@@ -28,7 +28,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import EntityLink from 'ui-shared/components/EntityLink'
-import { revertMovement, type MovementReverted, type RevertEnds } from '../api/movements'
+import { revertMovement, type MovementReverted } from '../api/movements'
+import type { RevertEnds } from '../composables/movement-actions'
 
 const props = defineProps<{
   movementId: string
