@@ -3,7 +3,8 @@
  * Which kind of build these bytes are, read back from the bytes (FR-20 plan F.4.4).
  *
  * A TEST build trusts licence and identity keys named at run time (`LGR_TEST_LICENCE_KEYS`,
- * `LGR_TEST_IDP_KEYS`), for the field lanes' throwaway global alone. The server release workflow
+ * `LGR_TEST_IDP_KEYS`) and takes its declared SUPTO versions from `LGR_TEST_SUPTO_DECLARED`,
+ * for the field lanes' throwaway global alone. The server release workflow
  * makes one only on a dispatch that asks for it (`test_keys`), and never signs or publishes it. Its
  * jobs run this to prove that every part is the kind of build the run meant to make, and its `sign`
  * job runs it to refuse a test build whatever the run's inputs said. Each part says its kind:

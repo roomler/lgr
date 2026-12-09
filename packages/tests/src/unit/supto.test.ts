@@ -2,6 +2,7 @@ import { describe, it, expect } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { SUPTO_DECLARED, SUPTO_VERSION, SUPTO_VERSION_RE, suptoOffer, suptoWaits } from 'config/supto'
+import { declaredSuptoVersions } from 'services/biz/node/supto-declared'
 
 /**
  * FR-20.50 (plan step P3-8c): a SUPTO version travels only once declared. The same rule as the
@@ -10,6 +11,31 @@ import { SUPTO_DECLARED, SUPTO_VERSION, SUPTO_VERSION_RE, suptoOffer, suptoWaits
  */
 
 const ROOT = join(import.meta.dir, '..', '..', '..', '..')
+
+describe('the declared list an update offer is judged against (FR-20.50)', () => {
+  it('is this build\'s own list in every build but a test build, whatever the environment names', () => {
+    expect(declaredSuptoVersions('7, 8', false)).toBe(SUPTO_DECLARED)
+    expect(declaredSuptoVersions(undefined, false)).toBe(SUPTO_DECLARED)
+    expect(declaredSuptoVersions('not a version!', false)).toBe(SUPTO_DECLARED)
+  })
+
+  it('a test build takes the list its environment names, and keeps its own when that names none', () => {
+    expect(declaredSuptoVersions('7', true)).toEqual(['7'])
+    expect(declaredSuptoVersions(' 7 , 8.1,, ', true)).toEqual(['7', '8.1'])
+    expect(declaredSuptoVersions(undefined, true)).toBe(SUPTO_DECLARED)
+    expect(declaredSuptoVersions('  ', true)).toBe(SUPTO_DECLARED)
+  })
+
+  it('a test build refuses an entry that is no SUPTO version, naming its place and not its text', () => {
+    expect(() => declaredSuptoVersions('7, ../8', true)).toThrow('test SUPTO version 2 is not a SUPTO version')
+  })
+
+  it('an offer of a test build that declares the running version holds any other', () => {
+    const declared = declaredSuptoVersions('7', true)
+    expect(suptoWaits(suptoOffer('8', declared), '7')).toBe('8')
+    expect(suptoWaits(suptoOffer('7', declared), '7')).toBeNull()
+  })
+})
 
 describe('a SUPTO version travels only once declared (FR-20.50)', () => {
   it('nothing waits while nothing is declared: LGR is not on НАП\'s list yet', () => {
