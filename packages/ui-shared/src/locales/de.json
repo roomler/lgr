@@ -5349,18 +5349,18 @@
       "lastTry": "Letzter Versuch, lgrai.app zu benachrichtigen: {when}, Ergebnis: {answer}",
       "noAnswer": "keine Antwort",
       "byUnknown": "einem Administrator",
-      "moving": "Ein Umzug oder eine Wiederherstellung hält die Organisation gerade fest. Die alte Kopie kann entfernt werden, sobald das beendet ist.",
+      "moving": "Ein Umzug oder eine Wiederherstellung hält die Organisation gerade fest. Bis das beendet ist, kann nichts entfernt werden.",
       "fenced": "Dieser Server hat die Organisation gesperrt, als die Kopie auf lgrai.app hochgestuft wurde. Eine alte Kopie, die eine Hochstufung zurückgelassen hat, lässt sich in dieser Version nicht auf dieser Seite entfernen.",
-      "nothingHere":"In der Datenbank dieses Servers ist nichts von der Organisation.",
+      "nothingHere": "In der Datenbank dieses Servers ist nichts von der Organisation.",
       "lastTitle": "Die letzte Entfernung",
       "documents": "{count} Dokumente in {collections} Sammlungen wurden entfernt.",
       "gone": "Dieser Server lässt Sie nicht mehr in diese Organisation: die Entfernung hat ihre Mitgliedschaften hier genommen. Das Prüfprotokoll der Organisation auf lgrai.app hält es fest.",
       "refused": {
         "name_differs": "Das ist nicht der Name der Organisation.",
         "lives_here": "Die Organisation ist auf diesem Server zu Hause: es gibt keine alte Kopie zu entfernen.",
-        "moving": "Ein Umzug oder eine Wiederherstellung hält die Organisation gerade fest. Die alte Kopie kann entfernt werden, sobald das beendet ist.",
+        "moving": "Ein Umzug oder eine Wiederherstellung hält die Organisation gerade fest. Bis das beendet ist, kann nichts entfernt werden.",
         "fenced": "Dieser Server hat die Organisation gesperrt, als die Kopie auf lgrai.app hochgestuft wurde. Eine alte Kopie, die eine Hochstufung zurückgelassen hat, lässt sich in dieser Version nicht auf dieser Seite entfernen.",
-        "nothing_here":"In der Datenbank dieses Servers ist nichts von der Organisation.",
+        "nothing_here": "In der Datenbank dieses Servers ist nichts von der Organisation.",
         "already_requested": "Eine Entfernung wurde bereits angefordert."
       }
     }

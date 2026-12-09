@@ -139,7 +139,7 @@ describe('a refused request to remove the old copy', () => {
   it('says the six refusals the page knows in its own words', () => {
     expect(oldCopyRefusal({ code: 'name_differs', message: 'name differs' }, t)).toBe("That is not the organization's name.")
     expect(oldCopyRefusal({ code: 'lives_here' }, t)).toBe('The organization lives on this server: there is no old copy to remove.')
-    expect(oldCopyRefusal({ code: 'moving' }, t)).toBe('A move or a restore holds the organization now. The old copy can be removed once that has ended.')
+    expect(oldCopyRefusal({ code: 'moving' }, t)).toBe('A move or a restore holds the organization now. Nothing can be removed until that has ended.')
     expect(oldCopyRefusal({ code: 'fenced', message: 'fenced' }, t)).toBe(
       "This server fenced the organization when lgrai.app's copy was promoted. An old copy left by a promotion cannot be removed on this page in this release.",
     )

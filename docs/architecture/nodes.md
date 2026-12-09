@@ -1275,8 +1275,8 @@ under a move's freeze or a restore's hold (`moving`), when the server holds no d
 (`nothing_here`), when the name typed is not the org's name in the copy (`name_differs`; trimmed,
 NFC, then exact), or while another request of the org is under way (`already_requested`). The
 server's round checks the same again before it asks lgrai.app, and reads the home row once more after
-the answer: any change refuses the request `moving` (`localRefusal`, `verdictOn`,
-`move/old-copy-removal.service.ts`).
+the answer: where lgrai.app confirms, any change of the row refuses the request `moving`
+(`localRefusal`, `verdictOn`, `move/old-copy-removal.service.ts`).
 
 **lgrai.app decides.** The round asks lgrai.app where the org lives (`org-home`, previous section).
 Only a plain answer confirms: a 200 whose `home` is not `this`, whose `state` is exactly `active` and
@@ -1291,11 +1291,13 @@ holds only while the row is what the request was confirmed against (`global`, `a
 epoch), and marks the row with the record's key. `home` stays `global`, so the org still reads as not
 here, and neither a take-over nor a move can freeze the row meanwhile; any other row refuses the
 request `moving`. Then the licence: the phase `removing`, written out of `confirmed` by a conditional
-write, so one process goes on (`fence`). A round that stops past the licence is finished by the next
-one without asking lgrai.app again, since the copy may be partly gone (`oldCopyRound`).
+write, so one process goes on (`fence`). After a round that stops past the licence, a later round
+goes on without asking lgrai.app again, since the copy may be partly gone; a round removes nothing
+while the row does not carry the fence of the request, and the record says so (`oldCopyRound`).
 
-**What goes**, in this order, each delete filtered by the org's id, and only while the row carries
-this request's fence (`removeCopy`): the org's kept imports end; its desktop enrollment keys and codes
+**What goes**, in this order, each delete filtered by the org's id, in a round that found this
+request's fence on the row when it began (`removeCopy`): the org's kept imports end; its desktop
+enrollment keys and codes
 go, with the record of the keys' uses; then the local credentials lgrai.app delivered for it; the
 mirror's pages of the org are emptied; and last the org's documents, by the delete a take-over uses.
 The removal deletes from the database only: no person, no credential without a source, no node row
@@ -1318,8 +1320,8 @@ record (`reportTry`). The report names the 200 largest collections at most and c
 
 **A move meanwhile.** A move to this server waits, reporting nothing, while a removal of the org is
 `requested`, `confirmed` or `removing`, and while a `removed` one still holds its fence
-(`waitsForOldCopyRemoval`, `takeCopy`). It then finds nothing of the org here and runs as a plain
-move.
+(`waitsForOldCopyRemoval`, `takeCopy`). After a removal that ended `removed` it finds nothing of the
+org here and runs as a plain move.
 
 **The exception.** A server whose time as the org's home ended when lgrai.app's copy was promoted
 (*Promoting lgrai.app's copy*) fences itself once it learns of it, and stays fenced. Its row is

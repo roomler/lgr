@@ -181,7 +181,7 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
   },
   'services/src/biz/move/old-copy-removal.service.ts': {
     count: 4,
-    why: 'node-local: the removal of an old copy on a server (FR-20.80, B42), past its licence and only while the home row here carries the removal\'s own fence: this server\'s own desktop enrollment keys, codes and key uses of the org go, raw because the row is frozen and the write guard refuses its writes, and the org\'s page chain is emptied (repl_orgs)',
+    why: 'node-local: the removal of an old copy on a server (FR-20.80, B42), past its licence and only while the home row here carries the removal\'s own fence: this server\'s own desktop enrollment keys, codes and key uses of the org go, raw because the row is frozen and the write guard refuses its writes, and the org\'s page chain is emptied (repl_orgs); the fence and its lifting are conditional writes on the home row of the org on this server, through the handle the service keeps of the home rows',
   },
   'services/src/biz/move/reseed.service.ts': {
     count: 1,
@@ -213,7 +213,7 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
   },
   'services/src/biz/move/move-bundle.ts': {
     count: 4,
-    why: 'the move\'s import on a master (FR-20.79): only into an EMPTY org the master froze for the move, type-exact past every hook; the documents and the people (insertMany), a held person\'s tokenVersion only ever up, and an aborted import\'s own documents',
+    why: 'the move\'s import on a master (FR-20.79): only into an EMPTY org the master froze for the move, type-exact past every hook; the documents and the people (insertMany), a held person\'s tokenVersion only ever up, and an aborted import\'s own documents, and by the same delete the documents of an old copy that a server removes on record (FR-20.80)',
   },
   'services/src/biz/move/move.service.ts': {
     count: 4,

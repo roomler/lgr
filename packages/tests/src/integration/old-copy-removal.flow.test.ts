@@ -272,7 +272,7 @@ describe('the tick asks lgrai.app and confirms or refuses (oldCopyTick)', () => 
   it('refuses cloud_unreachable when lgrai.app answers about another organization than the one asked, even an answer that confirms', async () => {
     const orgId = await oldCopy()
     const other = new mongoose.Types.ObjectId().toHexString()
-    for (const answer of [says(other, {}), says(other, { state: 'frozen' }), says('', {})]) {
+    for (const answer of [says(other, {}), says(other, { state: 'frozen' }), says('', {}), says(orgId, { orgId: undefined })]) {
       const d = await decide(orgId, answer)
       expect(d).toMatchObject({ first: 1, second: 0, row: { phase: 'refused', status: 200, refusal: refusalOf('cloud_unreachable'), answer: null } })
       expect(d.questions).toEqual([{ url: `https://lgrai.test/api/node/v1/org-home?orgId=${orgId}`, authorization: 'Bearer node-token' }])
@@ -459,6 +459,7 @@ describe('a removal past its licence goes on only under its own fence (oldCopyRo
     ['back to active with no mark', () => ({ home: 'global', state: 'active', epoch: 3 })],
     ['frozen with the mark of another record', w => ({ home: 'global', state: 'frozen', epoch: 3, fencedBy: `old-copy:${w.orgId}:9` })],
     ['frozen with this mark at another epoch', w => ({ home: 'global', state: 'frozen', epoch: 4, fencedBy: w.key })],
+    ['held by a restore with this mark still on it', w => ({ home: 'global', state: 'hold', epoch: 3, fencedBy: w.key })],
   ]
   for (const [title, rowFor] of unfenced) {
     it(`stops a removing record whose home row is ${title}: the reason is on the record, nothing goes, lgrai.app hears nothing, and with the fence back the next round removes the copy`, async () => {

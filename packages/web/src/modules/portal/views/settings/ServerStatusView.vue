@@ -31,7 +31,7 @@
             <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.after') }}</p>
             <v-btn v-cap="'servers.manage'" size="small" color="error" variant="tonal" prepend-icon="mdi-delete-outline" data-test="old-copy-ask" @click="askOldCopy">{{ $t('serverStatus.oldCopy.action') }}</v-btn>
           </template>
-          <p v-if="oldCopySaid.state === 'moving'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.moving') }}</p>
+          <p v-else-if="oldCopySaid.state === 'moving'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.moving') }}</p>
           <p v-else-if="oldCopySaid.state === 'fenced'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.fenced') }}</p>
           <p v-else-if="oldCopySaid.state === 'nothing_here'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.nothingHere') }}</p>
           <template v-if="oldCopySaid.last">
