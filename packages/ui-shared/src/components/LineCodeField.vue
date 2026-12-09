@@ -35,5 +35,9 @@ const emit = defineEmits<{
 <style scoped>
 .line-code-input :deep(input) {
   font-size: 0.875rem;
+  /* An underlined field has no side padding of its own, but the document form gives every field 8px a side
+     (`EntityFormShell`'s `.form-paper .v-field`). In a column sized for the read-only code, that left a 13-digit EAN
+     7px short (#1158). The text now starts where the read-only code's does. */
+  padding-inline: 0;
 }
 </style>
