@@ -179,6 +179,34 @@ async function contactNames(orgId: string, ids: string[]): Promise<Map<string, s
   return new Map(found.map(c => [String(c._id), c.companyName || [c.firstName, c.lastName].filter(Boolean).join(' ')]))
 }
 
+/** What an invoice is, as a match says it: its family, its type and, for a till document, its origin (`documentRoute`). */
+export function invoiceKind(doc: Readonly<Record<string, unknown>>): Pick<LookupMatch, 'family' | 'type' | 'origin'> {
+  const family = invoiceFamily({ direction: str(doc.direction), type: str(doc.type) })
+  const type = str(doc.type)
+  return { family, ...(type ? { type } : {}), ...(family === 'cash' ? { origin: originOf(doc) } : {}) }
+}
+
+/**
+ * The documents several numbers name EXACTLY, for this caller: each number as `lookupDocuments` matches it first (the
+ * document's number, as typed or in capitals, or the draft number an issued one had), never as the start of one. The
+ * audit page's search by numbers finds a record's entries by the ids this resolves (`audit-log-search.ts`): an issued
+ * invoice's entries from before its issue name its draft number.
+ */
+export async function resolveDocumentNumbers(orgId: string, user: AccessCaller | null | undefined, raw: readonly string[]): Promise<LookupMatch[]> {
+  const families = lookupFamilies(user)
+  const spellings = [...new Set(raw.map(lookupNumber).filter(Boolean).flatMap(lookupSpellings))]
+  if (!spellings.length || !families.size) return []
+  // A number is unique in its series: a few documents per spelling at most (a number and another's draft number).
+  const found = await search(orgId, families, { $in: spellings }, spellings.length * 2)
+  const seen = new Set<string>()
+  return found.map(f => f.match).filter(m => {
+    const key = `${m.family}:${m.id}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 /** The documents a number names, for this caller. */
 export async function lookupDocuments(orgId: string, user: AccessCaller | null | undefined, raw: unknown): Promise<LookupAnswer> {
   const number = lookupNumber(raw)

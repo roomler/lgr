@@ -1,6 +1,6 @@
 import { nodeRole } from 'config'
 import {
-  Account, AuditLog, Contact, Desktop, Employee, GlobalAuditEntry, InternalOrder, Invoice, JournalEntry, Order, POSSession, Product, Reservation,
+  Account, AuditLog, Contact, Desktop, Employee, GlobalAuditEntry, InternalOrder, Invoice, JournalEntry, Order, Org, POSSession, Product, Reservation,
   StockMovement, User, Warehouse,
 } from 'db/models'
 import { mongoose } from 'db/connection'
@@ -8,7 +8,10 @@ import { HomeElsewhereError } from 'db/home/home'
 import { currentRequest } from 'db/home/request-context'
 import { logger } from '../logger/logger.js'
 import { buildSearchFilter } from './search.utils.js'
+import { BULGARIAN_TIME_ZONE, isDateOnly, knownTimeZone, localDayEnd, localDayStart } from './local-day.js'
 import { capsOfSortKey, seesCosts, seesEveryPrice, seesLevel, type Grant } from 'config/access'
+import { isRecordId } from 'config/audit-search'
+import { escapeSearchRegex } from 'config/search-text'
 
 /** Records whose `lines` carry a cost (`unitCost`, `varianceCost`, an order's expected price). */
 const COST_LINE_ENTITIES = new Set(['stock_movement', 'inventory_count', 'order', 'StockMovement', 'InventoryCount', 'Order'])
@@ -114,8 +117,17 @@ export interface AuditQueryOptions {
   userId?: string
   actions?: string[]
   action?: string
+  /** A calendar date (`YYYY-MM-DD`) is a whole day in `timeZone`; anything else is the instant it names. */
   dateFrom?: string
   dateTo?: string
+  /** The zone the period's days are counted in (the person's); absent or unknown, the org's, else Bulgarian time. */
+  timeZone?: string
+  /**
+   * The audit page's search by numbers (`config/audit-search.ts`): an entry whose `entityName` is one of the terms in
+   * any case, or whose `entityId` is a term that is an id or one of `termIds` (the records the numbers name).
+   */
+  terms?: string[]
+  termIds?: string[]
   page?: number
   size?: number
   /** FR-27.11.C.5: the caller's grant; changes of a figure it does not see are dropped. Absent: every change. */
@@ -310,6 +322,49 @@ async function auditPage(filter: Record<string, any>, skip: number, size: number
 }
 
 /**
+ * The search by numbers as a condition: the entry's `entityName` is one of the terms, in any case (one anchored
+ * pattern, each term escaped), or its `entityId` is a term that is an id or a record a number names. Null: no search.
+ */
+function termsFilter(terms: readonly string[] | undefined, termIds: readonly string[] | undefined): Record<string, unknown>[] | null {
+  if (!terms?.length) return null
+  const or: Record<string, unknown>[] = [{ entityName: new RegExp(`^(?:${terms.map(escapeSearchRegex).join('|')})$`, 'i') }]
+  const ids = [...new Set([...terms.filter(isRecordId), ...(termIds ?? [])].map(id => id.toLowerCase()))]
+  // `entityId` is Mixed: an id is stored as an ObjectId (`idOrString`), and is matched as its string too.
+  if (ids.length) or.push({ entityId: { $in: ids.flatMap(id => [new Types.ObjectId(id), id]) } })
+  return or
+}
+
+/** The org's time zone (`Org.settings.timezone`), when it names one; Bulgarian time otherwise. */
+async function orgTimeZone(orgId: string): Promise<string> {
+  const org: { settings?: { timezone?: unknown } } | null = await Org.findById(orgId, { 'settings.timezone': 1 }).lean().exec()
+  return knownTimeZone(org?.settings?.timezone) ?? BULGARIAN_TIME_ZONE
+}
+
+/**
+ * The period as instants. A calendar date (`YYYY-MM-DD`, what a date field holds) is a WHOLE day: `dateFrom` from its
+ * 00:00:00.000 and `dateTo` to its 23:59:59.999, in the zone the page names (the person's) or else the org's, so the
+ * same date in both finds that day. `new Date('2026-12-09')` as the end, as this read before, was the day's first
+ * millisecond in UTC and found nothing of it. Any other value is the instant it names; one that is no date bounds
+ * nothing.
+ */
+async function auditPeriod(orgId: string, options: AuditQueryOptions): Promise<{ $gte?: Date; $lte?: Date } | null> {
+  const { dateFrom: from, dateTo: to } = options
+  if (!from && !to) return null
+  const zone = isDateOnly(from) || isDateOnly(to) ? knownTimeZone(options.timeZone) ?? await orgTimeZone(orgId) : BULGARIAN_TIME_ZONE
+  const at = (value: string | undefined, day: (date: string, zone: string) => Date): Date | undefined => {
+    if (!value) return undefined
+    const d = isDateOnly(value) ? day(value, zone) : new Date(value)
+    return Number.isNaN(d.getTime()) ? undefined : d
+  }
+  const window: { $gte?: Date; $lte?: Date } = {}
+  const start = at(from, localDayStart)
+  const end = at(to, localDayEnd)
+  if (start) window.$gte = start
+  if (end) window.$lte = end
+  return start || end ? window : null
+}
+
+/**
  * Query audit logs with filters and pagination.
  */
 export async function queryAuditLogs(orgId: string, options: AuditQueryOptions = {}) {
@@ -334,11 +389,11 @@ export async function queryAuditLogs(orgId: string, options: AuditQueryOptions =
     filter.entityId = { $in: options.entityIds.flatMap(id => [idOrString(id), String(id)]) }
   }
 
-  if (options.dateFrom || options.dateTo) {
-    filter.timestamp = {} as any
-    if (options.dateFrom) filter.timestamp.$gte = new Date(options.dateFrom)
-    if (options.dateTo) filter.timestamp.$lte = new Date(options.dateTo)
-  }
+  const termFilter = termsFilter(options.terms, options.termIds)
+  if (termFilter) filter.$or = termFilter
+
+  const period = await auditPeriod(orgId, options)
+  if (period) filter.timestamp = period
 
   const page = options.page ?? 0
   const size = options.size ?? 25
@@ -368,7 +423,7 @@ export async function queryAuditLogs(orgId: string, options: AuditQueryOptions =
     timestamp: d.timestamp?.toISOString(),
   }))
 
-  return { auditLogs: logs, total, page, size, totalPages: Math.ceil(total / size) }
+  return { auditLogs: logs, total, page, size, totalPages: size > 0 ? Math.ceil(total / size) : Math.min(total, 1) }
 }
 
 /** A field's values in the org's trail, and on global in the entries it kept for itself (`GlobalAuditEntry`). */

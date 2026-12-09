@@ -2,7 +2,9 @@ import { Elysia, t } from 'elysia'
 import { AuthService } from '../auth/auth.service.js'
 import { grantOf } from 'services/biz/access/evaluate'
 import { createAuditEntry, queryAuditLogs, queryDistinctFilters, searchEntitiesByType, searchUsers, queryByCorrelationId } from 'services/biz/audit-log.service'
+import { recordIdsOfNumbers, withDocumentKinds } from 'services/biz/audit-log-search'
 import { auditReadScope } from 'services/biz/route-permission'
+import { AUDIT_SEARCH_MAX_TERMS, auditSearchTerms } from 'config/audit-search'
 
 /**
  * S-29: the whole trail is `admin.audit`'s (the Audit Log page and its search helpers). Anyone else
@@ -29,7 +31,8 @@ export const auditLogController = new Elysia({ prefix: '/org/:orgId/audit-logs' 
     if (auditReadScope(user) !== 'all') return status(403, WHOLE_TRAIL)
     // FR-27.11.C.5: no change of a figure the caller's role does not see.
     const entries = await queryByCorrelationId(orgId, correlationId, grantOf(user as any))
-    return { entries }
+    // Each about a document says which, as the list's entries do: the page opens it where the top bar would.
+    return { entries: await withDocumentKinds(orgId, entries) }
   }, { isSignIn: true })
   .get('/search-users', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -69,10 +72,24 @@ export const auditLogController = new Elysia({ prefix: '/org/:orgId/audit-logs' 
     if (query.actions) options.actions = (query.actions as string).split(',').filter(Boolean)
     if (query.dateFrom) options.dateFrom = query.dateFrom
     if (query.dateTo) options.dateTo = query.dateTo
-    options.page = Math.max(0, Number(query.page) || 0)
-    options.size = query.size !== undefined ? Number(query.size) : 25
+    // The person's zone: a calendar date is a whole day of theirs (`queryAuditLogs`).
+    if (query.timeZone) options.timeZone = String(query.timeZone)
+    // The page's search by numbers: separated by commas, semicolons or new lines, at most AUDIT_SEARCH_MAX_TERMS.
+    const terms = auditSearchTerms(query.numbers)
+    if (terms.length > AUDIT_SEARCH_MAX_TERMS) {
+      return status(422, { code: 'too_many_terms', max: AUDIT_SEARCH_MAX_TERMS, message: `At most ${AUDIT_SEARCH_MAX_TERMS} numbers at a time (${terms.length} given)` })
+    }
+    if (terms.length) {
+      options.terms = terms
+      options.termIds = await recordIdsOfNumbers(orgId, user, terms)
+    }
+    options.page = Math.max(0, Math.floor(Number(query.page)) || 0)
+    // 0 reads every entry; so does a negative size (the table's "all" is -1), which read one entry from a skip below 0.
+    const size = Number(query.size)
+    options.size = query.size === undefined || !Number.isFinite(size) ? 25 : Math.max(0, Math.floor(size))
 
-    return queryAuditLogs(orgId, options)
+    const found = await queryAuditLogs(orgId, options)
+    return { ...found, auditLogs: await withDocumentKinds(orgId, found.auditLogs) }
   }, { isSignIn: true })
   .post('/', async ({ params: { orgId }, body, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
