@@ -47,6 +47,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/org-drop/org-drop.service.ts': 'deletes every row under an org id in every collection, with a model or without, and reads raw documents for its id (FR-25 §7)',
   'services/src/biz/move/fenced-import.service.ts': COPY,
   'services/src/biz/move/kept-import.service.ts': COPY,
+  'services/src/biz/move/old-copy-removal.service.ts': "hands orgHasData (move-bundle.ts) the database, which asks every collection a move carries, with a model or without, whether the org has a document; it only reads",
   'services/src/biz/move/kept-sales.service.ts': COPY,
   'services/src/biz/move/move-back.service.ts': COPY,
   'services/src/biz/move/move-worker.service.ts': COPY,
