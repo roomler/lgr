@@ -422,6 +422,49 @@ describe('storno, session open and session close with a key', () => {
     expect(await POSSession.countDocuments({ orgId: w.orgId, status: 'open' }).exec()).toBe(1)
   }, 60_000)
 
+  it("a session open that crosses its first attempt returns that attempt's session", async () => {
+    const w = await world()
+    const openUrl = `/org/${w.orgId}/trade/pos/session`
+    // The world's session belongs to this cashier; close it out of the way first.
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { status: 'closed' } }).exec()
+    const body = { warehouseId: String((await session(w.sessionId)).warehouseId), openingBalance: 50, currency: 'EUR' }
+
+    // The window, every time: the retry's first lookup by key finds nothing, and before that answer is
+    // handed back the first attempt runs whole and opens its session. The handler awaits `.lean().exec()`
+    // on the query, so the real query is kept and only its `exec` is wrapped.
+    type Lookup = { exec: () => Promise<unknown> }
+    type FindOne = (this: unknown, filter?: Record<string, unknown>, ...rest: unknown[]) => Lookup
+    const original = POSSession.findOne
+    const findOne = original as unknown as FindOne
+    let crossed = false
+    let crossings = 0
+    let first: Awaited<ReturnType<typeof post>> | undefined
+    const crossing: FindOne = function (this: unknown, filter, ...rest) {
+      const query = findOne.call(this, filter, ...rest)
+      if (crossed || !filter || !('clientKey' in filter)) return query
+      crossed = true // set before the first attempt is sent, so its own lookup passes through untouched
+      const exec = query.exec.bind(query)
+      query.exec = async () => {
+        const found = await exec()
+        first = await post(openUrl, w.token, body, 'open-key-0002')
+        crossings++
+        return found
+      }
+      return query
+    }
+    POSSession.findOne = crossing as unknown as typeof original
+    try {
+      const retry = await post(openUrl, w.token, body, 'open-key-0002')
+
+      expect(crossings).toBe(1)
+      expect([first?.status, retry.status]).toEqual([200, 200])
+      expect(retry.json.session.id).toBe(first?.json.session.id)
+      expect(await POSSession.countDocuments({ orgId: w.orgId, status: 'open' }).exec()).toBe(1)
+    } finally {
+      POSSession.findOne = original
+    }
+  }, 60_000)
+
   it('a session close retried with its key: one Z-report, and the close comes back', async () => {
     const w = await world()
     await soldOnce(w)

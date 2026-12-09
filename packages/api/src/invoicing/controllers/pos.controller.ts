@@ -430,13 +430,13 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
         }
         return { session: await r.posSessions.findById(String(keyed._id)) }
       }
-      if (key) {
-        const keyed = await POSSession.findOne({ orgId, clientKey: clientKeyIs(key) }).lean().exec()
-        if (keyed) return replay(keyed)
-      }
+      const asRetry = () => (key ? POSSession.findOne({ orgId, clientKey: clientKeyIs(key) }).lean().exec().then(keyed => keyed && replay(keyed)) : null)
+      const replayed = await asRetry()
+      if (replayed) return replayed
 
       const existing = await r.posSessions.findOne({ orgId, cashierId: user.id, status: 'open' } as any)
-      if (existing) return status(400, { message: 'You already have an open session' })
+      // The key once more: a retry that crossed its first attempt missed it above, and meets that attempt's session here.
+      if (existing) return (await asRetry()) ?? status(400, { message: 'You already have an open session' })
       /**
        * #454: nor one being closed. A session opened beside a close that then died became a second open
        * session when that close was reopened, and the terminal shows the newest: the older was reachable only
