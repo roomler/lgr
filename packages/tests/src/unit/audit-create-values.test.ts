@@ -87,8 +87,11 @@ describe('what a create entry stores of a record', () => {
       connection: { host: 'printer.local', apiKey: '[REDACTED]', passwordHash: '[REDACTED]' }, nationalIdHmac: '[REDACTED]',
       salary: '[REDACTED]', personal: '[REDACTED]',
     })
-    expect(CREATED_RECORDS.employee!.private).toEqual(expect.arrayContaining(['salary', 'personal']))
+    expect(CREATED_RECORDS.payslip!.private).toEqual(expect.arrayContaining(['earnings', 'netPay']))
     expect(CREATED_RECORDS.invite!.private).toContain('code')
+    // A person's create carries nothing (FR-25 §3.11–3.12): their rows name neither them nor their values.
+    expect('employee' in CREATED_RECORDS).toBe(false)
+    expect(NO_CREATED_RECORD.employee).toBeTruthy()
   })
 
   it('never a file\'s contents: a binary value, a data URL', () => {

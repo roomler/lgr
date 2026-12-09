@@ -1,5 +1,5 @@
 import {
-  AbsenceEntry, Account, BankAccount, BankReconciliation, CashOrder, Contact, Employee, EmploymentContract, ExchangeRate, FiscalDevice,
+  AbsenceEntry, Account, BankAccount, BankReconciliation, CashOrder, Contact, EmploymentContract, FiscalDevice,
   FiscalPeriod, FiscalPosition, FiscalYear, FixedAsset, InternalOrder, InventoryCount, Invite, Invoice, Journal, JournalEntry,
   OperationType, Order, PaymentOrder, PaymentTerm, PayrollRun, Payslip, POSPaymentMethod, POSSession, PriceList, Product, Reservation,
   StockLocation, StockLot, StockMovement, Tag, TaxReturn, Timesheet, User, Warehouse, Workstation,
@@ -45,9 +45,7 @@ export const CREATED_RECORDS: Readonly<Record<string, CreatedRecordSource>> = {
   bank_account: { model: () => BankAccount },
   cash_order: { model: () => CashOrder },
   contact: { model: () => Contact },
-  employee: { model: () => Employee, private: ['personal', 'nationalIdMask', 'salary', 'deductions', 'benefits'] },
   employment_contract: { model: () => EmploymentContract, private: ['pay'] },
-  exchange_rate: { model: () => ExchangeRate },
   fiscal_device: { model: () => FiscalDevice },
   fiscal_period: { model: () => FiscalPeriod },
   fiscal_position: { model: () => FiscalPosition },
@@ -86,6 +84,11 @@ export const CREATED_RECORDS: Readonly<Record<string, CreatedRecordSource>> = {
 
 /** The entity types a create is written for that name no record to look up, and why. */
 export const NO_CREATED_RECORD: Readonly<Record<string, string>> = {
+  // FR-25 §3.11–3.12 (`integration/personal-data.flow.test.ts`): a person's name is on the record beside its sealed
+  // data, and their rows name neither. Payslips, contracts and absences name the person by id only.
+  employee: 'a person: no audit row names the person or their values',
+  // `integration/reference-feed.flow.test.ts`: a system rate belongs to no organisation, and its readers are counted.
+  exchange_rate: 'a rate: its entry names the pair, and the system rates are read through the census\'d feed only',
   desktop: 'a credential: its entry says what was minted, and a snapshot would copy its key material',
   node: 'a credential: its entry says what was minted, and a snapshot would copy its key material',
   role: 'its entry carries the capabilities it was made with',

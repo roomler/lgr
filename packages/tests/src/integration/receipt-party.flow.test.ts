@@ -78,7 +78,8 @@ describe('a register receipt names its document\'s party (owner, 2026-12-08)', (
     const { contactId: _is, updatedAt: _isAt, ...now } = after
     expect(now).toEqual(printed)
 
-    const audit = await auditRow({ orgId: w.org._id, entityId: inv.receipt._id, 'changes.field': 'contactId' })
+    // The move's own entry. The receipt's create entry names a `contactId` too, as it was made (2026-12-09).
+    const audit = await auditRow({ orgId: w.org._id, entityId: inv.receipt._id, action: 'update', 'changes.field': 'contactId' })
     expect(audit).toMatchObject({ action: 'update', module: 'invoicing', entityType: 'invoice', entityName: inv.receipt.invoiceNumber })
     expect(String(audit.correlationId)).toBe(inv.id)
     expect(String(audit.userId)).toBe(String(w.user._id))
@@ -99,7 +100,7 @@ describe('a register receipt names its document\'s party (owner, 2026-12-08)', (
 
     expect((await moveTo(w, note.id, to)).status).toBe(200)
     expect(await partyOf(note.storno._id)).toBe(String(to._id))
-    const audit = await auditRow({ orgId: w.org._id, entityId: note.storno._id, 'changes.field': 'contactId' })
+    const audit = await auditRow({ orgId: w.org._id, entityId: note.storno._id, action: 'update', 'changes.field': 'contactId' })
     expect(String(audit?.correlationId)).toBe(note.id)
     expect(audit.changes[0]).toMatchObject({ oldValue: inv.contactId, newValue: String(to._id) })
   }, 60_000)
@@ -164,6 +165,7 @@ describe('a register receipt names its document\'s party (owner, 2026-12-08)', (
     // ObjectId: a string finds nothing.)
     expect(await auditRow({ orgId: w.org._id, entityType: 'invoice', entityId: new mongoose.Types.ObjectId(inv.id), action: 'update' })).not.toBeNull()
     await Bun.sleep(200)
-    expect(await AuditLog.countDocuments({ orgId: w.org._id, entityId: inv.receipt._id, 'changes.field': 'contactId' })).toBe(0)
+    // Its create entry, which names the party it was made with, is no write of the move.
+    expect(await AuditLog.countDocuments({ orgId: w.org._id, entityId: inv.receipt._id, action: { $ne: 'create' }, 'changes.field': 'contactId' })).toBe(0)
   }, 60_000)
 })
