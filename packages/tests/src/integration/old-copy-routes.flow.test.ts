@@ -7,7 +7,7 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { NodeState, Org, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
-import { requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
+import { OLD_COPY_WORDS, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
 import { serverStatusController } from '../../../api/src/controllers/server-status.controller'
 
 /**
@@ -210,6 +210,41 @@ describe('GET /org/:orgId/server/old-copy: what the server holds of the org, and
     })
     const text = JSON.stringify(res.json)
     for (const internal of [ASKER.id, ASKER.iid, 'localEpoch', 'typedName', 'answer', 'liftedAt', 'stopped short']) expect(text).not.toContain(internal)
+  })
+})
+
+const oldCopyRecords = () => NodeState.countDocuments({ _id: { $regex: '^old-copy:' } })
+
+describe('POST /org/:orgId/server/old-copy: the administrator asks for the copy to be removed', () => {
+  it('refuses a wrong name at once with name_differs, and writes nothing', async () => {
+    const { orgId, admin } = await oldCopy()
+    const res = await call('POST', page(orgId), admin, { name: 'Old Copy' })
+    expect([res.status, res.json]).toEqual([422, { code: 'name_differs', message: OLD_COPY_WORDS.name_differs }])
+    expect(await oldCopyRecords()).toBe(0)
+  })
+
+  it('writes the request with the right name and answers it open; the page then shows it under open', async () => {
+    const { orgId, admin } = await oldCopy()
+    const res = await call('POST', page(orgId), admin, { name: 'Old Copy Ltd' })
+    const open = { requestId: '1', phase: 'requested', requestedAt: expect.any(String), by: 'Ana Petrova', refusal: null, removedAt: null, documents: [], heardAt: null, reportTry: null, reportCut: null }
+    expect([res.status, res.json]).toEqual([200, { oldCopy: { open } }])
+    const read = await call('GET', page(orgId), admin)
+    expect(read.json.oldCopy).toEqual({ state: 'removable', name: 'Old Copy Ltd', open: { ...open, requestedAt: res.json.oldCopy?.open?.requestedAt }, last: null })
+  })
+
+  it('refuses a second request while one is open with the service\'s code, and a member with 403', async () => {
+    const { orgId, admin, member } = await oldCopy()
+    expect((await call('POST', page(orgId), member, { name: 'Old Copy Ltd' })).status).toBe(403)
+    expect((await call('POST', page(orgId), admin, { name: 'Old Copy Ltd' })).status).toBe(200)
+    const again = await call('POST', page(orgId), admin, { name: 'Old Copy Ltd' })
+    expect([again.status, again.json]).toEqual([409, { code: 'already_requested', message: OLD_COPY_WORDS.already_requested }])
+    expect(await oldCopyRecords()).toBe(1)
+  })
+
+  it('refuses a body without a name, an empty name and one of 201 characters by the schema: 422', async () => {
+    const { orgId, admin } = await oldCopy()
+    for (const body of [{}, { name: '' }, { name: 'x'.repeat(201) }]) expect((await call('POST', page(orgId), admin, body)).status).toBe(422)
+    expect(await oldCopyRecords()).toBe(0)
   })
 })
 

@@ -5,7 +5,7 @@ import { AuthService } from '../auth/auth.service.js'
 import { serverStatus, tunnelReach } from 'services/biz/node/server-status'
 import { InspectionError, inspectionOf, inspectionView, setInspection } from 'services/biz/node/inspection.service'
 import { keptOf, requestKeptImport } from 'services/biz/move/kept-import.service'
-import { oldCopyHere, oldCopyState, oldCopyView } from 'services/biz/move/old-copy-removal.service'
+import { oldCopyHere, oldCopyState, oldCopyView, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
 import { MoveError } from 'services/biz/move/move.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { thisNode } from 'db/home/home'
@@ -123,4 +123,20 @@ export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' 
       }
     },
     { isSignIn: true },
+  )
+  .post(
+    '/old-copy',
+    async ({ params: { orgId }, user, body, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (nodeRole() !== 'master') return status(404, { message: 'This page is on the organization\'s server' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      try {
+        const by = { id: String(user.id), iid: user.iid ?? null, username: user.username, firstName: user.firstName, lastName: user.lastName }
+        return { oldCopy: { open: oldCopyView(await requestOldCopyRemoval(orgId, body.name, by)) } }
+      } catch (e) {
+        if (e instanceof MoveError) return Response.json({ code: e.code, message: e.message }, { status: e.statusCode })
+        throw e
+      }
+    },
+    { isSignIn: true, body: t.Object({ name: t.String({ minLength: 1, maxLength: 200 }) }) },
   )

@@ -65,6 +65,10 @@ export const GLOBAL_STATE_WRITES: ReadonlySet<string> = new Set([
   // FR-20.72 (P3-4a): asking for the org's address on lgrai.app, global's record: an org homed on its
   // server is exactly the one that needs it.
   'POST /api/org/:orgId/address/',
+  // FR-20 (B42): not global's registry but a server's own record, a `NodeState` row and no org data:
+  // the administrator asks for the old copy an org left on the server to be removed, which is asked
+  // exactly when the org's home is elsewhere. It is 404 on global.
+  'POST /api/org/:orgId/server/old-copy',
 ])
 
 /**
