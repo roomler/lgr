@@ -3106,6 +3106,7 @@
   },
   "warehouse": {
     "sku": "SKU",
+    "skuAuto": "Leave it empty for the next SKU of the series",
     "product": "Product",
     "category": "Category",
     "unit": "Unit",
@@ -4241,6 +4242,7 @@
     "continuous": "No year",
     "continuousHint": "No year: ten digits that go on from one year into the next (INV-0000000413), above every number already issued. It applies to documents issued from now on.",
     "posSessions": "Till sessions",
+    "productSku": "Product SKUs",
     "empty": "No sequences yet",
     "emptyHint": "Number sequences appear here once you create your first document."
   },

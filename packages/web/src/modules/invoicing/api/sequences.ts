@@ -10,7 +10,7 @@ export interface SequenceRow {
   defaultDisplay: string
   displayPrefix: string
   group: 'invoice' | 'proforma' | 'offer' | 'bill' | 'cash_sale' | 'order'
-    | 'internal_order' | 'reservation' | 'certificate' | 'pp_protocol' | 'pos_session'
+    | 'internal_order' | 'reservation' | 'certificate' | 'pp_protocol' | 'pos_session' | 'product'
   variant: 'draft' | 'issued'
   year: number
   lastNumber: number
@@ -18,6 +18,8 @@ export interface SequenceRow {
   mayBeContinuous: boolean
   /** It does: ten digits, no year, on through the years. */
   continuous: boolean
+  /** Never numbered per year, by its nature: the product SKUs (`PZ-00001`), whose digits are the org's own. */
+  yearless: boolean
   padLength: number
 }
 

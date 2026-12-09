@@ -26,6 +26,7 @@ export type SequenceGroup =
   | 'certificate'
   | 'pp_protocol'
   | 'pos_session'
+  | 'product'
 
 export type SequenceVariant = 'draft' | 'issued'
 
@@ -56,6 +57,11 @@ export interface SequenceKeyDef {
    * system is in that form already, so one org's documents read two ways without it.
    */
   mayBeContinuous?: boolean
+  /**
+   * Never numbered per year: `<prefix>-<number>`, counted on the series' year-0 row, its digits and its default prefix
+   * the org's own (`product-sku.service`). An article's code: the product SKUs.
+   */
+  yearless?: boolean
 }
 
 /**
@@ -95,6 +101,9 @@ export const INVOICING_SEQUENCE_KEYS: SequenceKeyDef[] = [
   // FR-21.17 (D-5): the till's own receipt series until R2. Every cash-register document is a
   // CASH_SALE number since; the copies of older till sales keep their TXN numbers.
   { prefix: 'TXN',         defaultDisplay: 'TXN',     group: 'cash_sale',      variant: 'issued', closed: true, padLength: 7 },
+  // An article's SKU (owner, 2026-12-09): `PZ-00001`, no year. Until the org sets a prefix, the series takes the one its
+  // SKUs already carry, and their width; `SKU` only when neither that nor the org's slug gives one.
+  { prefix: 'PRODUCT_SKU', defaultDisplay: 'SKU',     group: 'product',        variant: 'issued', yearless: true },
 ]
 
 /**

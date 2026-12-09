@@ -1,6 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { CONTINUOUS_PAD, listSequencesForOrg, setContinuousSeries, setDisplayPrefix } from 'services/biz/sequence.service'
+import { skuSeries } from 'services/biz/product-sku.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 
 /**
@@ -31,10 +32,20 @@ export const sequenceConfigController = new Elysia({ prefix: '/org/:orgId/invoic
 
     const all = await listSequencesForOrg(orgId)
     const currentYear = new Date().getFullYear()
+    // The product SKUs, numbered without a year: their prefix, width and count are the org's own, and before the first
+    // SKU is drawn they are what the counter will be seeded with (`product-sku.service`). Read, never written.
+    const sku = await skuSeries(orgId)
 
     // Surface one row per (group × variant). For each, find the active counter for the current
     // year and the year=0 displayPrefix override (if any).
     const rows = OPEN_SEQUENCE_KEYS.map(entry => {
+      const yearless = !!entry.yearless
+      if (yearless) {
+        return {
+          prefix: entry.prefix, defaultDisplay: entry.defaultDisplay, displayPrefix: sku.prefix, group: entry.group, variant: entry.variant,
+          year: currentYear, lastNumber: sku.last, mayBeContinuous: false, continuous: false, yearless, padLength: sku.pad,
+        }
+      }
       const counter = all.find(s => s.prefix === entry.prefix && s.year === currentYear)
       const override = all.find(s => s.prefix === entry.prefix && s.year === 0)
       const continuous = !!entry.mayBeContinuous && override?.continuous === true
@@ -52,6 +63,7 @@ export const sequenceConfigController = new Elysia({ prefix: '/org/:orgId/invoic
         lastNumber,
         mayBeContinuous: !!entry.mayBeContinuous,
         continuous,
+        yearless,
         padLength: continuous ? CONTINUOUS_PAD : entry.padLength ?? 5,
       }
     })

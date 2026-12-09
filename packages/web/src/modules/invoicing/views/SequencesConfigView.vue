@@ -23,7 +23,8 @@
             <span class="font-weight-medium">{{ groupLabel(item.group) }}</span>
           </template>
           <template #item.variant="{ item }">
-            <v-chip :color="item.variant === 'draft' ? 'warning' : 'success'" size="small" label>
+            <!-- A product SKU is neither a draft nor issued: it is the article's code. -->
+            <v-chip v-if="!item.yearless" :color="item.variant === 'draft' ? 'warning' : 'success'" size="small" label>
               {{ item.variant === 'draft' ? $t('common.draft') : $t('sequences.issued') }}
             </v-chip>
           </template>
@@ -66,6 +67,8 @@
               :data-testid="`continuous-${item.prefix}`"
               @update:model-value="saveContinuous(item, $event === true)"
             />
+            <!-- The product SKUs run on without a year, always: nothing to choose. -->
+            <span v-else-if="item.yearless" class="text-medium-emphasis" :data-testid="`yearless-${item.prefix}`">{{ $t('sequences.continuous') }}</span>
           </template>
           <template #item.lastNumber="{ item }">
             <span class="text-mono" :data-testid="`last-${item.prefix}`">{{ String(item.lastNumber).padStart(item.padLength || 5, '0') }}</span>
@@ -125,6 +128,7 @@ function groupLabel(group: string): string {
     certificate: t('export.certificate'),
     pp_protocol: t('export.ppProtocol'),
     pos_session: t('sequences.posSessions'),
+    product: t('sequences.productSku'),
   }
   return map[group] || group
 }

@@ -5,9 +5,9 @@
  * A movement line REQUIRES a productId, so an unmatched row cannot simply be carried as
  * free text the way an invoice line can — it would vanish, and a silently skipped receipt
  * line is permanent stock drift. Hence `createMissingProducts`, which mirrors
- * `receive-new-products`: continue the org's SKU sequence, open the product at the
- * разписка's cost, and build its price tiers with the tier-name tags that make tag-based
- * price resolution work.
+ * `receive-new-products`: the next SKU of the org's series (`product-sku.service`), open the
+ * product at the разписка's cost, and build its price tiers with the tier-name tags that make
+ * tag-based price resolution work.
  *
  * The movement is created `draft` and immediately confirmed — confirming is the only step
  * that writes stock.
@@ -17,6 +17,7 @@ import { getRepos } from '../../context.js'
 import { confirmMovement } from '../warehouse.service.js'
 import { createNumberedMovement } from '../movement-number.js'
 import { createAuditEntry } from '../audit-log.service.js'
+import { createWithNextSku } from '../product-sku.service.js'
 import { purchasePriceForNewProduct } from 'config/price-tiers'
 import { buildTiers, repriceTiers, PROTECTED_TIERS } from './map-movement.js'
 import { findSeparatorTwins } from './matching.js'
@@ -26,17 +27,6 @@ import type { MappedMovement, NewProductDraft } from './types.js'
 const DEFAULT_MARKUP = 1.1
 /** Where catalog-new import products land until `assign-din-tags` recategorises them. */
 export const DEFAULT_CATEGORY = 'Общи'
-
-/** Next SKU continuing the org's numeric sequence (max `<PREFIX>-NNNNN` + 1). */
-export async function nextSkuBase(orgId: string, orgSlug?: string): Promise<{ prefix: string; next: number; pad: number }> {
-  const rows: any[] = await Product.find({ orgId } as any, { sku: 1 }).sort({ sku: -1 }).limit(10).lean()
-  for (const p of rows) {
-    const m = String(p.sku || '').match(/^(.*)-(\d+)$/)
-    if (m) return { prefix: m[1], next: parseInt(m[2], 10) + 1, pad: m[2].length }
-  }
-  const prefix = (orgSlug || 'SKU').toUpperCase().replace(/[^A-Z0-9]/g, '') || 'SKU'
-  return { prefix, next: 1, pad: 5 }
-}
 
 /**
  * A catalog-new product as an import creates it: its sale price the document's (or the cost plus
@@ -94,14 +84,13 @@ export interface CreatedProduct {
 export async function createMissingProducts(
   orgId: string,
   drafts: NewProductDraft[],
-  opts: { orgSlug?: string; categoryName?: string } = {},
+  opts: { categoryName?: string } = {},
 ): Promise<CreatedProduct[]> {
   if (!drafts.length) return []
 
   const categoryName = opts.categoryName || DEFAULT_CATEGORY
   const category: any = await ProductCategory.findOne({ orgId, name: categoryName } as any).lean()
 
-  let { prefix, next, pad } = await nextSkuBase(orgId, opts.orgSlug)
   const out: CreatedProduct[] = []
 
   for (const d of drafts) {
@@ -140,13 +129,11 @@ export async function createMissingProducts(
       continue
     }
 
-    const sku = `${prefix}-${String(next).padStart(pad, '0')}`
-    next++
-    // The import's own defaults (regal's currency and VAT) are unchanged by the extraction.
-    const created: any = await Product.create(newProductDoc(orgId, d, {
+    // The next SKU of the org's series. The import's own defaults (its currency and VAT) are unchanged by the extraction.
+    const created: any = await createWithNextSku(orgId, sku => Product.create(newProductDoc(orgId, d, {
       sku, categoryName, categoryId: category?._id, currency: 'BGN', taxRate: 20,
-    }))
-    out.push({ productId: String(created._id), sku, name: d.name, created: true, requestedName: d.name })
+    })))
+    out.push({ productId: String(created._id), sku: created.sku, name: d.name, created: true, requestedName: d.name })
   }
 
   return out
@@ -216,13 +203,13 @@ export async function persistMovement(
   orgId: string,
   userId: string,
   mapped: MappedMovement,
-  opts: { createMissingProducts?: boolean; confirm?: boolean; orgSlug?: string } = {},
+  opts: { createMissingProducts?: boolean; confirm?: boolean } = {},
 ): Promise<PersistMovementResult> {
   const r = getRepos()
 
   let createdProducts: CreatedProduct[] = []
   if (opts.createMissingProducts && mapped.newProducts?.length) {
-    createdProducts = await createMissingProducts(orgId, mapped.newProducts, { orgSlug: opts.orgSlug })
+    createdProducts = await createMissingProducts(orgId, mapped.newProducts)
     // Attach the resolved products to the lines that asked for them. Keyed on the name the
     // DOCUMENT used, not the product's: a reused separator twin is spelled differently by
     // definition, so keying on the product's name would leave that line without a productId —

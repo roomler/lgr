@@ -6,6 +6,7 @@ import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { resolveProductListFilter } from 'services/biz/product-list-query'
 import { lookupProductCode } from 'services/biz/product-code-lookup'
 import { QuickProductError, createQuickProduct } from 'services/biz/quick-product.service'
+import { createWithSku, peekNextSku } from 'services/biz/product-sku.service'
 import { findProductsByTierPrice, tierForSortKey } from 'services/biz/product-tier-sort'
 import { findProductsByStockColumn, stockColumnForSortKey } from 'services/biz/product-stock-sort'
 import { grantOf } from 'services/biz/access/evaluate'
@@ -102,7 +103,9 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
 
       // FR-27.6: a role without the cost figures sets none.
       const grant = grantOf(user as any)
-      const product = await r.products.create({ ...keepStoredCosts(grant, body, null), orgId } as any)
+      // No SKU (or a blank one): the next of the org's series, whose counter every door shares (`product-sku.service`).
+      const fields = { ...keepStoredCosts(grant, body, null), orgId } as any
+      const product = await createWithSku(orgId, body.sku, sku => r.products.create({ ...fields, sku }))
 
       createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'warehouse', entityType: 'product', entityId: product.id, entityName: (product as any).name })
 
@@ -119,7 +122,7 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
     {
       isSignIn: true,
       body: t.Object({
-        sku: t.String({ minLength: 1 }),
+        sku: t.Optional(t.String()),
         barcode: t.Optional(t.String()),
         name: t.String({ minLength: 1 }),
         tariffCode: t.Optional(t.String({ maxLength: PRODUCT_TARIFF_CODE_MAX })),
@@ -185,6 +188,11 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
     const hit = code ? await lookupProductCode(orgId, code, query) : null
     if (!hit) return { product: null, matchedBy: null }
     return { product: redactProduct(grantOf(user), hit.product), matchedBy: hit.matchedBy }
+  }, { isSignIn: true })
+  // The SKU an article created without one gets next, without drawing it: what the new-article form shows.
+  .get('/next-sku', async ({ params: { orgId }, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    return peekNextSku(orgId)
   }, { isSignIn: true })
   .get('/:id', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })

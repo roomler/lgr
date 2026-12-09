@@ -24,7 +24,7 @@
             <v-tabs-window-item value="basic">
               <v-row data-testid="product-basic-line-1">
                 <v-col cols="12" md="4">
-                  <v-text-field v-model="form.sku" :label="$t('warehouse.sku')" :rules="[rules.required]" />
+                  <v-text-field v-model="form.sku" :label="$t('warehouse.sku')" :rules="isEdit ? [rules.required] : []" v-bind="skuField" data-testid="product-sku" />
                 </v-col>
                 <v-col cols="12" md="4">
                   <v-text-field v-model="form.name" :label="$t('common.name')" :rules="[rules.required]" />
@@ -365,6 +365,7 @@ import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
 import ProductTabBar from '../components/ProductTabBar.vue'
 import ProductDocActions from '../components/ProductDocActions.vue'
 import type { ProductForActions } from '../composables/product-doc-actions'
+import { useNextSku } from '../composables/useNextSku'
 import { listProductCategories } from '../api/product-categories'
 import { createProduct, getProduct, updateProduct, type CostingMethod, type Product, type ProductSaveBody, type ProductType } from '../api/products'
 import { getOrg } from '../api/org'
@@ -430,6 +431,7 @@ const loadingCategories = ref(false)
 const categories = ref<Category[]>([])
 const tab = ref('basic')
 const isEdit = computed(() => !!route.params.id)
+const skuField = useNextSku(() => !isEdit.value) // a new article's SKU left empty: the next of the org's series
 
 // URL tab param → internal v-tabs-window value.
 // URL uses `edit|pricing|settings`; internal uses `basic|pricing|inventory`.
@@ -603,7 +605,7 @@ const unlinkedCategory = computed(() => (form.categoryId ? '' : form.category))
  */
 const categoryGiven = (picked: string | null) => isEdit.value || !!picked || !!form.category || t('validation.required')
 /** Whether a field of the Edit tab that must be filled is not. */
-const editTabIncomplete = () => !form.sku || !form.name || !form.type || categoryGiven(form.categoryId) !== true
+const editTabIncomplete = () => (isEdit.value && !form.sku) || !form.name || !form.type || categoryGiven(form.categoryId) !== true
 
 function linkCategoryByName() {
   if (form.categoryId || !form.category) return
@@ -716,10 +718,6 @@ function onEntryPercentChange(i: number) {
 }
 
 // ── Price entries ──
-
-function addPriceEntry() {
-  priceEntries.value.push({ name: '', price: 0, percent: 0, minQuantity: 0, validFrom: '', validTo: '', contactId: '', tags: [] })
-}
 
 function splitPriceEntries() {
   const customPrices: any[] = []
@@ -866,6 +864,7 @@ async function handleSubmit() {
       showSuccess(t('common.savedSuccessfully'))
     } else {
       const { product } = await createProduct(payload)
+      form.sku = product.sku || form.sku // the SKU the series gave it, when none was typed
       // The new article opens as itself in this same form: what is edited there is unsaved again.
       markSaved()
       succeeded()

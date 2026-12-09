@@ -18,6 +18,11 @@ export interface ISequence extends Document {
    * numbers read (`sequence.service#getNextContinuousNumber`).
    */
   continuous?: boolean
+  /**
+   * On the year-0 row of a series whose digits are the org's own (the product SKUs, `product-sku.service`): the width
+   * of its running number, taken from the org's highest SKU when the counter was first seeded. Present once seeded.
+   */
+  padLength?: number
 }
 
 const sequenceSchema = new Schema<ISequence>(
@@ -27,6 +32,7 @@ const sequenceSchema = new Schema<ISequence>(
     lastNumber: { type: Number, required: true, default: 0 },
     displayPrefix: String,
     continuous: Boolean,
+    padLength: Number,
   },
   { timestamps: true },
 )
