@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn } from 'bun:test'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -7,7 +7,20 @@ import { createTestContact, createTestOrg } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { DesktopEnrollmentCode, DesktopEnrollmentKey, Identity, LocalCredential, NodeState, Org, OrgHome, ReplOrg } from 'db/models'
+import {
+  Desktop,
+  DesktopEnrollmentCode,
+  DesktopEnrollmentKey,
+  DesktopEnrollmentKeyUse,
+  Identity,
+  LocalCredential,
+  NodeState,
+  Org,
+  OrgHome,
+  ReplJournal,
+  ReplOrg,
+  User,
+} from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { orgHasData } from 'services/biz/move/move-bundle'
 import { OLD_COPY_WORDS, oldCopyHere, oldCopyRound, oldCopyTick, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
@@ -385,5 +398,220 @@ describe('the removal: the fence first, then what goes (oldCopyRound)', () => {
     expect(record.counts).toEqual({ ...went, [LocalCredential.collection.collectionName]: 1 })
     expect(record.error).toBeUndefined()
     expect(await oldCopyHere(w.orgId)).toMatchObject({ open: null, last: { phase: 'removed' } })
+  })
+})
+
+/** A desktop of the org, and the use of the enrollment key that registered it. */
+async function desktopOf(org: mongoose.Types.ObjectId, tag: string) {
+  const desktopId = new mongoose.Types.ObjectId()
+  await Desktop.collection.insertOne({ _id: desktopId, orgId: org, name: `till ${tag}`, keyPrefix: tag })
+  await DesktopEnrollmentKeyUse.collection.insertOne({ orgId: org, desktopId, keyPrefix: tag, usedAt: new Date() })
+}
+
+/** Every row that names the org by its id, by collection, as stored: the org, its data, its credentials and its node rows. */
+async function rowsNaming(orgId: string) {
+  const db = mongoose.connection.db!
+  const id = new mongoose.Types.ObjectId(orgId)
+  const filter = { $or: [{ _id: id }, { orgId: id }, { orgId }, { forOrgId: id }, { 'value.orgId': orgId }] }
+  const out: Record<string, unknown[]> = {}
+  for (const c of await db.listCollections({ type: 'collection' }).toArray()) {
+    const docs = await db.collection(c.name).find(filter).sort({ _id: 1 }).toArray()
+    if (docs.length) out[c.name] = docs
+  }
+  return out
+}
+
+const countsOf = (rows: Record<string, unknown[]>) => Object.fromEntries(Object.entries(rows).map(([c, docs]) => [c, docs.length]))
+
+describe('the removal owes its proofs (oldCopyRound)', () => {
+  it('keeps what is no copy: the persons, a credential without a source, a file, the node rows, the journal, and the home row as it began', async () => {
+    const w = await world()
+    await User.collection.insertOne({ orgId: w.oid, identityId: w.person, username: 'ana', email: 'ana@example.test' })
+    await ReplJournal.collection.insertOne({ orgId: w.oid, coll: 'contacts', docId: new mongoose.Types.ObjectId(), seq: 1, op: 'upsert' })
+    const uploads = config.upload.dir
+    Object.assign(config.upload, { dir: join(root, 'uploads') })
+    try {
+      const folder = join(config.upload.dir, w.orgId, 'docs')
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'kept.pdf'), 'kept')
+      const persons = await Identity.collection.find({}).sort({ _id: 1 }).toArray()
+      const sourceless = await LocalCredential.collection.find({ forOrgId: w.oid, source: { $exists: false } }).toArray()
+      const journal = await ReplJournal.collection.find({ orgId: w.oid }).toArray()
+      const nodeRows = async () => (await NodeState.find({}, { _id: 1 }).lean()).map(r => String(r._id)).sort()
+      const rowsBefore = await nodeRows()
+      expect(persons.map(p => String(p._id))).toEqual(expect.arrayContaining([String(w.person), String(w.neighbour)]))
+      expect(sourceless).toHaveLength(1)
+      expect(journal).toHaveLength(1)
+      expect(rowsBefore).toEqual(expect.arrayContaining([w.key, `move:${w.orgId}`, 'kept-import:a', 'kept-import:a-done']))
+
+      const { fetchImpl } = cloud(w.orgId)
+      expect(await oldCopyRound(new Date(), fetchImpl)).toEqual({ decided: 0, removed: 1 })
+      expect(await orgHasData(mongoose.connection.db!, w.oid)).toBeNull()
+      expect(await User.collection.countDocuments({ orgId: w.oid })).toBe(0)
+      expect(await Identity.collection.find({}).sort({ _id: 1 }).toArray()).toEqual(persons)
+      expect(await LocalCredential.collection.find({ forOrgId: w.oid }).toArray()).toEqual(sourceless)
+      expect(readFileSync(join(folder, 'kept.pdf'), 'utf8')).toBe('kept')
+      expect(await nodeRows()).toEqual(rowsBefore)
+      expect(await ReplJournal.collection.find({ orgId: w.oid }).toArray()).toEqual(journal)
+      expect(await rowOf(w.orgId)).toEqual({ home: 'global', state: 'active', epoch: 3 })
+      expect(await recordOf(w.key)).toMatchObject({ phase: 'removed', localEpoch: 3 })
+    } finally {
+      Object.assign(config.upload, { dir: uploads })
+    }
+  })
+
+  it('leaves the second org untouched: every collection holds the same rows of it, each as it was', async () => {
+    const w = await world()
+    await desktopOf(w.oid, 'a')
+    await desktopOf(w.otherOid, 'b')
+    const before = await rowsNaming(w.other)
+    for (const name of [LocalCredential, DesktopEnrollmentKey, DesktopEnrollmentCode, Desktop, DesktopEnrollmentKeyUse, ReplOrg, NodeState].map(m => m.collection.collectionName)) {
+      expect(before[name]).toHaveLength(1)
+    }
+    const { fetchImpl } = cloud(w.orgId)
+    expect(await oldCopyRound(new Date(), fetchImpl)).toEqual({ decided: 0, removed: 1 })
+    expect(await orgHasData(mongoose.connection.db!, w.oid)).toBeNull()
+    const after = await rowsNaming(w.other)
+    expect(countsOf(after)).toEqual(countsOf(before))
+    expect(after).toEqual(before)
+  })
+
+  it('stops after the licence when a step throws: the error is on the record, nothing after the step goes, and the next round finishes without asking', async () => {
+    const w = await world()
+    const before = await documentsOf(w.orgId)
+    const keys = DesktopEnrollmentKey.collection.collectionName
+    const codes = DesktopEnrollmentCode.collection.collectionName
+    const spy = spyOn(LocalCredential, 'deleteMany').mockImplementationOnce(() => {
+      throw new Error('the delivered credentials could not be deleted')
+    })
+    try {
+      const first = cloud(w.orgId)
+      expect(await oldCopyRound(new Date(), first.fetchImpl)).toEqual({ decided: 0, removed: 0 })
+      expect(first.questions).toEqual([])
+    } finally {
+      spy.mockRestore()
+    }
+    const stopped = await recordOf(w.key)
+    expect(stopped).toMatchObject({ phase: 'removing', endedImports: 1, error: { message: 'the delivered credentials could not be deleted' } })
+    expect(stopped.counts).toEqual({ [keys]: 1, [codes]: 1 })
+    expect(await LocalCredential.collection.countDocuments({ forOrgId: w.oid, source: 'lgrai' })).toBe(1)
+    expect((await ReplOrg.collection.findOne({ orgId: w.oid }))?.pages).toHaveLength(1)
+    expect(await documentsOf(w.orgId)).toEqual(Object.fromEntries(Object.entries(before).filter(([c]) => c !== keys && c !== codes)))
+    expect(await rowOf(w.orgId)).toEqual({ home: 'global', state: 'frozen', epoch: 3, fencedBy: w.key })
+
+    const next = cloud(w.orgId)
+    expect(await oldCopyRound(new Date(), next.fetchImpl)).toEqual({ decided: 0, removed: 1 })
+    expect(next.questions).toEqual([])
+    const stays = [OrgHome.collection.collectionName, ReplOrg.collection.collectionName]
+    const record = await recordOf(w.key)
+    expect(record).toMatchObject({ phase: 'removed', endedImports: 1 })
+    expect(record.counts).toEqual({ ...Object.fromEntries(Object.entries(before).filter(([c]) => !stays.includes(c))), [LocalCredential.collection.collectionName]: 1 })
+    expect(record.error).toBeUndefined()
+    expect(await orgHasData(mongoose.connection.db!, w.oid)).toBeNull()
+    expect(await rowOf(w.orgId)).toEqual({ home: 'global', state: 'active', epoch: 3 })
+  })
+
+  it('does nothing in a round after removed: nothing is deleted, nobody is asked, and the record stays as it is', async () => {
+    const w = await world()
+    expect(await oldCopyRound(new Date(), cloud(w.orgId).fetchImpl)).toEqual({ decided: 0, removed: 1 })
+    const record = await recordOf(w.key)
+    expect(record).toMatchObject({ phase: 'removed' })
+    expect(record.liftedAt).toBeInstanceOf(Date)
+    // Rows of the kinds the removal takes, written after it: a later round must not take them.
+    await mongoose.connection.db!.collection('contacts').insertOne({ orgId: w.oid, companyName: 'Later Ltd' })
+    await LocalCredential.collection.insertOne({ forOrgId: w.oid, source: 'lgrai', identityId: w.person, kind: 'pin', verifier: 'v4' })
+    await DesktopEnrollmentKey.collection.insertOne({ orgId: w.oid, name: 'key c', keyHash: 'key-c', keyPrefix: 'c' })
+    await ReplOrg.collection.updateOne({ orgId: w.oid }, { $set: { pages: [{ from: 3, to: 4 }] } })
+    await NodeState.create({ _id: 'kept-import:c', value: { orgId: w.orgId, state: 'running', leaseUntil: new Date() } })
+    const before = await rowsNaming(w.orgId)
+
+    const later = cloud(w.orgId)
+    expect(await oldCopyRound(new Date(Date.now() + 60_000), later.fetchImpl)).toEqual({ decided: 0, removed: 0 })
+    expect(later.questions).toEqual([])
+    expect(await rowsNaming(w.orgId)).toEqual(before)
+    expect(await recordOf(w.key)).toEqual(record)
+    expect(await rowOf(w.orgId)).toEqual({ home: 'global', state: 'active', epoch: 3 })
+  })
+
+  it('takes a fence left before the licence as its own, and refuses moving a row frozen without its mark or with another', async () => {
+    const w = await world()
+    // A round that stopped between the fence and the licence: the row carries the mark, the record is still confirmed.
+    await OrgHome.collection.updateOne({ orgId: w.oid }, { $set: { state: 'frozen', fencedBy: w.key } })
+    const { questions, fetchImpl } = cloud(w.orgId)
+    expect(await oldCopyRound(new Date(), fetchImpl)).toEqual({ decided: 0, removed: 1 })
+    expect(questions).toEqual([])
+    expect(await recordOf(w.key)).toMatchObject({ phase: 'removed', localEpoch: 3 })
+    expect(await orgHasData(mongoose.connection.db!, w.oid)).toBeNull()
+    expect(await rowOf(w.orgId)).toEqual({ home: 'global', state: 'active', epoch: 3 })
+
+    for (const mark of [null, 'another']) {
+      const orgId = await oldCopy()
+      const key = await confirmed(orgId)
+      const fenced = mark ? { fencedBy: `old-copy:${orgId}:9` } : {}
+      await OrgHome.collection.updateOne({ orgId: new mongoose.Types.ObjectId(orgId) }, { $set: { state: 'frozen', ...fenced } })
+      const before = await documentsOf(orgId)
+      const asked = cloud(orgId)
+      expect(await oldCopyRound(new Date(), asked.fetchImpl)).toEqual({ decided: 0, removed: 0 })
+      expect(asked.questions).toEqual([])
+      expect(await recordOf(key)).toMatchObject({ phase: 'refused', localEpoch: 3, refusal: refusalOf('moving') })
+      expect(await documentsOf(orgId)).toEqual(before)
+      expect(await rowOf(orgId)).toEqual({ home: 'global', state: 'frozen', epoch: 3, ...fenced })
+    }
+  })
+
+  it('removes once when two rounds start together: one licence, the counts are what was there, and no fence is left behind', async () => {
+    const w = await world()
+    const before = await documentsOf(w.orgId)
+    const [one, two] = [cloud(w.orgId), cloud(w.orgId)]
+    const results = await Promise.all([oldCopyRound(new Date(), one.fetchImpl), oldCopyRound(new Date(), two.fetchImpl)])
+    expect(results.map(r => r.removed).sort()).toEqual([0, 1])
+    expect([...one.questions, ...two.questions]).toEqual([])
+    const stays = [OrgHome.collection.collectionName, ReplOrg.collection.collectionName]
+    const record = await recordOf(w.key)
+    expect(record).toMatchObject({ phase: 'removed', endedImports: 1 })
+    expect(record.counts).toEqual({ ...Object.fromEntries(Object.entries(before).filter(([c]) => !stays.includes(c))), [LocalCredential.collection.collectionName]: 1 })
+    expect(await orgHasData(mongoose.connection.db!, w.oid)).toBeNull()
+    expect(await rowOf(w.orgId)).toEqual({ home: 'global', state: 'active', epoch: 3 })
+
+    // The second round read the request as confirmed, and reaches its fence only after the first removed the copy and lifted the fence.
+    const orgId = await oldCopy()
+    const key = await confirmed(orgId)
+    let release = () => {}
+    const gate = new Promise<void>(r => (release = r))
+    const original = OrgHome.collection.updateOne
+    const spy = spyOn(OrgHome.collection, 'updateOne').mockImplementationOnce((async (...args: unknown[]) => {
+      await gate
+      return Reflect.apply(original, OrgHome.collection, args)
+    }) as never)
+    try {
+      const slow = oldCopyRound(new Date(), cloud(orgId).fetchImpl)
+      for (let i = 0; i < 300 && spy.mock.calls.length === 0; i++) await new Promise(r => setTimeout(r, 10))
+      expect(spy.mock.calls.length).toBe(1)
+      expect(await oldCopyRound(new Date(), cloud(orgId).fetchImpl)).toEqual({ decided: 0, removed: 1 })
+      const done = await recordOf(key)
+      expect(done).toMatchObject({ phase: 'removed' })
+      release()
+      expect(await slow).toEqual({ decided: 0, removed: 0 })
+      expect(await recordOf(key)).toEqual(done)
+    } finally {
+      release()
+      spy.mockRestore()
+    }
+    expect(await rowOf(orgId)).toEqual({ home: 'global', state: 'active', epoch: 3 })
+  })
+
+  it('the desktop rows: the copy takes its desktop, the use of its enrollment key stays, and the second org keeps both as they were', async () => {
+    const w = await world()
+    await desktopOf(w.oid, 'a')
+    await desktopOf(w.otherOid, 'b')
+    const kinds = [Desktop, DesktopEnrollmentKeyUse].map(m => m.collection)
+    const theirs = await Promise.all(kinds.map(c => c.find({ orgId: w.otherOid }).toArray()))
+    expect(await Promise.all(kinds.map(c => c.countDocuments({ orgId: w.oid })))).toEqual([1, 1])
+    expect(await oldCopyRound(new Date(), cloud(w.orgId).fetchImpl)).toEqual({ decided: 0, removed: 1 })
+    // What the delete a take-over uses does today: desktops are among its collections, the key uses are not.
+    expect(await Promise.all(kinds.map(c => c.countDocuments({ orgId: w.oid })))).toEqual([0, 1])
+    const record = await recordOf(w.key)
+    expect(kinds.map(c => record.counts[c.collectionName])).toEqual([1, undefined])
+    expect(await Promise.all(kinds.map(c => c.find({ orgId: w.otherOid }).toArray()))).toEqual(theirs)
   })
 })

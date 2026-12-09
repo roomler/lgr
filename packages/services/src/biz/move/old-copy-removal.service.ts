@@ -279,7 +279,10 @@ const ENDED = 'ended by the removal of the old copy of the org on this server; w
  * round that stopped between the fence and the licence knows the fence as its own; a row frozen by
  * anything else is not. Any other row refuses the request `moving`, and nothing is removed. The licence
  * is the phase `removing`, written out of `confirmed` by a conditional write, so one process goes on.
- * Answers whether this one holds it.
+ * Answers whether this one holds it. A round that read the request as `confirmed` may reach the fence
+ * after another round removed the copy and lifted its own: the row is then `active` again, and this
+ * round freezes it for nothing. So a round that does not win the licence takes the fence off again,
+ * unless the record is `removing`, when the round that holds the licence still needs it.
  */
 async function fence(id: string, req: OldCopyRemoval, now: Date): Promise<boolean> {
   const orgId = new mongoose.Types.ObjectId(req.orgId)
@@ -297,7 +300,17 @@ async function fence(id: string, req: OldCopyRemoval, now: Date): Promise<boolea
     return false
   }
   const r = await NodeState.updateOne({ _id: id, 'value.phase': 'confirmed' }, { $set: { 'value.phase': 'removing', 'value.removingAt': now } })
-  return r.modifiedCount === 1
+  if (r.modifiedCount === 1) return true
+  const record = await NodeState.findById(id, { 'value.phase': 1 }).lean()
+  if ((record?.value as { phase?: unknown } | undefined)?.phase !== 'removing') await unfence(id, req)
+  return false
+}
+
+/** The fence comes off by a conditional update: only from a row still `global`, `frozen`, at the fenced epoch and with this request's mark. */
+async function unfence(id: string, req: OldCopyRemoval): Promise<void> {
+  const orgId = new mongoose.Types.ObjectId(req.orgId)
+  await homes().updateOne({ orgId, home: 'global', state: 'frozen', epoch: req.localEpoch, fencedBy: id }, { $set: { state: 'active' }, $unset: { fencedBy: '' } })
+  forgetHome(orgId)
 }
 
 /**
@@ -336,15 +349,12 @@ async function removeCopy(id: string, req: OldCopyRemoval, now: Date): Promise<b
 }
 
 /**
- * After `removed`, the fence comes off by a conditional update: only from a row still `global`, `frozen`,
- * at the fenced epoch and with this request's mark. The row ends as it began. A row held meanwhile (by a
+ * After `removed`, the fence comes off (`unfence`). The row ends as it began. A row held meanwhile (by a
  * restore) keeps the mark, and a later round lifts it.
  */
 async function lift(id: string, req: OldCopyRemoval, now: Date): Promise<void> {
-  const orgId = new mongoose.Types.ObjectId(req.orgId)
-  await homes().updateOne({ orgId, home: 'global', state: 'frozen', epoch: req.localEpoch, fencedBy: id }, { $set: { state: 'active' }, $unset: { fencedBy: '' } })
-  forgetHome(orgId)
-  if (await homes().findOne({ orgId, fencedBy: id })) return
+  await unfence(id, req)
+  if (await homes().findOne({ orgId: new mongoose.Types.ObjectId(req.orgId), fencedBy: id })) return
   await NodeState.updateOne({ _id: id, 'value.phase': 'removed' }, { $set: { 'value.liftedAt': now } })
 }
 
