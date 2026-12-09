@@ -36,6 +36,7 @@
           <template v-if="oldCopySaid.last">
             <div class="text-subtitle-2 mt-3">{{ $t('serverStatus.oldCopy.lastTitle') }}</div>
             <p class="text-body-2 mb-1" data-test="old-copy-last">{{ oldCopySaid.last.line }}</p>
+            <p v-if="oldCopySaid.last.tried" class="text-caption text-medium-emphasis mb-2" data-test="old-copy-last-tried">{{ oldCopySaid.last.tried }}</p>
             <template v-if="oldCopySaid.last.removed">
               <p class="text-body-2 mb-1">{{ oldCopySaid.last.removed }}</p>
               <v-table v-if="oldCopySaid.last.rows.length" density="compact" data-test="old-copy-documents">
@@ -670,7 +671,13 @@ const oldCopySaid = computed(() => {
     state: copy.state,
     open: open ? { line: oldCopyLine(open, t, when), tried: oldCopyLastTry(open.reportTry, t, when) } : null,
     last: last
-      ? { line: oldCopyLine(last, t, when), removed: last.phase === 'removed' ? oldCopyDocuments(last.documents, t) : null, rows: last.documents ?? [] }
+      ? {
+          line: oldCopyLine(last, t, when),
+          // A removal lgrai.app has not heard of yet is a finished request here: its last try to tell lgrai.app shows with it.
+          tried: last.phase === 'removed' && !last.heardAt ? oldCopyLastTry(last.reportTry, t, when) : null,
+          removed: last.phase === 'removed' ? oldCopyDocuments(last.documents, t) : null,
+          rows: last.documents ?? [],
+        }
       : null,
   }
 })
