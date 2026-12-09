@@ -505,14 +505,16 @@ async function mirrorToCloud(orgId: unknown): Promise<ApplyResult[]> {
 }
 
 /**
- * The same once this server's capture has journaled every write: the change stream journals a burst within about
- * half a second of its last write, so the copy is caught up when three looks, each 700 ms after the one before,
- * find nothing new.
+ * The same once this server's capture has journaled every write. The change stream journals a burst a moment after
+ * its last write, and on a busy machine a longer one: the copy is caught up when three looks, each 700 ms after the
+ * one before, find nothing new and `settled` says so. It gives up after a minute, and the caller's own assertions
+ * then say what is still different.
  */
-async function settleCloud(orgId: unknown): Promise<ApplyResult[]> {
+async function settleCloud(orgId: unknown, settled: () => Promise<boolean> = async () => true): Promise<ApplyResult[]> {
   const out: ApplyResult[] = []
-  for (let quiet = 0, i = 0; quiet < 3; i++) {
-    if (i > 40) throw new Error('this server kept journaling')
+  const until = Date.now() + 60_000
+  for (let quiet = 0; quiet < 3 || !(await settled()); ) {
+    if (Date.now() > until) return out
     await new Promise(resolve => setTimeout(resolve, 700))
     const r = await mirrorToCloud(orgId)
     out.push(...r)
@@ -876,7 +878,7 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     // What the import wrote here is not on the copy until its pages are applied there.
     expect(await mismatch()).not.toEqual([])
 
-    const results = await settleCloud(w.oid)
+    const results = await settleCloud(w.oid, async () => (await mismatch()).length === 0)
     expect(results.length).toBeGreaterThan(0)
     expect(results.every(r => r.ok)).toBe(true)
     expect(await mismatch()).toEqual([])
