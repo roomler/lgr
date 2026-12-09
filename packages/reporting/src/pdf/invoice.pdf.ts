@@ -4,7 +4,7 @@ import { markdownToPdf, escHtml as esc, fmtDate, currencyMark, flattenHtml } fro
 import { invoiceDocI18n, invoiceDocTitle, AMOUNT_IN_WORDS_RE } from '../invoice-doc.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
 import { productCredit } from '../product-credit.js'
-import { logoImgTag, LOGO_CSS } from './logo.js'
+import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_PX, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
 import { PRICE_DECIMALS, formatFixed } from 'config/price-precision'
@@ -123,7 +123,7 @@ const CSS = `
   table { border-collapse: collapse; border: 0; display: table; width: 100%; margin: 0; }
   table tr, table tbody tr, table tbody tr:nth-child(2n) { background: transparent; border: 0; }
   table td, table th { border: 0; }
-  table.top-bar { margin-bottom: 14px; }
+  table.top-bar, div.title-row { margin-bottom: 14px; }
   /* Left spacer and meta cell are equal, so the title column sits centred on the page. */
   table.top-bar td.side-cell { width: 27%; }
   table.top-bar td.title-cell { text-align: center; vertical-align: top; width: 46%; }
@@ -134,6 +134,7 @@ const CSS = `
   table.meta td { padding: 0 0 1px 0; white-space: nowrap; }
   table.meta td.k { text-align: right; padding-right: 10px; }
   table.meta td.v { text-align: right; font-weight: 700; }
+  table.meta span.ref-part { white-space: nowrap; }
   /* Per-print free text: its own row under the title and the number block, full width, with
      the typed line breaks kept. Absent when nothing was typed, so the header closes up. */
   .head-note { margin: 0 0 12px 0; font-size: 8.5pt; line-height: 1.35;
@@ -252,6 +253,16 @@ export function buildInvoiceHtml(
    */
   const isDraft = inv.status === 'draft'
 
+  /**
+   * A reference's parts, joined by " · " as they always printed. Each part is kept whole with the "·" after it, so a
+   * line too narrow for the whole reference (beside the letterhead, `logoTitleRow`) breaks only between parts: never
+   * inside a number, never between a label and its value.
+   */
+  const refParts = (parts: string[]) => {
+    const kept = parts.filter(Boolean)
+    return kept.map((p, i) => `<span class="ref-part">${p}${i < kept.length - 1 ? ' ·' : ''}</span>`).join(' ')
+  }
+
   // ── Title + number/date/УНП ──
   const metaRows = [
     isDraft ? '' : `<tr><td class="k">${esc(L.number)}:</td><td class="v">${esc(inv.invoiceNumber)}</td></tr>`,
@@ -265,9 +276,11 @@ export function buildInvoiceHtml(
     // #171: an invoice issued for a cash sale names it — number and the date of the sale, and for a
     // till sale its УНП and fiscal receipt (FR-21 §3.9).
     inv.cashSaleRef?.number
-      ? `<tr><td class="k">${esc(L.forCashSale)}:</td><td class="v">${esc(inv.cashSaleRef.number)} / ${fmtDate(inv.cashSaleRef.issueDate)}${
-        inv.cashSaleRef.unp ? ` · ${esc(L.unp)} ${esc(inv.cashSaleRef.unp)}` : ''}${
-        inv.cashSaleRef.receiptNumber ? ` · ${esc(L.receiptNo)} ${esc(inv.cashSaleRef.receiptNumber)}` : ''}</td></tr>`
+      ? `<tr><td class="k">${esc(L.forCashSale)}:</td><td class="v">${refParts([
+        `${esc(inv.cashSaleRef.number)} / ${fmtDate(inv.cashSaleRef.issueDate)}`,
+        inv.cashSaleRef.unp ? `${esc(L.unp)} ${esc(inv.cashSaleRef.unp)}` : '',
+        inv.cashSaleRef.receiptNumber ? `${esc(L.receiptNo)} ${esc(inv.cashSaleRef.receiptNumber)}` : '',
+      ])}</td></tr>`
       : '',
     // A credit or debit note names the invoice it corrects: ЗДДС wants its number and date on the note
     // (`relatedInvoiceRef`, filled by the export from `relatedInvoiceId`). A payment's receipt names the
@@ -278,37 +291,44 @@ export function buildInvoiceHtml(
     // A storno names the cash sale it reverses, the same way, and why (`stornoRef`, filled by the
     // export from FR-21's `register.storno`).
     (inv.type === 'cash_storno' || inv.type === 'payment_storno') && inv.stornoRef?.number
-      ? `<tr><td class="k">${esc(L.stornoOf)}:</td><td class="v">${esc(inv.stornoRef.number)} / ${fmtDate(inv.stornoRef.issueDate)}${
-        inv.stornoRef.unp ? ` · ${esc(L.unp)} ${esc(inv.stornoRef.unp)}` : ''}${
-        inv.stornoRef.receiptNumber ? ` · ${esc(L.receiptNo)} ${esc(inv.stornoRef.receiptNumber)}` : ''}</td></tr>`
+      ? `<tr><td class="k">${esc(L.stornoOf)}:</td><td class="v">${refParts([
+        `${esc(inv.stornoRef.number)} / ${fmtDate(inv.stornoRef.issueDate)}`,
+        inv.stornoRef.unp ? `${esc(L.unp)} ${esc(inv.stornoRef.unp)}` : '',
+        inv.stornoRef.receiptNumber ? `${esc(L.receiptNo)} ${esc(inv.stornoRef.receiptNumber)}` : '',
+      ])}</td></tr>`
       : '',
     (inv.type === 'cash_storno' || inv.type === 'payment_storno') && inv.stornoRef?.reason
       ? `<tr><td class="k">${esc(L.reason)}:</td><td class="v">${esc((i18n.stornoReason as Record<string, string>)[inv.stornoRef.reason] || inv.stornoRef.reason)}</td></tr>`
       : '',
     // FR-23: the fiscal receipts that paid it, each with its number and УНП.
     ...((inv as any).paymentReceipts || []).map((r: any) =>
-      `<tr><td class="k">${esc(L.paidByReceipt)}:</td><td class="v">${esc(r.number)}${
-        r.unp ? ` · ${esc(L.unp)} ${esc(r.unp)}` : ''}${
-        r.receiptNumber ? ` · ${esc(L.receiptNo)} ${esc(r.receiptNumber)}` : ''}</td></tr>`),
+      `<tr><td class="k">${esc(L.paidByReceipt)}:</td><td class="v">${refParts([
+        esc(r.number),
+        r.unp ? `${esc(L.unp)} ${esc(r.unp)}` : '',
+        r.receiptNumber ? `${esc(L.receiptNo)} ${esc(r.receiptNumber)}` : '',
+      ])}</td></tr>`),
   ].join('')
 
   // Whitespace-only text is no text: it must not open an empty block under the meta rows.
   const note = String(options?.headerNote ?? '').trim().slice(0, HEADER_NOTE_MAX)
   const noteBlock = note ? `<div class="head-note">${esc(note)}</div>` : ''
 
-  const logoImg = logoImgTag((org as any)?.logo)
-  // The letterhead takes a line of its own; the title and the number/date block share the next.
+  const logo = (org as any)?.logo
+  const title = `<h1 class="doc-title">${esc(invoiceDocTitle(inv.type, inv.direction, locale))}</h1>`
+  const meta = `<table class="meta">${metaRows}</table>`
   // A `null` marker prints the unmarked copy — the line is kept, so both copies lay out alike.
-  const topBar = (mark: string | null) => `
-    ${logoImg ? `<div class="logo-bar">${logoImg}</div>` : ''}
+  const copyMark = (mark: string | null) => `<div class="copy-mark">${mark ? esc(mark) : '&nbsp;'}</div>`
+  // The letterhead, the title and the number/date block share one line (`logoTitleRow`). Without a logo the title
+  // line is the one it always was.
+  const topBar = (mark: string | null) => logoTitleRow({ logo, title: `${title}${copyMark(mark)}`, meta }) ?? `
     <table class="top-bar">
       <tr>
         <td class="side-cell"></td>
         <td class="title-cell">
-          <h1 class="doc-title">${esc(invoiceDocTitle(inv.type, inv.direction, locale))}</h1>
-          <div class="copy-mark">${mark ? esc(mark) : '&nbsp;'}</div>
+          ${title}
+          ${copyMark(mark)}
         </td>
-        <td class="meta-cell"><table class="meta">${metaRows}</table></td>
+        <td class="meta-cell">${meta}</td>
       </tr>
     </table>`
 

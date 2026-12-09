@@ -168,3 +168,31 @@ doubled that day, then set to 75% of that.
 - A logo with an opaque white background prints a faint box on some printers: Chrome tags the
   image sRGB, and its pure white comes out one step (254) below the paper's 255. Give a letterhead
   a transparent background.
+
+## The letterhead on the title's line (2026-12-09)
+
+Owner: the logo prints on the SAME line as the title, on every document that carries one (the
+invoice form and its kinds, the companions, the stock movement and receipt sheets, and the house
+style's lists, reports and cash aggregates). Until then it had a line of its own above the title.
+
+- One helper, `logoTitleRow` (`pdf/logo.ts`): a three-column grid, logo | title | number/date
+  block, all three from the top of the line. The title is centred on the PAGE, not in the room the
+  other two leave: the outer columns are equal `1fr`, and the title's column is capped at the page
+  less twice the logo's printed width (`logoPrintWidthMm`, read from the image header by
+  `pdf/image-size.ts`, so it is known before Chrome lays out) and a gap, so it never takes the
+  logo's room. A longer title wraps between its words.
+- ⚠ **Nothing on this line may be wider than the page.** Chrome prints a page whose content is
+  wider than the page shrunk, ALL of it. So the number block's values may wrap (between the parts
+  of a till reference, `refParts` in `invoice.pdf.ts`, never inside a number), and when the line
+  cannot hold all three, a logo wider than 27% of the line gives way (its column's floor is the
+  smaller of its width and 27%), never the page. The shops' own logo (41 mm) is under 27% and
+  never gives way; the bundled one (62 mm) gives 1–4% beside „СЪОТВЕТСТВИЕ" (the word's width is
+  the font's: Windows and Linux Chrome differ), and a quarter beside a German compound such as
+  „KONFORMITÄTSERKLÄRUNG". Test that floor, never a measured width: it moves with the fonts.
+- Beside a number block wider than its half, the title moves off the centre, towards the logo
+  (a Macedonian storno with a till reference, beside the shops' logo: 8 to 10 mm).
+- `logoTitleRow` returns `null` without a logo, and each form then prints its title line as it
+  always did. In practice there is always one: `resolveLogo` falls back to the bundled asset.
+- Tests: `unit/pdf-logo-size.test.ts` measures the line in Chrome on all seven document kinds
+  (title within 0.5 mm of the logo's top, clear of it, centred within 0.5 mm, block at the right
+  edge), with the bundled logo and with the shops' 1374 x 854 px one.

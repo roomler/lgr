@@ -17,7 +17,7 @@
  */
 
 import { escHtml as esc, fmtDate } from './base.pdf.js'
-import { LOGO_CSS, logoImgTag } from './logo.js'
+import { LOGO_CSS, logoTitleRow } from './logo.js'
 import { PAGE_SIDE_MARGIN, pageMargin } from './page-margins.js'
 import { productCredit } from '../product-credit.js'
 
@@ -37,6 +37,8 @@ export const HOUSE_CSS = `
   div.top-bar { position: relative; margin-bottom: 12px; min-height: 34px; }
   /* A meta block with filter lines runs past the title; give the table real clearance. */
   div.top-bar.top-bar--tall { margin-bottom: 18px; }
+  /* The title line with the logo at its left: the meta block is in its flow, so it needs no floor. */
+  div.title-row { margin-bottom: 12px; }
   div.top-bar .title-block { text-align: center; }
   div.top-bar table.meta { position: absolute; top: 0; right: 0; }
   h1.doc-title { font-size: 15pt; font-weight: 700; margin: 0; line-height: 1.2; }
@@ -148,7 +150,7 @@ export function buildMetaRows(rows: (MetaRow | null | undefined | false)[]): str
 export interface TopBarOptions {
   title: string
   orgName: string
-  /** Org letterhead; falls back to the bundled asset inside `logoImgTag`. */
+  /** Org letterhead; falls back to the bundled asset (`resolveLogo`). */
   logo?: unknown
   /** Pre-rendered meta rows from `buildMetaRows`. */
   metaRows?: string
@@ -205,10 +207,19 @@ function metaRowCount(metaRows: string): number {
   return (metaRows.match(/<tr[\s>]/g) || []).length
 }
 
-/** Letterhead + centred title/org + the floating meta block. */
+/**
+ * Letterhead + centred title/org + the meta block. With a logo the three share one line (`logoTitleRow`), the meta
+ * block in the line's flow, so filter lines make the line taller instead of printing over the table. Without one the
+ * meta block floats at the right of the title, as it always did.
+ */
 export function buildTopBar(opts: TopBarOptions): string {
-  const logoImg = logoImgTag(opts.logo)
   const metaRows = opts.metaRows || ''
+  const row = logoTitleRow({
+    logo: opts.logo,
+    title: `<h1 class="doc-title">${esc(opts.title)}</h1><div class="org-name">${esc(opts.orgName)}</div>`,
+    meta: `<table class="meta">${metaRows}</table>`,
+  })
+  if (row) return row
   const rows = metaRowCount(metaRows)
   // Below 4 rows the title block is the taller of the two and already sets the height —
   // those documents (every existing export) are left exactly as they were. Above it, the
@@ -217,7 +228,6 @@ export function buildTopBar(opts: TopBarOptions): string {
   const tall = rows > 3
   const style = tall ? ` style="min-height:${rows * META_ROW_PX + 10}px"` : ''
   return `
-    ${logoImg ? `<div class="logo-bar">${logoImg}</div>` : ''}
     <div class="top-bar${tall ? ' top-bar--tall' : ''}"${style}>
       <div class="title-block">
         <h1 class="doc-title">${esc(opts.title)}</h1>
