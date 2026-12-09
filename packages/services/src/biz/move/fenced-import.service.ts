@@ -92,35 +92,43 @@ const skipped = (reason: string, detail?: string, number?: string): Outcome => (
 const failed = (detail: string, number?: string): Outcome => ({ outcome: 'failed', reason: 'booking_failed', detail: detail.slice(0, 2000), ...(number ? { number } : {}) })
 
 /**
- * One import run. `runId` is what its rows carry (`fenced_import_items.exportId`): the export's id, or
- * the re-seed's (P3-7g, `kept-import.service.ts`). `source` is what the documents it brings in say they
- * came from (`importedFrom`, with when and who).
+ * One import run. `runId` is what its rows carry (`fenced_import_items.exportId`): the export's id, the
+ * re-seed's (P3-7g, `kept-import.service.ts`), or a run of its own that asks lgrai.app for the sales its
+ * copy kept (B41). `source` is what the documents it brings in say they came from (`importedFrom`, with
+ * when and who).
  */
 export interface Ctx {
   orgId: string
   org: ObjectId
   runId: ObjectId
-  source: { kind: 'fenced_export'; exportId: ObjectId; moveId: ObjectId; nodeId: string } | { kind: 'reseed_kept'; moveId: ObjectId; nodeId: string }
+  source:
+    | { kind: 'fenced_export'; exportId: ObjectId; moveId: ObjectId; nodeId: string }
+    | { kind: 'reseed_kept'; moveId: ObjectId; nodeId: string }
+    | { kind: 'cloud_kept'; runId: ObjectId; nodeId: string }
   by: string
   at: Date
 }
 
-/** A document this run brought in, on an earlier tick or before a crash. */
+/** The id that tells one run's documents from every other run's of the same kind. */
+function sourceId(source: Ctx['source']): string {
+  if (source.kind === 'fenced_export') return String(source.exportId)
+  return String(source.kind === 'cloud_kept' ? source.runId : source.moveId)
+}
+/** A document this run brought in, on an earlier tick or before a crash: its `importedFrom` is the run's source. */
 function isOurs(from: any, ctx: Ctx): boolean {
-  if (from?.kind !== ctx.source.kind) return false
-  return ctx.source.kind === 'fenced_export' ? String(from.exportId) === String(ctx.source.exportId) : String(from.moveId) === String(ctx.source.moveId)
+  return from?.kind === ctx.source.kind && sourceId(from) === sourceId(ctx.source)
 }
 /** The filter that matches only what this run brought in: an undo never takes anything else. */
 function oursFilter(ctx: Ctx): Record<string, unknown> {
-  return ctx.source.kind === 'fenced_export'
-    ? { 'importedFrom.exportId': ctx.source.exportId }
-    : { 'importedFrom.kind': 'reseed_kept', 'importedFrom.moveId': ctx.source.moveId }
+  if (ctx.source.kind === 'fenced_export') return { 'importedFrom.exportId': ctx.source.exportId }
+  if (ctx.source.kind === 'cloud_kept') return { 'importedFrom.kind': 'cloud_kept', 'importedFrom.runId': ctx.source.runId }
+  return { 'importedFrom.kind': 'reseed_kept', 'importedFrom.moveId': ctx.source.moveId }
 }
 /** Where the documents came from, as the audit trail says it. */
 function sourceText(ctx: Ctx): string {
-  return ctx.source.kind === 'fenced_export'
-    ? `fenced export of ${ctx.source.nodeId} (promotion ${String(ctx.source.moveId)})`
-    : `kept by the re-seed ${String(ctx.source.moveId)} on ${ctx.source.nodeId}`
+  if (ctx.source.kind === 'fenced_export') return `fenced export of ${ctx.source.nodeId} (promotion ${String(ctx.source.moveId)})`
+  if (ctx.source.kind === 'cloud_kept') return `kept by lgrai.app's copy, asked for by the run ${String(ctx.source.runId)} on ${ctx.source.nodeId}`
+  return `kept by the re-seed ${String(ctx.source.moveId)} on ${ctx.source.nodeId}`
 }
 
 // ── What is imported, and what stays for a person ──────────────────────────────────────────────
