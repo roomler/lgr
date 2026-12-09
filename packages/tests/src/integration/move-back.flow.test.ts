@@ -13,10 +13,11 @@ import { AuditLog, Contact, Invoice, MirrorBlob, MirrorState, NodeState, Org, Or
 import { forgetAllHomes, homeNewOrg, homeOf } from 'db/home/home'
 import { ENGINE_ID, enableOrgs, historyLost, seedOrg } from 'services/biz/replication/capture'
 import { stopCapture } from 'services/biz/replication/engine'
-import { BSON, buildPage, rejournal } from 'services/biz/replication/pages'
+import { BSON, PAGE_BYTES, buildPage, rejournal } from 'services/biz/replication/pages'
 import { applyPage } from 'services/biz/replication/apply'
 import { mirrorIdsFor, mirrorReconcileTick, reconcileReported } from 'services/biz/replication/reconcile'
 import { issuedSale } from 'services/biz/replication/issued-sales'
+import { salesNaming } from 'services/biz/replication/named-by-sales'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, recordOrgState } from 'services/biz/node/node.service'
 import { HOME_LINE_VERSION, canonical, homeDigests, homeLine } from 'services/biz/move/home-digest'
 import { collectionDigests, moveCollections } from 'services/biz/move/move-bundle'
@@ -522,7 +523,7 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
    * home no longer has: the server lost the record of its changes and the sale with it. This database is the server's
    * while that happens, then lgrai.app's, holding the mirror as the reconcile left it. The server's digests are kept.
    */
-  async function keptByReconcile() {
+  async function keptByReconcile(opts: { named?: boolean; stores?: boolean } = {}) {
     const stub = makeNodeStub()
     const client = mongoose.connection.getClient() as any
     mirror = client.db(`${db().databaseName}-mirror`)
@@ -545,7 +546,24 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     // R10: a sale both still hold, which is not what holds the move back.
     await createTestInvoice(orgId, contact._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00098' } as any)
     const sale = await createTestInvoice(orgId, contact._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00099' } as any)
-    const side = { db: mirror, home: async () => ({ home: stub.nodeId, epoch: 1, state: 'active' as const }) }
+    // B41 (D9): the kept sale goes to a contact, of an article, at a till session, all made in the window the server
+    // loses; and a contact made there that no sale names.
+    const named = opts.named ? { contact: (await createTestContact(orgId, { companyName: 'New client' } as any))._id as any, unnamed: (await createTestContact(orgId, { companyName: 'Nobody' } as any))._id as any, product: new mongoose.Types.ObjectId(), till: new mongoose.Types.ObjectId() } : null
+    if (named) {
+      await db().collection('products').insertOne({ _id: named.product, orgId, name: 'Bolt M8' })
+      await db().collection('possessions').insertOne({ _id: named.till, orgId, status: 'closed' })
+      await db().collection('invoices').updateOne({ _id: sale._id }, { $set: { contactId: named.contact, lines: [{ productId: named.product, quantity: 1 }], register: { sessionId: named.till } } })
+    }
+    // B41: four stores made in that window: one on the kept sale's line, one its register's store, one that no invoice
+    // names, and one that only a draft names.
+    const stores = opts.stores ? { line: new mongoose.Types.ObjectId(), till: new mongoose.Types.ObjectId(), none: new mongoose.Types.ObjectId(), draft: new mongoose.Types.ObjectId() } : null
+    if (stores) {
+      for (const [code, id] of Object.entries(stores)) await db().collection('warehouses').insertOne({ _id: id, orgId, name: `Store ${code}`, code: `KEPT-${code}` })
+      await db().collection('invoices').updateOne({ _id: sale._id }, { $set: { lines: [{ quantity: 1, warehouseId: stores.line }], register: { warehouseId: stores.till } } })
+      const draft = await createTestInvoice(orgId, contact._id as any, { status: 'draft', invoiceNumber: 'DRF-INV-2026-00001' } as any)
+      await db().collection('invoices').updateOne({ _id: draft._id }, { $set: { lines: [{ quantity: 1, warehouseId: stores.draft }] } })
+    }
+    const side ={ db: mirror, home: async () => ({ home: stub.nodeId, epoch: 1, state: 'active' as const }) }
     const sync = async () => {
       for (let i = 0; i < 50; i++) {
         const st = await mirror.collection('mirror_state').findOne({ orgId })
@@ -570,8 +588,11 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
 
     await enableOrgs(db(), [orgId])
     await sync()
+    if (stores) expect(await mirror.collection('warehouses').countDocuments({ _id: { $in: Object.values(stores) } })).toBe(4)
     // The gap: the sale goes from the server with writes its capture never saw, and then the record of its changes.
     await db().collection('invoices').deleteOne({ _id: sale._id })
+    if (named) for (const [coll, gone] of [['contacts', named.contact], ['contacts', named.unnamed], ['products', named.product], ['possessions', named.till]] as const) await db().collection(coll).deleteOne({ _id: gone })
+    if (stores) for (const gone of Object.values(stores)) await db().collection('warehouses').deleteOne({ _id: gone })
     await db().collection('repl_engine').updateOne({ _id: ENGINE_ID }, { $set: { holder: 'test' }, $setOnInsert: { journalEpoch: 1 } }, { upsert: true })
     const journalEpoch = await historyLost(db(), 'test', 'the test lost it')
     await seedOrg(db(), orgId, 'upsert')
@@ -595,8 +616,50 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     ;(config.node as any).role = 'global'
     forgetAllHomes()
     const { token } = await connectServer(orgId, admin._id, stub)
-    return { orgId, oid: orgId, admin, nodeId: stub.nodeId, token, sale, server, serverSales, head, journalEpoch }
+    return { orgId, oid: orgId, admin, nodeId: stub.nodeId, token, sale, server, serverSales, head, journalEpoch, named, stores }
   }
+
+  it('B41 (D9): a repair of the copy keeps the contact, the article and the till session a kept sale names, each with an alarm of its own; a contact no sale names is deleted as before', async () => {
+    const k = await keptByReconcile({ named: true })
+    const n = k.named!
+    const has = async (coll: string, id: unknown) => !!(await db().collection(coll).findOne({ _id: id as any }))
+    expect([await has('contacts', n.contact), await has('products', n.product), await has('possessions', n.till), await has('contacts', n.unnamed)]).toEqual([true, true, true, false])
+    const st: any = await db().collection('mirror_state').findOne({ orgId: k.oid })
+    const alarms = st.alarms.filter((a: any) => a.kind === 'named_kept')
+    expect(alarms.map((a: any) => a.detail.split(':')[0]).sort()).toEqual([`contacts ${n.contact}`, `possessions ${n.till}`, `products ${n.product}`].sort())
+    expect(alarms.every((a: any) => a.detail.includes('INV-2026-00099'))).toBe(true)
+    // Each lookup is one that an index of the copy's invoices serves within the org, bounded by the one id. (On three
+    // invoices the planner may take any index that starts with the org; the lookup names none, so a missing index
+    // never stops the apply.)
+    for (const [coll, id, key] of [['contacts', n.contact, { orgId: 1, contactId: 1 }], ['products', n.product, { orgId: 1, direction: 1, 'lines.productId': 1 }], ['possessions', n.till, { orgId: 1, 'register.sessionId': 1 }]] as const) {
+      const plan = JSON.stringify(((await mirror.collection('invoices').find(salesNaming(k.oid, coll, id)).hint(key).explain()) as any).queryPlanner.winningPlan)
+      expect([coll, plan.includes('IXSCAN'), plan.includes(String(id))]).toEqual([coll, true, true])
+    }
+  }, 120_000)
+
+  it('B41: a repair of the copy keeps a store that the kept sale names on a line or as its register store, each with an alarm; a store no invoice names, and one only a draft names, are deleted as before', async () => {
+    const k = await keptByReconcile({ stores: true })
+    const s = k.stores!
+    const has = async (id: unknown) => !!(await db().collection('warehouses').findOne({ _id: id as any }))
+    expect([await has(s.line), await has(s.till), await has(s.none), await has(s.draft)]).toEqual([true, true, false, false])
+    const st: any = await db().collection('mirror_state').findOne({ orgId: k.oid })
+    const alarms = st.alarms.filter((a: any) => a.kind === 'named_kept')
+    expect(alarms.map((a: any) => a.detail.split(':')[0]).sort()).toEqual([`warehouses ${s.line}`, `warehouses ${s.till}`].sort())
+    expect(alarms.every((a: any) => a.detail.includes('INV-2026-00099'))).toBe(true)
+  }, 120_000)
+
+  it('B41: the page that deletes the four stores reads the stores the issued invoices name once, and a page that deletes no store reads nothing', async () => {
+    // Counted at the driver, which costs the code nothing: each aggregate on the copy's invoices that asks for a store.
+    const proto = (mongoose.mongo.Collection as any).prototype
+    const aggregate = proto.aggregate
+    const reads: string[] = []
+    proto.aggregate = function (this: any, pipeline: unknown, ...rest: unknown[]) {
+      if (this.collectionName === 'invoices' && String(this.dbName).endsWith('-mirror') && JSON.stringify(pipeline).includes('warehouseId')) reads.push(JSON.stringify(pipeline))
+      return aggregate.call(this, pipeline, ...rest)
+    }
+    const k = await keptByReconcile({ stores: true }).finally(() => { proto.aggregate = aggregate })
+    expect([await db().collection('warehouses').countDocuments({ _id: { $in: Object.values(k.stores!) } }), reads.length]).toEqual([2, 1])
+  }, 120_000)
 
   const ASK_AGAIN_MS = 10 * 60_000
   const waitingOf = async (id: unknown) => ((await OrgMove.findById(id).lean()) as any)?.waiting
@@ -609,8 +672,11 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
   }
   /** lgrai.app's answer that asks the server for the ids of its issued sales: an older server reads only `wait`. */
   const asked = { wait: 'digests', mismatch: ['invoices'], need: 'sales', of: ['invoices'] }
+  /** B41 (D10): the action lgrai.app names, in words, when the server's complete ids show sales only its copy holds. */
+  const KEPT_WORDS = 'bring them into the server\'s books with its import of lgrai.app\'s kept sales, then move back again'
+  const DIFFER = 'invoices; issued sales lgrai.app holds and the server does not: INV-2026-00099'
 
-  it('R9, R10: made by a real reconcile, the preflight passes; while the sales\' digests differ lgrai.app asks the server for the ids of its issued sales, at most once in ten minutes, and names the one its copy holds and the server lacks', async () => {
+  it('R9, R10, B41: made by a real reconcile, the preflight passes; while the sales\' digests differ lgrai.app asks the server for the ids of its issued sales, at most once in ten minutes; the one its copy holds and the server lacks is named with the action that brings it into the server\'s books, and the move back ends at once', async () => {
     const k = await keptByReconcile()
     const pre = await preflightMoveBack(String(k.orgId))
     expect({ ok: pre.ok, failed: pre.checks.filter(c => !c.ok).map(c => c.name), names: JSON.stringify(pre.checks).includes('INV-2026-00099') }).toEqual({ ok: true, failed: [], names: false })
@@ -618,27 +684,41 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     const t0 = Date.now()
     expect(bare(await drained(k.nodeId, id, report, new Date(t0)))).toEqual(asked)
     expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
-    // The server's answer, through its route: ids only. lgrai.app names what its copy holds and the server's list lacks.
+    // Not asked again inside ten minutes while they still differ; asked again after them.
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS - 1_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS + 1_000)))).toEqual(asked)
+    // The server's answer, through its route: ids only. lgrai.app names what its copy holds and the server's list lacks,
+    // and the action that brings it into the server's books.
     const res = await createApiApp().handle(new Request(`http://localhost/api/node/v1/moves/${id}/drained`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${k.token}` }, body: JSON.stringify({ ...report, sales: { ids: { invoices: k.serverSales } } }) }))
     const answer = await res.json()
-    expect(bare(answer)).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(bare(answer)).toEqual({ wait: 'digests', mismatch: ['invoices'], action: 'import_kept_sales' })
     const named = await waitingOf(move._id)
-    expect(named.on).toBe('digests')
-    expect(named.detail).toContain('INV-2026-00099')
-    expect(named.detail).not.toContain('INV-2026-00098')
-    // R12: the answer says since when and the latest detail, the sale named: the server's banner shows them so.
+    expect([named.on, named.detail]).toEqual(['digests', `${DIFFER}; ${KEPT_WORDS}`])
+    // R12: the answer says since when and the latest detail, the sale and the action named: the server's banner shows them so.
     expect([answer.since, answer.detail]).toEqual([new Date(named.since).toISOString(), named.detail])
-    // Not asked again inside ten minutes while they still differ, and the sale stays named; asked again after them.
-    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS - 1_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
-    expect((await waitingOf(move._id)).detail).toBe(named.detail)
-    expect(bare(await drained(k.nodeId, id, report, new Date(t0 + ASK_AGAIN_MS + 1_000)))).toEqual(asked)
-    expect((await waitingOf(move._id)).detail).toBe(named.detail)
-    // The abort after six hours quotes what the move waited on, the sale named.
-    expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
-    expect(((await OrgMove.findById(move._id).lean()) as any).error).toBe(`the mirror never caught up (digests: ${named.detail})`)
+    // B41 (D11): at once, not after six hours. The move back ends, its error naming the action, and the server's next
+    // report is answered that it ended, on which the server unfreezes.
+    const ended: any = await OrgMove.findById(move._id).lean()
+    expect([ended.state, ended.error]).toEqual(['aborted', `the mirror cannot catch up (digests: ${DIFFER}); ${KEPT_WORDS}`])
+    expect(await drained(k.nodeId, id, report)).toEqual({ ok: false, state: 'aborted', error: ended.error })
+    expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(0)
   }, 120_000)
 
-  it('R10: a server that does not answer the ask (an earlier release), or holds more sales than it sends ids for, leaves the wait as it was: the collections, and the abort says so', async () => {
+  it('B41: however many sales only the copy holds, the detail stays within its bounds, names as many as fit and counts the rest, and ends with the action; so does the error', async () => {
+    const k = await keptByReconcile()
+    const many = Array.from({ length: 60 }, (_, i) => ({ _id: new mongoose.Types.ObjectId(), orgId: k.oid, status: 'sent', invoiceNumber: `INV-2026-2${String(i).padStart(4, '0')}` }))
+    await db().collection('invoices').insertMany(many)
+    const { move, id, report } = await startedOn(k)
+    expect(bare(await drained(k.nodeId, id, report))).toEqual(asked)
+    const answer = await (await postDrained(k, id, report, { ids: { invoices: k.serverSales } })).json()
+    expect(bare(answer)).toEqual({ wait: 'digests', mismatch: ['invoices'], action: 'import_kept_sales' })
+    const [, list, more] = answer.detail.match(/does not: (.*) and (\d+) more; /)
+    expect([answer.detail.length <= 500, answer.detail.endsWith(`; ${KEPT_WORDS}`), list.split(', ').length + Number(more)]).toEqual([true, true, 61])
+    const ended: any = await OrgMove.findById(move._id).lean()
+    expect([ended.state, ended.error.endsWith(`); ${KEPT_WORDS}`)]).toEqual(['aborted', true])
+  }, 120_000)
+
+  it('R10, B41: a server that does not answer the ask (an earlier release), holds more sales than it sends ids for, or whose complete ids name no sale only the copy holds, leaves the wait as it was: the collections, no action, no end before the wait\'s, and the abort says so', async () => {
     const k = await keptByReconcile()
     const { move, id, report } = await startedOn(k)
     const t0 = Date.now()
@@ -647,7 +727,11 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     expect(bare(await drained(k.nodeId, id, report, new Date(t0 + 60_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
     // A server that holds more than it sends ids for says so: nothing is named.
     expect(bare(await drained(k.nodeId, id, { ...report, sales: { over: 50_000 } }, new Date(t0 + 120_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
+    expect(((await OrgMove.findById(move._id).lean()) as any).state).toBe('copying')
+    // Complete ids that hold the kept sale too: the digests still differ, and nothing is named.
+    expect(bare(await drained(k.nodeId, id, { ...report, sales: { ids: { invoices: [...k.serverSales, String(k.sale._id)] } } }, new Date(t0 + 180_000)))).toEqual({ wait: 'digests', mismatch: ['invoices'] })
     expect(await waitingOf(move._id)).toMatchObject({ on: 'digests', detail: 'invoices' })
+    expect(((await OrgMove.findById(move._id).lean()) as any).state).toBe('copying')
     expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(1)
     expect(((await OrgMove.findById(move._id).lean()) as any).error).toBe('the mirror never caught up (digests: invoices)')
   }, 120_000)
@@ -688,6 +772,97 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     expect(res.status).toBe(200)
     const m: any = await OrgMove.findById(move._id).lean()
     expect([m.waiting.on, m.waiting.detail.includes('issued sales'), m.salesOnlyHere.over, m.salesOnlyHere.count]).toEqual(['digests', false, SALE_IDS_MAX, undefined])
+  }, 120_000)
+
+  /** B41: `k`'s server asks for the issued sales lgrai.app's copy holds and its own list lacks, through the route. */
+  const askKept = (k: Awaited<ReturnType<typeof keptByReconcile>>, body: Record<string, unknown> = {}) =>
+    createApiApp().handle(new Request('http://localhost/api/node/v1/reconcile/kept-sales', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${k.token}` }, body: JSON.stringify({ orgId: String(k.orgId), coll: 'invoices', ids: k.serverSales, ...body }) }))
+  /** The answer as the server reads it (canonical EJSON), and a refusal as its status and code. */
+  const keptPage = async (res: Response) => BSON.EJSON.parse(await res.text(), { relaxed: false }) as any
+  const refused = async (res: Response) => [res.status, (await res.json()).code]
+
+  it('B41: kept sales are answered only for the org that lives on the asking server, at Full, with no clone alarm; never another org\'s', async () => {
+    const k = await keptByReconcile()
+    // Another org's issued sale in the same collection, above every id the server sends, held on lgrai.app only.
+    const other = (await createTestOrg({ slug: `kept-other-${++n}` } as any))._id as any
+    await db().collection('org_homes').insertOne({ orgId: other, home: 'global', epoch: 1, state: 'active' })
+    const theirs = await createTestInvoice(other, (await createTestContact(other, { companyName: 'Other' } as any))._id as any, { status: 'sent', invoiceNumber: 'INV-2026-00100' } as any)
+    const page = await keptPage(await askKept(k))
+    expect(page.sales.map((s: any) => s.invoiceNumber)).toEqual(['INV-2026-00099'])
+    expect(JSON.stringify(page)).not.toContain(String(theirs._id))
+    // The other org: not the server's (404); registered for it, but it lives on lgrai.app (409).
+    expect(await refused(await askKept(k, { orgId: String(other) }))).toEqual([404, 'not_found'])
+    await ServerNode.updateOne({ _id: k.nodeId }, { $addToSet: { orgIds: other } })
+    expect(await refused(await askKept(k, { orgId: String(other) }))).toEqual([409, 'not_home'])
+    // Its own org, while two live uplinks share the server's id, or while it is not linked at Full.
+    await ServerNode.collection.updateOne({ _id: k.nodeId } as any, { $set: { cloneAlarm: { at: new Date() } } })
+    expect(await refused(await askKept(k))).toEqual([409, 'clone_alarm'])
+    await ServerNode.collection.updateOne({ _id: k.nodeId } as any, { $unset: { cloneAlarm: 1 }, $set: { linkLevel: 'control' } })
+    expect(await refused(await askKept(k))).toEqual([409, 'not_full'])
+  }, 120_000)
+
+  it('B41: a kept sale is answered whole, its BSON types kept, with what it names that the copy holds, once each; never a sale the server listed, a draft, a sale without its number, or another org\'s document; not while the copy\'s reconcile is not done', async () => {
+    const k = await keptByReconcile()
+    const o = k.oid
+    const id = () => new mongoose.Types.ObjectId()
+    const other = (await createTestOrg({ slug: `kept-named-${++n}` } as any))._id as any
+    const category = { _id: id(), orgId: o, name: 'Bolts' }
+    const product = { _id: id(), orgId: o, name: 'Bolt M8', categoryId: category._id }
+    const foreign = { _id: id(), orgId: other, name: 'Theirs' }
+    const store = { _id: id(), orgId: o, name: 'Store' }
+    const till = { _id: id(), orgId: o, warehouseId: store._id, status: 'closed' }
+    for (const [coll, doc] of [['productcategories', category], ['products', product], ['products', foreign], ['warehouses', store], ['possessions', till]] as const) await db().collection(coll).insertOne(doc)
+    const line = { productId: product._id, warehouseId: store._id, quantity: mongoose.Types.Decimal128.fromString('2.5') }
+    const sale = (number: string, more: object = {}) => ({ _id: id(), orgId: o, type: 'cash_sale', direction: 'outgoing', status: 'paid', invoiceNumber: number, contactId: k.sale.contactId, issueDate: new Date('2026-12-01T10:00:00Z'), lines: [line], register: { warehouseId: store._id, sessionId: till._id }, ...more })
+    const sold = sale('CS-2026-00007')
+    const listed = sale('CS-2026-00009')
+    await db().collection('invoices').insertMany([sold, sale('CS-2026-00008', { lines: [line, { productId: foreign._id }] }), listed, sale('DRF-INV-2026-00001', { status: 'draft' }), sale('~pending:7')])
+    const page = await keptPage(await askKept(k, { ids: [...k.serverSales, String(listed._id)] }))
+    expect(page.sales.map((s: any) => s.invoiceNumber)).toEqual(['INV-2026-00099', 'CS-2026-00007', 'CS-2026-00008'])
+    expect(BSON.EJSON.stringify(page.sales[1], { relaxed: false })).toBe(BSON.EJSON.stringify(await db().collection('invoices').findOne({ _id: sold._id }), { relaxed: false }))
+    expect([page.sales[1]._id._bsontype, page.sales[1].issueDate instanceof Date, page.sales[1].lines[0].quantity._bsontype]).toEqual(['ObjectId', true, 'Decimal128'])
+    const idsOf = (named: Record<string, any[]>) => Object.fromEntries(Object.entries(named).map(([c, docs]) => [c, docs.map(d => String(d._id))]))
+    const goods = { productcategories: [String(category._id)], warehouses: [String(store._id)], products: [String(product._id)], possessions: [String(till._id)] }
+    expect(idsOf(page.named)).toEqual({ ...goods, contacts: [String(k.sale.contactId)] })
+    // A till's sale, of the other collection: its session with its store, and its goods.
+    await db().collection('postransactions').insertOne({ _id: id(), orgId: o, transactionNumber: 'T-1', sessionId: till._id, lines: [{ productId: product._id }] })
+    const tills = await keptPage(await askKept(k, { coll: 'postransactions', ids: [] }))
+    expect([tills.sales.map((s: any) => s.transactionNumber), idsOf(tills.named)]).toEqual([['T-1'], { ...goods, contacts: [] }])
+    // Not while the copy's reconcile is not done, nor while the copy waits for one.
+    await db().collection('mirror_state').updateOne({ orgId: o }, { $unset: { 'reconcile.doneAt': '' } })
+    expect(await refused(await askKept(k))).toEqual([409, 'reconciling'])
+    await db().collection('mirror_state').updateOne({ orgId: o }, { $set: { 'reconcile.doneAt': new Date(), reconcileRequired: true } })
+    expect(await refused(await askKept(k))).toEqual([409, 'reconciling'])
+    // A copy that never had a repair is not reconciling, as the check before a move back reads it: such a copy keeps
+    // an issued sale on any page that deletes one, and its server must be able to ask for it.
+    await db().collection('mirror_state').updateOne({ orgId: o }, { $unset: { reconcile: '', reconcileRequired: '' } })
+    const never = await askKept(k)
+    expect([never.status, (await keptPage(never)).sales.map((s: any) => s.invoiceNumber).includes('INV-2026-00099')]).toEqual([200, true])
+  }, 120_000)
+
+  it('B41: a page carries at most 100 sales and names the last when more follow; a sale that would carry it past its bytes starts the next page, alone however large; a range ends at the server\'s `through`', async () => {
+    const k = await keptByReconcile()
+    const many = Array.from({ length: 101 }, (_, i) => ({ _id: new mongoose.Types.ObjectId(), orgId: k.oid, status: 'sent', invoiceNumber: `INV-2026-1${String(i).padStart(4, '0')}` }))
+    await db().collection('invoices').insertMany(many)
+    const ids = [...k.serverSales, String(k.sale._id)]
+    const ask = async (more: object) => {
+      const page = await keptPage(await askKept(k, { ids, ...more }))
+      return [page.sales.length, page.sales.at(-1)?.invoiceNumber, page.next]
+    }
+    expect(await ask({})).toEqual([100, 'INV-2026-10099', String(many[99]._id)])
+    expect(await ask({ after: String(many[99]._id) })).toEqual([1, 'INV-2026-10100', null])
+    expect(await ask({ through: String(many[49]._id) })).toEqual([50, 'INV-2026-10049', null])
+    await db().collection('invoices').insertOne({ _id: new mongoose.Types.ObjectId(), orgId: k.oid, status: 'sent', invoiceNumber: 'INV-2026-20000', notes: 'x'.repeat(PAGE_BYTES) })
+    expect(await ask({ after: String(many[99]._id) })).toEqual([1, 'INV-2026-10100', String(many[100]._id)])
+    expect(await ask({ after: String(many[100]._id) })).toEqual([1, 'INV-2026-20000', null])
+  }, 120_000)
+
+  it('B41: an ask that is not one is refused: a collection that holds no sales (400), and by the route\'s own schema (422) a missing collection, an id that is not one, more ids than one ask carries', async () => {
+    const k = await keptByReconcile()
+    expect(await refused(await askKept(k, { coll: 'contacts' }))).toEqual([400, 'bad_request'])
+    const asks = [{ coll: undefined }, { coll: 7 }, { ids: [...k.serverSales, 'a'.repeat(25)] }, { ids: ['z'.repeat(24)] }, { ids: String(k.sale._id) }, { ids: undefined }, { after: 7 }, { through: 'x' }, { ids: fakeIds(SALE_IDS_MAX + 1) }]
+    for (const body of asks) expect([JSON.stringify(body).slice(0, 60), (await askKept(k, body)).status]).toEqual([JSON.stringify(body).slice(0, 60), 422])
+    expect((await askKept(k, { ids: fakeIds(SALE_IDS_MAX) })).status).toBe(200)
   }, 120_000)
 })
 

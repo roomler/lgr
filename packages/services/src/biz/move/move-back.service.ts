@@ -54,6 +54,14 @@ export const DRAIN_WAIT_MS = 6 * 3600_000
 export const SALES_ASK_EVERY_MS = 10 * 60_000
 /** B31 (R10): the issued sales only this copy holds are named by their numbers, at most this many. */
 const SALES_NAMED = 50
+/** R12: the longest detail of a wait that is kept and answered. */
+const WAIT_DETAIL_MAX = 500
+/**
+ * B41 (D10): the action that ends a move back whose server's complete ids show issued sales only lgrai.app's copy holds,
+ * and its words. A server of an earlier release ignores the flag; its banner shows the detail, which ends with the words.
+ */
+export const KEPT_SALES_ACTION = 'import_kept_sales'
+export const KEPT_SALES_WORDS = 'bring them into the server\'s books with its import of lgrai.app\'s kept sales, then move back again'
 
 const oid = (v: unknown) => new mongoose.Types.ObjectId(String(v)) as unknown as ObjectId
 const step = (name: string, ok = true, detail?: string) => ({ name, at: new Date(), ok, ...(detail ? { detail: detail.slice(0, 500) } : {}) })
@@ -137,7 +145,8 @@ export type DrainAnswer =
   | ({ wait: 'files'; files: MirrorFilesStatus } & Waited)
   | { need: 'digests' }
   // R10: `need: 'sales'` asks for the ids of the issued sales in `of`. A server that does not know it reads `wait`.
-  | ({ wait: 'digests'; mismatch: string[]; need?: 'sales'; of?: string[] } & Waited)
+  // B41 (D11): `action` names what brings the sales only lgrai.app's copy holds into the server's books; the move back has ended.
+  | ({ wait: 'digests'; mismatch: string[]; need?: 'sales'; of?: string[]; action?: typeof KEPT_SALES_ACTION } & Waited)
   | { wait: 'placing' }
 
 /** R12: since when the move waits on what the answer names, and the latest detail of it. A server of an earlier release ignores both. */
@@ -145,7 +154,7 @@ type Waited = { since?: string; detail?: string }
 
 /** What the move waits on, since when it first did, and the latest detail of it (R12): returned for the answer. */
 async function waitOn(m: any, on: string, detail?: string, now = new Date()): Promise<Waited> {
-  const said = detail?.slice(0, 500)
+  const said = detail?.slice(0, WAIT_DETAIL_MAX)
   if (m.waiting?.on === on) {
     if (said !== undefined && said !== m.waiting.detail) await OrgMove.updateOne({ _id: m._id, state: { $in: ['freezing', 'copying'] }, 'waiting.on': on }, { $set: { 'waiting.detail': said } })
     const latest = said ?? m.waiting.detail
@@ -193,12 +202,23 @@ async function askForSales(m: any, of: string[], now: Date): Promise<boolean> {
   return (await OrgMove.updateOne({ _id: m._id, state: 'copying', ...due }, { $set: { 'salesOnlyHere.askedAt': now, 'salesOnlyHere.of': of } })).modifiedCount === 1
 }
 
-/** The detail of a digest wait: the collections that differ, and the issued sales only this copy holds, once named. */
-function digestDetail(bad: string[], named?: { count?: number; numbers?: string[] }): string {
+/**
+ * The detail of a digest wait: the collections that differ, and the issued sales only this copy holds, once named.
+ * B41 (D10): with an action's words, they end it within its bounds, and the numbers that do not fit are counted.
+ */
+function digestDetail(bad: string[], named?: { count?: number; numbers?: string[] }, words?: string): string {
   const numbers = named?.numbers ?? []
-  if (!named?.count || !numbers.length) return bad.join(', ')
-  const more = named.count - numbers.length
-  return `${bad.join(', ')}; issued sales lgrai.app holds and the server does not: ${numbers.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+  const count = named?.count ?? 0
+  if (!count || !numbers.length) return bad.join(', ')
+  const said = (shown: number) => {
+    const more = count - shown
+    return `${bad.join(', ')}; issued sales lgrai.app holds and the server does not: ${numbers.slice(0, shown).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+  }
+  if (!words) return said(numbers.length)
+  const tail = `; ${words}`
+  let shown = numbers.length
+  while (shown > 1 && said(shown).length + tail.length > WAIT_DETAIL_MAX) shown--
+  return `${said(shown).slice(0, WAIT_DETAIL_MAX - tail.length)}${tail}`
 }
 
 /**
@@ -239,6 +259,13 @@ export async function drained(nodeId: string, moveId: string, report: DrainRepor
     // difference itself: the server's ids of its own, asked for in this answer.
     const sales = bad.filter(c => SALE_COLLECTIONS.includes(c))
     const named = sales.length ? await namedSales(m, sales, report.sales, now) : undefined
+    // B41 (D11): this report's complete ids show sales only this copy holds. Neither side can bring them into the
+    // server's books while it is frozen, so the move back ends at once, its detail and its error naming the action.
+    if (report.sales?.ids && named?.over === undefined && named?.count > 0) {
+      const waited = await waitOn(m, 'digests', digestDetail(bad, named, KEPT_SALES_WORDS), now)
+      await abortMove(String(m._id), `the mirror cannot catch up (digests: ${digestDetail(bad, named)}); ${KEPT_SALES_WORDS}`).catch((e: unknown) => logger.warn({ moveId, err: String(e) }, 'Move back: it was over before it could end at once'))
+      return { wait: 'digests', mismatch: bad, action: KEPT_SALES_ACTION, ...waited }
+    }
     const waited = await waitOn(m, 'digests', digestDetail(bad, named), now)
     if (sales.length && !report.sales && (await askForSales(m, sales, now))) return { wait: 'digests', mismatch: bad, need: 'sales', of: sales, ...waited }
     return { wait: 'digests', mismatch: bad, ...waited }

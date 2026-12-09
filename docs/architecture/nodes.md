@@ -1229,8 +1229,51 @@ copy named stay: a person is shared with the other orgs they belong to.
 | six hours without catching up | the move back is aborted: the mirror never caught up, with what it waited on | the aborted move's reason |
 
 A sale lgrai.app's copy kept after a reconcile, which the server no longer has, holds the move back at
-the last comparison and is named there. What a person can do today is cancel the move back on the
-Servers page: the server unfreezes the org, and it is written there again.
+the last comparison and is named there. A person can cancel the move back on the Servers page: the
+server unfreezes the org, and it is written there again.
+
+### A kept sale ends a move back at once (B41)
+
+When the server's report carries the complete list of its issued sales' ids and that list shows sales
+only lgrai.app's copy holds, neither side can remove that difference while the org is frozen. The move
+back then ends at once instead of after six hours (`drained` in `move/move-back.service.ts`):
+- the answer to the report carries the action `import_kept_sales`, and its detail names those sales by
+  their numbers and ends with the action in words: "bring them into the server's books with its import
+  of lgrai.app's kept sales, then move back again". It stays within the detail's 500 characters: the
+  numbers that do not fit are counted;
+- the move back is aborted; its reason quotes the difference and ends with the same words;
+- the server's next report is answered `ok: false`, and the server unfreezes the org.
+
+A server that sends no ids (an earlier release), a list too long to send (`over`: more than 50 000 ids
+in all), and complete ids that name no sale only the copy holds keep the wait, its end at six hours and
+its words.
+
+### What lgrai.app answers a server about its kept sales (B41)
+
+`POST /api/node/v1/reconcile/kept-sales` (`move/kept-sales.service.ts`) answers the org's server the
+issued sales lgrai.app's copy holds and the server's own ids lack, so that the server can book them.
+The server asks with one sale collection (`coll`: `invoices` or `postransactions`), the ids of its own
+issued sales of it in ascending order above `after` (at most 50 000), and `through`, its last, when it
+holds more. The answer, in canonical EJSON so that every value keeps its BSON type:
+- `sales`: the copy's issued sales in that range that the ids lack, whole, ascending by id;
+- `named`: the documents those sales name that the copy holds (product categories, stores, contacts,
+  articles and till sessions), by collection, each once;
+- `next`: the last sale answered while the range holds more; the next ask starts after it.
+
+One answer carries at most 100 sales and about 4 MiB with what they name; a first sale larger than
+that travels alone. A sale of another org, and a document of another org that a sale names, are never
+answered. The refusals, by code:
+- 404 `not_found`: the org is not the server's;
+- 409 `clone_alarm`, `not_full` (not linked at Full) and `not_home`: the reconcile's own proof, so only
+  the org's home asks;
+- 409 `reconciling`: a reconcile of the copy is asked for or not done, and the copy may still hold what
+  it is about to delete. A copy that never had a reconcile is answered: it keeps an issued sale on any
+  page that deletes one;
+- 400 `bad_request`: a collection that holds no sales;
+- 422, by the route's body schema: a missing collection or list, ids that are not ids or more than
+  50 000, or an `after` or `through` that is not an id.
+
+The server's import of these sales into its own books is a later change.
 
 ## A server whose database went back (FR-20.51)
 
@@ -1311,6 +1354,15 @@ again. What it deleted meanwhile is in nothing it sends, so lgrai.app's copy is 
 3. **The copy is reconciled** once it has everything the server sent until then. The server wins,
    with one exception: an issued sale the server no longer has stays on lgrai.app, with an alarm,
    because nothing on a server deletes one, and a server without it lost it.
+4. **What an issued invoice names stays beside it** (B41, `replication/named-by-sales.ts`), so that
+   the server can book the kept sale: a contact, an article, a till session and a store that an
+   issued invoice in the copy names (a store on a line or as its register's store). Each stays with an
+   alarm of its own, `named_kept`, which names the sale. A product category does not stay: a kept
+   article carries its category's name itself. Nothing that only a till sale names stays: a till sale
+   reaches its server as a record that needs none of them. What only a draft names, or nothing, goes
+   as before. A contact, an article and a till session are each one lookup that an index of the
+   invoices serves; no index serves a store, so a page of changes that deletes a store reads once
+   which of the stores it deletes the org's issued invoices name.
 
 The server's numbering is not locked: it lost a record of its changes, not its data. The Servers
 page says while the copy is made equal to the server again, and then when, how many documents went,

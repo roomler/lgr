@@ -16,6 +16,7 @@ import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
 import { OnpremCredentialError, credentialChangesFor } from 'services/biz/identity/onprem-credentials.service'
 import { MoveError, copied, copyFailed, copyFor, movesForNode } from 'services/biz/move/move.service'
 import { drained } from 'services/biz/move/move-back.service'
+import { keptSalesFor } from 'services/biz/move/kept-sales.service'
 import { SALE_COLLECTIONS, SALE_IDS_MAX } from 'services/biz/move/sale-ids'
 import { legalSeriesOf } from 'services/biz/move/promote.service'
 import { FENCED_CHUNK, fencedExportStatus, receiveFencedChunk } from 'services/biz/move/fenced-export.service'
@@ -578,6 +579,36 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
       }
     },
     { body: t.Object({ orgId: t.String({ maxLength: 24 }), journalEpoch: t.Integer({ minimum: 1 }), head: t.Integer({ minimum: 0 }), asked: t.Integer({ minimum: 0 }) }) },
+  )
+
+  /**
+   * B41: the issued sales lgrai.app's copy of an org holds and the org's home does not (the sales a reconcile kept),
+   * whole, with the documents they name that the copy holds, a page at a time, for the home to bring into its own
+   * books (`kept-sales.service.ts`). The home sends its own ids of one collection; the answer is EJSON, as for
+   * `/reconcile/ids`. The org is a body field, never `:orgId` in the path.
+   */
+  .post(
+    '/reconcile/kept-sales',
+    async ({ node, body, status, set }: any) => {
+      try {
+        const page = await keptSalesFor(node, body)
+        set.headers['content-type'] = 'application/json'
+        return BSON.EJSON.stringify(page, { relaxed: false })
+      } catch (e) {
+        if (e instanceof ReconcileRefused) return status(e.status, { code: e.code, message: e.message })
+        throw e
+      }
+    },
+    {
+      // The ask's shape and bounds (422). Which collections hold sales is the service's own check (400 `bad_request`).
+      body: t.Object({
+        orgId: t.String({ maxLength: 24 }),
+        coll: t.String({ maxLength: 40 }),
+        ids: t.Array(t.String({ pattern: '^[0-9a-f]{24}$' }), { maxItems: SALE_IDS_MAX }),
+        after: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        through: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+      }),
+    },
   )
 
   /** The master's registration as global sees it: which orgs it serves, at which link level. */
