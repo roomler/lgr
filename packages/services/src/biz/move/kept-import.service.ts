@@ -33,7 +33,7 @@ import type { mongo } from 'mongoose'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { FencedImportItem, NodeState } from 'db/models'
-import { assertHomeIsHere, thisNode } from 'db/home/home'
+import { assertHomeIsHere, HomeElsewhereError, thisNode } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
@@ -156,6 +156,67 @@ export async function queueCloudKeptRun(orgId: string, by: { id: string }): Prom
   const value: KeptImportState = { orgId, source: 'cloud', state: 'requested', requestedBy: by.id, requestedAt: new Date() }
   // The id is new, so this only ever inserts.
   await NodeState.updateOne({ _id: stateKey(runId) }, { $setOnInsert: { value } }, { upsert: true })
+  return { runId, ...value }
+}
+
+/** A cloud run in one of these states is live: the tick still picks it. */
+const LIVE = ['requested', 'running']
+
+/** The cloud run's row under `runId`, inserted only: true when this call made it. */
+async function insertCloudRun(runId: string, value: KeptImportState): Promise<boolean> {
+  try {
+    return (await NodeState.updateOne({ _id: stateKey(runId) }, { $setOnInsert: { value } }, { upsert: true })).upsertedCount > 0
+  } catch (e) {
+    if ((e as { code?: unknown })?.code === 11000) return false
+    throw e
+  }
+}
+
+/**
+ * B41: an org's admin asks for a run of the sales lgrai.app's copy kept, on the server the org lives on, linked at
+ * Full, while no cloud run of the org is live. A run that is done or ended does not stop a new one, because a later
+ * reconcile may keep more.
+ *
+ * One run, however many ask at once. The org's marker (`kept-cloud:<orgId>`) names the id of the run it handed
+ * out and moves only by one insert or a compare-and-set, so two asks never hold two ids; the run is then inserted
+ * under that id, and only the ask whose insert made it is answered. A marker whose run was never written (an ask
+ * stopped between the two writes) is taken over by the next ask, which writes that run; one whose run is final
+ * moves to a fresh id.
+ */
+export async function requestCloudKeptImport(orgId: string, by: { id: string; operatorCode?: string }): Promise<KeptImportState & { runId: string }> {
+  if (!isId(orgId)) throw new MoveError(404, 'not_found', 'No such organization here.')
+  try {
+    await assertHomeIsHere(orgId, { fresh: true })
+  } catch (e) {
+    if (e instanceof HomeElsewhereError) throw new MoveError(409, e.code, e.message)
+    throw e
+  }
+  if (!linkedFull()) throw new MoveError(409, 'not_full', 'This server is not linked at Full: lgrai.app keeps no copy of its data.')
+  const busy = () => new MoveError(409, 'already_running', 'A run of the sales lgrai.app\'s copy kept is already asked for.')
+  if (await NodeState.exists({ _id: { $regex: '^kept-import:' }, 'value.orgId': orgId, 'value.source': 'cloud', 'value.state': { $in: LIVE } })) throw busy()
+  const key = `kept-cloud:${orgId}`
+  const held = (await NodeState.findById(key).lean()) as { value?: { runId?: string | null } } | null
+  const prior = held?.value?.runId ?? null
+  const priorState = prior ? await stateOf(prior) : null
+  let runId = prior ?? ''
+  if (!prior || priorState) {
+    if (priorState && LIVE.includes(priorState.state)) throw busy()
+    runId = String(new mongoose.Types.ObjectId())
+    const marker = { orgId, runId, at: new Date() }
+    if (held) {
+      if (!(await NodeState.updateOne({ _id: key, 'value.runId': prior }, { $set: { value: marker } })).modifiedCount) throw busy()
+    } else {
+      try {
+        if (!(await NodeState.updateOne({ _id: key }, { $setOnInsert: { value: marker } }, { upsert: true })).upsertedCount) throw busy()
+      } catch (e) {
+        if ((e as { code?: unknown })?.code === 11000) throw busy()
+        throw e
+      }
+    }
+  }
+  const value: KeptImportState = { orgId, source: 'cloud', state: 'requested', requestedBy: by.id, requestedAt: new Date() }
+  if (!(await insertCloudRun(runId, value))) throw busy()
+  await recordAuditEntry({ orgId, userId: by.id, operatorCode: by.operatorCode, action: 'import', module: 'admin', entityType: 'kept_sales', entityId: runId, entityName: 'kept by lgrai.app\'s copy', changes: [{ field: 'import', oldValue: null, newValue: 'requested' }] })
   return { runId, ...value }
 }
 

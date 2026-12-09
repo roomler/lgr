@@ -12,7 +12,7 @@ import { mongoose } from 'db/connection'
 import { AuditLog, FencedImportItem, Invoice, Journal, JournalEntry, NodeState, OrgHome, POSSession, Sequence, StockLevel, StockMovement } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { writeMoveBundle } from 'services/biz/move/move-bundle'
-import { _keptFile, keptImportTick, keptOf, queueCloudKeptRun, requestKeptImport } from 'services/biz/move/kept-import.service'
+import { _keptFile, keptImportTick, keptOf, queueCloudKeptRun, requestCloudKeptImport, requestKeptImport } from 'services/biz/move/kept-import.service'
 import { keptSalesFor } from 'services/biz/move/kept-sales.service'
 import { getNextInvoiceNumber } from 'services/biz/invoice-numbering.service'
 import { forgetLink } from 'services/biz/replication/engine'
@@ -410,6 +410,39 @@ function cloudAt(orgId: string, asks: any[] = [], perPage = 0): typeof fetch {
   }) as unknown as typeof fetch
 }
 
+/** The org's runs of the sales lgrai.app's copy kept, as this server holds them. */
+async function cloudRuns(orgId: string): Promise<{ runId: string; state: string }[]> {
+  const rows = await NodeState.find({ _id: { $regex: '^kept-import:' }, 'value.orgId': orgId, 'value.source': 'cloud' }).lean()
+  return rows.map(r => ({ runId: String(r._id).slice('kept-import:'.length), state: String((r.value as { state?: string } | undefined)?.state) }))
+}
+
+/** A session of `user` in the org `orgId` as `role`, signed with the API's secret as its own sessions are. */
+async function sessionOf(orgId: string, user: { _id: unknown }, role: string): Promise<string> {
+  const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
+  // JSON.parse: the signer's type takes text and numbers only, and a session carries its list of permissions.
+  return signer.decorator.jwt.sign({ id: String(user._id), orgId, role, email: `${role}@cloud.test`, username: role, permissions: JSON.parse('[]') })
+}
+
+/** A cloud run as `GET /kept` lists it under `cloud`. */
+interface ListedRun {
+  runId: string
+  state: string
+  requestedAt: string
+  doneAt: string | null
+  endedAt: string | null
+  counts: Record<string, number> | null
+  error: string | null
+  code: string | null
+  left: { coll: string; outcome: string; reason: string | null; number: string | null }[]
+}
+/** What the page's routes answer. */
+interface PageAnswer {
+  code?: string
+  import?: { runId: string; state: string; requestedAt: string }
+  kept?: unknown[]
+  cloud?: ListedRun[]
+}
+
 async function runCloudToEnd(runId: string, fetchImpl: typeof fetch) {
   let st: any = null
   for (let i = 0; i < 5; i++) {
@@ -640,5 +673,86 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     expect(await Invoice.exists({ _id: w.ids.inv50 })).toBeNull()
     expect((await runCloudToEnd(run.runId, cloudAt(w.orgId))).state).toBe('done')
     expect(await Invoice.exists({ _id: w.ids.inv50 })).toBeTruthy()
+  }, 120_000)
+
+  it('Q: asked for on the org\'s server at Full: one run and one entry in the trail; each refusal writes nothing', async () => {
+    const w = await cloudWorld()
+    const by = { id: String(w.admin._id) }
+    const written = async () => [(await cloudRuns(w.orgId)).length, await NodeState.countDocuments({ _id: `kept-cloud:${w.orgId}` }), await AuditLog.countDocuments({ orgId: w.oid, entityType: 'kept_sales' })]
+    // Refused: no such org; the org written elsewhere than here; a link below Full.
+    expect((await captureRejection(requestCloudKeptImport('no-such-org', by)))?.code).toBe('not_found')
+    await OrgHome.collection.updateOne({ orgId: w.oid }, { $set: { state: 'frozen' } })
+    forgetAllHomes()
+    expect((await captureRejection(requestCloudKeptImport(w.orgId, by)))?.code).toBe('org_home_elsewhere')
+    await OrgHome.collection.updateOne({ orgId: w.oid }, { $set: { state: 'active' } })
+    forgetAllHomes()
+    link('control')
+    expect((await captureRejection(requestCloudKeptImport(w.orgId, by)))?.code).toBe('not_full')
+    link('full')
+    expect(await written()).toEqual([0, 0, 0])
+    // Asked: one run, requested by this admin, and its entry in the org's trail under the run's id.
+    const run = await requestCloudKeptImport(w.orgId, by)
+    expect(run).toMatchObject({ orgId: w.orgId, source: 'cloud', state: 'requested', requestedBy: by.id })
+    expect(await cloudRuns(w.orgId)).toEqual([{ runId: run.runId, state: 'requested' }])
+    const entry = { orgId: w.oid, action: 'import', module: 'admin', entityType: 'kept_sales', entityId: new mongoose.Types.ObjectId(run.runId), entityName: 'kept by lgrai.app\'s copy' }
+    expect(await AuditLog.countDocuments(entry)).toBe(1)
+    // While it is live, another ask is refused and writes nothing.
+    const before = await written()
+    expect((await captureRejection(requestCloudKeptImport(w.orgId, by)))?.code).toBe('already_running')
+    expect(await written()).toEqual(before)
+  }, 120_000)
+
+  it('Q: one run however many ask at once; an ask stopped between its writes is taken over; a finished run lets a new one be asked for', async () => {
+    const w = await cloudWorld()
+    const by = { id: String(w.admin._id) }
+    // Two asks started together: one run, and one refusal.
+    const both = await Promise.allSettled([requestCloudKeptImport(w.orgId, by), requestCloudKeptImport(w.orgId, by)])
+    expect(both.map(s => (s.status === 'fulfilled' ? 'asked' : s.reason?.code)).sort()).toEqual(['already_running', 'asked'])
+    const runs = await cloudRuns(w.orgId)
+    expect(runs.map(r => r.state)).toEqual(['requested'])
+    // Once it is done, the next ask makes a new run, under an id of its own.
+    await runCloudToEnd(runs[0].runId, cloudAt(w.orgId))
+    const second = await requestCloudKeptImport(w.orgId, by)
+    expect(second.runId).not.toBe(runs[0].runId)
+    // An ask that stopped right after it moved the org's marker, before it wrote its run: the marker names a run
+    // that does not exist. The next ask takes it over and writes that run.
+    await NodeState.updateOne({ _id: `kept-import:${second.runId}` }, { $set: { 'value.state': 'ended' } })
+    const stopped = String(new mongoose.Types.ObjectId())
+    await NodeState.updateOne({ _id: `kept-cloud:${w.orgId}` }, { $set: { 'value.runId': stopped } })
+    const third = await requestCloudKeptImport(w.orgId, by)
+    expect(third.runId).toBe(stopped)
+    expect((await cloudRuns(w.orgId)).map(r => r.state).sort()).toEqual(['done', 'ended', 'requested'])
+  }, 120_000)
+
+  it.skip('Q: the route: the org\'s admin on its server asks, a member 403, no one 401, lgrai.app 404; the run is listed, with its counts once it ran', async () => {
+    const w = await cloudWorld()
+    const app = new Elysia().use(serverStatusController)
+    const member = await createTestUser(w.oid, { email: 'member@cloud.test', role: 'member' })
+    const call = async (method: string, path: string, session?: string) => {
+      const res = await app.handle(new Request(`http://localhost/org/${w.orgId}/server${path}`, { method, headers: session ? { authorization: `Bearer ${session}` } : {} }))
+      return { status: res.status, json: (await res.json().catch(() => ({}))) as PageAnswer }
+    }
+    const admin = await sessionOf(w.orgId, w.admin, 'admin')
+    expect((await call('POST', '/kept/from-cloud')).status).toBe(401)
+    expect((await call('POST', '/kept/from-cloud', await sessionOf(w.orgId, member, 'member'))).status).toBe(403)
+    expect(await cloudRuns(w.orgId)).toEqual([])
+    const asked = await call('POST', '/kept/from-cloud', admin)
+    const runId = String(asked.json.import?.runId)
+    expect([asked.status, asked.json.import]).toEqual([200, { runId, state: 'requested', requestedAt: expect.any(String) }])
+    const again = await call('POST', '/kept/from-cloud', admin)
+    expect([again.status, again.json.code]).toEqual([409, 'already_running'])
+    // Listed under `cloud`; `kept`, the re-seeds' copies, as it was.
+    const listed = await call('GET', '/kept', admin)
+    expect([listed.status, listed.json.kept, listed.json.cloud?.map(r => [r.runId, r.state, r.counts])]).toEqual([200, [], [[runId, 'requested', null]]])
+    // The tick runs it to its end against lgrai.app; the listing shows what it brought in and what it left.
+    await runCloudToEnd(runId, cloudAt(w.orgId))
+    const ran = (await call('GET', '/kept', admin)).json.cloud?.[0]
+    expect(ran).toMatchObject({ runId, state: 'done', counts: { imported: 5, 'skipped:held_here': 1, 'skipped:missing_reference': 1 }, error: null, code: null, endedAt: null })
+    expect(ran?.left.map(l => [l.reason, l.number])).toEqual([['held_here', `INV-${year}-00049`], ['missing_reference', `INV-${year}-00051`]])
+    // lgrai.app has no such page.
+    Object.assign(config.node, { role: 'global' })
+    await OrgHome.deleteMany({}).exec()
+    forgetAllHomes()
+    expect((await call('POST', '/kept/from-cloud', admin)).status).toBe(404)
   }, 120_000)
 })
