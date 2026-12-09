@@ -193,7 +193,7 @@
             <v-card-title class="text-subtitle-1">{{ $t('serverStatus.kept.cloud.title') }}</v-card-title>
             <v-card-text>
               <p class="text-body-2 mb-2">{{ $t('serverStatus.kept.cloud.intro') }}</p>
-              <v-btn v-cap="'servers.manage'" size="small" color="primary" variant="tonal" prepend-icon="mdi-cloud-download" class="mb-2" data-test="kept-cloud-ask" @click="askKeptCloud">{{ $t('serverStatus.kept.cloud.action') }}</v-btn>
+              <v-btn v-cap="'servers.manage'" size="small" color="primary" variant="tonal" prepend-icon="mdi-download" class="mb-2" data-test="kept-cloud-ask" @click="askKeptCloud">{{ $t('serverStatus.kept.cloud.action') }}</v-btn>
               <p v-if="!keptCloudRuns.length" class="text-body-2 text-medium-emphasis">{{ $t('serverStatus.kept.cloud.none') }}</p>
               <div v-for="run in keptCloudRuns" :key="run.runId" class="mt-2" data-test="kept-cloud-run">
                 <p class="text-body-2 mb-1">{{ run.said.state }}</p>
