@@ -74,11 +74,15 @@ export interface KeptImportState {
   orgId: string
   /** Where the kept sales come from: absent, a re-seed's kept file; `cloud`, lgrai.app's copy, asked page by page (B41). */
   source?: 'cloud'
-  state: 'requested' | 'running' | 'done'
+  /** `ended`: stopped for good before it finished, and never tried again; `code` and `error` say why. */
+  state: 'requested' | 'running' | 'done' | 'ended'
   requestedBy: string
   requestedAt: Date
   startedAt?: Date
   doneAt?: Date
+  endedAt?: Date
+  /** Why an ended run ended: `cloud_too_old`, lgrai.app has no route for its kept sales yet. */
+  code?: 'cloud_too_old'
   leaseUntil?: Date | null
   counts?: Record<string, number>
   /** Only in the kept copy and not brought in, by kind: what a person looks at in the file. */
@@ -302,6 +306,25 @@ const KEPT_SALES_TIMEOUT_MS = 60_000
 /** A run asks for invoices only: a till transaction has no booking rule of its own here yet. */
 const CLOUD_COLL = 'invoices'
 
+/** lgrai.app is older than the route: asking again cannot help until it is updated, so the run ends. */
+class CloudTooOld extends Error {
+  readonly code = 'cloud_too_old' as const
+  constructor() {
+    super('lgrai.app has no route for the sales its copy kept: it is older than this server, and lgrai.app must be updated first. Then ask for a new run.')
+  }
+}
+
+/** The code a refusal of the route carries (`{ code: 'not_found', message }`), or null when `text` carries none. */
+function routeCode(text: string): string | null {
+  try {
+    const code = JSON.parse(text)?.code
+    return typeof code === 'string' && /^[a-z]+(_[a-z]+)*$/.test(code) ? code : null
+  } catch {
+    // No JSON at all: a page that is not the route's.
+    return null
+  }
+}
+
 const ofThisRun = (from: any, runId: ObjectId) => from?.kind === 'cloud_kept' && String(from.runId) === String(runId)
 
 /**
@@ -331,6 +354,9 @@ async function askKeptSales(fetchImpl: typeof fetch, ask: Record<string, unknown
     { timeoutMs: KEPT_SALES_TIMEOUT_MS, fetchImpl },
   )
   const text = await res.text()
+  // An earlier release of lgrai.app has no such route: its 404 is the API's own (`{ message: 'Not found' }`), with
+  // no code of the route's. A 404 with one (`not_found`) is a refusal of the route, and waits like every other failure.
+  if (res.status === 404 && !routeCode(text)) throw new CloudTooOld()
   if (!res.ok) throw new Error(`lgrai.app answered ${res.status} when asked for its kept sales: ${text.slice(0, 500)}`)
   const page = BSON.EJSON.parse(text, { relaxed: false }) as KeptSalesPage
   if (page?.coll !== CLOUD_COLL || !Array.isArray(page.sales) || (page.next !== null && !isId(page.next))) throw new Error('lgrai.app answered something that is no page of its kept sales.')
@@ -413,6 +439,12 @@ export async function keptImportTick(now = new Date(), fetchImpl: typeof fetch =
       logger.warn({ orgId: st.orgId, moveId, source: cloud ? 'cloud' : 'reseed', counts, keptOnly }, 'Kept import: what was kept is in the books here, the rest listed for a person')
       return 1
     } catch (e: any) {
+      if (e instanceof CloudTooOld) {
+        // Not waited for: the run ends, out of the tick's reach, and its state says what a person does first.
+        logger.warn({ orgId: st.orgId, moveId, code: e.code }, 'Kept import: lgrai.app is too old to answer; the run ends')
+        await NodeState.updateOne({ _id: row._id }, { $set: { 'value.state': 'ended', 'value.endedAt': new Date(), 'value.code': e.code, 'value.error': e.message, 'value.leaseUntil': null } })
+        return 0
+      }
       logger.error({ orgId: st.orgId, moveId, err: e?.message ?? String(e) }, 'Kept import: the run failed; it goes on at the next tick')
       await NodeState.updateOne({ _id: row._id }, { $set: { 'value.error': String(e?.message ?? e).slice(0, 2000), 'value.leaseUntil': null } })
       return 0

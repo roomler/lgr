@@ -433,6 +433,15 @@ function cutAfterInsert(id: unknown): () => void {
   return restore
 }
 
+/** lgrai.app answering `status` with `body` (JSON), or, for `status` 0, a fetch that throws as a dropped line does. */
+function cloudAnswering(status: number, body: unknown, asks: any[] = []): typeof fetch {
+  return (async (url: unknown, init: any) => {
+    asks.push({ url: String(url), ask: JSON.parse(String(init?.body)) })
+    if (!status) throw new TypeError('fetch failed')
+    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  }) as unknown as typeof fetch
+}
+
 describe('the sales lgrai.app\'s copy kept, brought into the books on the server (B41)', () => {
   const linked = { registration: (config.replication as any).registrationFile, capture: (config.replication as any).capture, token: (config.outbox as any).tokenFile }
   /** This server's link to lgrai.app: its registration at `level`, and its token. */
@@ -574,5 +583,41 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     expect(asks.map(a => a.ask.ids)).toEqual([[String(w.ids.inv41), String(w.ids.inv50), String(w.ids.inv52)]])
     expect(done.counts).toEqual({ 'skipped:held_here': 1, 'skipped:missing_reference': 1 })
     expect(await counted()).toEqual(before)
+  }, 120_000)
+
+  it('T: a cloud too old to answer ends the run with nothing imported, says what to do first, and is not asked again', async () => {
+    const w = await cloudWorld()
+    const asks: any[] = []
+    const run = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
+    const st = async () => ((await NodeState.findById(`kept-import:${run.runId}`).lean()) as any)?.value
+    // An earlier release of lgrai.app has no such route: its 404 is the API's own, with no code of the route's.
+    expect(await keptImportTick(new Date(), cloudAnswering(404, { message: 'Not found' }, asks))).toBe(0)
+    expect(await st()).toMatchObject({ state: 'ended', code: 'cloud_too_old', leaseUntil: null })
+    expect(String((await st()).error)).toContain('lgrai.app must be updated first')
+    const brought = [await Invoice.exists({ _id: w.ids.inv50 }), await db().collection('contacts').findOne({ _id: w.ids.newCustomer }), await FencedImportItem.countDocuments({ exportId: new mongoose.Types.ObjectId(run.runId) })]
+    expect(brought).toEqual([null, null, 0])
+    // The next tick asks nothing, even of a lgrai.app that would answer now.
+    expect(await keptImportTick(new Date(), cloudAt(w.orgId, asks))).toBe(0)
+    expect([asks.length, (await st()).state, await Invoice.exists({ _id: w.ids.inv50 })]).toEqual([1, 'ended', null])
+  }, 120_000)
+
+  it('T: a 404 of the route\'s own, a 409, a 500 and a dropped line each leave the run waiting; it finishes once the route answers', async () => {
+    const w = await cloudWorld()
+    const run = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
+    const st = async () => ((await NodeState.findById(`kept-import:${run.runId}`).lean()) as any)?.value
+    const failures: Array<[number, unknown]> = [
+      [404, { code: 'not_found', message: 'No such organization here.' }],
+      [409, { code: 'reconciling', message: 'A reconcile of this org is running.' }],
+      [500, { message: 'Internal error' }],
+      [0, null],
+    ]
+    for (const [status, body] of failures) {
+      expect(await keptImportTick(new Date(), cloudAnswering(status, body))).toBe(0)
+      const now = await st()
+      expect([status, now.state, now.code ?? null, now.leaseUntil, Boolean(now.error)]).toEqual([status, 'running', null, null, true])
+    }
+    expect(await Invoice.exists({ _id: w.ids.inv50 })).toBeNull()
+    expect((await runCloudToEnd(run.runId, cloudAt(w.orgId))).state).toBe('done')
+    expect(await Invoice.exists({ _id: w.ids.inv50 })).toBeTruthy()
   }, 120_000)
 })
