@@ -124,12 +124,19 @@ describe('the prefix is configured on the sequences page', () => {
     expect(await w.counter()).toBeNull()
   })
 
-  it('a prefix set before the first SKU: the series starts on it, and the other SKUs stay as they are', async () => {
+  it('a prefix set before the first SKU writes them differently: the number goes on after the org\'s, as when set later', async () => {
     const w = await world(series('PZ', 1, 12))
     const put = await w.call('PUT', `/invoicing/sequences/${PRODUCT_SKU_KEY}`, { displayPrefix: 'ART' })
     expect([put.status, put.json?.displayPrefix]).toEqual([200, 'ART'])
-    expect(await w.create()).toBe('ART-00001')
+    expect(await w.skuRow()).toMatchObject({ displayPrefix: 'ART', lastNumber: 12, padLength: 5 })
+    expect(await w.create()).toBe('ART-00013')
     expect(await Product.countDocuments({ orgId: w.org._id, sku: /^PZ-/ }).exec()).toBe(12)
+  })
+
+  it('a configured prefix whose own SKUs run higher goes on after them', async () => {
+    const w = await world([...series('PZ', 1, 12), 'ART-00500'])
+    expect((await w.call('PUT', `/invoicing/sequences/${PRODUCT_SKU_KEY}`, { displayPrefix: 'ART' })).status).toBe(200)
+    expect(await w.create()).toBe('ART-00501')
   })
 
   it('a prefix changed later applies to the SKUs from then on: the number goes on', async () => {
@@ -150,7 +157,7 @@ describe('the prefix is configured on the sequences page', () => {
   it('the override is the same mechanism as every series: the counter key carries it', async () => {
     const w = await world(series('PZ', 1, 2))
     await setDisplayPrefix(w.orgId, PRODUCT_SKU_KEY, 'KOD')
-    expect(await allocateSku(w.orgId)).toBe('KOD-00001')
+    expect(await allocateSku(w.orgId)).toBe('KOD-00003')
   })
 })
 

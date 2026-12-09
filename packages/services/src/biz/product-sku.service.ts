@@ -15,8 +15,8 @@
  *   every series). Until it sets one, the series takes the prefix MOST of the org's SKUs carry, so one test leftover
  *   or one code typed by hand never decides it, and an org with no such SKU its slug (`ACMECORP`), as the import named
  *   its new articles before the series. The first draw writes the prefix it took onto the row, so the series never
- *   changes prefix unless someone changes it. A prefix changed later applies to the SKUs drawn from then on, and the
- *   number goes on, as a document series' does.
+ *   changes prefix unless someone changes it. A prefix set on the page applies to the SKUs drawn from then on, and the
+ *   number goes on, as a document series' does: set before the first SKU or after, `PZ-00012` is followed by `ART-00013`.
  * - **A SKU taken anyway** (typed by hand ahead of the counter, or by a script) is skipped: the draw moves on to the
  *   first free number after it. A create is never refused for it (`createWithNextSku`).
  *
@@ -84,13 +84,11 @@ async function seriesRow(orgId: string): Promise<SeriesRow | null> {
 }
 
 /**
- * The org's SKUs, or only those that start `<prefix>-`, read off the `{orgId, sku}` index alone: the query asks for the
- * SKU and nothing else, so no article is fetched (a shop's 27 000 SKUs are some 30 bytes each).
+ * The org's SKUs, read off the `{orgId, sku}` index alone: the query asks for the SKU and nothing else, so no article
+ * is fetched (a shop's 27 000 SKUs are some 30 bytes each).
  */
-async function scanSkus(orgId: string, prefix?: string): Promise<string[]> {
-  // `-` and `.` are neighbours: every SKU that starts `<prefix>-` sorts in [`<prefix>-`, `<prefix>.`).
-  const sku = prefix ? { sku: { $gte: `${prefix}-`, $lt: `${prefix}.` } } : {}
-  const rows = await Product.find({ orgId: oidOf(orgId), ...sku }, { _id: 0, sku: 1 })
+async function scanSkus(orgId: string): Promise<string[]> {
+  const rows = await Product.find({ orgId: oidOf(orgId) }, { _id: 0, sku: 1 })
     .hint({ orgId: 1, sku: 1 }).lean<Array<{ sku?: string }>>().exec()
   return rows.map(r => String(r.sku ?? ''))
 }
@@ -129,13 +127,19 @@ async function slugPrefix(orgId: string): Promise<string> {
   return String(org?.slug ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '') || SERIES.defaultDisplay
 }
 
-/** What the counter is seeded from: the prefix (configured, or the org's own), its SKUs' highest number and width. */
+/**
+ * What the counter is seeded from: the prefix (configured, or the one most of the org's SKUs carry), the highest number
+ * and its width. The number goes on whatever the prefix: one set before the first SKU writes the SKUs differently, it
+ * does not start the count again (a second `00001` reads as a new catalog, and a switch back to the old prefix would
+ * then walk its whole range). A configured prefix whose own SKUs run higher still wins.
+ */
 async function seedOf(orgId: string, configured: string | null): Promise<{ prefix: string; max: number; pad: number }> {
+  const skus = await scanSkus(orgId)
+  const best = commonestPrefix(skus)
   if (configured) {
-    const top = highestUnder(configured, await scanSkus(orgId, configured))
-    return { prefix: configured, max: top?.max ?? 0, pad: top?.width ?? DEFAULT_SKU_PAD }
+    const own = highestUnder(configured, skus)
+    return { prefix: configured, max: Math.max(own?.max ?? 0, best?.max ?? 0), pad: own?.width ?? best?.width ?? DEFAULT_SKU_PAD }
   }
-  const best = commonestPrefix(await scanSkus(orgId))
   if (best) return { prefix: best.prefix, max: best.max, pad: best.width }
   return { prefix: await slugPrefix(orgId), max: 0, pad: DEFAULT_SKU_PAD }
 }
