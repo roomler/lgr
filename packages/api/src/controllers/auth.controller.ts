@@ -27,6 +27,7 @@ import {
   personSummary,
 } from '../auth/session-answer.js'
 import { revokeRefreshFamilyOf } from 'services/biz/identity/refresh-token.service'
+import { desktopScope } from 'services/biz/identity/refresh-scope'
 import { logger } from 'services/logger'
 import { bearerPersonOf } from '../auth/refresh-bearer.js'
 import {
@@ -655,16 +656,21 @@ export const authController = new Elysia({ prefix: '/auth' })
    * ⚠ 400, never 401, for the same reason the browser redeem gives: a 401 from a public route is
    * indistinguishable from the auth guard having bitten, which `anonymous-access.flow.test.ts`
    * probes for — and this is "that sign-in is not redeemable", not "your credentials failed".
+   *
+   * 2026-12: the window gets a refresh token of a DESKTOP family (`refresh-scope.ts`). Every
+   * refresh re-reads this desktop, as every desktop token does: revoked, re-keyed, re-enrolled or
+   * gone, the family ends, so the till's sign-in never outlives its registration.
    */
   .post(
     '/desktop-code/redeem',
-    async ({ jwt, cookie, body, set }) => {
+    async ({ jwt, cookie, body, set, headers }) => {
       try {
-        const { user, org } = await redeemDesktopHandoff(body.code, body.verifier)
+        const { user, org, desktop } = await redeemDesktopHandoff(body.code, body.verifier)
 
         const ttl = SESSION_TTL_SECONDS
         const token: string = await jwt.sign({ ...user, exp: Math.floor(Date.now() / 1000) + ttl })
         setSessionCookie(cookie, token)
+        await grantRefreshToken(cookie, user, headers, desktopScope(desktop))
 
         // Appendix 29 requires a login event, and a desktop OAuth sign-in is a login.
         createAuditEntry({

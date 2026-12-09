@@ -11,6 +11,7 @@ import { sessionFor } from 'services/biz/auth.service'
 import { forgetMember } from 'services/biz/access/live'
 import { identityClaims } from 'services/biz/identity/session.service'
 import { createDesktopHandoff, createLoginHandoff } from 'services/biz/oauth.service'
+import { revokeDesktop, rotateDesktopKey } from 'services/biz/desktop/desktop.service'
 import { REUSE_GRACE_MS, REFRESH_TTL_SECONDS } from 'services/biz/identity/refresh-token.service'
 import type { Types } from 'mongoose'
 
@@ -22,7 +23,9 @@ import type { Types } from 'mongoose'
  *   - a rotated token presented again within the grace window gets a sibling, after it the family is revoked;
  *   - a sign-out revokes the family; a password change revokes every family but gives its own browser a new one;
  *   - the tab's (possibly expired) token must name the same person, and an org session a live membership of theirs;
- *   - no refresh for a session without a person (`iid`), nor for an expired refresh token.
+ *   - no refresh for a session without a person (`iid`), nor for an expired refresh token;
+ *   - a sign-in redeemed on a desktop begins a desktop family, held to the desktop's registration on every refresh.
+ *     A till's PIN family is `local-signin.flow.test.ts`'s (it needs a master and a till).
  */
 
 let app: Elysia
@@ -378,13 +381,16 @@ describe('the session it is asked for', () => {
     expect((await refresh(legacy.body.token, someone.refresh)).status).toBe(401)
   })
 
-  it('a PIN session, a token that is no session, and a forged signature are refused', async () => {
+  it('a PIN session (with an ordinary family), a token that is no session, and a forged signature are refused', async () => {
     const s = await signedIn('rt-pin')
     const claims = claimsOf(s.token)
-    expect((await refresh(await expired({ ...claims, amr: ['pin'] }), s.refresh)).status).toBe(401)
-    expect((await refresh(await expired({ type: 'oauth_pending', iid: claims.iid }), s.refresh)).status).toBe(401)
     const forged = `${s.token.split('.')[0]}.${Buffer.from(JSON.stringify({ ...claims, firstName: 'X' })).toString('base64url')}.${s.token.split('.')[2]}`
-    expect((await refresh(forged, s.refresh)).status).toBe(401)
+    // A PIN session refreshes with a PIN family only: an ordinary family would mint it a full session.
+    for (const bearer of [await expired({ ...claims, amr: ['pin'] }), await expired({ type: 'oauth_pending', iid: claims.iid }), forged]) {
+      const res = await refresh(bearer, s.refresh)
+      expect(res.status).toBe(401)
+      expect(cookieNamed(res, '__Host-refresh')).toBeUndefined()
+    }
     // None of them spent the token, nor took it from the browser.
     expect((await refresh(s.token, s.refresh)).status).toBe(200)
   })
@@ -407,7 +413,7 @@ describe('the other ways in', () => {
     expect(refreshOf(choose)).not.toBe('')
   })
 
-  it('founding an org begins a family of its own; a desktop sign-in gets none', async () => {
+  it('founding an org begins a family of its own', async () => {
     const s = await signedIn('rt-found')
     const founded = await call('POST', '/auth/orgs', { token: s.token, refresh: s.refresh, body: { name: 'Founded Ltd', slug: `rt-founded-${seq}` } })
     expect(founded.status).toBe(200)
@@ -415,17 +421,96 @@ describe('the other ways in', () => {
     expect(own).not.toBe('')
     const familyOf = async (t: string) => (await RefreshToken.findOne({ tokenHash: hashOf(t) }).lean().exec())!.familyId
     expect(await familyOf(own)).not.toBe(await familyOf(s.refresh))
+  })
+})
 
-    // FR-14.14, the till's window: its session ends with its 24 hours, since a refresh would never re-check the desktop.
+/**
+ * FR-14.14, the desktop's window (2026-12): a sign-in redeemed on a desktop begins a DESKTOP family, which every refresh
+ * holds to the desktop's registration as it was when the family began: active, in its org, under the same key epoch.
+ */
+describe('a sign-in redeemed on a desktop', () => {
+  async function onDesktop(prefix: string) {
+    const s = await signedIn(prefix)
     const desktop = await Desktop.create({
       orgId: s.org._id, name: 'TILL-RT', installationId: `inst-rt-${seq}`, machineId: `machine-rt-${seq}`, publicKey: 'x'.repeat(60), status: 'active',
     })
     const verifier = randomBytes(32).toString('base64url')
     const challenge = createHash('sha256').update(verifier).digest('base64url')
-    const desktopCode = await createDesktopHandoff(await sessionFor(s.member, s.identity), String(desktop._id), challenge)
-    const redeemed = await call('POST', '/auth/desktop-code/redeem', { body: { code: desktopCode, verifier } })
+    const code = await createDesktopHandoff(await sessionFor(s.member, s.identity), String(desktop._id), challenge)
+    const redeemed = await call('POST', '/auth/desktop-code/redeem', { body: { code, verifier } })
     expect(redeemed.status).toBe(200)
     expect(cookieNamed(redeemed, '__Host-auth')).toBeDefined()
-    expect(cookieNamed(redeemed, '__Host-refresh')).toBeUndefined()
+    return { ...s, desktop, token: redeemed.body.token as string, refresh: refreshOf(redeemed) }
+  }
+  const recordOf = async (t: string) => (await RefreshToken.findOne({ tokenHash: hashOf(t) }).lean().exec())!
+
+  it('gives the window a refresh token of a desktop family, which refreshes while the desktop is registered', async () => {
+    const d = await onDesktop('rt-desk')
+    expect(d.refresh.length).toBeGreaterThanOrEqual(43)
+    const record = await recordOf(d.refresh)
+    expect(record.scope).toMatchObject({ kind: 'desktop', keyEpoch: 1 })
+    expect(String(record.scope!.desktopId)).toBe(String(d.desktop._id))
+    expect(String(record.scope!.orgId)).toBe(d.org.id)
+
+    const res = await refresh(await expired(claimsOf(d.token)), d.refresh)
+    expect(res.status).toBe(200)
+    // A full session, as the redeem gave: the desktop family carries no PIN.
+    expect(claimsOf(res.body.token)).toMatchObject({ id: String(d.member._id), orgId: d.org.id, iid: String(d.identity._id) })
+    expect(claimsOf(res.body.token).amr).toBeUndefined()
+    // Its successor is of the same family, scope and all.
+    expect((await recordOf(refreshOf(res))).scope).toMatchObject({ kind: 'desktop', keyEpoch: 1 })
+  })
+
+  it('a desktop revoked, re-keyed, re-enrolled or removed since: refused, and the cookie cleared', async () => {
+    const changes: Record<string, (id: unknown) => Promise<unknown>> = {
+      revoked: id => Desktop.updateOne({ _id: id }, { $set: { status: 'revoked' } }).exec(),
+      // A rotation or a re-enrollment (`upsertDesktop` revives a revoked row under a new epoch): active again, another key.
+      rekeyed: id => Desktop.updateOne({ _id: id }, { $set: { keyEpoch: 2 } }).exec(),
+      removed: id => Desktop.deleteOne({ _id: id }).exec(),
+    }
+    for (const [what, change] of Object.entries(changes)) {
+      const d = await onDesktop(`rt-desk-${what}`)
+      await change(d.desktop._id)
+      const res = await refresh(d.token, d.refresh)
+      expect(res.status).toBe(401)
+      expect(cookieNamed(res, '__Host-refresh')).toMatch(/^__Host-refresh=;/)
+      expect((await recordOf(d.refresh)).revokeReason).toBe('desktop')
+    }
+  })
+
+  it("the admin's revocation and key rotation end the desktop's families at once", async () => {
+    for (const act of [
+      (d: { org: { id: string }; desktop: { _id: unknown }; member: { _id: unknown } }) => revokeDesktop(d.org.id, String(d.desktop._id), String(d.member._id)),
+      (d: { org: { id: string }; desktop: { _id: unknown } }) => rotateDesktopKey(d.org.id, String(d.desktop._id)),
+    ]) {
+      const d = await onDesktop('rt-desk-admin')
+      const elsewhere = await signIn(d.email, PW)
+      await act(d)
+      expect((await recordOf(d.refresh)).revokeReason).toBe('desktop')
+      expect((await refresh(d.token, d.refresh)).status).toBe(401)
+      // The person's sign-ins elsewhere go on.
+      expect((await refresh(elsewhere.body.token, refreshOf(elsewhere))).status).toBe(200)
+    }
+  })
+
+  it("refreshes the desktop's org only: a tab switched to another org is refused, and the family goes on", async () => {
+    const d = await onDesktop('rt-desk-switch')
+    const b = await org('rt-desk-switch-b')
+    await createTestUser(b._id, { email: d.email, identityId: d.identity._id, isActive: true } as any)
+    const switched = await call('POST', '/auth/switch', { token: d.token, body: { orgId: b.id } })
+    expect(switched.status).toBe(200)
+    const res = await refresh(switched.body.token, d.refresh)
+    expect(res.status).toBe(401)
+    expect(cookieNamed(res, '__Host-refresh')).toBeUndefined()
+    // The window's tab in the desktop's org goes on with it.
+    expect((await refresh(d.token, d.refresh)).status).toBe(200)
+  })
+
+  it('a PIN session cannot use a desktop family, and does not end it', async () => {
+    const d = await onDesktop('rt-desk-pin')
+    const res = await refresh(await expired({ ...claimsOf(d.token), amr: ['pin'] }), d.refresh)
+    expect(res.status).toBe(401)
+    expect(cookieNamed(res, '__Host-refresh')).toBeUndefined()
+    expect((await refresh(d.token, d.refresh)).status).toBe(200)
   })
 })

@@ -36,6 +36,8 @@ describe("a PIN session's reach", () => {
       ['GET', '/api/org/:orgId/trade/pos/catalog'], ['POST', '/api/org/:orgId/trade/pos/session/:id/transaction'],
       ['GET', '/api/org/:orgId/fiscal/device'], ['GET', '/api/org/:orgId/warehouse/product-category'],
       ['GET', '/api/org/:orgId'], ['GET', '/api/auth/me'], ['POST', '/api/auth/logout'], ['POST', '/api/auth/local/pin'],
+      // 2026-12: the refresh, which keeps a PIN session a PIN session (`refresh-scope.ts`).
+      ['POST', '/api/auth/refresh'],
     ]) expect(pinScopeRefusal(pin('sales'), method, route)).toBeNull()
   })
 

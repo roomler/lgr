@@ -1052,7 +1052,7 @@ export async function createPendingRegistration(info: OAuthUserInfo): Promise<st
 export async function redeemDesktopHandoff(
   code: unknown,
   verifier: unknown,
-): Promise<{ user: UserTokenized; org: IOrg }> {
+): Promise<{ user: SessionUser; org: IOrg; desktop: { id: string; orgId: string; keyEpoch: number } }> {
   if (typeof code !== 'string' || !code) throw new HandoffError(HANDOFF_REFUSED)
   if (typeof verifier !== 'string' || verifier.length < 43) throw new HandoffError(HANDOFF_REFUSED)
 
@@ -1091,8 +1091,8 @@ export async function redeemDesktopHandoff(
   // above does this, and a desktop sign-in must not be the softer way in.
   const live = await User.findById(row.userId).exec()
   if (!live || live.isActive === false) throw new HandoffError(HANDOFF_REFUSED)
-
-  return { user: row.payload as unknown as UserTokenized, org }
+  // The desktop as it is registered now: what its refresh family is held to (2026-12, `identity/refresh-scope.ts`).
+  return { user: row.payload as unknown as SessionUser, org, desktop: { id: String(desktop._id), orgId: String(desktop.orgId), keyEpoch: desktop.keyEpoch ?? 1 } }
 }
 
 async function livePendingRegistration(code: unknown) {

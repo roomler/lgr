@@ -4,6 +4,7 @@ import { membershipsOf, type Membership } from 'services/biz/identity/session.se
 import { accessAnswerFor } from 'services/biz/access/live'
 import { recordAuditEntry } from 'services/biz/audit-log.service'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
+import type { RefreshScope } from 'services/biz/identity/refresh-scope'
 import { setRefreshCookie, setSessionCookie, SESSION_TTL_SECONDS } from './session-cookie.js'
 import { clientIp } from './client-ip.js'
 
@@ -89,19 +90,23 @@ export async function auditSignIn(user: SessionUser, method: SignInMethod): Prom
 /**
  * Keep a person signed in past the session (2026-12): every interactive sign-in that yields a PERSON (claims carrying
  * `iid`) gives the browser a refresh token in its `__Host-refresh` cookie, the first of a new family
- * (`services/biz/identity/refresh-token.service.ts`). The family begins on the `tv` the session carries.
+ * (`services/biz/identity/refresh-token.service.ts`). The family begins on the `tv` the session carries, and with the
+ * `scope` the sign-in names (`refresh-scope.ts`): a PIN family for a till's PIN sign-in, a desktop family for a sign-in
+ * redeemed on a desktop, none for the rest.
  *
  * ⚠ Never for a session without `iid`: a membership no person is linked to has no `tv`, so refreshing it would slip
- * past revocation. Never for a PIN session (`amr: ['pin']`, a till's shift): a refresh mints a full session. A switch
- * does not call this: it keeps the cookie the browser has.
+ * past revocation. ⚠ A PIN session (`amr: ['pin']`, a till's shift) gets a PIN family or none, and only a PIN session
+ * gets one: a refresh mints what its family says, so an ordinary family of a PIN session would mint it a full session.
+ * A switch does not call this: it keeps the cookie the browser has.
  */
 export async function grantRefreshToken(
   cookie: Record<string, any>,
   claims: { iid?: string; tv?: number; amr?: string[] },
   headers: Record<string, string | undefined> = {},
+  scope?: RefreshScope,
 ): Promise<void> {
-  if (!claims.iid || claims.amr?.includes('pin')) return
-  const token = await issueRefreshToken(claims.iid, claims.tv ?? 0, { ip: clientIp(headers), userAgent: headers['user-agent'] })
+  if (!claims.iid || !!claims.amr?.includes('pin') !== (scope?.kind === 'pin')) return
+  const token = await issueRefreshToken(claims.iid, claims.tv ?? 0, { ip: clientIp(headers), userAgent: headers['user-agent'] }, scope)
   setRefreshCookie(cookie, token)
 }
 

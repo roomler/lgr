@@ -24,9 +24,9 @@ export async function refreshBearerOf(jwt: Verifier, authorization: string | und
   const payload = await signedBearer(jwt, authorization)
   const session = asSessionUser(payload) as SessionUser | null
   if (session) {
-    // A PIN session reaches the till only; a refresh would mint it a full one. One without a person has no `tv`.
-    if (!session.iid || session.amr?.includes('pin')) return null
-    return { kind: 'org', iid: session.iid, userId: session.id, orgId: session.orgId }
+    // One without a person has no `tv`. A PIN session says so: it goes on with a PIN family only, as a PIN session.
+    if (!session.iid) return null
+    return { kind: 'org', iid: session.iid, userId: session.id, orgId: session.orgId, pin: !!session.amr?.includes('pin') }
   }
   const person = asIdentityClaims(payload)
   return person ? { kind: 'identity', iid: person.iid } : null
