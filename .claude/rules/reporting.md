@@ -186,8 +186,9 @@ style's lists, reports and cash aggregates). Until then it had a line of its own
   of a till reference, `refParts` in `invoice.pdf.ts`, never inside a number), and when the line
   cannot hold all three, a logo wider than 27% of the line gives way (its column's floor is the
   smaller of its width and 27%), never the page. The shops' own logo (41 mm) is under 27% and
-  never gives way; the bundled one (62 mm) gives a hair beside „СЪОТВЕТСТВИЕ", and a quarter
-  beside a German compound such as „KONFORMITÄTSERKLÄRUNG".
+  never gives way; the bundled one (62 mm) gives 1–4% beside „СЪОТВЕТСТВИЕ" (the word's width is
+  the font's: Windows and Linux Chrome differ), and a quarter beside a German compound such as
+  „KONFORMITÄTSERKLÄRUNG". Test that floor, never a measured width: it moves with the fonts.
 - Beside a number block wider than its half, the title moves off the centre, towards the logo
   (a Macedonian storno with a till reference, beside the shops' logo: 8 to 10 mm).
 - `logoTitleRow` returns `null` without a logo, and each form then prints its title line as it

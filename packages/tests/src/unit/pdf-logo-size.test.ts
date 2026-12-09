@@ -186,9 +186,11 @@ describe('every document prints the letterhead at 1.5 times its old width and he
       expect(m.natural).toEqual({ width: 480, height: 197 })
       if (form === 'certificate') {
         // Beside a title word wider than the room a centred title has („СЪОТВЕТСТВИЕ", 15pt bold) a logo wider than
-        // 27% of the line gives way, never the page (`LOGO_CSS`): a hair smaller here, its proportions kept.
+        // 27% of the line gives way, never the page (`LOGO_CSS`). By how much is the font's width of that word
+        // (61.3 mm here on Windows, 59.6 mm on Linux): never below its column's floor, 27% of the 174 mm line, and
+        // its proportions kept.
         expect(m.width).toBeLessThanOrEqual(SCALE * OLD.width + 0.05)
-        expect(m.width).toBeGreaterThan(SCALE * OLD.width - 1.5)
+        expect(m.width).toBeGreaterThanOrEqual(0.27 * 174 - 0.05)
         expect(m.height / m.width).toBeCloseTo(197 / 480, 2)
       } else {
         expect(m.height).toBeCloseTo(SCALE * OLD.height, 1)
