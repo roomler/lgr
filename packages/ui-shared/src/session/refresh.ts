@@ -28,8 +28,8 @@ import {
  *
  * One refresh at a time: in a tab (single flight) and across the browser's tabs (`navigator.locks`, where there is
  * one; without it the server's 60-second grace lets two tabs trade the same token). A token the server refused is
- * not offered again by this tab. Only a PERSON's session is refreshed (a token with `iid`); a membership no person is
- * linked to, and a till PIN session, have no refresh token to trade.
+ * not offered again by this tab. Only a PERSON's session is refreshed (a token with `iid`): a membership no person is
+ * linked to has no refresh token to trade. A till's PIN session is a person's too, and the server keeps it one.
  *
  * ⚠ The storage keys stay in `./session.ts`: this module reads and writes the tab's session only through it.
  */
@@ -79,12 +79,12 @@ export interface RefreshDeps {
   now?: () => number
 }
 
-/** Whether `token` is a session the server keeps a refresh token for: a person's, never a till PIN's. */
+/**
+ * Whether `token` is a session the server may keep a refresh token for: a person's (`iid`). A till's PIN session too
+ * (2026-12): the server decides, and refreshes it into a PIN session again, at its till only, or refuses.
+ */
 export function refreshable(token: string): boolean {
-  const claims = decodeClaims(token)
-  if (!claims?.iid) return false
-  const amr = claims.amr
-  return !(Array.isArray(amr) && amr.includes('pin'))
+  return !!decodeClaims(token)?.iid
 }
 
 export function createRefresher(deps: RefreshDeps) {

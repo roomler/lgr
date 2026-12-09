@@ -227,15 +227,29 @@ describe('refreshing a tab', () => {
     expect(claimsOf(alpha.session.getToken()).orgId).toBe(ALPHA.id)
   })
 
-  it('refreshes no session without a person, nor a till PIN session', async () => {
+  it('refreshes no session without a person', async () => {
     const b = browser()
     const { session, refresher } = b.open()
     session.setSession(b.tokenFor(ALPHA, 10 * 60_000, { iid: undefined }), ALPHA)
     expect(await refresher.refreshSession()).toBe('none')
-    session.setSession(b.tokenFor(ALPHA, 10 * 60_000, { amr: ['pin'] }), ALPHA)
-    expect(await refresher.refreshSession()).toBe('none')
     expect(await refresher.freshToken()).toBe(session.getToken())
     expect(b.posts).toHaveLength(0)
+  })
+
+  it("refreshes a till's PIN session like any other: the server keeps it a PIN session, at its till", async () => {
+    const b = browser()
+    const { session, refresher } = b.open()
+    const shift = b.tokenFor(ALPHA, 30 * 60_000, { amr: ['pin'] })
+    b.answer(async bearer => ({ status: 200, token: b.tokenFor(ALPHA, 12 * HOUR_MS, { amr: claimsOf(bearer).amr }) }))
+    // Less than an hour left: refreshed as soon as the tab holds it, as a password session is.
+    session.setSession(shift, ALPHA)
+    expect(await refresher.refreshSession()).toBe('refreshed')
+    expect(b.posts).toEqual([shift])
+    expect(claimsOf(session.getToken()).amr).toEqual(['pin'])
+    // A 401 at the till refreshes once and sends the sale again, instead of signing the cashier out.
+    const held = session.getToken()
+    expect(await refresher.after401(held)).toBe('retry')
+    expect(b.posts).toEqual([shift, held])
   })
 
   it('freshToken refreshes a token about to run out, and hands on one with time left as it is', async () => {

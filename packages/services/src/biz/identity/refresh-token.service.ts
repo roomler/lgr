@@ -1,6 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'crypto'
 import { mongoose } from 'db/connection'
 import { Identity, RefreshToken, User, type IIdentity, type IUser, type RefreshRevokeReason } from 'db/models'
+import { DesktopError, loadActiveDesktop } from '../desktop/desktop.service.js'
+import { hasPin } from './local-credentials.service.js'
+import { atItsTill, endRefreshFamilies, scopeFits, scopeOf, storedScope, type RefreshScope, type Till } from './refresh-scope.js'
 import { keptOnServer } from './session.service.js'
 
 /**
@@ -15,6 +18,10 @@ import { keptOnServer } from './session.service.js'
  * claims, so a role, a membership or a password that changed since takes effect at the next refresh. Any bump of the
  * person's `tokenVersion` (a password set by an admin, `endSessionsOf`) ends every family at its next use, revoked
  * here or not.
+ *
+ * A family may carry a scope (`./refresh-scope.ts`): a till's PIN sign-in begins a PIN family, which refreshes into a
+ * PIN session again and only at its till, and a sign-in redeemed on a desktop begins a desktop family, which lives while
+ * that desktop's registration does. Their checks run on every refresh too (`scopeFits`, `scopeEnded`).
  *
  * The model is `db/models/refresh-token.model.ts`; the routes are `POST /api/auth/refresh` (the trade) and
  * `POST /api/auth/logout` (which revokes the family it is shown).
@@ -42,11 +49,18 @@ const origin = (from: IssuedFrom = {}) => ({
   ...(from.userAgent ? { userAgent: from.userAgent.slice(0, 300) } : {}),
 })
 
+/** Where a refresh is asked from: kept on the new token's record, and the till a PIN family must be asked at. */
+export interface RefreshFrom extends IssuedFrom {
+  /** The till this request comes from (`tillOf` in the API). Asked only of a PIN family's refresh. */
+  till?: () => Promise<Till | null>
+}
+
 /**
  * Begin a family: the refresh token a sign-in gives a person. `tv` is the one the session being issued carries, never
- * a fresh read: a password changed between the sign-in's check and this write must end the family too.
+ * a fresh read: a password changed between the sign-in's check and this write must end the family too. So is the
+ * scope's `pinSetAt`: the PIN the sign-in proved, never the one set a moment later.
  */
-export async function issueRefreshToken(identityId: unknown, tv: number, from?: IssuedFrom): Promise<string> {
+export async function issueRefreshToken(identityId: unknown, tv: number, from?: IssuedFrom, scope?: RefreshScope | null): Promise<string> {
   const token = randomBytes(32).toString('base64url')
   await RefreshToken.create({
     identityId,
@@ -54,13 +68,23 @@ export async function issueRefreshToken(identityId: unknown, tv: number, from?: 
     tokenHash: hashOf(token),
     tv,
     expiresAt: new Date(Date.now() + REFRESH_TTL_SECONDS * 1000),
+    scope: scope ? storedScope(scope) : null,
     ...origin(from),
   })
   return token
 }
 
 /** The session a refresh is asked for, from the tab's own token (its signature verified, its `exp` not). */
-export type RefreshBearer = { kind: 'org'; iid: string; userId: string; orgId: string } | { kind: 'identity'; iid: string }
+export type RefreshBearer =
+  | {
+      kind: 'org'
+      iid: string
+      userId: string
+      orgId: string
+      /** A till's PIN session (`amr: ['pin']`): it goes on with a PIN family only, and a PIN family with it only. */
+      pin: boolean
+    }
+  | { kind: 'identity'; iid: string }
 
 export type RefreshRefusal =
   /** No such token: never issued, or reaped. */
@@ -76,16 +100,30 @@ export type RefreshRefusal =
   | 'stale_person'
   /** The membership the tab's token names is gone, switched off, someone else's, or kept on its server. */
   | 'membership'
+  /**
+   * The tab's session is not of the family's kind: a PIN session with an ordinary or a desktop family, any other
+   * session with a PIN family, or a session of another org than a scoped family's (`scopeFits`).
+   */
+  | 'scope'
+  /** A PIN family asked from another till, from none, or at a till revoked or re-keyed since the family began. */
+  | 'till'
+  /** The PIN a PIN family began on was set again or removed. */
+  | 'pin'
+  /** A desktop family's desktop was revoked, re-keyed, re-enrolled, moved or removed since the family began. */
+  | 'desktop'
 
 /**
  * The refusals that end the token itself: it will never be traded again, so the browser may as well forget it. The
- * others are about the session it was asked for (another person's tab, a membership that ended), and the same token
- * still serves the person's other tabs.
+ * others are about the session it was asked for (another person's tab, a membership that ended, a tab of the other
+ * kind), and the same token still serves the person's other tabs. A scope that ended (`till`, `pin`, `desktop`) ends
+ * its family in the database too.
  */
-export const TOKEN_ENDED: ReadonlySet<RefreshRefusal> = new Set<RefreshRefusal>(['unknown', 'expired', 'revoked', 'reused', 'stale_person'])
+export const TOKEN_ENDED: ReadonlySet<RefreshRefusal> = new Set<RefreshRefusal>([
+  'unknown', 'expired', 'revoked', 'reused', 'stale_person', 'till', 'pin', 'desktop',
+])
 
 export type RefreshResult =
-  | { ok: true; token: string; familyId: string; identity: IIdentity; member: IUser | null }
+  | { ok: true; token: string; familyId: string; identity: IIdentity; member: IUser | null; scope: RefreshScope | null }
   | { ok: false; reason: RefreshRefusal }
 
 const refused = (reason: RefreshRefusal): RefreshResult => ({ ok: false, reason })
@@ -94,11 +132,12 @@ const reuseIsLate = (rotatedAt: Date, now: Date) => now.getTime() - rotatedAt.ge
 /**
  * Trade a refresh token for a new one, after checking that the session it is asked for may go on.
  *
- * Refused unless the token's record is live, the tab's token names the same person, the person's CURRENT
- * `tokenVersion` is the family's, and (for an org session) the membership is still that person's and live. The
- * caller mints the new session from the documents returned here (`sessionFor(member, identity)`), so it carries the
- * person's and the membership's state as it is now. A refusal about the session (`other_person`, `membership`)
- * spends nothing: the token still serves the person's other tabs.
+ * Refused unless the token's record is live, the tab's token names the same person, the tab's session is of the
+ * family's kind (`scopeFits`), the person's CURRENT `tokenVersion` is the family's, a scoped family's scope still
+ * holds (`scopeEnded`), and (for an org session) the membership is still that person's and live. The caller mints
+ * the new session from the documents returned here (`sessionFor(member, identity)`, a PIN session for a PIN family),
+ * so it carries the person's and the membership's state as it is now. A refusal about the session (`other_person`,
+ * `scope`, `membership`) spends nothing: the token still serves the person's other tabs.
  *
  * ⚠ The successor is written BEFORE the presented token is claimed, and taken back when the claim fails. A sign-out
  * or a password change revokes the family with one `updateMany`: written first, the successor is either there for
@@ -111,7 +150,7 @@ const reuseIsLate = (rotatedAt: Date, now: Date) => now.getTime() - rotatedAt.ge
  * `REUSE_GRACE_MS` of its rotation (a sibling in the family: another tab, a lost answer); after that, the whole family
  * is revoked.
  */
-export async function rotateRefreshToken(token: string, bearer: RefreshBearer, from?: IssuedFrom): Promise<RefreshResult> {
+export async function rotateRefreshToken(token: string, bearer: RefreshBearer, from?: RefreshFrom): Promise<RefreshResult> {
   const now = new Date()
   const record = await RefreshToken.findOne({ tokenHash: hashOf(token) }).lean().exec()
   if (!record) return refused('unknown')
@@ -124,8 +163,16 @@ export async function rotateRefreshToken(token: string, bearer: RefreshBearer, f
 
   // The token is the credential; the tab's token only says which session goes on, and must be the same person's.
   if (bearer.iid !== String(record.identityId)) return refused('other_person')
+  // ⚠ Before anything is read: a PIN session never goes on with a full family, nor a full one with a PIN family.
+  const scope = scopeOf(record.scope)
+  if (!scopeFits(scope, bearer)) return refused('scope')
   const identity = await Identity.findById(record.identityId).exec()
   if (!identity || !identity.isActive || (identity.tokenVersion ?? 0) !== record.tv) return refused('stale_person')
+  const ended = scope ? await scopeEnded(scope, String(record.identityId), from) : null
+  if (ended) {
+    await revokeFamily(record.familyId, ended)
+    return refused(ended)
+  }
   const member = bearer.kind === 'org' ? await liveMembership(bearer) : null
   if (bearer.kind === 'org' && !member) return refused('membership')
 
@@ -136,6 +183,8 @@ export async function rotateRefreshToken(token: string, bearer: RefreshBearer, f
     tokenHash: hashOf(next),
     tv: record.tv,
     expiresAt: new Date(now.getTime() + REFRESH_TTL_SECONDS * 1000),
+    // The family's scope, as it began: never widened, never taken off.
+    scope: record.scope ?? null,
     ...origin(from),
   })
   let claim: 'ok' | 'revoked' | 'reused'
@@ -154,7 +203,32 @@ export async function rotateRefreshToken(token: string, bearer: RefreshBearer, f
     if (claim === 'reused') await revokeFamily(record.familyId, 'reuse')
     return refused(claim)
   }
-  return { ok: true, token: next, familyId: record.familyId, identity, member }
+  return { ok: true, token: next, familyId: record.familyId, identity, member, scope }
+}
+
+/**
+ * Why a scoped family ends now, or null while it may go on. Asked on every refresh, of the data as it is now:
+ * - a PIN family is asked at the till it began at (`atItsTill`: the same paired desktop under the same key, or the
+ *   console), and the PIN it began on is still the person's (`hasPin` with its `pinSetAt`: set again, here or from
+ *   lgrai.app, or removed, it is not). A PIN family on a node that is no master has no till (`tillOf`), so it ends;
+ * - a desktop family's desktop is still registered as it was: active, in the same org, under the same key epoch
+ *   (`loadActiveDesktop`, the check every desktop token gets: a revocation, a rotation, a re-enrollment, a removal).
+ *
+ * A read that fails throws: a refresh that cannot check ends nobody's family.
+ */
+async function scopeEnded(scope: RefreshScope, identityId: string, from: RefreshFrom | undefined): Promise<'till' | 'pin' | 'desktop' | null> {
+  if (scope.kind === 'desktop') {
+    try {
+      await loadActiveDesktop({ desktopId: scope.desktopId, orgId: scope.orgId, keyEpoch: scope.keyEpoch })
+      return null
+    } catch (e) {
+      if (e instanceof DesktopError) return 'desktop'
+      throw e
+    }
+  }
+  const here = from?.till ? await from.till() : null
+  if (!atItsTill(scope, here)) return 'till'
+  return (await hasPin(identityId, scope.pinSetAt)) ? null : 'pin'
 }
 
 /** The membership an org session names, when it is still that person's, live, and kept here. */
@@ -186,8 +260,8 @@ async function stillLive(id: unknown): Promise<'ok' | 'revoked'> {
   return current && !current.revokedAt ? 'ok' : 'revoked'
 }
 
-async function revokeFamily(familyId: string, reason: RefreshRevokeReason): Promise<void> {
-  await RefreshToken.updateMany({ familyId, revokedAt: null }, { $set: { revokedAt: new Date(), revokeReason: reason } }).exec()
+function revokeFamily(familyId: string, reason: RefreshRevokeReason): Promise<void> {
+  return endRefreshFamilies({ familyId }, reason)
 }
 
 /**
@@ -207,6 +281,6 @@ export async function revokeRefreshFamilyOf(token: string, signingOut?: string |
 }
 
 /** A password change or reset: every family of the person ends. The session that changed it is given a new one. */
-export async function revokeRefreshTokensOf(identityId: unknown, reason: RefreshRevokeReason = 'password'): Promise<void> {
-  await RefreshToken.updateMany({ identityId, revokedAt: null }, { $set: { revokedAt: new Date(), revokeReason: reason } }).exec()
+export function revokeRefreshTokensOf(identityId: unknown, reason: RefreshRevokeReason = 'password'): Promise<void> {
+  return endRefreshFamilies({ identityId }, reason)
 }

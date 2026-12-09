@@ -14,6 +14,7 @@ import {
 import { HomeElsewhereError } from 'db/home/home'
 import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
+import { endDesktopFamilies } from '../identity/refresh-scope.js'
 import { isUpgrade, meetsMinimum, parseVersion } from './version.js'
 import { fingerprintWords } from './fingerprint-words.js'
 import {
@@ -533,8 +534,11 @@ function peekAssertionSub(assertion: unknown): string | null {
  * ⚠ `keyEpoch` is compared, so rotating a key invalidates every outstanding token without any
  * token blacklist. A token minted before the rotation still verifies cryptographically; it is
  * refused here.
+ *
+ * A refresh family scoped to a desktop is held to the same row (2026-12, `identity/refresh-scope.ts`):
+ * the desktop, org and key epoch it began under are asked here on every refresh.
  */
-export async function loadActiveDesktop(claims: DesktopTokenClaims): Promise<IDesktop> {
+export async function loadActiveDesktop(claims: Pick<DesktopTokenClaims, 'desktopId' | 'orgId' | 'keyEpoch'>): Promise<IDesktop> {
   const desktop = await Desktop.findById(claims.desktopId)
   if (!desktop || desktop.status !== 'active') {
     throw new DesktopError(401, 'desktop_revoked', 'This desktop has been removed from the organization.')
@@ -712,6 +716,7 @@ export async function revokeDesktop(
   // lanes, and a revoked-row graveyard would bury the real desktops in the admin list.
   if (desktop.ephemeral) {
     await Desktop.deleteOne({ _id: desktop._id })
+    await endDesktopFamilies(String(desktop._id))
     return desktop
   }
 
@@ -720,6 +725,9 @@ export async function revokeDesktop(
   desktop.revokedBy = userId as any
   desktop.revokeReason = reason
   await desktop.save()
+  // The sign-ins redeemed on it and its till's PIN sessions stop refreshing. A refresh re-reads the
+  // row anyway (`loadActiveDesktop`); ending them here makes it show at once, with its reason.
+  await endDesktopFamilies(String(desktop._id))
   return desktop
 }
 
@@ -729,6 +737,8 @@ export async function rotateDesktopKey(orgId: string, desktopId: string): Promis
   desktop.keyEpoch = (desktop.keyEpoch ?? 1) + 1
   desktop.keyRotatedAt = new Date()
   await desktop.save()
+  // A rotation is a fresh start for the desktop's credentials, its refresh families included (as above).
+  await endDesktopFamilies(String(desktop._id))
   return desktop
 }
 

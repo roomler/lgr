@@ -536,7 +536,7 @@
     "lgr/catch-drops-error": 1
   },
   "packages/services/src/biz/identity/local-credentials.service.ts": {
-    "lgr/no-as-any": 5
+    "lgr/no-as-any": 3
   },
   "packages/services/src/biz/identity/onprem-credentials.service.ts": {
     "lgr/catch-drops-error": 1

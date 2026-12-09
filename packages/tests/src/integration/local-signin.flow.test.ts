@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { createHash } from 'crypto'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB } from '../setup'
@@ -7,9 +8,9 @@ import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
-import { Desktop, Identity, LocalCredential, User } from 'db/models'
+import { Desktop, Identity, LocalCredential, Org, RefreshToken, User } from 'db/models'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
-import { signDesktopToken } from 'services/biz/desktop/desktop.service'
+import { revokeDesktop, signDesktopToken } from 'services/biz/desktop/desktop.service'
 import { forgetDesktopStreaks, pinSignIn } from 'services/biz/identity/local-credentials.service'
 import { tenantCollections } from 'services/biz/backup/backup-bundle.service'
 
@@ -40,13 +41,18 @@ function asMaster() {
   ;(config.front as any).secret = SECRET
 }
 
-async function call(method: string, path: string, opts: { token?: string; body?: unknown; source?: string; desk?: string | null } = {}) {
+async function call(
+  method: string,
+  path: string,
+  opts: { token?: string; body?: unknown; source?: string; desk?: string | null; refresh?: string } = {},
+) {
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   if (opts.token) headers.authorization = `Bearer ${opts.token}`
   const source = opts.source === undefined ? 'lan' : opts.source
   if (source) headers['x-lgr-source'] = source
   const desk = opts.desk === undefined ? deskToken : opts.desk
   if (desk) headers['x-lgr-desktop-token'] = desk
+  if (opts.refresh) headers.cookie = `__Host-refresh=${opts.refresh}`
   const res = await app.handle(new Request(`http://localhost${path}`, {
     method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
   }))
@@ -153,8 +159,9 @@ describe('signing in with it', () => {
     expect(r.status).toBe(200)
     expect(r.json.user.amr).toEqual(['pin'])
     expect(r.json.user.orgId).toBe(orgId)
-    // A shift ends with its session: a PIN never gives the browser a refresh token (2026-12).
-    expect(r.headers.getSetCookie().find(c => c.startsWith('__Host-refresh='))).toBeUndefined()
+    // The till keeps its PIN session going (2026-12): a refresh token of a PIN family, which refreshes into a PIN
+    // session again, at this till only (`describe('a PIN session is refreshed at its till')`).
+    expect(r.headers.getSetCookie().find(c => c.startsWith('__Host-refresh='))).toMatch(/^__Host-refresh=[^;]{43,};/)
     const token = r.json.token
 
     expect((await call('GET', `/api/org/${orgId}/trade/pos/catalog`, { token })).status).toBe(200)
@@ -186,6 +193,180 @@ describe('signing in with it', () => {
     await homeNewOrg(String(other._id))
     await createTestUser(other._id, { role: 'sales', email: 'elsewhere@pins.test', identityId, operatorCode: '0009' } as any)
     expect((await call('POST', '/api/auth/local/pin', { body: { operatorCode: '0009', pin: '402613' } })).status).toBe(401)
+  })
+})
+
+/**
+ * 2026-12: the till keeps its PIN session going. A PIN sign-in begins a PIN family of refresh tokens
+ * (`services/biz/identity/refresh-scope.ts`): it refreshes into a PIN session again, for another shift,
+ * at the till it began at, while the PIN it proved is the person's, and only a PIN session refreshes
+ * with it. Its own person, PIN and tills, so the cases above keep theirs.
+ */
+describe('a PIN session is refreshed at its till', () => {
+  const PIN = '580317'
+  const refreshSet = (r: { headers: Headers }) => r.headers.getSetCookie().find(c => c.startsWith('__Host-refresh='))
+  const refreshOf = (r: { headers: Headers }) => /^__Host-refresh=([^;]*)/.exec(refreshSet(r) ?? '')?.[1] ?? ''
+  const claimsOf = (token: string) => JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString())
+  const refresh = (token: string, refreshToken: string, opts: { source?: string; desk?: string | null } = {}) =>
+    call('POST', '/api/auth/refresh', { token, refresh: refreshToken, ...opts })
+
+  let person: string
+  let password: string
+
+  /** Another till of the org, and its token. */
+  async function till(name: string) {
+    const desktop = await Desktop.create({
+      orgId, name, machineId: `m-${name}`, installationId: `inst-${Math.random()}`, publicKey: 'x'.repeat(60), keyEpoch: 1, status: 'active',
+    })
+    return { id: String(desktop._id), token: signDesktopToken({ desktopId: String(desktop._id), orgId, keyEpoch: 1 }).token }
+  }
+
+  beforeAll(async () => {
+    const identity = await Identity.create({
+      email: 'shift@pins.test', firstName: 'Sh', lastName: 'Ift', password: await Bun.password.hash('shift password'), isActive: true,
+    })
+    person = String(identity._id)
+    const member = await createTestUser(orgId as any, { role: 'sales', email: 'shift@pins.test', identityId: identity._id, operatorCode: '0042' } as any)
+    password = await sign(member, { iid: person, tv: 0 })
+    expect((await call('PUT', '/api/auth/local/pin', { token: password, body: { password: 'shift password', pin: PIN } })).status).toBe(200)
+  })
+
+  const familyOf = async (refreshToken: string) =>
+    (await RefreshToken.findOne({ tokenHash: createHash('sha256').update(refreshToken).digest('hex') }).lean().exec())!
+  /** Refused, and the browser told to forget the token: its family is over. */
+  async function ended(r: { status: number; headers: Headers }, refreshToken: string, reason: string) {
+    expect(r.status).toBe(401)
+    expect(refreshSet(r)).toMatch(/^__Host-refresh=;/)
+    expect(await RefreshToken.countDocuments({ familyId: (await familyOf(refreshToken)).familyId, revokedAt: null })).toBe(0)
+    expect((await familyOf(refreshToken)).revokeReason).toBe(reason)
+  }
+
+  /** A PIN sign-in at the till: its session token and the refresh token the till's window got. */
+  async function shift(opts: { desk?: string | null; source?: string; orgSlug?: string } = {}) {
+    const body = { operatorCode: '0042', pin: PIN, ...(opts.orgSlug ? { orgSlug: opts.orgSlug } : {}) }
+    const r = await call('POST', '/api/auth/local/pin', { desk: opts.desk, source: opts.source, body })
+    expect(r.status).toBe(200)
+    return { token: r.json.token as string, refresh: refreshOf(r) }
+  }
+
+  it('into a PIN session again, for another shift, that reaches the till only', async () => {
+    const s = await shift()
+    expect(s.refresh.length).toBeGreaterThanOrEqual(43)
+    // A live PIN session asks (an hour before its end): the PIN scope lets the refresh route through.
+    const r = await refresh(s.token, s.refresh)
+    expect(r.status).toBe(200)
+    const claims = claimsOf(r.json.token)
+    expect(claims.amr).toEqual(['pin'])
+    expect(claims).toMatchObject({ iid: person, orgId, tv: 0 })
+    const left = claims.exp - Math.floor(Date.now() / 1000)
+    expect(left).toBeGreaterThan(12 * 3600 - 60)
+    expect(left).toBeLessThanOrEqual(12 * 3600)
+    expect(r.headers.getSetCookie().find(c => c.startsWith('__Host-auth='))).toContain('Max-Age=43200')
+    const next = refreshOf(r)
+    expect(next).not.toBe('')
+    expect(next).not.toBe(s.refresh)
+
+    const invoices = await call('GET', `/api/org/${orgId}/invoices`, { token: r.json.token })
+    expect(invoices.status).toBe(403)
+    expect(invoices.json.code).toBe('pin_session_scope')
+    expect((await call('GET', `/api/org/${orgId}/trade/pos/catalog`, { token: r.json.token })).status).toBe(200)
+    // And the next one goes on the same way.
+    expect(claimsOf((await refresh(r.json.token, next)).json.token).amr).toEqual(['pin'])
+  })
+
+  it('only at the till it began at: another till, none, or the tunnel ends the family', async () => {
+    const other = await till('Till 2')
+    for (const away of [{ desk: other.token }, { desk: null }, { source: 'tunnel' }, { source: 'console' }]) {
+      const s = await shift()
+      await ended(await refresh(s.token, s.refresh, away), s.refresh, 'till')
+      // Ended for its own till too: a token that left its till is not taken back.
+      expect((await refresh(s.token, s.refresh)).status).toBe(401)
+    }
+  })
+
+  it('a till revoked or re-keyed since ends it, and revoking a desktop ends its families at once', async () => {
+    const revoked = await till('Till 3')
+    const s = await shift({ desk: revoked.token })
+    await Desktop.updateOne({ _id: revoked.id }, { $set: { status: 'revoked' } }).exec()
+    await ended(await refresh(s.token, s.refresh, { desk: revoked.token }), s.refresh, 'till')
+
+    // A rotation: the shell's next token carries the new epoch and is good, but the family began under the old key.
+    const rekeyed = await till('Till 4')
+    const r = await shift({ desk: rekeyed.token })
+    await Desktop.updateOne({ _id: rekeyed.id }, { $set: { keyEpoch: 2 } }).exec()
+    const fresh = signDesktopToken({ desktopId: rekeyed.id, orgId, keyEpoch: 2 }).token
+    expect((await call('GET', '/api/auth/local/methods', { desk: fresh })).json.pin).toBe(true)
+    await ended(await refresh(r.token, r.refresh, { desk: fresh }), r.refresh, 'till')
+
+    // The admin's revocation ends the families scoped to the desktop there and then, before any refresh asks.
+    const gone = await till('Till 5')
+    const g = await shift({ desk: gone.token })
+    const kept = await shift()
+    await revokeDesktop(orgId, gone.id, person)
+    expect((await familyOf(g.refresh)).revokeReason).toBe('desktop')
+    expect((await familyOf(kept.refresh)).revokedAt).toBeNull()
+    const after = await refresh(g.token, g.refresh, { desk: gone.token })
+    expect(after.status).toBe(401)
+    expect(refreshSet(after)).toMatch(/^__Host-refresh=;/)
+  })
+
+  it('a PIN set again or removed ends it, from here or from lgrai.app', async () => {
+    const changed = await shift()
+    expect((await call('PUT', '/api/auth/local/pin', { token: password, body: { password: 'shift password', pin: '691482' } })).status).toBe(200)
+    expect((await familyOf(changed.refresh)).revokeReason).toBe('pin')
+    const r = await refresh(changed.token, changed.refresh)
+    expect(r.status).toBe(401)
+    expect(refreshSet(r)).toMatch(/^__Host-refresh=;/)
+    expect((await call('PUT', '/api/auth/local/pin', { token: password, body: { password: 'shift password', pin: PIN } })).status).toBe(200)
+
+    const removed = await shift()
+    expect((await call('DELETE', '/api/auth/local/pin', { token: password })).status).toBe(200)
+    expect((await familyOf(removed.refresh)).revokeReason).toBe('pin')
+    expect((await refresh(removed.token, removed.refresh)).status).toBe(401)
+    expect((await call('PUT', '/api/auth/local/pin', { token: password, body: { password: 'shift password', pin: PIN } })).status).toBe(200)
+
+    // The credential feed writes the row itself and ends nothing: the refresh sees the PIN is not the one proved.
+    const fed = await shift()
+    await LocalCredential.updateOne({ identityId: person, kind: 'pin' }, { $set: { setAt: new Date(Date.now() + 1000) } }).exec()
+    await ended(await refresh(fed.token, fed.refresh), fed.refresh, 'pin')
+    // The PIN itself still signs in, and a family begun on it goes on.
+    const again = await shift()
+    expect((await refresh(again.token, again.refresh)).status).toBe(200)
+  })
+
+  it('never into a full session nor another org: a password session, or a PIN session elsewhere, with a PIN family is refused', async () => {
+    const s = await shift()
+    // The same person's live PIN-session membership in another org: only the family's org keeps it out.
+    const otherOrg = await createTestOrg()
+    await homeNewOrg(String(otherOrg._id))
+    const there = await createTestUser(otherOrg._id as any, { role: 'sales', email: 'shift@pins.test', identityId: person, operatorCode: '0043' } as any)
+    const elsewhere = await sign(there, { iid: person, tv: 0, amr: ['pin'], orgId: String(otherOrg._id) })
+    for (const bearer of [password, elsewhere]) {
+      const r = await refresh(bearer, s.refresh)
+      expect(r.status).toBe(401)
+      // Not the token's end: the till's PIN tab still goes on with it.
+      expect(refreshSet(r)).toBeUndefined()
+    }
+    expect(claimsOf((await refresh(s.token, s.refresh)).json.token).amr).toEqual(['pin'])
+
+    // The person's password sign-in on this master: an ordinary family, which a PIN session cannot use.
+    const full = await call('POST', '/api/auth/login', { body: { username: 'shift@pins.test', password: 'shift password' } })
+    expect(full.status).toBe(200)
+    const r = await refresh(s.token, refreshOf(full))
+    expect(r.status).toBe(401)
+    expect(refreshSet(r)).toBeUndefined()
+    const going = await refresh(full.json.token, refreshOf(full))
+    expect(going.status).toBe(200)
+    expect(claimsOf(going.json.token).amr).toBeUndefined()
+  })
+
+  it("at the master's console, from the console only", async () => {
+    const slug = (await Org.findById(orgId).lean().exec())!.slug
+    const s = await shift({ source: 'console', desk: null, orgSlug: slug })
+    const r = await refresh(s.token, s.refresh, { source: 'console', desk: null })
+    expect(r.status).toBe(200)
+    expect(claimsOf(r.json.token).amr).toEqual(['pin'])
+    await ended(await refresh(r.json.token, refreshOf(r)), refreshOf(r), 'till')
   })
 })
 

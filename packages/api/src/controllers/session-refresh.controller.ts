@@ -13,6 +13,7 @@ import {
   setSessionCookie,
   SESSION_TTL_SECONDS,
 } from '../auth/session-cookie.js'
+import { PIN_SESSION_TTL_SECONDS, pinSession, tillOf } from '../auth/till.js'
 
 /**
  * `POST /api/auth/refresh` (2026-12): a fresh 24-hour session for the tab, and a new refresh token for the browser.
@@ -25,6 +26,11 @@ import {
  * membership that changed takes effect.
  *
  * ⚠ No `auditSignIn`: a refresh continues a sign-in, it is not one. A logger line is all it leaves.
+ *
+ * A PIN family (a till's PIN sign-in, `refresh-scope.ts`) is refreshed by a PIN session only, at the till it began at
+ * (`tillOf`, asked of this request's own headers as the sign-in asked it), into a PIN session again for one more shift:
+ * `amr: ['pin']` and `PIN_SESSION_TTL_SECONDS`, never a full session. A desktop family's desktop is re-read on every
+ * refresh. The rules are the service's (`rotateRefreshToken`); this only mints what the family says.
  *
  * Answers:
  *   - 200 `{ token, user? }`, the refresh cookie rotated and, for an org session, the session cookie set;
@@ -53,18 +59,27 @@ export const sessionRefreshController = new Elysia({ prefix: '/auth' })
     }
     const bearer = await refreshBearerOf(jwt, headers.authorization)
     if (!bearer) return refuse('bearer')
-    const result = await rotateRefreshToken(presented, bearer, { ip: clientIp(headers), userAgent: headers['user-agent'] })
+    const result = await rotateRefreshToken(presented, bearer, {
+      ip: clientIp(headers),
+      userAgent: headers['user-agent'],
+      till: () => tillOf(headers),
+    })
     if (!result.ok) return refuse(result.reason)
 
     setRefreshCookie(cookie, result.token)
-    const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS
-    logger.info({ identityId: bearer.iid, ...(bearer.kind === 'org' ? { orgId: bearer.orgId } : {}), familyId: result.familyId }, 'Session refreshed')
+    const pin = result.scope?.kind === 'pin'
+    const ttl = pin ? PIN_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS
+    const exp = Math.floor(Date.now() / 1000) + ttl
+    logger.info(
+      { identityId: bearer.iid, ...(bearer.kind === 'org' ? { orgId: bearer.orgId } : {}), familyId: result.familyId, scope: result.scope?.kind ?? null },
+      'Session refreshed',
+    )
     if (!result.member) {
       // A person who has not entered an org: an identity-only token again, and no session cookie (it is no session).
       return { token: await jwt.sign({ ...identityClaims(result.identity), exp }) }
     }
-    const user = await sessionFor(result.member, result.identity)
+    const user = pin ? await pinSession(result.member, result.identity) : await sessionFor(result.member, result.identity)
     const token = await jwt.sign({ ...user, exp })
-    setSessionCookie(cookie, token)
+    setSessionCookie(cookie, token, ttl)
     return { token, user }
   })

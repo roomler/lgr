@@ -67,8 +67,9 @@ export const PIN_SCOPE_ORG: readonly string[] = [
   'cash-register',
 ]
 // The PIN pad itself too: the next operator signs in while the last one's PIN session is attached.
+// And the refresh (2026-12): a PIN session goes on there only as a PIN session, at its till (`refresh-scope.ts`).
 export const PIN_SCOPE_OTHER: ReadonlySet<string> = new Set([
-  'GET /api/auth/me', 'POST /api/auth/logout', 'GET /api/auth/local/methods', 'POST /api/auth/local/pin',
+  'GET /api/auth/me', 'POST /api/auth/logout', 'GET /api/auth/local/methods', 'POST /api/auth/local/pin', 'POST /api/auth/refresh',
 ])
 
 interface ScopedCaller extends Caller {
