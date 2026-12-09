@@ -32,13 +32,13 @@ import { dirname } from 'node:path'
 import type { mongo } from 'mongoose'
 import { isQuoteType } from 'config/constants'
 import { mongoose } from 'db/connection'
-import { FencedExport, FencedImportItem, Invoice, StockMovement } from 'db/models'
+import { AuditLog, FencedExport, FencedImportItem, Invoice, StockMovement } from 'db/models'
 import { assertHomeIsHere } from 'db/home/home'
 import { withNumberParts } from 'db/plugins/invoice-number-parts'
 import { getRepos } from '../../context.js'
 import { logger } from '../../logger/logger.js'
 import { postInvoiceJournal, postPaymentJournal, postPosSessionJournal } from '../../events/handlers.js'
-import { createAuditEntry, recordAuditEntry } from '../audit-log.service.js'
+import { recordAuditEntry } from '../audit-log.service.js'
 import { createInvoiceStockMovement } from '../invoicing.service.js'
 import { withMovementNumber } from '../movement-number.js'
 import { continuousSuffixOf, draftSequenceKeyFor, getNextDraftInvoiceNumber, sequenceKeyFor } from '../invoice-numbering.service.js'
@@ -274,6 +274,27 @@ async function bookSale(ctx: Ctx, doc: Doc): Promise<void> {
   }
 }
 
+/** An id as the trail stores it: an ObjectId where it casts to one, as the trail's writer casts it, else the text. */
+function trailId(id: unknown): ObjectId | string {
+  try { return new mongoose.Types.ObjectId(String(id)) } catch { return String(id) }
+}
+
+/**
+ * The import's entry of the sale `doc` in the org's trail, named `name`, unless the trail holds one already: one entry
+ * per sale, whichever pass writes it. Waited for, so the next pass sees it.
+ */
+async function recordImport(ctx: Ctx, doc: Doc, name: string, clashedWith: string | null): Promise<void> {
+  const entityId = trailId(doc._id)
+  if (await AuditLog.exists({ orgId: ctx.org, action: 'import', module: 'invoicing', entityType: 'invoice', entityId }).exec()) return
+  await recordAuditEntry({
+    orgId: ctx.orgId, userId: ctx.by, action: 'import', module: 'invoicing', entityType: 'invoice', entityId: String(doc._id), entityName: name,
+    changes: [
+      { field: 'source', oldValue: null, newValue: sourceText(ctx) },
+      ...(clashedWith ? [{ field: 'numberClash', oldValue: null, newValue: `${String(doc.invoiceNumber ?? '')} was issued twice: also ${clashedWith}` }] : []),
+    ],
+  }, { keepOnGlobal: true })
+}
+
 export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   const number = String(doc.invoiceNumber ?? '')
   /** The other document of this number, when the number was issued twice (AC 51). */
@@ -283,6 +304,8 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   // Ours from an earlier pass, which may have been cut short right after its insert: its series goes up to its number
   // as it was kept here before it is booked, or the next document issued here would take a number below it.
   if (there) await continueSeries(ctx.orgId, there)
+  /** Its number as kept here, by which the trail names it. */
+  let name = String(there?.invoiceNumber ?? number)
   if (!there) {
     const missing = await missingFor(ctx.org, doc)
     if (missing) return skipped('missing_reference', `it names ${missing}, which lgrai.app does not hold`, number)
@@ -312,14 +335,11 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
       throw e
     }
     await continueSeries(ctx.orgId, kept)
-    createAuditEntry({
-      orgId: ctx.orgId, userId: ctx.by, action: 'import', module: 'invoicing', entityType: 'invoice', entityId: String(doc._id), entityName: String(kept.invoiceNumber),
-      changes: [
-        { field: 'source', oldValue: null, newValue: sourceText(ctx) },
-        ...(clashed ? [{ field: 'numberClash', oldValue: null, newValue: `${number} was issued twice: also ${clashed}` }] : []),
-      ],
-    })
+    name = String(kept.invoiceNumber)
   }
+  // Its import's entry in the org's trail, written by this pass and waited for. A pass cut short right after its insert
+  // wrote none, and the next one, which finds the sale in place, writes it then.
+  await recordImport(ctx, doc, name, clashed ?? (there?.numberClash?.withId ? String(there.numberClash.withId) : null))
   try {
     await bookSale(ctx, doc)
   } catch (e: any) {

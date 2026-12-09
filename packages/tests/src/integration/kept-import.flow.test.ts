@@ -284,6 +284,10 @@ describe('what a re-seed kept, brought into the books on the server (FR-20.71, P
     await runToEnd(w.moveId)
     expect(await FencedImportItem.findOne({ exportId: new mongoose.Types.ObjectId(w.moveId), coll: 'invoices', docKey: String(w.ids.paid52) }).lean()).toMatchObject({ outcome: 'imported' })
     expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.paid52 })).toBe(1)
+    // Its import's entry in the trail, written by the pass that finished it; and one for every other sale, as uncut.
+    const entries = await importEntries(w.oid, w.moveId)
+    expect(entries[String(w.ids.paid52)]).toBe(1)
+    expect(Object.values(entries)).toEqual(Object.values(entries).map(() => 1))
     expect(Number(((await Sequence.findOne({ orgId: w.oid, prefix: 'SALES_DOC', year }).lean()) as any)?.lastNumber)).toBeGreaterThanOrEqual(52)
     const next = await getNextInvoiceNumber(w.orgId, 'outgoing', 'invoice')
     expect(Number(next.split('-').pop())).toBeGreaterThan(52)
@@ -433,6 +437,17 @@ function cutAfterInsert(id: unknown): () => void {
   return restore
 }
 
+/** For each sale the run `runId` brought in, by the sale's id: how many import entries the org's trail holds for it. */
+async function importEntries(org: mongoose.Types.ObjectId, runId: string): Promise<Record<string, number>> {
+  const items = await FencedImportItem.find({ exportId: new mongoose.Types.ObjectId(runId), coll: 'invoices', outcome: 'imported' }).lean()
+  const entries: Record<string, number> = {}
+  for (const item of items) {
+    const entityId = new mongoose.Types.ObjectId(String(item.docKey))
+    entries[String(item.docKey)] = await AuditLog.countDocuments({ orgId: org, action: 'import', module: 'invoicing', entityType: 'invoice', entityId })
+  }
+  return entries
+}
+
 /** lgrai.app answering `status` with `body` (JSON), or, for `status` 0, a fetch that throws as a dropped line does. */
 function cloudAnswering(status: number, body: unknown, asks: any[] = []): typeof fetch {
   return (async (url: unknown, init: any) => {
@@ -507,6 +522,8 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     expect(await outcome(w.ids.inv51)).toMatchObject({ outcome: 'skipped', reason: 'missing_reference', number: `INV-${year}-00051` })
     expect(await Invoice.exists({ _id: w.ids.inv51 })).toBeNull()
     expect(done.counts).toEqual({ imported: 5, 'skipped:held_here': 1, 'skipped:missing_reference': 1 })
+    // One import entry in the org's trail per sale brought in.
+    expect(await importEntries(w.oid, run.runId)).toEqual({ [String(w.ids.inv50)]: 1, [String(w.ids.inv52)]: 1 })
   }, 120_000)
 
   it('A: follows `next` to the last page, and imports every page', async () => {
@@ -556,6 +573,8 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     const done = await runCloudToEnd(run.runId, cloudAt(w.orgId))
     expect(done.counts).toEqual({ imported: 5, 'skipped:held_here': 1, 'skipped:missing_reference': 1 })
     expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.inv52 })).toBe(1)
+    // Its import's entry in the trail: one, written by the tick that finished it.
+    expect(await importEntries(w.oid, run.runId)).toEqual({ [String(w.ids.inv50)]: 1, [String(w.ids.inv52)]: 1 })
     expect(await JournalEntry.countDocuments({ orgId: w.oid })).toBe(3)
     expect([await stockOf(w.oid, w.bolt._id, w.wh._id), await stockOf(w.oid, w.ids.nut, w.wh._id)]).toEqual([7, -3])
     // The series stands at its number, so the next invoice issued here takes a higher one.
@@ -583,6 +602,8 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     expect(asks.map(a => a.ask.ids)).toEqual([[String(w.ids.inv41), String(w.ids.inv50), String(w.ids.inv52)]])
     expect(done.counts).toEqual({ 'skipped:held_here': 1, 'skipped:missing_reference': 1 })
     expect(await counted()).toEqual(before)
+    // Still one import entry per sale, the one cut short included.
+    expect(await importEntries(w.oid, first.runId)).toEqual({ [String(w.ids.inv50)]: 1, [String(w.ids.inv52)]: 1 })
   }, 120_000)
 
   it('T: a cloud too old to answer ends the run with nothing imported, says what to do first, and is not asked again', async () => {
