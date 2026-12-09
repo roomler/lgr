@@ -179,6 +179,10 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
     count: 3,
     why: 'node-local: a take-over (FR-20.80, B31) clears the org\'s page chain when it freezes the copy a move back left (repl_orgs), and after its licence removes this server\'s own desktop enrollment keys and codes of the org with that copy, while the org is frozen',
   },
+  'services/src/biz/move/old-copy-removal.service.ts': {
+    count: 4,
+    why: 'node-local: the removal of an old copy on a server (FR-20.80, B42), past its licence and only while the home row here carries the removal\'s own fence: this server\'s own desktop enrollment keys, codes and key uses of the org go, raw because the row is frozen and the write guard refuses its writes, and the org\'s page chain is emptied (repl_orgs)',
+  },
   'services/src/biz/move/reseed.service.ts': {
     count: 1,
     why: 'the re-seed\'s flip (FR-20.71), in its transaction: the mirror_state row whose chain it ends',
