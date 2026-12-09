@@ -86,6 +86,19 @@ export interface IServerNode extends Omit<Document, '_id'> {
     numbering?: { since?: Date; reason: string; detail?: string }
     at: Date
   }>
+  /**
+   * FR-20 (B42): the server's word that its administrator removed its old copy of an org, the latest per
+   * org. `heardAt` is lgrai.app's own clock, and the only field anything decides on (`tenureEnd`);
+   * `at`, `by` and `documents` are what the server said, kept as said.
+   */
+  oldCopyRemovals?: Array<{
+    orgId: Types.ObjectId
+    removalId: string
+    heardAt: Date
+    at: string
+    by: string
+    documents: Array<{ name: string; count: number }>
+  }>
   createdAt: Date
   updatedAt: Date
 }
@@ -131,6 +144,17 @@ const serverNodeSchema = new Schema<IServerNode>(
         wentBack: { type: new Schema({ at: Date, reason: String, detail: String }, { _id: false }), default: undefined },
         numbering: { type: new Schema({ since: Date, reason: String, detail: String }, { _id: false }), default: undefined },
         at: Date,
+      }, { _id: false })],
+      default: undefined,
+    },
+    oldCopyRemovals: {
+      type: [new Schema({
+        orgId: { type: Schema.Types.ObjectId, required: true },
+        removalId: { type: String, required: true },
+        heardAt: { type: Date, required: true },
+        at: String,
+        by: String,
+        documents: { type: [new Schema({ name: String, count: Number }, { _id: false })], default: undefined },
       }, { _id: false })],
       default: undefined,
     },

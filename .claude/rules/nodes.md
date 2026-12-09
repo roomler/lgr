@@ -981,6 +981,21 @@ mirror holds ALL of it. Global: `services/biz/move/move-back.service.ts`; the ma
   to that master takes the copy over when lgrai.app's record of the move back allows it (B31,
   `take-over.service.ts`), and is refused otherwise; no administrator's removal of the copy exists yet.
 
+- ⚠ B42, lgrai.app's half (`move/old-copy.service.ts`): a server's report that it removed its old
+  copy of an org is dated by lgrai.app's OWN clock when it heard it (`heardAt`), never by the
+  server's `at`, which is kept as said and decides nothing. A server's clock that runs ahead would
+  date a removal after a later move back, and the copy that move back left would read as removed.
+
+- ⚠ `tenureEnd` (`move/move-back.service.ts`) is the ONE place a move reads that record
+  (`oldCopyRemovedAt`): the preflight and `startMove` both decide through it, so the check before a
+  move and the start of the move agree. A second reader deciding on its own can start a plain move
+  that the preflight offered as a take-over, or the reverse.
+
+- ⚠ `/org-home` and `/old-copy-removed` answer only a server whose history names the org
+  (`historyNames`). Any other server gets the 404 an unknown org gets, and `home` says `other`, never
+  the other server's id: a refusal of its own would tell a server that the org exists, and an id
+  where it went.
+
 - the shell (`repoint.rs`) believes a pinless one ONLY for the cloud built into it (`CLOUD`, `https://lgrai.app` unless
   `LGR_CLOUD_URL` at build time): anything else is `not_our_cloud`, and a cloud one carrying a pin
   is `bad_claims`. Followed, it drops the master's pin, saves the cloud and the epoch, and restarts.

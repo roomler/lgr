@@ -39,6 +39,7 @@ import { HOME_LINE_VERSION, homeDigests } from './home-digest.js'
 import { TAKE_OVER_MASTER_VERSION, masterVersionOf } from './master-version.js'
 import { digestMismatch, type Digests } from './move-bundle.js'
 import { MoveError, abortMove, type PreflightCheck } from './move.service.js'
+import { oldCopyRemovedAt } from './old-copy.service.js'
 import { ISSUED_SALE_FIELDS, issuedSale } from '../replication/issued-sales.js'
 import { SALE_COLLECTIONS, SALE_IDS_MAX, type SaleIds } from './sale-ids.js'
 
@@ -412,6 +413,11 @@ export async function tenureEnd(orgId: string, nodeId: string): Promise<TenureEn
   const start: any = await latest({ to: nodeId, kind: 'to_master' })
   const refused = (code: TenureEndCode): TenureEnd => ({ kind: 'refused', code, reason: TENURE_REFUSED[code] })
   const endOf = (m: any) => new Date(m.endedAt ?? m.startedAt).getTime()
+  // B42: the server said its administrator removed its old copy, and lgrai.app heard it after the latest move to
+  // this server and the latest move from it ended: nothing of the org is left there. A later move to it that
+  // finishes makes the word old, and the next move back leaves a copy that counts again.
+  const removed = await oldCopyRemovedAt(orgId, nodeId)
+  if (removed && [end, start].every(m => !m || removed.getTime() > endOf(m))) return { kind: 'plain' }
   if (!end) return start ? refused('no_record') : { kind: 'plain' }
   if (start && endOf(start) > endOf(end)) return refused('tenure_open')
   if (end.kind === 'promote') return refused('ended_in_promotion')
