@@ -14,6 +14,7 @@ import { forgetAllHomes } from 'db/home/home'
 import { writeMoveBundle } from 'services/biz/move/move-bundle'
 import { _keptFile, keptImportTick, keptOf, queueCloudKeptRun, requestKeptImport } from 'services/biz/move/kept-import.service'
 import { keptSalesFor } from 'services/biz/move/kept-sales.service'
+import { getNextInvoiceNumber } from 'services/biz/invoice-numbering.service'
 import { forgetLink } from 'services/biz/replication/engine'
 import { BSON } from 'services/biz/replication/pages'
 import { serverStatusController } from '../../../api/src/controllers/server-status.controller'
@@ -270,6 +271,24 @@ describe('what a re-seed kept, brought into the books on the server (FR-20.71, P
     expect((await captureRejection(requestKeptImport(w.orgId, w.moveId, { id: String(w.admin._id) })))?.code).toBe('already_imported')
   }, 120_000)
 
+  it('B: a crash right after a kept sale went in leaves its series above its number once the run finishes', async () => {
+    const w = await world()
+    await requestKeptImport(w.orgId, w.moveId, { id: String(w.admin._id) })
+    // The process dies right after INV-52, the highest number kept, went in: before its series, its stock and its entries.
+    const restore = cutAfterInsert(w.ids.paid52)
+    try {
+      expect(await keptImportTick()).toBe(0)
+    } finally {
+      restore()
+    }
+    await runToEnd(w.moveId)
+    expect(await FencedImportItem.findOne({ exportId: new mongoose.Types.ObjectId(w.moveId), coll: 'invoices', docKey: String(w.ids.paid52) }).lean()).toMatchObject({ outcome: 'imported' })
+    expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.paid52 })).toBe(1)
+    expect(Number(((await Sequence.findOne({ orgId: w.oid, prefix: 'SALES_DOC', year }).lean()) as any)?.lastNumber)).toBeGreaterThanOrEqual(52)
+    const next = await getNextInvoiceNumber(w.orgId, 'outgoing', 'invoice')
+    expect(Number(next.split('-').pop())).toBeGreaterThan(52)
+  }, 120_000)
+
   it('only for a re-seed that finished, of a kept copy of this org on this server', async () => {
     const w = await world('unfrozen')
     expect((await captureRejection(requestKeptImport(w.orgId, w.moveId, { id: String(w.admin._id) })))?.code).toBe('not_reseeded')
@@ -397,6 +416,23 @@ async function runCloudToEnd(runId: string, fetchImpl: typeof fetch) {
   throw new Error(`the cloud's kept import never finished: ${st?.error ?? 'no error recorded'}`)
 }
 
+/**
+ * A process that dies right after the sale `id` went in: `Invoice.collection.insertOne`, replaced once by one that
+ * inserts and then throws, before anything that follows the insert. The function it returns puts it back.
+ */
+function cutAfterInsert(id: unknown): () => void {
+  const coll: any = Invoice.collection
+  const insertOne = coll.insertOne
+  const restore = () => { coll.insertOne = insertOne }
+  coll.insertOne = async function (this: unknown, doc: any, ...rest: any[]) {
+    const done = await insertOne.call(this, doc, ...rest)
+    if (String(doc?._id) !== String(id)) return done
+    restore()
+    throw new Error('the process died right after the insert')
+  }
+  return restore
+}
+
 describe('the sales lgrai.app\'s copy kept, brought into the books on the server (B41)', () => {
   const linked = { registration: (config.replication as any).registrationFile, capture: (config.replication as any).capture, token: (config.outbox as any).tokenFile }
   /** This server's link to lgrai.app: its registration at `level`, and its token. */
@@ -493,5 +529,50 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     forgetAllHomes()
     expect((await runCloudToEnd(run.runId, cloudAt(w.orgId, asks))).state).toBe('done')
     expect(await Invoice.exists({ _id: w.ids.inv50 })).toBeTruthy()
+  }, 120_000)
+
+  it('B: a run cut short right after a kept sale went in finishes at the next tick: booked once, and the series above its number', async () => {
+    const w = await cloudWorld()
+    const run = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
+    const st = async () => ((await NodeState.findById(`kept-import:${run.runId}`).lean()) as any)?.value
+    // The process dies right after INV-52, the highest number answered, went in: before its series, its stock and its entries.
+    const restore = cutAfterInsert(w.ids.inv52)
+    try {
+      expect(await keptImportTick(new Date(), cloudAt(w.orgId))).toBe(0)
+    } finally {
+      restore()
+    }
+    expect([(await st()).state, Boolean(await Invoice.exists({ _id: w.ids.inv52 })), await StockMovement.exists({ orgId: w.oid, invoiceId: w.ids.inv52 })]).toEqual(['running', true, null])
+    // The next tick finishes it, and books it once: one movement, its entry and its payment's, the shelf as after one run.
+    const done = await runCloudToEnd(run.runId, cloudAt(w.orgId))
+    expect(done.counts).toEqual({ imported: 5, 'skipped:held_here': 1, 'skipped:missing_reference': 1 })
+    expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.inv52 })).toBe(1)
+    expect(await JournalEntry.countDocuments({ orgId: w.oid })).toBe(3)
+    expect([await stockOf(w.oid, w.bolt._id, w.wh._id), await stockOf(w.oid, w.ids.nut, w.wh._id)]).toEqual([7, -3])
+    // The series stands at its number, so the next invoice issued here takes a higher one.
+    expect(Number(((await Sequence.findOne({ orgId: w.oid, prefix: 'SALES_DOC', year }).lean()) as any)?.lastNumber)).toBeGreaterThanOrEqual(52)
+    const next = await getNextInvoiceNumber(w.orgId, 'outgoing', 'invoice')
+    expect(Number(next.split('-').pop())).toBeGreaterThan(52)
+  }, 120_000)
+
+  it('B: a second run right after one that was cut short and finished asks with the sales it brought in, and brings in nothing', async () => {
+    const w = await cloudWorld()
+    const first = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
+    const restore = cutAfterInsert(w.ids.inv52)
+    try {
+      await keptImportTick(new Date(), cloudAt(w.orgId))
+    } finally {
+      restore()
+    }
+    await runCloudToEnd(first.runId, cloudAt(w.orgId))
+    const counted = async () => [await Invoice.collection.countDocuments({ orgId: w.oid } as any), await StockMovement.countDocuments({ orgId: w.oid }), await JournalEntry.countDocuments({ orgId: w.oid }), await stockOf(w.oid, w.bolt._id, w.wh._id)]
+    const before = await counted()
+    const asks: any[] = []
+    const second = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
+    const done = await runCloudToEnd(second.runId, cloudAt(w.orgId, asks))
+    // This server's issued sales now hold what the first run brought in: lgrai.app answers only what stays out.
+    expect(asks.map(a => a.ask.ids)).toEqual([[String(w.ids.inv41), String(w.ids.inv50), String(w.ids.inv52)]])
+    expect(done.counts).toEqual({ 'skipped:held_here': 1, 'skipped:missing_reference': 1 })
+    expect(await counted()).toEqual(before)
   }, 120_000)
 })

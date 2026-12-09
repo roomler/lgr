@@ -278,8 +278,11 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   const number = String(doc.invoiceNumber ?? '')
   /** The other document of this number, when the number was issued twice (AC 51). */
   let clashed: string | null = null
-  const there: any = await Invoice.collection.findOne({ _id: doc._id } as any, { projection: { importedFrom: 1, invoiceNumber: 1, numberClash: 1 } })
+  const there: any = await Invoice.collection.findOne({ _id: doc._id } as any, { projection: { importedFrom: 1, invoiceNumber: 1, numberClash: 1, status: 1, type: 1, direction: 1, 'register.unp': 1 } })
   if (there && !isOurs(there.importedFrom, ctx)) return skipped('same_id', 'lgrai.app holds this document, changed since the cutoff', number)
+  // Ours from an earlier pass, which may have been cut short right after its insert: its series goes up to its number
+  // as it was kept here before it is booked, or the next document issued here would take a number below it.
+  if (there) await continueSeries(ctx.orgId, there)
   if (!there) {
     const missing = await missingFor(ctx.org, doc)
     if (missing) return skipped('missing_reference', `it names ${missing}, which lgrai.app does not hold`, number)
