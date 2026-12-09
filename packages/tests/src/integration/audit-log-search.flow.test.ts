@@ -104,8 +104,8 @@ describe('pagination', () => {
 describe('a period is whole days', () => {
   const day = '2026-11-20'
   beforeAll(async () => {
-    // In Sofia (the org's zone: it names none, and Bulgarian time is the default), the 20th runs from
-    // 2026-11-19T22:00:00.000Z to 2026-11-20T21:59:59.999Z.
+    // In Sofia the 20th runs from 2026-11-19T22:00:00.000Z to 2026-11-20T21:59:59.999Z. The test org names
+    // Europe/Berlin, so each case says which zone it counts in.
     await AuditLog.insertMany([
       entry('DAY-before', localInstant('2026-11-19', 23, 59, 59, 999), { module: 'days' }),
       entry('DAY-first', localInstant(day, 0, 0, 0, 0), { module: 'days' }),
