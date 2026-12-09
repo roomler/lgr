@@ -147,7 +147,7 @@
                     <tbody>
                       <tr v-for="(change, i) in shown(item.changes)" :key="i">
                         <td class="font-weight-medium" :title="change.field">{{ label('field', change.field) }}</td>
-                        <td class="text-caption" style="max-width:600px;overflow:hidden;text-overflow:ellipsis">{{ formatValue(change.newValue) }}</td>
+                        <td class="text-caption" style="max-width:600px;overflow:hidden;text-overflow:ellipsis">{{ formatValue(item, change, change.newValue) }}</td>
                       </tr>
                     </tbody>
                   </v-table>
@@ -165,8 +165,8 @@
                     <tbody>
                       <tr v-for="(change, i) in shown(item.changes)" :key="i">
                         <td class="font-weight-medium" :title="change.field">{{ label('field', change.field) }}</td>
-                        <td class="text-error text-caption" style="max-width:300px;overflow:hidden;text-overflow:ellipsis">{{ formatValue(change.oldValue) }}</td>
-                        <td class="text-success text-caption" style="max-width:300px;overflow:hidden;text-overflow:ellipsis">{{ formatValue(change.newValue) }}</td>
+                        <td class="text-error text-caption" style="max-width:300px;overflow:hidden;text-overflow:ellipsis">{{ formatValue(item, change, change.oldValue) }}</td>
+                        <td class="text-success text-caption" style="max-width:300px;overflow:hidden;text-overflow:ellipsis">{{ formatValue(item, change, change.newValue) }}</td>
                       </tr>
                     </tbody>
                   </v-table>
@@ -195,7 +195,7 @@
                         <td><v-chip :color="actionColor(ce.action)" size="x-small" label>{{ label('action', ce.action) }}</v-chip></td>
                         <td>
                           <span v-for="(c, ci) in shown(ce.changes).slice(0, 3)" :key="ci" class="text-caption">
-                            {{ label('field', c.field) }}: <template v-if="ce.action !== 'create'">{{ formatValue(c.oldValue) }} → </template>{{ formatValue(c.newValue) }}<br>
+                            {{ label('field', c.field) }}: <template v-if="ce.action !== 'create'">{{ formatValue(ce, c, c.oldValue) }} → </template>{{ formatValue(ce, c, c.newValue) }}<br>
                           </span>
                           <span v-if="shown(ce.changes).length > 3" class="text-caption text-medium-emphasis">{{ $t('admin.audit.more', { n: shown(ce.changes).length - 3 }) }}</span>
                         </td>
@@ -231,7 +231,8 @@ import { readsDocuments } from 'ui-shared/nav/page-registry'
 import { AUDIT_SEARCH_MAX_TERMS, auditSearchTerms } from 'config/audit-search'
 import { shownChanges } from 'config/audit-changes'
 import { useAppStore } from '../../store/app.store'
-import { auditItems, auditLabel, type AuditI18n, type AuditLabelKind } from './audit-labels'
+import { auditItems, auditLabel, type AuditI18n, type AuditLabelKind } from 'ui-shared/audit/audit-labels'
+import { auditValue } from 'ui-shared/audit/audit-values'
 import { auditEntryRoute, type AuditEntryRoute, type LinkedEntry } from './audit-links'
 import { AUDIT_PAGE_SIZES, auditListQuery, browserTimeZone, copyAuditFilters, emptyAuditFilters, type PickedItem } from './audit-query'
 
@@ -271,7 +272,7 @@ watch(() => filters.entityTypes.join(','), () => {
   entityResults.value = []
 })
 
-/** The trail's raw values in the person's language (`audit-labels.ts`). */
+/** The trail's raw values in the person's language (`ui-shared/audit/audit-labels`). */
 const i18n: AuditI18n = { t: key => t(key), te: key => te(key) }
 function label(kind: AuditLabelKind, value: unknown): string {
   return auditLabel(i18n, kind, value)
@@ -380,10 +381,9 @@ function viaText(item: any): string {
   return via
 }
 
-function formatValue(val: any) {
-  if (val === null || val === undefined) return '-'
-  if (typeof val === 'object') return JSON.stringify(val).slice(0, 200)
-  return String(val)
+/** A change's value in the person's language: yes/no, a date, a status by its name (`ui-shared/audit/audit-values`). */
+function formatValue(entry: { entityType?: string }, change: AuditChangeRow, val: unknown) {
+  return auditValue(i18n, val, { entityType: entry.entityType, field: change.field })
 }
 
 function actionColor(action: string) {

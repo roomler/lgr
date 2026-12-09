@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'bun:test'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, AUDIT_FIELDS, AUDIT_MODULES, auditItems, auditLabel, auditLabelKey, readableValue,
-  type AuditI18n, type AuditLabelKind,
-} from '../../../web/src/modules/portal/views/admin/audit-labels'
+import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, AUDIT_FIELDS, AUDIT_MODULES } from '../../../web/src/modules/portal/views/admin/audit-labels'
+import { auditItems, auditLabel, auditLabelKey, readableValue, type AuditI18n, type AuditLabelKind } from 'ui-shared/audit/audit-labels'
 import { isSearchMirror, isShownChange } from 'config/audit-changes'
+import { BOOKKEEPING_FIELDS, CREATED_RECORDS } from 'services/biz/audit-create-values'
+import { createdRecordFields } from '../helpers/created-fields'
 
 /**
  * The audit page in the person's language (2026-12-09): every action, module, entity type and common changed field the
@@ -166,10 +166,32 @@ describe('the audit page names every value in four languages', () => {
     }
   })
 
-  it('keeps no label nobody lists (a key under admin.audit.<kind> is a listed value)', () => {
+  it('shows every field a create entry can hold under a label in each language', () => {
+    const created = createdRecordFields()
+    // The walk reads every model a create looks its record up in, and what the trail writes from it.
+    expect(Object.keys(CREATED_RECORDS).length).toBeGreaterThan(30)
+    expect(created.size).toBeGreaterThan(350)
+    expect(created.get('paymentTermsDays')).toEqual(['contact'])
+    expect(created.get('isActive')?.includes('contact')).toBe(true)
+    // What the trail never shows is not asked a label for: the same code leaves it out.
+    for (const hidden of ['_id', 'orgId', 'createdAt', 'updatedAt', '__v', 'companyNameLower', ...BOOKKEEPING_FIELDS]) {
+      expect({ hidden, shown: created.has(hidden) }).toEqual({ hidden, shown: false })
+    }
+    for (const locale of LOCALES) {
+      const unnamed = [...created.keys()].filter(f => {
+        const text = valueAt(catalogues[locale]!, auditLabelKey('field', f))
+        return typeof text !== 'string' || !text.trim()
+      }).sort()
+      expect({ locale, count: unnamed.length, unnamed }).toEqual({ locale, count: 0, unnamed: [] })
+    }
+  })
+
+  it('keeps no label nobody lists (a key under admin.audit.<kind> is a listed value, or a field a create entry holds)', () => {
+    const created = [...createdRecordFields().keys()]
     for (const kind of Object.keys(LISTED) as AuditLabelKind[]) {
       const keys = Object.keys((valueAt(catalogues.en!, `admin.audit.${kind}`) ?? {}) as Json)
-      const listed = new Set(LISTED[kind].map(v => auditLabelKey(kind, v).split('.').pop()))
+      const values = kind === 'field' ? [...LISTED[kind], ...created] : LISTED[kind]
+      const listed = new Set(values.map(v => auditLabelKey(kind, v).split('.').pop()))
       expect({ kind, stray: keys.filter(k => !listed.has(k)) }).toEqual({ kind, stray: [] })
     }
   })
