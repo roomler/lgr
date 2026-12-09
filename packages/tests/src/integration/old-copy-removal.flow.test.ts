@@ -250,6 +250,16 @@ describe('the tick asks lgrai.app and confirms or refuses (oldCopyTick)', () => 
     }
   })
 
+  it('refuses cloud_unreachable when lgrai.app answers about another organization than the one asked, even an answer that confirms', async () => {
+    const orgId = await oldCopy()
+    const other = new mongoose.Types.ObjectId().toHexString()
+    for (const answer of [says(other, {}), says(other, { state: 'frozen' }), says('', {})]) {
+      const d = await decide(orgId, answer)
+      expect(d).toMatchObject({ first: 1, second: 0, row: { phase: 'refused', status: 200, refusal: refusalOf('cloud_unreachable'), answer: null } })
+      expect(d.questions).toEqual([{ url: `https://lgrai.test/api/node/v1/org-home?orgId=${orgId}`, authorization: 'Bearer node-token' }])
+    }
+  })
+
   it('refuses cloud_unreachable with nothing asked when this server holds no token for lgrai.app', async () => {
     const orgId = await oldCopy()
     const d = await decide(orgId, says(orgId, {}), async () => rmSync(config.outbox.tokenFile, { force: true }))
@@ -413,6 +423,67 @@ describe('the removal: the fence first, then what goes (oldCopyRound)', () => {
     expect(record.error).toBeUndefined()
     expect(await oldCopyHere(w.orgId)).toMatchObject({ open: null, last: { phase: 'removed' } })
   })
+})
+
+type HomeRowHere = { home: string; state: string; epoch: number; fencedBy?: string }
+
+/** The home row here set to exactly `row`, read raw as the removal reads it: no mark unless `row` carries one. */
+async function rowIs(orgId: mongoose.Types.ObjectId, row: HomeRowHere) {
+  await OrgHome.collection.updateOne({ orgId }, { $unset: { fencedBy: '' } })
+  await OrgHome.collection.updateOne({ orgId }, { $set: row })
+  forgetAllHomes()
+}
+
+describe('a removal past its licence goes on only under its own fence (oldCopyRound)', () => {
+  // The home row a round can find under a removing record: each one without this removal's fence.
+  const unfenced: [string, (w: { orgId: string; key: string }) => HomeRowHere][] = [
+    ['back to active with no mark', () => ({ home: 'global', state: 'active', epoch: 3 })],
+    ['frozen with the mark of another record', w => ({ home: 'global', state: 'frozen', epoch: 3, fencedBy: `old-copy:${w.orgId}:9` })],
+    ['frozen with this mark at another epoch', w => ({ home: 'global', state: 'frozen', epoch: 4, fencedBy: w.key })],
+  ]
+  for (const [title, rowFor] of unfenced) {
+    it(`stops a removing record whose home row is ${title}: the reason is on the record, nothing goes, lgrai.app hears nothing, and with the fence back the next round removes the copy`, async () => {
+      const w = await world()
+      await desktopOf(w.oid, 'a')
+      const db = mongoose.connection.db!
+      // Past the licence, as a round that stopped after it leaves the record; then the row loses the fence.
+      await NodeState.updateOne({ _id: w.key }, { $set: { 'value.phase': 'removing', 'value.removingAt': new Date() } })
+      const row = rowFor(w)
+      await rowIs(w.oid, row)
+      const counted = async () => ({
+        contacts: await db.collection('contacts').countDocuments({ orgId: w.oid }),
+        orgs: await Org.collection.countDocuments({ _id: w.oid }),
+        keys: await DesktopEnrollmentKey.collection.countDocuments({ orgId: w.oid }),
+        pages: ((await ReplOrg.collection.findOne({ orgId: w.oid }))?.pages ?? []).length,
+      })
+      const start = await counted()
+      expect(start).toEqual({ contacts: 1, orgs: 1, keys: 1, pages: 1 })
+      const before = await documentsOf(w.orgId)
+
+      const held = cloud(w.orgId)
+      expect(await oldCopyRound(new Date(), held.fetchImpl)).toEqual({ decided: 0, removed: 0 })
+      expect([held.questions, held.reports]).toEqual([[], []])
+      const stopped = await recordOf(w.key)
+      expect(stopped).toMatchObject({ phase: 'removing', error: { message: 'the home row here no longer carries the fence of this removal; nothing more is removed without it' } })
+      expect([stopped.counts, stopped.endedImports, stopped.removedAt]).toEqual([undefined, undefined, undefined])
+      expect(await counted()).toEqual(start)
+      expect(await documentsOf(w.orgId)).toEqual(before)
+      expect(await NodeState.countDocuments({ _id: 'kept-import:a', 'value.state': 'running' })).toBe(1)
+      expect(await rowOf(w.orgId)).toEqual(row)
+
+      await rowIs(w.oid, { home: 'global', state: 'frozen', epoch: 3, fencedBy: w.key })
+      const freed = cloud(w.orgId)
+      expect(await oldCopyRound(new Date(), freed.fetchImpl)).toEqual({ decided: 0, removed: 1 })
+      expect(freed.questions).toEqual([])
+      expect(freed.reports).toHaveLength(1)
+      const record = await recordOf(w.key)
+      expect(record).toMatchObject({ phase: 'removed', endedImports: 1 })
+      expect(record.error).toBeUndefined()
+      expect(await counted()).toEqual({ contacts: 0, orgs: 0, keys: 0, pages: 0 })
+      expect(await orgHasData(db, w.oid)).toBeNull()
+      expect(await rowOf(w.orgId)).toEqual({ home: 'global', state: 'active', epoch: 3 })
+    })
+  }
 })
 
 /** A desktop of the org, and the use of the enrollment key that registered it. */

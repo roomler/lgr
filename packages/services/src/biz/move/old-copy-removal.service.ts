@@ -289,7 +289,9 @@ async function verdictOn(req: OldCopyRemoval, here: string, now: Date, fetchImpl
   if (before.code) return { code: before.code, localEpoch: before.home.epoch }
   const heard = await askHome(req.orgId, now, fetchImpl)
   if (!heard.asked) return { code: 'cloud_unreachable', localEpoch: before.home.epoch }
-  const { answer, code } = judgeOrgHome(heard.status, heard.body)
+  const judged = judgeOrgHome(heard.status, heard.body)
+  // An answer about another org is no answer about this one, even one that confirms.
+  const { answer, code } = judged.answer && judged.answer.orgId !== req.orgId ? { answer: null, code: 'cloud_unreachable' as const } : judged
   // A move may have frozen the home row here while lgrai.app was asked: any change refuses.
   const after = await homeOf(req.orgId, { fresh: true })
   const moved = after.home !== before.home.home || after.state !== before.home.state || after.epoch !== before.home.epoch
