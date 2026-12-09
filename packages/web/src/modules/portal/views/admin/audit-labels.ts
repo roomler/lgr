@@ -36,16 +36,29 @@ export const AUDIT_ENTITY_TYPES = [
   'stock_lot', 'stock_movement', 'tag', 'tax_return', 'timesheet', 'user', 'warehouse', 'workstation',
 ] as const
 
-/** The fields a change most often names. Any other reads as its own name. */
+/**
+ * The fields a change names (every name the live trail held on 2026-12-09, and the heads of its paths). Any other
+ * reads as its own name, a path by its parts.
+ */
 export const AUDIT_FIELDS = [
-  'addresses', 'amount', 'amountPaid', 'avgCost', 'bankDetails', 'barcode', 'caps', 'cashSale', 'category', 'categoryId', 'companyName',
-  'contactId', 'currency', 'data', 'date', 'deactivatedAt', 'description', 'discount', 'displayPrefix', 'docDate', 'docNumber', 'docType',
-  'documents', 'dueDate', 'email', 'evidence', 'exchangeRate', 'files', 'firstName', 'home', 'inServiceDate', 'invoice', 'invoiceNumber',
-  'isActive', 'issueDate', 'items', 'lastName', 'lines', 'matches', 'method', 'minStock', 'movementNumber', 'name', 'note', 'notes',
-  'number', 'openingBalance', 'operatorCode', 'orderNumber', 'password', 'payment', 'paymentMethod', 'payments', 'permissions', 'phone',
-  'priceTiers', 'printed', 'productId', 'purchasePrice', 'quantity', 'receipt', 'receiptNumber', 'reference', 'revokedAt', 'role',
-  'salary', 'sellingPrice', 'settings', 'sku', 'source', 'state', 'status', 'stockSource', 'subtotal', 'supersededBy', 'tags', 'target',
-  'taxId', 'taxRate', 'taxTotal', 'total', 'type', 'unit', 'updateRequested', 'username', 'vatNumber', 'version', 'warehouseId',
+  'accounts', 'added', 'address', 'addresses', 'aliases', 'amount', 'amountDue', 'amountPaid', 'analytics', 'avgCost',
+  'bankDetails', 'barcode', 'billingAddress', 'caps', 'cardOnIssue', 'cashOnIssue', 'cashSale', 'category', 'categoryId',
+  'changed', 'chars', 'checksum', 'cleared', 'code', 'companionNote', 'companyName', 'contactId', 'continuous', 'created',
+  'currency', 'data', 'date', 'deactivatedAt', 'deactivatedProducts', 'declaration', 'deleted', 'description', 'discount',
+  'displayPrefix', 'docDate', 'docKind', 'docNumber', 'docType', 'documents', 'draftNumber', 'dueDate', 'email', 'enrollmentCode',
+  'enrollmentKey', 'entries', 'evidence', 'exchangeRate', 'files', 'firstName', 'from', 'gone', 'home', 'id', 'inServiceDate',
+  'invoice', 'invoiceNumber', 'invoices', 'isActive', 'isExternal', 'issueDate', 'items', 'kept', 'lastName', 'lines', 'links',
+  'matched', 'matches', 'maxStockLevel', 'method', 'minStock', 'minStockLevel', 'missingFromLgr', 'mobile', 'moved',
+  'movementNumber', 'movements', 'name', 'new', 'note', 'notes', 'number', 'openingBalance', 'operatorCode', 'orderNumber',
+  'outcome', 'pairs', 'password', 'payment', 'paymentCode', 'paymentMethod', 'payments', 'permissions', 'personal', 'phone',
+  'placeOfTransaction', 'priceMismatches', 'priceTiers', 'printNote', 'printed', 'productId', 'purchasePrice', 'qtyMismatches',
+  'quantity', 'reExport', 'reason', 'receipt', 'receiptNumber', 'receipts', 'recordedSupplier', 'reference', 'registrationCode',
+  'registrationNumber', 'relays', 'removed', 'representative', 'repricedProducts', 'result', 'reversals', 'reversedMovements',
+  'revokedAt', 'role', 'salary', 'sellingPrice', 'settings', 'sku', 'snapshotRows', 'source', 'standardCost', 'startPath',
+  'state', 'status', 'stockSource', 'subtotal', 'supersededBy', 'supplierGroups', 'tags', 'target', 'tariffCode',
+  'taxDepreciationRate', 'taxId', 'taxNumber', 'taxRate', 'taxTotal', 'terms', 'to', 'total', 'totalBase', 'twins', 'type',
+  'unit', 'unlinked', 'updateRequested', 'updated', 'username', 'vatNumber', 'vatRows', 'version', 'voidedInvoices',
+  'warehouseId', 'website', 'written',
 ] as const
 
 export type AuditLabelKind = 'action' | 'module' | 'entityType' | 'field'
@@ -67,12 +80,34 @@ export interface AuditI18n {
   te: (key: string) => boolean
 }
 
-/** A value in the person's language: its label, else a readable form of it (a field: its own name). */
+/** Between the parts of a field's path: `Payments › 1 › Amount`. */
+export const AUDIT_PATH_SEPARATOR = ' › '
+
+/**
+ * A field's path (`payments.0.amount`, `settings.access.model`), never shown raw: its head's label, then each part as
+ * a field's label where it has one and readable otherwise, an index counted from 1 (`Payments › 1 › Amount`).
+ */
+function auditPathLabel(i18n: AuditI18n, path: string): string {
+  const [head, ...rest] = path.split('.').filter(Boolean)
+  if (!head) return path
+  const part = (p: string) => {
+    if (/^\d+$/.test(p)) return String(Number(p) + 1)
+    const key = auditLabelKey('field', p)
+    return i18n.te(key) ? i18n.t(key) : readableValue(p)
+  }
+  return [part(head), ...rest.map(part)].join(AUDIT_PATH_SEPARATOR)
+}
+
+/**
+ * A value in the person's language: its label, else a readable form of it (a field: its own name, and a field's path
+ * by its parts).
+ */
 export function auditLabel(i18n: AuditI18n, kind: AuditLabelKind, value: unknown): string {
   const raw = value === undefined || value === null ? '' : String(value)
   if (!raw) return ''
   const key = auditLabelKey(kind, raw)
   if (i18n.te(key)) return i18n.t(key)
+  if (kind === 'field' && raw.includes('.')) return auditPathLabel(i18n, raw)
   return kind === 'field' ? raw : readableValue(raw)
 }
 

@@ -95,7 +95,8 @@ test('expands an entry to show its field-level changes', async ({ page }) => {
   await firstRow.getByRole('button').first().click()
 
   await expect(
-    page.getByText(/change details|no changes|no recorded changes/i).first(),
+    // A create shows the values the record was made with; any other action what changed.
+    page.getByText(/change details|values at creation|no changes|no recorded changes/i).first(),
   ).toBeVisible()
 })
 

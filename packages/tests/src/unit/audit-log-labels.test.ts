@@ -5,6 +5,7 @@ import {
   AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, AUDIT_FIELDS, AUDIT_MODULES, auditItems, auditLabel, auditLabelKey, readableValue,
   type AuditI18n, type AuditLabelKind,
 } from '../../../web/src/modules/portal/views/admin/audit-labels'
+import { isSearchMirror, isShownChange } from 'config/audit-changes'
 
 /**
  * The audit page in the person's language (2026-12-09): every action, module, entity type and common changed field the
@@ -36,6 +37,29 @@ const LIVE = {
     'stock_movement', 'user', 'warehouse',
   ],
 } as const
+
+/**
+ * Every field name a change of the live trail held when the page's changes table was checked (2026-12-09): each is
+ * shown under a label in four languages, a path by its head's label, and a search mirror not at all.
+ */
+const LIVE_FIELDS = [
+  'accounts', 'added', 'address.city', 'addresses', 'aliases', 'aliasesLower', 'amount', 'amountDue', 'amountPaid', 'analytics',
+  'barcode', 'barcodeLower', 'billingAddress', 'caps', 'cardOnIssue', 'cashOnIssue', 'cashSale', 'changed', 'chars', 'checksum',
+  'cleared', 'code', 'codeLower', 'companionNote', 'companyName', 'companyNameLower', 'contactId', 'continuous', 'created',
+  'deactivatedProducts', 'declaration.empl', 'declaration.nra', 'deleted', 'description', 'descriptionLower', 'docDate', 'docKind',
+  'docNumber', 'docType', 'documents', 'draftNumber', 'email', 'emailLower', 'enrollmentCode', 'enrollmentKey', 'entries', 'firstName',
+  'firstNameLower', 'from', 'gone', 'id', 'invoice', 'invoiceNumber', 'invoices', 'isActive', 'isExternal', 'issueDate', 'items', 'kept',
+  'lastName', 'lastNameLower', 'lines', 'lines.5.product', 'links', 'matched', 'maxStockLevel', 'method', 'minStockLevel',
+  'missingFromLgr', 'mobile', 'moved', 'movements', 'name', 'new', 'notes', 'number', 'openingBalance', 'outcome', 'pairs', 'paymentCode',
+  'paymentMethod', 'payments.0.amount', 'personal.address', 'personal.iban', 'personal.nationalId', 'phone', 'placeOfTransaction',
+  'priceMismatches', 'priceTiers', 'printNote', 'purchasePrice', 'qtyMismatches', 'reExport', 'reason', 'receipt', 'receipts',
+  'recordedSupplier', 'registrationCode', 'registrationNumber', 'relays.documents', 'relays.mail', 'removed', 'representative',
+  'representativeLower', 'repricedProducts', 'result', 'reversals', 'reversedMovements', 'role', 'sellingPrice', 'settings.access.model',
+  'settings.payroll.engine', 'snapshotRows', 'source', 'standardCost', 'startPath', 'state', 'status', 'stockSource', 'subtotal',
+  'supersededBy', 'supplierGroups', 'target', 'tariffCode', 'tariffCodeLower', 'taxDepreciationRate', 'taxId', 'taxIdLower', 'taxNumber',
+  'taxTotal', 'terms', 'to', 'total', 'totalBase', 'twins', 'type', 'unlinked', 'updated', 'vatNumber', 'vatNumberLower', 'vatRows',
+  'version', 'voidedInvoices', 'website', 'written',
+] as const
 
 const LISTED: Record<AuditLabelKind, readonly string[]> = {
   action: AUDIT_ACTIONS,
@@ -124,6 +148,24 @@ describe('the audit page names every value in four languages', () => {
     }
   })
 
+  it('shows every field name the live trail holds under a label in each language, a path by its head, a search mirror never', () => {
+    expect(LIVE_FIELDS.length).toBe(145)
+    const mirrors = LIVE_FIELDS.filter(isSearchMirror)
+    expect(mirrors.length).toBe(12)
+    expect(mirrors.every(f => !isShownChange({ field: f, oldValue: 'a', newValue: 'b' }))).toBe(true)
+    for (const locale of LOCALES) {
+      const unnamed = LIVE_FIELDS.filter(f => !isSearchMirror(f)).filter(f => {
+        const text = valueAt(catalogues[locale]!, auditLabelKey('field', f.split('.')[0]!))
+        return typeof text !== 'string' || !text.trim()
+      })
+      expect({ locale, unnamed }).toEqual({ locale, unnamed: [] })
+      const i18n: AuditI18n = { t: key => String(valueAt(catalogues[locale]!, key)), te: key => typeof valueAt(catalogues[locale]!, key) === 'string' }
+      // A path never reads as itself.
+      const raw = LIVE_FIELDS.filter(f => f.includes('.') && auditLabel(i18n, 'field', f).includes('.'))
+      expect({ locale, raw }).toEqual({ locale, raw: [] })
+    }
+  })
+
   it('keeps no label nobody lists (a key under admin.audit.<kind> is a listed value)', () => {
     for (const kind of Object.keys(LISTED) as AuditLabelKind[]) {
       const keys = Object.keys((valueAt(catalogues.en!, `admin.audit.${kind}`) ?? {}) as Json)
@@ -151,7 +193,10 @@ describe('a label in the person\'s language, and a value without one', () => {
     expect(auditLabel(en, 'action', 'stage_change')).toBe('Stage change')
     expect(auditLabel(en, 'entityType', 'goods_receipt_note')).toBe('Goods receipt note')
     expect(auditLabel(en, 'module', 'hr')).toBe('Hr')
-    expect(auditLabel(en, 'field', 'settings.node.mirrorFiles')).toBe('settings.node.mirrorFiles')
+    // A field's path is never shown raw: its head's label, then each part, an index counted from 1.
+    expect(auditLabel(en, 'field', 'settings.node.mirrorFiles')).toBe('Settings › Node › Mirror files')
+    expect(auditLabel(en, 'field', 'payments.0.amount')).toBe('Payments › 1 › Amount')
+    expect(auditLabel(i18nOf('bg'), 'field', 'payments.0.amount')).toBe('Плащания › 1 › Сума')
     expect(auditLabel(en, 'field', 'sellingPrice')).toBe('Selling price')
     expect(auditLabel(en, 'entityType', 'organization-logo')).toBe('Organization logo')
     expect(auditLabel(en, 'action', undefined)).toBe('')
