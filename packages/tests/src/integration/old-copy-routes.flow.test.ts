@@ -1,13 +1,16 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { NodeState, Org, OrgHome } from 'db/models'
+import { Contact, NodeState, Org, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
-import { OLD_COPY_WORDS, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
+import { OLD_COPY_WORDS, oldCopyRound, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
 import { serverStatusController } from '../../../api/src/controllers/server-status.controller'
 
 /**
@@ -258,3 +261,102 @@ async function emptied(orgId: string) {
     if (c.name !== OrgHome.collection.collectionName) await db.collection(c.name).deleteMany(filter)
   }
 }
+
+/** When lgrai.app heard the report of a removal, by its own clock. */
+const HEARD_AT = new Date('2026-06-01T10:00:00.000Z')
+
+/**
+ * lgrai.app, standing in: it answers that the org lives at `home`, active and not moving, and takes
+ * the report of a removal with `report`. It keeps every report it is sent.
+ */
+function lgrai(orgId: string, home: string, report = () => Response.json({ ok: true, heardAt: HEARD_AT.toISOString() })) {
+  const reports: unknown[] = []
+  const fetchImpl = (async (_input: unknown, init?: RequestInit) => {
+    if (init?.method === 'POST') {
+      reports.push(JSON.parse(String(init.body)))
+      return report()
+    }
+    return Response.json({ orgId, name: 'Old Copy Ltd', home, state: 'active', epoch: 5, moving: false })
+  }) as unknown as typeof fetch
+  return { reports, fetchImpl }
+}
+
+describe('GET /org/:orgId/server/old-copy after the server\'s round has acted on a request', () => {
+  const tokenFile = config.outbox.tokenFile
+  let root = ''
+
+  beforeEach(() => {
+    // The server's token for lgrai.app, as enrolment leaves it.
+    root = mkdtempSync(join(tmpdir(), 'lgr-old-copy-page-'))
+    Object.assign(config.outbox, { tokenFile: join(root, 'node-token.json') })
+    writeFileSync(config.outbox.tokenFile, JSON.stringify({ server: 'https://lgrai.test', token: 'node-token', expiresAt: Math.floor(Date.now() / 1000) + 3600 }))
+  })
+
+  afterEach(() => {
+    Object.assign(config.outbox, { tokenFile })
+    if (root) rmSync(root, { recursive: true, force: true })
+    root = ''
+  })
+
+  /**
+   * The org's old copy, asked for through the route by its administrator. The read before the request
+   * holds the administrator's role in the per-process cache: the removal deletes the user rows here,
+   * and the reads after the round follow at once.
+   */
+  async function asked() {
+    const copy = await oldCopy()
+    expect((await call('GET', page(copy.orgId), copy.admin)).json.oldCopy?.state).toBe('removable')
+    expect((await call('POST', page(copy.orgId), copy.admin, { name: 'Old Copy Ltd' })).status).toBe(200)
+    return copy
+  }
+
+  it('lgrai.app confirms and hears the report: nothing_here, nothing open, and the last request removed and heard, with what went', async () => {
+    const { orgId, admin } = await asked()
+    const { reports, fetchImpl } = lgrai(orgId, 'global')
+    expect(await oldCopyRound(new Date(), fetchImpl)).toEqual({ decided: 1, removed: 1 })
+    expect(reports).toHaveLength(1)
+    const read = await call('GET', page(orgId), admin)
+    expect(read.status).toBe(200)
+    expect(read.json.oldCopy).toMatchObject({ state: 'nothing_here', name: null, open: null })
+    const last = read.json.oldCopy?.last
+    expect(last).toMatchObject({ requestId: '1', phase: 'removed', by: 'Ana Petrova', refusal: null, heardAt: HEARD_AT.toISOString() })
+    expect(Number.isNaN(Date.parse(String(last?.removedAt)))).toBe(false)
+    // What went names the collection of the org's own row, and it is listed largest first.
+    const counts = (last?.documents ?? []).map((d) => d.count)
+    expect(last?.documents.find((d) => d.name === Org.collection.collectionName)?.count).toBeGreaterThanOrEqual(1)
+    expect(counts).toEqual([...counts].sort((a, b) => b - a))
+  })
+
+  it('lgrai.app confirms and does not hear the report (a 500): the page shows the request removed and not heard, with the try it made', async () => {
+    const { orgId, admin } = await asked()
+    const { reports, fetchImpl } = lgrai(orgId, 'global', () => new Response('broken', { status: 500 }))
+    expect(await oldCopyRound(new Date(), fetchImpl)).toEqual({ decided: 1, removed: 1 })
+    expect(reports).toHaveLength(1)
+    const read = await call('GET', page(orgId), admin)
+    expect(read.status).toBe(200)
+    // The page lists under open only a request that is requested, confirmed or removing; a removed one
+    // is under last, and its heardAt stays null until a round's report is heard.
+    expect(read.json.oldCopy).toMatchObject({ state: 'nothing_here', name: null, open: null })
+    const last = read.json.oldCopy?.last
+    expect(Number.isNaN(Date.parse(String(last?.reportTry?.triedAt)))).toBe(false)
+    expect(Number.isNaN(Date.parse(String(last?.removedAt)))).toBe(false)
+    expect(last).toMatchObject({ requestId: '1', phase: 'removed', by: 'Ana Petrova', refusal: null, heardAt: null, reportTry: { status: 500 } })
+  })
+
+  it('lgrai.app answers that the org lives on this server: refused with its code and words, nothing removed, the copy still removable', async () => {
+    const { orgId, admin } = await asked()
+    const oid = new mongoose.Types.ObjectId(orgId)
+    const before = await Contact.countDocuments({ orgId: oid })
+    expect(before).toBeGreaterThan(0)
+    const { reports, fetchImpl } = lgrai(orgId, 'this')
+    expect(await oldCopyRound(new Date(), fetchImpl)).toEqual({ decided: 1, removed: 0 })
+    expect(reports).toHaveLength(0)
+    const read = await call('GET', page(orgId), admin)
+    expect(read.status).toBe(200)
+    expect(read.json.oldCopy).toMatchObject({ state: 'removable', name: 'Old Copy Ltd', open: null })
+    const last = read.json.oldCopy?.last
+    expect(last).toMatchObject({ requestId: '1', phase: 'refused', refusal: { code: 'home_not_elsewhere', words: OLD_COPY_WORDS.home_not_elsewhere }, removedAt: null, heardAt: null })
+    expect(last?.refusal?.words.length).toBeGreaterThan(0)
+    expect(await Contact.countDocuments({ orgId: oid })).toBe(before)
+  })
+})
