@@ -30,6 +30,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { mongo } from 'mongoose'
+import { nodeRole } from 'config'
 import { isQuoteType } from 'config/constants'
 import { mongoose } from 'db/connection'
 import { AuditLog, FencedExport, FencedImportItem, Invoice, StockMovement } from 'db/models'
@@ -87,6 +88,12 @@ export interface Outcome {
   detail?: string
   number?: string
 }
+/**
+ * Who holds the data a detail speaks of: the node this code runs on. The fenced import runs on lgrai.app; a kept
+ * file's import and a run of the sales lgrai.app's copy kept run on the org's server, which a detail calls this server.
+ */
+const holder = () => (nodeRole() === 'master' ? 'this server' : 'lgrai.app')
+
 const imported = (reason?: string, number?: string, detail?: string): Outcome => ({ outcome: 'imported', ...(reason ? { reason } : {}), ...(number ? { number } : {}), ...(detail ? { detail } : {}) })
 const skipped = (reason: string, detail?: string, number?: string): Outcome => ({ outcome: 'skipped', reason, ...(detail ? { detail: detail.slice(0, 2000) } : {}), ...(number ? { number } : {}) })
 const failed = (detail: string, number?: string): Outcome => ({ outcome: 'failed', reason: 'booking_failed', detail: detail.slice(0, 2000), ...(number ? { number } : {}) })
@@ -220,7 +227,7 @@ function asKept(doc: Doc, ctx: Ctx, number?: string): Doc {
 export async function importPlain(ctx: Ctx, coll: string, doc: Doc): Promise<Outcome> {
   const there = await db().collection(coll).findOne({ _id: doc._id }, { promoteValues: false })
   // Ours from an earlier tick, or the same document all along.
-  if (there) return same(there, doc) ? imported('already_here') : skipped('same_id', 'lgrai.app holds this document, changed since the cutoff')
+  if (there) return same(there, doc) ? imported('already_here') : skipped('same_id', `${holder()} holds this document, changed since the cutoff`)
   try {
     await db().collection(coll).insertOne(doc)
   } catch (e: any) {
@@ -300,7 +307,7 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   /** The other document of this number, when the number was issued twice (AC 51). */
   let clashed: string | null = null
   const there: any = await Invoice.collection.findOne({ _id: doc._id } as any, { projection: { importedFrom: 1, invoiceNumber: 1, numberClash: 1, status: 1, type: 1, direction: 1, 'register.unp': 1 } })
-  if (there && !isOurs(there.importedFrom, ctx)) return skipped('same_id', 'lgrai.app holds this document, changed since the cutoff', number)
+  if (there && !isOurs(there.importedFrom, ctx)) return skipped('same_id', `${holder()} holds this document, changed since the cutoff`, number)
   // Ours from an earlier pass, which may have been cut short right after its insert: its series goes up to its number
   // as it was kept here before it is booked, or the next document issued here would take a number below it.
   if (there) await continueSeries(ctx.orgId, there)
@@ -308,7 +315,7 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   let name = String(there?.invoiceNumber ?? number)
   if (!there) {
     const missing = await missingFor(ctx.org, doc)
-    if (missing) return skipped('missing_reference', `it names ${missing}, which lgrai.app does not hold`, number)
+    if (missing) return skipped('missing_reference', `it names ${missing}, which ${holder()} does not hold`, number)
     let kept = asKept(doc, ctx)
     // The document that holds this number here, a pair's second never being one.
     const clash: any = await Invoice.collection.findOne({ orgId: ctx.org, invoiceNumber: number, _id: { $ne: doc._id }, 'numberClash.withId': { $exists: false } } as any, { projection: { _id: 1 } })
@@ -360,7 +367,7 @@ export async function importSession(ctx: Ctx, doc: Doc): Promise<Outcome> {
   // Posted here at its close, from the sales imported with it.
   delete kept.journalEntryId
   const there = await db().collection('possessions').findOne({ _id: doc._id }, { promoteValues: false })
-  if (there) return same(there, kept) ? imported('already_here') : skipped('same_id', 'lgrai.app holds this session, changed since the cutoff')
+  if (there) return same(there, kept) ? imported('already_here') : skipped('same_id', `${holder()} holds this session, changed since the cutoff`)
   await db().collection('possessions').insertOne(kept)
   return imported(undefined, undefined, doc.status === 'closed' ? 'closed' : undefined)
 }
@@ -384,7 +391,7 @@ export async function importMovement(ctx: Ctx, doc: Doc, listed: ReadonlySet<str
   // its document lists: it is the site's own, confirmed like any other, and it keeps its claim.
   if (doc.invoiceId && !isListedByItsDocument(doc, listed)) return skipped('made_by_its_sale', `the stock of ${keyOf(doc.invoiceId)}`, String(doc.movementNumber ?? ''))
   const there: any = await StockMovement.collection.findOne({ _id: doc._id } as any, { projection: { importedFrom: 1, status: 1 } })
-  if (there && !isOurs(there.importedFrom, ctx)) return skipped('same_id', 'lgrai.app holds this movement, changed since the cutoff')
+  if (there && !isOurs(there.importedFrom, ctx)) return skipped('same_id', `${holder()} holds this movement, changed since the cutoff`)
   // Applied on the site, so applied here: inserted as a draft, then confirmed against lgrai.app's stock.
   const confirm = APPLIED.has(String(doc.status))
   if (!there) {

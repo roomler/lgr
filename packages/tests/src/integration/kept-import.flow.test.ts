@@ -12,7 +12,8 @@ import { mongoose } from 'db/connection'
 import { AuditLog, FencedImportItem, Invoice, Journal, JournalEntry, NodeState, OrgHome, POSSession, Sequence, StockLevel, StockMovement } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { writeMoveBundle } from 'services/biz/move/move-bundle'
-import { _keptFile, keptImportTick, keptOf, queueCloudKeptRun, requestCloudKeptImport, requestKeptImport } from 'services/biz/move/kept-import.service'
+import { _keptFile, cloudKeptOf, keptImportTick, keptOf, queueCloudKeptRun, requestCloudKeptImport, requestKeptImport } from 'services/biz/move/kept-import.service'
+import { importSale, type Ctx } from 'services/biz/move/fenced-import.service'
 import { keptSalesFor } from 'services/biz/move/kept-sales.service'
 import { getNextInvoiceNumber } from 'services/biz/invoice-numbering.service'
 import { forgetLink } from 'services/biz/replication/engine'
@@ -191,7 +192,7 @@ describe('what a re-seed kept, brought into the books on the server (FR-20.71, P
     const clash: any = await Invoice.collection.findOne({ _id: w.ids.clash } as any)
     expect([clash?.invoiceNumber, clash?.numberClash?.source]).toEqual([`INV-${year}-00042`, 'reseed_kept'])
     expect(await outcome('invoices', w.ids.clash)).toMatchObject({ outcome: 'imported', reason: 'number_clash', number: `INV-${year}-00042` })
-    expect(await outcome('invoices', w.ids.missing)).toMatchObject({ outcome: 'skipped', reason: 'missing_reference' })
+    expect(await outcome('invoices', w.ids.missing)).toMatchObject({ outcome: 'skipped', reason: 'missing_reference', detail: expect.stringMatching(/, which this server does not hold$/) })
     expect(await outcome('invoices', w.ids.draft)).toMatchObject({ outcome: 'skipped', reason: 'kept_draft', number: `DRF-INV-${year}-00003` })
     expect(await outcome('stockmovements', w.ids.draftMovement)).toMatchObject({ outcome: 'skipped', reason: 'kept_draft' })
     expect(await Invoice.exists({ _id: w.ids.draft })).toBeNull()
@@ -754,5 +755,33 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     await OrgHome.deleteMany({}).exec()
     forgetAllHomes()
     expect((await call('POST', '/kept/from-cloud', admin)).status).toBe(404)
+  }, 120_000)
+
+  it('W: on this server a detail names this server; where lgrai.app runs the same code it names lgrai.app, as always; the codes are the same', async () => {
+    const w = await cloudWorld()
+    // A sale only the copy kept, naming a customer neither this server nor the copy holds.
+    const kept41 = await cloudDb().collection('invoices').findOne({ _id: w.ids.inv41 })
+    const ghostSale = { ...kept41, _id: oid(), invoiceNumber: `INV-${year}-00053`, contactId: oid() }
+    await cloudDb().collection('invoices').insertOne(ghostSale)
+    const run = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
+    await runCloudToEnd(run.runId, cloudAt(w.orgId))
+    // Read before any matcher: Bun's `toMatchObject` writes an asymmetric matcher into the object it checks.
+    const named = (await cloudKeptOf(w.orgId))[0]?.left.find(l => l.number === `INV-${year}-00053`)
+    const onServer = String(named?.detail)
+    expect([named?.outcome, named?.reason]).toEqual(['skipped', 'missing_reference'])
+    expect(onServer).toMatch(/^it names .+, which this server does not hold$/)
+    expect(onServer.includes('lgrai.app')).toBe(false)
+    // A sale whose id this server holds, changed since the cutoff: `same_id`, and this server named.
+    const runId = new mongoose.Types.ObjectId(run.runId)
+    const ctx: Ctx = { orgId: w.orgId, org: w.oid, runId, source: { kind: 'cloud_kept', runId, nodeId: NODE }, by: String(w.admin._id), at: new Date() }
+    const held = { outcome: 'skipped', reason: 'same_id', number: `INV-${year}-00041` }
+    expect(await importSale(ctx, kept41)).toEqual({ ...held, detail: 'this server holds this document, changed since the cutoff' })
+    // Where lgrai.app runs the same code, both details are what they have always been there.
+    Object.assign(config.node, { role: 'global' })
+    expect(await importSale(ctx, kept41)).toEqual({ ...held, detail: 'lgrai.app holds this document, changed since the cutoff' })
+    const missing = { outcome: 'skipped', reason: 'missing_reference', number: `INV-${year}-00053` }
+    const onCloud = onServer.replace('this server', 'lgrai.app')
+    expect(onCloud).toMatch(/^it names contacts [0-9a-f]{24}, which lgrai\.app does not hold$/)
+    expect(await importSale(ctx, ghostSale)).toEqual({ ...missing, detail: onCloud })
   }, 120_000)
 })
