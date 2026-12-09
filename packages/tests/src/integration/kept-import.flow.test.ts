@@ -662,6 +662,33 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     expect(await Invoice.exists({ _id: w.ids.inv50 })).toBeTruthy()
   }, 120_000)
 
+  it('A: a sale and a customer of another organization in lgrai.app\'s answer stay out, the sale listed as not this org\'s; the org\'s own sale beside them comes in', async () => {
+    const w = await cloudWorld()
+    const other = new mongoose.Types.ObjectId()
+    const foreign = { sale: new mongoose.Types.ObjectId(), customer: new mongoose.Types.ObjectId() }
+    const good = cloudAt(w.orgId)
+    // lgrai.app's answer: of this org's sales INV-50 alone, and beside it a sale of another organization and the customer it names.
+    const mixed = (async (url: unknown, init: any) => {
+      const page = BSON.EJSON.parse(await (await good(String(url), init)).text(), { relaxed: false })
+      const inv50 = page.sales.find((s: { _id: unknown }) => String(s._id) === String(w.ids.inv50))
+      page.sales = [inv50, { ...inv50, _id: foreign.sale, orgId: other, invoiceNumber: `INV-${year}-00060`, contactId: foreign.customer }]
+      page.named = { ...page.named, contacts: [...(page.named?.contacts ?? []), { _id: foreign.customer, orgId: other, companyName: 'A customer of another organization', type: 'customer', isActive: true }] }
+      return new Response(BSON.EJSON.stringify(page, { relaxed: false }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as unknown as typeof fetch
+    const run = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
+    const done = await runCloudToEnd(run.runId, mixed)
+    const outcome = async (id: unknown) => FencedImportItem.findOne({ exportId: new mongoose.Types.ObjectId(run.runId), coll: 'invoices', docKey: String(id) }).lean()
+    // The other organization's sale is listed under its own reason, and neither it nor its customer is in this server's database.
+    expect(await outcome(foreign.sale)).toMatchObject({ outcome: 'skipped', reason: 'not_this_org', number: `INV-${year}-00060` })
+    expect([await db().collection('invoices').findOne({ _id: foreign.sale }), await db().collection('contacts').findOne({ _id: foreign.customer })]).toEqual([null, null])
+    expect([await db().collection('invoices').countDocuments({ orgId: other }), await db().collection('contacts').countDocuments({ orgId: other })]).toEqual([0, 0])
+    // This org's sale came in and is booked, with the customer it names.
+    expect(await outcome(w.ids.inv50)).toMatchObject({ outcome: 'imported' })
+    expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.inv50 })).toBe(1)
+    expect(await db().collection('contacts').findOne({ _id: w.ids.newCustomer })).toMatchObject({ companyName: 'Sold to after the disk went back' })
+    expect(done.counts).toEqual({ imported: 4, 'skipped:not_this_org': 1 })
+  }, 120_000)
+
   it('B: a run cut short right after a kept sale went in finishes at the next tick: booked once, and the series above its number', async () => {
     const w = await cloudWorld()
     const run = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
