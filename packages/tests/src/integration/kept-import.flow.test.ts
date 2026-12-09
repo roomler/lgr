@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import type { MongoClient } from 'mongodb'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,13 +12,15 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { AuditLog, FencedImportItem, Invoice, Journal, JournalEntry, NodeState, OrgHome, POSSession, Sequence, StockLevel, StockMovement } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
-import { writeMoveBundle } from 'services/biz/move/move-bundle'
+import { digestMismatch, moveCollections, writeMoveBundle } from 'services/biz/move/move-bundle'
+import { homeDigests } from 'services/biz/move/home-digest'
 import { _keptFile, cloudKeptOf, keptImportTick, keptOf, queueCloudKeptRun, requestCloudKeptImport, requestKeptImport } from 'services/biz/move/kept-import.service'
 import { importSale, type Ctx } from 'services/biz/move/fenced-import.service'
 import { keptSalesFor } from 'services/biz/move/kept-sales.service'
 import { getNextInvoiceNumber } from 'services/biz/invoice-numbering.service'
-import { forgetLink } from 'services/biz/replication/engine'
-import { BSON } from 'services/biz/replication/pages'
+import { captureTick, forgetLink, stopCapture } from 'services/biz/replication/engine'
+import { BSON, buildPage, rejournal } from 'services/biz/replication/pages'
+import { applyPage, type ApplyResult } from 'services/biz/replication/apply'
 import { serverStatusController } from '../../../api/src/controllers/server-status.controller'
 
 /**
@@ -336,14 +339,18 @@ const { Double, Decimal128 } = mongoose.mongo as any
 const cloudDb = () => (mongoose.connection.getClient() as any).db(`lgr-kept-cloud-${process.pid}`)
 /** A document as its bytes, every value with its BSON type: what "left as it is" is measured by. */
 const bytesOf = async (coll: string, id: unknown) => BSON.EJSON.stringify(await db().collection(coll).findOne({ _id: id }, { promoteValues: false }), { relaxed: false })
+/** The same, as lgrai.app's copy holds it. */
+const cloudBytesOf = async (coll: string, id: unknown) => BSON.EJSON.stringify(await cloudDb().collection(coll).findOne({ _id: id }, { promoteValues: false }), { relaxed: false })
 
 /**
  * An org that lives on this server at Full, and lgrai.app's copy of it after a reconcile kept the sales this
  * server lost when its database went back: INV-50, to a customer and of an article that only the copy holds
  * now; INV-51, of an article nobody holds; INV-52, paid. The copy also holds INV-49, which this server holds
- * as a draft, and this server's customer under another name.
+ * as a draft, and this server's customer under another name. Without `leftovers`, the copy holds everything this
+ * server holds, byte for byte, and beside it only what a reconcile keeps: INV-50 with its customer and article, and
+ * INV-52.
  */
-async function cloudWorld() {
+async function cloudWorld(leftovers = true) {
   const org = await createTestOrg({ slug: `cloud-kept-${n}` } as any)
   const orgId = org._id as any
   await OrgHome.collection.insertOne({ orgId, home: NODE, epoch: 1, state: 'active', since: new Date() } as any)
@@ -368,29 +375,47 @@ async function cloudWorld() {
     subtotal: 10, taxTotal: 2, total: 12, amountPaid: 0, amountDue: 12, lines: [line(bolt._id, wh._id, 1)], payments: [], ...rest,
   })
   // This server: INV-41, and INV-49, still a draft here.
-  await db().collection('invoices').insertMany([sale(ids.inv41, `INV-${year}-00041`), sale(ids.inv49, `DRF-INV-${year}-00003`, { status: 'draft' })])
-  // lgrai.app's copy: what this server holds, its customer under another name there; and what only the copy kept.
+  await db().collection('invoices').insertMany([sale(ids.inv41, `INV-${year}-00041`), ...(leftovers ? [sale(ids.inv49, `DRF-INV-${year}-00003`, { status: 'draft' })] : [])])
   const copy = cloudDb()
-  const here = (coll: string, id: unknown) => db().collection(coll).findOne({ _id: id })
-  await copy.collection('contacts').insertMany([
-    { ...(await here('contacts', customer._id)), companyName: 'Customer as the copy names it' },
-    { _id: ids.newCustomer, orgId, companyName: 'Sold to after the disk went back', type: 'customer', isActive: true },
-  ])
-  await copy.collection('warehouses').insertOne(await here('warehouses', wh._id))
-  await copy.collection('productcategories').insertOne({ _id: ids.nuts, orgId, name: 'Nuts', isActive: true })
-  await copy.collection('products').insertMany([await here('products', bolt._id), { _id: ids.nut, orgId, name: 'Nut M8', sku: `NUT-${n}`, categoryId: ids.nuts, sellingPrice: 10, taxRate: 20, isActive: true }])
-  await copy.collection('invoices').insertMany([
-    sale(ids.inv41, `INV-${year}-00041`, { total: 99 }),
-    sale(ids.inv49, `INV-${year}-00049`),
+  const world = { orgId: String(orgId), oid: orgId, admin, customer, wh, bolt, ids }
+  // What only the copy kept: a customer and an article of after the disk went back, and their sales.
+  const kept = {
+    customer: { _id: ids.newCustomer, orgId, companyName: 'Sold to after the disk went back', type: 'customer', isActive: true },
+    category: { _id: ids.nuts, orgId, name: 'Nuts', isActive: true },
+    article: { _id: ids.nut, orgId, name: 'Nut M8', sku: `NUT-${n}`, categoryId: ids.nuts, sellingPrice: 10, taxRate: 20, isActive: true },
     // Its values typed as the copy holds them: Doubles, a Decimal128, a Date.
-    sale(ids.inv50, `INV-${year}-00050`, {
+    inv50: sale(ids.inv50, `INV-${year}-00050`, {
       contactId: ids.newCustomer, subtotal: new Double(50.5), taxTotal: new Double(10.1), total: new Double(60.6), amountDue: new Double(60.6),
       lines: [line(bolt._id, wh._id, 2), line(ids.nut, wh._id, 3)], keptTypes: { amount: Decimal128.fromString('60.60'), at },
     }),
+    inv52: sale(ids.inv52, `INV-${year}-00052`, { status: 'paid', amountPaid: 12, amountDue: 0, payments: [{ _id: ids.payment, method: 'bank_transfer', amount: 12, date: at }] }),
+  }
+  if (!leftovers) {
+    // lgrai.app's copy: every document this server holds of the org, with its BSON types, and what only the copy kept.
+    for (const e of moveCollections()) {
+      const held = await db().collection(e.collection).find(e.orgPath === '_id' ? { _id: orgId } : { orgId }, { promoteValues: false }).toArray()
+      if (held.length) await copy.collection(e.collection).insertMany(held)
+    }
+    await copy.collection('contacts').insertOne(kept.customer)
+    await copy.collection('productcategories').insertOne(kept.category)
+    await copy.collection('products').insertOne(kept.article)
+    await copy.collection('invoices').insertMany([kept.inv50, kept.inv52])
+    return world
+  }
+  // lgrai.app's copy: what this server holds, its customer under another name there; and what only the copy kept.
+  const here = (coll: string, id: unknown) => db().collection(coll).findOne({ _id: id })
+  await copy.collection('contacts').insertMany([{ ...(await here('contacts', customer._id)), companyName: 'Customer as the copy names it' }, kept.customer])
+  await copy.collection('warehouses').insertOne(await here('warehouses', wh._id))
+  await copy.collection('productcategories').insertOne(kept.category)
+  await copy.collection('products').insertMany([await here('products', bolt._id), kept.article])
+  await copy.collection('invoices').insertMany([
+    sale(ids.inv41, `INV-${year}-00041`, { total: 99 }),
+    sale(ids.inv49, `INV-${year}-00049`),
+    kept.inv50,
     sale(ids.inv51, `INV-${year}-00051`, { lines: [line(ids.ghost, wh._id, 1)] }),
-    sale(ids.inv52, `INV-${year}-00052`, { status: 'paid', amountPaid: 12, amountDue: 0, payments: [{ _id: ids.payment, method: 'bank_transfer', amount: 12, date: at }] }),
+    kept.inv52,
   ])
-  return { orgId: String(orgId), oid: orgId, admin, customer, wh, bolt, ids }
+  return world
 }
 
 /**
@@ -455,6 +480,49 @@ async function runCloudToEnd(runId: string, fetchImpl: typeof fetch) {
 }
 
 /**
+ * Global's mirror of this server, run here as `invoice-number-parts-mirror.flow` runs it: from the copy's watermark,
+ * each page of what this server journaled for the org, built from this server's database and applied to lgrai.app's
+ * copy, until there is none; what the copy asks to have again is journaled again.
+ */
+async function mirrorToCloud(orgId: unknown): Promise<ApplyResult[]> {
+  const client = mongoose.connection.getClient() as unknown as MongoClient
+  const home = async (id: unknown) => {
+    const r = await cloudDb().collection('org_homes').findOne({ orgId: id })
+    return r ? { home: r.home, epoch: r.epoch, state: r.state } : { home: 'global', epoch: 0, state: 'active' as const }
+  }
+  const out: ApplyResult[] = []
+  for (let i = 0; i < 50; i++) {
+    const st = await cloudDb().collection('mirror_state').findOne({ orgId })
+    const built = await buildPage(client, db(), orgId, { after: st?.watermark ?? 0, afterHash: st?.chainHash ?? '', nodeId: NODE })
+    if ('empty' in built) return out
+    if ('refused' in built) throw new Error(`this server would not build a page: ${built.refused} ${built.detail}`)
+    const r = await applyPage(client, cloudDb(), built.bytes, { nodeId: NODE, home })
+    out.push(r)
+    if (!r.ok) return out
+    for (const rs of r.resend) await rejournal(client, db(), orgId, rs.coll, rs.ids)
+  }
+  throw new Error('the copy never caught up')
+}
+
+/**
+ * The same once this server's capture has journaled every write: the change stream journals a burst within about
+ * half a second of its last write, so the copy is caught up when three looks, each 700 ms after the one before,
+ * find nothing new.
+ */
+async function settleCloud(orgId: unknown): Promise<ApplyResult[]> {
+  const out: ApplyResult[] = []
+  for (let quiet = 0, i = 0; quiet < 3; i++) {
+    if (i > 40) throw new Error('this server kept journaling')
+    await new Promise(resolve => setTimeout(resolve, 700))
+    const r = await mirrorToCloud(orgId)
+    out.push(...r)
+    if (r.some(x => !x.ok)) return out
+    quiet = r.length ? 0 : quiet + 1
+  }
+  return out
+}
+
+/**
  * A process that dies right after the sale `id` went in: `Invoice.collection.insertOne`, replaced once by one that
  * inserts and then throws, before anything that follows the insert. The function it returns puts it back.
  */
@@ -509,6 +577,7 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     link('full')
   })
   afterEach(async () => {
+    await stopCapture()
     ;(config.replication as any).registrationFile = linked.registration
     ;(config.replication as any).capture = linked.capture
     ;(config.outbox as any).tokenFile = linked.token
@@ -783,5 +852,35 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     const onCloud = onServer.replace('this server', 'lgrai.app')
     expect(onCloud).toMatch(/^it names contacts [0-9a-f]{24}, which lgrai\.app does not hold$/)
     expect(await importSale(ctx, ghostSale)).toEqual({ ...missing, detail: onCloud })
+  }, 120_000)
+
+  it('D: what this server journals of the import reaches lgrai.app\'s copy and leaves the two sides\' digests equal, so a move back can finish', async () => {
+    const w = await cloudWorld(false)
+    const copy = cloudDb()
+    // Global's records of the org and of this server, as `invoice-number-parts-mirror.flow` keeps them.
+    await copy.collection('org_homes').updateOne({ orgId: w.oid }, { $setOnInsert: { home: NODE, epoch: 1, state: 'active' } }, { upsert: true })
+    await copy.collection('nodes').updateOne({ _id: NODE }, { $set: { status: 'active', linkLevel: 'full' }, $addToSet: { orgIds: w.oid } }, { upsert: true })
+    // This server captures its writes as a server at Full does: its change stream from now on, and the org seeded.
+    Object.assign(config.replication, { capture: true })
+    expect(await captureTick()).toEqual({ tailing: true, enabled: 1 })
+    // What a move back compares: lgrai.app's copy against this server.
+    const mismatch = async () => digestMismatch(await homeDigests(copy, w.oid), await homeDigests(db(), w.oid))
+    expect(await mismatch()).toContain('invoices')
+
+    const run = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
+    const done = await runCloudToEnd(run.runId, cloudAt(w.orgId))
+    expect(done.state).toBe('done')
+    // Both sales, the customer, the article and its category; nothing left for a person.
+    expect(done.counts).toEqual({ imported: 5 })
+    expect(await Invoice.countDocuments({ _id: { $in: [w.ids.inv50, w.ids.inv52] } })).toBe(2)
+    // What the import wrote here is not on the copy until its pages are applied there.
+    expect(await mismatch()).not.toEqual([])
+
+    const results = await settleCloud(w.oid)
+    expect(results.length).toBeGreaterThan(0)
+    expect(results.every(r => r.ok)).toBe(true)
+    expect(await mismatch()).toEqual([])
+    // The two kept sales on the copy are this server's, byte for byte.
+    for (const id of [w.ids.inv50, w.ids.inv52]) expect(await cloudBytesOf('invoices', id)).toBe(await bytesOf('invoices', id))
   }, 120_000)
 })
