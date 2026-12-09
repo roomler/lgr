@@ -474,7 +474,7 @@
     "lgr/no-as-any": 2
   },
   "packages/services/src/biz/doc-import/persist-movement.ts": {
-    "lgr/no-as-any": 9
+    "lgr/no-as-any": 8
   },
   "packages/services/src/biz/doc-import/persist.ts": {
     "lgr/no-as-any": 6

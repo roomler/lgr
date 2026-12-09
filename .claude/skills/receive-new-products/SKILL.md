@@ -96,7 +96,8 @@ Options: `--org <slug>` (default `regal-pz`) · `--api <url>` ·
   skill on an already-received delivery re-applies prices (no re-receive, no new
   movement). This is how you back-fill prices for deliveries booked before the fix.
 - **Creates products indistinguishable from seed-products output**: SKU
-  continues the org's numeric sequence (max `<PREFIX>-NNNNN` + 1), category
+  the next of the org's SKU series, given by the server (the prefix the sequences
+  page sets; a server older than the series gets max `<PREFIX>-NNNNN` + 1), category
   Общи, type goods, taxRate 20, and the 10 canonical priceTiers slots
   (Доставна цена, Цена на едро, Цена 0…Цена 7) with `manualOverride` and
   tier-name `tags` on non-zero sale tiers — so tag-based price resolution works

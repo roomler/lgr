@@ -3106,6 +3106,7 @@
   },
   "warehouse": {
     "sku": "Artikelnr.",
+    "skuAuto": "Leer lassen für die nächste Artikelnummer der Folge",
     "product": "Produkt",
     "category": "Kategorie",
     "unit": "Einheit",
@@ -4241,6 +4242,7 @@
     "continuous": "Ohne Jahr",
     "continuousHint": "Ohne Jahr: zehn Ziffern, die von einem Jahr ins nächste weiterlaufen (INV-0000000413), oberhalb jeder bereits vergebenen Nummer. Gilt für Dokumente, die ab jetzt ausgestellt werden.",
     "posSessions": "Kassensitzungen",
+    "productSku": "Artikelnummern",
     "empty": "Noch keine Nummernkreise",
     "emptyHint": "Nummernkreise erscheinen hier, sobald Sie Ihr erstes Dokument erstellen."
   },

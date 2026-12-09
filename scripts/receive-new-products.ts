@@ -215,15 +215,24 @@ function repriceTiers(existing: any[] | undefined, tiers: Record<string, number>
   return slots
 }
 
-/** Next SKU continuing the org's numeric sequence (max <PREFIX>-NNNNN + 1). */
-async function nextSkuBase(): Promise<{ prefix: string; next: number; pad: number }> {
+/**
+ * Where the new products' SKUs come from. The org's SKU series numbers them on the server (`GET
+ * /warehouse/product/next-sku` says what it gives next, under the prefix the sequences page sets), so the
+ * products are created WITHOUT a SKU (`fromSeries`). A server older than the series does not know the route
+ * and wants the SKU sent: then it is numbered here, as it was before (max <PREFIX>-NNNNN + 1).
+ */
+async function skuPlan(): Promise<{ prefix: string; next: number; pad: number; fromSeries: boolean }> {
+  try {
+    const m = String((await http('GET', org('/warehouse/product/next-sku'))).next || '').match(/^(.*)-(\d+)$/)
+    if (m) return { prefix: m[1], next: parseInt(m[2], 10), pad: m[2].length, fromSeries: true }
+  } catch { /* an older server: number them here */ }
   const d = await http('GET', org('/warehouse/product?page=0&size=10&sortBy=sku&sortOrder=desc'))
   for (const p of d.products || []) {
     const m = String(p.sku || '').match(/^(.*)-(\d+)$/)
-    if (m) return { prefix: m[1], next: parseInt(m[2], 10) + 1, pad: m[2].length }
+    if (m) return { prefix: m[1], next: parseInt(m[2], 10) + 1, pad: m[2].length, fromSeries: false }
   }
   const prefix = orgSlug.toUpperCase().replace(/[^A-Z0-9]/g, '') || 'SKU'
-  return { prefix, next: 1, pad: 5 }
+  return { prefix, next: 1, pad: 5, fromSeries: false }
 }
 
 async function stockLevelFor(productId: string, warehouseId: string): Promise<{ qty: number; avgCost: number } | null> {
@@ -283,8 +292,9 @@ async function main() {
     plan.push({ it, existing, selling, unit: normalizeUnit(it.unit) })
   }
 
-  const { prefix, next, pad } = await nextSkuBase()
+  const { prefix, next, pad, fromSeries } = await skuPlan()
   let skuCursor = next
+  if (fromSeries) console.log(`SKUs: the org's series gives them on the server, from ${prefix}-${String(next).padStart(pad, '0')}`)
   console.log()
   for (const p of plan) {
     if (p.existing) {
@@ -321,7 +331,7 @@ async function main() {
       // the receipt carries no Цена 2 (or holds it as a typo). The delivery price stays the line's unit cost.
       const purchase = purchasePriceForNewProduct(p.it.cost, p.it.tiers)
       const res = await http('POST', org('/warehouse/product'), {
-        sku: `${prefix}-${String(next + created).padStart(pad, '0')}`,
+        ...(fromSeries ? {} : { sku: `${prefix}-${String(next + created).padStart(pad, '0')}` }),
         name: p.it.name, category: cat.name, categoryId: cat._id || cat.id,
         type: 'goods', unit: p.unit, purchasePrice: purchase, sellingPrice: p.selling,
         currency: 'BGN', taxRate: 20, trackInventory: true, isActive: true,
