@@ -98,8 +98,8 @@ test.beforeAll(async () => {
   made.users.push(String(user._id || user.id))
 })
 
-// What can be undone is: the draft deleted, the reader removed, the clients switched off (a later spec asks for "the
-// newest active contact", `helpers/api.ts#activeContact`).
+// What can be undone is: the draft deleted, the reader removed, the clients switched off (a later spec asks for "an
+// active contact", `helpers/api.ts#activeContact`).
 test.afterAll(async () => {
   if (doc.draft) await api.del(`/invoicing/internal-orders/${doc.draft.id}`).catch(() => null)
   for (const id of made.users) await api.del(`/user/${id}`).catch(() => null)

@@ -121,16 +121,16 @@ test('sorts by a tier — every filtered article, the ones without a price last 
   const header = table.locator('thead th').filter({ hasText: /^Цена 1$/ })
 
   await header.click()
-  await expect(page).toHaveURL(/sortBy=tier_1&sortOrder=asc/)
+  // Ascending is the list's default order (owner, 2026-12-08: by name, A to Z), so the URL carries only the key.
+  await expect(page).toHaveURL(/[?&]sortBy=tier_1(&|$)/)
+  await expect(page).not.toHaveURL(/sortOrder=/)
   await expect.poll(() => skus(table)).toEqual(['b', 'd', 'a', 'c'])
 
   await header.click()
   await expect.poll(() => skus(table)).toEqual(['a', 'd', 'b', 'c'])
 
-  // The URL follows the table 250 ms later (`useListQueryState`); descending is the list's
-  // default order, so it is the one the URL leaves out.
-  await expect(page).not.toHaveURL(/sortOrder=asc/)
-  await expect(page).toHaveURL(/sortBy=tier_1/)
+  // The URL follows the table 250 ms later (`useListQueryState`); descending is not the default, so the URL says it.
+  await expect(page).toHaveURL(/sortBy=tier_1&sortOrder=desc/)
   await page.reload()
   await expect(table.locator('tbody tr')).toHaveCount(4, { timeout: 15000 })
   await expect.poll(() => skus(table)).toEqual(['a', 'd', 'b', 'c'])

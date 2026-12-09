@@ -50,7 +50,9 @@ function fixture(): Promise<Fixture> {
 async function stockedWarehouse(session: Awaited<ReturnType<typeof apiLogin>>) {
   const { warehouses } = await apiGet(session, '/warehouse/warehouse?size=1000')
   for (const w of (warehouses || []).filter((x: any) => x.isActive !== false)) {
-    const { stockLevels, total } = await apiGet(session, `/warehouse/stock-level?warehouseId=${w._id}&size=1`)
+    // The newest level, as before the list opened by name (owner, 2026-12-08): the first by name can be an article another
+    // spec made and deactivated, which the count's search (active articles) does not find.
+    const { stockLevels, total } = await apiGet(session, `/warehouse/stock-level?warehouseId=${w._id}&size=1&sortBy=createdAt&sortOrder=desc`)
     if (stockLevels?.length && stockLevels[0].productSku) return { warehouse: w, level: stockLevels[0], levels: Number(total) || 0 }
   }
   throw new Error('the seed has a warehouse that holds stock')

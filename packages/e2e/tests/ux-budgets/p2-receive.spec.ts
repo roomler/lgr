@@ -103,7 +103,8 @@ interface SupplierChoice {
 /** Uncounted: which supplier the walk receives from (see the header, B-8). */
 async function pickSupplier(api: Api): Promise<SupplierChoice> {
   const all: any[] = (await api.get('/invoicing/contact?size=500')).contacts || []
-  const oldField = new Set(((await api.get('/invoicing/contact')).contacts || []).map((c: any) => c._id))
+  // The old field's list: the API's first 10 contacts, which were its newest (the API opens by name since 2026-12-08).
+  const oldField = new Set(((await api.get('/invoicing/contact?sortBy=createdAt&sortOrder=desc')).contacts || []).map((c: any) => c._id))
   const suppliers = all.filter(c => c.type === 'supplier' || c.type === 'both')
   const unreachable = suppliers.filter(c => !oldField.has(c._id))
   const chosen = unreachable.find(c => c.companyName === SUPPLIER) || unreachable[0]

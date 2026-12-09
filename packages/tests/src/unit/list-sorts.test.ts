@@ -21,12 +21,22 @@ describe('chooseListSort', () => {
   it('runs the default sort for a key the list does not declare, a name looked up after the page, or nothing', () => {
     expect(chooseListSort('invoices', 'contactName', 'asc')).toEqual({ key: 'invoiceNumber', field: 'invoiceNumber', order: -1 })
     expect(chooseListSort('invoices', 'lines.productId', 'asc')).toEqual({ key: 'invoiceNumber', field: 'invoiceNumber', order: -1 })
-    expect(chooseListSort('stockLevels', 'productName', 'asc')).toEqual({ key: 'createdAt', field: 'createdAt', order: -1 })
+    expect(chooseListSort('stockLevels', 'warehouseName', 'desc')).toEqual({ key: 'productName', field: 'productName', order: 1 })
     expect(chooseListSort('products', undefined, undefined)).toEqual({ key: 'name', field: 'name', order: 1 })
     expect(chooseListSort('movements', '', 'asc')).toEqual({ key: 'number', field: 'movementNumber', order: -1 })
     expect(chooseListSort('movements', { $gt: '' }, 'asc')).toEqual({ key: 'number', field: 'movementNumber', order: -1 })
     // An inherited name is not a key.
     expect(chooseListSort('products', 'constructor', 'asc')).toEqual({ key: 'name', field: 'name', order: 1 })
+  })
+
+  it('opens the Products and the Stock levels lists by name, A to Z (owner, 2026-12-08), and keeps a column\'s sort', () => {
+    expect(chooseListSort('products', undefined, undefined)).toEqual({ key: 'name', field: 'name', order: 1 })
+    expect(chooseListSort('stockLevels', undefined, undefined)).toEqual({ key: 'productName', field: 'productName', order: 1 })
+    // The article's name, which a level does not carry: read in the articles' own order (`stock-level-order`).
+    expect(LIST_SORTS.stockLevels.keys.productName!.served).toEqual({ aggregate: expect.stringContaining('stock-level-order') })
+    expect(chooseListSort('stockLevels', 'productName', 'desc')).toEqual({ key: 'productName', field: 'productName', order: -1 })
+    expect(chooseListSort('stockLevels', 'createdAt', 'desc')).toEqual({ key: 'createdAt', field: 'createdAt', order: -1 })
+    expect(chooseListSort('products', 'createdAt', 'desc')).toEqual({ key: 'createdAt', field: 'createdAt', order: -1 })
   })
 
   it('passes the Products list\'s own sorts (price tiers, stock) through for their own path', () => {
