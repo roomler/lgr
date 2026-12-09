@@ -79,6 +79,7 @@ const READS_NO_BODY: Record<string, string> = {
   'POST /api/org/:orgId/moves/fenced-exports/:exportId/import': ACTION,
   'POST /api/org/:orgId/moves/:id/abort': ACTION,
   'POST /api/org/:orgId/server/kept/:moveId/import': ACTION,
+  'POST /api/org/:orgId/server/kept/from-cloud': ACTION,
   'POST /api/admin/nodes/held/after-restore': 'it releases what the restore held, all of it',
   'POST /api/org/:orgId/address/': 'it asks lgrai.app for the org\'s address; nothing is chosen by the caller',
   'POST /api/admin/addresses/:id/approve': ACTION,

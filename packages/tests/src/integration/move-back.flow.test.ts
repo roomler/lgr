@@ -704,6 +704,26 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     expect(await moveBackTick(new Date(Date.now() + DRAIN_WAIT_MS + 60_000))).toBe(0)
   }, 120_000)
 
+  it('B41: once the server reports the digests its import of the kept sale leaves, equal to the copy\'s, a new move back of the org finishes: answered ok, and the org lives on lgrai.app at the next epoch', async () => {
+    const k = await keptByReconcile()
+    // The move back that names the kept sale ends at once, with the action.
+    const first = await startedOn(k)
+    expect(bare(await drained(k.nodeId, first.id, first.report))).toEqual(asked)
+    expect(bare(await drained(k.nodeId, first.id, { ...first.report, sales: { ids: { invoices: k.serverSales } } }))).toEqual({ wait: 'digests', mismatch: ['invoices'], action: 'import_kept_sales' })
+    expect(await OrgMove.findById(first.id).lean()).toMatchObject({ state: 'aborted' })
+    // The server imported the sale and its pages reached the copy (kept-import.flow, D): its digests are the copy's.
+    const report = { head: k.head, journalEpoch: k.journalEpoch }
+    const again = await startMoveBack(String(k.orgId), { id: String(k.admin._id) })
+    expect(again).toMatchObject({ kind: 'to_global', state: 'freezing', epochFrom: 1, epochTo: 2 })
+    const id = String(again._id)
+    expect(await drained(k.nodeId, id, report)).toEqual({ need: 'digests' })
+    expect(await drained(k.nodeId, id, { ...report, digests: await homeDigests(db(), k.oid) })).toEqual({ wait: 'placing' })
+    expect(await moveBackTick(new Date())).toBe(1)
+    forgetAllHomes()
+    expect(await homeOf(k.oid, { fresh: true })).toMatchObject({ home: 'global', epoch: 2, state: 'active' })
+    expect(await drained(k.nodeId, id, report)).toEqual({ ok: true, epoch: 2, orgId: String(k.orgId), repoints: [] })
+  }, 120_000)
+
   it('B41: however many sales only the copy holds, the detail stays within its bounds, names as many as fit and counts the rest, and ends with the action; so does the error', async () => {
     const k = await keptByReconcile()
     const many = Array.from({ length: 60 }, (_, i) => ({ _id: new mongoose.Types.ObjectId(), orgId: k.oid, status: 'sent', invoiceNumber: `INV-2026-2${String(i).padStart(4, '0')}` }))

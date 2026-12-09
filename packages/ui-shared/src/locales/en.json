@@ -5298,6 +5298,33 @@
         "kept_draft": "a draft: a person decides",
         "booking_failed": "it could not be booked",
         "session_not_journaled": "the session's journal entry waits for its other sales"
+      },
+      "cloud": {
+        "title": "Sales that lgrai.app's copy kept",
+        "intro": "A move back to lgrai.app ends when lgrai.app's copy holds issued sales that this server does not. Bring them into this server's books here, then start the move back again.",
+        "action": "Bring lgrai.app's kept sales into the books",
+        "dialogIntro": "This server asks lgrai.app for the issued sales its copy holds and this server does not, and goes through them one by one:",
+        "ruleIn": "such a sale is kept exactly as lgrai.app's copy holds it, with its number, and booked here: its stock, below zero if need be, its journal entry and its payments' entries. What it names comes with it;",
+        "ruleLeft": "a number this server gave to another document, a draft, a till transaction, and anything it cannot book are left for a person, each with why;",
+        "ruleNever": "nothing this server's books hold is touched.",
+        "none": "Not asked for yet.",
+        "requested": "Asked for {when}. This server starts by itself.",
+        "ended": "Stopped {when}: {why}",
+        "tooOld": "lgrai.app does not know this request yet and must be updated first. Nothing was brought in.",
+        "refused": {
+          "org_home_elsewhere": "This organization does not live on this server now.",
+          "not_full": "This server's link to lgrai.app is not at Full.",
+          "already_running": "This server is already bringing them into the books."
+        },
+        "reason": {
+          "number_taken": "this server gave this number to another document: a credit note and a re-issue resolve it",
+          "missing_reference": "it names something this server does not hold",
+          "held_here": "this server already holds it",
+          "same_id": "this server already holds it, changed here",
+          "unique_conflict": "it clashes with a document this server holds",
+          "not_this_org": "it belongs to another organization",
+          "not_imported_kind": "this kind of document is brought in by a person"
+        }
       }
     }
   },

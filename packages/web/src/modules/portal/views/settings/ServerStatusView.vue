@@ -186,6 +186,35 @@
             </v-card-text>
           </v-card>
         </v-col>
+
+        <!-- B41: the issued sales lgrai.app's copy kept, asked for from lgrai.app and brought into this server's books. -->
+        <v-col v-if="keptRead" cols="12">
+          <v-card variant="outlined" data-test="server-kept-cloud">
+            <v-card-title class="text-subtitle-1">{{ $t('serverStatus.kept.cloud.title') }}</v-card-title>
+            <v-card-text>
+              <p class="text-body-2 mb-2">{{ $t('serverStatus.kept.cloud.intro') }}</p>
+              <v-btn v-cap="'servers.manage'" size="small" color="primary" variant="tonal" prepend-icon="mdi-download" class="mb-2" data-test="kept-cloud-ask" @click="askKeptCloud">{{ $t('serverStatus.kept.cloud.action') }}</v-btn>
+              <p v-if="!keptCloudRuns.length" class="text-body-2 text-medium-emphasis">{{ $t('serverStatus.kept.cloud.none') }}</p>
+              <div v-for="run in keptCloudRuns" :key="run.runId" class="mt-2" data-test="kept-cloud-run">
+                <p class="text-body-2 mb-1">{{ run.said.state }}</p>
+                <v-alert v-if="run.said.error" type="warning" variant="tonal" density="compact" class="mb-2">{{ run.said.error }}</v-alert>
+                <p v-if="run.counts" class="text-body-2 mb-1">{{ keptCounts(run.counts) }}</p>
+                <v-table v-if="run.rows.length" density="compact" data-test="kept-cloud-left">
+                  <thead><tr><th>{{ $t('serverStatus.kept.leftTitle') }}</th><th>{{ $t('serverStatus.kept.reasonHeader') }}</th></tr></thead>
+                  <tbody>
+                    <tr v-for="l in run.rows" :key="`${l.coll}|${l.docKey}`">
+                      <td>{{ l.number || `${l.coll} ${l.docKey}` }}</td>
+                      <td>
+                        {{ l.said.words }}
+                        <div v-if="l.said.caption" class="text-caption text-medium-emphasis">{{ l.said.caption }}</div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </v-table>
+              </div>
+            </v-card-text>
+          </v-card>
+        </v-col>
       </v-row>
     </template>
 
@@ -205,6 +234,26 @@
           <v-spacer />
           <v-btn variant="text" @click="keptDialog = false">{{ $t('common.cancel') }}</v-btn>
           <v-btn v-cap="'servers.manage'" color="primary" variant="flat" :loading="askingKept" data-test="kept-confirm" @click="confirmKept">{{ $t('serverStatus.kept.confirm') }}</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <v-dialog v-model="keptCloudDialog" max-width="600">
+      <v-card data-test="kept-cloud-dialog">
+        <v-card-title>{{ $t('serverStatus.kept.cloud.action') }}</v-card-title>
+        <v-card-text>
+          <p class="text-body-2 mb-2">{{ $t('serverStatus.kept.cloud.dialogIntro') }}</p>
+          <ul class="text-body-2 ml-4 mb-2">
+            <li>{{ $t('serverStatus.kept.cloud.ruleIn') }}</li>
+            <li>{{ $t('serverStatus.kept.cloud.ruleLeft') }}</li>
+            <li>{{ $t('serverStatus.kept.cloud.ruleNever') }}</li>
+          </ul>
+          <v-alert v-if="keptCloudError" type="error" variant="tonal" density="compact">{{ keptCloudError }}</v-alert>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="keptCloudDialog = false">{{ $t('common.cancel') }}</v-btn>
+          <v-btn v-cap="'servers.manage'" color="primary" variant="flat" :loading="askingKeptCloud" data-test="kept-cloud-confirm" @click="confirmKeptCloud">{{ $t('serverStatus.kept.confirm') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -256,6 +305,7 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
 import { updateAlarmed, updateLine } from './update-line'
+import { keptCloudLeft, keptCloudRefusal, keptCloudRun, type KeptCloudRun } from './kept-cloud'
 
 /**
  * A master's own status page (FR-20.98, FR-20.50, plan step P3-8b): on the server, for the org's
@@ -514,6 +564,41 @@ async function confirmKept() {
   }
 }
 
+// B41: the issued sales lgrai.app's copy kept, asked for from lgrai.app and brought into this server's books. The card
+// shows whenever the listing was read, which happens on a server's page only; what it says of a run is kept-cloud.ts's.
+const keptRead = ref(false)
+const keptCloud = ref<KeptCloudRun[]>([])
+const keptCloudDialog = ref(false)
+const askingKeptCloud = ref(false)
+const keptCloudError = ref('')
+const keptCloudRuns = computed(() =>
+  keptCloud.value.map(run => ({
+    ...run,
+    said: keptCloudRun(run, t, when),
+    rows: (run.left ?? []).map(l => ({ ...l, said: keptCloudLeft(l, t, te) })),
+  })),
+)
+function askKeptCloud() {
+  keptCloudError.value = ''
+  keptCloudDialog.value = true
+}
+async function confirmKeptCloud() {
+  const orgId = appStore.currentOrg?.id
+  if (!orgId) return
+  askingKeptCloud.value = true
+  try {
+    await httpClient.post(`/org/${orgId}/server/kept/from-cloud`)
+    keptCloudDialog.value = false
+    showSnackbar(t('serverStatus.kept.requested'), 'success')
+    await load()
+  } catch (e) {
+    const body = (e as { response?: { data?: Parameters<typeof keptCloudRefusal>[0] } } | null)?.response?.data
+    keptCloudError.value = keptCloudRefusal(body, t)
+  } finally {
+    askingKeptCloud.value = false
+  }
+}
+
 // #549: the numbering card, reloaded when the server's word on numbering changes. Never every 30 s:
 // a locked card asks each fiscal device for its last document.
 const numberingCard = ref<InstanceType<typeof LastNumbersCard> | null>(null)
@@ -533,7 +618,10 @@ async function load() {
     const locked = !!s.value?.org?.home?.numberingLocked
     if (numberingLocked !== null && locked !== numberingLocked) void numberingCard.value?.reload()
     numberingLocked = locked
-    kept.value = (await httpClient.get(`/org/${orgId}/server/kept`).catch(() => ({ data: { kept: [] } }))).data.kept ?? []
+    const listing = (await httpClient.get(`/org/${orgId}/server/kept`).catch(() => ({ data: null }))).data
+    kept.value = listing?.kept ?? []
+    keptCloud.value = listing?.cloud ?? []
+    keptRead.value = !!listing
   } catch (e: any) {
     if (e?.response?.status === 404) elsewhere.value = true
   } finally {
