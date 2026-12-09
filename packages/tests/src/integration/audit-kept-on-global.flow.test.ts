@@ -82,9 +82,9 @@ describe('on global, an entry about an org whose home is a server', () => {
     expect(String(row.userId)).toBe(w.userId)
     expect(row.timestamp instanceof Date).toBe(true)
     expect(await inTrail(w.away)).toBe(0)
-    const after = auditHealth()
-    expect(after.writeFailures).toBe(before.writeFailures)
-    expect(after.keptOnGlobal).toBe(before.keptOnGlobal + 1)
+    // The count is raised once the write has answered its writer, which is after the row can be read here.
+    expect(await until(async () => auditHealth().keptOnGlobal === before.keptOnGlobal + 1)).toBe(true)
+    expect(auditHealth().writeFailures).toBe(before.writeFailures)
   })
 
   it('also while the org freezes for a move, home still here', async () => {
