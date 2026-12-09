@@ -5326,6 +5326,41 @@
           "not_imported_kind": "diese Art Dokument übernimmt ein Mensch"
         }
       }
+    },
+    "oldCopy": {
+      "title": "Die alte Kopie der Organisation auf diesem Server",
+      "intro": "Die Organisation ist nicht mehr auf diesem Server zu Hause. Dieser Server hält noch, schreibgeschützt, die Kopie, die er hatte, als die Organisation wegzog. Ein Umzug zurück hierher übernimmt diese Kopie, wenn lgrai.app beweisen kann, dass sie unverändert ist. Wenn nicht, wird die Kopie zuerst entfernt, und der Umzug ist dann ein gewöhnlicher.",
+      "goes": "Was entfernt wird: alles, was zur Organisation gehört, in der Datenbank dieses Servers. Ihre Dokumente und Bücher, ihre Einstellungen, die Mitgliedschaften ihrer Benutzer hier, die Anmeldedaten, die lgrai.app für sie geliefert hat, und ihre Schlüssel zur Registrierung von Desktops. Eine noch laufende Übernahme aufbewahrter Verkäufe wird beendet.",
+      "stays": "Was bleibt: jede Datei auf der Festplatte dieses Servers und seine Sicherungen, die eigenen Konten der Personen, die Aufzeichnungen dieses Servers über die Umzüge und Importe der Organisation und der Eintrag dieser Entfernung.",
+      "asksFirst": "Dieser Server fragt zuerst lgrai.app und entfernt nichts, solange lgrai.app nicht bestätigt, dass die Organisation nicht hier zu Hause ist und gerade nicht umzieht.",
+      "after": "Wenn die Entfernung erledigt ist, ist die Organisation nicht mehr auf diesem Server: niemand kann sich hier bei ihr anmelden, auch Sie nicht, und diese Seite von ihr ist weg. lgrai.app trägt die Entfernung in das Prüfprotokoll der Organisation ein.",
+      "nameLabel": "Geben Sie zum Anfordern den Namen der Organisation ein: {name}",
+      "action": "Die alte Kopie dieses Servers entfernen",
+      "confirm": "Die Entfernung anfordern",
+      "asked": "Die Entfernung wurde angefordert. Dieser Server führt sie von selbst aus.",
+      "phase": {
+        "requested": "Angefordert {when} von {by}. Dieser Server fragt zuerst lgrai.app.",
+        "confirmed": "lgrai.app hat bestätigt. Die Entfernung beginnt von selbst.",
+        "removing": "Die Entfernung läuft.",
+        "removedNotHeard": "Entfernt {when}. lgrai.app weiß noch nichts davon: dieser Server teilt es ihm von selbst erneut mit.",
+        "removedHeard": "Entfernt {when}, angefordert von {by}. lgrai.app hat es {heard} eingetragen.",
+        "refused": "Abgelehnt {when}: {why}"
+      },
+      "lastTry": "Letzter Versuch, lgrai.app zu benachrichtigen: {when}, Antwort {answer}",
+      "noAnswer": "keine Antwort",
+      "byUnknown": "einem Administrator",
+      "moving": "Die Organisation zieht gerade um. Die alte Kopie kann entfernt werden, sobald der Umzug beendet ist.",
+      "nothingHere": "In der Datenbank dieses Servers ist nichts von der Organisation.",
+      "lastTitle": "Die letzte Entfernung",
+      "documents": "{count} Dokumente in {collections} Sammlungen wurden entfernt.",
+      "gone": "Dieser Server lässt Sie nicht mehr in diese Organisation: die Entfernung hat ihre Mitgliedschaften hier genommen. Das Prüfprotokoll der Organisation auf lgrai.app hält es fest.",
+      "refused": {
+        "name_differs": "Das ist nicht der Name der Organisation.",
+        "lives_here": "Die Organisation ist auf diesem Server zu Hause: es gibt keine alte Kopie zu entfernen.",
+        "moving": "Die Organisation zieht gerade um. Die alte Kopie kann entfernt werden, sobald der Umzug beendet ist.",
+        "nothing_here": "In der Datenbank dieses Servers ist nichts von der Organisation.",
+        "already_requested": "Eine Entfernung wurde bereits angefordert."
+      }
     }
   },
   "desktops": {
