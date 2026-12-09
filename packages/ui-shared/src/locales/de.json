@@ -5297,6 +5297,33 @@
         "kept_draft": "ein Entwurf: ein Mensch entscheidet",
         "booking_failed": "es konnte nicht verbucht werden",
         "session_not_journaled": "der Buchungssatz der Schicht wartet auf ihre anderen Verkäufe"
+      },
+      "cloud": {
+        "title": "Verkäufe, die die Kopie auf lgrai.app aufbewahrt hat",
+        "intro": "Ein Umzug zurück zu lgrai.app endet, wenn die Kopie auf lgrai.app ausgestellte Verkäufe hat, die dieser Server nicht hat. Verbuchen Sie sie hier in den Büchern dieses Servers und starten Sie danach den Umzug zurück erneut.",
+        "action": "Die auf lgrai.app aufbewahrten Verkäufe verbuchen",
+        "dialogIntro": "Dieser Server fragt lgrai.app nach den ausgestellten Verkäufen, die die Kopie auf lgrai.app hat und dieser Server nicht, und geht sie einzeln durch:",
+        "ruleIn": "ein solcher Verkauf bleibt genau so, wie die Kopie auf lgrai.app ihn hat, mit seiner Nummer, und wird hier verbucht: sein Bestand, notfalls unter null, sein Buchungssatz und die seiner Zahlungen. Was er nennt, kommt mit;",
+        "ruleLeft": "eine Nummer, die dieser Server einem anderen Dokument gab, ein Entwurf, eine Kassentransaktion und alles, was sich nicht verbuchen lässt, bleiben für einen Menschen, jeweils mit Grund;",
+        "ruleNever": "nichts aus den Büchern dieses Servers wird angefasst.",
+        "none": "Noch nicht angefordert.",
+        "requested": "Angefordert {when}. Dieser Server beginnt von selbst.",
+        "ended": "Gestoppt {when}: {why}",
+        "tooOld": "lgrai.app kennt diese Anforderung noch nicht und muss zuerst aktualisiert werden. Nichts wurde übernommen.",
+        "refused": {
+          "org_home_elsewhere": "Die Organisation ist jetzt nicht auf diesem Server zu Hause.",
+          "not_full": "Die Verbindung dieses Servers zu lgrai.app steht nicht auf Vollständig.",
+          "already_running": "Dieser Server verbucht sie bereits."
+        },
+        "reason": {
+          "number_taken": "dieser Server gab diese Nummer einem anderen Dokument: eine Gutschrift und eine Neuausstellung lösen das",
+          "missing_reference": "es nennt etwas, das dieser Server nicht hat",
+          "held_here": "dieser Server hat es bereits",
+          "same_id": "dieser Server hat ein anderes Dokument mit derselben ID",
+          "unique_conflict": "es kollidiert mit einem Dokument, das dieser Server hat",
+          "not_this_org": "es gehört zu einer anderen Organisation",
+          "not_imported_kind": "diese Art Dokument übernimmt ein Mensch"
+        }
       }
     }
   },
