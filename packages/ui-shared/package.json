@@ -10,6 +10,8 @@
     "./composables/report-error": "./src/composables/report-error.ts",
     "./composables/useCurrency": "./src/composables/useCurrency.ts",
     "./format": "./src/format/format.ts",
+    "./audit/audit-labels": "./src/audit/audit-labels.ts",
+    "./audit/audit-values": "./src/audit/audit-values.ts",
     "./composables/usePaginatedTable": "./src/composables/usePaginatedTable.ts",
     "./composables/useListQueryState": "./src/composables/useListQueryState.ts",
     "./composables/page-sizes": "./src/composables/page-sizes.ts",
