@@ -39,6 +39,8 @@ const LATER = '2026-12-08T10:05:00.000Z'
 const say = (r: Partial<KeptCloudRun>, tr: Translate = t) => keptCloudRun({ runId: 'r1', state: 'requested', requestedAt: ASKED, ...r }, tr, when)
 const left = (row: KeptCloudLeftRow) => keptCloudLeft(row, t, te)
 const FAILED = 'It could not be asked for.'
+/** The en and the em dash, named by their code points so that this file holds neither. */
+const DASHES = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`)
 
 describe('the sales lgrai.app\'s copy kept, on the server\'s status page (FR-20, B41)', () => {
   it('says a run that was asked for with since when, and that the server starts it by itself', () => {
@@ -101,7 +103,7 @@ describe('the sales lgrai.app\'s copy kept, on the server\'s status page (FR-20,
       const said = block(cat)
       expect(said.map(([k]) => k).sort()).toEqual([...english.keys()].sort())
       for (const [k, v] of said) {
-        expect(`${k}: ${v}`).not.toMatch(/[–—]/)
+        expect(`${k}: ${v}`).not.toMatch(DASHES)
         expect(`${k}: ${names(v)}`).toBe(`${k}: ${names(english.get(k) ?? '')}`)
       }
       for (const k of ['title', 'intro', 'action', 'dialogIntro', 'tooOld']) expect(String(at(cat, `serverStatus.kept.cloud.${k}`))).toContain('lgrai.app')
