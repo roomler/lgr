@@ -30,15 +30,16 @@ import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { mongo } from 'mongoose'
+import { nodeRole } from 'config'
 import { isQuoteType } from 'config/constants'
 import { mongoose } from 'db/connection'
-import { FencedExport, FencedImportItem, Invoice, StockMovement } from 'db/models'
+import { AuditLog, FencedExport, FencedImportItem, Invoice, StockMovement } from 'db/models'
 import { assertHomeIsHere } from 'db/home/home'
 import { withNumberParts } from 'db/plugins/invoice-number-parts'
 import { getRepos } from '../../context.js'
 import { logger } from '../../logger/logger.js'
 import { postInvoiceJournal, postPaymentJournal, postPosSessionJournal } from '../../events/handlers.js'
-import { createAuditEntry, recordAuditEntry } from '../audit-log.service.js'
+import { recordAuditEntry } from '../audit-log.service.js'
 import { createInvoiceStockMovement } from '../invoicing.service.js'
 import { withMovementNumber } from '../movement-number.js'
 import { continuousSuffixOf, draftSequenceKeyFor, getNextDraftInvoiceNumber, sequenceKeyFor } from '../invoice-numbering.service.js'
@@ -87,40 +88,54 @@ export interface Outcome {
   detail?: string
   number?: string
 }
+/**
+ * Who holds the data a detail speaks of: the node this code runs on. The fenced import runs on lgrai.app; a kept
+ * file's import and a run of the sales lgrai.app's copy kept run on the org's server, which a detail calls this server.
+ */
+const holder = () => (nodeRole() === 'master' ? 'this server' : 'lgrai.app')
+
 const imported = (reason?: string, number?: string, detail?: string): Outcome => ({ outcome: 'imported', ...(reason ? { reason } : {}), ...(number ? { number } : {}), ...(detail ? { detail } : {}) })
 const skipped = (reason: string, detail?: string, number?: string): Outcome => ({ outcome: 'skipped', reason, ...(detail ? { detail: detail.slice(0, 2000) } : {}), ...(number ? { number } : {}) })
 const failed = (detail: string, number?: string): Outcome => ({ outcome: 'failed', reason: 'booking_failed', detail: detail.slice(0, 2000), ...(number ? { number } : {}) })
 
 /**
- * One import run. `runId` is what its rows carry (`fenced_import_items.exportId`): the export's id, or
- * the re-seed's (P3-7g, `kept-import.service.ts`). `source` is what the documents it brings in say they
- * came from (`importedFrom`, with when and who).
+ * One import run. `runId` is what its rows carry (`fenced_import_items.exportId`): the export's id, the
+ * re-seed's (P3-7g, `kept-import.service.ts`), or a run of its own that asks lgrai.app for the sales its
+ * copy kept (B41). `source` is what the documents it brings in say they came from (`importedFrom`, with
+ * when and who).
  */
 export interface Ctx {
   orgId: string
   org: ObjectId
   runId: ObjectId
-  source: { kind: 'fenced_export'; exportId: ObjectId; moveId: ObjectId; nodeId: string } | { kind: 'reseed_kept'; moveId: ObjectId; nodeId: string }
+  source:
+    | { kind: 'fenced_export'; exportId: ObjectId; moveId: ObjectId; nodeId: string }
+    | { kind: 'reseed_kept'; moveId: ObjectId; nodeId: string }
+    | { kind: 'cloud_kept'; runId: ObjectId; nodeId: string }
   by: string
   at: Date
 }
 
-/** A document this run brought in, on an earlier tick or before a crash. */
+/** The id that tells one run's documents from every other run's of the same kind. */
+function sourceId(source: Ctx['source']): string {
+  if (source.kind === 'fenced_export') return String(source.exportId)
+  return String(source.kind === 'cloud_kept' ? source.runId : source.moveId)
+}
+/** A document this run brought in, on an earlier tick or before a crash: its `importedFrom` is the run's source. */
 function isOurs(from: any, ctx: Ctx): boolean {
-  if (from?.kind !== ctx.source.kind) return false
-  return ctx.source.kind === 'fenced_export' ? String(from.exportId) === String(ctx.source.exportId) : String(from.moveId) === String(ctx.source.moveId)
+  return from?.kind === ctx.source.kind && sourceId(from) === sourceId(ctx.source)
 }
 /** The filter that matches only what this run brought in: an undo never takes anything else. */
 function oursFilter(ctx: Ctx): Record<string, unknown> {
-  return ctx.source.kind === 'fenced_export'
-    ? { 'importedFrom.exportId': ctx.source.exportId }
-    : { 'importedFrom.kind': 'reseed_kept', 'importedFrom.moveId': ctx.source.moveId }
+  if (ctx.source.kind === 'fenced_export') return { 'importedFrom.exportId': ctx.source.exportId }
+  if (ctx.source.kind === 'cloud_kept') return { 'importedFrom.kind': 'cloud_kept', 'importedFrom.runId': ctx.source.runId }
+  return { 'importedFrom.kind': 'reseed_kept', 'importedFrom.moveId': ctx.source.moveId }
 }
 /** Where the documents came from, as the audit trail says it. */
 function sourceText(ctx: Ctx): string {
-  return ctx.source.kind === 'fenced_export'
-    ? `fenced export of ${ctx.source.nodeId} (promotion ${String(ctx.source.moveId)})`
-    : `kept by the re-seed ${String(ctx.source.moveId)} on ${ctx.source.nodeId}`
+  if (ctx.source.kind === 'fenced_export') return `fenced export of ${ctx.source.nodeId} (promotion ${String(ctx.source.moveId)})`
+  if (ctx.source.kind === 'cloud_kept') return `kept by lgrai.app's copy, asked for by the run ${String(ctx.source.runId)} on ${ctx.source.nodeId}`
+  return `kept by the re-seed ${String(ctx.source.moveId)} on ${ctx.source.nodeId}`
 }
 
 // ── What is imported, and what stays for a person ──────────────────────────────────────────────
@@ -212,7 +227,7 @@ function asKept(doc: Doc, ctx: Ctx, number?: string): Doc {
 export async function importPlain(ctx: Ctx, coll: string, doc: Doc): Promise<Outcome> {
   const there = await db().collection(coll).findOne({ _id: doc._id }, { promoteValues: false })
   // Ours from an earlier tick, or the same document all along.
-  if (there) return same(there, doc) ? imported('already_here') : skipped('same_id', 'lgrai.app holds this document, changed since the cutoff')
+  if (there) return same(there, doc) ? imported('already_here') : skipped('same_id', `${holder()} holds this document, changed since the cutoff`)
   try {
     await db().collection(coll).insertOne(doc)
   } catch (e: any) {
@@ -266,15 +281,41 @@ async function bookSale(ctx: Ctx, doc: Doc): Promise<void> {
   }
 }
 
+/** An id as the trail stores it: an ObjectId where it casts to one, as the trail's writer casts it, else the text. */
+function trailId(id: unknown): ObjectId | string {
+  try { return new mongoose.Types.ObjectId(String(id)) } catch { return String(id) }
+}
+
+/**
+ * The import's entry of the sale `doc` in the org's trail, named `name`, unless the trail holds one already: one entry
+ * per sale, whichever pass writes it. Waited for, so the next pass sees it.
+ */
+async function recordImport(ctx: Ctx, doc: Doc, name: string, clashedWith: string | null): Promise<void> {
+  const entityId = trailId(doc._id)
+  if (await AuditLog.exists({ orgId: ctx.org, action: 'import', module: 'invoicing', entityType: 'invoice', entityId }).exec()) return
+  await recordAuditEntry({
+    orgId: ctx.orgId, userId: ctx.by, action: 'import', module: 'invoicing', entityType: 'invoice', entityId: String(doc._id), entityName: name,
+    changes: [
+      { field: 'source', oldValue: null, newValue: sourceText(ctx) },
+      ...(clashedWith ? [{ field: 'numberClash', oldValue: null, newValue: `${String(doc.invoiceNumber ?? '')} was issued twice: also ${clashedWith}` }] : []),
+    ],
+  }, { keepOnGlobal: true })
+}
+
 export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   const number = String(doc.invoiceNumber ?? '')
   /** The other document of this number, when the number was issued twice (AC 51). */
   let clashed: string | null = null
-  const there: any = await Invoice.collection.findOne({ _id: doc._id } as any, { projection: { importedFrom: 1, invoiceNumber: 1, numberClash: 1 } })
-  if (there && !isOurs(there.importedFrom, ctx)) return skipped('same_id', 'lgrai.app holds this document, changed since the cutoff', number)
+  const there: any = await Invoice.collection.findOne({ _id: doc._id } as any, { projection: { importedFrom: 1, invoiceNumber: 1, numberClash: 1, status: 1, type: 1, direction: 1, 'register.unp': 1 } })
+  if (there && !isOurs(there.importedFrom, ctx)) return skipped('same_id', `${holder()} holds this document, changed since the cutoff`, number)
+  // Ours from an earlier pass, which may have been cut short right after its insert: its series goes up to its number
+  // as it was kept here before it is booked, or the next document issued here would take a number below it.
+  if (there) await continueSeries(ctx.orgId, there)
+  /** Its number as kept here, by which the trail names it. */
+  let name = String(there?.invoiceNumber ?? number)
   if (!there) {
     const missing = await missingFor(ctx.org, doc)
-    if (missing) return skipped('missing_reference', `it names ${missing}, which lgrai.app does not hold`, number)
+    if (missing) return skipped('missing_reference', `it names ${missing}, which ${holder()} does not hold`, number)
     let kept = asKept(doc, ctx)
     // The document that holds this number here, a pair's second never being one.
     const clash: any = await Invoice.collection.findOne({ orgId: ctx.org, invoiceNumber: number, _id: { $ne: doc._id }, 'numberClash.withId': { $exists: false } } as any, { projection: { _id: 1 } })
@@ -301,14 +342,11 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
       throw e
     }
     await continueSeries(ctx.orgId, kept)
-    createAuditEntry({
-      orgId: ctx.orgId, userId: ctx.by, action: 'import', module: 'invoicing', entityType: 'invoice', entityId: String(doc._id), entityName: String(kept.invoiceNumber),
-      changes: [
-        { field: 'source', oldValue: null, newValue: sourceText(ctx) },
-        ...(clashed ? [{ field: 'numberClash', oldValue: null, newValue: `${number} was issued twice: also ${clashed}` }] : []),
-      ],
-    })
+    name = String(kept.invoiceNumber)
   }
+  // Its import's entry in the org's trail, written by this pass and waited for. A pass cut short right after its insert
+  // wrote none, and the next one, which finds the sale in place, writes it then.
+  await recordImport(ctx, doc, name, clashed ?? (there?.numberClash?.withId ? String(there.numberClash.withId) : null))
   try {
     await bookSale(ctx, doc)
   } catch (e: any) {
@@ -329,7 +367,7 @@ export async function importSession(ctx: Ctx, doc: Doc): Promise<Outcome> {
   // Posted here at its close, from the sales imported with it.
   delete kept.journalEntryId
   const there = await db().collection('possessions').findOne({ _id: doc._id }, { promoteValues: false })
-  if (there) return same(there, kept) ? imported('already_here') : skipped('same_id', 'lgrai.app holds this session, changed since the cutoff')
+  if (there) return same(there, kept) ? imported('already_here') : skipped('same_id', `${holder()} holds this session, changed since the cutoff`)
   await db().collection('possessions').insertOne(kept)
   return imported(undefined, undefined, doc.status === 'closed' ? 'closed' : undefined)
 }
@@ -353,7 +391,7 @@ export async function importMovement(ctx: Ctx, doc: Doc, listed: ReadonlySet<str
   // its document lists: it is the site's own, confirmed like any other, and it keeps its claim.
   if (doc.invoiceId && !isListedByItsDocument(doc, listed)) return skipped('made_by_its_sale', `the stock of ${keyOf(doc.invoiceId)}`, String(doc.movementNumber ?? ''))
   const there: any = await StockMovement.collection.findOne({ _id: doc._id } as any, { projection: { importedFrom: 1, status: 1 } })
-  if (there && !isOurs(there.importedFrom, ctx)) return skipped('same_id', 'lgrai.app holds this movement, changed since the cutoff')
+  if (there && !isOurs(there.importedFrom, ctx)) return skipped('same_id', `${holder()} holds this movement, changed since the cutoff`)
   // Applied on the site, so applied here: inserted as a draft, then confirmed against lgrai.app's stock.
   const confirm = APPLIED.has(String(doc.status))
   if (!there) {

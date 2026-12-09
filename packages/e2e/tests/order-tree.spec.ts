@@ -324,7 +324,8 @@ test.describe('+ Warehouse and + Client are rows', () => {
     await warehouseRows(page, line).first().getByTestId('tree-addClient').click()
     await add.click()
     await expect(page.getByText('Choose a client')).toBeVisible()
-    await editor.locator('.v-field').first().click()
+    // Typed: the list opens by name (owner, 2026-12-08), and this run's client need not be among its first twenty.
+    await editor.getByRole('combobox', { name: /customer/i }).pressSequentially(`E2E tree client B ${w.ts}`, { delay: 25 })
     await page.getByRole('option', { name: new RegExp(`E2E tree client B ${w.ts}`) }).click()
     await expect(page.locator('[data-tree-editor-qty] input')).toHaveValue('3')
     await page.locator('[data-tree-editor-qty] input').fill('4')
@@ -343,6 +344,8 @@ test.describe('+ Warehouse and + Client are rows', () => {
     await lineRow(page, line).getByTestId('tree-toggle').click()
 
     await warehouseRows(page, line).first().getByTestId('tree-addClient').click()
+    // Typed: the list opens by name (owner, 2026-12-08), and this run's client need not be among its first twenty.
+    await page.locator('[data-tree-editor]').getByRole('combobox', { name: /customer/i }).pressSequentially(`E2E tree client A ${w.ts}`, { delay: 25 })
     await page.getByRole('option', { name: new RegExp(`E2E tree client A ${w.ts}`) }).click()
     await expect(page.locator('[data-tree-editor-qty] input')).toHaveValue('10')
     await page.locator('[data-tree-editor-qty] input').fill('4')

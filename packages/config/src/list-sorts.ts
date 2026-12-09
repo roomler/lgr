@@ -11,7 +11,9 @@
  *     the collection (`integration/list-plans.flow.test.ts` asserts it from `explain`, by the index name given here);
  *   - `scan`: no index orders it, so the database reads every document the filter keeps and sorts them, as every sort
  *     did before FR-30. Each says why it is kept. The test holds this list as it is: a new `scan` key is a decision.
- *   - `aggregate`: a name looked up on another collection, which only an aggregation orders (`MOVEMENT_SORT_BY_REF`).
+ *   - `aggregate`: a name on another collection, which no index of the list orders. The Movements list looks its names
+ *     up in an aggregation (`MOVEMENT_SORT_BY_REF`), which reads every row the filter keeps, as a `scan` does. The
+ *     Stock levels list reads its articles by name off their own index, a page's worth (`stock-level-order`).
  *
  * ⚠ `_id` is a key of EVERY list, and no grid offers it. It is for a client that reads a whole list in pages: the
  * import and audit tooling (`fetchAll` in `scripts/compare-stock-api.ts`, `.claude/skills/daily-import/predict.ts`
@@ -62,7 +64,8 @@ const BY_ID: ListSortKey = { field: '_id', served: { scan: WHOLE_LIST } }
 const PRODUCT_SPECIAL_SORT = /^(tier_[a-z0-9_]+|stock|reserved|onOrder)$/
 
 export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
-  // `GET /warehouse/product`. The API's own default is the name, the grid asks for the newest first.
+  // `GET /warehouse/product`. By name, A to Z: the API's own default and what the grid asks for (owner, 2026-12-08: the
+  // grid used to ask for the newest first).
   products: {
     defaultKey: 'name',
     defaultOrder: 'asc',
@@ -110,14 +113,16 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
       amountDue: { field: 'amountDue', served: { scan: SCAN_FIGURE } },
     },
   },
-  // `GET /warehouse/stock-level`. The product's and the warehouse's names are looked up after the page.
+  // `GET /warehouse/stock-level`. The product's and the warehouse's names are looked up after the page. By the article's
+  // name, A to Z (owner, 2026-12-08: it used to open on the newest level), which a level does not carry.
   stockLevels: {
-    defaultKey: 'createdAt',
-    defaultOrder: 'desc',
+    defaultKey: 'productName',
+    defaultOrder: 'asc',
     keys: {
       _id: BY_ID,
       createdAt: { field: 'createdAt', served: { index: 'orgId_1_createdAt_-1' } },
       quantity: { field: 'quantity', served: { scan: SCAN_FIGURE } },
+      productName: { field: 'productName', served: { aggregate: 'the article\'s name: the articles by name off their own index, then their levels (stock-level-order)' } },
     },
   },
   // `GET /warehouse/movement`. Owner, 2026-12-08: the list opens on the number, the highest first, and so does the grid.

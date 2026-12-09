@@ -124,6 +124,9 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   entityKey: 'contacts',
   filters,
   urlSync: true,
+  // By the company's name, A to Z (owner, 2026-12-08), unless the user sorts by a column.
+  defaultSortBy: 'companyName',
+  defaultSortOrder: 'asc',
   // FR-30.7: rows, not whole documents.
   listFields: true,
 })

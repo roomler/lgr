@@ -163,8 +163,10 @@ export function useProductList(opts: UseProductListOptions) {
 
   // ── paging ──
   const defaultSize = opts.defaultSize ?? 10
-  const defaultSortBy = opts.defaultSortBy ?? 'createdAt'
-  const defaultSortOrder = opts.defaultSortOrder ?? 'desc'
+  // By name, A to Z (owner, 2026-12-08: the Products page used to open on the newest article), unless the user sorts by
+  // a column. It is the API's own default too (`config/list-sorts`).
+  const defaultSortBy = opts.defaultSortBy ?? 'name'
+  const defaultSortOrder = opts.defaultSortOrder ?? 'asc'
   const items = ref<ProductRow[]>([])
   const loading = ref(false)
   const pagination = ref<PaginationState>({

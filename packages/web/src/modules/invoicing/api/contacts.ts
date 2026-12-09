@@ -101,7 +101,7 @@ export interface ContactListParams {
   size?: number
   sortBy?: string
   sortOrder?: 'asc' | 'desc'
-  /** FR-22.25: a document's side first, by recent use (a picker; never with `sortBy`). */
+  /** FR-22.25: a document's side first, by recent use, or by name with a `search` (a picker; never with `sortBy`). */
   prefer?: 'customer' | 'supplier'
   /** FR-30.7: `list` answers rows, without the notes and the search mirrors. */
   fields?: 'list'

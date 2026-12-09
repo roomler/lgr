@@ -299,12 +299,13 @@ test.describe('API JSON Serialization', () => {
   })
 
   test('POST /org/:id/invoices with type=proforma succeeds (direction + subtotal)', async () => {
-    // Get a contact
-    const contactRes = await fetch(`${INVOICING_API}/api/org/${auth.orgId}/invoicing/contact?size=1`, {
+    // An active contact: a deactivated one is no party to a new document (422 contact_inactive), and the list, by name,
+    // can open on one that another spec made and deactivated.
+    const contactRes = await fetch(`${INVOICING_API}/api/org/${auth.orgId}/invoicing/contact?size=100`, {
       headers: authHeaders(auth.token),
     })
-    const contactData = await contactRes.json()
-    if (!contactData.contacts?.length) return test.skip()
+    const contact = ((await contactRes.json()).contacts || []).find((c: any) => c.isActive !== false)
+    if (!contact) return test.skip()
 
     const res = await fetch(`${INVOICING_API}/api/org/${auth.orgId}/invoices`, {
       method: 'POST',
@@ -312,7 +313,7 @@ test.describe('API JSON Serialization', () => {
       body: JSON.stringify({
         type: 'proforma',
         direction: 'outgoing',
-        contactId: contactData.contacts[0]._id,
+        contactId: contact._id,
         issueDate: '2026-03-03',
         currency: 'EUR',
         lines: [{ description: 'E2E test', quantity: 1, unitPrice: 10, discount: 0, taxRate: 0 }],
