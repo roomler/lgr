@@ -95,6 +95,15 @@ async function stateOf(moveId: string): Promise<KeptImportState | null> {
   return row?.value?.state ? (row.value as KeptImportState) : null
 }
 
+/** What a run did not bring in, as a person is shown it: the first LISTED_MAX rows by kind and key. */
+async function leftOf(runId: string) {
+  const rows = await FencedImportItem.find({ exportId: oid(runId), outcome: { $ne: 'imported' } }, { coll: 1, docKey: 1, outcome: 1, reason: 1, detail: 1, number: 1 })
+    .sort({ coll: 1, docKey: 1 })
+    .limit(LISTED_MAX)
+    .lean<Array<{ coll: string; docKey: string; outcome: string; reason?: string | null; detail?: string | null; number?: string | null }>>()
+  return rows.map(l => ({ coll: l.coll, docKey: l.docKey, outcome: l.outcome, reason: l.reason ?? null, detail: l.detail ?? null, number: l.number ?? null }))
+}
+
 /** The re-seeds of this org whose kept copy is on this server, newest first, with what they kept and their import. */
 export async function keptOf(orgId: string) {
   if (!isId(orgId)) return []
@@ -111,9 +120,6 @@ export async function keptOf(orgId: string) {
     const moveId = m[1]
     const phase: any = (await NodeState.findById(`move:${moveId}`).lean())?.value ?? null
     const st = await stateOf(moveId)
-    const left: any[] = st
-      ? await FencedImportItem.find({ exportId: oid(moveId), outcome: { $ne: 'imported' } }, { coll: 1, docKey: 1, outcome: 1, reason: 1, detail: 1, number: 1 }).sort({ coll: 1, docKey: 1 }).limit(LISTED_MAX).lean()
-      : []
     out.push({
       moveId,
       at: phase?.at ?? null,
@@ -121,7 +127,7 @@ export async function keptOf(orgId: string) {
       done: phase?.phase === 'active',
       kept: phase?.kept ? { documents: phase.kept.documents ?? 0, onlyThere: phase.kept.onlyThere ?? 0, sales: phase.kept.sales ?? 0, salesNumbers: phase.kept.salesNumbers ?? [] } : null,
       import: st ? { state: st.state, requestedAt: st.requestedAt, doneAt: st.doneAt ?? null, counts: st.counts ?? null, keptOnly: st.keptOnly ?? null, error: st.error ?? null } : null,
-      left: left.map(l => ({ coll: l.coll, docKey: l.docKey, outcome: l.outcome, reason: l.reason ?? null, detail: l.detail ?? null, number: l.number ?? null })),
+      left: st ? await leftOf(moveId) : [],
     })
   }
   return out.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
@@ -218,6 +224,35 @@ export async function requestCloudKeptImport(orgId: string, by: { id: string; op
   if (!(await insertCloudRun(runId, value))) throw busy()
   await recordAuditEntry({ orgId, userId: by.id, operatorCode: by.operatorCode, action: 'import', module: 'admin', entityType: 'kept_sales', entityId: runId, entityName: 'kept by lgrai.app\'s copy', changes: [{ field: 'import', oldValue: null, newValue: 'requested' }] })
   return { runId, ...value }
+}
+
+/** How many of an org's cloud runs a person is shown. */
+const CLOUD_LISTED_MAX = 10
+
+/**
+ * B41: the org's runs of the sales lgrai.app's copy kept, newest first, at most CLOUD_LISTED_MAX, each with what it
+ * brought in (`counts`) and the rows it did not, shown as a kept file's rows are.
+ */
+export async function cloudKeptOf(orgId: string) {
+  if (!isId(orgId)) return []
+  const runs = await NodeState.find({ _id: { $regex: '^kept-import:' }, 'value.orgId': orgId, 'value.source': 'cloud' })
+    .sort({ 'value.requestedAt': -1, _id: -1 })
+    .limit(CLOUD_LISTED_MAX)
+    .lean<Array<{ _id: string; value: KeptImportState }>>()
+  return Promise.all(runs.map(async ({ _id, value: st }) => {
+    const runId = _id.slice('kept-import:'.length)
+    return {
+      runId,
+      state: st.state,
+      requestedAt: st.requestedAt,
+      doneAt: st.doneAt ?? null,
+      endedAt: st.endedAt ?? null,
+      counts: st.counts ?? null,
+      error: st.error ?? null,
+      code: st.code ?? null,
+      left: await leftOf(runId),
+    }
+  }))
 }
 
 // ── The run ──────────────────────────────────────────────────────────────────────────────────

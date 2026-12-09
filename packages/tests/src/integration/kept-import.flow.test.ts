@@ -724,7 +724,7 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     expect((await cloudRuns(w.orgId)).map(r => r.state).sort()).toEqual(['done', 'ended', 'requested'])
   }, 120_000)
 
-  it.skip('Q: the route: the org\'s admin on its server asks, a member 403, no one 401, lgrai.app 404; the run is listed, with its counts once it ran', async () => {
+  it('Q: the route: the org\'s admin on its server asks, a member 403, no one 401, lgrai.app 404; the run is listed, with its counts once it ran', async () => {
     const w = await cloudWorld()
     const app = new Elysia().use(serverStatusController)
     const member = await createTestUser(w.oid, { email: 'member@cloud.test', role: 'member' })

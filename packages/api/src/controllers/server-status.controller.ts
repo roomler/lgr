@@ -4,7 +4,7 @@ import { nodeRole } from 'config'
 import { AuthService } from '../auth/auth.service.js'
 import { serverStatus, tunnelReach } from 'services/biz/node/server-status'
 import { InspectionError, inspectionOf, inspectionView, setInspection } from 'services/biz/node/inspection.service'
-import { keptOf, requestKeptImport } from 'services/biz/move/kept-import.service'
+import { cloudKeptOf, keptOf, requestCloudKeptImport, requestKeptImport } from 'services/biz/move/kept-import.service'
 import { MoveError } from 'services/biz/move/move.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { thisNode } from 'db/home/home'
@@ -20,10 +20,19 @@ import { thisNode } from 'db/home/home'
  *
  * `GET /kept`, `POST /kept/:moveId/import` (FR-20.71, P3-7g): what a re-seed kept on this server, and
  * its issued sales brought into the books (`kept-import.service.ts`).
+ *
+ * `POST /kept/from-cloud` (B41): a run that asks lgrai.app for the issued sales its copy of the org kept and
+ * this server lacks, and brings them into the books here at the next tick. `GET /kept` lists the org's runs
+ * under `cloud`, beside the re-seeds' copies under `kept`.
  */
 
 function canAdmin(user: any): boolean {
   return can(user, 'servers.manage')
+}
+
+/** A refusal of the move service as the caller is told it: the service's status, with `{ code, message }`. */
+function refused(e: MoveError): Response {
+  return Response.json({ code: e.code, message: e.message }, { status: e.statusCode })
 }
 
 export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' })
@@ -86,7 +95,7 @@ export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' 
       if (!user) return status(401, { message: 'Unauthorized' })
       if (nodeRole() !== 'master') return status(404, { message: 'This page is on the organization\'s server' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
-      return { kept: await keptOf(orgId) }
+      return { kept: await keptOf(orgId), cloud: await cloudKeptOf(orgId) }
     },
     { isSignIn: true },
   )
@@ -100,6 +109,22 @@ export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' 
         return { import: await requestKeptImport(orgId, moveId, { id: String(user.id), operatorCode: user.operatorCode }) }
       } catch (e) {
         if (e instanceof MoveError) return status(e.statusCode as any, { code: e.code, message: e.message })
+        throw e
+      }
+    },
+    { isSignIn: true },
+  )
+  .post(
+    '/kept/from-cloud',
+    async ({ params: { orgId }, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (nodeRole() !== 'master') return status(404, { message: 'This page is on the organization\'s server' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      try {
+        const run = await requestCloudKeptImport(orgId, { id: String(user.id), operatorCode: user.operatorCode })
+        return { import: { runId: run.runId, state: run.state, requestedAt: run.requestedAt } }
+      } catch (e) {
+        if (e instanceof MoveError) return refused(e)
         throw e
       }
     },
