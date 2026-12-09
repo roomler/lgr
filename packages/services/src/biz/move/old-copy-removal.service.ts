@@ -18,7 +18,7 @@
  */
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { DesktopEnrollmentCode, DesktopEnrollmentKey, LocalCredential, NodeState, Org, OrgHome, ReplOrg } from 'db/models'
+import { DesktopEnrollmentCode, DesktopEnrollmentKey, DesktopEnrollmentKeyUse, LocalCredential, NodeState, Org, OrgHome, ReplOrg } from 'db/models'
 import { forgetHome, homeOf, thisNode, type OrgHomeInfo } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
@@ -315,9 +315,10 @@ async function unfence(id: string, req: OldCopyRemoval): Promise<void> {
 
 /**
  * Past the licence, what goes, in this order, each step safe to run again: the kept imports of the org end
- * as a take-over ends them; the desktop enrollment keys and codes of the org go; then the credentials
- * lgrai.app delivered for it; the mirror's pages of the org are emptied; and LAST the org's documents, by
- * the delete a take-over uses. Every delete is filtered by the org's id. No person goes, no credential
+ * as a take-over ends them; the desktop enrollment keys and codes of the org go, and the record of the
+ * keys' uses with them, since it names the org and its machines and can answer nothing once the keys are
+ * gone; then the credentials lgrai.app delivered for it; the mirror's pages of the org are emptied; and
+ * LAST the org's documents, by the delete a take-over uses. Every delete is filtered by the org's id. No person goes, no credential
  * without a source, no file and no node row. Each count is added to the record as its delete runs. It goes
  * on only while the home row still carries this request's fence: without the fence a move may have
  * brought the org here since, and what it brought is no old copy.
@@ -341,6 +342,7 @@ async function removeCopy(id: string, req: OldCopyRemoval, now: Date): Promise<b
   // Raw, as a take-over removes them: the org is frozen here and the write guard refuses its writes.
   await tally(DesktopEnrollmentKey.collection.collectionName, (await DesktopEnrollmentKey.collection.deleteMany({ orgId })).deletedCount)
   await tally(DesktopEnrollmentCode.collection.collectionName, (await DesktopEnrollmentCode.collection.deleteMany({ orgId })).deletedCount)
+  await tally(DesktopEnrollmentKeyUse.collection.collectionName, (await DesktopEnrollmentKeyUse.collection.deleteMany({ orgId })).deletedCount)
   await tally(LocalCredential.collection.collectionName, (await LocalCredential.deleteMany({ forOrgId: orgId, source: 'lgrai' })).deletedCount)
   await ReplOrg.collection.updateOne({ orgId }, { $set: { pages: [] } })
   await discardMoveImport(db, orgId, tally)

@@ -367,8 +367,9 @@ describe('the removal: the fence first, then what goes (oldCopyRound)', () => {
     }
   })
 
-  it('removes the copy: kept imports ended, enrollment keys, codes and delivered credentials gone, pages emptied, documents last', async () => {
+  it('removes the copy: kept imports ended, enrollment keys, their uses, codes and delivered credentials gone, pages emptied, documents last', async () => {
     const w = await world()
+    await desktopOf(w.oid, 'a')
     const before = await documentsOf(w.orgId)
     const { questions, fetchImpl } = cloud(w.orgId)
     const at = new Date()
@@ -379,6 +380,7 @@ describe('the removal: the fence first, then what goes (oldCopyRound)', () => {
     expect(await documentsOf(w.orgId)).toEqual(Object.fromEntries(stays.map(c => [c, 1])))
     expect(await LocalCredential.collection.countDocuments({ forOrgId: w.oid, source: 'lgrai' })).toBe(0)
     expect(await DesktopEnrollmentKey.collection.countDocuments({ orgId: w.oid })).toBe(0)
+    expect(await DesktopEnrollmentKeyUse.collection.countDocuments({ orgId: w.oid })).toBe(0)
     expect(await DesktopEnrollmentCode.collection.countDocuments({ orgId: w.oid })).toBe(0)
     const kept: any = await NodeState.findById('kept-import:a').lean()
     expect(kept.value).toMatchObject({ orgId: w.orgId, state: 'done', doneAt: at, leaseUntil: null })
@@ -600,7 +602,7 @@ describe('the removal owes its proofs (oldCopyRound)', () => {
     expect(await rowOf(orgId)).toEqual({ home: 'global', state: 'active', epoch: 3 })
   })
 
-  it('the desktop rows: the copy takes its desktop, the use of its enrollment key stays, and the second org keeps both as they were', async () => {
+  it('the desktop rows: the copy takes its desktop and the use of its enrollment key, and the second org keeps both as they were', async () => {
     const w = await world()
     await desktopOf(w.oid, 'a')
     await desktopOf(w.otherOid, 'b')
@@ -608,10 +610,10 @@ describe('the removal owes its proofs (oldCopyRound)', () => {
     const theirs = await Promise.all(kinds.map(c => c.find({ orgId: w.otherOid }).toArray()))
     expect(await Promise.all(kinds.map(c => c.countDocuments({ orgId: w.oid })))).toEqual([1, 1])
     expect(await oldCopyRound(new Date(), cloud(w.orgId).fetchImpl)).toEqual({ decided: 0, removed: 1 })
-    // What the delete a take-over uses does today: desktops are among its collections, the key uses are not.
-    expect(await Promise.all(kinds.map(c => c.countDocuments({ orgId: w.oid })))).toEqual([0, 1])
+    // The desktop goes with the documents; the use goes with the keys it speaks of, and each is counted.
+    expect(await Promise.all(kinds.map(c => c.countDocuments({ orgId: w.oid })))).toEqual([0, 0])
     const record = await recordOf(w.key)
-    expect(kinds.map(c => record.counts[c.collectionName])).toEqual([1, undefined])
+    expect(kinds.map(c => record.counts[c.collectionName])).toEqual([1, 1])
     expect(await Promise.all(kinds.map(c => c.find({ orgId: w.otherOid }).toArray()))).toEqual(theirs)
   })
 })
