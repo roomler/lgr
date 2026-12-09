@@ -7,21 +7,25 @@
       <v-card-text>
         <v-row dense>
           <v-col cols="12" sm="6" md="2">
-            <v-select v-model="filters.modules" :label="$t('admin.module')" :items="filterOptions.modules" multiple chips closable-chips density="compact" clearable hide-details />
+            <v-select v-model="filters.modules" :label="$t('admin.module')" :items="moduleItems" multiple chips closable-chips density="compact" clearable hide-details />
           </v-col>
           <v-col cols="12" sm="6" md="2">
-            <v-select v-model="filters.entityTypes" :label="$t('admin.entityType') || 'Entity Type'" :items="filterOptions.entityTypes" multiple chips closable-chips density="compact" clearable hide-details />
+            <v-select v-model="filters.entityTypes" :label="$t('admin.entityType')" :items="entityTypeItems" multiple chips closable-chips density="compact" clearable hide-details />
           </v-col>
           <v-col cols="12" sm="6" md="2">
-            <v-select v-model="filters.actions" :label="$t('admin.action')" :items="filterOptions.actions" multiple chips closable-chips density="compact" clearable hide-details />
+            <v-select v-model="filters.actions" :label="$t('admin.action')" :items="actionItems" multiple chips closable-chips density="compact" clearable hide-details />
           </v-col>
           <v-col cols="12" sm="6" md="3">
+            <!-- Searched on the server: no second filter here over what it found (an e-mail finds a person whose
+                 label is their name), and a chip is the picked person itself, kept while another search runs. -->
             <v-autocomplete
-              v-model="filters.userIds"
+              v-model="filters.users"
               :label="$t('admin.user')"
-              :items="userResults"
+              :items="userItems"
               item-title="label"
               item-value="id"
+              return-object
+              no-filter
               multiple
               chips
               closable-chips
@@ -34,35 +38,56 @@
           </v-col>
           <v-col cols="12" sm="6" md="3">
             <v-autocomplete
-              v-model="filters.entityIds"
-              :label="$t('admin.entity') || 'Search Objects'"
-              :items="entityResults"
+              v-model="filters.entities"
+              :label="$t('admin.audit.searchObjects')"
+              :items="entityItems"
               item-title="label"
               item-value="id"
+              return-object
+              no-filter
               multiple
               chips
               closable-chips
               density="compact"
               clearable
-              hide-details
               :loading="searchingEntities"
               :disabled="!entitySearchable"
-              :hint="entitySearchable ? '' : 'Select exactly one entity type that can be searched'"
+              :hint="entitySearchable ? '' : $t('admin.audit.pickOneType')"
               persistent-hint
               @update:search="onEntitySearch"
             />
           </v-col>
         </v-row>
         <v-row dense class="mt-1">
+          <!-- Whole days: From from its 00:00:00.000, To to its 23:59:59.999, in the person's zone. -->
           <v-col cols="12" sm="3" md="2">
             <v-text-field v-model="filters.dateFrom" :label="$t('common.from')" type="date" density="compact" hide-details clearable />
           </v-col>
           <v-col cols="12" sm="3" md="2">
             <v-text-field v-model="filters.dateTo" :label="$t('common.to')" type="date" density="compact" hide-details clearable />
           </v-col>
-          <v-col cols="12" sm="6" md="8" class="d-flex align-center justify-end ga-2">
+          <v-col cols="12" sm="6" md="5">
+            <v-textarea
+              v-model="filters.numbers"
+              :label="$t('admin.audit.numbers')"
+              :hint="$t('admin.audit.numbersHint')"
+              :error-messages="numbersError"
+              :counter="AUDIT_SEARCH_MAX_TERMS"
+              :counter-value="countTerms"
+              rows="1"
+              max-rows="6"
+              auto-grow
+              density="compact"
+              clearable
+              persistent-hint
+              spellcheck="false"
+              data-testid="audit-numbers"
+              @click:clear="filters.numbers = ''"
+            />
+          </v-col>
+          <v-col cols="12" md="3" class="d-flex align-center justify-end ga-2">
             <v-btn variant="outlined" size="small" @click="resetFilters">{{ $t('common.reset') }}</v-btn>
-            <v-btn color="primary" size="small" @click="applyFilters">{{ $t('common.filter') }}</v-btn>
+            <v-btn color="primary" size="small" :disabled="numbersError.length > 0" @click="applyFilters">{{ $t('common.filter') }}</v-btn>
           </v-col>
         </v-row>
       </v-card-text>
@@ -72,16 +97,17 @@
     <v-card>
       <v-card-text>
         <v-data-table-server
+          v-model:page="page"
+          v-model:items-per-page="itemsPerPage"
           :headers="headers"
           :items="store.auditLogs"
           :items-length="store.total"
+          :items-per-page-options="pageSizeOptions"
           :loading="store.loading"
-          :page="store.page + 1"
-          :items-per-page="pageSize"
-          @update:options="onUpdateOptions"
           item-value="_id"
           hover
           show-expand
+          @update:options="onUpdateOptions"
         >
           <template #item.timestamp="{ item }">
             <span class="text-caption">{{ formatDateTime(item.timestamp) }}</span>
@@ -91,18 +117,18 @@
             <span :title="item.system ? item.systemName : undefined">{{ item.system ? $t('admin.systemActor') : item.userName }}</span>
           </template>
           <template #item.action="{ item }">
-            <v-chip :color="actionColor(item.action)" size="x-small" label>{{ item.action }}</v-chip>
+            <v-chip :color="actionColor(item.action)" size="x-small" label :title="item.action">{{ label('action', item.action) }}</v-chip>
           </template>
           <template #item.module="{ item }">
-            <v-chip size="x-small" variant="outlined">{{ item.module }}</v-chip>
+            <v-chip size="x-small" variant="outlined" :title="item.module">{{ label('module', item.module) }}</v-chip>
           </template>
           <template #item.entityType="{ item }">
-            <span class="text-caption">{{ item.entityType }}</span>
+            <span class="text-caption" :title="item.entityType">{{ label('entityType', item.entityType) }}</span>
           </template>
           <template #item.entityName="{ item }">
-            <a v-if="entityUrl(item.entityType, item.entityId)" :href="entityUrl(item.entityType, item.entityId)" class="text-primary text-decoration-none font-weight-medium" @click.stop>
+            <router-link v-if="linkOf(item)" :to="linkOf(item)!" class="text-primary text-decoration-none font-weight-medium" @click.stop>
               {{ item.entityName || item.entityId }}
-            </a>
+            </router-link>
             <span v-else>{{ item.entityName || item.entityId }}</span>
           </template>
           <template #expanded-row="{ columns, item }">
@@ -120,7 +146,7 @@
                     </thead>
                     <tbody>
                       <tr v-for="(change, i) in item.changes" :key="i">
-                        <td class="font-weight-medium">{{ change.field }}</td>
+                        <td class="font-weight-medium" :title="change.field">{{ label('field', change.field) }}</td>
                         <td class="text-error text-caption" style="max-width:300px;overflow:hidden;text-overflow:ellipsis">{{ formatValue(change.oldValue) }}</td>
                         <td class="text-success text-caption" style="max-width:300px;overflow:hidden;text-overflow:ellipsis">{{ formatValue(change.newValue) }}</td>
                       </tr>
@@ -131,29 +157,29 @@
                 <!-- Correlated entries (bulk operations) -->
                 <div v-if="item.correlationId" class="mt-3">
                   <div class="d-flex align-center mb-2">
-                    <span class="text-subtitle-2">Related Entries</span>
-                    <v-btn v-if="!correlatedCache[item.correlationId]" size="x-small" variant="text" color="primary" class="ml-2" :loading="loadingCorrelated[item.correlationId]" @click="fetchCorrelated(item.correlationId)">Load</v-btn>
+                    <span class="text-subtitle-2">{{ $t('admin.audit.relatedEntries') }}</span>
+                    <v-btn v-if="!correlatedCache[item.correlationId]" size="x-small" variant="text" color="primary" class="ml-2" :loading="loadingCorrelated[item.correlationId]" @click="fetchCorrelated(item.correlationId)">{{ $t('admin.audit.load') }}</v-btn>
                   </div>
                   <v-table v-if="correlatedCache[item.correlationId]?.length" density="compact">
                     <thead>
                       <tr>
-                        <th>Name</th>
-                        <th>Action</th>
-                        <th>Changes</th>
+                        <th>{{ $t('common.name') }}</th>
+                        <th>{{ $t('admin.action') }}</th>
+                        <th>{{ $t('admin.audit.changes') }}</th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr v-for="ce in correlatedCache[item.correlationId]" :key="ce._id">
                         <td>
-                          <a v-if="entityUrl(ce.entityType, ce.entityId)" :href="entityUrl(ce.entityType, ce.entityId)" class="text-primary text-decoration-none font-weight-medium">{{ ce.entityName || ce.entityId }}</a>
+                          <router-link v-if="linkOf(ce)" :to="linkOf(ce)!" class="text-primary text-decoration-none font-weight-medium">{{ ce.entityName || ce.entityId }}</router-link>
                           <span v-else>{{ ce.entityName || ce.entityId }}</span>
                         </td>
-                        <td><v-chip :color="actionColor(ce.action)" size="x-small" label>{{ ce.action }}</v-chip></td>
+                        <td><v-chip :color="actionColor(ce.action)" size="x-small" label>{{ label('action', ce.action) }}</v-chip></td>
                         <td>
                           <span v-for="(c, ci) in (ce.changes || []).slice(0, 3)" :key="ci" class="text-caption">
-                            {{ c.field }}: {{ formatValue(c.oldValue) }} → {{ formatValue(c.newValue) }}<br>
+                            {{ label('field', c.field) }}: {{ formatValue(c.oldValue) }} → {{ formatValue(c.newValue) }}<br>
                           </span>
-                          <span v-if="(ce.changes || []).length > 3" class="text-caption text-medium-emphasis">+{{ ce.changes.length - 3 }} more</span>
+                          <span v-if="(ce.changes || []).length > 3" class="text-caption text-medium-emphasis">{{ $t('admin.audit.more', { n: ce.changes.length - 3 }) }}</span>
                         </td>
                       </tr>
                     </tbody>
@@ -161,7 +187,7 @@
                 </div>
 
                 <div class="mt-2 text-caption text-medium-emphasis">
-                  ID: {{ item.entityId }}
+                  {{ $t('admin.entityId') }}: {{ item.entityId }}
                   <span v-if="item.ipAddress"> | IP: {{ item.ipAddress }}</span>
                   <span v-if="item.via" data-test="audit-via"> | {{ t('admin.via.label') }}: {{ viaText(item) }}</span>
                 </div>
@@ -176,47 +202,80 @@
 
 <script setup lang="ts">
 import { formatDateTime as dateTime } from 'ui-shared/format'
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAdminStore } from '../../store/admin.store'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { reportError } from 'ui-shared/composables/report-error'
+import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
+import { readsDocuments } from 'ui-shared/nav/page-registry'
+import { AUDIT_SEARCH_MAX_TERMS, auditSearchTerms } from 'config/audit-search'
 import { useAppStore } from '../../store/app.store'
+import { auditItems, auditLabel, type AuditI18n, type AuditLabelKind } from './audit-labels'
+import { auditEntryRoute, type AuditEntryRoute, type LinkedEntry } from './audit-links'
+import { AUDIT_PAGE_SIZES, auditListQuery, browserTimeZone, copyAuditFilters, emptyAuditFilters, type PickedItem } from './audit-query'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
+const router = useRouter()
 const store = useAdminStore()
 const appStore = useAppStore()
 
-const pageSize = ref(25)
+/** The table's page (from 1) and size; the server counts pages from 0 (`auditListQuery`). */
+const page = ref(1)
+const itemsPerPage = ref(25)
+const pageSizeOptions = [...AUDIT_PAGE_SIZES]
 const correlatedCache = ref<Record<string, any[]>>({})
 const loadingCorrelated = ref<Record<string, boolean>>({})
 
 const filterOptions = reactive({ modules: [] as string[], actions: [] as string[], entityTypes: [] as string[], searchableEntityTypes: [] as string[] })
+const filters = reactive(emptyAuditFilters())
+/** What Filter last applied: the list keeps showing it while the fields are edited, page after page. */
+let applied = emptyAuditFilters()
+
 /** FR-29.22: the object search is offered for one entity type, and only for a type the server can search. */
-const entitySearchable = computed(() => filters.entityTypes.length === 1 && filterOptions.searchableEntityTypes.includes(filters.entityTypes[0]))
-const userResults = ref<{ id: string; label: string }[]>([])
-const entityResults = ref<{ id: string; label: string }[]>([])
+const entitySearchable = computed(() => filters.entityTypes.length === 1 && filterOptions.searchableEntityTypes.includes(filters.entityTypes[0]!))
+const userResults = ref<PickedItem[]>([])
+const entityResults = ref<PickedItem[]>([])
 const searchingUsers = ref(false)
 const searchingEntities = ref(false)
 
-const filters = reactive({
-  modules: [] as string[],
-  entityTypes: [] as string[],
-  actions: [] as string[],
-  userIds: [] as string[],
-  entityIds: [] as string[],
-  dateFrom: '',
-  dateTo: '',
+/** What a search found, with what is already picked first: a chip keeps its label while another search runs. */
+function withPicked(picked: PickedItem[], found: PickedItem[]): PickedItem[] {
+  return [...picked, ...found.filter(f => !picked.some(p => p.id === f.id))]
+}
+const userItems = computed(() => withPicked(filters.users, userResults.value))
+const entityItems = computed(() => withPicked(filters.entities, entityResults.value))
+// Records picked for one type are not records of another, and a disabled field's chips cannot be removed: they go.
+watch(() => filters.entityTypes.join(','), () => {
+  filters.entities = []
+  entityResults.value = []
 })
 
-const headers = [
-  { title: t('admin.timestamp'), key: 'timestamp', width: 160 },
-  { title: t('admin.user'), key: 'userName', width: 140 },
-  { title: t('admin.module'), key: 'module', width: 100 },
-  { title: t('admin.entity'), key: 'entityType', width: 120 },
-  { title: t('common.name'), key: 'entityName' },
-  { title: t('admin.action'), key: 'action', width: 120 },
-]
+/** The trail's raw values in the person's language (`audit-labels.ts`). */
+const i18n: AuditI18n = { t: key => t(key), te: key => te(key) }
+function label(kind: AuditLabelKind, value: unknown): string {
+  return auditLabel(i18n, kind, value)
+}
+const moduleItems = computed(() => auditItems(i18n, 'module', filterOptions.modules))
+const entityTypeItems = computed(() => auditItems(i18n, 'entityType', filterOptions.entityTypes))
+const actionItems = computed(() => auditItems(i18n, 'action', filterOptions.actions))
+
+const countTerms = (value: unknown) => auditSearchTerms(value).length
+const numbersError = computed<string[]>(() => {
+  const n = countTerms(filters.numbers)
+  return n > AUDIT_SEARCH_MAX_TERMS ? [t('admin.audit.tooManyNumbers', { max: AUDIT_SEARCH_MAX_TERMS, n })] : []
+})
+
+// The server orders the trail newest first and sorts by nothing else: no column offers a sort it would not do.
+const headers = computed(() => [
+  { title: t('admin.timestamp'), key: 'timestamp', width: 160, sortable: false },
+  { title: t('admin.user'), key: 'userName', width: 140, sortable: false },
+  { title: t('admin.module'), key: 'module', width: 100, sortable: false },
+  { title: t('admin.entity'), key: 'entityType', width: 120, sortable: false },
+  { title: t('common.name'), key: 'entityName', sortable: false },
+  { title: t('admin.action'), key: 'action', width: 120, sortable: false },
+])
 
 function orgUrl() { return `/org/${appStore.currentOrg?.id}` }
 
@@ -246,26 +305,40 @@ function onEntitySearch(q: string) {
   }, 300)
 }
 
+/**
+ * The page of the trail the table shows. Every page asks the server with the filters applied: until now each asked for
+ * the first page, whatever the table showed, so the table never left page 1. The same question twice is asked once.
+ */
+let lastQuery = ''
+function load(force = false) {
+  if (!appStore.currentOrg?.id) return
+  const query = auditListQuery(applied, page.value, itemsPerPage.value, browserTimeZone())
+  const key = JSON.stringify(query)
+  if (!force && key === lastQuery) return
+  lastQuery = key
+  void store.fetchAuditLogs(query)
+}
+
+/** The table moved to another page, or shows another number of entries: the same filters. */
+function onUpdateOptions(opts: { page: number; itemsPerPage: number }) {
+  page.value = opts.page
+  itemsPerPage.value = opts.itemsPerPage > 0 ? opts.itemsPerPage : 25
+  load()
+}
+
+/** Filter: the fields as they are now, from the first page. */
 function applyFilters() {
-  const params: Record<string, any> = { page: 0, pageSize: pageSize.value }
-  if (filters.modules.length) params.modules = filters.modules.join(',')
-  if (filters.entityTypes.length) params.entityTypes = filters.entityTypes.join(',')
-  if (filters.actions.length) params.actions = filters.actions.join(',')
-  if (filters.userIds.length) params.userIds = filters.userIds.join(',')
-  if (filters.entityIds.length) params.entityIds = filters.entityIds.join(',')
-  if (filters.dateFrom) params.dateFrom = filters.dateFrom
-  if (filters.dateTo) params.dateTo = filters.dateTo
-  store.fetchAuditLogs(params)
+  if (numbersError.value.length) return
+  applied = copyAuditFilters(filters)
+  page.value = 1
+  load(true)
 }
 
 function resetFilters() {
-  Object.assign(filters, { modules: [], entityTypes: [], actions: [], userIds: [], entityIds: [], dateFrom: '', dateTo: '' })
-  store.fetchAuditLogs({ page: 0, pageSize: pageSize.value })
-}
-
-function onUpdateOptions(opts: any) {
-  pageSize.value = opts.itemsPerPage || 25
-  applyFilters()
+  Object.assign(filters, emptyAuditFilters())
+  applied = emptyAuditFilters()
+  page.value = 1
+  load(true)
 }
 
 function formatDateTime(date: string) {
@@ -311,49 +384,13 @@ async function fetchFilterOptions() {
   } catch { /* The filters offer nothing; the log itself still loads, and the HTTP client says a network failure or a 5xx. */ }
 }
 
-// Entity URL mapping for clickable links.
-// Live apps: /inventory, /invoicing. The former /trade merger was removed —
-// warehouse-ish entities live under /inventory, invoicing entities under /invoicing,
-// and so does the till.
-const ENTITY_URL_MAP: Record<string, { base: string; path: string; hasDetail: boolean }> = {
-  product: { base: '/inventory', path: 'products', hasDetail: true },
-  contact: { base: '/invoicing', path: 'contacts', hasDetail: true },
-  invoice: { base: '/invoicing', path: 'invoices', hasDetail: true },
-  credit_note: { base: '/invoicing', path: 'credit-notes', hasDetail: true },
-  debit_note: { base: '/invoicing', path: 'debit-notes', hasDetail: true },
-  proforma: { base: '/invoicing', path: 'proforma', hasDetail: true },
-  offer: { base: '/invoicing', path: 'offer', hasDetail: true },
-  cash_sale: { base: '/invoicing', path: 'cash-sales', hasDetail: true },
-  bill: { base: '/invoicing', path: 'bills', hasDetail: true },
-  warehouse: { base: '/inventory', path: 'warehouses', hasDetail: false },
-  stock_movement: { base: '/inventory', path: 'movements', hasDetail: false },
-  inventory_count: { base: '/inventory', path: 'inventory-counts', hasDetail: false },
-  price_list: { base: '/inventory', path: 'price-lists', hasDetail: false },
-  cash_order: { base: '/invoicing', path: 'cash-orders', hasDetail: false },
-  payment_order: { base: '/invoicing', path: 'payment-orders', hasDetail: false },
-  pos_transaction: { base: '/invoicing', path: 'cash-sales', hasDetail: false },
-  pos_session: { base: '/invoicing', path: 'cash-register/sessions', hasDetail: false },
-  pos_device: { base: '/invoicing', path: 'configuration/devices', hasDetail: false },
-  account: { base: '/accounting', path: 'accounts', hasDetail: false },
-  journal_entry: { base: '/accounting', path: 'journal-entries', hasDetail: true },
-  fixed_asset: { base: '/accounting', path: 'fixed-assets', hasDetail: false },
-  bank_account: { base: '/accounting', path: 'bank-accounts', hasDetail: false },
-  exchange_rate: { base: '/accounting', path: 'exchange-rates', hasDetail: false },
-  employee: { base: '/payroll', path: 'employees', hasDetail: true },
-  payroll_run: { base: '/payroll', path: 'runs', hasDetail: false },
-  department: { base: '/hr', path: 'departments', hasDetail: false },
-  lead: { base: '/crm', path: 'leads', hasDetail: false },
-  deal: { base: '/crm', path: 'deals', hasDetail: false },
-  activity: { base: '/crm', path: 'activities', hasDetail: false },
-  bom: { base: '/erp', path: 'bom', hasDetail: false },
-  production_order: { base: '/erp', path: 'production-orders', hasDetail: false },
-  construction_project: { base: '/erp', path: 'construction-projects', hasDetail: false },
-}
+/** Whoever reads the documents opens a back-office cash sale in its form; anyone else on its journal page. */
+const viewerReadsDocuments = readsDocuments(sessionViewer())
 
-function entityUrl(entityType: string, entityId: string): string | undefined {
-  const cfg = ENTITY_URL_MAP[entityType]
-  if (!cfg) return undefined
-  return cfg.hasDetail ? `${cfg.base}/${cfg.path}/${entityId}/edit` : `${cfg.base}/${cfg.path}`
+/** Where an entry's name opens (`audit-links.ts`), or nothing when no page of this app shows it. */
+function linkOf(entry: LinkedEntry): AuditEntryRoute | null {
+  const to = auditEntryRoute(entry, { orgId: appStore.currentOrg?.id, readsDocuments: viewerReadsDocuments })
+  return to && router.hasRoute(to.name) ? to : null
 }
 
 async function fetchCorrelated(correlationId: string) {
@@ -368,7 +405,8 @@ async function fetchCorrelated(correlationId: string) {
 }
 
 onMounted(async () => {
+  // The table asks for its first page as it mounts (`update:options`); asking again here is the same question, once.
+  load()
   await fetchFilterOptions()
-  store.fetchAuditLogs({ page: 0, pageSize: pageSize.value })
 })
 </script>

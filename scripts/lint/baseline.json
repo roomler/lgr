@@ -348,9 +348,6 @@
   "packages/services/src/biz/archive/archive.service.ts": {
     "lgr/no-as-any": 3
   },
-  "packages/services/src/biz/audit-log.service.ts": {
-    "lgr/no-as-any": 1
-  },
   "packages/services/src/biz/auth.service.ts": {
     "lgr/catch-drops-error": 4
   },

@@ -32,6 +32,7 @@
     "./list-sorts": "./src/list-sorts.ts",
     "./list-rows": "./src/list-rows.ts",
     "./document-lookup": "./src/document-lookup.ts",
+    "./audit-search": "./src/audit-search.ts",
     "./search-text": "./src/search-text.ts",
     "./licence-keys": "./src/licence-keys.json",
     "./idp-keys": "./src/idp-keys.json",
