@@ -178,6 +178,64 @@ export async function oldCopyHere(orgId: string): Promise<{ open: OldCopyRemoval
   return { open: mine.find(r => OPEN.includes(r.phase)) ?? null, last: mine.find(r => !OPEN.includes(r.phase)) ?? null }
 }
 
+/** What the org's server page offers about the copy here. */
+export type OldCopyState = 'lives_here' | 'moving' | 'nothing_here' | 'removable'
+
+/**
+ * Whether the copy here can be asked away, and the name the administrator types to ask: the checks
+ * `localRefusal` makes when a request is written, without the name. It reads and writes nothing else.
+ * The name is the org's name in the copy, null when the copy holds none.
+ */
+export async function oldCopyState(orgId: string): Promise<{ state: OldCopyState; name: string | null }> {
+  const here = serverId()
+  if (!here || !isId(orgId)) throw refuse('not_found')
+  const org = await Org.findById(orgId, { name: 1 }).lean()
+  const name = norm(org?.name) || null
+  // The copy's own name passes the name check, so what decides is the home row and the data.
+  const { code } = await localRefusal(orgId, name ?? '', here)
+  if (code === 'lives_here' || code === 'moving' || code === 'nothing_here') return { state: code, name }
+  return { state: 'removable', name }
+}
+
+/** A request as the server page shows it: these fields only, nothing internal. */
+export interface OldCopyView {
+  requestId: string
+  phase: OldCopyPhase
+  requestedAt: Date
+  /** The asker's name as the session named them. */
+  by: string | null
+  refusal: { code: OldCopyRefusalCode; words: string } | null
+  removedAt: Date | null
+  /** What went, by collection, largest first. */
+  documents: { name: string; count: number }[]
+  heardAt: Date | null
+  reportTry: { triedAt: Date; status: number | null; code: string | null } | null
+  reportCut: number | null
+}
+
+/** At most this many collections are listed under `documents`. */
+const VIEW_DOCUMENTS = 200
+
+export function oldCopyView(r: OldCopyRemoval | null): OldCopyView | null {
+  if (!r) return null
+  const documents = Object.entries(r.counts ?? {})
+    .map(([name, count]) => ({ name, count: Number(count) || 0 }))
+    .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .slice(0, VIEW_DOCUMENTS)
+  return {
+    requestId: r.requestId,
+    phase: r.phase,
+    requestedAt: r.requestedAt,
+    by: r.requestedBy?.name || null,
+    refusal: r.refusal ? { code: r.refusal.code, words: r.refusal.message } : null,
+    removedAt: r.removedAt ?? null,
+    documents,
+    heardAt: r.heardAt ?? null,
+    reportTry: r.reportTry ? { triedAt: r.reportTry.triedAt, status: r.reportTry.status, code: r.reportTry.code } : null,
+    reportCut: r.reportCut ?? null,
+  }
+}
+
 /** How long lgrai.app is given to say where an org lives. */
 const ASK_MS = 15_000
 const HOMES: readonly unknown[] = ['global', 'this', 'other']

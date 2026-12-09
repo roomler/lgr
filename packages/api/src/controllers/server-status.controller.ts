@@ -5,6 +5,7 @@ import { AuthService } from '../auth/auth.service.js'
 import { serverStatus, tunnelReach } from 'services/biz/node/server-status'
 import { InspectionError, inspectionOf, inspectionView, setInspection } from 'services/biz/node/inspection.service'
 import { keptOf, requestKeptImport } from 'services/biz/move/kept-import.service'
+import { oldCopyHere, oldCopyState, oldCopyView } from 'services/biz/move/old-copy-removal.service'
 import { MoveError } from 'services/biz/move/move.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { thisNode } from 'db/home/home'
@@ -100,6 +101,24 @@ export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' 
         return { import: await requestKeptImport(orgId, moveId, { id: String(user.id), operatorCode: user.operatorCode }) }
       } catch (e) {
         if (e instanceof MoveError) return status(e.statusCode as any, { code: e.code, message: e.message })
+        throw e
+      }
+    },
+    { isSignIn: true },
+  )
+  // The old copy an org left here when it moved away: what is here, and what was asked of it.
+  .get(
+    '/old-copy',
+    async ({ params: { orgId }, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (nodeRole() !== 'master') return status(404, { message: 'This page is on the organization\'s server' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      try {
+        const { state, name } = await oldCopyState(orgId)
+        const { open, last } = await oldCopyHere(orgId)
+        return { oldCopy: { state, name, open: oldCopyView(open), last: oldCopyView(last) } }
+      } catch (e) {
+        if (e instanceof MoveError) return Response.json({ code: e.code, message: e.message }, { status: e.statusCode })
         throw e
       }
     },
