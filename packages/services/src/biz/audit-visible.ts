@@ -22,9 +22,12 @@ const COST_TOTAL_ENTITIES = new Set(['stock_movement', 'StockMovement'])
 /** An article's legacy prices: the level of every other price. */
 const OTHER_PRICE_FIELDS = new Set(['tagPrices', 'customPrices', 'categoryPrices'])
 
-/** The capabilities a field, or a key inside a value, takes to be read. */
+/** A field's first part: a change can name a path (`lines.5.unitCost`), and the rule of its head holds for all of it. */
+const headOf = (field: string): string => field.split('.')[0] ?? field
+
+/** The capabilities a field, or a key inside a value, takes to be read (a path: any of its parts, `capsOfSortKey`). */
 function capsOfKey(key: string): CapabilityId[] {
-  return OTHER_PRICE_FIELDS.has(key) ? ['products.price:other'] : capsOfSortKey(key)
+  return OTHER_PRICE_FIELDS.has(headOf(key)) ? ['products.price:other'] : capsOfSortKey(key)
 }
 const seesKey = (grant: Grant, key: string) => capsOfKey(key).every(cap => seesLevel(grant, cap))
 
@@ -59,8 +62,9 @@ export function visibleChanges<C extends { field: string; oldValue?: unknown; ne
   const type = String(entityType)
   return list
     .filter(c => {
-      if (!costs && c.field === 'lines' && COST_LINE_ENTITIES.has(type)) return false
-      if (!costs && COST_TOTAL_ENTITIES.has(type) && (MOVEMENT_TOTAL_FIELDS as readonly string[]).includes(c.field)) return false
+      const head = headOf(c.field)
+      if (!costs && head === 'lines' && COST_LINE_ENTITIES.has(type)) return false
+      if (!costs && COST_TOTAL_ENTITIES.has(type) && (MOVEMENT_TOTAL_FIELDS as readonly string[]).includes(head)) return false
       return seesKey(grant, c.field)
     })
     .map(c => ({ ...c, oldValue: visibleValue(grant, c.oldValue), newValue: visibleValue(grant, c.newValue) }))

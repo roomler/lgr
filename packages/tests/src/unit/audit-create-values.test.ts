@@ -154,4 +154,21 @@ describe('a change that says nothing, and a figure the reader does not see', () 
     ])
     expect(legacy.map(c => c.field)).toEqual(['sellingPrice'])
   })
+
+  it('a change that names a path is read by its head and by each of its parts', () => {
+    const noCosts: Grant = { caps: new Set(PRICE_LEVEL_CAPS) }
+    const movement = visibleChanges(noCosts, 'stock_movement', [
+      { field: 'lines.0.quantity', oldValue: 1, newValue: 2 },
+      { field: 'totalAmount.value', oldValue: 1, newValue: 2 },
+      { field: 'notes', oldValue: 'a', newValue: 'b' },
+    ])
+    expect(movement.map(c => c.field)).toEqual(['notes'])
+    const invoice = visibleChanges(noCosts, 'invoice', [
+      { field: 'lines.0.unitCost', oldValue: 1, newValue: 2 },
+      { field: 'lines.0.quantity', oldValue: 1, newValue: 2 },
+    ])
+    expect(invoice.map(c => c.field)).toEqual(['lines.0.quantity'])
+    const sellerOnly: Grant = { caps: new Set(['products.price:selling', 'products.costs'] as const) }
+    expect(visibleChanges(sellerOnly, 'product', [{ field: 'tagPrices.0.price', oldValue: 1, newValue: 2 }])).toEqual([])
+  })
 })
