@@ -260,6 +260,43 @@ export function filterMeta(filter: Record<string, string> | undefined, w: Filter
   return out
 }
 
+/**
+ * How the list SHOWS its rows when the dialog opens: its order, and the warehouse its stock figures are of (the one
+ * `useProductSelection().body()` carries). Every scope keeps them; they select nothing (`config/product-export`).
+ */
+export interface ListView {
+  sortBy?: string
+  sortOrder?: 'asc' | 'desc'
+  warehouseId?: string | null
+}
+
+/** The page as the dialog took it when it opened: what is ticked, the list's query, and how the list shows its rows. */
+export interface TakenPage {
+  selection: { productIds?: string[]; filter?: Record<string, string> }
+  listFilter: Record<string, string>
+  view: ListView
+}
+
+/**
+ * The header block for a scope: the filter that chose the rows (the list's for `filter`, the one "all that match"
+ * was chosen under for `selected`, none for ticked ids alone or for `all`) — and, when no filter line names it, the
+ * warehouse the stock figures are of, under the Stock column's own heading: those figures are that warehouse's in
+ * every scope, and a "Warehouse" line would read as a restriction the rows do not have.
+ */
+export function exportMeta(
+  scope: ProductExportScope,
+  taken: TakenPage,
+  w: FilterWords & { stockHeading: string },
+): { label: string; value: string }[] {
+  const filter = scope === 'filter' ? taken.listFilter : scope === 'selected' ? taken.selection.filter : undefined
+  const out = filterMeta(filter, w)
+  const warehouseId = taken.view.warehouseId
+  if (warehouseId && filter?.warehouseId !== warehouseId) {
+    out.push({ label: w.stockHeading, value: w.warehouseName?.(warehouseId) || warehouseId })
+  }
+  return out
+}
+
 // ── the request ──
 
 export interface ExportRequestInput {
@@ -271,8 +308,8 @@ export interface ExportRequestInput {
   selection: { productIds?: string[]; filter?: Record<string, string> }
   /** The list's own query (`useProductList().filters`). */
   listFilter: Record<string, string>
-  /** The list's order, which the file keeps. */
-  sort?: { sortBy?: string; sortOrder?: 'asc' | 'desc' }
+  /** How the list shows its rows: its order and its warehouse, which the file keeps whatever the scope. */
+  view?: ListView
   headings: Record<string, string>
   yes: string
   no: string
@@ -285,24 +322,27 @@ export interface ExportRequestInput {
  * The body of `POST /warehouse/product/export` for the choices.
  *
  *   - `selected`: the ticked ids, and "all that match the filter" as that FILTER (never as ids), exactly as the order
- *     dialogs send them. ⚠ A filter here MEANS "all that match": a selection of ids alone sends none, so neither the
- *     list's sort nor its warehouse may ride along (a filter of a sort alone would match the whole catalogue).
- *   - `filter`: the list's query, with its sort.
- *   - `all`: no filter: every active article, in the list's default order.
- * A filter keeps the list's sort (`sortBy` / `sortOrder`), so the rows come in the order the person sees them.
+ *     dialogs send them; the server exports the UNION. ⚠ A filter here MEANS "all that match": a selection of ids
+ *     alone sends none (a filter of a sort or a warehouse alone would match the whole catalogue).
+ *   - `filter`: the list's query.
+ *   - `all`: no filter: every active article.
+ * Every scope carries the list's view at the top level (`sortBy` / `sortOrder` / `warehouseId`), where it selects
+ * nothing: the rows come in the order the person sees them, with the stock figures of the warehouse they see.
  */
 export function exportRequest(i: ExportRequestInput): ProductExportRequest {
-  const sort: Record<string, string> = {}
-  if (i.sort?.sortBy) sort.sortBy = i.sort.sortBy
-  if (i.sort?.sortBy && i.sort.sortOrder) sort.sortOrder = i.sort.sortOrder
   const labels: Record<string, string> = { yes: i.yes, no: i.no }
   for (const k of i.columns) labels[k] = i.headings[k] ?? k
   const body: ProductExportRequest = { format: i.format, scope: i.scope, columns: [...i.columns], labels }
+  if (i.view?.sortBy) {
+    body.sortBy = i.view.sortBy
+    if (i.view.sortOrder) body.sortOrder = i.view.sortOrder
+  }
+  if (i.view?.warehouseId) body.warehouseId = i.view.warehouseId
   if (i.scope === 'selected') {
     if (i.selection.productIds?.length) body.productIds = [...i.selection.productIds]
-    if (i.selection.filter) body.filter = { ...i.selection.filter, ...sort }
+    if (i.selection.filter) body.filter = { ...i.selection.filter }
   } else if (i.scope === 'filter') {
-    body.filter = { ...i.listFilter, ...sort }
+    body.filter = { ...i.listFilter }
   }
   if (i.meta?.length) body.meta = i.meta.map((m) => ({ ...m }))
   if (i.title) body.title = i.title

@@ -110,8 +110,8 @@ import {
   exportChoiceKey,
   exportFailure,
   exportHeadings,
+  exportMeta,
   exportRequest,
-  filterMeta,
   formatAllowed,
   formatFor,
   formatRefusal,
@@ -126,6 +126,7 @@ import {
   writeLastChoice,
   type ColumnChoice,
   type ScopeCounts,
+  type TakenPage,
 } from './product-export-dialog'
 
 /**
@@ -184,12 +185,8 @@ const countFailed = ref(false)
 const choice = ref<ColumnChoice>({ order: [], ticked: [] })
 const downloading = ref(false)
 const error = ref('')
-/** The page as it was when the dialog opened: what is ticked, the list's filter and its order. */
-const taken = ref<{
-  selection: { productIds?: string[]; filter?: Record<string, string> }
-  listFilter: Record<string, string>
-  sort: { sortBy?: string; sortOrder?: 'asc' | 'desc' }
-}>({ selection: {}, listFilter: {}, sort: {} })
+/** The page as it was when the dialog opened: what is ticked, the list's filter, its order and its warehouse. */
+const taken = ref<TakenPage>({ selection: {}, listFilter: {}, view: {} })
 
 const count = computed(() => countOf(scope.value, counts.value))
 const refusals = computed(() => EXPORT_FORMATS.map((f) => formatRefusal(f, count.value, tr, fmt)).filter(Boolean))
@@ -229,10 +226,10 @@ function open() {
   downloading.value = false
   const body = props.selection.body()
   taken.value = {
-    // The warehouse the order dialogs take is no part of an export: a filter sent beside ids would mean "all that match".
     selection: { ...(body.productIds ? { productIds: body.productIds } : {}), ...(body.filter ? { filter: body.filter } : {}) },
     listFilter: { ...(props.list.filters as Record<string, string>) },
-    sort: { sortBy: props.list.pagination.sortBy, sortOrder: props.list.pagination.sortOrder },
+    // How the list shows its rows travels apart from what selects them: as a filter, it would mean "all that match".
+    view: { sortBy: props.list.pagination.sortBy, sortOrder: props.list.pagination.sortOrder, warehouseId: body.warehouseId },
   }
   counts.value = { selected: props.selection.count, filter: props.list.pagination.total, all: null }
   scope.value = defaultScope(counts.value)
@@ -241,17 +238,15 @@ function open() {
   void countAll()
 }
 
-/** The filters the file's header names: the list's, or the one "all that match" was chosen under. */
+/** The file's header: the filter that chose the rows, and the warehouse the stock figures are of. */
 function meta() {
-  const words = {
+  return exportMeta(scope.value, taken.value, {
     t: tr,
     warehouseName: (id: string) => props.list.warehouseOptions.find((w: any) => String(w._id) === id)?.name,
     supplierName: (id: string) => props.list.supplierOptions.find((s) => s._id === id)?.name,
     typeName: (type: string) => productTypeLabel(type),
-  }
-  if (scope.value === 'filter') return filterMeta(taken.value.listFilter, words)
-  if (scope.value === 'selected') return filterMeta(taken.value.selection.filter, words)
-  return []
+    stockHeading: headings.value.stock ?? '',
+  })
 }
 
 async function download() {
@@ -268,7 +263,7 @@ async function download() {
       columns,
       selection: taken.value.selection,
       listFilter: taken.value.listFilter,
-      sort: taken.value.sort,
+      view: taken.value.view,
       headings: headings.value,
       yes: t('common.yes'),
       no: t('common.no'),

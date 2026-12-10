@@ -13,6 +13,7 @@ import {
   exportChoiceKey,
   exportFailure,
   exportHeadings,
+  exportMeta,
   exportRequest,
   filterMeta,
   formatAllowed,
@@ -283,6 +284,43 @@ describe('the filters in words', () => {
   })
 })
 
+describe('the file\'s header block for a scope', () => {
+  const words = {
+    t,
+    warehouseName: (id: string) => ({ w1: 'Main', w2: 'Annex' } as Record<string, string>)[id],
+    stockHeading: 'Stock',
+  }
+  const page = (view: { warehouseId?: string | null }, selection: { productIds?: string[]; filter?: Record<string, string> } = {}) => ({
+    selection,
+    listFilter: { isActive: 'true', search: 'bolt', ...(view.warehouseId ? { warehouseId: view.warehouseId } : {}) },
+    view,
+  })
+
+  it('names the list\'s filter for `filter`, its warehouse once', () => {
+    expect(exportMeta('filter', page({ warehouseId: 'w1' }), words)).toEqual([
+      { label: '‹common.search›', value: 'bolt' },
+      { label: '‹warehouse.warehouse›', value: 'Main' },
+    ])
+  })
+
+  it('names, for ticked ids alone and for every article, only the warehouse the stock figures are of, under Stock', () => {
+    // Ticked ids alone have no filter line; "Warehouse" there would read as a restriction the rows do not have.
+    expect(exportMeta('selected', page({ warehouseId: 'w1' }, { productIds: ['p1'] }), words)).toEqual([
+      { label: 'Stock', value: 'Main' },
+    ])
+    expect(exportMeta('all', page({ warehouseId: 'w1' }), words)).toEqual([{ label: 'Stock', value: 'Main' }])
+    expect(exportMeta('all', page({ warehouseId: null }), words)).toEqual([])
+  })
+
+  it('names the filter "all that match" was chosen under, and the list\'s own warehouse when it is another one', () => {
+    const taken = page({ warehouseId: 'w2' }, { productIds: ['p1'], filter: { isActive: 'true', warehouseId: 'w1' } })
+    expect(exportMeta('selected', taken, words)).toEqual([
+      { label: '‹warehouse.warehouse›', value: 'Main' },
+      { label: 'Stock', value: 'Annex' },
+    ])
+  })
+})
+
 describe('the request', () => {
   const base: ExportRequestInput = {
     scope: 'filter',
@@ -290,18 +328,20 @@ describe('the request', () => {
     columns: ['sku', 'name', 'isActive'],
     selection: {},
     listFilter: { isActive: 'true', search: 'bolt', warehouseId: 'w1' },
-    sort: { sortBy: 'sku', sortOrder: 'desc' },
+    view: { sortBy: 'sku', sortOrder: 'desc', warehouseId: 'w1' },
     headings: { sku: 'SKU', name: 'Name', isActive: 'Active', barcode: 'Barcode' },
     yes: 'Yes',
     no: 'No',
   }
+  const VIEW = { sortBy: 'sku', sortOrder: 'desc', warehouseId: 'w1' }
 
   it('exports the list\'s filter, every page, in the list\'s order', () => {
     const body = exportRequest(base)
     expect(body).toEqual({
       format: 'xlsx',
       scope: 'filter',
-      filter: { isActive: 'true', search: 'bolt', warehouseId: 'w1', sortBy: 'sku', sortOrder: 'desc' },
+      filter: { isActive: 'true', search: 'bolt', warehouseId: 'w1' },
+      ...VIEW,
       columns: ['sku', 'name', 'isActive'],
       labels: { sku: 'SKU', name: 'Name', isActive: 'Active', yes: 'Yes', no: 'No' },
     })
@@ -313,22 +353,49 @@ describe('the request', () => {
     expect(body.filter).toBeUndefined()
   })
 
-  it('sends "all that match the filter" as that filter, in the list\'s order, never as ids', () => {
+  it('sends "all that match the filter" as that filter, never as ids', () => {
     const body = exportRequest({ ...base, scope: 'selected', selection: { filter: { isActive: 'true', belowMin: 'true' } } })
     expect(body.productIds).toBeUndefined()
-    expect(body.filter).toEqual({ isActive: 'true', belowMin: 'true', sortBy: 'sku', sortOrder: 'desc' })
+    expect(body.filter).toEqual({ isActive: 'true', belowMin: 'true' })
   })
 
-  it('sends both when ids the filter hides are ticked beside it', () => {
+  it('sends both when ids the filter hides are ticked beside it (the server exports the union)', () => {
     const body = exportRequest({ ...base, scope: 'selected', selection: { productIds: ['p9'], filter: { isActive: 'true' } } })
     expect(body.productIds).toEqual(['p9'])
-    expect(body.filter).toEqual({ isActive: 'true', sortBy: 'sku', sortOrder: 'desc' })
+    expect(body.filter).toEqual({ isActive: 'true' })
   })
 
   it('sends neither ids nor a filter for every active article', () => {
     const body = exportRequest({ ...base, scope: 'all', selection: { productIds: ['p1'] } })
     expect(body.productIds).toBeUndefined()
     expect(body.filter).toBeUndefined()
+  })
+
+  it('carries the list\'s order and warehouse at the top level for every scope, where they select nothing', () => {
+    const selections = {
+      'ticked ids alone': { productIds: ['p1'] },
+      'all that match': { filter: { isActive: 'true' } },
+      'ids and all that match': { productIds: ['p1'], filter: { isActive: 'true' } },
+    }
+    const bodies = [
+      exportRequest({ ...base, scope: 'filter' }),
+      exportRequest({ ...base, scope: 'all' }),
+      ...Object.values(selections).map((selection) => exportRequest({ ...base, scope: 'selected', selection })),
+    ]
+    for (const body of bodies) {
+      expect({ sortBy: body.sortBy, sortOrder: body.sortOrder, warehouseId: body.warehouseId }).toEqual(VIEW)
+      // Never inside a filter, where a sort or a warehouse alone would read as "all that match".
+      if (body.filter) expect(Object.keys(body.filter)).not.toContain('sortBy')
+    }
+  })
+
+  it('sends no view it was not given, and no order without the column it is of', () => {
+    for (const scope of ['filter', 'all', 'selected'] as const) {
+      const body = exportRequest({ ...base, scope, selection: { productIds: ['p1'] }, view: undefined })
+      expect([body.sortBy, body.sortOrder, body.warehouseId]).toEqual([undefined, undefined, undefined])
+    }
+    const orderOnly = exportRequest({ ...base, view: { sortOrder: 'desc', warehouseId: null } })
+    expect([orderOnly.sortBy, orderOnly.sortOrder, orderOnly.warehouseId]).toEqual([undefined, undefined, undefined])
   })
 
   it('carries a heading for each chosen column only, the yes/no words, the filters, the title and the language', () => {
@@ -340,8 +407,8 @@ describe('the request', () => {
     expect(body.format).toBe('pdf')
   })
 
-  it('sends no sort it was not given', () => {
-    expect(exportRequest({ ...base, sort: undefined }).filter).toEqual(base.listFilter)
+  it('sends the list\'s filter as it is', () => {
+    expect(exportRequest(base).filter).toEqual(base.listFilter)
   })
 })
 
