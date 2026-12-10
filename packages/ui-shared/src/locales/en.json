@@ -6428,6 +6428,29 @@
       "empty": "None of the selected articles can be ordered."
     }
   },
+  "productExport": {
+    "title": "Export articles",
+    "scope": {
+      "label": "What to export",
+      "selected": "The selected articles ({n})",
+      "filter": "Everything the filter shows, on every page ({n})",
+      "all": "Every active article ({n})"
+    },
+    "limit": "{format} holds up to {limit} articles: choose {other} or narrow the filter.",
+    "limitNarrow": "{format} holds up to {limit} articles: narrow the filter.",
+    "tooMany": "{count} articles are more than {format} holds ({limit}): choose another format or narrow the filter.",
+    "columnsHint": "Choose the columns the file carries, and their order: drag a column, or move it with its arrows.",
+    "noColumns": "Choose at least one column.",
+    "preparing": "Preparing the file…",
+    "column": {
+      "barcode": "Barcode",
+      "description": "Description",
+      "tags": "Tags",
+      "stockByWarehouse": "Stock by warehouse",
+      "maxStockLevel": "Maximum",
+      "taxRate": "Tax rate"
+    }
+  },
   "access": {
     "feature": {
       "sales-docs": "Sales documents",

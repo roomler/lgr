@@ -13,6 +13,8 @@
     @update:options="list.onUpdateOptions"
   >
     <template #actions>
+      <!-- The catalogue's export (owner, 2026-12-10): the ticked articles, the filter on every page, or all of them. -->
+      <v-btn v-if="exports" variant="outlined" prepend-icon="mdi-download" data-testid="products-export" @click="exportDialog = true">{{ $t('common.export') }}</v-btn>
       <responsive-btn v-if="writes" color="primary" icon="mdi-plus" :to="{ name: 'inventory.products.new', params: { tab: 'edit' } }">{{ $t('common.create') }}</responsive-btn>
     </template>
 
@@ -112,6 +114,15 @@
       @created="onOrderCreated"
     />
 
+    <ProductExportDialog
+      v-if="exportDialog"
+      v-model="exportDialog"
+      :list="list"
+      :selection="selection"
+      :org-url="appStore.orgUrl()"
+      :title="$t('nav.products')"
+    />
+
     <v-dialog v-model="deleteDialog" max-width="400">
       <v-card>
         <v-card-title>{{ $t('common.confirm') }}</v-card-title>
@@ -128,11 +139,11 @@
 
 <script setup lang="ts">
 import { intlLocale } from 'ui-shared/format'
-import { ref, onMounted, toRef } from 'vue'
+import { computed, ref, onMounted, toRef, defineAsyncComponent } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
-import { writesInventory } from 'ui-shared/nav/page-registry'
+import { exportsCatalog, writesInventory } from 'ui-shared/nav/page-registry'
 import { useAppStore } from '../store/app.store'
 import { deleteProduct } from '../api/products'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -149,6 +160,8 @@ import ResponsiveBtn from 'ui-shared/components/ResponsiveBtn'
 import EntityLink from 'ui-shared/components/EntityLink'
 import RowActionsMenu, { type RowAction } from 'ui-shared/components/RowActionsMenu.vue'
 import { useProductDocActions } from '../composables/useProductDocActions'
+// With its column list (and the drag library it brings) only when Export is pressed.
+const ProductExportDialog = defineAsyncComponent(() => import('ui-shared/components/product-list/ProductExportDialog.vue'))
 
 const { t } = useI18n()
 const router = useRouter()
@@ -200,8 +213,10 @@ const { headers } = useProductColumns({ seesSuppliers: list.seesSuppliers, activ
 const { actionsFor } = useProductDocActions()
 // FR-26.8.7: without `inventory.write` (a Seller) the page reads, and offers no New, Save or Delete.
 const writes = writesInventory(sessionViewer())
-// FR-31.11 (D-2): no Export until an export of the catalogue exists (FR-28 §10). The menu it had did nothing; when it
-// comes, it is for `products.export` (`page-registry#exportsCatalog`).
+// The catalogue's export (owner, 2026-12-10; FR-31.11 had held its place since the dead menu went): for
+// `products.export` (`page-registry#exportsCatalog`), from what is ticked, the filter or every active article.
+const exports = computed(() => exportsCatalog(sessionViewer()))
+const exportDialog = ref(false)
 
 function stockTab(item: ProductRow) { return { name: 'inventory.products.stock', params: { id: item._id, tab: 'stock' } } }
 

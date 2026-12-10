@@ -183,6 +183,8 @@
     "./components/product-list/ProductCell.vue": "./src/components/product-list/ProductCell.vue",
     "./components/product-list/OrderFromProductsDialog": "./src/components/product-list/OrderFromProductsDialog.vue",
     "./components/product-list/OrderFromProductsDialog.vue": "./src/components/product-list/OrderFromProductsDialog.vue",
+    "./components/product-list/ProductExportDialog.vue": "./src/components/product-list/ProductExportDialog.vue",
+    "./components/product-list/product-export-dialog": "./src/components/product-list/product-export-dialog.ts",
     "./composables/useGridColumns": "./src/composables/useGridColumns.ts",
     "./composables/useStorageIdentity": "./src/composables/useStorageIdentity.ts",
     "./composables/row-key": "./src/composables/row-key.ts",

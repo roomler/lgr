@@ -23,3 +23,16 @@ export async function downloadAsSession(path: string, fallbackName = 'download')
     await decodeBlobError(e)
   }
 }
+
+/**
+ * The same, for a route that takes what to render as a JSON body (the Products export: a filter, the columns and their
+ * headings). A failure is thrown with its JSON body decoded (`decodeBlobError`), so the caller reads `code` and `message`.
+ */
+export async function postDownloadAsSession(path: string, body: unknown, fallbackName = 'download'): Promise<void> {
+  try {
+    const res = await httpClient.post(path, body, { responseType: 'blob' })
+    triggerBlobDownload(res.data, filenameFromDisposition(res.headers['content-disposition']) || fallbackName)
+  } catch (e) {
+    await decodeBlobError(e)
+  }
+}

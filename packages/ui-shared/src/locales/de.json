@@ -6428,6 +6428,29 @@
       "empty": "Keiner der gewählten Artikel kann bestellt werden."
     }
   },
+  "productExport": {
+    "title": "Artikel exportieren",
+    "scope": {
+      "label": "Was exportiert wird",
+      "selected": "Die ausgewählten Artikel ({n})",
+      "filter": "Alles, was der Filter zeigt, auf allen Seiten ({n})",
+      "all": "Alle aktiven Artikel ({n})"
+    },
+    "limit": "{format} fasst bis zu {limit} Artikel: {other} wählen oder Filter eingrenzen.",
+    "limitNarrow": "{format} fasst bis zu {limit} Artikel: Filter eingrenzen.",
+    "tooMany": "{count} Artikel sind mehr, als {format} fasst ({limit}): anderes Format wählen oder Filter eingrenzen.",
+    "columnsHint": "Wählen Sie die Spalten der Datei und ihre Reihenfolge: ziehen Sie eine Spalte oder verschieben Sie sie mit ihren Pfeilen.",
+    "noColumns": "Wählen Sie mindestens eine Spalte.",
+    "preparing": "Die Datei wird vorbereitet…",
+    "column": {
+      "barcode": "Barcode",
+      "description": "Beschreibung",
+      "tags": "Tags",
+      "stockByWarehouse": "Bestand je Lager",
+      "maxStockLevel": "Höchstbestand",
+      "taxRate": "Steuersatz"
+    }
+  },
   "access": {
     "feature": {
       "sales-docs": "Verkaufsbelege",

@@ -72,6 +72,8 @@ export function lineCellAlign(col: Pick<LineGridColumn, 'align'>): string | unde
 
 export interface LineColumnEntry {
   key: string
+  /** A heading already in the reader's language (the Products export's), drawn as it is. */
+  title?: string
   i18n?: string
   /** A product column: the dialog heads it as the grid does (`grColumnLabel`) and says it updates the article. */
   gr?: GRColumn
