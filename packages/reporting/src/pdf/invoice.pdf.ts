@@ -7,7 +7,8 @@ import { productCredit } from '../product-credit.js'
 import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_PX, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
-import { PRICE_DECIMALS, formatFixed } from 'config/price-precision'
+import { lineNet, money, price, trimQty } from './line-format.js'
+import { PRINT_LINE_CSS, printLineTableHtml, type PrintLineSpec } from './print-line-table.js'
 
 /**
  * Line-item columns, keyed to the shared export catalog (ui-shared useExportColumns
@@ -42,11 +43,6 @@ const LINE_COLS: LineCol[] = [
   { key: 'lineTotal', align: 'right', cell: (l) => money(lineNet(l)) },
 ]
 
-/** A line's net value: its gross `lineTotal` less its VAT. */
-function lineNet(l: any): number {
-  return (Number(l.lineTotal) || 0) - (Number(l.taxAmount) || 0)
-}
-
 /** The description is the one column that wraps; every other one is fitted to its contents. */
 function sizing(c: LineCol): string {
   return c.key === 'description' ? 'desc' : GRID_FIT_CLASS
@@ -54,21 +50,6 @@ function sizing(c: LineCol): string {
 
 /** The legacy form's column set — used when the caller does not pick columns explicitly. */
 const DEFAULT_COLS: LineColKey[] = ['lineNo', 'description', 'unit', 'quantity', 'unitPrice', 'discount', 'lineTotal']
-
-function money(v: unknown): string {
-  return Number(v ?? 0).toFixed(2)
-}
-
-/** A unit price: four decimals („12.5000"), as every screen shows one (owner, 2026-12-07). An amount keeps two (`money`). */
-function price(v: unknown): string {
-  return formatFixed(Number(v ?? 0), PRICE_DECIMALS)
-}
-
-/** Quantities print without trailing zeros ("16", "2.5") as on the legacy form. */
-function trimQty(q: unknown): string {
-  const n = Number(q ?? 0)
-  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3)))
-}
 
 function contactName(contact: any): string {
   return contact?.companyName || [contact?.firstName, contact?.lastName].filter(Boolean).join(' ') || ''
@@ -217,6 +198,11 @@ export interface InvoicePdfOptions {
    * header closes up as if the field did not exist.
    */
   headerNote?: string
+  /**
+   * The grid's columns (`lineColumns`, 2026-12-10), with what the lines' ids name. When set, it ALONE decides the line
+   * table (`print-line-table.ts`) and the legacy `columns` decide nothing here. Unset, the form prints as it always did.
+   */
+  lineColumns?: PrintLineSpec
 }
 
 /** Longest header note the form will print; beyond this it would crowd the parties band. */
@@ -469,7 +455,7 @@ export function buildInvoiceHtml(
 ${topBar(mark)}
 ${noteBlock}
 ${parties}
-${table}
+${options?.lineColumns ? printLineTableHtml(inv.lines || [], options.lineColumns, locale) : table}
 ${totals}
 ${metaRow}
 ${banks}
@@ -501,7 +487,7 @@ ${body}
 
   return {
     html: flattenHtml(html),
-    css: `${CSS}\n  .a-left { text-align: left; }\n  .a-center { text-align: center; }\n  .a-right { text-align: right; }\n`,
+    css: `${CSS}\n  .a-left { text-align: left; }\n  .a-center { text-align: center; }\n  .a-right { text-align: right; }\n${options?.lineColumns ? PRINT_LINE_CSS : ''}`,
   }
 }
 
