@@ -16,7 +16,7 @@ import { printDialog } from './helpers/form-action-bars'
 
 const NUMBER = '.doc-banner-meta .text-h6'
 
-test('„Tariff Code" ticked and moved in the Print dialog: the grid shows it there, and the print sends it there', { tag: '@smoke' }, async ({ page }) => {
+test('„Tariff Code" ticked and moved in the Print dialog: the grid shows it there, and the print sends it there', async ({ page }) => {
   const draft = await draftDocument('invoice', 'outgoing', `E2E print columns ${Date.now().toString(36)}`)
   const session = await apiLogin()
   const sent = await apiPost(session, `/invoices/${draft.id}/send`, {})
