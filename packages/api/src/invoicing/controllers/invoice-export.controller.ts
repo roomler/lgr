@@ -14,7 +14,7 @@ import { generateInvoicingSingleXLSX } from 'reporting/excel/invoicing-single.ex
 import { generateInvoicePDF, HEADER_NOTE_MAX } from 'reporting/pdf/invoice.pdf'
 import { generateCompanionDocPDF, type CompanionDocData } from 'reporting/pdf/companion-doc.pdf'
 import { generateCompanionDocXLSX } from 'reporting/excel/companion-doc.excel'
-import { billStockReceiptPrint, buildStockReceiptData } from 'services/biz/stock-receipt-document.service'
+import { billMovementsPrint } from 'services/biz/stock-movement-print.service'
 import { personNameOf } from 'services/biz/creator-name'
 import { docTitleFor, exportI18n } from 'reporting/i18n'
 import { sourceDocLabel } from 'reporting/companion-doc.i18n'
@@ -463,15 +463,10 @@ export async function buildCompanionData(
   }
 }
 
-// ── „Складова разписка": the goods receipts a supplier bill booked ──
+// ── „Print Stock Movement" of a supplier bill: the goods receipts it booked (`stock-movement-print.service`) ──
 
-/** `?doc=` value of the stock receipt — checked before the companion branch, which refuses bills. */
+/** `?doc=` value of the bill's stock print — checked before the companion branch, which refuses bills. */
 const STOCK_RECEIPT_DOC = 'stock_receipt'
-
-// The stock receipt lives in `services/biz/stock-receipt-document.service` since a movement prints one too (owner,
-// 2026-12-07): `billStockReceiptPrint` answers this route and a movement the bill booked alike. Its data builder is
-// re-exported here, where the flow test has always read it.
-export { buildStockReceiptData }
 
 // `orgFooterLine` moved to lib/invoice-pdf.ts (FR-10) so the export and email paths share it.
 
@@ -775,10 +770,10 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       const filename = `${(invoice as any).invoiceNumber}.${format}`
       const doc = query.doc as string | undefined
 
-      // ── „Складова разписка" (?doc=stock_receipt): the goods a supplier bill booked ──
+      // ── „Print Stock Movement" (?doc=stock_receipt): the receipts a supplier bill booked, each its own document ──
       if (doc === STOCK_RECEIPT_DOC) {
         if (format !== 'pdf') return status(400, { message: 'A stock receipt prints as PDF only' })
-        const printed = await billStockReceiptPrint(orgId, grantOf(user), invoice, { priceLevel: query.priceLevel, priceLevels: query.priceLevels, locale })
+        const printed = await billMovementsPrint(orgId, grantOf(user), invoice, { priceLevel: query.priceLevel, priceLevels: query.priceLevels, locale })
         if (!printed.ok) return status(printed.status, printed.body)
         set.headers['content-type'] = 'application/pdf'
         set.headers['content-disposition'] = `attachment; filename="${printed.filename}"`

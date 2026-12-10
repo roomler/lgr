@@ -4,7 +4,7 @@ import { DEFAULT_PAGE_MARGIN, evaluateRenderedPage } from 'reporting/pdf/base.pd
 import { HOUSE_MARGIN, footerTemplate } from 'reporting/pdf/house-style'
 import { buildInvoiceHtml, INVOICE_MARGIN } from 'reporting/pdf/invoice.pdf'
 import { buildCompanionHtml, COMPANION_MARGIN } from 'reporting/pdf/companion-doc.pdf'
-import { buildStockReceiptHtml, STOCK_RECEIPT_MARGIN, type StockReceiptPrice } from 'reporting/pdf/stock-receipt.pdf'
+import { buildStockMovementHtml, STOCK_MOVEMENT_MARGIN, type StockMovementPrice } from 'reporting/pdf/stock-movement.pdf'
 import { GRID_EDGE_PADDING_PX, GRID_GUTTER_PX } from 'reporting/pdf/line-grid'
 
 /**
@@ -29,7 +29,7 @@ describe('every PDF prints with the same side margins', () => {
   })
 
   it('on the document forms, the list and report exports and the markdown documents alike', () => {
-    for (const m of [INVOICE_MARGIN, COMPANION_MARGIN, STOCK_RECEIPT_MARGIN, HOUSE_MARGIN, DEFAULT_PAGE_MARGIN]) {
+    for (const m of [INVOICE_MARGIN, COMPANION_MARGIN, STOCK_MOVEMENT_MARGIN, HOUSE_MARGIN, DEFAULT_PAGE_MARGIN]) {
       expect(m.left).toBe(PAGE_SIDE_MARGIN)
       expect(m.right).toBe(PAGE_SIDE_MARGIN)
     }
@@ -38,7 +38,7 @@ describe('every PDF prints with the same side margins', () => {
   it("keeps each document's own top and bottom", () => {
     expect([INVOICE_MARGIN.top, INVOICE_MARGIN.bottom]).toEqual(['8mm', '14mm'])
     expect([COMPANION_MARGIN.top, COMPANION_MARGIN.bottom]).toEqual(['14mm', '14mm'])
-    expect([STOCK_RECEIPT_MARGIN.top, STOCK_RECEIPT_MARGIN.bottom]).toEqual(['14mm', '14mm'])
+    expect([STOCK_MOVEMENT_MARGIN.top, STOCK_MOVEMENT_MARGIN.bottom]).toEqual(['14mm', '14mm'])
     expect([HOUSE_MARGIN.top, HOUSE_MARGIN.bottom]).toEqual(['12mm', '16mm'])
     expect([DEFAULT_PAGE_MARGIN.top, DEFAULT_PAGE_MARGIN.bottom]).toEqual(['20mm', '20mm'])
   })
@@ -94,18 +94,17 @@ const certificate = buildCompanionHtml({
   locale: 'bg',
 })
 
-const stockReceipt = buildStockReceiptHtml({
-  sections: [{
-    number: 'SM-2026-00001', date: new Date('2026-11-03'), warehouse: 'Основен склад',
-    lines: [
+/** A bill's receipt printed with one price (`stock-movement.pdf`, 2026-12-10): a price column and a value column. */
+const stockReceipt = buildStockMovementHtml({
+  number: 'SM-2026-00001', date: new Date('2026-11-03'), type: 'receipt', to: { name: 'Основен склад' },
+  document: { kind: 'bill', number: 'BILL-2026-00001', date: new Date('2026-11-03') },
+  lines: [
       { name: 'Болт М10х40 - DIN 931 - 8.8 - ZN', unit: 'pcs', quantity: 3, unitPrices: [41] },
       { name: LONG, unit: 'pcs', quantity: 12345.678, unitPrices: [1234.5678] },
       { name: UNBROKEN, unit: 'pcs', quantity: 1, unitPrices: [1] },
       // No price at the sheet's level: a dash in the price and in the value, right-aligned like a figure.
       { name: 'Гайка М10 - DIN 934', unit: 'pcs', quantity: 40, unitPrices: [null] },
-    ],
-  }],
-  bill: { number: 'BILL-2026-00001', date: new Date('2026-11-03') },
+  ],
   prices: [{ kind: 'tier', tier: 'Цена на едро' }],
   currencies: ['EUR'],
   locale: 'bg',
@@ -234,7 +233,7 @@ describe('the line grid of the document forms, as Chrome prints it', () => {
     expect(note.textBox!.left).toBeCloseTo(note.left + note.padLeft, 0)
   }, RENDER_TIMEOUT)
 
-  it('the stock receipt: inset, fitted, one gutter apart', async () => {
+  it('the stock movement with a price: inset, fitted, one gutter apart', async () => {
     const m = await measure(stockReceipt)
     expectCompactGrid(m, 1)
     for (const cells of m.rows) expect(cells[cells.length - 1].textBox!.right).toBeCloseTo(m.width - GRID_EDGE_PADDING_PX, 0)
@@ -370,26 +369,28 @@ describe('the invoice line table as built (no Chromium)', () => {
   })
 })
 
-// ── A stock receipt of several prices: a price list (owner, 2026-12-10) ──────────────────────
+// ── A stock movement of several prices: a price list (owner, 2026-12-10) ─────────────────────
 
 /** Every level there is, the widest headings first: what a role that sees them all can pick, in the worst order. */
-const EVERY_LEVEL: StockReceiptPrice[] = [
-  { kind: 'booked' }, { kind: 'selling' }, { kind: 'tier', tier: 'Доставна цена' }, { kind: 'tier', tier: 'Цена на едро' },
-  ...Array.from({ length: 11 }, (_, n): StockReceiptPrice => ({ kind: 'tier', tier: `Цена ${n}` })),
+const EVERY_LEVEL: StockMovementPrice[] = [
+  { kind: 'booked', word: 'out' }, { kind: 'selling' }, { kind: 'tier', tier: 'Доставна цена' }, { kind: 'tier', tier: 'Цена на едро' },
+  ...Array.from({ length: 11 }, (_, n): StockMovementPrice => ({ kind: 'tier', tier: `Цена ${n}` })),
 ]
 
 /** The first `levels` levels: a figure in the hundreds in every column (what `PRICE_LIST_STEPS` was measured with). */
 const priceList = (levels: number, locale: string) => {
   const prices = EVERY_LEVEL.slice(0, levels)
-  return buildStockReceiptHtml({
-    sections: [{
-      number: 'SM-2026-00001', date: new Date('2026-11-03'), warehouse: 'Основен склад',
-      lines: [
-        { name: LONG, unit: 'pcs', quantity: 12345.678, unitPrices: prices.map(() => 999.9999) },
-        { name: 'Гайка М10 - DIN 934', unit: 'pcs', quantity: 40, unitPrices: prices.map((_, k) => (k % 2 ? null : 0.0472)) },
-      ],
-    }],
-    bill: { number: 'BILL-2026-00001', date: new Date('2026-11-03') },
+  // A transfer between two warehouses, its document named and its prices of another day: every row the sheet can add.
+  return buildStockMovementHtml({
+    number: 'SM-2026-00001', date: new Date('2026-11-03'), type: 'transfer',
+    from: { name: 'Основен склад' }, to: { name: 'Склад на обекта в промишлената зона', external: true },
+    document: { kind: 'invoice', number: 'INV-2026-00001', date: new Date('2026-11-03') },
+    lines: [
+      { name: LONG, unit: 'pcs', quantity: 12345.678, unitPrices: prices.map(() => 999.9999) },
+      { name: 'Гайка М10 - DIN 934', unit: 'pcs', quantity: 40, unitPrices: prices.map((_, k) => (k % 2 ? null : 0.0472)) },
+    ],
+    pricesTaken: { at: new Date('2026-12-10'), live: true },
+    receivedBy: 'Елена Петрова',
     prices,
     currencies: prices.map(() => 'EUR'),
     locale,
@@ -415,7 +416,7 @@ interface MeasuredPriceList { bodyWidth: number; tableRight: number; infoRight: 
 
 const PX_PER_MM = 96 / 25.4
 
-describe('a stock receipt of several prices, as Chrome prints it (owner, 2026-12-10)', () => {
+describe('a stock movement of several prices, as Chrome prints it (owner, 2026-12-10)', () => {
   // The widest line of each page step: 5 upright, then 9, 12 and 15 (every level there is) on the page on its side.
   for (const levels of [5, 9, 12, 15]) {
     it(`${levels} prices: a column each and no value column, no wider than the page in any language, the name with room`, async () => {

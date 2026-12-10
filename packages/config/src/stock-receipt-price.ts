@@ -1,18 +1,21 @@
 import { PRICE_TIER_NAMES } from './constants'
 import { canonicalTierName } from './price-tiers'
-import { capOfTier, seesLevel } from './access/fields'
+import { capOfMovementPrice, seesLevel } from './access/fields'
 import type { CapabilityId } from './access/catalogue'
 import type { Grant } from './access/grant'
 
 /**
- * Which price a supplier bill's „Складова разписка" prints (owner, 2026-11-15).
+ * Which prices a printed stock movement shows (owner, 2026-11-15 for a bill's „Складова разписка"; since 2026-12-10
+ * one „Print Stock Movement", the bill's receipts included).
  *
- * The sheet goes to the people in the warehouse, who price the goods from it. So its price column shows one price
- * LEVEL of each article, as the catalogue holds it on the day it is printed, and the person printing chooses the level.
+ * The sheet goes to the people in the warehouse, who price the goods from it. So it shows price LEVELS of each
+ * article, chosen by the person printing, none or several in an order. A selling or slot level is the price the article
+ * had when the movement happened, as the movement keeps it (`config/movement-prices`); the catalogue as it stands only
+ * for a movement that keeps none (a draft).
  *
- * ONE list, for the dialog that offers the levels and for the route that prints them
- * (`GET /invoicing/export/:id?doc=stock_receipt&priceLevel=<key>`, or several in an order since 2026-12-10:
- * `&priceLevels=<key>,<key>`, `stockReceiptLevelsFor`):
+ * ONE list, for the dialog that offers the levels and for the routes that print them (`GET
+ * /warehouse/movement/:id/export`, `GET /invoicing/export/:id?doc=stock_receipt`: `&priceLevel=<key>`, or several in an
+ * order, `&priceLevels=<key>,<key>`, or none, `&priceLevels=`; `stockReceiptLevelsFor`):
  *   - `selling`: the selling price;
  *   - a canonical slot (`PRICE_TIERS`), by its STORED name, which is also its key. A screen and the sheet draw it
  *     through `price-tiers#tierLabel` („Доставна цена" reads „Цена с ТО");
@@ -46,20 +49,51 @@ export const STOCK_RECEIPT_PRICE_LEVELS: readonly StockReceiptPriceLevel[] = [
 ]
 
 /**
- * What a stock receipt is printed from (owner, 2026-12-07): a supplier bill (`GET /invoicing/export/:id?doc=stock_receipt`),
- * or a movement that brought goods into a warehouse and that no bill booked (`GET /warehouse/movement/:id/stock-receipt`).
- * They differ in `booked` only: on a bill it is the bill's prices, on a movement the line's own cost.
+ * What the prices are printed from (owner, 2026-12-10: one „Print Stock Movement"): a supplier bill, which prints the
+ * receipts it booked (`GET /invoicing/export/:id?doc=stock_receipt`), or a movement, any type and status
+ * (`GET /warehouse/movement/:id/export`). They differ in `booked` only: on a bill it is the bill's prices, on a movement
+ * the line's own price, which on a movement is a cost figure.
  */
 export type StockReceiptSource = 'bill' | 'movement'
 
 /**
- * What a role must hold to print a level. For `booked` on a bill, null: it asks nothing beyond the print itself, which
- * shows what the bill and its receipts already show whoever may open them. On a movement, `booked` is each line's own
- * cost, which a role without the cost figures is never sent (FR-27.11.C.1, S-39): it asks `products.costs`.
+ * Which word the `booked` level takes (owner, 2026-12-10): goods that came IN were booked at it („Цена на
+ * заприходяване"), goods that went OUT of a warehouse, or moved between two, left at it („Цена на изписване", the
+ * movement form's word for a dispatch's or a transfer's line price).
+ */
+export type BookedPriceWord = 'in' | 'out'
+
+/** The movement types whose goods only come in, and those whose goods leave a warehouse, whatever sides they name. */
+const GOODS_IN: ReadonlySet<string> = new Set(['receipt', 'production_in'])
+const GOODS_OUT: ReadonlySet<string> = new Set(['dispatch', 'transfer', 'production_out'])
+
+/**
+ * The word `booked` takes on a movement's print and in its print dialog, one rule for both: by the type where the type
+ * says it (a receipt `in`; a dispatch, a transfer `out`), else by the sides (an adjustment or a return that takes goods
+ * out of a warehouse, From or an external From, is `out`; one that brings them in is `in`). A bill prints only the
+ * receipts it booked: always `in`.
+ */
+export function bookedPriceWord(
+  movement: { type?: unknown; fromWarehouseId?: unknown; externalFromWarehouseId?: unknown } | null | undefined,
+  source: StockReceiptSource = 'movement',
+): BookedPriceWord {
+  if (source === 'bill') return 'in'
+  const type = typeof movement?.type === 'string' ? movement.type : ''
+  if (GOODS_IN.has(type)) return 'in'
+  if (GOODS_OUT.has(type)) return 'out'
+  return movement?.fromWarehouseId || movement?.externalFromWarehouseId ? 'out' : 'in'
+}
+
+/**
+ * What a role must hold to print a level. The selling price and a slot ask what the movement's own answer asks of the
+ * price a line kept at that level (`access/fields#capOfMovementPrice`, by which `redactMovementLine` leaves it out): the
+ * print reads the kept price under the same key, so it never prints a level that answer would withhold. For `booked`
+ * on a bill, null: it asks nothing beyond the print itself, which shows what the bill and its receipts already show
+ * whoever may open them. On a movement, `booked` is each line's own cost, which a role without the cost figures is
+ * never sent (FR-27.11.C.1, S-39): it asks `products.costs`.
  */
 export function capOfStockReceiptLevel(level: StockReceiptPriceLevel, source: StockReceiptSource = 'bill'): CapabilityId | null {
-  if (level.kind === 'selling') return 'products.price:selling'
-  if (level.kind === 'tier') return capOfTier(level.tier)
+  if (level.kind !== 'booked') return capOfMovementPrice(level.key)
   return source === 'movement' ? 'products.costs' : null
 }
 
@@ -141,12 +175,19 @@ export type StockReceiptLevelsAnswer =
 
 /**
  * What a print sends for the levels chosen (their keys, in order): ONE level as `priceLevel`, the request a print has
- * always made, which every server reads the same; several as `priceLevels`, comma-separated (no key holds a comma).
- * The route takes one parameter or the other, never both (`stockReceiptLevelsFor`).
+ * always made, which every server reads the same; several as `priceLevels`, comma-separated (no key holds a comma);
+ * NONE as `priceLevels` present and empty (2026-12-10), never as no parameter at all, which the bill's route reads as
+ * an older client asking for the default level. The route takes one parameter or the other, never both
+ * (`stockReceiptLevelsFor`).
  */
 export function stockReceiptLevelsQuery(levels: readonly string[]): Record<string, string> {
-  if (!levels.length) return {}
+  if (!levels.length) return { priceLevels: '' }
   return levels.length === 1 ? { priceLevel: levels[0] } : { priceLevels: levels.join(',') }
+}
+
+/** `priceLevels` sent and empty: the request asks for no price at all. */
+function asksForNone(priceLevels: unknown): boolean {
+  return priceLevels === ''
 }
 
 /** The names a `priceLevels` lists, in order, each trimmed. A parameter sent twice reads as one list. */
@@ -155,8 +196,17 @@ function namesIn(priceLevels: unknown): string[] {
 }
 
 /**
- * The route's answer to a print request (`stockReceiptLevelFor` for one level). Without `priceLevels` it is
- * `priceLevel` as it always was: one level, refused as it always was. With it, the levels it names, in its order:
+ * What a request that names no price parameter at all prints: `default`, the level the dialog would open on (the bill's
+ * route and the movement's `/stock-receipt`, which clients of before 2026-12-10 call so), or `none`, no price column
+ * (the movement's own `/export`, whose sheet never had one).
+ */
+export type StockReceiptLevelsAbsent = 'default' | 'none'
+
+/**
+ * The route's answer to a print request (`stockReceiptLevelFor` for one level). `priceLevels` sent and EMPTY asks for
+ * no price (`levels: []`), and with `priceLevel` beside it is refused as conflicting. Without `priceLevels` it is
+ * `priceLevel` as it always was: one level, refused as it always was; with neither, what `absent` says. With
+ * `priceLevels`, the levels it names, in its order:
  *   - more names than there are levels is refused before any is read; so is a request that names `priceLevel` too,
  *     since the two would disagree on what prints;
  *   - each name is read as `priceLevel` reads its one: a name that is no level is refused as unknown (never dropped,
@@ -164,8 +214,15 @@ function namesIn(priceLevels: unknown): string[] {
  *   - EVERY level passes the role check (FR-27.11), and one the grant does not see refuses the whole print, by the
  *     capabilities all such levels take. Nothing prints with a level left out.
  */
-export function stockReceiptLevelsFor(grant: Grant | null | undefined, ask: StockReceiptLevelsAsk, source: StockReceiptSource = 'bill'): StockReceiptLevelsAnswer {
+export function stockReceiptLevelsFor(
+  grant: Grant | null | undefined,
+  ask: StockReceiptLevelsAsk,
+  source: StockReceiptSource = 'bill',
+  absent: StockReceiptLevelsAbsent = 'default',
+): StockReceiptLevelsAnswer {
+  if (asksForNone(ask.priceLevels)) return isAsked(ask.priceLevel) ? { refused: 'conflicting_price_levels' } : { levels: [] }
   if (!isAsked(ask.priceLevels)) {
+    if (absent === 'none' && !isAsked(ask.priceLevel)) return { levels: [] }
     const one = stockReceiptLevelFor(grant, ask.priceLevel, source)
     if ('level' in one) return { levels: [one.level] }
     return one.refused === 'unknown_price_level'

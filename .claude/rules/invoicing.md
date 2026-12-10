@@ -452,7 +452,7 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
   decimals on every screen"). A price is a per-unit figure: a line's unit price, an article's buying or selling price,
   a tier's, an order line's expected price, a price offered in a picker or the explain dialog. `formatPrice` and every
   price field (`DecimalField :decimals="PRICE_DECIMALS"`, no `minDecimals`) show `12.5000`; the document PDFs print it
-  so (`invoice.pdf.ts`, `stock-receipt.pdf.ts`, the list and cash-register exports) and an Excel price cell carries
+  so (`invoice.pdf.ts`, `stock-movement.pdf.ts`, the list and cash-register exports) and an Excel price cell carries
   `NUM_FMT.price` (`#,##0.0000`) with the figure unchanged. Line totals, VAT, totals, payments and balances keep two.
   Display only: what is stored, the rounding and the totals' arithmetic are untouched, and so is what goes to a fiscal
   device (`fiscalUnitPrice`, the drivers). The rule reaches past the documents: the catalog (`formatUnitPrice` is
@@ -521,34 +521,46 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
 
 ## A bill's „Складова разписка" asks which price to print (2026-11-15, FR-22.33a)
 
+- ⚠ **Since 2026-12-10 (owner, „Print Stock Movement") the bill prints its receipts' own documents**: the stock
+  movement document of each receipt it booked (`.claude/rules/warehouse.md`, "Print"), a page each, the file the
+  receipt prints itself: titled by the movement's type („Стокова разписка" for a receipt), the bill named on it
+  („Входяща фактура: № … от …"), „Приел" the bill's creator. Named `<movement number>.pdf` for one receipt,
+  `<bill number>-SM.pdf` for several. The „Складова разписка" sheet (`stock-receipt.pdf.ts`) is deleted, and with
+  it every line of a receipt prints, a zero quantity's included. `services/biz/stock-movement-print.service.ts`
+  (`billMovementsPrint`): 422 `not_a_bill` and `bill_voided`, 404 `no_goods_booked`.
+
 - ⚠ **Only this document was renamed, and only in Bulgarian.** „Стокова разписка" stays the name of
   the receipt MOVEMENT („+ Нов", `goodsReceipt`), of the report type `receipt_note`, and of the
   imported document kinds, where „стокова" (`stokrazp`) and „складова" (`sklrazp`) разписка are two
   different PlusMinus documents. en/de/mk keep their wording (en „Stock receipt" / „GOODS RECEIPT").
+  Since 2026-12-10 the printed page itself carries its movement's title (above).
 
 - **The route**: `GET /invoicing/export/:id?doc=stock_receipt&priceLevel=<key>`. ⚠ The server decides
-  (FR-27.11, `stockReceiptLevelFor`): a level the role does not see is 403 `capability_required`, a
-  name that is no level is 422 `unknown_price_level` (never the default in its place), and no
-  parameter prints what the dialog would open on. `booked` asks nothing beyond the print itself. The
-  route declares no query schema, so there is nothing to add the parameter to and nothing drops it.
+  (FR-27.11, `stockReceiptLevelsFor`, source `bill`): a level the role does not see is 403 `capability_required`,
+  a name that is no level is 422 `unknown_price_level` (never the default in its place), no parameter prints what
+  the dialog would open on, and `priceLevels=` sent EMPTY prints no price. `booked` asks nothing beyond the print
+  itself: it is the bill's price, which a role that reads bills reads anyway. The route declares no query schema,
+  so there is nothing to add the parameter to and nothing drops it.
 
-- **The sheet** (`reporting/pdf/stock-receipt.pdf.ts`): „Цена" is the article's price at that level AS
-  THE CATALOGUE HOLDS IT ON THE DAY IT IS PRINTED (`sellingPrice`, or the slot's `finalPrice`), in the
-  org's currency; „Стойност" is quantity × that. An article with no price there (no slot, a zero, no
-  article any more) prints a dash in both cells, never another level's figure. The level is named
-  under the bill („Цена: Цена на едро (€)"): the currency mark stands there because only the removed
-  total showed it.
+- **The prices** (`reporting/pdf/stock-movement.pdf.ts`): since 2026-12-10 a level is the article's price AS THE
+  RECEIPT KEPT IT WHEN IT WAS BOOKED (`config/movement-prices`), in the org's currency, no longer the
+  catalogue's of the print day: a receipt that keeps none (booked before they were kept) still prints the
+  catalogue's (`sellingPrice`, or the slot's `finalPrice`), and the sheet then says „Цени към <date>". „Стойност"
+  is quantity × the price. An article with no price there (none kept, no slot, a zero, no article any more) prints
+  a dash in both cells, never another level's figure. `booked` is the receipt's line price: the bill's, in the
+  bill's currency, or, for a bill made from receipts, what they booked, in the org's (`stockReceiptCurrency`).
+  The level is named above the lines („Цена: Цена на едро (€)"), and no total.
 
-- **Several prices (owner, 2026-12-10)**: both routes (the bill's and
-  `GET /warehouse/movement/:id/stock-receipt`) also take **`priceLevels=<a>,<b>,…`**, the levels in
-  the order they print (`stockReceiptLevelsFor`). A name twice, a name that is no level, more levels
+- **Several prices (owner, 2026-12-10)**: the bill's route, and the movement's (`/export` and its alias
+  `/stock-receipt`), also take **`priceLevels=<a>,<b>,…`**, the levels in the order they print
+  (`stockReceiptLevelsFor`). A name twice, a name that is no level, more levels
   than exist, or `priceLevel` and `priceLevels` together (`conflicting_price_levels`) are 422. Every
   level is checked: one the role does not see refuses the WHOLE print with 403, naming every missing
   capability. It is never dropped, because the sheet would then print other columns than the ones asked for.
   The dialog (`StockReceiptPrintDialog.vue`) is a list of price rows (up, down, remove, „+" offering
   only the levels not chosen yet). It opens on the last printed list (`lgr:stock-receipt-prices:…`,
   filtered to what the role sees now; the old single level is read, never written, so a rollback finds it).
-  ⚠ The UI sends `priceLevel` for ONE level and `priceLevels` only for several
+  ⚠ The UI sends `priceLevel` for ONE level, `priceLevels` only for several, and `priceLevels=` empty for none
   (`stockReceiptLevelsQuery`): a one-price print stays today's request, which a tab left open across
   a rollback still prints right.
 

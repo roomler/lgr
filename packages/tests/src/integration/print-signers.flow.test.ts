@@ -5,12 +5,13 @@ import { mongoose } from 'db/connection'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestContact, createTestWarehouse, createTestProduct } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
-import { buildCompanionData, buildStockReceiptData, invoiceExportController } from 'api/src/invoicing/controllers/invoice-export.controller'
+import { buildCompanionData, invoiceExportController } from 'api/src/invoicing/controllers/invoice-export.controller'
 import { printableDocument, renderInvoicePdf } from 'api/src/invoicing/lib/invoice-pdf'
 import { docEmailRenderers } from 'api/src/invoicing/lib/doc-email'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { buildInvoiceHtml } from 'reporting/pdf/invoice.pdf'
-import { buildStockReceiptHtml } from 'reporting/pdf/stock-receipt.pdf'
+import { buildStockMovementsHtml } from 'reporting/pdf/stock-movement.pdf'
+import { billStockMovementsData } from 'services/biz/stock-movement-print.service'
 import { Contact, Invoice, Org, User } from 'db/models'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
@@ -51,6 +52,13 @@ async function tokenFor(u: { id: string; orgId: string }) {
 /** Just the text of a page, for what it says rather than its markup. */
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 const BOOKED = stockReceiptLevelOf('booked') as StockReceiptPriceLevel
+
+/** The stock receipt a bill prints (`GET /invoicing/export/:id?doc=stock_receipt`), as booked: its one receipt's document. */
+async function receiptSheet(orgId: string, bill: any) {
+  const data = await billStockMovementsData(orgId, bill, 'bg', [BOOKED])
+  if (data?.sheets.length !== 1) throw new Error('the bill booked no goods, or more than one receipt')
+  return data.sheets[0]!
+}
 
 /**
  * A rendered PDF, but for what differs between any two renders of the same page: the time, and the ids the browser
@@ -192,13 +200,13 @@ describe('„Получател" on a supplier bill, and „Приел" on its s
     expect(form).toContain('Получател: Елена Петрова')
     expect(form).not.toContain('Съставил: Елена')
 
-    const receipt = await buildStockReceiptData(w.orgId, await w.stored(bill.id), 'bg', [BOOKED])
-    expect(receipt!.receivedBy).toBe('Елена Петрова')
-    expect(text(buildStockReceiptHtml(receipt!).html)).toContain('Приел: Елена Петрова')
+    const receipt = await receiptSheet(w.orgId, await w.stored(bill.id))
+    expect(receipt.receivedBy).toBe('Елена Петрова')
+    expect(text(buildStockMovementsHtml([receipt]).html)).toContain('Приел: Елена Петрова')
 
     await w.rename('Елена', 'Георгиева')
     expect(await w.formText(bill.id)).toContain('Получател: Елена Георгиева')
-    expect((await buildStockReceiptData(w.orgId, await w.stored(bill.id), 'bg', [BOOKED]))!.receivedBy).toBe('Елена Георгиева')
+    expect((await receiptSheet(w.orgId, await w.stored(bill.id))).receivedBy).toBe('Елена Георгиева')
   }, 60_000)
 
   it('a bill whose creator names nobody prints the cells as they always were', async () => {
@@ -210,9 +218,9 @@ describe('„Получател" on a supplier bill, and „Приел" on its s
     const doc = await printableDocument(w.orgId, await w.stored(bill.id))
     expect('receivedBy' in doc).toBe(false)
     expect(await w.formText(bill.id)).toMatch(/Получател: Съставил: /)
-    const receipt = await buildStockReceiptData(w.orgId, await w.stored(bill.id), 'bg', [BOOKED])
-    expect(receipt!.receivedBy).toBe('')
-    expect(buildStockReceiptHtml(receipt!).html).toContain('<td>Приел:</td>')
+    const receipt = await receiptSheet(w.orgId, await w.stored(bill.id))
+    expect(receipt.receivedBy).toBeUndefined()
+    expect(buildStockMovementsHtml([receipt]).html).toContain('<td>Приел:</td>')
   }, 60_000)
 })
 

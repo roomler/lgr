@@ -5,7 +5,6 @@ import { LOGO_BOX_MM } from 'reporting/pdf/logo'
 import { buildInvoiceHtml } from 'reporting/pdf/invoice.pdf'
 import { buildCompanionHtml } from 'reporting/pdf/companion-doc.pdf'
 import { buildStockMovementHtml } from 'reporting/pdf/stock-movement.pdf'
-import { buildStockReceiptHtml } from 'reporting/pdf/stock-receipt.pdf'
 import { buildListHtml } from 'reporting/pdf/invoicing-list.pdf'
 import { buildReportHtml } from 'reporting/pdf/report.pdf'
 import { buildCashAggHtml } from 'reporting/pdf/cash-agg.pdf'
@@ -94,12 +93,11 @@ const FORMS: Record<string, (logo?: string) => Built> = {
     lines: [{ name: 'Болт М10х40 - DIN 931 - 8.8 - ZN', unit: 'pcs', quantity: 3 }],
     locale: 'bg', logo,
   }),
-  stockReceipt: logo => buildStockReceiptHtml({
-    sections: [{
-      number: 'SM-2026-00001', date: new Date('2026-12-06'), warehouse: 'Основен склад',
-      lines: [{ name: 'Болт М10х40 - DIN 931 - 8.8 - ZN', unit: 'pcs', quantity: 3, unitPrices: [41] }],
-    }],
-    bill: { number: 'BILL-2026-00001', date: new Date('2026-12-06') },
+  // A bill's receipt, printed with a price (2026-12-10: the one stock document).
+  stockReceipt: logo => buildStockMovementHtml({
+    number: 'SM-2026-00001', date: new Date('2026-12-06'), type: 'receipt', to: { name: 'Основен склад' },
+    document: { kind: 'bill', number: 'BILL-2026-00001', date: new Date('2026-12-06') },
+    lines: [{ name: 'Болт М10х40 - DIN 931 - 8.8 - ZN', unit: 'pcs', quantity: 3, unitPrices: [41] }],
     prices: [{ kind: 'tier', tier: 'Цена на едро' }], currencies: ['EUR'], locale: 'bg', logo,
   }),
   invoiceList: logo => buildListHtml({ title: 'Продажби', orgName: 'ПРОБА ООД', mode: 'compact', rows: [], logo } as any),

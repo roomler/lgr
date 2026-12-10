@@ -254,7 +254,7 @@
     "lgr/no-as-any": 2
   },
   "packages/api/src/warehouse/controllers/movement.controller.ts": {
-    "lgr/no-as-any": 46
+    "lgr/no-as-any": 45
   },
   "packages/api/src/warehouse/controllers/opening-stock.controller.ts": {
     "lgr/no-as-any": 1
@@ -365,7 +365,7 @@
     "lgr/no-as-any": 1
   },
   "packages/services/src/biz/bill-stock-receipt.service.ts": {
-    "lgr/no-as-any": 3
+    "lgr/no-as-any": 2
   },
   "packages/services/src/biz/bulk-pricing.service.ts": {
     "lgr/no-as-any": 5
