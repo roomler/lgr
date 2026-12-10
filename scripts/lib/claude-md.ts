@@ -1,6 +1,7 @@
 /**
- * FR-32.13 (#797): `CLAUDE.md` holds the rules and the traps; each area's history is in `docs/history/<area>.md`, and
- * its traps (⚠) in the path-scoped rule file `.claude/rules/<area>.md` too. What both the check (`unit/claude-md.test.ts`)
+ * FR-32.13 (#797): `CLAUDE.md` is an index since #1197, and the full rules and the traps are in rule files; each
+ * area's history is in `docs/history/<area>.md`, and its traps (⚠) in the path-scoped rule file
+ * `.claude/rules/<area>.md` too. What both the check (`unit/claude-md.test.ts`)
  * and the comparison script (`scripts/claude-md-warnings.ts`) read.
  *
  * A trap is found by its words: the rest of its line from each ⚠, with spaces folded, so a block moved and
@@ -13,7 +14,8 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-export const CLAUDE_MD_MAX_LINES = 800
+/** #1197: `CLAUDE.md` is an index, one line a rule and a table of what to read; the full texts are in rule files and docs. */
+export const CLAUDE_MD_MAX_LINES = 100
 /**
  * The most characters a rule file holds. Claude Code hands a session only the start of a path-scoped rule that is
  * longer, on a 200k context window (on a 1M window the cut comes at 150 000). Below it, a rule also stays a size

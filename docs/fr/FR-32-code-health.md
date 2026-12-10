@@ -450,7 +450,7 @@ Most of this FR is proven by CI, not in production.
   - **History**: every other section, word for word, in `docs/history/<area>.md`, eleven areas (access, accounting, deployment, files, fiscal, invoicing, nodes, platform, reporting, warehouse, web-app). The resolved Known Issues entries are in `platform.md`.
   - **Traps**: each area's ⚠ and never/always lines, with the bullet each sits in, are in `.claude/rules/<area>.md`, a rule file whose `paths:` make it load when a session touches that area's files.
   - **The comparison**: `bun scripts/claude-md-warnings.ts origin/master` found all 595 ⚠ of the old file in `CLAUDE.md` or a rule file, and all 433 never/always lines are there too.
-  - **The check**: `unit/claude-md.test.ts` fails when `CLAUDE.md` is over 800 lines, when a ⚠ of a history is in neither `CLAUDE.md` nor a rule file, when a rule file has no `paths:` or no link to its history, when an area has a history and no rule file (or the other way round), and when a link in `CLAUDE.md` names a missing file.
+  - **The check**: `unit/claude-md.test.ts` fails when `CLAUDE.md` is over 800 lines (100 since #1197), when a ⚠ of a history is in neither `CLAUDE.md` nor a rule file, when a rule file has no `paths:` or no link to its history, when an area has a history and no rule file (or the other way round), and when a link in `CLAUDE.md` names a missing file.
   - The open items of slice B were already closed by #829 and #831. `CLAUDE.md` no longer lists them as open.
 
 ### Slice C

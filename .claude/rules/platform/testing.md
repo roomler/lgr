@@ -1,0 +1,54 @@
+---
+paths:
+  - "packages/tests/**"
+  - "packages/e2e/**"
+---
+
+# Rules and traps: Platform: Tests
+
+Part of [`platform.md`](../platform.md), the rule of its area: integration test setup, clearCollections, E2E setup and the numbered E2E gotchas, which command checks which change
+Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps one line of each rule there and points here.
+
+## Test Setup
+
+**Integration tests** (`packages/tests/`):
+- `mongodb-memory-server` for isolated DB per test run
+- `setupTestDB()` / `teardownTestDB()` / `clearCollections()` helpers
+- A test calls a business service directly, or a route in process with `.handle(…)`
+- ⚠ `clearCollections()` empties only the collections a document may have entered since the last clear,
+  as `tests/src/written-collections.ts` records them from the driver (#1018). Hand a child process the
+  database only through `testDbUri()`: what the child writes passes no record, and `testDbUri()` makes
+  every later clear of the file empty everything.
+
+**E2E tests** (`packages/e2e/`):
+- Playwright against `http://localhost:4001`
+- Auto-starts API via `webServer` config
+- For Vuetify v-select: use `getByRole('combobox', { name: /label/i })` not `getByLabel()` (clearable icon causes strict mode violations)
+
+⚠ **E2E gotchas** (numbered: specs cite them as "E2E gotcha N"; the story is in `docs/history/files.md`, Document Import):
+1. Playwright spawns its workers with `process.execPath`. Under `bunx` on a machine with no **Node** on PATH, every
+   worker dies with `code=143` before the browser launches. Install Node, or run E2E on CI.
+2. A **spec** file cannot `import type` from `@playwright/test` (the build fails with an opaque `BuildMessage {}`);
+   a **helper** module can. That is why no spec type-imports.
+3. **Vuetify `v-switch` has role `checkbox`, not `switch`.** `getByRole('switch')` matches nothing; use `getByLabel(/…/i)`.
+4. **Ad-hoc Playwright scripts run under `node`, not `bun`**: `chromium.launch()` under Bun hangs until the 180 s
+   launch timeout. The `bunx playwright test` runner is fine.
+5. The default `workers: 4` can overwhelm a dev laptop: re-run serially before believing a mass failure.
+6. **A v-select is not opened by clicking the combobox you found it with**: the click times out with "intercepts
+   pointer events". Use `tests/helpers/vuetify.ts#openSelect` / `chooseOption`, and assert a select's value with
+   `toHaveValue`, never `toHaveText` (an `<input>`'s text is always `""`).
+7. **`locator.isVisible({ timeout })` does not wait**: use `tests/helpers/vuetify.ts#appears`.
+8. **"Passed on its second try" is not "flaky" until it is counted**: a retried test may fail every time on the
+   faster runner. The nightly opens an issue naming a retried or failed test.
+
+## Post-Implementation Testing
+
+After every feature or fix, verify your changes:
+
+| Change type | Command | What it checks |
+|-------------|---------|----------------|
+| Backend (models, services, controllers) | `bun run test` | Integration tests (mongodb-memory-server) |
+| Frontend (views, stores, composables) | `bun run build` | TypeScript + Vite build (the web app + desktop-ui) |
+| Full-flow (auth, routes, UI+API) | `bun run test:e2e` | Playwright E2E tests |
+
+Run the **most specific** command first. If a backend change also affects the frontend, run both.
