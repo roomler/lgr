@@ -13,7 +13,8 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-export const CLAUDE_MD_MAX_LINES = 800
+/** #1197: `CLAUDE.md` is an index, one line a rule and a table of what to read; the full texts are in rule files and docs. */
+export const CLAUDE_MD_MAX_LINES = 100
 /**
  * The most characters a rule file holds. Claude Code hands a session only the start of a path-scoped rule that is
  * longer, on a 200k context window (on a 1M window the cut comes at 150 000). Below it, a rule also stays a size

@@ -232,3 +232,29 @@ their next write or the backfill, whose config declares the parts, puts them bac
   client to `composables/document-issue.ts` (whose functions the integration tests drive with
   theirs): its functions are not seen as writes. A view issues through `useDocumentIssue`, never by
   importing them.
+
+## Frontend Conventions
+
+- **Plugin order is critical**: i18n → vuetify → pinia → router (vuetify locale adapter requires i18n)
+- **Vuetify i18n**: `$vuetify.*` keys merged into i18n messages from `vuetify/lib/locale/`
+- **Views** make direct `httpClient` calls or use Pinia store actions — URLs must match controller prefixes exactly
+- **Organization interface** uses `id` (not `_id`): `appStore.currentOrg?.id`
+- Each module (`web/src/modules/<id>`) imports `ui-shell` for the shared app shell (top bar, app switcher, org selector, user menu)
+- Each module imports `ui-shared` for composables, Vuetify/i18n plugins
+- Each module declares its routes in its manifest; `web` composes them into the one router
+- Each module has its own Pinia stores
+
+### App Hub (Portal UI)
+
+The Portal's main authenticated view is the **App Hub** — a grid of available apps (like Google's app launcher). Clicking a tile navigates to the domain app's URL path (e.g., `/accounting/`).
+
+**App availability** is determined by:
+1. User permissions (user with `accounting.read` sees Accounting app tile; `pos.read` opens the Invoicing tile too, where the till lives)
+2. Org-level app activation (admin enables/disables apps in settings)
+
+The subscription plan limits no app: `PLAN_APP_LIMITS` (`packages/config/src/constants.ts`) holds the same
+number for every plan, and nothing reads it.
+
+**`APP_REGISTRY`** in `config/` defines metadata for all apps (name, icon, color, path, requiredPermission).
+
+**`OrgApp`** model tracks which apps an org has enabled: `{ orgId, appId, enabled, activatedAt }`.
