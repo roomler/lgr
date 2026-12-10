@@ -8,12 +8,18 @@ import { PRICE_TIERS, PRICE_TIER_COLUMN_PREFIX } from './constants'
  * SPA's dialog. Import-pure: the server and the SPA both read it.
  *
  *   - What is exported (`ProductExportScope`):
- *       `selected` = the ticked articles (`productIds`), or, when the person chose "all that match the filter" on
- *                    the page, that filter (`filter`), exactly as the order dialogs of FR-28.14 receive it;
+ *       `selected` = what the page's selection names, exactly as the order dialogs of FR-28.14 receive it
+ *                    (`selection.body()`) and read it (`orders-from-products.service#selectedIds`): the ticked
+ *                    articles (`productIds`) AND, when the person chose "all that match the filter", that filter's
+ *                    matches (`filter`) — the UNION of the two. Ticked articles the filter hides stay in (the page
+ *                    counts them too). Ids alone come with no `filter`; a filter alone, with no ids;
  *       `filter`   = every article the list's current filter matches, on every page, in the list's order;
  *       `all`      = every ACTIVE article of the organisation, whatever the filter (the count the list shows with
  *                    its default filter). A deactivated article is reached through the Status filter + `filter`.
- *   - The rows keep the list's order: the filter's `sortBy`/`sortOrder` when given, else the list's default.
+ *   - The rows keep the list's order, whichever scope chose them (a union is sorted as one list): the request's
+ *     `sortBy`/`sortOrder`, else the filter's, else the list's default.
+ *   - The stock figures are of the list's warehouse: the request's `warehouseId`, else the filter's, else every
+ *     warehouse. `sortBy`, `sortOrder` and `warehouseId` describe how the list SHOWS its rows; they select nothing.
  *   - The columns are the request's, in its order. A key the server does not know, or one the caller may not see,
  *     is dropped, never an error: a cost figure without `products.costs`, a supplier fact without `bills.view`, a
  *     price slot the role's level does not show (`config/access#capOfTier`), the selling price without
@@ -54,8 +60,8 @@ export interface ProductExportColumn {
  * Every column an export may carry, in the order the dialog offers them. The grid's columns keep the grid's keys and
  * meanings; the rest are the article's own fields that the grid does not show.
  *
- *   - `stock`: the article's quantity summed over the warehouses in scope (the filter's `warehouseId`, else every
- *     warehouse) — what the grid's Stock chips add up to. `stockByWarehouse`: the same, one „<warehouse>: <qty>" per
+ *   - `stock`: the article's quantity summed over the warehouses in scope (the request's `warehouseId`, else the
+ *     filter's, else every warehouse) — what the grid's Stock chips add up to. `stockByWarehouse`: the same, one „<warehouse>: <qty>" per
  *     warehouse that holds a non-zero quantity, joined by „; ".
  *   - `reserved`, `onOrder`, `toOrder`, `suppliers`, `lastPurchase`, `lastCost`: what the grid's cells show
  *     (FR-22.45, FR-28.6), read the same way.
@@ -103,11 +109,17 @@ export interface ProductExportRequest {
   /** `selected`: the ticked articles' ids. Ids of another organisation match nothing. */
   productIds?: string[]
   /**
-   * `filter`, and a `selected` that is "all that match the filter": the list's own query keys, exactly as
-   * `GET /warehouse/product` takes them (search, status, warehouseId, categoryId, type, tags, supplierId, noSupplier,
-   * stockMin, stockMax, belowMin, basis, sortBy, sortOrder, …). Paging keys are ignored.
+   * `filter`, and a `selected` that is "all that match the filter" (with or without ids beside it: the union): the
+   * list's own query keys, exactly as `GET /warehouse/product` takes them (search, status, warehouseId, categoryId,
+   * type, tags, supplierId, noSupplier, stockMin, stockMax, belowMin, basis, sortBy, sortOrder, …). Paging keys are
+   * ignored. Ignored by `all`.
    */
   filter?: Record<string, string>
+  /** The list's order, for every scope (ticked ids alone have no filter to carry it); else the filter's; else the default. */
+  sortBy?: string
+  sortOrder?: 'asc' | 'desc'
+  /** The warehouse the list's stock figures are of (`selection.body()` carries it), for every scope; else the filter's. */
+  warehouseId?: string
   /** The columns, in order (keys of `PRODUCT_EXPORT_COLUMNS`). */
   columns: string[]
   /** Each column's heading in the reader's language, by key; plus `yes` / `no` for `isActive`. */
