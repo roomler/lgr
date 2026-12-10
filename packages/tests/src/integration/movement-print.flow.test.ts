@@ -16,6 +16,7 @@ import { config } from 'config'
 import { ALL, withImplied, type Grant } from 'config/access'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import { stockReceiptLevelOf, type StockReceiptPriceLevel } from 'config/stock-receipt-price'
+import { movementLinePrice } from 'config/movement-prices'
 
 /**
  * „Print Stock Movement" (owner, 2026-12-10): `GET /warehouse/movement/:id/export`, and `/stock-receipt`, the name a tab
@@ -331,6 +332,25 @@ describe('the prices of the moment the movement happened (owner, 2026-12-10)', (
     expect(asOf(data)).toBeNull()
     const res = await w.exported(r._id, q('priceLevels', 'Цена на едро,selling,booked'))
     expect(await pdfBody(res)).toBe(await w.fileOf(r._id, 'Цена на едро,selling,booked'))
+  }, 120_000)
+
+  it('what the booking itself kept prints, after the catalogue moved on (the snapshot as the booking writes it)', async () => {
+    const w = await world()
+    const r = await w.receipt([[w.bolt, 10, 5.5], [w.nut, 4, 2.25]])
+    // Kept by the confirm itself, from the catalogue of that moment: nothing in this test wrote them.
+    expect(r.pricesFrom).toBe('booking')
+    expect(r.pricesAt).toBeInstanceOf(Date)
+    expect(r.lines.map((l: any) => [movementLinePrice(l, 'selling'), movementLinePrice(l, 'Цена на едро')])).toEqual([[0.09, 0.0611], [19.9, 15.75]])
+    // The catalogue moves on.
+    await Product.updateOne({ _id: w.bolt._id, 'priceTiers.name': 'Цена на едро' }, { $set: { sellingPrice: 0.1, 'priceTiers.$.finalPrice': 0.0688 } }).exec()
+    await Product.updateOne({ _id: w.nut._id, 'priceTiers.name': 'Цена на едро' }, { $set: { sellingPrice: 21, 'priceTiers.$.finalPrice': 16 } }).exec()
+
+    const data = await w.sheetOf(r._id, 'Цена на едро,selling')
+    expect(data.lines.map(l => l.unitPrices)).toEqual([[0.0611, 0.09], [15.75, 19.9]])
+    // Dated 20.10 and booked today: the sheet says which day the prices are of.
+    expect(asOf(data)).toBe(`Цени към: ${day(r.pricesAt)}`)
+    const res = await w.exported(r._id, q('priceLevels', 'Цена на едро,selling'))
+    expect(await pdfBody(res)).toBe(await w.fileOf(r._id, 'Цена на едро,selling'))
   }, 120_000)
 
   it('kept on another day (an edit, the document saved later, or filled in for an older movement): „Цени към" says which', async () => {
