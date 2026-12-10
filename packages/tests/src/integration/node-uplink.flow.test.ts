@@ -419,6 +419,61 @@ describe('one live connection per node and channel', () => {
     for (const ws of [holder, holderBulk, knock, knockBulk, clone, cloneBulk]) await handleUplinkClose(ws)
   })
 
+  it('a tick that finds the same boot in its place under a newer connection is closed 4409 and opens no contest', async () => {
+    const { stub, token } = await aNode()
+    const ws = await connected(await token())
+    // The same supervisor's newer connection, welcomed by another process.
+    await NodePresence.updateOne({ nodeId: stub.nodeId, channel: 'interactive' }, { $set: { connId: 'conn-of-another-process' } })
+    await tickConn(ws)
+    expect(ws.last('error')?.code).toBe('replaced')
+    expect(ws.closed).toEqual([{ code: CLOSE.replaced, reason: 'replaced' }])
+    expect(ws.has('clone-alarm')).toBe(false)
+    const row = await rowOf(stub.nodeId)
+    expect(row.connId).toBe('conn-of-another-process')
+    expect(row.contest).toBeUndefined()
+    expect(await alarmOf(stub.nodeId)).toBeUndefined()
+    await handleUplinkClose(ws)
+  })
+
+  it('a connection that closes while its tick reads the row takes no row back', async () => {
+    const { stub, token } = await aNode()
+    const ws = await connected(await token())
+    // The close runs while the tick waits for its read, and has removed the row by the time the read answers.
+    const read = spyOn(NodePresence, 'findOne').mockImplementationOnce((() => ({
+      lean: async () => {
+        await handleUplinkClose(ws)
+        return null
+      },
+    })) as never)
+    const made = spyOn(NodePresence, 'create')
+    try {
+      await tickConn(ws)
+      // No row is made for it, not even one that is removed again.
+      expect(made).not.toHaveBeenCalled()
+    } finally {
+      read.mockRestore()
+      made.mockRestore()
+    }
+    expect(await rowOf(stub.nodeId)).toBeNull()
+  })
+
+  it('a connection that closes while its tick makes the row again leaves no row behind', async () => {
+    const { stub, token } = await aNode()
+    const ws = await connected(await token())
+    await NodePresence.deleteOne({ nodeId: stub.nodeId })
+    const create = NodePresence.create.bind(NodePresence)
+    const made = spyOn(NodePresence, 'create').mockImplementationOnce((async (doc: unknown) => {
+      await handleUplinkClose(ws)
+      return create(doc as never)
+    }) as never)
+    try {
+      await tickConn(ws)
+    } finally {
+      made.mockRestore()
+    }
+    expect(await rowOf(stub.nodeId)).toBeNull()
+  })
+
   it('a holder silent for 75 s is dead, and another boot takes its place without an alarm', async () => {
     const { stub, token } = await aNode()
     const stale = await connected(await token())
