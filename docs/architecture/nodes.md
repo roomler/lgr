@@ -222,10 +222,23 @@ and `…?ch=bulk` (`api/src/websocket/uplink.ts`, mounted on global only).
   - The same supervisor reconnecting carries the same `bootNonce` and takes its own place back. Its
     older socket is closed 4409.
   - A holder silent for 75 s is dead, and any boot may take its place.
-  - ⚠ A second LIVE connection with another `bootNonce` is a clone (FR-20.8, FR-20.51): a cloned
-    disk, or a restored copy running beside the original. Both sockets get `clone-alarm` and are
-    suspended (`isTrusted` is false), and the node keeps `cloneAlarm`. The alarm stands across
-    reconnects until an admin revokes the node and the real machine registers again.
+  - A knock under another `bootNonce` at a holder heard within 75 s proves nothing by itself: a
+    supervisor started again inside those 75 s knocks at its own dead holder whenever the old
+    connection's close never reached global (a power cut, a cut line, global's own process
+    stopped). The knock opens a contest on the holder's row, keeping the first knock's time while
+    knocks repeat, and is closed 4411 `presence_contested`. The master tries again by itself, and
+    once the holder has been silent for 75 s its place is free.
+  - Only a `hello` knocks. A connection whose tick finds its row gone takes it back as last heard
+    (the row never says a master was heard when it was not), and one whose tick finds another boot
+    in its place is closed 4411 without opening a contest: its master's next knock decides.
+  - ⚠ A clone is two supervisors with the same id alive at the same time (FR-20.8, FR-20.51): a
+    cloned disk, or a restored copy running beside the original. It is proven when the holder is
+    heard more than 10 s after the knock of a contest younger than 10 minutes, and the next knock
+    of the boot that opened that contest raises the alarm (another boot's contest proves nothing
+    about a third). The alarm is the node's: that knock gets `clone-alarm` at once, and every other
+    socket of the node, on either channel and any pod, on its next tick. All of them are suspended
+    (`isTrusted` is false), and the node keeps `cloneAlarm`. The alarm stands across reconnects
+    until an admin revokes the node and the real machine registers again.
 - The front nginx's `location /` already carries WebSocket upgrades, with a 300 s read timeout that
   the 30 s pings keep open.
 - **The supervisor's side** (`packages/server/src/uplink.rs`) is one task per channel, for as long
