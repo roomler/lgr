@@ -529,10 +529,11 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
   it every line of a receipt prints, a zero quantity's included. `services/biz/stock-movement-print.service.ts`
   (`billMovementsPrint`): 422 `not_a_bill` and `bill_voided`, 404 `no_goods_booked`.
 
-- ⚠ **The action was renamed, only in Bulgarian.** „Стокова разписка" stays the name of
+- ⚠ **Only this document was renamed, and only in Bulgarian.** „Стокова разписка" stays the name of
   the receipt MOVEMENT („+ Нов", `goodsReceipt`), of the report type `receipt_note`, and of the
   imported document kinds, where „стокова" (`stokrazp`) and „складова" (`sklrazp`) разписка are two
   different PlusMinus documents. en/de/mk keep their wording (en „Stock receipt" / „GOODS RECEIPT").
+  Since 2026-12-10 the printed page itself carries its movement's title (above).
 
 - **The route**: `GET /invoicing/export/:id?doc=stock_receipt&priceLevel=<key>`. ⚠ The server decides
   (FR-27.11, `stockReceiptLevelsFor`, source `bill`): a level the role does not see is 403 `capability_required`,

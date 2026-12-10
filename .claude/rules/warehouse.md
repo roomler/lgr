@@ -272,9 +272,10 @@ Why each one exists, and what was built around it: [`docs/history/warehouse.md`]
   title follows the type („Стокова разписка" a receipt, „Складова разписка" a transfer, a general title with a type
   row otherwise); then number, date, From / To with „(външен)", partner, the document that booked it, reference,
   the prices and „Цени към", note, the lines (№, name, unit, quantity, the prices) and two signature lines.
-  - ⚠ **No price unless asked**: none is the sheet the movement e-mail attaches, byte for byte
-    (`unit/stock-movement-sheet-pin.test.ts`). A line's `unitCost` is a cost not every role sees (on a sale's
-    dispatch, the sale price), and that sheet leaves the org. The page with prices: the reporting rule.
+  - ⚠ No price and no total unless a price is asked for, and no print ever carries a total: none asked is the
+    sheet the movement e-mail attaches, byte for byte (`unit/stock-movement-sheet-pin.test.ts`). A line's
+    `unitCost` is a cost not every role sees (on a sale's dispatch, the sale price), and that sheet leaves the org.
+    The page with prices: the reporting rule.
   - **The prices of the moment it happened**: a level prints what the movement KEPT (`lines[].prices`,
     `pricesAt`, `config/movement-prices`), whatever the catalogue says since. ⚠ A draft keeps nothing: a draft,
     or a movement that keeps none, prints the catalogue's of the day it prints, and the sheet says „Цени към
