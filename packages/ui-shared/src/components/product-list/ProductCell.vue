@@ -11,14 +11,18 @@
 
   <template v-else-if="column === 'type'">{{ productTypeLabel(item.type) }}</template>
 
+  <!-- A badge per warehouse, read at the table's own size (owner, 2026-12-10: the 10 px of `x-small` was not readable):
+       14 px on a compact 24 px badge, which a row of one badge holds without growing (`list-badge` below). -->
   <div v-else-if="column === 'stock'" class="d-flex flex-wrap ga-1 py-1">
     <v-chip
       v-for="s in list.stockFor(item._id)"
       :key="s.warehouseId"
-      size="x-small"
+      density="compact"
+      class="list-badge"
       :color="s.quantity > 0 ? 'success' : 'error'"
       variant="tonal"
       :title="s.warehouseName"
+      data-testid="product-stock-badge"
     >
       {{ s.warehouseName }}: {{ list.fmtQty(s.quantity) }}
     </v-chip>
@@ -69,20 +73,20 @@
     <div v-else-if="!list.suppliersLoaded(item._id)" class="text-disabled" data-testid="product-suppliers-loading">…</div>
     <div v-else-if="!list.factsOf(item._id).length" class="suppliers-cell text-disabled" data-testid="product-suppliers">—</div>
     <div v-else data-testid="product-suppliers" class="suppliers-cell d-flex flex-wrap ga-1 py-1">
-      <!-- A badge per supplier, as the Stock column has one per warehouse (owner, 2026-11-11). A name longer than
-           the box is cut inside its badge: its own title and the cell's tooltip have it whole. -->
+      <!-- A badge per supplier, as the Stock column has one per warehouse (owner, 2026-11-11), and of the same size. A
+           name longer than the box is cut inside its badge: its own title and the cell's tooltip have it whole. -->
       <v-chip
         v-for="f in list.factsOf(item._id).slice(0, 2)"
         :key="f.supplierId"
-        size="x-small"
+        density="compact"
         color="primary"
         variant="tonal"
-        class="supplier-chip"
+        class="list-badge supplier-chip"
         :title="f.supplierName"
       >
         <span class="text-truncate">{{ f.supplierName || '—' }}</span>
       </v-chip>
-      <v-chip v-if="list.moreSuppliers(item._id) > 0" size="x-small" variant="tonal">+{{ list.moreSuppliers(item._id) }}</v-chip>
+      <v-chip v-if="list.moreSuppliers(item._id) > 0" density="compact" variant="tonal" class="list-badge">+{{ list.moreSuppliers(item._id) }}</v-chip>
       <v-tooltip activator="parent" location="top" max-width="420">
         <div v-for="f in list.factsOf(item._id)" :key="f.supplierId">
           <strong>{{ f.supplierName || '—' }}</strong>: <template v-if="f.lastPurchasedAt">{{ list.fmtDate(f.lastPurchasedAt) }}</template><template v-else>{{ $t('warehouse.recordedSuppliers.noDocuments') }}</template><template v-if="f.lastUnitPrice !== undefined"> · {{ list.fmtPrice(f.lastUnitPrice, f.currency) }}</template>
@@ -180,6 +184,14 @@ const stockTab = computed(() => ({ name: 'inventory.products.stock', params: { i
   .suppliers-cell {
     max-width: 220px;
   }
+}
+/*
+ * The Stock and the Suppliers badges: Vuetify's default chip text (14 px, as the table's) on its compact height (24 px),
+ * so a row of one badge keeps its 36 px. The sides keep x-small's 8 px instead of 12, so a column of badges widens by
+ * its text only.
+ */
+.v-chip.list-badge {
+  padding-inline: 8px;
 }
 /* A badge never wider than its box, its name cut with an ellipsis (a chip's own content does not shrink). */
 .supplier-chip {

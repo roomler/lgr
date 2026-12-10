@@ -554,12 +554,16 @@ defineExpose({ refresh: () => fetchCatalog(page.value - 1), reset, focusSearch: 
   font-size: 0.9375rem;
   font-variant-numeric: tabular-nums;
 }
-/* One width for every badge, so the prices beside them line up down the list. */
+/* One width for every badge, so the prices beside them line up down the list. Its figure is read as the price beside
+   it is (owner, 2026-12-10: the 14 px of a chip was not readable there): the price's 15 px, semibold. The width holds
+   „Наличност: 9999" at that size (148 px), as 8.5rem held it at 14 px. */
 .register-card .register-card-stock {
   flex: none;
   height: 22px;
-  min-width: 8.5rem;
+  min-width: 9.25rem;
   justify-content: center;
+  font-size: 0.9375rem;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .register-line-name {

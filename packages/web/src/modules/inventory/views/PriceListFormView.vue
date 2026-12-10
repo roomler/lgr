@@ -66,10 +66,11 @@
                 <ProductDetailsButton @click="openPicker(idx)" />
               </div>
             </td>
-            <!-- A price: four decimals, typed and at rest (owner, 2026-12-07). -->
-            <td><DecimalField v-model="item.price" :decimals="PRICE_DECIMALS" density="compact" hide-details variant="underlined" :aria-label="$t('warehouse.price')" /></td>
-            <td><v-text-field v-model.number="item.minQuantity" type="number" density="compact" hide-details variant="underlined" /></td>
-            <td><v-text-field v-model.number="item.discount" type="number" suffix="%" density="compact" hide-details variant="underlined" /></td>
+            <!-- A price: four decimals, typed and at rest (owner, 2026-12-07). The figures stand at the end of their cells,
+                 under their headings (`text-end`: ui-shared/styles/line-grid.css, owner 2026-12-10). -->
+            <td class="text-end"><DecimalField v-model="item.price" :decimals="PRICE_DECIMALS" density="compact" hide-details variant="underlined" :aria-label="$t('warehouse.price')" /></td>
+            <td class="text-end"><v-text-field v-model.number="item.minQuantity" type="number" density="compact" hide-details variant="underlined" /></td>
+            <td class="text-end"><v-text-field v-model.number="item.discount" type="number" suffix="%" density="compact" hide-details variant="underlined" /></td>
             <td><v-btn :aria-label="$t('common.close')" :title="$t('common.close')" icon="mdi-close" size="x-small" variant="text" @click="form.items.splice(idx, 1)" /></td>
           </tr>
         </tbody>

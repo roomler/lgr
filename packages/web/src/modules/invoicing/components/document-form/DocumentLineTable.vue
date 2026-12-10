@@ -128,11 +128,12 @@
         <tr>
           <th class="line-no">{{ $t('invoicing.lineNoShort') }}</th>
           <th style="min-width:220px">{{ $t('common.description') }}</th>
-          <!-- A product column (a bill updating its products) is headed as the article's field: a tier by its label. -->
+          <!-- A product column (a bill updating its products) is headed as the article's field: a tier by its label.
+               A figure's heading and its cells take their alignment from one function (`lineCellAlign`). -->
           <th
             v-for="col in lineCells"
             :key="col.key"
-            :class="col.align === 'end' ? 'text-end' : ''"
+            :class="lineCellAlign(col)"
             :style="col.gr ? 'min-width: 110px' : col.width ? `width:${col.width};min-width:${col.width}` : ''"
           >{{ col.gr ? grColumnLabel(col.gr, $t, $i18n.locale) : $t(col.i18n || '') }}</th>
           <th style="width:32px"></th>
@@ -168,10 +169,12 @@
           </td>
           <!-- The cells in the order of their headings: the catalog's, or the one the person dragged them into in
                the column picker. They kept an order of their own (subtotal before tax rate and warehouse), so with
-               one of those two switched on a heading stood over another column's cells. -->
+               one of those two switched on a heading stood over another column's cells. Each takes its heading's
+               alignment (`lineCellAlign`): a figure's field shows its value at the end, under the heading
+               (`ui-shared/styles/line-grid.css`, owner 2026-12-10). -->
           <template v-for="col in lineCells" :key="col.key">
           <!-- The article's codes while the bill updates its products: its own, to edit (LineCodeField). -->
-          <td v-if="isProductCodeKey(col.key) && grColumnsVisible && line.productId">
+          <td v-if="isProductCodeKey(col.key) && grColumnsVisible && line.productId" :class="lineCellAlign(col)">
             <LineCodeField
               :field="col.key"
               :model-value="line.productUpdate?.[col.key] ?? codeOf(line.productId, col.key)"
@@ -180,15 +183,15 @@
           </td>
           <!-- The article's codes (2026-12-07): its current ones, read only; blank without an article or a code. A code
                is read whole, on one line (a 13-digit EAN fits the column); only one longer than the box is cut. -->
-          <td v-else-if="isProductCodeKey(col.key)">
+          <td v-else-if="isProductCodeKey(col.key)" :class="lineCellAlign(col)">
             <div class="text-truncate" style="max-width: 180px" :title="codeOf(line.productId, col.key) || undefined" :data-testid="`line-${col.key}`">{{ codeOf(line.productId, col.key) }}</div>
           </td>
-          <td v-else-if="col.key === 'qty'">
+          <td v-else-if="col.key === 'qty'" :class="lineCellAlign(col)">
             <!-- the column width (catalog) fits 5-digit quantities plus the number-input spinner -->
             <!-- FR-31.5: the price follows the quantity once the typing stops; leaving the field looks it up at once. -->
             <DecimalField v-model="line.quantity" :decimals="QTY_DECIMALS" :min-decimals="0" min="0" density="compact" hide-details variant="underlined" @blur="flushPriceLookups" />
           </td>
-          <td v-else-if="col.key === 'unit'">
+          <td v-else-if="col.key === 'unit'" :class="lineCellAlign(col)">
             <!-- Owner, 2026-11-12: on an outgoing document the unit is the article's once the line has one. -->
             <LineUnitSelect
               v-model="line.unit"
@@ -198,7 +201,7 @@
               data-testid="line-unit"
             />
           </td>
-          <td v-else-if="col.key === 'unitPrice'">
+          <td v-else-if="col.key === 'unitPrice'" :class="lineCellAlign(col)">
             <div class="d-flex align-center ga-1">
               <!-- Explicit price picker: selling + every named tier (Цена1..N). Sits to the
                    LEFT of the price editor, mirroring the explain-price icon on Total. -->
@@ -249,25 +252,25 @@
               ({{ receiptCostOf(line)!.diff > 0 ? '+' : '' }}{{ fmtPrice(receiptCostOf(line)!.diff) }})
             </div>
           </td>
-          <td v-else-if="col.key === 'discount'">
+          <td v-else-if="col.key === 'discount'" :class="lineCellAlign(col)">
             <DecimalField v-model="line.discount" :decimals="2" :min-decimals="0" min="0" max="100" suffix="%" density="compact" hide-details variant="underlined" />
           </td>
-          <td v-else-if="col.key === 'lineSubtotal'" class="text-end" style="white-space: nowrap;">
+          <td v-else-if="col.key === 'lineSubtotal'" :class="lineCellAlign(col)" style="white-space: nowrap;">
             <PriceExplainButton v-if="!isColActive('lineTotal') && line.priceExplanation?.length" :steps="line.priceExplanation" :currency="form.currency" />
             <span>{{ fmtCurrency(computeLineSubtotal(line)) }}</span>
           </td>
-          <td v-else-if="col.key === 'taxRate'">
+          <td v-else-if="col.key === 'taxRate'" :class="lineCellAlign(col)">
             <TaxRateCombobox v-model="line.taxRate" :rates="vatRates" :default-rate="defaultVatRate" :org-url="appStore.orgUrl()" />
           </td>
-          <td v-else-if="col.key === 'warehouse'">
+          <td v-else-if="col.key === 'warehouse'" :class="lineCellAlign(col)">
             <v-autocomplete v-model="line.warehouseId" :items="warehouses" item-title="name" item-value="_id" density="compact" hide-details variant="underlined" clearable />
           </td>
-          <td v-else-if="col.key === 'lineTotal'" class="text-end" style="white-space: nowrap;">
+          <td v-else-if="col.key === 'lineTotal'" :class="lineCellAlign(col)" style="white-space: nowrap;">
             <PriceExplainButton v-if="line.priceExplanation?.length" :steps="line.priceExplanation" :currency="form.currency" />
             <span>{{ fmtCurrency(computeLineTotal(line)) }}</span>
           </td>
           <!-- A product column (a bill with „With product update" on): what the line writes to its article. -->
-          <td v-else-if="col.gr" :class="col.align === 'end' ? 'text-end' : ''">
+          <td v-else-if="col.gr" :class="lineCellAlign(col)">
             <GRProductUpdateCell
               :col="col.gr"
               :product-update="line.productUpdate || {}"
@@ -313,7 +316,7 @@ import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
 import LineCodeField from 'ui-shared/components/LineCodeField.vue'
-import type { LineGridColumn } from 'ui-shared/composables/useInvoiceLineColumns'
+import { lineCellAlign, type LineGridColumn } from 'ui-shared/composables/useInvoiceLineColumns'
 import { isProductCodeKey } from 'ui-shared/composables/line-product-codes'
 import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'
 import { computed, ref, defineAsyncComponent } from 'vue'
