@@ -539,6 +539,19 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
   under the bill („Цена: Цена на едро (€)"): the currency mark stands there because only the removed
   total showed it.
 
+- **Several prices (owner, 2026-12-10)**: both routes (the bill's and
+  `GET /warehouse/movement/:id/stock-receipt`) also take **`priceLevels=<a>,<b>,…`**, the levels in
+  the order they print (`stockReceiptLevelsFor`). A name twice, a name that is no level, more levels
+  than exist, or `priceLevel` and `priceLevels` together (`conflicting_price_levels`) are 422. Every
+  level is checked: one the role does not see refuses the WHOLE print with 403, naming every missing
+  capability. It is never dropped, because the sheet would then print other columns than the ones asked for.
+  The dialog (`StockReceiptPrintDialog.vue`) is a list of price rows (up, down, remove, „+" offering
+  only the levels not chosen yet). It opens on the last printed list (`lgr:stock-receipt-prices:…`,
+  filtered to what the role sees now; the old single level is read, never written, so a rollback finds it).
+  ⚠ The UI sends `priceLevel` for ONE level and `priceLevels` only for several
+  (`stockReceiptLevelsQuery`): a one-price print stays today's request, which a tab left open across
+  a rollback still prints right.
+
 ## Companion documents keep their number: the Print dialog and the list say it (2026-12-03)
 
 - „Декларация за съответствие" (CERT-YYYY-NNNNN) and „Приемо-предавателен протокол" (PPP-YYYY-NNNNN)
