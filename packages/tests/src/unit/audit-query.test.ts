@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'bun:test'
 import { auditSearchTerms, AUDIT_SEARCH_MAX_TERMS } from 'config/audit-search'
 import { auditListQuery, copyAuditFilters, emptyAuditFilters } from '../../../web/src/modules/portal/views/admin/audit-query'
+import { auditKindKey, auditTypeItems, auditTypeTitle } from '../../../web/src/modules/portal/views/admin/audit-type-items'
+import type { AuditI18n } from 'ui-shared/audit/audit-labels'
 
 /**
  * What the audit page asks the server (2026-12-09): the table's page as the server counts it, the size it shows, the
@@ -59,5 +61,62 @@ describe('the page of the trail the table shows', () => {
     f.users.push({ id: 'u1', label: 'One' })
     expect(applied.modules).toEqual(['trade'])
     expect(applied.users).toEqual([])
+  })
+
+  it('sends a kind as the value it is, beside plain types, in the order picked', () => {
+    const f = emptyAuditFilters()
+    f.entityTypes = ['invoice:bill:draft', 'contact', 'journal_entry:imported']
+    f.numbers = 'PZ-00042; WH-SOF\nE-0007'
+    expect(auditListQuery(f, 1, 25)).toEqual({
+      page: 0, size: 25, entityTypes: 'invoice:bill:draft,contact,journal_entry:imported', numbers: 'PZ-00042\nWH-SOF\nE-0007',
+    })
+  })
+})
+
+describe('the type filter\'s items', () => {
+  const LABELS: Record<string, string> = {
+    'admin.audit.app.invoicing': 'Invoicing',
+    'admin.audit.app.inventory': 'Inventory',
+    'admin.audit.app.other': 'Other',
+    'admin.audit.kind.invoice': 'Any document',
+    'admin.audit.kind.invoice_bill': 'Bill',
+    'admin.audit.kind.invoice_bill_draft': 'Draft bill',
+    'admin.audit.entityType.product': 'Article',
+  }
+  const i18n: AuditI18n = { t: key => LABELS[key] ?? key, te: key => key in LABELS }
+
+  it('a header per app, in the page\'s order of apps, then its values in the order the server gave them', () => {
+    const items = auditTypeItems(i18n, [
+      { value: 'product', app: 'inventory' },
+      { value: 'invoice:bill', app: 'invoicing', prefix: 'BILL' },
+      { value: 'invoice:bill:draft', app: 'invoicing', prefix: 'DRF-BILL' },
+      { value: 'invoice', app: 'invoicing' },
+      { value: 'mystery_thing', app: 'other' },
+    ])
+    expect(items).toEqual([
+      { type: 'subheader', title: 'Invoicing' },
+      { title: 'Bill (BILL)', value: 'invoice:bill' },
+      { title: 'Draft bill (DRF-BILL)', value: 'invoice:bill:draft' },
+      { title: 'Any document', value: 'invoice' },
+      { type: 'subheader', title: 'Inventory' },
+      { title: 'Article', value: 'product' },
+      { type: 'subheader', title: 'Other' },
+      { title: 'Mystery thing', value: 'mystery_thing' },
+    ])
+  })
+
+  it('shows the prefix the server read for this org, whatever it is, and an app it does not know under Other', () => {
+    expect(auditTypeTitle(i18n, { value: 'invoice:bill', prefix: 'VH' })).toBe('Bill (VH)')
+    expect(auditTypeTitle(i18n, { value: 'invoice:bill' })).toBe('Bill')
+    expect(auditTypeItems(i18n, [{ value: 'tag', app: 'nowhere' as never }])).toEqual([
+      { type: 'subheader', title: 'Other' },
+      { title: 'Tag', value: 'tag' },
+    ])
+    expect(auditTypeItems(i18n, [])).toEqual([])
+  })
+
+  it('keys a kind\'s label by its value, the separators as `_`', () => {
+    expect(auditKindKey('invoice:purchase_debit_note:draft')).toBe('admin.audit.kind.invoice_purchase_debit_note_draft')
+    expect(auditKindKey('invoice')).toBe('admin.audit.kind.invoice')
   })
 })

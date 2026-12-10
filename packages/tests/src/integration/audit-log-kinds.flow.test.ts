@@ -12,6 +12,7 @@ import {
   Account, AuditLog, CashOrder, Employee, InventoryCount, Invoice, JournalEntry, PaymentOrder, PayrollRun, POSSession, Product, Warehouse,
 } from 'db/models'
 import { setDisplayPrefix } from 'services/biz/sequence.service'
+import { LEGACY_DISPLAY_ALIASES } from 'services/biz/sequence-registry'
 import { SHADOW_NIGHTLY_ACTOR } from 'services/biz/accounting-books/registry'
 
 /**
@@ -324,5 +325,26 @@ describe('the search by numbers finds any object by its number, code or id', () 
 
   it('a number and a kind together: the kind\'s entries of that number', async () => {
     expect(await namesOf({ numbers: 'INV-2026-00001', entityTypes: 'invoice:sales_invoice:draft' })).toEqual(['DRF-INV-2026-00001'])
+  })
+})
+
+describe('a draft numbered in a prefix its series rendered in the past', () => {
+  // Credit notes were drafted as DRF-CN- before 2026-08. Such a name is a draft's only when the registry lists the prefix
+  // among those its draft counter rendered in the past (`LEGACY_DISPLAY_ALIASES`): no literal decides it.
+  it('is the draft kind only when the registry lists that prefix', async () => {
+    const id = await document('credit_note', 'outgoing', 'INV-2026-00077', 'DRF-CN-2026-00007')
+    const row = entry('DRF-CN-2026-00007', { action: 'create', entityType: 'invoice', entityId: id })
+    await AuditLog.insertMany([row])
+    try {
+      expect(await namesOf({ entityTypes: 'invoice:sales_credit_note:draft' })).toEqual(['DRF-INV-2026-00002'])
+      expect(await namesOf({ entityTypes: 'invoice:sales_credit_note' })).toEqual(['DRF-CN-2026-00007', 'INV-2026-00002'])
+      LEGACY_DISPLAY_ALIASES.DRAFT_INV = ['DRF-CN']
+      expect(await namesOf({ entityTypes: 'invoice:sales_credit_note:draft' })).toEqual(['DRF-CN-2026-00007', 'DRF-INV-2026-00002'])
+      expect(await namesOf({ entityTypes: 'invoice:sales_credit_note' })).toEqual(['INV-2026-00002'])
+    } finally {
+      delete LEGACY_DISPLAY_ALIASES.DRAFT_INV
+      await AuditLog.deleteOne({ _id: row._id })
+      await Invoice.deleteOne({ _id: id })
+    }
   })
 })

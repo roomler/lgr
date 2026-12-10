@@ -10,7 +10,19 @@
             <v-select v-model="filters.modules" :label="$t('admin.module')" :items="moduleItems" multiple chips closable-chips density="compact" clearable hide-details />
           </v-col>
           <v-col cols="12" sm="6" md="2">
-            <v-select v-model="filters.entityTypes" :label="$t('admin.entityType')" :items="entityTypeItems" multiple chips closable-chips density="compact" clearable hide-details />
+            <!-- Every kind of object, by app (`audit-type-items.ts`): a document's kind and its draft, with the org's prefix. -->
+            <v-autocomplete
+              v-model="filters.entityTypes"
+              :label="$t('admin.entityType')"
+              :items="entityTypeItems"
+              multiple
+              chips
+              closable-chips
+              density="compact"
+              clearable
+              hide-details
+              data-testid="audit-entity-types"
+            />
           </v-col>
           <v-col cols="12" sm="6" md="2">
             <v-select v-model="filters.actions" :label="$t('admin.action')" :items="actionItems" multiple chips closable-chips density="compact" clearable hide-details />
@@ -235,6 +247,8 @@ import { auditItems, auditLabel, type AuditI18n, type AuditLabelKind } from 'ui-
 import { auditValue } from 'ui-shared/audit/audit-values'
 import { auditEntryRoute, type AuditEntryRoute, type LinkedEntry } from './audit-links'
 import { AUDIT_PAGE_SIZES, auditListQuery, browserTimeZone, copyAuditFilters, emptyAuditFilters, type PickedItem } from './audit-query'
+import { auditTypeItems } from './audit-type-items'
+import type { AuditTypeOption } from 'config/audit-kinds'
 
 const { t, te } = useI18n()
 const router = useRouter()
@@ -248,7 +262,7 @@ const pageSizeOptions = [...AUDIT_PAGE_SIZES]
 const correlatedCache = ref<Record<string, any[]>>({})
 const loadingCorrelated = ref<Record<string, boolean>>({})
 
-const filterOptions = reactive({ modules: [] as string[], actions: [] as string[], entityTypes: [] as string[], searchableEntityTypes: [] as string[] })
+const filterOptions = reactive({ modules: [] as string[], actions: [] as string[], types: [] as AuditTypeOption[], searchableEntityTypes: [] as string[] })
 const filters = reactive(emptyAuditFilters())
 /** What Filter last applied: the list keeps showing it while the fields are edited, page after page. */
 let applied = emptyAuditFilters()
@@ -284,7 +298,8 @@ function shown(changes: readonly AuditChangeRow[] | null | undefined): AuditChan
   return shownChanges(changes)
 }
 const moduleItems = computed(() => auditItems(i18n, 'module', filterOptions.modules))
-const entityTypeItems = computed(() => auditItems(i18n, 'entityType', filterOptions.entityTypes))
+/** Every kind and type the server offers this org, under a header per app. */
+const entityTypeItems = computed(() => auditTypeItems(i18n, filterOptions.types))
 const actionItems = computed(() => auditItems(i18n, 'action', filterOptions.actions))
 
 const countTerms = (value: unknown) => auditSearchTerms(value).length
@@ -404,7 +419,7 @@ async function fetchFilterOptions() {
     const { data } = await httpClient.get(`${orgUrl()}/audit-logs/filters`)
     filterOptions.modules = data.modules || []
     filterOptions.actions = data.actions || []
-    filterOptions.entityTypes = data.entityTypes || []
+    filterOptions.types = data.types || []
     filterOptions.searchableEntityTypes = data.searchableEntityTypes || []
   } catch { /* The filters offer nothing; the log itself still loads, and the HTTP client says a network failure or a 5xx. */ }
 }

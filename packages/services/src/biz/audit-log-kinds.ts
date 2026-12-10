@@ -9,7 +9,7 @@ import { escapeSearchRegex } from 'config/search-text'
 import { mongoose } from 'db/connection'
 import { AuditLog, GlobalAuditEntry, Invoice } from 'db/models'
 import { ENTRY_NUMBER_PREFIX, SHADOW_ENTRY_NUMBER_PREFIX, SHADOW_NIGHTLY_ACTOR } from './accounting-books/registry.js'
-import { resolveDefPrefix, sequenceDefFor, sequenceGroupFor, type SequenceGroup, type SequenceVariant } from './sequence-registry.js'
+import { LEGACY_DISPLAY_ALIASES, resolveDefPrefix, sequenceDefFor, sequenceGroupFor, type SequenceGroup, type SequenceVariant } from './sequence-registry.js'
 
 /**
  * The audit page's type filter by kind (owner, 2026-12-10; the catalog and its values: `config/audit-kinds.ts`).
@@ -56,11 +56,15 @@ function prefixReader(orgId: string) {
   }
 }
 
-/** The draft series' prefixes of a group in this org: the org's own and the registry's, so a renamed prefix hides no old draft. */
+/**
+ * The draft series' prefixes of a group in this org: the org's own, the registry's, and those the registry says its
+ * counter rendered in the past (`LEGACY_DISPLAY_ALIASES`), so neither a renamed prefix nor an older one hides a draft.
+ * Never a literal: a past prefix the registry does not list is no draft's.
+ */
 async function draftPrefixes(orgId: string, group: SequenceGroup | null, read = prefixReader(orgId)): Promise<string[]> {
   const def = group ? sequenceDefFor(group, 'draft') : null
   if (!def) return []
-  return [...new Set([def.defaultDisplay, (await read(group, 'draft')) ?? def.defaultDisplay])]
+  return [...new Set([def.defaultDisplay, (await read(group, 'draft')) ?? def.defaultDisplay, ...(LEGACY_DISPLAY_ALIASES[def.prefix] ?? [])])]
 }
 
 /** A plain type whose records are numbered in a registry series: its label shows the prefix. */
