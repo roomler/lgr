@@ -17,7 +17,7 @@
 # than guessed from the server's own folder, which is a different, unrelated
 # path even on the SAME machine at regal-pz).
 #
-# The stores' identifiers are not in this public repo. The defaults come from the
+# The stores' identifiers are not in this repo. The defaults come from the
 # gitignored .secrets/plusminus-stores.env: PZ_ROOMLER_AGENT (the device's hex id:
 # the CLI never resolves display names reliably), PZ_PM_CLIENT_ROOT, PZ_DOCS_ROOT.
 # For the other store pass --device/--pm-root/--dest from its SF_* values. Real

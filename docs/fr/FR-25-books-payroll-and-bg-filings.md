@@ -7,7 +7,7 @@
 | **Builds on** | FR-06 (report registry), FR-12 (Files), FR-13 (sealed backups, retention), FR-19 (a person in several orgs), FR-20 (`replicate()`), FR-21 (one cash register), #362 (VAT accounts) |
 | **Code anchors** | origin/master `f09913a7`. Anchors, not gospel. |
 
-⚠ This repo is public. This document holds counts and account numbers, never amounts, names, identifiers or real document numbers, and nothing about any employee. The evidence with the figures is in `_docs/regal-pz/_accounting/REPORT-2026-11-02.md`, outside the repo; the tools that produced it are beside it in `tools/`.
+⚠ This repo is shared (private since 2026-12-10, public before it). This document holds counts and account numbers, never amounts, names, identifiers or real document numbers, and nothing about any employee. The evidence with the figures is in `_docs/regal-pz/_accounting/REPORT-2026-11-02.md`, outside the repo; the tools that produced it are beside it in `tools/`.
 
 ## 0. The short version
 

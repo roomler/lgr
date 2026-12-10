@@ -4,7 +4,7 @@
 //
 // Without --send it only prints what it would send. Recipients come from --to, else from
 // .secrets/plusminus-mail.json ({"to": [...], "from"?: "...", "fromName"?: "...", "label"?: "...", "place"?: "..."}),
-// which is gitignored on purpose: this repo is public and the addresses are people's own. `label` is
+// which is gitignored on purpose: this repo is shared and the addresses are people's own. `label` is
 // the company and store as the subject should name them, `place` the town shown after it in the body.
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'

@@ -10,7 +10,7 @@ PlusMinus writes each exported document as a PDF into `<client folder>\exports\d
 into `<client folder>\exports\` on the store PC. This skill brings one business day's set into
 the day folder, byte for byte, for the skills that book it.
 
-The store PCs' identifiers are not in this public repo. They live in the gitignored
+The store PCs' identifiers are not in this repo. They live in the gitignored
 `.secrets/plusminus-stores.env` — load it with `set -a && source .secrets/plusminus-stores.env && set +a`
 and use the variables by name: `$PZ_ROOMLER_AGENT` / `$SF_ROOMLER_AGENT` (the Roomler agent ids),
 `$PZ_STORE_PC` / `$SF_STORE_PC` (display names), `$PZ_PM_CLIENT_ROOT` / `$SF_PM_CLIENT_ROOT` (the
@@ -99,7 +99,7 @@ KEY=$(roomler ssh mars -- "grep -m1 '^EMAIL_API_KEY=' <the deploy repo's .env on
 SENDGRID_API_KEY="$KEY" bun .claude/skills/pull-plusminus-docs/mail.ts --dir "<day folder>" --send; unset KEY
 ```
 
-Recipients live in `.secrets/plusminus-mail.json` (gitignored: this repo is public). The key is the
+Recipients live in `.secrets/plusminus-mail.json` (gitignored: this repo is shared). The key is the
 SendGrid key LGR's own mail uses, kept on mars (memory `lgr-sendgrid-email-ops`); keep it in the
 environment of the one command and never print it. Reach mars with `roomler ssh mars`, which needs
 no key passphrase. Each recipient gets their own copy of one plain-text message with the
