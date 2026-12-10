@@ -1,6 +1,6 @@
 ---
 paths:
-  - "packages/api/src/invoicing/controllers/*order*"
+  - "packages/api/src/invoicing/controllers/{order,internal-order}.controller.ts"
   - "packages/api/src/invoicing/controllers/*reservation*"
   - "packages/api/src/invoicing/controllers/product-supply.controller.ts"
   - "packages/api/src/invoicing/lib/internal-order-pdf.ts"
@@ -10,14 +10,14 @@ paths:
   - "packages/config/src/order-*"
   - "packages/db/src/models/{order,internal-order,reservation}.model.ts"
   - "packages/reporting/src/{pdf/,}customer-order*"
-  - "packages/web/src/modules/invoicing/views/**/*{Order,Reservation}*"
+  - "packages/web/src/modules/invoicing/views/**/{Order,InternalOrder,Reservation}*"
   - "packages/web/src/modules/invoicing/composables/{order-*,reservation-*,useCustomerOrderPrint.ts}"
   - "packages/web/src/modules/invoicing/composables/{order-form,order-tree}/**"
   - "packages/web/src/modules/invoicing/components/{Order,Reservation}*"
   - "packages/web/src/modules/invoicing/components/{order-form,order-tree}/**"
   - "packages/web/src/modules/inventory/views/ProductStockView.vue"
   - "packages/tests/src/**/*{order,reservation}*"
-  - "packages/e2e/tests/*{order,reservation}*"
+  - "packages/e2e/tests/{customer-order,order,product-orders,reservation}*"
   - "packages/services/src/biz/invoicing.service.ts"
   - "packages/services/src/biz/stock-transfer.service.ts"
 ---

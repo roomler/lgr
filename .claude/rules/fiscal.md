@@ -5,7 +5,6 @@ paths:
   - "packages/api/src/invoicing/controllers/pos*"
   - "packages/api/src/invoicing/controllers/cash-*"
   - "packages/api/src/invoicing/controllers/invoice.controller.ts"
-  - "packages/services/src/biz/document/**"
   - "packages/api/src/invoicing/lib/cash-register-*"
   - "packages/api/src/invoicing/lib/counter-*"
   - "packages/web/src/modules/invoicing/pos/**"
