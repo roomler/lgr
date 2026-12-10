@@ -152,12 +152,16 @@ test('two ticked articles, the columns arranged, then the whole filter: rows, or
     [nameOf(4), skuOf(4), barcodeOf(4)],
   ])
 
-  // The next export starts from the columns of this one, in their order.
+  // The next export starts from the columns of this one, in their order (the unticked ones sit beside their neighbours
+  // in the catalogue, as in the grid's own column picker).
   await page.getByTestId('products-export').click()
   await expect(dialog).toBeVisible()
-  await expect(listed.nth(0)).toHaveAttribute('data-testid', 'line-column-name')
-  await expect(listed.nth(1)).toHaveAttribute('data-testid', 'line-column-sku')
   await expect(dialog.getByTestId('product-export-columns-count')).toContainText('3')
+  await expect(listed.nth(0)).toHaveAttribute('data-testid', 'line-column-name')
+  const ticked = await listed.evaluateAll((rows) => rows
+    .filter((r) => (r.querySelector('input[type="checkbox"]') as HTMLInputElement | null)?.checked)
+    .map((r) => r.getAttribute('data-testid')))
+  expect(ticked).toEqual(['line-column-name', 'line-column-sku', 'line-column-barcode'])
 
   // The filter, every page: as many rows as the list counts, in its order.
   // A v-radio is its own selection control: the test id is on it.
