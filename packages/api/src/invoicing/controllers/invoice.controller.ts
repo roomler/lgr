@@ -37,7 +37,8 @@ import {
   CashSaleInvoiceError, createInvoiceForCashSale, getCashSaleInvoicing, cashSaleCandidates, attachInvoiceToCashSale,
 } from 'services/biz/cash-sale-invoice.service'
 import { RegisterRefusal } from 'services/biz/cash-register/register.service'
-import { applyLinkedBillPrices, isReceiptLinked, linkedReceiptsOf, receiptsOverlapping, releaseReceiptLinks } from 'services/biz/receipt-bill.service'
+import { isReceiptLinked, linkedReceiptsOf, receiptsOverlapping, releaseReceiptLinks } from 'services/biz/receipt-bill.service'
+import { carryLinkedBillPrices } from 'services/biz/document/bill-prices'
 import { isDispatchLinked, linkedDispatchesOf, releaseDispatchLinks } from 'services/biz/dispatch-invoice.service'
 import { PAYMENT_STORNO } from 'services/biz/cash-register/pos-union'
 import { billStockReceipts, isSupplierBill } from 'services/biz/bill-stock-receipt.service'
@@ -699,8 +700,8 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     await syncOrderForInvoice(orgId, updated || invoice, user.id)
 
     // A bill made from goods receipts moved nothing just now (its `stockSource`); it carries the
-    // supplier's prices forward to the next receipts instead (FR-22 D-2).
-    await applyLinkedBillPrices(orgId, updated || invoice, user.id)
+    // supplier's prices forward to the next receipts instead (FR-22 D-2), and its receipts take theirs again.
+    await carryLinkedBillPrices(orgId, updated || invoice, user.id)
 
     createAuditEntry({ orgId, userId: user.id, action: 'receive', module: 'invoicing', entityType: 'invoice', entityId: id, entityName: issuedNumber, changes: { invoiceNumber: { from: draftNumber, to: issuedNumber } } })
     if (overlap) auditOverlapAcknowledged(orgId, user.id, id, issuedNumber, overlap)

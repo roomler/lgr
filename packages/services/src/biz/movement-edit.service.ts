@@ -16,6 +16,9 @@
  *   inventory count, and an edit that would take a level below zero (or further below), unless the organization allows
  *   negative stock.
  * - **A count follows.** A correction's inventory count is made to say what the correction now says.
+ * - **Its prices are taken again** (owner, 2026-12-10: `movement-prices.service`), in the edit's own write: each line
+ *   holds its article's prices of now, and `pricesAt` / `pricesFrom: 'edit'` move only when a line's figures did (or
+ *   the movement had none). The audit entry says so, and how many lines, never the figures.
  * - **Versions.** Each edit raises `revision`. The page sends the revision it loaded and a revert claims the one it
  *   read, so neither acts on lines the other changed meanwhile (`movement_changed`).
  */
@@ -27,6 +30,7 @@ import { getRepos } from '../context.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { costingOfArticles } from './costing.service.js'
 import { externalWarehouseIds } from './external-warehouses.js'
+import { articlePrices, priceTakeChanges, pricesAtEdit } from './movement-prices.service.js'
 import { mirrorLines, movementHolderOf, type ReversalShape } from './movement-revert.service.js'
 import { postingKeyOf } from './postings/posting-rules.js'
 import { inTransaction } from './transaction.js'
@@ -373,8 +377,16 @@ export async function editBookedMovement(
     if (edit.notes !== undefined) set.notes = edit.notes
     // A role that sees no costs sends no total either (the page shows none): it is what the lines it kept say.
     const total = opts.keepCosts || edit.totalAmount === undefined ? round2(lines.reduce((s, l) => s + Number(l.totalCost), 0)) : edit.totalAmount
+    // Its articles' prices are taken again (owner, 2026-12-10), in this write: booked again, as that booking read them.
+    const kept = booked ? booked.lines : original.lines
+    const taken = pricesAtEdit(original, kept, booked ? booked.prices : await articlePrices(orgId, kept.map(l => l.productId), { session, repos: r }))
+    if (taken.changed) {
+      set.lines = taken.lines
+      set.pricesAt = new Date()
+      set.pricesFrom = 'edit'
+    }
     if (booked) {
-      set.lines = booked.lines
+      set.lines = taken.lines
       set.totalAmount = total
       // Completed, the stock fields name only what moved: an external side is kept apart (`bookMovement`).
       const side = (stock: 'fromWarehouseId' | 'toWarehouseId', apart: 'externalFromWarehouseId' | 'externalToWarehouseId', id: unknown, external: boolean) => {
@@ -399,14 +411,16 @@ export async function editBookedMovement(
     if (!saved) throw new MovementEditError(409, 'movement_changed', `${movementNumber} was changed a moment ago: open it again`, { movementNumber })
 
     const countId = booked && original.inventoryCountId ? await followCount(orgId, original, lines, before, session) : null
-    return { original, saved, countId }
+    return { original, saved, countId, repriced: taken.changed ? taken.repriced : null }
   })
   if (!done) return null
 
-  const { original, saved, countId } = done
+  const { original, saved, countId, repriced } = done
+  // Prices taken again: when and on what, before and after, and how many lines changed (never the figures).
+  const prices = repriced === null ? [] : priceTakeChanges(original, saved, repriced)
   createAuditEntry({
     orgId, userId, action: 'update', module: 'warehouse', entityType: 'stock_movement',
-    entityId: String(saved.id), entityName: saved.movementNumber, changes: await changesOf(orgId, original, saved),
+    entityId: String(saved.id), entityName: saved.movementNumber, changes: [...await changesOf(orgId, original, saved), ...prices],
   })
   if (countId) {
     createAuditEntry({ orgId, userId, action: 'update', module: 'warehouse', entityType: 'inventory_count', entityId: countId, correlationId: String(saved.id) })

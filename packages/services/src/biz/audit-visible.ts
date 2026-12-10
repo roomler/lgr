@@ -1,4 +1,4 @@
-import { capsOfSortKey, MOVEMENT_TOTAL_FIELDS, redactResolution, seesCosts, seesEveryPrice, seesLevel, type CapabilityId, type Grant } from 'config/access'
+import { capOfMovementPrice, capsOfSortKey, MOVEMENT_TOTAL_FIELDS, redactResolution, seesCosts, seesEveryPrice, seesLevel, type CapabilityId, type Grant } from 'config/access'
 import { shownChanges } from 'config/audit-changes'
 
 /**
@@ -11,7 +11,8 @@ import { shownChanges } from 'config/audit-changes'
  *   - and inside every value the same, at any depth: a create's values (`audit-create-values.ts`) hold whole records,
  *     so a cost can sit in an invoice's line, an order's supplier group or a receipt's product update. A key of a
  *     figure the role does not see goes, and a price trail (`priceExplanation`) names no level it does not see, as
- *     the document's own routes send it (FR-27.11.C.6).
+ *     the document's own routes send it (FR-27.11.C.6); nor do the prices a movement's line kept (`prices`, owner
+ *     2026-12-10), which a create entry of a movement booked in its own request holds (a revert's mirror, an import).
  * No grant: the system's own reader (the digest), which sees every figure.
  */
 
@@ -37,6 +38,10 @@ const isPlain = (v: unknown): v is Record<string, unknown> => {
   return proto === Object.prototype || proto === null
 }
 
+/** A movement line's kept prices (`config/movement-prices`): `{ level, price }` each. */
+const isLevelPrices = (v: unknown): v is Array<{ level: string }> =>
+  Array.isArray(v) && v.every(p => isPlain(p) && typeof p.level === 'string')
+
 /** A value as the role may read it: no key of a figure it does not see, at any depth; each price trail by its levels. */
 function visibleValue(grant: Grant, value: unknown, depth = 0): unknown {
   if (depth > 16) return null
@@ -46,6 +51,7 @@ function visibleValue(grant: Grant, value: unknown, depth = 0): unknown {
   const out: Record<string, unknown> = {}
   for (const [key, v] of Object.entries(value)) {
     if (key === 'priceExplanation' && Array.isArray(v)) out[key] = redactResolution(grant, { steps: v }).steps
+    else if (key === 'prices' && isLevelPrices(v)) out[key] = v.filter(p => seesLevel(grant, capOfMovementPrice(p.level)))
     else if (seesKey(grant, key)) out[key] = visibleValue(grant, v, depth + 1)
   }
   return out

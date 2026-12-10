@@ -12,6 +12,8 @@ export interface IStockMovementLine {
   batchNumber?: string
   expiryDate?: Date
   serialNumbers?: string[]
+  /** The article's price at each level when the movement's prices were taken (`config/movement-prices`). */
+  prices?: Array<{ level: string; price: number }>
 }
 
 export interface IStockMovement extends TenantEntity {
@@ -24,6 +26,9 @@ export interface IStockMovement extends TenantEntity {
   revision?: number
   editedAt?: Date
   editedBy?: string
+  /** When the lines' `prices` were taken, and on what (`config/movement-prices`); absent until they are. */
+  pricesAt?: Date
+  pricesFrom?: 'booking' | 'edit' | 'document' | 'backfill'
   movementNumber: string
   type: string
   status: string
@@ -71,6 +76,8 @@ export interface IStockMovement extends TenantEntity {
 | revision | number | No | - | How many times the booked movement was edited. An edit and a revert each claim the revision they read |
 | editedAt | Date | No | - | When it was last edited after booking |
 | editedBy | string | No | - | Ref to the User who last edited it after booking |
+| pricesAt | Date | No | - | When the lines' `prices` were taken from the catalogue (see "The prices of the moment"). Absent on a draft and on a movement no writer has reached yet |
+| pricesFrom | string | No | - | What took them: `booking`, `edit`, `document` (a save of the document that holds it) or `backfill` (migration 0029) |
 | createdBy | string | Yes | - | Ref to User who created the movement |
 | createdAt | Date | Yes | auto | Timestamp |
 | updatedAt | Date | Yes | auto | Timestamp |
@@ -87,6 +94,7 @@ export interface IStockMovement extends TenantEntity {
 | batchNumber | string | No | Batch/lot number for traceability |
 | expiryDate | Date | No | Expiry date (for perishable goods) |
 | serialNumbers | string[] | No | Serial numbers for serialized items |
+| prices | `{level, price}[]` | No | The article's price at each level when the movement's prices were taken (`pricesAt`): `selling`, then each canonical slot by its name (`Доставна цена`, `Цена на едро`, `Цена 0`..`Цена 10`), only the levels with a price above zero. Absent until taken; `[]` means "no price at any level" |
 
 ## Relationships
 
@@ -133,6 +141,22 @@ A warehouse marked `isExternal` (see [Warehouse](warehouse.md)) is another site'
 - **Costs**: a role that sees no costs keeps each line's cost; the total is recomputed from the lines it kept.
 - **Inventory count**: a correction's count is changed to say what the correction says now.
 - **Access**: `movements.edit-booked`, an extra in no level: the Administrator holds it, any other role when it is ticked on its role page. A role without `movements.create` (a Seller) edits booked transfers only (FR-26.7).
+
+## The prices of the moment (2026-12-10)
+
+„Print Stock Movement" prints one or more price levels of each article, and a reprint a month later prints the same figures: the prices as they were when the movement happened (owner, 2026-12-10). So each line keeps its article's `prices`, and the movement says when (`pricesAt`) and on what (`pricesFrom`) they were taken. `services/biz/movement-prices.service.ts` holds the rules; these are the only writers:
+
+| `pricesFrom` | Written by | When |
+|---|---|---|
+| `booking` | `warehouse.service#bookMovement`, in the update that completes the movement; `lib/opening-stock` (which books without a booking) | Every booking. The prices are read by the booking's own costing read, in its transaction (FR-29.5: still one read of the articles, whatever the number of lines). A refused booking keeps none. A movement replayed from another site (`importedFrom`) that already carries a snapshot keeps the site's |
+| `edit` | `movement-edit.service`, in the edit's own compare-and-set | An edit of a booked movement, only when a line's figures changed (an article repriced since, or a line added) or the movement had none: an edit of the notes alone keeps its `pricesAt` |
+| `document` | `retakeDocumentPrices`, after `updateDocument` saved the document, and after a receipt-linked bill's issue or receive carried its prices to the articles | A save of the document that holds the movement (`invoiceId`: the movement it booked, and the receipts or notes it was made from). Only the movements whose figures changed, or that had none; each in a compare-and-set on what was read (`revision`, `pricesAt`, still booked and not reverted), with one audit entry (`pricesAt` / `pricesFrom` before and after, and how many lines were repriced; never the figures), correlated by the document |
+| `backfill` | migration `0029-movement-price-snapshot` | Once, for each movement booked before the release: the catalogue as it stood when it ran |
+
+- **Never on a print.** The print reads what the movement kept, and the catalogue only where it kept nothing (a draft, or a movement no writer has reached yet).
+- **Kept as they were**: a reverted movement and its reversal, and every movement of a voided or cancelled document (a void books its reversal under the document's `invoiceId` and marks neither side), whatever the document's later saves.
+- **An article the catalogue no longer holds** keeps what its line held: a figure is never dropped for a price that cannot be read.
+- **What a role reads**: every answer that carries lines (the page, a create and its replay, a draft's edit, a confirm, an edit of the booked movement, a revert's mirror) gives each level only to a role that sees it (`redactMovement` / `redactMovementLine`, `capOfMovementPrice`): `selling` with `products.price:selling`, `Доставна цена` with `products.costs`, a slot with its own. The audit trail does the same with a create entry's lines (`audit-visible`). The list, the product and contact ledgers, the reports and a bill's list of its receipts never carry a line whole.
 
 ## API Endpoints (prefix: `/api/org/:orgId/warehouse/movement`)
 
