@@ -3,7 +3,8 @@ import { loginForApp } from './helpers/login'
 import { activeContact, apiGet, apiLogin, apiPost } from './helpers/api'
 import { lineQuantity } from './helpers/document-form'
 import {
-  expectOneLine, expectSteadyUnder, expectUnmoved, expectValuesPlaced, leaveField, linkArticle, rowLines, showEveryLineColumn, valuePlaces,
+  expectOneLine, expectSteadyUnder, expectUnmoved, expectValuesPlaced, headingWeights, leaveField, linkArticle, rowLines, showEveryLineColumn,
+  valuePlaces,
 } from './helpers/line-baseline'
 
 /**
@@ -328,5 +329,47 @@ test.describe('Line items: a figure stands at the end of its field, under its he
     await expect(receiptRow.locator('td[data-col="qty"] input').first()).toHaveValue('7')
     await page.waitForLoadState('networkidle')
     expectValuesPlaced(await valuePlaces(receiptRow), 'a receipt with product update', ['Quantity', 'Unit Cost', 'Buying Price', 'Selling Price'], ['Product'])
+  })
+})
+
+/**
+ * Owner, 2026-12-10, later: "make the Line Items header, across all documents, more distinguishable (e.g. bold)". A
+ * line table's headings were drawn at Vuetify's 500 over cells of 400, and read as one more row of the grid. Each form
+ * below is opened new: every heading of its lines is drawn bold, and so is the title above them where the form has one
+ * of that size (a customer order's lines are a panel, titled at 20 px). The other documents of Invoicing (credit and
+ * debit notes, proformas, offers) draw their lines with the invoice's own table (`DocumentLineTable`), and a
+ * reservation with the orders' tree. The rule is `ui-shared/src/styles/line-grid.css`; an inventory count's lines are
+ * a `v-data-table`, headed bold by AppShell's rule for every data table, and stay here so that a change to either
+ * is seen.
+ */
+test.describe('Line items: the headings of a document\'s lines are bold', () => {
+  const FORMS = [
+    { name: 'a sales invoice', path: '/invoicing/invoices/new', table: '.line-table', title: 'Line Items' },
+    { name: 'a bill', path: '/invoicing/bills/new', table: '.line-table', title: 'Line Items' },
+    { name: 'a supplier order', path: '/invoicing/orders/new', table: '[data-testid="order-tree"]' },
+    { name: 'a customer order', path: '/invoicing/internal-orders/new', table: '[data-testid="order-tree"]' },
+    { name: 'a stock movement', path: '/inventory/movements/new', table: '.line-table', title: 'Line Items' },
+    { name: 'an inventory count', path: '/inventory/inventory-counts/new', table: '[data-testid="count-lines"]', title: 'Count Items' },
+    { name: 'a price list', path: '/inventory/price-lists/new', table: '.line-table', title: 'Price Items' },
+    { name: 'a journal entry', path: '/accounting/journal-entries/new', table: '.line-table', title: 'Lines' },
+  ]
+
+  test('every document form, opened new', async ({ page }) => {
+    await loginForApp(page)
+    for (const form of FORMS) {
+      await page.goto(form.path)
+      const table = page.locator(form.table).first()
+      await expect(table.locator('thead th').first(), `${form.name}: its lines are drawn`).toBeVisible({ timeout: 15000 })
+      const heads = await headingWeights(table)
+      expect(heads.length, `${form.name}: its lines have named columns`).toBeGreaterThan(1)
+      const say = heads.map((h) => `${h.heading}=${h.weight}`).join(', ')
+      expect.soft(heads.filter((h) => h.weight < 700), `${form.name}: every heading bold (${say})`).toEqual([])
+      if (form.title) {
+        const title = page.getByText(form.title, { exact: true }).first()
+        await expect(title, `${form.name}: the title "${form.title}" above its lines`).toBeVisible()
+        const weight = await title.evaluate((el) => Number(getComputedStyle(el).fontWeight))
+        expect.soft(weight, `${form.name}: the title "${form.title}" is bold`).toBeGreaterThanOrEqual(700)
+      }
+    }
   })
 })

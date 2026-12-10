@@ -102,7 +102,7 @@
       </div>
 
       <div class="d-flex align-center mt-4 mb-2">
-        <span class="text-subtitle-2">{{ $t('invoicing.lineItems') }}</span>
+        <span class="text-subtitle-2 font-weight-bold">{{ $t('invoicing.lineItems') }}</span>
         <v-chip v-if="form.type === 'receipt' && !readonly && !bookedEditing" class="ml-3" size="small" :color="grWithUpdate ? 'primary' : undefined" :variant="grWithUpdate ? 'flat' : 'outlined'">
           <!-- FR-22.28: remembered per user and org, so a receipt that carries prices every day
                does not cost a click every day. -->
