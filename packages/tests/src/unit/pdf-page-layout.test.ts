@@ -98,16 +98,16 @@ const stockReceipt = buildStockReceiptHtml({
   sections: [{
     number: 'SM-2026-00001', date: new Date('2026-11-03'), warehouse: 'Основен склад',
     lines: [
-      { name: 'Болт М10х40 - DIN 931 - 8.8 - ZN', unit: 'pcs', quantity: 3, unitPrice: 41 },
-      { name: LONG, unit: 'pcs', quantity: 12345.678, unitPrice: 1234.5678 },
-      { name: UNBROKEN, unit: 'pcs', quantity: 1, unitPrice: 1 },
+      { name: 'Болт М10х40 - DIN 931 - 8.8 - ZN', unit: 'pcs', quantity: 3, unitPrices: [41] },
+      { name: LONG, unit: 'pcs', quantity: 12345.678, unitPrices: [1234.5678] },
+      { name: UNBROKEN, unit: 'pcs', quantity: 1, unitPrices: [1] },
       // No price at the sheet's level: a dash in the price and in the value, right-aligned like a figure.
-      { name: 'Гайка М10 - DIN 934', unit: 'pcs', quantity: 40, unitPrice: null },
+      { name: 'Гайка М10 - DIN 934', unit: 'pcs', quantity: 40, unitPrices: [null] },
     ],
   }],
   bill: { number: 'BILL-2026-00001', date: new Date('2026-11-03') },
-  price: { kind: 'tier', tier: 'Цена на едро' },
-  currency: 'EUR',
+  prices: [{ kind: 'tier', tier: 'Цена на едро' }],
+  currencies: ['EUR'],
   locale: 'bg',
 })
 

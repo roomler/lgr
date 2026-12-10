@@ -11,7 +11,8 @@ import type { Grant } from './access/grant'
  * LEVEL of each article, as the catalogue holds it on the day it is printed, and the person printing chooses the level.
  *
  * ONE list, for the dialog that offers the levels and for the route that prints them
- * (`GET /invoicing/export/:id?doc=stock_receipt&priceLevel=<key>`):
+ * (`GET /invoicing/export/:id?doc=stock_receipt&priceLevel=<key>`, or several in an order since 2026-12-10:
+ * `&priceLevels=<key>,<key>`, `stockReceiptLevelsFor`):
  *   - `selling`: the selling price;
  *   - a canonical slot (`PRICE_TIERS`), by its STORED name, which is also its key. A screen and the sheet draw it
  *     through `price-tiers#tierLabel` („Доставна цена" reads „Цена с ТО");
@@ -106,9 +107,71 @@ export type StockReceiptLevelAnswer =
  * start on for a grant that sees none.
  */
 export function stockReceiptLevelFor(grant: Grant | null | undefined, asked: unknown, source: StockReceiptSource = 'bill'): StockReceiptLevelAnswer {
-  const none = asked === undefined || asked === null || asked === ''
+  const none = !isAsked(asked)
   const level = none ? startingStockReceiptLevel(grant, undefined, source) : stockReceiptLevelOf(asked)
   if (!level) return { refused: 'unknown_price_level' }
   const capability = capOfStockReceiptLevel(level, source)
   return capability === null || seesLevel(grant, capability) ? { level } : { refused: 'capability_required', capability }
+}
+
+function isAsked(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== ''
+}
+
+// ── Several levels (owner, 2026-12-10: "add and sort multiple prices") ─────────────────────────────────────────────
+
+/** The most levels one print may ask for: every level there is, each once. */
+export const MAX_STOCK_RECEIPT_LEVELS = STOCK_RECEIPT_PRICE_LEVELS.length
+
+/**
+ * What a print request asks for: `priceLevel`, one level (2026-11-15), or `priceLevels`, several, comma-separated, in
+ * the order the sheet prints them (2026-12-10).
+ */
+export interface StockReceiptLevelsAsk {
+  priceLevel?: unknown
+  priceLevels?: unknown
+}
+
+/** What a print request comes to: the levels it prints, in order, or why it prints none. */
+export type StockReceiptLevelsAnswer =
+  | { levels: StockReceiptPriceLevel[] }
+  | { refused: 'unknown_price_level' | 'duplicate_price_level'; asked: string }
+  | { refused: 'too_many_price_levels' | 'conflicting_price_levels' }
+  | { refused: 'capability_required'; capabilities: CapabilityId[] }
+
+/** The names a `priceLevels` lists, in order, each trimmed. A parameter sent twice reads as one list. */
+function namesIn(priceLevels: unknown): string[] {
+  return (Array.isArray(priceLevels) ? priceLevels : [priceLevels]).flatMap((part) => String(part).split(',')).map((name) => name.trim())
+}
+
+/**
+ * The route's answer to a print request (`stockReceiptLevelFor` for one level). Without `priceLevels` it is
+ * `priceLevel` as it always was: one level, refused as it always was. With it, the levels it names, in its order:
+ *   - more names than there are levels is refused before any is read; so is a request that names `priceLevel` too,
+ *     since the two would disagree on what prints;
+ *   - each name is read as `priceLevel` reads its one: a name that is no level is refused as unknown (never dropped,
+ *     never the default in its place), and a level named twice is refused, under any spelling („Цена2" is „Цена 2");
+ *   - EVERY level passes the role check (FR-27.11), and one the grant does not see refuses the whole print, by the
+ *     capabilities all such levels take. Nothing prints with a level left out.
+ */
+export function stockReceiptLevelsFor(grant: Grant | null | undefined, ask: StockReceiptLevelsAsk, source: StockReceiptSource = 'bill'): StockReceiptLevelsAnswer {
+  if (!isAsked(ask.priceLevels)) {
+    const one = stockReceiptLevelFor(grant, ask.priceLevel, source)
+    if ('level' in one) return { levels: [one.level] }
+    return one.refused === 'unknown_price_level'
+      ? { refused: 'unknown_price_level', asked: String(ask.priceLevel) }
+      : { refused: 'capability_required', capabilities: [one.capability] }
+  }
+  if (isAsked(ask.priceLevel)) return { refused: 'conflicting_price_levels' }
+  const names = namesIn(ask.priceLevels)
+  if (names.length > MAX_STOCK_RECEIPT_LEVELS) return { refused: 'too_many_price_levels' }
+  const levels: StockReceiptPriceLevel[] = []
+  for (const name of names) {
+    const level = stockReceiptLevelOf(name)
+    if (!level) return { refused: 'unknown_price_level', asked: name }
+    if (levels.some((l) => l.key === level.key)) return { refused: 'duplicate_price_level', asked: name }
+    levels.push(level)
+  }
+  const unseen = levels.map((l) => capOfStockReceiptLevel(l, source)).filter((c): c is CapabilityId => c !== null && !seesLevel(grant, c))
+  return unseen.length ? { refused: 'capability_required', capabilities: [...new Set(unseen)] } : { levels }
 }
