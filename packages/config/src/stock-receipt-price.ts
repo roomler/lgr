@@ -139,6 +139,16 @@ export type StockReceiptLevelsAnswer =
   | { refused: 'too_many_price_levels' | 'conflicting_price_levels' }
   | { refused: 'capability_required'; capabilities: CapabilityId[] }
 
+/**
+ * What a print sends for the levels chosen (their keys, in order): ONE level as `priceLevel`, the request a print has
+ * always made, which every server reads the same; several as `priceLevels`, comma-separated (no key holds a comma).
+ * The route takes one parameter or the other, never both (`stockReceiptLevelsFor`).
+ */
+export function stockReceiptLevelsQuery(levels: readonly string[]): Record<string, string> {
+  if (!levels.length) return {}
+  return levels.length === 1 ? { priceLevel: levels[0] } : { priceLevels: levels.join(',') }
+}
+
 /** The names a `priceLevels` lists, in order, each trimmed. A parameter sent twice reads as one list. */
 function namesIn(priceLevels: unknown): string[] {
   return (Array.isArray(priceLevels) ? priceLevels : [priceLevels]).flatMap((part) => String(part).split(',')).map((name) => name.trim())

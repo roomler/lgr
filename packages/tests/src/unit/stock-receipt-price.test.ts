@@ -3,7 +3,7 @@ import { ALL, NOTHING, type CapabilityId, type Grant } from 'config/access'
 import { PRICE_TIER_NAMES } from 'config/constants'
 import {
   MAX_STOCK_RECEIPT_LEVELS, STOCK_RECEIPT_PRICE_LEVELS, capOfStockReceiptLevel, startingStockReceiptLevel, stockReceiptLevelFor, stockReceiptLevelOf,
-  stockReceiptLevelsFor, visibleStockReceiptLevels,
+  stockReceiptLevelsFor, stockReceiptLevelsQuery, visibleStockReceiptLevels,
 } from 'config/stock-receipt-price'
 
 /**
@@ -172,5 +172,16 @@ describe('several levels in an order (owner, 2026-12-10: "add and sort multiple 
     // On a movement „as booked" is a cost: beside „Цена с ТО" it is the same capability, named once.
     expect(stockReceiptLevelsFor(noWholesale, { priceLevels: 'Доставна цена,booked' }, 'movement')).toEqual({ refused: 'capability_required', capabilities: ['products.costs'] })
     expect(printed(stockReceiptLevelsFor(grant('products.costs'), { priceLevels: 'booked,Доставна цена' }, 'movement'))).toEqual(['booked', 'Доставна цена'])
+  })
+
+  it('what a print sends: one level as priceLevel, the request it always was; several as priceLevels; the route reads back what was sent', () => {
+    expect(stockReceiptLevelsQuery(['selling'])).toEqual({ priceLevel: 'selling' })
+    expect(stockReceiptLevelsQuery(['Цена 1', 'selling', 'booked'])).toEqual({ priceLevels: 'Цена 1,selling,booked' })
+    expect(stockReceiptLevelsQuery([])).toEqual({})
+    for (const sent of [['Цена на едро'], ['booked', 'Доставна цена', 'Цена 10'], keys(STOCK_RECEIPT_PRICE_LEVELS)]) {
+      expect(printed(stockReceiptLevelsFor(ALL, stockReceiptLevelsQuery(sent)))).toEqual(sent)
+    }
+    // No key holds the comma that separates them.
+    expect(STOCK_RECEIPT_PRICE_LEVELS.some((l) => l.key.includes(','))).toBe(false)
   })
 })

@@ -3299,7 +3299,9 @@
       "printAction": "Wareneingangsschein drucken",
       "hint": "Den Wareneingang dieser Eingangsrechnung drucken — einen je Lager, in das die Ware ging",
       "price": "Zu druckender Preis",
-      "booked": "Gebuchter Preis (laut Wareneingang)"
+      "booked": "Gebuchter Preis (laut Wareneingang)",
+      "addPrice": "Preis hinzufügen",
+      "column": "Spalte {n}"
     },
     "reservations": {
       "repeatOf": "erneut reserviert",
