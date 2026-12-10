@@ -6,7 +6,12 @@ import { stockMovementDocumentKind, stockMovementI18n } from 'reporting/stock-mo
 import { MOVEMENT_MARKER } from 'services/biz/receipt-bill.service'
 import { DISPATCH_MARKER } from 'services/biz/dispatch-invoice.service'
 import { CLAIM_MARKERS, claimsMovements, linePrices, movementKeepsPrices, priceAtLevel, sheetPricesOf, stockReceiptCurrency } from 'services/biz/stock-movement-prices'
-import { stockReceiptLevelOf, type StockReceiptPriceLevel } from 'config/stock-receipt-price'
+import {
+  capOfStockReceiptLevel, STOCK_RECEIPT_PRICE_LEVELS, stockReceiptLevelOf, stockReceiptLevelsFor, type StockReceiptPriceLevel,
+} from 'config/stock-receipt-price'
+import { ALL, capOfMovementPrice, PRICE_LEVEL_CAPS, redactMovementLine, type CapabilityId, type Grant } from 'config/access'
+import { MOVEMENT_PRICE_SELLING } from 'config/movement-prices'
+import { PRICE_TIER_NAMES } from 'config/constants'
 
 /**
  * „Print Stock Movement" with prices (owner, 2026-12-10): the one stock document, a movement's and each receipt a bill
@@ -233,8 +238,19 @@ describe('several prices: a price list for the shelf', () => {
     const en = buildStockMovementHtml(sheet([SELLING, { kind: 'tier', tier: 'Доставна цена' }], [[1, 2]], { locale: 'en' })).html
     expect(headings(en)).toEqual(['No', 'Name', 'Unit', 'Quantity', 'Selling price', 'Trade-discount price'])
     expect(priceRow(en)).toBe('Prices: Selling price, Trade-discount price (€)')
-    expect(priceRow(buildStockMovementHtml(sheet([SELLING, BOOKED], [[1, 2]], { locale: 'de' })).html)).toBe('Preise: Verkaufspreis, Gebuchter Preis (€)')
+    expect(priceRow(buildStockMovementHtml(sheet([SELLING, BOOKED], [[1, 2]], { locale: 'de' })).html)).toBe('Preise: Verkaufs­preis, Gebuchter Preis (€)')
     expect(priceRow(buildStockMovementHtml(sheet([SELLING, DISCHARGED], [[1, 2]], { locale: 'mk' })).html)).toBe('Цени: Продажна цена, Цена на излез (€)')
+  })
+
+  it('a German compound breaks only where a soft hyphen says, and reads as the screens\' word where it does not', () => {
+    const de = buildStockMovementHtml(sheet([DISCHARGED, SELLING], [[1, 2]], { locale: 'de' })).html
+    expect(headings(de).slice(4)).toEqual(['Ausbuchungs­preis', 'Verkaufs­preis'])
+    // The movement form's discharge price is „Ausbuchungspreis" (`ui-shared` `dischargePrice`): the same word, unbroken.
+    expect(headings(de).slice(4).map((h) => h.replaceAll('­', ''))).toEqual(['Ausbuchungspreis', 'Verkaufspreis'])
+    for (const locale of ['bg', 'en', 'mk']) {
+      const html = buildStockMovementHtml(sheet([DISCHARGED, SELLING], [[1, 2]], { locale })).html
+      expect({ locale, soft: html.includes('­') }).toEqual({ locale, soft: false })
+    }
   })
 
   it('takes the page its number of columns needs: upright to five, then on its side, then in smaller type', () => {
@@ -418,5 +434,38 @@ describe('the currency each price prints in', () => {
     expect(claimsMovements({ stockSource: { marker: `${DISPATCH_MARKER}a` } })).toBe(true)
     expect(claimsMovements({ stockSource: { marker: 'salesAnalysis:2026-12-01' } })).toBe(false)
     expect(claimsMovements(null)).toBe(false)
+  })
+})
+
+describe('a print never shows a level the movement\'s own answer withholds from the role (FR-27.11)', () => {
+  const nonBooked = STOCK_RECEIPT_PRICE_LEVELS.filter((l) => l.kind !== 'booked')
+  /** A line that kept a price at every level it can keep: the selling price and every slot. */
+  const line = { unitCost: 4.2, prices: [MOVEMENT_PRICE_SELLING, ...PRICE_TIER_NAMES].map((level, i) => ({ level, price: i + 1 })) }
+  /** Every role there can be as far as prices go: all, none, and each price capability alone. */
+  const grants: Grant[] = [ALL, { caps: new Set() }, ...[...PRICE_LEVEL_CAPS, 'products.costs' as CapabilityId].map((c): Grant => ({ caps: new Set([c]) }))]
+
+  it('the selling price and each slot ask what a kept price at that key asks, from a bill and from a movement', () => {
+    for (const level of nonBooked) {
+      for (const source of ['bill', 'movement'] as const) {
+        expect({ key: level.key, source, cap: capOfStockReceiptLevel(level, source) }).toEqual({ key: level.key, source, cap: capOfMovementPrice(level.key) })
+      }
+    }
+  })
+
+  it('a level the role may print is the kept price its redacted line still holds; one it may not, the line holds no more', () => {
+    for (const grant of grants) {
+      const redacted = redactMovementLine(grant, line)
+      for (const level of nonBooked) {
+        const answer = stockReceiptLevelsFor(grant, { priceLevels: level.key }, 'movement', 'none')
+        const holds = (redacted.prices ?? []).some((p: { level: string }) => p.level === level.key)
+        const who = 'all' in grant ? 'all' : [...grant.caps].join(',') || 'none'
+        expect({ who, key: level.key, prints: 'levels' in answer }).toEqual({ who, key: level.key, prints: holds })
+        if ('levels' in answer) {
+          const printed = linePrices(line, null, answer.levels, true)
+          expect({ who, key: level.key, printed }).toEqual({ who, key: level.key, printed: linePrices(redacted, null, answer.levels, true) })
+          expect(printed[0]).not.toBeNull()
+        }
+      }
+    }
   })
 })

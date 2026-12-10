@@ -1,6 +1,6 @@
 import { PRICE_TIER_NAMES } from './constants'
 import { canonicalTierName } from './price-tiers'
-import { capOfTier, seesLevel } from './access/fields'
+import { capOfMovementPrice, seesLevel } from './access/fields'
 import type { CapabilityId } from './access/catalogue'
 import type { Grant } from './access/grant'
 
@@ -85,13 +85,15 @@ export function bookedPriceWord(
 }
 
 /**
- * What a role must hold to print a level. For `booked` on a bill, null: it asks nothing beyond the print itself, which
- * shows what the bill and its receipts already show whoever may open them. On a movement, `booked` is each line's own
- * cost, which a role without the cost figures is never sent (FR-27.11.C.1, S-39): it asks `products.costs`.
+ * What a role must hold to print a level. The selling price and a slot ask what the movement's own answer asks of the
+ * price a line kept at that level (`access/fields#capOfMovementPrice`, by which `redactMovementLine` leaves it out): the
+ * print reads the kept price under the same key, so it never prints a level that answer would withhold. For `booked`
+ * on a bill, null: it asks nothing beyond the print itself, which shows what the bill and its receipts already show
+ * whoever may open them. On a movement, `booked` is each line's own cost, which a role without the cost figures is
+ * never sent (FR-27.11.C.1, S-39): it asks `products.costs`.
  */
 export function capOfStockReceiptLevel(level: StockReceiptPriceLevel, source: StockReceiptSource = 'bill'): CapabilityId | null {
-  if (level.kind === 'selling') return 'products.price:selling'
-  if (level.kind === 'tier') return capOfTier(level.tier)
+  if (level.kind !== 'booked') return capOfMovementPrice(level.key)
   return source === 'movement' ? 'products.costs' : null
 }
 

@@ -28,6 +28,11 @@ export interface StockMovementI18n {
    * (`booked`), by the word the movement takes for it (`config/stock-receipt-price#bookedPriceWord`): the price goods
    * that came in were booked at, or (`discharged`) the one they left a warehouse at. A slot prints its own label
    * (`config/price-tiers#tierLabel`).
+   *
+   * Each heads a price column, which is never narrower than the longest word it has to keep whole. A compound that
+   * long carries a soft hyphen (U+00AD) where it may break („Ausbuchungs-/preis"), and Chrome shows it only where it
+   * breaks: in DejaVu Sans, the font the server prints in, five German prices without one ran off the page and left
+   * the article's name 6 mm (`unit/pdf-page-layout.test.ts`).
    */
   price: { selling: string; booked: string; discharged: string }
   label: {
@@ -185,7 +190,7 @@ const de: StockMovementI18n = {
     cash_sale: 'Barverkauf',
     other: 'Dokument',
   },
-  price: { selling: 'Verkaufspreis', booked: 'Gebuchter Preis', discharged: 'Ausbuchungspreis' },
+  price: { selling: 'Verkaufs­preis', booked: 'Gebuchter Preis', discharged: 'Ausbuchungs­preis' },
   label: {
     number: 'Nummer',
     date: 'Datum',

@@ -285,8 +285,10 @@ Why each one exists, and what was built around it: [`docs/history/warehouse.md`]
     adjustment that found goods), „Цена на изписване" when they went out or moved (a dispatch, a transfer, a
     write-off). It is in the currency of the document that booked the movement, or the org's when the movement
     was claimed by one (`stockReceiptCurrency`).
-  - ⚠ **Who sees what**: `booked` is a cost figure (`products.costs`, S-39), each other level the role's
-    (FR-27.11), all checked before anything prints: 403 `capability_required` naming every capability missing.
+  - ⚠ **Who sees what**: `booked` is a cost figure (`products.costs`, S-39). Every other level asks what keeps
+    the price kept at it out of the movement's own answer (`capOfStockReceiptLevel` calls `capOfMovementPrice`,
+    FR-27.11), so the print never shows a level `redactMovementLine` withholds. All are checked before anything
+    prints: 403 `capability_required` naming every capability missing.
     The document that booked the movement is named only to a session that reads its kind (#493), and only while
     it stands: a voided bill is named no more. „Приел" names who received the goods, only when they came into a
     warehouse of ours: the bill's creator on a bill's receipt the session sees, else the movement's.

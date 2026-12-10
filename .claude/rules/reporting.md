@@ -228,7 +228,11 @@ invoicing rule.
   languages). `unit/pdf-page-layout.test.ts` holds 5 levels upright and 9, 12 and 15 landscape inside the page in
   four languages, on a transfer carrying every row the sheet can add, the name keeping at least 15 mm. ⚠ On
   Windows Chrome draws the sheet in Arial, narrower than DejaVu Sans (what the server and CI print in), so a local
-  pass is the easy case: the real check is CI's Linux Chrome.
+  pass is the easy case: the real check is CI's Linux Chrome. It bit once: „Ausbuchungspreis", one 16-letter word,
+  fitted on Windows and ran five German prices off the page on CI. A long compound in a heading carries a soft
+  hyphen (U+00AD) where it may break (`stock-movement.i18n.ts`). To measure in DejaVu on Windows, put
+  `DejaVuSans.ttf` and `DejaVuSans-Bold.ttf` (WSL: `/usr/share/fonts/truetype/dejavu/`) into the page's CSS as
+  `@font-face` data URLs and await `document.fonts.ready` before measuring.
 
 ## A document prints its line grid's columns: `lineColumns` (2026-12-10)
 
