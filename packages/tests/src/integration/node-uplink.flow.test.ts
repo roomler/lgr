@@ -326,7 +326,97 @@ describe('one live connection per node and channel', () => {
     expect(isTrusted(first)).toBe(false)
     expect(await alarmOf(stub.nodeId)).toBeUndefined()
     expect(isTrusted(other)).toBe(true)
+    // A tick is no knock: the boot that holds the place carries no contest for it.
+    expect((await rowOf(stub.nodeId)).contest).toBeUndefined()
     for (const ws of [first, other]) await handleUplinkClose(ws)
+  })
+
+  it('a connection whose row is gone takes it back on its tick as last heard, and stays trusted', async () => {
+    const { stub, token } = await aNode()
+    const ws = await connected(await token())
+    const mine = await rowOf(stub.nodeId)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await NodePresence.deleteOne({ nodeId: stub.nodeId })
+    const before = Date.now()
+    await tickConn(ws)
+    const row = await rowOf(stub.nodeId)
+    expect(row.connId).toBe(mine.connId)
+    expect(row.bootNonce).toBe('boot-aaaaaaaa')
+    // The row says when the master was last heard, not when the tick ran.
+    expect(row.heartbeatAt.getTime()).toBeLessThan(before)
+    expect(isTrusted(ws)).toBe(true)
+    expect(ws.closed).toEqual([])
+    await handleUplinkClose(ws)
+  })
+
+  it('a contest proves only the boot that opened it: a third boot is refused, never condemned', async () => {
+    const { stub, token } = await aNode()
+    const holder = await connected(await token())
+    const first = await connected(await token(), { bootNonce: OTHER })
+    expectContested(first)
+    // The holder is heard well after that knock: the contest is proven for the boot that opened it.
+    const knockAt = new Date(Date.now() - CONTEST_GRACE_MS - 1000)
+    await NodePresence.updateOne({ nodeId: stub.nodeId }, { $set: { 'contest.at': knockAt } })
+    await handleUplinkMessage(holder, JSON.stringify({ t: 'ping' }))
+    // A third boot knocks: it is refused like any first knock, and the contest stays as it was.
+    const third = await connected(await token(), { bootNonce: 'boot-cccccccc' })
+    expectContested(third)
+    expect(await alarmOf(stub.nodeId)).toBeUndefined()
+    expect(isTrusted(holder)).toBe(true)
+    const row = await rowOf(stub.nodeId)
+    expect(row.contest.bootNonce).toBe(OTHER)
+    expect(row.contest.at).toEqual(knockAt)
+    // The boot that opened it knocks again: that one is the clone.
+    const clone = await connected(await token(), { bootNonce: OTHER })
+    expect(clone.has('clone-alarm')).toBe(true)
+    expect((await alarmOf(stub.nodeId)).bootNonces.sort()).toEqual(['boot-aaaaaaaa', OTHER])
+    for (const ws of [holder, first, third, clone]) await handleUplinkClose(ws)
+  })
+
+  it('a holder heard between two refused knocks is counted from the first: the third knock raises the alarm', async () => {
+    const { stub, token } = await aNode()
+    const holder = await connected(await token())
+    const first = await connected(await token(), { bootNonce: OTHER })
+    // The first knock was 11 s ago and the holder was last heard before it: a second knock proves nothing yet.
+    const knockAt = new Date(Date.now() - CONTEST_GRACE_MS - 1000)
+    await NodePresence.updateOne({ nodeId: stub.nodeId }, { $set: { heartbeatAt: new Date(knockAt.getTime() - 5000), 'contest.at': knockAt } })
+    const second = await connected(await token(), { bootNonce: OTHER })
+    expectContested(second)
+    // The holder is heard now: 11 s after the first knock, a moment after the second.
+    await handleUplinkMessage(holder, JSON.stringify({ t: 'ping' }))
+    const third = await connected(await token(), { bootNonce: OTHER })
+    expect(third.has('clone-alarm')).toBe(true)
+    expect(await alarmOf(stub.nodeId)).toBeDefined()
+    for (const ws of [holder, first, second, third]) await handleUplinkClose(ws)
+  })
+
+  it('the alarm is the node, not one channel: proven on one, the holder on the other is suspended on its next tick', async () => {
+    const { stub, token } = await aNode()
+    const holder = await connected(await token())
+    const holderBulk = await connected(await token(), { ch: 'bulk' })
+    const knock = await connected(await token(), { bootNonce: OTHER })
+    const knockBulk = await connected(await token(), { bootNonce: OTHER, ch: 'bulk' })
+    for (const ws of [knock, knockBulk]) expectContested(ws)
+    // Only the interactive holder is heard after the knock: the bulk channel proves nothing by itself.
+    await NodePresence.updateOne({ nodeId: stub.nodeId, channel: 'interactive' }, { $set: { 'contest.at': new Date(Date.now() - CONTEST_GRACE_MS - 1000) } })
+    await handleUplinkMessage(holder, JSON.stringify({ t: 'ping' }))
+    const clone = await connected(await token(), { bootNonce: OTHER })
+    expect(clone.has('clone-alarm')).toBe(true)
+    expect((await alarmOf(stub.nodeId)).channel).toBe('interactive')
+    // The clone comes back on bulk before that holder was heard again: suspended, and it marks no row.
+    const cloneBulk = await connected(await token(), { bootNonce: OTHER, ch: 'bulk' })
+    expect(cloneBulk.last('welcome').suspended).toBe(true)
+    expect(isTrusted(cloneBulk)).toBe(false)
+    const bulkRow: any = await NodePresence.findOne({ nodeId: stub.nodeId, channel: 'bulk' }).lean()
+    expect(bulkRow.clone).toBeUndefined()
+    // Both of the holder's sockets learn it on their next tick, whichever channel proved it.
+    expect(isTrusted(holderBulk)).toBe(true)
+    for (const ws of [holder, holderBulk]) {
+      await tickConn(ws)
+      expect(ws.has('clone-alarm')).toBe(true)
+      expect(isTrusted(ws)).toBe(false)
+    }
+    for (const ws of [holder, holderBulk, knock, knockBulk, clone, cloneBulk]) await handleUplinkClose(ws)
   })
 
   it('a holder silent for 75 s is dead, and another boot takes its place without an alarm', async () => {
@@ -336,10 +426,20 @@ describe('one live connection per node and channel', () => {
     const restarted = await connected(await token(), { bootNonce: 'boot-cccccccc' })
     expect(restarted.has('clone-alarm')).toBe(false)
     expect(isTrusted(restarted)).toBe(true)
-    // The stale one, on its tick, finds the row held by another boot: it is suspended, not trusted.
+    // The stale one, on its tick, finds another boot in its place: it is closed like a refused knock,
+    // with no alarm, and its tick opens no contest on the boot that holds the place. (The takeover
+    // closed this socket 4409 already, being on the same process; on another pod only the tick does.)
     await tickConn(stale)
     expect(isTrusted(stale)).toBe(false)
-    for (const ws of [stale, restarted]) await handleUplinkClose(ws)
+    expect(stale.closed.at(-1)).toEqual({ code: CLOSE.contested, reason: 'presence_contested' })
+    expect(stale.has('clone-alarm')).toBe(false)
+    expect((await rowOf(stub.nodeId)).contest).toBeUndefined()
+    expect(await alarmOf(stub.nodeId)).toBeUndefined()
+    // Its master, if it is alive after all, knocks again: only that knock opens a contest.
+    const again = await connected(await token())
+    expectContested(again)
+    expect((await rowOf(stub.nodeId)).contest.bootNonce).toBe('boot-aaaaaaaa')
+    for (const ws of [stale, restarted, again]) await handleUplinkClose(ws)
   })
 })
 
