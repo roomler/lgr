@@ -154,8 +154,10 @@ export interface CustomerOrderCtx {
   /** The client who placed it. */
   customer: CustomerOrderParty
   /** By product id: the name, SKU and unit a line falls back to when it carries none of its own. */
-  productInfo: Record<string, { name?: string; sku?: string; unit?: string }>
+  productInfo: Record<string, { name?: string; sku?: string; unit?: string; code?: string; tariffCode?: string }>
   locale?: string
+  /** The order tree's code columns (`lineColumns` ⊆ code, tariffCode), printed right after the article. No price. */
+  lineColumns?: readonly string[]
   /** The day the foot names. Unset: today (UTC), as on the supplier order's sheet. */
   generatedAt?: Date
 }

@@ -121,3 +121,28 @@ export function printLineColumns(spec: PrintLineSpec, locale?: string): PrintLin
   }
   return out
 }
+
+/** What an order sheet knows of an article: its two codes among the rest. */
+export interface SheetArticleCodes {
+  code?: string | null
+  tariffCode?: string | null
+}
+
+export interface SheetCodeColumn {
+  key: 'code' | 'tariffCode'
+  heading: string
+  /** The article's current code; blank without an article, or for one without a code. */
+  of: (article: SheetArticleCodes | undefined) => string
+}
+
+/**
+ * An order sheet's code columns (ORDO, ORDI: `lineColumns` ⊆ code, tariffCode), in the order asked, headed as the
+ * invoice form heads them. A sheet prints them right after the article's name; none asked, none printed, and the
+ * sheet is what it always was.
+ */
+export function sheetCodeColumns(keys: readonly string[] | undefined, locale?: string): SheetCodeColumn[] {
+  const H = invoiceDocI18n(locale).header
+  return (keys ?? []).flatMap((key): SheetCodeColumn[] => (key === 'code' || key === 'tariffCode'
+    ? [{ key, heading: H[key], of: (article) => trimmed(article?.[key]) }]
+    : []))
+}

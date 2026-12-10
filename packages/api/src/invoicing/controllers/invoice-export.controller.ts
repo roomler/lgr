@@ -24,6 +24,7 @@ import { emailRequestBlock, isValidRecipient, RESEND_WINDOW_MS } from '../lib/em
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
 import { moneySign } from 'services/biz/money-sign'
 import { orgFooterLine, renderInvoicePdf } from '../lib/invoice-pdf.js'
+import { lineColumnsAsked, sheetWithLines } from '../lib/print-line-columns.js'
 import { sendEmail } from 'services/biz/email.service'
 import { buildEmailHtml } from 'services/biz/doc-email/body'
 import { createAuditEntry } from 'services/biz/audit-log.service'
@@ -769,6 +770,8 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       } catch (e: any) {
         return status(400, { message: e.message })
       }
+      const lineColumns = lineColumnsAsked(query.lineColumns) // the grid's columns: they alone decide the line table
+      if (lineColumns.refused) return status(422, lineColumns.refused)
       const filename = `${(invoice as any).invoiceNumber}.${format}`
       const doc = query.doc as string | undefined
 
@@ -832,7 +835,8 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
 
       if (format === 'xlsx') {
         const [row] = await toExportRows([invoice], { signStornos: false })
-        const buffer = await generateInvoicingSingleXLSX(row, mode, columns, locale)
+        const sheet = await sheetWithLines(orgId, invoice, row, lineColumns.keys, grantOf(user))
+        const buffer = await generateInvoicingSingleXLSX(sheet.row, mode, columns, locale, sheet.spec)
         set.headers['content-type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         set.headers['content-disposition'] = `attachment; filename="${filename}"`
         return new Response(buffer)
@@ -843,6 +847,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         const rendered = await renderInvoicePdf(orgId, id, {
           locale,
           columns,
+          lineColumns: lineColumns.keys, grant: grantOf(user),
           note: query.note === undefined ? undefined : String(query.note),
           canPersistNote: canWrite(user),
         })
@@ -904,11 +909,14 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       } catch (e: any) {
         return status(400, { message: e.message })
       }
+      const lineColumns = lineColumnsAsked(b.lineColumns)
+      if (lineColumns.refused) return status(422, lineColumns.refused)
 
       const locale = b.locale || 'en'
       const rendered = await renderInvoicePdf(orgId, id, {
         locale,
         columns,
+        lineColumns: lineColumns.keys, grant: grantOf(user),
         note: b.note,
         canPersistNote: true,
       })
@@ -981,6 +989,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         locale: t.Optional(t.String()),
         note: t.Optional(t.String()),
         columns: t.Optional(t.Array(t.String())),
+        lineColumns: t.Optional(t.Array(t.String())),
       }),
     },
   )

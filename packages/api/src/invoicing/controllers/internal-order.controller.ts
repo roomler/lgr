@@ -31,6 +31,8 @@ import { linePricePinned, pinnedPriceOf } from 'config/order-line-price'
 import { buildConversionInvoice, planConversion, ConversionError, type ConversionItem, type ConversionPlan } from '../lib/reservation-convert.js'
 import { canExport } from '../lib/export-access.js'
 import { renderInternalOrderPdf } from '../lib/internal-order-pdf.js'
+import { lineColumnsAsked } from '../lib/print-line-columns.js'
+import { ORDER_SHEET_LINE_COLUMN_KEYS } from 'config/print-line-columns'
 
 // ── numbering ─────────────────────────────────────────────────────────────────
 // Internal orders: issued ORDI-YYYY-NNNNN (key INTERNAL_ORDER), drafts
@@ -639,7 +641,10 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     if (!user) return status(401, { message: 'Unauthorized' })
     if (!canExport(user)) return status(403, { message: 'Forbidden' })
 
-    const result = await renderInternalOrderPdf(orgId, id, { locale: (query.locale as string) || undefined })
+    // The order tree's code columns, right after the article (`lineColumns` ⊆ code, tariffCode). Still no price.
+    const lineColumns = lineColumnsAsked(query.lineColumns, ORDER_SHEET_LINE_COLUMN_KEYS)
+    if (lineColumns.refused) return status(422, lineColumns.refused)
+    const result = await renderInternalOrderPdf(orgId, id, { locale: (query.locale as string) || undefined, lineColumns: lineColumns.keys })
     if (!result.ok) return status(result.status, { message: result.message, ...(result.detail ? { detail: result.detail } : {}) })
     set.headers['content-type'] = 'application/pdf'
     set.headers['content-disposition'] = `attachment; filename="${result.filename}"`

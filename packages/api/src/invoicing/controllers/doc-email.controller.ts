@@ -2,6 +2,8 @@ import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { mayEmailKind, previewDocEmail, sendDocEmail } from '../lib/doc-email.js'
 import { ColumnValidationError, normaliseColumns } from './invoice-export.controller.js'
+import { lineColumnsAsked } from '../lib/print-line-columns.js'
+import { ORDER_SHEET_LINE_COLUMN_KEYS } from 'config/print-line-columns'
 
 /**
  * The ticked documents of a list, by e-mail (2026-11-16). Two routes beside the exports they print with:
@@ -48,6 +50,9 @@ export const docEmailController = new Elysia({ prefix: '/org/:orgId/invoicing/ex
         if (!(e instanceof ColumnValidationError)) throw e
         return status(400, { message: e.message })
       }
+      // The grid's columns, as the print takes them: an invoice's line table, an order sheet's two code columns.
+      const lineColumns = lineColumnsAsked(body.lineColumns, body.kind === 'invoice' ? undefined : ORDER_SHEET_LINE_COLUMN_KEYS)
+      if (lineColumns.refused) return status(422, lineColumns.refused)
       const reply = await sendDocEmail({
         orgId,
         user: user as any,
@@ -58,6 +63,7 @@ export const docEmailController = new Elysia({ prefix: '/org/:orgId/invoicing/ex
         message: body.message,
         locale: body.locale,
         columns,
+        lineColumns: lineColumns.keys,
       })
       return reply.status === 200 ? reply.body : status(reply.status, reply.body)
     },
@@ -71,6 +77,7 @@ export const docEmailController = new Elysia({ prefix: '/org/:orgId/invoicing/ex
         message: t.Optional(t.String()),
         locale: t.Optional(t.String()),
         columns: t.Optional(t.Array(t.String())),
+        lineColumns: t.Optional(t.Array(t.String())),
       }),
     },
   )

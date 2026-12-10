@@ -186,11 +186,13 @@ export interface OrderSheetCtx {
   org: { name: string; taxNumber?: string; vatNumber?: string; email?: string; phone?: string }
   supplierName: string
   supplierTaxId?: string
-  productInfo: Record<string, { name?: string; sku?: string; unit?: string }>
+  productInfo: Record<string, { name?: string; sku?: string; unit?: string; code?: string; tariffCode?: string }>
   warehouseNames: Record<string, string>
   contactNames: Record<string, string>
   /** Reservation (RES-) docs grouped by allocationId — feeds the internal variant's
    * per-client breakdown (reservations are first-class docs, not order subdocuments). */
   reservations?: Record<string, Array<{ contactId: any; quantity: number }>>
   locale?: string
+  /** The order tree's code columns (`lineColumns` ⊆ code, tariffCode), printed right after the article. */
+  lineColumns?: readonly string[]
 }

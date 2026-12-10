@@ -1,6 +1,7 @@
 import { markdownToPdf, mdText } from './base.pdf.js'
 import { customerOrderI18n, type CustomerOrderCtx, type CustomerOrderI18n, type CustomerOrderParty } from '../customer-order.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
+import { sheetCodeColumns } from '../print-line-columns.js'
 
 /**
  * The customer order's sheet (`InternalOrder`, ORDI-): what the client is handed or sent. One
@@ -106,9 +107,12 @@ export function buildCustomerOrderMarkdown(ctx: CustomerOrderCtx): string {
     day(order.requestedDeliveryDate) ? `**${t.requestedDate}:** ${day(order.requestedDeliveryDate)}` : '',
   ].filter(Boolean)
 
+  // The order tree's code columns (`lineColumns` ⊆ code, tariffCode), right after the article. Codes only: still no price.
+  const codes = sheetCodeColumns(ctx.lineColumns, ctx.locale)
   const rows = lines.map((line, i) => {
     const product = line?.productId ? ctx.productInfo?.[String(line.productId)] : undefined
-    return `| ${i + 1} | ${plain(line?.description || product?.name)} | ${codeCell(line?.sku || product?.sku)} | ${qty(line?.quantity)} | ${plain(unitLabel(line?.unit || product?.unit, ctx.locale))} |`
+    const codeCells = codes.map((c) => `${codeCell(c.of(product))} | `).join('')
+    return `| ${i + 1} | ${plain(line?.description || product?.name)} | ${codeCells}${codeCell(line?.sku || product?.sku)} | ${qty(line?.quantity)} | ${plain(unitLabel(line?.unit || product?.unit, ctx.locale))} |`
   })
 
   const notes = cut(order.notes, CUSTOMER_ORDER_NOTE_MAX)
@@ -120,7 +124,8 @@ export function buildCustomerOrderMarkdown(ctx: CustomerOrderCtx): string {
     // Two trailing spaces: a line break inside the one paragraph.
     head.map((l) => `${l}  `).join('\n'),
     [`| ${t.supplier} | ${t.customer} |`, '|---|---|', `| ${party(ctx.org, t)} | ${party(ctx.customer, t)} |`].join('\n'),
-    [`| № | ${t.product} | ${t.sku} | ${t.qty} | ${t.unit} |`, '|---|---|---|---:|---|', ...rows].join('\n'),
+    [`| № | ${t.product} | ${codes.map((c) => `${plain(c.heading)} | `).join('')}${t.sku} | ${t.qty} | ${t.unit} |`,
+      `|---|---|${codes.map(() => '---|').join('')}---|---:|---|`, ...rows].join('\n'),
     notes ? `**${t.notes}:** ${plain(notes)}` : '',
     terms ? `**${t.terms}:** ${plain(terms)}` : '',
     '---',
