@@ -269,6 +269,14 @@ defineExpose({ toggle, setOpen, isOpen, expandAll, collapseAll, reveal, highligh
 .order-tree :deep(.v-table__wrapper > table > tbody > tr > td) {
   padding-inline: var(--tree-cell-pad);
 }
+/* A header at the end of its column (a figure's) never draws in its start padding, so that room is its text's. A
+   bold header needs it (owner, 2026-12-10: a document's line headings are bold, `ui-shared/styles/line-grid.css`):
+   „Dispatched" takes 75.5 px of the 74 its 90 px column left it at 8 px a side, and went onto a second line, cut
+   inside the word, as „Reserved" and „Invoiced" did. The columns keep their widths: the room the tree has at
+   1341 px (FR-28.41) is the same. */
+.order-tree :deep(.v-table__wrapper > table > thead > tr > th.text-end) {
+  padding-inline-start: 0;
+}
 .order-tree :deep(th) {
   white-space: normal;
   overflow-wrap: anywhere;

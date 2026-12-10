@@ -12,14 +12,15 @@
   <template v-else-if="column === 'type'">{{ productTypeLabel(item.type) }}</template>
 
   <!-- A badge per warehouse, read at the table's own size (owner, 2026-12-10: the 10 px of `x-small` was not readable):
-       14 px on a compact 24 px badge, which a row of one badge holds without growing (`list-badge` below). -->
+       14 px on a compact 24 px badge, which a row of one badge holds without growing (`list-badge` below). Its ink is
+       the theme's `stock-in` / `stock-out` (owner, 2026-12-10, later: dark green / dark red, read against the tint). -->
   <div v-else-if="column === 'stock'" class="d-flex flex-wrap ga-1 py-1">
     <v-chip
       v-for="s in list.stockFor(item._id)"
       :key="s.warehouseId"
       density="compact"
       class="list-badge"
-      :color="s.quantity > 0 ? 'success' : 'error'"
+      :color="s.quantity > 0 ? 'stock-in' : 'stock-out'"
       variant="tonal"
       :title="s.warehouseName"
       data-testid="product-stock-badge"

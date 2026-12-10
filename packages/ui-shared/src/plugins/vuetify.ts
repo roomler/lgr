@@ -49,6 +49,10 @@ export function createVuetifyPlugin(i18nInstance?: I18n) {
             warning: '#f0a901',
             error: '#f34f4f',
             info: '#58bad7',
+            // A stock badge's ink (owner, 2026-12-10: "darker text, dark green / dark red"). On a badge's own 12 %
+            // tint, `success` reads at 2.0:1 and `error` at 3.0:1; these read at about 6.5:1 and 6.6:1.
+            'stock-in': '#1b5e20',
+            'stock-out': '#9b1c1c',
           },
           variables: {
             'high-emphasis-opacity': 1.0,
@@ -74,6 +78,9 @@ export function createVuetifyPlugin(i18nInstance?: I18n) {
             warning: '#f0a901',
             error: '#f34f4f',
             info: '#58bad7',
+            // On a dark surface the contrast runs the other way: a LIGHT green and red (about 6.5:1 and 6.1:1).
+            'stock-in': '#81c784',
+            'stock-out': '#ef9a9a',
           },
           variables: {
             'high-emphasis-opacity': 1.0,

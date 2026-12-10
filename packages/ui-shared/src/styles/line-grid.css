@@ -110,3 +110,16 @@
 .v-table td.v-data-table-column--align-end .v-field__input > .v-autocomplete__selection {
   margin-inline-end: 0;
 }
+
+/*
+ * The heading row of a document's lines reads as a heading (owner, 2026-12-10: "make the Line Items header more
+ * distinguishable, e.g. bold"). A `v-table` heads its columns at 500 over cells of 400, so the row of names read as
+ * one more row of the grid. Every document form's line table carries `line-grid` (the invoicing documents' lines, the
+ * order tree of ORDO / ORDI / RES) or `line-table` (the lines of a stock movement, a journal entry, a price list). The
+ * title above the lines ("Line Items") is bold on each of those forms too. A `v-data-table` (the lists, an inventory
+ * count's lines) is headed bold already, in capitals (`ui-shell` AppShell.vue).
+ */
+.v-table.line-grid > .v-table__wrapper > table > thead > tr > th,
+.v-table.line-table > .v-table__wrapper > table > thead > tr > th {
+  font-weight: 700;
+}

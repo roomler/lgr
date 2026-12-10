@@ -51,7 +51,7 @@
            drawn), keyed by article, with a line filter and two toggles. A plain table of a field per level took 190 s
            to show its rows. FR-33.4 to .10: the entry line below the rows finds and adds articles as an invoice does. -->
       <div class="d-flex align-center mt-4 mb-2 ga-3 flex-wrap">
-        <span class="text-subtitle-2">{{ $t('warehouse.countItems') }}</span>
+        <span class="text-subtitle-2 font-weight-bold">{{ $t('warehouse.countItems') }}</span>
         <v-text-field
           v-model="lineSearch"
           :placeholder="$t('warehouse.countSearch')"

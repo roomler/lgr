@@ -207,6 +207,31 @@ export function expectValuesPlaced(places: ValuePlace[], what: string, figures: 
   }
 }
 
+/**
+ * The weight each heading of a line table is drawn in (owner, 2026-12-10, later: "make the Line Items header more
+ * distinguishable, e.g. bold"). Read from the elements that hold the heading's letters, so a heading wrapped in an
+ * element of its own weight is read as drawn. A heading with no text (the row menu's) is left out.
+ */
+export async function headingWeights(table: Locator): Promise<{ heading: string; weight: number }[]> {
+  await expect(table).toBeVisible()
+  return table.evaluate((t) => {
+    const drawn = (th: Element) => {
+      const weights: number[] = []
+      const walk = (el: Element) => {
+        if (Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim())) {
+          weights.push(Number(getComputedStyle(el).fontWeight))
+        }
+        for (const child of Array.from(el.children)) walk(child)
+      }
+      walk(th)
+      return Math.min(...weights)
+    }
+    return Array.from(t.querySelectorAll('thead tr:first-child th'))
+      .filter((th) => (th.textContent || '').trim())
+      .map((th) => ({ heading: (th.textContent || '').trim(), weight: drawn(th) }))
+  })
+}
+
 /** Take the focus out of the row and close whatever it opened. */
 export async function leaveField(page: Page): Promise<void> {
   await page.keyboard.press('Escape')

@@ -34,11 +34,11 @@
 
       <!-- Price Items -->
       <div class="d-flex align-center mt-4 mb-2">
-        <span class="text-subtitle-2">{{ $t('warehouse.priceItems') }}</span>
+        <span class="text-subtitle-2 font-weight-bold">{{ $t('warehouse.priceItems') }}</span>
         <v-spacer />
         <v-btn variant="outlined" size="small" prepend-icon="mdi-plus" @click="addItem">{{ $t('warehouse.addItem') }}</v-btn>
       </div>
-      <v-table density="compact">
+      <v-table density="compact" class="line-table">
         <thead>
           <tr>
             <th>{{ $t('warehouse.product') }}</th>

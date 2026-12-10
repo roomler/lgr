@@ -142,7 +142,7 @@
 
             <!-- Line Items -->
             <div class="d-flex align-center mt-2 mb-2">
-              <span class="text-subtitle-1 font-weight-medium">
+              <span class="text-subtitle-1 font-weight-bold">
                 {{ $t('accounting.lines') }}
               </span>
               <v-spacer />
@@ -157,7 +157,7 @@
               </v-btn>
             </div>
 
-            <v-table density="compact">
+            <v-table density="compact" class="line-table">
               <thead>
                 <tr>
                   <th>{{ $t('accounting.account') }}</th>

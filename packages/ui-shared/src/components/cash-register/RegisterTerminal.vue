@@ -79,8 +79,8 @@
               <span class="register-card-price font-weight-bold" data-testid="register-card-price">{{ fmt(p.unitPrice || 0, 4) }}</span>
               <v-chip
                 v-if="p.stockAvailable != null"
-                :color="p.stockAvailable > 0 ? 'success' : 'error'"
-                variant="flat"
+                :color="p.stockAvailable > 0 ? 'stock-in' : 'stock-out'"
+                variant="tonal"
                 density="compact"
                 class="register-card-stock"
                 data-testid="register-card-stock"
@@ -556,7 +556,11 @@ defineExpose({ refresh: () => fetchCatalog(page.value - 1), reset, focusSearch: 
 }
 /* One width for every badge, so the prices beside them line up down the list. Its figure is read as the price beside
    it is (owner, 2026-12-10: the 14 px of a chip was not readable there): the price's 15 px, semibold. The width holds
-   „Наличност: 9999" at that size (148 px), as 8.5rem held it at 14 px. */
+   „Наличност: 9999" at that size (148 px), as 8.5rem held it at 14 px.
+   Its ink is dark green / dark red on a pale tint of it, as the Products list's badges (owner, 2026-12-10, later:
+   "darker text, more contrast"): the theme's `stock-in` / `stock-out`, tonal. The card is grey, so the badge stands on
+   the surface's colour first: its tint and its contrast are then the list's (6.5:1), where over the grey they would
+   fall under 5:1. */
 .register-card .register-card-stock {
   flex: none;
   height: 22px;
@@ -565,6 +569,7 @@ defineExpose({ refresh: () => fetchCatalog(page.value - 1), reset, focusSearch: 
   font-size: 0.9375rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  background-color: rgb(var(--v-theme-surface));
 }
 .register-line-name {
   white-space: normal;
