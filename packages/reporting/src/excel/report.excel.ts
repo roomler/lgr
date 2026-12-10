@@ -109,6 +109,7 @@ export async function generateReportExcel(opts: ReportSheetOptions): Promise<Buf
   header.commit()
 
   let zebra = false
+  const streamed = !Array.isArray(opts.rows)
   const batches = Array.isArray(opts.rows) ? [opts.rows] : opts.rows
   try {
     for await (const batch of batches) {
@@ -118,6 +119,9 @@ export async function generateReportExcel(opts: ReportSheetOptions): Promise<Buf
         excelRow.commit()
         zebra = !zebra
       }
+      // Streamed rows give the event loop a turn after each batch: other requests are served, and the zip gets to
+      // compress what was written (the sheet's buffer does not wait for it).
+      if (streamed) await new Promise<void>((resolve) => setImmediate(resolve))
     }
   } catch (error) {
     // Batches are read while the sheet is written: one that fails leaves no open file behind.

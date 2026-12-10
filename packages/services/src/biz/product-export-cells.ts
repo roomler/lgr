@@ -108,13 +108,16 @@ const qty = (v: number): number => roundTo(v, QTY_DECIMALS)
 const figure = (v: unknown): number | null => (Number(v) ? qty(Number(v)) : null)
 const text = (v: unknown): string => (v === null || v === undefined ? '' : String(v))
 
-/** A quantity as the grid's badge prints it, in the reader's language. */
+const QTY_FORMATS = new Map<string, Intl.NumberFormat>()
+
+/** A quantity as the grid's badge prints it, in the reader's language (one formatter per language, not per cell). */
 function qtyText(n: number, locale: string): string {
-  try {
-    return new Intl.NumberFormat(NUMBER_LOCALE[locale] ?? 'en-US', { maximumFractionDigits: QTY_DECIMALS }).format(n)
-  } catch {
-    return String(qty(n))
+  let format = QTY_FORMATS.get(locale)
+  if (!format) {
+    format = new Intl.NumberFormat(NUMBER_LOCALE[locale] ?? 'en-US', { maximumFractionDigits: QTY_DECIMALS })
+    QTY_FORMATS.set(locale, format)
   }
+  return format.format(n)
 }
 
 /** On hand, over the warehouses in scope: what the grid's stock badges add up to. */

@@ -9,7 +9,10 @@ import {
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
-import { Order, Org, Role, User } from 'db/models'
+import { Contact, Invoice, Order, Org, Product, Role, StockLevel, User } from 'db/models'
+import { mongoose } from 'db/connection'
+import { PRICE_TIERS } from 'config/constants'
+import { PRODUCT_EXPORT_COLUMNS } from 'config/product-export'
 import { tokenize } from 'services/biz/auth.service'
 import { forgetMember, forgetRole } from 'services/biz/access/live'
 import { ALL, PRICE_LEVEL_CAPS, type CapabilityId } from 'config/access'
@@ -37,6 +40,7 @@ import { captureRejection } from '../helpers/capture-rejection'
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
 
+const { Types } = mongoose
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
 let app: Elysia
 let org: any
@@ -213,6 +217,11 @@ describe('which articles, in which order', () => {
     const listed = (await list(tokens.admin, 'search=%D0%BC8&size=50')).json.products.map((x: any) => x.sku)
     expect((await sheetOf(r.bytes, 'Код')).rows.map((x) => x[0])).toEqual(listed)
     expect(listed.length).toBe(3)
+  })
+
+  it('filter without a filter is the list unfiltered: every article, active or not', async () => {
+    const r = await post(tokens.admin, body({ scope: 'filter', sortBy: 'sku', sortOrder: 'asc' }))
+    expect((await sheetOf(r.bytes, 'Код')).rows.map((x) => x[0])).toEqual(['EX-001', 'EX-002', 'EX-003', 'EX-004', 'EX-005'])
   })
 
   it('selected without ids is "all that match the filter"', async () => {
@@ -394,4 +403,97 @@ describe('the PDF', () => {
     expect(html).toContain('Наименование')
     expect(html).not.toContain('empty-note')
   })
+})
+
+// At shop size (opt-in, it takes minutes and measures a machine): every active article of a 25,000-article catalogue
+// as Excel with every column, and 5,000 of them as a PDF. Prints the time, the process's peak memory above where it
+// started, and the longest the event loop waited; the ceilings are generous, to catch a regression and not a machine.
+// `LGR_PERF=1 bun test packages/tests/src/integration/product-export.flow.test.ts --timeout 900000`
+const perf = process.env.LGR_PERF === '1' ? describe : describe.skip
+perf('at shop size (opt-in: LGR_PERF=1)', () => {
+  /** Peak RSS and JS heap above where they started, and the longest wait of a 10 ms timer, while `fn` runs. */
+  async function measured<T>(fn: () => Promise<T>): Promise<{ value: T; ms: number; peakMb: number; heapMb: number; lagMs: number }> {
+    Bun.gc(true)
+    const start = process.memoryUsage()
+    let peak = start.rss
+    let heap = start.heapUsed
+    let lag = 0
+    let last = performance.now()
+    const timer = setInterval(() => {
+      const now = performance.now()
+      lag = Math.max(lag, now - last - 10)
+      last = now
+      const m = process.memoryUsage()
+      peak = Math.max(peak, m.rss)
+      heap = Math.max(heap, m.heapUsed)
+    }, 10)
+    const t0 = performance.now()
+    try {
+      const value = await fn()
+      return { value, ms: performance.now() - t0, peakMb: (peak - start.rss) / 2 ** 20, heapMb: (heap - start.heapUsed) / 2 ** 20, lagMs: lag }
+    } finally {
+      clearInterval(timer)
+    }
+  }
+
+  it('exports 25,000 articles with every column as Excel, and 5,000 as a PDF', async () => {
+    const big: any = await createTestOrg({ slug: 'product-export-perf' } as any)
+    const bigId = String(big._id)
+    const ARTICLES = 25_000
+    const BILLS = 20_000
+    const SUPPLIERS = 200
+    const rnd = (n: number) => Math.floor(Math.random() * n)
+    const warehouses = [
+      await createTestWarehouse(big._id, { name: 'Perf A', code: 'PA', isDefault: true } as any),
+      await createTestWarehouse(big._id, { name: 'Perf B', code: 'PB' } as any),
+    ]
+    const ids = Array.from({ length: ARTICLES }, () => new Types.ObjectId())
+    const suppliers = Array.from({ length: SUPPLIERS }, () => new Types.ObjectId())
+    await Contact.collection.insertMany(suppliers.map((_id, i) => ({ _id, orgId: big._id, type: 'supplier', companyName: `Supplier ${i}`, isActive: true })))
+    const products = ids.map((_id, i) => {
+      const price = 1 + rnd(5000) / 100
+      return {
+        _id, orgId: big._id, sku: `PRF-${String(i).padStart(6, '0')}`, code: String(i), tariffCode: '73181568', barcode: `380${String(i).padStart(10, '0')}`,
+        name: `Article ${i} DIN 933 M${6 + (i % 10)}X${20 + (i % 80)}`, description: `Description of article ${i}`, category: `Perf ${i % 5}`,
+        type: 'goods', unit: 'pcs', tags: ['DIN 933', `M${6 + (i % 10)}`], purchasePrice: price, sellingPrice: price * 1.4, currency: 'EUR', taxRate: 20,
+        trackInventory: true, minStockLevel: i % 3 ? 10 : 0, maxStockLevel: i % 3 ? 50 : 0, isActive: i % 50 !== 0,
+        priceTiers: PRICE_TIERS.map((t, k) => ({ name: t.name, percent: 10 + k, finalPrice: price * (1.1 + k / 20), manualOverride: false })),
+      }
+    })
+    for (let i = 0; i < products.length; i += 5000) await Product.collection.insertMany(products.slice(i, i + 5000))
+    const levels = ids.flatMap((productId, i) => warehouses.filter((_, k) => (i + k) % 3).map((wh) => ({
+      orgId: big._id, productId, warehouseId: wh._id, quantity: rnd(200), reservedQuantity: 0, availableQuantity: 0, avgCost: 1,
+    })))
+    for (let i = 0; i < levels.length; i += 5000) await StockLevel.collection.insertMany(levels.slice(i, i + 5000))
+    const bills = Array.from({ length: BILLS }, (_, i) => ({
+      orgId: big._id, invoiceNumber: `BILL-PRF-${i}`, type: 'invoice', direction: 'incoming', status: 'received',
+      contactId: suppliers[rnd(SUPPLIERS)], issueDate: new Date(Date.UTC(2026, rnd(11), 1 + rnd(27))), currency: 'EUR',
+      lines: Array.from({ length: 3 + rnd(6) }, () => ({ productId: ids[rnd(ARTICLES)], quantity: 1 + rnd(20), unitPrice: 1 + rnd(50) })),
+    }))
+    for (let i = 0; i < bills.length; i += 5000) await Invoice.collection.insertMany(bills.slice(i, i + 5000) as any)
+    await Invoice.syncIndexes()
+    const active = products.filter((p) => p.isActive).length
+
+    const owner = { id: 'owner', orgId: bigId, access: ALL }
+    const every = PRODUCT_EXPORT_COLUMNS.map((c) => c.key)
+    const xlsx = await measured(() => exportProducts(bigId, { format: 'xlsx', scope: 'all', columns: every, labels: LABELS, locale: 'bg' } as any, owner))
+    if (!('file' in xlsx.value)) throw new Error(`xlsx refused: ${JSON.stringify(xlsx.value)}`)
+    const sheet = await sheetOf(xlsx.value.file.bytes, 'Код')
+    console.log(`export xlsx: ${sheet.rows.length} rows x ${sheet.headings.length} columns, ${(xlsx.value.file.bytes.length / 2 ** 20).toFixed(1)} MB, `
+      + `${(xlsx.ms / 1000).toFixed(1)} s, peak RSS +${xlsx.peakMb.toFixed(0)} MB, heap +${xlsx.heapMb.toFixed(0)} MB, longest event-loop wait ${xlsx.lagMs.toFixed(0)} ms`)
+    expect(sheet.rows.length).toBe(active)
+    expect(sheet.headings.length).toBe(every.length)
+
+    // A print of the grid's usual columns over one category: 5,000 articles, every one active or not as the filter says.
+    const print = ['sku', 'name', 'category', 'unit', 'stock', 'reserved', 'onOrder', 'suppliers', 'purchasePrice', 'sellingPrice', 'tier_1', 'tier_2']
+    const pdf = await measured(() => exportProducts(bigId, { format: 'pdf', scope: 'filter', filter: { category: 'Perf 0' }, columns: print, labels: LABELS, locale: 'bg' } as any, owner))
+    if (!('file' in pdf.value)) throw new Error(`pdf refused: ${JSON.stringify(pdf.value)}`)
+    console.log(`export pdf: 5000 rows x ${print.length} columns, ${(pdf.value.file.bytes.length / 2 ** 20).toFixed(1)} MB, `
+      + `${(pdf.ms / 1000).toFixed(1)} s, peak RSS +${pdf.peakMb.toFixed(0)} MB, heap +${pdf.heapMb.toFixed(0)} MB, longest event-loop wait ${pdf.lagMs.toFixed(0)} ms`)
+    expect(new TextDecoder().decode(pdf.value.file.bytes.slice(0, 5))).toBe('%PDF-')
+
+    expect(xlsx.ms).toBeLessThan(120_000)
+    expect(xlsx.peakMb).toBeLessThan(1024)
+    expect(pdf.ms).toBeLessThan(180_000)
+  }, 900_000)
 })

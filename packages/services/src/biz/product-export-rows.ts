@@ -91,7 +91,8 @@ export async function exportRowIds(
   req: Pick<ProductExportInput, 'scope' | 'productIds' | 'filter' | 'sortBy' | 'sortOrder' | 'warehouseId'>,
   user: AccessCaller | null | undefined,
 ): Promise<{ refusal: ExportRowsRefusal } | ExportRowIds> {
-  const hasFilter = req.scope !== 'all' && !!req.filter && typeof req.filter === 'object'
+  // `filter` always reads one (none = the list unfiltered); `selected` only when it carries one; `all` never.
+  const hasFilter = req.scope === 'filter' || (req.scope === 'selected' && !!req.filter && typeof req.filter === 'object')
   const query = hasFilter ? listQueryOf(req.filter) : {}
   const shown = shownOf(req, query)
   // FR-27.11.C.3: the order of the rows would give a hidden price away, as the list's would.

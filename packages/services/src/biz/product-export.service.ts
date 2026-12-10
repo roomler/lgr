@@ -55,7 +55,12 @@ export interface ProductExportFile {
   filename: string
 }
 
-const BATCH_SIZE = 1000
+const BATCH_SIZE = 500
+/**
+ * Rows handed to the renderer at a time. A streamed sheet gives the event loop a turn after each group, so building
+ * and writing them is never one long stretch (a whole 1000-row batch held other requests up for ~0.5 s).
+ */
+const GROUP = 200
 
 const LOCALES = new Set(['en', 'bg', 'de', 'mk'])
 /** The file's title when the SPA sends none, and the PDF's row count label. */
@@ -173,12 +178,17 @@ export async function prepareProductExport(
       ])
       // FR-27.6 / FR-27.11: absent, not blanked, as the list's rows are; the columns were already cut to the role.
       const byId = new Map(redactProducts(grant, found).map((p: IProduct) => [String(p.id), p]))
-      const batch: Record<string, unknown>[] = []
+      let group: Record<string, unknown>[] = []
       for (const id of chunk) {
         const p = byId.get(id)
-        if (p) batch.push(Object.fromEntries(columns.map((c) => [c.key, cellOf(c, p, side, ctx)])))
+        if (!p) continue
+        group.push(Object.fromEntries(columns.map((c) => [c.key, cellOf(c, p, side, ctx)])))
+        if (group.length === GROUP) {
+          yield group
+          group = []
+        }
       }
-      yield batch
+      if (group.length) yield group
     }
   }
 
