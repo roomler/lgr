@@ -279,6 +279,10 @@ test('sales list: everything to one address, what did not go is named and stays 
   expect(mailed[0]).toMatchObject({
     kind: 'invoice', to: address.colleague, items: [{ id: doc.a1!.id }, { id: doc.b1!.id }], subject: `Invoices ${stamp}`, message: 'For the books.',
   })
+  // Each document with its own line grid's columns, as its „Печат" prints them (owner, 2026-12-10): here a sales
+  // invoice's, never changed in this browser, so the grid's defaults.
+  const gridDefaults = ['description', 'qty', 'unit', 'unitPrice', 'lineSubtotal']
+  expect(mailed[0].items).toEqual([doc.a1!, doc.b1!].map((d) => ({ id: d.id, lineColumns: gridDefaults })))
 
   // Closed: only what went left the selection.
   await dialog.getByTestId('batch-email-cancel').click()
@@ -428,6 +432,8 @@ test('supplier orders: one sheet per supplier, each to its supplier', async ({ p
   expect(groups.every((g: unknown) => typeof g === 'string' && g.length > 0)).toBe(true)
   expect(new Set(groups).size).toBe(2)
   for (const m of mailed) expect(m.columns).toBeUndefined()
+  // The order tree shows no code column here, so the sheets print as they always did.
+  for (const m of mailed) expect(m.lineColumns).toBeUndefined()
 
   // Both sheets went, so the order left the selection, and the bar with it.
   await expect(page.getByTestId('selection-bar')).toHaveCount(0)

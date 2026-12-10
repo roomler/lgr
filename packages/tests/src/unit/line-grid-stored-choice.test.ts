@@ -6,7 +6,7 @@ import {
 import { formDocTypeOf } from '../../../web/src/modules/invoicing/composables/document-form/form-doc-type'
 import { DOCUMENT_CONFIGS } from '../../../web/src/modules/invoicing/composables/document-form/configs'
 import {
-  documentLineColumns, journalRowDoc, mailedLineColumns, previewRowDoc, type LineColumnsContext,
+  documentLineColumns, journalRowDoc, mailedLineColumns, previewRowDoc, withoutProductColumns, type LineColumnsContext,
 } from '../../../web/src/modules/invoicing/composables/print-line-columns'
 import { orderTreeCodeKeys } from '../../../web/src/modules/invoicing/composables/order-form/tree-code-choice'
 
@@ -237,6 +237,14 @@ describe('documentLineColumns: what a stored document\'s print sends as `lineCol
     store('invoice', { shown: ['code'] })
     expect(mailedLineColumns({ type: 'invoice', direction: 'outgoing' }, ctx)).toEqual(['description', 'code', 'qty', 'unit', 'unitPrice', 'lineSubtotal'])
     expect(mailedLineColumns(bill, ctx)).toEqual(LINE_DEFAULTS)
+  })
+
+  it('a form\'s own mail: its grid\'s shown keys, in order, without a bill\'s product columns', () => {
+    expect(withoutProductColumns(['description', 'gr:sellingPrice', 'tariffCode', 'qty', 'gr:tier_1', 'lineTotal']))
+      .toEqual(['description', 'tariffCode', 'qty', 'lineTotal'])
+    // The same list a mail from the bill's row sends for the same stored choice.
+    store('purchase_invoice', { order: ['description', 'gr:sellingPrice', 'tariffCode', 'qty'], shown: ['tariffCode'] })
+    expect(withoutProductColumns(gridShows('purchase_invoice', true))).toEqual(mailedLineColumns(bill, ctx))
   })
 
   it('a mail\'s preview row: a `bill` is an incoming invoice, any other type takes the list\'s direction', () => {

@@ -279,6 +279,57 @@ describe('mailing the batch', () => {
   })
 })
 
+describe('the grid\'s columns on the mailed prints (owner, 2026-12-10)', () => {
+  it('each document carries its own type\'s choice, and a recipient\'s documents still go in one mail', async () => {
+    const buyer = { id: 'p1', email: 'one@buyer.test' }
+    const s = server([
+      row('i1', buyer),
+      row('c1', buyer, { docType: 'credit_note' }),
+      row('i2', buyer),
+      // A document no form edits (a till's storno) has no choice: it prints as it always did.
+      row('s1', buyer, { docType: 'cash_storno' }),
+    ])
+    const choices: Record<string, string[]> = { invoice: ['description', 'tariffCode', 'qty'], credit_note: ['description', 'code'] }
+    const asked: string[] = []
+    const d = dialog(s, { itemLineColumns: (r: DocEmailPreviewRow) => (asked.push(r.id), choices[r.docType]) })
+    await d.open(['i1', 'c1', 'i2', 's1'])
+    // Read when the batch leaves, not when the dialog opens: a choice changed meanwhile counts.
+    expect(asked).toEqual([])
+    choices.invoice = ['description', 'qty', 'tariffCode']
+
+    await d.send()
+
+    const mails = s.mailRequests()
+    expect(mails).toHaveLength(1)
+    expect(mails[0]!.body.items).toEqual([
+      { id: 'i1', lineColumns: ['description', 'qty', 'tariffCode'] },
+      { id: 'c1', lineColumns: ['description', 'code'] },
+      { id: 'i2', lineColumns: ['description', 'qty', 'tariffCode'] },
+      { id: 's1' },
+    ])
+    // No list for the whole request: each document's own decides.
+    expect(mails[0]!.body.lineColumns).toBeUndefined()
+  })
+
+  it('an order\'s sheets take the order tree\'s code columns, for the whole request', async () => {
+    const s = server([row('o1', { id: 's1', email: 'orders@one.test' }, { groupId: 'g1', docType: 'order' })])
+    const d = dialog(s, { kind: () => 'order', lineColumns: () => ['tariffCode', 'code'] })
+    await d.open(['o1'])
+    await d.send()
+    expect(s.mailRequests().map(m => m.body)).toEqual([{
+      kind: 'order', to: 'orders@one.test', items: [{ id: 'o1', groupId: 'g1' }], lineColumns: ['tariffCode', 'code'],
+    }])
+  })
+
+  it('no code column chosen: the sheet the order always printed, with no list sent', async () => {
+    const s = server([row('o1', { id: 's1', email: 'orders@one.test' }, { groupId: 'g1', docType: 'order' })])
+    const d = dialog(s, { kind: () => 'internal-order', lineColumns: () => [] })
+    await d.open(['o1'])
+    await d.send()
+    expect(s.mailRequests()[0]!.body.lineColumns).toBeUndefined()
+  })
+})
+
 describe('a refusal about the whole batch', () => {
   const three = () => [
     row('a1', { id: 'p1', email: 'one@buyer.test' }),

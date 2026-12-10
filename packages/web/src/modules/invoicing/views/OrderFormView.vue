@@ -825,7 +825,8 @@ function sendOrder() { doAction('send', 'invoicing.orderSent') }
 // ── group exports (supplier / internal sheets) ──
 async function exportGroup(group: GroupRow, variant: 'supplier' | 'internal', format: 'xlsx' | 'pdf') {
   try {
-    const blob = await exportOrderGroup(route.params.id as string, { groupId: group._id, variant, format, locale: appStore.locale })
+    const lineColumns = codeColumns.printKeys.value // the tree's code columns, in its order (owner, 2026-12-10)
+    const blob = await exportOrderGroup(route.params.id as string, { groupId: group._id, variant, format, locale: appStore.locale, lineColumns })
     triggerBlobDownload(blob, `${orderNumber.value || 'order'}-${variant}.${format}`)
   } catch (e: any) {
     showError(e?.response?.data?.message || t('export.failed'))

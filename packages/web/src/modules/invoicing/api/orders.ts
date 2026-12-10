@@ -184,9 +184,16 @@ export async function convertOrderFor(id: string, body: { contactId: string }): 
   return data
 }
 
-/** A sheet of one supplier group, as a file: the supplier's, or the internal one. */
-export async function exportOrderGroup(id: string, params: { groupId?: string; variant: 'supplier' | 'internal'; format: 'xlsx' | 'pdf'; locale: string }): Promise<Blob> {
-  const { data } = await httpClient.get(orgPath(`${BASE}/${id}/export`), { params, responseType: 'blob' })
+/**
+ * A sheet of one supplier group, as a file: the supplier's, or the internal one. `lineColumns`: the order tree's code
+ * columns in their order (⊆ code, tariffCode), printed after the article's name (owner, 2026-12-10).
+ */
+export async function exportOrderGroup(id: string, params: { groupId?: string; variant: 'supplier' | 'internal'; format: 'xlsx' | 'pdf'; locale: string; lineColumns?: readonly string[] }): Promise<Blob> {
+  const { lineColumns, ...query } = params
+  const { data } = await httpClient.get(orgPath(`${BASE}/${id}/export`), {
+    params: lineColumns?.length ? { ...query, lineColumns: lineColumns.join(',') } : query,
+    responseType: 'blob',
+  })
   return data
 }
 

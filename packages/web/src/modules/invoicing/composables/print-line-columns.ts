@@ -1,4 +1,4 @@
-import { lineGridVisibleKeys } from 'ui-shared/composables/useInvoiceLineColumns'
+import { lineGridVisibleKeys, PRODUCT_COLUMN_PREFIX } from 'ui-shared/composables/useInvoiceLineColumns'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { DOCUMENT_CONFIGS } from './document-form/configs'
 import { formDocTypeOf } from './document-form/form-doc-type'
@@ -63,6 +63,11 @@ export function documentLineColumns(doc: PrintedDoc, ctx: LineColumnsContext): s
  */
 export function mailedLineColumns(doc: PrintedDoc, ctx: LineColumnsContext): string[] | undefined {
   return documentLineColumns(doc, { ...ctx, billWithUpdate: false })
+}
+
+/** A grid's shown keys as a mail prints them (`mailedLineColumns`): the form's own, without a bill's product columns. */
+export function withoutProductColumns(keys: readonly string[]): string[] {
+  return keys.filter((k) => !k.startsWith(PRODUCT_COLUMN_PREFIX))
 }
 
 /**

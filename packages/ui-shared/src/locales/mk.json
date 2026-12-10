@@ -503,7 +503,9 @@
     "certificate": "Декларација за сообразност",
     "ppProtocol": "Приемо-предавателен протокол",
     "companionReprint": "повторното печатење го задржува бројот",
-    "companionNotIssued": "Сè уште нема број: се доделува при првото печатење"
+    "companionNotIssued": "Сè уште нема број: се доделува при првото печатење",
+    "documentFields": "Полиња на документот",
+    "documentFieldsHint": "Во Excel датотеката, над ставките."
   },
   "accounting": {
     "salvageValue": "Остаточна вредност",

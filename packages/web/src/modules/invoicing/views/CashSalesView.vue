@@ -58,7 +58,7 @@
               variant="text"
               :disabled="item.status === 'voided'"
               :aria-label="$t('invoicing.sendEmail.action')"
-              @click="openRowEmail({ _id: item.id, number: item.number, status: 'paid', contactEmail: item.contactEmail })"
+              @click="openRowEmail({ _id: item.id, number: item.number, status: 'paid', contactEmail: item.contactEmail, ...journalRowDoc(item) })"
             />
           </span>
         </template>
@@ -111,8 +111,9 @@ import ExportDialog from 'ui-shared/components/ExportDialog'
 import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
 import SendEmailDialog from 'ui-shared/components/SendEmailDialog.vue'
 import CashRegisterJournal from 'ui-shared/components/cash-register/CashRegisterJournal.vue'
-import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
+import { useInvoicingExport, lineColumnsParam } from 'ui-shared/composables/useInvoicingExport'
 import { useRowEmail } from '../composables/useRowEmail'
+import { documentLineColumns, journalRowDoc, lineColumnsContext } from '../composables/print-line-columns'
 import CashSaleInvoiceDialog from '../components/CashSaleInvoiceDialog.vue'
 import type { InvoiceDocument } from '../api/documents'
 import { journalRoute } from '../pos/till-rules'
@@ -164,12 +165,13 @@ const showExportDialog = ref(false)
 const exportFilters = ref<Record<string, any>>({})
 const { loading: exportLoading, exportList, exportOne } = useInvoicingExport(() => appStore.orgUrl())
 
-/** The row's Печат: the document's PDF, in the user's language. */
+/** The row's Печат: the document's PDF, in the user's language; a sale's lines in the cash sale grid's columns. */
 const printingId = ref('')
 async function printRow(item: any) {
   printingId.value = item.id
+  const lines = lineColumnsParam(documentLineColumns(journalRowDoc(item), lineColumnsContext(appStore.currentOrg)))
   try {
-    await exportOne(item.id, item.number, 'pdf', 'detailed', undefined, appStore.locale)
+    await exportOne(item.id, item.number, 'pdf', 'detailed', undefined, appStore.locale, undefined, undefined, lines)
   } finally {
     printingId.value = ''
   }

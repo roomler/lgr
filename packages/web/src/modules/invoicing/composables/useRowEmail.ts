@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { emailDocument } from '../api/document-email'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../store/app.store'
+import { lineColumnsContext, mailedLineColumns, type PrintedDoc } from './print-line-columns'
 
 /**
  * FR-10 (#19) — "send by email" straight from a document LIST row.
@@ -17,7 +18,8 @@ import { useAppStore } from '../store/app.store'
  * address by hand is a legitimate case, and the dialog validates it.
  */
 
-export interface EmailableRow {
+/** Its `type` and `direction` name its form, whose line grid's columns the mailed PDF prints. */
+export interface EmailableRow extends PrintedDoc {
   _id: string
   number?: string
   invoiceNumber?: string
@@ -59,6 +61,7 @@ export function useRowEmail() {
       const answer = await emailDocument(row.value._id, {
         ...payload,
         locale: appStore.locale,
+        lineColumns: mailedLineColumns(row.value, lineColumnsContext(appStore.currentOrg)),
       })
       dialogOpen.value = false
       // FR-20.86: on a server, the mail waits for lgrai.app.

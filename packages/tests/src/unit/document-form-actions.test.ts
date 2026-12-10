@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, statSync } from 'fs'
 import { join, relative, resolve } from 'path'
 import { collapseRanks, collapsedAt } from '../../../ui-shared/src/components/form-action-collapse'
 import { COLLAPSE, IMPORT_KEY, withOutputActions } from '../../../web/src/modules/invoicing/composables/document-form/form-actions'
+import { defaultSelection, documentColumns, filterColumns } from '../../../ui-shared/src/composables/useExportColumns'
 import en from '../../../ui-shared/src/locales/en.json'
 import bg from '../../../ui-shared/src/locales/bg.json'
 import de from '../../../ui-shared/src/locales/de.json'
@@ -300,10 +301,46 @@ describe('the Print dialog of a document keeps its columns folded', () => {
     const opened = dialog.slice(dialog.indexOf('watch(() => props.modelValue'), dialog.indexOf('watch(mode, resetSelection)'))
     expect(opened).toContain('columnsOpen.value = !props.collapsibleColumns')
     const template = templateOf(dialog)
-    // The count is of the columns shown: the line grid's shown columns when the dialog shows the grid's (detailed).
+    // The count is of everything ticked in it: with the grid's columns shown (detailed), the document's fields and the
+    // line grid's shown columns.
     expect(template).toContain(`$t('common.itemsSelected', { n: shownCount })`)
-    expect(dialog).toContain('gridColumns.value ? props.lineChoice!.entries.filter(e => e.visible).length : selectedColumns.value.length')
+    expect(dialog).toContain('documentColumns(selectedColumns.value).length + props.lineChoice!.entries.filter(e => e.visible).length')
+    expect(dialog).toContain(': selectedColumns.value.length)')
     expect(template).toContain(':aria-expanded="columnsOpen ? \'true\' : \'false\'"')
+  })
+
+  it('beside the grid\'s columns it shows the document fields the Excel file prints above its lines, as before', () => {
+    const dialog = read('ui-shared/src/components/ExportDialog.vue')
+    const template = templateOf(dialog)
+    // Their own section, above the grid's list: the catalog's fields of the mode that are not the line table's.
+    expect(dialog).toContain('const headerColumns = computed(() => (gridColumns.value ? availableColumns.value.filter(c => !c.line) : []))')
+    const section = template.indexOf('v-for="col in headerColumns"')
+    expect(section).toBeGreaterThan(-1)
+    expect(section).toBeLessThan(template.indexOf('<LineColumnList'))
+    expect(template).toContain(`$t('export.documentFields')`)
+    expect(template).toContain(`$t('export.documentFieldsHint')`)
+    // Ticked from the selection the dialog opens with (the last print's, or the mode's defaults), and sent as `columns`
+    // without the line keys, which the grid's columns replace.
+    expect(template).toContain(':model-value="selectedSet.has(col.key)"')
+    expect(template).toContain('@update:model-value="toggle(col.key, $event)"')
+    expect(dialog).toContain('columns: gridColumns.value ? documentColumns(selectedColumns.value) : [...selectedColumns.value]')
+    // Select all, Clear and Reset reach both sections.
+    expect(dialog).toContain('if (gridColumns.value) props.lineChoice!.selectAll()')
+    expect(dialog).toContain('if (gridColumns.value) props.lineChoice!.selectNone()')
+    expect(dialog).toMatch(/function resetColumns\(\) \{\n\s+props\.lineChoice!\.resetDefaults\(\)\n\s+resetSelection\(\)/)
+  })
+
+  it('the document fields are the detailed mode\'s header keys, and a print without a saved choice ticks its defaults', () => {
+    expect(filterColumns('detailed', 'invoice').filter((c) => !c.line).map((c) => c.key))
+      .toEqual(['number', 'type', 'issueDate', 'contactName', 'status', 'currency', 'total'])
+    expect(documentColumns(defaultSelection('detailed', 'invoice'))).toEqual(['number', 'issueDate', 'contactName', 'status', 'currency', 'total'])
+    // The words, in four locales.
+    for (const [name, messages] of Object.entries({ en, bg, de, mk })) {
+      for (const key of ['export.documentFields', 'export.documentFieldsHint', 'invoicing.lineItems']) {
+        const value = key.split('.').reduce<any>((o, k) => o?.[k], messages)
+        expect({ name, key, ok: typeof value === 'string' && value.length > 0 }).toEqual({ name, key, ok: true })
+      }
+    }
   })
 })
 

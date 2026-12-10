@@ -209,6 +209,9 @@ const props = defineProps<{
   locale?: string
   /** For a kind whose print has columns (an invoice): the person's own, read when the batch leaves. */
   columns?: () => string[] | undefined
+  /** The grid columns the prints take: the request's, and a document's own (`useBatchEmail`), read when it leaves. */
+  lineColumns?: () => string[] | undefined
+  itemLineColumns?: (row: DocEmailPreviewRow) => string[] | undefined
 }>()
 
 const emit = defineEmits<{
@@ -233,6 +236,8 @@ const {
   emailPath: () => props.emailPath,
   locale: () => props.locale,
   columns: () => props.columns?.(),
+  lineColumns: () => props.lineColumns?.(),
+  itemLineColumns: (row) => props.itemLineColumns?.(row),
   defaultSubject,
 })
 

@@ -780,7 +780,7 @@ async function confirmOrder() {
 /** The sheet prints what is stored, so an unsaved edit is saved first, as the documents' „Печат" does. */
 async function printSheet() {
   if (!(await saveIfNeeded())) return
-  await printOrder({ _id: route.params.id as string, number: orderNumber.value })
+  await printOrder({ _id: route.params.id as string, number: orderNumber.value }, codeColumns.printKeys.value)
 }
 
 async function convertOrder() {

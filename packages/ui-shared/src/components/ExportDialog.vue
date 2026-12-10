@@ -106,22 +106,41 @@
             <v-spacer />
           </template>
           <div v-if="columnsOpen" class="d-flex ml-auto">
-            <v-btn size="x-small" variant="text" @click="gridColumns ? lineChoice!.selectAll() : selectAll()">
+            <v-btn size="x-small" variant="text" @click="selectAll()">
               {{ $t ? $t('common.selectAll') : 'Select all' }}
             </v-btn>
-            <v-btn size="x-small" variant="text" @click="gridColumns ? lineChoice!.selectNone() : selectNone()">
+            <v-btn size="x-small" variant="text" @click="selectNone()">
               {{ $t ? $t('common.selectNone') : 'Clear' }}
             </v-btn>
-            <v-btn v-if="gridColumns" size="x-small" variant="text" prepend-icon="mdi-restore" data-testid="export-columns-reset" @click="lineChoice!.resetDefaults()">
+            <v-btn v-if="gridColumns" size="x-small" variant="text" prepend-icon="mdi-restore" data-testid="export-columns-reset" @click="resetColumns()">
               {{ $t ? $t('grid.reset') : 'Reset' }}
             </v-btn>
           </div>
         </div>
 
         <!-- A document's lines in detailed mode: the line grid's own columns, the same list and the same choice as the
-             grid's column dialog (owner, 2026-12-10) — a column ticked or moved here is ticked or moved in the grid. -->
+             grid's column dialog (owner, 2026-12-10) — a column ticked or moved here is ticked or moved in the grid.
+             Above them the document's fields, which the Excel file prints above its lines: the print's own choice, kept
+             with the last print as before. -->
         <v-expand-transition v-if="gridColumns">
           <div v-show="columnsOpen" :id="columnsId" data-testid="export-columns">
+            <template v-if="headerColumns.length">
+              <strong class="d-block px-2">{{ $t ? $t('export.documentFields') : 'Document fields' }}</strong>
+              <div class="text-caption text-medium-emphasis px-2">{{ $t ? $t('export.documentFieldsHint') : '' }}</div>
+              <v-row dense class="px-2 mb-1" data-testid="export-header-columns">
+                <v-col v-for="col in headerColumns" :key="col.key" cols="12" sm="6">
+                  <v-checkbox
+                    :model-value="selectedSet.has(col.key)"
+                    :label="labelFor(col)"
+                    density="compact"
+                    hide-details
+                    :data-testid="`export-header-column-${col.key}`"
+                    @update:model-value="toggle(col.key, $event)"
+                  />
+                </v-col>
+              </v-row>
+              <strong class="d-block px-2 mt-2">{{ $t ? $t('invoicing.lineItems') : 'Line items' }}</strong>
+            </template>
             <p class="text-body-2 text-medium-emphasis px-2 mb-2">{{ $t ? $t('invoicing.linePicker.hint') : '' }}</p>
             <LineColumnList
               :entries="lineChoice!.entries"
@@ -218,9 +237,10 @@ const props = defineProps<{
   /** What the confirming button says instead of "Download": the action it finishes („Издай и печатай"). */
   confirmLabel?: string
   /**
-   * A document's line grid choice (owner, 2026-12-10). In detailed mode the dialog's columns ARE it: the grid's columns,
-   * ticks and order, edited through the choice itself, so the grid changes with them; and `columns` then carries only
-   * what it still decides, the Excel sheet's header fields. The print sends the choice as `lineColumns`.
+   * A document's line grid choice (owner, 2026-12-10). In detailed mode the dialog's line columns ARE it: the grid's
+   * columns, ticks and order, edited through the choice itself, so the grid changes with them; and `columns` then
+   * carries only what it still decides, the Excel sheet's header fields, ticked in their own section above the grid's
+   * list. The print sends the choice as `lineColumns`.
    */
   lineChoice?: LineColumnControls
 }>()
@@ -258,9 +278,12 @@ const availableColumns = computed<ExportColumn[]>(() =>
 
 /** The columns shown are the document's line grid's (`lineChoice`, detailed mode). */
 const gridColumns = computed(() => !!props.lineChoice && !aggregated.value && mode.value === 'detailed')
-/** What the folded header counts: the grid's shown columns, or the ticked ones. */
-const shownCount = computed(() =>
-  gridColumns.value ? props.lineChoice!.entries.filter(e => e.visible).length : selectedColumns.value.length)
+/** Beside the grid's columns, the document's fields the Excel file prints above its lines, ticked as before. */
+const headerColumns = computed(() => (gridColumns.value ? availableColumns.value.filter(c => !c.line) : []))
+/** What the folded header counts: everything ticked in it — the document's fields and the grid's shown columns. */
+const shownCount = computed(() => gridColumns.value
+  ? documentColumns(selectedColumns.value).length + props.lineChoice!.entries.filter(e => e.visible).length
+  : selectedColumns.value.length)
 
 // Reset columns when the dialog opens or mode/docType/aggregate changes so stale
 // selections from a previous export don't bleed in.
@@ -301,11 +324,18 @@ function toggle(key: string, checked: boolean | null) {
   selectedColumns.value = availableColumns.value.filter(c => next.has(c.key)).map(c => c.key)
 }
 
+/** Select all, Clear and Reset act on everything the columns show: the document's fields and the grid's choice. */
 function selectAll() {
+  if (gridColumns.value) props.lineChoice!.selectAll()
   selectedColumns.value = availableColumns.value.map(c => c.key)
 }
 function selectNone() {
+  if (gridColumns.value) props.lineChoice!.selectNone()
   selectedColumns.value = []
+}
+function resetColumns() {
+  props.lineChoice!.resetDefaults()
+  resetSelection()
 }
 
 function toggleCompanion(key: string, checked: boolean | null) {
