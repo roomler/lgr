@@ -165,6 +165,8 @@ export interface IStockMovementLine {
   costAllocations?: ICostAllocation[]
   resolvedUnitCost?: number
   costingMethod?: string
+  /** The article's price at each level when the movement's prices were taken (`config/movement-prices`). */
+  prices?: Array<{ level: string; price: number }>
 }
 
 // ── StockLocation ──
@@ -244,6 +246,9 @@ export interface IStockMovement extends TenantEntity {
   reference?: string
   editedAt?: Date
   editedBy?: string
+  /** When the lines' `prices` were taken, and on what (`config/movement-prices`); absent until they are. */
+  pricesAt?: Date
+  pricesFrom?: 'booking' | 'edit' | 'document' | 'backfill'
   /** FR-21.4: a record of goods another movement moved, kept for the history only (see the model). */
   recordOnly?: boolean
   movementNumber: string
