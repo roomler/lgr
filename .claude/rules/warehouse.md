@@ -525,3 +525,22 @@ under its own number: no mirror document, no event, no journal entry. The audit 
   without `movements.create` (a Seller) edits booked TRANSFERS only.
 - A correction's inventory count follows (`followCount`): a count made first keeps every article it counted (one no
   longer moved, at no difference); a count the correction made lists what the correction moves.
+
+## A movement keeps its articles' prices (2026-12-10)
+
+„Print Stock Movement" prints a line's prices as they were when the movement happened: `lines[].prices`, `pricesAt`,
+`pricesFrom` (`config/movement-prices`, `services/biz/movement-prices.service.ts`, the model doc's "The prices of the
+moment").
+
+- ⚠ **Taken at a booking, an edit, a save of the movement's document, or by migration 0029. Never at a print.** A new
+  path that books stock must go through `bookMovement` (or take them itself, as `lib/opening-stock` does): a booked
+  movement without them prints the catalogue of the day it is printed, which is exactly what the owner asked to end.
+- ⚠ **The booking reads them in its costing read** (`costingOfArticles`' `opts.prices`), never in a read of its own:
+  FR-29.5 holds a booking to the same number of reads for 10 lines as for 100, and a second read breaks it.
+- ⚠ **A re-take is a compare-and-set on what it read, and writes only on a change** (`revision`, `pricesAt`, still
+  booked and not reverted). A save that changed no figure keeps `pricesAt`: that date is what the print says.
+- ⚠ **Every answer that carries a movement's lines goes through `redactMovement` / `redactMovementLine`**: they drop
+  each level the role does not see (`capOfMovementPrice`; „Доставна цена" is a cost figure). The kept prices are
+  prices like any other. A create entry of a movement booked in its own request (a revert's mirror, an import) holds
+  them too: `audit-visible` reads them level by level. Anything else that reads movements shapes its rows field by
+  field (ledgers, reports, a bill's receipts): never spread a whole line into an answer.

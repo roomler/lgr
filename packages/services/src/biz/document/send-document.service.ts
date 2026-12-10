@@ -12,7 +12,8 @@ import { LEASE_MS, WAIT_MS } from '../hot-path-key.js'
 import { issuableRefusal } from '../invoice-numbering.service.js'
 import { unclaimedDraft } from '../invoice-payment.js'
 import { issueDocument, IssueLostError, IssueStockError } from '../issue-document.service.js'
-import { applyLinkedBillPrices, receiptsOverlapping } from '../receipt-bill.service.js'
+import { receiptsOverlapping } from '../receipt-bill.service.js'
+import { carryLinkedBillPrices } from './bill-prices.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { PendingTransferError, confirmTransferMovements, discardPendingTransfers } from '../stock-transfer.service.js'
 import { ISSUE_IN_PROGRESS, holderOf, ruleSettles } from './document-claims.js'
@@ -226,8 +227,8 @@ export async function sendDocument(req: SendRequest): Promise<unknown> {
   // ORD-linked documents: re-derive the order's reservation/receipt state
   // (dispatch consumes holds; incoming bills book receipts).
   await syncOrderForInvoice(orgId, updated || invoice, user.id)
-  // A bill made from goods receipts, issued here rather than by `/receive` (FR-22 D-2).
-  if (invoice.direction === 'incoming') await applyLinkedBillPrices(orgId, updated || invoice, user.id)
+  // A bill made from goods receipts, issued here rather than by `/receive` (FR-22 D-2): its prices, then its receipts'.
+  if (invoice.direction === 'incoming') await carryLinkedBillPrices(orgId, updated || invoice, user.id)
 
   createAuditEntry({ orgId, userId: user.id, action: 'send', module: 'invoicing', entityType: 'invoice', entityId: id, entityName: issuedNumber, changes: { draftNumber: { from: draftNumber, to: null }, invoiceNumber: { from: draftNumber, to: issuedNumber } } })
   if (overlap) auditOverlapAcknowledged(orgId, user.id, id, issuedNumber, overlap)

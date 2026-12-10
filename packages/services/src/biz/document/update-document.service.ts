@@ -13,6 +13,7 @@ import { originOf } from '../cash-register/register.service.js'
 import { DispatchInvoiceError, checkLinkedInvoiceEdit, isDispatchLinked } from '../dispatch-invoice.service.js'
 import { editedAmounts } from '../document-amounts.js'
 import { InvoiceWriteLost, updateInvoiceWithProductUpdates } from '../invoice-with-update.service.js'
+import { retakeDocumentPrices } from '../movement-prices.service.js'
 import { dueFollowsTotal, heldOn, isBeingVoided, issueLeaseFree, notBeingVoided, unclaimedDraft } from '../invoice-payment.js'
 import { GRValidationError } from '../product-update.service.js'
 import { ReceiptBillError, checkLinkedBillEdit, isReceiptLinked } from '../receipt-bill.service.js'
@@ -272,6 +273,9 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   // by now: a failure here is put right by its next save, never a refused edit.
   await carryDocumentParty(orgId, updated || existing, user.id)
     .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-party: the movements and receipts kept their party'))
+  // So do their articles' prices, taken again where they changed (owner, 2026-12-10, `movement-prices.service`).
+  await retakeDocumentPrices(orgId, updated || existing, user.id)
+    .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-prices: the movements kept the prices they had'))
 
   // An issued invoice edited to cash (or its total changed while cash) is paid; one edited
   // away from cash gives back the payment that rule recorded. A debit note the same, and a

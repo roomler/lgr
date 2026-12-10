@@ -6,7 +6,7 @@ import { chooseListSort } from 'config/list-sorts'
 import { listProjection } from 'config/list-rows'
 import { can, grantOf, type AccessCaller } from 'services/biz/access/evaluate'
 import { seesBills } from 'services/biz/access/partition'
-import { kindOfDocument, readsKind, redactMovementLine, redactMovementTotals, seesCosts, sortsByMovementTotal } from 'config/access'
+import { kindOfDocument, readsKind, redactMovement, redactMovementLine, redactMovementTotals, seesCosts, sortsByMovementTotal } from 'config/access'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { writesTransfersOnly } from '../lib/movement-access.js'
 import { getRepos } from 'services/context'
@@ -35,6 +35,14 @@ import { supplierBillsOf } from 'services/biz/bill-stock-receipt.service'
 function saleOf(holder: { id: string; number: string; status: string; type: string; direction: string } | undefined): { id: string; number: string } | undefined {
   if (!holder || holder.type !== 'invoice' || holder.direction !== 'outgoing' || ['voided', 'cancelled'].includes(holder.status)) return undefined
   return { id: holder.id, number: holder.number }
+}
+
+/**
+ * A movement in an answer, as this role may read it (FR-27.11.C), like the movement's own page: its lines' costs and
+ * the prices they kept (`config/movement-prices`) by the role's levels, and its total by the costs (`redactMovement`).
+ */
+function shownTo(user: AccessCaller, movement: any): any {
+  return movement ? redactMovement(grantOf(user), movement) : movement
 }
 
 /**
@@ -296,7 +304,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       const requestId = request.id
       const made = async () => (requestId ? r.stockMovements.findOne({ orgId, requestId }) : null)
       const first = await made()
-      if (first) return { stockMovement: first, replayed: true }
+      if (first) return { stockMovement: shownTo(user, first), replayed: true }
 
       const notTransfer = transferRefusal(user, body, { warehouses: true })
       if (notTransfer) return status(notTransfer.status, notTransfer.body)
@@ -319,14 +327,14 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       } catch (e) {
         // The same request at the same moment: the one that saved first made the movement.
         const won = isRequestIdTaken(e) ? await made() : null
-        if (won) return { stockMovement: won, replayed: true }
+        if (won) return { stockMovement: shownTo(user, won), replayed: true }
         throw e
       }
       const movementNumber = movement.movementNumber
 
       createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'warehouse', entityType: 'stock_movement', entityId: movement.id, entityName: movementNumber })
 
-      return { stockMovement: movement }
+      return { stockMovement: shownTo(user, movement) }
     },
     {
       isSignIn: true,
@@ -635,7 +643,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       } else {
         updated = await r.stockMovements.updateInOrg(id, orgId, body as any)
       }
-      return { stockMovement: updated }
+      return { stockMovement: shownTo(user, updated) }
     },
     {
       isSignIn: true,
@@ -763,7 +771,8 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
 
     createAuditEntry({ orgId, userId: user.id, action: 'confirm', module: 'warehouse', entityType: 'stock_movement', entityId: id, entityName: (movement as any)?.movementNumber })
 
-    return { stockMovement: inventoryCountId ? { ...(confirmed as any), inventoryCountId } : confirmed }
+    const shown = shownTo(user, confirmed)
+    return { stockMovement: inventoryCountId ? { ...shown, inventoryCountId } : shown }
   }, {
     isSignIn: true,
     body: t.Optional(t.Object({ createCount: t.Optional(t.Boolean()) })),
@@ -778,7 +787,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     try {
       const done = await revertMovement(orgId, id, user.id)
       if (!done) return status(404, { message: 'Stock movement not found' })
-      return { stockMovement: done.reversal, reverted: done.original, ...(done.cancelledCountId ? { cancelledCountId: done.cancelledCountId } : {}) }
+      return { stockMovement: shownTo(user, done.reversal), reverted: shownTo(user, done.original), ...(done.cancelledCountId ? { cancelledCountId: done.cancelledCountId } : {}) }
     } catch (e) {
       if (e instanceof MovementRevertError) return status(e.status, e.body)
       throw e

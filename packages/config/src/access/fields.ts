@@ -1,4 +1,5 @@
 import { PRICE_TIERS } from '../constants'
+import { MOVEMENT_PRICE_SELLING } from '../movement-prices'
 import type { CapabilityId } from './catalogue'
 import { can, type Grant } from './grant'
 
@@ -246,14 +247,21 @@ export function sortRefusal(grant: Grant | null | undefined, sortBy: string | nu
 /** FR-27.11.C.1: a movement line's cost figures (a dispatch's `unitCost` is its document price, and is withheld too). */
 export const MOVEMENT_COST_FIELDS = ['unitCost', 'totalCost', 'costAllocations', 'resolvedUnitCost'] as const
 
+/** The capability a price a movement kept needs (`config/movement-prices`): the selling price's, else its slot's. */
+export function capOfMovementPrice(level: unknown): CapabilityId {
+  return level === MOVEMENT_PRICE_SELLING ? 'products.price:selling' : capOfTier(level)
+}
+
 /**
- * A movement line (or a ledger row) as this role may read it: no cost figure without the costs, and a receipt line's
- * product update (its purchase price, selling price and `priceTiers`) by the product's own rule.
+ * A movement line (or a ledger row) as this role may read it: no cost figure without the costs, a receipt line's
+ * product update (its purchase price, selling price and `priceTiers`) by the product's own rule, and of the prices
+ * the line kept when it moved (`prices`, owner 2026-12-10) only the levels the role sees („Доставна цена" by the costs).
  */
 export function redactMovementLine<T extends Record<string, any>>(grant: Grant | null | undefined, line: T): T {
   if (!line || seesEveryPrice(grant)) return line
   const out: Record<string, any> = redactProduct(grant, line)
   if (!seesCosts(grant)) for (const f of [...MOVEMENT_COST_FIELDS, 'lineTotalCost', 'runningValue']) delete out[f]
+  if (Array.isArray(out.prices)) out.prices = out.prices.filter((p: any) => seesLevel(grant, capOfMovementPrice(p?.level)))
   return out as T
 }
 
@@ -269,6 +277,17 @@ export function redactMovementTotals<T extends Record<string, any>>(grant: Grant
   const out: Record<string, any> = { ...movement }
   for (const f of MOVEMENT_TOTAL_FIELDS) delete out[f]
   return out as T
+}
+
+/**
+ * A whole movement as this role may read it: each line by {@link redactMovementLine} (its costs, and the prices it kept
+ * by level) and its total by the costs. ⚠ Every answer that hands a session a movement's lines sends it so: since
+ * 2026-12-10 a booked movement's lines carry the selling price and every slot's.
+ */
+export function redactMovement<T extends Record<string, any>>(grant: Grant | null | undefined, movement: T): T {
+  if (!movement || seesEveryPrice(grant)) return movement
+  const out = Array.isArray(movement.lines) ? { ...movement, lines: movement.lines.map((l: any) => redactMovementLine(grant, l)) } : movement
+  return redactMovementTotals(grant, out)
 }
 
 /** FR-27.11.C.3: the keys that order a movement list by that total. */

@@ -626,3 +626,20 @@ Asked by the owner the day regal-pz started entering its documents in LGR.
   page has the action and links the two ends. Rules, refusals and access:
   [`docs/models/warehouse/stock-movement.md`](../models/warehouse/stock-movement.md#reverting-a-movement-2026-12-07-1086).
 - Tests: `integration/movement-negative-adjustment.flow.test.ts` (#1085), `integration/movement-revert.flow.test.ts` (#1086).
+
+## A movement keeps its articles' prices (2026-12-10)
+
+The owner asked for one „Print Stock Movement" in place of the movement's print and the bill's „Print Stock
+Receipt": one or more price columns, at the values the prices had when the movement happened, the same however often
+it is reprinted, and moved along when the document that made the movement is saved.
+
+- Each line keeps its article's `prices` (`selling` and every canonical slot with a price), and the movement says when
+  (`pricesAt`) and on what (`pricesFrom`: `booking`, `edit`, `document`, `backfill`). Writers and their conditions:
+  [`docs/models/warehouse/stock-movement.md`](../models/warehouse/stock-movement.md#the-prices-of-the-moment-2026-12-10).
+- A booking takes them in the update that completes the movement, from the costing read it already made (one read of
+  the articles, as FR-29.5 asks). An edit of a booked movement and a save of its document take them again only when a
+  figure changed, so `pricesAt` keeps saying when the printed figures were the catalogue's.
+- Migration `0029-movement-price-snapshot` took them for everything booked before, from the catalogue of the day it
+  ran: the print says so („Цени към <date>") when that is another day than the movement's.
+- Tests: `integration/movement-prices.flow.test.ts`, `integration/movement-price-snapshot.migration.test.ts`,
+  `unit/movement-prices-taken.test.ts`.

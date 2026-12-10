@@ -2,6 +2,7 @@ import type { RepositoryRegistry } from 'dal'
 import { DuplicateError } from 'dal'
 import type { IStockMovement } from 'dal/entities'
 import type { CostingMethod } from 'config'
+import type { MovementLinePrice } from 'config/movement-prices'
 import type { ClientSession } from 'mongoose'
 import { StockLevel, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
@@ -12,6 +13,7 @@ import {
 } from './costing.service.js'
 import { eventBus } from '../events/event-bus.js'
 import { externalWarehouseIds } from './external-warehouses.js'
+import { pricesAtBooking } from './movement-prices.service.js'
 import { inTransaction } from './transaction.js'
 import { ttlCache } from '../utils/ttl-cache.js'
 import { enqueuePosting } from './postings/posting.service.js'
@@ -180,15 +182,19 @@ export function announceMovementConfirmed(movement: IStockMovement): void {
   })
 }
 
-/** The writes of one booking, in `session`: the levels and cost layers (`bookLines`), the movement's status, its posting. */
+/**
+ * The writes of one booking, in `session`: the levels and cost layers (`bookLines`), the movement's status with its
+ * articles' prices of this moment (`movement-prices.service#pricesAtBooking`, owner 2026-12-10), its posting.
+ */
 async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opts: ConfirmMovementOptions | undefined, session: ClientSession): Promise<IStockMovement> {
   const movementId = String(movement.id)
   const orgId = movement.orgId
-  const { lines: updatedLines, fromExternal, toExternal } = await bookLines(movement, r, opts, session)
+  const { lines: updatedLines, fromExternal, toExternal, prices } = await bookLines(movement, r, opts, session)
 
   const updated = await r.stockMovements.update(movementId, {
     status: 'completed',
-    lines: updatedLines,
+    // Its lines with their articles' prices of this moment, `pricesAt` and `pricesFrom` (the lines it books).
+    ...pricesAtBooking(movement, updatedLines, prices),
     claimedUntil: null,
     // An external side leaves the stock fields: completed, they name what moved (see above).
     ...(fromExternal ? { fromWarehouseId: null, externalFromWarehouseId: movement.fromWarehouseId } : {}),
@@ -200,11 +206,15 @@ async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opt
   return updated
 }
 
-/** What one booking moved: its lines with what each moved at, and which side named an external warehouse. */
+/**
+ * What one booking moved: its lines with what each moved at, which side named an external warehouse, and its
+ * articles' prices as the booking read them (`movement-prices.service`: the booking keeps them on its lines).
+ */
 export interface BookedLines {
   lines: any[]
   fromExternal: boolean
   toExternal: boolean
+  prices: Map<string, MovementLinePrice[]>
 }
 
 /**
@@ -214,7 +224,7 @@ export interface BookedLines {
  * what leaves takes its own cost with it, and the average goes back (`moveLevel`).
  *
  * FR-29.5: what it reads does not grow with the lines: the warehouses' external flags, the articles'
- * costing (`costingOfArticles`, two reads) and, for goods from an external warehouse, what they cost
+ * costing and prices (`costingOfArticles`, two reads) and, for goods from an external warehouse, what they cost
  * here (`costsAt`, two). Per line it writes the level (one round trip, two when the level is new) and,
  * on a layered method, reads and takes the layers.
  */
@@ -238,8 +248,10 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
   const uncosted = fromExternal && toWarehouseId ? movement.lines.filter(l => !(costOf(l) > 0)).map(l => l.productId) : []
   const costHere = uncosted.length ? await costsAt(orgId, toWarehouseId!, uncosted, r, session) : undefined
 
-  // FR-29.5: the org's costing method once and the articles' in one query, not per line.
-  const costing = await costingOfArticles(orgId, movement.lines.map(l => l.productId), r, { session })
+  // FR-29.5: the org's costing method once and the articles' in one query, not per line. The same query reads
+  // their prices, which `bookMovement` keeps on the lines.
+  const prices = new Map<string, MovementLinePrice[]>()
+  const costing = await costingOfArticles(orgId, movement.lines.map(l => l.productId), r, { session, prices })
   // A reversal (owner, 2026-12-07, `movement-revert.service`) takes the goods back at what they moved at, and what it
   // takes out of a level takes that value with it: the average goes back to what it was (`moveLevel`).
   const restoring = !!movement.reversalOf
@@ -300,7 +312,7 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
       costingMethod: consumptionResult?.costingMethod,
     })
   }
-  return { lines: updatedLines, fromExternal, toExternal }
+  return { lines: updatedLines, fromExternal, toExternal, prices }
 }
 
 /**
