@@ -433,13 +433,19 @@ describe('control (P2-3a)', () => {
     // A second frame inside 20 s is dropped.
     await handleUplinkMessage(ws, JSON.stringify({ ...frame, uptimeSecs: 99 }))
     expect(((await ServerNode.findById(stub.nodeId).lean() as any).health).uptimeSecs).toBe(12)
-    // Never from the bulk socket, nor from a clone.
+    // Never from the bulk socket, nor from a refused knock, nor from the clone it proves.
     const bulk = await connected(await token(), { ch: 'bulk' })
     await handleUplinkMessage(bulk, JSON.stringify({ ...frame, uptimeSecs: 77 }))
+    const knock = await connected(await token(), { bootNonce: 'boot-dddddddd' })
+    expectContested(knock)
+    await handleUplinkMessage(knock, JSON.stringify({ ...frame, uptimeSecs: 55 }))
+    await NodePresence.updateOne({ nodeId: stub.nodeId, channel: 'interactive' }, { $set: { 'contest.at': new Date(Date.now() - CONTEST_GRACE_MS - 1000) } })
+    await handleUplinkMessage(ws, JSON.stringify({ t: 'ping' }))
     const clone = await connected(await token(), { bootNonce: 'boot-dddddddd' })
+    expect(clone.has('clone-alarm')).toBe(true)
     await handleUplinkMessage(clone, JSON.stringify({ ...frame, uptimeSecs: 66 }))
     expect(((await ServerNode.findById(stub.nodeId).lean() as any).health).uptimeSecs).toBe(12)
-    for (const s of [ws, bulk, clone]) await handleUplinkClose(s)
+    for (const s of [ws, bulk, knock, clone]) await handleUplinkClose(s)
   })
 
   it('a master older than the minimum, or naming no version, is told master_outdated and trusted for nothing', async () => {
