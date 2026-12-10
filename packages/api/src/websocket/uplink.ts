@@ -44,7 +44,7 @@ import { podAddr } from '../tunnel/pod.js'
  *
  * Close codes: 4400 a malformed hello, 4401 unauthenticated, 4403 revoked, 4408 silent too long,
  * 4409 replaced by the same supervisor's newer connection, 4410 welcomed again (an org's home or the
- * link level changed), 4411 refused while another boot's connection was heard in the last 75 s.
+ * link level changed), 4411 refused while another boot holds this server's place.
  *
  * Control (FR-20.57, FR-20.58, plan step P2-3a): the master's `health` every 60 s on the interactive
  * socket is kept on its node; a master older than `NODE_MIN_MASTER_VERSION` is answered
@@ -537,7 +537,7 @@ async function retakePresence(conn: Conn): Promise<unknown> {
       bootNonce: conn.bootNonce!,
       podId: POD,
       connectedAt: new Date(),
-      // The master's last frame, not now: a socket whose supervisor is gone never looks heard.
+      // The master's last frame, not now: the row never says a master was heard when it was not.
       heartbeatAt: new Date(conn.lastFrameAt),
       ...(addr ? { podAddr: addr } : {}),
     })
@@ -555,7 +555,7 @@ async function retakePresence(conn: Conn): Promise<unknown> {
  */
 function refuseContested(ws: any, conn: Conn): void {
   conn.suspended = true
-  send(ws, { t: 'error', code: 'presence_contested', message: 'Another connection of this server was heard in the last 75 s. If this machine was restarted, the link comes back by itself within a few minutes.' })
+  send(ws, { t: 'error', code: 'presence_contested', message: 'Another connection of this server holds its place. If this machine was restarted, the link comes back by itself within a few minutes.' })
   close(ws, CLOSE.contested, 'presence_contested')
 }
 
@@ -618,8 +618,19 @@ export async function tickConn(ws: any, now = Date.now()): Promise<void> {
     return
   }
   // Nobody holds the row (its holder closed, or the floor removed it): this connection takes it back.
-  const row: any =
-    (await NodePresence.findOne({ nodeId: conn.nodeId, channel: conn.ch }).lean()) ?? (await retakePresence(conn))
+  let row: any = await NodePresence.findOne({ nodeId: conn.nodeId, channel: conn.ch }).lean()
+  if (!row) {
+    // A connection that closed while this tick waited takes nothing back.
+    if (conns.get(key(ws)) !== conn) return
+    row = await retakePresence(conn)
+    // It closed while the row was being made, and its close found no row to remove: the row goes here.
+    if (conns.get(key(ws)) !== conn) {
+      await NodePresence.deleteOne({ nodeId: conn.nodeId, channel: conn.ch, connId: conn.connId }).catch(e =>
+        logger.warn({ err: String(e), nodeId: conn.nodeId, ch: conn.ch }, 'The row of a closed uplink was not removed'),
+      )
+      return
+    }
+  }
   if (!row) return
   if (row.connId !== conn.connId) {
     if (row.bootNonce === conn.bootNonce) {
