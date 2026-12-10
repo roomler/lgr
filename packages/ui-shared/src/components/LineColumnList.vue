@@ -5,9 +5,10 @@
       <v-icon size="small" class="mr-1">mdi-package-variant</v-icon>{{ $t('invoicing.linePicker.productHint') }}
     </p>
     <!-- FR-05 (#12): drag & drop reorder. The anchor row (description) is rendered
-         outside the draggable zone — it can neither move nor be displaced. -->
-    <v-list density="compact">
-      <v-list-item v-if="anchorEntry" class="px-2">
+         outside the draggable zone — it can neither move nor be displaced. A list with none
+         (the Products export's) draws no empty band above its columns. -->
+    <v-list v-if="anchorEntry" density="compact">
+      <v-list-item class="px-2">
         <template #prepend>
           <v-icon class="mr-1" size="small" color="medium-emphasis" style="opacity: 0.3">mdi-drag-vertical</v-icon>
           <v-checkbox-btn :model-value="anchorEntry.visible" :disabled="true" density="compact" />

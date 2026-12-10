@@ -28,6 +28,7 @@
             :value="f"
             :label="FORMAT_LABELS[f]"
             :disabled="downloading || !formatAllowed(f, count)"
+            class="mr-6"
             :data-testid="`product-export-format-${f}`"
           />
         </v-radio-group>
