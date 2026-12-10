@@ -3,6 +3,7 @@ import { AuthService } from '../auth/auth.service.js'
 import { grantOf } from 'services/biz/access/evaluate'
 import { createAuditEntry, queryAuditLogs, queryDistinctFilters, searchEntitiesByType, searchUsers, queryByCorrelationId } from 'services/biz/audit-log.service'
 import { recordIdsOfNumbers, withDocumentKinds } from 'services/biz/audit-log-search'
+import { auditTypeFilter, auditTypeOptions, kindSearch, searchableKinds } from 'services/biz/audit-log-kinds'
 import { auditReadScope } from 'services/biz/route-permission'
 import { AUDIT_SEARCH_MAX_TERMS, auditSearchTerms } from 'config/audit-search'
 
@@ -17,13 +18,21 @@ export const auditLogController = new Elysia({ prefix: '/org/:orgId/audit-logs' 
   .get('/filters', async ({ params: { orgId }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     if (auditReadScope(user) !== 'all') return status(403, WHOLE_TRAIL)
-    return queryDistinctFilters(orgId)
+    const filters = await queryDistinctFilters(orgId)
+    // The type filter's catalog: every kind and type, by app, with this org's prefixes; a kind is searched as its type.
+    return {
+      ...filters,
+      types: await auditTypeOptions(orgId, filters.entityTypes),
+      searchableEntityTypes: [...filters.searchableEntityTypes, ...searchableKinds(filters.searchableEntityTypes)],
+    }
   }, { isSignIn: true })
   .get('/search-entities', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     if (auditReadScope(user) !== 'all') return status(403, WHOLE_TRAIL)
     if (!query.entityType) return status(400, { message: 'entityType is required' })
-    const results = await searchEntitiesByType(orgId, query.entityType as string, (query.q as string) || '', 10)
+    // A kind (`invoice:bill`) searches the records of its type that are of that kind.
+    const kind = kindSearch(String(query.entityType))
+    const results = await searchEntitiesByType(orgId, kind?.entityType ?? String(query.entityType), (query.q as string) || '', 10, kind ?? undefined)
     return { results }
   }, { isSignIn: true })
   .get('/correlation/:correlationId', async ({ params: { orgId, correlationId }, user, status }) => {
@@ -66,6 +75,8 @@ export const auditLogController = new Elysia({ prefix: '/org/:orgId/audit-logs' 
       delete options.module
       delete options.entityTypes
     }
+    // The page's type filter: plain types and kinds (`invoice:bill:draft`), any of which an entry may be.
+    if (options.entityTypes?.length) options.typeCondition = await auditTypeFilter(orgId, options.entityTypes)
     if (query.userId) options.userId = query.userId
     if (query.userIds) options.userIds = (query.userIds as string).split(',').filter(Boolean)
     if (query.action) options.action = query.action

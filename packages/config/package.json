@@ -33,6 +33,7 @@
     "./list-rows": "./src/list-rows.ts",
     "./document-lookup": "./src/document-lookup.ts",
     "./audit-search": "./src/audit-search.ts",
+    "./audit-kinds": "./src/audit-kinds.ts",
     "./audit-changes": "./src/audit-changes.ts",
     "./search-text": "./src/search-text.ts",
     "./licence-keys": "./src/licence-keys.json",
