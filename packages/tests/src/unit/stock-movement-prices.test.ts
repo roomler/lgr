@@ -104,7 +104,7 @@ describe('one price: a price column and a value column', () => {
 
   it('lists the lines: №, name, the unit as printed, quantity, price to four decimals and value to two', () => {
     const { html } = buildStockMovementHtml(one())
-    expect(headings(html)).toEqual(['№', 'Наименование', 'Мярка', 'Количество', 'Цена', 'Стойност'])
+    expect(headings(html)).toEqual(['№', 'Наименование', 'Мяр.', 'Кол.', 'Цена', 'Стойност'])
     // 100 × 0.0472 = 4.72; 2.5 × 12.50 = 31.25.
     expect(rows(html)).toEqual([
       ['1', 'БОЛТ М8Х30 - DIN 933', 'БР.', '100', '0.0472', '4.72'],
@@ -193,7 +193,7 @@ describe('one price: a price column and a value column', () => {
 describe('several prices: a price list for the shelf', () => {
   it('prints one price column per level, in the order chosen, each headed by the level\'s name', () => {
     const { html } = buildStockMovementHtml(sheet([WHOLESALE, SELLING], [[0.0472, 0.09], [12.5, 15.2]]))
-    expect(headings(html)).toEqual(['№', 'Наименование', 'Мярка', 'Количество', 'Цена на едро', 'Продажна цена'])
+    expect(headings(html)).toEqual(['№', 'Наименование', 'Мяр.', 'Кол.', 'Цена на едро', 'Продажна цена'])
     expect(rows(html)).toEqual([
       ['1', 'БОЛТ М8Х30 - DIN 933', 'БР.', '100', '0.0472', '0.0900'],
       ['2', 'ГАЙКА М8 - DIN 934', 'КГ.', '2.5', '12.5000', '15.2000'],
@@ -236,7 +236,7 @@ describe('several prices: a price list for the shelf', () => {
     expect(headings(html).slice(4)).toEqual(['Цена с ТО', 'Цена на едро'])
     expect(html).not.toContain('Доставна цена')
     const en = buildStockMovementHtml(sheet([SELLING, { kind: 'tier', tier: 'Доставна цена' }], [[1, 2]], { locale: 'en' })).html
-    expect(headings(en)).toEqual(['No', 'Name', 'Unit', 'Quantity', 'Selling price', 'Trade-discount price'])
+    expect(headings(en)).toEqual(['No', 'Name', 'UoM', 'Qty', 'Selling price', 'Trade-discount price'])
     expect(priceRow(en)).toBe('Prices: Selling price, Trade-discount price (€)')
     expect(priceRow(buildStockMovementHtml(sheet([SELLING, BOOKED], [[1, 2]], { locale: 'de' })).html)).toBe('Preise: Verkaufs­preis, Gebuchter Preis (€)')
     expect(priceRow(buildStockMovementHtml(sheet([SELLING, DISCHARGED], [[1, 2]], { locale: 'mk' })).html)).toBe('Цени: Продажна цена, Цена на излез (€)')

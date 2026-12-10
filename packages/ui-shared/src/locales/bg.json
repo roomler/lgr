@@ -506,7 +506,14 @@
     "companionReprint": "повторният печат запазва номера",
     "companionNotIssued": "Още няма номер: дава се при първия печат",
     "documentFields": "Полета на документа",
-    "documentFieldsHint": "В Excel файла, над позициите."
+    "documentFieldsHint": "В Excel файла, над позициите.",
+    "heading": {
+      "unit": "Мяр.",
+      "quantity": "Кол.",
+      "minStock": "Мин. кол.",
+      "debitQuantity": "Дебит кол.",
+      "creditQuantity": "Кредит кол."
+    }
   },
   "accounting": {
     "salvageValue": "Остатъчна стойност",

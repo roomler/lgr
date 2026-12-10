@@ -45,15 +45,21 @@ function pages(locale: string | undefined): string {
   }).join('\n')
 }
 
-/** Taken from the builder before it took prices (2026-12-10). */
+/**
+ * Taken from the builder before it took prices (2026-12-10).
+ *
+ * Re-taken the same day, when every export's unit and quantity columns took the short words (owner: „Мяр." / „Кол.",
+ * „UoM" / „Qty", „ME" / „Mge.", „Мер." / „Кол."). With the old words put back in `stockMovementI18n`'s headings, every
+ * language hashed to its value before that again: 4b7dc0ea…, 398663e1… (en, none, xx), 3f98f3ba…, da10b511….
+ */
 const TODAY: Record<string, string> = {
-  bg: '4b7dc0ea5f4fa4e8cd77499fcca5419c90d6e4e3fd63e409ce60077d4d8f2a52',
-  en: '398663e1faf94c7fd4e0a6d0e5001aa31cb2f3becc2d8076ab73519ceac99625',
-  de: '3f98f3ba86e7e79a19782abc05ad54622cc395ce6b6a3e13f2f8902d69a8093d',
-  mk: 'da10b511cfe0a044d255f0f06ba25568352178318ba09fb30007f46778814d30',
+  bg: '169f89125531ad9e3dd97e014dfb1b31f62d677cd0405daec58ae6b58271a35e',
+  en: '6e46f03105a7346481a2b49c3fd546143f253bbe5b976388e6c69bd417020c6f',
+  de: 'c1ea52a7164c8038f2fb6e9c85de3a95633732f466ceda80fe9ce181cb6b346d',
+  mk: 'cd97ca418a296904e526d20ce2117885249e90d78b5ba40440abfcc4c12800d0',
   // No language, and one it does not know: English.
-  none: '398663e1faf94c7fd4e0a6d0e5001aa31cb2f3becc2d8076ab73519ceac99625',
-  xx: '398663e1faf94c7fd4e0a6d0e5001aa31cb2f3becc2d8076ab73519ceac99625',
+  none: '6e46f03105a7346481a2b49c3fd546143f253bbe5b976388e6c69bd417020c6f',
+  xx: '6e46f03105a7346481a2b49c3fd546143f253bbe5b976388e6c69bd417020c6f',
 }
 
 describe('the movement sheet with no price is the sheet it always was, byte for byte', () => {

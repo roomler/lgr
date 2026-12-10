@@ -15,6 +15,7 @@ import {
   exportHeadings,
   exportMeta,
   exportRequest,
+  fileHeadings,
   filterMeta,
   formatAllowed,
   formatFor,
@@ -239,6 +240,21 @@ describe('the headings', () => {
     for (const k of ['barcode', 'description', 'tags', 'stockByWarehouse', 'maxStockLevel', 'taxRate']) {
       expect(headings[k]).toBe(`‹productExport.column.${k}›`)
     }
+  })
+
+  it('in the FILE head the unit column with the short word every export prints; the dialog keeps the grid\'s (owner, 2026-12-10)', () => {
+    const screen = exportHeadings(t, 'en')
+    const before = { ...screen }
+    const file = fileHeadings(t, screen)
+    expect(file.unit).toBe('‹export.heading.unit›')
+    expect(screen).toEqual(before)
+    expect(screen.unit).toBe('‹warehouse.unit›')
+    for (const k of Object.keys(screen).filter((k) => k !== 'unit')) expect(file[k], k).toBe(screen[k])
+    // …and the request carries the file's word.
+    const body = exportRequest({
+      scope: 'all', format: 'xlsx', columns: ['name', 'unit'], selection: {}, listFilter: {}, headings: file, yes: 'Yes', no: 'No',
+    })
+    expect(body.labels).toEqual({ yes: 'Yes', no: 'No', name: screen.name, unit: '‹export.heading.unit›' })
   })
 })
 

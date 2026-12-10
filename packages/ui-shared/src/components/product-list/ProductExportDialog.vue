@@ -113,6 +113,7 @@ import {
   exportHeadings,
   exportMeta,
   exportRequest,
+  fileHeadings,
   formatAllowed,
   formatFor,
   formatRefusal,
@@ -265,7 +266,8 @@ async function download() {
       selection: taken.value.selection,
       listFilter: taken.value.listFilter,
       view: taken.value.view,
-      headings: headings.value,
+      // The file's: the unit column takes its short word there; the list above keeps the grid's.
+      headings: fileHeadings(tr, headings.value),
       yes: t('common.yes'),
       no: t('common.no'),
       meta: meta(),

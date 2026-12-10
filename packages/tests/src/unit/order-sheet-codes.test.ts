@@ -123,31 +123,40 @@ async function workbookRows(buffer: Buffer): Promise<ExcelJS.Worksheet> {
   return wb.worksheets[0]
 }
 
+/**
+ * Re-taken on 2026-12-10, when every export's unit and quantity columns took the short words (owner: „Мяр." / „Кол.",
+ * „UoM" / „Qty", „ME" / „Mge.", „Мер." / „Кол."; the internal sheet's „Res. Menge" became „Res. Mge."). With the old
+ * words put back in `orderSheetI18n` and `customerOrderI18n`, every sheet hashed to its value from a6165d33 again. The
+ * internal ORDO sheet as markdown heads no unit column, and its quantity was already „Кол." / „Qty": bg, en and mk kept
+ * their hashes. The old ones of the 21 that changed, in this table's order: 9dfc81c8…, 01feb040…, 6738d3f0…, b8cc9ead…,
+ * a126cf72…, a237a547…, bf1fc58e…, ecd5ac2b…, c16e929c…, 96d9f425…, 2c1660fe…, ca5b51da…, 7003ebb8…, 6d0c552c…,
+ * dccce71d…, dd906e58…, c475fd6d…, a71c7919…, 571bbb71…, eff1bb50…, 65aa6ba9….
+ */
 const BEFORE: Record<string, string> = {
-  'ordo-md:supplier:bg': '9dfc81c83642e65fd77baaaed95dbb63264ff77585883381a975bd53769a8406',
-  'ordo-md:supplier:en': '01feb0407b988b77a18f26775bc64d186ed36453f70cce058927336b84dd6d02',
-  'ordo-md:supplier:de': '6738d3f0e60de3032fc34f35a76fd1d6156a67076e94b66fe95bd574b5fab87f',
-  'ordo-md:supplier:mk': 'b8cc9ead3553dd56f960b66114aef6bd739da2c14cd63a15fe8ebe75ed41a76b',
+  'ordo-md:supplier:bg': '2e7dec6840fef5b62b66f8e4a104963a00ccffe9a83ceda80ab20f8b623dde41',
+  'ordo-md:supplier:en': '8543f9dad440b01f84a7889a341a73e584bb171775540c7c436ee603df983ace',
+  'ordo-md:supplier:de': '573757726ec832e02e63b678b620ed6fb042a5fb2f384b77e9f5f7cbd0074a6f',
+  'ordo-md:supplier:mk': '341bce867658258139cf55fad6722a4c374831050360f0fbb18e3135be68fe09',
   'ordo-md:internal:bg': '42194b47060bad4a8b19d8a2fd6627f9be4fdff9d557a7081d0ba81a945c46bd',
   'ordo-md:internal:en': '8641122fe958f44665c0fc3c6c482c373dc7f3b5697820e9e1df39e2c98d5d1c',
-  'ordo-md:internal:de': 'a126cf7225241595da3684c29ce10bfb88c3dc9874593f4f309f48bdd194cb00',
+  'ordo-md:internal:de': '9d15789a01d974a7db36157c4c3dd598c7772f77aabaeb4e082bf8d572671885',
   'ordo-md:internal:mk': '42c4eb31d83a643e11d1ea8467691ce248e4d30ce39cca915fd0cfef6f9574ec',
-  'ordo-xlsx:supplier:bg': 'a237a5472707f1834fad983a7f6078708d9d541c23038806b1d7099087f45fc2',
-  'ordo-xlsx:supplier:en': 'bf1fc58e89f26619ce2bcc90947cc090fc9dda5aa94f689ef7fc87b8a8fce5ee',
-  'ordo-xlsx:supplier:de': 'ecd5ac2bc2620278844e5d81bb4ce54f45ce47cafdd577132c286a227de3b94f',
-  'ordo-xlsx:supplier:mk': 'c16e929c61340cbb0e82913729f80a5f24aa4e80731cc4e0b76025f4180b249a',
-  'ordo-xlsx:internal:bg': '96d9f425594723a526a36ff7f0a43bdf1b5cc23327225521293be7f6d4181c59',
-  'ordo-xlsx:internal:en': '2c1660fe7199172bc666e5deb49bbc8f0eca6ccb9046cfc45500ff247700f828',
-  'ordo-xlsx:internal:de': 'ca5b51da4e34d5b3e2075867f0ccb1ef0fa50b10f830eba6be8c137d373b5cc2',
-  'ordo-xlsx:internal:mk': '7003ebb8d6d662513a1b57f56979b8fd73d0c8a96253028d3a8fee99b01d1ef7',
-  'ordi-md:confirmed:bg': '6d0c552c7214e5eb4d4ba09eef062ca8c5bc0e06ee06c2fee650f4dec059c0d9',
-  'ordi-md:confirmed:en': 'dccce71d1b60916df3359a9c48a4aa7f232bd99f4f8b57023d2d1c65233d3d16',
-  'ordi-md:confirmed:de': 'dd906e5878c67cd9e9c6b60468c16ac3ec752aaaeafd2dccbfb000378d513fc1',
-  'ordi-md:confirmed:mk': 'c475fd6d685bc2bec6172ebf038efd1551e989df26e50593b4df6b996b95d811',
-  'ordi-md:draft:bg': 'a71c7919ba24daa9b7ace507e44e07491bac742d55240561e2aa5c43e65f14d0',
-  'ordi-md:draft:en': '571bbb71c8352aa213d56ae3515396d0ff30a1d9a11968800df05354ae0ae71f',
-  'ordi-md:draft:de': 'eff1bb50e80948f635fb1d3efc019a1a5f43160e192bb1f369522794b03326a5',
-  'ordi-md:draft:mk': '65aa6ba9826d14154eed53f04dc09d3605768dc754a4d7207cda8f30686084fa',
+  'ordo-xlsx:supplier:bg': '47176cc00c97f19196dd753d094cee756a2355432108d69efaa193ff36cde534',
+  'ordo-xlsx:supplier:en': '32ed2556d7e3b40f6bc25115575ea3e2643726f15cc784c7075f8d0bbee1c151',
+  'ordo-xlsx:supplier:de': '0b44dfda92cd5b66c0c01ea7131c382b696cfb3ce5ee9fc19e076cba908d6c49',
+  'ordo-xlsx:supplier:mk': '9f98fb7c2d11c71e1c869644b59bf3a481eb48e42662976dc16029191e9ae51d',
+  'ordo-xlsx:internal:bg': 'fa853171f96b3b0313ae3b4eeb686e7eb52b59c3efa1026e08b655b763c8efe2',
+  'ordo-xlsx:internal:en': '12d4f5b6eeed906e76f5232d3f54ec9fc877a59cca13bd29cae885f242367585',
+  'ordo-xlsx:internal:de': 'b05229a58ce6add3932e67cf87868c93dbf7114cbbf9506709766df9906802de',
+  'ordo-xlsx:internal:mk': '0a03ac40c76dea566110f1862ad504404412d5592586ff31c3a9c4dc7c223a45',
+  'ordi-md:confirmed:bg': 'ca8fcef81cd2059c001b4c8a80efe47cf0f0037f1b270ebcb5c0c91a173192d4',
+  'ordi-md:confirmed:en': '84d1915e8147b7f5fb8213bc1ba680361e7b72c6ce0cf0b19ffd6625c251cd52',
+  'ordi-md:confirmed:de': '91f398f63f1ce73ae40b067c42e65cd16f414686637799db00379597273eb408',
+  'ordi-md:confirmed:mk': 'b1247146c5586f33195901e5c082a8df1c4680ad69fec53e5695694fd030a780',
+  'ordi-md:draft:bg': '297a683f274e9584e391a216257111cf2ad934631d94450378b0ddbb91a7653d',
+  'ordi-md:draft:en': '291b71f9b168f9fd84b5cd5f7946b6b97ee751c740f491a8e989a28cb0b54551',
+  'ordi-md:draft:de': '9e37c58a055af56841470011ac9893a2ead9827020c0e07ec925f9933784e60c',
+  'ordi-md:draft:mk': 'fd2f339f5e5d6f9d8a7f8eb372b71a9990606bf53e4ca3043d5df182cd164e90',
 }
 
 describe('without lineColumns, every order sheet prints as it always did', () => {
@@ -189,7 +198,7 @@ describe('without lineColumns, every order sheet prints as it always did', () =>
 describe('the supplier order\'s sheet with codes', () => {
   it('the supplier\'s: the codes right after the article, in the order asked; a line without an article prints none', () => {
     const { header, rows } = linesTable(buildOrderSheetMarkdown(orderCtx({ locale: 'en', lineColumns: ['tariffCode', 'code'] }), 'supplier'))
-    expect(header).toEqual(['№', 'Product', 'Tariff code', 'Code', 'SKU', 'Qty', 'Unit', 'Unit price (offer)', 'Total (offer)', 'Delivery time'])
+    expect(header).toEqual(['№', 'Product', 'Tariff code', 'Code', 'SKU', 'Qty', 'UoM', 'Unit price (offer)', 'Total (offer)', 'Delivery time'])
     expect(rows).toEqual([
       ['1', 'ВИНТ М4Х70 - DIN 963', '7318158100', 'OLD-0001', 'TST-00001', '1200', 'pcs', '', '', ''],
       // A code is text: its pipe and its asterisks are printed, not read.
@@ -215,7 +224,7 @@ describe('the supplier order\'s sheet with codes', () => {
 
   it('one code column is one column; and the supplier\'s sheet still names no warehouse and no client', () => {
     const md = buildOrderSheetMarkdown(orderCtx({ locale: 'de', lineColumns: ['code'] }), 'supplier')
-    expect(linesTable(md).header).toEqual(['№', 'Produkt', 'Code', 'Art.-Nr.', 'Menge', 'Einheit', 'Einzelpreis (Angebot)', 'Summe (Angebot)', 'Lieferzeit'])
+    expect(linesTable(md).header).toEqual(['№', 'Produkt', 'Code', 'Art.-Nr.', 'Mge.', 'ME', 'Einzelpreis (Angebot)', 'Summe (Angebot)', 'Lieferzeit'])
     for (const internal of ['Склад Тестоград', 'Склад София', 'Клиент Едно', 'Клиент Две']) expect(md).not.toContain(internal)
   })
 
@@ -244,7 +253,7 @@ describe('the supplier order\'s workbook with codes', () => {
     const ws = await workbookRows(await generateOrderSheetXLSX(orderCtx({ lineColumns: ['code', 'tariffCode'] }), 'internal'))
     const header = ws.getRow(9)
     expect([1, 2, 3, 4, 5, 6, 7, 8, 9].map((c) => header.getCell(c).value))
-      .toEqual(['№', 'Продукт', 'Код', 'Тарифен код', 'Код', 'Кол.', 'Мярка', 'Очаквана цена', 'Склад'])
+      .toEqual(['№', 'Продукт', 'Код', 'Тарифен код', 'Код', 'Кол.', 'Мяр.', 'Очаквана цена', 'Склад'])
     const first = ws.getRow(10)
     expect([3, 4, 8].map((c) => first.getCell(c).value)).toEqual(['OLD-0001', '7318158100', 0.05])
     expect(first.getCell(8).numFmt).toBe('#,##0.0000')
@@ -263,7 +272,7 @@ describe('the customer order\'s sheet with codes', () => {
   it('the codes right after the article, in the order asked; a code too long for one line wraps as text', () => {
     const { header, rows } = linesTable(buildCustomerOrderMarkdown(customerCtx({ lineColumns: ['tariffCode', 'code'] })))
     // The article's code („Код") beside its SKU, which this sheet has always headed „Код" in Bulgarian.
-    expect(header).toEqual(['№', 'Артикул', 'Тарифен код', 'Код', 'Код', 'Количество', 'Мярка'])
+    expect(header).toEqual(['№', 'Артикул', 'Тарифен код', 'Код', 'Код', 'Кол.', 'Мяр.'])
     expect(rows).toEqual([
       ['1', 'ВИНТ М8Х25 - DIN 933', oneLine('7318158100'), oneLine('3800123456789'), oneLine('TST-00001'), '1000', 'БР.'],
       ['2', 'ГАЙКА М8 - DIN 934', '', 'ABCDEFGH-0123456789-XYZWV', oneLine('TST-00002'), '2.5', 'КГ.'],

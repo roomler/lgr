@@ -506,7 +506,14 @@
     "companionReprint": "повторното печатење го задржува бројот",
     "companionNotIssued": "Сè уште нема број: се доделува при првото печатење",
     "documentFields": "Полиња на документот",
-    "documentFieldsHint": "Во Excel датотеката, над ставките."
+    "documentFieldsHint": "Во Excel датотеката, над ставките.",
+    "heading": {
+      "unit": "Мер.",
+      "quantity": "Кол.",
+      "minStock": "Мин. кол.",
+      "debitQuantity": "Кол. должи",
+      "creditQuantity": "Кол. побарува"
+    }
   },
   "accounting": {
     "salvageValue": "Остаточна вредност",
