@@ -14,6 +14,7 @@ paths:
 Every ⚠ and every never/always rule of this area's history, copied whole with the bullet it sits in, by section.
 Why each one exists, and what was built around it: [`docs/history/web-app.md`](../../docs/history/web-app.md).
 `unit/claude-md.test.ts` fails when a ⚠ of that history is in neither this file nor `CLAUDE.md`.
+The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go through `ui-shared/src/session/session.ts`) is Access's: [`access.md`](access.md).
 
 ## One app, step by step (FR-24, #402)
 

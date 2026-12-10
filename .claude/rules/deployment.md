@@ -6,6 +6,7 @@ paths:
   - "scripts/prune-docker-tags.sh"
   - "scripts/install-manifests.ts"
   - ".github/workflows/**"
+  - "infra/ci-runner/**"
   - ".claude/skills/deploy-prod/**"
 ---
 

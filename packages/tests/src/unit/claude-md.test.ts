@@ -4,10 +4,11 @@ import { join, resolve } from 'node:path'
 import { CLAUDE_MD_MAX_LINES, RULE_MAX_CHARS, missingWarnings, ruleFiles, ruleTexts, warningKeys } from '../../../../scripts/lib/claude-md'
 
 /**
- * FR-32.13 (#797): `CLAUDE.md` holds the rules and the traps, and stays short. It was 5 777 lines, loaded into every
- * session, most of it the history of what was built. That history is in `docs/history/<area>.md`; each area's traps (⚠)
- * and never/always rules are in `.claude/rules/<area>.md` too, a rule file that loads when a session touches the files
- * it names. Line ends are read as LF whatever the checkout made of them.
+ * FR-32.13 (#797): `CLAUDE.md` stays short. It was 5 777 lines, loaded into every session, most of it the history of
+ * what was built. That history is in `docs/history/<area>.md`; each area's traps (⚠) and never/always rules are in
+ * `.claude/rules/<area>.md` too, a rule file that loads when a session touches the files it names. Since #1197
+ * `CLAUDE.md` is an index: one line a rule, and the full text in a rule file. Line ends are read as LF whatever the
+ * checkout made of them.
  *
  * #1186: a rule file stays under `RULE_MAX_CHARS`. Four had passed it (the largest held 96 570 characters), and a
  * session on a 200k window was handed only the start of each. An area that outgrows the size keeps its sub-areas in
@@ -19,7 +20,7 @@ const HISTORY = join(ROOT, 'docs', 'history')
 const RULES = join(ROOT, '.claude', 'rules')
 const mdIn = (dir: string) => readdirSync(dir).filter(f => f.endsWith('.md')).sort()
 
-describe('CLAUDE.md holds rules and traps (FR-32.13)', () => {
+describe('CLAUDE.md is an index, and the traps are in rule files (FR-32.13)', () => {
   it(`is at most ${CLAUDE_MD_MAX_LINES} lines`, () => {
     expect(read('CLAUDE.md').split('\n').length).toBeLessThanOrEqual(CLAUDE_MD_MAX_LINES)
   })

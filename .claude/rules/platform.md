@@ -5,9 +5,10 @@ paths:
   - "package.json"
 ---
 
-# Rules and traps: Platform: what the repository once planned, and resolved known issues
+# Rules and traps: Platform: its parts, the open Known Issues, and what the repository once planned
 
-Every ⚠ and every never/always rule of this area's history, copied whole with the bullet it sits in, by section.
+The table of the parts of this area, the open Known Issues, and every ⚠ and every never/always rule of this area's
+history, copied whole with the bullet it sits in, by section.
 Why each one exists, and what was built around it: [`docs/history/platform.md`](../../docs/history/platform.md).
 `unit/claude-md.test.ts` fails when a ⚠ of that history is in neither this file nor `CLAUDE.md`.
 
@@ -18,7 +19,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 | Part | What is in it | Loads with |
 |---|---|---|
 | [`platform/tenancy.md`](platform/tenancy.md) | multi-tenancy, the org guard, capabilities of a route, what a 500 says, secrets in answers, references of another org, by-id routes, the controller pattern, a body never choosing a server field, the model pattern and replication classes, soft delete | `packages/api/src/**`, `packages/services/src/**`, `packages/db/src/**`, … (10 in all) |
-| [`platform/home-writes.md`](platform/home-writes.md) | org homes, node state left out of bundles, the home gate, the write guard, raw driver writes, homeScope, a master homing the orgs it creates, reads that write, scripts and the home, versioned migrations, their fingerprints and lock | `packages/db/src/**`, `packages/services/src/**`, `packages/api/src/**`, `packages/migrations/**`, … (7 in all) |
+| [`platform/home-writes.md`](platform/home-writes.md) | org homes, node state left out of bundles, the home gate, the write guard, raw driver writes, homeScope, a master homing the orgs it creates, reads that write, scripts and the home, versioned migrations, their fingerprints and lock | `packages/db/src/**`, `packages/services/src/**`, `packages/api/src/**`, `packages/dal-mongo/**`, … (8 in all) |
 | [`platform/server.md`](platform/server.md) | secrets and node role, outbound deadlines, the auth plugins and the session cookie, startup, schedulers, background task owners, shutdown, the event bus | `packages/api/src/**`, `packages/services/src/**`, `packages/config/src/**`, … (10 in all) |
 | [`platform/testing.md`](platform/testing.md) | integration test setup, clearCollections, E2E setup and the numbered E2E gotchas, which command checks which change | `packages/tests/**`, `packages/e2e/**` |
 | [`platform/environment.md`](platform/environment.md) | the pinned Bun, the env files, MongoDB as a single-node replica set, SUPTO variables | `.bun-version`, `package.json`, `bun.lock`, … (11 in all) |

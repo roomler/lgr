@@ -9,7 +9,7 @@ paths:
   - "packages/tests/src/integration/**"
   - "packages/tests/src/unit/server-owned*"
   - "packages/tests/src/unit/replication-meta*"
-  - "scripts/*.ts"
+  - "scripts/**"
 ---
 
 # Rules and traps: Platform: Tenancy, controllers and models

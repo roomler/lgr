@@ -28,9 +28,11 @@ which change. It stays at most 100 lines: `packages/tests/src/unit/claude-md.tes
   only the start of a longer one. When a file nears that, move whole `## ` sections into a new part and add its
   row to the table.
 - ⚠ **Add to the right place.** A trap of one area goes in its rule file, its story in its history; only a rule
-  every session needs gets a line in `CLAUDE.md`, and its full text goes in a rule file or a page of
-  `docs/agents/`. History written in `CLAUDE.md` is what made it 5 700 lines.
+  every session needs gets a line in `CLAUDE.md`, and its full text goes in a rule file: the check and the
+  comparison script read only `CLAUDE.md` and `.claude/rules/`. `docs/agents/` holds only layout and workflow.
+  History written in `CLAUDE.md` is what made it 5 700 lines.
 - A code comment that says "see CLAUDE.md" may mean a section that now lives in one of those files: search
   `.claude/rules/`, `docs/agents/` and `docs/history/` for its words.
 - `bun scripts/claude-md-warnings.ts [<ref>]` lists every ⚠ of `CLAUDE.md` at a git ref that is in neither
-  `CLAUDE.md` nor a rule file now.
+  `CLAUDE.md` nor a rule file now. Since #1197 `CLAUDE.md` holds no ⚠, so against a ref after it the script has
+  nothing to compare, and no test holds the ⚠ that moved from it into the parts of `platform.md`.

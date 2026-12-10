@@ -1,6 +1,7 @@
 /**
- * FR-32.13 (#797): `CLAUDE.md` holds the rules and the traps; each area's history is in `docs/history/<area>.md`, and
- * its traps (⚠) in the path-scoped rule file `.claude/rules/<area>.md` too. What both the check (`unit/claude-md.test.ts`)
+ * FR-32.13 (#797): `CLAUDE.md` is an index since #1197, and the full rules and the traps are in rule files; each
+ * area's history is in `docs/history/<area>.md`, and its traps (⚠) in the path-scoped rule file
+ * `.claude/rules/<area>.md` too. What both the check (`unit/claude-md.test.ts`)
  * and the comparison script (`scripts/claude-md-warnings.ts`) read.
  *
  * A trap is found by its words: the rest of its line from each ⚠, with spaces folded, so a block moved and

@@ -3,6 +3,7 @@ paths:
   - "packages/db/src/**"
   - "packages/services/src/**"
   - "packages/api/src/**"
+  - "packages/dal-mongo/**"
   - "packages/migrations/**"
   - "scripts/**"
   - "packages/tests/src/integration/{backup-node-state,home-write-guard,reads-that-write,migrations}*"
