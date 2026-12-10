@@ -17,6 +17,12 @@ export async function createWorkbook(): Promise<{ workbook: ExcelJS.stream.xlsx.
   return { workbook, tmpFile }
 }
 
+/** Close and delete a workbook that will not be finished (its rows failed): no open stream, no file left behind. */
+export async function abandonWorkbook(workbook: ExcelJS.stream.xlsx.WorkbookWriter, tmpFile: string): Promise<void> {
+  await workbook.commit().catch(() => { /* the file is deleted next, and the caller rethrows the error that matters */ })
+  await unlink(tmpFile).catch(() => { /* never written, or already gone */ })
+}
+
 export async function finalizeWorkbook(workbook: ExcelJS.stream.xlsx.WorkbookWriter, tmpFile: string): Promise<Buffer<ArrayBuffer>> {
   await workbook.commit()
   const buffer = await Bun.file(tmpFile).arrayBuffer()

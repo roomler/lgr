@@ -312,6 +312,9 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   ['POST doc-import/commit', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],
   ['POST doc-import/convert', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],
 
+  // The Products page's Export (2026-12-10): a read sent as a POST, which `warehouse/product`'s writes would hold to
+  // the product work. Each column's own figures are the controller's (`product-export.service`).
+  ['POST warehouse/product/export', any('products.export')],
   // FR-28.9: what a person records about an article's supplier is editing the article. `warehouse/product` would
   // let a role that may only create articles do it.
   ['PUT warehouse/product/:id/suppliers/:supplierId', any('products.edit')],

@@ -72,6 +72,11 @@ export interface ReportPdfOptions {
   grandKey?: string
   /** Printed instead of the box when the rows span several currencies. */
   mixedCurrencyNote?: string
+  /**
+   * With no rows, print the table's headings alone instead of the "no rows" note: what a list export of nothing gives
+   * (the Products export, as the invoicing exports answer an empty filter with a sheet of headings).
+   */
+  headWhenEmpty?: boolean
 }
 
 const NUMBER_LOCALE: Record<string, string> = { en: 'en-US', bg: 'bg-BG', de: 'de-DE', mk: 'mk-MK' }
@@ -294,7 +299,7 @@ export function buildReportHtml(opts: ReportPdfOptions): { html: string; css: st
     : ''
 
   const dense = cols.length > DENSE_COLUMN_COUNT
-  const table = opts.rows.length
+  const table = opts.rows.length || opts.headWhenEmpty
     ? `<table class="lines${dense ? ' dense' : ''}">${head}<tbody>${body}${totalsRow}</tbody></table>`
     : `<p class="empty-note">${esc(L.noRows || 'No rows for the selected filters.')}</p>`
 
