@@ -186,17 +186,16 @@
            the tick column needs, and a row stays as tall as its one line of text. -->
       <div class="d-flex flex-nowrap">
         <v-btn :aria-label="$t('common.view')" :title="$t('common.view')" icon="mdi-eye" size="small" density="comfortable" variant="text" :to="{ name: 'inventory.movements.view', params: { id: item._id } }" />
-        <!-- The movement as a document, for whoever may read it: it goes with the goods and carries no price. -->
-        <v-btn icon="mdi-printer" size="small" density="comfortable" variant="text" :title="$t('warehouse.printMovement')" :loading="printing === item._id" data-testid="movement-print" @click="printMovement(item)" />
-        <!-- Owner, 2026-12-07: the goods it brought in, priced, as „Складова разписка": a bill's receipt prints that
-             bill's. Offered where one prints (`printsStockReceipt`): not on a dispatch, a write-off or a draft. -->
-        <v-btn v-if="item.printsStockReceipt && printsStockReceipts" icon="mdi-clipboard-text-outline" size="small" density="comfortable" variant="text" :aria-label="$t('invoicing.stockReceipt.printAction')" :title="$t('invoicing.stockReceipt.printAction')" :loading="printingStockReceipt === item._id" data-testid="movement-print-stock-receipt" @click="openStockReceipt(item)" />
+        <!-- Owner, 2026-12-10: the movement's ONE print, for whoever may read it, on every row: it asks which prices to
+             show (none, one or several), the ones of the moment the movement happened. -->
+        <v-btn icon="mdi-printer" size="small" density="comfortable" variant="text" :aria-label="$t('warehouse.printMovement')" :title="$t('warehouse.printMovement')" :loading="printing === item._id" data-testid="movement-print" @click="askPrint(item)" />
         <v-btn v-if="writesMovement(item)" icon="mdi-check" size="small" density="comfortable" variant="text" color="success" :title="$t('warehouse.confirm')" data-testid="movement-confirm" @click="confirmMovement(item)" />
         <!-- #448: a draft saved by mistake can go. The API refuses one another document names. -->
         <v-btn v-if="writesMovement(item)" icon="mdi-delete" size="small" density="comfortable" variant="text" color="error" :title="$t('common.delete')" data-testid="movement-delete" @click="askDelete(item)" />
         <!-- Owner, 2026-12-09: what the movement's page offers it (`movement-actions`), read when the menu opens. A
-             draft's are the Confirm and Delete above; its page's Save and Import need the open form. -->
-        <RowActionsMenu v-else :actions="menuActions(item)" :loading="menu.loading && menu.id === item._id" @open="openMenu(item)" />
+             draft's are the Confirm and Delete above; its page's Save and Import need the open form; its print is the
+             printer above. A row whose page could offer none of them has no menu (`rowMenuOffered`). -->
+        <RowActionsMenu v-else-if="rowMenuOffered(item, viewer)" lazy :actions="menuActions(item)" :loading="menu.loading && menu.id === item._id" @open="openMenu(item)" />
       </div>
     </template>
 
@@ -245,9 +244,9 @@
       @committed="onImported"
     />
 
-    <!-- The price it prints at, as a bill's receipt asks it. A movement's own receipt offers its booked cost only to a
-         role that sees costs (S-39); for a role that sees bills, that is every level a bill's offers. -->
-    <StockReceiptPrintDialog v-model="stockReceiptOpen" source="movement" :loading="!!printingStockReceipt" @confirm="onStockReceiptConfirm" />
+    <!-- The prices a row's print shows, as the movement's page and a bill ask them. A movement offers its booked cost
+         only to a role that sees costs (S-39). -->
+    <MovementPrintDialog v-model="printOpen" source="movement" :loading="!!printing" @confirm="printAsked" />
 
     <!-- A row's Revert, bill and invoice: the movement page's own questions and requests. -->
     <MovementReversal ref="reversal" :movement-id="target?.id ?? ''" :number="target?.number" :has-count="!!target?.hasCount" @reverted="onReverted" @refused="onRevertRefused" />
@@ -300,14 +299,15 @@ import RowActionsMenu, { type RowAction } from 'ui-shared/components/RowActionsM
 import { isTransferOnly } from 'ui-shared/nav/page-registry'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { useAccess } from 'ui-shared/access/useAccess'
-import { visibleStockReceiptLevels } from 'config/stock-receipt-price'
 import { useMovementPrint } from '../composables/useMovementPrint'
-// The bill's dialog, shared: one list of levels, one remembered choice (`config/stock-receipt-price`).
-import StockReceiptPrintDialog from '../../invoicing/components/StockReceiptPrintDialog.vue'
+// The bill's dialog too: one list of levels, one remembered choice (`config/stock-receipt-price`).
+import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
 import { mailsMovements } from '../composables/movement-email-access'
 import MovementReversal from '../components/MovementReversal.vue'
 import MovementInvoicing from '../components/MovementInvoicing.vue'
-import { EDIT_BOOKED_QUERY, movementRowAction, rowActionKeys, writesDraft, type MovementActionKey, type MovementViewer } from '../composables/movement-actions'
+import {
+  EDIT_BOOKED_QUERY, movementRowAction, rowActionKeys, rowMenuOffered, writesDraft, type MovementActionKey, type MovementViewer,
+} from '../composables/movement-actions'
 import { billHref, saleHref } from '../composables/movement-links'
 import {
   confirmMovement as confirmStockMovement, deleteMovement, getMovement, type MovementReverted, type StockMovementDetail,
@@ -337,7 +337,8 @@ function writesMovement(item: { status: string; type: string }): boolean {
  * Owner, 2026-12-09: a row's menu offers what the movement's page offers (`movement-actions`). What decides it (the
  * bill or the invoice it may be made into, whether it may be edited or reverted) is the movement's own read, the
  * page's `GET /warehouse/movement/:id`, made when the menu opens: the row and the page decide from the same answer by
- * the same rule, and the list asks nothing more per row. Until it answers, the menu offers what any saved one does.
+ * the same rule, and the list asks nothing more per row. Until it answers, the menu says it is reading; a row whose page
+ * could offer none of them shows no menu (`rowMenuOffered`), and one whose read finds none says so.
  */
 const viewer: MovementViewer = { transferOnly, can: cap => useAccess().can(cap) }
 const menu = ref<{ id: string; detail: StockMovementDetail | null; loading: boolean }>({ id: '', detail: null, loading: false })
@@ -355,7 +356,7 @@ async function openMenu(item: Item) {
 
 function menuActions(item: Item): RowAction[] {
   const detail = menu.value.id === item._id ? menu.value.detail : null
-  const keys: MovementActionKey[] = detail ? rowActionKeys(detail, viewer) : ['print']
+  const keys: MovementActionKey[] = detail ? rowActionKeys(detail, viewer) : []
   return keys.map(key => ({ ...movementRowAction(key, t), ...rowRun(key, item, detail) }))
 }
 
@@ -366,7 +367,6 @@ function rowRun(key: MovementActionKey, item: Item, detail: StockMovementDetail 
     case 'incoming-invoice': return { handler: () => invoicingPanel.value?.incomingInvoice({ id: item._id, needsSupplier: detail?.needsSupplier }) }
     case 'sales-invoice': return { handler: () => invoicingPanel.value?.salesInvoice({ id: item._id, needsCustomer: detail?.needsCustomer }) }
     case 'revert': return { handler: () => askRevert(item, detail) }
-    case 'print': return { handler: () => printMovement(item) }
     default: return {}
   }
 }
@@ -406,19 +406,8 @@ const warehouseFilterItems = computed(() => warehouses.value.map(w => ({
 })))
 /** The warehouses that keep stock: the only ones a product's ledger has rows for. */
 const stockWarehouses = computed(() => warehouses.value.filter(w => !w.isExternal))
-const { printing, printMovement, printingStockReceipt, printStockReceipt } = useMovementPrint()
-
-/** The row whose „Складова разписка" the dialog prints: the button opens it, its „Печат" prints at the level chosen. */
-const stockReceiptOpen = ref(false)
-const stockReceiptRow = ref<{ _id: string; number?: string } | null>(null)
-function openStockReceipt(item: { _id: string; number?: string }) {
-  stockReceiptRow.value = item
-  stockReceiptOpen.value = true
-}
-/** The dialog closes once the file is there; a refusal leaves it open, with what the server said. */
-async function onStockReceiptConfirm(priceLevels: string[]) {
-  if (stockReceiptRow.value && await printStockReceipt(stockReceiptRow.value, priceLevels)) stockReceiptOpen.value = false
-}
+/** A row's print: its button opens the dialog on that movement, the dialog's „Печат" prints it at the prices chosen. */
+const { printing, printOpen, askPrint, printAsked } = useMovementPrint()
 const { search, debouncedSearch } = useSearchDebounce()
 const typeFilter = ref<string | null>(null)
 const statusFilter = ref<string | null>(null)
@@ -563,11 +552,6 @@ function onImported(results: any[]) {
 }
 
 const seesCosts = computed(() => useAccess().can('products.costs'))
-/**
- * Whether this role sees any price a movement's „Складова разписка" can print (`config/stock-receipt-price`): a role
- * that sees none is not offered the print. One that sees bills always sees one: bills come with the cost figures.
- */
-const printsStockReceipts = computed(() => visibleStockReceiptLevels(useAccess().grant(), 'movement').length > 0)
 
 // FR-30.2: a sort only on a column the list's server sorts by (`config/list-sorts`).
 const headers = computed(() => sortableHeaders('movements', [

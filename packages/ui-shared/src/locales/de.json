@@ -377,6 +377,7 @@
     "description": "Beschreibung",
     "loading": "Wird geladen...",
     "noData": "Keine Daten verfügbar",
+    "noActions": "Hier gibt es nichts zu tun",
     "confirm": "Bestätigen",
     "back": "Zurück",
     "activity": "Aktivität",
@@ -3300,12 +3301,11 @@
       "linked": "Die Rechnung ist mit der Lieferung verknüpft. Prüfen Sie die Preise und empfangen Sie sie dann."
     },
     "stockReceipt": {
-      "print": "Wareneingangsschein",
-      "printAction": "Wareneingangsschein drucken",
-      "hint": "Den Wareneingang dieser Eingangsrechnung drucken — einen je Lager, in das die Ware ging",
+      "hint": "Die Lagerbewegungen drucken, die diese Eingangsrechnung gebucht hat — eine je Lager",
       "price": "Zu druckender Preis",
       "booked": "Gebuchter Preis (laut Wareneingang)",
       "addPrice": "Preis hinzufügen",
+      "noPrices": "Keine Preisspalten: die Lagerbewegung wird ohne Preise gedruckt.",
       "column": "Spalte {n}"
     },
     "reservations": {

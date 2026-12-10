@@ -9,6 +9,7 @@ import { rowOf } from './helpers/row-actions'
  * when it opens (`GET /warehouse/movement/:id`, the page's own read) and lists the page's buttons less its form's own,
  * by the one rule both ask (`movement-actions.ts`). Each does what the page's button does: the same bill and invoice
  * with their supplier and customer questions, the same revert question, and Edit opens the page editing the movement.
+ * Owner, 2026-12-10: less the print too, which is the row's own printer button (`movement-print.spec.ts`).
  *
  * Every test makes its own article, contacts and movements, and finds its row by the movement's number.
  */
@@ -83,7 +84,7 @@ const offered = (list: Locator) =>
   list.locator('[data-testid^="row-action-"]').evaluateAll(els => els.map(e => (e.getAttribute('data-testid') || '').replace('row-action-', '')))
 
 test.describe('a movements list row offers its page\'s actions (owner, 2026-12-09)', () => {
-  test('a completed receipt: the page\'s buttons, in their words and order, less nothing', async ({ page }) => {
+  test('a completed receipt: the page\'s buttons, in their words and order, less its print', async ({ page }) => {
     const w = await world('same')
     const supplier = await contact(w, 'supplier')
     const r = await movement(w, { type: 'receipt', toWarehouseId: w.warehouseId, contactId: supplier.id })
@@ -95,10 +96,14 @@ test.describe('a movements list row offers its page\'s actions (owner, 2026-12-0
     await expect(buttons.first()).toBeVisible()
     const onPage = (await buttons.allTextContents()).map(s => s.trim())
     expect(onPage).toHaveLength(4)
+    expect(onPage[3]).toBe('Print Stock Movement')
 
-    const list = await openMenu(await listRow(page, r.number))
-    expect(await offered(list)).toEqual(['incoming-invoice', 'edit-booked', 'revert', 'print'])
-    expect((await list.locator('.v-list-item-title').allTextContents()).map(s => s.trim())).toEqual(onPage)
+    // The row prints from its own printer button; its menu does not repeat it.
+    const row = await listRow(page, r.number)
+    await expect(row.getByTestId('movement-print')).toHaveAccessibleName('Print Stock Movement')
+    const list = await openMenu(row)
+    expect(await offered(list)).toEqual(['incoming-invoice', 'edit-booked', 'revert'])
+    expect((await list.locator('.v-list-item-title').allTextContents()).map(s => s.trim())).toEqual(onPage.slice(0, 3))
   })
 
   test('a draft keeps its Confirm and Delete, and no menu', async ({ page }) => {
@@ -143,7 +148,7 @@ test.describe('a movements list row offers its page\'s actions (owner, 2026-12-0
     await loginForApp(page)
 
     const list = await openMenu(await listRow(page, d.number))
-    expect(await offered(list)).toEqual(['sales-invoice', 'edit-booked', 'revert', 'print'])
+    expect(await offered(list)).toEqual(['sales-invoice', 'edit-booked', 'revert'])
     await list.getByTestId('row-action-sales-invoice').click()
 
     await page.waitForURL(/\/invoicing\/invoices\/[0-9a-f]{24}\/edit/)
@@ -190,7 +195,11 @@ test.describe('a movements list row offers its page\'s actions (owner, 2026-12-0
     await reread
 
     expect((await movementOf(w, r.id)).reversedBy).toBeTruthy()
-    // Taken back, it offers what its page offers a reverted movement: Print alone.
-    expect(await offered(await openMenu(row))).toEqual(['print'])
+    // Taken back, its page offers a reverted movement its print alone, which the row has as its own button: the menu
+    // says there is nothing to do, rather than vanish under the pointer.
+    const after = await openMenu(row)
+    expect(await offered(after)).toEqual([])
+    await expect(after.getByTestId('row-actions-none')).toHaveText('Nothing to do here')
+    await expect(row.getByTestId('movement-print')).toBeVisible()
   })
 })

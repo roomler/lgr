@@ -64,6 +64,8 @@
     "./components/LedgerMovementLinks.vue": "./src/components/LedgerMovementLinks.vue",
     "./components/StockTransferDialog": "./src/components/StockTransferDialog.vue",
     "./components/StockTransferDialog.vue": "./src/components/StockTransferDialog.vue",
+    "./components/MovementPrintDialog.vue": "./src/components/MovementPrintDialog.vue",
+    "./composables/movement-print-prices": "./src/composables/movement-print-prices.ts",
     "./components/EntityLink": "./src/components/EntityLink.vue",
     "./components/EntityLink.vue": "./src/components/EntityLink.vue",
     "./components/PriceCombobox": "./src/components/PriceCombobox.vue",

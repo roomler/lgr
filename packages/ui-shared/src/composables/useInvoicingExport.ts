@@ -6,7 +6,10 @@ export type ExportMode = 'compact' | 'detailed'
 export type DocType = 'invoice' | 'proforma' | 'offer' | 'credit_note' | 'debit_note' | 'cash_sale' | 'bill'
 /** Extra documents printable alongside an outgoing document, each rendered as its own file. */
 export type CompanionDoc = 'certificate' | 'ppprotocol'
-/** What `exportOne` can render instead of the document itself: a companion, or a bill's „Складова разписка". */
+/**
+ * What `exportOne` can render instead of the document itself: a companion, or the stock movements a bill booked
+ * (`stock_receipt`, its „Складова разписка" until 2026-12-10, printed as the movements' own documents since).
+ */
 export type PrintDoc = CompanionDoc | 'stock_receipt'
 
 const MIME: Record<ExportFormat, string> = {
@@ -69,6 +72,30 @@ export function documentNumberOf(headers: Record<string, unknown> | undefined): 
   }
 }
 
+/** The filename a `Content-Disposition` header names (RFC 6266 `filename*` first), or ''. */
+export function filenameFromDisposition(disposition?: string | null): string {
+  if (!disposition) return ''
+  const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)
+  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(disposition)
+  const raw = extended?.[1] ?? plain?.[1] ?? ''
+  try {
+    return decodeURIComponent(raw.trim())
+  } catch {
+    return raw.trim()
+  }
+}
+
+/**
+ * The name a single print is saved under. A companion document by its own number, which every reprint keeps; the stock
+ * movements a bill booked by the server's name (owner, 2026-12-10: the movement's number when the bill booked one,
+ * `<bill number>-SM` when several), `fallback` when it names none; anything else by `fallback`, the caller's.
+ */
+export function printedFilename(doc: PrintDoc | undefined, headers: Record<string, unknown> | undefined, fallback: string, format: ExportFormat): string {
+  if (doc === 'certificate' || doc === 'ppprotocol') return `${documentNumberOf(headers) || fallback}.${format}`
+  const served = doc === 'stock_receipt' ? filenameFromDisposition(headers?.['content-disposition'] as string | undefined) : ''
+  return served || `${fallback}.${format}`
+}
+
 /**
  * A document print's line table as `exportOne`'s `extra`: the line grid's keys in its order (`lineColumns`, owner
  * 2026-12-10), the description first. Nothing to add when there are none: the print is then the one it always was.
@@ -122,14 +149,14 @@ export function useInvoicingExport(orgUrl: () => string) {
     mode: ExportMode = 'detailed',
     columns?: string[],
     locale?: string,
-    /** A companion document (or a bill's stock receipt) to render instead of the document itself. */
+    /** A companion document (or the stock movements a bill booked) to render instead of the document itself. */
     doc?: PrintDoc,
     /**
      * Free text for this print only, printed under the number block. Not stored on the
      * document — it travels with the request and is forgotten afterwards.
      */
     note?: string,
-    /** What else the rendered document asks for, as query parameters: a stock receipt's `priceLevel`. */
+    /** What else the rendered document asks for, as query parameters: a stock movement print's `priceLevels`. */
     extra?: Record<string, string>,
   ): Promise<ExportOneResult> {
     loading.value = true
@@ -147,7 +174,7 @@ export function useInvoicingExport(orgUrl: () => string) {
       const blob = data instanceof Blob ? data : new Blob([data], { type: MIME[format] })
       // A companion document is named by its own number, which every reprint keeps: the same file each time.
       const documentNumber = doc === 'certificate' || doc === 'ppprotocol' ? documentNumberOf(headers) : undefined
-      triggerBlobDownload(blob, `${documentNumber || invoiceNumber}.${format}`)
+      triggerBlobDownload(blob, printedFilename(doc, headers, invoiceNumber, format))
       return { documentNumber }
     } catch (e: any) {
       return await decodeBlobError(e)

@@ -62,14 +62,15 @@ export function useRowPrint() {
   }
 
   /**
-   * A bill row's „Складова разписка" (owner, 2026-12-07): the goods the bill booked, at `priceLevels` in that order, the
-   * very file the bill's form prints (`<bill number>-stock-receipt.pdf`). True once it is downloaded; a refusal is said
-   * and false.
+   * A bill row's „Print Stock Movement" (owner, 2026-12-10): the stock movements the bill booked, one per page, at
+   * `priceLevels` in that order (none: no price column), the very file the bill's form prints. The server names it: the
+   * movement's number when the bill booked one, `<bill number>-SM.pdf` when several (the name here if it names none).
+   * True once it is downloaded; a refusal is said and false.
    */
   const { loading: stockReceiptPrinting, exportOne: exportStockReceipt } = useInvoicingExport(() => appStore.orgUrl())
   async function printStockReceipt(item: { _id: string; number?: string; invoiceNumber?: string }, priceLevels: string[]): Promise<boolean> {
     try {
-      const name = `${item.number || item.invoiceNumber || item._id}-stock-receipt`
+      const name = `${item.number || item.invoiceNumber || item._id}-SM`
       await exportStockReceipt(item._id, name, 'pdf', 'detailed', undefined, appStore.locale, 'stock_receipt', undefined, stockReceiptLevelsQuery(priceLevels))
       return true
     } catch (e: any) {

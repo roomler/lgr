@@ -13,8 +13,8 @@
  * is taken when the load resolves (FR-31 A1); the watchers of `lines`, `product-update`, `party` and `issue` were made,
  * and so run, in that order. A part reads only the parts before it.
  *
- * What stays here: the actions the bars offer, what starts a print (and „Издай и печатай"), a bill's „Складова
- * разписка", and issuing from the form. It returns what the one file returned, key for key.
+ * What stays here: the actions the bars offer, what starts a print (and „Издай и печатай"), a bill's „Print Stock
+ * Movement", and issuing from the form. It returns what the one file returned, key for key.
  */
 import { ref, computed } from 'vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
@@ -82,13 +82,13 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   } = useFormStatus(state, load)
   const { showExportDialog, exportLoading, lastPrint, onExportSingle } = useFormPrint(state)
 
-  // ── „Складова разписка": the goods a supplier bill booked ──
+  // ── „Print Stock Movement": the stock movements a supplier bill booked (owner, 2026-12-10) ──
   /** The receipts the bill booked (`GET /invoices/:id`); the print is offered when there are some. */
   const stockReceipts = computed<Array<{ id: string; number: string; date: string; warehouseName: string }>>(
     () => (config.direction === 'incoming' && invoiceData.value?.stockMovements) || [],
   )
   const { loading: stockReceiptLoading, exportOne: exportStockReceipt } = useInvoicingExport(() => appStore.orgUrl())
-  /** `StockReceiptPrintDialog`: which price the sheet shows. The action opens it; its „Печат" prints. */
+  /** `MovementPrintDialog`: which prices the sheets show, none included. The action opens it; its „Печат" prints. */
   const stockReceiptDialog = ref(false)
 
   /** The action asks before it prints: nothing is rendered, and nothing downloaded, by opening the dialog. */
@@ -97,26 +97,28 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   }
 
   /**
-   * One section per receipt the bill booked, its prices at `priceLevels`, in that order (`config/stock-receipt-price`).
-   * It prints what was booked, not what the form holds, so nothing is saved first: no edit on the form changes a
-   * receipt. The dialog closes once the file is there; a refusal leaves it open, with what the server said.
+   * Each movement the bill booked as its own document, one per page, its prices at `priceLevels`, in that order, none
+   * for no price column (`config/stock-receipt-price`). It prints what was booked, not what the form holds, so nothing
+   * is saved first: no edit on the form changes a movement until it is saved. The server names the file (the
+   * movement's number, or `<bill number>-SM.pdf` for several). The dialog closes once the file is there; a refusal
+   * leaves it open, with what the server said.
    */
   async function printStockReceipt(priceLevels: string[]) {
     const id = route.params.id as string
     if (!id || !stockReceipts.value.length) return
     try {
-      await exportStockReceipt(id, `${invoiceNumber.value || id}-stock-receipt`, 'pdf', 'detailed', undefined, appStore.locale, 'stock_receipt', undefined, stockReceiptLevelsQuery(priceLevels))
+      await exportStockReceipt(id, `${invoiceNumber.value || id}-SM`, 'pdf', 'detailed', undefined, appStore.locale, 'stock_receipt', undefined, stockReceiptLevelsQuery(priceLevels))
       stockReceiptDialog.value = false
     } catch (e: any) {
       showError(e?.response?.data?.message || t('export.failed'))
     }
   }
 
-  /** „Складова разписка" in the action bars: offered once the bill has booked a receipt, and not before. */
+  /** „Print Stock Movement" in the action bars: offered once the bill has booked a movement, and not before. */
   const stockReceiptAction = computed<FormAction | null>(() => (stockReceipts.value.length
     ? {
         key: 'stock-receipt',
-        label: t('invoicing.stockReceipt.print'),
+        label: t('warehouse.printMovement'),
         title: t('invoicing.stockReceipt.hint'),
         color: '',
         variant: 'outlined',
