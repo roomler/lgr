@@ -5,7 +5,9 @@ import { paidByReceipts } from 'services/biz/cash-register/payment-receipt.servi
 import { orgFooterLine } from 'services/biz/org-footer-line'
 import { personNameOf } from 'services/biz/creator-name'
 import { documentSigners } from 'config/document-signers'
+import type { Grant } from 'config/access'
 import { logger } from 'services/logger'
+import { printLineSpec } from './print-line-columns.js'
 
 // The issuer line of the page foot. It lives in `services` since the stock movement prints it too;
 // re-exported here, where the export and the email path have always read it.
@@ -30,6 +32,12 @@ export interface RenderInvoicePdfOptions {
   note?: string
   /** Whether this caller is allowed to persist a changed note. */
   canPersistNote?: boolean
+  /**
+   * The grid's columns (`lineColumns`, already checked): when set, they alone decide the line table. `grant` is the
+   * caller's, which trims the `gr:` columns whose figures its role does not see (`print-line-columns.ts`).
+   */
+  lineColumns?: readonly string[]
+  grant?: Grant | null
 }
 
 export type RenderInvoicePdfResult =
@@ -128,6 +136,7 @@ export async function renderInvoicePdf(
       locale,
       footerText: orgFooterLine(org),
       headerNote: supplied ?? stored,
+      lineColumns: await printLineSpec(orgId, invoice, opts.lineColumns, opts.grant),
     })
     if (!buffer) return { ok: false, status: 503, message: 'PDF renderer unavailable' }
     return { ok: true, buffer, filename: `${(invoice as any).invoiceNumber}.pdf`, invoice }

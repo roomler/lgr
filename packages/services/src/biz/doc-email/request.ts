@@ -52,7 +52,10 @@ export function distinct(ids: readonly unknown[]): string[] {
   return [...new Set(ids.map(id => String(id ?? '').trim()).filter(Boolean))]
 }
 
-/** An item names one document: an id and, for an order, its group. Each once, in the order asked. */
+/**
+ * An item names one document: an id and, for an order, its group. Each once, in the order asked, with the line
+ * columns its first mention carries (checked by the route).
+ */
 export function distinctItems(items: readonly DocEmailItem[]): DocEmailItem[] {
   const seen = new Set<string>()
   const out: DocEmailItem[] = []
@@ -62,7 +65,7 @@ export function distinctItems(items: readonly DocEmailItem[]): DocEmailItem[] {
     const key = `${id.toLowerCase()}:${groupId.toLowerCase()}`
     if (!id || seen.has(key)) continue
     seen.add(key)
-    out.push({ id, ...(groupId ? { groupId } : {}) })
+    out.push({ id, ...(groupId ? { groupId } : {}), ...(Array.isArray(raw.lineColumns) ? { lineColumns: raw.lineColumns } : {}) })
   }
   return out
 }

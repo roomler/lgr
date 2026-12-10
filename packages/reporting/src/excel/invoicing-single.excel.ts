@@ -6,6 +6,7 @@ import type { InvoiceExportRow, ExportMode } from './invoicing-list.excel.js'
 import { exportI18n, statusLabel, type ExportLocale } from '../i18n.js'
 import { invoiceDocTitle } from '../invoice-doc.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
+import { printLineColumns, type PrintLineSpec } from '../print-line-columns.js'
 
 type HeaderKey = keyof ReturnType<typeof exportI18n>['header']
 
@@ -57,12 +58,16 @@ const CARD_BORDER = GRID_BORDER
  * priced line table and the totals, styled like the list export (blue heading band, real
  * numbers/dates with number formats, hairline borders).
  * When `columns` is provided, only matching keys are rendered (omit = full default).
+ * With `lineColumns` (the grid's columns, 2026-12-10) the line table is the PDF's (`print-line-columns.ts`): those
+ * columns, in that order, and the legacy `columns` decide only the field block. The row's lines must then be the
+ * document's own, which carry the ids an article's and a warehouse's columns read.
  */
 export async function generateInvoicingSingleXLSX(
   row: InvoiceExportRow,
   mode: ExportMode = 'detailed',
   columns?: string[],
   locale?: ExportLocale | string,
+  lineColumns?: PrintLineSpec,
 ): Promise<Buffer<ArrayBuffer>> {
   const { workbook, tmpFile } = await createWorkbook()
   const i18n = exportI18n(locale)
@@ -70,9 +75,12 @@ export async function generateInvoicingSingleXLSX(
   // Compact mode is the document summary only — no line table, so the sheet is two columns.
   const hasLineTable = mode === 'detailed'
     && !!row.lines?.length
-    && SINGLE_LINE_COLUMNS.some(c => !allow || allow.has(c.key))
+    && (!!lineColumns || SINGLE_LINE_COLUMNS.some(c => !allow || allow.has(c.key)))
 
-  const lineDefs = hasLineTable ? SINGLE_LINE_COLUMNS.filter(c => !allow || allow.has(c.key)) : []
+  const lineDefs: { heading: string; width: number; type?: CellType; value: (l: any, i: number) => any }[] = !hasLineTable ? []
+    : lineColumns ? printLineColumns(lineColumns, locale)
+    : SINGLE_LINE_COLUMNS.filter(c => !allow || allow.has(c.key))
+      .map(c => ({ heading: i18n.header[c.headerKey], width: c.width, type: c.type, value: (l: any, i: number) => c.value(l, i, locale) }))
 
   const worksheet = workbook.addWorksheet(invoiceDocTitle(row.type, row.direction, locale).substring(0, 30), {
     // The sheet's own gridlines stay on, so the cells around and below the document keep
@@ -148,14 +156,14 @@ export async function generateInvoicingSingleXLSX(
   rowNo++
 
   if (hasLineTable) {
-    const headerRow = worksheet.addRow(lineDefs.map(c => i18n.header[c.headerKey]))
+    const headerRow = worksheet.addRow(lineDefs.map(c => c.heading))
     rowNo++
     styleHeaderBand(headerRow, lineDefs.length)
     headerRow.commit()
 
     const types = lineDefs.map(c => c.type)
     row.lines!.forEach((line, i) => {
-      const r = worksheet.addRow(lineDefs.map(c => c.value(line, i, locale)))
+      const r = worksheet.addRow(lineDefs.map(c => c.value(line, i)))
       rowNo++
       styleDataCells(r, types, i % 2 === 1)
       r.commit()

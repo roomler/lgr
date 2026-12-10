@@ -35,6 +35,8 @@ import { canExport } from '../lib/export-access.js'
 import { generateOrderSheetXLSX } from 'reporting/excel/order-sheet.excel'
 import { generateOrderSheetPDF } from 'reporting/pdf/order-sheet.pdf'
 import { buildOrderSheetCtx, nameMaps, withoutExpectedPrices } from '../lib/order-sheet.js'
+import { lineColumnsAsked } from '../lib/print-line-columns.js'
+import { ORDER_SHEET_LINE_COLUMN_KEYS } from 'config/print-line-columns'
 import { conversionAnswer } from '../lib/reservation-convert.js'
 
 // ── numbering ─────────────────────────────────────────────────────────────────
@@ -805,8 +807,11 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
 
     const variant = query.variant === 'internal' ? 'internal' : 'supplier'
     const format = query.format === 'pdf' ? 'pdf' : 'xlsx'
+    // The order tree's code columns, right after the article (`lineColumns` ⊆ code, tariffCode).
+    const lineColumns = lineColumnsAsked(query.lineColumns, ORDER_SHEET_LINE_COLUMN_KEYS)
+    if (lineColumns.refused) return status(422, lineColumns.refused)
 
-    const ctx = await buildOrderSheetCtx({ orgId, order, group, variant, locale: (query.locale as string) || undefined })
+    const ctx = await buildOrderSheetCtx({ orgId, order, group, variant, locale: (query.locale as string) || undefined, lineColumns: lineColumns.keys })
 
     const filename = `${order.orderNumber}-${variant}.${format}`
     if (format === 'xlsx') {
