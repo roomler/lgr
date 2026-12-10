@@ -78,7 +78,7 @@ docker compose up -d         # Start MongoDB (no auth, port 27018)
 packages/
   # ── Shared foundation ──
   config/              → Shared config (env vars) + constants (roles, permissions, modules, enums, APP_REGISTRY)
-  db/                  → Mongoose models (71) + tenant plugin + connection management
+  db/                  → Mongoose models + tenant plugin + connection management
   services/            → Business logic (biz/), the four DAOs left (dao/: org, user, invite, code), background tasks, events, mixins, logger
   reporting/           → Excel (ExcelJS) + PDF (HTML or markdown, printed by Chrome) export generators
   fiscal/              → Fiscal printer abstraction (IFiscalPrinter, Datecs protocol, device manager, NTP sync, VAT groups)
@@ -92,10 +92,10 @@ packages/
                          (api.ts), and the portal's own: auth, oauth, org, user, invite, stripe, file,
                          notification, app-hub, export, tag, fiscal-device, workstation, supto-export
                          (src/controllers/), plus auth/, front/, lib/, tunnel/, websocket/
-    src/accounting/    → 14 accounting controllers
-    src/invoicing/     → 16 invoicing controllers (invoices, orders, reservations, POS, document import, …)
-    src/warehouse/     → 15 warehouse controllers (includes pricing, bulk-pricing, ledgers)
-    src/payroll/       → 4 payroll controllers
+    src/accounting/    → accounting controllers
+    src/invoicing/     → invoicing controllers (invoices, orders, reservations, POS, document import, …)
+    src/warehouse/     → warehouse controllers (includes pricing, bulk-pricing, ledgers)
+    src/payroll/       → payroll controllers
     src/reports/       → 1 reports controller (catalog + generic runner + generic export)
     src/files/         → 1 files controller (document ingest, FR-12)
                          Each domain: controllers/, auth/, and lib/ where it has one. Until FR-24.31 these were
@@ -114,8 +114,8 @@ packages/
     modules/inventory/ → Products, stock, movements, valuations (/inventory/*)
     modules/invoicing/ → Contacts, invoices, bills, cash sales, payments, and the till (sources in pos/):
                          terminal, sessions, fiscal devices, PIN pad (/invoicing/*)
-    modules/accounting/ → 10 accounting views + store
-    modules/payroll/   → 5 payroll views + store
+    modules/accounting/ → accounting views + store
+    modules/payroll/   → payroll views + store
     modules/files/     → Document ingest: upload, analyze, commit, reconcile (/files/*)
     modules/reports/   → Report card hub + generic runner + the two moved invoicing report pages (/reports/*)
 
@@ -135,7 +135,7 @@ packages/
 
 ### Unified API (single process)
 
-All controllers (portal + 7 domains) are mounted in a single Elysia server at `packages/api/src/unified.ts`:
+All controllers (the portal's and every domain's) are mounted in a single Elysia server at `packages/api/src/unified.ts`:
 - **Port 4001** — single process, single MongoDB connection
 - All routes under `/api` (e.g., `/api/org/:orgId/accounting/accounts`)
 - Serves the built web app (`packages/web/dist`, or a server package's `ui/web`): its files under `/ui/`
@@ -175,7 +175,7 @@ started in: a session that works in another worktree gets none of them, and read
 
 ## Multi-Tenancy
 
-Every data model uses `tenantPlugin`, which adds an indexed, required `orgId` field — **and nothing else**. It does **not** filter queries (`packages/db/src/plugins/tenant.plugin.ts`). A `Model.find({})` returns every org's rows; passing `{ orgId }` is on the caller.
+Every data model uses `tenantPlugin`, which adds an indexed, required `orgId` field, the write guards described below and a time limit on reads. It does **not** filter queries (`packages/db/src/plugins/tenant.plugin.ts`). A `Model.find({})` returns every org's rows; passing `{ orgId }` is on the caller.
 
 All API routes are scoped: `/api/org/:orgId/[module]/[resource]`, and **that is where tenancy is enforced**. `isForeignOrg` (`packages/services/src/biz/tenant-guard.ts`) is registered as a `beforeHandle` hook by `AuthService` and by `AppAuthService` (`services/http/app-auth.service.ts`, one copy since FR-24.30, re-exported by each domain's `api/src/<domain>/auth/`), so every authenticated route whose path carries `:orgId` rejects a caller whose JWT names a different org with **403**. It is applied by default — there is nothing for a new controller to opt into, and no exception list (roomler/lgr#41). The property is asserted over the real route table by `packages/tests/src/integration/tenant-isolation.flow.test.ts`.
 
@@ -329,7 +329,10 @@ scans server code and fails on any `fetch(` call without one.
   and the SPA gets it from the sign-in answer and `/auth/me` (`access`). Never add a reader of the token's legacy claims.
 - Single JWT issued by Portal, validated by all controllers in the same process
 
-There is also `app-auth.service.ts` (verify-only variant) for use if domain APIs run standalone.
+Every controller of a domain (`packages/api/src/<domain>/controllers/`) uses `AppAuthService` instead
+(`packages/services/src/http/app-auth.service.ts`): the same chain (`session-auth.ts`), which verifies a
+token and issues none, and admits no identity-only token. The portal's own controllers
+(`packages/api/src/controllers/`) use `AuthService`.
 
 A person and their memberships (multi-org sign-in), each browser tab keeping its own org (⚠ never read
 `lgr_token` / `lgr_org` yourself), OAuth and FR-27's roles: [`.claude/rules/access.md`](.claude/rules/access.md).
@@ -339,7 +342,7 @@ A person and their memberships (multi-org sign-in), each browser tab keeping its
 ```typescript
 // Route prefix: /org/:orgId/[module]/[resource]
 export const fooController = new Elysia({ prefix: '/org/:orgId/module/foo' })
-  .use(AuthService)
+  .use(AppAuthService)                      // a domain's controller; one of the portal's uses AuthService
   .get('/', handler, { isSignIn: true })    // List (returns { foos: data, total, page, pageSize })
   .post('/', handler, { isSignIn: true, body: t.Object({...}) })  // Create
   .get('/:id', handler, { isSignIn: true }) // Get one
@@ -360,7 +363,7 @@ export const fooController = new Elysia({ prefix: '/org/:orgId/module/foo' })
 
 ```typescript
 const schema = new Schema<IFoo>({ /* fields */ }, { timestamps: true })
-schema.plugin(tenantPlugin)  // Adds orgId + auto-filter
+schema.plugin(tenantPlugin)  // Adds orgId and its write guards. NOT a query filter: the caller passes { orgId }
 schema.index({ orgId: 1, someField: 1 }, { unique: true })
 replicate(schema, { class: 'R' })  // FR-20.62: what replicates (R, S, N or G): required
 export const Foo = model<IFoo>('Foo', schema)
@@ -390,9 +393,11 @@ Models export both the interface (`IFoo`) and the model (`Foo`) from `db/models`
 The Portal's main authenticated view is the **App Hub** — a grid of available apps (like Google's app launcher). Clicking a tile navigates to the domain app's URL path (e.g., `/accounting/`).
 
 **App availability** is determined by:
-1. Org subscription plan (free = 2 apps, starter = 4, professional = all, enterprise = all + priority)
-2. User permissions (user with `accounting.read` sees Accounting app tile; `pos.read` opens the Invoicing tile too, where the till lives)
-3. Org-level app activation (admin enables/disables apps in settings)
+1. User permissions (user with `accounting.read` sees Accounting app tile; `pos.read` opens the Invoicing tile too, where the till lives)
+2. Org-level app activation (admin enables/disables apps in settings)
+
+The subscription plan limits no app: `PLAN_APP_LIMITS` (`packages/config/src/constants.ts`) holds the same
+number for every plan, and nothing reads it.
 
 **`APP_REGISTRY`** in `config/` defines metadata for all apps (name, icon, color, path, requiredPermission).
 
@@ -403,7 +408,7 @@ The Portal's main authenticated view is the **App Hub** — a grid of available 
 **Integration tests** (`packages/tests/`):
 - `mongodb-memory-server` for isolated DB per test run
 - `setupTestDB()` / `teardownTestDB()` / `clearCollections()` helpers
-- Tests import business services directly, not HTTP
+- A test calls a business service directly, or a route in process with `.handle(…)`
 - ⚠ `clearCollections()` empties only the collections a document may have entered since the last clear,
   as `tests/src/written-collections.ts` records them from the driver (#1018). Hand a child process the
   database only through `testDbUri()`: what the child writes passes no record, and `testDbUri()` makes
@@ -482,7 +487,9 @@ Nomenclature models use `isActive: boolean` + `deactivatedAt?: Date` instead of 
 
 ## Startup & Shutdown
 
-- **Startup**: Reset stale fiscal device statuses to `offline`, NTP time verification, schedule periodic time sync
+- **Startup**: NTP time verification, schedule periodic time sync. No reset of fiscal device statuses at boot
+  (FR-24.46): with two pods it marked offline the devices the sibling held. The `fiscal-presence` scheduler
+  marks offline only what no live presence row holds
 - **Schedulers start independently** (FR-20.23): `unified.ts` hands them to
   `services/scheduler/registry.ts#startSchedulers`, each in its own `try`, each tick caught, each with a
   health record (`schedulerHealth()`). ⚠ They used to share one `try { } catch { }`, so a failed NTP check
@@ -542,7 +549,7 @@ Note: First request after pod restart has ~6s cold start (Bun JIT + Mongoose com
 
 - [MEDIUM] [2026-07-19] Cluster pod external DNS is INTERMITTENT: CoreDNS forwards to 10.10.20.1 (zeus virbr1 dnsmasq — answers fine locally) and periodically times out (CoreDNS logs `read udp 10.244.x→10.10.20.1:53: i/o timeout`; zeus shows no explicit 10.244.0.0/16 return route) → ArgoCD sync intermittently fails with ComparisonError "server misbehaving" on github.com, then succeeds on retry minutes later (observed 2026-07-19: first sync Error, queued retry completed → Synced). Workaround when stuck: `kubectl apply -k k8s/overlays/prod` from the mars `~/lgr-deploy` checkout (live state converges with git). Root-cause hunt belongs in k8s-cluster-multi (zeus WG/libvirt routing). Also: argocd CLI token on mars is expired — trigger syncs via `kubectl -n argocd patch application lgr --type merge --patch '{"operation":{"sync":{}}}'` or re-login. — Status: OPEN
 - [LOW] [2026-03-10, re-checked 2026-11-27] `bun audit` reports 1 transitive advisory, not reachable (S-16 in `docs/security/2026-09-21-security-review.md`): `zod` 3.25.76 through `chromium-bidi` (puppeteer loads it only for WebDriver BiDi; the PDF renderer drives Chrome over CDP) and `@scalar/types` (Swagger: never on a master, on global in production only with `SWAGGER_ENABLED=true`; nothing hands zod a request). LGR imports zod nowhere. puppeteer ≥25.14 moves chromium-bidi to zod 4, which is for the next puppeteer bump, since that changes the pinned Chrome (`pdf-browser.lock.json`). `@elysiajs/swagger` 1.3.1 is its last release and stays on zod 3. ⚠ The root `overrides` pins `uuid` to `^11.1.1` for `exceljs` (which asks for `^8.3.0` and calls only `require('uuid').v4`); drop it once exceljs takes 11. The March four (minimatch, immutable) had left the tree; on 2026-11-10 `vue-i18n` went 9.14.5 → 11.4.18 (9.x is end of life; its two advisories need `escapeParameter`, never enabled) and `follow-redirects` 1.16.1 → 1.16.2. ⚠ vue-i18n 11 interprets messages (JIT) on the web too, as the desktop shell already did: every message of the catalogs renders the same text as on 9 (74,236 renderings compared). — Status: OPEN
-- [MEDIUM] [2026-03-10] VerifyVAT integration tests hit live API with 50 req/month quota — tests flaky/failing — Status: OPEN
+- [MEDIUM] [2026-03-10, re-checked 2026-12-10] VerifyVAT's live API has a quota of 50 requests a month, so the suite that asserts a live hit is skipped (`describe.skip` in `integration/company-lookup.flow.test.ts`) — Status: OPEN
 
 Standing rules from resolved entries (each entry, whole: `docs/history/platform.md`, "Known Issues, resolved"):
 - ⚠ **Never `.rejects` / `.resolves` in `packages/tests`.** On Windows one deadlocks after MongoDB I/O, the shared

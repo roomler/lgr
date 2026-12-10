@@ -193,10 +193,9 @@ Update CLAUDE.md with:
 - `## Known Issues` — append new, mark resolved old
 - `## Architecture Decisions Log` — if new decisions were made
 
-Update `.claude/skills/` files:
-- `performance-patterns.md` — new optimizations discovered
-- `security-patterns.md` — new security findings
-- `bug-patterns.md` — new bug patterns fixed
+Record what was learned where the repository keeps it (FR-32.13):
+- a new trap (⚠) or never/always rule: the rule file of its area, `.claude/rules/<area>.md`, or the part of that area
+- how it was found and fixed: the history of its area, `docs/history/<area>.md`
 
 Commit: `docs(claude): health-check learnings [date]`
 
