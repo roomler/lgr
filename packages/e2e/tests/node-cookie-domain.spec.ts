@@ -3,8 +3,8 @@ import { createServer } from 'node:http'
 import { test, expect } from '@playwright/test'
 import { NO_STACK, cloud, node, serverToCloudConsent } from './helpers/node'
 import {
-  buildFacts, fetchFrom, holding, jarFacts, leakIn, navigateFrom, openDirect, plantCookie, probeOf, setCookieFact, setCookieFacts,
-  siteOf, tokensIn, watchWire,
+  buildFacts, fetchFrom, holding, jarFacts, leakIn, navigateFrom, openDirect, plantCookie, probeOf, sentTo, setCookieFact,
+  setCookieFacts, siteOf, tokensIn, watchWire,
 } from './helpers/cookie-wire'
 
 /**
@@ -181,6 +181,17 @@ const standIns = () => {
       plain_session_names: ['auth@lab.localhost'],
     })
 
+    const kept = [
+      { ...cookie, name: '__Host-auth', domain: 'lab.localhost' },
+      { ...cookie, name: 'wide', domain: '.lab.localhost' },
+      { ...cookie, name: '__Host-auth', domain: 'shop.lab.localhost' },
+      { ...cookie, name: 'far', domain: 'shoplab.localhost' },
+    ]
+    const sentNames = (host: string) => sentTo(kept, host).map(c => `${c.name}@${c.domain}`)
+    expect(sentNames('shop.lab.localhost')).toEqual(['wide@.lab.localhost', '__Host-auth@shop.lab.localhost'])
+    expect(sentNames('LAB.localhost')).toEqual(['__Host-auth@lab.localhost', 'wide@.lab.localhost'])
+    expect(sentNames('elsewhere.localhost')).toEqual([])
+
     const sent = (url: string, setCookies: string[], cookieNames: string[] = []) =>
       ({ url, site: 'none', cookieNames, authorization: '', cookie: '', status: 200, setCookies })
     expect(setCookieFacts([
@@ -325,7 +336,7 @@ test.describe('the org\'s address and the cloud, as a browser keeps and sends th
     const signedIn = await test.step('the address\'s sign-in, Sign in with LGR, the cloud\'s sign-in, to its consent page', async () => {
       await serverToCloudConsent(page, node.homed, node.addressUrl)
       const token = await page.evaluate(() => sessionStorage.getItem('lgr_token') || localStorage.getItem('lgr_token') || '')
-      const held = (await context.cookies(cloudOrigin)).filter(c => c.name === '__Host-auth' || c.name === '__Host-refresh')
+      const held = sentTo(await context.cookies(), hosts.cloud).filter(c => c.name === '__Host-auth' || c.name === '__Host-refresh')
       return { token, secrets: [token, ...held.map(c => c.value)].filter(Boolean) }
     })
 
@@ -343,7 +354,7 @@ test.describe('the org\'s address and the cloud, as a browser keeps and sends th
     const held = await test.step('what the address holds, and whether any of it is the cloud\'s', async () => {
       const stored = await page.evaluate(() => [localStorage, sessionStorage]
         .flatMap(s => Array.from({ length: s.length }, (_, i) => s.getItem(s.key(i) ?? '') ?? '')))
-      const values = [...stored, ...(await context.cookies(address)).map(c => c.value)]
+      const values = [...stored, ...sentTo(await context.cookies(), hosts.address).map(c => c.value)]
       const shaped = [...new Set(values.flatMap(v => tokensIn(v)))]
       let valid = 0
       for (const piece of shaped) if ((await cloud('/api/auth/me', { token: piece })).status === 200) valid++
