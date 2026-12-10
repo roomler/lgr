@@ -108,9 +108,9 @@ function plantOf(jar: Parameters<typeof jarFacts>[0], D: string, sent: Probe) {
   }
 }
 
-test.describe.serial('the recorder and its rules, on two stand-in hosts of one site', () => {
-  test.skip(node.supervisor, 'a lane runs the journey below instead')
-
+// Left out of the file on a lane, which runs the journey below instead: the lane's report then holds the journey
+// alone.
+const standIns = () => {
   let servers: Server[] = []
   let CLOUD = ''
   let ADDR = ''
@@ -296,7 +296,8 @@ test.describe.serial('the recorder and its rules, on two stand-in hosts of one s
     expect(leakIn(JSON.stringify({ ...facts, reached: SHAPED }), secrets)).toBe('the shape of a token')
     expect(leakIn(JSON.stringify({ ...facts, reached: TOKEN }), secrets)).toBe('a value')
   })
-})
+}
+if (!node.supervisor) test.describe.serial('the recorder and its rules, on two stand-in hosts of one site', standIns)
 
 /**
  * The journey, on a lane. The person opens the org's address and signs in there with "Sign in with LGR",
