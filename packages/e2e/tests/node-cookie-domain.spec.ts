@@ -1,6 +1,7 @@
+import { writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { test, expect } from '@playwright/test'
-import { node } from './helpers/node'
+import { NO_STACK, cloud, node, serverToCloudConsent } from './helpers/node'
 import {
   buildFacts, fetchFrom, holding, jarFacts, leakIn, navigateFrom, openDirect, plantCookie, probeOf, setCookieFact, setCookieFacts,
   siteOf, tokensIn, watchWire,
@@ -294,5 +295,108 @@ test.describe.serial('the recorder and its rules, on two stand-in hosts of one s
     expect(leakIn(JSON.stringify(facts), secrets)).toBe('')
     expect(leakIn(JSON.stringify({ ...facts, reached: SHAPED }), secrets)).toBe('the shape of a token')
     expect(leakIn(JSON.stringify({ ...facts, reached: TOKEN }), secrets)).toBe('a value')
+  })
+})
+
+/**
+ * The journey, on a lane. The person opens the org's address and signs in there with "Sign in with LGR",
+ * through the cloud's sign-in and consent pages and back. The facts are taken on the way: what the cloud
+ * holds for the person, what the address holds afterwards and whether any of it is the cloud's, what a
+ * page of the address gets the browser to send to the cloud, and, in a second browser, whether a page of
+ * the address can write a cookie that the cloud's host receives. They are written to
+ * `cookie-domain-facts.json`, and only once no value of the run is in the text.
+ */
+test.describe('the org\'s address and the cloud, as a browser keeps and sends their cookies', () => {
+  test.skip(!node.cloudUrl, NO_STACK)
+  test.skip(!node.supervisor || !node.addressUrl || !node.idpTrusted,
+    'needs a lane: a real supervisor\'s tunnel and mirror, the org\'s address, a trusted sign-in (E2E_NODE_SUPERVISOR, E2E_NODE_ADDRESS_URL, E2E_NODE_IDP_TRUSTED)')
+
+  test('signed in at the org\'s address through the cloud, what the browser kept and sent is written down', async ({ browser, context, page }, testInfo) => {
+    test.setTimeout(300_000)
+    const cloudOrigin = new URL(node.cloudUrl).origin
+    const address = new URL(node.addressUrl).origin
+    const hosts = { cloud: new URL(cloudOrigin).hostname, address: new URL(address).hostname }
+    const where = { cloud_host: hosts.cloud, address_host: hosts.address, ...siteOf(hosts.cloud, hosts.address) }
+    const ME = `${cloudOrigin}/api/auth/me`
+    const wire = await watchWire(context, page)
+    const toAddress = () => wire.requests().filter(r => new URL(r.url).hostname === hosts.address)
+
+    const signedIn = await test.step('the address\'s sign-in, Sign in with LGR, the cloud\'s sign-in, to its consent page', async () => {
+      await serverToCloudConsent(page, node.homed, node.addressUrl)
+      const token = await page.evaluate(() => sessionStorage.getItem('lgr_token') || localStorage.getItem('lgr_token') || '')
+      const held = (await context.cookies(cloudOrigin)).filter(c => c.name === '__Host-auth' || c.name === '__Host-refresh')
+      return { token, secrets: [token, ...held.map(c => c.value)].filter(Boolean) }
+    })
+
+    const idp = await test.step('Continue: back at the address, past its sign-in pages, the org switcher shown', async () => {
+      await page.locator('[data-test="idp-continue"]').click()
+      await page.waitForURL(u => u.origin === address && !u.pathname.startsWith('/auth/'), { timeout: 60_000 })
+      await expect(page.getByTestId('org-switcher')).toBeVisible({ timeout: 15_000 })
+      const me_status = await page.evaluate(() => {
+        const token = sessionStorage.getItem('lgr_token') || localStorage.getItem('lgr_token') || ''
+        return fetch('/api/auth/me', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }).then(r => r.status, () => 0)
+      })
+      return { completed: true, me_status }
+    })
+
+    const held = await test.step('what the address holds, and whether any of it is the cloud\'s', async () => {
+      const stored = await page.evaluate(() => [localStorage, sessionStorage]
+        .flatMap(s => Array.from({ length: s.length }, (_, i) => s.getItem(s.key(i) ?? '') ?? '')))
+      const values = [...stored, ...(await context.cookies(address)).map(c => c.value)]
+      const shaped = [...new Set(values.flatMap(v => tokensIn(v)))]
+      let valid = 0
+      for (const piece of shaped) if ((await cloud('/api/auth/me', { token: piece })).status === 200) valid++
+      const requests = toAddress().map(r => `${r.authorization}\n${r.cookie}`)
+      const tokens = {
+        cloud_known: signedIn.secrets.length,
+        address_values: values.length,
+        in_address_values: holding(values, signedIn.secrets),
+        address_requests: requests.length,
+        in_address_requests: holding(requests, signedIn.secrets),
+        address_token_shaped: shaped.length,
+        address_valid_on_cloud: valid,
+      }
+      return { values, tokens }
+    })
+
+    const same_site = await test.step('from the address\'s page, the cloud\'s session: a fetch, the page\'s own navigation, a direct one', async () => {
+      const fetched = await fetchFrom(page, wire, ME)
+      const nav = await navigateFrom(page, wire, ME)
+      await page.goto(node.addressUrl, { waitUntil: 'domcontentloaded' })
+      return { fetch: fetched, nav, baseline: await openDirect(page, wire, ME) }
+    })
+
+    const jar = await context.cookies([cloudOrigin, address])
+    const set_cookie = setCookieFacts(wire.requests(), hosts)
+
+    const planted = await test.step('in a second browser, a page of the address writes cookies for the domain the hosts share', async () => {
+      const second = await browser.newContext({ ignoreHTTPSErrors: true })
+      const tab = await second.newPage()
+      const secondWire = await watchWire(second, tab)
+      await tab.goto(node.addressUrl, { waitUntil: 'domcontentloaded' })
+      if (where.D) {
+        await plantCookie(tab, 'auth', signedIn.token, where.D)
+        await plantCookie(tab, '__Host-auth', signedIn.token, where.D)
+      }
+      const kept = await second.cookies([cloudOrigin, address])
+      const sent = await openDirect(tab, secondWire, ME)
+      await secondWire.stop()
+      await second.close()
+      return { plant: plantOf(kept, where.D, sent), kept }
+    })
+
+    await test.step('the facts, written once no value of the run is in them', async () => {
+      const facts = buildFacts({
+        where, set_cookie, ...jarFacts(jar, [hosts.cloud, hosts.address]), tokens: held.tokens, same_site, idp,
+        plant: planted.plant, reached: 'end',
+      })
+      const text = JSON.stringify(facts, null, 2)
+      const cookieValues = [...jar, ...planted.kept].map(c => c.value)
+      const seen = [...held.values, ...signedIn.secrets, ...cookieValues, ...wire.requests().flatMap(r => [r.authorization, r.cookie, ...r.setCookies])]
+      const secrets = [...signedIn.secrets, ...cookieValues, ...new Set(seen.flatMap(v => tokensIn(v))), node.homed.password]
+      expect(leakIn(text, secrets), 'the facts hold no value of the run').toBe('')
+      writeFileSync(testInfo.outputPath('cookie-domain-facts.json'), text)
+    })
+    await wire.stop()
   })
 })
