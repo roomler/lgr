@@ -13,6 +13,7 @@
     "./price-tiers": "./src/price-tiers.ts",
     "./stock-receipt-price": "./src/stock-receipt-price.ts",
     "./movement-prices": "./src/movement-prices.ts",
+    "./product-export": "./src/product-export.ts",
     "./print-line-columns": "./src/print-line-columns.ts",
     "./document-signers": "./src/document-signers.ts",
     "./doc-email": "./src/doc-email.ts",
