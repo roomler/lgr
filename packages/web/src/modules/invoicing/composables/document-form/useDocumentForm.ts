@@ -19,6 +19,7 @@
 import { ref, computed } from 'vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
+import { stockReceiptLevelsQuery } from 'config/stock-receipt-price'
 import type { PrintSettings } from '../print-settings'
 import type { DocumentTypeConfig, PrintChoice, UseDocumentFormOptions } from './types'
 import { COLLAPSE, IMPORT_KEY } from './form-actions'
@@ -96,15 +97,15 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   }
 
   /**
-   * One section per receipt the bill booked, its prices at `priceLevel` (`config/stock-receipt-price`). It prints
-   * what was booked, not what the form holds, so nothing is saved first: no edit on the form changes a receipt.
-   * The dialog closes once the file is there; a refusal leaves it open, with what the server said.
+   * One section per receipt the bill booked, its prices at `priceLevels`, in that order (`config/stock-receipt-price`).
+   * It prints what was booked, not what the form holds, so nothing is saved first: no edit on the form changes a
+   * receipt. The dialog closes once the file is there; a refusal leaves it open, with what the server said.
    */
-  async function printStockReceipt(priceLevel: string) {
+  async function printStockReceipt(priceLevels: string[]) {
     const id = route.params.id as string
     if (!id || !stockReceipts.value.length) return
     try {
-      await exportStockReceipt(id, `${invoiceNumber.value || id}-stock-receipt`, 'pdf', 'detailed', undefined, appStore.locale, 'stock_receipt', undefined, { priceLevel })
+      await exportStockReceipt(id, `${invoiceNumber.value || id}-stock-receipt`, 'pdf', 'detailed', undefined, appStore.locale, 'stock_receipt', undefined, stockReceiptLevelsQuery(priceLevels))
       stockReceiptDialog.value = false
     } catch (e: any) {
       showError(e?.response?.data?.message || t('export.failed'))

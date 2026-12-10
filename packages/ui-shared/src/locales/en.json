@@ -2728,7 +2728,9 @@
       "printAction": "Print Stock Receipt",
       "hint": "Print the goods receipt this bill booked — one per warehouse the goods went into",
       "price": "Price to print",
-      "booked": "Booked price (as on the receipt)"
+      "booked": "Booked price (as on the receipt)",
+      "addPrice": "Add a price",
+      "column": "Column {n}"
     },
     "reservations": {
       "repeatOf": "reserved again",

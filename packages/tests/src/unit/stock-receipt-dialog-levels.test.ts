@@ -2,7 +2,9 @@ import { describe, it, expect, beforeEach, afterAll } from 'bun:test'
 import { setSession } from 'ui-shared/session/session'
 import { ALL, NOTHING, type CapabilityId, type Grant } from 'config/access'
 import { PRICE_TIER_NAMES } from 'config/constants'
-import { priceLevelItems, rememberPriceLevel, startingPriceLevel } from '../../../web/src/modules/invoicing/composables/stock-receipt-price'
+import {
+  canAddPriceRow, chosenPriceLevels, movePriceRow, priceLevelItems, priceRowChoices, rememberPriceLevels, removePriceRow, startingPriceLevels,
+} from '../../../web/src/modules/invoicing/composables/stock-receipt-price'
 import en from '../../../ui-shared/src/locales/en.json'
 import bg from '../../../ui-shared/src/locales/bg.json'
 import de from '../../../ui-shared/src/locales/de.json'
@@ -10,7 +12,8 @@ import mk from '../../../ui-shared/src/locales/mk.json'
 
 /**
  * Owner, 2026-11-15: a bill's „Складова разписка" opens a dialog with the price to print, „Цена на едро" until the
- * person chooses another, and the choice remembered per user. This holds what the dialog lists and what it opens on.
+ * person chooses another, and the choice remembered per user. Owner, 2026-12-10: several prices, added and sorted, one
+ * column each. This holds what the dialog lists, what it opens on, and what its rows offer and print.
  */
 
 // A tab: the session lives in the window's sessionStorage; a remembered setting in localStorage, under the user and org.
@@ -86,46 +89,126 @@ describe('what the dialog lists', () => {
   })
 })
 
+/** Where the one level chosen before lists was kept (2026-11-15), and where the levels last printed are (2026-12-10). */
+const ONE_LEVEL = 'lgr:stock-receipt-price:u1:o1'
+const LEVELS = 'lgr:stock-receipt-prices:u1:o1'
+
 describe('what the dialog opens on', () => {
   it('„Цена на едро" until the person has chosen', () => {
-    expect(startingPriceLevel(ALL)).toBe('Цена на едро')
+    expect(startingPriceLevels(ALL)).toEqual(['Цена на едро'])
   })
 
-  it('the first level the role sees when it does not see „Цена на едро"', () => {
-    expect(startingPriceLevel(grant('products.price:selling', 'products.price:1'))).toBe('selling')
-    expect(startingPriceLevel(NOTHING)).toBe('booked')
+  it('the first level the role sees when it does not see „Цена на едро"; none when it sees none of the print\'s', () => {
+    expect(startingPriceLevels(grant('products.price:selling', 'products.price:1'))).toEqual(['selling'])
+    expect(startingPriceLevels(NOTHING)).toEqual(['booked'])
+    // A movement's booked price is a cost: a role with no level and no costs opens on none, and „Печат" stays disabled.
+    expect(startingPriceLevels(NOTHING, 'movement')).toEqual([])
   })
 
-  it('the last choice, kept per user and org', () => {
-    rememberPriceLevel('Цена 2')
-    expect(startingPriceLevel(ALL)).toBe('Цена 2')
-    expect(remembered.keys()).toEqual(['lgr:stock-receipt-price:u1:o1'])
+  it('the levels last printed, in their order, kept per user and org', () => {
+    rememberPriceLevels(['Цена 2', 'selling', 'booked'])
+    expect(startingPriceLevels(ALL)).toEqual(['Цена 2', 'selling', 'booked'])
+    expect(remembered.keys()).toEqual([LEVELS])
 
     // Another person on the same PC, and the same person in another org, start from the default.
     signIn('u2', 'o1')
-    expect(startingPriceLevel(ALL)).toBe('Цена на едро')
+    expect(startingPriceLevels(ALL)).toEqual(['Цена на едро'])
     signIn('u1', 'o2')
-    expect(startingPriceLevel(ALL)).toBe('Цена на едро')
-    rememberPriceLevel('booked')
-    expect(startingPriceLevel(ALL)).toBe('booked')
+    expect(startingPriceLevels(ALL)).toEqual(['Цена на едро'])
+    rememberPriceLevels(['booked'])
+    expect(startingPriceLevels(ALL)).toEqual(['booked'])
 
     signIn('u1', 'o1')
-    expect(startingPriceLevel(ALL)).toBe('Цена 2')
+    expect(startingPriceLevels(ALL)).toEqual(['Цена 2', 'selling', 'booked'])
   })
 
-  it('the default again once the remembered level is one the role no longer sees', () => {
-    rememberPriceLevel('Цена 2')
+  it('someone who never printed a list starts on the level they chose before lists, which is read and never written', () => {
+    remembered.setItem(ONE_LEVEL, JSON.stringify('Цена 2'))
+    expect(startingPriceLevels(ALL)).toEqual(['Цена 2'])
+    rememberPriceLevels(['selling', 'Цена 1'])
+    expect(startingPriceLevels(ALL)).toEqual(['selling', 'Цена 1'])
+    // As it was: a rollback to the one-level dialog finds it.
+    expect(remembered.getItem(ONE_LEVEL)).toBe('"Цена 2"')
+  })
+
+  it('a level the role no longer sees is left out, and kept: the role may get it back', () => {
+    rememberPriceLevels(['Цена 2', 'selling', 'Цена на едро'])
     const narrowed = grant('products.price:selling', 'products.price:wholesale', 'products.price:1')
-    expect(startingPriceLevel(narrowed)).toBe('Цена на едро')
-    expect(startingPriceLevel(grant('products.price:selling', 'products.price:1'))).toBe('selling')
-    // What was remembered is left alone: the role may get the level back.
-    expect(startingPriceLevel(ALL)).toBe('Цена 2')
+    expect(startingPriceLevels(narrowed)).toEqual(['selling', 'Цена на едро'])
+    expect(startingPriceLevels(ALL)).toEqual(['Цена 2', 'selling', 'Цена на едро'])
+
+    // All of them gone: the default, or the first level the role sees; never the level chosen before lists.
+    remembered.setItem(ONE_LEVEL, JSON.stringify('Цена 1'))
+    rememberPriceLevels(['Цена 2'])
+    expect(startingPriceLevels(narrowed)).toEqual(['Цена на едро'])
+    expect(startingPriceLevels(grant('products.price:selling', 'products.price:1'))).toEqual(['selling'])
   })
 
-  it('the default when what is stored is no level at all', () => {
+  it('what is stored is read for the levels it names, once each; with none, as if nothing were stored', () => {
+    remembered.setItem(LEVELS, JSON.stringify(['Цена2', 'Цена 99', 7, 'Цена 2', 'selling']))
+    expect(startingPriceLevels(ALL)).toEqual(['Цена 2', 'selling'])
+    for (const stored of ['"selling"', '{"0":"selling"}', 'not json', '[]', '["Цена 99"]', 'null', '42']) {
+      remembered.setItem(LEVELS, stored)
+      expect({ stored, opensOn: startingPriceLevels(ALL) }).toEqual({ stored, opensOn: ['Цена на едро'] })
+    }
+  })
+
+  it('the default when the level stored before lists is no level at all', () => {
     for (const stored of ['"Цена 99"', '{"key":"selling"}', 'not json', '""', 'null', '42']) {
-      remembered.setItem('lgr:stock-receipt-price:u1:o1', stored)
-      expect({ stored, opensOn: startingPriceLevel(ALL) }).toEqual({ stored, opensOn: 'Цена на едро' })
+      remembered.setItem(ONE_LEVEL, stored)
+      expect({ stored, opensOn: startingPriceLevels(ALL) }).toEqual({ stored, opensOn: ['Цена на едро'] })
+    }
+  })
+})
+
+describe('the rows: one price each, added, sorted and removed', () => {
+  // A role that sees the selling price, „Цена на едро" and „Цена 1"; a bill's booked price asks nothing more.
+  const items = priceLevelItems(grant('products.price:selling', 'products.price:wholesale', 'products.price:1'), words(en), 'en')
+  const values = (list: Array<{ value: string }>) => list.map((i) => i.value)
+
+  it('a row offers the levels no other row has chosen, its own among them, in the list\'s order', () => {
+    expect(values(items)).toEqual(['selling', 'Цена на едро', 'Цена 1', 'booked'])
+    const rows = ['Цена 1', 'selling']
+    expect(values(priceRowChoices(items, rows, 0))).toEqual(['Цена на едро', 'Цена 1', 'booked'])
+    expect(values(priceRowChoices(items, rows, 1))).toEqual(['selling', 'Цена на едро', 'booked'])
+    // A row just added offers only what is left.
+    expect(values(priceRowChoices(items, [...rows, ''], 2))).toEqual(['Цена на едро', 'booked'])
+  })
+
+  it('„+ Add a price" while a level is left for one more row; not once every level has its row', () => {
+    expect(canAddPriceRow(items, ['selling'])).toBe(true)
+    expect(canAddPriceRow(items, ['selling', 'Цена 1', ''])).toBe(true)
+    expect(canAddPriceRow(items, ['selling', 'Цена 1', 'booked', ''])).toBe(false)
+    expect(canAddPriceRow(items, ['selling', 'Цена 1', 'booked', 'Цена на едро'])).toBe(false)
+    // A role that sees one level has nothing to add.
+    expect(canAddPriceRow(priceLevelItems(NOTHING, words(en), 'en'), ['booked'])).toBe(false)
+  })
+
+  it('a row moves a place up or down; at either end it stays; the rows given are never changed', () => {
+    const rows = ['a', 'b', 'c']
+    expect(movePriceRow(rows, 1, -1)).toEqual(['b', 'a', 'c'])
+    expect(movePriceRow(rows, 1, 1)).toEqual(['a', 'c', 'b'])
+    expect(movePriceRow(rows, 0, -1)).toEqual(rows)
+    expect(movePriceRow(rows, 2, 1)).toEqual(rows)
+    expect(rows).toEqual(['a', 'b', 'c'])
+  })
+
+  it('a row is removed; the last one stays', () => {
+    expect(removePriceRow(['a', 'b', 'c'], 1)).toEqual(['a', 'c'])
+    expect(removePriceRow(['a'], 0)).toEqual(['a'])
+  })
+
+  it('„Печат" prints every row\'s level in order, and nothing while a row has none', () => {
+    expect(chosenPriceLevels(['Цена 1', 'selling'])).toEqual(['Цена 1', 'selling'])
+    expect(chosenPriceLevels(['Цена 1', ''])).toBeNull()
+    expect(chosenPriceLevels([''])).toBeNull()
+    expect(chosenPriceLevels([])).toBeNull()
+  })
+
+  it('its own words are in the four catalogues: „+ Add a price", and each row\'s column', () => {
+    for (const [locale, cat] of Object.entries({ en, bg, de, mk })) {
+      const sr = (cat as any).invoicing.stockReceipt
+      expect({ locale, addPrice: typeof sr.addPrice, column: String(sr.column).includes('{n}') }).toEqual({ locale, addPrice: 'string', column: true })
     }
   })
 })

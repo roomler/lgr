@@ -192,13 +192,13 @@ describe('„Получател" on a supplier bill, and „Приел" on its s
     expect(form).toContain('Получател: Елена Петрова')
     expect(form).not.toContain('Съставил: Елена')
 
-    const receipt = await buildStockReceiptData(w.orgId, await w.stored(bill.id), 'bg', BOOKED)
+    const receipt = await buildStockReceiptData(w.orgId, await w.stored(bill.id), 'bg', [BOOKED])
     expect(receipt!.receivedBy).toBe('Елена Петрова')
     expect(text(buildStockReceiptHtml(receipt!).html)).toContain('Приел: Елена Петрова')
 
     await w.rename('Елена', 'Георгиева')
     expect(await w.formText(bill.id)).toContain('Получател: Елена Георгиева')
-    expect((await buildStockReceiptData(w.orgId, await w.stored(bill.id), 'bg', BOOKED))!.receivedBy).toBe('Елена Георгиева')
+    expect((await buildStockReceiptData(w.orgId, await w.stored(bill.id), 'bg', [BOOKED]))!.receivedBy).toBe('Елена Георгиева')
   }, 60_000)
 
   it('a bill whose creator names nobody prints the cells as they always were', async () => {
@@ -210,7 +210,7 @@ describe('„Получател" on a supplier bill, and „Приел" on its s
     const doc = await printableDocument(w.orgId, await w.stored(bill.id))
     expect('receivedBy' in doc).toBe(false)
     expect(await w.formText(bill.id)).toMatch(/Получател: Съставил: /)
-    const receipt = await buildStockReceiptData(w.orgId, await w.stored(bill.id), 'bg', BOOKED)
+    const receipt = await buildStockReceiptData(w.orgId, await w.stored(bill.id), 'bg', [BOOKED])
     expect(receipt!.receivedBy).toBe('')
     expect(buildStockReceiptHtml(receipt!).html).toContain('<td>Приел:</td>')
   }, 60_000)

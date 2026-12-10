@@ -11,7 +11,8 @@ import { openSelect } from './helpers/vuetify'
  *
  * The sheet is what the warehouse prices the goods from, so the button asks which price to print
  * before it prints anything: „Цена на едро" until the person chooses another, and their last choice
- * after that, on any bill (`&priceLevel=`).
+ * after that, on any bill (`&priceLevel=`). Since 2026-12-10 it may print several, added and sorted
+ * in the dialog, one column each in that order (`&priceLevels=`).
  */
 
 test('a received bill asks which price its „Stock receipt" prints, and remembers the answer', async ({ page }) => {
@@ -76,6 +77,63 @@ test('a received bill asks which price its „Stock receipt" prints, and remembe
   expect(second.suggestedFilename()).toBe(`${another.number}-stock-receipt.pdf`)
   await expect(dialog).toBeHidden()
   expect(asked).toEqual(['selling', 'selling'])
+})
+
+test('several prices: added, sorted, printed one column each in that order, and remembered', async ({ page }) => {
+  const bill = await receivedBill()
+  await loginForApp(page)
+
+  // Every print the page asks the server for, by the parameter that names its levels.
+  const asked: Array<{ priceLevel: string | null; priceLevels: string | null }> = []
+  page.on('request', (r) => {
+    const url = new URL(r.url())
+    if (url.searchParams.get('doc') === 'stock_receipt') {
+      asked.push({ priceLevel: url.searchParams.get('priceLevel'), priceLevels: url.searchParams.get('priceLevels') })
+    }
+  })
+
+  await page.goto(`/invoicing/bills/${bill.id}/edit`)
+  const print = page.getByTestId('print-stock-receipt')
+  await expect(print).toBeVisible({ timeout: 15000 })
+  await print.click()
+  const dialog = page.getByTestId('stock-receipt-dialog')
+  const chosen = dialog.locator('.v-select__selection-text')
+  const confirm = page.getByTestId('stock-receipt-confirm')
+  await expect(chosen).toHaveText(['Цена на едро'])
+
+  // „Add a price": a second row, empty until chosen, and „Печат" waits for it. Of two rows each is the column it prints.
+  await dialog.getByTestId('stock-receipt-add-price').click()
+  await expect(dialog.getByTestId('stock-receipt-price-row')).toHaveCount(2)
+  await expect(confirm).toBeDisabled()
+  // It offers every level but the one the first column has.
+  await openSelect(dialog, /column 2/i)
+  await expect(page.getByRole('option')).toHaveText([
+    'Selling Price', 'Trade-discount price',
+    ...Array.from({ length: 11 }, (_, n) => `Цена ${n}`),
+    'Booked price (as on the receipt)',
+  ])
+  await page.getByRole('option', { name: 'Selling Price', exact: true }).click()
+  await expect(chosen).toHaveText(['Цена на едро', 'Selling Price'])
+
+  // Moved up, the selling price prints first.
+  await dialog.getByTestId('stock-receipt-price-up-2').click()
+  await expect(chosen).toHaveText(['Selling Price', 'Цена на едро'])
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), confirm.click()])
+  expect(download.suggestedFilename()).toBe(`${bill.number}-stock-receipt.pdf`)
+  expect(readFileSync((await download.path())!).subarray(0, 4).toString()).toBe('%PDF')
+  await expect(dialog).toBeHidden()
+  expect(asked).toEqual([{ priceLevel: null, priceLevels: 'selling,Цена на едро' }])
+
+  // The next print opens on the same columns in the same order. With one removed it is one price again, under the
+  // label it always had, and the request is the one it always was.
+  await print.click()
+  await expect(chosen).toHaveText(['Selling Price', 'Цена на едро'])
+  await dialog.getByTestId('stock-receipt-price-remove-1').click()
+  await expect(chosen).toHaveText(['Цена на едро'])
+  await expect(dialog.getByRole('combobox', { name: /price to print/i })).toHaveCount(1)
+  const [second] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), confirm.click()])
+  expect(second.suggestedFilename()).toBe(`${bill.number}-stock-receipt.pdf`)
+  expect(asked).toEqual([{ priceLevel: null, priceLevels: 'selling,Цена на едро' }, { priceLevel: 'Цена на едро', priceLevels: null }])
 })
 
 test('a bill that booked nothing offers no „Stock receipt"', async ({ page }) => {

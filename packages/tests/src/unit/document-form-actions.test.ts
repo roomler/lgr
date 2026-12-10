@@ -208,9 +208,9 @@ describe('„Складова разписка" asks which price to print before
     }
   })
 
-  it('the dialog\'s „Печат" prints at the level it chose, then closes it; a refusal leaves it open', () => {
-    const body = between(composable, 'async function printStockReceipt(priceLevel: string)', 'const stockReceiptAction')
-    expect(body).toContain("'stock_receipt', undefined, { priceLevel })")
+  it('the dialog\'s „Печат" prints at the levels it chose, then closes it; a refusal leaves it open', () => {
+    const body = between(composable, 'async function printStockReceipt(priceLevels: string[])', 'const stockReceiptAction')
+    expect(body).toContain("'stock_receipt', undefined, stockReceiptLevelsQuery(priceLevels))")
     const printed = body.indexOf('await exportStockReceipt(')
     const closed = body.indexOf('stockReceiptDialog.value = false')
     const refused = body.indexOf('} catch')
@@ -233,9 +233,9 @@ describe('„Складова разписка" asks which price to print before
     expect(template).toMatch(/data-testid="stock-receipt-cancel" @click="open = false"/)
     expect(template).toMatch(/data-testid="stock-receipt-confirm"\s+@click="confirm"/)
     const confirm = between(dialog, 'function confirm()', '</script>')
-    expect(confirm.indexOf('rememberPriceLevel(level.value)')).toBeGreaterThan(-1)
-    expect(confirm.indexOf("emit('confirm', level.value)")).toBeGreaterThan(confirm.indexOf('rememberPriceLevel(level.value)'))
-    expect((dialog.match(/rememberPriceLevel\(/g) ?? []).length).toBe(1)
+    expect(confirm.indexOf('rememberPriceLevels(levels)')).toBeGreaterThan(-1)
+    expect(confirm.indexOf("emit('confirm', levels)")).toBeGreaterThan(confirm.indexOf('rememberPriceLevels(levels)'))
+    expect((dialog.match(/rememberPriceLevels\(/g) ?? []).length).toBe(1)
   })
 
   it('it reads the levels and the last choice again every time it opens, from the one list the route checks', () => {
@@ -244,11 +244,13 @@ describe('„Складова разписка" asks which price to print before
     expect(opened).toContain('priceLevelItems(grant,')
     // A movement's own receipt (`source`) asks the cost figures for its booked price (S-39), so the levels follow it,
     // and a role that sees none of them opens on none.
-    expect(opened).toContain('startingPriceLevel(grant, props.source)')
-    expect(opened).toContain("level.value = items.value.some((item) => item.value === start) ? start : ''")
+    expect(opened).toContain('startingPriceLevels(grant, props.source)')
+    expect(opened).toContain("rows.value = toRows(start.length ? start : [''])")
     const levels = read('web/src/modules/invoicing/composables/stock-receipt-price.ts')
     expect(levels).toContain("from 'config/stock-receipt-price'")
     // Per user and org, through the session: never a key of its own.
+    expect(levels).toContain("rememberedSetting<string[]>('stock-receipt-prices')")
+    // The single level an older build remembered is still read: a list starts from it.
     expect(levels).toContain("rememberedSetting<string>('stock-receipt-price')")
     expect(levels).not.toMatch(/localStorage|sessionStorage/)
   })

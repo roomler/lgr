@@ -521,12 +521,13 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     return new Response(rendered.buffer as any)
   }, { isSignIn: true })
   /**
-   * „Складова разписка" of a movement (owner, 2026-12-07), for whoever may read it, at `?priceLevel=` (the bill's
-   * levels, `config/stock-receipt-price`). A receipt a supplier bill booked prints THAT BILL's stock receipt, the same
-   * bytes and name as `GET /invoicing/export/:billId?doc=stock_receipt`, with that route's gates; for a session told
-   * of no bill (#493) it is the movement's own. Any other movement that brought goods into one of our warehouses
-   * prints its own receipt, where `booked` is the line's cost and asks the cost figures (S-39). A dispatch, a
-   * write-off, a draft, and goods taken back print none (`movementStockReceiptRefusal`).
+   * „Складова разписка" of a movement (owner, 2026-12-07), for whoever may read it, at `?priceLevel=` or, several in
+   * an order, `?priceLevels=` (the bill's levels, `config/stock-receipt-price`). A receipt a supplier bill booked
+   * prints THAT BILL's stock receipt, the same bytes and name as `GET /invoicing/export/:billId?doc=stock_receipt`,
+   * with that route's gates; for a session told of no bill (#493) it is the movement's own. Any other movement that
+   * brought goods into one of our warehouses prints its own receipt, where `booked` is the line's cost and asks the
+   * cost figures (S-39). A dispatch, a write-off, a draft, and goods taken back print none
+   * (`movementStockReceiptRefusal`).
    */
   .get('/:id/stock-receipt', async ({ params: { orgId, id }, query, user, status, set }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -534,7 +535,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     if (!subject) return status(404, { message: 'Stock movement not found' })
     const { movement, bill } = subject
     const grant = grantOf(user)
-    const ask = { priceLevel: query.priceLevel, locale: query.locale }
+    const ask = { priceLevel: query.priceLevel, priceLevels: query.priceLevels, locale: query.locale }
 
     const refusal = movementStockReceiptRefusal(movement, bill)
     if (refusal) return status(refusal.status, { code: refusal.code, message: refusal.message })
