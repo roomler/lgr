@@ -58,7 +58,14 @@ export const UPLINK_PATH = '/api/node/v1/uplink'
 export const HELLO_DEADLINE_MS = 10_000
 export const TICK_MS = 30_000
 export const DEAD_AFTER_MS = 75_000
-export const CLOSE = { badRequest: 4400, unauthenticated: 4401, revoked: 4403, timeout: 4408, replaced: 4409, homeChanged: 4410 } as const
+/**
+ * A heartbeat counts as later than another boot's knock only by more than this: a ping that was
+ * already on its way, and the clocks of two pods, stay inside it.
+ */
+export const CONTEST_GRACE_MS = 10_000
+/** A contest older than this proves nothing any more: a master retries within five minutes at the latest. */
+export const CONTEST_OPEN_MS = 10 * 60_000
+export const CLOSE = { badRequest: 4400, unauthenticated: 4401, revoked: 4403, timeout: 4408, replaced: 4409, homeChanged: 4410, contested: 4411 } as const
 /** One health frame per this long per socket is kept; the rest are dropped. */
 export const HEALTH_EVERY_MS = 20_000
 /** How often a connection's licences are re-checked, and resent even when nothing changed. */
@@ -385,6 +392,11 @@ async function hello(ws: any, conn: Conn, msg: any): Promise<void> {
   byNode.get(node._id)!.add(ws)
 
   const claim = await claimPresence(conn)
+  // Another boot's holder was heard in the last 75 s: refused until it is heard again, or dies.
+  if (claim === 'contested' && !node.cloneAlarm?.at) {
+    refuseContested(ws, conn)
+    return
+  }
   if (claim === 'clone' || node.cloneAlarm?.at) await alarm(ws, conn, claim === 'clone')
   // FR-20.58: a version global no longer talks to (and one that names none) is outdated.
   conn.outdated = !meetsMinimum(msg?.versions?.app, config.node.minMasterVersion)
@@ -444,19 +456,32 @@ async function hello(ws: any, conn: Conn, msg: any): Promise<void> {
 }
 
 /**
- * Take this connection's `(node, channel)` row: when there is none, when its holder has been silent
- * for 75 s, or when it is the same supervisor's (the same boot nonce) reconnecting. Otherwise the row
- * belongs to a LIVE connection with another boot nonce, and this one is a clone.
+ * Take this connection's `(node, channel)` row. The same supervisor (the same boot nonce) takes its
+ * own row back whatever its age, and an open contest stays on it. A holder silent for 75 s is dead:
+ * any boot takes its place, and the contest goes with the old holder. Where there is no row, it is
+ * created. Otherwise a holder under another boot nonce was heard within 75 s, and a knock alone
+ * proves nothing: a supervisor started again inside those 75 s knocks at its own dead holder. So
+ * the first knock opens a contest on the holder (its nonce and time, kept while knocks repeat) and
+ * is refused. A knock is a clone only when the holder was heard more than the grace after an open
+ * contest's knock: two supervisors alive at the same time.
  */
-async function claimPresence(conn: Conn): Promise<'claimed' | 'replaced' | 'clone'> {
+async function claimPresence(conn: Conn): Promise<'claimed' | 'replaced' | 'clone' | 'contested'> {
   const now = new Date()
   const stale = new Date(now.getTime() - DEAD_AFTER_MS)
   // FR-20.73 (P3-4d): where the other pods forward a request to this server's address.
   const addr = podAddr()
   const ours = { connId: conn.connId, bootNonce: conn.bootNonce!, podId: POD, connectedAt: now, heartbeatAt: now, ...(addr ? { podAddr: addr } : {}) }
-  const before = await NodePresence.findOneAndUpdate(
-    { nodeId: conn.nodeId, channel: conn.ch, $or: [{ heartbeatAt: { $lt: stale } }, { bootNonce: conn.bootNonce }] },
-    { $set: ours, $unset: { clone: 1, ...(addr ? {} : { podAddr: 1 }) } },
+  const unset = { clone: 1, ...(addr ? {} : { podAddr: 1 }) }
+  // The same supervisor, whatever the row's age. An open contest stays: its holder is heard again.
+  let before = await NodePresence.findOneAndUpdate(
+    { nodeId: conn.nodeId, channel: conn.ch, bootNonce: conn.bootNonce },
+    { $set: ours, $unset: unset },
+    { new: false },
+  ).lean()
+  // A holder silent for 75 s: any boot takes its place, and the contest goes with the old holder.
+  before ??= await NodePresence.findOneAndUpdate(
+    { nodeId: conn.nodeId, channel: conn.ch, heartbeatAt: { $lt: stale } },
+    { $set: ours, $unset: { ...unset, contest: 1 } },
     { new: false },
   ).lean()
   if (before) {
@@ -468,8 +493,31 @@ async function claimPresence(conn: Conn): Promise<'claimed' | 'replaced' | 'clon
     return 'claimed'
   } catch (e: any) {
     if (e?.code !== 11000) throw e
-    return 'clone'
   }
+  const row: any = await NodePresence.findOne({ nodeId: conn.nodeId, channel: conn.ch }).lean()
+  // Gone, this boot's, or silent meanwhile: the master's next try decides.
+  if (!row || row.bootNonce === conn.bootNonce || row.heartbeatAt < stale) return 'contested'
+  const knockAt = row.contest?.at ? new Date(row.contest.at).getTime() : 0
+  const open = knockAt > 0 && now.getTime() - knockAt < CONTEST_OPEN_MS
+  if (open && new Date(row.heartbeatAt).getTime() - knockAt > CONTEST_GRACE_MS) return 'clone'
+  // The first knock's time stays while knocks repeat: a heartbeat between two knocks still counts.
+  if (!open) {
+    await NodePresence.updateOne(
+      { nodeId: conn.nodeId, channel: conn.ch, connId: row.connId },
+      { $set: { contest: { bootNonce: conn.bootNonce, at: now } } },
+    )
+  }
+  return 'contested'
+}
+
+/**
+ * A knock refused while another boot's holder was heard in the last 75 s: nothing is taken from the
+ * socket while it closes, and the master tries again by itself.
+ */
+function refuseContested(ws: any, conn: Conn): void {
+  conn.suspended = true
+  send(ws, { t: 'error', code: 'presence_contested', message: 'Another connection of this server was heard in the last 75 s. If this machine was restarted, the link comes back by itself within a few minutes.' })
+  close(ws, CLOSE.contested, 'presence_contested')
 }
 
 /** The same supervisor's older socket on this process: closed, since the newer one holds the row now. */
