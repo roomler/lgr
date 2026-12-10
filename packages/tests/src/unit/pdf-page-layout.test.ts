@@ -4,7 +4,7 @@ import { DEFAULT_PAGE_MARGIN, evaluateRenderedPage } from 'reporting/pdf/base.pd
 import { HOUSE_MARGIN, footerTemplate } from 'reporting/pdf/house-style'
 import { buildInvoiceHtml, INVOICE_MARGIN } from 'reporting/pdf/invoice.pdf'
 import { buildCompanionHtml, COMPANION_MARGIN } from 'reporting/pdf/companion-doc.pdf'
-import { buildStockReceiptHtml, STOCK_RECEIPT_MARGIN } from 'reporting/pdf/stock-receipt.pdf'
+import { buildStockReceiptHtml, STOCK_RECEIPT_MARGIN, type StockReceiptPrice } from 'reporting/pdf/stock-receipt.pdf'
 import { GRID_EDGE_PADDING_PX, GRID_GUTTER_PX } from 'reporting/pdf/line-grid'
 
 /**
@@ -368,4 +368,69 @@ describe('the invoice line table as built (no Chromium)', () => {
     expect(cells.length).toBeGreaterThan(8)
     for (const cls of cells) expect(cls.includes('desc') !== cls.includes('fit')).toBe(true)
   })
+})
+
+// ── A stock receipt of several prices: a price list (owner, 2026-12-10) ──────────────────────
+
+/** Every level there is, the widest headings first: what a role that sees them all can pick, in the worst order. */
+const EVERY_LEVEL: StockReceiptPrice[] = [
+  { kind: 'booked' }, { kind: 'selling' }, { kind: 'tier', tier: 'Доставна цена' }, { kind: 'tier', tier: 'Цена на едро' },
+  ...Array.from({ length: 11 }, (_, n): StockReceiptPrice => ({ kind: 'tier', tier: `Цена ${n}` })),
+]
+
+/** The first `levels` levels: a figure in the hundreds in every column (what `PRICE_LIST_STEPS` was measured with). */
+const priceList = (levels: number, locale: string) => {
+  const prices = EVERY_LEVEL.slice(0, levels)
+  return buildStockReceiptHtml({
+    sections: [{
+      number: 'SM-2026-00001', date: new Date('2026-11-03'), warehouse: 'Основен склад',
+      lines: [
+        { name: LONG, unit: 'pcs', quantity: 12345.678, unitPrices: prices.map(() => 999.9999) },
+        { name: 'Гайка М10 - DIN 934', unit: 'pcs', quantity: 40, unitPrices: prices.map((_, k) => (k % 2 ? null : 0.0472)) },
+      ],
+    }],
+    bill: { number: 'BILL-2026-00001', date: new Date('2026-11-03') },
+    prices,
+    currencies: prices.map(() => 'EUR'),
+    locale,
+  })
+}
+
+/** The line table and the info block against the page, and the line table's columns, in px. */
+const MEASURE_PRICE_LIST = `(() => {
+  const body = document.body.getBoundingClientRect()
+  const table = document.querySelector('table.lines')
+  const heads = [...table.querySelectorAll('thead th')]
+  return {
+    bodyWidth: body.width,
+    tableRight: table.getBoundingClientRect().right - body.left,
+    infoRight: document.querySelector('table.info').getBoundingClientRect().right - body.left,
+    name: heads[1].getBoundingClientRect().width,
+    prices: heads.filter((th) => th.classList.contains('c-level')).length,
+    values: table.querySelectorAll('.c-amount').length,
+  }
+})()`
+
+interface MeasuredPriceList { bodyWidth: number; tableRight: number; infoRight: number; name: number; prices: number; values: number }
+
+const PX_PER_MM = 96 / 25.4
+
+describe('a stock receipt of several prices, as Chrome prints it (owner, 2026-12-10)', () => {
+  // The widest line of each page step: 5 upright, then 9, 12 and 15 (every level there is) on the page on its side.
+  for (const levels of [5, 9, 12, 15]) {
+    it(`${levels} prices: a column each and no value column, no wider than the page in any language, the name with room`, async () => {
+      for (const locale of LOCALES) {
+        const doc = priceList(levels, locale)
+        expect({ locale, landscape: doc.landscape }).toEqual({ locale, landscape: levels > 5 })
+        const pageMm = (doc.landscape ? 297 : 210) - 2 * parseFloat(PAGE_SIDE_MARGIN)
+        const m = await evaluateRenderedPage<MeasuredPriceList>(doc.html, { css: `${doc.css}\nbody { width: ${pageMm}mm !important; }` }, MEASURE_PRICE_LIST)
+        expect({ locale, prices: m.prices, values: m.values }).toEqual({ locale, prices: levels, values: 0 })
+        // Chrome prints a page wider than the sheet shrunk, all of it (`.claude/rules/reporting.md`).
+        expect({ locale, tableOver: m.tableRight > m.bodyWidth + 0.5, infoOver: m.infoRight > m.bodyWidth + 0.5 })
+          .toEqual({ locale, tableOver: false, infoOver: false })
+        // At least 15 mm: a word or two of a name on each of its lines.
+        expect({ locale, nameRoom: m.name >= 15 * PX_PER_MM }).toEqual({ locale, nameRoom: true })
+      }
+    }, RENDER_TIMEOUT)
+  }
 })
