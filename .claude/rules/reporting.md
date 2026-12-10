@@ -196,3 +196,32 @@ style's lists, reports and cash aggregates). Until then it had a line of its own
 - Tests: `unit/pdf-logo-size.test.ts` measures the line in Chrome on all seven document kinds
   (title within 0.5 mm of the logo's top, clear of it, centred within 0.5 mm, block at the right
   edge), with the bundled logo and with the shops' 1374 x 854 px one.
+
+## A document prints its line grid's columns: `lineColumns` (2026-12-10)
+
+Owner: the print takes the columns the document's line grid shows, in the grid's order, on every invoicing
+document (the PDF and the Excel sheet), on the order sheets, and on every mail that attaches one.
+
+- ⚠ **Two parameters, two vocabularies.** `columns` is the legacy export dialog's catalog (`quantity`, `lineNo`,
+  and a `lineTotal` that prints the NET value). `lineColumns` is the grid's keys (`config/print-line-columns.ts`):
+  `qty`, `lineSubtotal` = NET, `lineTotal` = GROSS (the stored `lineTotal`, gross since migration 0023). With
+  `lineColumns` it ALONE decides the line table; without it the form prints byte for byte as before
+  (`unit/print-party-identity.test.ts`, and for the order sheets `unit/order-sheet-codes.test.ts`). Never fold the
+  two into one parameter: a saved print setting still sends `columns` with the old meaning.
+- An unknown `lineColumns` key is 422 `unknown_line_column` (the batch mail names the item); `columns` keeps its 400.
+- `gr:` columns (a bill's article fields and price levels) print on incoming documents and the DOWNLOAD only, trimmed
+  to what the caller's role sees (`visibleLineColumns`, FR-27). ⚠ Every mail route drops `gr:` keys, request-level
+  and per item: a mail never carries what the goods cost. The order sheets take `code` and `tariffCode` only, right
+  after the article; the customer order sheet still prints no price.
+- ⚠ **Never past the page, and never by counting columns.** The grid's columns run from 2 to 31, and a fitted column
+  cannot give up width. `pdf/print-line-fit.ts` measures the table in the Chrome that prints it, step by step:
+  upright 8.5pt, landscape 8.5pt, 7pt, 6pt; the first where every table fits AND the description keeps 30 mm wins.
+  None does: landscape 6pt with the columns in bands, one stacked table each (line number and description repeated),
+  every band measured again. Text columns (codes, warehouse, category) cap at 10em and wrap, headings at 8em between
+  words, so a smaller type narrows them too. The widths are the fonts': the server prints in DejaVu Sans, Chrome on
+  Windows in Arial. Measured with DejaVu Sans: every line key with a 60-character unbroken code and 7-digit amounts
+  → landscape 8.5pt (the description 35–52 mm); a bill with all 31 columns → landscape 6pt in 3 bands.
+- Compare two PDFs by their content streams, never their whole bytes: the creation time and Chrome's node ids
+  change between two renders of the same page.
+- Tests: `unit/print-line-columns`, `unit/print-line-table`, `unit/print-line-layout` (Chrome),
+  `unit/order-sheet-codes`, `integration/print-line-columns.flow`.

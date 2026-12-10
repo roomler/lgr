@@ -8,7 +8,8 @@ import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_PX, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
 import { lineNet, money, price, trimQty } from './line-format.js'
-import { PRINT_LINE_CSS, printLineTableHtml, type PrintLineSpec } from './print-line-table.js'
+import { PRINT_LINE_CSS, bandableKeys, printLineTableHtml, type PrintLinePlan, type PrintLineSpec } from './print-line-table.js'
+import { fitPrintLinePlan } from './print-line-fit.js'
 
 /**
  * Line-item columns, keyed to the shared export catalog (ui-shared useExportColumns
@@ -203,6 +204,8 @@ export interface InvoicePdfOptions {
    * table (`print-line-table.ts`) and the legacy `columns` decide nothing here. Unset, the form prints as it always did.
    */
   lineColumns?: PrintLineSpec
+  /** Where that table prints (page, type, bands): `generateInvoicePDF` measures it (`print-line-fit.ts`). Unset: upright. */
+  linePlan?: PrintLinePlan
 }
 
 /** Longest header note the form will print; beyond this it would crowd the parties band. */
@@ -455,7 +458,7 @@ export function buildInvoiceHtml(
 ${topBar(mark)}
 ${noteBlock}
 ${parties}
-${options?.lineColumns ? printLineTableHtml(inv.lines || [], options.lineColumns, locale) : table}
+${options?.lineColumns ? printLineTableHtml(inv.lines || [], options.lineColumns, locale, options.linePlan) : table}
 ${totals}
 ${metaRow}
 ${banks}
@@ -505,11 +508,17 @@ export async function generateInvoicePDF(
   columns?: string[],
   options?: InvoicePdfOptions,
 ): Promise<Buffer<ArrayBuffer> | undefined> {
-  const { html, css } = buildInvoiceHtml(invoice, org, contact, columns, options)
+  // The grid's columns can be wider than an upright page: measured, never past it (`print-line-fit.ts`).
+  const linePlan = options?.lineColumns
+    ? await fitPrintLinePlan((plan) => buildInvoiceHtml(invoice, org, contact, columns, { ...options, linePlan: plan }),
+      bandableKeys(options.lineColumns, options.locale))
+    : undefined
+  const { html, css } = buildInvoiceHtml(invoice, org, contact, columns, linePlan ? { ...options, linePlan } : options)
   return markdownToPdf(html, {
     css,
     margin: INVOICE_MARGIN,
     // The form paints its own `.page-foot` (issuer line + software credit).
     defaultFooter: false,
+    landscape: linePlan?.landscape,
   })
 }

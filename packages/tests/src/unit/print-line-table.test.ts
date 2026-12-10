@@ -140,7 +140,9 @@ const INVOICE = {
 
 /** The line table's headings and rows as the PDF prints them. */
 function pdfTable(html: string): { heads: string[]; rows: string[][] } {
-  const table = html.slice(html.indexOf('<table class="lines">'), html.indexOf('</table>', html.indexOf('<table class="lines">')))
+  // The table carries its type size's class beside `lines` (`print-line-table.ts`).
+  const start = html.search(/<table class="lines[ "]/)
+  const table = html.slice(start, html.indexOf('</table>', start))
   const strip = (s: string) => s.replace(/<[^>]+>/g, '').trim()
   const heads = [...table.matchAll(/<th[^>]*>(.*?)<\/th>/g)].map((m) => strip(m[1]))
   const rows = [...table.matchAll(/<tr>(.*?)<\/tr>/gs)].slice(1)
