@@ -246,7 +246,7 @@
 
     <!-- The prices a row's print shows, as the movement's page and a bill ask them. A movement offers its booked cost
          only to a role that sees costs (S-39). -->
-    <MovementPrintDialog v-model="printOpen" source="movement" :loading="!!printing" @confirm="printAsked" />
+    <MovementPrintDialog v-model="printOpen" source="movement" :movement="printedMovement" :loading="!!printing" @confirm="printAsked" />
 
     <!-- A row's Revert, bill and invoice: the movement page's own questions and requests. -->
     <MovementReversal ref="reversal" :movement-id="target?.id ?? ''" :number="target?.number" :has-count="!!target?.hasCount" @reverted="onReverted" @refused="onRevertRefused" />
@@ -407,7 +407,7 @@ const warehouseFilterItems = computed(() => warehouses.value.map(w => ({
 /** The warehouses that keep stock: the only ones a product's ledger has rows for. */
 const stockWarehouses = computed(() => warehouses.value.filter(w => !w.isExternal))
 /** A row's print: its button opens the dialog on that movement, the dialog's „Печат" prints it at the prices chosen. */
-const { printing, printOpen, askPrint, printAsked } = useMovementPrint()
+const { printing, printOpen, printedMovement, askPrint, printAsked } = useMovementPrint()
 const { search, debouncedSearch } = useSearchDebounce()
 const typeFilter = ref<string | null>(null)
 const statusFilter = ref<string | null>(null)

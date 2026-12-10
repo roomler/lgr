@@ -1,7 +1,8 @@
 import type { Grant } from 'config/access'
 import { tierLabel } from 'config/price-tiers'
 import {
-  startingStockReceiptLevel, stockReceiptLevelOf, visibleStockReceiptLevels, type StockReceiptPriceLevel, type StockReceiptSource,
+  startingStockReceiptLevel, stockReceiptLevelOf, visibleStockReceiptLevels, type BookedPriceWord, type StockReceiptPriceLevel,
+  type StockReceiptSource,
 } from 'config/stock-receipt-price'
 import { rememberedSetting } from './useUserDefaults'
 
@@ -28,10 +29,14 @@ export interface PriceLevelItem {
   title: string
 }
 
-/** A level's name on screen. The selling price reads as it does on the product form and in the price pickers. */
-export function priceLevelLabel(level: StockReceiptPriceLevel, t: (key: string) => string, locale?: string): string {
+/**
+ * A level's name on screen. The selling price reads as it does on the product form and in the price pickers; the
+ * line's own price by the word the sheet prints for it (`config/stock-receipt-price#bookedPriceWord`): what goods that
+ * came in were booked at (`in`, a bill's always), or what they left a warehouse at (`out`).
+ */
+export function priceLevelLabel(level: StockReceiptPriceLevel, t: (key: string) => string, locale?: string, word: BookedPriceWord = 'in'): string {
   if (level.kind === 'selling') return t('warehouse.sellingPrice')
-  if (level.kind === 'booked') return t('invoicing.stockReceipt.booked')
+  if (level.kind === 'booked') return t(word === 'out' ? 'invoicing.stockReceipt.bookedOut' : 'invoicing.stockReceipt.booked')
   return tierLabel(level.tier, locale)
 }
 
@@ -39,8 +44,10 @@ export function priceLevelLabel(level: StockReceiptPriceLevel, t: (key: string) 
  * The dialog's levels: those this role sees, in order, each under its name in the app's language. A movement's print
  * (`source: 'movement'`) shows its booked cost only to a role that sees costs (S-39); a bill's shows the bill's price.
  */
-export function priceLevelItems(grant: Grant, t: (key: string) => string, locale?: string, source: StockReceiptSource = 'bill'): PriceLevelItem[] {
-  return visibleStockReceiptLevels(grant, source).map((level) => ({ value: level.key, title: priceLevelLabel(level, t, locale) }))
+export function priceLevelItems(
+  grant: Grant, t: (key: string) => string, locale?: string, source: StockReceiptSource = 'bill', word: BookedPriceWord = 'in',
+): PriceLevelItem[] {
+  return visibleStockReceiptLevels(grant, source).map((level) => ({ value: level.key, title: priceLevelLabel(level, t, locale, word) }))
 }
 
 /**

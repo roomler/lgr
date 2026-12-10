@@ -252,7 +252,7 @@
 
     <!-- FR-22.31 / FR-22.61: the receipt's bill, the dispatch's invoice, with their supplier and customer questions. -->
     <MovementInvoicing ref="invoicingPanel" />
-    <MovementPrintDialog v-model="printOpen" source="movement" :loading="!!printing" @confirm="printAsked" />
+    <MovementPrintDialog v-model="printOpen" source="movement" :movement="printedMovement" :loading="!!printing" @confirm="printAsked" />
 
     <!-- Single-document import: OCR one разписка and merge it into THIS movement.
          Nothing is booked — the user still has to save and confirm. -->
@@ -664,7 +664,7 @@ const run: Record<MovementActionKey, () => void> = {
   'booked-cancel': () => void fetchItem(),
   'revert': () => reversalPanel.value?.ask(),
   // Owner, 2026-12-10: „Print Stock Movement" asks which prices to show (`MovementPrintDialog`), as the list's does.
-  'print': () => askPrint({ _id: String(route.params.id), number: movement.value.number }),
+  'print': () => askPrint({ _id: String(route.params.id), number: movement.value.number, type: form.value.type, fromWarehouseId: form.value.fromWarehouseId }),
 }
 /** What shows an action busy: a save under way, its bill or invoice being made, its sheet being printed. */
 const busy: Partial<Record<MovementActionKey, () => boolean>> = {
@@ -692,7 +692,7 @@ async function onReverted(done: MovementReverted) {
   await fetchItem()
 }
 
-const { printing, printOpen, askPrint, printAsked } = useMovementPrint()
+const { printing, printOpen, printedMovement, askPrint, printAsked } = useMovementPrint()
 
 // ── single-document import ──
 const importDialogOpen = ref(false)

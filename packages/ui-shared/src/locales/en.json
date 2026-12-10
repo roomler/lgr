@@ -2733,6 +2733,7 @@
       "hint": "Print the stock movements this bill booked — one per warehouse",
       "price": "Price to print",
       "booked": "Booked price (as on the receipt)",
+      "bookedOut": "Discharge price (as on the document)",
       "addPrice": "Add a price",
       "noPrices": "No price columns: the stock movement prints without prices.",
       "column": "Column {n}"

@@ -104,7 +104,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { accessGrant } from '../access/useAccess'
-import type { StockReceiptSource } from 'config/stock-receipt-price'
+import { bookedPriceWord, type StockReceiptSource } from 'config/stock-receipt-price'
 import {
   canAddPriceRow, chosenPriceLevels, movePriceRow, priceLevelItems, priceRowChoices, rememberPriceLevels, removePriceRow,
   startingPriceLevels, type PriceLevelItem,
@@ -119,6 +119,11 @@ const props = defineProps<{
    * sees costs (`config/stock-receipt-price`, S-39).
    */
   source?: StockReceiptSource
+  /**
+   * The movement printed (`source: 'movement'`): its type and From side say which word its own price takes, as the
+   * sheet prints it (`bookedPriceWord`). A bill's movements brought goods in.
+   */
+  movement?: { type?: unknown; fromWarehouseId?: unknown; externalFromWarehouseId?: unknown } | null
 }>()
 
 const emit = defineEmits<{
@@ -156,7 +161,8 @@ const toRows = (levelKeys: string[]): PriceRow[] => levelKeys.map((key) => ({ id
 watch(open, (isOpen) => {
   if (!isOpen) return
   const grant = accessGrant()
-  items.value = priceLevelItems(grant, (key) => t(key), locale.value, props.source)
+  const source = props.source ?? 'bill'
+  items.value = priceLevelItems(grant, (key) => t(key), locale.value, source, bookedPriceWord(props.movement, source))
   rows.value = toRows(startingPriceLevels(grant, props.source))
 }, { immediate: true })
 

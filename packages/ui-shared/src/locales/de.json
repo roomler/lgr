@@ -3304,6 +3304,7 @@
       "hint": "Die Lagerbewegungen drucken, die diese Eingangsrechnung gebucht hat — eine je Lager",
       "price": "Zu druckender Preis",
       "booked": "Gebuchter Preis (laut Wareneingang)",
+      "bookedOut": "Ausbuchungspreis (laut Beleg)",
       "addPrice": "Preis hinzufügen",
       "noPrices": "Keine Preisspalten: die Lagerbewegung wird ohne Preise gedruckt.",
       "column": "Spalte {n}"

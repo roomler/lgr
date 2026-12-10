@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterAll } from 'bun:test'
 import { setSession } from 'ui-shared/session/session'
 import { ALL, NOTHING, type CapabilityId, type Grant } from 'config/access'
 import { PRICE_TIER_NAMES } from 'config/constants'
+import { bookedPriceWord } from 'config/stock-receipt-price'
 import {
   canAddPriceRow, chosenPriceLevels, movePriceRow, priceLevelItems, priceRowChoices, rememberPriceLevels, removePriceRow, startingPriceLevels,
 } from 'ui-shared/composables/movement-print-prices'
@@ -75,13 +76,28 @@ describe('what the dialog lists', () => {
     }
   })
 
-  it('no title is a key: every word it needs is in the four catalogues', () => {
+  it('no title is a key: every word it needs is in the four catalogues, for goods that came in and that went out', () => {
     for (const [locale, cat] of Object.entries({ en, bg, de, mk })) {
-      for (const item of priceLevelItems(ALL, words(cat), locale)) {
-        expect({ locale, value: item.value, named: !!item.title && item.title !== 'undefined' && !item.title.includes('.stockReceipt.') })
-          .toEqual({ locale, value: item.value, named: true })
+      for (const word of ['in', 'out'] as const) {
+        for (const item of priceLevelItems(ALL, words(cat), locale, 'movement', word)) {
+          expect({ locale, word, value: item.value, named: !!item.title && item.title !== 'undefined' && !item.title.includes('.stockReceipt.') })
+            .toEqual({ locale, word, value: item.value, named: true })
+        }
       }
     }
+  })
+
+  it('the line\'s own price by the word the sheet prints: booked in on a bill and a receipt, discharged on what left', () => {
+    const booked = (source: 'bill' | 'movement', movement: Record<string, unknown> | null) =>
+      priceLevelItems(ALL, words(bg), 'bg', source, bookedPriceWord(movement, source)).find((i) => i.value === 'booked')?.title
+    expect(booked('bill', null)).toBe('Цена на заприходяване (по документа)')
+    expect(booked('movement', { type: 'receipt' })).toBe('Цена на заприходяване (по документа)')
+    for (const type of ['dispatch', 'transfer', 'production_out']) expect(booked('movement', { type })).toBe('Цена на изписване (по документа)')
+    // By the sides where the type does not say: an adjustment or a return out of a warehouse, or into one.
+    expect(booked('movement', { type: 'adjustment', fromWarehouseId: 'w1' })).toBe('Цена на изписване (по документа)')
+    expect(booked('movement', { type: 'return', externalFromWarehouseId: 'x1' })).toBe('Цена на изписване (по документа)')
+    expect(booked('movement', { type: 'adjustment', toWarehouseId: 'w1' })).toBe('Цена на заприходяване (по документа)')
+    expect(priceLevelItems(ALL, words(en), 'en', 'movement', 'out').find((i) => i.value === 'booked')?.title).toBe('Discharge price (as on the document)')
   })
 
   it('only the levels the role sees; the booked price needs nothing more than the print does', () => {

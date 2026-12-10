@@ -6,10 +6,16 @@ import { stockRefusalMessage } from 'ui-shared/composables/stock-refusals'
 import { stockReceiptLevelsQuery } from 'config/stock-receipt-price'
 import { useAppStore } from '../store/app.store'
 
-/** A movement to print: its id, and its number for the file's name when the server names none. */
+/**
+ * A movement to print: its id, its number for the file's name when the server names none, and its type and From side,
+ * which name its own price in the dialog as the sheet does (`config/stock-receipt-price#bookedPriceWord`).
+ */
 export interface PrintedMovement {
   _id: string
   number?: string
+  type?: string
+  fromWarehouseId?: unknown
+  externalFromWarehouseId?: unknown
 }
 
 /**
@@ -60,5 +66,8 @@ export function useMovementPrint() {
     }
   }
 
-  return { printing, printOpen, askPrint, printAsked }
+  /** The movement the dialog asks about, for its `movement` prop. */
+  const printedMovement = computed(() => asked.value)
+
+  return { printing, printOpen, printedMovement, askPrint, printAsked }
 }
