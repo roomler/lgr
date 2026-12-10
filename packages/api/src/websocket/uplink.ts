@@ -28,15 +28,19 @@ import { podAddr } from '../tunnel/pod.js'
  *   4401, which makes the master authenticate again.
  * - **Presence** is a row per `(node, channel)` in `node_presence`, heartbeated by the master's pings
  *   (every 30 s; a socket silent for 75 s is dead).
- * - ⚠ **A clone** is a second LIVE connection from the same node id with ANOTHER boot nonce: a
- *   cloned disk, or a restored copy running beside the original (FR-20.8, FR-20.51). Both are told
- *   (`clone-alarm`), the node carries the alarm until an admin re-registers it, and global accepts
- *   neither's pages or tunnel traffic. The same supervisor reconnecting carries the same boot nonce
- *   and simply takes its own place back.
+ * - **A knock under another boot nonce** at a holder heard within 75 s proves nothing by itself: a
+ *   supervisor started again inside those 75 s knocks at its own dead holder. The knock opens a
+ *   contest on the holder's row and is refused (4411), and the master tries again by itself.
+ * - ⚠ **A clone** is two supervisors of the same node id alive at the same time: a cloned disk, or a
+ *   restored copy running beside the original (FR-20.8, FR-20.51). It is proven when the holder is
+ *   heard more than 10 s after the knock of an open contest (one younger than 10 minutes), and the
+ *   next knock raises the alarm. Both are told (`clone-alarm`), the node carries the alarm until an
+ *   admin re-registers it, and global accepts neither's pages or tunnel traffic. The same supervisor
+ *   reconnecting carries the same boot nonce and simply takes its own place back.
  *
  * Close codes: 4400 a malformed hello, 4401 unauthenticated, 4403 revoked, 4408 silent too long,
  * 4409 replaced by the same supervisor's newer connection, 4410 welcomed again (an org's home or the
- * link level changed).
+ * link level changed), 4411 refused while another boot's connection was heard in the last 75 s.
  *
  * Control (FR-20.57, FR-20.58, plan step P2-3a): the master's `health` every 60 s on the interactive
  * socket is kept on its node; a master older than `NODE_MIN_MASTER_VERSION` is answered
@@ -576,7 +580,10 @@ export async function tickConn(ws: any, now = Date.now()): Promise<void> {
   const row: any = await NodePresence.findOne({ nodeId: conn.nodeId, channel: conn.ch }).lean()
   if (!row) {
     // Nobody holds the row (its holder closed, or the floor removed it): take it again.
-    if ((await claimPresence(conn)) === 'clone') await alarm(ws, conn, true)
+    const claim = await claimPresence(conn)
+    if (claim === 'clone') await alarm(ws, conn, true)
+    // Another boot heard in the last 75 s took the place meanwhile: refused like its knock would be.
+    else if (claim === 'contested') refuseContested(ws, conn)
     return
   }
   if (row.connId !== conn.connId) {

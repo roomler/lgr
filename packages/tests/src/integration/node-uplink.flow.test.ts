@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
 import { Elysia } from 'elysia'
 import { config } from 'config'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -10,6 +10,7 @@ import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, revokeNodeForOrg } 
 import {
   CLOSE,
   CONTEST_GRACE_MS,
+  CONTEST_OPEN_MS,
   DEAD_AFTER_MS,
   HELLO_DEADLINE_MS,
   UPLINK_PATH,
@@ -251,6 +252,81 @@ describe('one live connection per node and channel', () => {
     const back = await connected(await token())
     expect(back.has('clone-alarm')).toBe(true)
     await handleUplinkClose(back)
+  })
+
+  it('a holder heard only inside the grace after the knock proves nothing: the next knock is refused too', async () => {
+    const { stub, token } = await aNode()
+    const holder = await connected(await token())
+    const first = await connected(await token(), { bootNonce: OTHER })
+    // A ping that was already on its way when the knock came.
+    await NodePresence.updateOne({ nodeId: stub.nodeId }, { $set: { 'contest.at': new Date(Date.now() - CONTEST_GRACE_MS + 2000) } })
+    await handleUplinkMessage(holder, JSON.stringify({ t: 'ping' }))
+    const second = await connected(await token(), { bootNonce: OTHER })
+    expectContested(second)
+    expect(await alarmOf(stub.nodeId)).toBeUndefined()
+    expect(isTrusted(holder)).toBe(true)
+    for (const ws of [holder, first, second]) await handleUplinkClose(ws)
+  })
+
+  it('the holder\'s own supervisor reconnecting after the knock is heard again: the next knock raises the alarm', async () => {
+    const { stub, token } = await aNode()
+    const holder = await connected(await token())
+    const first = await connected(await token(), { bootNonce: OTHER })
+    await NodePresence.updateOne({ nodeId: stub.nodeId }, { $set: { 'contest.at': new Date(Date.now() - CONTEST_GRACE_MS - 1000) } })
+    // The same nonce on a new socket takes its own place back, and the contest stays on the row.
+    const again = await connected(await token())
+    expect(holder.closed[0]?.code).toBe(CLOSE.replaced)
+    expect((await rowOf(stub.nodeId)).contest.bootNonce).toBe(OTHER)
+    const clone = await connected(await token(), { bootNonce: OTHER })
+    expect(clone.has('clone-alarm')).toBe(true)
+    expect((await alarmOf(stub.nodeId)).bootNonces.sort()).toEqual(['boot-aaaaaaaa', OTHER])
+    for (const ws of [holder, first, again, clone]) await handleUplinkClose(ws)
+  })
+
+  it('a contest older than ten minutes is no proof: the knock is refused, and the contest starts again', async () => {
+    const { stub, token } = await aNode()
+    const holder = await connected(await token())
+    const first = await connected(await token(), { bootNonce: OTHER })
+    await NodePresence.updateOne({ nodeId: stub.nodeId }, { $set: { 'contest.at': new Date(Date.now() - CONTEST_OPEN_MS - 1000) } })
+    await handleUplinkMessage(holder, JSON.stringify({ t: 'ping' }))
+    const second = await connected(await token(), { bootNonce: OTHER })
+    expectContested(second)
+    expect(Date.now() - (await rowOf(stub.nodeId)).contest.at.getTime()).toBeLessThan(CONTEST_GRACE_MS)
+    expect(await alarmOf(stub.nodeId)).toBeUndefined()
+    for (const ws of [holder, first, second]) await handleUplinkClose(ws)
+  })
+
+  it('a refused knock takes no row with it when it closes, and is no longer one of the node\'s sockets', async () => {
+    const { stub, token } = await aNode()
+    const holder = await connected(await token())
+    const before = await rowOf(stub.nodeId)
+    const knock = await connected(await token(), { bootNonce: OTHER })
+    await handleUplinkClose(knock)
+    expect((await rowOf(stub.nodeId)).connId).toBe(before.connId)
+    // A revocation now tells the holder only.
+    expect(notifyNodeRevoked(stub.nodeId)).toBe(1)
+    await handleUplinkClose(holder)
+  })
+
+  it('the tick of a connection whose row is gone, while another boot heard within 75 s holds the place, closes it 4411', async () => {
+    const { stub, token } = await aNode()
+    const first = await connected(await token())
+    await NodePresence.deleteOne({ nodeId: stub.nodeId })
+    const other = await connected(await token(), { bootNonce: OTHER })
+    // The tick read no row a moment before the other boot took the place.
+    const read = spyOn(NodePresence, 'findOne').mockImplementationOnce((() => ({ lean: async () => null })) as any)
+    try {
+      await tickConn(first)
+    } finally {
+      read.mockRestore()
+    }
+    expect(first.last('error')?.code).toBe('presence_contested')
+    expect(first.closed).toEqual([{ code: CLOSE.contested, reason: 'presence_contested' }])
+    expect(first.has('clone-alarm')).toBe(false)
+    expect(isTrusted(first)).toBe(false)
+    expect(await alarmOf(stub.nodeId)).toBeUndefined()
+    expect(isTrusted(other)).toBe(true)
+    for (const ws of [first, other]) await handleUplinkClose(ws)
   })
 
   it('a holder silent for 75 s is dead, and another boot takes its place without an alarm', async () => {
