@@ -1,7 +1,8 @@
 import { Product, ProductCategory, Warehouse } from 'db/models'
 import type { Grant } from 'config/access'
+import type { DocEmailItem } from 'config/doc-email'
 import {
-  PRODUCT_COLUMN_PREFIX, UnknownLineColumnsError, parseLineColumns, visibleLineColumns,
+  ORDER_SHEET_LINE_COLUMN_KEYS, PRODUCT_COLUMN_PREFIX, UnknownLineColumnsError, parseLineColumns, visibleLineColumns,
 } from 'config/print-line-columns'
 import type { PrintArticle, PrintLineSpec } from 'reporting/print-line-columns'
 import type { InvoiceExportRow } from 'reporting/excel/invoicing-list.excel'
@@ -18,6 +19,8 @@ export interface LineColumnsRefusal {
   code: 'unknown_line_column'
   message: string
   unknown: string[]
+  /** The batch mail: the item whose own list named them. Absent when the request's list did. */
+  id?: string
 }
 
 /** The keys asked for (undefined: no `lineColumns`, the legacy print), or the refusal. */
@@ -30,6 +33,36 @@ export function lineColumnsAsked(raw: unknown, allowed?: readonly string[]): Lin
     if (!(e instanceof UnknownLineColumnsError)) throw e
     return { refused: { code: 'unknown_line_column', message: e.message, unknown: e.unknown } }
   }
+}
+
+/**
+ * A mail's `lineColumns`: checked as the download's are (an unknown key is still 422), then without its `gr:` keys.
+ * A mail leaves the house, so it never carries the article's own fields (its buying price, its price slots, its
+ * category): only the download of a supplier bill prints them, to a role that sees them.
+ */
+export function mailLineColumnsAsked(raw: unknown, allowed?: readonly string[]): LineColumnsAsked {
+  const asked = lineColumnsAsked(raw, allowed)
+  return asked.keys ? { keys: asked.keys.filter((k) => !k.startsWith(PRODUCT_COLUMN_PREFIX)) } : asked
+}
+
+/**
+ * The batch mail's columns (`POST /invoicing/export/email`): the request's `lineColumns`, for every kind, and on an
+ * item of the invoice collection its own, which wins. One batch may hold an invoice, a credit note and a proforma, and
+ * each type has its own grid choice. Each list is checked like the request's, and a refusal of an item's names the
+ * item; every list then loses its `gr:` keys (`mailLineColumnsAsked`). An order's item carries no list of its own.
+ */
+export function batchMailLineColumns(kind: string, raw: unknown, items: readonly DocEmailItem[]):
+  { refused: LineColumnsRefusal } | { refused?: undefined; lineColumns: string[] | undefined; items: DocEmailItem[] } {
+  const invoice = kind === 'invoice'
+  const asked = mailLineColumnsAsked(raw, invoice ? undefined : ORDER_SHEET_LINE_COLUMN_KEYS)
+  if (asked.refused) return { refused: asked.refused }
+  const out: DocEmailItem[] = []
+  for (const { lineColumns, ...item } of items) {
+    const own = invoice ? mailLineColumnsAsked(lineColumns) : { keys: undefined }
+    if (own.refused) return { refused: { ...own.refused, id: item.id } }
+    out.push(own.keys ? { ...item, lineColumns: own.keys } : item)
+  }
+  return { lineColumns: asked.keys, items: out }
 }
 
 const ARTICLE_FIELDS = { code: 1, tariffCode: 1, type: 1, category: 1, categoryId: 1, unit: 1, purchasePrice: 1, sellingPrice: 1, taxRate: 1, priceTiers: 1 }

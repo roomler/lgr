@@ -263,9 +263,11 @@ async function invoiceRows(ctx: MailContext, items: DocEmailItem[]): Promise<Row
           date: invoice.issueDate,
           total: `${Number(invoice.total || 0).toFixed(2)} ${invoice.currency || ''}`.trim(),
         },
-        // The same assembly Print and the single route use, so the attachment is the printed document.
+        // The same assembly Print and the single route use, so the attachment is the printed document. The item's own
+        // grid columns win over the request's: a batch may hold several document types, each with its own grid.
         render: async () => {
-          const r = await docEmailRenderers.invoice(ctx.orgId, id, { locale: ctx.locale, columns: ctx.columns, lineColumns: ctx.lineColumns, grant })
+          const lineColumns = item.lineColumns ?? ctx.lineColumns
+          const r = await docEmailRenderers.invoice(ctx.orgId, id, { locale: ctx.locale, columns: ctx.columns, lineColumns, grant })
           return r.ok ? { ok: true, buffer: r.buffer, filename: r.filename } : failedRender(r)
         },
       },

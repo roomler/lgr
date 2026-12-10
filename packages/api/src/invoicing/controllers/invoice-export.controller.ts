@@ -24,7 +24,7 @@ import { emailRequestBlock, isValidRecipient, RESEND_WINDOW_MS } from '../lib/em
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
 import { moneySign } from 'services/biz/money-sign'
 import { orgFooterLine, renderInvoicePdf } from '../lib/invoice-pdf.js'
-import { lineColumnsAsked, sheetWithLines } from '../lib/print-line-columns.js'
+import { lineColumnsAsked, mailLineColumnsAsked, sheetWithLines } from '../lib/print-line-columns.js'
 import { sendEmail } from 'services/biz/email.service'
 import { buildEmailHtml } from 'services/biz/doc-email/body'
 import { createAuditEntry } from 'services/biz/audit-log.service'
@@ -909,7 +909,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       } catch (e: any) {
         return status(400, { message: e.message })
       }
-      const lineColumns = lineColumnsAsked(b.lineColumns)
+      const lineColumns = mailLineColumnsAsked(b.lineColumns) // as the download's, less the article's own `gr:` fields
       if (lineColumns.refused) return status(422, lineColumns.refused)
 
       const locale = b.locale || 'en'
