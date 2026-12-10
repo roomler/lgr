@@ -127,9 +127,9 @@
           <thead>
             <tr>
               <th style="min-width:220px">{{ $t('warehouse.product') }}</th>
-              <!-- Fixed widths (`movementColumnStyle`): the room they leave goes to the article's name, which is what a line
-                   is read by. A product column is headed as the article's field: a tier by its label. -->
-              <th v-for="col in lineCells" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''" :style="movementColumnStyle(col, offersDischargePrice && !readonly)">
+              <!-- Fixed widths (`movementColumnStyle`): the room they leave goes to the article's name, which is what a line is read by.
+                   A product column is headed as the article's field (a tier by its label). Heading and cells: one alignment, `lineCellAlign`. -->
+              <th v-for="col in lineCells" :key="col.key" :class="lineCellAlign(col)" :style="movementColumnStyle(col, offersDischargePrice && !readonly)">
                 {{ col.gr ? grColumnLabel(col.gr, $t, $i18n.locale) : $t(col.i18n || '') }}
               </th>
               <th v-if="!readonly" style="width:32px"></th>
@@ -172,8 +172,8 @@
                   <v-chip v-if="line.stockQty != null" size="small" label color="info" variant="tonal">{{ line.stockQty }}</v-chip>
                   <span v-else class="text-grey">&mdash;</span>
                 </td>
-                <td v-else-if="col.key === 'qty'" data-col="qty"><DecimalField v-model="line.quantity" :decimals="QTY_DECIMALS" :min-decimals="0" density="compact" hide-details variant="underlined" :disabled="readonly" /></td>
-                <td v-else-if="col.key === 'unitCost'" data-col="unitCost">
+                <td v-else-if="col.key === 'qty'" :class="lineCellAlign(col)" data-col="qty"><DecimalField v-model="line.quantity" :decimals="QTY_DECIMALS" :min-decimals="0" density="compact" hide-details variant="underlined" :disabled="readonly" /></td>
+                <td v-else-if="col.key === 'unitCost'" :class="lineCellAlign(col)" data-col="unitCost">
                   <!-- A dispatch's or a transfer's „Цена на изписване" is picked with the tag icon, as on an invoice line. -->
                   <MovementCostField
                     v-model="line.unitCost" :product-id="line.productId" :warehouse-id="stockWarehouseId" :quantity="line.quantity"
@@ -181,11 +181,11 @@
                     @update:model-value="onUnitCostChange(idx)"
                   />
                 </td>
-                <td v-else-if="col.key === 'total'" class="text-end text-no-wrap" data-col="total">{{ fmtCurrency(line.quantity * (line.unitCost || 0)) }}</td>
+                <td v-else-if="col.key === 'total'" class="text-no-wrap" :class="lineCellAlign(col)" data-col="total">{{ fmtCurrency(line.quantity * (line.unitCost || 0)) }}</td>
                 <!-- A product column (a receipt with product update ON): the cell a supplier bill's product columns use, so
                      the two show a price alike, at four decimals (owner, 2026-12-07). A tier goes by its NAME, blank when
                      the article holds none of that name. -->
-                <td v-else-if="col.gr" :class="col.align === 'end' ? 'text-end' : ''">
+                <td v-else-if="col.gr" :class="lineCellAlign(col)">
                   <GRProductUpdateCell
                     :col="col.gr"
                     :product-update="productUpdateFor(line)"
@@ -307,7 +307,7 @@ import { useContactSearch } from 'ui-shared/composables/useContactSearch'
 import type { FormAction, StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
 import LineCodeField from 'ui-shared/components/LineCodeField.vue'
-import { movementColumnStyle, movementFooter, useMovementLineColumns } from 'ui-shared/composables/useMovementLineColumns'
+import { lineCellAlign, movementColumnStyle, movementFooter, useMovementLineColumns } from 'ui-shared/composables/useMovementLineColumns'
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'
 import { useBookedEdit } from '../composables/useBookedEdit'

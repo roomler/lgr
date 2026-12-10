@@ -4,6 +4,9 @@ import {
   PRODUCT_CODE_COLUMNS, PRODUCT_UPDATE_COLUMNS, migrateLineGridPref, unwrap, useLineColumnChoice, type LineGridColumn,
 } from './useInvoiceLineColumns'
 
+/** A heading and the cells under it take one alignment, as on a document's lines (figures at the end). */
+export { lineCellAlign } from './useInvoiceLineColumns'
+
 /**
  * The stock movement's line grid (2026-12-07): ONE column choice, the supplier bill's way (`useLineColumnChoice`). The
  * article is the anchor. Its codes (off by default), the stock, the quantity, the cost and the total are columns to show,

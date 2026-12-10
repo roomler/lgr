@@ -13,6 +13,8 @@
  * 2. `.one-line-value`: a control that draws its own value (a `#selection` slot) grew a second line
  *    when it took focus. See the rule.
  *
+ * And a figure stands at the end of its field, under its heading at the end of the column (the last rule).
+ *
  * ⚠ The 2 px above the control line is (36 - 32) / 2: Vuetify's compact table row is 36 px, so a row
  * with nothing under its fields is exactly as tall as it was, and its fields are where they were.
  */
@@ -67,4 +69,44 @@
 .one-line-value--typing .v-combobox__selection,
 .one-line-value--typing .v-autocomplete__selection {
   visibility: hidden;
+}
+
+/*
+ * A figure is read from the right, under its heading (owner, 2026-12-10).
+ *
+ * A grid heads its figures at the end of their columns (a quantity, a price, a discount, a tax rate, the article's
+ * prices on a bill or a receipt), and the cells under such a heading carry the same `text-end`: one function gives
+ * both their class (`lineCellAlign`), and a `v-data-table` puts `v-data-table-column--align-end` on both itself.
+ * Text follows its cell by itself; the value of a field did not. The browser starts an <input>'s text at its left
+ * (`text-align: initial`) and a select draws its value at the start of its row, so the figures stood at the left of
+ * their fields under headings at the right.
+ *
+ * In such a cell a field shows its value at the end, whatever draws it: the <input> of a number field (a suffix such
+ * as `%` stays after it), a select's or a combobox's value (`#selection`, with `.one-line-value` above) and the
+ * search input laid over that value. An underlined field with nothing at its end also drops its end padding (8 px in
+ * a form, `EntityFormShell`) and a select's value its 2 px of margin, so the last digit stands under the heading's last
+ * letter. A field with an icon at its end (the ▾ of a tax rate, or of a price once its prices are loaded) keeps the
+ * icon there and its value just before it. "Nothing at its end" is read from the DOM, not from `v-field--appended`:
+ * every select carries that class, and a saved line's price asks for its prices only when it is opened (FR-30.10), so
+ * until then its end is empty. Text columns (the article, a unit, a warehouse, a code) are not marked and keep their
+ * values at the start.
+ */
+.v-table td.text-end .v-field__input,
+.v-table td.text-end .v-field__input > input,
+.v-table td.v-data-table-column--align-end .v-field__input,
+.v-table td.v-data-table-column--align-end .v-field__input > input {
+  text-align: end;
+  justify-content: flex-end;
+}
+.v-table td.text-end .v-field--variant-underlined:not(:has(> .v-field__append-inner > *)),
+.v-table td.v-data-table-column--align-end .v-field--variant-underlined:not(:has(> .v-field__append-inner > *)) {
+  --v-field-padding-end: 0px;
+}
+.v-table td.text-end .v-field__input > .v-combobox__selection,
+.v-table td.text-end .v-field__input > .v-select__selection,
+.v-table td.text-end .v-field__input > .v-autocomplete__selection,
+.v-table td.v-data-table-column--align-end .v-field__input > .v-combobox__selection,
+.v-table td.v-data-table-column--align-end .v-field__input > .v-select__selection,
+.v-table td.v-data-table-column--align-end .v-field__input > .v-autocomplete__selection {
+  margin-inline-end: 0;
 }

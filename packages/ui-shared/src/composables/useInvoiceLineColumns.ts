@@ -61,6 +61,15 @@ export interface LineGridColumn {
   gr?: GRColumn
 }
 
+/**
+ * The class of a line grid's column, for its heading AND every cell under it (owner, 2026-12-10: a figure is read from
+ * the right, under its heading). One function for both, so a heading and its cells cannot disagree;
+ * `ui-shared/styles/line-grid.css` puts the value of a field in such a cell at its end.
+ */
+export function lineCellAlign(col: Pick<LineGridColumn, 'align'>): string | undefined {
+  return col.align === 'end' ? 'text-end' : undefined
+}
+
 export interface LineColumnEntry {
   key: string
   i18n?: string
