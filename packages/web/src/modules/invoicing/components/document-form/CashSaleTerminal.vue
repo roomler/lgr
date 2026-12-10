@@ -102,6 +102,7 @@
       :title="$t('common.print')"
       icon="mdi-printer"
       :companion-docs="companionDocs"
+      :line-choice="lineChoice"
       collapsible-columns
       @confirm="onExportSingle"
     />
@@ -347,7 +348,7 @@ const {
   config, isEdit, route, invoiceNumber, documentNumber, statusDef, formActions,
   formRef, loading, form, contacts, loadingContacts, rules,
   onContactChange, onContactCreated, onContactSearch, contactPickerOpen, onContactPicked,
-  notesModel, appStore, ledgerDialog, showExportDialog, exportLoading, onExportSingle, companionNote,
+  notesModel, appStore, ledgerDialog, showExportDialog, exportLoading, onExportSingle, companionNote, lineChoice,
   onSave, submitCreate, onAddLedgerLines, orgUrl, warehouses,
   docWarehouseId, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
   paymentMethods, fmtCurrency, subtotal, taxTotal, documentTotal, uniformTaxRate,

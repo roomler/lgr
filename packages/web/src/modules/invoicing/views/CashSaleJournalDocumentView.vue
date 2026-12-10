@@ -27,8 +27,9 @@ import { useAppStore } from '../store/app.store'
 import CashRegisterDocument from 'ui-shared/components/cash-register/CashRegisterDocument.vue'
 import { jwtUserId, sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { readsDocuments } from 'ui-shared/nav/page-registry'
-import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
+import { useInvoicingExport, lineColumnsParam } from 'ui-shared/composables/useInvoicingExport'
 import { journalRoute } from '../pos/till-rules'
+import { documentLineColumns, journalRowDoc, lineColumnsContext } from '../composables/print-line-columns'
 
 const route = useRoute()
 const appStore = useAppStore()
@@ -38,8 +39,12 @@ const { loading: printing, exportOne } = useInvoicingExport(() => appStore.orgUr
 /** The journal's page is all of a sale someone without the documents reads: no document page, no print. */
 const tillOnly = !readsDocuments(sessionViewer())
 
-/** Печат: the document's PDF — a storno prints as „Сторно на касова продажба", naming its sale. */
+/**
+ * Печат: the document's PDF — a storno prints as „Сторно на касова продажба", naming its sale; a sale's lines in the
+ * cash sale grid's columns, as its form prints them.
+ */
 function print(row: any) {
-  return exportOne(row.id, row.number, 'pdf', 'detailed', undefined, appStore.locale)
+  const lines = lineColumnsParam(documentLineColumns(journalRowDoc(row), lineColumnsContext(appStore.currentOrg)))
+  return exportOne(row.id, row.number, 'pdf', 'detailed', undefined, appStore.locale, undefined, undefined, lines)
 }
 </script>

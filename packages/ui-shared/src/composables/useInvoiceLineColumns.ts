@@ -71,6 +71,20 @@ export interface LineColumnEntry {
 }
 
 /**
+ * A grid's choice as a dialog edits it: its entries, and the choice's own actions. A document's Print dialog takes it
+ * (`ExportDialog`'s `lineChoice`), so a column ticked or moved there is ticked or moved in the grid (owner, 2026-12-10).
+ */
+export interface LineColumnControls {
+  entries: LineColumnEntry[]
+  toggle: (key: string) => void
+  move: (key: string, dir: -1 | 1) => void
+  reorder: (keys: string[]) => void
+  selectAll: () => void
+  selectNone: () => void
+  resetDefaults: () => void
+}
+
+/**
  * The article's codes as two columns of every line grid (2026-12-07): the code the previous system knew it by (`code`)
  * and its customs tariff code (`tariffCode`). Off by default and read only: a line stores neither, so a cell shows the
  * article's CURRENT code (`line-product-codes.ts`), blank on a line without an article or for an article without one.
@@ -237,14 +251,63 @@ export interface LineColumnChoiceSpec {
 }
 
 /**
- * ONE column choice for a line grid: which columns are shown and in what order, kept per user, org and grid, as
- * described at the head of this file. The supplier bill's (#1096), and since 2026-12-07 every line grid's.
+ * What a grid keeps under its key, or (`migrated`) the choice the old dialogs' keys start it from, or none. Reading
+ * writes nothing: the grid keeps a migrated choice when it opens (`useLineColumnChoice`).
  */
-export function useLineColumnChoice(spec: LineColumnChoiceSpec) {
+function storedPref(spec: Pick<LineColumnChoiceSpec, 'storageKey' | 'migrate'>): { pref: LineGridPref; migrated: boolean } {
+  const stored = readJson(spec.storageKey()) as Partial<LineGridPref> & { v?: unknown } | null
+  if (stored && typeof stored === 'object' && stored.v === 2) {
+    return { pref: { order: strings(stored.order), hidden: strings(stored.hidden), shown: strings(stored.shown) }, migrated: false }
+  }
+  const migrated = spec.migrate?.() ?? null
+  return { pref: migrated ?? { ...EMPTY }, migrated: !!migrated }
+}
+
+/**
+ * How a choice reads: its columns in the person's order, which are in the grid's mode, which are shown. One reading for
+ * the grid (`useLineColumnChoice`) and for a print made where there is no grid (`storedLineGridKeys`).
+ */
+function readingOf(spec: LineColumnChoiceSpec) {
   const catalog = [...spec.lineColumns, ...(spec.productColumns ?? [])]
   const anchor = catalog[0]?.key ?? ''
   const catalogKeys = catalog.map((c) => c.key)
   const byKey = new Map(catalog.map((c) => [c.key, c]))
+  /** Every column of the catalog, in the person's order, the anchor first. */
+  const orderedKeys = (pref: LineGridPref): string[] =>
+    [anchor, ...orderColumnKeys(catalogKeys, pref.order).filter((k) => k !== anchor)]
+  const inMode = (key: string): boolean => {
+    const col = byKey.get(key)
+    return !!col && (key === anchor || !spec.offered || spec.offered(col))
+  }
+  const isVisible = (pref: LineGridPref, key: string): boolean => {
+    if (key === anchor) return true
+    const col = byKey.get(key)
+    if (!col) return false
+    return col.defaultOn ? !pref.hidden.includes(key) : pref.shown.includes(key)
+  }
+  /** The columns of the mode the grid is in, in order. */
+  const modeKeys = (pref: LineGridPref): string[] => orderedKeys(pref).filter(inMode)
+  return { anchor, byKey, orderedKeys, inMode, isVisible, modeKeys }
+}
+
+/**
+ * A grid's shown columns in order, its anchor first, read from what is stored: what `useLineColumnChoice(spec).selected`
+ * holds, without the composable and without writing anything. For a print made where the grid is not open (a list
+ * row's „Печат", a mail).
+ */
+export function storedLineGridKeys(spec: LineColumnChoiceSpec): string[] {
+  const { isVisible, modeKeys } = readingOf(spec)
+  const { pref } = storedPref(spec)
+  return modeKeys(pref).filter((k) => isVisible(pref, k))
+}
+
+/**
+ * ONE column choice for a line grid: which columns are shown and in what order, kept per user, org and grid, as
+ * described at the head of this file. The supplier bill's (#1096), and since 2026-12-07 every line grid's.
+ */
+export function useLineColumnChoice(spec: LineColumnChoiceSpec) {
+  const reading = readingOf(spec)
+  const { anchor, byKey, inMode } = reading
   const storageKey = computed(spec.storageKey)
 
   const pref = ref<LineGridPref>({ ...EMPTY })
@@ -258,38 +321,24 @@ export function useLineColumnChoice(spec: LineColumnChoiceSpec) {
   }
 
   function load() {
-    const stored = readJson(storageKey.value) as Partial<LineGridPref> & { v?: unknown } | null
-    if (stored && typeof stored === 'object' && stored.v === 2) {
-      pref.value = { order: strings(stored.order), hidden: strings(stored.hidden), shown: strings(stored.shown) }
-      return
-    }
     // Nothing of its own yet: start from what the old dialogs saved, and keep it, so it is read once.
-    const migrated = spec.migrate?.() ?? null
-    pref.value = migrated ?? { ...EMPTY }
-    if (migrated) save()
+    const kept = storedPref(spec)
+    pref.value = kept.pref
+    if (kept.migrated) save()
   }
 
   watch(storageKey, load, { immediate: true })
 
   /** Every column of the catalog, in the person's order, the anchor first. */
-  const orderedKeys = computed<string[]>(() =>
-    [anchor, ...orderColumnKeys(catalogKeys, pref.value.order).filter((k) => k !== anchor)])
-
-  const inMode = (key: string) => {
-    const col = byKey.get(key)
-    return !!col && (key === anchor || !spec.offered || spec.offered(col))
-  }
+  const orderedKeys = computed<string[]>(() => reading.orderedKeys(pref.value))
 
   function isVisible(key: string): boolean {
-    if (key === anchor) return true
-    const col = byKey.get(key)
-    if (!col) return false
-    return col.defaultOn ? !pref.value.hidden.includes(key) : pref.value.shown.includes(key)
+    return reading.isVisible(pref.value, key)
   }
 
   /** The columns of the mode the grid is in (the product ones only while the bill updates its products). */
   const availableColumns = computed<LineGridColumn[]>(() =>
-    orderedKeys.value.filter(inMode).map((k) => byKey.get(k)!))
+    reading.modeKeys(pref.value).map((k) => byKey.get(k)!))
 
   /** Shown keys of the mode, in order (drives isColActive). */
   const selected = computed<string[]>(() => availableColumns.value.filter((c) => isVisible(c.key)).map((c) => c.key))
@@ -384,17 +433,15 @@ export function useLineColumnChoice(spec: LineColumnChoiceSpec) {
   }
 }
 
-export function useInvoiceLineColumns(
-  docType: InvoiceDocType,
-  opts: UseInvoiceLineColumnsOpts = {},
-) {
+/** A document type's line grid: its columns, where its choice is kept, and the old dialogs' keys it starts from. */
+function invoiceLineChoice(docType: InvoiceDocType, opts: UseInvoiceLineColumnsOpts): LineColumnChoiceSpec {
   const lineColumns: LineGridColumn[] = INVOICE_LINE_COLUMNS.filter((c) => !c.docs || c.docs.includes(docType))
     .map(({ docs: _docs, ...c }) => c)
   const productColumns: LineGridColumn[] = opts.productUpdate ? PRODUCT_UPDATE_COLUMNS : []
   const userId = () => unwrap(opts.userId) || 'anon'
   const orgId = () => unwrap(opts.orgId) || 'no-org'
 
-  return useLineColumnChoice({
+  return {
     lineColumns,
     productColumns,
     offered: (col) => !col.gr || !!unwrap(opts.productUpdate),
@@ -405,5 +452,34 @@ export function useInvoiceLineColumns(
       readJson(`lgr:invoice-line-cols:${userId()}:${orgId()}:${docType}`) ?? readJson(`lgr:invoice-line-cols:anon:${orgId()}:${docType}`),
       productColumns.length ? savedGRSelection(unwrap(opts.userId), unwrap(opts.orgId)) : null,
     ),
-  })
+  }
+}
+
+export function useInvoiceLineColumns(
+  docType: InvoiceDocType,
+  opts: UseInvoiceLineColumnsOpts = {},
+) {
+  return useLineColumnChoice(invoiceLineChoice(docType, opts))
+}
+
+/**
+ * The columns a document type's line grid shows, in order, the description first: `useInvoiceLineColumns(docType, …)
+ * .selected`, read from storage with the same defaults and the same first start from the old dialogs' keys, for a print
+ * made where the grid is not open — a list row's „Печат", a mail (owner, 2026-12-10: a print's line columns are the
+ * grid's). It writes nothing.
+ *
+ * `productUpdate`: on a supplier bill, whether its product columns are in the grid (the form's switch on, and a bill that
+ * can update its products); left out for a document type that has none.
+ */
+export function lineGridVisibleKeys(
+  docType: InvoiceDocType,
+  userId: string | undefined,
+  orgId: string | undefined,
+  productUpdate?: boolean,
+): string[] {
+  return storedLineGridKeys(invoiceLineChoice(docType, {
+    userId: () => userId,
+    orgId: () => orgId,
+    productUpdate: productUpdate === undefined ? undefined : () => productUpdate,
+  }))
 }

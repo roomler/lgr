@@ -503,7 +503,9 @@
     "certificate": "Konformitätserklärung",
     "ppProtocol": "Übergabe- und Abnahmeprotokoll",
     "companionReprint": "ein Nachdruck behält diese Nummer",
-    "companionNotIssued": "Noch keine Nummer: der erste Druck vergibt eine"
+    "companionNotIssued": "Noch keine Nummer: der erste Druck vergibt eine",
+    "documentFields": "Dokumentfelder",
+    "documentFieldsHint": "In der Excel-Datei, über den Positionen."
   },
   "accounting": {
     "salvageValue": "Restwert",

@@ -1,9 +1,10 @@
 import { useI18n } from 'vue-i18n'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
-import { useInvoicingExport, type CompanionDoc } from 'ui-shared/composables/useInvoicingExport'
+import { useInvoicingExport, lineColumnsParam, type CompanionDoc } from 'ui-shared/composables/useInvoicingExport'
 import { stockReceiptLevelsQuery } from 'config/stock-receipt-price'
 import { useAppStore } from '../store/app.store'
 import { readPrintSettings } from './print-settings'
+import { documentLineColumns, lineColumnsContext, type PrintedDoc } from './print-line-columns'
 
 /** A list row's companion documents (declaration of conformity, handover protocol): the ones it was given a number for. */
 export interface RowCompanion {
@@ -35,10 +36,12 @@ export function useRowPrint() {
   const { showSuccess, showError } = useSnackbar()
   const { loading: printing, exportOne } = useInvoicingExport(() => appStore.orgUrl())
 
-  async function printRow(item: { _id: string; number?: string; invoiceNumber?: string }) {
+  async function printRow(item: { _id: string; number?: string; invoiceNumber?: string } & PrintedDoc) {
     const s = readPrintSettings()
+    // Its lines in its form's grid columns, in their order, as the form's „Печат" prints them (owner, 2026-12-10).
+    const lines = lineColumnsParam(documentLineColumns(item, lineColumnsContext(appStore.currentOrg)))
     try {
-      await exportOne(item._id, item.number || item.invoiceNumber || item._id, s.format, s.mode, s.columns, appStore.locale)
+      await exportOne(item._id, item.number || item.invoiceNumber || item._id, s.format, s.mode, s.columns, appStore.locale, undefined, undefined, lines)
       showSuccess(t('export.success'))
     } catch (e: any) {
       showError(e?.response?.data?.message || t('export.failed'))

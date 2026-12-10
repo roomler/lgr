@@ -61,7 +61,7 @@
 
     <!-- The ticked bills by e-mail: all to one address (a colleague, the accountant), or each to its supplier. -->
     <template #bulk-bar>
-      <DocEmailBar v-model:selected="ticked" kind="invoice" :may-email="mailsTicked" />
+      <DocEmailBar v-model:selected="ticked" kind="invoice" direction="incoming" :may-email="mailsTicked" />
     </template>
 
     <!-- Cell renderers -->

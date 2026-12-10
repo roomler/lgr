@@ -178,6 +178,7 @@
       icon="mdi-printer"
       :companion-docs="companionDocs"
       collapsible-columns
+      :line-choice="lineChoice"
       :confirm-label="printDialogFor === 'issue' ? $t('invoicing.issueFlow.issueAndPrint') : undefined"
       @confirm="doc.onPrintDialogConfirm"
     />
@@ -548,6 +549,7 @@ import { useBillReceipts } from '../../composables/document-form/useBillReceipts
 import { useInvoiceDispatches } from '../../composables/document-form/useInvoiceDispatches'
 import type { DocumentTypeConfig } from '../../composables/document-form/types'
 import { COLLAPSE, withOutputActions } from '../../composables/document-form/form-actions'
+import { withoutProductColumns } from '../../composables/print-line-columns'
 
 const props = defineProps<{
   config: DocumentTypeConfig
@@ -660,6 +662,7 @@ const {
   attachDialogOpen,
   onAttached,
   lastPrint,
+  lineChoice,
   issueError,
   loadError,
   refusal,
@@ -737,6 +740,7 @@ async function onSendEmail(payload: { to: string; subject?: string; message?: st
     const answer = await emailDocument(id, {
       ...payload,
       locale: appStore.locale,
+      lineColumns: withoutProductColumns(doc.selectedCols.value), // the grid's, as Print sends them
     })
     showEmailDialog.value = false
     // FR-20.86: on a server, the mail waits for lgrai.app. Its history is updated when it has gone.
