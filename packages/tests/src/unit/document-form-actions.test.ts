@@ -188,10 +188,11 @@ describe('„Издай и печатай" asks how to print before it issues', 
   })
 })
 
-describe('„Складова разписка" asks which price to print before it prints', () => {
+describe('a bill\'s „Print Stock Movement" asks which prices to print before it prints', () => {
   const composable = read('web/src/modules/invoicing/composables/document-form/useDocumentForm.ts')
   const form = read('web/src/modules/invoicing/components/document-form/DocumentForm.vue')
-  const dialog = read('web/src/modules/invoicing/components/StockReceiptPrintDialog.vue')
+  // Owner, 2026-12-10: one dialog for a movement's print and a bill's, so it lives where both modules import it.
+  const dialog = read('ui-shared/src/components/MovementPrintDialog.vue')
   const between = (source: string, from: string, to: string) => {
     const a = source.indexOf(from)
     const b = source.indexOf(to, a)
@@ -222,11 +223,16 @@ describe('„Складова разписка" asks which price to print before
   })
 
   it('the form mounts it once, and it is the dialog that prints', () => {
-    const tags = templateOf(form).match(/<StockReceiptPrintDialog\b[^>]*\/>/g) ?? []
+    const tags = templateOf(form).match(/<MovementPrintDialog\b[^>]*\/>/g) ?? []
     expect(tags).toHaveLength(1)
     expect(tags[0]).toContain('v-model="stockReceiptDialog"')
     expect(tags[0]).toContain(':loading="stockReceiptLoading"')
     expect(tags[0]).toContain('@confirm="printStockReceipt"')
+  })
+
+  it('it reads „Print Stock Movement" wherever it is offered, and says what a bill prints', () => {
+    expect(composable).toMatch(/key: 'stock-receipt',\n\s+label: t\('warehouse\.printMovement'\),\n\s+title: t\('invoicing\.stockReceipt\.hint'\),/)
+    expect(templateOf(dialog)).toContain("$t('warehouse.printMovement')")
   })
 
   it('Cancel only closes; the choice is remembered when it is printed, never before', () => {
@@ -240,14 +246,14 @@ describe('„Складова разписка" asks which price to print before
   })
 
   it('it reads the levels and the last choice again every time it opens, from the one list the route checks', () => {
-    const opened = between(dialog, 'watch(open,', 'function focusPrint')
+    const opened = between(dialog, 'watch(open,', 'function rowLabel')
     expect(opened).toContain('accessGrant()')
     expect(opened).toContain('priceLevelItems(grant,')
-    // A movement's own receipt (`source`) asks the cost figures for its booked price (S-39), so the levels follow it,
-    // and a role that sees none of them opens on none.
-    expect(opened).toContain('startingPriceLevels(grant, props.source)')
-    expect(opened).toContain("rows.value = toRows(start.length ? start : [''])")
-    const levels = read('web/src/modules/invoicing/composables/stock-receipt-price.ts')
+    // A movement's print (`source`) asks the cost figures for its booked price (S-39), so the levels follow it. It
+    // opens on the rows it starts with and on none of its own: no row is the sheet without prices, a choice too.
+    expect(opened).toContain('rows.value = toRows(startingPriceLevels(grant, props.source))')
+    expect(opened).not.toContain("['']")
+    const levels = read('ui-shared/src/composables/movement-print-prices.ts')
     expect(levels).toContain("from 'config/stock-receipt-price'")
     // Per user and org, through the session: never a key of its own.
     expect(levels).toContain("rememberedSetting<string[]>('stock-receipt-prices')")
@@ -350,8 +356,8 @@ describe('the words the bars and the dialog reuse, in four locales', () => {
     'export.columns', 'export.companionDocs', 'export.companionDocsHint',
     'invoicing.issueFlow.issueAndPrint', 'invoicing.issueFlow.printOptions',
     'invoicing.sendEmail.action', 'invoicing.sendEmail.draftBlocked', 'invoicing.sendEmail.lastSent',
-    'invoicing.stockReceipt.print', 'invoicing.stockReceipt.hint', 'invoicing.stockReceipt.price', 'invoicing.stockReceipt.booked',
-    'warehouse.sellingPrice',
+    'warehouse.printMovement', 'invoicing.stockReceipt.hint', 'invoicing.stockReceipt.price', 'invoicing.stockReceipt.booked',
+    'invoicing.stockReceipt.noPrices', 'warehouse.sellingPrice',
     'docImport.importFile',
   ]
   const at = (cat: any, key: string) => key.split('.').reduce((o, k) => o?.[k], cat)

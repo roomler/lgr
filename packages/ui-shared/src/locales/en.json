@@ -368,6 +368,7 @@
     "description": "Description",
     "loading": "Loading...",
     "noData": "No data available",
+    "noActions": "Nothing to do here",
     "confirm": "Confirm",
     "back": "Back",
     "activity": "Activity",
@@ -2729,12 +2730,12 @@
       "linked": "The bill is linked to the delivery. Check the prices, then receive it."
     },
     "stockReceipt": {
-      "print": "Stock receipt",
-      "printAction": "Print Stock Receipt",
-      "hint": "Print the goods receipt this bill booked — one per warehouse the goods went into",
+      "hint": "Print the stock movements this bill booked — one per warehouse",
       "price": "Price to print",
       "booked": "Booked price (as on the receipt)",
+      "bookedOut": "Discharge price (as on the document)",
       "addPrice": "Add a price",
+      "noPrices": "No price columns: the stock movement prints without prices.",
       "column": "Column {n}"
     },
     "reservations": {

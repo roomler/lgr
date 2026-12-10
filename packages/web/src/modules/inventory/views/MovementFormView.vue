@@ -252,6 +252,7 @@
 
     <!-- FR-22.31 / FR-22.61: the receipt's bill, the dispatch's invoice, with their supplier and customer questions. -->
     <MovementInvoicing ref="invoicingPanel" />
+    <MovementPrintDialog v-model="printOpen" source="movement" :movement="printedMovement" :loading="!!printing" @confirm="printAsked" />
 
     <!-- Single-document import: OCR one разписка and merge it into THIS movement.
          Nothing is booked — the user still has to save and confirm. -->
@@ -276,6 +277,7 @@ import NoWarehouseQuestion from '../components/NoWarehouseQuestion.vue'
 const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
 import MovementReversal from '../components/MovementReversal.vue'
 import MovementInvoicing from '../components/MovementInvoicing.vue'
+import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
 import { QTY_DECIMALS } from 'ui-shared/composables/price-precision'
 import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -661,7 +663,8 @@ const run: Record<MovementActionKey, () => void> = {
   'booked-save': handleSubmit,
   'booked-cancel': () => void fetchItem(),
   'revert': () => reversalPanel.value?.ask(),
-  'print': onPrint,
+  // Owner, 2026-12-10: „Print Stock Movement" asks which prices to show (`MovementPrintDialog`), as the list's does.
+  'print': () => askPrint({ _id: String(route.params.id), number: movement.value.number, type: form.value.type, fromWarehouseId: form.value.fromWarehouseId }),
 }
 /** What shows an action busy: a save under way, its bill or invoice being made, its sheet being printed. */
 const busy: Partial<Record<MovementActionKey, () => boolean>> = {
@@ -689,10 +692,7 @@ async function onReverted(done: MovementReverted) {
   await fetchItem()
 }
 
-const { printing, printMovement } = useMovementPrint()
-function onPrint() {
-  void printMovement({ _id: route.params.id as string, number: movement.value.number })
-}
+const { printing, printOpen, printedMovement, askPrint, printAsked } = useMovementPrint()
 
 // ── single-document import ──
 const importDialogOpen = ref(false)

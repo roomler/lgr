@@ -142,8 +142,8 @@
     />
 
     <RecordPaymentDialog v-model="paymentDialog" :document="paymentDoc" @recorded="refresh" />
-    <!-- Owner, 2026-12-07: a row's „Складова разписка" asks which price to print, as the bill's form does. -->
-    <StockReceiptPrintDialog v-model="stockReceiptOpen" :loading="stockReceiptPrinting" @confirm="onStockReceiptConfirm" />
+    <!-- Owner, 2026-12-10: a row's „Print Stock Movement" asks which prices to print, as the bill's form does. -->
+    <MovementPrintDialog v-model="stockReceiptOpen" :loading="stockReceiptPrinting" @confirm="onStockReceiptConfirm" />
 
     <!-- FR-22.31c: receiving a bill for goods a receipt may already have booked. -->
     <ReceiptOverlapDialog
@@ -220,7 +220,7 @@ import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
 import RecordPaymentDialog from '../components/RecordPaymentDialog.vue'
 import ReceiptOverlapDialog from '../components/ReceiptOverlapDialog.vue'
-import StockReceiptPrintDialog from '../components/StockReceiptPrintDialog.vue'
+import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
 import { receiptOverlapOf, type ReceiptOverlap } from '../composables/receipt-overlap'
 import { useRowPrint } from '../composables/useRowPrint'
 import { useDocEmailAccess } from '../composables/doc-email-access'
@@ -237,7 +237,7 @@ const baseCurrency = computed(() => appStore.currentOrg?.baseCurrency || 'EUR')
 const localeCode = computed(() => intlLocale(appStore.locale))
 const { printRow, stockReceiptPrinting, printStockReceipt } = useRowPrint()
 
-/** The row whose „Складова разписка" the dialog prints: the action opens it, its „Печат" prints at the level chosen. */
+/** The row whose stock movements the dialog prints: the action opens it, its „Печат" prints at the prices chosen. */
 const stockReceiptOpen = ref(false)
 const stockReceiptRow = ref<Invoice | null>(null)
 function openStockReceipt(item: Invoice) {
@@ -561,9 +561,9 @@ function rowActions(item: Invoice): RowAction[] {
     { key: 'open', label: t('common.open'), icon: 'mdi-open-in-app', to: { name: 'invoicing.purchases.edit', params: { id: item._id } } },
     { key: 'receive', label: t('invoicing.receive'), icon: 'mdi-package-down', show: can.canIssue(row), handler: () => receiveInvoice(item) },
     { key: 'print', label: t('invoicing.printBill'), icon: 'mdi-printer', handler: () => printRow(item) },
-    // Owner, 2026-12-07: the goods the bill booked, as the bill's form prints them; offered once it booked some.
+    // Owner, 2026-12-10: the stock movements the bill booked, as the bill's form prints them; offered once it booked some.
     {
-      key: 'stock-receipt', label: t('invoicing.stockReceipt.printAction'), icon: 'mdi-clipboard-text-outline',
+      key: 'stock-receipt', label: t('warehouse.printMovement'), icon: 'mdi-clipboard-text-outline',
       show: !!item.hasStockReceipt, handler: () => openStockReceipt(item),
     },
     { key: 'payment', label: t('invoicing.recordPayment'), icon: 'mdi-cash', show: can.canRecordPayment(row), handler: () => openPaymentDialog(item) },

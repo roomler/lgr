@@ -15,7 +15,8 @@ import type { MovementDocumentRef, StockMovementDetail } from '../api/movements'
  * - A completed movement no document holds and no import made: Edit (owner, 2026-12-08, `editsBooked`). While it is
  *   edited, its page offers that edit's Save and Cancel only.
  * - A completed movement that is no reversal, was not reverted and is no record: Revert (owner, 2026-12-07).
- * - Any saved one: Print.
+ * - Any saved one: „Print Stock Movement" on its page. A list row prints from its own printer button, the ONE print of a
+ *   movement (owner, 2026-12-10), so its menu does not repeat it.
  * A transfer-only session (FR-26.7) makes no bill and no invoice. Edit and Revert go by their own capabilities.
  */
 
@@ -123,11 +124,26 @@ export function detailActionKeys(d: StockMovementDetail, who: MovementViewer): M
   return movementActionKeys(factsOf(d, who), who)
 }
 
-/** What a list row's menu offers: its page's actions that need no open form. A draft's own are the row's buttons. */
-const ROW_KEYS: readonly MovementActionKey[] = ['incoming-invoice', 'sales-invoice', 'edit-booked', 'revert', 'print']
+/**
+ * What a list row's menu offers: its page's actions that need no open form. A draft's own are the row's buttons, and so
+ * is the print (owner, 2026-12-10: the row's printer is the movement's one print, the menu does not repeat it).
+ */
+const ROW_KEYS: readonly MovementActionKey[] = ['incoming-invoice', 'sales-invoice', 'edit-booked', 'revert']
 
 export function rowActionKeys(d: StockMovementDetail, who: MovementViewer): MovementActionKey[] {
   return detailActionKeys(d, who).filter(k => ROW_KEYS.includes(k))
+}
+
+/**
+ * Whether a list row offers its menu, read from the row before the movement is (its menu reads the movement when it
+ * opens). Only a completed movement's page offers any of the menu's actions, and only to a session that may make its
+ * bill or invoice (a receipt, a dispatch: never a transfer-only session) or that holds a capability to change it. The
+ * read may still find none (a reverted movement): the menu then says so (`RowActionsMenu` `lazy`).
+ */
+export function rowMenuOffered(m: { status: string; type: string }, who: MovementViewer): boolean {
+  if (m.status !== 'completed') return false
+  const makesDocument = !who.transferOnly && (m.type === 'receipt' || m.type === 'dispatch')
+  return makesDocument || who.can('movements.edit-booked') || who.can('movements.revert')
 }
 
 /** The list's Edit opens the movement's page with this query: the page takes it on its first load, then drops it. */
@@ -161,7 +177,7 @@ export const MOVEMENT_ACTION_LOOKS: Record<MovementActionKey, ActionLook> = {
   'booked-save': { labelKey: 'warehouse.bookedEdit.save', icon: 'mdi-content-save', color: 'primary', key: 'booked-save', testId: 'movement-booked-save', primary: true },
   'booked-cancel': { labelKey: 'common.cancel', icon: 'mdi-close', color: '', variant: 'outlined', key: 'booked-cancel', testId: 'movement-booked-cancel' },
   'revert': { labelKey: 'warehouse.revert.action', icon: 'mdi-undo-variant', color: 'error', variant: 'outlined', key: 'revert', testId: 'movement-revert' },
-  'print': { labelKey: 'common.print', icon: 'mdi-printer', color: '', variant: 'outlined', key: 'print', testId: 'movement-print' },
+  'print': { labelKey: 'warehouse.printMovement', icon: 'mdi-printer', color: '', variant: 'outlined', key: 'print', testId: 'movement-print' },
 }
 
 type Translate = (key: string) => string

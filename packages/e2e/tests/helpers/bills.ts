@@ -1,6 +1,22 @@
 import { expect } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { activeContact, apiGet, apiLogin, apiPost } from './api'
 import type { ApiSession } from './api'
+
+/**
+ * Every print of a bill's stock movements (`?doc=stock_receipt`) the page asks the server for, by the parameters that
+ * name its prices: null where the request does not carry one, '' where it carries it empty (no price: owner, 2026-12-10).
+ */
+export function stockMovementPrintsAsked(page: Page): Array<{ priceLevel: string | null; priceLevels: string | null }> {
+  const asked: Array<{ priceLevel: string | null; priceLevels: string | null }> = []
+  page.on('request', (r) => {
+    const url = new URL(r.url())
+    if (url.searchParams.get('doc') === 'stock_receipt') {
+      asked.push({ priceLevel: url.searchParams.get('priceLevel'), priceLevels: url.searchParams.get('priceLevels') })
+    }
+  })
+  return asked
+}
 
 /**
  * A supplier bill fixture for the bill-form specs: an article of its own (so no other spec's stock
@@ -17,6 +33,8 @@ export interface ReceivedBill {
   id: string
   number: string
   refs: { supplier: any; warehouse: any; product: any }
+  /** The stock movements it booked, as its page reads them (`GET /invoices/:id`): none while it is a draft. */
+  movements: Array<{ id: string; number: string }>
 }
 
 /**
@@ -27,12 +45,14 @@ export async function draftBill(): Promise<ReceivedBill> {
   return makeBill(await apiLogin(), { reference: `E2E-${Date.now().toString(36)}` })
 }
 
-/** The same bill, received: it booked its goods. */
+/** The same bill, received: it booked its goods, one stock movement into the default warehouse. */
 export async function receivedBill(): Promise<ReceivedBill> {
   const s = await apiLogin()
   const bill = await makeBill(s)
   const received = await okJson(await apiPost(s, `/invoices/${bill.id}/receive`, {}))
-  return { ...bill, number: received.invoice.invoiceNumber }
+  const { invoice } = await apiGet(s, `/invoices/${bill.id}`)
+  const movements = (invoice?.stockMovements || []).map((m: any) => ({ id: String(m.id), number: String(m.number) }))
+  return { ...bill, number: received.invoice.invoiceNumber, movements }
 }
 
 async function makeBill(s: ApiSession, extra: Record<string, unknown> = {}): Promise<ReceivedBill> {
@@ -51,5 +71,5 @@ async function makeBill(s: ApiSession, extra: Record<string, unknown> = {}): Pro
     subtotal: 33, total: 39.6,
     ...extra,
   }))
-  return { id: invoice.id || invoice._id, number: invoice.invoiceNumber, refs: { supplier, warehouse, product } }
+  return { id: invoice.id || invoice._id, number: invoice.invoiceNumber, refs: { supplier, warehouse, product }, movements: [] }
 }

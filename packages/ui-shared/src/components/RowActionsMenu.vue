@@ -2,7 +2,7 @@
   <!-- FR-22.23: a list row's actions in one compact menu. A row of icons ran past the table's edge
        at 1366 px, and stacked, made each row several lines tall. Each list passes the actions the
        API allows for that row (`show`); nothing else is listed. -->
-  <v-menu v-if="shown.length" location="bottom end" @update:model-value="onToggle">
+  <v-menu v-if="shown.length || lazy" location="bottom end" @update:model-value="onToggle">
     <template #activator="{ props: menuProps }">
       <v-btn
         v-bind="menuProps"
@@ -42,6 +42,8 @@
           @click="a.handler?.()"
         />
       </template>
+      <!-- A list read when it opens may find nothing to offer: it says so rather than vanish under the pointer. -->
+      <v-list-item v-if="lazy && !loading && !shown.length" :title="$t('common.noActions')" disabled data-testid="row-actions-none" />
     </v-list>
   </v-menu>
 </template>
@@ -78,6 +80,11 @@ const props = defineProps<{
   actions: RowAction[]
   /** The row's actions are still being read: the list says so, above what it already offers. */
   loading?: boolean
+  /**
+   * Its actions are read when it opens (`open`), and none may be known before: the ⋮ is offered anyway, and a list that
+   * turns out to hold none says so. Without it a menu with nothing to offer is not drawn at all.
+   */
+  lazy?: boolean
 }>()
 /** The menu opened: a row whose actions depend on more than the list row reads them now. */
 const emit = defineEmits<{ open: [] }>()

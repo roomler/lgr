@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { downloadAsSession } from 'ui-shared/composables/useSessionDownload'
@@ -7,59 +7,67 @@ import { stockReceiptLevelsQuery } from 'config/stock-receipt-price'
 import { useAppStore } from '../store/app.store'
 
 /**
- * „Печат" on a stock movement: the movement as a document (`GET /warehouse/movement/:id/export`), in
- * the language the person works in. It goes with the goods, and on a transfer to the people at the
- * other site, so it carries no price.
+ * A movement to print: its id, its number for the file's name when the server names none, and its type and From side,
+ * which name its own price in the dialog as the sheet does (`config/stock-receipt-price#bookedPriceWord`).
+ */
+export interface PrintedMovement {
+  _id: string
+  number?: string
+  type?: string
+  fromWarehouseId?: unknown
+  externalFromWarehouseId?: unknown
+}
+
+/**
+ * „Print Stock Movement" (owner, 2026-12-10): the ONE print of a movement, on its row in the movements list and on its
+ * page. It asks which prices the sheet shows (`ui-shared/MovementPrintDialog`: none, one or several, in an order) and
+ * prints the movement document with those columns (`GET /warehouse/movement/:id/export`), in the language the person
+ * works in. The prices are the ones of the moment the movement happened (its snapshot); with none it is the sheet
+ * that goes with the goods, as it always was. The server names the file (`<number>.pdf`).
  *
- * ⚠ Downloaded as this tab's session, never through a plain link: a link carries only the cookie,
- * which names the org this browser entered last, in any tab (`useSessionDownload`).
+ * ⚠ Downloaded as this tab's session, never through a plain link: a link carries only the cookie, which names the org
+ * this browser entered last, in any tab (`useSessionDownload`).
  */
 export function useMovementPrint() {
   const { t } = useI18n()
   const appStore = useAppStore()
   const { showError } = useSnackbar()
+  /** The movement the dialog asks about: `askPrint` opens it, closing the dialog forgets it. */
+  const asked = ref<PrintedMovement | null>(null)
+  /** The dialog's `v-model`. */
+  const printOpen = computed({
+    get: () => !!asked.value,
+    set: (open: boolean) => { if (!open) asked.value = null },
+  })
   /** The movement being printed, so its own button shows it. */
   const printing = ref<string | null>(null)
 
-  async function printMovement(item: { _id: string; number?: string }) {
-    if (printing.value) return
+  /** The print asks before it prints: nothing is rendered, and nothing downloaded, by opening the dialog. */
+  function askPrint(item: PrintedMovement) {
+    asked.value = item
+  }
+
+  /**
+   * The dialog's „Печат": the movement asked about, at `priceLevels` in that order (none: no price column). The dialog
+   * closes once the file is there; a refusal leaves it open, said in the person's language.
+   */
+  async function printAsked(priceLevels: string[]) {
+    const item = asked.value
+    if (!item || printing.value) return
     printing.value = item._id
     try {
-      const locale = encodeURIComponent(appStore.locale || 'en')
-      await downloadAsSession(`${appStore.orgUrl()}/warehouse/movement/${item._id}/export?locale=${locale}`, `${item.number || item._id}.pdf`)
-    } catch (e: any) {
-      showError(e?.response?.data?.message || t('export.failed'))
+      const query = new URLSearchParams({ locale: appStore.locale || 'en', ...stockReceiptLevelsQuery(priceLevels) })
+      await downloadAsSession(`${appStore.orgUrl()}/warehouse/movement/${item._id}/export?${query.toString()}`, `${item.number || item._id}.pdf`)
+      if (asked.value === item) asked.value = null
+    } catch (e: unknown) {
+      showError(stockRefusalMessage(e, t) || t('export.failed'))
     } finally {
       printing.value = null
     }
   }
 
-  /** The movement whose „Складова разписка" is being printed. */
-  const printingStockReceipt = ref<string | null>(null)
+  /** The movement the dialog asks about, for its `movement` prop. */
+  const printedMovement = computed(() => asked.value)
 
-  /**
-   * „Складова разписка" of a movement that brought goods in (owner, 2026-12-07), at `priceLevels` in that order
-   * (`GET /warehouse/movement/:id/stock-receipt`). A receipt a supplier bill booked is that bill's stock receipt, the
-   * very file the bill prints; any other is the movement's own. The server names the file. True once it is
-   * downloaded; a refusal is said in the person's language, and false.
-   */
-  async function printStockReceipt(item: { _id: string; number?: string }, priceLevels: string[]): Promise<boolean> {
-    if (printingStockReceipt.value) return false
-    printingStockReceipt.value = item._id
-    try {
-      const query = new URLSearchParams({ locale: appStore.locale || 'en', ...stockReceiptLevelsQuery(priceLevels) })
-      await downloadAsSession(
-        `${appStore.orgUrl()}/warehouse/movement/${item._id}/stock-receipt?${query.toString()}`,
-        `${item.number || item._id}-stock-receipt.pdf`,
-      )
-      return true
-    } catch (e: any) {
-      showError(stockRefusalMessage(e, t) || t('export.failed'))
-      return false
-    } finally {
-      printingStockReceipt.value = null
-    }
-  }
-
-  return { printing, printMovement, printingStockReceipt, printStockReceipt }
+  return { printing, printOpen, printedMovement, askPrint, printAsked }
 }

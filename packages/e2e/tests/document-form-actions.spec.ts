@@ -103,15 +103,17 @@ test.describe('Document form: one list of actions, under the title and at the fo
     await expect(page.locator(NUMBER)).toHaveText(bill.number, { timeout: 15000 })
     await expectBars(page, ['save', 'credit-note', 'debit-note', 'print', 'stock-receipt', 'import'])
 
-    // The stock receipt is the same action at the foot: it asks which price to print, as the one
-    // under the title does, and prints the same document.
+    // „Print Stock Movement" is the same action at the foot: it asks which prices to print, as the one
+    // under the title does, and prints the same document: the movement the bill booked, under its number.
     await expect(page.getByTestId('print-stock-receipt')).toHaveCount(1)
     const foot = page.getByTestId('print-stock-receipt-bottom')
     await expect(foot).toHaveCount(1)
+    // Its name, whether the bar shows its label or gave it up for the icon (a narrow bar).
+    await expect(foot).toHaveAccessibleName(/Print Stock Movement/)
     await foot.click()
     await expect(page.getByTestId('stock-receipt-dialog')).toBeVisible()
     const [download] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.getByTestId('stock-receipt-confirm').click()])
-    expect(download.suggestedFilename()).toBe(`${bill.number}-stock-receipt.pdf`)
+    expect(download.suggestedFilename()).toBe(`${bill.movements[0].number}.pdf`)
     await expect(page.getByTestId('stock-receipt-dialog')).toBeHidden()
   })
 

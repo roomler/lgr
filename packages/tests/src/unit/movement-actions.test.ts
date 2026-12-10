@@ -5,14 +5,15 @@ import type { StockMovementDetail } from '../../../web/src/modules/inventory/api
 // a workspace package).
 import {
   EDIT_BOOKED_QUERY, MOVEMENT_ACTION_LOOKS, detailActionKeys, editsBooked, factsOf, movementActionKeys, movementButton,
-  movementRowAction, revertEndsOf, rowActionKeys, writesDraft, type MovementActionKey, type MovementViewer,
+  movementRowAction, revertEndsOf, rowActionKeys, rowMenuOffered, writesDraft, type MovementActionKey, type MovementViewer,
 } from '../../../web/src/modules/inventory/composables/movement-actions'
 
 /**
  * Owner, 2026-12-09: each row of the movements list offers what the movement's page offers. Both ask one builder
  * (`movement-actions.ts`), the page with what it read and what its form holds, a row with the same read
  * (`GET /warehouse/movement/:id`), made when its menu opens. These cases are the page's buttons as they were before
- * the builder was taken out of it, shape by shape, and the row's menu as the page's buttons less its form's own.
+ * the builder was taken out of it, shape by shape, and the row's menu as the page's buttons less its form's own and
+ * its print (owner, 2026-12-10: a row prints from its own printer button, the movement's one print).
  */
 
 const can = (...caps: CapabilityId[]) => (cap: CapabilityId) => caps.includes(cap)
@@ -103,12 +104,41 @@ describe('movement-actions: what a movement offers, on its page', () => {
 })
 
 describe('movement-actions: what its row in the list offers', () => {
-  it('the page\'s actions that need no open form', () => {
-    expect(rowActionKeys(billableReceipt(), ALL)).toEqual(['incoming-invoice', 'edit-booked', 'revert', 'print'])
-    expect(rowActionKeys(invoiceableDispatch(), ALL)).toEqual(['sales-invoice', 'edit-booked', 'revert', 'print'])
-    expect(rowActionKeys(detail({ reversedBy: 'm2' }), ALL)).toEqual(['print'])
+  it('the page\'s actions that need no open form; never Print, which is the row\'s own printer (owner, 2026-12-10)', () => {
+    expect(rowActionKeys(billableReceipt(), ALL)).toEqual(['incoming-invoice', 'edit-booked', 'revert'])
+    expect(rowActionKeys(invoiceableDispatch(), ALL)).toEqual(['sales-invoice', 'edit-booked', 'revert'])
+    expect(rowActionKeys(detail({ reversedBy: 'm2' }), ALL)).toEqual([])
     // A draft's are the row's own buttons, Confirm and Delete (`writesDraft`).
-    expect(rowActionKeys(detail({ type: 'receipt', status: 'draft' }), ALL)).toEqual(['print'])
+    expect(rowActionKeys(detail({ type: 'receipt', status: 'draft' }), ALL)).toEqual([])
+  })
+
+  it('a row offers its menu wherever the read could find one of them, before it is read', () => {
+    // The server's rule for the bill and the invoice a movement is made into: a completed receipt, a completed dispatch
+    // (`receipt-bill.service`, `dispatch-invoice.service`); a transfer-only session is never offered either.
+    const NONE: MovementViewer = { transferOnly: false, can: can() }
+    const viewers = [ALL, SELLER, NONE, { ...SELLER, can: can() }, { ...NONE, can: can('movements.revert') }, { ...NONE, can: can('movements.edit-booked') }]
+    for (const status of ['draft', 'confirmed', 'completed', 'cancelled'] as const) {
+      for (const type of ['receipt', 'dispatch', 'transfer', 'adjustment'] as const) {
+        const d = detail({
+          status, type,
+          billable: status === 'completed' && type === 'receipt',
+          invoiceable: status === 'completed' && type === 'dispatch',
+        })
+        for (const who of viewers) {
+          if (rowActionKeys(d, who).length) expect({ status, type, who: who.transferOnly, offered: rowMenuOffered(d, who) }).toEqual({ status, type, who: who.transferOnly, offered: true })
+        }
+      }
+    }
+  })
+
+  it('no menu where the page could offer none of them: a draft, a confirmed or cancelled one, a session that may not', () => {
+    for (const status of ['draft', 'confirmed', 'cancelled']) expect(rowMenuOffered({ status, type: 'receipt' }, ALL)).toBe(false)
+    const NONE: MovementViewer = { transferOnly: false, can: can() }
+    expect(rowMenuOffered({ status: 'completed', type: 'transfer' }, NONE)).toBe(false)
+    expect(rowMenuOffered({ status: 'completed', type: 'receipt' }, { ...SELLER, can: can() })).toBe(false)
+    // A completed receipt may be made into its bill: the read decides whether it still may.
+    expect(rowMenuOffered({ status: 'completed', type: 'receipt' }, NONE)).toBe(true)
+    expect(rowMenuOffered({ status: 'completed', type: 'transfer' }, { ...NONE, can: can('movements.revert') })).toBe(true)
   })
 
   it('never one the page does not offer, in the page\'s order', () => {
@@ -163,7 +193,9 @@ describe('movement-actions: the same words, icons and colours in both places', (
     expect(movementButton('revert', t)).toEqual({
       label: '«warehouse.revert.action»', icon: 'mdi-undo-variant', color: 'error', variant: 'outlined', key: 'revert', testId: 'movement-revert',
     })
-    expect(movementButton('print', t)).toEqual({ label: '«common.print»', icon: 'mdi-printer', color: '', variant: 'outlined', key: 'print', testId: 'movement-print' })
+    expect(movementButton('print', t)).toEqual({
+      label: '«warehouse.printMovement»', icon: 'mdi-printer', color: '', variant: 'outlined', key: 'print', testId: 'movement-print',
+    })
   })
 
   it('a row\'s menu item: the button\'s words, icon and colour, keyed `row-action-<key>`', () => {

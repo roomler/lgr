@@ -1,5 +1,8 @@
 import { httpClient } from './useHttpClient'
-import { decodeBlobError, triggerBlobDownload } from './useInvoicingExport'
+import { decodeBlobError, filenameFromDisposition, triggerBlobDownload } from './useInvoicingExport'
+
+/** The filename a `Content-Disposition` header names: read here too, where every other download takes it from. */
+export { filenameFromDisposition }
 
 /**
  * Download a file as THIS tab's session (multi-org sign-in, Phase 3).
@@ -18,18 +21,5 @@ export async function downloadAsSession(path: string, fallbackName = 'download')
     triggerBlobDownload(res.data, filenameFromDisposition(res.headers['content-disposition']) || fallbackName)
   } catch (e) {
     await decodeBlobError(e)
-  }
-}
-
-/** The filename a `Content-Disposition` header names (RFC 6266 `filename*` first), or ''. */
-export function filenameFromDisposition(disposition?: string | null): string {
-  if (!disposition) return ''
-  const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)
-  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(disposition)
-  const raw = extended?.[1] ?? plain?.[1] ?? ''
-  try {
-    return decodeURIComponent(raw.trim())
-  } catch {
-    return raw.trim()
   }
 }
