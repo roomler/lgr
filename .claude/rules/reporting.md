@@ -197,28 +197,38 @@ style's lists, reports and cash aggregates). Until then it had a line of its own
   (title within 0.5 mm of the logo's top, clear of it, centred within 0.5 mm, block at the right
   edge), with the bundled logo and with the shops' 1374 x 854 px one.
 
-## A stock receipt with several prices (2026-12-10)
+## Stock movement prices: none, one or several (2026-12-10)
 
-Owner: a bill's „Складова разписка" prints the prices the person picks, in the order they put them
-(`?priceLevels=`, see the invoicing rule for the route and the dialog).
+Owner: „Print Stock Movement" prints the prices the person picks, in the order they put them, on the ONE stock
+movement document (`pdf/stock-movement.pdf.ts`), which also took over the bill's „Складова разписка" sheet (deleted
+with `stock-receipt.pdf.ts`). The routes and who may print what: the warehouse rule ("Print"); a bill's: the
+invoicing rule.
 
-- **One level prints the old sheet, byte for byte**: „Цена" and „Стойност", the level named under the
-  bill. `unit/stock-receipt-levels.test.ts` pins hashes taken from the builder before the change
-  (every level, three kinds of receipt, four languages). Never let a one-level print go through the
-  price-list path.
+- **None prints the movement's sheet, byte for byte**: the one the movement e-mail attaches.
+  `unit/stock-movement-sheet-pin.test.ts` pins hashes taken from the builder before the change (eight movements,
+  every type, six locales). Every price row, column and CSS rule is appended only when a price prints: never let
+  the zero-price sheet go through the price path.
+- **One level**: „Цена" (four decimals) and „Стойност" (quantity × price, two), the level named in the info table
+  with its currency („Цена: Цена на едро (€)"), and no total.
 - **Several levels print a price list**: one column per level, in the order asked, headed by the
   level's name, a dash where an article has no price at that level, and NO value column. A value per
   price would double the line, and ⚠ Chrome prints a page whose content is wider than the page
-  shrunk, ALL of it. The levels are named once under the bill („Цени: a, b (€)"), with the currency
-  mark per level only when their currencies differ.
+  shrunk, ALL of it. The levels are named once („Цени: a, b (€)"), with the currency mark per level
+  only when their currencies differ.
+- **„Цени към <date>"** follows the prices when the selling and slot prices are not of the movement's own day:
+  read from the catalogue at print time (a draft, or a movement that keeps none), or kept on another day (an edit,
+  the document saved later, a backfill). Never for `booked` alone: that is the movement's own figure.
 - **The page turns before the line overflows** (`PRICE_LIST_STEPS`, `priceListPage`): 2–5 levels
   upright in 9 pt, 6–9 landscape in 9 pt, 10–12 landscape in 7 pt, 13–15 landscape in 6 pt. 15 is
   every level there is, so a role that sees them all can always print what it picked. A column is as
   wide as its widest figure or the longest word of its heading; the name takes the rest.
-- `unit/pdf-page-layout.test.ts` holds 5 levels upright and 9, 12 and 15 landscape inside the page in
-  four languages, the name keeping at least 15 mm. ⚠ On Windows Chrome draws the sheet in Arial,
-  narrower than DejaVu Sans (what the server and CI print in), so a local pass is the easy case: the
-  real check is CI's Linux Chrome.
+- **Several movements, one file** (a bill that booked several receipts, `buildStockMovementsHtml`): each its own
+  document on its own page (`.section-break`, added only then), the page foot painted once.
+- `unit/stock-movement-prices.test.ts` reads the sheet's HTML (columns, names, dashes, „Цени към", sections, four
+  languages). `unit/pdf-page-layout.test.ts` holds 5 levels upright and 9, 12 and 15 landscape inside the page in
+  four languages, on a transfer carrying every row the sheet can add, the name keeping at least 15 mm. ⚠ On
+  Windows Chrome draws the sheet in Arial, narrower than DejaVu Sans (what the server and CI print in), so a local
+  pass is the easy case: the real check is CI's Linux Chrome.
 
 ## A document prints its line grid's columns: `lineColumns` (2026-12-10)
 

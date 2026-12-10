@@ -28,7 +28,7 @@ const LINES: StockMovementData['lines'] = [
 /** Every kind of movement the sheet prints, each with a different set of what a movement may name. */
 const MOVEMENTS: Array<Omit<StockMovementData, 'locale'>> = [
   { number: 'SM-2026-00041', date: new Date('2026-10-30T10:00:00Z'), type: 'receipt', from: null, to: { name: 'Склад Център' }, partner: 'Доставчик АД', reference: 'stokrazp_0000012698', lines: LINES },
-  { number: 'SM-2026-00042', date: '2026-11-16T00:00:00.000Z', type: 'transfer', from: { name: 'Main warehouse' }, to: { name: 'Other site', external: true }, note: 'first line\n\nsecond line', lines: LINES.slice(0, 2), footerText: 'тел.: 000 000 000' },
+  { number: 'SM-2026-00042', date: '2026-11-16T12:00:00.000Z', type: 'transfer', from: { name: 'Main warehouse' }, to: { name: 'Other site', external: true }, note: 'first line\n\nsecond line', lines: LINES.slice(0, 2), footerText: 'тел.: 000 000 000' },
   { number: 'SM-2026-00043', date: '2026-11-17T08:00:00Z', type: 'dispatch', draft: true, from: { name: 'Склад  Север ' }, to: undefined, partner: 'Клиент <ООД>', lines: LINES.slice(1, 3), logo: OWN_LOGO },
   { number: 'SM-2026-00044', date: '2026-11-18T08:00:00Z', type: 'adjustment', from: { name: 'Other site', external: true }, to: null, note: 'a'.repeat(620), lines: [LINES[3]!] },
   { number: 'SM-2026-00045', date: '2026-11-19T08:00:00Z', type: 'return', to: { name: 'Склад Юг' }, reference: '  ', note: ' \n ', lines: LINES, logo: 'https://example.invalid/logo.png' },

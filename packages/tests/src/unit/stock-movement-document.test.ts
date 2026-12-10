@@ -8,8 +8,10 @@ import { stockMovementI18n, stockMovementTitleKind } from 'reporting/stock-movem
  * A stock movement as a printed document (`reporting/pdf/stock-movement.pdf`): the layout, read off
  * the page's HTML, so nothing here launches Chromium.
  *
- * ⚠ It carries no price. A movement's `unitCost` is a cost figure not every role sees, and the sheet
- * leaves the org: the tests below hold that against the builder's input as well as its output.
+ * ⚠ Without prices asked for, it carries none. A movement's `unitCost` is a cost figure not every role
+ * sees, and the sheet the movement e-mail attaches leaves the org: the tests below hold that against the
+ * builder's input as well as its output. The prices a print may ask for since 2026-12-10 are
+ * `stock-movement-prices.test.ts`.
  */
 
 const PACKAGES = join(import.meta.dir, '..', '..', '..')
@@ -170,7 +172,7 @@ describe('the lines', () => {
     expect(cells).toEqual([['1', 'Bolt M8x25', 'БР.', '16'], ['2', 'Washer 8', 'КГ.', '2.5']])
   })
 
-  it('⚠ no price and no total: the sheet leaves the org', () => {
+  it('⚠ no price asked, no price and no total: the sheet leaves the org', () => {
     // A caller that hands the builder a movement's own lines hands it their costs too. None is printed.
     const withCosts = base({
       lines: [{ name: 'Bolt M8x25', unit: 'pcs', quantity: 16, unitCost: 1234.5678, totalCost: 19753.08 } as any],
@@ -182,8 +184,11 @@ describe('the lines', () => {
       expect(page).not.toContain('19753')
       expect(page).not.toMatch(/c-price|c-amount/)
       expect([...page.matchAll(/<th[\s>]/g)]).toHaveLength(4)
-      const i18n: any = stockMovementI18n(locale)
-      expect(Object.keys(i18n.header).sort()).toEqual(['lineNo', 'name', 'quantity', 'unit'])
+      // Nor the words of a price: no price row, no price heading.
+      const i18n = stockMovementI18n(locale)
+      expect(page).not.toContain(`>${i18n.header.unitPrice}<`)
+      expect(page).not.toContain(`>${i18n.label.price}:<`)
+      expect(page).not.toContain(`>${i18n.label.pricesAsOf}:<`)
     }
   })
 })

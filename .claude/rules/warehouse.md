@@ -260,19 +260,41 @@ Why each one exists, and what was built around it: [`docs/history/warehouse.md`]
   and returns only), with an external side as without: goods sent to another site leave the stock
   and stay on the inventory account.
 
-- **Print**: `GET /warehouse/movement/:id/export?locale=` answers `<movementNumber>.pdf`, draft or
-  booked, to whoever may read the movement. `services/biz/stock-movement-document.service.ts`
-  (`renderStockMovementPdf`: one function for the route and for anything that sends the sheet on),
-  `reporting/pdf/stock-movement.pdf.ts` (`buildStockMovementHtml`), `reporting/stock-movement.i18n.ts`
-  ×4. The title follows the type („Стокова разписка" a receipt, „Складова разписка" a transfer, a
-  general title with a type row otherwise); then number, date, From / To with „(външен)", partner,
-  reference, note, the lines (№, name, unit, quantity) and two signature lines. ⚠ No price and no
-  total: a line's `unitCost` is a cost not every role sees (on a sale's dispatch, the sale price),
-  and the sheet leaves the org. UI: Print on the movement form and on each row of the list
+- **Print** („Print Stock Movement", owner 2026-12-10): `GET /warehouse/movement/:id/export?locale=` answers
+  `<movementNumber>.pdf`, any type and status, to whoever may read the movement, with the prices
+  `priceLevel=<key>` or `priceLevels=<a>,<b>,…` ask for, in that order (`config/stock-receipt-price`).
+  `/stock-receipt` is its alias, kept for a tab left open across the release: there none asked prints the default
+  level, and it refuses no movement any more. `services/biz/stock-movement-print.service.ts` (each route's answer
+  and refusals), `services/biz/stock-movement-document.service.ts` (`stockMovementDocumentData`,
+  `renderStockMovementPdf`: one function for the routes and for anything that sends the sheet on),
+  `services/biz/stock-movement-prices.ts` (which figure each price is, and its currency),
+  `reporting/pdf/stock-movement.pdf.ts` (`buildStockMovementsHtml`), `reporting/stock-movement.i18n.ts` ×4. The
+  title follows the type („Стокова разписка" a receipt, „Складова разписка" a transfer, a general title with a type
+  row otherwise); then number, date, From / To with „(външен)", partner, the document that booked it, reference,
+  the prices and „Цени към", note, the lines (№, name, unit, quantity, the prices) and two signature lines.
+  - ⚠ **No price unless asked**: none is the sheet the movement e-mail attaches, byte for byte
+    (`unit/stock-movement-sheet-pin.test.ts`). A line's `unitCost` is a cost not every role sees (on a sale's
+    dispatch, the sale price), and that sheet leaves the org. The page with prices: the reporting rule.
+  - **The prices of the moment it happened**: a level prints what the movement KEPT (`lines[].prices`,
+    `pricesAt`, `config/movement-prices`), whatever the catalogue says since. ⚠ A draft keeps nothing: a draft,
+    or a movement that keeps none, prints the catalogue's of the day it prints, and the sheet says „Цени към
+    <date>", as it does when the kept prices are of another day than the movement's.
+  - **`booked`** is the line's own `unitCost`, named by the goods' direction (`bookedPriceWord`,
+    `config/stock-receipt-price`): „Цена на заприходяване" when they came in (a receipt, production in, an
+    adjustment that found goods), „Цена на изписване" when they went out or moved (a dispatch, a transfer, a
+    write-off). It is in the currency of the document that booked the movement, or the org's when the movement
+    was claimed by one (`stockReceiptCurrency`).
+  - ⚠ **Who sees what**: `booked` is a cost figure (`products.costs`, S-39), each other level the role's
+    (FR-27.11), all checked before anything prints: 403 `capability_required` naming every capability missing.
+    The document that booked the movement is named only to a session that reads its kind (#493), and only while
+    it stands: a voided bill is named no more. „Приел" names who received the goods, only when they came into a
+    warehouse of ours: the bill's creator on a bill's receipt the session sees, else the movement's.
+  UI: Print on the movement form and on each row of the list
   (`web/src/modules/inventory/composables/useMovementPrint.ts`), downloaded as the tab's session.
 
 - **Tests**: `unit/external-warehouse.test.ts`, `unit/stock-movement-document.test.ts`,
-  `integration/external-warehouse.flow.test.ts`, `e2e/tests/external-warehouse.spec.ts`
+  `unit/stock-movement-prices.test.ts`, `unit/stock-movement-sheet-pin.test.ts`,
+  `integration/movement-print.flow.test.ts`, `integration/external-warehouse.flow.test.ts`, `e2e/tests/external-warehouse.spec.ts`
   (`invoicing-inventory`). ⚠ The spec names its warehouses to sort LAST and scrolls the picker: a
   warehouse is never removed, and a select renders only the rows in view, so leftovers sorting first
   would push the seed's warehouses out of the other specs' pickers.

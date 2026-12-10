@@ -365,7 +365,7 @@
     "lgr/no-as-any": 1
   },
   "packages/services/src/biz/bill-stock-receipt.service.ts": {
-    "lgr/no-as-any": 3
+    "lgr/no-as-any": 2
   },
   "packages/services/src/biz/bulk-pricing.service.ts": {
     "lgr/no-as-any": 5

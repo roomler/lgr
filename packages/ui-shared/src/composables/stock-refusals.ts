@@ -74,10 +74,6 @@ export const STOCK_REFUSAL_CODES = [
   'edit_short_stock',
   'edit_no_lines',
   'movement_changed',
-  // Owner, 2026-12-07: a movement that prints no „Складова разписка" (`movementStockReceiptRefusal`).
-  'not_a_stock_receipt',
-  'stock_receipt_voided',
-  'no_goods_received',
   // Owner, 2026-12-08: a deactivated contact as a new document's party (`services/biz/inactive-contact.ts`).
   'contact_inactive',
 ] as const

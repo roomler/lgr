@@ -6,7 +6,7 @@ import { chooseListSort } from 'config/list-sorts'
 import { listProjection } from 'config/list-rows'
 import { can, grantOf, type AccessCaller } from 'services/biz/access/evaluate'
 import { seesBills } from 'services/biz/access/partition'
-import { kindOfDocument, readsKind, redactMovement, redactMovementLine, redactMovementTotals, seesCosts, sortsByMovementTotal } from 'config/access'
+import { redactMovement, redactMovementLine, redactMovementTotals, seesCosts, sortsByMovementTotal } from 'config/access'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { writesTransfersOnly } from '../lib/movement-access.js'
 import { getRepos } from 'services/context'
@@ -27,9 +27,7 @@ import { findPageSortedBy } from 'services/biz/sorted-page'
 import { billingByMovement, receiptBillingFor } from 'services/biz/receipt-bill.service'
 import { dispatchInvoicingFor, invoicingByMovement } from 'services/biz/dispatch-invoice.service'
 import { movementExternalSides } from 'services/biz/external-warehouses'
-import { renderStockMovementPdf } from 'services/biz/stock-movement-document.service'
-import { billStockReceiptPrint, movementStockReceiptPrint, movementStockReceiptRefusal, movementStockReceiptSubject } from 'services/biz/stock-receipt-document.service'
-import { supplierBillsOf } from 'services/biz/bill-stock-receipt.service'
+import { movementPrint } from 'services/biz/stock-movement-print.service'
 
 /** FR-22.61: the live sales invoice that holds a dispatch, as a list row and the movement page name it. */
 function saleOf(holder: { id: string; number: string; status: string; type: string; direction: string } | undefined): { id: string; number: string } | undefined {
@@ -234,9 +232,6 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     const dispatches = can(user, 'sales-docs.view') ? result.items.filter((m: any) => m.type === 'dispatch' && m.invoiceId) : []
     const invoicing = dispatches.length ? await invoicingByMovement(orgId, dispatches) : new Map()
     const hidden = await hiddenBills(user, orgId, result.items)
-    // Owner, 2026-12-07: whether a row prints a „Складова разписка" (`movementStockReceiptRefusal`), with the
-    // supplier bills that booked its receipts: a voided one took their goods back.
-    const receiptBills = await supplierBillsOf(orgId, result.items.filter((m: any) => m.type === 'receipt' && m.invoiceId))
 
     /** A side as the list shows it: the warehouse's name, and whether it is an external one (`sideIsExternal`). */
     const sideOf = (m: any, stockId?: string, externalId?: string) => {
@@ -286,7 +281,6 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         ...(productQuantity !== undefined ? { productQuantity } : {}),
         ...(bill && !['voided', 'cancelled'].includes(bill.status) ? { bill: { id: bill.id, number: bill.number } } : {}),
         ...(sale ? { sale } : {}),
-        printsStockReceipt: !movementStockReceiptRefusal(m, m.invoiceId ? receiptBills.get(String(m.invoiceId)) : null),
       }))
     })
 
@@ -517,44 +511,22 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     return { stockMovement: redactMovementTotals(grant, withoutBill(hidden, { ...movement, number: movement.movementNumber, lines, ...externalSides, ...billing, ...invoicing, ...reversals })) }
   }, { isSignIn: true })
   /**
-   * The movement as a printed document (`reporting/pdf/stock-movement.pdf`), for whoever may read it. It
-   * carries no price: a line's `unitCost` is a cost figure not every role sees, and the sheet leaves the org.
+   * „Print Stock Movement" (owner, 2026-12-10; `services/biz/stock-movement-print.service`): the movement as its
+   * printed document, any type and status, for whoever may read it, with the prices `?priceLevel=` / `?priceLevels=`
+   * ask for, each the role's to see. None asked prints none, the sheet the e-mail attaches.
    */
   .get('/:id/export', async ({ params: { orgId, id }, query, user, status, set }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    const rendered = await renderStockMovementPdf(orgId, id, { locale: (query.locale as string) || 'en' })
-    if (!rendered.ok) return status(rendered.status, { message: rendered.message, ...(rendered.detail ? { detail: rendered.detail } : {}) })
+    const printed = await movementPrint(orgId, grantOf(user), id, query, 'none')
+    if (!printed.ok) return status(printed.status, printed.body)
     set.headers['content-type'] = 'application/pdf'
-    set.headers['content-disposition'] = `attachment; filename="${rendered.filename}"`
-    return new Response(rendered.buffer as any)
+    set.headers['content-disposition'] = `attachment; filename="${printed.filename}"`
+    return new Response(printed.buffer)
   }, { isSignIn: true })
-  /**
-   * „Складова разписка" of a movement (owner, 2026-12-07), for whoever may read it, at `?priceLevel=` or, several in
-   * an order, `?priceLevels=` (the bill's levels, `config/stock-receipt-price`). A receipt a supplier bill booked
-   * prints THAT BILL's stock receipt, the same bytes and name as `GET /invoicing/export/:billId?doc=stock_receipt`,
-   * with that route's gates; for a session told of no bill (#493) it is the movement's own. Any other movement that
-   * brought goods into one of our warehouses prints its own receipt, where `booked` is the line's cost and asks the
-   * cost figures (S-39). A dispatch, a write-off, a draft, and goods taken back print none
-   * (`movementStockReceiptRefusal`).
-   */
+  /** `/export` under the name a tab of the SPA left open across the 2026-12-10 release calls: none asked prints the default price. */
   .get('/:id/stock-receipt', async ({ params: { orgId, id }, query, user, status, set }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    const subject = await movementStockReceiptSubject(orgId, id)
-    if (!subject) return status(404, { message: 'Stock movement not found' })
-    const { movement, bill } = subject
-    const grant = grantOf(user)
-    const ask = { priceLevel: query.priceLevel, priceLevels: query.priceLevels, locale: query.locale }
-
-    const refusal = movementStockReceiptRefusal(movement, bill)
-    if (refusal) return status(refusal.status, { code: refusal.code, message: refusal.message })
-
-    const toldOfBill = !!bill && seesBills(user) && readsKind(grant, kindOfDocument(bill))
-    if (bill && toldOfBill && !can(user, 'sales-docs.export')) {
-      return status(403, { code: 'capability_required', capabilities: ['sales-docs.export'], message: 'Your role does not print this bill\'s documents.' })
-    }
-    const printed = bill && toldOfBill
-      ? await billStockReceiptPrint(orgId, grant, bill, ask)
-      : await movementStockReceiptPrint(orgId, grant, movement, ask)
+    const printed = await movementPrint(orgId, grantOf(user), id, query, 'default')
     if (!printed.ok) return status(printed.status, printed.body)
     set.headers['content-type'] = 'application/pdf'
     set.headers['content-disposition'] = `attachment; filename="${printed.filename}"`

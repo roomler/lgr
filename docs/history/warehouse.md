@@ -643,3 +643,23 @@ it is reprinted, and moved along when the document that made the movement is sav
   ran: the print says so („Цени към <date>") when that is another day than the movement's.
 - Tests: `integration/movement-prices.flow.test.ts`, `integration/movement-price-snapshot.migration.test.ts`,
   `unit/movement-prices-taken.test.ts`.
+
+## One „Print Stock Movement", with the prices of the moment it happened (2026-12-10)
+
+Asked by the owner: one print of a stock movement, whose price columns show the prices the articles had when the
+movement happened.
+
+- **One document.** Every movement, of any type and status, prints as its stock movement document
+  (`GET /warehouse/movement/:id/export`) with none, one or several price levels, in the order chosen. A supplier
+  bill's stock receipt print (`GET /invoicing/export/:id?doc=stock_receipt`) is its receipts' own documents, a page
+  each. The „Складова разписка" sheet it printed until then (`stock-receipt.pdf.ts`) is deleted, and so are the
+  movement stock receipt's refusals (a dispatch, a write-off, a draft and goods taken back print now) and the list's
+  `printsStockReceipt`. `/warehouse/movement/:id/stock-receipt` stays, as an alias, for a tab open across the release.
+- **The prices of the moment.** A level prints what the movement kept when it was booked (`lines[].prices`,
+  `config/movement-prices`); a draft, or a movement that keeps none, prints the catalogue's of the print day and
+  says so („Цени към"). No price asked prints the sheet the movement e-mail attaches, byte for byte.
+- **`booked`** is named by the goods' direction (`bookedPriceWord`: „Цена на заприходяване" in, „Цена на изписване"
+  out or moved) and asks `products.costs` on a movement; on a bill it is the bill's price.
+- Rules: the warehouse rule ("Print"), the reporting rule ("Stock movement prices"), the invoicing rule (a bill's
+  print). Tests: `unit/stock-movement-prices.test.ts`, `unit/stock-movement-sheet-pin.test.ts`,
+  `integration/movement-print.flow.test.ts`, `integration/bill-stock-receipt.flow.test.ts`.
