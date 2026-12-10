@@ -225,6 +225,15 @@ export function exportHeadings(t: Translate, locale?: string): Record<string, st
   return out
 }
 
+/**
+ * The headings the FILE takes: the dialog's own (`exportHeadings`), except the unit column's, which prints the short
+ * word every export's unit column prints (owner, 2026-12-10: „Мяр.", „UoM", „ME", „Мер."). The dialog's list of
+ * columns keeps the grid's word.
+ */
+export function fileHeadings(t: Translate, headings: Readonly<Record<string, string>>): Record<string, string> {
+  return { ...headings, unit: t('export.heading.unit') }
+}
+
 /** What a filter's ids and codes read as: the names the page has loaded. A name it does not know keeps the id. */
 export interface FilterWords {
   t: Translate

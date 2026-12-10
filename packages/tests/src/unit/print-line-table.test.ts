@@ -55,10 +55,11 @@ describe('which columns, in what order', () => {
     expect(keysOf([])).toEqual(['lineNo', 'description'])
   })
 
-  test('the headings, in Bulgarian: the grid words, NET as „Стойност", GROSS as „Общо"', () => {
+  test('the headings, in Bulgarian: the grid words, NET as „Стойност", GROSS as „Общо", the quantity and the unit short', () => {
     const heads = printLineColumns(spec(['code', 'tariffCode', 'qty', 'unit', 'unitPrice', 'discount', 'taxRate', 'warehouse',
       'lineSubtotal', 'lineTotal']), 'bg').map((c) => c.heading)
-    expect(heads).toEqual(['No', 'Име', 'Код', 'Тарифен код', 'Количество', 'Мярка', 'Цена', 'ТО', 'ДДС %', 'Склад', 'Стойност', 'Общо'])
+    // „Кол." / „Мяр.": the short words of every export (owner, 2026-12-10).
+    expect(heads).toEqual(['No', 'Име', 'Код', 'Тарифен код', 'Кол.', 'Мяр.', 'Цена', 'ТО', 'ДДС %', 'Склад', 'Стойност', 'Общо'])
   })
 
   test('in every print language', () => {
@@ -155,7 +156,7 @@ describe('the detailed PDF', () => {
     const { html } = buildInvoiceHtml(INVOICE as any, { name: 'ОРГ' } as any, { companyName: 'ДОСТАВЧИК' } as any,
       ['lineNo', 'description', 'quantity', 'lineTotal'], { locale: 'bg', lineColumns: spec(['tariffCode', 'qty', 'lineTotal', 'code']) })
     const { heads, rows } = pdfTable(html)
-    expect(heads).toEqual(['No', 'Име', 'Тарифен код', 'Количество', 'Общо', 'Код'])
+    expect(heads).toEqual(['No', 'Име', 'Тарифен код', 'Кол.', 'Общо', 'Код'])
     expect(rows[0]).toEqual(['1', 'Болт М10х40', '7318159095', '2.5', '107.64', '0001234567890'])
     expect(rows[1]).toEqual(['2', 'Транспорт', '', '1', '12.00', ''])
   })
@@ -164,7 +165,7 @@ describe('the detailed PDF', () => {
     const { html } = buildInvoiceHtml(INVOICE as any, { name: 'ОРГ' } as any, { companyName: 'ДОСТАВЧИК' } as any,
       ['lineNo', 'description', 'quantity', 'lineTotal'], { locale: 'bg' })
     const { heads, rows } = pdfTable(html)
-    expect(heads).toEqual(['No', 'Име', 'Количество', 'Стойност'])
+    expect(heads).toEqual(['No', 'Име', 'Кол.', 'Стойност'])
     expect(rows[0]).toEqual(['1', 'Болт М10х40', '2.5', '89.70'])
   })
 
@@ -193,7 +194,7 @@ describe('the detailed Excel sheet', () => {
       spec(['tariffCode', 'qty', 'lineSubtotal', 'lineTotal']))
     const rows = await sheetRows(buf)
     const head = rows.findIndex((r) => r[0] === 'No')
-    expect(rows[head]).toEqual(['No', 'Име', 'Тарифен код', 'Количество', 'Стойност', 'Общо'])
+    expect(rows[head]).toEqual(['No', 'Име', 'Тарифен код', 'Кол.', 'Стойност', 'Общо'])
     expect(rows[head + 1]).toEqual([1, 'Болт М10х40', '7318159095', 2.5, 89.7, 107.64])
     // The legacy `columns` still decides the field block above the table: the number, and nothing else of it.
     expect(rows.some((r) => String(r[0]).startsWith('Номер'))).toBe(true)
@@ -204,6 +205,6 @@ describe('the detailed Excel sheet', () => {
     const buf = await generateInvoicingSingleXLSX(row as any, 'detailed', ['description', 'quantity', 'lineTotal'], 'bg')
     const rows = await sheetRows(buf)
     const head = rows.findIndex((r) => r[0] === 'Описание')
-    expect(rows[head]).toEqual(['Описание', 'Количество', 'Сума на ред'])
+    expect(rows[head]).toEqual(['Описание', 'Кол.', 'Сума на ред'])
   })
 })

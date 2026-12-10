@@ -262,3 +262,23 @@ document (the PDF and the Excel sheet), on the order sheets, and on every mail t
   change between two renders of the same page.
 - Tests: `unit/print-line-columns`, `unit/print-line-table`, `unit/print-line-layout` (Chrome),
   `unit/order-sheet-codes`, `integration/print-line-columns.flow`.
+
+## The unit and quantity headings are short in every export (2026-12-10)
+
+Owner: every PDF and Excel export heads its unit column and its quantity column with the short word, in every
+language: bg „Мяр." / „Кол.", en „UoM" / „Qty", de „ME" / „Mge.", mk „Мер." / „Кол.". It reverses #127, which had
+spelled them out. The screens keep their own words.
+
+- ⚠ **The file's word is not the screen's.** The server's dictionaries hold the short words (`i18n.ts` and
+  `invoice-doc.i18n.ts` headers, a bill's `article.unit`, the companion, ORDI, ORDO and stock movement sheets). An
+  export whose headings the SPA sends takes them from the catalogue's `export.heading.*`: the report runner maps a
+  column's `labelKey` through `web/src/modules/reports/export-headings.ts`, the Products export through
+  `fileHeadings`, the analytics sheet names `export.heading.unit`. Never head a screen with `export.heading.*`, nor a
+  file's unit or quantity column with a screen key.
+- A heading that spells either word out beside another takes the short word too („Res. Mge.", „Мин. кол.",
+  „Mge. Soll"); a German compound („Anfangsmenge", „Mindestbestand") and a „Unit price" keep theirs. SUPTO's
+  workbooks, the digest and the import parsers are not touched by this.
+- Tests: `unit/export-unit-qty-headings` (every dictionary in every language; no column heading that spells a word
+  out; every report column whose screen label spells one out is mapped), and the hashes of
+  `unit/print-party-identity`, `unit/stock-movement-sheet-pin` and `unit/order-sheet-codes`, re-taken that day with
+  the proof that the old words give the old hashes.

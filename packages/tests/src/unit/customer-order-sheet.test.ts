@@ -168,7 +168,8 @@ describe('the customer order sheet: the two parties', () => {
 describe('the customer order sheet: its lines', () => {
   it('№, the article, the SKU, the quantity and the unit, the line\'s own words before the catalogue\'s', () => {
     const rows = tableRows(md())
-    expect(rows[3]).toEqual(['№', 'Артикул', 'Код', 'Количество', 'Мярка'])
+    // The quantity and the unit headed with the short words of every export (owner, 2026-12-10).
+    expect(rows[3]).toEqual(['№', 'Артикул', 'Код', 'Кол.', 'Мяр.'])
     expect(lineRows(md())).toEqual([
       // Its own description and SKU, although the catalogue has others; the unit as a Bulgarian form prints it.
       ['1', 'ВИНТ М8Х25 - DIN 933', code('TST-00001'), '1000', 'БР.'],
@@ -198,9 +199,9 @@ describe('the customer order sheet: its lines', () => {
   })
 
   it('the headers in each language', () => {
-    expect(tableRows(md({}, { locale: 'en' }))[3]).toEqual(['№', 'Article', 'SKU', 'Quantity', 'Unit'])
-    expect(tableRows(md({}, { locale: 'de' }))[3]).toEqual(['№', 'Artikel', 'Art.-Nr.', 'Menge', 'Einheit'])
-    expect(tableRows(md({}, { locale: 'mk' }))[3]).toEqual(['№', 'Артикл', 'Шифра', 'Количина', 'Мерка'])
+    expect(tableRows(md({}, { locale: 'en' }))[3]).toEqual(['№', 'Article', 'SKU', 'Qty', 'UoM'])
+    expect(tableRows(md({}, { locale: 'de' }))[3]).toEqual(['№', 'Artikel', 'Art.-Nr.', 'Mge.', 'ME'])
+    expect(tableRows(md({}, { locale: 'mk' }))[3]).toEqual(['№', 'Артикл', 'Шифра', 'Кол.', 'Мер.'])
   })
 })
 

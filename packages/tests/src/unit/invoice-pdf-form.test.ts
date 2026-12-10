@@ -219,13 +219,22 @@ describe('printed invoice form', () => {
       .toContain('<td class="a-center fit"></td>')
   })
 
-  it('spells out the Bulgarian unit and quantity headings', () => {
-    const html = build()
-    const head = html.slice(html.indexOf('<thead>'), html.indexOf('</thead>'))
-    expect(head).toContain('Мярка')
-    expect(head).toContain('Количество')
-    expect(head).not.toContain('>Кол<')
-    expect(head).not.toContain('>Мяр<')
+  /** The short words of every export, in every language (owner, 2026-12-10); #127 had spelled them out in Bulgarian. */
+  it('abbreviates the unit and quantity headings, in every language', () => {
+    const headOf = (locale: string) => {
+      const html = build({}, {}, { locale })
+      return html.slice(html.indexOf('<thead>'), html.indexOf('</thead>'))
+    }
+    const bg = headOf('bg')
+    expect(bg).toContain('>Мяр.</th>')
+    expect(bg).toContain('>Кол.</th>')
+    expect(bg).not.toContain('Мярка')
+    expect(bg).not.toContain('Количество')
+    for (const [locale, unit, quantity] of [['en', 'UoM', 'Qty'], ['de', 'ME', 'Mge.'], ['mk', 'Мер.', 'Кол.']]) {
+      const head = headOf(locale)
+      expect({ locale, unit: head.includes(`>${unit}</th>`), quantity: head.includes(`>${quantity}</th>`) })
+        .toEqual({ locale, unit: true, quantity: true })
+    }
   })
 
   it('renders a sales invoice twice — ОРИГИНАЛ, then an unmarked copy on a new page', () => {

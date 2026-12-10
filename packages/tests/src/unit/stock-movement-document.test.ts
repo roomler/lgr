@@ -166,7 +166,8 @@ describe('the lines', () => {
   it('number, name, unit and quantity, in that order', () => {
     const page = html()
     const heads = [...page.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map(m => m[1])
-    expect(heads).toEqual(['№', 'Наименование', 'Мярка', 'Количество'])
+    // The short words of every export (owner, 2026-12-10).
+    expect(heads).toEqual(['№', 'Наименование', 'Мяр.', 'Кол.'])
     const cells = [...page.matchAll(/<td class="c-no[^"]*">(\d+)<\/td>\s*<td>([^<]*)<\/td>\s*<td class="c-unit[^"]*">([^<]*)<\/td>\s*<td class="c-qty[^"]*">([^<]*)<\/td>/g)]
       .map(m => m.slice(1, 5))
     expect(cells).toEqual([['1', 'Bolt M8x25', 'БР.', '16'], ['2', 'Washer 8', 'КГ.', '2.5']])

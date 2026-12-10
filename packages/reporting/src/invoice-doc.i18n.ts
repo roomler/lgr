@@ -82,7 +82,10 @@ export interface InvoiceDocI18n {
     /** The line's GROSS value, the grid's „Общо". `lineTotal` above heads the NET one, the grid's `lineSubtotal`. */
     grossTotal: string
   }
-  /** A bill's product columns (`gr:`): the article's current fields, headed as the grid heads them. */
+  /**
+   * A bill's product columns (`gr:`): the article's current fields, headed as the grid heads them, except the unit,
+   * which takes the abbreviation every export's unit column takes (`header.unit`, owner 2026-12-10).
+   */
   article: {
     type: string
     category: string
@@ -157,9 +160,9 @@ const bg: InvoiceDocI18n = {
   header: {
     lineNo: 'No',
     description: 'Име',
-    unit: 'Мярка',
-    // Spelled out, not the legacy form's „Кол" (gjovanov/lgr#127) — the column is wide enough.
-    quantity: 'Количество',
+    // Abbreviated in every export and every language (owner, 2026-12-10). #127 had spelled them out.
+    unit: 'Мяр.',
+    quantity: 'Кол.',
     unitPrice: 'Цена',
     discount: 'ТО',
     taxRate: 'ДДС %',
@@ -172,7 +175,7 @@ const bg: InvoiceDocI18n = {
   article: {
     type: 'Тип',
     category: 'Категория',
-    unit: 'Мярка',
+    unit: 'Мяр.',
     purchasePrice: 'Покупна цена',
     sellingPrice: 'Продажна цена',
     taxRate: 'ДДС %',
@@ -246,7 +249,7 @@ const en: InvoiceDocI18n = {
   header: {
     lineNo: 'No',
     description: 'Description',
-    unit: 'Unit',
+    unit: 'UoM',
     quantity: 'Qty',
     unitPrice: 'Price',
     discount: 'Disc.',
@@ -334,8 +337,8 @@ const de: InvoiceDocI18n = {
   header: {
     lineNo: 'Nr',
     description: 'Bezeichnung',
-    unit: 'Einh.',
-    quantity: 'Menge',
+    unit: 'ME',
+    quantity: 'Mge.',
     unitPrice: 'Preis',
     discount: 'Rabatt',
     taxRate: 'MwSt %',
@@ -422,9 +425,9 @@ const mk: InvoiceDocI18n = {
   header: {
     lineNo: 'Бр',
     description: 'Име',
-    // Spelled out, matching bg and the companion documents (gjovanov/lgr#127).
-    unit: 'Мерка',
-    quantity: 'Количество',
+    // Abbreviated, as in bg (owner, 2026-12-10).
+    unit: 'Мер.',
+    quantity: 'Кол.',
     unitPrice: 'Цена',
     discount: 'Попуст',
     taxRate: 'ДДВ %',
@@ -437,7 +440,7 @@ const mk: InvoiceDocI18n = {
   article: {
     type: 'Тип',
     category: 'Категорија',
-    unit: 'МЕ',
+    unit: 'Мер.',
     purchasePrice: 'Набавна цена',
     sellingPrice: 'Продажна цена',
     taxRate: 'ДДВ %',

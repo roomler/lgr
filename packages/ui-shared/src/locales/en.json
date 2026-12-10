@@ -506,7 +506,14 @@
     "companionReprint": "a reprint keeps this number",
     "companionNotIssued": "No number yet: the first print issues one",
     "documentFields": "Document fields",
-    "documentFieldsHint": "In the Excel file, above the line items."
+    "documentFieldsHint": "In the Excel file, above the line items.",
+    "heading": {
+      "unit": "UoM",
+      "quantity": "Qty",
+      "minStock": "Min. stock",
+      "debitQuantity": "Debit qty",
+      "creditQuantity": "Credit qty"
+    }
   },
   "accounting": {
     "salvageValue": "Salvage value",

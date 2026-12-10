@@ -202,7 +202,8 @@ async function exportExcel() {
         path: t('accounting.analytics.path'),
         root: t('accounting.analytics.root'),
         kind: t('accounting.analytics.kind'),
-        unit: t('accounting.analytics.unit'),
+        // The file's unit column is abbreviated, as in every export (owner, 2026-12-10); the grid keeps its word.
+        unit: t('export.heading.unit'),
         contact: t('accounting.analytics.contact'),
         bankAccount: t('accounting.analytics.bankAccount'),
         fixedAsset: t('accounting.analytics.fixedAsset'),

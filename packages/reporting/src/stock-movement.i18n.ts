@@ -118,7 +118,7 @@ const bg: StockMovementI18n = {
     receivedBy: 'Приел',
     signature: 'подпис',
   },
-  header: { lineNo: '№', name: 'Наименование', unit: 'Мярка', quantity: 'Количество', unitPrice: 'Цена', amount: 'Стойност' },
+  header: { lineNo: '№', name: 'Наименование', unit: 'Мяр.', quantity: 'Кол.', unitPrice: 'Цена', amount: 'Стойност' },
 }
 
 const en: StockMovementI18n = {
@@ -164,7 +164,7 @@ const en: StockMovementI18n = {
     receivedBy: 'Received by',
     signature: 'signature',
   },
-  header: { lineNo: 'No', name: 'Name', unit: 'Unit', quantity: 'Quantity', unitPrice: 'Price', amount: 'Amount' },
+  header: { lineNo: 'No', name: 'Name', unit: 'UoM', quantity: 'Qty', unitPrice: 'Price', amount: 'Amount' },
 }
 
 const de: StockMovementI18n = {
@@ -210,7 +210,7 @@ const de: StockMovementI18n = {
     receivedBy: 'Empfangen von',
     signature: 'Unterschrift',
   },
-  header: { lineNo: 'Nr', name: 'Bezeichnung', unit: 'Einheit', quantity: 'Menge', unitPrice: 'Preis', amount: 'Betrag' },
+  header: { lineNo: 'Nr', name: 'Bezeichnung', unit: 'ME', quantity: 'Mge.', unitPrice: 'Preis', amount: 'Betrag' },
 }
 
 const mk: StockMovementI18n = {
@@ -256,7 +256,7 @@ const mk: StockMovementI18n = {
     receivedBy: 'Примил',
     signature: 'потпис',
   },
-  header: { lineNo: 'Бр', name: 'Назив', unit: 'Мерка', quantity: 'Количество', unitPrice: 'Цена', amount: 'Вредност' },
+  header: { lineNo: 'Бр', name: 'Назив', unit: 'Мер.', quantity: 'Кол.', unitPrice: 'Цена', amount: 'Вредност' },
 }
 
 const TABLE: Record<StockMovementLocale, StockMovementI18n> = { en, bg, de, mk }

@@ -107,9 +107,9 @@ const CSS = `
   table.lines tbody td { padding: 3px ${GRID_CELL_PADDING_X}; vertical-align: top; }
   table.lines tbody tr:last-child td { border-bottom: 1px solid #000; }
   ${LINE_GRID_CSS}
-  /* The number, unit and quantity columns are fitted to their contents (line-grid.ts), so the
-     spelled-out „Мярка" / „Количество" headings (#127) set their width and never wrap. The
-     heading „No" sits flush left over its numbers. */
+  /* The number, unit and quantity columns are fitted to their contents (line-grid.ts), so their
+     headings („Мяр." / „Кол.", abbreviated since 2026-12-10) never wrap. The heading „No" sits
+     flush left over its numbers. */
   table.lines .c-no { text-align: left; }
   table.lines .c-unit { text-align: center; }
   table.lines .c-qty { text-align: right; }
@@ -174,8 +174,8 @@ export function buildCompanionHtml(data: CompanionDocData): { html: string; css:
   const H = i18n.header
   const isCertificate = data.kind === 'certificate'
 
-  // Both kinds spell the unit and quantity headings out (#127); only the last column and the
-  // quantity precision still differ between them.
+  // Both kinds head the unit and quantity columns alike, abbreviated (owner, 2026-12-10); only the
+  // last column and the quantity precision still differ between them.
   const noteHeader = isCertificate ? H.certificate : H.remark
   const qtyDecimals = isCertificate ? 0 : 3
 
