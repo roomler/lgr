@@ -104,6 +104,21 @@ export function jarFacts(cookies: Jar, hosts: string[]): { jar: JarEntry[]; plai
   return { jar, plain_session_names: jar.filter(e => e.name === 'auth' || e.name === 'refresh').map(e => `${e.name}@${e.host}`) }
 }
 
+/**
+ * The cookies of a jar that the browser sends to a host: one set with no Domain to the host that set
+ * it alone, one set for a domain to that domain and to every host under it. Not what
+ * `context.cookies(url)` gives: that also holds a cookie with no Domain of a host above the url's,
+ * which the browser never sends there.
+ */
+export function sentTo(cookies: Jar, host: string): Jar {
+  const to = host.toLowerCase()
+  return cookies.filter(c => {
+    const wide = c.domain.startsWith('.')
+    const domain = (wide ? c.domain.slice(1) : c.domain).toLowerCase()
+    return to === domain || (wide && to.endsWith(`.${domain}`))
+  })
+}
+
 export type SetCookieFacts = { cloud_n: number; address_n: number; unreadable: number; with_domain: { from: string; path: string; name: string }[] }
 
 /** The Set-Cookie headers the two hosts answered with: how many, and which named a Domain. */
