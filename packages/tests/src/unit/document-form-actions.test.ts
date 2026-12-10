@@ -282,12 +282,15 @@ describe('the Print dialog of a document keeps its columns folded', () => {
       'web/src/modules/invoicing/components/document-form/DocumentForm.vue',
     ])
     for (const d of prints) expect({ file: d.file, folded: /\n\s+collapsible-columns\n/.test(d.tag) }).toEqual({ file: d.file, folded: true })
+    // Owner, 2026-12-10: its line columns are the form's line grid's own choice, edited there and printed from there.
+    for (const d of prints) expect({ file: d.file, grid: d.tag.includes(':line-choice="lineChoice"') }).toEqual({ file: d.file, grid: true })
   })
 
   it('a list\'s export dialog shows its columns as it always did', () => {
     const lists = dialogs.filter((d) => !isPrint(d.tag))
     expect(lists.length).toBeGreaterThanOrEqual(5)
     for (const d of lists) expect({ file: d.file, folded: d.tag.includes('collapsible-columns') }).toEqual({ file: d.file, folded: false })
+    for (const d of lists) expect({ file: d.file, grid: d.tag.includes('line-choice') }).toEqual({ file: d.file, grid: false })
   })
 
   it('folded on every open, with the count of chosen columns in its header', () => {
@@ -297,7 +300,9 @@ describe('the Print dialog of a document keeps its columns folded', () => {
     const opened = dialog.slice(dialog.indexOf('watch(() => props.modelValue'), dialog.indexOf('watch(mode, resetSelection)'))
     expect(opened).toContain('columnsOpen.value = !props.collapsibleColumns')
     const template = templateOf(dialog)
-    expect(template).toContain(`$t('common.itemsSelected', { n: selectedColumns.length })`)
+    // The count is of the columns shown: the line grid's shown columns when the dialog shows the grid's (detailed).
+    expect(template).toContain(`$t('common.itemsSelected', { n: shownCount })`)
+    expect(dialog).toContain('gridColumns.value ? props.lineChoice!.entries.filter(e => e.visible).length : selectedColumns.value.length')
     expect(template).toContain(':aria-expanded="columnsOpen ? \'true\' : \'false\'"')
   })
 })

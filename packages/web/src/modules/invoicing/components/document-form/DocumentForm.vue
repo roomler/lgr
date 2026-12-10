@@ -178,6 +178,7 @@
       icon="mdi-printer"
       :companion-docs="companionDocs"
       collapsible-columns
+      :line-choice="lineChoice"
       :confirm-label="printDialogFor === 'issue' ? $t('invoicing.issueFlow.issueAndPrint') : undefined"
       @confirm="doc.onPrintDialogConfirm"
     />
@@ -660,6 +661,7 @@ const {
   attachDialogOpen,
   onAttached,
   lastPrint,
+  lineChoice,
   issueError,
   loadError,
   refusal,

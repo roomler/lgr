@@ -1,11 +1,12 @@
 import { computed } from 'vue'
-import { useLineColumnChoice, PRODUCT_CODE_COLUMNS } from 'ui-shared/composables/useInvoiceLineColumns'
+import { useLineColumnChoice } from 'ui-shared/composables/useInvoiceLineColumns'
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { listProducts } from '../../api/products'
 import { useAppStore } from '../../store/app.store'
 import type { TreeColumn, TreeNode } from '../order-tree/types'
 import type { Translate } from './shared'
+import { treeCodeChoice } from './tree-code-choice'
 
 /**
  * The article's codes on the order trees (2026-12-07): the supplier order's and the customer order's line grids offer
@@ -28,10 +29,7 @@ export function useTreeCodeColumns(opts: {
   productIdOf: (node: TreeNode) => unknown
 }) {
   const appStore = useAppStore()
-  const choice = useLineColumnChoice({
-    lineColumns: [{ key: 'item', i18n: opts.itemI18n, defaultOn: true }, ...PRODUCT_CODE_COLUMNS],
-    storageKey: () => `lgr:line-grid-cols:${jwtUserId() || 'anon'}:${appStore.currentOrg?.id || 'no-org'}:${opts.grid}`,
-  })
+  const choice = useLineColumnChoice(treeCodeChoice(opts.grid, { userId: jwtUserId, orgId: () => appStore.currentOrg?.id }, opts.itemI18n))
   const codes = useLineProductCodes({
     productIds: opts.productIds,
     enabled: () => choice.selected.value.some(isProductCodeKey),
@@ -48,6 +46,8 @@ export function useTreeCodeColumns(opts: {
 
   return {
     columns,
+    /** The code columns shown, in their order: the order sheet's `lineColumns`, printed after the article's name. */
+    printKeys: computed<string[]>(() => choice.selected.value.filter(isProductCodeKey)),
     /** The tree's columns with the code columns right after the first, where the tree draws them. */
     withCodes: (base: TreeColumn[]): TreeColumn[] => [...base.slice(0, 1), ...columns.value, ...base.slice(1)],
     /** The codes of an article just picked: shown without reading it again. */

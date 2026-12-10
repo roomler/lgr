@@ -69,6 +69,14 @@ export function documentNumberOf(headers: Record<string, unknown> | undefined): 
   }
 }
 
+/**
+ * A document print's line table as `exportOne`'s `extra`: the line grid's keys in its order (`lineColumns`, owner
+ * 2026-12-10), the description first. Nothing to add when there are none: the print is then the one it always was.
+ */
+export function lineColumnsParam(keys: readonly string[] | undefined): Record<string, string> | undefined {
+  return keys?.length ? { lineColumns: keys.join(',') } : undefined
+}
+
 export interface ExportListOpts {
   columns?: string[]
   sortBy?: string

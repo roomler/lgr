@@ -18,6 +18,11 @@ export interface ExportColumn {
   defaultOn: boolean        // initial checkbox state
   defaultOnByMode?: Partial<Record<ExportMode, boolean>> // per-mode override of defaultOn
   align?: 'start' | 'end'
+  /**
+   * A column of the printed line table. A document's print no longer takes these from here: its lines print with the
+   * line grid's own columns (`lineColumns`, owner 2026-12-10), so `columns` carries only what it still decides.
+   */
+  line?: true
 }
 
 export const EXPORT_COLUMNS: ExportColumn[] = [
@@ -42,16 +47,26 @@ export const EXPORT_COLUMNS: ExportColumn[] = [
   { key: 'amountDue',    i18n: 'invoicing.amountDue',     label: 'Amount Due',  modes: ['compact'], docs: ['invoice','bill'], defaultOn: false, align: 'end' },
   { key: 'reference',    i18n: 'invoicing.reference',     label: 'Reference',   modes: ['compact'], defaultOn: false },
   { key: 'paymentMethod',i18n: 'invoicing.paymentMethod', label: 'Payment Method', modes: ['compact'], defaultOn: true },
-  // line-level columns (detailed only)
-  { key: 'lineNo',       i18n: 'invoicing.lineNo',        label: 'Line #',      modes: ['detailed'], defaultOn: true },
-  { key: 'description',  i18n: 'common.description',      label: 'Description', modes: ['detailed'], defaultOn: true },
-  { key: 'quantity',     i18n: 'common.qty',              label: 'Qty',         modes: ['detailed'], defaultOn: true, align: 'end' },
-  { key: 'unit',         i18n: 'common.unit',             label: 'Unit',        modes: ['detailed'], defaultOn: true },
-  { key: 'unitPrice',    i18n: 'invoicing.unitPrice',     label: 'Unit Price',  modes: ['detailed'], defaultOn: true, align: 'end' },
-  { key: 'discount',     i18n: 'invoicing.discount',      label: 'Discount',    modes: ['detailed'], defaultOn: false, align: 'end' },
-  { key: 'taxRate',      i18n: 'invoicing.taxRate',       label: 'Tax Rate',    modes: ['detailed'], defaultOn: false, align: 'end' },
-  { key: 'lineTotal',    i18n: 'invoicing.lineTotal',     label: 'Line Total',  modes: ['detailed'], defaultOn: true, align: 'end' },
+  // line-level columns (detailed only): the list exports' line rows. A document's print takes the line grid's instead.
+  { key: 'lineNo',       i18n: 'invoicing.lineNo',        label: 'Line #',      modes: ['detailed'], defaultOn: true, line: true },
+  { key: 'description',  i18n: 'common.description',      label: 'Description', modes: ['detailed'], defaultOn: true, line: true },
+  { key: 'quantity',     i18n: 'common.qty',              label: 'Qty',         modes: ['detailed'], defaultOn: true, align: 'end', line: true },
+  { key: 'unit',         i18n: 'common.unit',             label: 'Unit',        modes: ['detailed'], defaultOn: true, line: true },
+  { key: 'unitPrice',    i18n: 'invoicing.unitPrice',     label: 'Unit Price',  modes: ['detailed'], defaultOn: true, align: 'end', line: true },
+  { key: 'discount',     i18n: 'invoicing.discount',      label: 'Discount',    modes: ['detailed'], defaultOn: false, align: 'end', line: true },
+  { key: 'taxRate',      i18n: 'invoicing.taxRate',       label: 'Tax Rate',    modes: ['detailed'], defaultOn: false, align: 'end', line: true },
+  { key: 'lineTotal',    i18n: 'invoicing.lineTotal',     label: 'Line Total',  modes: ['detailed'], defaultOn: true, align: 'end', line: true },
 ]
+
+const LINE_KEYS = new Set(EXPORT_COLUMNS.filter(c => c.line).map(c => c.key))
+
+/**
+ * A document print's `columns` without the line table's keys: its lines print with the line grid's columns
+ * (`lineColumns`), and `columns` decides only what is left (the compact mode's columns, the Excel sheet's header fields).
+ */
+export function documentColumns(columns: readonly string[] | undefined): string[] {
+  return (columns ?? []).filter(k => !LINE_KEYS.has(k))
+}
 
 /**
  * FR-03: the aggregated cash-register export pivots to one row PER PRODUCT across the

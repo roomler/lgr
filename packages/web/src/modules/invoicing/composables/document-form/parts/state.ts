@@ -17,12 +17,13 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaymentMethods } from 'ui-shared/composables/usePaymentMethods'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
-import { useInvoiceLineColumns } from 'ui-shared/composables/useInvoiceLineColumns'
+import { useInvoiceLineColumns, type LineColumnControls } from 'ui-shared/composables/useInvoiceLineColumns'
 import { useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { listProducts } from '../../../api/products'
 import { useProductUnits } from 'ui-shared/composables/useProductUnits'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
-import { rememberedFlag, rememberedSetting } from 'ui-shared/composables/useUserDefaults'
+import { rememberedSetting } from 'ui-shared/composables/useUserDefaults'
+import { billUpdateMemory, billUpdateOffered, foreignBillCurrencyOf, isReceiptLinked } from '../bill-update-offer'
 import type { DocumentTypeConfig } from '../types'
 import type { CompanionDoc } from 'ui-shared/composables/useInvoicingExport'
 
@@ -122,29 +123,29 @@ export function useFormState(config: DocumentTypeConfig) {
    * saved untouched: the payload carries only what the user changed on a line's product
    * (`ui-shared/composables/gr-product-update.ts`).
    */
-  const billUpdateMemory = config.supportsProductUpdate ? rememberedFlag('bill-with-update') : null
-  const withProductUpdate = ref(!!config.supportsProductUpdate && billUpdateMemory?.read() !== false)
+  const billUpdates = config.supportsProductUpdate ? billUpdateMemory() : null
+  const withProductUpdate = ref(!!config.supportsProductUpdate && billUpdates?.read() !== false)
   function onWithProductUpdateChange(on: boolean | null) {
     withProductUpdate.value = !!on
-    billUpdateMemory?.write(!!on)
+    billUpdates?.write(!!on)
   }
   /**
    * FR-22 D-2: a bill made from goods receipts updates no product. Its receipts brought the goods in
    * at their costs, and receiving it carries its prices forward (`applyLinkedBillPrices`). It shows
    * no switch and no product columns, and its payload carries no updates (the server refuses them).
    */
-  const receiptLinked = computed(() => String(invoiceData.value?.stockSource?.marker || '').startsWith('movement:'))
+  const receiptLinked = computed(() => isReceiptLinked(invoiceData.value))
+  /** The rule a print from the list applies too (`../bill-update-offer`). */
+  const billUpdateInput = () => ({
+    supports: !!config.supportsProductUpdate, receiptLinked: receiptLinked.value, currency: form.currency, baseCurrency: baseCurrency.value,
+  })
   /**
    * The currency of a bill that cannot update its products, or ''. A product's prices are kept in
    * the org's currency and nothing converts, so the server refuses such an update and the form
    * offers none, and says why.
    */
-  const foreignBillCurrency = computed(() => (
-    config.supportsProductUpdate && !receiptLinked.value && form.currency && form.currency !== baseCurrency.value
-      ? form.currency
-      : ''
-  ))
-  const productUpdateOffered = computed(() => !!config.supportsProductUpdate && !receiptLinked.value && !foreignBillCurrency.value)
+  const foreignBillCurrency = computed(() => foreignBillCurrencyOf(billUpdateInput()))
+  const productUpdateOffered = computed(() => billUpdateOffered(billUpdateInput()))
   const grCategories = ref<Array<{ _id: string; name: string }>>([])
   /** The bill updates its products: the product columns are in the line grid, and the lines stage their updates. */
   const grColumnsVisible = computed(() => productUpdateOffered.value && withProductUpdate.value)
@@ -170,6 +171,11 @@ export function useFormState(config: DocumentTypeConfig) {
     productUpdate: config.supportsProductUpdate ? () => grColumnsVisible.value : undefined,
   })
   const isColActive = (key: string) => selectedCols.value.includes(key)
+  /** The same choice as the Print dialog edits it, and prints it (owner, 2026-12-10: the print's lines ARE the grid's). */
+  const lineChoice = computed<LineColumnControls>(() => ({
+    entries: lineColumnEntries.value, toggle: toggleCol, move: moveCol, reorder: reorderCol,
+    selectAll: selectAllCols, selectNone: selectNoCols, resetDefaults: resetColDefaults,
+  }))
 
   // ── doc-level single-value controls (used while the per-line column is hidden) ──
   // null docTaxRate = mixed/unset (label shows placeholder); picking a value applies to all lines.
@@ -345,7 +351,7 @@ export function useFormState(config: DocumentTypeConfig) {
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber,
     ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText, importDialogOpen,
     columnPickerOpen, selectedCols, availableLineColumns, activeLineColumns, lineColumnEntries,
-    toggleCol, moveCol, reorderCol, selectAllCols, selectNoCols, resetColDefaults, isColActive, uomOptions,
+    toggleCol, moveCol, reorderCol, selectAllCols, selectNoCols, resetColDefaults, isColActive, lineChoice, uomOptions,
     codeOf: lineCodes.codeOf, rememberCodes: lineCodes.remember,
     withProductUpdate, onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered,
     grCategories, grColumnsVisible,
