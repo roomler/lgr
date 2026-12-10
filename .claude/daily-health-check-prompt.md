@@ -11,7 +11,7 @@ log your reasoning, and produce a structured final report.
 
 ## Configuration
 
-- **App repo**: /home/gjovanov/lgr
+- **App repo**: ~/lgr
 - **Deploy repo**: https://github.com/roomler/lgr-deploy (clone to /tmp/lgr-deploy)
 - **Production URL**: https://lgrai.app
 - **Test credentials**: acme-corp / admin / test123
@@ -107,13 +107,13 @@ This creates E2E-prefixed test data in all modules:
 ### STEP 4C — Run Playwright E2E tests against deployed version
 
 ```bash
-PW_CLI="/home/gjovanov/lgr/node_modules/.bun/playwright@1.58.2/node_modules/playwright/cli.js"
+PW_CLI="$HOME/lgr/node_modules/.bun/playwright@1.58.2/node_modules/playwright/cli.js"
 
 # Install browsers if needed
 node "$PW_CLI" install chromium --with-deps
 
 # Run all E2E tests against lgrai.app
-cd /home/gjovanov/lgr/packages/e2e
+cd ~/lgr/packages/e2e
 CI=true BASE_URL=https://lgrai.app node "$PW_CLI" test \
   --config=playwright.config.ts \
   --reporter=list \
