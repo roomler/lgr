@@ -1,14 +1,18 @@
-import { Invoice } from 'db/models'
-import type { LookupMatch } from 'config/document-lookup'
+import type { Model } from 'mongoose'
+import {
+  Account, CashOrder, Employee, InventoryCount, Invoice, JournalEntry, PaymentOrder, PayrollRun, POSSession, Product, Warehouse,
+} from 'db/models'
+import { lookupNumber, lookupSpellings, type LookupMatch } from 'config/document-lookup'
 import { isRecordId } from 'config/audit-search'
 import type { AccessCaller } from './access/evaluate.js'
 import { invoiceKind, resolveDocumentNumbers } from './document-lookup.service.js'
+import { auditReadScope } from './route-permission.js'
 
 /**
  * The audit page (2026-12-09): what its list needs beyond the trail, which `audit-log.service.ts` reads.
  *
- * - The records a search's numbers name, by the top bar's resolver (`document-lookup.service.ts`): only a document
- *   this caller may open, as there.
+ * - The records a search's numbers name: documents by the top bar's resolver (`document-lookup.service.ts`), only
+ *   one this caller may open, as there; and any other record by its number or code (`RECORD_NUMBERS`).
  * - Which document an entry about an invoice is (`doc`): the page opens it where the top bar would
  *   (`ui-shell/document-route.ts`), a till receipt on its journal page, a bill in the purchase form.
  *
@@ -16,10 +20,38 @@ import { invoiceKind, resolveDocumentNumbers } from './document-lookup.service.j
  * journal, and the journal's own imports write audit entries.
  */
 
-/** The ids of the records the terms name, for this caller. */
+/**
+ * The records besides documents the search by numbers finds by a number or a code (owner, 2026-12-10), each by the
+ * field it is kept in. Every one has an `{ orgId, <field> }` index, so a model costs one exact `$in` over a few keys.
+ * A payroll run has no number: its entries name it by its name. ⚠ Only ids are read: an employee's entries name
+ * nothing of theirs (FR-25 §3.11), and nothing here may either.
+ */
+const RECORD_NUMBERS: ReadonlyArray<readonly [Model<any>, string]> = [
+  [Product, 'sku'],
+  [Warehouse, 'code'],
+  [Employee, 'employeeNumber'],
+  [JournalEntry, 'entryNumber'],
+  [Account, 'code'],
+  [PaymentOrder, 'orderNumber'],
+  [CashOrder, 'orderNumber'],
+  [PayrollRun, 'name'],
+  [InventoryCount, 'countNumber'],
+  [POSSession, 'sessionNumber'],
+]
+
+/**
+ * The ids of the records the terms name, for this caller: the documents it may open, and, when it reads the whole
+ * trail (the page's `audit-log.view`), any record of `RECORD_NUMBERS`. A term matches exactly, as typed or in capitals
+ * (`lookupSpellings`); every read is in the org and they all run at once.
+ */
 export async function recordIdsOfNumbers(orgId: string, user: AccessCaller | null | undefined, terms: readonly string[]): Promise<string[]> {
-  const matches = await resolveDocumentNumbers(orgId, user, terms)
-  return [...new Set(matches.map(m => m.id))]
+  const spellings = [...new Set(terms.map(lookupNumber).filter(Boolean).flatMap(lookupSpellings))]
+  // A record's history panel (one record, read in its module) never resolves a number to another kind of record.
+  const records = spellings.length && auditReadScope(user) === 'all'
+    ? RECORD_NUMBERS.map(([model, field]) => model.find({ orgId, [field]: { $in: spellings } }, { _id: 1 }).lean<Array<{ _id: unknown }>>().exec())
+    : []
+  const [documents, found] = await Promise.all([resolveDocumentNumbers(orgId, user, terms), Promise.all(records)])
+  return [...new Set([...documents.map(m => m.id), ...found.flat().map(r => String(r._id))])]
 }
 
 /** The entity types whose `entityId` is an invoice's: the document's own entries and the till's. */

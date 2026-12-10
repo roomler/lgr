@@ -12,6 +12,7 @@ import {
   SEARCHABLE_ENTITY_TYPES, auditHealth, changesOf, createAuditEntry, queryAuditLogs, recordAuditEntry, searchEntitiesByType, systemActor,
   type AuditChanges,
 } from 'services/biz/audit-log.service'
+import { searchableKinds } from 'services/biz/audit-log-kinds'
 import { ensureFiscalPeriod } from 'services/biz/accounting.service'
 import { drainPostings } from 'services/biz/postings/posting.service'
 import { config } from 'config'
@@ -217,7 +218,9 @@ describe('FR-29.22: the entity search', () => {
     for (const gone of ['department', 'lead', 'deal', 'pipeline']) expect(SEARCHABLE_ENTITY_TYPES).not.toContain(gone)
     const filters = await w.call('GET', '/audit-logs/filters')
     expect(filters.status).toBe(200)
-    expect(filters.json.searchableEntityTypes).toEqual([...SEARCHABLE_ENTITY_TYPES])
+    // The types it searches, then the kinds of those types (`invoice:bill:draft`), each searched as its type (2026-12-10).
+    expect(filters.json.searchableEntityTypes).toEqual([...SEARCHABLE_ENTITY_TYPES, ...searchableKinds(SEARCHABLE_ENTITY_TYPES)])
+    expect(filters.json.searchableEntityTypes).toContain('invoice:bill:draft')
     expect(await searchEntitiesByType(w.orgId, 'department', 'x')).toEqual([])
 
     const id = await w.draft('outgoing')

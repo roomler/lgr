@@ -21,6 +21,14 @@ import { unitLabel } from '../unit.i18n.js'
  * the lines, and the sheet carries no total: it had one, „Общо без ДДС", which the owner had
  * removed as not needed. The currency, which only the total showed, stands beside the price's name.
  *
+ * Since 2026-12-10 (owner: "add and sort multiple prices") the person printing may choose several
+ * levels, in an order. One level prints the sheet above, byte for byte. Several print a price list
+ * for the shelf: one price column per level, in that order, each headed by the level's name, and
+ * NO value column. A value beside every price would double the money columns, and Chrome prints a
+ * line wider than the page by shrinking the whole page (`.claude/rules/reporting.md`). More levels
+ * than an upright page holds turn it on its side, and more than that print in smaller type
+ * (`priceListPage`).
+ *
  * Its own CSS, as the companion documents have theirs (`companion-doc.pdf.ts`); the invoice
  * layout (`invoice.pdf.ts`) is frozen and is not shared. What every document form does share is
  * the page's side margins (`page-margins.ts`) and the line grid's edges, column sizing and gutter
@@ -33,10 +41,11 @@ export interface StockReceiptLine {
   unit?: string
   quantity: number
   /**
-   * The article's price at the level the sheet shows. Null where it has none there: both the price
-   * and the value print a dash, never another level's figure.
+   * The article's price at each level the sheet shows, in the order of `StockReceiptData.prices`.
+   * Null where it has none at a level: that price prints a dash (and on a one-level sheet the value
+   * beside it), never another level's figure.
    */
-  unitPrice: number | null
+  unitPrices: Array<number | null>
 }
 
 /**
@@ -68,10 +77,14 @@ export interface StockReceiptData {
    * the movement's on a receipt no bill booked. The line stays blank without one.
    */
   receivedBy?: string
-  /** Which price the lines carry; the sheet names it. */
-  price: StockReceiptPrice
-  /** What the prices are in: the org's currency for a price level, the receipts' own for `booked`. */
-  currency: string
+  /** Which prices the lines carry, one column each and in this order; the sheet names them. At least one. */
+  prices: StockReceiptPrice[]
+  /**
+   * What each price is in, in the order of `prices`: the org's currency for a price level, the
+   * receipts' own for `booked` (a bill written in another currency books its own prices). The sheet
+   * marks the currency once when they agree, and each level's when they do not.
+   */
+  currencies: string[]
   /** The issuing org's letterhead logo; falls back to the bundled asset when absent. */
   logo?: string
   /** Bottom-of-page issuer line above the rule, as on the invoice and the companion forms. */
@@ -102,16 +115,56 @@ function fmtMoney(v: unknown): string {
 }
 
 /** The value of one line as printed: quantity × price, to the cent. */
-function lineAmount(l: StockReceiptLine): number {
-  return round2(Number(l.quantity || 0) * Number(l.unitPrice || 0))
+function lineAmount(l: StockReceiptLine, price: number | null | undefined): number {
+  return round2(Number(l.quantity || 0) * Number(price || 0))
 }
 
 /** What a line with no price at the sheet's level prints, in its price and in its value. */
 const NO_PRICE = '—'
 
-function hasPrice(l: StockReceiptLine): boolean {
-  return l.unitPrice !== null && l.unitPrice !== undefined && Number.isFinite(Number(l.unitPrice))
+function hasPrice(price: number | null | undefined): price is number {
+  return price !== null && price !== undefined && Number.isFinite(Number(price))
 }
+
+/** A price as its cell prints it: four decimals, or the dash. */
+function priceCell(price: number | null | undefined): string {
+  return hasPrice(price) ? fmtPrice(price) : NO_PRICE
+}
+
+/** The sheet's own type size, in points: its line table's, and a price list's up to `PRICE_LIST_STEPS[1]`. */
+const SHEET_PT = 9
+
+/**
+ * The page and the type of a price list, by its number of levels: the first step that holds them.
+ * Each price column is as wide as its widest figure or the longest word of its heading, plus a
+ * gutter, and the name takes what is left. Measured in Chrome in DejaVu Sans, the face the server
+ * prints in, with a figure in the hundreds in every column and the widest headings first, in every
+ * language (`unit/pdf-page-layout.test.ts`): the line never runs past the page and the name keeps
+ * room to read. Every level there is (15) is what a role that sees them all can pick.
+ */
+export const PRICE_LIST_STEPS: ReadonlyArray<{ upTo: number; landscape: boolean; typePt: number }> = [
+  { upTo: 5, landscape: false, typePt: SHEET_PT },
+  { upTo: 9, landscape: true, typePt: SHEET_PT },
+  { upTo: 12, landscape: true, typePt: 7 },
+  { upTo: Infinity, landscape: true, typePt: 6 },
+]
+
+/** The page a price list of `levels` columns prints on (`PRICE_LIST_STEPS`). */
+export function priceListPage(levels: number): { landscape: boolean; typePt: number } {
+  const step = PRICE_LIST_STEPS.find((s) => levels <= s.upTo) ?? PRICE_LIST_STEPS[PRICE_LIST_STEPS.length - 1]!
+  return { landscape: step.landscape, typePt: step.typePt }
+}
+
+/**
+ * Several prices: the headings are the levels' names, which wrap between their words (a figure
+ * never does), so a column is as wide as its widest figure or its longest word, and the line table
+ * takes its step's type.
+ * NB this is a template literal: no backticks in these comments.
+ */
+const priceListCss = (typePt: number) => `
+  table.lines.prices { font-size: ${typePt}pt; }
+  table.lines thead th.c-level { white-space: normal; text-align: right; }
+`
 
 /**
  * md-to-pdf renders through github-markdown-css, which boxes tables in borders, stripes rows and
@@ -166,12 +219,14 @@ const CSS = `
  * Build the page body. Exported so the layout can be asserted (and previewed) without launching
  * Chromium; `generateStockReceiptPDF` is the only production caller.
  */
-export function buildStockReceiptHtml(data: StockReceiptData): { html: string; css: string } {
+export function buildStockReceiptHtml(data: StockReceiptData): { html: string; css: string; landscape: boolean } {
   const i18n = stockReceiptI18n(data.locale)
   const L = i18n.label
   const H = i18n.header
-  const cur = currencyMark(data.currency)
   const title = `<h1 class="doc-title">${esc(i18n.title)}</h1>`
+  // One level: the sheet as it always was. Several: a price list, one column per level and no value column.
+  const single = data.prices.length === 1
+  const page = single ? { landscape: false, typePt: SHEET_PT } : priceListPage(data.prices.length)
 
   const bill = data.bill
   const billRow = bill
@@ -181,11 +236,25 @@ export function buildStockReceiptHtml(data: StockReceiptData): { html: string; c
     ? `<tr><td class="k">${esc(L.from)}:</td><td class="v">${esc(data.from.name)}${data.from.external ? ` (${esc(L.external)})` : ''}</td></tr>`
     : ''
   const receiver = data.receivedBy?.trim() ? ` ${esc(data.receivedBy.trim())}` : ''
-  // Which price the lines carry, by the name the dialog offered it under, and what it is in.
-  const priceName = data.price.kind === 'tier' ? tierLabel(data.price.tier, data.locale) : i18n.price[data.price.kind]
-  const priceRef = `${esc(priceName)}${cur ? ` (${esc(cur)})` : ''}`
+  // Which prices the lines carry, by the names the dialog offered them under, in order, and what they are in: the
+  // currency once when they agree, else after each level.
+  const names = data.prices.map((p) => (p.kind === 'tier' ? tierLabel(p.tier, data.locale) : i18n.price[p.kind]))
+  const marks = data.prices.map((_, k) => currencyMark(data.currencies[k]))
+  const named = (name: string, mark: string) => `${esc(name)}${mark ? ` (${esc(mark)})` : ''}`
+  const priceRef = marks.every((m) => m === marks[0])
+    ? named(names.join(', '), marks[0] ?? '')
+    : names.map((name, k) => named(name, marks[k] ?? '')).join(', ')
 
   const fit = GRID_FIT_CLASS
+  // The price columns' headings and a line's cells: one level's price and value, or a price per level.
+  const priceHeads = single
+    ? `<th class="c-price ${fit}">${esc(H.unitPrice)}</th>
+            <th class="c-amount ${fit}">${esc(H.amount)}</th>`
+    : names.map((name) => `<th class="c-price c-level ${fit}">${esc(name)}</th>`).join('\n')
+  const priceCells = (l: StockReceiptLine) => single
+    ? `<td class="c-price ${fit}">${priceCell(l.unitPrices[0])}</td>
+        <td class="c-amount ${fit}">${hasPrice(l.unitPrices[0]) ? fmtMoney(lineAmount(l, l.unitPrices[0])) : NO_PRICE}</td>`
+    : data.prices.map((_, k) => `<td class="c-price ${fit}">${priceCell(l.unitPrices[k])}</td>`).join('\n')
   const section = (s: StockReceiptSection) => {
     const rows = s.lines.map((l, i) => `
       <tr>
@@ -193,8 +262,7 @@ export function buildStockReceiptHtml(data: StockReceiptData): { html: string; c
         <td>${esc(l.name)}</td>
         <td class="c-unit ${fit}">${esc(unitLabel(l.unit, data.locale))}</td>
         <td class="c-qty ${fit}">${fmtQty(l.quantity)}</td>
-        <td class="c-price ${fit}">${hasPrice(l) ? fmtPrice(l.unitPrice) : NO_PRICE}</td>
-        <td class="c-amount ${fit}">${hasPrice(l) ? fmtMoney(lineAmount(l)) : NO_PRICE}</td>
+        ${priceCells(l)}
       </tr>`).join('')
     const meta = `
             <table class="meta">
@@ -217,17 +285,16 @@ export function buildStockReceiptHtml(data: StockReceiptData): { html: string; c
       <table class="info">
         <tr><td class="k">${esc(L.warehouse)}:</td><td class="v">${esc(s.warehouse)}</td></tr>
         ${fromRow}${billRow}
-        <tr><td class="k">${esc(L.price)}:</td><td class="v">${priceRef}</td></tr>
+        <tr><td class="k">${esc(single ? L.price : L.prices)}:</td><td class="v">${priceRef}</td></tr>
       </table>
-      <table class="lines">
+      <table class="${single ? 'lines' : 'lines prices'}">
         <thead>
           <tr>
             <th class="c-no ${fit}">${esc(H.lineNo)}</th>
             <th>${esc(H.name)}</th>
             <th class="c-unit ${fit}">${esc(H.unit)}</th>
             <th class="c-qty ${fit}">${esc(H.quantity)}</th>
-            <th class="c-price ${fit}">${esc(H.unitPrice)}</th>
-            <th class="c-amount ${fit}">${esc(H.amount)}</th>
+            ${priceHeads}
           </tr>
         </thead>
         <tbody>${rows}</tbody>
@@ -249,7 +316,7 @@ ${data.sections.map(section).join('\n<div class="section-break"></div>\n')}
 <div class="page-foot"><span>${esc(data.footerText || '')}</span><span class="credit">${esc(productCredit(data.locale))}</span></div>
 `
 
-  return { html: flattenHtml(html), css: CSS }
+  return { html: flattenHtml(html), css: single ? CSS : `${CSS}${priceListCss(page.typePt)}`, landscape: page.landscape }
 }
 
 /** The stock receipt's page: its own top and bottom, the shared sides (page-margins.ts). */
@@ -257,10 +324,12 @@ export const STOCK_RECEIPT_MARGIN = pageMargin('14mm', '14mm')
 
 /** Render the receipts of `buildStockReceiptHtml` to an A4 PDF, one receipt per page (or more). */
 export async function generateStockReceiptPDF(data: StockReceiptData): Promise<Buffer<ArrayBuffer> | undefined> {
-  const { html, css } = buildStockReceiptHtml(data)
+  const { html, css, landscape } = buildStockReceiptHtml(data)
   return markdownToPdf(html, {
     css,
     margin: STOCK_RECEIPT_MARGIN,
+    // A price list of more levels than an upright page holds prints on the page turned on its side.
+    ...(landscape ? { landscape } : {}),
     // The form paints its own `.page-foot` (issuer line + software credit).
     defaultFooter: false,
   })

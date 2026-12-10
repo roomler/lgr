@@ -29,6 +29,8 @@ export interface StockReceiptI18n {
     external: string
     /** In front of the name of the price the sheet shows („Цена: Цена на едро"). */
     price: string
+    /** In front of the names of the prices a sheet of several shows, in order („Цени: Цена на едро, Цена 1"). */
+    prices: string
     handedOverBy: string
     receivedBy: string
     signature: string
@@ -63,6 +65,7 @@ const bg: StockReceiptI18n = {
     from: 'От склад',
     external: 'външен',
     price: 'Цена',
+    prices: 'Цени',
     handedOverBy: 'Предал',
     receivedBy: 'Приел',
     signature: 'подпис',
@@ -90,6 +93,7 @@ const en: StockReceiptI18n = {
     from: 'From',
     external: 'external',
     price: 'Price',
+    prices: 'Prices',
     handedOverBy: 'Handed over by',
     receivedBy: 'Received by',
     signature: 'signature',
@@ -117,6 +121,7 @@ const de: StockReceiptI18n = {
     from: 'Von Lager',
     external: 'extern',
     price: 'Preis',
+    prices: 'Preise',
     handedOverBy: 'Übergeben von',
     receivedBy: 'Empfangen von',
     signature: 'Unterschrift',
@@ -144,6 +149,7 @@ const mk: StockReceiptI18n = {
     from: 'Од магацин',
     external: 'надворешен',
     price: 'Цена',
+    prices: 'Цени',
     handedOverBy: 'Предал',
     receivedBy: 'Примил',
     signature: 'потпис',

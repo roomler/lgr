@@ -99,6 +99,11 @@ export interface AuditQueryOptions {
   module?: string
   entityTypes?: string[]
   entityType?: string
+  /**
+   * The audit page's type filter as one condition, plain types and kinds alike (`audit-log-kinds.ts#auditTypeFilter`).
+   * Given, it stands in for `entityTypes` / `entityType`.
+   */
+  typeCondition?: Record<string, unknown> | null
   entityIds?: string[]
   userIds?: string[]
   userId?: string
@@ -381,8 +386,11 @@ export async function queryAuditLogs(orgId: string, options: AuditQueryOptions =
   const modules = options.modules?.length ? options.modules : options.module ? [options.module] : null
   if (modules) filter.module = modules.length === 1 ? modules[0] : { $in: modules }
 
+  // Every condition an entry must meet besides the plain fields: the type filter (when it names a kind), the numbers.
+  const and: Record<string, unknown>[] = []
   const entityTypes = options.entityTypes?.length ? options.entityTypes : options.entityType ? [options.entityType] : null
-  if (entityTypes) filter.entityType = entityTypes.length === 1 ? entityTypes[0] : { $in: entityTypes }
+  if (options.typeCondition) and.push(options.typeCondition)
+  else if (entityTypes) filter.entityType = entityTypes.length === 1 ? entityTypes[0] : { $in: entityTypes }
 
   const actions = options.actions?.length ? options.actions : options.action ? [options.action] : null
   if (actions) filter.action = actions.length === 1 ? actions[0] : { $in: actions }
@@ -397,7 +405,8 @@ export async function queryAuditLogs(orgId: string, options: AuditQueryOptions =
   }
 
   const termFilter = termsFilter(options.terms, options.termIds)
-  if (termFilter) filter.$or = termFilter
+  if (termFilter) and.push({ $or: termFilter })
+  if (and.length) filter.$and = and
 
   const period = await auditPeriod(orgId, options)
   if (period) filter.timestamp = period
@@ -485,11 +494,14 @@ export const SEARCHABLE_ENTITY_TYPES: readonly string[] = Object.keys(ENTITY_SEA
 /**
  * Search entities by type for autocomplete. The keyword goes through `buildSearchFilter`, as every other search does:
  * escaped, so a keyword of pattern characters finds the rows that contain those characters and nothing else.
+ * `narrow`: a kind of the type (`audit-log-kinds.ts#kindSearch`), its records only, searched in its fields.
  */
-export async function searchEntitiesByType(orgId: string, entityType: string, query: string, limit = 10) {
+export async function searchEntitiesByType(orgId: string, entityType: string, query: string, limit = 10, narrow?: { filter: Record<string, unknown>; fields?: string[] }) {
   const cfg = ENTITY_SEARCH[entityType]
   if (!cfg) return []
-  const filter = { orgId: new Types.ObjectId(orgId), ...(query ? buildSearchFilter(query, cfg.fields, cfg.lowered ? { lowered: cfg.lowered } : undefined) : {}) }
+  const keyword = query ? buildSearchFilter(query, narrow?.fields ?? cfg.fields, cfg.lowered ? { lowered: cfg.lowered } : undefined) : {}
+  const parts = [narrow?.filter, keyword].filter(p => p && Object.keys(p).length)
+  const filter = { orgId: new Types.ObjectId(orgId), ...(parts.length ? { $and: parts } : {}) }
   const rows: any[] = await cfg.model().find(filter, { [cfg.label]: 1 }).sort({ [cfg.label]: 1 }).limit(limit).lean().exec()
   return rows.map(r => ({ id: String(r._id), label: String(r[cfg.label] ?? r._id) }))
 }

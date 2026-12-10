@@ -64,6 +64,8 @@ const inventoryCountSchema = new Schema<IInventoryCount>(
 
 inventoryCountSchema.plugin(tenantPlugin)
 inventoryCountSchema.index({ orgId: 1, warehouseId: 1, date: -1 })
+// The audit page's search by numbers finds a count by its number (`audit-log-search.ts`), without reading every count's lines.
+inventoryCountSchema.index({ orgId: 1, countNumber: 1 })
 
 replicate(inventoryCountSchema, { class: 'R' })
 

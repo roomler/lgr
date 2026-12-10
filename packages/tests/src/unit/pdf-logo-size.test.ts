@@ -97,10 +97,10 @@ const FORMS: Record<string, (logo?: string) => Built> = {
   stockReceipt: logo => buildStockReceiptHtml({
     sections: [{
       number: 'SM-2026-00001', date: new Date('2026-12-06'), warehouse: 'Основен склад',
-      lines: [{ name: 'Болт М10х40 - DIN 931 - 8.8 - ZN', unit: 'pcs', quantity: 3, unitPrice: 41 }],
+      lines: [{ name: 'Болт М10х40 - DIN 931 - 8.8 - ZN', unit: 'pcs', quantity: 3, unitPrices: [41] }],
     }],
     bill: { number: 'BILL-2026-00001', date: new Date('2026-12-06') },
-    price: { kind: 'tier', tier: 'Цена на едро' }, currency: 'EUR', locale: 'bg', logo,
+    prices: [{ kind: 'tier', tier: 'Цена на едро' }], currencies: ['EUR'], locale: 'bg', logo,
   }),
   invoiceList: logo => buildListHtml({ title: 'Продажби', orgName: 'ПРОБА ООД', mode: 'compact', rows: [], logo } as any),
   report: logo => buildReportHtml({

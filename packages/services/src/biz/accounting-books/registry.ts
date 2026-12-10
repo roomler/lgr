@@ -135,6 +135,9 @@ export const ENTRY_NUMBER_PREFIX = 'PM'
 /** The series a shadow posting's number is drawn from (FR-25 R3). */
 export const SHADOW_ENTRY_NUMBER_PREFIX = 'SH'
 
+/** The system actor of the nightly shadow posting's audit rows (`shadow-nightly.service.ts`), which name no entry. */
+export const SHADOW_NIGHTLY_ACTOR = 'shadow-sales'
+
 /**
  * FR-25a: how a document is paid (`ПЛАЩАНЕ`, which the file writes a second time as `ВИДПЛА`), by its code as booked.
  * Read off the accountant's whole journal, not guessed: a document coded `1` settles in cash on its own operations

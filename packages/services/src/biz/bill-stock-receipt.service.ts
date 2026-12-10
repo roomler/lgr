@@ -96,14 +96,19 @@ export interface BillStockReceiptSection {
   number: string
   date: Date
   warehouse: string
-  /** `unitPrice` is null where the article has no price at the level asked for: the sheet prints a dash. */
-  lines: Array<{ name: string; unit?: string; quantity: number; unitPrice: number | null }>
+  /**
+   * `unitPrices`: the price at each level asked for, in their order. Null where the article has none at a level: the
+   * sheet prints a dash there.
+   */
+  lines: Array<{ name: string; unit?: string; quantity: number; unitPrices: Array<number | null> }>
 }
 
-/** What the print reads of an article for a level: the figure itself, and nothing of any other level. */
-function priceFields(level: StockReceiptPriceLevel): Record<string, 1> {
-  if (level.kind === 'selling') return { sellingPrice: 1 }
-  return level.kind === 'tier' ? { 'priceTiers.name': 1, 'priceTiers.finalPrice': 1 } : {}
+/** What the print reads of an article for the levels: their figures, and nothing of any other level. */
+function priceFields(levels: StockReceiptPriceLevel[]): Record<string, 1> {
+  return Object.assign({}, ...levels.map((level) => {
+    if (level.kind === 'selling') return { sellingPrice: 1 }
+    return level.kind === 'tier' ? { 'priceTiers.name': 1, 'priceTiers.finalPrice': 1 } : {}
+  }))
 }
 
 /**
@@ -121,11 +126,11 @@ function priceAtLevel(product: any, level: StockReceiptPriceLevel): number | nul
  * The receipts, line by line, as the print shows them: each article by its catalog name and unit
  * (the bill line's wording for one the catalog no longer has), the quantity received and its price.
  *
- * Which price is the caller's `level` (`config/stock-receipt-price`): a price level of the article as the catalogue
- * holds it today, or `booked`, the price the line was booked at (on a bill that received its own goods, the bill's
- * unit price, in the bill's currency).
+ * Which prices are the caller's `levels` (`config/stock-receipt-price`), in their order: a price level of the article
+ * as the catalogue holds it today, or `booked`, the price the line was booked at (on a bill that received its own
+ * goods, the bill's unit price, in the bill's currency).
  */
-export async function billStockReceiptSections(orgId: string, bill: any, level: StockReceiptPriceLevel): Promise<BillStockReceiptSection[]> {
+export async function billStockReceiptSections(orgId: string, bill: any, levels: StockReceiptPriceLevel[]): Promise<BillStockReceiptSection[]> {
   const movements = await bookedReceipts(orgId, bill)
   if (!movements.length) return []
   const billLine = new Map<string, any>()
@@ -133,20 +138,21 @@ export async function billStockReceiptSections(orgId: string, bill: any, level: 
     const id = idOf(l.productId)
     if (id && !billLine.has(id)) billLine.set(id, l)
   }
-  return stockReceiptSections(orgId, movements, level, { wording: billLine })
+  return stockReceiptSections(orgId, movements, levels, { wording: billLine })
 }
 
 /**
  * The sections of a stock receipt, one per movement, as the sheet prints them (owner, 2026-12-07: a bill's receipts
  * and a movement that brought goods in share this). Each line names its article by its catalog name and unit (else
  * by `wording`, the document line of the same article, for one the catalog no longer has), with the quantity and the
- * price at `level`: the catalogue's figure today, or, `booked`, the line's own `unitCost`. The warehouse is the one
- * the goods went into. `keepLine` says which lines received goods: by default every line that moved a quantity.
+ * price at each of `levels`, in their order: the catalogue's figure today, or, `booked`, the line's own `unitCost`. The
+ * warehouse is the one the goods went into. `keepLine` says which lines received goods: by default every line that
+ * moved a quantity.
  */
 export async function stockReceiptSections(
   orgId: string,
   movements: any[],
-  level: StockReceiptPriceLevel,
+  levels: StockReceiptPriceLevel[],
   opts: { wording?: Map<string, any>; keepLine?: (line: any) => boolean } = {},
 ): Promise<BillStockReceiptSection[]> {
   if (!movements.length) return []
@@ -154,7 +160,7 @@ export async function stockReceiptSections(
   const productIds = [...new Set(movements.flatMap(m => (m.lines || []).map((l: any) => idOf(l.productId))).filter(Boolean))]
   const [names, products] = await Promise.all([
     warehouseNames(orgId, movements),
-    Product.find({ orgId, _id: { $in: productIds } } as any, { name: 1, unit: 1, ...priceFields(level) }).lean().exec() as Promise<any[]>,
+    Product.find({ orgId, _id: { $in: productIds } } as any, { name: 1, unit: 1, ...priceFields(levels) }).lean().exec() as Promise<any[]>,
   ])
   const byId = new Map(products.map(p => [idOf(p._id), p]))
   return movements.map(m => ({
@@ -171,7 +177,7 @@ export async function stockReceiptSections(
           name: p?.name || own?.description || id,
           unit: p?.unit || own?.unit || undefined,
           quantity: num(l.quantity),
-          unitPrice: level.kind === 'booked' ? num(l.unitCost) : priceAtLevel(p, level),
+          unitPrices: levels.map((level) => (level.kind === 'booked' ? num(l.unitCost) : priceAtLevel(p, level))),
         }
       }),
   }))

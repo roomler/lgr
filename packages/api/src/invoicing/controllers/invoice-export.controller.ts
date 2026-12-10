@@ -778,7 +778,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       // ── „Складова разписка" (?doc=stock_receipt): the goods a supplier bill booked ──
       if (doc === STOCK_RECEIPT_DOC) {
         if (format !== 'pdf') return status(400, { message: 'A stock receipt prints as PDF only' })
-        const printed = await billStockReceiptPrint(orgId, grantOf(user), invoice, { priceLevel: query.priceLevel, locale })
+        const printed = await billStockReceiptPrint(orgId, grantOf(user), invoice, { priceLevel: query.priceLevel, priceLevels: query.priceLevels, locale })
         if (!printed.ok) return status(printed.status, printed.body)
         set.headers['content-type'] = 'application/pdf'
         set.headers['content-disposition'] = `attachment; filename="${printed.filename}"`

@@ -11,12 +11,12 @@ import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { billStockReceiptSections, stockReceiptCurrency } from 'services/biz/bill-stock-receipt.service'
 import { tokenize } from 'services/biz/auth.service'
 import { forgetMember, forgetRole } from 'services/biz/access/live'
-import { buildStockReceiptHtml } from 'reporting/pdf/stock-receipt.pdf'
+import { buildStockReceiptHtml, generateStockReceiptPDF } from 'reporting/pdf/stock-receipt.pdf'
 import { Invoice, Org, Product, Role, StockMovement, User } from 'db/models'
 import { config } from 'config'
 import { withImplied } from 'config/access'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
-import { stockReceiptLevelOf, type StockReceiptPriceLevel } from 'config/stock-receipt-price'
+import { STOCK_RECEIPT_PRICE_LEVELS, stockReceiptLevelOf, type StockReceiptPriceLevel } from 'config/stock-receipt-price'
 
 /**
  * „Складова разписка" printed from a supplier bill: `GET /invoicing/export/:id?doc=stock_receipt`.
@@ -30,7 +30,8 @@ import { stockReceiptLevelOf, type StockReceiptPriceLevel } from 'config/stock-r
  * Owner, 2026-11-15: it is the sheet the warehouse prices the goods from. `?priceLevel=` says which
  * price its lines carry (`config/stock-receipt-price`): a level of the catalogue as it stands today,
  * or `booked`, what the receipt was booked at. Without one it prints „Цена на едро". A level the
- * caller's role does not see is refused (403), a name that is no level too (422).
+ * caller's role does not see is refused (403), a name that is no level too (422). Since 2026-12-10
+ * `?priceLevels=` asks for several, comma-separated, printed in that order, each checked the same way.
  *
  * Driven over HTTP through the real controllers. NOTE: no `.rejects` / `.resolves` (Bun-on-Windows
  * deadlock, see Known Issues).
@@ -65,6 +66,12 @@ const tier = (name: string, finalPrice: number) => ({ name, percent: 0, finalPri
 
 /** Just the text of a page, for what it says rather than its markup. */
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+/** A rendered PDF, but for what differs between any two renders of the same page (see `print-signers.flow`). */
+const pdfBody = (bytes: Uint8Array) => Buffer.from(bytes).toString('latin1')
+  .replace(/\/(CreationDate|ModDate) \(D:[^)]*\)/g, '/$1 ()')
+  .replace(/node\d{8}/g, 'node')
+  .replace(/\/Names \[[^\]]*\]/g, '/Names []')
+const pdfOf = async (res: Response) => pdfBody(new Uint8Array(await res.arrayBuffer()))
 
 async function world() {
   const org = await createTestOrg()
@@ -133,19 +140,43 @@ async function world() {
     return StockMovement.findById(id).lean().exec() as Promise<any>
   }
 
-  /** What each line prints at a level, by warehouse: `[name, quantity, price]`. */
-  async function printed(billId: string, at: StockReceiptPriceLevel) {
-    const sections = await billStockReceiptSections(orgId, await Invoice.findById(billId).lean().exec(), at)
-    return Object.fromEntries(sections.map(s => [s.warehouse, s.lines.map(l => [l.name, l.quantity, l.unitPrice])]))
+  /**
+   * What each line prints, by warehouse: at a level `[name, quantity, price]`, at several in an order
+   * `[name, quantity, [the price at each]]`.
+   */
+  async function printed(billId: string, at: StockReceiptPriceLevel | StockReceiptPriceLevel[]) {
+    const sections = await billStockReceiptSections(orgId, await Invoice.findById(billId).lean().exec(), Array.isArray(at) ? at : [at])
+    return Object.fromEntries(sections.map(s => [s.warehouse, s.lines.map(l => [l.name, l.quantity, Array.isArray(at) ? l.unitPrices : l.unitPrices[0]])]))
   }
 
   const stockReceipt = (id: string, query = 'doc=stock_receipt&format=pdf&locale=bg', as?: string) =>
     raw('GET', `/invoicing/export/${id}?${query}`, undefined, as)
-  /** The print at a level, as the dialog asks for it. */
+  /** The print at a level, as the dialog asked for it until 2026-12-10. */
   const stockReceiptAt = (id: string, key: string, as?: string) =>
     stockReceipt(id, `doc=stock_receipt&format=pdf&locale=bg&priceLevel=${encodeURIComponent(key)}`, as)
+  /** The print at several levels, comma-separated in their order, as the dialog asks for it. */
+  const stockReceiptAtLevels = (id: string, keys: string, as?: string) =>
+    stockReceipt(id, `doc=stock_receipt&format=pdf&locale=bg&priceLevels=${encodeURIComponent(keys)}`, as)
 
-  return { org, orgId, supplier, customer, north, south, bolt, nut, call, bill, receivedBill, receipt, printed, stockReceipt, stockReceiptAt }
+  /**
+   * A session on a role of the org's own (FR-27) that reads bills and prints them but was not given „Цена на едро"
+   * or „Цена 3": as the role editor would save it, with what its pages imply.
+   */
+  async function stockClerk(): Promise<string> {
+    await Org.updateOne({ _id: org._id }, { $set: { 'settings.access.model': 'roles' } }).exec()
+    const role: any = await Role.create({
+      orgId: org._id, name: 'Склад', isBuiltin: false, edited: true, version: 1,
+      legacy: { role: 'member', permissions: ['invoicing.read', 'inventory.read'] },
+      caps: withImplied(['bills.view', 'sales-docs.view', 'sales-docs.export', 'products.view', 'products.price:selling', 'products.price:1', 'products.price:2']),
+    } as any)
+    const member = await createTestUser(org._id, { role: 'member', username: 'sklad', email: 'sklad@stock-receipt.test' } as any)
+    await User.updateOne({ _id: member._id }, { $set: { roleId: role._id } }).exec()
+    forgetMember(member._id)
+    forgetRole(role._id)
+    return (signer as any).decorator.jwt.sign(await tokenize((await User.findById(member._id).exec())!))
+  }
+
+  return { org, orgId, supplier, customer, north, south, bolt, nut, call, bill, receivedBill, receipt, printed, stockReceipt, stockReceiptAt, stockReceiptAtLevels, stockClerk }
 }
 
 describe('„Складова разписка" of a supplier bill', () => {
@@ -162,12 +193,12 @@ describe('„Складова разписка" of a supplier bill', () => {
     // What the print is made of: the receipts' own lines, the catalog's names and units, and, as
     // booked, the bill's prices (what a bill that receives its own goods books them at).
     const inv = await Invoice.findById(b.id).lean().exec()
-    const sections = await billStockReceiptSections(w.orgId, inv, BOOKED)
+    const sections = await billStockReceiptSections(w.orgId, inv, [BOOKED])
     const byWh = Object.fromEntries(sections.map(s => [s.warehouse, s]))
-    expect(byWh['Склад Север'].lines).toEqual([{ name: 'Болт М8', unit: 'pcs', quantity: 100, unitPrice: 0.0472 }])
+    expect(byWh['Склад Север'].lines).toEqual([{ name: 'Болт М8', unit: 'pcs', quantity: 100, unitPrices: [0.0472] }])
     expect(byWh['Склад Юг'].lines).toEqual([
-      { name: 'Гайка М8', unit: 'kg', quantity: 2.5, unitPrice: 12.5 },
-      { name: 'Болт М8', unit: 'pcs', quantity: 10, unitPrice: 0.05 },
+      { name: 'Гайка М8', unit: 'kg', quantity: 2.5, unitPrices: [12.5] },
+      { name: 'Болт М8', unit: 'pcs', quantity: 10, unitPrices: [0.05] },
     ])
     expect(sections.map(s => s.number).sort()).toEqual(listed.map((m: any) => m.number).sort())
 
@@ -319,9 +350,9 @@ describe('the price a stock receipt prints', () => {
     const b = await w.receivedBill()
     const inv = await Invoice.findById(b.id).lean().exec()
 
-    const data = (await buildStockReceiptData(w.orgId, inv, 'bg', level('Цена 1')))!
-    expect(data.price).toEqual({ key: 'Цена 1', kind: 'tier', tier: 'Цена 1' })
-    expect(data.currency).toBe('EUR')
+    const data = (await buildStockReceiptData(w.orgId, inv, 'bg', [level('Цена 1')]))!
+    expect(data.prices).toEqual([{ key: 'Цена 1', kind: 'tier', tier: 'Цена 1' }])
+    expect(data.currencies).toEqual(['EUR'])
     const { html } = buildStockReceiptHtml(data)
     const page = text(html)
     expect(page.match(/СКЛАДОВА РАЗПИСКА/g)).toHaveLength(2)
@@ -337,7 +368,7 @@ describe('the price a stock receipt prints', () => {
     expect(page).not.toMatch(/Общо|ДДС/)
 
     // The other names a sheet can carry, from the same bill.
-    const named = async (key: string) => text(buildStockReceiptHtml((await buildStockReceiptData(w.orgId, inv, 'bg', level(key)))!).html)
+    const named = async (key: string) => text(buildStockReceiptHtml((await buildStockReceiptData(w.orgId, inv, 'bg', [level(key)]))!).html)
     expect(await named('Цена на едро')).toContain('Цена: Цена на едро (€)')
     expect(await named('selling')).toContain('Цена: Продажна цена (€)')
     expect(await named('Доставна цена')).toContain('Цена: Цена с ТО (€)')
@@ -374,20 +405,8 @@ describe('asking the route for a level', () => {
   it('a level the caller\'s role does not see: 403, whatever the request says; the levels it sees print', async () => {
     const w = await world()
     const b = await w.receivedBill()
-
-    // The org's people get a role each (FR-27), and this one reads bills and prints them but was not
-    // given „Цена на едро" or „Цена 3": as the role editor would save it, with what its pages imply.
-    await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.access.model': 'roles' } }).exec()
-    const role: any = await Role.create({
-      orgId: w.org._id, name: 'Склад', isBuiltin: false, edited: true, version: 1,
-      legacy: { role: 'member', permissions: ['invoicing.read', 'inventory.read'] },
-      caps: withImplied(['bills.view', 'sales-docs.view', 'sales-docs.export', 'products.view', 'products.price:selling', 'products.price:1', 'products.price:2']),
-    } as any)
-    const member = await createTestUser(w.org._id, { role: 'member', username: 'sklad', email: 'sklad@stock-receipt.test' } as any)
-    await User.updateOne({ _id: member._id }, { $set: { roleId: role._id } }).exec()
-    forgetMember(member._id)
-    forgetRole(role._id)
-    const asMember = await (signer as any).decorator.jwt.sign(await tokenize((await User.findById(member._id).exec())!))
+    // The org's people get a role each (FR-27), and this one was not given „Цена на едро" or „Цена 3".
+    const asMember = await w.stockClerk()
 
     for (const [key, capability] of [['Цена на едро', 'products.price:wholesale'], ['Цена 3', 'products.price:3']]) {
       const res = await w.stockReceiptAt(b.id, key, asMember)
@@ -402,6 +421,87 @@ describe('asking the route for a level', () => {
     }
     // The Administrator of the same org still prints every level.
     expect((await w.stockReceiptAt(b.id, 'Цена на едро')).status).toBe(200)
+  }, 180_000)
+})
+
+describe('several levels in an order (owner, 2026-12-10: "add and sort multiple prices")', () => {
+  it('each line carries its price at every level asked, in the order asked; the sheet names them so', async () => {
+    const w = await world()
+    const b = await w.receivedBill()
+    const asked = [level('Цена 1'), level('selling'), BOOKED]
+
+    // The nut has no „Цена 1": a dash there, its other prices beside it.
+    expect(await w.printed(b.id, asked)).toEqual({
+      'Склад Север': [['Болт М8', 100, [0.0724, 0.09, 0.0472]]],
+      'Склад Юг': [['Гайка М8', 2.5, [null, 19.9, 12.5]], ['Болт М8', 10, [0.0724, 0.09, 0.05]]],
+    })
+    expect(await w.printed(b.id, [...asked].reverse())).toEqual({
+      'Склад Север': [['Болт М8', 100, [0.0472, 0.09, 0.0724]]],
+      'Склад Юг': [['Гайка М8', 2.5, [12.5, 19.9, null]], ['Болт М8', 10, [0.05, 0.09, 0.0724]]],
+    })
+
+    const data = (await buildStockReceiptData(w.orgId, await Invoice.findById(b.id).lean().exec(), 'bg', asked))!
+    expect(data.prices.map(p => p.key)).toEqual(['Цена 1', 'selling', 'booked'])
+    expect(data.currencies).toEqual(['EUR', 'EUR', 'EUR'])
+    const { html } = buildStockReceiptHtml(data)
+    // One heading per level, in order, in each of the two sections; the currency once; no value column.
+    const headings = [...html.matchAll(/<th class="c-price c-level fit">([^<]*)<\/th>/g)].map(m => m[1])
+    expect(headings).toEqual(['Цена 1', 'Продажна цена', 'Цена на заприходяване', 'Цена 1', 'Продажна цена', 'Цена на заприходяване'])
+    expect(text(html).match(/Цени: Цена 1, Продажна цена, Цена на заприходяване \(€\)/g)).toHaveLength(2)
+    expect(html).not.toContain('c-amount')
+    expect(html.match(/<td class="c-price fit">—<\/td>/g)).toHaveLength(1)
+  }, 60_000)
+
+  it('the route prints them in the order asked: its file is the sheet of those levels, in that order', async () => {
+    const w = await world()
+    const b = await w.receivedBill()
+    const inv = await Invoice.findById(b.id).lean().exec()
+    const sheetOf = async (keys: string[]) => pdfBody((await generateStockReceiptPDF((await buildStockReceiptData(w.orgId, inv, 'bg', keys.map(level)))!))!)
+
+    const res = await w.stockReceiptAtLevels(b.id, 'Цена 1,selling,booked')
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('application/pdf')
+    const print = await pdfOf(res)
+    expect(print).toBe(await sheetOf(['Цена 1', 'selling', 'booked']))
+    expect(print).not.toBe(await sheetOf(['selling', 'Цена 1', 'booked']))
+    // A list of one prints what `priceLevel` prints, byte for byte: the sheet of one level is the sheet it always was.
+    expect(await pdfOf(await w.stockReceiptAtLevels(b.id, 'Цена 1'))).toBe(await pdfOf(await w.stockReceiptAt(b.id, 'Цена 1')))
+  }, 180_000)
+
+  it('refused, never printed with a level dropped: no such level, one asked twice, more than there are, and both parameters', async () => {
+    const w = await world()
+    const b = await w.receivedBill()
+    const refusal = async (res: Response) => ({ status: res.status, code: (await res.json()).code })
+
+    expect(await refusal(await w.stockReceiptAtLevels(b.id, 'Цена 1,Цена 11'))).toEqual({ status: 422, code: 'unknown_price_level' })
+    // „Цена2" is „Цена 2", as everywhere a slot is named.
+    expect(await refusal(await w.stockReceiptAtLevels(b.id, 'Цена 2,selling,Цена2'))).toEqual({ status: 422, code: 'duplicate_price_level' })
+    const tooMany = [...STOCK_RECEIPT_PRICE_LEVELS.map(l => l.key), 'selling'].join(',')
+    expect(await refusal(await w.stockReceiptAtLevels(b.id, tooMany))).toEqual({ status: 422, code: 'too_many_price_levels' })
+    const both = await w.stockReceipt(b.id, `doc=stock_receipt&format=pdf&locale=bg&priceLevel=selling&priceLevels=${encodeURIComponent('Цена 1')}`)
+    expect(await refusal(both)).toEqual({ status: 422, code: 'conflicting_price_levels' })
+    // Every level there is, each once, is no more than there are.
+    expect((await w.stockReceiptAtLevels(b.id, STOCK_RECEIPT_PRICE_LEVELS.map(l => l.key).join(','))).status).toBe(200)
+  }, 120_000)
+
+  it('one level the role does not see refuses the whole print, naming every capability missing; the levels it sees print', async () => {
+    const w = await world()
+    const b = await w.receivedBill()
+    const asMember = await w.stockClerk()
+
+    for (const [keys, capabilities] of [
+      ['Цена 1,Цена на едро', ['products.price:wholesale']],
+      ['Цена на едро,Цена 1,Цена 3', ['products.price:wholesale', 'products.price:3']],
+    ] as const) {
+      const res = await w.stockReceiptAtLevels(b.id, keys, asMember)
+      expect({ keys, status: res.status }).toEqual({ keys, status: 403 })
+      expect(await res.json()).toMatchObject({ code: 'capability_required', capabilities })
+    }
+    const seen = await w.stockReceiptAtLevels(b.id, 'Цена 2,selling,booked,Цена 1', asMember)
+    expect(seen.status).toBe(200)
+    expect(Buffer.from(await seen.arrayBuffer()).subarray(0, 4).toString()).toBe('%PDF')
+    // The Administrator of the same org prints the levels the role was refused.
+    expect((await w.stockReceiptAtLevels(b.id, 'Цена на едро,Цена 3')).status).toBe(200)
   }, 180_000)
 })
 

@@ -1,16 +1,23 @@
 import type { Grant } from 'config/access'
 import { tierLabel } from 'config/price-tiers'
-import { startingStockReceiptLevel, visibleStockReceiptLevels, type StockReceiptPriceLevel, type StockReceiptSource } from 'config/stock-receipt-price'
+import {
+  startingStockReceiptLevel, stockReceiptLevelOf, visibleStockReceiptLevels, type StockReceiptPriceLevel, type StockReceiptSource,
+} from 'config/stock-receipt-price'
 import { rememberedSetting } from 'ui-shared/composables/useUserDefaults'
 
 /**
- * Which price a bill's „Складова разписка" prints, as its dialog offers and remembers it (owner, 2026-11-15).
+ * Which prices a bill's „Складова разписка" prints, as its dialog offers and remembers them: one level (owner,
+ * 2026-11-15), or several, added and sorted, one column each in the order chosen (owner, 2026-12-10: "add and sort
+ * multiple prices via DDLs").
  *
- * The levels and who sees them are `config/stock-receipt-price`: the list the route validates against, so the
- * dialog never offers a level the route would refuse. What is kept here is the person's last choice, per user and
- * org (`lgr:stock-receipt-price:<user>:<org>`): the level's key, which is what the route takes.
+ * The levels and who sees them are `config/stock-receipt-price`: the list the route validates against, so the dialog
+ * never offers a level the route would refuse. What is kept here is the person's last print, per user and org: the
+ * levels' keys in their order (`lgr:stock-receipt-prices:<user>:<org>`), which is what the route takes. The one level
+ * remembered before lists (`lgr:stock-receipt-price:<user>:<org>`) is where someone who never printed a list starts;
+ * it is read, never written, so a rollback finds it as it was.
  */
-const store = rememberedSetting<string>('stock-receipt-price')
+const single = rememberedSetting<string>('stock-receipt-price')
+const list = rememberedSetting<string[]>('stock-receipt-prices')
 
 export interface PriceLevelItem {
   /** The level's key: `selling`, `booked`, or a slot's stored name. What is remembered and what is sent. */
@@ -27,21 +34,75 @@ export function stockReceiptLevelLabel(level: StockReceiptPriceLevel, t: (key: s
 }
 
 /**
- * The dialog's list: the levels this role sees, in order, each under its name in the app's language. A movement's own
+ * The dialog's levels: those this role sees, in order, each under its name in the app's language. A movement's own
  * receipt (`source: 'movement'`) shows its booked cost only to a role that sees costs (S-39).
  */
 export function priceLevelItems(grant: Grant, t: (key: string) => string, locale?: string, source: StockReceiptSource = 'bill'): PriceLevelItem[] {
   return visibleStockReceiptLevels(grant, source).map((level) => ({ value: level.key, title: stockReceiptLevelLabel(level, t, locale) }))
 }
 
-/**
- * The level the dialog opens on: the person's last choice, on any bill, while it is still a level their role sees;
- * until they have chosen, or once it is gone, „Цена на едро" (or the first level the role sees).
- */
-export function startingPriceLevel(grant: Grant, source: StockReceiptSource = 'bill'): string {
-  return startingStockReceiptLevel(grant, store.read(), source).key
+/** The levels last printed, as stored: keys, or nothing when what is stored is no list of them. */
+function rememberedLevels(): string[] {
+  const stored = list.read()
+  return Array.isArray(stored) ? stored.filter((key): key is string => typeof key === 'string') : []
 }
 
-export function rememberPriceLevel(key: string): void {
-  store.write(key)
+/**
+ * The rows the dialog opens on: the levels last printed, in their order, each while its role still sees it (one it no
+ * longer sees is left out here and kept in memory: the role may get it back). Someone who never printed a list starts
+ * on one level, the one they chose before lists; once all of a list's levels are gone, or with nothing remembered,
+ * „Цена на едро", else the first level the role sees. A role that sees no level of this print opens on none: „Печат"
+ * stays disabled.
+ */
+export function startingPriceLevels(grant: Grant, source: StockReceiptSource = 'bill'): string[] {
+  const visible = new Set(visibleStockReceiptLevels(grant, source).map((level) => level.key))
+  const remembered = rememberedLevels()
+  const kept: string[] = []
+  for (const key of remembered) {
+    const level = stockReceiptLevelOf(key)
+    if (level && visible.has(level.key) && !kept.includes(level.key)) kept.push(level.key)
+  }
+  if (kept.length) return kept
+  const start = startingStockReceiptLevel(grant, remembered.length ? undefined : single.read(), source).key
+  return visible.has(start) ? [start] : []
+}
+
+/** What „Печат" printed, kept for the next print, on any bill or movement. */
+export function rememberPriceLevels(keys: readonly string[]): void {
+  list.write([...keys])
+}
+
+// ── The rows: a level's key each, '' while a row's level is not chosen yet ──────────────────────────────────────────
+
+/** What a row's dropdown offers: the levels no OTHER row has chosen, in the list's order (its own choice among them). */
+export function priceRowChoices(items: readonly PriceLevelItem[], rows: readonly string[], index: number): PriceLevelItem[] {
+  const taken = new Set(rows.filter((key, i) => i !== index && key))
+  return items.filter((item) => !taken.has(item.value))
+}
+
+/**
+ * Whether „+ Add price" is offered: while a level is left for one more row. Rows hold different levels, and a row not
+ * chosen yet waits for one of those left, so that is while there are fewer rows than levels.
+ */
+export function canAddPriceRow(items: readonly PriceLevelItem[], rows: readonly unknown[]): boolean {
+  return rows.length < items.length
+}
+
+/** The rows with the one at `index` moved a place up (`-1`) or down (`1`); at either end, as they were. */
+export function movePriceRow<T>(rows: readonly T[], index: number, by: -1 | 1): T[] {
+  const next = [...rows]
+  const to = index + by
+  if (index < 0 || index >= rows.length || to < 0 || to >= rows.length) return next
+  ;[next[index], next[to]] = [next[to], next[index]]
+  return next
+}
+
+/** The rows without the one at `index`. The last row stays: a sheet prints at least one price. */
+export function removePriceRow<T>(rows: readonly T[], index: number): T[] {
+  return rows.length > 1 ? rows.filter((_, i) => i !== index) : [...rows]
+}
+
+/** What „Печат" prints: every row's level, in order; null while a row has none (the button is disabled then). */
+export function chosenPriceLevels(rows: readonly string[]): string[] | null {
+  return rows.length && rows.every((key) => !!key) ? [...rows] : null
 }

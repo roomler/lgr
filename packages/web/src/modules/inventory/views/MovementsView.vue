@@ -416,8 +416,8 @@ function openStockReceipt(item: { _id: string; number?: string }) {
   stockReceiptOpen.value = true
 }
 /** The dialog closes once the file is there; a refusal leaves it open, with what the server said. */
-async function onStockReceiptConfirm(priceLevel: string) {
-  if (stockReceiptRow.value && await printStockReceipt(stockReceiptRow.value, priceLevel)) stockReceiptOpen.value = false
+async function onStockReceiptConfirm(priceLevels: string[]) {
+  if (stockReceiptRow.value && await printStockReceipt(stockReceiptRow.value, priceLevels)) stockReceiptOpen.value = false
 }
 const { search, debouncedSearch } = useSearchDebounce()
 const typeFilter = ref<string | null>(null)

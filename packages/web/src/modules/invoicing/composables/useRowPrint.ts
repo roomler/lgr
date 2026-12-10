@@ -1,6 +1,7 @@
 import { useI18n } from 'vue-i18n'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useInvoicingExport, type CompanionDoc } from 'ui-shared/composables/useInvoicingExport'
+import { stockReceiptLevelsQuery } from 'config/stock-receipt-price'
 import { useAppStore } from '../store/app.store'
 import { readPrintSettings } from './print-settings'
 
@@ -58,14 +59,15 @@ export function useRowPrint() {
   }
 
   /**
-   * A bill row's „Складова разписка" (owner, 2026-12-07): the goods the bill booked, at `priceLevel`, the very file the
-   * bill's form prints (`<bill number>-stock-receipt.pdf`). True once it is downloaded; a refusal is said and false.
+   * A bill row's „Складова разписка" (owner, 2026-12-07): the goods the bill booked, at `priceLevels` in that order, the
+   * very file the bill's form prints (`<bill number>-stock-receipt.pdf`). True once it is downloaded; a refusal is said
+   * and false.
    */
   const { loading: stockReceiptPrinting, exportOne: exportStockReceipt } = useInvoicingExport(() => appStore.orgUrl())
-  async function printStockReceipt(item: { _id: string; number?: string; invoiceNumber?: string }, priceLevel: string): Promise<boolean> {
+  async function printStockReceipt(item: { _id: string; number?: string; invoiceNumber?: string }, priceLevels: string[]): Promise<boolean> {
     try {
       const name = `${item.number || item.invoiceNumber || item._id}-stock-receipt`
-      await exportStockReceipt(item._id, name, 'pdf', 'detailed', undefined, appStore.locale, 'stock_receipt', undefined, { priceLevel })
+      await exportStockReceipt(item._id, name, 'pdf', 'detailed', undefined, appStore.locale, 'stock_receipt', undefined, stockReceiptLevelsQuery(priceLevels))
       return true
     } catch (e: any) {
       showError(e?.response?.data?.message || t('export.failed'))

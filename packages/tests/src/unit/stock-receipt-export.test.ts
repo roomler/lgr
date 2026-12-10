@@ -7,23 +7,27 @@ import { stockReceiptI18n } from 'reporting/stock-receipt.i18n'
  * receipt movement, the bill named by OUR number and date, and no supplier on it at all.
  *
  * It is the sheet the warehouse prices the goods from (owner, 2026-11-15): the price column is the
- * level the person printing chose, the sheet says which, and it carries no total.
+ * level the person printing chose, the sheet says which, and it carries no total. This file is the
+ * sheet of ONE level; several are `stock-receipt-levels.test.ts`.
  */
 
-function fixture(over: Partial<StockReceiptData> = {}): StockReceiptData {
+/** The one level the sheet shows (`price`) and what it is in (`currency`), over a bill's receipt. */
+type Over = Partial<Omit<StockReceiptData, 'prices' | 'currencies'>> & { price?: StockReceiptPrice; currency?: string }
+
+function fixture({ price = { kind: 'tier', tier: 'Цена на едро' }, currency = 'EUR', ...over }: Over = {}): StockReceiptData {
   return {
     sections: [{
       number: 'SM-2026-00041',
       date: new Date('2026-10-30T10:00:00Z'),
       warehouse: 'Склад Център',
       lines: [
-        { name: 'БОЛТ М8Х30 - DIN 933', unit: 'pcs', quantity: 100, unitPrice: 0.0472 },
-        { name: 'ГАЙКА М8 - DIN 934', unit: 'kg', quantity: 2.5, unitPrice: 12.5 },
+        { name: 'БОЛТ М8Х30 - DIN 933', unit: 'pcs', quantity: 100, unitPrices: [0.0472] },
+        { name: 'ГАЙКА М8 - DIN 934', unit: 'kg', quantity: 2.5, unitPrices: [12.5] },
       ],
     }],
     bill: { number: 'BILL-2026-00017', date: new Date('2026-10-29T12:00:00Z') },
-    price: { kind: 'tier', tier: 'Цена на едро' },
-    currency: 'EUR',
+    prices: [price],
+    currencies: [currency],
     footerText: 'тел.: 000 000 000',
     locale: 'bg',
     ...over,
@@ -107,14 +111,14 @@ describe('stock receipt print', () => {
 
     it('on every receipt of the bill', () => {
       const data = fixture()
-      data.sections.push({ number: 'SM-2026-00042', date: new Date('2026-10-30T10:00:01Z'), warehouse: 'Склад Изток', lines: [{ name: 'ШАЙБА М8', unit: 'pcs', quantity: 40, unitPrice: 0.02 }] })
+      data.sections.push({ number: 'SM-2026-00042', date: new Date('2026-10-30T10:00:01Z'), warehouse: 'Склад Изток', lines: [{ name: 'ШАЙБА М8', unit: 'pcs', quantity: 40, unitPrices: [0.02] }] })
       expect(text(buildStockReceiptHtml(data).html).match(/Цена: Цена на едро \(€\)/g)).toHaveLength(2)
     })
   })
 
   it('prints a dash, in the price and in the value, for a line with no price at that level', () => {
     const data = fixture()
-    data.sections[0].lines.push({ name: 'ШАЙБА М8 - DIN 125', unit: 'pcs', quantity: 40, unitPrice: null })
+    data.sections[0].lines.push({ name: 'ШАЙБА М8 - DIN 125', unit: 'pcs', quantity: 40, unitPrices: [null] })
     const { html } = buildStockReceiptHtml(data)
     const rows = html.slice(html.indexOf('<tbody>'), html.indexOf('</tbody>')).split('</tr>')
     const bare = rows.find((r) => r.includes('ШАЙБА'))!
@@ -130,7 +134,7 @@ describe('stock receipt print', () => {
 
   it('prints a booked price of nothing as the figure it is: a dash means „no price", not „zero"', () => {
     const data = fixture({ price: { kind: 'booked' } })
-    data.sections[0].lines = [{ name: 'МОСТРА', unit: 'pcs', quantity: 3, unitPrice: 0 }]
+    data.sections[0].lines = [{ name: 'МОСТРА', unit: 'pcs', quantity: 3, unitPrices: [0] }]
     const { html } = buildStockReceiptHtml(data)
     expect(html).toContain('<td class="c-price fit">0.0000</td>')
     expect(html).toContain('<td class="c-amount fit">0.00</td>')
@@ -169,7 +173,7 @@ describe('stock receipt print', () => {
 
   it('prints one section per receipt, each on its own page', () => {
     const data = fixture()
-    data.sections.push({ number: 'SM-2026-00042', date: new Date('2026-10-30T10:00:01Z'), warehouse: 'Склад Изток', lines: [{ name: 'ШАЙБА М8', unit: 'pcs', quantity: 40, unitPrice: 0.02 }] })
+    data.sections.push({ number: 'SM-2026-00042', date: new Date('2026-10-30T10:00:01Z'), warehouse: 'Склад Изток', lines: [{ name: 'ШАЙБА М8', unit: 'pcs', quantity: 40, unitPrices: [0.02] }] })
     const { html } = buildStockReceiptHtml(data)
     expect(html.match(/class="section-break"/g)).toHaveLength(1)
     expect(html.match(/СКЛАДОВА РАЗПИСКА/g)).toHaveLength(2)
@@ -190,7 +194,7 @@ describe('stock receipt print', () => {
 
   it('escapes what the catalog holds', () => {
     const data = fixture()
-    data.sections[0].lines = [{ name: 'Кутия <5 & 6>', unit: 'pcs', quantity: 1, unitPrice: 1 }]
+    data.sections[0].lines = [{ name: 'Кутия <5 & 6>', unit: 'pcs', quantity: 1, unitPrices: [1] }]
     const { html } = buildStockReceiptHtml(data)
     expect(html).toContain('Кутия &lt;5 &amp; 6&gt;')
   })

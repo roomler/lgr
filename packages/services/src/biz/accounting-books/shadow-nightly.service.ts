@@ -5,6 +5,7 @@ import { logger } from '../../logger/logger.js'
 import { recordAuditEntry, systemActor } from '../audit-log.service.js'
 import { orgLocalParts, previousLocalDate } from '../digest/digest-time.js'
 import { booksOrgsOf } from './group-cost.service.js'
+import { SHADOW_NIGHTLY_ACTOR } from './registry.js'
 import { ShadowSalesError, postShadowSales, type ShadowRunReport } from './shadow-sales.service.js'
 
 /**
@@ -46,8 +47,8 @@ export interface NightlyBound {
 
 export const NIGHTLY_BOUND: NightlyBound = { floor: 50, share: 0.2 }
 
-/** The audit rows' system actor, and the scheduler's name. */
-export const NIGHTLY_ACTOR = 'shadow-sales'
+/** The audit rows' system actor, and the scheduler's name (`registry.ts`, where the audit page reads it too). */
+export const NIGHTLY_ACTOR = SHADOW_NIGHTLY_ACTOR
 
 const SOFIA = 'Europe/Sofia'
 const sofiaDate = (d: Date) => orgLocalParts(d, SOFIA).date

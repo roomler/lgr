@@ -186,6 +186,8 @@ const payrollRunSchema = new Schema<IPayrollRun>(
 
 payrollRunSchema.plugin(tenantPlugin)
 payrollRunSchema.index({ orgId: 1, status: 1 })
+// A run has no number: the audit page's search by numbers finds one by its name (`audit-log-search.ts`), as its entries name it.
+payrollRunSchema.index({ orgId: 1, name: 1 })
 // A filed month has one imported run: two would count its people twice. A correction is an engine run.
 payrollRunSchema.index(
   { orgId: 1, periodCode: 1, kind: 1 },
