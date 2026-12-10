@@ -9,9 +9,11 @@ import { QuickProductError, createQuickProduct } from 'services/biz/quick-produc
 import { createWithSku, peekNextSku } from 'services/biz/product-sku.service'
 import { findProductsByTierPrice, tierForSortKey } from 'services/biz/product-tier-sort'
 import { findProductsByStockColumn, stockColumnForSortKey } from 'services/biz/product-stock-sort'
-import { grantOf } from 'services/biz/access/evaluate'
+import { can, grantOf } from 'services/biz/access/evaluate'
+import { exportProducts } from 'services/biz/product-export.service'
 import { keepStoredCosts, redactProduct, redactProducts } from 'config/access'
 import { PRODUCT_CODE_MAX, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
+import { PRODUCT_EXPORT_LIMITS } from 'config/product-export'
 import { LIST_SORTS, chooseListSort } from 'config/list-sorts'
 import { listProjection } from 'config/list-rows'
 import { PRODUCT_SEARCH_INDEX } from 'services/biz/search.utils'
@@ -23,6 +25,26 @@ const PRODUCT_TYPE = t.Union([
   t.Literal('raw_material'),
   t.Literal('finished_product'),
 ])
+
+/** The body of the Products export (`config/product-export#ProductExportRequest`). */
+const PRODUCT_EXPORT_BODY = t.Object({
+  format: t.Union([t.Literal('xlsx'), t.Literal('pdf')]),
+  scope: t.Union([t.Literal('selected'), t.Literal('filter'), t.Literal('all')]),
+  productIds: t.Optional(t.Array(t.String({ maxLength: 64 }), { maxItems: PRODUCT_EXPORT_LIMITS.xlsx })),
+  // The list's query keys, as `GET /warehouse/product` takes them (a tag list may be a list).
+  filter: t.Optional(t.Record(t.String(), t.Union([t.String(), t.Number(), t.Boolean(), t.Array(t.String())]))),
+  // How the list shows its rows, for every scope (they select nothing); null = not given.
+  sortBy: t.Optional(t.Union([t.String({ maxLength: 64 }), t.Null()])),
+  sortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc'), t.Null()])),
+  warehouseId: t.Optional(t.Union([t.String({ pattern: '^([0-9a-fA-F]{24})?$' }), t.Null()])),
+  columns: t.Array(t.String({ maxLength: 64 }), { minItems: 1, maxItems: 100 }),
+  labels: t.Record(t.String(), t.String({ maxLength: 300 })),
+  meta: t.Optional(t.Array(t.Object({ label: t.String({ maxLength: 200 }), value: t.String({ maxLength: 500 }) }), { maxItems: 20 })),
+  title: t.Optional(t.String({ maxLength: 200 })),
+  locale: t.Optional(t.String({ maxLength: 10 })),
+})
+
+const EXPORT_REFUSAL = { code: 'permission_required', capabilities: ['products.export'], message: 'Not part of your role: products.export' } as const
 
 /** The filter fields of the Products list's plain query: the org, and the active switch (FR-22.48). */
 const PLAIN_LIST_FIELDS = new Set(['orgId', 'isActive'])
@@ -189,6 +211,16 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
     if (!hit) return { product: null, matchedBy: null }
     return { product: redactProduct(grantOf(user), hit.product), matchedBy: hit.matchedBy }
   }, { isSignIn: true })
+  // The Products page's Export (owner, 2026-12-10; `config/product-export`, `services/biz/product-export.service.ts`):
+  // the ticked, the filtered or every active article, in the list's order, the chosen columns, as xlsx or pdf.
+  .post('/export', async ({ params: { orgId }, body, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    if (!can(user, 'products.export')) return status(403, EXPORT_REFUSAL)
+    const done = await exportProducts(orgId, body, user)
+    if ('refusal' in done) return status(done.refusal.statusCode, done.refusal.body)
+    const { bytes, contentType, filename } = done.file
+    return new Response(bytes, { headers: { 'content-type': contentType, 'content-disposition': `attachment; filename="${filename}"` } })
+  }, { isSignIn: true, body: PRODUCT_EXPORT_BODY })
   // The SKU an article created without one gets next, without drawing it: what the new-article form shows.
   .get('/next-sku', async ({ params: { orgId }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })

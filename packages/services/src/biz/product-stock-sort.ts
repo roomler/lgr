@@ -3,7 +3,7 @@ import { Order, StockLevel } from 'db/models'
 import type { Filter, IBatchRepository, IProduct, PageResult, Projection } from 'dal'
 import { getProductsSupplyTotals } from './product-supply.service.js'
 import { ORDER_HOLDING_STATUSES } from './reservation.service.js'
-import { findPageSortedByKeys } from './sorted-page.js'
+import { findPageSortedByKeys, rankedIdsByKeys } from './sorted-page.js'
 
 const { Types } = mongoose
 
@@ -73,4 +73,16 @@ export async function findProductsByStockColumn(
 ): Promise<PageResult<IProduct>> {
   const figures = await columnFigures(orgId, column, warehouseId)
   return findPageSortedByKeys(products, filter, figures, order, page, size, 'name', select)
+}
+
+/** Every filtered article's id, in the order `findProductsByStockColumn` pages them (the Products export). */
+export async function orderedProductIdsByStockColumn(
+  products: IBatchRepository<IProduct>,
+  orgId: string,
+  filter: Filter<IProduct>,
+  column: StockColumn,
+  warehouseId: string | undefined,
+  order: 1 | -1,
+): Promise<string[]> {
+  return rankedIdsByKeys(products, filter, await columnFigures(orgId, column, warehouseId), order, 'name')
 }

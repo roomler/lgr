@@ -13,6 +13,7 @@
 
 import type ExcelJS from 'exceljs'
 import {
+  abandonWorkbook,
   createWorkbook,
   finalizeWorkbook,
   styleHeaderBand,
@@ -34,7 +35,13 @@ export interface ReportSheetOptions {
   title: string
   orgName: string
   columns: ReportSheetColumn[]
-  rows: Record<string, any>[]
+  /**
+   * The rows, or batches of them as they are read (the Products export: a whole catalogue goes to the file a batch at
+   * a time, never held as one array). Written in the order given.
+   */
+  rows: Record<string, any>[] | AsyncIterable<readonly Record<string, any>[]>
+  /** Lines under the title block, „label: value" (the filters a list was exported with). */
+  meta?: { label: string; value: string | number }[]
   /** Column-key → value, written as a bold closing row. */
   totals?: Record<string, number>
   /** Localized "Total" label for the totals row's first cell. */
@@ -90,6 +97,11 @@ export async function generateReportExcel(opts: ReportSheetOptions): Promise<Buf
   ])
   contextRow.font = { size: 10, color: { argb: 'FF666666' } }
   contextRow.commit()
+  for (const line of opts.meta ?? []) {
+    const metaRow = sheet.addRow([`${line.label}: ${line.value}`])
+    metaRow.font = { size: 10, color: { argb: 'FF666666' } }
+    metaRow.commit()
+  }
   sheet.addRow([]).commit()
 
   const header = sheet.addRow(columns.map(c => c.header))
@@ -97,11 +109,24 @@ export async function generateReportExcel(opts: ReportSheetOptions): Promise<Buf
   header.commit()
 
   let zebra = false
-  for (const row of opts.rows) {
-    const excelRow = sheet.addRow(columns.map(c => cellValue(row[c.key], c.type)))
-    styleDataCells(excelRow, types, zebra)
-    excelRow.commit()
-    zebra = !zebra
+  const streamed = !Array.isArray(opts.rows)
+  const batches = Array.isArray(opts.rows) ? [opts.rows] : opts.rows
+  try {
+    for await (const batch of batches) {
+      for (const row of batch) {
+        const excelRow = sheet.addRow(columns.map(c => cellValue(row[c.key], c.type)))
+        styleDataCells(excelRow, types, zebra)
+        excelRow.commit()
+        zebra = !zebra
+      }
+      // Streamed rows give the event loop a turn after each batch: other requests are served, and the zip gets to
+      // compress what was written (the sheet's buffer does not wait for it).
+      if (streamed) await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+  } catch (error) {
+    // Batches are read while the sheet is written: one that fails leaves no open file behind.
+    await abandonWorkbook(workbook, tmpFile)
+    throw error
   }
 
   if (opts.totals && Object.keys(opts.totals).length) {
