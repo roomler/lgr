@@ -10,7 +10,7 @@ import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { buildMovementStockReceiptData, movementStockReceiptRefusal } from 'services/biz/stock-receipt-document.service'
 import { tokenize } from 'services/biz/auth.service'
 import { forgetMember, forgetRole } from 'services/biz/access/live'
-import { buildStockReceiptHtml } from 'reporting/pdf/stock-receipt.pdf'
+import { buildStockReceiptHtml, generateStockReceiptPDF } from 'reporting/pdf/stock-receipt.pdf'
 import { Invoice, Org, Role, StockMovement, User } from 'db/models'
 import { config } from 'config'
 import { withImplied } from 'config/access'
@@ -57,10 +57,11 @@ const level = (key: string): StockReceiptPriceLevel => {
 const tier = (name: string, finalPrice: number) => ({ name, percent: 0, finalPrice, manualOverride: true })
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 /** A rendered PDF, but for what differs between any two renders of the same page (see `print-signers.flow`). */
-const pdfBody = async (res: Response) => Buffer.from(await res.arrayBuffer()).toString('latin1')
+const pdfText = (bytes: Uint8Array) => Buffer.from(bytes).toString('latin1')
   .replace(/\/(CreationDate|ModDate) \(D:[^)]*\)/g, '/$1 ()')
   .replace(/node\d{8}/g, 'node')
   .replace(/\/Names \[[^\]]*\]/g, '/Names []')
+const pdfBody = async (res: Response) => pdfText(new Uint8Array(await res.arrayBuffer()))
 
 async function world() {
   const org = await createTestOrg()
@@ -130,6 +131,11 @@ async function world() {
     raw('GET', `/warehouse/movement/${String(id)}/stock-receipt?locale=bg${key === undefined ? '' : `&priceLevel=${encodeURIComponent(key)}`}`, undefined, as)
   const billStockReceipt = (id: unknown, key: string) =>
     raw('GET', `/invoicing/export/${String(id)}?doc=stock_receipt&format=pdf&locale=bg&priceLevel=${encodeURIComponent(key)}`)
+  /** The same two prints at several levels, comma-separated in their order (2026-12-10). */
+  const stockReceiptAtLevels = (id: unknown, keys: string, as?: string) =>
+    raw('GET', `/warehouse/movement/${String(id)}/stock-receipt?locale=bg&priceLevels=${encodeURIComponent(keys)}`, undefined, as)
+  const billStockReceiptAtLevels = (id: unknown, keys: string) =>
+    raw('GET', `/invoicing/export/${String(id)}?doc=stock_receipt&format=pdf&locale=bg&priceLevels=${encodeURIComponent(keys)}`)
   /** What the movements list says of each row: may it print a stock receipt. */
   async function listed(as?: string): Promise<Record<string, boolean>> {
     const res = await call('GET', '/warehouse/movement?size=100', undefined, as)
@@ -151,7 +157,10 @@ async function world() {
     return { caps: role.caps as string[], token: await (signer as any).decorator.jwt.sign(await tokenize((await User.findById(member._id).exec())!)) as string }
   }
 
-  return { org, orgId, maker, colleague, customer, north, south, bolt, nut, call, receivedBill, movement, receipt, stockReceipt, billStockReceipt, listed, sessionWith }
+  return {
+    org, orgId, maker, colleague, customer, north, south, bolt, nut, call, receivedBill, movement, receipt,
+    stockReceipt, billStockReceipt, stockReceiptAtLevels, billStockReceiptAtLevels, listed, sessionWith,
+  }
 }
 
 describe('„Складова разписка" of a receipt a supplier bill booked', () => {
@@ -172,13 +181,29 @@ describe('„Складова разписка" of a receipt a supplier bill boo
     expect(await w.listed()).toMatchObject(Object.fromEntries(receipts.map(m => [m.movementNumber, true])))
   }, 180_000)
 
+  it('at several levels too (2026-12-10): from either of its receipts, the bill\'s file at those levels, in that order', async () => {
+    const w = await world()
+    const { bill, receipts } = await w.receivedBill()
+
+    const fromBill = await w.billStockReceiptAtLevels(bill._id, 'booked,Цена на едро')
+    expect(fromBill.status).toBe(200)
+    const sheet = await pdfBody(fromBill)
+    expect(sheet).not.toBe(await pdfBody(await w.billStockReceiptAtLevels(bill._id, 'Цена на едро,booked')))
+    for (const m of receipts) {
+      const res = await w.stockReceiptAtLevels(m._id, 'booked,Цена на едро')
+      expect(res.status).toBe(200)
+      expect(res.headers.get('content-disposition')).toContain(`"${bill.invoiceNumber}-stock-receipt.pdf"`)
+      expect(await pdfBody(res)).toBe(sheet)
+    }
+  }, 180_000)
+
   it('„Приел" is who entered the bill, whoever booked its receipts; the movement\'s own receipt names its creator', async () => {
     const w = await world()
     const { bill, receipts } = await w.receivedBill()
     await StockMovement.updateMany({ _id: { $in: receipts.map(m => m._id) } }, { $set: { createdBy: w.colleague._id } }).exec()
 
-    expect((await buildStockReceiptData(w.orgId, bill, 'bg', level('booked')))!.receivedBy).toBe('Елена Петрова')
-    const own = await buildMovementStockReceiptData(w.orgId, { ...receipts[0], createdBy: w.colleague._id }, 'bg', level('booked'))
+    expect((await buildStockReceiptData(w.orgId, bill, 'bg', [level('booked')]))!.receivedBy).toBe('Елена Петрова')
+    const own = await buildMovementStockReceiptData(w.orgId, { ...receipts[0], createdBy: w.colleague._id }, 'bg', [level('booked')])
     expect(own!.receivedBy).toBe('Иван Колев')
   }, 60_000)
 
@@ -203,14 +228,14 @@ describe('„Складова разписка" of a movement no bill booked', (
     const w = await world()
     const r = await w.receipt([[w.bolt, 10, 5.5], [w.nut, 4, 2.25]])
 
-    const wholesale = await buildMovementStockReceiptData(w.orgId, r, 'bg', level('Цена на едро'))
-    expect(wholesale!.sections.map(s => [s.number, s.warehouse, s.lines.map(l => [l.name, l.unit, l.quantity, l.unitPrice])])).toEqual([
+    const wholesale = await buildMovementStockReceiptData(w.orgId, r, 'bg', [level('Цена на едро')])
+    expect(wholesale!.sections.map(s => [s.number, s.warehouse, s.lines.map(l => [l.name, l.unit, l.quantity, ...l.unitPrices])])).toEqual([
       [r.movementNumber, 'Склад Север', [['Болт М8', 'pcs', 10, 0.0611], ['Гайка М8', 'kg', 4, 15.75]]],
     ])
     expect([wholesale!.bill, wholesale!.receivedBy]).toEqual([undefined, 'Елена Петрова'])
     // As booked: each line's own cost.
-    const booked = await buildMovementStockReceiptData(w.orgId, r, 'bg', level('booked'))
-    expect(booked!.sections[0].lines.map(l => l.unitPrice)).toEqual([5.5, 2.25])
+    const booked = await buildMovementStockReceiptData(w.orgId, r, 'bg', [level('booked')])
+    expect(booked!.sections[0].lines.map(l => l.unitPrices)).toEqual([[5.5], [2.25]])
     const page = text(buildStockReceiptHtml(wholesale!).html)
     expect(page).toContain('Приел: Елена Петрова')
     expect(page).not.toContain('Входяща фактура')
@@ -224,13 +249,32 @@ describe('„Складова разписка" of a movement no bill booked', (
     expect((await w.listed())[r.movementNumber]).toBe(true)
   }, 120_000)
 
+  it('at several levels (2026-12-10): each line at every level asked, in the order asked, in the route\'s file too', async () => {
+    const w = await world()
+    const r = await w.receipt([[w.bolt, 10, 5.5], [w.nut, 4, 2.25]])
+    const asked = [level('Цена на едро'), level('booked'), level('Доставна цена')]
+
+    const data = await buildMovementStockReceiptData(w.orgId, r, 'bg', asked)
+    // The nut has no „Доставна цена": a dash there. A level and a booked cost are both in the org's currency.
+    expect(data!.sections[0].lines.map(l => [l.name, l.unitPrices])).toEqual([['Болт М8', [0.0611, 5.5, 0.0391]], ['Гайка М8', [15.75, 2.25, null]]])
+    expect(data!.currencies).toEqual(['EUR', 'EUR', 'EUR'])
+
+    const res = await w.stockReceiptAtLevels(r._id, 'Цена на едро,booked,Доставна цена')
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-disposition')).toContain(`"${r.movementNumber}-stock-receipt.pdf"`)
+    const print = await pdfBody(res)
+    expect(print).toBe(pdfText((await generateStockReceiptPDF(data!))!))
+    const reversed = await buildMovementStockReceiptData(w.orgId, r, 'bg', [...asked].reverse())
+    expect(print).not.toBe(pdfText((await generateStockReceiptPDF(reversed!))!))
+  }, 120_000)
+
   it('a transfer prints the goods it brought into the warehouse they went to, and where they came from', async () => {
     const w = await world()
     await w.receipt([[w.bolt, 10, 5.5]])
     const t = await w.movement({ type: 'transfer', fromWarehouseId: String(w.north._id), toWarehouseId: String(w.south._id), lines: [[w.bolt, 4, 5.5]] })
 
-    const data = await buildMovementStockReceiptData(w.orgId, t, 'bg', level('Цена на едро'))
-    expect(data!.sections.map(s => [s.warehouse, s.lines.map(l => [l.name, l.quantity, l.unitPrice])])).toEqual([['Склад Юг', [['Болт М8', 4, 0.0611]]]])
+    const data = await buildMovementStockReceiptData(w.orgId, t, 'bg', [level('Цена на едро')])
+    expect(data!.sections.map(s => [s.warehouse, s.lines.map(l => [l.name, l.quantity, ...l.unitPrices])])).toEqual([['Склад Юг', [['Болт М8', 4, 0.0611]]]])
     expect(data!.from).toEqual({ name: 'Склад Север', external: false })
     expect(text(buildStockReceiptHtml(data!).html)).toContain('От склад: Склад Север')
 
@@ -244,8 +288,8 @@ describe('„Складова разписка" of a movement no bill booked', (
     const w = await world()
     await w.receipt([[w.bolt, 10, 5.5]])
     const mixed = await w.movement({ type: 'adjustment', toWarehouseId: String(w.north._id), lines: [[w.bolt, -2, 5.5], [w.nut, 3, 2]] })
-    const data = await buildMovementStockReceiptData(w.orgId, mixed, 'bg', level('booked'))
-    expect(data!.sections[0].lines.map(l => [l.name, l.quantity, l.unitPrice])).toEqual([['Гайка М8', 3, 2]])
+    const data = await buildMovementStockReceiptData(w.orgId, mixed, 'bg', [level('booked')])
+    expect(data!.sections[0].lines.map(l => [l.name, l.quantity, ...l.unitPrices])).toEqual([['Гайка М8', 3, 2]])
 
     const taken = await w.movement({ type: 'adjustment', toWarehouseId: String(w.north._id), lines: [[w.bolt, -1, 5.5]] })
     const res = await w.stockReceipt(taken._id, 'booked')
@@ -306,6 +350,25 @@ describe('who prints what (S-39, #493)', () => {
     expect((await w.stockReceipt(receipts[0]._id, 'booked', stock.token)).status).toBe(403)
     // The list offers the print: whether a row prints tells nothing of its costs.
     expect(await w.listed(stock.token)).toMatchObject({ [r.movementNumber]: true, [receipts[0].movementNumber]: true })
+  }, 180_000)
+
+  it('several levels: one it does not see refuses the whole print, by every capability missing; the levels it sees print', async () => {
+    const w = await world()
+    const r = await w.receipt([[w.bolt, 10, 5.5]])
+    const shelf = await w.sessionWith('Shelf', ['movements.view', 'products.view', 'products.price:wholesale', 'products.price:selling'])
+
+    const seen = await w.stockReceiptAtLevels(r._id, 'selling,Цена на едро', shelf.token)
+    expect(seen.status).toBe(200)
+    expect(seen.headers.get('content-disposition')).toContain(`"${r.movementNumber}-stock-receipt.pdf"`)
+    for (const [keys, capabilities] of [
+      ['selling,booked', ['products.costs']],
+      // „Цена с ТО" and the booked cost are both cost figures: the capability once.
+      ['Доставна цена,booked,Цена 1', ['products.costs', 'products.price:1']],
+    ] as const) {
+      const res = await w.stockReceiptAtLevels(r._id, keys, shelf.token)
+      expect({ keys, status: res.status }).toEqual({ keys, status: 403 })
+      expect(await res.json()).toMatchObject({ code: 'capability_required', capabilities })
+    }
   }, 180_000)
 
   it('a role that sees bills prints the bill\'s receipt, booked prices included, when it may print the bill\'s documents', async () => {
