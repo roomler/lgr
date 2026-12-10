@@ -108,8 +108,12 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n()
 
-/** A column as the grid heads it: a product column as `grColumnLabel` does (a tier by its label), else its locale key. */
+/**
+ * A column as the grid heads it: a heading given in words (the Products export's) as it is, a product column as
+ * `grColumnLabel` does (a tier by its label), else its locale key.
+ */
 function titleOf(col: LineColumnEntry): string {
+  if (col.title) return col.title
   return col.gr ? grColumnLabel(col.gr, t, locale.value) : t(col.i18n || '')
 }
 
