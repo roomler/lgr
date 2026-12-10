@@ -2,7 +2,6 @@
 paths:
   - "packages/**"
   - "scripts/**"
-  - "bunfig.toml"
 ---
 
 # Rules and traps: Platform: what the repository once planned, and resolved known issues

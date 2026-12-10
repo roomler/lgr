@@ -8,6 +8,11 @@ above that.
 - **Each area's traps** are in a path-scoped rule file, `.claude/rules/<area>.md`, which loads when a session
   touches that area's files. **What was built**, release by release, is in `docs/history/<area>.md`. The table
   under "Areas" names them.
+- **A large area keeps its sub-areas in parts** (#1186), `.claude/rules/<area>/<part>.md`, each with narrower
+  paths. `<area>.md` holds the table of its parts and what binds the whole area, and a new trap goes in the part
+  of its sub-area. No rule file passes 40 000 characters (`unit/claude-md.test.ts`): Claude Code hands a session
+  only the start of a longer one. When a file nears that, move whole `## ` sections into a new part and add its
+  row to the table.
 - ⚠ **Add to the right place.** A trap of one area goes in its rule file, its story in its history; only a rule
   every session needs goes here. History written here is what made this file 5 700 lines.
 - A code comment that says "see CLAUDE.md" may mean a section that now lives in one of those files: search
@@ -163,7 +168,9 @@ talks HTTP/WS to the unified API on its own origin
 | Warehouse, products, pricing, orders | [`.claude/rules/warehouse.md`](.claude/rules/warehouse.md) | [`docs/history/warehouse.md`](docs/history/warehouse.md) |
 | The web app and its lists (FR-24) | [`.claude/rules/web-app.md`](.claude/rules/web-app.md) | [`docs/history/web-app.md`](docs/history/web-app.md) |
 
-Before changing an area, read its rule file: it loads only once a file it names is opened. The specs are
+Before changing an area, read its rule file, and where that file has a table of parts, the part of the sub-area
+you change. A rule file loads by itself only when a file it names is read or edited inside the folder the session
+started in: a session that works in another worktree gets none of them, and reads them itself. The specs are
 `docs/fr/FR-*.md`, the architecture pages `docs/architecture/`.
 
 ## Multi-Tenancy
@@ -232,8 +239,8 @@ which is every org today. `db/home/home.ts`: `homeOf` (5 s cache, `forgetHome`) 
   today, `{orgId: {$nin: away}}` once an org moves, `{orgId: {$in: mine}}` on a master. ⚠ Merge it into
   any `updateMany`/sweep that is not scoped to one org (`{ ...filter, ...(await homeScope()) }`): unscoped,
   the write guard refuses the whole write as soon as one org lives elsewhere — after earlier steps of
-  the same flow already ran. Used by the identity fan-outs, the boot fiscal reset
-  (`services/biz/fiscal-status-reset.ts`), retention and the migrations runner (`orgFilter`). Joining an
+  the same flow already ran. Used by the identity fan-outs, the fiscal-presence sweep
+  (`services/biz/fiscal-presence.service.ts`), retention and the migrations runner (`orgFilter`). Joining an
   org (invite, registration, OAuth) and desktop enrollment REFUSE an org homed elsewhere instead.
   **Schedulers too** (FR-20.85, P0b-5): the digest, backup, desktop-reaper and orphaned-task loops take
   only the orgs homed here. A loop over `Org` itself scopes `_id`: `homeScope('_id')`.

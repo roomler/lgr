@@ -1,6 +1,6 @@
 /**
  * FR-32.13 (#797): the ⚠ comparison. Every trap (⚠) of `CLAUDE.md` as it stood at a git ref must still be in
- * `CLAUDE.md` or a rule file (`.claude/rules/*.md`) now.
+ * `CLAUDE.md` or a rule file (`.claude/rules/*.md`, or a part of one in `.claude/rules/<area>/`) now.
  *
  *   bun scripts/claude-md-warnings.ts [<ref>]     default: origin/master
  *

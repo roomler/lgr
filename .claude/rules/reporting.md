@@ -6,7 +6,7 @@ paths:
   - "packages/services/src/biz/reports/**"
   - "packages/services/src/biz/report-registry*"
   - "packages/services/src/biz/digest/**"
-  - "packages/api/src/controllers/export*"
+  - "packages/api/src/**/*export*"
 ---
 
 # Rules and traps: Reports, exports, PDFs and the digest

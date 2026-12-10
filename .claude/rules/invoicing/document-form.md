@@ -1,0 +1,193 @@
+---
+paths:
+  - "packages/web/src/modules/invoicing/components/document-form/**"
+  - "packages/web/src/modules/invoicing/composables/document-form/**"
+  - "packages/web/src/modules/invoicing/composables/{document-issue,useDocumentIssue,print-settings,document-row-actions,useRowPrint}.ts"
+  - "packages/web/src/modules/invoicing/views/*FormView.vue"
+  - "packages/web/src/modules/invoicing/composables/order-form/**"
+  - "packages/web/src/modules/invoicing/components/order-form/**"
+  - "packages/web/src/modules/invoicing/api/**"
+  - "packages/web/src/modules/inventory/composables/{product-doc-actions,useProductDocActions}.ts"
+  - "packages/web/src/modules/inventory/components/ProductDocActions.vue"
+  - "packages/ui-shared/src/components/{EntityFormShell,FormActionBar,ListScaffold,ListLoadError,RowActionsMenu,GRProductUpdateCell}.vue"
+  - "packages/ui-shared/src/components/form-action-collapse.ts"
+  - "packages/ui-shared/src/composables/{usePendingChanges,latest-only,row-key,confirm,useFormFeedback,load-failure,usePaginatedTable,useListQueryState}.ts"
+  - "packages/ui-shared/src/format/**"
+  - "packages/config/src/price-precision.ts"
+  - "packages/reporting/src/pdf/{invoice,stock-movement}.pdf.ts"
+  - "packages/reporting/src/pdf/line-format.ts"
+  - "packages/reporting/src/excel/**"
+  - "packages/api/src/controllers/fiscal-device.controller.ts"
+  - "packages/tests/src/unit/{document-form-parts,document-form-actions,invoice-handler-size,order-form-size,one-formatter,fields-and-dialogs,list-place,product-doc-actions}.test.ts"
+  - "packages/tests/src/integration/document-form-flow.flow.test.ts"
+  - "packages/e2e/tests/{document-form-actions,fields-and-dialogs,list-place}.spec.ts"
+---
+
+# Rules and traps: Invoicing documents: The document form and its UI
+
+Part of [`invoicing.md`](../invoicing.md), the rule of its area: save, issue, print and get paid on the document, the form's parts, pending-changes guard, latest-only, load errors and refusals, row keys, one formatter, four-decimal prices, app confirm dialogs, a list keeps its place, one issue path, notes from an invoice, the two action bars, an article starts its documents (?productId=), the order forms' base, typed API modules, PUT /fiscal/device status
+Every section stands here as it stood there. Why each one exists: [`docs/history/invoicing.md`](../../../docs/history/invoicing.md).
+
+## Issue, print and get paid on the document (2026-10-26, FR-22 slice 2a: FR-22.16–.22)
+
+- **Save stays on the document** (every invoicing document form but the cash sale, which FR-21
+  owns): a new one moves onto its own edit route. The views key `DocumentForm` on
+  `document-form/useDocumentRouteKey`: a different document remounts the form (Vue Router reuses the
+  view when only the id or query changes, so A's form used to stay up under B's address), and the
+  form's own create keeps it (`onCreated` → `adopt`) — it goes on issuing or printing what it made.
+  ⚠ `usePendingChanges`' leave guard now FOLLOWS the route record: `onBeforeRouteLeave` binds to
+  the record of the moment, and after new → edit in the same form it never ran again.
+
+- ⚠ **Saving never switches the guard off** (FR-31.1, 2026-11-16). `markSaved()` takes the clean state again and
+  keeps guarding: it used to raise a flag nothing lowered, and on the eight forms that stay open after a save
+  (movement, count, price list, warehouse, category, POS device, timesheet, payroll run) an edit made afterwards
+  was dropped on leaving without a word.
+
+- **`useDocumentForm` is built from parts** (FR-32.22): `document-form/parts/` (state, totals, lines, product-update,
+  pricing, products, party, load, status, print, saving, issue), each at most 500 lines, a part reading only the
+  parts before it; the composable keeps the bars' actions, what starts a print, the „Складова разписка" print and
+  `issueFromForm`, and returns what it always did. ⚠ The parts are called in the order their hooks register, and
+  the form's `onMounted` (`load.ts#mountForm`) is called last: `usePendingChanges` (state) registers its own
+  `onMounted` first, and the clean state is taken when the load resolves (FR-31 A1). `unit/document-form-parts.test`
+  holds the order and the sizes; `unit/document-form-actions.test` reads the actions and the print in
+  `useDocumentForm.ts` itself, so those stay there.
+
+- **The latest question wins** (FR-31.4): a search, a list page or a price lookup goes through
+  `ui-shared/composables/latest-only.ts#latestOnly`, one wrapper per consumer. Only the latest call's answer is
+  delivered; an earlier one's answer and error are dropped and its request aborted (`signal`), and `useHttpClient`
+  says nothing of an abort. ⚠ A late answer to an earlier word once put the wrong article on a line on Enter.
+
+- **A failure is said, and stays** (FR-31.6 to .9). `EntityFormShell` takes `load-error` (`loadFailureOf`:
+  `not_found` / `forbidden` / `failed`) and shows that with Back and Retry (`@retry`), and no field and no action;
+  `refusal` is an alert at the top of the form until `@dismiss-refusal` or the next success. A form gets both from
+  `useFormFeedback()`; `refused()` says it on the message line too (where it was said before), and `succeeded()`
+  withdraws it from both, so a success never waits behind a refusal that is no longer true. ⚠ A load that swallows its error (the document form's did) looks like an empty draft.
+
+- **A line grid keys its rows by the line** (FR-31.12): `:key="rowKey(line)"` (`ui-shared/composables/row-key.ts`, a
+  `WeakMap` on the line object, never a field on it), never by position: removing a row gave the rows below it to
+  other lines, with their open menus, typed text and focus, and made them load again.
+
+- **One formatter** (FR-31.13): money, numbers and dates go through `ui-shared/format` (`formatMoney`,
+  `formatNumber`, `formatDate` / `formatDateTime`, `formatPrice`, `intlLocale()`), in the app's language
+  (`declareLanguage` sets it). ⚠ No UI file names a formatting locale (`'bg-BG'`) or calls `toLocale*`, `Intl.*Format`
+  or `numberFormat(` outside `ui-shared/src/format/`: `unit/one-formatter.test.ts` fails, with an empty allow-list.
+  Dates are `dd.MM.yyyy` (bg, de, mk) and `dd/MM/yyyy` (en); a list shows `formatDate(x)`, never `x.split('T')[0]`.
+
+- **A price shows four decimals, always; an amount two** (owner, 2026-12-07: "All prices should always be displayed at 4
+  decimals on every screen"). A price is a per-unit figure: a line's unit price, an article's buying or selling price,
+  a tier's, an order line's expected price, a price offered in a picker or the explain dialog. `formatPrice` and every
+  price field (`DecimalField :decimals="PRICE_DECIMALS"`, no `minDecimals`) show `12.5000`; the document PDFs print it
+  so (`invoice.pdf.ts`, `stock-movement.pdf.ts`, the list and cash-register exports) and an Excel price cell carries
+  `NUM_FMT.price` (`#,##0.0000`) with the figure unchanged. Line totals, VAT, totals, payments and balances keep two.
+  Display only: what is stored, the rounding and the totals' arithmetic are untouched, and so is what goes to a fiscal
+  device (`fiscalUnitPrice`, the drivers). The rule reaches past the documents: the catalog (`formatUnitPrice` is
+  `formatPrice`), a unit or average cost (a movement line, the product ledger, stock and valuation), the receipt's
+  product columns (the shared `GRProductUpdateCell`) and the Reports module, where a per-unit column is typed `price`
+  (`report-registry.types#ColumnType`: runner, sheet and PDF print it to four) and an amount stays `money`.
+  ⚠ A price FIELD in a fixed-width column is cut, never widened: `9999.9999` is 76 px of the field's 16 px digits, and
+  the form's 8 px field gutters (`EntityFormShell`) take 16 px of the column. The receipt's line table drops those
+  gutters for its number fields and keeps a product-update column at 88 px or more; measure a new price column at
+  1341 and 1366 px, the right panel open and closed, before shipping it.
+
+- **The app asks, never the browser** (FR-31.17): `await askConfirm({ text, confirm: t('common.delete'), danger: true })`
+  (`ui-shared/composables/confirm.ts`). ⚠ `unit/fields-and-dialogs.test.ts` fails on `confirm(`, `alert(` or
+  `prompt(` of the browser, and on a new raw `type="number"` input: a figure is a `DecimalField`, which takes a comma.
+
+- **A list keeps its place** (FR-31.18): every list on `usePaginatedTable` passes `urlSync: true`, and each filter a
+  control on the page sets is a `useListQueryState` key, declared before the table. ⚠ `unit/list-place.test.ts` fails
+  on a new table without it (a picker dialog and a record's own rows are its two listed exceptions) and on a settable
+  filter left out of the address. Movements, Stock levels and Inventory counts are on `ListScaffold` (FR-31.19): the
+  column picker, columns kept by route name, addresses as before.
+
+- A list on `usePaginatedTable` / `useProductList` never throws a failed request any more: it puts it in
+  `pagination.loadError`, and `ListScaffold` (or `ListLoadError` in a table of its own) says it with Retry, never "no
+  data". An error on the message line (`useSnackbar`) stays until closed, and messages queue.
+
+- **One issue path** (FR-22.17): `web/src/modules/invoicing/composables/document-issue.ts` holds the requests (the
+  document, `/stock-availability/check`, `create-transfers`, `/send`) with no Vue in it — the
+  integration test drives the same functions — and `useDocumentIssue` adds the transfer dialog, the
+  idempotent `/send` and the messages. The sales list's „Изпрати", the form's „Издай" / „Запази и
+  издай" / „Издай и печатай" and the cash-sale form's pre-create check (`useStockTransfer`) use it.
+  A proforma is never stock-checked, nor is a credit note: its return brings the goods in. Refused, or the transfer dialog closed: nothing prints, and the
+  draft says why (`issueError`).
+
+- **„Печат" prints in one click** with the user's last settings (`lgr:doc-print:<user>:<org>`:
+  format, mode, columns — never the companion documents); „Печат с настройки…" beside it opens the
+  dialog on them (`ExportDialog` `initialColumns`), its columns folded. An edited document is saved first. A printed
+  draft says ЧЕРНОВА, as one copy, without its DRF- number (`invoice.pdf.ts`).
+
+- **A note from its invoice** (FR-22.21): „Кредитно известие" / „Дебитно известие" on an issued
+  invoice or bill open `…/new?type=credit_note|debit_note&relatedInvoiceId=`, which starts as the
+  invoice (`noteFromInvoice`: customer, the invoice, currency and rate, payment method, lines as
+  sold). ⚠ The customer is set without `onContactChange`: its price re-resolution would replace the
+  prices the invoice charged.
+
+## One list of actions for a document's two bars; „Издай и печатай" asks how to print (2026-11-15)
+
+- **One list, drawn twice.** `DocumentForm` hands `barActions` to `EntityFormShell`, which draws it
+  under the title and, with `bottom-actions`, again at the foot (`ui-shared/FormActionBar.vue`). The
+  list is `useDocumentForm#formActions` (the document's own steps) with e-mail, Print and a bill's
+  „Складова разписка" put in before Import (`document-form/form-actions.ts#withOutputActions`). There
+  is no second place that decides what a bar offers: ⚠ never add a button to the form's body or to one
+  bar. `FormAction` grew what those buttons needed: `key`, `testId`, `title`, `disabledHint` (shown
+  while disabled: e-mail on a draft), `more` (the split button's second half: Print's options),
+  `note` (the last-sent chip), `collapse`.
+
+- **Save is offered in every status**, in both bars (the cash-sale terminal apart): the foot always
+  had it, the API takes an edit in every status, and `editSaveGate: 'draft-only'` (the sales invoice)
+  now only keeps Import off an issued one. So Ctrl+S saves an issued invoice too.
+
+- **One line where it fits** (`form-action-collapse.ts`, `COLLAPSE` in `form-actions.ts`): an action
+  with a `collapse` rank gives up its label for its icon when the row would wrap, the rarest first
+  (import → attach / a draft quote's converts → debit note → credit note → stock receipt → e-mail →
+  print); Save, issue, receive and a payment never do. The label stays as `aria-label` and tooltip, so
+  ⚠ find a bar's button by role and name, never by its text. A row that is two lines even as icons
+  (a phone) shows every label and wraps.
+
+## An article starts its documents: „Заприходи", „Продай", „Резервирай" (2026-10-26, FR-22.47)
+
+- **Rules**: `web/src/modules/inventory/composables/product-doc-actions.ts` (pure, `unit/product-doc-actions.test`).
+  Each action IS the „+ Нов" form's PAGE_REGISTRY row, so it is offered exactly to whom that form's
+  Save is (§5.8: Заприходи `inventory.write`; Продай and Резервирай `invoicing.write`). A service
+  (`trackInventory: false`) is never received or reserved; a deactivated article's Продай and
+  Резервирай are listed disabled, the reason in a tooltip; Заприходи stays. Into another app the
+  action is an `href` from `appHref`, in this one a route (`useProductDocActions`); `RowActionsMenu`
+  takes `href`, `disabled` and `hint` for that.
+
+- ⚠ **The `?productId=` contract**: a NEW document opened with it starts with that article on its
+  first line, filled by the very handler a pick on the line calls — never a hand-built line, which
+  would skip the pricing chain, the stock shown or the staged product update. It runs after the
+  form's own defaults, so the line sits in the right warehouse, and stays in the URL (as `copyOf`
+  does): a reload starts the same document again.
+
+## One base for the two order forms (2026-11-18, FR-32.23, #797)
+
+- **Where it lives.** The supplier order (`OrderFormView.vue`, ORDO) and the customer order
+  (`InternalOrderFormView.vue`, ORDI) stand on `composables/order-form/useOrderFormBase.ts`: the number and status on
+  the screen, the reservations and invoices the GET returns, the contact pools and the warehouses, Delete, the number
+  a new order gets, and the order-wide actions with Cancel and Complete asking first. `components/order-form/` holds
+  the foot both share (`OrderFormFooter`: notes, terms, tags, the totals and Save) and each form's own cards and
+  dialogs; `composables/order-form/` holds each form's body, its load and its tree's cells. `unit/order-form-size`
+  holds each form to 900 lines (they were 1 544 and 1 564).
+- ⚠ **A form's `usePendingChanges` stays in the view, after `useOrderFormBase` and before its `onMounted`.** The clean
+  state is taken when the load resolves (FR-31.2, `snapshotPending()` at the end of `loadOrder`): a base that
+  registered the guard or the mount itself would change the order the hooks run in.
+- ⚠ **Code moved from a `.vue` into a `.ts` file is linted for floating promises.** oxlint reads the `.ts` files, not
+  the script blocks of `.vue` files: a `router.push(…)`, a `nextTick(…)` or an action left unawaited there is written
+  `void …`, as `useOrderFormBase#deleteOrder` does.
+
+## Typed API modules (2026-11-18, FR-32.24, #797)
+
+- **Every request of the invoicing module is a function of its `api/`** (the rule is `web-app.md`'s). The order forms' base
+  is handed its order's routes by its form (`OrderFormSpec#routes`: `api/orders#supplierOrderRoutes` or
+  `api/internal-orders#customerOrderRoutes`), not a path to build.
+- ⚠ **A document's one read (`GET /invoices/:id`) names its contact, or gives its id.** `contactId` is `{ _id,
+  companyName… }` when the contact exists and the stored id when it is gone: read it by `typeof`, as
+  `document-payload#contactIdOf` and `load#loadDocument` do. The model has no `supplierInvoiceNumber` (a bill's number
+  is `reference`) and no `date` (a document's day is `issueDate`).
+- **`PUT /fiscal/device/:id` names `status`** (fixed 2026-11-18: it did not, and the device list's and the till's
+  status writes, `api/fiscal-devices#recordFiscalDeviceStatus`, were dropped with a 200). It takes the model's enum,
+  `online | offline | error`; anything else is a 422. ⚠ **A written `error` stops sales**: a device in `error` that no
+  bridge holds makes every sale on it a 503 until a connect or an `online`/`offline` write clears it. The create takes
+  the form's `isActive` (default true). A device's warehouse is the model's required field: both schemas refuse `null`,
+  and the form cannot clear it.

@@ -2,7 +2,6 @@
 paths:
   - "packages/api/src/auth/**"
   - "packages/api/src/controllers/**"
-  - "packages/services/src/access/**"
   - "packages/services/src/biz/access/**"
   - "packages/services/src/biz/identity/**"
   - "packages/services/src/biz/*auth*"
