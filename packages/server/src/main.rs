@@ -28,6 +28,7 @@ mod mdns_wire;
 mod migration_hold;
 mod mongod;
 mod night_restart;
+mod night_restart_windows;
 mod node_key;
 mod node_token;
 mod oplog_retention;
