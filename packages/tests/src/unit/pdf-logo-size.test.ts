@@ -408,25 +408,44 @@ describe('an uploaded logo', () => {
     }, RENDER_TIMEOUT)
   }
 
-  it('beside a title word wider than a centred title\'s room, a logo wider than 27% of the line gives way, never the page', async () => {
-    // „KONFORMITÄTSERKLÄRUNG" at 15pt bold, one word; the logo as wide as the box. The logo's column keeps its floor,
-    // 27% of the 174 mm line (`LOGO_CSS`), and the logo prints in it with its proportions kept.
-    const doc = buildCompanionHtml({
-      kind: 'certificate', number: 'CERT-2026-00001', date: new Date('2026-12-06'),
-      recipient: { name: 'TEST AG' }, supplier: { name: 'PROBE GMBH' },
-      lines: [{ name: 'Schraube M10x40', unit: 'pcs', quantity: 3 }], sourceDocs: [], locale: 'de', logo: greyLogo(2400, 200),
-    })
-    const m = await measure(doc)
+  // „KONFORMITÄTSERKLÄRUNG" at 15pt bold, one word, beside a logo twelve times as wide as tall (the box's width).
+  const germanCertificate = () => buildCompanionHtml({
+    kind: 'certificate', number: 'CERT-2026-00001', date: new Date('2026-12-06'),
+    recipient: { name: 'TEST AG' }, supplier: { name: 'PROBE GMBH' },
+    lines: [{ name: 'Schraube M10x40', unit: 'pcs', quantity: 3 }], sourceDocs: [], locale: 'de', logo: greyLogo(2400, 200),
+  })
+
+  /**
+   * The line gave the logo only what it had to: the logo gave way to its column (at most 27% of the 174 mm line, its
+   * floor in `LOGO_CSS` when it is wider), fills it (the title one gap from it), its proportions kept; and nothing on
+   * the line reaches past the page's edge.
+   */
+  function expectGaveWay(m: Measured) {
     expect(m.fits[0]!.bounded).toBe('column')
-    expect(m.width).toBeLessThan(LOGO_BOX_MM.width)
-    expect(m.width).toBeGreaterThanOrEqual(0.27 * 174 - 0.05)
+    expect(m.width).toBeLessThanOrEqual(0.27 * 174 + 0.05)
     expect(m.height / m.width).toBeCloseTo(200 / 2400, 2)
     expect(m.rows.logo.last).toBeLessThan(m.rows.title.last)
-    // The title stays clear of it and the line no wider than the page; with the logo's column at its floor the title
-    // sits a little off the centre, as beside a number block wider than its half.
+    // With the logo's column at its floor the title sits a little off the centre, as beside a number block wider than
+    // its half.
     expect(m.titleClearance).toBeGreaterThan(2.5)
+    expect(m.titleClearance).toBeLessThan(3.5)
     expect(Math.abs(m.metaRightOffset)).toBeLessThan(0.5)
     expect(m.overflow).toBeLessThanOrEqual(0.5)
+  }
+
+  it('beside a title word wider than a centred title\'s room, a logo wider than 27% of the line gives way, never the page', async () => {
+    expectGaveWay(await measure(germanCertificate()))
+  }, RENDER_TIMEOUT)
+
+  it('beside that word set in a wider font, the logo gives way further, never the page', async () => {
+    // Linux Chrome sets the line in DejaVu Sans, wider than Windows' Arial: there the title's word, the number block's
+    // widest value and the logo at 27% of the line need more than the line. Verdana (DejaVu Sans where there is no
+    // Verdana) stands in for any font wider than the one the line was tried in.
+    const doc = germanCertificate()
+    const wider = 'div.title-row, div.title-row * { font-family: Verdana, "DejaVu Sans", sans-serif !important; }'
+    const m = await measure({ html: doc.html, css: `${doc.css}\n${wider}` })
+    expect(m.width).toBeLessThan(0.27 * 174 - 0.5)
+    expectGaveWay(m)
   }, RENDER_TIMEOUT)
 
   it('the unmarked copy of an invoice printed twice has the original\'s logo: its blank mark line counts to its baseline', async () => {

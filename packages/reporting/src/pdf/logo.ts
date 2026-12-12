@@ -141,7 +141,8 @@ const TITLE_ROW_GAP_MM = 3
  * page, with its label), and why the logo, not the line, gives way when the line cannot hold all three: its column is
  * never narrower than the logo or 27%, whichever is less, and a logo in a narrower column prints smaller (its
  * percentage max-width). It comes to that only beside a title word or a block much wider than usual (a German compound,
- * a Macedonian till invoice) and a logo wider than 27%. Beside a block wider than its half the title moves off the
+ * a Macedonian till invoice) and a logo wider than 27%. Where even 27% is too much (a wider font), the fit narrows the
+ * logo below it and the column follows (`letterhead-fit.ts`). Beside a block wider than its half the title moves off the
  * centre, towards the logo.
  *
  * NB this is a template literal: no backticks in these comments.

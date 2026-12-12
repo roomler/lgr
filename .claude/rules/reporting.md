@@ -190,7 +190,13 @@ style's lists, reports and cash aggregates). Until then it had a line of its own
   prints about 40 mm wide beside an invoice's title and one shaped like the shops' about 31 mm,
   both under 27%; a logo twelve times as wide as tall gives way beside a German compound such as
   „KONFORMITÄTSERKLÄRUNG".
-  Test that floor, never a measured width: it moves with the fonts.
+- ⚠ **27% is not a floor the logo keeps** (owner, 2026-12-12). In a font wider than the one the
+  line was tried in, the word, the block's widest value and a logo at 27% need more than the line
+  (Linux Chrome's DejaVu Sans: 1.1 mm past the edge, where Windows' Arial fits). So the fit
+  measures what reaches past the line's right edge and narrows the logo by that much, its
+  proportions kept, its column following it (`letterhead-fit.ts`, step 5). Test that it is at most
+  the floor, fills its column and nothing passes the edge, never a measured width: it moves with
+  the fonts (a case forces Verdana on the line to be wider on every OS).
 - Beside a number block wider than its half, the title moves off the centre, towards the logo
   (a Macedonian storno with a till reference, beside the shops' logo: 8 to 10 mm).
 - `logoTitleRow` returns `null` without a logo, and each form then prints its title line as it

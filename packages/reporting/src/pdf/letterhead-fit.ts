@@ -17,7 +17,10 @@ import { LOGO_BOX_MM } from './logo.js'
  *   3. the visible box is scaled to reach from the top of the line to that ink, within the box, and cropped to it (a
  *      wrapper with its overflow hidden), and the line's `--logo-w` is set to the width it prints at;
  *   4. that changes the title's room, so 2 and 3 repeat until the size holds. Where the line cannot hold all three, the
- *      logo gives way to its column, never the page (`LOGO_CSS`).
+ *      logo gives way to its column, never the page (`LOGO_CSS`);
+ *   5. where something on the line still reaches past its right edge (a font wider than the one the line was tried
+ *      in, as Linux Chrome's DejaVu Sans is beside Windows' Arial), the logo narrows by that much, its proportions kept,
+ *      until nothing does: never the page (owner, 2026-12-12).
  * A line without a logo, a logo with nothing visible, or a title with no text is left as `LOGO_CSS` prints it.
  *
  * ⚠ It is measured at the width the page prints at: Chrome lays a print out again at the paper's width, so the caller
@@ -195,6 +198,19 @@ function fitInPage(args: FitArgs): (LetterheadFit | null)[] {
     return baseline + lowest
   }
 
+  /**
+   * How far the line reaches past its right edge, in px (0 or less: it does not): the boxes of the title's and the
+   * number block's cells and of everything in them. The logo's cell is left out: its image is wider than its crop.
+   */
+  function reach(row: HTMLElement): number {
+    let far = -Infinity
+    for (const cell of Array.from(row.children)) {
+      if (cell.classList.contains('title-row-logo')) continue
+      for (const el of [cell, ...Array.from(cell.querySelectorAll('*'))]) far = Math.max(far, el.getBoundingClientRect().right)
+    }
+    return far - row.getBoundingClientRect().right
+  }
+
   function fitRow(row: HTMLElement): LetterheadFit | null {
     const cell = row.querySelector(':scope > .title-row-logo') as HTMLElement | null
     const title = row.querySelector(':scope > .title-row-title')
@@ -253,6 +269,25 @@ function fitInPage(args: FitArgs): (LetterheadFit | null)[] {
         const settled = Math.abs(next - scale) * vis.height < 0.01
         scale = next
         if (settled) break
+      }
+      // 5. Nothing on the line may reach past its right edge. In a font wider than the one it was tried in (Linux
+      // Chrome's DejaVu Sans against Windows' Arial) the title's longest word, the block's widest value and the logo at
+      // its column's floor can need more than the line: the logo gives way by what reaches past, its column's floor
+      // follows it (the smaller of `--logo-w` and 27%), and the line is measured again. Where narrowing it does not
+      // pull the line in, or would take all of it, it keeps its size: the logo is not what is too wide.
+      let past = reach(row)
+      for (let round = 0; round < 4 && past > 0.01; round++) {
+        const next = scale - past / vis.width
+        if (next <= 0) break
+        apply(next)
+        const now = reach(row)
+        if (now > past - 0.01) {
+          apply(scale)
+          break
+        }
+        scale = next
+        bounded = 'column'
+        past = now
       }
       const r = crop.getBoundingClientRect()
       return { visible: vis, top: r.top, width: r.width, height: r.height, inkBottom: ink, bounded }
