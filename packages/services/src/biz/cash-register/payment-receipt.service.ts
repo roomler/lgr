@@ -176,7 +176,7 @@ const liveReceipts = (orgId: unknown, documentId: unknown) => ({
 })
 
 /** The document whose money a receipt or a storno moves, and the number it printed for it. */
-const documentIdOf = (doc: any) => doc.register?.refundOf ?? doc.register?.paidInvoiceId
+export const documentIdOf = (doc: any) => doc.register?.refundOf ?? doc.register?.paidInvoiceId
 const documentNumberOf = (doc: any) => doc.register?.refundOfNumber ?? doc.register?.paidInvoiceNumber
 
 /** The receipts of a document that printed, are printing or may have printed, oldest first; a credit note's stornos. */
@@ -294,10 +294,10 @@ const mayOweDeliveryReceipt = (doc: any) => !!doc?.deliveryReceiptOwed && doc.pa
   && PAYABLE.includes(doc.status) && printsAtCounter(doc, doc.paymentMethod, true)
 
 /** What a document's receipts are read for. A receipt printed whole holds the invoice's lines. */
-const RECEIPT_FIELDS = { type: 1, status: 1, invoiceNumber: 1, total: 1, paymentMethod: 1, issueDate: 1, register: 1 }
+export const RECEIPT_FIELDS = { type: 1, status: 1, invoiceNumber: 1, total: 1, paymentMethod: 1, issueDate: 1, register: 1 }
 
 /** What the form and the PDF say of a document's receipts, of those that took money on it; the form, of a credit note's stornos. */
-function paidBy(receipts: any[]): Array<{ id: string; number: string; amount: number; state?: string; method?: string; unp?: string; receiptNumber?: string; date?: Date; text?: true }> {
+export function paidBy(receipts: any[]): Array<{ id: string; number: string; amount: number; state?: string; method?: string; unp?: string; receiptNumber?: string; date?: Date; text?: true }> {
   return receipts
     .filter((d) => {
       const row = toPosTransaction(d) as any

@@ -29,7 +29,10 @@ export const offerHref = (id: unknown) => (isId(id) ? `/invoicing/offer/${id}/ed
 /** An account of the chart: its form in the accounting app. */
 export const accountHref = (id: unknown) => (isId(id) ? `/accounting/accounts/${id}/edit` : undefined)
 
-/** A till sale, and a storno, which reads as a storno on the journal's page; the cash-sale form would show a sale. */
+/**
+ * A till sale, and a storno, which reads as a storno on the journal's page; the cash-sale form would show a sale. A
+ * payment receipt (FR-23) too, and a refund's storno: the page an invoice's form links its receipts to.
+ */
 export const journalHref = (id: unknown) => (isId(id) ? `/invoicing/cash-sales/${id}/view` : undefined)
 
 /**

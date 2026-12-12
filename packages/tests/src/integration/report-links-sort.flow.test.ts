@@ -112,6 +112,50 @@ describe('a link in every column with a page', () => {
     expect(col('date')).toMatchObject({ type: 'date', sortWith: ['number'] })
   })
 
+  it('sales-documents: „Cash sale" names the till receipts that paid an invoice, each to its page, as its form does', async () => {
+    const s = await seed()
+    const orgId = s.orgId as unknown as Types.ObjectId
+    // A payment receipt (FR-23): an `Invoice` of its own, CSR-numbered, naming the invoice it paid.
+    const receipt = (number: string, paid: any, extra: Record<string, any> = {}, inOrg: Types.ObjectId = orgId) => createTestInvoice(inOrg, s.alpha._id as Types.ObjectId, {
+      type: 'payment_receipt', direction: 'outgoing', status: 'paid', paymentMethod: 'cash', invoiceNumber: number,
+      issueDate: at(DAY1, '10:05'), subtotal: 25, taxTotal: 5, total: 30, amountPaid: 30, amountDue: 0,
+      register: { origin: 'pos', paidInvoiceId: paid._id, paidInvoiceNumber: paid.invoiceNumber, fiscal: { state: 'printed', mode: 'fiscal' } },
+      ...extra,
+    } as any)
+    const csr1 = await receipt('CSR-1', s.inv9)
+    const csr2 = await receipt('CSR-2', s.inv9)
+    // What the form leaves out, the register leaves out: a voided receipt, one that never printed, and another org's.
+    await receipt('CSR-3', s.inv10, { status: 'voided' })
+    await receipt('CSR-4', s.inv10, { register: { origin: 'pos', paidInvoiceId: s.inv10._id, fiscal: { state: 'failed', mode: 'fiscal' } } })
+    const other = await createTestOrg()
+    await receipt('CSR-5', s.inv999, {}, other._id as Types.ObjectId)
+
+    const res = await call(`/org/${s.orgId}/reports/sales-documents/run`, s.token, { params: PERIOD })
+    expect(res.status).toBe(200)
+    const rows = res.json.rows as any[]
+    const view = (doc: any) => `/invoicing/cash-sales/${id(doc)}/view`
+    expect(byNumber(rows, 'INV-9').cashSale).toBe('CSR-1, CSR-2')
+    expect(byNumber(rows, 'INV-9')._links.cashSale).toEqual([{ label: 'CSR-1', href: view(csr1) }, { label: 'CSR-2', href: view(csr2) }])
+    for (const n of ['INV-10', 'INV-999']) {
+      expect(byNumber(rows, n).cashSale).toBe('')
+      expect(byNumber(rows, n)._links.cashSale).toBeUndefined()
+    }
+    // An invoice issued for a cash sale keeps its cash sale and its link; only those count as the cash register's money.
+    expect(byNumber(rows, 'INV-1001').cashSale).toBe('CS-1')
+    expect(byNumber(rows, 'INV-1001')._links.cashSale).toBe(`/invoicing/cash-sales/${id(s.cs)}/edit`)
+    expect(res.json.meta.forCashSales).toEqual({ count: 2, total: 70 })
+
+    // The file prints the cell's numbers, never an id or a link.
+    const file = await call(`/org/${s.orgId}/reports/sales-documents/export`, s.token, {
+      format: 'xlsx', params: PERIOD, columns: ['number', 'cashSale'], labels: { ...LABELS, cashSale: 'Cash sale' },
+      sortBy: [{ key: 'number', order: 'asc' }],
+    })
+    const { body } = await sheetTable(file.buffer!, 'Document')
+    expect(body).toContainEqual(['INV-9', 'CSR-1, CSR-2'])
+    expect(body).toContainEqual(['INV-1001', 'CS-1'])
+    expect(body.flat().some(v => /[a-f0-9]{24}|\/invoicing\//.test(v))).toBe(false)
+  })
+
   it('purchase-documents: a bill opens on the bill form; cash-register: a cash sale on its own page', async () => {
     const s = await seed()
     const bills = await call(`/org/${s.orgId}/reports/purchase-documents/run`, s.token, { params: PERIOD })

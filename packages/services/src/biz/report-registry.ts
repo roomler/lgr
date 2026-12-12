@@ -55,6 +55,7 @@ import {
 import {
   rowCapFor,
   type ReportCaller,
+  type ReportCellLink,
   type ReportEntry,
   type ReportMeta,
   type ReportHandlerContext,
@@ -155,6 +156,19 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
 /** A sales-history row's document: a till row on the journal's page, a document by its type (`salesDocumentHref`). */
 function salesHistoryHref(row: Record<string, any>): string | undefined {
   return row.rowType === 'pos' ? journalHref(row.posId) : salesDocumentHref(row.invoiceId, row.docType)
+}
+
+/**
+ * The sales register's „Cash sale" (owner, 2026-12-12): the cash sale an invoice was issued for opens its own page, and
+ * each till receipt that paid it (FR-23) its page, as the document's form links them; several, each under its number.
+ */
+function cashSaleLinks(row: Record<string, any>): ReportCellLink | undefined {
+  const receipts = (row.receiptRefs as { id: string; number: string }[] | undefined) ?? []
+  if (!receipts.length) return cashSaleHref(row.cashSaleId)
+  return [
+    ...(row.cashSaleNumber ? [{ label: String(row.cashSaleNumber), href: cashSaleHref(row.cashSaleId) ?? '' }] : []),
+    ...receipts.map(r => ({ label: r.number, href: journalHref(r.id) ?? '' })),
+  ]
 }
 
 /**
@@ -403,7 +417,7 @@ export const REPORT_REGISTRY: ReportEntry[] = [
       links: {
         number: spec.documentHref,
         contactName: (row) => contactHref(row.contactId),
-        ...(kind === 'outgoing' ? { cashSale: (row: Record<string, any>) => cashSaleHref(row.cashSaleId) } : {}),
+        ...(kind === 'outgoing' ? { cashSale: cashSaleLinks } : {}),
       },
     }
   }),
