@@ -246,8 +246,8 @@ describe('FR-30.2: a list sorts only as it declares', () => {
 
   it('a sort the list does not declare runs the default sort, which reads a page', async () => {
     const cases: Array<[ListSortId, string, string]> = [
-      // A name the server looks up after the page; and a field of the lines.
-      ['invoices', 'contactName', 'orgId_1_direction_1_invoiceNumber_1'],
+      // A field the row adds after the page; and a field of the lines. (The contact's name is a key since 2026-12-12.)
+      ['invoices', 'contactEmail', 'orgId_1_direction_1_invoiceNumber_1'],
       ['invoices', 'lines.productId', 'orgId_1_direction_1_invoiceNumber_1'],
       // (Stock levels' default is its article's name, read off the articles: the suite below.)
       ['products', 'priceTiers', 'orgId_1_name_1'],
@@ -290,7 +290,7 @@ describe('FR-30.2: a list sorts only as it declares', () => {
     // every list for what reads the whole list in pages (the suite below), and no grid offers it.
     expect(unindexed).toEqual({
       products: ['_id', 'isActive', 'minStockLevel', 'purchasePrice', 'sellingPrice', 'type', 'unit'],
-      invoices: ['_id', 'amountDue', 'currency', 'reference', 'status', 'subtotal', 'taxTotal', 'total', 'type'],
+      invoices: ['_id', 'amountDue', 'contactName', 'currency', 'reference', 'status', 'subtotal', 'taxTotal', 'total', 'type'],
       stockLevels: ['_id', 'productName', 'quantity'],
       movements: ['_id', 'contactName', 'fromWarehouseName', 'status', 'toWarehouseName', 'total'],
     })

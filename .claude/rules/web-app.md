@@ -80,6 +80,15 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
 
 - ⚠ A single-value select / combobox that draws its value through a **`#selection` slot** carries **`one-line-value`**, and `one-line-value--typing` while its `update:search` is non-empty (`PriceCombobox`, `TaxRateCombobox`, `LineUnitSelect`: the unit of a line, on every such table). Without it Vuetify puts the search input BESIDE the value and gives it 64 px on focus: in a narrow cell it wraps, the field grows from 32 to 60 px and the row jumps.
 
+- ⚠ **A value drawn through a `#selection` slot cannot be selected with the mouse unless it takes its own mouse-down**
+  (owner, 2026-12-12: a line's unit price could not be selected and copied). Vuetify cancels the default action of
+  every mouse-down off the field's `<input>` (`VTextField#onControlMousedown`), and that action is what starts a
+  selection; `.one-line-value` also lays the combobox's empty search input over the value, and a drag that crossed
+  into it lost the selection. `PriceCombobox` draws its figure in a span that fills the value area above the input,
+  stops its mouse-down, and opens the prices on a click that selected nothing (a drag or a double-click leaves the
+  figure selected for Ctrl+C); the empty input takes no mouse until something is typed. A test clicks the figure
+  (`price-value`), never the input under it: Playwright's click on that input fails, as covered.
+
 ## Lists sort as they declare (FR-30 slice A, #795, 2026-11-16)
 
 - Each key says how it is served: `index` (by name; `integration/list-plans.flow.test.ts` asserts from the profiler
@@ -114,6 +123,15 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
   levels off `{ orgId, productId, warehouseId }`, a page at a time. Never order it by a `$lookup` (`findPageSortedBy`):
   that reads every level for every page, 1.1 s at shop size. The document party picker (`prefer=`) keeps recent use
   first only for the list the empty box opens on; a typed search lists the document's side by name.
+
+- ⚠ **Every column of a document list sorts across its pages** (owner, 2026-12-12: the Export page's three tabs, and
+  the Sales and Purchases lists through `sortableHeaders`). The contact sorts by its name as the row prints it
+  (`contactName`, an `aggregate` key of `invoices`: `document-list#findListPage` orders it with `findPageSortedBy`), and
+  a key no index serves breaks its ties by the id (`config/list-sorts#tieBreakOf`): sorted in memory, rows with equal
+  keys (every document in EUR) could come in another order for another skip, so a page repeated a row and left another
+  out. The list exports read the same table (`invoice-export.controller#exportedInvoices`): a grid sorted by the
+  contact, the currency or the tax answered 400 „Invalid sortBy" there. The Export page's file opens on the grid's
+  columns, in their order (`ExportDialog :initial-columns`).
 
 - **A list answer carries at most 1 000 rows** (FR-30.8, `config/list-rows.ts#LIST_CEILING`): `findAll`,
   `paginateQuery` and the sorted-page helpers read "All" (`size <= 0`) and any larger size as the ceiling, and a cut

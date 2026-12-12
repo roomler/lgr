@@ -111,6 +111,9 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
       taxTotal: { field: 'taxTotal', served: { scan: SCAN_FIGURE } },
       total: { field: 'total', served: { scan: SCAN_FIGURE } },
       amountDue: { field: 'amountDue', served: { scan: SCAN_FIGURE } },
+      // Owner, 2026-12-12: every column of a list sorts across its pages, the contact by its name as the row prints it
+      // (`document-list#CONTACT_NAME_KEY`), which only an aggregation can order by.
+      contactName: { field: 'contactName', served: { aggregate: 'the contact\'s name, looked up' } },
     },
   },
   // `GET /warehouse/stock-level`. The product's and the warehouse's names are looked up after the page. By the article's
@@ -151,6 +154,18 @@ export interface ChosenSort {
   /** The stored field to sort on. */
   field: string
   order: 1 | -1
+}
+
+/**
+ * What breaks a tie in the sort `chooseListSort` chose: nothing for a key an index serves (its index scan returns equal
+ * keys in one order for every page), the id for any other. The database sorts those rows in memory, and rows with equal
+ * keys (every document in EUR, every one of a status) could come in another order for another skip: a page repeated a
+ * row and left another out (owner, 2026-12-12: "sorting with pagination works properly on all columns").
+ */
+export function tieBreakOf(list: ListSortId, sort: ChosenSort): Record<string, 1 | -1> {
+  const served = LIST_SORTS[list].keys[sort.key]?.served
+  // The id has no ties, and a second `_id` would take the order asked away from it.
+  return sort.field === '_id' || (served && 'index' in served) ? {} : { _id: 1 }
 }
 
 /** Is `key` a sort the list offers: a key of its table, or one of its special ones. */

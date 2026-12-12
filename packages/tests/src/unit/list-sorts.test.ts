@@ -19,7 +19,7 @@ describe('chooseListSort', () => {
   })
 
   it('runs the default sort for a key the list does not declare, a name looked up after the page, or nothing', () => {
-    expect(chooseListSort('invoices', 'contactName', 'asc')).toEqual({ key: 'invoiceNumber', field: 'invoiceNumber', order: -1 })
+    expect(chooseListSort('invoices', 'contactEmail', 'asc')).toEqual({ key: 'invoiceNumber', field: 'invoiceNumber', order: -1 })
     expect(chooseListSort('invoices', 'lines.productId', 'asc')).toEqual({ key: 'invoiceNumber', field: 'invoiceNumber', order: -1 })
     expect(chooseListSort('stockLevels', 'warehouseName', 'desc')).toEqual({ key: 'productName', field: 'productName', order: 1 })
     expect(chooseListSort('products', undefined, undefined)).toEqual({ key: 'name', field: 'name', order: 1 })
@@ -137,13 +137,13 @@ describe('sortableHeaders', () => {
   it('turns off the sort of a column the list does not declare, and leaves the rest as they are', () => {
     const headers = [
       { key: 'number', sortable: true },
-      { key: 'contactName', sortable: true },
+      { key: 'relatedDocument', sortable: true },
       { key: 'total' },
       { key: 'actions', sortable: false },
     ]
     expect(sortableHeaders('invoices', headers)).toEqual([
       { key: 'number', sortable: true },
-      { key: 'contactName', sortable: false },
+      { key: 'relatedDocument', sortable: false },
       { key: 'total' },
       { key: 'actions', sortable: false },
     ])
@@ -162,6 +162,8 @@ describe('the grids offer only the sorts their list declares', () => {
   const VIEWS: Array<[string, ListSortId]> = [
     ['web/src/modules/invoicing/views/SalesInvoicesView.vue', 'invoices'],
     ['web/src/modules/invoicing/views/PurchaseInvoicesView.vue', 'invoices'],
+    // The Export page's three tabs (owner, 2026-12-12: every column sorts across the pages).
+    ['web/src/modules/reports/components/ReportingTabGrid.vue', 'invoices'],
     ['web/src/modules/inventory/views/StockLevelsView.vue', 'stockLevels'],
     ['web/src/modules/inventory/views/MovementsView.vue', 'movements'],
   ]

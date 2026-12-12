@@ -48,7 +48,7 @@ import { ISSUE_IN_PROGRESS, draftTaken, rawOf, whoHolds } from 'services/biz/doc
 import {
   auditOverlapAcknowledged, orderLinkRefusal, receiptOverlapRefusal, round2, statusEntry, stockFailureAnswer,
 } from 'services/biz/document/document-checks'
-import { listFilter, listRows, synthesizeStatusHistory, withLineArticles } from 'services/biz/document/document-list'
+import { findListPage, listFilter, listRows, synthesizeStatusHistory, withLineArticles } from 'services/biz/document/document-list'
 import { createDocument } from 'services/biz/document/create-document.service'
 import { updateDocument } from 'services/biz/document/update-document.service'
 import { sendDocument } from 'services/biz/document/send-document.service'
@@ -107,19 +107,6 @@ const orderRefBody = t.Object({
   internalOrderId: t.Optional(t.String()),
   internalOrderLineId: t.Optional(t.String()),
 })
-
-/**
- * The field to sort documents on, given the key of the grid column the user clicked. The grids'
- * № column is `number`, which the list adds to each row only after the query: Mongo sorted on a
- * field no document has, so the rows stayed as found in both directions (FR-22.10). The stored
- * field is `invoiceNumber`. The list exports take the grid's sort too, so they map it the same way.
- * With none named, the number, as the lists open (owner, 2026-12-08; the order is the caller's, desc
- * when it names none).
- */
-export function invoiceSortField(sortBy: unknown): string {
-  if (sortBy === 'number') return 'invoiceNumber'
-  return typeof sortBy === 'string' && sortBy ? sortBy : 'invoiceNumber'
-}
 
 /** Companion documents printed alongside a sales document, each with its own counter. */
 export type CompanionDocKind = 'certificate' | 'ppprotocol'
@@ -276,7 +263,6 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
   })
   .get('/', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    const r = getRepos()
 
     // The list's query, within the kinds the role reads (`services/biz/document/document-list`).
     const filter = await listFilter(orgId, query, user)
@@ -286,8 +272,9 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     // FR-30.2: a sort the list declares (`config/list-sorts`: the № column is `invoiceNumber`), else the highest number first.
     const sort = chooseListSort('invoices', query.sortBy, query.sortOrder)
 
-    // FR-30.7: `fields=list` (the grids) answers rows, without the lines; without it, the whole document as before.
-    const result = await r.invoices.findAll(filter, { page, size, sort: { [sort.field]: sort.order } }, { select: listProjection('invoices', query.fields) })
+    // FR-30.7: `fields=list` (the grids) answers rows, without the lines; without it, the whole document as before. A
+    // contact's name is sorted by an aggregation, and ties fall to the id (owner, 2026-12-12: across every page).
+    const result = await findListPage(filter, sort, page, size, listProjection('invoices', query.fields))
 
     const invoices = await listRows(orgId, result.items)
     const { items: _raw, ...pagination } = result
