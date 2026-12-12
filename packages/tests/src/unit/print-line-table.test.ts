@@ -76,12 +76,14 @@ describe("each key's cell", () => {
     expect(cell('qty')).toBe('2.5')
   })
 
-  test('lineSubtotal: the NET value (the stored gross less its VAT)', () => {
-    expect(cell('lineSubtotal')).toBe('89.70')
+  // Owner, 2026-12-12: the figures the document's page shows, from the line's own terms to the cent: 2.5 × 41 less
+  // 12.5 % is 89.6875, VAT 17.9375. Never the stored gross less the stored VAT (107.64 − 17.94 = 89.70).
+  test('lineSubtotal: the NET value, as the page shows it', () => {
+    expect(cell('lineSubtotal')).toBe('89.69')
   })
 
-  test('lineTotal: the GROSS value, the stored lineTotal', () => {
-    expect(cell('lineTotal')).toBe('107.64')
+  test('lineTotal: the GROSS value, as the page shows it', () => {
+    expect(cell('lineTotal')).toBe('107.63')
   })
 
   test('unit price to four decimals, the unit as the locale abbreviates it, discount and VAT', () => {
@@ -151,13 +153,15 @@ function pdfTable(html: string): { heads: string[]; rows: string[][] } {
   return { heads, rows }
 }
 
+// A bill's form takes no discount (`config/line-amounts#lineHasDiscount`): its page, and so its print, shows the first
+// line at 2.5 × 41 = 102.50 net, 123.00 gross.
 describe('the detailed PDF', () => {
   test('with lineColumns, it alone decides the line table: the legacy columns are not read', () => {
     const { html } = buildInvoiceHtml(INVOICE as any, { name: 'ОРГ' } as any, { companyName: 'ДОСТАВЧИК' } as any,
       ['lineNo', 'description', 'quantity', 'lineTotal'], { locale: 'bg', lineColumns: spec(['tariffCode', 'qty', 'lineTotal', 'code']) })
     const { heads, rows } = pdfTable(html)
     expect(heads).toEqual(['No', 'Име', 'Тарифен код', 'Кол.', 'Общо', 'Код'])
-    expect(rows[0]).toEqual(['1', 'Болт М10х40', '7318159095', '2.5', '107.64', '0001234567890'])
+    expect(rows[0]).toEqual(['1', 'Болт М10х40', '7318159095', '2.5', '123.00', '0001234567890'])
     expect(rows[1]).toEqual(['2', 'Транспорт', '', '1', '12.00', ''])
   })
 
@@ -166,7 +170,7 @@ describe('the detailed PDF', () => {
       ['lineNo', 'description', 'quantity', 'lineTotal'], { locale: 'bg' })
     const { heads, rows } = pdfTable(html)
     expect(heads).toEqual(['No', 'Име', 'Кол.', 'Стойност'])
-    expect(rows[0]).toEqual(['1', 'Болт М10х40', '2.5', '89.70'])
+    expect(rows[0]).toEqual(['1', 'Болт М10х40', '2.5', '102.50'])
   })
 
   test('the totals box is the same with and without lineColumns', () => {
@@ -195,7 +199,7 @@ describe('the detailed Excel sheet', () => {
     const rows = await sheetRows(buf)
     const head = rows.findIndex((r) => r[0] === 'No')
     expect(rows[head]).toEqual(['No', 'Име', 'Тарифен код', 'Кол.', 'Стойност', 'Общо'])
-    expect(rows[head + 1]).toEqual([1, 'Болт М10х40', '7318159095', 2.5, 89.7, 107.64])
+    expect(rows[head + 1]).toEqual([1, 'Болт М10х40', '7318159095', 2.5, 102.5, 123])
     // The legacy `columns` still decides the field block above the table: the number, and nothing else of it.
     expect(rows.some((r) => String(r[0]).startsWith('Номер'))).toBe(true)
     expect(rows.some((r) => String(r[0]).startsWith('Контрагент'))).toBe(false)

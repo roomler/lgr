@@ -1,5 +1,5 @@
 import type { IInvoice, IOrg, IContact } from 'db/models'
-import { placeOfIssueOf, representativeOf } from 'config/party-identity'
+import { placeOfIssueOf } from 'config/party-identity'
 import { markdownToPdf, escHtml as esc, fmtDate, currencyMark, flattenHtml } from './base.pdf.js'
 import { invoiceDocI18n, invoiceDocTitle, AMOUNT_IN_WORDS_RE } from '../invoice-doc.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
@@ -7,7 +7,8 @@ import { productCredit } from '../product-credit.js'
 import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_PX, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
-import { lineNet, money, price, trimQty } from './line-format.js'
+import { documentLineFigures } from 'config/line-amounts'
+import { money, price, trimQty } from './line-format.js'
 import { PRINT_LINE_CSS, bandableKeys, printLineTableHtml, type PrintLinePlan, type PrintLineSpec } from './print-line-table.js'
 import { fitPrintLinePlan } from './print-line-fit.js'
 
@@ -25,7 +26,7 @@ type LineColKey = 'lineNo' | 'description' | 'unit' | 'quantity' | 'unitPrice' |
 interface LineCol {
   key: LineColKey
   align: 'left' | 'center' | 'right'
-  cell: (line: any, i: number, locale?: string) => string
+  cell: (line: any, i: number, locale: string | undefined, doc: any) => string
 }
 
 const LINE_COLS: LineCol[] = [
@@ -37,11 +38,10 @@ const LINE_COLS: LineCol[] = [
   { key: 'unitPrice', align: 'right', cell: (l) => price(l.unitPrice) },
   { key: 'discount', align: 'right', cell: (l) => (Number(l.discount) ? money(l.discount) : '') },
   { key: 'taxRate', align: 'right', cell: (l) => (l.taxRate == null ? '' : `${l.taxRate}%`) },
-  // „Стойност" is the line's NET value: quantity × the (net) unit price, less the discount, the figures the
-  // totals box adds up to the tax base. A stored `lineTotal` is GROSS on every document (#598, imported ones
-  // since migration 0023), so the column prints `lineTotal − taxAmount`: an imported invoice prints the line
-  // value its paper shows, and an LGR-made one stops printing its VAT inside it.
-  { key: 'lineTotal', align: 'right', cell: (l) => money(lineNet(l)) },
+  // „Стойност" is the line's NET value: quantity × the (net) unit price, less the discount where the document's form
+  // takes one, to the cent: the figure the document's page shows for the line (owner, 2026-12-12). Never the stored
+  // gross `lineTotal` less the stored VAT, each rounded on its own: that sat a cent off the page's figure.
+  { key: 'lineTotal', align: 'right', cell: (l, _i, _locale, doc) => money(documentLineFigures(l, doc).net) },
 ]
 
 /** The description is the one column that wraps; every other one is fitted to its contents. */
@@ -330,7 +330,6 @@ export function buildInvoiceHtml(
     street: orgAddr.street,
     taxId: (org as any)?.taxNumber || '',
     vatId: (org as any)?.vatNumber || '',
-    representative: representativeOf(org),
   }
   const contactParty = {
     name: contactName(contact),
@@ -338,7 +337,6 @@ export function buildInvoiceHtml(
     street: contactAddr.street,
     taxId: (contact as any)?.taxId || '',
     vatId: (contact as any)?.vatNumber || '',
-    representative: representativeOf(contact),
   }
   const [recipient, supplier] = inv.direction === 'incoming'
     ? [orgParty, contactParty]
@@ -362,10 +360,8 @@ export function buildInvoiceHtml(
       ${partyRow(L.address, recipient.street, supplier.street)}
       ${partyRow(L.taxId, recipient.taxId, supplier.taxId)}
       ${partyRow(L.vatId, recipient.vatId, supplier.vatId)}
-      ${recipient.representative || supplier.representative ? partyRow(L.representative, recipient.representative, supplier.representative) : ''}
     </table>`
-  // FR-25a: the МОЛ closes each party's block, where a Bulgarian invoice prints it. A document whose parties name none
-  // prints no such row, so it reads byte for byte as before (`unit/print-party-identity.test.ts`).
+  // No party's МОЛ, whoever names one: no document prints it (owner, 2026-12-12; FR-25a had it close each block).
 
   // ── Line table ──
   const wanted = new Set(columns?.length ? columns : DEFAULT_COLS)
@@ -380,7 +376,7 @@ export function buildInvoiceHtml(
   }).join('')
 
   const bodyRows = (inv.lines || []).map((line: any, i: number) => {
-    const cells = cols.map(c => `<td class="a-${c.align} ${sizing(c)}">${esc(c.cell(line, i, locale))}</td>`).join('')
+    const cells = cols.map(c => `<td class="a-${c.align} ${sizing(c)}">${esc(c.cell(line, i, locale, inv))}</td>`).join('')
     return `<tr>${cells}</tr>`
   }).join('')
 
@@ -458,7 +454,7 @@ export function buildInvoiceHtml(
 ${topBar(mark)}
 ${noteBlock}
 ${parties}
-${options?.lineColumns ? printLineTableHtml(inv.lines || [], options.lineColumns, locale, options.linePlan) : table}
+${options?.lineColumns ? printLineTableHtml(inv.lines || [], { ...options.lineColumns, document: inv }, locale, options.linePlan) : table}
 ${totals}
 ${metaRow}
 ${banks}

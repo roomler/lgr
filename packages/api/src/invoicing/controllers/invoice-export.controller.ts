@@ -1,7 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { grantOf } from 'services/biz/access/evaluate'
 import { kindOfDocument, readsKind } from 'config/access'
-import { representativeOf } from 'config/party-identity'
+import { documentLineFigures } from 'config/line-amounts'
 import { documentSigners } from 'config/document-signers'
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
 import { AppAuthService } from '../auth/app-auth.service.js'
@@ -196,6 +196,7 @@ export async function toExportRows(invoices: any[], opts: { signStornos?: boolea
       // Methods actually used, in payment order; falls back to the header-level
       // `paymentMethod` for documents recorded without payment rows.
       paymentMethod: Object.keys(paymentsByMethod).join(',') || inv.paymentMethod || '',
+      // A line's gross is the figure its document's page shows (owner, 2026-12-12), signed as the row is.
       lines: (inv.lines || []).map((l: any) => ({
         description: l.description,
         quantity: l.quantity,
@@ -203,7 +204,7 @@ export async function toExportRows(invoices: any[], opts: { signStornos?: boolea
         unitPrice: l.unitPrice,
         discount: l.discount,
         taxRate: l.taxRate,
-        lineTotal: l.lineTotal,
+        lineTotal: documentLineFigures(l, inv).gross,
       })),
     }
   })
@@ -403,8 +404,6 @@ function partyFromContact(contact: any, invoice: any) {
     city: addr?.city || '',
     address: [addr?.street, addr?.street2].filter(Boolean).join(' '),
     taxId: contact?.taxId || contact?.vatNumber || '',
-    // FR-25a: the form prints a МОЛ row only when a party has one.
-    representative: representativeOf(contact),
   }
 }
 
@@ -415,7 +414,6 @@ function partyFromOrg(org: any) {
     city: addr?.city || '',
     address: addr?.street || '',
     taxId: org?.taxNumber || org?.vatNumber || '',
-    representative: representativeOf(org),
   }
 }
 

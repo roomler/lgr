@@ -1,14 +1,16 @@
 import { describe, it, expect } from 'bun:test'
 import { createHash } from 'node:crypto'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import ExcelJS from 'exceljs'
 import { buildInvoiceHtml } from 'reporting/pdf/invoice.pdf'
 import { buildCompanionHtml, type CompanionDocData } from 'reporting/pdf/companion-doc.pdf'
 import { generateCompanionDocXLSX } from 'reporting/excel/companion-doc.excel'
 
 /**
- * FR-25a §3.5 / §3.7: what a printed document says of its two parties beyond their names and numbers, the МОЛ
- * (`Org.representative`, `Contact.representative`) and the place of issue (`Org.placeOfIssue`, the fallback of the
- * document's own `placeOfTransaction`).
+ * FR-25a §3.5 / §3.7: what a printed document says of its two parties beyond their names and numbers: the place of
+ * issue (`Org.placeOfIssue`, the fallback of the document's own `placeOfTransaction`). The МОЛ (`Org.representative`,
+ * `Contact.representative`) printed from FR-25a until the owner withdrew it on 2026-12-12: no document prints it.
  *
  * ⚠ Printed documents are legal paperwork. A document whose org and contact set none of these must print EXACTLY as
  * before, byte for byte. The hashes in `BEFORE` were taken from the renderers before FR-25a touched them, over a
@@ -146,14 +148,21 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  * words put back in the dictionaries, and the companion form's old CSS comment (its hash covers the CSS), every form and
  * worksheet hashed to its value before that again: 25ee22a1…, 73c6ef73…, 9eff645e…, 51daa371…, 45b583ab…, 630e30ea…,
  * 6932e3da…, d51cf1b8…, 1cfe5c2e…, 699fb606….
+ *
+ * The six invoice forms were re-taken on 2026-12-12, when a line's „Стойност" became the figure the document's page
+ * shows (owner): its own terms, not the stored gross less the stored VAT. The second line (2.5 × 4.0000 less 1 %,
+ * stored 9) prints 9.90 where its form takes the discount (the sales invoice, the note, the proforma) and 10.00 where
+ * it takes none (the bill, the cash sale), in place of 9.00. With 9.00 put back in those cells, every form hashed to
+ * its value from 2026-12-10 again: c9d4e446…, 7b08de42…, 6c6e5a66…, 684d9dd9…, caf0f98e…, df19f63b…. The companions
+ * print no figure and keep theirs.
  */
 const BEFORE: Record<string, string> = {
-  'invoice: sales invoice, with its place (bg)': 'c9d4e4464b66431bfcf5bc84bf5742ef29b3253ecab3059d26d09d6800619174',
-  'invoice: sales invoice, no place (en)': '7b08de42cf8b4b94af88b166e7ce246c8a1f1f8b833f209ab91f698787e82ac0',
-  'invoice: bill (bg)': '6c6e5a668e11f4122c48ec0246e8e573f19aee50c403223ef157379c7f5c7ef6',
-  'invoice: credit note (de)': '684d9dd91af3b569c9758306d80f449b3feff59b70abdfef075ec22d86147784',
-  'invoice: draft proforma (mk)': 'caf0f98e5b9919fabf8a78699591ffce4c62509623b39a7d01c05a0d3796ad88',
-  'invoice: cash sale (bg)': 'df19f63b2531a59bad94ed6339f64758c7003e0670bbe857e35acdcbdbc9fa92',
+  'invoice: sales invoice, with its place (bg)': '5dcdf4f19855aa82d26faf4bd93949b5ffad0c6f20132b9788c7245f3bfe32f4',
+  'invoice: sales invoice, no place (en)': '3e4e0cd1fab9058315f6268fa468f6c93bddeba24380e7a4a0ae53db28778d03',
+  'invoice: bill (bg)': '143bb2421463ac157715a45e5c73c2fc6f76ac34491025a8d38d010b68254761',
+  'invoice: credit note (de)': '87c3af4929c2d3610741db55bd7c9505f4b2acdd0cdf8cb0c6506e6a23ceb915',
+  'invoice: draft proforma (mk)': '5b950ea035152d687860a5e320d71d09b8614e959f21e70c9ff315dfcad624a7',
+  'invoice: cash sale (bg)': '3ddb0f8a6e20408e57934f40483af0dcc70c1bb574cebacb21933ae32e88c17f',
   'companion: certificate (bg)': '3848445ca7469527c1fa8afde3fd3eb83daa32ae34ddeaef86e870b04a46bfc1',
   'sheet: certificate (bg)': 'c507749cdbe5d1b5b91cb3a71b31c277823de598ae4accc0027a81310796211a',
   'companion: handover protocol (en)': 'e658ee0dbf4515c40b8d24479863cc01e33f90ee95ea38ac70bd144c67b10536',
@@ -195,10 +204,6 @@ describe('…and so does one whose fields are there but say nothing', () => {
   }
 })
 
-/** A party row of the parties table, as the form flattens it: the recipient's half, then the supplier's. */
-const partyRow = (key: string, left: string, right: string) =>
-  `<td class="k">${key}</td><td class="v">${left}</td>\n<td class="gap"></td>\n<td class="k">${key}</td><td class="v">${right}</td>`
-
 describe('the place of issue: the document\'s own place wins, the company\'s stands in for none', () => {
   it('a document with no place prints the company\'s', () => {
     const html = invoiceHtml('sales invoice, no place (en)', { ...ORG, placeOfIssue: '  Testville ' })
@@ -225,44 +230,32 @@ describe('the place of issue: the document\'s own place wins, the company\'s sta
   })
 })
 
-describe('the МОЛ closes each party\'s block', () => {
+/**
+ * Owner, 2026-12-12: „МОЛ" is never printed on any document. The parties keep it (the contact, the company, the
+ * screens): a document whose parties name one prints byte for byte as one whose parties name none, and no print reads
+ * the field. `integration/print-no-representative.flow` holds every kind through the routes, PDF text and sheet cells.
+ */
+describe('no document prints a party\'s МОЛ, whoever names one', () => {
   const org = { ...ORG, representative: ' Лице Издател ' }
   const contact = { ...CONTACT, representative: 'Лице Клиент' }
 
-  it('on a sales document the company is the supplier, on the right, and the customer on the left: in both copies', () => {
-    const html = invoiceHtml('sales invoice, with its place (bg)', org, contact)
-    const row = partyRow('МОЛ', 'Лице Клиент', 'Лице Издател')
-    expect(html.split(row).length - 1).toBe(2)
-    // after the VAT number, the last row of the block
-    expect(html.indexOf(row)).toBeGreaterThan(html.indexOf('<td class="k">ИН по ДДС</td>'))
-    expect(html.indexOf(row)).toBeLessThan(html.indexOf('<table class="lines">'))
-  })
-
-  it('on a bill the company is the recipient, on the left', () => {
-    expect(invoiceHtml('bill (bg)', org, contact)).toContain(partyRow('МОЛ', 'Лице Издател', 'Лице Клиент'))
-  })
-
-  it('a party with none leaves its half empty', () => {
-    expect(invoiceHtml('sales invoice, no place (en)', org)).toContain(partyRow('Representative', '', 'Лице Издател'))
-    expect(invoiceHtml('credit note (de)', ORG, contact)).toContain(partyRow('Vertreter', 'Лице Клиент', ''))
-    expect(invoiceHtml('draft proforma (mk)', org)).toContain(partyRow('Застапник', '', 'Лице Издател'))
-  })
-
-  it('is printed as text, never as markup', () => {
-    expect(invoiceHtml('bill (bg)', { ...ORG, representative: 'Лице <b>&</b>' })).toContain('Лице &lt;b&gt;&amp;&lt;/b&gt;')
-  })
-
-  it('on both companion forms and their worksheets', async () => {
+  for (const name of Object.keys(INVOICES)) {
+    it(`the invoice form: ${name}`, () => {
+      expect(sha(invoiceHtml(name, org, contact))).toBe(BEFORE[`invoice: ${name}`])
+    })
+  }
+  for (const name of Object.keys(COMPANIONS)) {
     const parties = { recipient: { representative: 'Лице Клиент' }, supplier: { representative: 'Лице Издател' } }
-    expect(companionHtml('certificate (bg)', parties)).toContain(partyRow('МОЛ', 'Лице Клиент', 'Лице Издател'))
-    expect(companionHtml('handover protocol (en)', { supplier: { representative: 'Лице Издател' } }))
-      .toContain(partyRow('Representative', '', 'Лице Издател'))
-    const sheet = await companionSheet('certificate (bg)', parties)
-    // right under the tax numbers, the parties' last row
-    expect(sheet).toContain([
-      '9: ["ЕИК","000000025",null,"ЕИК","000000017"]',
-      '10: ["МОЛ","Лице Клиент",null,"МОЛ","Лице Издател"]',
-      '11: []',
-    ].join('\n'))
+    it(`the companion form and its worksheet: ${name}`, async () => {
+      expect(sha(companionHtml(name, parties))).toBe(BEFORE[`companion: ${name}`])
+      expect(sha(await companionSheet(name, parties))).toBe(BEFORE[`sheet: ${name}`])
+    })
+  }
+
+  it('no print reads the field', () => {
+    const root = join(import.meta.dir, '../../../reporting/src')
+    const reading = readdirSync(root, { recursive: true }).map(String).filter((f) => /\.ts$/.test(f))
+      .filter((f) => /representative/i.test(readFileSync(join(root, f), 'utf8')))
+    expect(reading).toEqual([])
   })
 })

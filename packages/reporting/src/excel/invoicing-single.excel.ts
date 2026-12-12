@@ -78,7 +78,7 @@ export async function generateInvoicingSingleXLSX(
     && (!!lineColumns || SINGLE_LINE_COLUMNS.some(c => !allow || allow.has(c.key)))
 
   const lineDefs: { heading: string; width: number; type?: CellType; value: (l: any, i: number) => any }[] = !hasLineTable ? []
-    : lineColumns ? printLineColumns(lineColumns, locale)
+    : lineColumns ? printLineColumns({ ...lineColumns, document: row }, locale)
     : SINGLE_LINE_COLUMNS.filter(c => !allow || allow.has(c.key))
       .map(c => ({ heading: i18n.header[c.headerKey], width: c.width, type: c.type, value: (l: any, i: number) => c.value(l, i, locale) }))
 

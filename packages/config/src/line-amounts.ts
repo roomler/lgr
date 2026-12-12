@@ -6,6 +6,7 @@
  *
  * Import-pure: the forms and the server both read it.
  */
+import { roundCents } from './pos-totals'
 
 /** What a line is sold on. Anything a form field can hold: blank or not a number counts as 0. */
 export interface LineTerms {
@@ -49,6 +50,55 @@ export function lineAmounts(l: LineTerms, hasDiscount: boolean): LineAmounts {
   }
   const taxAmount = net * num(l.taxRate) / 100
   return { net, discountAmount: 0, taxable: net, taxAmount, total: net * (1 + num(l.taxRate) / 100) }
+}
+
+/**
+ * Whether a document's lines come off their discount, as its form computes them: the one rule the forms
+ * (`web/…/document-form/configs.ts`, `line.hasDiscount`) and every print read (owner, 2026-12-12). A purchase invoice's
+ * form and a cash sale's take no discount; every other form does. A document without a type is a sales invoice, as the
+ * printed form reads one. Null for a kind no form computes (a till's storno, a payment's receipt and its storno): its
+ * page shows the amounts it stores.
+ */
+export function lineHasDiscount(type: string | null | undefined, direction?: string | null): boolean | null {
+  switch (type || 'invoice') {
+    case 'invoice': return direction !== 'incoming'
+    case 'cash_sale': return false
+    case 'proforma': case 'offer': case 'credit_note': case 'debit_note': return true
+    default: return null
+  }
+}
+
+/** A line's NET (its taxable value) and its GROSS, to the cent. */
+export interface LineFigures {
+  net: number
+  gross: number
+}
+
+/** To the cent, half away from zero (`roundCents`, the till's), and never -0. */
+const cents = (v: number): number => roundCents(v) || 0
+
+/**
+ * A line's figures as its document's page shows them and every print of the document prints them (owner, 2026-12-12):
+ * the line's own terms, each to the cent on its own. Never the stored gross less the stored VAT: each of those was
+ * rounded on its own, and their difference can sit a cent off the line's net (1 × 1.2143 at 20 %: 1.46 − 0.24 = 1.22,
+ * where the line's net is 1.21).
+ */
+export function lineFigures(l: LineTerms, hasDiscount: boolean): LineFigures {
+  const a = lineAmounts(l, hasDiscount)
+  return { net: cents(a.taxable), gross: cents(a.total) }
+}
+
+/**
+ * A stored document's line as every print shows it: `lineFigures` by its form's rule (`lineHasDiscount`). A kind no form
+ * computes shows what it stores, its gross `lineTotal` and that less its VAT, as its page does.
+ */
+export function documentLineFigures(
+  l: LineTerms & { lineTotal?: unknown; taxAmount?: unknown },
+  doc: { type?: string | null; direction?: string | null },
+): LineFigures {
+  const hasDiscount = lineHasDiscount(doc.type, doc.direction)
+  if (hasDiscount !== null) return lineFigures(l, hasDiscount)
+  return { net: cents(num(l.lineTotal) - num(l.taxAmount)), gross: cents(num(l.lineTotal)) }
 }
 
 /**

@@ -2,7 +2,8 @@ import { ANCHOR_LINE_COLUMN, PRODUCT_COLUMN_PREFIX, tierOfLineColumn } from 'con
 import { tierFinalPrice, tierLabel } from 'config/price-tiers'
 import { invoiceDocI18n } from './invoice-doc.i18n.js'
 import { unitLabel } from './unit.i18n.js'
-import { lineNet, money, price, trimQty } from './pdf/line-format.js'
+import { documentLineFigures } from 'config/line-amounts'
+import { money, price, trimQty } from './pdf/line-format.js'
 
 /**
  * A document's line table as its grid shows it (`lineColumns`, 2026-12-10): the columns of the PDF
@@ -13,7 +14,8 @@ import { lineNet, money, price, trimQty } from './pdf/line-format.js'
  * for the role by the route; a key this list does not know prints nothing.
  *
  * The grid's meanings, not the legacy export's: `qty` is the quantity, `lineSubtotal` the NET value (headed „Стойност",
- * as the legacy form heads its net column) and `lineTotal` the GROSS one, the stored `lineTotal`.
+ * as the legacy form heads its net column) and `lineTotal` the GROSS one, each the figure the grid shows for the line
+ * (`config/line-amounts#documentLineFigures`).
  */
 
 /** The article's current fields a print reads, loaded by the route (one query per document). */
@@ -37,6 +39,11 @@ export interface PrintLineSpec {
   articles?: ReadonlyMap<string, PrintArticle>
   /** The lines' warehouses, by id: their names. */
   warehouses?: ReadonlyMap<string, string>
+  /**
+   * The document the lines are of: its kind decides how a line's NET and GROSS are figured (`documentLineFigures`).
+   * The PDF and the sheet set it from the document they print. None: a sales invoice's.
+   */
+  document?: { type?: string | null; direction?: string | null }
 }
 
 /** A cell's kind on the sheet (`base.excel.ts#CellType`). */
@@ -72,6 +79,7 @@ export function printLineColumns(spec: PrintLineSpec, locale?: string): PrintLin
   const H = i18n.header
   const A = i18n.article
   const articleOf = (l: any): PrintArticle | undefined => (l?.productId ? spec.articles?.get(String(l.productId)) : undefined)
+  const figures = (l: any) => documentLineFigures(l, spec.document ?? {})
   const text = (heading: string, size: Def['size'], width: number, read: (l: any) => string): Def =>
     ({ heading, align: 'left', type: 'text', size, width, text: read })
   const figure = (heading: string, type: PrintCellType, width: number, read: (l: any) => unknown, show: (v: unknown) => string): Def =>
@@ -89,8 +97,9 @@ export function printLineColumns(spec: PrintLineSpec, locale?: string): PrintLin
     discount: figure(H.discount, 'percent', 9, (l) => (Number(l.discount) ? l.discount : null), money),
     taxRate: figure(H.taxRate, 'percent', 9, (l) => l.taxRate, percent),
     warehouse: text(H.warehouse, 'capped', 18, (l) => (l.warehouseId ? spec.warehouses?.get(String(l.warehouseId)) ?? '' : '')),
-    lineSubtotal: { ...figure(H.lineTotal, 'money', 15, lineNet, money), text: (l) => money(lineNet(l)) },
-    lineTotal: { ...figure(H.grossTotal, 'money', 15, (l) => Number(l.lineTotal) || 0, money), text: (l) => money(l.lineTotal) },
+    // NET and GROSS: the figures the document's page shows for the line, to the cent (owner, 2026-12-12).
+    lineSubtotal: figure(H.lineTotal, 'money', 15, (l) => figures(l).net, money),
+    lineTotal: figure(H.grossTotal, 'money', 15, (l) => figures(l).gross, money),
     [`${PRODUCT_COLUMN_PREFIX}type`]: text(A.type, 'capped', 14, (l) => {
       const type = trimmed(articleOf(l)?.type)
       return (A.types as Record<string, string>)[type] ?? type
