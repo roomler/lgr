@@ -39,11 +39,17 @@ import {
 } from './reports/accounting-books.report.js'
 import { ANALYTIC_ROOTS } from './accounting-books/registry.js'
 import {
+  accountHref,
   billHref,
   cashSaleHref,
   contactHref,
   invoiceHref,
   journalHref,
+  movementHref,
+  offerHref,
+  orderHref,
+  productHref,
+  proformaHref,
   salesDocumentHref,
 } from './reports/report-links.js'
 import {
@@ -128,7 +134,7 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
 
   return {
     columns: [
-      { key: 'sku',        labelKey: 'reports.columns.sku' },
+      { key: 'sku',        labelKey: 'reports.columns.sku', nowrap: true },
       { key: 'name',       labelKey: 'reports.columns.product' },
       { key: 'category',   labelKey: 'reports.columns.category' },
       { key: 'unit',       labelKey: 'reports.columns.unit' },
@@ -149,6 +155,23 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
 /** A sales-history row's document: a till row on the journal's page, a document by its type (`salesDocumentHref`). */
 function salesHistoryHref(row: Record<string, any>): string | undefined {
   return row.rowType === 'pos' ? journalHref(row.posId) : salesDocumentHref(row.invoiceId, row.docType)
+}
+
+/**
+ * A contact ledger's document: a movement no document carries on its page, a cash sale on its own, a proforma and an
+ * offer on theirs, the rest on the invoice form, as before (the ledger's row names no direction).
+ */
+function contactLedgerHref(row: Record<string, any>): string | undefined {
+  const id = row.documentId
+  if (row.documentType === STOCK_MOVEMENT_TYPE) return movementHref(id)
+  if (row.documentType === 'proforma') return proformaHref(id)
+  if (row.documentType === 'offer') return offerHref(id)
+  return salesDocumentHref(id, row.documentType)
+}
+
+/** A product ledger's document: its invoice, else its movement. */
+function productLedgerHref(row: Record<string, any>): string | undefined {
+  return row.invoiceId ? invoiceHref(row.invoiceId) : movementHref(row.documentId)
 }
 
 // ── The registry ────────────────────────────────────────────────────────────
@@ -206,7 +229,8 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/inventory-valuation',
     handler: runInventoryValuation,
-    drilldown: (row) => (row.productId ? `/inventory/products/${row.productId}/edit` : undefined),
+    drilldown: (row) => productHref(row.productId),
+    links: { sku: (row) => productHref(row.productId), name: (row) => productHref(row.productId) },
   },
 
   // ── FR-07 (#16) — „Складови операции" ──
@@ -260,7 +284,16 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/warehouse-operations',
     handler: runWarehouseOperations,
-    drilldown: (row) => (row.productId ? `/inventory/products/${row.productId}/edit` : undefined),
+    drilldown: (row) => productHref(row.productId),
+    // Per document: its invoice (a bill on the bill form), else the movement; per article: the article.
+    links: {
+      documentNumber: (row) => (row.invoiceId
+        ? row.invoiceDirection === 'incoming' ? billHref(row.invoiceId) : salesDocumentHref(row.invoiceId, row.docType)
+        : movementHref(row.movementId)),
+      contactName: (row) => contactHref(row.contactId),
+      sku: (row) => productHref(row.productId),
+      name: (row) => productHref(row.productId),
+    },
   },
 
   // ── FR-08 (#17) — „История на продажбите" ──
@@ -406,11 +439,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/contact-ledger',
     handler: runContactLedger,
-    drilldown: (row) => (!row.documentId
-      ? undefined
-      : row.documentType === STOCK_MOVEMENT_TYPE
-        ? `/inventory/movements/${row.documentId}`
-        : `/invoicing/invoices/${row.documentId}/edit`),
+    drilldown: contactLedgerHref,
+    links: {
+      documentNumber: contactLedgerHref,
+      movementNumbers: (row) => (row.movementRefs as { id: string; number: string }[] | undefined)
+        ?.map(m => ({ label: m.number, href: movementHref(m.id) ?? '' })),
+      productName: (row) => productHref(row.productId),
+    },
   },
   {
     id: 'product-ledger',
@@ -430,12 +465,8 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/product-ledger',
     handler: runProductLedger,
-    drilldown: (row) =>
-      row.invoiceId
-        ? `/invoicing/invoices/${row.invoiceId}/edit`
-        : row.documentId
-          ? `/inventory/movements/${row.documentId}`
-          : undefined,
+    drilldown: productLedgerHref,
+    links: { documentRef: productLedgerHref, contactName: (row) => contactHref(row.contactId) },
   },
 
   // ── P2: stock ──
@@ -466,6 +497,7 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     route: '/stock-levels',
     handler: runStockLevels,
     drilldown: (row) => (row.productId ? `/inventory/products/${row.productId}/levels` : undefined),
+    links: { sku: (row) => productHref(row.productId), name: (row) => productHref(row.productId) },
   },
   {
     id: 'stock-movements',
@@ -500,7 +532,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/stock-movements',
     handler: runStockMovements,
-    drilldown: (row) => (row.movementId ? `/inventory/movements/${row.movementId}` : undefined),
+    drilldown: (row) => movementHref(row.movementId),
+    links: {
+      movementNumber: (row) => movementHref(row.movementId),
+      sku: (row) => productHref(row.productId),
+      productName: (row) => productHref(row.productId),
+      contactName: (row) => contactHref(row.contactId),
+    },
   },
 
   // ── P2: purchasing ──
@@ -526,7 +564,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/order-sheet',
     handler: runOrderSheet,
-    drilldown: (row) => (row.orderId ? `/invoicing/orders/${row.orderId}` : undefined),
+    drilldown: (row) => orderHref(row.orderId),
+    links: {
+      orderNumber: (row) => orderHref(row.orderId),
+      supplierName: (row) => contactHref(row.supplierId),
+      sku: (row) => productHref(row.productId),
+      description: (row) => productHref(row.productId),
+    },
   },
 
   // ── FR-25: the books, as the accountant reads them ──
@@ -543,6 +587,7 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/accounting-trial-balance',
     handler: runAccountingTrialBalance,
+    links: { code: (row) => accountHref(row.accountId), name: (row) => accountHref(row.accountId) },
   },
   {
     id: 'accounting-analytic-balance',

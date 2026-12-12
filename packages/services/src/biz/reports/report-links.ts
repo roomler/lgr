@@ -22,6 +22,13 @@ export const billHref = (id: unknown) => (isId(id) ? `/invoicing/bills/${id}/edi
 
 export const cashSaleHref = (id: unknown) => (isId(id) ? `/invoicing/cash-sales/${id}/edit` : undefined)
 
+export const proformaHref = (id: unknown) => (isId(id) ? `/invoicing/proforma/${id}/edit` : undefined)
+
+export const offerHref = (id: unknown) => (isId(id) ? `/invoicing/offer/${id}/edit` : undefined)
+
+/** An account of the chart: its form in the accounting app. */
+export const accountHref = (id: unknown) => (isId(id) ? `/accounting/accounts/${id}/edit` : undefined)
+
 /** A till sale, and a storno, which reads as a storno on the journal's page; the cash-sale form would show a sale. */
 export const journalHref = (id: unknown) => (isId(id) ? `/invoicing/cash-sales/${id}/view` : undefined)
 

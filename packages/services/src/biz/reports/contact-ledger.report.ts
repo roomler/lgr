@@ -20,11 +20,11 @@ import {
 } from '../report-registry.types.js'
 
 const COLUMNS: ReportColumn[] = [
-  { key: 'date',           labelKey: 'reports.columns.date',      type: 'date' },
-  { key: 'documentNumber', labelKey: 'reports.columns.document' },
+  { key: 'date',           labelKey: 'reports.columns.date',      type: 'date', sortWith: ['documentNumber'] },
+  { key: 'documentNumber', labelKey: 'reports.columns.document', nowrap: true },
   { key: 'documentType',   labelKey: 'reports.columns.docType' },
   // The movements behind the row: a document's own and those it stands for, or the movement no document carries.
-  { key: 'movementNumbers', labelKey: 'reports.columns.stockMovement' },
+  { key: 'movementNumbers', labelKey: 'reports.columns.stockMovement', nowrap: true },
   { key: 'productName',    labelKey: 'reports.columns.product' },
   { key: 'warehouseName',  labelKey: 'reports.columns.warehouse' },
   { key: 'quantity',       labelKey: 'reports.columns.quantity',  type: 'quantity', align: 'end' },
@@ -62,6 +62,8 @@ export async function runContactLedger(ctx: ReportHandlerContext): Promise<Repor
     // `documentType` is a raw enum value; the UI translates it through the same
     // `reports.docTypes.*` keys the warehouse-operations report uses.
     movementNumbers: movements.map(m => m.number).join(', '),
+    // Each movement opens on its own page (the registry's `links`).
+    movementRefs: movements.map(m => ({ id: m.id, number: m.number })),
     quantity: +(e.quantity || 0).toFixed(3),
     // A stock movement's own row is valued at cost: a figure its row does not carry for a role without the costs,
     // and that stays absent here, never a 0.00.

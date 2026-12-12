@@ -300,5 +300,5 @@ column sorts the whole run, and the export has the columns on screen in their or
   naturally („INV-999" before „INV-1000"), a status by its word (the UI's `valueLabels`), blanks last both ways,
   ties as the server listed them. Vuetify hands a descending `sortRaw` its pair swapped: the runner swaps it back.
   A run cut at its cap is never re-sorted on the server: the alert says to narrow it.
-- Tests: `unit/report-sort`, `integration/report-links-sort.flow` (the links of four reports, the xlsx and PDF
+- Tests: `unit/report-sort`, `integration/report-links-sort.flow` (every runner report's links, the xlsx and PDF
   columns and row order).

@@ -5,7 +5,7 @@ import ExcelJS from 'exceljs'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestContact, createTestInvoice } from '../helpers/factories'
 import { reportsController, exportTable } from '../../../api/src/reports/controllers/report.controller'
-import { reportById, validateParams } from 'services/biz/report-registry'
+import { reportById, validateParams, rowLinks } from 'services/biz/report-registry'
 import { buildReportHtml } from 'reporting/pdf/report.pdf'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
@@ -223,5 +223,44 @@ describe('the file is the table on screen', () => {
     expect(firstCells).toEqual(['INV-9', 'INV-10', 'CS-1', 'INV-999', 'INV-1000'])
     // A document number prints on one line, as on screen.
     expect(html).toMatch(/<td class="a-left nowrap">CS-1<\/td>/)
+  })
+})
+
+describe('the other runner reports link each column with a page', () => {
+  const A = '0123456789abcdef01234567'
+  const B = '89abcdef0123456789abcdef'
+  const C = 'fedcba9876543210fedcba98'
+  const links = (reportId: string, row: Record<string, any>) => rowLinks(reportById(reportId)!, row)
+
+  it('warehouse-operations: a document opens its invoice (a bill on the bill form) or its movement', () => {
+    expect(links('warehouse-operations', { invoiceId: A, invoiceDirection: 'incoming', docType: 'invoice', movementId: B, contactId: C, productId: B }))
+      .toEqual({ documentNumber: `/invoicing/bills/${A}/edit`, contactName: `/invoicing/contacts/${C}/edit`, sku: `/inventory/products/${B}/edit`, name: `/inventory/products/${B}/edit` })
+    expect(links('warehouse-operations', { invoiceId: A, invoiceDirection: 'outgoing', docType: 'cash_sale' }).documentNumber).toBe(`/invoicing/cash-sales/${A}/edit`)
+    expect(links('warehouse-operations', { invoiceId: null, movementId: B, docType: 'receipt_note' }).documentNumber).toBe(`/inventory/movements/${B}`)
+  })
+
+  it('stock-movements, order-sheet, stock-levels, inventory-valuation, the ledgers and the trial balance', () => {
+    expect(links('stock-movements', { movementId: A, productId: B, contactId: C })).toEqual({
+      movementNumber: `/inventory/movements/${A}`, sku: `/inventory/products/${B}/edit`, productName: `/inventory/products/${B}/edit`, contactName: `/invoicing/contacts/${C}/edit`,
+    })
+    // `/invoicing/orders/<id>` is no route of the invoicing app: the order opens on its form.
+    expect(links('order-sheet', { orderId: A, supplierId: C, productId: B })).toEqual({
+      orderNumber: `/invoicing/orders/${A}/edit`, supplierName: `/invoicing/contacts/${C}/edit`, sku: `/inventory/products/${B}/edit`, description: `/inventory/products/${B}/edit`,
+    })
+    expect(reportById('order-sheet')!.drilldown!({ orderId: A })).toBe(`/invoicing/orders/${A}/edit`)
+    expect(links('stock-levels', { productId: B })).toEqual({ sku: `/inventory/products/${B}/edit`, name: `/inventory/products/${B}/edit` })
+    expect(links('inventory-valuation', { productId: B })).toEqual({ sku: `/inventory/products/${B}/edit`, name: `/inventory/products/${B}/edit` })
+    expect(links('contact-ledger', { documentId: A, documentType: 'stock_movement', movementRefs: [{ id: B, number: 'SM-1' }, { id: C, number: 'SM-2' }], productId: B })).toEqual({
+      documentNumber: `/inventory/movements/${A}`,
+      movementNumbers: [{ label: 'SM-1', href: `/inventory/movements/${B}` }, { label: 'SM-2', href: `/inventory/movements/${C}` }],
+      productName: `/inventory/products/${B}/edit`,
+    })
+    expect(links('contact-ledger', { documentId: A, documentType: 'proforma' }).documentNumber).toBe(`/invoicing/proforma/${A}/edit`)
+    expect(links('contact-ledger', { documentId: A, documentType: 'cash_sale' }).documentNumber).toBe(`/invoicing/cash-sales/${A}/edit`)
+    expect(links('product-ledger', { invoiceId: A, documentId: B, contactId: C })).toEqual({ documentRef: `/invoicing/invoices/${A}/edit`, contactName: `/invoicing/contacts/${C}/edit` })
+    expect(links('product-ledger', { documentId: B }).documentRef).toBe(`/inventory/movements/${B}`)
+    expect(links('accounting-trial-balance', { accountId: A })).toEqual({ code: `/accounting/accounts/${A}/edit`, name: `/accounting/accounts/${A}/edit` })
+    // No id, no link: the ledgers' `unknown` contact bucket and a row with nothing to open.
+    expect(links('product-ledger', { contactId: 'unknown' })).toEqual({})
   })
 })
