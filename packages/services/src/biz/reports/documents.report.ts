@@ -41,6 +41,7 @@
  */
 
 import { NOT_UNPROVED_STORNO, headerIsNoMoney, printsHere } from '../sale-counting.js'
+import { paidByReceiptsOf } from '../cash-register/receipts-of-run.js'
 import { Invoice } from 'db/models'
 import {
   rowCapFor,
@@ -313,7 +314,8 @@ export function makeDocumentsReport(kind: DocumentKind) {
           date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate' } },
           number: '$invoiceNumber',
           docType: '$type',
-          cashSale: { $ifNull: ['$cashSaleRef.number', ''] },
+          // #171: the cash sale an invoice was issued for. The „Cash sale" cell adds the till receipts that paid it (below).
+          cashSaleNumber: { $ifNull: ['$cashSaleRef.number', ''] },
           // The pages the number, the cash sale and the contact open (the registry's `links`); no column prints them.
           cashSaleId: { $toString: '$cashSaleRef.cashSaleId' },
           contactId: { $toString: '$contactId' },
@@ -347,6 +349,9 @@ export function makeDocumentsReport(kind: DocumentKind) {
     const raw = truncated ? rows.slice(0, cap) : rows
     const split = SPLIT[kind]
     const prints = split === 'total' && await printsHere(ctx.orgId)
+    // Owner, 2026-12-12: the sales register's „Cash sale" names the till receipts that paid each document (FR-23), the
+    // ones its form lists, each to its own page (`receiptRefs`, the registry's `links`), read for the whole run at once.
+    const receipts = kind === 'outgoing' ? await paidByReceiptsOf(ctx.orgId, raw.map(r => r.invoiceId)) : new Map()
 
     // Split each document across the four method columns (see the file head for what is
     // split where). In the paid split, tender under an unmapped method (`other`, or a
@@ -354,6 +359,9 @@ export function makeDocumentsReport(kind: DocumentKind) {
     let unattributedPaid = 0
     const page = raw.map(r => {
       const { paymentMethod: _pm, payments: _pay, ...rest } = r
+      const paidBy = (receipts.get(r.invoiceId) ?? []).map(({ id, number }: { id: string; number: string }) => ({ id, number }))
+      rest.cashSale = [r.cashSaleNumber, ...paidBy.map((p: { number: string }) => p.number)].filter(Boolean).join(', ')
+      if (paidBy.length) rest.receiptRefs = paidBy
       for (const k of MONEY_FIELDS) rest[k] = signed(r.docType, rest[k])
       if (split === 'total') return { ...rest, ...splitTotal(r, rest.total, prints) }
 
@@ -394,13 +402,15 @@ export function makeDocumentsReport(kind: DocumentKind) {
         grandTotalKey: 'total',
         /**
          * #171: the invoices in this page that were issued for a cash sale. Their money is the
-         * cash register's: the cash register report counts it already.
+         * cash register's: the cash register report counts it already. An invoice a till receipt
+         * paid is not one (owner, 2026-12-12): read `cashSaleNumber`, never the cell, which names
+         * its receipts too.
          */
         ...(kind === 'outgoing'
           ? {
               forCashSales: {
-                count: page.filter(r => r.cashSale).length,
-                total: cents(page.filter(r => r.cashSale).reduce((s, r) => s + (r.total || 0), 0)),
+                count: page.filter(r => r.cashSaleNumber).length,
+                total: cents(page.filter(r => r.cashSaleNumber).reduce((s, r) => s + (r.total || 0), 0)),
               },
             }
           : {}),

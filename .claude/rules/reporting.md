@@ -364,3 +364,17 @@ column sorts the whole run, and the export has the columns on screen in their or
   A run cut at its cap is never re-sorted on the server: the alert says to narrow it.
 - Tests: `unit/report-sort`, `integration/report-links-sort.flow` (every runner report's links, the xlsx and PDF
   columns and row order).
+
+## The sales register's „Cash sale" names the till receipts that paid a document (2026-12-12)
+
+Owner, 2026-12-12: a shop's invoices are paid at the till by a FR-23 payment receipt (CSR-…), not issued for a cash
+sale (`cashSaleRef`), so the column read only the latter and stood empty.
+
+- The cell is the cash sale the document was issued for, then the receipts its form lists (`paidBy`: those that took
+  money; a credit note's stornos that gave it back), joined by ", "; each opens its page (the cash sale `…/edit`, a
+  receipt `…/view`, as the form links it). The file prints the same text.
+- ⚠ **One read per run**, `cash-register/receipts-of-run.ts`: its `$or` carries the org and the status in each branch,
+  which lets the partial `{ orgId, 'register.paidInvoiceId' }` index serve it. With the org outside the `$or` (the
+  one-document `liveReceipts`) the planner scans every receipt of the org on `{ orgId, type, issueDate }`.
+- ⚠ `meta.forCashSales` (the money the cash register report counts already) reads the hidden `cashSaleNumber`, never
+  the cell: a receipt-paid invoice is not issued for a cash sale.
