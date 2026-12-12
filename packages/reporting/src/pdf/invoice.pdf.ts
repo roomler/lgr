@@ -1,5 +1,5 @@
 import type { IInvoice, IOrg, IContact } from 'db/models'
-import { placeOfIssueOf, representativeOf } from 'config/party-identity'
+import { placeOfIssueOf } from 'config/party-identity'
 import { markdownToPdf, escHtml as esc, fmtDate, currencyMark, flattenHtml } from './base.pdf.js'
 import { invoiceDocI18n, invoiceDocTitle, AMOUNT_IN_WORDS_RE } from '../invoice-doc.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
@@ -330,7 +330,6 @@ export function buildInvoiceHtml(
     street: orgAddr.street,
     taxId: (org as any)?.taxNumber || '',
     vatId: (org as any)?.vatNumber || '',
-    representative: representativeOf(org),
   }
   const contactParty = {
     name: contactName(contact),
@@ -338,7 +337,6 @@ export function buildInvoiceHtml(
     street: contactAddr.street,
     taxId: (contact as any)?.taxId || '',
     vatId: (contact as any)?.vatNumber || '',
-    representative: representativeOf(contact),
   }
   const [recipient, supplier] = inv.direction === 'incoming'
     ? [orgParty, contactParty]
@@ -362,10 +360,8 @@ export function buildInvoiceHtml(
       ${partyRow(L.address, recipient.street, supplier.street)}
       ${partyRow(L.taxId, recipient.taxId, supplier.taxId)}
       ${partyRow(L.vatId, recipient.vatId, supplier.vatId)}
-      ${recipient.representative || supplier.representative ? partyRow(L.representative, recipient.representative, supplier.representative) : ''}
     </table>`
-  // FR-25a: the МОЛ closes each party's block, where a Bulgarian invoice prints it. A document whose parties name none
-  // prints no such row, so it reads byte for byte as before (`unit/print-party-identity.test.ts`).
+  // No party's МОЛ, whoever names one: no document prints it (owner, 2026-12-12; FR-25a had it close each block).
 
   // ── Line table ──
   const wanted = new Set(columns?.length ? columns : DEFAULT_COLS)

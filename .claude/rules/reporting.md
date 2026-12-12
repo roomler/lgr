@@ -282,6 +282,17 @@ Owner, 2026-12-12: every figure a print shows for a line is the one the document
 - Tests: `unit/line-amounts` (the rule, every form, the cash-sale page over 20 000 lines),
   `integration/print-line-figures.flow` (three such lines through the routes), `unit/print-party-identity` (re-taken).
 
+## No document prints a МОЛ (2026-12-12)
+
+Owner, 2026-12-12: „МОЛ" is never printed on any document (INV, BILL, CRS, ORDO / ORDI, PRF, OFR, credit and debit
+notes). It withdraws FR-25a's print, the МОЛ row that closed each party's block. The data stays: `Contact.representative`,
+`Org.representative`, the imports that fill them, the search, and the forms' party blocks on screen.
+
+- No print reads the field: `unit/print-party-identity` fails on a `representative` anywhere under
+  `packages/reporting/src`, and pins that a document whose parties name one prints byte for byte as one whose parties
+  name none. `integration/print-no-representative.flow` prints every kind through the routes (both directions, a
+  draft, the companions, the list export, both order sheets) and reads the PDF text and the sheet cells.
+
 ## The unit and quantity headings are short in every export (2026-12-10)
 
 Owner: every PDF and Excel export heads its unit column and its quantity column with the short word, in every

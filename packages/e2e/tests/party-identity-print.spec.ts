@@ -7,12 +7,13 @@ import { draftDocument } from './helpers/draft-document'
 import { pdfHasText } from './helpers/pdf-text'
 
 /**
- * FR-25a §3.5 and §3.7 on paper: what a printed invoice says of its two parties beyond their names, the customer's МОЛ
- * and the company's, and the town the company issues its documents in where a document names no place of its own.
+ * FR-25a §3.5 and §3.7 on paper: what a printed invoice says of its two parties beyond their names, and the town the
+ * company issues its documents in where a document names no place of its own. The customer's МОЛ and the company's show
+ * on the form's party blocks, and no print carries them (owner, 2026-12-12: „МОЛ" is never printed on any document).
  *
- * The invoice form is the printed form on screen (its party blocks and its signature footer), and Print brings down the
- * server's PDF, which must say the same. What the HTML says, byte for byte, is `unit/print-party-identity.test.ts`; here
- * the path a person takes: the field set, the form shows it, the print carries it.
+ * The invoice form shows its party blocks and its signature footer, and Print brings down the server's PDF. What the
+ * HTML says, byte for byte, is `unit/print-party-identity.test.ts`; here the path a person takes: the field set, the
+ * form shows it, the print leaves the МОЛ out and carries the town.
  *
  * The company is the suite's shared org: its МОЛ and town are put back when the spec ends (as `org-settings-save.spec.ts`
  * does). Everything else is this spec's own and is removed.
@@ -64,13 +65,13 @@ test.describe('the customer\'s МОЛ', () => {
     if (contactId) await apiDelete(admin, `/invoicing/contact/${contactId}`)
   })
 
-  test('the invoice to a customer with a МОЛ prints it in the customer\'s block', async ({ page }) => {
+  test('the invoice to a customer with a МОЛ shows it in the customer\'s block, and prints none', async ({ page }) => {
     await loginForApp(page)
     await page.goto(`/invoicing/invoices/${invoiceId}/edit`)
     await expect(page.getByTestId('contact-party-representative')).toHaveText(`Representative: ${representative}`, { timeout: 15000 })
 
     const pdf = await printed(page, number)
-    expect(pdfHasText(pdf, representative), 'the printed invoice names the customer\'s МОЛ').toBe(true)
+    expect(pdfHasText(pdf, representative), 'the printed invoice never names the customer\'s МОЛ').toBe(false)
   })
 })
 
@@ -90,7 +91,7 @@ test.describe('the company\'s МОЛ and place of issue', () => {
     if (before) await apiPut(admin, '', { representative: before.representative ?? '', placeOfIssue: before.placeOfIssue ?? '' })
   })
 
-  test('a new invoice prints the company\'s МОЛ, and its town as the place where the document names none', async ({ page }) => {
+  test('a new invoice shows the company\'s МОЛ and prints none, and prints its town as the place where the document names none', async ({ page }) => {
     // Signed in after the company set them: the session's org carries them.
     await loginForApp(page)
 
@@ -101,7 +102,7 @@ test.describe('the company\'s МОЛ and place of issue', () => {
       await expect(page.getByTestId('org-party-representative')).toHaveText(`Representative: ${representative}`, { timeout: 15000 })
       await expect(page.locator('.signature-footer')).toContainText(`Place of transaction: ${town}`)
       const pdf = await printed(page, draft.invoiceNumber)
-      expect(pdfHasText(pdf, representative), 'the printed invoice names the company\'s МОЛ').toBe(true)
+      expect(pdfHasText(pdf, representative), 'the printed invoice never names the company\'s МОЛ').toBe(false)
       expect(pdfHasText(pdf, town), 'the printed invoice names the town of issue').toBe(true)
     } finally {
       await apiDelete(admin, `/invoices/${draft.id}`)
