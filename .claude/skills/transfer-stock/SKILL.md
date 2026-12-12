@@ -1,6 +1,6 @@
 ---
 name: transfer-stock
-description: Book internal warehouse transfers-OUT from PlusMinus sklrazp_*.pdf (СКЛАДОВА РАЗПИСКА за приемане/предаване на МЦ) — goods handed from СКЛАД-1 to another of the org's stores LGR doesn't track. Each разписка becomes ONE completed movement that reduces the warehouse's stock (destination untracked, single-WH tenant). Use for daily store-to-store transfer notes, which are a major source of "LGR higher than PlusMinus" quantity drift.
+description: Book warehouse transfers-out from PlusMinus sklrazp_*.pdf (складова разписка за приемане/предаване на МЦ) - one completed movement per разписка that reduces stock, destination untracked, single-WH tenant. Use for daily store-to-store transfer notes, a major source of LGR-higher-than-PlusMinus drift.
 allowed-tools: Bash(bun:*), Read
 ---
 

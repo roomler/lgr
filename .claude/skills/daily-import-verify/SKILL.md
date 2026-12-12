@@ -1,6 +1,6 @@
 ---
 name: daily-import-verify
-description: Step 5 of the daily import - prove the booking. PlusMinus stood still while the day was booked, LGR's stock equals the snapshot (a true-up only for residuals that were named before), the products the import created are tagged, every price change is named by a receipt line, dry reruns book nothing, and the audit leaves nothing out. Use right after booking.
+description: Daily import step 5 - prove the booking - PlusMinus stood still, LGR's stock equals the snapshot, created products are tagged, every price change is named by a receipt line, dry reruns book nothing, the audit leaves nothing out. Use right after booking.
 allowed-tools: Bash(bun:*), Bash(bash:*)
 ---
 

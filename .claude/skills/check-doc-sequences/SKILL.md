@@ -1,6 +1,6 @@
 ---
 name: check-doc-sequences
-description: Detect missing or duplicate PlusMinus document numbers (invoicem / stokrazp / sklrazp / sklisk) across one or many day-export folders, and optionally verify each present doc actually landed in LGR. Use after importing a day, or to audit the whole migration for skipped/unexported documents that would silently drift stock.
+description: Find missing or duplicate PlusMinus document numbers (invoicem, stokrazp, sklrazp, sklisk) across day-export folders, and optionally check that each document landed in LGR. Use after importing a day, or to audit the migration for skipped or unexported documents.
 allowed-tools: Bash(bun:*)
 ---
 

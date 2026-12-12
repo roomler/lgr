@@ -1,6 +1,6 @@
 ---
 name: seed-products
-description: Import or update products + stock for an org from a "storeAvailability" Excel export (Bulgarian nomenclature). Use when the user wants to bulk-load a product catalogue with quantities and price columns into an LGR org, re-seed an org's inventory from a fresh export, or update just some columns (prices, stock) of existing products. Runs locally against the dev DB or against the production cluster Mongo.
+description: Import or update an org's products and stock from a storeAvailability Excel export. Use to bulk-load a catalogue with quantities and prices, re-seed an org's inventory, or update some columns (prices, stock) of existing products, on the dev DB or the production Mongo.
 allowed-tools: Bash(bun:*), Bash(kubectl:*), Bash(tmux:*), Bash(docker:*)
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: daily-import-predict
-description: Step 3 of the daily import - before any write, audit which PlusMinus documents LGR lacks, compare LGR's stock with the snapshot, predict the difference that will be left once the day is booked, and take the price snapshot. The prediction must say 0, or every residual must have a name. Use after the pull step, before booking.
+description: Daily import step 3 - before any write, audit which documents LGR lacks, compare stock with the snapshot, predict the residual after booking (0, or every residual named), take the price snapshot. Use after the pull, before booking.
 allowed-tools: Bash(bun:*)
 ---
 

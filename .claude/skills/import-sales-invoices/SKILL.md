@@ -1,6 +1,6 @@
 ---
 name: import-sales-invoices
-description: Import a day's sales invoices (invoicem_*.pdf exports from the legacy PlusMinus ERP) into an LGR org via the deployed OCR→AI-draft pipeline, then convert the drafts to issued INV- invoices that preserve the legacy invoice numbers and dispatch stock. Use when the user wants to import a daily folder of legacy sales-invoice PDFs (e.g. _docs/2026-07-21), re-run a partially imported day, or convert previously reviewed drafts.
+description: Import a day's sales invoices (PlusMinus invoicem_*.pdf) through the OCR → AI-draft pipeline, and convert the drafts to issued INV- invoices that keep the legacy numbers and dispatch stock. Use to import a day folder of sales-invoice PDFs, re-run a partly imported day, or convert reviewed drafts.
 allowed-tools: Bash(bun:*)
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: receive-new-products
-description: Create catalog-NEW products from a delivery's стокова разписка (stokrazp_*.pdf) with proper cost/tier prices and book their goods receipt — the follow-up for rows the receive-stock skill reported as unmatched because the products didn't exist yet. Use when receive-stock printed ✗ unmatched rows for a day's Доставки.
+description: Create catalog-new products from a delivery's стокова разписка (stokrazp_*.pdf) with cost and tier prices, and book their goods receipt. Use when receive-stock printed ✗ unmatched rows for a day's Доставки.
 allowed-tools: Bash(bun:*), Read
 ---
 

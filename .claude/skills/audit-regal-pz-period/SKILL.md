@@ -1,6 +1,6 @@
 ---
 name: audit-regal-pz-period
-description: Full-history audit for regal-pz — pull every PlusMinus document family over its /mobile API (invoices incl. annulments, receipts, transfers-out, write-offs, the stock snapshot), prove which are in LGR and which are not, book what is genuinely missing without double-counting, repair invoices whose content drifted, and true LGR's stock up to the snapshot. Use whenever the user wants to check regal-pz's documents or stock differences for a period, re-verify the daily cadence, or close out accumulated drift. The regal-pz counterpart of audit-regal-sf-period.
+description: Audit regal-pz against PlusMinus over a period - pull every document family and the stock snapshot over the /mobile API, prove what LGR lacks, book what is missing without double-counting, repair drifted invoices, true stock up to the snapshot. Use to check regal-pz's documents or stock differences for a period, or to close out drift. The regal-pz counterpart of audit-regal-sf-period.
 allowed-tools: Bash(bun:*)
 ---
 
