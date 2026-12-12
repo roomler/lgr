@@ -14,6 +14,16 @@
  *   is released when that server reconnects and reports the same record; an org homed on global is
  *   released by a sys-admin. Masters that are connected need not wait for it: their next report
  *   (every minute) holds any org whose record is newer than the dump.
+ * - **`home_claimed`**: a master registered for the org reports that it writes the org at the very
+ *   epoch global knows, and global's record does not give the org to that server. The row is missing
+ *   (deleted, or absent from a restored database, while the high-water mark remembers the move), it
+ *   names global, or it names that server at an older epoch. Global's record then says that global
+ *   writes the org, or that nobody does, while the server writes it: global holds it with the server's
+ *   claim, and a missing row is written as global's at the epoch global knows. Before this hold such a
+ *   report did nothing, every minute; a release recorded global as home at the epoch the server goes
+ *   on writing at, and there was nothing to adopt. A row naming ANOTHER server is not this report's to
+ *   weigh. Only a sys-admin settles it: adopt the server's record, or release; a release keeps
+ *   global's record, and the server's next report holds the org again while it still writes it.
  *
  * ⚠ A hold never changes who is home or the epoch: it only stops writes. Releasing restores the state
  * the row had (`hold.from`). Adopting is the one path that rewrites the record, and only to a record a
@@ -28,7 +38,7 @@ import { Org, OrgHome, ServerNode } from 'db/models'
 import { mongoose } from 'db/connection'
 import { logger } from '../../logger/logger.js'
 
-export type HoldReason = 'dr_restore' | 'higher_epoch'
+export type HoldReason = 'dr_restore' | 'higher_epoch' | 'home_claimed'
 
 const oid = (v: unknown) => new mongoose.Types.ObjectId(String(v))
 const isOrgId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{24}$/.test(v)
@@ -41,8 +51,10 @@ export interface ReportedHome {
 /**
  * What a master says of the orgs it is home of, every minute (`POST /api/node/v1/org-state`), against
  * global's own record. A newer epoch holds the org; the same record releases a `dr_restore` hold of an
- * org homed on that server. Only orgs the server is registered for count: a server cannot hold
- * another org's. Returns how many it held and released.
+ * org homed on that server. The epoch global knows, when global's record does not give the org to
+ * that server (no row, global's own row, or that server at an older epoch), holds it `home_claimed`;
+ * a row naming another server is left alone. Only orgs the server is registered for count: a server
+ * cannot hold another org's. Returns how many it held and released.
  */
 export async function noteReportedHomes(node: { _id: unknown; orgIds?: unknown[]; status?: string }, reported: ReportedHome[], now = new Date()): Promise<{ held: number; released: number }> {
   const out = { held: 0, released: 0 }
@@ -66,8 +78,10 @@ export async function noteReportedHomes(node: { _id: unknown; orgIds?: unknown[]
       }
       const from = row ? (row.state === 'hold' ? (row.hold?.from ?? 'active') : row.state) : 'active'
       const hold = { reason: 'higher_epoch' as const, since: now, from, claim, detail: `${nodeId} reports home epoch ${r.epoch}; this database knows ${known}` }
+      // A missing row is written at the epoch global knows, never 0: a release makes the high-water mark
+      // agree with the row, and must not lower it.
       if (row) await OrgHome.updateOne({ _id: row._id }, { $set: { state: 'hold', hold } })
-      else await OrgHome.updateOne({ orgId }, { $setOnInsert: { orgId, home: 'global', epoch: 0, since: now }, $set: { state: 'hold', hold } }, { upsert: true })
+      else await OrgHome.updateOne({ orgId }, { $setOnInsert: { orgId, home: 'global', epoch: known, since: now }, $set: { state: 'hold', hold } }, { upsert: true })
       forgetAllHomes()
       out.held++
       logger.error({ orgId: r.orgId, nodeId, epoch: r.epoch, known }, 'A server reports a newer home record than lgrai.app holds: the org is on hold until a sys-admin settles it (FR-20.3)')
@@ -81,7 +95,30 @@ export async function noteReportedHomes(node: { _id: unknown; orgIds?: unknown[]
         out.released++
         logger.info({ orgId: r.orgId, nodeId, epoch: r.epoch }, 'The org\'s server reconnected with the home record lgrai.app holds: its restore hold is released (FR-20.3)')
       }
+      continue
     }
+    // The epoch global knows, and global's record does not give the org to this server: no row, a row
+    // of global's own at any epoch, or this server at an older epoch. Global's record says that global
+    // writes the org, or that nobody does, while a server registered for it writes it. Until a
+    // sys-admin settles it, global stops writing it. A row naming this server at this epoch agrees, and
+    // one naming ANOTHER server is not this report's to weigh: nothing is written for either.
+    if (r.epoch !== known) continue
+    if (row && row.home !== 'global' && (row.home !== nodeId || Number(row.epoch) === r.epoch)) continue
+    // Held on a claim already: a newer record (`higher_epoch`) stands, and one claim is enough.
+    if (row?.hold?.reason === 'higher_epoch' || row?.hold?.reason === 'home_claimed') continue
+    const from = row ? (row.state === 'hold' ? (row.hold?.from ?? 'active') : row.state) : 'active'
+    const record = row ? `${row.home} at epoch ${row.epoch}` : 'no record'
+    const hold = { reason: 'home_claimed' as const, since: now, from, claim: { nodeId, epoch: r.epoch, at: now }, detail: `${nodeId} reports that it writes the org at epoch ${r.epoch}; this database's record: ${record}` }
+    // Written only over the record it was weighed against. A missing row is inserted as global's at
+    // the epoch global knows, never 0: a later release must not lower the high-water mark. A row that
+    // appeared meanwhile is left to the next report.
+    const wrote = row
+      ? await OrgHome.updateOne({ _id: row._id, home: row.home, epoch: row.epoch, 'hold.reason': { $nin: ['higher_epoch', 'home_claimed'] } }, { $set: { state: 'hold', hold } })
+      : await OrgHome.updateOne({ orgId }, { $setOnInsert: { orgId, home: 'global', epoch: known, since: now, state: 'hold', hold } }, { upsert: true })
+    if (!wrote.modifiedCount && !wrote.upsertedCount) continue
+    forgetAllHomes()
+    out.held++
+    logger.error({ orgId: r.orgId, nodeId, epoch: r.epoch, record }, 'A server reports that it writes the org at the epoch lgrai.app knows, and lgrai.app\'s record does not say so: the org is on hold until a sys-admin settles it (FR-20.3)')
   }
   return out
 }
@@ -124,11 +161,11 @@ export interface HeldHome {
   name?: string
   home: string
   epoch: number
-  /** A hold global took (`higher_epoch`, `dr_restore`), or one `homeOf` derives from the record. */
+  /** A hold global took (`higher_epoch`, `home_claimed`, `dr_restore`), or one `homeOf` derives from the record. */
   reason: HoldReason | 'row_missing_after_move' | 'epoch_disagrees'
   since?: Date
   detail?: string
-  /** The newer record a server reported (`higher_epoch`): what adopting would make global's. */
+  /** The record a server reported (`higher_epoch`, `home_claimed`): what adopting would make global's. */
   claim?: { nodeId: string; epoch: number; at: Date }
   highWater?: number
 }
@@ -171,8 +208,9 @@ export class HomeHoldError extends Error {
  * - **release**: global's record stands. The row goes back to the state it had, and the high-water
  *   mark is made to agree with it (a derived hold); an org with no row is recorded as global's, at
  *   its high-water epoch.
- * - **adopt** (`higher_epoch` only): the server's record becomes global's — that server is home at the
- *   epoch it reported, and the high-water mark with it. Global then writes nothing of the org.
+ * - **adopt** (`higher_epoch` and `home_claimed` only): the server's record becomes global's. That
+ *   server is home at the epoch it reported, and the high-water mark with it, after the check that it
+ *   is still registered and active for the org. Global then writes nothing of the org.
  *
  * ⚠ After adopting, lgrai.app's copy of the org is older than the server's: its mirror resumes only
  * where its chain allows, and may need a re-seed of the copy (P3-7).
@@ -187,13 +225,15 @@ export async function releaseHold(orgId: string, by: string, opts: { adopt?: boo
   if (info.state !== 'hold') throw new HomeHoldError(409, 'not_held', 'The organization is not on hold')
 
   if (opts.adopt) {
-    const claim = row?.hold?.reason === 'higher_epoch' ? row.hold.claim : null
+    // A server's claim: a newer record (`higher_epoch`), or the epoch global knows, which global's record did not give it (`home_claimed`).
+    const heldFor = row?.hold?.reason
+    const claim = heldFor === 'higher_epoch' || heldFor === 'home_claimed' ? row.hold.claim : null
     if (!claim) throw new HomeHoldError(409, 'nothing_to_adopt', 'No server has reported a newer record for this organization')
     const node: any = await ServerNode.findOne({ _id: claim.nodeId, status: 'active', orgIds: id }, { _id: 1 }).lean()
     if (!node) throw new HomeHoldError(409, 'server_gone', 'The server that reported the newer record is no longer registered for this organization')
     await OrgHome.updateOne(
       { _id: row._id, state: 'hold' },
-      { $set: { home: claim.nodeId, epoch: claim.epoch, state: 'active', since: now, changedBy: by, released: { at: now, by, how: 'adopted', reason: 'higher_epoch' } }, $unset: { hold: '' } },
+      { $set: { home: claim.nodeId, epoch: claim.epoch, state: 'active', since: now, changedBy: by, released: { at: now, by, how: 'adopted', reason: heldFor } }, $unset: { hold: '' } },
     )
     // Global's own field of the org, written raw: the org is not written here, and its timestamps are the home's.
     await Org.collection.updateOne({ _id: id }, { $set: { homeEpochHighWater: claim.epoch } })

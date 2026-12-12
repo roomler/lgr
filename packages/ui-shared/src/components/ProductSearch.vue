@@ -143,8 +143,8 @@ const offerCreateBelowResults = computed(() => {
   if (!props.allowCreate || !answered.value || q.length < 2 || !products.value.length) return false
   // A result called — or coded — what was typed is the article; and the box also echoes a picked
   // article's title ("name (SKU)"). Neither is a request for a new one.
-  const named = (p: (ProductResult & { barcode?: string }) | null) =>
-    [p?.name, p?.displayName, p?.sku, p?.barcode].some(n => String(n || '').trim().toLocaleLowerCase() === q)
+  const named = (p: (ProductResult & { barcode?: string; code?: string }) | null) =>
+    [p?.name, p?.displayName, p?.sku, p?.barcode, p?.code].some(n => String(n || '').trim().toLocaleLowerCase() === q)
   return !named(selectedProduct.value) && !products.value.some(named)
 })
 

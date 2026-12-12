@@ -1,5 +1,6 @@
 <template>
   <v-text-field
+    ref="field"
     :model-value="text"
     type="number"
     step="any"
@@ -29,7 +30,9 @@ import { formatFixed, parseTyped, roundTo } from '../composables/price-precision
  *   - A decimal comma is a decimal point (FR-31.16), on every system: a number field drops a typed comma („1,5" became
  *     15), so the comma is typed as a point. A pasted figure with a comma is pasted with a point.
  *   - No spin buttons, so the mouse wheel over a focused field changes nothing (the style below).
- *   - An emptied field is 0.
+ *   - An emptied field is 0, and says so with `cleared` too: a parent for which an empty field means "no figure" (a
+ *     goods receipt's product column, where a blank changes nothing on the article) takes that instead. Left, the
+ *     field then shows what the parent holds: blank for no figure.
  *
  * Every other attribute goes to the `v-text-field` (label, density, variant, suffix, disabled, `aria-label`, …).
  */
@@ -41,7 +44,17 @@ const props = defineProps<{
   minDecimals?: number
 }>()
 
-const emit = defineEmits<{ 'update:modelValue': [value: number] }>()
+const emit = defineEmits<{
+  'update:modelValue': [value: number]
+  /** The person emptied the field (after `update:modelValue` with 0). */
+  cleared: []
+}>()
+
+const field = ref<{ focus?: () => void } | null>(null)
+/** The caret into the field, for a parent that puts it there (`QuickProductDialog`'s purchase price). */
+defineExpose({ focus: () => field.value?.focus?.() })
+
+const isBlank = (value: unknown) => value === null || value === undefined || value === ''
 
 /** The figure as the field shows it at rest. */
 function atRest(value: unknown, decimals: number): string {
@@ -71,11 +84,13 @@ function onType(value: unknown) {
   text.value = value === null || value === undefined ? '' : String(value)
   held = roundTo(parseTyped(value) ?? 0, props.decimals)
   emit('update:modelValue', held)
+  if (!text.value.trim()) emit('cleared')
 }
 
 function onFocused(focused: boolean) {
   if (focused) return
-  if (typing) text.value = atRest(held, props.decimals)
+  // A parent that took the emptied field as no figure holds none: the field shows that, not a 0 nobody will store.
+  if (typing) text.value = isBlank(props.modelValue) ? '' : atRest(held, props.decimals)
   typing = false
 }
 

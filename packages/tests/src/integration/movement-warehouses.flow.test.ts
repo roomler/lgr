@@ -383,11 +383,13 @@ describe('what stands already stays as it stands', () => {
     expect(page.json.stockMovement.toWarehouseId).toBe(main)
     expect((await w.call('GET', `/warehouse/movement/${receipt}`)).json.stockMovement.fromWarehouseId).toBe(main)
 
-    // The door it would be refused at turns it away for being booked, as it always has.
+    // The doors it would be refused at turn it away: a confirm for being booked, as it always has, and an edit of the
+    // booked movement (owner, 2026-12-08) for not fitting, because the edit books it again.
     const again = await w.call('POST', `/warehouse/movement/${dispatch}/confirm`, {})
     expect([again.status, again.json.code]).toEqual([400, undefined])
     const edit = await w.call('PUT', `/warehouse/movement/${dispatch}`, { notes: 'x' })
-    expect([edit.status, edit.json.code]).toEqual([400, undefined])
+    expect(edit.status).toBe(422)
+    expect(edit.json.code).toBeTruthy()
     expect(await w.load(dispatch)).toEqual(before)
   }, 60_000)
 

@@ -36,6 +36,17 @@ export function canonical(v: unknown): unknown {
 }
 
 /**
+ * The version of `homeLine`, kept with the digests a confirmed move back verified (B31). A server proves its old
+ * copy against those digests, maybe releases later, and refuses when its own line is of another version: an
+ * unchanged copy read another way would look changed.
+ *
+ * ⚠ Raise it with ANY change to what `homeLine` writes for a document; the pinned fixture in
+ * `move-back.flow.test.ts` fails until you do. The list of collections is NOT versioned: one added later is empty
+ * on both sides and compares equal.
+ */
+export const HOME_LINE_VERSION = 1
+
+/**
  * One document as the digest reads it: its home parts, canonical. #929: without what each server derives for
  * itself (`DERIVED_FIELDS`, an invoice's running number): a master older than the field holds none, and global's
  * mirror derives it on apply, so comparing it would hold every move back of such a master.

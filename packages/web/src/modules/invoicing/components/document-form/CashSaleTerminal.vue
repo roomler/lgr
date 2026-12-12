@@ -102,6 +102,7 @@
       :title="$t('common.print')"
       icon="mdi-printer"
       :companion-docs="companionDocs"
+      :line-choice="lineChoice"
       collapsible-columns
       @confirm="onExportSingle"
     />
@@ -273,7 +274,7 @@
         <BankInfoRow :org="appStore.currentOrg" />
         <SignatureFooter
           v-if="config.showSignatureFooter"
-          :prepared-by="form.preparedBy || userFullName"
+          :prepared-by="shownPreparedBy"
           :place="form.placeOfTransaction"
           :org-place="appStore.currentOrg?.placeOfIssue"
         />
@@ -285,7 +286,7 @@
     </template>
 
     <ContactLedgerDialog v-model="ledgerDialog" :contact-id="form.contactId || ''" :org-url="orgUrl()" :selectable="!readonly" @add-lines="onAddLedgerLines" />
-    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" @select="onContactPicked" />
+    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" :keep-ids="[form.contactId]" @select="onContactPicked" />
 
     <!-- Escape hatch for the wrapper's StockTransferDialog — same contract as DocumentForm. -->
     <slot name="dialogs" :submitCreate="submitCreate" :form="form" :orgUrl="orgUrl" :loading="loading" :config="config" />
@@ -309,6 +310,7 @@ import { listPosSessions } from '../../api/pos'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { useAccess } from 'ui-shared/access/useAccess'
 import { computePosTotals } from 'config/pos-totals'
+import { documentSigners } from 'config/document-signers'
 import { useI18n } from 'vue-i18n'
 import BankInfoRow from '../BankInfoRow.vue'
 import SignatureFooter from '../SignatureFooter.vue'
@@ -346,7 +348,7 @@ const {
   config, isEdit, route, invoiceNumber, documentNumber, statusDef, formActions,
   formRef, loading, form, contacts, loadingContacts, rules,
   onContactChange, onContactCreated, onContactSearch, contactPickerOpen, onContactPicked,
-  notesModel, appStore, ledgerDialog, showExportDialog, exportLoading, onExportSingle, companionNote,
+  notesModel, appStore, ledgerDialog, showExportDialog, exportLoading, onExportSingle, companionNote, lineChoice,
   onSave, submitCreate, onAddLedgerLines, orgUrl, warehouses,
   docWarehouseId, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
   paymentMethods, fmtCurrency, subtotal, taxTotal, documentTotal, uniformTaxRate,
@@ -381,7 +383,14 @@ onMounted(loadInvoicing)
 const currencies = ['EUR', 'USD', 'GBP', 'CHF', 'MKD', 'BGN', 'RSD']
 /** Matches `companionNote`'s maxlength on the Invoice model. */
 const COMPANION_NOTE_MAX = 300
-const userFullName = computed(() => appStore.fullName || '')
+/**
+ * Съставил in the signature footer, as the printed form says it (`config/document-signers`, owner 2026-12-07): the
+ * sale's creator by the name they carry now, or the name an import carried in; a sale not saved yet, whoever rings it.
+ */
+const shownPreparedBy = computed(() => documentSigners(
+  { direction: 'outgoing', preparedBy: doc.form.preparedBy },
+  doc.isEdit.value ? doc.invoiceData.value?.createdByName : appStore.fullName,
+).preparedBy)
 // Each with the number it was given at its first print, which every reprint keeps.
 const companionDocs = computed(() => [
   { key: 'certificate', i18n: 'export.certificate', label: 'Declaration of Conformity', number: doc.companionNumbers.value.certificate },

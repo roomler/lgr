@@ -4,10 +4,10 @@
       <h1 class="text-h4">{{ $t('settings.users') }}</h1>
       <v-spacer />
       <div class="d-flex ga-2">
-        <responsive-btn v-cap="'invites.manage'" icon="mdi-email-plus" variant="outlined" @click="inviteDialog = true">
+        <responsive-btn v-cap="'invites.manage'" icon="mdi-email-plus" variant="outlined" @click="openInvite">
           {{ $t('settings.inviteUser') }}
         </responsive-btn>
-        <responsive-btn v-cap="'users.edit'" icon="mdi-plus" color="primary" @click="openDialog()">
+        <responsive-btn v-cap="'users.edit'" icon="mdi-plus" color="primary" @click="openAdd">
           {{ $t('common.create') }}
         </responsive-btn>
       </div>
@@ -25,7 +25,8 @@
       hover
     >
       <!-- Multi-org sign-in: a person who also works in another org. Their name, email and
-           password are theirs, not this org's, so the edit dialog locks those fields. -->
+           password are theirs, not this org's, so the edit dialog locks those fields: all but the
+           name on the admin's own row. -->
       <template #item.email="{ item }">
         {{ item.email }}
         <v-tooltip v-if="item.multiOrg" :text="$t('settings.multiOrgBadge')" location="top">
@@ -54,13 +55,20 @@
       <v-card>
         <v-card-title>{{ editing ? $t('common.edit') : $t('common.create') }} {{ $t('settings.user') }}</v-card-title>
         <v-card-text>
-          <v-alert v-if="identityLocked" type="info" variant="tonal" density="compact" class="mb-4">
+          <!-- Their own row: the name is theirs to change here too; the email stays with their account. -->
+          <v-alert v-if="identityLocked && isSelf" type="info" variant="tonal" density="compact" class="mb-4" data-testid="user-self-multi-org">
+            {{ $t('settings.multiOrgSelfHint') }}
+            <div class="mt-2">
+              <v-btn size="small" color="primary" variant="tonal" :to="{ name: 'account' }">{{ $t('identity.toAccount') }}</v-btn>
+            </div>
+          </v-alert>
+          <v-alert v-else-if="identityLocked" type="info" variant="tonal" density="compact" class="mb-4">
             {{ $t('settings.multiOrgHint') }}
           </v-alert>
           <v-row>
-            <v-col cols="4"><v-text-field v-model="form.firstName" :label="$t('common.firstName')" :disabled="identityLocked" /></v-col>
-            <v-col cols="4"><v-text-field v-model="form.middleName" :label="$t('common.middleName')" :disabled="identityLocked" /></v-col>
-            <v-col cols="4"><v-text-field v-model="form.lastName" :label="$t('common.lastName')" :disabled="identityLocked" /></v-col>
+            <v-col cols="4"><v-text-field v-model="form.firstName" :label="$t('common.firstName')" :disabled="nameLocked" /></v-col>
+            <v-col cols="4"><v-text-field v-model="form.middleName" :label="$t('common.middleName')" :disabled="nameLocked" /></v-col>
+            <v-col cols="4"><v-text-field v-model="form.lastName" :label="$t('common.lastName')" :disabled="nameLocked" /></v-col>
           </v-row>
           <v-text-field v-model="form.email" :label="$t('common.email')" type="email" class="mb-2" :disabled="identityLocked" />
           <v-text-field v-model="form.username" :label="$t('auth.username')" class="mb-2" />
@@ -129,7 +137,10 @@
       </v-card>
     </v-dialog>
 
-    <InviteResultDialog :result="inviteResult" @close="inviteResult = null" />
+    <!-- FR-20 B29: on a linked server both buttons open the invitation dialog (`usersPageButtons`). -->
+    <LinkedInviteDialog v-model="linkedInvite" :roles="orgRoles" :default-role-id="defaultRoleId" @done="inviteOutcome = $event" />
+
+    <InviteResultDialog :result="inviteResult" :outcome="inviteOutcome" @close="inviteResult = null; inviteOutcome = null" />
   </v-container>
 </template>
 
@@ -146,19 +157,36 @@ import { jwtUserId, sessionViewer } from 'ui-shared/composables/useStorageIdenti
 import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { can, grantOfRole, summarize } from 'config/access'
 import InviteResultDialog, { type InviteResult } from './InviteResultDialog.vue'
+import LinkedInviteDialog from './LinkedInviteDialog.vue'
 import { inviteErrorText } from './invite-errors'
+import { userFormRefusalKey, usersPageButtons, viaCloudOf, type InviteOutcome } from './invite-admin-view'
 
 const { t, te } = useI18n()
 const store = useSettingsStore()
 const appStore = useAppStore()
 const { showSuccess, showError } = useSnackbar()
 
+/** FR-20 B29: the list says that people of this organisation come through lgrai.app (a linked server). */
+const viaCloud = ref(false)
 const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginatedTable({
   url: computed(() => `${appStore.orgUrl()}/user`),
   entityKey: 'users',
   // FR-31.18: the page, its size and the sort in the address.
   urlSync: true,
+  onAnswer: data => { viaCloud.value = viaCloudOf(data) },
 })
+const buttons = computed(() => usersPageButtons(viaCloud.value))
+const linkedInvite = ref(false)
+/** What became of the invitation the linked dialog sent: recorded or waiting. */
+const inviteOutcome = ref<InviteOutcome | null>(null)
+function openInvite() {
+  if (buttons.value.invite === 'linkedInvite') linkedInvite.value = true
+  else inviteDialog.value = true
+}
+function openAdd() {
+  if (buttons.value.add === 'linkedInvite') linkedInvite.value = true
+  else openDialog()
+}
 
 const dialog = ref(false)
 const inviteDialog = ref(false)
@@ -191,7 +219,8 @@ const inviteResult = ref<InviteResult | null>(null)
 
 /**
  * Multi-org sign-in, rule 2: the person being edited also works in another org, so their name,
- * email and password belong to them and the server refuses an admin's change (`identity_shared`).
+ * email and password belong to them and the server refuses an admin's change (`identity_shared`),
+ * except the admin's own name on their own row (`nameLocked`).
  */
 const editingMultiOrg = ref(false)
 const identityLocked = computed(() => editing.value && editingMultiOrg.value)
@@ -215,6 +244,11 @@ const isSelf = computed(() => {
   return !!form._id && !!myId && String(form._id) === String(myId)
 })
 const canEditRole = computed(() => isAdmin.value && !isSelf.value)
+/**
+ * Their name stays locked for someone who also works elsewhere, except on the admin's own row: a
+ * person's own name is theirs to change wherever they work (the server allows it from that row).
+ */
+const nameLocked = computed(() => identityLocked.value && !isSelf.value)
 
 const roleHint = computed(() => {
   if (!isAdmin.value) return t('settings.roleAdminOnly')
@@ -293,7 +327,8 @@ async function save() {
   try {
     const payload: Record<string, any> = {
       firstName: form.firstName,
-      middleName: form.middleName || undefined,
+      // On an edit an emptied field clears it; a new person without one is sent without it.
+      middleName: form.middleName || (editing.value ? '' : undefined),
       lastName: form.lastName,
       email: form.email,
       username: form.username,
@@ -314,7 +349,11 @@ async function save() {
     await fetchItems()
   } catch (e: any) {
     if (!editing.value && e?.response?.data?.code === 'identity_exists') existingPerson.value = form.email
-    else showError(e?.response?.data?.message || t('common.operationFailed'))
+    else {
+      // FR-20 B29: a page loaded before its server was linked still posts this form; a linked server refuses it.
+      const key = userFormRefusalKey(e)
+      showError(key ? t(key) : e?.response?.data?.message || t('common.operationFailed'))
+    }
   } finally {
     saving.value = false
   }

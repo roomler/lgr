@@ -41,13 +41,15 @@
     :org-name="orgName"
     :locale="locale"
     :columns="columns"
+    :line-columns="lineColumns"
+    :item-line-columns="itemLineColumns"
     @sent="onSent"
   />
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { MAX_SELECTION } from 'config/doc-email'
+import { MAX_SELECTION, type DocEmailPreviewRow } from 'config/doc-email'
 import BatchEmailDialog from './BatchEmailDialog.vue'
 
 /**
@@ -75,6 +77,9 @@ const props = defineProps<{
   orgName?: string
   locale?: string
   columns?: () => string[] | undefined
+  /** The grid columns the prints take (`BatchEmailDialog`). */
+  lineColumns?: () => string[] | undefined
+  itemLineColumns?: (row: DocEmailPreviewRow) => string[] | undefined
 }>()
 
 const emit = defineEmits<{ 'update:selected': [ids: string[]] }>()

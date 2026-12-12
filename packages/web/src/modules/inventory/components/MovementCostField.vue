@@ -13,10 +13,10 @@
       :active-price="Number(modelValue) || 0"
       @select="emit('update:modelValue', $event.price)"
     />
+    <!-- Four decimals at rest, a round cost too (`2.5000`), as an invoice line shows its price (owner, 2026-12-07). -->
     <DecimalField
       :model-value="modelValue"
       :decimals="PRICE_DECIMALS"
-      :min-decimals="2"
       density="compact"
       hide-details
       variant="underlined"

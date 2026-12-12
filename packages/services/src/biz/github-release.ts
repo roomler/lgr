@@ -69,17 +69,32 @@ export async function releaseByTag(src: GithubSource, tag: string, agent: string
  * file is one it may serve, and one of THAT release's assets.
  */
 export async function openReleaseAsset(src: GithubSource, tag: string, asset: ReleaseAsset, agent: string): Promise<Response> {
-  const first = src.token
-    ? await src.fetch(`https://api.github.com/repos/${src.repo}/releases/assets/${asset.id}`, {
-      headers: githubHeaders(src.token, 'application/octet-stream', agent),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15_000),
-    })
+  let url = `https://api.github.com/repos/${src.repo}/releases/assets/${asset.id}`
+  const askApi = (at: string) => src.fetch(at, {
+    headers: githubHeaders(src.token, 'application/octet-stream', agent),
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15_000),
+  })
+  let first = src.token
+    ? await askApi(url)
     : await src.fetch(`https://github.com/${src.repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset.name)}`, {
       headers: { 'User-Agent': agent },
       redirect: 'manual',
       signal: AbortSignal.timeout(15_000),
     })
+  // ⚠ A repository that was transferred or renamed answers its old API path with a redirect to
+  // `api.github.com/repositories/<id>/…`. That is the same request at its new address, not the file.
+  // Taken as the storage hop below, it is asked without the octet-stream Accept, GitHub answers the
+  // asset's JSON description with a 200, and that would be streamed out as the installer (or as a
+  // master's update bundle). So it is asked again, the same way and by hand. Only a redirect that
+  // LEAVES the API is the storage hop. GitHub sends one such move; more is refused, not followed.
+  if (src.token) {
+    for (let moves = 0, next = movedOnApi(first, url); next; next = movedOnApi(first, url)) {
+      if (++moves > 2) throw new GithubReleaseError(502, 'upstream', 'GitHub moved the file\'s address more than twice.')
+      url = next
+      first = await askApi(url)
+    }
+  }
   let res = first
   if (first.status >= 300 && first.status < 400) {
     const location = first.headers.get('location')
@@ -90,4 +105,18 @@ export async function openReleaseAsset(src: GithubSource, tag: string, asset: Re
   }
   if (!res.ok) throw new GithubReleaseError(502, 'upstream', `The file could not be fetched (${res.status}).`)
   return res
+}
+
+/** Where a redirect from GitHub's API points, when it stays on the API (a moved repository); else null. */
+function movedOnApi(res: Response, from: string): string | null {
+  if (res.status < 300 || res.status >= 400) return null
+  const location = res.headers.get('location')
+  if (!location) return null
+  let to: URL
+  try {
+    to = new URL(location, from)
+  } catch {
+    return null
+  }
+  return to.protocol === 'https:' && to.host === 'api.github.com' ? to.toString() : null
 }

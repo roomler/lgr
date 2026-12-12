@@ -15,6 +15,8 @@ export interface DocumentEmailBody {
   locale?: string
   note?: string
   columns?: string[]
+  /** The line grid's columns, in its order, the description first (`print-line-columns.ts`); never a `gr:` one. */
+  lineColumns?: string[]
 }
 
 /**

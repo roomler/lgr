@@ -44,14 +44,27 @@
  * lgrai.app takes the epoch's pages because they continue its chain, and the master's tick asks for
  * every id lgrai.app's copy holds and journals each again. The copy loses what the master deleted,
  * keeps the issued sale with an alarm, and is the master's again, document for document. Numbering
- * stays open: the master lost a record, not its data. Then (FR-20.65, plan step P3-2c) a document
- * whose id another org holds on lgrai.app is set aside: what the shop writes next still reaches the
- * copy, the Servers page lists it, and a move back waits for it.
+ * stays open: the master lost a record, not its data. A move back then waits on the sale the copy
+ * kept (FR-20.80, B31): lgrai.app's move names it by its number, and the master's banner says what
+ * the move waits on and since when. The admin cancels it, and the shop writes on the master again.
+ * Then (FR-20.65, plan step P3-2c) a document whose id another org holds on lgrai.app is set aside:
+ * what the shop writes next still reaches the copy, the Servers page lists it, and a move back waits
+ * for it.
  *
- *   bun packages/tests/src/two-node/move-e2e.script.ts [--promote | --reseed | --reconcile]
+ * Or, with `--second-move` (FR-20.80, B31): the shop issues a sale through the org's address, and
+ * after the move back the org moves to the SAME server again. The server proves that the read-only
+ * copy it kept still equals what lgrai.app verified when the org left, takes lgrai.app's copy over
+ * it, and is the org's home at the next epoch, holding what lgrai.app froze; its writes reach the
+ * mirror on a new chain. Moved back once more, the copy gets one contact written straight into the
+ * server's database, as a `mongosh` slip would: a third move is refused there in words that name
+ * the collection, the copy stays as it was, and lgrai.app unfreezes the org. The server names the
+ * release in its Cargo manifest; while that is below `TAKE_OVER_MASTER_VERSION`, the first release
+ * that takes a copy over, its link reports that release, the one this tree is cut into.
+ *
+ *   bun packages/tests/src/two-node/move-e2e.script.ts [--promote | --reseed | --reconcile | --second-move]
  *
  * Needs: `cargo build` (packages/server), `bun run build` + `bun run build:server` (dist/lgr-server).
- * About three minutes. Passwords and keys are read, never printed. Exit 0 when every check passed.
+ * About three minutes, six with `--second-move`. Passwords and keys are read, never printed. Exit 0 when every check passed.
  */
 import { MongoBinary, MongoMemoryReplSet } from 'mongodb-memory-server'
 import { createHash, randomBytes } from 'node:crypto'
@@ -65,12 +78,15 @@ import { chaosProxy } from './chaos-proxy'
 import { PERMISSIONS } from 'config/constants'
 import { mongoose } from 'db/connection'
 import { REPLICATION_META } from 'db/replication/meta.generated'
-import { Identity, OnpremCredential, OrgAddress, User } from 'db/models'
-import { createTestContact, createTestOrg } from '../helpers/factories'
+import { withoutDerivedFields } from 'db/plugins/invoice-number-parts'
+import { Identity, OnpremCredential, OrgAddress } from 'db/models'
+import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
 import { mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 import { collectionDigests } from 'services/biz/move/move-bundle'
 import { homePart } from 'services/biz/replication/project'
 import { BSON, idKey } from 'services/biz/replication/pages'
+import { meetsMinimum } from 'services/biz/desktop/version'
+import { TAKE_OVER_MASTER_VERSION, masterVersionOf } from 'services/biz/move/master-version'
 
 const REPO = resolve(import.meta.dir, '..', '..', '..', '..')
 const EXE = join(REPO, 'packages', 'server', 'target', 'debug', process.platform === 'win32' ? 'lgr-server.exe' : 'lgr-server')
@@ -84,6 +100,7 @@ const LOCAL_PASSWORD = randomBytes(12).toString('base64url')
 const PROMOTE = process.argv.includes('--promote')
 const RESEED = process.argv.includes('--reseed')
 const RECONCILE = process.argv.includes('--reconcile')
+const SECOND = process.argv.includes('--second-move')
 
 let failed = 0
 const check = (label: string, ok: boolean, detail = '') => {
@@ -107,7 +124,18 @@ mkdirSync(SCRATCH, { recursive: true })
 const ca = makeTestCa(join(SCRATCH, 'ca'))
 const caFile = join(SCRATCH, 'ca', 'ca.crt')
 const globalPort = freePort()
-const front = tlsFront({ hostname: '127.0.0.1', port: globalPort }, ca)
+// `--second-move`: what the server's link says it runs, its hello and its health, at least the release that takes a
+// copy over. Only that field of those two frames, and only while the binary's own release is lower; the run says so once.
+let raised = false
+const released = (m: string | Buffer) => {
+  if (typeof m !== 'string' || !m.startsWith('{') || !m.includes('"versions"')) return m
+  const f = JSON.parse(m)
+  if ((f.t !== 'hello' && f.t !== 'health') || meetsMinimum(f.versions?.app, TAKE_OVER_MASTER_VERSION)) return m
+  if (!raised) console.log(`NOTE  the server's binary is ${f.versions?.app ?? 'of no release'}, below ${TAKE_OVER_MASTER_VERSION}, the first release that takes a copy over: this script's front reports ${TAKE_OVER_MASTER_VERSION} to lgrai.app in its place`)
+  raised = true
+  return JSON.stringify({ ...f, versions: { ...f.versions, app: TAKE_OVER_MASTER_VERSION } })
+}
+const front = tlsFront({ hostname: '127.0.0.1', port: globalPort }, ca, SECOND ? { fromClient: released } : {})
 const chaos = await chaosProxy({ hostname: '127.0.0.1', port: front.port })
 const SERVER = `https://localhost:${chaos.port}`
 const gmongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } })
@@ -187,7 +215,8 @@ try {
   const org = await createTestOrg({ name: 'Move E2E Ltd', slug: 'move-e2e', description: 'a shop' } as any)
   const orgId = org._id as any
   const ana = await Identity.create({ email: 'ana@move-e2e.test', emailVerified: true, firstName: 'Ana', lastName: 'Shop', tokenVersion: 0, password: await Bun.password.hash(random()), passwordSetBy: 'self', isActive: true } as any)
-  const admin = await User.create({ orgId, identityId: ana._id, email: ana.email, username: 'ana', firstName: 'Ana', lastName: 'Shop', role: 'admin', isActive: true, permissions: [], password: await Bun.password.hash(random()) } as any)
+  // With the org's built-in admin role, as every person has one (FR-27): the factory gives it.
+  const admin = await createTestUser(orgId, { identityId: ana._id, email: ana.email, username: 'ana', firstName: 'Ana', lastName: 'Shop', role: 'admin', isActive: true, permissions: [], password: await Bun.password.hash(random()) } as any)
   await OnpremCredential.create({ identityId: ana._id, orgId, kind: 'password', verifier: await Bun.password.hash(LOCAL_PASSWORD, { algorithm: 'argon2id' }), tvAtSet: 0, setAt: new Date() })
   for (let i = 0; i < 60; i++) await createTestContact(orgId, { companyName: `Client ${i}`, notes: 'x'.repeat(300) } as any)
   mkdirSync(join(GLOBAL_UPLOADS, String(orgId), 'docs'), { recursive: true })
@@ -205,6 +234,9 @@ try {
   const apiUp = await until(async () => ((await supStatus())?.children ?? []).some((c: any) => c.name === 'api' && c.state === 'running'), 180_000)
   check('the supervisor runs its mongod and the API', !!apiUp)
   const nodeId: string = JSON.parse(readFileSync(join(DATA, 'state', 'node.json'), 'utf8')).nodeId
+  // The API publishes its seal key as it starts: registered after that, the first token carries it (FR-20.40),
+  // and the next one is ten minutes away.
+  await until(() => existsSync(join(DATA, 'state', 'seal-pub.json')), 120_000)
   const reg = await cli('register', '--server', SERVER, '--code', code, '--link', 'full', '--name', 'Move e2e')
   check('the master registers with global at Full', reg.code === 0, reg.out.split('\n').slice(-2).join(' | '))
   if (reg.code !== 0) throw new Error('registration failed')
@@ -231,7 +263,7 @@ try {
   }, 120_000, 2000)
   if (!ready) {
     const r = await asAdmin('POST', `/org/${orgId}/moves/preflight`, { nodeId })
-    check('preflight passes once the master is connected and healthy', false, JSON.stringify(r.body?.checks?.filter((c: any) => !c.ok)))
+    check('preflight passes once the master is connected and healthy', false, JSON.stringify(r.body?.checks?.filter((c: any) => !c.ok) ?? { status: r.status, body: r.body }))
     throw new Error('preflight never passed')
   }
   check('preflight passes once the master is connected and healthy', true)
@@ -283,7 +315,8 @@ try {
     for (const e of Object.values(REPLICATION_META)) {
       if ((e.class !== 'R' && e.class !== 'S') || !e.orgPath) continue
       const docs = await db.collection(e.collection).find(e.orgPath === '_id' ? { _id: orgId } : { orgId }, { promoteValues: false }).toArray()
-      if (docs.length) out[e.collection] = Object.fromEntries(docs.map((d: any) => [idKey(d._id), createHash('sha256').update(BSON.serialize(homePart(d, e))).digest('hex')]))
+      // Without what each server derives for itself (#929, an invoice's running number), as the move's digests compare.
+      if (docs.length) out[e.collection] = Object.fromEntries(docs.map((d: any) => [idKey(d._id), createHash('sha256').update(BSON.serialize(homePart(withoutDerivedFields(e.collection, d), e))).digest('hex')]))
     }
     return out
   }
@@ -292,7 +325,19 @@ try {
       const head = await headOf()
       return head > 0 && (await mirrorAt()) >= head && JSON.stringify(await digest(mdb)) === JSON.stringify(await digest(gdb))
     }, ms, 1500)
-    check(label, !!ok, `journal head ${await headOf()}, mirror ${await mirrorAt()}`)
+    check(label, !!ok, `journal head ${await headOf()}, mirror ${await mirrorAt()}${ok ? '' : await unequal()}`)
+  }
+  // What a failed comparison names: each document that differs, and for the first, how.
+  const unequal = async () => {
+    const [m, g] = [await digest(mdb), await digest(gdb)]
+    const ids = [...new Set([...Object.keys(m), ...Object.keys(g)])].flatMap(c => [...new Set([...Object.keys(m[c] ?? {}), ...Object.keys(g[c] ?? {})])].filter(id => m[c]?.[id] !== g[c]?.[id]).map(id => [c, id]))
+    if (!ids.length) return ''
+    const [c, id] = ids[0]
+    const e: any = Object.values(REPLICATION_META).find(x => x.collection === c)
+    const [a, b] = await Promise.all([mdb, gdb].map(async db => { const d = (await db.collection(c).find(e.orgPath === '_id' ? { _id: orgId } : { orgId }, { promoteValues: false }).toArray()).find((x: any) => idKey(x._id) === id); return d && homePart(withoutDerivedFields(c, d), e) }))
+    const keys = [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])].filter(k => JSON.stringify(a?.[k]) !== JSON.stringify(b?.[k]))
+    const how = !a || !b ? `only on ${a ? 'the master' : 'lgrai.app'}` : keys.length ? `fields ${keys.map(k => `${k}: ${JSON.stringify(a[k])} / ${JSON.stringify(b[k])}`).join(', ')}` : `the same fields, master order ${Object.keys(a).join(',')} / lgrai.app ${Object.keys(b).join(',')}`
+    return `; differ: ${ids.map(([x, y]) => `${x} ${y}`).join(', ')}; ${c} ${id}: ${how}`
   }
   await caughtUp('the master pages the org from the move on, and the mirror holds it whole')
   await mdb.collection('contacts').insertMany(Array.from({ length: 20 }, (_, i) => ({ _id: new mongoose.Types.ObjectId(), orgId, companyName: `Written at the shop ${i}`, type: 'customer', isActive: true })))
@@ -313,6 +358,37 @@ try {
   const masterSigner = (new Elysia().use(jwt({ name: 'jwt', secret: apiSecrets.JWT_SECRET })) as any).decorator.jwt
   const shopToken = await masterSigner.sign({ id: String(admin._id), email: admin.email, username: 'ana', firstName: 'Ana', lastName: 'Shop', role: 'admin', orgId: String(orgId), permissions: [...PERMISSIONS] })
   const bearer = { authorization: `Bearer ${shopToken}` }
+
+  // ── FR-20.18: setup, completed as its console completes it, before the address serves anything ─────
+  // The one-time token opens a session; then the link level the server registered at, no LAN and no copy of the
+  // backups, and finish, which needs an org homed here. `settings` and `finish` each start the server again in
+  // its own process (`Supervisor::request_reload`), the console and the API with it; after `finish` there is
+  // no console, and the tunnel carries the org's address.
+  const apiPid = async () => ((await supStatus())?.children ?? []).find((c: any) => c.name === 'api' && c.state === 'running')?.pid
+  const startedAgain = (before: unknown) => until(async () => { const p = await apiPid(); return p && p !== before ? p : false }, 180_000, 1000)
+  const setupFailed = await (async () => {
+    const at = 'http://127.0.0.1:4497'
+    const opened = await fetch(`${at}/__lgr/setup/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: readFileSync(join(DATA, 'keys', 'setup-token'), 'utf8').trim() }) })
+    const cookie = (opened.headers.get('set-cookie') ?? '').split(';')[0]
+    if (opened.status !== 204 || !cookie) return `the session: ${opened.status}`
+    const step = async (name: string, body: unknown) => {
+      const r = await fetch(`${at}/__lgr/setup/api/${name}`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null)
+      return { status: r?.status ?? 0, body: await r?.text().catch(() => '') }
+    }
+    const link = await step('link', { level: 'full' })
+    if (link.status !== 200) return `link: ${link.status} ${link.body}`
+    const before = await apiPid()
+    const settings = await step('settings', { lan: { on: false }, backup: {} })
+    if (settings.status !== 202) return `settings: ${settings.status} ${settings.body}`
+    const applied = await startedAgain(before)
+    if (!applied) return 'the server did not start again with its settings'
+    // Refused with 503 (or not answered) while the console and the API start again.
+    const finish = await until(async () => { const r = await step('finish', {}); return r.status === 0 || r.status === 503 ? false : r }, 120_000, 2000)
+    if (!finish || finish.status !== 200) return `finish: ${finish ? `${finish.status} ${finish.body}` : 'never answered'}`
+    return (await startedAgain(applied)) ? '' : 'the server did not start again without its console'
+  })()
+  const serves = !setupFailed && await until(async () => (await viaAddress(`/api/org/${orgId}/invoicing/contact?size=1`, { headers: bearer })).status === 200, 180_000, 2000)
+  check('setup completes as its console completes it, and the org\'s address then reaches the master', !setupFailed && !!serves && existsSync(join(DATA, 'state', 'setup-complete')), setupFailed || (serves ? '' : 'the address never served'))
 
   const nobody = await viaAddress('/', { headers: { accept: 'text/html' } }, 'nobody-here.lgrai.app')
   check('an address nobody has answers 404, from lgrai.app', nobody.status === 404, `${nobody.status}`)
@@ -664,6 +740,27 @@ try {
     const after = await until(async () => (await mirrorAt()) >= (await headOf()) && (await sameButTheSale()), 120_000, 1500)
     check('what the shop writes next reaches the copy', !!after, `journal head ${await headOf()}, mirror ${await mirrorAt()}`)
 
+    // ── FR-20.80 (B31): a move back waits on the sale the copy kept; both sides say so, and it is cancelled ──
+    const keptBack = await asAdmin('POST', `/org/${orgId}/moves/`, { to: 'global' })
+    check('the admin starts a move back while the copy keeps that sale', keptBack.status === 200 && keptBack.body?.move?.kind === 'to_global', JSON.stringify(keptBack.body?.move ? { state: keptBack.body.move.state } : keptBack.body))
+    const waits: any = await until(async () => {
+      const r = await asAdmin('GET', `/org/${orgId}/moves/current`)
+      return r.body?.move?.waiting?.on === 'digests' && (r.body.move.salesOnlyHere?.numbers ?? []).includes('INV-2026-00077') ? r.body.move : false
+    }, 300_000, 3000)
+    check('…it waits on the digests, and lgrai.app\'s move names the kept sale by its number', !!waits && String(waits.waiting.detail ?? '').includes('issued sales lgrai.app holds and the server does not: INV-2026-00077'), JSON.stringify(waits ? { waiting: waits.waiting, salesOnlyHere: waits.salesOnlyHere } : 'no such wait'))
+    const banner: any = await until(async () => {
+      const b: any = await (await viaAddress(`/api/org/${orgId}/home`, { headers: bearer })).json().catch(() => null)
+      return b?.waiting?.on === 'digests' && String(b.waiting.detail ?? '').includes('INV-2026-00077') ? b : false
+    }, 120_000, 3000)
+    check('…and the master\'s banner says what the move back waits on, since when, and the sale', !!banner && banner.home === 'here' && banner.state === 'freezing' && !!waits && new Date(banner.waiting.since).getTime() === new Date(waits.waiting.since).getTime(), JSON.stringify(banner?.waiting ?? null))
+    const cancelled = waits ? await asAdmin('POST', `/org/${orgId}/moves/${waits.id}/abort`) : null
+    check('the admin cancels the move back', cancelled?.body?.move?.state === 'aborted', JSON.stringify(cancelled?.body?.move ? { state: cancelled.body.move.state, error: cancelled.body.move.error } : cancelled?.body ?? null))
+    const again = await until(async () => {
+      const r = await viaAddress(`/api/org/${orgId}/invoicing/contact`, { method: 'POST', headers: { ...bearer, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'customer', companyName: 'Written after the cancelled move back' }) })
+      return r.status === 200 ? r : false
+    }, 120_000, 3000)
+    check('…and the shop writes on the master again', !!again && ((await mdb.collection('org_homes').findOne({ orgId })) as any)?.state === 'active')
+
     // ── FR-20.65 (P3-2c): a document lgrai.app cannot write is set aside, and the org goes on ────────
     // Another org on lgrai.app holds the id the shop's next contact gets (an org copied under another id).
     const clash = new mongoose.Types.ObjectId()
@@ -681,6 +778,27 @@ try {
     check('…and a move back waits for it', whole?.ok === false, JSON.stringify(whole))
     const shown = await asAdmin('GET', `/org/${orgId}/nodes/mirror`)
     check('…which the Servers page lists', shown.body?.mirror?.deadLetters?.open === 1 && shown.body.mirror.deadLetters.items?.[0]?.reason === 'foreign_collision', JSON.stringify(shown.body?.mirror?.deadLetters))
+  }
+
+  // `--second-move`: the sale the shop issues through the org's address, and the release the server's link reports.
+  let shopSale = { id: '', number: '' }
+  if (SECOND) {
+    const client: any = await mdb.collection('contacts').findOne({ orgId, companyName: 'Written through the address' })
+    const json = { ...bearer, 'content-type': 'application/json' }
+    const made: any = await (await viaAddress(`/api/org/${orgId}/invoices`, { method: 'POST', headers: json, body: JSON.stringify({
+      type: 'invoice', direction: 'outgoing', contactId: String(client?._id), issueDate: new Date().toISOString().slice(0, 10), currency: 'EUR', exchangeRate: 1, paymentMethod: 'bank_transfer',
+      lines: [{ description: 'Sold at the shop', quantity: 1, unit: 'pcs', unitPrice: 100, discount: 0, taxRate: 20, taxAmount: 20, lineTotal: 120 }],
+      subtotal: 100, discountTotal: 0, taxTotal: 20, total: 120,
+    }) })).json().catch(() => null)
+    const id = String(made?.invoice?.id ?? made?.invoice?._id ?? '')
+    const sent: any = id ? await (await viaAddress(`/api/org/${orgId}/invoices/${id}/send`, { method: 'POST', headers: json, body: '{}' })).json().catch(() => null) : null
+    const row: any = id ? await mdb.collection('invoices').findOne({ _id: new mongoose.Types.ObjectId(id) }) : null
+    shopSale = { id, number: String(row?.invoiceNumber ?? '') }
+    check('the shop issues a sale through the org\'s address, on the master', row?.status === 'sent' && !!row.invoiceNumber && !String(row.invoiceNumber).startsWith('DRF'), JSON.stringify(row ? { status: row.status, number: row.invoiceNumber } : sent ?? made))
+    const reports = async () => masterVersionOf(await gdb.collection('nodes').findOne({ _id: nodeId }))
+    if (!(await until(async () => meetsMinimum(await reports(), TAKE_OVER_MASTER_VERSION), 75_000, 2000))) {
+      throw new Error(`the server reports ${(await reports()) ?? 'no release'}: a move to it again needs ${TAKE_OVER_MASTER_VERSION} or later when it is moved back from`)
+    }
   }
 
   if (!PROMOTE && !RESEED && !RECONCILE) {
@@ -729,6 +847,97 @@ try {
     check('its address stops reaching the server once the org is home on lgrai.app', !!unrouted)
     const leftAudit = await until(() => gdb.collection('auditlogs').findOne({ orgId, entityType: 'org_move', entityName: 'to lgrai.app' }), 10_000)
     check('the org\'s trail, written on the master before the freeze, came back with it', !!leftAudit)
+  }
+
+  if (SECOND) {
+    // ── FR-20.80 (B31): what the move back kept, on both sides ────────────────────────────────────────
+    const homeAt = async (db: any) => { const h: any = await db.collection('org_homes').findOne({ orgId }); return h && { home: h.home, epoch: h.epoch, state: h.state } }
+    const left: any = await gdb.collection('org_moves').findOne({ orgId, kind: 'to_global', state: 'done' }, { sort: { startedAt: -1 } })
+    check('lgrai.app\'s record of the move back keeps the digests it verified, and the release the server left on',
+      Object.keys(left?.verified?.digests ?? {}).length > 0 && meetsMinimum(left.verified.serverReleaseWhenLeft, TAKE_OVER_MASTER_VERSION),
+      JSON.stringify(left ? { collections: Object.keys(left.verified?.digests ?? {}).length, release: left.verified?.serverReleaseWhenLeft } : null))
+    const keptSale: any = await mdb.collection('invoices').findOne({ _id: new mongoose.Types.ObjectId(shopSale.id) })
+    check('…and the master\'s read-only copy still holds what the shop wrote, the sale among it',
+      keptSale?.invoiceNumber === shopSale.number && !!(await mdb.collection('contacts').findOne({ orgId, companyName: 'Written through the address' })), JSON.stringify(await homeAt(mdb)))
+
+    // ── to the same server again: the copy it kept is proven, then lgrai.app's is taken over it ────────
+    const pre: any = await until(async () => {
+      const r = await asAdmin('POST', `/org/${orgId}/moves/preflight`, { nodeId })
+      return r.status === 200 && r.body.ok ? r.body : false
+    }, 120_000, 2000)
+    const failing = pre ? [] : ((await asAdmin('POST', `/org/${orgId}/moves/preflight`, { nodeId })).body?.checks ?? []).filter((c: any) => !c.ok)
+    check('the move to the same server passes its preflight, which offers to take the old copy over',
+      (pre?.checks ?? []).some((c: any) => c.name === 'take_over' && c.ok) && !(pre?.checks ?? []).some((c: any) => String(c.name).startsWith('old_copy')), JSON.stringify(failing))
+    if (!pre) throw new Error('the move to the same server never passed its preflight')
+    const second = await asAdmin('POST', `/org/${orgId}/moves/`, { nodeId })
+    const secondId = String(second.body?.move?.id ?? '')
+    check('the admin starts it, and the org freezes on lgrai.app', second.status === 200 && second.body?.move?.state === 'freezing', JSON.stringify(second.body?.move ? { state: second.body.move.state } : second.body))
+    const phases: string[] = []
+    const done2: any = await until(async () => {
+      const p: any = await mdb.collection('node_state').findOne({ _id: `move:${secondId}` as any })
+      if (p?.value?.phase && phases[phases.length - 1] !== p.value.phase) phases.push(p.value.phase)
+      const r = await asAdmin('GET', `/org/${orgId}/moves/current`)
+      return r.body?.move?.id === secondId && ['done', 'aborted'].includes(r.body.move.state) ? r.body.move : false
+    }, 300_000, 1000)
+    check('the move ends done', done2?.state === 'done', JSON.stringify(done2 ? { state: done2.state, error: done2.error } : 'no end'))
+    if (done2?.state !== 'done') throw new Error('the second move did not finish')
+    const ended: any = await until(async () => {
+      const p: any = await mdb.collection('node_state').findOne({ _id: `move:${secondId}` as any })
+      return ['imported', 'reported', 'active'].includes(p?.value?.phase) ? p.value : false
+    }, 60_000)
+    check('the server took the copy over, licensed by its own proofs, to the import',
+      !!ended && ended.takeOver?.moveBackId === String(left?._id) && !!ended.licence, JSON.stringify({ phases, at: ended?.phase, takeOver: !!ended?.takeOver, licence: !!ended?.licence }))
+    check('lgrai.app names the server the org\'s home, at the next epoch', JSON.stringify(await homeAt(gdb)) === JSON.stringify({ home: nodeId, epoch: 3, state: 'active' }), JSON.stringify(await homeAt(gdb)))
+    const there = await until(async () => { const h = await homeAt(mdb); return h?.home === nodeId && h.state === 'active' ? h : false }, 60_000)
+    check('…and the server makes it home there, at that epoch', !!there && (there as any).epoch === 3, JSON.stringify(await homeAt(mdb)))
+    const moved2: any = await gdb.collection('org_moves').findOne({ _id: new mongoose.Types.ObjectId(secondId) })
+    // Its own arrival is in its trail since: the audit trail is checked by itself below.
+    const ours2: Record<string, { count: number; sha256: string }> = { ...(moved2?.digests ?? {}) }
+    const theirs2: Record<string, { count: number; sha256: string }> = { ...(await collectionDigests(mdb as any, orgId)) }
+    delete ours2.auditlogs
+    delete theirs2.auditlogs
+    const differ2 = [...new Set([...Object.keys(ours2), ...Object.keys(theirs2)])].filter(c => ours2[c]?.sha256 !== theirs2[c]?.sha256 || ours2[c]?.count !== theirs2[c]?.count)
+    check('the server holds the org as lgrai.app froze it, collection by collection', Object.keys(ours2).length > 0 && !differ2.length, differ2.length ? `differ: ${differ2.join(', ')}` : `${Object.keys(ours2).length} collections`)
+    const arrival = await until(() => mdb.collection('auditlogs').findOne({ orgId, entityType: 'org_move', entityName: `from lgrai.app, replacing the copy of the move back ${String(left?._id)}` }), 30_000)
+    check('the server\'s audit trail records the arrival, and the copy it replaced', !!arrival)
+    await mdb.collection('contacts').insertOne({ _id: new mongoose.Types.ObjectId(), orgId, companyName: 'Written after the second move', type: 'customer', isActive: true })
+    await caughtUp('what the shop writes after the take-over reaches the mirror, on its new chain')
+
+    // ── back once more; then a copy changed by hand is never taken over ─────────────────────────────────
+    const backAgain = await until(async () => {
+      const r = await asAdmin('POST', `/org/${orgId}/moves/preflight`, { to: 'global' })
+      return r.status === 200 && r.body.ok ? r.body : false
+    }, 120_000, 2000)
+    const back2 = backAgain ? await asAdmin('POST', `/org/${orgId}/moves/`, { to: 'global' }) : null
+    const back2Done: any = back2?.status === 200 ? await until(async () => {
+      const r = await asAdmin('GET', `/org/${orgId}/moves/current`)
+      return r.body?.move?.id === back2.body.move.id && ['done', 'aborted'].includes(r.body.move.state) ? r.body.move : false
+    }, 300_000, 2000) : null
+    const leftAgain = await until(async () => { const h = await homeAt(mdb); return h?.home === 'global' ? h : false }, 60_000)
+    check('the org moves back once more: lgrai.app its home at the next epoch, the server keeping its copy',
+      back2Done?.state === 'done' && JSON.stringify(await homeAt(gdb)) === JSON.stringify({ home: 'global', epoch: 4, state: 'active' }) && (leftAgain as any)?.epoch === 4,
+      JSON.stringify({ back: back2Done ? { state: back2Done.state, error: back2Done.error } : back2?.body ?? 'no preflight', global: await homeAt(gdb), server: await homeAt(mdb) }))
+    if (back2Done?.state !== 'done') throw new Error('the second move back did not finish')
+    // One contact, written straight into the copy with the driver: a `mongosh` slip.
+    await mdb.collection('contacts').insertOne({ _id: new mongoose.Types.ObjectId(), orgId, companyName: 'Written into the copy by hand', type: 'customer', isActive: true })
+    const held = await mdb.collection('contacts').countDocuments({ orgId })
+    const pre3 = await until(async () => {
+      const r = await asAdmin('POST', `/org/${orgId}/moves/preflight`, { nodeId })
+      return r.status === 200 && r.body.ok ? r.body : false
+    }, 120_000, 2000)
+    const third = pre3 ? await asAdmin('POST', `/org/${orgId}/moves/`, { nodeId }) : null
+    const thirdId = String(third?.body?.move?.id ?? '')
+    check('a third move to the server starts: lgrai.app cannot know the copy changed', third?.status === 200 && third.body?.move?.state === 'freezing', JSON.stringify(third?.body?.move ? { state: third.body.move.state } : third?.body ?? 'no preflight'))
+    const ended3: any = thirdId ? await until(async () => {
+      const r = await asAdmin('GET', `/org/${orgId}/moves/current`)
+      return r.body?.move?.id === thirdId && ['done', 'aborted'].includes(r.body.move.state) ? r.body.move : false
+    }, 300_000, 2000) : null
+    const refused: any = thirdId ? (await mdb.collection('node_state').findOne({ _id: `move:${thirdId}` as any }))?.value : null
+    check('the server refuses it, in words that name the collection that changed', refused?.phase === 'refused' && refused.code === 'copy_changed' && String(refused.reason).includes('contacts'), JSON.stringify(refused ? { phase: refused.phase, code: refused.code, reason: refused.reason } : null))
+    check('…its copy stays as it was', (await mdb.collection('contacts').countDocuments({ orgId })) === held && !!(await mdb.collection('invoices').findOne({ _id: new mongoose.Types.ObjectId(shopSale.id) })) && JSON.stringify(await homeAt(mdb)) === JSON.stringify({ home: 'global', epoch: 4, state: 'active' }), JSON.stringify(await homeAt(mdb)))
+    check('lgrai.app aborts the move with that reason', ended3?.state === 'aborted' && String(ended3.error ?? '').includes('contacts'), JSON.stringify(ended3 ? { state: ended3.state, error: ended3.error } : 'no end'))
+    const writes = await asAdmin('POST', `/org/${orgId}/invoicing/contact`, { type: 'customer', companyName: 'Written on lgrai.app after the refusal' })
+    check('…and the org is not frozen there: lgrai.app writes it, its home at the same epoch', writes.status === 200 && JSON.stringify(await homeAt(gdb)) === JSON.stringify({ home: 'global', epoch: 4, state: 'active' }), `${writes.status} ${JSON.stringify(await homeAt(gdb))}`)
   }
 } catch (e) {
   failed++

@@ -1,0 +1,246 @@
+---
+paths:
+  - "packages/api/src/warehouse/controllers/{movement,movement-email,warehouse,opening-stock,stock-level,cost-layer,inventory-count}.controller.ts"
+  - "packages/api/src/warehouse/lib/**"
+  - "packages/services/src/biz/*movement*"
+  - "packages/services/src/biz/*stock*"
+  - "packages/services/src/biz/warehouse.service.ts"
+  - "packages/services/src/biz/external-warehouses.ts"
+  - "packages/services/src/biz/costing.service.ts"
+  - "packages/services/src/biz/postings/post-entries.ts"
+  - "packages/config/src/{external-warehouse,movement-*,stock-receipt-price}.ts"
+  - "packages/db/src/models/{stock-movement,warehouse,stock-level}.model.ts"
+  - "packages/reporting/src/{pdf/,}stock-movement*"
+  - "packages/web/src/modules/inventory/views/{Movement,Warehouse}*"
+  - "packages/web/src/modules/inventory/components/Movement*"
+  - "packages/web/src/modules/inventory/composables/{movement-*,useMovementPrint}.ts"
+  - "packages/web/src/modules/inventory/api/{movements,warehouses}.ts"
+  - "packages/ui-shared/src/components/{DecimalField,PriceSelectButton}.vue"
+  - "packages/ui-shared/src/composables/movement-print-prices.ts"
+  - "packages/tests/src/**/*{movement,warehouse,stock}*"
+  - "packages/e2e/tests/*{movement,warehouse}*"
+  - "packages/services/src/biz/invoicing.service.ts"
+  - "packages/services/src/biz/doc-import/{persist,map-movement,commit}.ts"
+  - "packages/config/src/access/levels.ts"
+  - "packages/web/src/modules/inventory/composables/useBookedEdit.ts"
+---
+
+# Rules and traps: Warehouse, products, pricing and orders: Stock movements and external warehouses
+
+Part of [`warehouse.md`](../warehouse.md), the rule of its area: a stock booking as one transaction, external warehouse rules and transfers, the stock movement print, „Цена на изписване" line price, reverting a movement, editing a booked movement, a movement keeping its articles' prices
+Every section stands here as it stood there. Why each one exists: [`docs/history/warehouse.md`](../../../docs/history/warehouse.md).
+
+## A stock booking is one transaction (FR-29 A, #794)
+
+- **`{ session }` joins the caller's transaction** and starts none. The caller then commits or aborts
+  both, and sends `stock.movement.confirmed` itself AFTER its commit (`announceMovementConfirmed`).
+  ⚠ A caller that catches the booking's error must abort, never commit.
+
+- ⚠ **Every write of the booking carries the session**: `adjustStock`, `moveLevel`, `createCostLayers`,
+  `consumeCostLayers`, `restoreCostLayers` take it. A write without it commits at once, outside the
+  booking. `movement-confirm-atomic.flow` reads the driver's own calls and fails on one.
+
+- ⚠ **Never two operations at once on a transaction's session** (`Promise.all`). Both try to start
+  the transaction, and `withTransaction` runs the whole booking again.
+
+- ⚠ **A retry finishes what an earlier attempt left** (`createInvoiceStockMovement`'s `resume`): per warehouse a
+  completed movement carrying the document's id stands, a draft one is removed and booked afresh. It is never
+  skipped: `/send` used to skip "a movement with this id exists", issuing the invoice with its goods unmoved.
+
+## External warehouse (2026-11-16)
+
+- **`Warehouse.isExternal`** (rules in `config/src/external-warehouse.ts`: pure, shared by the form
+  and the server). Never default and external together: 422 `external_default`. A warehouse does not
+  BECOME external while a `StockLevel` of it has `quantity != 0` or `reservedQuantity > 0`: 422
+  `warehouse_holds_stock`, with `articles` (how many). External → own is always allowed. ⚠ That
+  check reads the levels alone: a draft movement or an ORDO allocation that names the warehouse does
+  not stop it.
+
+- ⚠ **`GET /warehouse/warehouse` answers only the warehouses that keep stock.** Every picker in every
+  app lists through this route, and none of them may offer an external one. `?external=include`
+  answers all (the Warehouses page, the movement form, the movements filter), `?external=only` the
+  external ones; any other value is the default.
+
+- **The server's "default, else first warehouse" fallbacks skip one**: doc-import (`persist.ts`,
+  `map-movement.ts#resolveWarehouse`), Files (`doc-pipeline`, `compare-snapshot`, `doc-reconcile`),
+  `orders-from-products`. The ops scripts that list warehouses over the API get the default above.
+  ⚠ The few that read `Warehouse` from the database themselves do not skip one.
+
+- **Only a transfer names one, with a warehouse of our own on the other side**
+  (`config/src/movement-warehouses.ts#movementWarehouseRefusal`, told `fromExternal` / `toExternal`
+  by `services/biz/external-warehouses.ts#movementExternalSides`). 422
+  `external_warehouse_not_transfer`: a movement of any other type names one. 422
+  `transfer_without_own_warehouse`: a transfer names no warehouse of our own. Doors:
+  `movement.controller` POST `/`, POST `/with-update`, PUT `/:id`, POST `/:id/confirm`;
+  `/doc-import/convert`; `doc-import/commit.ts`; the movement form, before it sends anything. The
+  flag is read at the door and never remembered on a draft, so a draft whose warehouse became
+  external since is judged at `/confirm`. Opening stock writes levels past the engine, so it refuses
+  one at its own door (422 `external_warehouse`). A transfer-only session (FR-26.7) writes both
+  directions: an external warehouse counts as a named side.
+
+- ⚠ **Completed, `fromWarehouseId` / `toWarehouseId` name only warehouses whose stock the movement
+  moved.** `confirmMovement` books an external side as if the movement named none (no level, no cost
+  layer; goods from one arrive at the line's cost, as a receipt's do) and, in the update that
+  completes it, moves that id to `externalFromWarehouseId` / `externalToWarehouseId`. Every reader
+  that derives stock from movements relies on it, and none reads the pair. ⚠ It is NOT a refusal in
+  `confirmMovement`, which never refuses (see its note): the engine is the last line of defence for
+  what passes no door (an import, a replay, a count, the legacy POS). A draft keeps the form's choice
+  in the two stock fields.
+
+- ⚠ **Goods from an external warehouse that say no cost arrive at what the article costs here**
+  (`warehouse.service#costsAt`: the average of its level in the receiving warehouse, so the arrival
+  moves no average; with no level, its purchase price; with neither, zero as before). A role that does
+  not see costs posts `unitCost: 0`, and averaged in at zero every delivery from the other site
+  pulled the average down. The line keeps the `unitCost` it said; `resolvedUnitCost` is what was
+  booked. ⚠ Only for an external From. A transfer between two of our own warehouses arrives at what
+  the goods cost where they left, whatever the line says (#778: the source level's average, the layers
+  consumed, or the standard cost); a source with no level falls back to the line.
+
+- ⚠ **A sale or a bill never names one.** `invoicing.service#stockBooking` refuses a document whose
+  product line names an external warehouse (`stock_line_external_warehouse`): `/send` answers 400
+  before a number is drawn, `/receive` 422, and the till's sale reports it as its stock error. No
+  picker offers one on a document, so this is a warehouse that became external after the line was
+  written (an order's allocation, a pinned default) or an API client. Booking nothing there would be
+  a document issued with its stock unmoved, which is what the function's two older refusals exist to
+  stop.
+
+- **Reading the other side**: `fromWarehouseId || externalFromWarehouseId`. `sideIsExternal`
+  (`config/external-warehouse`) is the one rule behind `fromExternal` / `toExternal` on the list, on
+  `GET /:id` and on the print: booked, the pair says so; a draft, the warehouse as it is now. The
+  list's `warehouseId` filter and its two name sorts follow the pair. ⚠ The `stock-movements` report
+  and the product ledger read the stock fields alone: the external side is blank there. The digest
+  files every transfer under „transferred", whichever way it went.
+
+- ⚠ **A transfer posts no journal entry** (`createMovementValuationEntry` books receipts, dispatches
+  and returns only), with an external side as without: goods sent to another site leave the stock
+  and stay on the inventory account.
+
+- **Print** („Print Stock Movement", owner 2026-12-10): `GET /warehouse/movement/:id/export?locale=` answers
+  `<movementNumber>.pdf`, any type and status, to whoever may read the movement, with the prices
+  `priceLevel=<key>` or `priceLevels=<a>,<b>,…` ask for, in that order (`config/stock-receipt-price`).
+  `/stock-receipt` is its alias, kept for a tab left open across the release: there none asked prints the default
+  level, and it refuses no movement any more. `services/biz/stock-movement-print.service.ts` (each route's answer
+  and refusals), `services/biz/stock-movement-document.service.ts` (`stockMovementDocumentData`,
+  `renderStockMovementPdf`: one function for the routes and for anything that sends the sheet on),
+  `services/biz/stock-movement-prices.ts` (which figure each price is, and its currency),
+  `reporting/pdf/stock-movement.pdf.ts` (`buildStockMovementsHtml`), `reporting/stock-movement.i18n.ts` ×4. The
+  title follows the type („Стокова разписка" a receipt, „Складова разписка" a transfer, a general title with a type
+  row otherwise); then number, date, From / To with „(външен)", partner, the document that booked it, reference,
+  the prices and „Цени към", note, the lines (№, name, unit, quantity, the prices) and two signature lines.
+  - ⚠ No price and no total unless a price is asked for, and no print ever carries a total: none asked is the
+    sheet the movement e-mail attaches, byte for byte (`unit/stock-movement-sheet-pin.test.ts`). A line's
+    `unitCost` is a cost not every role sees (on a sale's dispatch, the sale price), and that sheet leaves the org.
+    The page with prices: the reporting rule.
+  - **The prices of the moment it happened**: a level prints what the movement KEPT (`lines[].prices`,
+    `pricesAt`, `config/movement-prices`), whatever the catalogue says since. ⚠ A draft keeps nothing: a draft,
+    or a movement that keeps none, prints the catalogue's of the day it prints, and the sheet says „Цени към
+    <date>", as it does when the kept prices are of another day than the movement's.
+  - **`booked`** is the line's own `unitCost`, named by the goods' direction (`bookedPriceWord`,
+    `config/stock-receipt-price`): „Цена на заприходяване" when they came in (a receipt, production in, an
+    adjustment that found goods), „Цена на изписване" when they went out or moved (a dispatch, a transfer, a
+    write-off). It is in the currency of the document that booked the movement, or the org's when the movement
+    was claimed by one (`stockReceiptCurrency`).
+  - ⚠ **Who sees what**: `booked` is a cost figure (`products.costs`, S-39). Every other level asks what keeps
+    the price kept at it out of the movement's own answer (`capOfStockReceiptLevel` calls `capOfMovementPrice`,
+    FR-27.11), so the print never shows a level `redactMovementLine` withholds. All are checked before anything
+    prints: 403 `capability_required` naming every capability missing.
+    The document that booked the movement is named only to a session that reads its kind (#493), and only while
+    it stands: a voided bill is named no more. „Приел" names who received the goods, only when they came into a
+    warehouse of ours: the bill's creator on a bill's receipt the session sees, else the movement's.
+  UI: Print on the movement form and on each row of the list
+  (`web/src/modules/inventory/composables/useMovementPrint.ts`), downloaded as the tab's session.
+
+- **Tests**: `unit/external-warehouse.test.ts`, `unit/stock-movement-document.test.ts`,
+  `unit/stock-movement-prices.test.ts`, `unit/stock-movement-sheet-pin.test.ts`,
+  `integration/movement-print.flow.test.ts`, `integration/external-warehouse.flow.test.ts`, `e2e/tests/external-warehouse.spec.ts`
+  (`invoicing-inventory`). ⚠ The spec names its warehouses to sort LAST and scrolls the picker: a
+  warehouse is never removed, and a select renders only the rows in view, so leftovers sorting first
+  would push the seed's warehouses out of the other specs' pickers.
+
+## „Цена на изписване": a dispatch's or a transfer's line price, picked (2026-12-03)
+
+- On a **dispatch** and a **transfer** the movement form's Unit Cost cell is
+  `web/src/modules/inventory/components/MovementCostField.vue`: the tag icon of an invoice line
+  (`ui-shared/PriceSelectButton.vue`, here with `label`, `extraOptions` and `activePrice`) before the
+  DecimalField. Its menu lists the article's **average cost in the warehouse the goods leave** and its
+  **purchase price** (read by the page when the menu opens, type `cost`), then `/pricing/options?all=true`:
+  the selling price and every named price, filterless „Цена N" slots included. The option at the
+  line's current price is the marked one. A receipt and an adjustment keep the plain field.
+- ⚠ **It prices the movement, never the stock.** A dispatch leaves at the level's cost and moves no
+  average; an own-warehouse transfer arrives at the source's cost (#778). The picked figure is the line's
+  `unitCost`: the document's price (the warehouse-operations report's Цена/Стойност), with
+  `resolvedUnitCost` what was booked. It does reach valuation where the line always did: a transfer
+  from an external warehouse that names a cost, or a source with no level.
+- Access: the menu reads `/pricing/options` (`pricing.read`), which `movements.create` now implies;
+  the cell itself shows only to a role that sees costs (`seesCosts`).
+- Tests: `integration/movement-discharge-price.flow.test.ts`, `unit/access-fields.test.ts`,
+  `e2e/tests/movement-discharge-price.spec.ts` (`invoicing-inventory`). `unit/fields-and-dialogs`
+  follows the Unit Cost into `MovementCostField` for its DecimalField rule.
+
+## Reverting a movement (2026-12-07, #1086)
+
+- ⚠ **Only a reversal leaves at its own cost** (`moveLevel`'s `restoreAverage`, set from `movement.reversalOf`).
+  Every other booking takes goods out at the average and must keep doing so: a dispatch or a write-off leaving at its
+  line's price would move the average of what stays.
+- ⚠ **The claim is the lock.** The original's `reversedBy` is set by a conditional update on
+  `{ status: 'completed', reversedBy: { $exists: false } }` inside the booking's transaction. A read-then-write lets
+  two clicks book two mirrors.
+- ⚠ **A mirror's journal entry is the original's, swapped** (`post-entries#postMovementReversal`), never a valuation
+  of the mirror itself: `createMovementValuationEntry` counts every `return` as a receipt (`isReceipt`), so the
+  valued mirror of a receipt (a return to the supplier) would add to the stock account instead of clearing it. A
+  movement already reverted is never posted again (`reversedBy` → null).
+- ⚠ **`movements.revert` is an extra, in no level and no built-in template** (`config/access` `EXTRAS`). In a level
+  it would hand every manager-like role the power to undo booked stock.
+- A mirror carries no contact and no bill or invoice is ever made from it (`receipt_is_reversal`,
+  `dispatch_is_reversal`); an adjustment's inventory count is cancelled with it.
+
+## Editing a booked movement (2026-12-08)
+
+`PUT /:id` on a completed movement (`services/biz/movement-edit.service.ts`) changes it in place and books it again
+under its own number: no mirror document, no event, no journal entry. The audit row (`update`, its lines as
+`SKU qty @ cost`) is the history.
+
+- ⚠ **The undo is the inverse of what `bookLines` booked, never of what the type says**: the TRACKED sides
+  (`fromWarehouseId` / `toWarehouseId` of the completed movement) swapped, `mirrorLines` costs, `reversalOf` set (so
+  `restoreAverage` puts the average back). For a movement that fits its type that is the revert's mirror; a historic
+  misfit (a dispatch naming To, FR-22.31b) booked by its sides, and `reversalShape` would add its stock a second time.
+  Never re-derive the sides from `external*` or from the warehouses' `isExternal` as it is now: a warehouse made
+  external since would be taken back from a level the movement never fed.
+- ⚠ **Only the end state is judged.** Undo-then-rebook can dip a level below zero inside the transaction, and a WAC
+  booking never refuses that (`adjustStock`). Each level is compared before and after: below zero AND below where it
+  was → `edit_short_stock`, unless the org allows negative stock.
+- ⚠ **`revision` is the lock, for edits and reverts alike.** The edit claims with `updateInOrg(…, { status:
+  'completed', reversedBy: { $exists: false }, revision: <the one it read> })` and a revert claims on the same
+  revision, so neither books on lines the other changed. The page sends the revision it loaded (`movement_changed`).
+- ⚠ **What it refuses, and why**: held by a document (`movementHolderOf`, the revert's list); an import's marker in
+  `notes` (`stokrazp:` …: the import's idempotency key, and the books pair receipts by it); a journal entry posted or
+  owed (a `PostingJob` not `done`, or `done` with an entry: revert it instead, which takes the entry back); layered
+  costing; a reversal, a reverted movement, `recordOnly`; no lines (revert instead); a count-linked correction's
+  warehouse. Transfers and corrections never have a posting job (`VALUED_MOVEMENT_TYPES`).
+- ⚠ **A role that sees no costs sends 0s.** `keepCosts` keeps each line's cost per article (one it adds costs what it
+  costs on our side: To, or From when To is another company's) and the total is recomputed from the kept lines.
+  Taking the page's 0s would revalue the stock.
+- **Access**: `movements.edit-booked`, an extra in no level (`EXTRAS`). `PUT warehouse/movement/:id` has an exact rule
+  admitting it alone; the handler keeps drafts to the movements work (`DRAFT_WORK`). FR-26.7 still holds: a role
+  without `movements.create` (a Seller) edits booked TRANSFERS only.
+- A correction's inventory count follows (`followCount`): a count made first keeps every article it counted (one no
+  longer moved, at no difference); a count the correction made lists what the correction moves.
+
+## A movement keeps its articles' prices (2026-12-10)
+
+„Print Stock Movement" prints a line's prices as they were when the movement happened: `lines[].prices`, `pricesAt`,
+`pricesFrom` (`config/movement-prices`, `services/biz/movement-prices.service.ts`, the model doc's "The prices of the
+moment").
+
+- ⚠ **Taken at a booking, an edit, a save of the movement's document, or by migration 0029. Never at a print.** A new
+  path that books stock must go through `bookMovement` (or take them itself, as `lib/opening-stock` does): a booked
+  movement without them prints the catalogue of the day it is printed, which is exactly what the owner asked to end.
+- ⚠ **The booking reads them in its costing read** (`costingOfArticles`' `opts.prices`), never in a read of its own:
+  FR-29.5 holds a booking to the same number of reads for 10 lines as for 100, and a second read breaks it.
+- ⚠ **A re-take is a compare-and-set on what it read, and writes only on a change** (`revision`, `pricesAt`, still
+  booked and not reverted). A save that changed no figure keeps `pricesAt`: that date is what the print says.
+- ⚠ **Every answer that carries a movement's lines goes through `redactMovement` / `redactMovementLine`**: they drop
+  each level the role does not see (`capOfMovementPrice`; „Доставна цена" is a cost figure). The kept prices are
+  prices like any other. A create entry of a movement booked in its own request (a revert's mirror, an import) holds
+  them too: `audit-visible` reads them level by level. Anything else that reads movements shapes its rows field by
+  field (ledgers, reports, a bill's receipts): never spread a whole line into an answer.

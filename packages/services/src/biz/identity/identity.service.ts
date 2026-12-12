@@ -20,6 +20,8 @@ import { isLinkedMaster } from '../node/link.js'
  *     the person is invited instead, and joins by proving it is them;
  *   - the password, email and name of a person with an active membership elsewhere are refused
  *     to an org admin (`identity_shared`). Role, permissions, position and username stay per org.
+ *     Their NAME is still theirs to change: on their account page (`account.service#changeOwnName`),
+ *     and an admin on their own row too. Never their own email or password from that row.
  *
  * **Before the migration has run** a person may still be unlinked `User` rows. An address counts
  * as taken when ANY user has it, and a consented join that finds such rows leaves the new
@@ -46,10 +48,21 @@ export type IdentityRefusal =
   | 'no_password'
   | 'slug_taken'
   | 'reset_invalid'
+  | 'name_required'
   // FR-20.5: the org's home is another server
   | 'org_home_elsewhere'
   // FR-20.42: a linked master's people are lgrai.app's
   | 'edit_on_lgrai'
+  // FR-20.42 (B29): a linked master makes no person; they join it by an invitation accepted on lgrai.app
+  | 'create_on_lgrai'
+  // FR-20.42 (B29): "Add user" on a linked master; the person is invited instead
+  | 'invite_only'
+  // FR-20.42 (B29): a linked master's invitations are accepted on lgrai.app, never at the master
+  | 'accept_on_cloud'
+  // FR-20.42 (B29): a linked master founds no org; one is founded on lgrai.app and moved to it
+  | 'found_on_lgrai'
+  // FR-20.42 (B29): the org's server cannot take a join now (not registered, a clone alarm, the org not active on it)
+  | 'home_unavailable'
 
 const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   identity_exists: {
@@ -86,6 +99,7 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   no_password: { status: 409, message: 'This account has no password yet. Use “Forgot password” to set one.' },
   slug_taken: { status: 409, message: 'This organization address is taken. Choose another.' },
   reset_invalid: { status: 400, message: 'This link has expired or was already used. Ask for a new one.' },
+  name_required: { status: 422, message: 'A first name and a last name are needed.' },
   org_home_elsewhere: {
     status: 409,
     message: 'This organization is managed on its own server. Join it there, or ask its administrator.',
@@ -93,6 +107,26 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   edit_on_lgrai: {
     status: 409,
     message: 'This server is linked to lgrai.app: a person’s name, email and password are changed on lgrai.app, and reach this server from there.',
+  },
+  create_on_lgrai: {
+    status: 409,
+    message: 'This server is linked to lgrai.app: a person joins it by an invitation, and their account is made on lgrai.app.',
+  },
+  invite_only: {
+    status: 409,
+    message: 'This server is linked to lgrai.app: a new person is added by an invitation, which they accept on lgrai.app.',
+  },
+  accept_on_cloud: {
+    status: 409,
+    message: 'This server is linked to lgrai.app: an invitation is accepted on lgrai.app, and from there the new member is added to this server.',
+  },
+  found_on_lgrai: {
+    status: 409,
+    message: 'This server is linked to lgrai.app: a new organization is founded on lgrai.app and then moved to this server.',
+  },
+  home_unavailable: {
+    status: 409,
+    message: 'This organization’s server cannot take new people right now. Try again later, or ask its administrator.',
   },
 }
 
@@ -147,8 +181,15 @@ export interface NewIdentity {
   oauthProvider?: { provider: string; providerId: string }
 }
 
-/** Create a person. An address or provider account that is already someone's is `refusal`. */
+/**
+ * Create a person. An address or provider account that is already someone's is `refusal`.
+ *
+ * FR-20.42 (B29): the product's one maker of a person, and a linked master makes none (`create_on_lgrai`):
+ * its people are lgrai.app's, and one reaches it only with an invitation's join, the move or a restore.
+ * `unit/person-writers.test.ts` holds the list of every other insert of a person, each with its reason.
+ */
 export async function createIdentity(fields: NewIdentity, refusal: IdentityRefusal): Promise<IIdentity> {
+  if (isLinkedMaster()) throw new IdentityError('create_on_lgrai')
   const now = new Date()
   try {
     return await Identity.create({
@@ -246,6 +287,8 @@ export async function resolveOAuthJoin(info: { provider: string; providerId: str
   const byEmail = await Identity.findOne({ email: normalizeEmail(info.email) }).exec()
   if (byEmail) return { kind: 'existing', identity: byEmail }
   if (await hasUnlinkedUsers(info.email)) return { kind: 'unlinked' }
+  // B29: a linked master makes no person (`createIdentity`). Refused here, before the invite is used.
+  if (isLinkedMaster()) throw new IdentityError('create_on_lgrai')
   return { kind: 'new' }
 }
 
@@ -264,6 +307,8 @@ export async function identityForOperatorJoin(
 ): Promise<{ identity: IIdentity; created: boolean } | null> {
   const existing = await Identity.findOne({ email: normalizeEmail(fields.email) }).select('+password').exec()
   if (existing) return { identity: existing, created: false }
+  // B29: a linked master makes no person, and no membership without one (`operatorJoinRefusal`).
+  if (isLinkedMaster()) throw new IdentityError('create_on_lgrai')
   if (await hasUnlinkedUsers(fields.email)) return null
   // An operator chose this password, not the person: they change it before joining another org.
   const operatorSet = {
@@ -272,6 +317,25 @@ export async function identityForOperatorJoin(
     passwordSetByOrgId: fields.passwordSetByOrgId ?? (orgId as NewIdentity['passwordSetByOrgId']),
   }
   return { identity: await createIdentity(operatorSet, 'identity_exists'), created: true }
+}
+
+/**
+ * B29: what `identityForOperatorJoin` would refuse for `email` here, asked by an operator script before
+ * its first write so that a refusal leaves nothing behind. A linked master makes no person, and no
+ * membership without one: only a person it already holds joins it by a script.
+ */
+export async function operatorJoinRefusal(email: string): Promise<IdentityError | null> {
+  if (!isLinkedMaster() || (await Identity.exists({ email: normalizeEmail(email) }).exec())) return null
+  return new IdentityError('create_on_lgrai')
+}
+
+/**
+ * B29: a linked master founds no org (`found_on_lgrai`): one is founded on lgrai.app and moved to the server. Asked by
+ * an operator script before it founds one, so that the refusal leaves nothing behind (`createOrgForPerson` refuses the
+ * same way for the person who founds one).
+ */
+export function foundingRefusal(): IdentityError | null {
+  return isLinkedMaster() ? new IdentityError('found_on_lgrai') : null
 }
 
 export interface AdminIdentityEdit {
@@ -292,14 +356,36 @@ export interface AppliedAdminEdit {
 const changed = (next: string | undefined, current: string | undefined) =>
   next !== undefined && (next || undefined) !== (current || undefined)
 
+/** Who makes an admin's edit: the person the session names (`iid`), when it names one. */
+export interface AdminEditCaller {
+  iid?: string
+}
+
+/**
+ * The admin is editing THEMSELVES: the session's person is the member's. Told by the person, never
+ * by the user id alone: a session from before its membership was linked carries no `tv`, so
+ * nothing could revoke what it did to the person.
+ */
+const editsSelf = (member: IUser, caller?: AdminEditCaller) =>
+  !!caller?.iid && !!member.identityId && String(caller.iid) === String(member.identityId)
+
 /**
  * An org admin's edit of a member's password, email or name: refused for a person active in
  * another org, refused for an address that is someone else's, and otherwise applied to the
  * identity, which also bumps `tokenVersion` on a password change (ending the person's other
  * sessions) and mirrors onto every membership. An unlinked user (before the migration) is edited
  * as before: the caller writes the returned values onto the user alone.
+ *
+ * The one exception to `identity_shared`: an admin's own NAME, which is theirs to change wherever
+ * they work (as on their account page). Their own email and password stay refused here: a session
+ * alone must not change what recovers the account. Without `caller`, nobody is "themselves".
  */
-export async function applyAdminIdentityEdit(member: IUser, orgId: string, edit: AdminIdentityEdit): Promise<AppliedAdminEdit> {
+export async function applyAdminIdentityEdit(
+  member: IUser,
+  orgId: string,
+  edit: AdminIdentityEdit,
+  caller?: AdminEditCaller,
+): Promise<AppliedAdminEdit> {
   const emailChange = edit.email !== undefined && normalizeEmail(edit.email) !== normalizeEmail(member.email)
   const nameChange =
     changed(edit.firstName, member.firstName) || changed(edit.middleName, member.middleName) || changed(edit.lastName, member.lastName)
@@ -313,7 +399,7 @@ export async function applyAdminIdentityEdit(member: IUser, orgId: string, edit:
     throw new IdentityError('email_taken')
   }
   if (member.identityId && !(await canOrgAdminManageCredentials(member.identityId, orgId))) {
-    throw new IdentityError('identity_shared')
+    if (edit.password || emailChange || !editsSelf(member, caller)) throw new IdentityError('identity_shared')
   }
 
   const passwordHash = edit.password ? await Bun.password.hash(edit.password) : undefined

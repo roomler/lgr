@@ -30,7 +30,9 @@ const contactName = (c: any): string => c?.companyName || [c?.firstName, c?.last
  * customer, and the articles its lines fall back to. Every read names the org (S-35): an id the
  * order holds that is not this org's resolves to nothing. Exported for its test.
  */
-export async function customerOrderCtx(orgId: string, order: any, locale: string): Promise<CustomerOrderCtx> {
+/** `lineColumns`: the order tree's code columns (⊆ code, tariffCode, checked by the route), right after the article. */
+export async function customerOrderCtx(orgId: string, order: any, locale: string, lineColumns?: readonly string[]): Promise<CustomerOrderCtx> {
+  const codes = !!lineColumns?.length
   const productIds = [...new Set<string>((order.lines || []).map((l: any) => (l.productId ? String(l.productId) : '')).filter(Boolean))]
   const [org, contact, products] = await Promise.all([
     Org.findById(orgId, { name: 1, taxNumber: 1, vatNumber: 1, email: 1, phone: 1, 'settings.timezone': 1 }).lean().exec(),
@@ -41,7 +43,7 @@ export async function customerOrderCtx(orgId: string, order: any, locale: string
       ).lean().exec()
       : null,
     productIds.length
-      ? Product.find({ orgId, _id: { $in: productIds } } as any, { name: 1, sku: 1, unit: 1 }).lean().exec()
+      ? Product.find({ orgId, _id: { $in: productIds } } as any, { name: 1, sku: 1, unit: 1, ...(codes ? { code: 1, tariffCode: 1 } : {}) }).lean().exec()
       : [],
   ])
   const o = org as any
@@ -52,8 +54,9 @@ export async function customerOrderCtx(orgId: string, order: any, locale: string
     order,
     org: { name: o?.name || '', taxId: o?.taxNumber, vatId: o?.vatNumber, email: o?.email, phone: o?.phone },
     customer: { name: contactName(c), taxId: c?.taxId || c?.taxNumber, vatId: c?.vatNumber, email: c?.email, phone: c?.phone || c?.mobile },
-    productInfo: Object.fromEntries((products as any[]).map((p) => [String(p._id), { name: p.name, sku: p.sku, unit: p.unit }])),
+    productInfo: Object.fromEntries((products as any[]).map((p) => [String(p._id), { name: p.name, sku: p.sku, unit: p.unit, ...(codes ? { code: p.code, tariffCode: p.tariffCode } : {}) }])),
     locale,
+    ...(codes ? { lineColumns } : {}),
     generatedAt: new Date(`${today}T00:00:00.000Z`),
   }
 }
@@ -68,7 +71,7 @@ export async function customerOrderCtx(orgId: string, order: any, locale: string
 export async function renderInternalOrderPdf(
   orgId: string,
   orderId: string,
-  opts?: { locale?: string },
+  opts?: { locale?: string; lineColumns?: readonly string[] },
 ): Promise<RenderInternalOrderPdfResult> {
   const order: any = isId(orgId) && isId(orderId)
     ? await InternalOrder.findOne({ _id: orderId, orgId } as any).lean().exec()
@@ -76,7 +79,7 @@ export async function renderInternalOrderPdf(
   if (!order) return { ok: false, status: 404, message: 'Incoming order not found' }
 
   // Outside the `try`: a failed read is the server's error to report, not the renderer's.
-  const ctx = await customerOrderCtx(orgId, order, opts?.locale || 'en')
+  const ctx = await customerOrderCtx(orgId, order, opts?.locale || 'en', opts?.lineColumns)
   try {
     const buffer = await generateCustomerOrderPDF(ctx)
     if (!buffer) return { ok: false, status: 503, message: 'PDF renderer unavailable' }

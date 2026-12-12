@@ -1,0 +1,123 @@
+---
+paths:
+  - "packages/web/src/modules/invoicing/pos/**"
+  - "packages/web/src/modules/invoicing/views/CashSale*"
+  - "packages/web/src/modules/invoicing/manifest.ts"
+  - "packages/api/src/lib/pos-redirect.ts"
+  - "packages/api/src/spa-fallback.ts"
+  - "packages/ui-shared/src/nav/**"
+  - "packages/ui-shared/src/composables/useFiscalBridge*"
+  - "packages/ui-shared/src/components/cash-register/**"
+  - "packages/tests/src/unit/module-manifests*"
+  - "packages/tests/src/unit/page-registry*"
+  - "packages/tests/src/unit/pos-redirect*"
+  - "packages/tests/src/unit/return-path*"
+  - "packages/e2e/tests/till-*"
+  - "packages/e2e/tests/pos-redirects*"
+  - "packages/e2e/tests/helpers/fake-serial*"
+  - "packages/tests/src/integration/spa-fallback*"
+---
+
+# Rules and traps: Fiscal devices, the till and SUPTO: The till's pages in Invoicing
+
+Part of [`fiscal.md`](../fiscal.md), the rule of its area: /pos/* and /invoicing/pos/* redirects, canOpenPage, isTillOnly, tillRedirect, PIN guard, the till's cart leave guard and lost answers, Web Serial port per tab, CashSaleFormView draft page, negative stock at the till, moved pages' stored state
+Every section stands here as it stood there. Why each one exists: [`docs/history/fiscal.md`](../../../docs/history/fiscal.md).
+
+## The till lives in Invoicing (2026-10-31)
+
+- ⚠ **`/pos/*` still answers, and must.** Tills store `Desktop.startPath: /pos/`, and the shell opens
+  it on the server. `api/src/lib/pos-redirect.ts` is the map, called from `spaErrorHandler`'s
+  NOT_FOUND branch just before the shell is chosen, so `spa-fallback.flow.test.ts` drives it through
+  the real plugins in both static modes. An on-prem master runs the same file.
+
+- **302, never 301**, with `no-store`: a browser keeps a permanent redirect, and a rollback has to
+  bring the old app back.
+
+- **`/pos` or `/pos/…`, never a prefix**: `/posters` is not the POS. A file (`/pos/assets/*`) is a 404.
+
+- ⚠ **`/invoicing/pos/*` answers too**, in the router: Phase 0 served the till there, so a bookmark, a
+  desktop's start path or a sign-in's return may name it. Named redirects in the manifest, which keep
+  the query, and `pos.terminal`, `pos.orders` and `pos.orders.detail` alive as names.
+  `module-manifests.test.ts` drives them on the real route table and holds them to the server's map.
+
+- ⚠ **`canOpenPage` is the one rule for who may open what.** ★, „+ Нов", the menu, `tillRedirect`, the
+  PIN's landing and the org switch's all ask it. `module-manifests.test.ts` is the table: each kind of
+  person, every page, on the real router. It mirrors the server: a page opens for the capabilities
+  `config/access/pages.ts#PAGE_ACCESS` names (FR-27.2; the legacy `PageDef.need`/`roles`/`area` are gone
+  since P3-6), Devices for `devices.*` as well. Writes stay the server's.
+
+- **`isTillOnly`** (`ui-shared/nav/page-registry.ts`): a PIN session, or `pos.*` with no right that
+  opens another page of the app (`invoicing.*`, `inventory.*`). No default role is one today.
+  ⚠ **`readsDocuments` is another question**: whether a session reads `/invoices`. `CashSalesView`
+  drops export, import, print, email and the document page without it. `pos.*` + `inventory.*` is not
+  till-only and still reads no documents.
+
+- **`tillRedirect` holds the links the menu does not offer.** A till-only session on any other page of
+  the module, and anyone on a till page `canOpenPage` refuses (an accountant's old bookmark of
+  `/cash-sales/new`), go to `tillLanding`: the terminal, or the journal for someone who may only read
+  it (`pos.read`, a PIN of someone without `pos.write`). So does someone with the till on the app's
+  home who cannot read it, which is where the tile leads. Never to a page they cannot use. Someone who
+  may read neither stays: the server answers them. ⚠ The router matches without regard to case, and the
+  registry's paths are lower case: the guard lowers the path before it asks.
+
+- ⚠ **A till sale's row opens on `/view` (`CashRegisterDocument`), for every role** (`journalRoute`): its
+  tender, its stock and its storno chain are there, and the back-office form shows none of them. A
+  back-office sale or an import keeps its document page, `/edit`.
+
+- ⚠ **The PIN guard is for `meta.till` routes only.** Every other invoicing page keeps the portal's
+  sign-in. `tillRedirect` asks `pinOffered()` first, so a session-less till page costs a request, and
+  three seconds at most: the router waits for it, and no answer is a no. The pad's password link carries `?to=` on as `?next=`, so that way in returns to the page too.
+
+- ⚠ **A filled cart is asked about, and a sale on its way cannot be left.** The menu, ★, „+ Нов" and Back
+  are a click from the terminal, and the cart lives in the view, so `PosTerminalView` has a leave guard
+  (`leave-cart-dialog`), on update too: `openPage` remounts this page under another address, and no leave
+  guard runs for that. It also counts as work (`registerUnsavedCheck`), so a new build never reloads it away.
+
+- ⚠ **A lost answer** (`answerLost`, `isOutcomeUnknown`): the sale may exist. The question says so and
+  sends them to CR Sales first. It never says "not sold yet". ⚠ The idempotency key dies with the view, so
+  someone who leaves and rings the same basket again books a second sale (reproduced): that is what the
+  question is for.
+
+- ⚠ **The basket holds still from the moment it is sent until a real answer.** A retry is the same sale
+  only with the same body, and any other body is a new key: that is what keeps „Complete Sale will not ring
+  it up twice" true. So the lines, the method and the receipt type freeze, and with the answer lost the
+  catalog goes and Close Session is off (the key is good for that session only).
+
+- **F5, a closed tab, an address typed, the shell's Reload** get the browser's own question while the cart
+  holds lines, those two states included. ⚠ The app's own page loads do not stop at it: a failed move and an
+  org switch both refuse a filled cart first. A line added while a switch is on its way gets past them, and
+  by then the tab's session has left the org the cart was rung in, so nothing is asked (`askBeforeUnload`).
+  A sign-out and a dead session go the same way, unasked.
+
+- ⚠ **Only the till's views ask for a port, and a page load reopens one anywhere.** Web Serial gives a
+  port to ONE tab. `requestPort`, the browser's picker, is a gesture on the terminal or the device page.
+  The state is a module singleton, so a bridge opened there stays open while the tab moves around, and
+  the shell's chip reads its status (FR-24.17). But the module also reopens a remembered port by itself
+  500 ms after a page load (FR-24.41, `resume`, with no gesture), and `ModuleLayout` imports it, so this
+  runs on any module's page, in every tab of that org: the one that loses gets `port_in_use`, never status
+  `error`. `e2e/tests/till-printer-walk.spec.ts` walks the menu with one up, on a stand-in port
+  (`helpers/fake-serial.ts`), and fails on a page load.
+
+- **`CashSaleFormView` serves `/cash-sales/:id/edit`, and `/cash-sales/draft` for a draft left on it.**
+  It stood at `/cash-sales/new` until the terminal took that address, and a Pending-changes entry
+  names that route: `tillRedirect` brings `?restore=` to `draft`, ahead of the till's permissions, since
+  the person who wrote it may hold no `pos.*`. Nothing links to it otherwise. ⚠ It is keyed with
+  `useDocumentRouteKey`, as the other document views are: both addresses are one view, and left mounted
+  it showed an open sale's lines under a New title, and Save issued them a second time. The back office's
+  `POST /invoices` for a cash sale stays: the import skills and the tests use it.
+
+- ⚠ **The till sells past stock by default** (FR-21.16: `allowNegative` comes from an org setting,
+  default allowed), and CS Terminal is the only way to ring up a new cash sale now. The old form's
+  availability check and transfer offer stay with its draft page.
+
+- ⚠ **A new cash sale has no customer, so customer-aware prices no longer apply by themselves.** The
+  terminal has no contact, so a contact tagged „Цена 4" gets the plain selling price unless the cashier
+  picks the tier. It follows from `/cash-sales/new` being the terminal (the owner, 2026-10-31): nobody without
+  `pos.write` starts a new cash sale in the UI either.
+
+- Moved pages keep their stored state: `LEGACY_PAGE_IDS` remaps ★ and usage counts from `/pos/*` and
+  from Phase 0's `/invoicing/pos/*` (one hop, so each names the final page). A pending change captured
+  under `appId: 'pos'` still restores: `handleRestore` reopens it by route name, and an entry whose name
+  is gone takes the server's 302 by its URL. `/pos` stays a return root (`return-path.ts`). An org's old
+  `OrgApp` row for `pos` is simply never read, whichever way it was set: `pos.*` alone decides who sees
+  the till now.

@@ -7,12 +7,18 @@ import { acceptableTokenAudiences, configuredRelease } from './desktop-v1.contro
 import { NodeError, enrollNode, issueNodeToken, nodeSelf, recordOrgState } from 'services/biz/node/node.service'
 import { relayMail } from 'services/biz/relay/mail-relay.service'
 import { documentJob, startDocumentJob } from 'services/biz/relay/documents-relay.service'
+import { relayVatLookup } from 'services/biz/relay/vat-relay.service'
+import { proposeInvite, revokeInvite } from 'services/biz/relay/invite-relay.service'
+import { acknowledgeJoins, memberJoinsFor } from 'services/biz/identity/member-join.service'
 import { ServerReleaseError, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
 import { IdpError, redeem as redeemIdpCode } from 'services/biz/idp/idp.service'
 import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
 import { OnpremCredentialError, credentialChangesFor } from 'services/biz/identity/onprem-credentials.service'
 import { MoveError, copied, copyFailed, copyFor, movesForNode } from 'services/biz/move/move.service'
+import { orgHomeForNode, recordOldCopyRemoval } from 'services/biz/move/old-copy.service'
 import { drained } from 'services/biz/move/move-back.service'
+import { keptSalesFor } from 'services/biz/move/kept-sales.service'
+import { SALE_COLLECTIONS, SALE_IDS_MAX } from 'services/biz/move/sale-ids'
 import { legalSeriesOf } from 'services/biz/move/promote.service'
 import { FENCED_CHUNK, fencedExportStatus, receiveFencedChunk } from 'services/biz/move/fenced-export.service'
 import { ReconcileRefused, mirrorIdsFor, reconcileReported } from 'services/biz/replication/reconcile'
@@ -251,6 +257,94 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
   })
 
   /**
+   * B37: one EU VAT number checked for this server with global's own key, which a server never holds,
+   * by the lookup global's own clerk runs. The answer is its result only; a Bulgarian number is the
+   * server's own to check (`vat-relay.service.ts`). ⚠ Never 404 of its own: a 404 here means this
+   * cloud does not have the route.
+   */
+  .post(
+    '/relay/vat-lookup',
+    async ({ node, body, status }: any) => {
+      const r = await relayVatLookup(node, body)
+      return r.status === 200 ? r.body : status(r.status, r.body)
+    },
+    {
+      body: t.Object({
+        orgId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        vatNumber: t.String({ minLength: 1, maxLength: 40 }),
+      }),
+    },
+  )
+
+  /**
+   * FR-20.42 (B29): an invitation an administrator made on this server. Global checks the server, the
+   * org and the inviter, records it, and mails it from its own template (`invite-relay.service.ts`).
+   * ⚠ Never 404 of its own: a 404 here means this cloud does not have the route.
+   */
+  .post(
+    '/relay/invites',
+    async ({ node, body, status }: any) => {
+      const r = await proposeInvite(node, body)
+      return r.status === 200 ? r.body : status(r.status, r.body)
+    },
+    {
+      body: t.Object({
+        proposalId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        orgId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        inviterIid: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        targetEmail: t.String({ maxLength: 320 }),
+        assignRoleId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        roleLabel: t.Optional(t.String({ maxLength: 120 })),
+        expiresInHours: t.Optional(t.Integer({ minimum: 1, maximum: 720 })),
+      }),
+    },
+  )
+  /** FR-20.42 (B29): revoke one, found by its id and its org together. ⚠ Never 404 of its own, as above. */
+  .post(
+    '/relay/invites/revoke',
+    async ({ node, body, status }: any) => {
+      const r = await revokeInvite(node, body)
+      return r.status === 200 ? r.body : status(r.status, r.body)
+    },
+    {
+      body: t.Object({
+        proposalId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        orgId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        byIid: t.String({ pattern: '^[0-9a-f]{24}$' }),
+      }),
+    },
+  )
+  /**
+   * FR-20.42 (B29): the accepted joins of the orgs that live on this server, oldest first, each with
+   * its person (`member-join.service.ts`). ⚠ Never 404 of its own, as above.
+   */
+  .get('/member-joins', async ({ node, status }: any) => {
+    const r = await memberJoinsFor(node)
+    return r.status === 200 ? r.body : status(r.status, r.body)
+  })
+  /**
+   * FR-20.42 (B29): the joins this server took, or could not take, with a reason code. It answers the
+   * count it moved and one result per join, in the order sent (`JoinAckResult`). ⚠ Never 404 of its own.
+   */
+  .post(
+    '/member-joins/ack',
+    async ({ node, body, status }: any) => {
+      const r = await acknowledgeJoins(node, body.items)
+      return r.status === 200 ? r.body : status(r.status, r.body)
+    },
+    {
+      body: t.Object({
+        items: t.Array(t.Object({
+          joinId: t.String({ pattern: '^[0-9a-f]{24}$' }),
+          outcome: t.String({ maxLength: 20 }),
+          reason: t.Optional(t.String({ maxLength: 40 })),
+          operatorCode: t.Optional(t.String({ maxLength: 20 })),
+        }), { maxItems: 1000 }),
+      }),
+    },
+  )
+
+  /**
    * FR-20.39 (plan step P2-4): "Sign in with LGR". This server redeems the code a person's browser
    * brought back, with the browser's PKCE verifier, for a 5-minute assertion signed by global's
    * identity key. A code is single use and spent by any mismatch.
@@ -404,6 +498,12 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         head: t.Integer({ minimum: 0 }),
         journalEpoch: t.Optional(t.Integer({ minimum: 0 })),
         digests: t.Optional(t.Record(t.String(), t.Object({ count: t.Integer({ minimum: 0 }), sha256: t.String({ pattern: '^[0-9a-f]{64}$' }) }), { maxProperties: 500 })),
+        // B31 (R10): the ids of the server's issued sales, once asked (`need: 'sales'`), or that it holds more. Of the
+        // collections that hold sales at most, each id shaped as an id (L10).
+        sales: t.Optional(t.Object({
+          ids: t.Optional(t.Record(t.String(), t.Array(t.String({ pattern: '^[0-9a-f]{24}$' }), { maxItems: SALE_IDS_MAX }), { maxProperties: SALE_COLLECTIONS.length })),
+          over: t.Optional(t.Integer({ minimum: 0 })),
+        })),
       }),
     },
   )
@@ -434,6 +534,41 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
     if (!OBJECT_ID.test(orgId) || !(node.orgIds ?? []).some((id: unknown) => String(id) === orgId)) return status(404, { code: 'not_found' })
     return { series: await legalSeriesOf(orgId) }
   })
+
+  /**
+   * FR-20 (B42): where an org lives now, for a server its history names (`orgHomeForNode`), asked
+   * before the server removes its old copy of the org. Any other server gets the 404 an unknown org
+   * gets. The org is a query parameter, as for `/legal-series`.
+   */
+  .get('/org-home', async ({ node, query, status }: any) =>
+    (await orgHomeForNode(node, String(query.orgId ?? ''))) ?? status(404, { code: 'not_found' }))
+
+  /**
+   * FR-20 (B42): a server the org's history names says that its administrator removed its old copy of
+   * the org (`recordOldCopyRemoval`): kept on the server's row, one per org, and audited once per
+   * removal. A removal heard after the server's last time as the org's home makes the next move to it
+   * plain (`tenureEnd`). 409 `lives_here` or `moving`; any other server gets the 404 an unknown org gets.
+   * The bounds below are all lgrai.app keeps of what the server says.
+   */
+  .post(
+    '/old-copy-removed',
+    async ({ node, body, status }: any) => {
+      const heard = await recordOldCopyRemoval(node, body)
+      return heard.ok ? heard : status(heard.status, { code: heard.code })
+    },
+    {
+      body: t.Object({
+        orgId: t.String({ maxLength: 64 }),
+        removalId: t.String({ pattern: '^[A-Za-z0-9_-]{1,64}$' }),
+        at: t.String({ maxLength: 64 }),
+        by: t.String({ maxLength: 200 }),
+        documents: t.Array(
+          t.Object({ name: t.String({ pattern: '^[A-Za-z0-9_-]{1,64}$' }), count: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }) }),
+          { maxItems: 200 },
+        ),
+      }),
+    },
+  )
 
   /**
    * FR-20.51 (P3-7): the master's account of the orgs it writes, every minute: its journal's head, a
@@ -480,6 +615,36 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
       }
     },
     { body: t.Object({ orgId: t.String({ maxLength: 24 }), journalEpoch: t.Integer({ minimum: 1 }), head: t.Integer({ minimum: 0 }), asked: t.Integer({ minimum: 0 }) }) },
+  )
+
+  /**
+   * B41: the issued sales lgrai.app's copy of an org holds and the org's home does not (the sales a reconcile kept),
+   * whole, with the documents they name that the copy holds, a page at a time, for the home to bring into its own
+   * books (`kept-sales.service.ts`). The home sends its own ids of one collection; the answer is EJSON, as for
+   * `/reconcile/ids`. The org is a body field, never `:orgId` in the path.
+   */
+  .post(
+    '/reconcile/kept-sales',
+    async ({ node, body, status, set }: any) => {
+      try {
+        const page = await keptSalesFor(node, body)
+        set.headers['content-type'] = 'application/json'
+        return BSON.EJSON.stringify(page, { relaxed: false })
+      } catch (e) {
+        if (e instanceof ReconcileRefused) return status(e.status, { code: e.code, message: e.message })
+        throw e
+      }
+    },
+    {
+      // The ask's shape and bounds (422). Which collections hold sales is the service's own check (400 `bad_request`).
+      body: t.Object({
+        orgId: t.String({ maxLength: 24 }),
+        coll: t.String({ maxLength: 40 }),
+        ids: t.Array(t.String({ pattern: '^[0-9a-f]{24}$' }), { maxItems: SALE_IDS_MAX }),
+        after: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        through: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+      }),
+    },
   )
 
   /** The master's registration as global sees it: which orgs it serves, at which link level. */

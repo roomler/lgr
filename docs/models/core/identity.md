@@ -41,6 +41,7 @@ Bundles built before this change have no `Identity` section, so the legacy `User
 | Endpoint | Who | Does |
 |----------|-----|------|
 | `POST /auth/password` | an org session or identity-only token (Bearer) | Change the password, proving the current one. Becomes `self`, bumps `tokenVersion`, mirrors the legacy copy; this tab gets a fresh token |
+| `PUT /auth/profile` | an org session or identity-only token (Bearer) | Change the name (trimmed; first and last required, `name_required`; a blank middle name clears it). Mirrored onto every membership homed here, each audited in its org. No `tokenVersion` bump: this tab gets a token carrying the new name. A linked master refuses it (`edit_on_lgrai`) |
 | `POST /auth/password/forgot` | anyone | Mails a reset link (60 min, single use). The same answer for any address; limited per address and per IP in counters of its own |
 | `POST /auth/password/reset` | the link | Sets a `self` password, verifies the address, activates a waiting person and the memberships that waited, spends their other links |
 | `POST /invite/:code/accept` | the signed-in person (Bearer) | Joins the invite's org with its role. Needs an own credential (rule 3) |
@@ -61,12 +62,43 @@ A token naming a person is live only while they are active and its `tv` equals t
 `tokenVersion` (checked by all eight auth plugins, cached a minute per process). A password change
 bumps it.
 
+### Staying signed in: refresh tokens (2026-12)
+
+A session token lives 24 hours. Every sign-in that yields a person (a token with `iid`: password
+login, the legacy `orgSlug` path when linked, the OAuth code redeem and OAuth sign-up, "Sign in with
+LGR" on a master, joining by invite, founding an org) also sets the httpOnly cookie
+`__Host-refresh` (Secure, `Path=/`, no Domain, `SameSite=Strict`, 30 days). No session without a
+person gets one, nor a till PIN session, a desktop or a node. A switch keeps the cookie the browser has.
+
+`POST /api/auth/refresh` trades it: the bearer is the tab's own token, verified but possibly expired
+(it only names which session goes on), and the cookie is the credential. Refused with **401**, and
+the cookie cleared, unless the token's record is live, the bearer names the same person, the
+person's CURRENT `tokenVersion` is the one the family began with, and (for an org session) the
+membership is still theirs and live. The answer is a fresh 24-hour token minted from current data
+(`sessionFor(member, identity)`; an identity-only bearer gets an identity-only token), the session
+cookie, and a new refresh token: **rotated on every use**, each valid 30 days from its own issue.
+No cookie at all answers **400 `no_refresh_token`** (a public route never answers 401 anonymously).
+
+| Event | Effect |
+|-------|--------|
+| A rotated token presented again within 60 s | Traded once more: a sibling in the same family (two tabs, a lost answer) |
+| ... after 60 s | Taken as stolen: the whole family is revoked, 401 |
+| `POST /auth/logout` | The presented token's family is revoked, the cookie cleared |
+| Password change or reset | Every family of the person is revoked; the browser that changed it gets a new one |
+
+Records live in `refresh_tokens` (model `RefreshToken`, global, no `tenantPlugin`): `identityId`,
+`familyId`, `tokenHash` (SHA-256 only, unique), `tv`, `expiresAt` (TTL index), `rotatedAt`/
+`replacedBy`, `revokedAt`/`revokeReason`, `ip`, `userAgent`. Replication class N (node-local: each
+node keeps its own) and not in any backup: a restore brings back no one's sign-in. Service:
+`services/biz/identity/refresh-token.service.ts`; route: `api/controllers/session-refresh.controller.ts`;
+the browser's half: `ui-shared/session/refresh.ts`.
+
 ## Who may write what
 
 | Path | Effect on the person |
 |------|----------------------|
 | Admin creates a user (`POST /org/:orgId/user`) | A new identity (`passwordSetBy: admin`). An address that is already someone's (an identity, or before the migration any user) is **409 `identity_exists`**: the person is invited instead |
-| Admin edits password, email or names (`PUT`) | Applied to the identity and mirrored onto every membership, but only while the person has **no active membership in another org**; otherwise **403 `identity_shared`**. A password change bumps `tokenVersion`. Role, permissions, position and username stay per org |
+| Admin edits password, email or names (`PUT`) | Applied to the identity and mirrored onto every membership, but only while the person has **no active membership in another org**; otherwise **403 `identity_shared`**, except an admin's own name on their own row (the session's `iid`), never their own email or password. A password change bumps `tokenVersion`. Role, permissions, position and username stay per org |
 | Self-registration (`POST /auth/register`) | A new identity, pending until the activation link verifies the address. An existing account is **409 `account_exists`** |
 | OAuth sign-up | A new identity with a trusted provider link and no password. Refused at the callback when the provider did not verify the email (`unverified_email`) or the address has an account (`account_exists`) |
 | OAuth join by invite | The provider account's owner (a migrated, unconfirmed link only if the provider vouches for the same address, else `link_unconfirmed`), the verified email's owner, or a new person. An unverified email never founds one. Before the migration, a person who still has unlinked users joins unlinked |
@@ -137,6 +169,7 @@ interface IIdentity extends Document {
 | Direction | Entity | Description |
 |-----------|--------|-------------|
 | hasMany | User | Memberships, one per org (`User.identityId`) |
+| hasMany | RefreshToken | Refresh-token families, one per signed-in browser (`RefreshToken.identityId`) |
 | belongsTo | Org | `lastOrgId`, the landing preference (not a membership) |
 
 ## Migration

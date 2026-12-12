@@ -17,7 +17,7 @@ import type { ActiveFilter } from './product-list-params'
 
 /** The columns `ProductCell` draws. The name and the row menu are the view's own. */
 export const PRODUCT_CELL_KEYS: readonly string[] = [
-  'sku', 'type', 'stock', 'reserved', 'onOrder', 'suppliers', 'lastPurchase', 'lastCost', 'minStockLevel', 'toOrder',
+  'sku', 'code', 'tariffCode', 'type', 'stock', 'reserved', 'onOrder', 'suppliers', 'lastPurchase', 'lastCost', 'minStockLevel', 'toOrder',
   'purchasePrice', 'sellingPrice', ...TIER_COLUMNS.map((c) => c.key), 'isActive',
   // The till's catalog.
   'stockAvailable',
@@ -69,6 +69,9 @@ export function productColumnHeaders(t: Translate, opts: ProductColumnsOptions):
   if (opts.source === 'till') {
     return [
       { title: t('warehouse.sku'), key: 'sku', sortable: true },
+      // The article's codes, on the cog as in the Products list (2026-12-07): the catalog answers them since.
+      { title: t('warehouse.code'), key: 'code', sortable: false, ...hidden('code') },
+      { title: t('warehouse.tariffCode'), key: 'tariffCode', sortable: false, ...hidden('tariffCode') },
       { title: t('common.name'), key: 'name', sortable: true, minWidth: NAME_MIN_WIDTH },
       { title: t('warehouse.category'), key: 'category', sortable: true },
       { title: t('common.type'), key: 'type', sortable: true },
@@ -80,6 +83,12 @@ export function productColumnHeaders(t: Translate, opts: ProductColumnsOptions):
 
   return [
     { title: t('warehouse.sku'), key: 'sku', sortable: true },
+    // The previous system's article code (2026-12-07), beside the SKU it stands in for, on the cog. It does not sort:
+    // nothing indexes it (`config/list-sorts`). The search finds an article by it.
+    { title: t('warehouse.code'), key: 'code', sortable: false, ...hidden('code') },
+    // The customs tariff code (CN), beside it and on the cog too (2026-12-07). Not sorted; the search finds an article
+    // by it since 2026-12-08, from its start only (owner: the last part of `product.model#searchLower`, after its mark).
+    { title: t('warehouse.tariffCode'), key: 'tariffCode', sortable: false, ...hidden('tariffCode') },
     { title: t('common.name'), key: 'name', sortable: true, fixed: 'start' as const, minWidth: NAME_MIN_WIDTH },
     { title: t('warehouse.category'), key: 'category', sortable: true },
     { title: t('common.type'), key: 'type' },

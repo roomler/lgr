@@ -4,14 +4,15 @@ import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { findSeparatorTwins } from './doc-import/matching.js'
-import { DEFAULT_CATEGORY, newProductDoc, nextSkuBase } from './doc-import/persist-movement.js'
+import { DEFAULT_CATEGORY, newProductDoc } from './doc-import/persist-movement.js'
+import { createWithNextSku } from './product-sku.service.js'
 
 /**
  * „+ Нов продукт „…"" on a receipt or bill line (FR-22.30, #3).
  *
  * The article search found nothing, so the user creates the article without leaving the document:
  * name, unit, category, VAT, purchase and selling price. It is born exactly as an imported article
- * is (`newProductDoc` — doc-import's creator): the next SKU of the org's sequence, the price tiers
+ * is (`newProductDoc` — doc-import's creator): the next SKU of the org's series (`product-sku.service`), the price tiers
  * of the org's tier template with their tier-name tags. Only what the import hard-codes for regal
  * comes from the org instead: its currency and its default VAT rate.
  *
@@ -103,29 +104,18 @@ export async function createQuickProduct(
     category = await defaultCategory(orgId)
   }
 
-  const org: any = await Org.findById(orgId, { settings: 1, slug: 1 }).lean().exec()
+  const org: any = await Org.findById(orgId, { settings: 1 }).lean().exec()
   // The org is read as stored: one that never saved a default rate has the model's, not zero.
   const taxRate = input.taxRate !== undefined && input.taxRate !== null ? num(input.taxRate) : defaultVatRateOf(org)
   const currency = org?.settings?.baseCurrency || 'EUR'
   const cost = Math.max(0, num(input.purchasePrice))
   const selling = input.sellingPrice !== undefined && input.sellingPrice !== null ? Math.max(0, num(input.sellingPrice)) : undefined
 
-  // The SKU continues the org's sequence; two creates at once may draw the same one, and the
-  // unique {orgId, sku} index sends the later one round again.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const { prefix, next, pad } = await nextSkuBase(orgId, org?.slug)
-    const sku = `${prefix}-${String(next).padStart(pad, '0')}`
-    try {
-      const created: any = await Product.create(newProductDoc(orgId, { name, unit: input.unit || 'pcs', cost, selling, tiers: {} }, {
-        sku, categoryName: category.name, categoryId: category._id, currency, taxRate,
-      }))
-      const id = String(created._id)
-      createAuditEntry({ orgId, userId: actor.id, action: 'create', module: 'warehouse', entityType: 'product', entityId: id, entityName: name })
-      return r.products.findOne({ id, orgId } as any)
-    } catch (e: any) {
-      if (e?.code !== 11000 || !/sku/.test(String(e?.message))) throw e
-      logger.warn({ orgId, sku, attempt }, 'quick-product: SKU already taken, retrying')
-    }
-  }
-  throw new QuickProductError(409, 'sku_unavailable', 'Could not allocate the next SKU after 3 attempts')
+  // The next SKU of the org's series: one atomic counter for every door, a SKU typed ahead of it skipped.
+  const created: any = await createWithNextSku(orgId, sku => Product.create(newProductDoc(orgId, { name, unit: input.unit || 'pcs', cost, selling, tiers: {} }, {
+    sku, categoryName: category.name, categoryId: category._id, currency, taxRate,
+  })))
+  const id = String(created._id)
+  createAuditEntry({ orgId, userId: actor.id, action: 'create', module: 'warehouse', entityType: 'product', entityId: id, entityName: name })
+  return r.products.findOne({ id, orgId } as any)
 }

@@ -229,6 +229,8 @@ interface MailContext {
   to: string
   locale: string
   columns?: string[]
+  /** The grid's columns (`lineColumns`, checked by the route): an invoice's line table, an order sheet's codes. */
+  lineColumns?: string[]
 }
 
 async function invoiceRows(ctx: MailContext, items: DocEmailItem[]): Promise<Row[]> {
@@ -261,9 +263,11 @@ async function invoiceRows(ctx: MailContext, items: DocEmailItem[]): Promise<Row
           date: invoice.issueDate,
           total: `${Number(invoice.total || 0).toFixed(2)} ${invoice.currency || ''}`.trim(),
         },
-        // The same assembly Print and the single route use, so the attachment is the printed document.
+        // The same assembly Print and the single route use, so the attachment is the printed document. The item's own
+        // grid columns win over the request's: a batch may hold several document types, each with its own grid.
         render: async () => {
-          const r = await docEmailRenderers.invoice(ctx.orgId, id, { locale: ctx.locale, columns: ctx.columns })
+          const lineColumns = item.lineColumns ?? ctx.lineColumns
+          const r = await docEmailRenderers.invoice(ctx.orgId, id, { locale: ctx.locale, columns: ctx.columns, lineColumns, grant })
           return r.ok ? { ok: true, buffer: r.buffer, filename: r.filename } : failedRender(r)
         },
       },
@@ -300,7 +304,7 @@ async function orderRows(ctx: MailContext, items: DocEmailItem[]): Promise<Row[]
         mailed: { title: orderSheetI18n(ctx.locale).titleSupplier, number, date: order.issueDate },
         // The supplier variant of the sheet, from the builder the order's Export button prints with.
         render: async () => {
-          const sheet = await buildOrderSheetCtx({ orgId: ctx.orgId, order, group, variant: 'supplier', locale: ctx.locale })
+          const sheet = await buildOrderSheetCtx({ orgId: ctx.orgId, order, group, variant: 'supplier', locale: ctx.locale, lineColumns: ctx.lineColumns })
           const buffer = await docEmailRenderers.orderSheet(sheet, 'supplier')
           return buffer ? { ok: true, buffer, filename } : { ok: false, message: 'PDF renderer unavailable' }
         },
@@ -335,7 +339,7 @@ async function internalOrderRows(ctx: MailContext, items: DocEmailItem[]): Promi
         mailed: { title: customerOrderDocName(order.status, ctx.locale), number, date: order.issueDate },
         // The sheet the order's Print button downloads, so the attachment is the printed document.
         render: async () => {
-          const r = await docEmailRenderers.internalOrder(ctx.orgId, id, { locale: ctx.locale })
+          const r = await docEmailRenderers.internalOrder(ctx.orgId, id, { locale: ctx.locale, lineColumns: ctx.lineColumns })
           return r.ok ? { ok: true, buffer: r.buffer, filename: r.filename } : failedRender(r)
         },
       },
@@ -370,6 +374,8 @@ export async function sendDocEmail(input: {
   locale?: string
   /** An invoice's printed line columns, already checked by the caller. */
   columns?: string[]
+  /** The grid's columns (`lineColumns`), already checked by the caller for the kind. */
+  lineColumns?: string[]
 }): Promise<DocEmailReply<DocEmailAnswer>> {
   const { orgId, user, kind } = input
   if (!mayEmailKind(kind, user)) return refuse(403, 'Forbidden')
@@ -383,7 +389,7 @@ export async function sendDocEmail(input: {
   if (!mailConfigured()) return notConfigured()
 
   const locale = String(input.locale || 'en')
-  const ctx: MailContext = { orgId, user, to, locale, columns: input.columns }
+  const ctx: MailContext = { orgId, user, to, locale, columns: input.columns, lineColumns: input.lineColumns }
   const [org, rows] = await Promise.all([
     Org.findById(orgId, { name: 1, email: 1 }).lean().exec() as Promise<any>,
     MAIL_ROWS[kind](ctx, items),

@@ -18,14 +18,12 @@
       <v-chip v-else-if="foreignBillCurrency" class="ml-3" size="small" variant="outlined" data-testid="bill-no-product-update">
         {{ $t('warehouse.foreignCurrencyNoUpdate', { currency: foreignBillCurrency }) }}
       </v-chip>
-      <v-btn v-if="grColumnsVisible" class="ml-2" size="small" variant="outlined" prepend-icon="mdi-view-column-outline" @click="grColumnPickerOpen = true">
-        {{ $t('warehouse.grPicker.button', { n: grActiveColumns.length }) }}
-      </v-btn>
       <v-spacer />
       <v-btn color="primary" variant="outlined" size="small" prepend-icon="mdi-plus" @click="addLine">
         {{ $t('invoicing.addLine') }}
       </v-btn>
-      <v-btn class="ml-2" variant="outlined" size="small" icon="mdi-cog" :title="$t('invoicing.linePicker.title')" :aria-label="$t('invoicing.linePicker.title')" @click="columnPickerOpen = true" />
+      <!-- The grid's one column dialog: the line's columns and, while the bill updates its products, the product ones. -->
+      <v-btn class="ml-2" variant="outlined" size="small" icon="mdi-cog" :title="$t('invoicing.linePicker.title')" :aria-label="$t('invoicing.linePicker.title')" data-testid="line-columns-button" @click="columnPickerOpen = true" />
     </div>
 
     <!-- Doc-level single-value controls — tax rate / warehouse while the per-line column is hidden,
@@ -113,18 +111,10 @@
       :entries="lineColumnEntries"
       @toggle="toggleCol"
       @reorder="reorderCol"
+      @move="moveCol"
       @select-all="selectAllCols"
       @select-none="selectNoCols"
       @reset-defaults="resetColDefaults"
-    />
-
-    <GRColumnPickerDialog
-      v-model="grColumnPickerOpen"
-      :selected="grSelectedCols"
-      @toggle="grToggleCol"
-      @select-all="grSelectAllCols"
-      @select-none="grSelectNoCols"
-      @reset-defaults="grResetColDefaults"
     />
 
     <div style="overflow-x: auto;" @keydown.capture="onGridKeydown">
@@ -138,18 +128,14 @@
         <tr>
           <th class="line-no">{{ $t('invoicing.lineNoShort') }}</th>
           <th style="min-width:220px">{{ $t('common.description') }}</th>
+          <!-- A product column (a bill updating its products) is headed as the article's field: a tier by its label.
+               A figure's heading and its cells take their alignment from one function (`lineCellAlign`). -->
           <th
             v-for="col in lineCells"
             :key="col.key"
-            :class="col.align === 'end' ? 'text-end' : ''"
-            :style="col.width ? `width:${col.width};min-width:${col.width}` : ''"
-          >{{ $t(col.i18n) }}</th>
-          <th
-            v-for="col in (grColumnsVisible ? grActiveColumns : [])"
-            :key="'gr-' + col.key"
-            :class="col.align === 'end' ? 'text-end' : ''"
-            style="min-width: 110px"
-          >{{ grColumnLabel(col, $t, $i18n.locale) }}</th>
+            :class="lineCellAlign(col)"
+            :style="col.gr ? 'min-width: 110px' : col.width ? `width:${col.width};min-width:${col.width}` : ''"
+          >{{ col.gr ? grColumnLabel(col.gr, $t, $i18n.locale) : $t(col.i18n || '') }}</th>
           <th style="width:32px"></th>
         </tr>
       </thead>
@@ -183,14 +169,29 @@
           </td>
           <!-- The cells in the order of their headings: the catalog's, or the one the person dragged them into in
                the column picker. They kept an order of their own (subtotal before tax rate and warehouse), so with
-               one of those two switched on a heading stood over another column's cells. -->
+               one of those two switched on a heading stood over another column's cells. Each takes its heading's
+               alignment (`lineCellAlign`): a figure's field shows its value at the end, under the heading
+               (`ui-shared/styles/line-grid.css`, owner 2026-12-10). -->
           <template v-for="col in lineCells" :key="col.key">
-          <td v-if="col.key === 'qty'">
+          <!-- The article's codes while the bill updates its products: its own, to edit (LineCodeField). -->
+          <td v-if="isProductCodeKey(col.key) && grColumnsVisible && line.productId" :class="lineCellAlign(col)">
+            <LineCodeField
+              :field="col.key"
+              :model-value="line.productUpdate?.[col.key] ?? codeOf(line.productId, col.key)"
+              @update:model-value="setGRField(line, col.key, $event)"
+            />
+          </td>
+          <!-- The article's codes (2026-12-07): its current ones, read only; blank without an article or a code. A code
+               is read whole, on one line (a 13-digit EAN fits the column); only one longer than the box is cut. -->
+          <td v-else-if="isProductCodeKey(col.key)" :class="lineCellAlign(col)">
+            <div class="text-truncate" style="max-width: 180px" :title="codeOf(line.productId, col.key) || undefined" :data-testid="`line-${col.key}`">{{ codeOf(line.productId, col.key) }}</div>
+          </td>
+          <td v-else-if="col.key === 'qty'" :class="lineCellAlign(col)">
             <!-- the column width (catalog) fits 5-digit quantities plus the number-input spinner -->
             <!-- FR-31.5: the price follows the quantity once the typing stops; leaving the field looks it up at once. -->
             <DecimalField v-model="line.quantity" :decimals="QTY_DECIMALS" :min-decimals="0" min="0" density="compact" hide-details variant="underlined" @blur="flushPriceLookups" />
           </td>
-          <td v-else-if="col.key === 'unit'">
+          <td v-else-if="col.key === 'unit'" :class="lineCellAlign(col)">
             <!-- Owner, 2026-11-12: on an outgoing document the unit is the article's once the line has one. -->
             <LineUnitSelect
               v-model="line.unit"
@@ -200,7 +201,7 @@
               data-testid="line-unit"
             />
           </td>
-          <td v-else-if="col.key === 'unitPrice'">
+          <td v-else-if="col.key === 'unitPrice'" :class="lineCellAlign(col)">
             <div class="d-flex align-center ga-1">
               <!-- Explicit price picker: selling + every named tier (Цена1..N). Sits to the
                    LEFT of the price editor, mirroring the explain-price icon on Total. -->
@@ -235,7 +236,6 @@
                 v-else
                 v-model="line.unitPrice"
                 :decimals="PRICE_DECIMALS"
-                :min-decimals="2"
                 density="compact"
                 hide-details
                 variant="underlined"
@@ -248,32 +248,31 @@
             </div>
             <!-- FR-22 D-2: the bill keeps the supplier's price; the cost it was received at is shown. -->
             <div v-if="receiptCostOf && receiptCostOf(line)" class="text-caption text-warning text-no-wrap" data-testid="receipt-cost">
-              {{ $t('invoicing.linkDelivery.receiptCost', { price: fmtCurrency(receiptCostOf(line)!.cost) }) }}
-              ({{ receiptCostOf(line)!.diff > 0 ? '+' : '' }}{{ fmtCurrency(receiptCostOf(line)!.diff) }})
+              {{ $t('invoicing.linkDelivery.receiptCost', { price: fmtPrice(receiptCostOf(line)!.cost) }) }}
+              ({{ receiptCostOf(line)!.diff > 0 ? '+' : '' }}{{ fmtPrice(receiptCostOf(line)!.diff) }})
             </div>
           </td>
-          <td v-else-if="col.key === 'discount'">
+          <td v-else-if="col.key === 'discount'" :class="lineCellAlign(col)">
             <DecimalField v-model="line.discount" :decimals="2" :min-decimals="0" min="0" max="100" suffix="%" density="compact" hide-details variant="underlined" />
           </td>
-          <td v-else-if="col.key === 'lineSubtotal'" class="text-end" style="white-space: nowrap;">
+          <td v-else-if="col.key === 'lineSubtotal'" :class="lineCellAlign(col)" style="white-space: nowrap;">
             <PriceExplainButton v-if="!isColActive('lineTotal') && line.priceExplanation?.length" :steps="line.priceExplanation" :currency="form.currency" />
             <span>{{ fmtCurrency(computeLineSubtotal(line)) }}</span>
           </td>
-          <td v-else-if="col.key === 'taxRate'">
+          <td v-else-if="col.key === 'taxRate'" :class="lineCellAlign(col)">
             <TaxRateCombobox v-model="line.taxRate" :rates="vatRates" :default-rate="defaultVatRate" :org-url="appStore.orgUrl()" />
           </td>
-          <td v-else-if="col.key === 'warehouse'">
+          <td v-else-if="col.key === 'warehouse'" :class="lineCellAlign(col)">
             <v-autocomplete v-model="line.warehouseId" :items="warehouses" item-title="name" item-value="_id" density="compact" hide-details variant="underlined" clearable />
           </td>
-          <td v-else-if="col.key === 'lineTotal'" class="text-end" style="white-space: nowrap;">
+          <td v-else-if="col.key === 'lineTotal'" :class="lineCellAlign(col)" style="white-space: nowrap;">
             <PriceExplainButton v-if="line.priceExplanation?.length" :steps="line.priceExplanation" :currency="form.currency" />
             <span>{{ fmtCurrency(computeLineTotal(line)) }}</span>
           </td>
-          </template>
-          <!-- GR product-update columns (with-product-update toggle ON) -->
-          <td v-for="col in (grColumnsVisible ? grActiveColumns : [])" :key="'gr-' + col.key" :class="col.align === 'end' ? 'text-end' : ''">
+          <!-- A product column (a bill with „With product update" on): what the line writes to its article. -->
+          <td v-else-if="col.gr" :class="lineCellAlign(col)">
             <GRProductUpdateCell
-              :col="col"
+              :col="col.gr"
               :product-update="line.productUpdate || {}"
               :price-tiers="line.priceTiers || []"
               :categories="grCategories"
@@ -282,6 +281,7 @@
               @set-tier="(name, v) => setGRTierPrice(line, name, v)"
             />
           </td>
+          </template>
           <td>
             <v-btn icon="mdi-close" size="x-small" variant="text" tabindex="-1" :title="$t('common.remove')" :aria-label="$t('common.remove')" @click="removeLine(idx)" />
           </td>
@@ -315,7 +315,9 @@ import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 // FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
 const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
-import GRColumnPickerDialog from 'ui-shared/components/GRColumnPickerDialog.vue'
+import LineCodeField from 'ui-shared/components/LineCodeField.vue'
+import { lineCellAlign, type LineGridColumn } from 'ui-shared/composables/useInvoiceLineColumns'
+import { isProductCodeKey } from 'ui-shared/composables/line-product-codes'
 import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'
 import { computed, ref, defineAsyncComponent } from 'vue'
 import type { DocumentFormApi } from '../../composables/document-form/useDocumentForm'
@@ -339,6 +341,7 @@ const {
   appStore,
   orgUrl,
   fmtCurrency,
+  fmtPrice,
   computeLineTotal,
   computeLineSubtotal,
   docTaxRate,
@@ -367,12 +370,12 @@ const {
   lastPriceLoading,
   onUseLastPriceChange,
   isColActive,
+  codeOf,
   columnPickerOpen,
-  selectedCols,
-  availableLineColumns,
   activeLineColumns,
   lineColumnEntries,
   toggleCol,
+  moveCol,
   reorderCol,
   selectAllCols,
   selectNoCols,
@@ -381,15 +384,8 @@ const {
   onWithProductUpdateChange,
   productUpdateOffered,
   foreignBillCurrency,
-  grColumnPickerOpen,
-  grColumnsVisible,
-  grSelectedCols,
-  grActiveColumns,
-  grToggleCol,
-  grSelectAllCols,
-  grSelectNoCols,
-  grResetColDefaults,
   grCategories,
+  grColumnsVisible,
   setGRField,
   setGRTierPrice,
   lineRefusalOf,
@@ -402,9 +398,12 @@ const {
  */
 const typesPrice = computed(() => config.direction !== 'outgoing' || useAccess().can('sales-docs.manual-price'))
 
-/** The columns after the description, in the order the headings and each line's cells share. */
-const lineCells = computed<{ key: string; i18n: string; align?: string; width?: string }[]>(() =>
-  activeLineColumns.value.filter((c: { key: string }) => c.key !== 'description'))
+/**
+ * The columns after the description, in the order the headings and each line's cells share: the line's own and, on a
+ * bill updating its products, the product columns, wherever the person put them in the column dialog.
+ */
+const lineCells = computed<LineGridColumn[]>(() =>
+  activeLineColumns.value.filter((c: LineGridColumn) => c.key !== 'description'))
 
 // Spreadsheet-like Tab/Enter navigation across the line-item cells.
 const { onGridKeydown } = useGridNavigation({ addLine, getLines: () => form.lines })

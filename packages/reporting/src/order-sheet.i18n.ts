@@ -55,7 +55,7 @@ const en: OrderSheetI18n = {
   product: 'Product',
   sku: 'SKU',
   qty: 'Qty',
-  unit: 'Unit',
+  unit: 'UoM',
   offerPrice: 'Unit price (offer)',
   offerTotal: 'Total (offer)',
   deliveryTime: 'Delivery time',
@@ -88,7 +88,7 @@ const bg: OrderSheetI18n = {
   product: 'Продукт',
   sku: 'Код',
   qty: 'Кол.',
-  unit: 'Мярка',
+  unit: 'Мяр.',
   offerPrice: 'Ед. цена (оферта)',
   offerTotal: 'Сума (оферта)',
   deliveryTime: 'Срок на доставка',
@@ -120,8 +120,8 @@ const de: OrderSheetI18n = {
   phone: 'Telefon',
   product: 'Produkt',
   sku: 'Art.-Nr.',
-  qty: 'Menge',
-  unit: 'Einheit',
+  qty: 'Mge.',
+  unit: 'ME',
   offerPrice: 'Einzelpreis (Angebot)',
   offerTotal: 'Summe (Angebot)',
   deliveryTime: 'Lieferzeit',
@@ -130,7 +130,7 @@ const de: OrderSheetI18n = {
   allocated: 'Zugeteilt',
   received: 'Empfangen',
   reservedFor: 'Reserviert für',
-  reservedQty: 'Res. Menge',
+  reservedQty: 'Res. Mge.',
   free: 'Frei',
   unallocated: 'Nicht zugeteilt',
   notes: 'Notizen',
@@ -154,7 +154,7 @@ const mk: OrderSheetI18n = {
   product: 'Производ',
   sku: 'Шифра',
   qty: 'Кол.',
-  unit: 'Мерка',
+  unit: 'Мер.',
   offerPrice: 'Ед. цена (понуда)',
   offerTotal: 'Сума (понуда)',
   deliveryTime: 'Рок на испорака',
@@ -186,11 +186,13 @@ export interface OrderSheetCtx {
   org: { name: string; taxNumber?: string; vatNumber?: string; email?: string; phone?: string }
   supplierName: string
   supplierTaxId?: string
-  productInfo: Record<string, { name?: string; sku?: string; unit?: string }>
+  productInfo: Record<string, { name?: string; sku?: string; unit?: string; code?: string; tariffCode?: string }>
   warehouseNames: Record<string, string>
   contactNames: Record<string, string>
   /** Reservation (RES-) docs grouped by allocationId — feeds the internal variant's
    * per-client breakdown (reservations are first-class docs, not order subdocuments). */
   reservations?: Record<string, Array<{ contactId: any; quantity: number }>>
   locale?: string
+  /** The order tree's code columns (`lineColumns` ⊆ code, tariffCode), printed right after the article. */
+  lineColumns?: readonly string[]
 }

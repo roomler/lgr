@@ -2,12 +2,14 @@ import { seesBills } from 'services/biz/access/partition'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
-import { lookupCompany } from 'services/biz/company-lookup.service'
+import { lookupCompany, takesEuCheck } from 'services/biz/company-lookup.service'
+import { VAT_LOOKUP_UNAVAILABLE, checksVatThroughCloud, lookupThroughCloud } from 'services/biz/relay/vat-relay.service'
 import { moneySign } from 'services/biz/money-sign'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { buildSearchFilter } from 'services/biz/search.utils'
 import { upsertTags } from 'services/biz/tag.service'
 import { pickerContacts } from 'services/biz/contact-picker.service'
+import { contactUsage } from 'services/biz/contact-usage.service'
 import { Invoice, StockMovement } from 'db/models'
 import { cleanContactAliases, MAX_CONTACT_ALIASES, MAX_CONTACT_ALIAS_LENGTH } from 'config/contact-aliases'
 import { QUOTE_TYPES } from 'config/constants'
@@ -97,6 +99,8 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
     const r = getRepos()
 
     const filter: Record<string, any> = { orgId }
+    // Whether a text was searched: the document party picker then orders by name, not by recent use (owner, 2026-12-08).
+    let searched = false
     if (query.search) {
       // `aliases`: a contact is found by its other names too („Also known as"), in the list and in every picker.
       // `representative`: and by its МОЛ (FR-25a), through its mirror (`scripts/backfill-contact-representative-lower.ts`).
@@ -113,6 +117,7 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
         },
       })
       Object.assign(filter, searchFilter)
+      searched = Object.keys(searchFilter).length > 0
     }
     if (query.type) {
       // 'both' contacts act as customer AND supplier — include them in either filter
@@ -129,18 +134,25 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
     const size = query.size !== undefined ? Number(query.size) : 10
 
     // FR-22.25: a document's partner picker asks for its side first, by recent use. Opt-in, and
-    // never when the caller sorts: the contacts list keeps its own columns' sort.
+    // never when the caller sorts: the contacts list keeps its own columns' sort. A typed search
+    // lists the side first by name (owner, 2026-12-08): recent use ranks only the list the box
+    // opens on.
     const prefer = query.prefer === 'customer' || query.prefer === 'supplier' ? query.prefer : null
     // FR-30.7: `fields=list` (the list and the pickers) answers rows, without the notes and the search mirrors.
     const select = listProjection('contacts', query.fields)
     if (prefer && !query.sortBy && size > 0) {
       // FR-30.12: a type-ahead (`count=none`) counts nothing.
-      const result = await pickerContacts(orgId, filter, prefer, page, size, select, query.count === 'none' ? { count: false } : {})
+      const result = await pickerContacts(orgId, filter, prefer, page, size, select, {
+        ...(query.count === 'none' ? { count: false as const } : {}),
+        ...(searched ? { byName: true } : {}),
+      })
       return { contacts: result.items, ...result }
     }
 
-    const sortBy = (query.sortBy as string) || 'createdAt'
-    const sortOrder = (query.sortOrder as string) === 'desc' ? -1 : ((query.sortOrder as string) === 'asc' ? 1 : -1)
+    // A request that names no sort lists by the company's name, A to Z (owner, 2026-12-08; it was the newest first),
+    // through `{ orgId, companyName }`. A sort named without an order runs descending, as it always did.
+    const sortBy = (query.sortBy as string) || 'companyName'
+    const sortOrder = (query.sortOrder as string) === 'desc' ? -1 : ((query.sortOrder as string) === 'asc' ? 1 : (query.sortBy ? -1 : 1))
 
     const result = await r.contacts.findAll(filter, { page, size, sort: { [sortBy]: sortOrder }, ...(query.count === 'none' ? { count: false as const } : {}) }, { select })
     return { contacts: result.items, ...result }
@@ -239,6 +251,12 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
   }, { isSignIn: true })
   // The documents behind the Open Balance button, each with what it still owes: the summary's own reader, so the
   // rows add up to the button's figure. The longest due first.
+  // Owner, 2026-12-08: what names the contact, kind by kind; the delete asks it first (`contact-usage.service.ts`).
+  .get('/:id/usage', async ({ params: { orgId, id }, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    if (!await getRepos().contacts.findByIdInOrg(id, orgId)) return status(404, { message: 'Contact not found' })
+    return { usage: await contactUsage(orgId, id, user) }
+  }, { isSignIn: true })
   .get('/:id/unpaid', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const time = (d: unknown) => (d ? new Date(d as any).getTime() : 0)
@@ -338,8 +356,16 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
       }),
     },
   )
-  .get('/lookup/:vatNumber', async ({ params: { vatNumber }, user, status }) => {
+  .get('/lookup/:vatNumber', async ({ params: { orgId, vatNumber }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
+    // B37: a server with no key of its own asks the cloud for an EU number, over its link. A Bulgarian
+    // number stays here, as does every number on the cloud.
+    if (checksVatThroughCloud() && takesEuCheck(vatNumber)) {
+      const r = await lookupThroughCloud(orgId, vatNumber)
+      if ('reason' in r) return status(503, { code: 'lookup_unavailable', reason: r.reason, message: VAT_LOOKUP_UNAVAILABLE[r.reason] })
+      if (!r.company.isValid) return status(404, { message: 'Company not found' })
+      return { company: r.company }
+    }
     const company = await lookupCompany(vatNumber)
     if (!company.isValid && company.unavailable) {
       return status(503, { code: 'lookup_unavailable', message: 'EU VAT numbers cannot be checked on this server. A Bulgarian EIK still can be.' })
@@ -347,16 +373,29 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
     if (!company.isValid) return status(404, { message: 'Company not found' })
     return { company }
   }, { isSignIn: true })
-  .delete('/:id', async ({ params: { orgId, id }, user, status }) => {
+  .delete('/:id', async ({ params: { orgId, id }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()
 
     const existing = await r.contacts.findOne({ id, orgId } as any)
     if (!existing) return status(404, { message: 'Contact not found' })
+    const entityName = (existing as any)?.companyName || (existing as any)?.firstName
+
+    // Owner, 2026-12-08: for good, only a contact nothing names. The count is taken again here, whatever the dialog
+    // was shown: a record may have named it since.
+    if (query.permanent === 'true') {
+      const usage = await contactUsage(orgId, id, user)
+      if (!usage.deletable) {
+        return status(409, { code: 'contact_in_use', message: `${entityName} is named by ${usage.total} record(s): deactivate it instead`, usage })
+      }
+      if (!await r.contacts.deleteInOrg(id, orgId)) return status(404, { message: 'Contact not found' })
+      createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'invoicing', entityType: 'contact', entityId: id, entityName })
+      return { message: 'Contact deleted', deleted: true }
+    }
 
     await r.contacts.updateInOrg(id, orgId, { isActive: false, deactivatedAt: new Date() } as any)
 
-    createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'invoicing', entityType: 'contact', entityId: id, entityName: (existing as any)?.companyName || (existing as any)?.firstName })
+    createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'invoicing', entityType: 'contact', entityId: id, entityName })
 
     return { message: 'Contact deactivated' }
-  }, { isSignIn: true })
+  }, { isSignIn: true, query: t.Object({ permanent: t.Optional(t.String()) }) })

@@ -15,7 +15,7 @@ const list = productColumnHeaders(t, { seesSuppliers: true, activeFilter: 'activ
 describe('the Products list\'s columns', () => {
   it('are, in order: article, stock, supply, suppliers, prices, tiers, then the row menu', () => {
     expect(keys(list)).toEqual([
-      'sku', 'name', 'category', 'type', 'stock', 'reserved', 'onOrder',
+      'sku', 'code', 'tariffCode', 'name', 'category', 'type', 'stock', 'reserved', 'onOrder',
       'suppliers', 'lastPurchase', 'lastCost', 'minStockLevel', 'toOrder',
       'unit', 'purchasePrice', 'sellingPrice',
       ...TIER_COLUMNS.map((c) => c.key),
@@ -33,6 +33,17 @@ describe('the Products list\'s columns', () => {
     expect(hidden).not.toContain('suppliers')
     expect(hidden).not.toContain('sellingPrice')
     expect(hidden).not.toContain('name')
+  })
+
+  it('offer the previous system\'s code on the cog, beside the SKU, unsorted: nothing indexes it', () => {
+    const code = list.find((h) => h.key === 'code')
+    expect(code).toMatchObject({ title: '‹warehouse.code›', sortable: false, defaultHidden: true })
+    expect(keys(list).indexOf('code')).toBe(keys(list).indexOf('sku') + 1)
+  })
+
+  it('offer the customs tariff code on the cog too, beside the code, unsorted (2026-12-07)', () => {
+    expect(list.find((h) => h.key === 'tariffCode')).toMatchObject({ title: '‹warehouse.tariffCode›', sortable: false, defaultHidden: true })
+    expect(keys(list).indexOf('tariffCode')).toBe(keys(list).indexOf('code') + 1)
   })
 
   it('offer no supplier column to a role that may not read bills', () => {
@@ -85,7 +96,13 @@ describe('the till\'s catalog', () => {
   const till = productColumnHeaders(t, { seesSuppliers: false, activeFilter: 'active', withActions: false, source: 'till' })
 
   it('shows what the catalog returns: the article, its stock in the session warehouse and its price', () => {
-    expect(keys(till)).toEqual(['sku', 'name', 'category', 'type', 'unit', 'stockAvailable', 'sellingPrice'])
+    expect(keys(till)).toEqual(['sku', 'code', 'tariffCode', 'name', 'category', 'type', 'unit', 'stockAvailable', 'sellingPrice'])
+  })
+
+  it('offers the article\'s two codes on the cog, as the Products list does (2026-12-07)', () => {
+    for (const key of ['code', 'tariffCode']) {
+      expect(till.find((h) => h.key === key), key).toMatchObject({ title: `‹warehouse.${key}›`, sortable: false, defaultHidden: true })
+    }
   })
 
   it('sorts only by what is a field of the article: the stock and the price of the catalog are computed', () => {

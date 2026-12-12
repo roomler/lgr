@@ -19,6 +19,17 @@ const baseInvoice = {
   lines: [{ description: 'Item', quantity: 1, unit: 'бр', unitPrice: 100, taxRate: 20, lineTotal: 120 }],
 }
 
+/** A PNG as far as its header: all `imagePixelSize` reads to know how wide a logo prints. */
+function pngHeader(width: number, height: number): string {
+  const b = Buffer.alloc(33)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0)
+  b.writeUInt32BE(13, 8)
+  b.write('IHDR', 12, 'latin1')
+  b.writeUInt32BE(width, 16)
+  b.writeUInt32BE(height, 20)
+  return `data:image/png;base64,${b.toString('base64')}`
+}
+
 function build(invoice: Record<string, unknown> = {}, org: Record<string, unknown> = {}, options: any = {}) {
   return buildInvoiceHtml(
     { ...baseInvoice, ...invoice } as any,
@@ -62,12 +73,17 @@ describe('a note names the invoice it corrects', () => {
 })
 
 describe('printed invoice form', () => {
-  it('prints the bundled logo on its own line above the title when the org has none of its own', () => {
+  it('prints the letterhead at the left of the title line, the bundled logo when the org has none of its own', () => {
     const html = build()
-    expect(html).toContain('<div class="logo-bar"><img class="org-logo" src="data:image/png;base64,')
-    // The letterhead line comes first; the title and the number/date block share the next one.
-    expect(html.indexOf('logo-bar')).toBeLessThan(html.indexOf('top-bar'))
-    expect(html.indexOf('org-logo')).toBeLessThan(html.indexOf('doc-title'))
+    expect(html).toContain('<div class="title-row-logo"><img class="org-logo" src="data:image/png;base64,')
+    expect(html).not.toContain('logo-bar')
+    // One line, in this order: the logo, the title with its copy mark under it, the number/date block.
+    const at = (s: string) => html.indexOf(s)
+    expect(at('<div class="title-row"')).toBeGreaterThan(-1)
+    expect(at('title-row-logo')).toBeLessThan(at('doc-title'))
+    expect(at('doc-title')).toBeLessThan(at('copy-mark'))
+    expect(at('copy-mark')).toBeLessThan(at('title-row-meta'))
+    expect(at('title-row-meta')).toBeLessThan(at('<table class="meta">'))
   })
 
   it("uses the org's own logo when it is an inline image", () => {
@@ -98,10 +114,16 @@ describe('printed invoice form', () => {
     }
   })
 
-  it('centres the title by balancing the meta column with an empty side column', () => {
-    const html = build()
-    expect(html).toContain('side-cell')
-    expect(html.indexOf('side-cell')).toBeLessThan(html.indexOf('title-cell'))
+  it('knows how wide the letterhead prints before Chrome lays the page out, so the centred title keeps clear of it', () => {
+    // Where the title's column may reach is set from it (`logoTitleRow`); Chrome's own measurement of the line is in
+    // pdf-logo-size.test.ts. The box bounds a logo with its proportions kept, and never blows a small one up.
+    const width = (html: string) => Number(/--logo-w:([\d.]+)mm/.exec(html)?.[1])
+    expect(width(build())).toBeCloseTo(25.5 * 480 / 197, 2) // the bundled logo, bounded by the height
+    expect(width(build({}, { logo: pngHeader(1374, 854) }))).toBeCloseTo(25.5 * 1374 / 854, 2)
+    expect(width(build({}, { logo: pngHeader(1200, 200) }))).toBeCloseTo(67.5, 2) // bounded by the width
+    expect(width(build({}, { logo: pngHeader(120, 40) }))).toBeCloseTo(120 * 25.4 / 96, 2) // its own size
+    // A header that cannot be read counts as the whole box: the title's column can only come out narrower.
+    expect(width(build({}, { logo: 'data:image/png;base64,AAAA' }))).toBeCloseTo(67.5, 2)
   })
 
   it('boxes the totals and emphasises the amount due', () => {
@@ -197,13 +219,22 @@ describe('printed invoice form', () => {
       .toContain('<td class="a-center fit"></td>')
   })
 
-  it('spells out the Bulgarian unit and quantity headings', () => {
-    const html = build()
-    const head = html.slice(html.indexOf('<thead>'), html.indexOf('</thead>'))
-    expect(head).toContain('Мярка')
-    expect(head).toContain('Количество')
-    expect(head).not.toContain('>Кол<')
-    expect(head).not.toContain('>Мяр<')
+  /** The short words of every export, in every language (owner, 2026-12-10); #127 had spelled them out in Bulgarian. */
+  it('abbreviates the unit and quantity headings, in every language', () => {
+    const headOf = (locale: string) => {
+      const html = build({}, {}, { locale })
+      return html.slice(html.indexOf('<thead>'), html.indexOf('</thead>'))
+    }
+    const bg = headOf('bg')
+    expect(bg).toContain('>Мяр.</th>')
+    expect(bg).toContain('>Кол.</th>')
+    expect(bg).not.toContain('Мярка')
+    expect(bg).not.toContain('Количество')
+    for (const [locale, unit, quantity] of [['en', 'UoM', 'Qty'], ['de', 'ME', 'Mge.'], ['mk', 'Мер.', 'Кол.']]) {
+      const head = headOf(locale)
+      expect({ locale, unit: head.includes(`>${unit}</th>`), quantity: head.includes(`>${quantity}</th>`) })
+        .toEqual({ locale, unit: true, quantity: true })
+    }
   })
 
   it('renders a sales invoice twice — ОРИГИНАЛ, then an unmarked copy on a new page', () => {
@@ -301,5 +332,30 @@ describe('„Стойност" prints the line\'s net value (#598)', () => {
 
   it('a line stored without its VAT prints what it holds', () => {
     expect(linesTable(build())).toContain('<td class="a-right fit">120.00</td>')
+  })
+})
+
+// Owner, 2026-12-07: "All prices should always be displayed at 4 decimals on every screen."
+describe('a unit price prints four decimals; the amounts keep two', () => {
+  it('the price column holds 12.5000 and 0.0472, the line values and the totals two decimals', () => {
+    const html = build({
+      lines: [
+        { description: 'Болт', quantity: 2, unit: 'pcs', unitPrice: 12.5, taxRate: 20, taxAmount: 5, lineTotal: 30 },
+        { description: 'Шайба', quantity: 100, unit: 'pcs', unitPrice: 0.0472, taxRate: 20, taxAmount: 0.944, lineTotal: 5.664 },
+      ],
+      subtotal: 29.72, taxTotal: 5.94, total: 35.66,
+    })
+    const at = html.indexOf('<table class="lines">')
+    const table = html.slice(at, html.indexOf('</table>', at))
+    expect(table).toContain('<td class="a-right fit">12.5000</td>')
+    expect(table).toContain('<td class="a-right fit">0.0472</td>')
+    expect(table).not.toContain('>12.50<')
+    // „Стойност", the line's net value: an amount.
+    expect(table).toContain('<td class="a-right fit">25.00</td>')
+    expect(table).toContain('<td class="a-right fit">4.72</td>')
+    const box = html.slice(html.indexOf('totals-box'), html.indexOf('</table>', html.indexOf('totals-box')))
+    expect(box).toContain('29.72')
+    expect(box).toContain('35.66')
+    expect(box).not.toContain('35.6600')
   })
 })

@@ -13,12 +13,16 @@ import { originOf } from '../cash-register/register.service.js'
 import { DispatchInvoiceError, checkLinkedInvoiceEdit, isDispatchLinked } from '../dispatch-invoice.service.js'
 import { editedAmounts } from '../document-amounts.js'
 import { InvoiceWriteLost, updateInvoiceWithProductUpdates } from '../invoice-with-update.service.js'
+import { retakeDocumentPrices } from '../movement-prices.service.js'
 import { dueFollowsTotal, heldOn, isBeingVoided, issueLeaseFree, notBeingVoided, unclaimedDraft } from '../invoice-payment.js'
 import { GRValidationError } from '../product-update.service.js'
 import { ReceiptBillError, checkLinkedBillEdit, isReceiptLinked } from '../receipt-bill.service.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { typedPriceRefusal, withArticleUnits } from '../sales-lines.js'
 import { ISSUE_IN_PROGRESS, draftTaken, receiptPrinting, ruleSettles } from './document-claims.js'
+import { inactivePartyRefusal } from '../inactive-contact.js'
+import { logger } from '../../logger/logger.js'
+import { carryDocumentParty } from './movement-party.js'
 import { correctsAnother, foreignCurrencyRefusal, orderLinkRefusal, round2, validateRelatedInvoiceRef, validateReservationLineRefs } from './document-checks.js'
 import { refuse } from './refused.js'
 
@@ -135,6 +139,16 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
     relatedInvoiceId: body.relatedInvoiceId !== undefined ? body.relatedInvoiceId : existing.relatedInvoiceId,
   })
   if (relErr) return refuse(422, { message: relErr })
+
+  // A document keeps the party it was made out to, whatever became of the contact since; a party the edit brings in
+  // may not be a deactivated contact (`inactive-contact.ts`).
+  if (body.contactId !== undefined) {
+    const inactiveParty = await inactivePartyRefusal(orgId, {
+      contactId: body.contactId,
+      relatedInvoiceId: body.relatedInvoiceId !== undefined ? body.relatedInvoiceId : existing.relatedInvoiceId,
+    }, existing.contactId)
+    if (inactiveParty) return refuse(422, inactiveParty)
+  }
 
   // #171: an invoice issued for a cash sale keeps the sale's lines, prices and payment — the
   // service says what an edit may still change and recomputes the rest. Any other document
@@ -255,6 +269,13 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
 
   // Quantity edits on ORD-linked documents shift the derived reservation/receipt state.
   await syncOrderForInvoice(orgId, updated || existing, user.id)
+  // The movements and register receipts the document holds name its party (owner, 2026-12-08). The document is saved
+  // by now: a failure here is put right by its next save, never a refused edit.
+  await carryDocumentParty(orgId, updated || existing, user.id)
+    .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-party: the movements and receipts kept their party'))
+  // So do their articles' prices, taken again where they changed (owner, 2026-12-10, `movement-prices.service`).
+  await retakeDocumentPrices(orgId, updated || existing, user.id)
+    .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-prices: the movements kept the prices they had'))
 
   // An issued invoice edited to cash (or its total changed while cash) is paid; one edited
   // away from cash gives back the payment that rule recorded. A debit note the same, and a

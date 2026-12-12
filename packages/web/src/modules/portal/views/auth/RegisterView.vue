@@ -28,7 +28,8 @@
         <v-btn type="submit" color="primary" block size="large" :loading="loading" class="mt-2">{{ $t('auth.register') }}</v-btn>
       </v-form>
     </v-card-text>
-    <template v-if="!isOAuth">
+    <!-- FR-20 B29: no sign-up with a provider through a server's invitation; such a person signs in first, then accepts. -->
+    <template v-if="!isOAuth && !keepInvite">
       <v-divider class="mx-6" />
       <v-card-text class="text-center pb-2 text-body-2">{{ $t('auth.orRegisterWith') || 'Or register with' }}</v-card-text>
       <div class="d-flex flex-wrap justify-center ga-2 px-6 pb-4">
@@ -74,6 +75,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../../store/app.store'
+import { keepsInviteAfterRegistration, registrationBody } from '../invite/join-view'
 
 const { t } = useI18n()
 /** S-09: the server's rule for every password a person sets (12), said before the request. */
@@ -88,6 +90,8 @@ const isOAuth = ref(false)
 const inviteCode = ref('')
 const inviteOrgName = ref('')
 const inviteOrgSlug = ref('')
+/** FR-20 B29: a server's invitation is accepted after the activation, so this tab keeps it for the sign-in. */
+const keepInvite = ref(false)
 /** Set once a password registration succeeds: the address the activation link went to. */
 const sentTo = ref('')
 const resendBusy = ref(false)
@@ -129,6 +133,7 @@ onMounted(async () => {
       if (data.isValid) {
         inviteOrgName.value = data.orgName
         inviteOrgSlug.value = data.orgSlug
+        keepInvite.value = keepsInviteAfterRegistration(data)
       }
     } catch { /* An invite that cannot be read: the form registers without it, and says nothing it does not know. */ }
   }
@@ -190,12 +195,8 @@ async function handleRegister() {
       error.value = t('account.passwordRule')
       return
     }
-    const payload = { ...form }
-    if (inviteCode.value) {
-      (payload as any).inviteCode = inviteCode.value
-    }
-    await appStore.register(payload)
-    sessionStorage.removeItem('lgr_invite_code')
+    await appStore.register(registrationBody(form, inviteCode.value))
+    if (!keepInvite.value) sessionStorage.removeItem('lgr_invite_code')
     // S-06: the account is inactive until its emailed link is opened. Say so, and stay here.
     sentTo.value = form.email
   } catch (err: any) {

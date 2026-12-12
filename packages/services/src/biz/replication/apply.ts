@@ -46,6 +46,7 @@ import { logger } from '../../logger/logger.js'
 import { validateStored } from '../files/stored-path.js'
 import { DEAD_MAX, dueForResend, recordSetAside, resolveWritten, type SetAside } from './dead-letters.js'
 import { ISSUED_SALE_FIELDS, issuedSale } from './issued-sales.js'
+import { namedBySale, STORES, storesNamedBySales } from './named-by-sales.js'
 import { mirrorPipeline } from './project.js'
 import { PAGE_DOCS, chainHash, decodeDoc, decodePage, idKey, metaOf, type Page, type PageRow } from './pages.js'
 
@@ -225,22 +226,42 @@ function decide(st: Record<string, any> | null, page: Page): 'genesis' | 'apply'
 
 /**
  * A membership's link to a person, as global sanctions it (FR-20.63), and the person fields a
- * membership the mirror has never seen starts with. ⚠ Sanctioned today means the mirror's copy
- * already names that person: the move's initial copy, or a link global made. A.6.8's `member-join`
- * will be the other way in.
+ * membership the mirror has never seen starts with. ⚠ Sanctioned means the mirror's copy already
+ * names that person (the move's initial copy, or a link global made), or a join global recorded
+ * names them (FR-20.42, B29): an invitation of THIS org, under THIS membership's id, accepted or
+ * joined by THIS person, or ended here (`not_taken`, `home_changed`: `JOIN_ENDINGS`), because a page
+ * from the org's home is the server's word that the membership exists, which outranks global's
+ * conclusion that nobody took the join, as a late `joined` acknowledgement does. A `refused` join
+ * sanctions nothing. Nothing else: not the same person under another id or in another org.
  */
 async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: Record<string, any>): Promise<{ doc: Record<string, any>; fallbacks: Record<string, unknown>; alarm?: string }> {
   const current = await db.collection<any>('users').findOne({ _id: doc._id, orgId }, { session, projection: { identityId: 1 } })
   let out = doc
   let alarm: string | undefined
+  let joiner: Record<string, any> | null = null
   if (doc.identityId != null && !(current?.identityId != null && String(current.identityId) === String(doc.identityId))) {
-    out = { ...doc }
-    delete out.identityId
-    alarm = `membership ${String(doc._id)} names a person global never linked to it (${String(doc.identityId)}): applied without the link`
+    const join = await db.collection<any>('invites').findOne(
+      {
+        orgId, proposalId: doc._id, 'join.identityId': doc.identityId,
+        $or: [{ 'join.state': { $in: ['accepted', 'joined'] } }, { 'join.state': 'ended', 'join.reason': { $in: ['not_taken', 'home_changed'] } }],
+      },
+      { session, projection: { _id: 1 } },
+    )
+    joiner = join && await db.collection<any>('identities').findOne({ _id: doc.identityId }, { session, projection: { email: 1, firstName: 1, lastName: 1 } })
+    if (!join) {
+      out = { ...doc }
+      delete out.identityId
+      alarm = `membership ${String(doc._id)} names a person global never linked to it (${String(doc.identityId)}): applied without the link`
+    }
   }
-  // The person fields are global's: a membership seen for the first time has none yet. Inert ones
-  // keep the mirror's own rules (required, unique per org) without naming anybody.
-  const fallbacks = current ? {} : { email: `${String(doc._id)}@inert.invalid`, firstName: String(out.username ?? ''), lastName: '' }
+  // The person fields are global's: a membership seen for the first time has none yet, but that of a
+  // join, whose person global knows. Inert ones keep the mirror's own rules (required, unique per
+  // org) without naming anybody.
+  const fallbacks = current
+    ? {}
+    : joiner
+      ? { email: joiner.email, firstName: joiner.firstName ?? '', lastName: joiner.lastName ?? '' }
+      : { email: `${String(doc._id)}@inert.invalid`, firstName: String(out.username ?? ''), lastName: '' }
   return { doc: out, fallbacks, alarm }
 }
 
@@ -257,6 +278,60 @@ async function serially<T>(key: string, fn: () => Promise<T>): Promise<T> {
   } finally {
     if (locks.get(key) === tail) locks.delete(key)
   }
+}
+
+/** A join's membership as global's own rows name it: the invitation's `proposalId` and org, the join's person. */
+export interface BornJoin {
+  orgId: ObjectId
+  userId: ObjectId
+  identityId: ObjectId
+}
+
+/**
+ * FR-20.42 (B29): global's copy of a membership its home made for a person who joined by invitation,
+ * written ONCE, when the server acknowledges the join, and by nothing else outside a page. Global's
+ * account pages, both feeds and "Sign in with LGR" decide who is a member by this row, and at Control
+ * no page ever brings it. Every value is global's own (the person's address and names read here),
+ * never the server's word, but the operator code: a field of the home's that the acknowledgement
+ * carries and no page brings at Control. Under the org's page lock, with `$setOnInsert` only: a page
+ * that came first leaves nothing to write, and a page that comes later replaces the home's fields.
+ *
+ * `written` or `present` (the row there has this id, org and person) let the join move; `collision`
+ * (anything else holds the id, or the person's membership there, or the address) and `no_person`
+ * leave it waiting. A code another member of the org holds is left out, with a warn line.
+ */
+export async function bornMembership(db: Db, join: BornJoin, { operatorCode, now = new Date() }: { operatorCode?: string; now?: Date } = {}): Promise<'written' | 'present' | 'collision' | 'no_person'> {
+  return serially(String(join.orgId), async () => {
+    const person = await db.collection<any>('identities').findOne({ _id: join.identityId }, { projection: { email: 1, firstName: 1, lastName: 1 } })
+    if (!person) return 'no_person'
+    const key = { _id: join.userId, orgId: join.orgId, identityId: join.identityId }
+    let outcome: 'written' | 'present'
+    try {
+      const r = await db.collection<any>('users').updateOne(key, {
+        $setOnInsert: {
+          email: person.email, firstName: person.firstName ?? '', lastName: person.lastName ?? '',
+          // The unique `{username, orgId}` index allows one row without a name: `~` is the mirror's own parking mark.
+          username: `~join~${String(join.userId)}`, isActive: true, createdAt: now, updatedAt: now,
+        },
+      }, { upsert: true })
+      outcome = r.upsertedCount ? 'written' : 'present'
+    } catch (e: any) {
+      if (e?.code !== 11000) throw e
+      // Two at once lose to each other here; the row that won is this one only with this id, org and person.
+      const there = await db.collection<any>('users').findOne({ _id: join.userId }, { projection: { orgId: 1, identityId: 1 } })
+      if (!(there && String(there.orgId) === String(join.orgId) && String(there.identityId) === String(join.identityId))) return 'collision'
+      outcome = 'present'
+    }
+    if (operatorCode) {
+      try {
+        await db.collection<any>('users').updateOne({ ...key, operatorCode: { $not: { $type: 'string' } } }, { $set: { operatorCode } })
+      } catch (e: any) {
+        if (e?.code !== 11000) throw e
+        logger.warn({ orgId: String(join.orgId), userId: String(join.userId) }, 'Join: the operator code the server gave is another member\'s in global\'s copy: the copy stands without it')
+      }
+    }
+    return outcome
+  })
 }
 
 async function where(db: Db, orgId: ObjectId): Promise<{ watermark: number; chainHash: string }> {
@@ -352,6 +427,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       let deleted = 0
       let alarms: string[] = []
       let kept: Array<{ coll: string; id: string; number: string }> = []
+      let keptNamed: Array<{ coll: string; id: string; number: string }> = []
       let freshAside: SetAside[] = []
       // Set inside the transaction's callback: the assertion keeps the compiler from narrowing it to null.
       let reconciling = null as 'started' | 'done' | null
@@ -364,6 +440,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
             deleted = 0
             alarms = []
             kept = []
+            keptNamed = []
             freshAside = []
             reconciling = null
             const mirror = db.collection<any>(MIRROR)
@@ -379,6 +456,9 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
               else await coll.deleteOne({ _id: s.id, orgId: page.orgId }, { session })
             }
             const keptKeys = new Set<string>()
+            // B41: no index serves a store's lookup, so a page that deletes a store reads once which of them the
+            // org's issued invoices name. A page that deletes none reads nothing.
+            const namedStores = await storesNamedBySales(db, session, page.orgId, prepared.filter(p => !p.doc && p.row.coll === STORES && !setAside.has(rowKey(p))).map(p => p.row.id))
             for (const p of prepared) {
               if (setAside.has(rowKey(p))) continue
               try {
@@ -395,6 +475,14 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
                       keptKeys.add(rowKey(p))
                       continue
                     }
+                  }
+                  // B41: and a contact, an article, a till session or a store an issued sale here names, so that the
+                  // home's import of lgrai.app's kept sales can book that sale.
+                  const by = p.row.coll === STORES ? (namedStores.get(String(p.row.id)) ?? null) : await namedBySale(db, session, page.orgId, p.row.coll, p.row.id)
+                  if (by !== null) {
+                    keptNamed.push({ coll: p.row.coll, id: String(p.row.id), number: by })
+                    keptKeys.add(rowKey(p))
+                    continue
                   }
                   deleted += (await coll.deleteOne({ _id: p.row.id, orgId: page.orgId }, { session })).deletedCount
                 } else if (p.entry.class === 'R') {
@@ -441,6 +529,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
             const raised = [
               ...alarms.map(detail => ({ kind: 'membership_unsanctioned', at: now, detail: detail.slice(0, 500) })),
               ...kept.map(k => ({ kind: 'sale_kept', at: now, detail: `${k.coll} ${k.id} (${k.number}): the home no longer has this issued sale, and lgrai.app keeps it`.slice(0, 500) })),
+              ...keptNamed.map(k => ({ kind: 'named_kept', at: now, detail: `${k.coll} ${k.id}: the home no longer has it, and lgrai.app keeps it, named by the issued sale ${k.number}`.slice(0, 500) })),
               ...freshAside.map(a => ({ kind: 'dead_letter', at: now, detail: `${a.coll} ${String(a.id)} (${a.reason}): ${a.detail}`.slice(0, 500) })),
             ]
             if (raised.length) update.$push = { alarms: { $each: raised, $slice: -ALARMS_KEPT } }
@@ -515,6 +604,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       if (duplicate) return { ok: true, duplicate: true, ...(await where(db, page.orgId)), applied: 0, deleted: 0, setAside: 0, resend: [], alarms: [] }
       for (const a of alarms) logger.warn({ orgId: String(page.orgId), nodeId: page.nodeId }, `Mirror: ${a}`)
       for (const k of kept) logger.warn({ orgId: String(page.orgId), nodeId: page.nodeId, ...k }, 'Mirror: the home no longer has an issued sale; lgrai.app keeps it (FR-20.51)')
+      for (const k of keptNamed) logger.warn({ orgId: String(page.orgId), nodeId: page.nodeId, ...k }, 'Mirror: the home no longer has a document an issued sale here names; lgrai.app keeps it')
       for (const a of setAside.values()) logger.warn({ orgId: String(page.orgId), nodeId: page.nodeId, coll: a.coll, id: String(a.id), reason: a.reason, detail: a.detail }, 'Mirror: a document is set aside; the rest of the page applied')
       // The org's set-aside documents whose time has come: the master journals them again.
       for (const d of await dueForResend(db, page.orgId, now, new Set([...inPage, ...setAside.keys()]))) {

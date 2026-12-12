@@ -1,52 +1,31 @@
 import { Elysia, t } from 'elysia'
 import { nodeRole } from 'config'
 import { Org } from 'db/models'
-import { DesktopError, loadActiveDesktop, verifyDesktopToken } from 'services/biz/desktop/desktop.service'
-import { sessionFor } from 'services/biz/auth.service'
 import { accessAnswerFor } from 'services/biz/access/live'
 import { roleDisplayOfMember } from 'services/biz/identity/session.service'
 import {
   LocalCredentialError, hasPin, pinSignIn, removePin, setPin, PIN_MAX, PIN_MIN,
 } from 'services/biz/identity/local-credentials.service'
+import { pinScope } from 'services/biz/identity/refresh-scope'
 import { AuthService } from '../auth/auth.service.js'
-import { auditSignIn } from '../auth/session-answer.js'
+import { auditSignIn, grantRefreshToken } from '../auth/session-answer.js'
 import { setSessionCookie } from '../auth/session-cookie.js'
-import { DESKTOP_TOKEN_HEADER, frontSource } from '../front/front-guard.js'
+import { PIN_SESSION_TTL_SECONDS, pinSession, tillOf } from '../auth/till.js'
 
 /**
  * Signing in at a till with a PIN (FR-20.40, plan step P1-5), on a master only: every route here but
  * the `/methods` probe answers 404 on global, where there is no `local_credentials` and nothing a PIN
  * could unlock.
  *
- * - The till is a desktop paired with this master, on the LAN ingress. Its token names its org,
- *   so a PIN signs in to that org and no other. ⚠ Never through the tunnel (P3): `frontSource` is
- *   the supervisor's stamp, and only `lan` and `console` are accepted.
+ * - The till is a desktop paired with this master, on the LAN ingress (`tillOf`). Its token names its
+ *   org, so a PIN signs in to that org and no other. ⚠ Never through the tunnel (P3).
  * - A PIN session lasts a shift (`PIN_SESSION_TTL_SECONDS`) and reaches the till only
  *   (`amr: ['pin']`, `pinScopeRefusal`).
+ * - It begins a PIN family of refresh tokens (2026-12, `refresh-scope.ts`): the till keeps the session
+ *   going, a PIN session at a time, at this till only, while the PIN it proved is the person's.
  * - The PIN itself is set by its person, signed in with the password (`PUT /pin`).
  */
-export const PIN_SESSION_TTL_SECONDS = 12 * 60 * 60
-
 const NOT_FOUND = { code: 'not_found', message: 'Not found.' }
-
-type Till = { source: 'lan'; desktopId: string; orgId: string } | { source: 'console' }
-
-/** The till behind this request, or null when PIN sign-in is not offered to it. */
-async function tillOf(headers: Record<string, string | undefined>): Promise<Till | null> {
-  if (nodeRole() !== 'master') return null
-  const source = frontSource(headers)
-  if (source === 'console') return { source: 'console' }
-  if (source !== 'lan') return null
-  const claims = verifyDesktopToken(headers[DESKTOP_TOKEN_HEADER])
-  if (!claims) return null
-  try {
-    const desktop = await loadActiveDesktop(claims)
-    return { source: 'lan', desktopId: String(desktop._id), orgId: String(claims.orgId) }
-  } catch (e) {
-    if (e instanceof DesktopError) return null
-    throw e
-  }
-}
 
 export const localAuthController = new Elysia({ prefix: '/auth/local' })
   .use(AuthService)
@@ -67,15 +46,16 @@ export const localAuthController = new Elysia({ prefix: '/auth/local' })
     if (!orgId) return status(422, { code: 'org_required', message: 'Name the organization (orgSlug) on the console.' })
 
     try {
-      const { user, identity } = await pinSignIn({
+      const { user, identity, pinSetAt } = await pinSignIn({
         orgId, operatorCode: body.operatorCode, pin: body.pin, desktopId: till.source === 'lan' ? till.desktopId : undefined,
       })
       const org = await Org.findById(orgId).exec()
       if (!org) return status(404, NOT_FOUND)
-      const session = { ...(await sessionFor(user, identity)), amr: ['pin'] }
+      const session = await pinSession(user, identity)
       const exp = Math.floor(Date.now() / 1000) + PIN_SESSION_TTL_SECONDS
       const token: string = await (jwt as any).sign({ ...session, exp })
       setSessionCookie(cookie as any, token, PIN_SESSION_TTL_SECONDS)
+      await grantRefreshToken(cookie, session, headers, pinScope(till, orgId, pinSetAt))
       await auditSignIn(session, 'pin')
       return {
         user: session,

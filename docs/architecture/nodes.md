@@ -222,10 +222,23 @@ and `…?ch=bulk` (`api/src/websocket/uplink.ts`, mounted on global only).
   - The same supervisor reconnecting carries the same `bootNonce` and takes its own place back. Its
     older socket is closed 4409.
   - A holder silent for 75 s is dead, and any boot may take its place.
-  - ⚠ A second LIVE connection with another `bootNonce` is a clone (FR-20.8, FR-20.51): a cloned
-    disk, or a restored copy running beside the original. Both sockets get `clone-alarm` and are
-    suspended (`isTrusted` is false), and the node keeps `cloneAlarm`. The alarm stands across
-    reconnects until an admin revokes the node and the real machine registers again.
+  - A knock under another `bootNonce` at a holder heard within 75 s proves nothing by itself: a
+    supervisor started again inside those 75 s knocks at its own dead holder whenever the old
+    connection's close never reached global (a power cut, a cut line, global's own process
+    stopped). The knock opens a contest on the holder's row, keeping the first knock's time while
+    knocks repeat, and is closed 4411 `presence_contested`. The master tries again by itself, and
+    once the holder has been silent for 75 s its place is free.
+  - Only a `hello` knocks. A connection whose tick finds its row gone takes it back as last heard
+    (the row never says a master was heard when it was not), and one whose tick finds another boot
+    in its place is closed 4411 without opening a contest: its master's next knock decides.
+  - ⚠ A clone is two supervisors with the same id alive at the same time (FR-20.8, FR-20.51): a
+    cloned disk, or a restored copy running beside the original. It is proven when the holder is
+    heard more than 10 s after the knock of a contest younger than 10 minutes, and the next knock
+    of the boot that opened that contest raises the alarm (another boot's contest proves nothing
+    about a third). The alarm is the node's: that knock gets `clone-alarm` at once, and every other
+    socket of the node, on either channel and any pod, on its next tick. All of them are suspended
+    (`isTrusted` is false), and the node keeps `cloneAlarm`. The alarm stands across reconnects
+    until an admin revokes the node and the real machine registers again.
 - The front nginx's `location /` already carries WebSocket upgrades, with a 300 s read timeout that
   the 30 s pings keep open.
 - **The supervisor's side** (`packages/server/src/uplink.rs`) is one task per channel, for as long
@@ -323,6 +336,14 @@ retention, not with a size (`packages/server/src/oplog_retention.rs`):
   restart comes back keeping the thirty days: a give-up still due is applied again within one pass
   (at most one pass of growth), and a restart with more than the floor free takes them up again.
   What mongod says is the truth, not what was sent: every pass reads the value mongod has.
+- **A restart does not leave the routine refused.** The two routines that change mongod as its
+  administrator, this one and the compatibility version's, share one client, kept across mongod's
+  restarts. A kept client sends back the cluster time the last mongod signed. A mongod that cannot
+  verify it refuses every command from that client: one restarted moments ago and still loading its
+  signing keys, or another database put in place of the old one. The client is then replaced and
+  the command sent once more. mongod refuses before it runs anything, so nothing runs twice. The
+  oplog window's reading keeps a client of its own, which is not replaced yet: after such a restart
+  the window can be unknown for a moment.
 - **It is said.** The supervisor's status carries `oplogRetention` (kept or not, and why: being
   checked while mongod starts, the disk under its floor or not yet back past the margin, its free
   space unknown, a change the database did not take, a database that did not answer), the master's
@@ -887,6 +908,11 @@ release.
 
     Each is a comma-separated list of base64 Ed25519 SPKI DER. On a master they go in
     `config/api.env`, which the API and the supervisor both read.
+  - **Declared SUPTO versions** (FR-20.50): nothing is declared in `packages/config/src/supto.json`
+    yet, so no build made from it holds an update. A test build that runs as global takes the list from
+    `LGR_TEST_SUPTO_DECLARED` instead (comma-separated) when it names any, so that a lane can see a
+    master hold an undeclared version. Any other build ignores the variable
+    (`services/biz/node/supto-declared.ts`).
   - **Update keys** (`version-skew`: an outdated master updates itself to a version the lane signed):
     `<root>/update/test-update-keys.json` names a minisign public key (base64 of its `.pub` file, as
     Tauri writes `updater.pub`) and the ed25519 point of a GPG signing key (64 hex digits), each
@@ -984,9 +1010,9 @@ A master's package carries no OCR sidecar and none of the model credentials, so 
   a clone alarm, within per-server daily caps (500 extracts, 200 drafts, 300 matches: the model runs
   on the subscription lgrai.app's own imports use), a 15 MB PDF and 200 000 characters of text.
   Only the answer is kept, for two days.
-- Without the org's consent, or lgrai.app, the import says so per document. An EU VAT lookup, which
-  needs a key a master does not have, answers 503 `lookup_unavailable` instead of "not found"; a
-  Bulgarian EIK is looked up directly.
+- Without the org's consent, or lgrai.app, the import says so per document. An EU VAT lookup asks
+  lgrai.app by its own route (*A VAT number through lgrai.app*, below); a Bulgarian EIK is looked up
+  directly.
 - **Extraction stays on the master when it can** (FR-20.88, plan step P2-6c, `doc-import/local-extract.ts`):
   text out of a PDF needs no model, so a master with poppler and tesseract (Bulgarian) reads it
   itself, offline, with the sidecar's own algorithm (the text layer from 40 non-space characters,
@@ -995,6 +1021,51 @@ A master's package carries no OCR sidecar and none of the model credentials, so 
   that text alone. The .deb depends on poppler-utils, tesseract-ocr and tesseract-ocr-bul; a master
   without them (the Windows package, until it carries them) relays extraction as above.
   `LGR_PDF_TOOLS_DIR` names a directory of them instead of `PATH`.
+
+## A VAT number through lgrai.app (FR-20.59, FR-20.86, B37)
+
+A contact's EU VAT number is checked by an outside service (VerifyVAT) whose key only lgrai.app
+holds (`VERIFYVAT_TOKEN`, FR-20 D-12), so a server asks lgrai.app to check it.
+- **At the server**, the contact lookup (`contact.controller.ts`, `/lookup/:vatNumber`) asks
+  lgrai.app (`relay/vat-relay.service.ts`, `lookupThroughCloud`) when the process is a master with
+  no key of its own and the number has an EU country prefix other than BG (`takesEuCheck`). A
+  Bulgarian EIK or BG VAT number never goes up: the server reads it from the public registry, as
+  before.
+- **Only over a link at Full**, which both sides check: the server before it asks, lgrai.app before
+  it looks anything up. A server that is not linked asks nothing, nor one whose link level, as the
+  supervisor last wrote it (`state/status.json`, `registration.linkLevel`, read through
+  `tunnelReach`), is not `full` or cannot be read. Otherwise it posts the org and the number to
+  `/api/node/v1/relay/vat-lookup` with the node token the supervisor keeps, and waits 15 s.
+- **At lgrai.app** (`relayVatLookup`) the route refuses, in this order: a server under a clone alarm
+  (409 `clone_alarm`), an org that does not live on the asking server (403 `org_not_on_node`), a
+  link not at Full (403 `relay_disabled`), and a number that does not take the EU check, such as a
+  BG prefix or a bare EIK (422 `not_eu_vat`). Then it runs the lookup its own clerk runs
+  (`lookupCompany`) and answers `{ company }`: address, companyName, isValid, taxNumber and
+  vatNumber, by name, and nothing of its configuration. A number the service does not confirm is a
+  200 with `isValid: false`, which the server answers with its 404 "Company not found"; the route
+  never answers 404 of its own.
+- **A failed call is never "not found".** A service answer of 401 or 403 (a refused key), 429 (a
+  spent quota) or any 5xx, and a call that throws, make the result `unavailable`: lgrai.app answers
+  503 `lookup_unavailable`, and its own clerk gets a 503 too. Any other answer still reads as not
+  found.
+- **What a clerk reads.** The server still answers 503 `lookup_unavailable`, now with a `reason` and
+  its sentence (`VAT_LOOKUP_UNAVAILABLE`): `not_linked` (not linked, a level it cannot read, or
+  `org_not_on_node`), `link_not_full` (its own level, or `relay_disabled`), `cloud_unreachable` (no
+  node token, no answer within 15 s, or an answer it does not know), `cloud_too_old` (lgrai.app
+  answered 404: it does not have the route yet) and `cloud_lookup_unavailable`. The contact form
+  and the contact picker's create dialog show the sentence in the clerk's language
+  (`invoicing.vatLookupUnavailable.*`, in en, bg, de and mk), and the shell's refusal translator
+  (`HomeBanner.vue`) says the 5xx in the same words, so a clerk reads them once.
+- **The level** is the one the server registered with (`upsertNode`, Control when none is given).
+  The `link_not_full` sentence tells an admin to register the server again at Full, with a code from
+  lgrai.app's Servers page.
+- `ROUTE_CARRIES` (`node/node-traffic.ts`) does not list the route, so its traffic counts as
+  `unknown`, which AC 26 reads as an org's data.
+- `VERIFYVAT_URL` (`config.companyLookup.verifyVatUrl`) names where lgrai.app sends the check;
+  unset or empty, it is the service's own address. `.env.example` has it beside `VERIFYVAT_TOKEN`.
+  A server needs neither.
+- **Order of release:** lgrai.app's half is live before a server release carries the server's half.
+  A server whose lgrai.app is older gets a 404, says `cloud_too_old`, and checks nothing.
 
 ## Sign in with LGR (FR-20.39)
 
@@ -1028,7 +1099,7 @@ authorization-code flow with PKCE, and lgrai.app is the identity provider:
 A master registered with lgrai.app (at Control or Full) is LINKED: its people are lgrai.app's.
 - Their names, addresses and passwords are changed on lgrai.app and reach the master through the
   identity feed. The master refuses them with 409 `edit_on_lgrai`: an admin's edit of a person
-  (`applyAdminIdentityEdit`), the person's own password change, and a forgotten password's request
+  (`applyAdminIdentityEdit`), the person's own password or name change, and a forgotten password's request
   and reset. `/auth/me` names the lgrai.app to go to (`manageOn`), and the account page links to it.
 - An admin on the master manages the MEMBERSHIP: role, permissions, operator code.
 - `services/biz/node/link.ts#isLinkedMaster`: the supervisor keeps a node token for the API while
@@ -1183,6 +1254,226 @@ copy travels: lgrai.app's mirror already holds the org, and the move waits until
 
 Until the switch, an abort leaves the org on its server, which unfreezes it.
 
+## Moving to the same server again (FR-20.80)
+
+A move back leaves the server a read-only copy of the org. A later move to the same server takes that
+copy over when lgrai.app's record of the move back allows it: the move back ended done, lgrai.app kept
+the digests of the copy it verified then, collection by collection, and the server ran 0.1.17 or later
+when the org left it (`TAKE_OVER_MASTER_VERSION`, the first release that keeps that record). The
+preflight says it in a line of its own: the take-over, or why this server cannot take the org over.
+Where the old copy is the cause, the line says what lifts it: an administrator of the org removes the
+copy on the server's Server page, and once lgrai.app has recorded the removal the next move to the
+server is a plain one (the next two sections). A copy whose time as the org's home ended in a
+promotion is the exception: it cannot be removed there, so the server cannot take the org again in
+this release. A server that reports an older release today is asked to update first.
+
+The server removes nothing until it has proven both copies, in this order:
+1. Its own record of the move back agrees with lgrai.app's.
+2. It freezes the org, by a conditional write on the row the move back left.
+3. Its old copy still equals the digests lgrai.app kept. A copy written to since the move back is
+   refused, and the refusal names the collections that changed.
+4. It downloads lgrai.app's copy and its files, and proves them against what lgrai.app froze.
+5. Only then does it record that it may remove the old copy, remove it, and import the new one.
+
+Before step 5, a stop or a refusal leaves the old copy as it was and puts the row back as the move back
+left it; lgrai.app aborts the move and unfreezes the org. From step 5 the import refuses an org that
+still holds any document, so the server holds the old copy or the new one, never part of each. Once
+imported, the server is the org's home at the next epoch, the mirror starts again from the move, and
+the org's audit trail records the arrival with the move back whose copy it replaced. The people the
+copy named stay: a person is shared with the other orgs they belong to.
+
+## Removing an old copy: lgrai.app's half (FR-20.80)
+
+A server of a later release lets the administrator of an old copy remove it, on record, once
+lgrai.app confirms that the org lives elsewhere. lgrai.app's half is two routes of the server API.
+Each answers only a server whose history names the org: the org is one of the server's orgs, or one
+of the org's moves went from that server or to it (`historyNames`, `move/old-copy.service.ts`). Any
+other server gets the 404 `not_found` that an unknown org gets, so it learns nothing of the org, not
+even that it exists.
+
+**Where the org lives.** `GET /api/node/v1/org-home?orgId=<id>` answers
+`{ orgId, name, home, state, epoch, moving }`, read fresh. `home` is `global`, `this` (the asking
+server) or `other`, and never names another server. `state` and `epoch` are those of the org's home,
+and `moving` says that a move of the org is under way. Nothing of the org's data travels.
+
+**A removal reported.** `POST /api/node/v1/old-copy-removed` takes the server's word:
+`{ orgId, removalId, at, by, documents }`, with its own id of the removal, when and by whom it says
+the copy was removed, and how many documents of each collection went. lgrai.app refuses it with:
+- 404 `not_found`: the org is unknown, or the server's history does not name it;
+- 409 `lives_here`: the org lives on that server;
+- 409 `moving`: a move of the org is under way;
+- 422: a report out of its bounds: a field missing, `orgId` or `at` longer than 64 characters or
+  `by` longer than 200, a removal id or a collection name other than 1 to 64 letters, digits, `_` or
+  `-`, more than 200 collections, or a count that is not a whole number from 0.
+
+Otherwise it keeps the report on the server's registration (`oldCopyRemovals`), one entry per org,
+with the time lgrai.app heard it (`heardAt`, its own clock). `at`, `by` and the counts are kept as
+the server said them, and nothing decides on them. The same report again (the same `removalId`) changes
+nothing and gets the first answer back; a new removal replaces the org's entry. Each new removal is
+one entry in the org's audit trail: the copy on that server removed, with when, by whom and how many
+documents.
+
+**Its effect.** The check before a move (`tenureEnd`, `move/move-back.service.ts`) reads the record.
+A removal heard after the latest finished move to that server and the latest finished move from it
+means that the server holds no copy: the next move to it is a plain one, with nothing to take over,
+until a later move to it finishes. A copy that is still there is not overwritten: the server's import
+refuses an org that still holds any document.
+
+## Removing an old copy: the server's half (FR-20.80)
+
+An administrator of the org (the permission `servers.manage`), signed in at the server, asks there
+for the old copy to be removed. Two routes of the server's API serve it, and answer 404 anywhere but
+on a server (`server-status.controller.ts`):
+- `GET /api/org/:orgId/server/old-copy` answers `{ oldCopy: { state, name, open, last } }`: whether
+  the copy can be asked away (`removable`, or `lives_here`, `moving`, `fenced`, `nothing_here`), the org's name
+  in the copy, the request under way and the newest finished one;
+- `POST /api/org/:orgId/server/old-copy` with `{ name }` writes a request, numbered from 1.
+
+**At once, and again.** A request is refused at once, with a code and its words, when the org lives
+on this server (`lives_here`), when this server fenced the org for good, as it does once it learns
+that lgrai.app's copy was promoted (`fenced`, below), when its home row here is otherwise not exactly `global` and `active`, as
+under a move's freeze or a restore's hold (`moving`), when the server holds no data of it
+(`nothing_here`), when the name typed is not the org's name in the copy (`name_differs`; trimmed,
+NFC, then exact), or while another request of the org is under way (`already_requested`). The
+server's round checks the same again before it asks lgrai.app, and reads the home row once more after
+the answer: where lgrai.app confirms, any change of the row refuses the request `moving`
+(`localRefusal`, `verdictOn`, `move/old-copy-removal.service.ts`).
+
+**lgrai.app decides.** The round asks lgrai.app where the org lives (`org-home`, previous section).
+Only a plain answer confirms: a 200 whose `home` is not `this`, whose `state` is exactly `active` and
+whose `moving` is false (`judgeOrgHome`). The org on this server refuses the request
+`home_not_elsewhere`, a move under way `moving`, any other state `home_not_active`, and an answer the
+server cannot read (none within 15 seconds, a body that is not JSON, an earlier cloud's 404) or an
+answer about another org than the one asked, even one that confirms, `cloud_unreachable`. Nothing is
+removed on a refusal.
+
+**The fence.** A confirmed request first freezes the home row here, by one conditional update that
+holds only while the row is what the request was confirmed against (`global`, `active`, the same
+epoch), and marks the row with the record's key. `home` stays `global`, so the org still reads as not
+here, and neither a take-over nor a move can freeze the row meanwhile; any other row refuses the
+request `moving`. Then the licence: the phase `removing`, written out of `confirmed` by a conditional
+write, so one process goes on (`fence`). After a round that stops past the licence, a later round
+goes on without asking lgrai.app again, since the copy may be partly gone; a round removes nothing
+while the row does not carry the fence of the request, and the record says so (`oldCopyRound`).
+
+**What goes**, in this order, each delete filtered by the org's id, in a round that found this
+request's fence on the row when it began (`removeCopy`): the org's kept imports end; its desktop
+enrollment keys and codes
+go, with the record of the keys' uses; then the local credentials lgrai.app delivered for it; the
+mirror's pages of the org are emptied; and last the org's documents, by the delete a take-over uses.
+The removal deletes from the database only: no person, no credential without a source, no node row
+and no file goes, and what a kept import kept stays in its file. The fence then comes off, and the
+row ends as it began (`lift`). The org's memberships go with its documents, so the administrator who
+asked is no longer admitted to the org on that server; lgrai.app's audit trail of the org holds the
+removal.
+
+**The record.** Each request is a node row, `old-copy:<orgId>:<requestId>`, outside what a removal
+deletes. It holds who asked and the name typed, lgrai.app's answer and the epoch it was confirmed
+against, when the licence was taken, what went by collection, the kept imports ended, the last error,
+when the fence came off and how the report fares. The page shows only a projection of it
+(`oldCopyView`), with what went by collection, largest first.
+
+**The report.** Once the fence is off, each round reports the removal to lgrai.app
+(`old-copy-removed`, previous section), with the same removal id every time, until lgrai.app answers
+200; its `heardAt` is then on the record and nothing more is sent. A try that fails stays on the
+record (`reportTry`). The report names the 200 largest collections at most and counts the rest
+(`reportRemoval`, `reportOf`).
+
+**A move meanwhile.** A move to this server waits, reporting nothing, while a removal of the org is
+`requested`, `confirmed` or `removing`, and while a `removed` one still holds its fence
+(`waitsForOldCopyRemoval`, `takeCopy`). After a removal that ended `removed` it finds nothing of the
+org here and runs as a plain move.
+
+**The exception.** A server whose time as the org's home ended when lgrai.app's copy was promoted
+(*Promoting lgrai.app's copy*) fences itself once it learns of it, and stays fenced. Its row is
+`fenced`, so a request there is refused `fenced` (before the server learns, `lives_here`): such a
+copy is not removed in this release, and the line of a refused move says that it cannot be removed
+on the Server page.
+
+The server's Server page carries a card for all of this.
+
+## What holds a move back
+
+| While | What a person reads | Where |
+|---|---|---|
+| the preflight | each check that fails, in its words; among them legal numbering locked on the server, until a person records the site's last numbers there | the move-back dialog |
+| the server freezes the org | that it freezes; after 30 minutes the move back is aborted: the server never froze the organisation | the Servers page |
+| the server will not leave | a till is open, a fiscal command prints, a job runs, or the org is not home there | the aborted move's reason |
+| lgrai.app catches up | its documents (how far the mirror is), its files (how many are held), a last comparison (the collections that differ, and the issued sales lgrai.app holds that the server does not, by their numbers) | the Servers page, with since when; the server's banner, with since when |
+| the files go back in place | the move's state | the Servers page |
+| six hours without catching up | the move back is aborted: the mirror never caught up, with what it waited on | the aborted move's reason |
+
+A sale lgrai.app's copy kept after a reconcile, which the server no longer has, holds the move back at
+the last comparison and is named there. A person can cancel the move back on the Servers page: the
+server unfreezes the org, and it is written there again.
+
+### A kept sale ends a move back at once (B41)
+
+When the server's report carries the complete list of its issued sales' ids and that list shows sales
+only lgrai.app's copy holds, neither side can remove that difference while the org is frozen. The move
+back then ends at once instead of after six hours (`drained` in `move/move-back.service.ts`):
+- the answer to the report carries the action `import_kept_sales`, and its detail names those sales by
+  their numbers and ends with the action in words: "bring them into the server's books with its import
+  of lgrai.app's kept sales, then move back again". It stays within the detail's 500 characters: the
+  numbers that do not fit are counted;
+- the move back is aborted; its reason quotes the difference and ends with the same words;
+- the server's next report is answered `ok: false`, and the server unfreezes the org.
+
+A server that sends no ids (an earlier release), a list too long to send (`over`: more than 50 000 ids
+in all), and complete ids that name no sale only the copy holds keep the wait, its end at six hours and
+its words.
+
+### What lgrai.app answers a server about its kept sales (B41)
+
+`POST /api/node/v1/reconcile/kept-sales` (`move/kept-sales.service.ts`) answers the org's server the
+issued sales lgrai.app's copy holds and the server's own ids lack, so that the server can book them.
+The server asks with one sale collection (`coll`: `invoices` or `postransactions`), the ids of its own
+issued sales of it in ascending order above `after` (at most 50 000), and `through`, its last, when it
+holds more. The answer, in canonical EJSON so that every value keeps its BSON type:
+- `sales`: the copy's issued sales in that range that the ids lack, whole, ascending by id;
+- `named`: the documents those sales name that the copy holds (product categories, stores, contacts,
+  articles and till sessions), by collection, each once;
+- `next`: the last sale answered while the range holds more; the next ask starts after it.
+
+One answer carries at most 100 sales and about 4 MiB with what they name; a first sale larger than
+that travels alone. A sale of another org, and a document of another org that a sale names, are never
+answered. The refusals, by code:
+- 404 `not_found`: the org is not the server's;
+- 409 `clone_alarm`, `not_full` (not linked at Full) and `not_home`: the reconcile's own proof, so only
+  the org's home asks;
+- 409 `reconciling`: a reconcile of the copy is asked for or not done, and the copy may still hold what
+  it is about to delete. A copy that never had a reconcile is answered: it keeps an issued sale on any
+  page that deletes one;
+- 400 `bad_request`: a collection that holds no sales;
+- 422, by the route's body schema: a missing collection or list, ids that are not ids or more than
+  50 000, or an `after` or `through` that is not an id.
+
+### A server brings its kept sales in (B41)
+
+An admin of the org (`servers.manage`) asks on the server's Server page,
+`POST /api/org/:orgId/server/kept/from-cloud` (`move/kept-import.service.ts`); on lgrai.app the route
+answers 404. The ask is refused with 409 while the org is not written here (the home's own code),
+`not_full` below Full, and `already_running` while a run of the org is requested or running: one run,
+however many ask. A done or ended run does not stop a new one, since a later reconcile may keep more.
+
+The server's tick takes the run under a lease and, while the org is written here at Full, asks lgrai.app
+for invoices page by page, with the ids of the issued ones it holds, the sales this run brought in left
+out. Of each page the named documents come in first, then the sales, each sale's outcome recorded once:
+- a sale of another org is skipped as `not_this_org`; a named document of another org is passed over;
+- a sale this server holds, in any state, is skipped as `held_here` and stays exactly as it is, as does
+  a named document it holds;
+- a sale naming a document this server does not hold is skipped as `missing_reference`;
+- every other sale comes in with its id, its types and its number, booked as a re-seed's kept sale is:
+  its stock, its entry, its payment's entry, and its number series raised to it.
+`GET /kept` lists the org's last ten runs under `cloud`, with their counts and what is left for a person.
+
+A run cut between a sale's insert and its booking leaves the sale unbooked; lgrai.app answers it again,
+since the run's own sales are left out of the ids, and the next round books it once. A 404 with no code
+of the route's ends a run lgrai.app never answered (`ended`, `cloud_too_old`, nothing brought in, never
+asked again): lgrai.app must be updated first. Once lgrai.app has answered a page of the run
+(`answeredAt`), the same 404 leaves it waiting with its error, as a 409, a 500 or a dropped line does,
+and the next round asks again.
+
 ## A server whose database went back (FR-20.51)
 
 A server restored from a backup, rolled back to a VM snapshot, or cloned onto another machine could
@@ -1262,6 +1553,15 @@ again. What it deleted meanwhile is in nothing it sends, so lgrai.app's copy is 
 3. **The copy is reconciled** once it has everything the server sent until then. The server wins,
    with one exception: an issued sale the server no longer has stays on lgrai.app, with an alarm,
    because nothing on a server deletes one, and a server without it lost it.
+4. **What an issued invoice names stays beside it** (B41, `replication/named-by-sales.ts`), so that
+   the server can book the kept sale: a contact, an article, a till session and a store that an
+   issued invoice in the copy names (a store on a line or as its register's store). Each stays with an
+   alarm of its own, `named_kept`, which names the sale. A product category does not stay: a kept
+   article carries its category's name itself. Nothing that only a till sale names stays: a till sale
+   reaches its server as a record that needs none of them. What only a draft names, or nothing, goes
+   as before. A contact, an article and a till session are each one lookup that an index of the
+   invoices serves; no index serves a store, so a page of changes that deletes a store reads once
+   which of the stores it deletes the org's issued invoices name.
 
 The server's numbering is not locked: it lost a record of its changes, not its data. The Servers
 page says while the copy is made equal to the server again, and then when, how many documents went,
@@ -1362,9 +1662,8 @@ a server linked at Full). lgrai.app runs the move (`services/biz/move/move.servi
 ## Not built yet
 
 What FR-20 names and the code does not have, as of 2026-12-06:
-- relayed through lgrai.app besides mail and documents: EU VAT lookups (a master answers 503
-  `lookup_unavailable`), invitations to an on-prem org (plan A.6.8), off-site backups, reference
-  data;
+- relayed through lgrai.app besides mail, documents and VAT numbers: invitations to an on-prem org
+  (plan A.6.8), off-site backups, reference data;
 - reading documents without the internet on Windows: the package carrying poppler and tesseract
   (P2-6c did Linux, where the .deb depends on the distribution's);
 - setting a local credential on the master itself, right after a Sign in with LGR, and sending it up
@@ -1378,7 +1677,11 @@ Built since this list was first written, and described above or in the code:
 - the setup console's step for the registration code (`packages/server/src/setup.rs`);
 - replication on the uplink (*The mirror*), and the tunnel (`packages/server/src/tunnel.rs`,
   FR-20.73);
+- an EU VAT number checked through lgrai.app (*A VAT number through lgrai.app*);
 - a number that a server and lgrai.app both issued, resolved by a credit note and a re-issue
-  (*Moving an org to its master*).
+  (*Moving an org to its master*);
+- the removal of an old copy, on record, in two halves: lgrai.app answers where an org lives and
+  keeps the removal a server reports; the server takes the request on its Server page, removes the
+  copy and reports it (*Removing an old copy: lgrai.app's half* and *the server's half*).
 
 [desktop.md](desktop.md) describes the desktop as it is today: a client of the cloud.

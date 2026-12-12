@@ -28,7 +28,7 @@ const COLUMNS: ReportColumn[] = [
   { key: 'productName',    labelKey: 'reports.columns.product' },
   { key: 'warehouseName',  labelKey: 'reports.columns.warehouse' },
   { key: 'quantity',       labelKey: 'reports.columns.quantity',  type: 'quantity', align: 'end' },
-  { key: 'unitPrice',      labelKey: 'reports.columns.price',     type: 'money',    align: 'end' },
+  { key: 'unitPrice',      labelKey: 'reports.columns.price',     type: 'price',    align: 'end' },
   { key: 'taxRate',        labelKey: 'reports.columns.taxRate',   type: 'percent',  align: 'end' },
   { key: 'lineTotal',      labelKey: 'reports.columns.value',     type: 'money',    align: 'end' },
 ]

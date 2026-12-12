@@ -10,14 +10,18 @@ import type { DocType, DocumentTypeConfig } from './types'
  */
 
 // ── status pipelines (i18n keys) ──
+// The form shows the step whose `match` holds the document's status, and the FIRST one (Draft) when none does
+// (`parts/status.ts`). `overdue` is an ISSUED document past its due date, and the server reads it as issued everywhere
+// (payable, owing, dispatched): it stays at its issued step. Until 2026-12-10 it matched none and read as a draft.
+// Today only seeded and imported documents carry it: `checkOverdueInvoices` would set it, but nothing calls it.
 const S = {
   draft: { i18n: 'invoicing.status.draft', match: ['draft'] },
   // sales: draft → sent → paid (legacy mapped 'received' → 'Sent' too).
-  sentSales: { i18n: 'invoicing.status.sent', match: ['sent', 'received'] },
+  sentSales: { i18n: 'invoicing.status.sent', match: ['sent', 'received', 'overdue'] },
   paid: { i18n: 'invoicing.status.paid', match: ['paid', 'partially_paid'] },
-  received: { i18n: 'invoicing.status.received', match: ['received'] },
+  received: { i18n: 'invoicing.status.received', match: ['received', 'overdue'] },
   paidPurchase: { i18n: 'invoicing.status.paid', match: ['paid', 'partially_paid'] },
-  sent: { i18n: 'invoicing.status.sent', match: ['sent'] },
+  sent: { i18n: 'invoicing.status.sent', match: ['sent', 'overdue'] },
   converted: { i18n: 'invoicing.status.converted', match: ['converted'] },
   completed: { i18n: 'invoicing.status.completed', match: ['completed', 'paid'] },
 }

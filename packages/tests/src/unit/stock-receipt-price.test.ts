@@ -2,7 +2,8 @@ import { describe, it, expect } from 'bun:test'
 import { ALL, NOTHING, type CapabilityId, type Grant } from 'config/access'
 import { PRICE_TIER_NAMES } from 'config/constants'
 import {
-  STOCK_RECEIPT_PRICE_LEVELS, capOfStockReceiptLevel, startingStockReceiptLevel, stockReceiptLevelFor, stockReceiptLevelOf, visibleStockReceiptLevels,
+  MAX_STOCK_RECEIPT_LEVELS, STOCK_RECEIPT_PRICE_LEVELS, capOfStockReceiptLevel, startingStockReceiptLevel, stockReceiptLevelFor, stockReceiptLevelOf,
+  bookedPriceWord, stockReceiptLevelsFor, stockReceiptLevelsQuery, visibleStockReceiptLevels,
 } from 'config/stock-receipt-price'
 
 /**
@@ -124,5 +125,137 @@ describe('what a print request comes to', () => {
     for (const junk of ['Цена 11', 'wholesale', 'total', '   ', 0, {}, ['selling', 'booked']]) {
       expect({ junk, answer: stockReceiptLevelFor(ALL, junk) }).toEqual({ junk, answer: { refused: 'unknown_price_level' } })
     }
+  })
+})
+
+describe('several levels in an order (owner, 2026-12-10: "add and sort multiple prices")', () => {
+  const noWholesale = grant('products.price:selling', 'products.price:1')
+  const printed = (answer: ReturnType<typeof stockReceiptLevelsFor>) => ('levels' in answer ? keys(answer.levels) : answer)
+
+  it('without priceLevels, priceLevel as it always was: one level, refused as it always was', () => {
+    // Sent EMPTY, priceLevels asks for no price at all (2026-12-10): see below.
+    for (const none of [undefined, null]) {
+      expect(stockReceiptLevelsFor(ALL, { priceLevel: 'Цена 1', priceLevels: none })).toEqual({ levels: [stockReceiptLevelOf('Цена 1')!] })
+      expect(stockReceiptLevelsFor(ALL, { priceLevels: none })).toEqual({ levels: [stockReceiptLevelOf('Цена на едро')!] })
+    }
+    expect(stockReceiptLevelsFor(noWholesale, {})).toEqual({ levels: [stockReceiptLevelOf('selling')!] })
+    expect(stockReceiptLevelsFor(ALL, { priceLevel: 'Цена 11' })).toEqual({ refused: 'unknown_price_level', asked: 'Цена 11' })
+    expect(stockReceiptLevelsFor(noWholesale, { priceLevel: 'Цена на едро' })).toEqual({ refused: 'capability_required', capabilities: ['products.price:wholesale'] })
+  })
+
+  it('the levels named, in the order named, each found as priceLevel finds its one', () => {
+    expect(printed(stockReceiptLevelsFor(ALL, { priceLevels: 'booked,Цена 1,selling' }))).toEqual(['booked', 'Цена 1', 'selling'])
+    expect(printed(stockReceiptLevelsFor(ALL, { priceLevels: ' Цена2 , Цена с ТО ' }))).toEqual(['Цена 2', 'Доставна цена'])
+    // A parameter sent twice reads as one list, in order.
+    expect(printed(stockReceiptLevelsFor(ALL, { priceLevels: ['selling,Цена 3', 'booked'] }))).toEqual(['selling', 'Цена 3', 'booked'])
+    // Every level there is, each once, is not too many.
+    expect(MAX_STOCK_RECEIPT_LEVELS).toBe(STOCK_RECEIPT_PRICE_LEVELS.length)
+    expect(printed(stockReceiptLevelsFor(ALL, { priceLevels: keys(STOCK_RECEIPT_PRICE_LEVELS).join(',') }))).toEqual(keys(STOCK_RECEIPT_PRICE_LEVELS))
+  })
+
+  it('refused, never printed with a level dropped or swapped for another', () => {
+    expect(stockReceiptLevelsFor(ALL, { priceLevels: 'selling,Цена 11' })).toEqual({ refused: 'unknown_price_level', asked: 'Цена 11' })
+    // An empty name between two commas is no level either.
+    expect(stockReceiptLevelsFor(ALL, { priceLevels: 'selling,,booked' })).toEqual({ refused: 'unknown_price_level', asked: '' })
+    // Twice under any spelling: „Цена2" is „Цена 2", a label is its slot.
+    expect(stockReceiptLevelsFor(ALL, { priceLevels: 'Цена 2,selling,Цена2' })).toEqual({ refused: 'duplicate_price_level', asked: 'Цена2' })
+    expect(stockReceiptLevelsFor(ALL, { priceLevels: 'Доставна цена,Цена с ТО' })).toEqual({ refused: 'duplicate_price_level', asked: 'Цена с ТО' })
+    const tooMany = [...keys(STOCK_RECEIPT_PRICE_LEVELS), 'selling'].join(',')
+    expect(stockReceiptLevelsFor(ALL, { priceLevels: tooMany })).toEqual({ refused: 'too_many_price_levels' })
+    expect(stockReceiptLevelsFor(ALL, { priceLevel: 'selling', priceLevels: 'selling' })).toEqual({ refused: 'conflicting_price_levels' })
+  })
+
+  it('every level passes the role check: one unseen refuses the whole print, by all the capabilities missing, each once', () => {
+    expect(printed(stockReceiptLevelsFor(noWholesale, { priceLevels: 'Цена 1,selling,booked' }))).toEqual(['Цена 1', 'selling', 'booked'])
+    expect(stockReceiptLevelsFor(noWholesale, { priceLevels: 'Цена 1,Цена на едро' })).toEqual({ refused: 'capability_required', capabilities: ['products.price:wholesale'] })
+    expect(stockReceiptLevelsFor(noWholesale, { priceLevels: 'Цена на едро,Цена 1,Доставна цена,Цена 3' }))
+      .toEqual({ refused: 'capability_required', capabilities: ['products.price:wholesale', 'products.costs', 'products.price:3'] })
+    // On a movement „as booked" is a cost: beside „Цена с ТО" it is the same capability, named once.
+    expect(stockReceiptLevelsFor(noWholesale, { priceLevels: 'Доставна цена,booked' }, 'movement')).toEqual({ refused: 'capability_required', capabilities: ['products.costs'] })
+    expect(printed(stockReceiptLevelsFor(grant('products.costs'), { priceLevels: 'booked,Доставна цена' }, 'movement'))).toEqual(['booked', 'Доставна цена'])
+  })
+
+  it('what a print sends: one level as priceLevel, the request it always was; several as priceLevels; the route reads back what was sent', () => {
+    expect(stockReceiptLevelsQuery(['selling'])).toEqual({ priceLevel: 'selling' })
+    expect(stockReceiptLevelsQuery(['Цена 1', 'selling', 'booked'])).toEqual({ priceLevels: 'Цена 1,selling,booked' })
+    // None: priceLevels sent empty, never no parameter, which the bill's route reads as an older client asking for the default.
+    expect(stockReceiptLevelsQuery([])).toEqual({ priceLevels: '' })
+    for (const absent of ['default', 'none'] as const) {
+      expect(printed(stockReceiptLevelsFor(ALL, stockReceiptLevelsQuery([]), 'bill', absent))).toEqual([])
+    }
+    for (const sent of [['Цена на едро'], ['booked', 'Доставна цена', 'Цена 10'], keys(STOCK_RECEIPT_PRICE_LEVELS)]) {
+      expect(printed(stockReceiptLevelsFor(ALL, stockReceiptLevelsQuery(sent)))).toEqual(sent)
+    }
+    // No key holds the comma that separates them.
+    expect(STOCK_RECEIPT_PRICE_LEVELS.some((l) => l.key.includes(','))).toBe(false)
+  })
+})
+
+describe('no price at all, and a request that names none (owner, 2026-12-10: one „Print Stock Movement")', () => {
+  const printed = (answer: ReturnType<typeof stockReceiptLevelsFor>) => ('levels' in answer ? keys(answer.levels) : answer)
+
+  it('priceLevels sent EMPTY asks for no price, on every route and for any role: none needs a capability', () => {
+    for (const source of ['bill', 'movement'] as const) {
+      for (const absent of ['default', 'none'] as const) {
+        for (const who of [ALL, NOTHING, grant('products.price:1')]) {
+          expect(stockReceiptLevelsFor(who, { priceLevels: '' }, source, absent)).toEqual({ levels: [] })
+        }
+      }
+    }
+  })
+
+  it('beside a priceLevel it is refused as conflicting: the two disagree on what prints', () => {
+    expect(stockReceiptLevelsFor(ALL, { priceLevel: 'selling', priceLevels: '' })).toEqual({ refused: 'conflicting_price_levels' })
+    expect(stockReceiptLevelsFor(ALL, { priceLevel: 'selling', priceLevels: '' }, 'movement', 'none')).toEqual({ refused: 'conflicting_price_levels' })
+  })
+
+  it('neither parameter: the default level where an older client expects one (`default`), no price where the sheet never had one (`none`)', () => {
+    expect(printed(stockReceiptLevelsFor(ALL, {}, 'bill', 'default'))).toEqual(['Цена на едро'])
+    expect(printed(stockReceiptLevelsFor(ALL, {}, 'movement', 'default'))).toEqual(['Цена на едро'])
+    expect(stockReceiptLevelsFor(ALL, {}, 'movement', 'none')).toEqual({ levels: [] })
+    // A grant that sees no level at all asks for nothing it may not see when none is printed.
+    expect(stockReceiptLevelsFor(NOTHING, {}, 'movement', 'none')).toEqual({ levels: [] })
+    expect(stockReceiptLevelsFor(NOTHING, {}, 'movement', 'default')).toEqual({ refused: 'capability_required', capabilities: ['products.costs'] })
+    // An empty priceLevel is no level asked, as it always was.
+    expect(stockReceiptLevelsFor(ALL, { priceLevel: '' }, 'movement', 'none')).toEqual({ levels: [] })
+    expect(printed(stockReceiptLevelsFor(ALL, { priceLevel: '' }, 'bill', 'default'))).toEqual(['Цена на едро'])
+  })
+
+  it('a level asked is printed and checked the same whatever a request without one would print', () => {
+    expect(printed(stockReceiptLevelsFor(ALL, { priceLevel: 'Цена 1' }, 'movement', 'none'))).toEqual(['Цена 1'])
+    expect(printed(stockReceiptLevelsFor(ALL, { priceLevels: 'booked,selling' }, 'movement', 'none'))).toEqual(['booked', 'selling'])
+    expect(stockReceiptLevelsFor(grant('products.price:1'), { priceLevel: 'booked' }, 'movement', 'none'))
+      .toEqual({ refused: 'capability_required', capabilities: ['products.costs'] })
+  })
+})
+
+describe('the word „as booked" takes on a movement: one rule for its print and its print dialog (owner, 2026-12-10)', () => {
+  const OURS = '6a8d0000000000000000aaaa'
+  const THEIRS = '6a8d0000000000000000bbbb'
+
+  it('goods that came in were booked at it: a receipt, a production in, and whatever a bill prints', () => {
+    expect(bookedPriceWord({ type: 'receipt', toWarehouseId: OURS })).toBe('in')
+    // A receipt names no From side, whatever a draft form held.
+    expect(bookedPriceWord({ type: 'receipt', fromWarehouseId: OURS })).toBe('in')
+    expect(bookedPriceWord({ type: 'production_in', toWarehouseId: OURS })).toBe('in')
+    expect(bookedPriceWord({ type: 'dispatch', fromWarehouseId: OURS }, 'bill')).toBe('in')
+    expect(bookedPriceWord(null, 'bill')).toBe('in')
+  })
+
+  it('goods that left a warehouse, or moved between two, left at it: a dispatch, a transfer, a production out', () => {
+    expect(bookedPriceWord({ type: 'dispatch', fromWarehouseId: OURS })).toBe('out')
+    expect(bookedPriceWord({ type: 'transfer', fromWarehouseId: OURS, toWarehouseId: THEIRS })).toBe('out')
+    expect(bookedPriceWord({ type: 'production_out', fromWarehouseId: OURS })).toBe('out')
+  })
+
+  it('a type that does not say it is read by its sides: an adjustment or a return out of a warehouse is out, into one is in', () => {
+    expect(bookedPriceWord({ type: 'adjustment', fromWarehouseId: OURS })).toBe('out')
+    expect(bookedPriceWord({ type: 'adjustment', toWarehouseId: OURS })).toBe('in')
+    expect(bookedPriceWord({ type: 'return', fromWarehouseId: OURS })).toBe('out')
+    expect(bookedPriceWord({ type: 'return', toWarehouseId: OURS })).toBe('in')
+    // A side a completed movement keeps apart (an external warehouse) is a side all the same.
+    expect(bookedPriceWord({ type: 'return', externalFromWarehouseId: THEIRS })).toBe('out')
+    expect(bookedPriceWord({ type: 'mystery' })).toBe('in')
+    expect(bookedPriceWord(undefined)).toBe('in')
   })
 })

@@ -1,5 +1,9 @@
 import type { IProduct, IStockLevel, IWarehouse } from 'db/models'
+import { PRICE_DECIMALS, formatFixed } from 'config/price-precision'
 import { createWorkbook, finalizeWorkbook, styleHeaderRow, formatCurrency } from './base.excel.js'
+
+/** A unit price or cost: four decimals, as every screen shows one (owner, 2026-12-07). A value stays `formatCurrency`. */
+const formatPrice = (value: number) => formatFixed(value, PRICE_DECIMALS)
 
 export async function generateProductCatalogXLSX(products: IProduct[]): Promise<Buffer> {
   const { workbook, tmpFile } = await createWorkbook()
@@ -8,10 +12,12 @@ export async function generateProductCatalogXLSX(products: IProduct[]): Promise<
   worksheet.columns = [
     { header: 'SKU', key: 'sku', width: 18 },
     { header: 'Barcode', key: 'barcode', width: 18 },
+    // As text: a code keeps its leading zeros.
+    { header: 'Code', key: 'code', width: 16 },
     { header: 'Name', key: 'name', width: 35 },
     { header: 'Category', key: 'category', width: 18 },
     { header: 'Type', key: 'type', width: 16 },
-    { header: 'Unit', key: 'unit', width: 10 },
+    { header: 'UoM', key: 'unit', width: 10 },
     { header: 'Purchase Price', key: 'purchasePrice', width: 16 },
     { header: 'Selling Price', key: 'sellingPrice', width: 16 },
     { header: 'Currency', key: 'currency', width: 10 },
@@ -20,18 +26,19 @@ export async function generateProductCatalogXLSX(products: IProduct[]): Promise<
     { header: 'Active', key: 'isActive', width: 10 },
   ]
 
-  styleHeaderRow(worksheet, 12)
+  styleHeaderRow(worksheet, 13)
 
   for (const product of products) {
     worksheet.addRow({
       sku: product.sku,
       barcode: product.barcode || '',
+      code: product.code || '',
       name: product.name,
       category: product.category,
       type: product.type,
       unit: product.unit,
-      purchasePrice: formatCurrency(product.purchasePrice),
-      sellingPrice: formatCurrency(product.sellingPrice),
+      purchasePrice: formatPrice(product.purchasePrice),
+      sellingPrice: formatPrice(product.sellingPrice),
       currency: product.currency,
       taxRate: product.taxRate,
       trackInventory: product.trackInventory ? 'Yes' : 'No',
@@ -58,7 +65,7 @@ export async function generateStockLevelsXLSX(
     { header: 'Product SKU', key: 'sku', width: 18 },
     { header: 'Product Name', key: 'productName', width: 35 },
     { header: 'Warehouse', key: 'warehouse', width: 25 },
-    { header: 'Quantity', key: 'quantity', width: 14 },
+    { header: 'Qty', key: 'quantity', width: 14 },
     { header: 'Reserved', key: 'reserved', width: 14 },
     { header: 'Available', key: 'available', width: 14 },
     { header: 'Avg Cost', key: 'avgCost', width: 16 },
@@ -78,7 +85,7 @@ export async function generateStockLevelsXLSX(
       quantity: level.quantity,
       reserved: level.reservedQuantity,
       available: level.availableQuantity,
-      avgCost: formatCurrency(level.avgCost),
+      avgCost: formatPrice(level.avgCost),
       lastCountDate: level.lastCountDate ? level.lastCountDate.toISOString().split('T')[0] : '',
     }).commit()
   }
@@ -99,7 +106,7 @@ export async function generateStockValuationXLSX(
   worksheet.columns = [
     { header: 'Product SKU', key: 'sku', width: 18 },
     { header: 'Product Name', key: 'productName', width: 35 },
-    { header: 'Total Quantity', key: 'quantity', width: 16 },
+    { header: 'Total Qty', key: 'quantity', width: 16 },
     { header: 'Avg Cost', key: 'avgCost', width: 16 },
     { header: 'Total Value', key: 'totalValue', width: 18 },
     { header: 'Selling Price', key: 'sellingPrice', width: 16 },
@@ -133,9 +140,9 @@ export async function generateStockValuationXLSX(
       sku: product?.sku || productId,
       productName: product?.name || '',
       quantity: agg.quantity,
-      avgCost: formatCurrency(avgCost),
+      avgCost: formatPrice(avgCost),
       totalValue: formatCurrency(agg.totalValue),
-      sellingPrice: product ? formatCurrency(product.sellingPrice) : '',
+      sellingPrice: product ? formatPrice(product.sellingPrice) : '',
       potentialRevenue: formatCurrency(potentialRevenue),
     }).commit()
   }

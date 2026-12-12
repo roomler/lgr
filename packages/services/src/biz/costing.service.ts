@@ -1,10 +1,12 @@
 import type { DalSession, RepositoryRegistry } from 'dal'
 import type { ICostLayer } from 'dal/entities'
 import type { CostingMethod } from 'config'
+import { movementPricesOf, type MovementLinePrice } from 'config/movement-prices'
 import type { ClientSession } from 'mongoose'
 import { CostLayer } from 'db/models'
 import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
+import { ARTICLE_PRICE_FIELDS } from './movement-prices.service.js'
 
 export interface CostAllocationResult {
   costLayerId: string
@@ -82,18 +84,23 @@ export interface ArticleCosting {
  * The costing of every article of a booking, in two reads whatever the number of lines: the org's
  * default once, the articles' own methods and standard costs in one query. Same rule as
  * `getEffectiveCostingMethod`: the article's method, else the org's default, else WAC.
+ *
+ * `opts.prices`, when given, is filled with each article's prices from the same query: a booking keeps
+ * them on its lines (`movement-prices.service`), and FR-29.5 holds what it reads.
  */
 export async function costingOfArticles(
   orgId: string,
   productIds: unknown[],
   repos?: RepositoryRegistry,
-  opts?: { session?: DalSession },
+  opts?: { session?: DalSession; prices?: Map<string, MovementLinePrice[]> },
 ): Promise<Map<string, ArticleCosting>> {
   const r = repos ?? getRepos()
   const ids = [...new Set(productIds.filter(Boolean).map(String))]
+  const select = ['costingMethod', 'standardCost', ...(opts?.prices ? ARTICLE_PRICE_FIELDS : [])]
   // ⚠ One after the other, never `Promise.all`: operations of one transaction run serially. Two at once
   // on its session both try to start it, and the loser makes `withTransaction` run the booking again.
-  const products = ids.length ? await r.products.findMany({ orgId, id: { $in: ids } } as any, undefined, { select: ['costingMethod', 'standardCost'], session: opts?.session }) : []
+  const products = ids.length ? await r.products.findMany({ orgId, id: { $in: ids } } as any, undefined, { select, session: opts?.session }) : []
+  for (const p of products) opts?.prices?.set(String(p.id), movementPricesOf(p))
   const org = await r.orgs.findOne({ id: orgId } as any, { select: ['settings.inventory.defaultCostingMethod'], session: opts?.session })
   const orgDefault = ((org as any)?.settings?.inventory?.defaultCostingMethod || 'wac') as CostingMethod
   const byId = new Map(products.map(p => [String(p.id), p]))

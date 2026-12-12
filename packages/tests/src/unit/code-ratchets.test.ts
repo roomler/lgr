@@ -20,8 +20,8 @@ import { join, resolve } from 'node:path'
 const ROOT = resolve(import.meta.dir, '..', '..', '..', '..')
 const PACKAGES = join(ROOT, 'packages')
 
-const CONTROLLER_MODEL_CALLS = 255
-const AS_ANY = 1971
+const CONTROLLER_MODEL_CALLS = 254
+const AS_ANY = 1954
 
 const COPY = 'copies, compares or replays documents as they are stored, which Mongoose would cast, default and hook'
 const HOME = "writes the org's home or legal-series state below the home guard, on purpose (home-write-guard's RAW_WRITE_SITES)"
@@ -40,14 +40,18 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/replication/dead-letters.ts': COPY,
   'services/src/biz/replication/engine.ts': COPY,
   'services/src/biz/replication/reconcile.ts': COPY,
+  'services/src/biz/identity/member-join.service.ts': 'hands the mirror applier (bornMembership, FR-20.42) the database for the copy of a membership a join made: a write below the home guard on purpose, listed in home-write-guard under apply.ts',
   'services/src/biz/personal-data/employee-personal.ts': UNNAMED,
   'services/src/biz/personal-data/restore.ts': UNNAMED,
   'services/src/biz/org-clone/clone.service.ts': COPY,
   'services/src/biz/org-drop/org-drop.service.ts': 'deletes every row under an org id in every collection, with a model or without, and reads raw documents for its id (FR-25 §7)',
   'services/src/biz/move/fenced-import.service.ts': COPY,
   'services/src/biz/move/kept-import.service.ts': COPY,
+  'services/src/biz/move/old-copy-removal.service.ts': "hands the database to orgHasData (move-bundle.ts), which asks every collection a move carries whether the org has a document, and to discardMoveImport (move-bundle.ts), through which the removal deletes the org's documents by its id as a take-over does; the fence on the home row, the deletes of the org's desktop enrollment keys, codes and their uses, and the emptying of its mirror pages run on the models' raw collections",
+  'services/src/biz/move/kept-sales.service.ts': COPY,
   'services/src/biz/move/move-back.service.ts': COPY,
   'services/src/biz/move/move-worker.service.ts': COPY,
+  'services/src/biz/move/take-over.service.ts': COPY,
   'services/src/biz/move/move.service.ts': COPY,
   'services/src/biz/move/reseed.service.ts': COPY,
   'services/src/biz/home/home-hold.service.ts': HOME,
@@ -72,7 +76,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
 const MAX_LINES = 1000
 const LARGE_FILES: Record<string, number> = {
   'services/src/biz/cash-register/register.service.ts': 1542,
-  'web/src/modules/inventory/views/MovementFormView.vue': 1404,
+  'web/src/modules/inventory/views/MovementFormView.vue': 1228,
   'services/src/biz/cash-sale-invoice.service.ts': 1379,
   'fiscal/src/eltrade.ts': 1351,
   'api/src/invoicing/controllers/pos.controller.ts': 1136,
@@ -83,9 +87,8 @@ const LARGE_FILES: Record<string, number> = {
   'api/src/websocket/fiscal-bridge.ts': 1083,
   'config/src/index.ts': 1065,
   'services/src/biz/cash-register/payment-receipt.service.ts': 1061,
-  'api/src/invoicing/controllers/invoice-export.controller.ts': 1027,
   'services/src/biz/receipt-bill.service.ts': 1025,
-  'web/src/modules/inventory/views/ProductFormView.vue': 1016,
+  'web/src/modules/inventory/views/ProductFormView.vue': 1015,
   'services/src/biz/doc-import/parse-table.ts': 1014,
   'services/src/biz/accounting-books/import.service.ts': 1002,
 }

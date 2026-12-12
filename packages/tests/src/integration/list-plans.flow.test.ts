@@ -158,11 +158,12 @@ afterAll(async () => {
 
 /** Each list's grid query today: what its view sends when it opens (`usePaginatedTable` / `useProductList`). */
 const DEFAULT_QUERIES: Array<{ list: string; collection: string; path: string; index: string }> = [
-  { list: 'Products', collection: 'products', path: `/warehouse/product?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&isActive=true`, index: 'orgId_1_createdAt_-1' },
-  { list: 'Sales invoices', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&direction=outgoing&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_createdAt_-1' },
-  { list: 'Bills', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&direction=incoming&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_createdAt_-1' },
-  { list: 'Stock levels', collection: 'stocklevels', path: `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc`, index: 'orgId_1_createdAt_-1' },
-  { list: 'Movements', collection: 'stockmovements', path: `/warehouse/movement?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc`, index: 'orgId_1_createdAt_-1' },
+  { list: 'Products', collection: 'products', path: `/warehouse/product?page=0&size=${PAGE}&sortBy=name&sortOrder=asc&isActive=true`, index: 'orgId_1_name_1' },
+  { list: 'Sales invoices', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=outgoing&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_invoiceNumber_1' },
+  { list: 'Bills', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=incoming&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_invoiceNumber_1' },
+  // By the article's name: the page is a page of articles, read by name; their levels are read below.
+  { list: 'Stock levels', collection: 'products', path: `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=productName&sortOrder=asc`, index: 'orgId_1_name_1' },
+  { list: 'Movements', collection: 'stockmovements', path: `/warehouse/movement?page=0&size=${PAGE}&sortBy=number&sortOrder=desc`, index: 'orgId_1_movementNumber_1' },
 ]
 
 describe('FR-30.1: a list opens on a page, not on the collection', () => {
@@ -175,9 +176,9 @@ describe('FR-30.1: a list opens on a page, not on the collection', () => {
   it('and through the API with no sort named (each list\'s own default)', async () => {
     const cases: Array<[string, string, string]> = [
       ['products', `/warehouse/product?size=${PAGE}`, 'orgId_1_name_1'],
-      ['invoices', `/invoices?size=${PAGE}&direction=outgoing`, 'orgId_1_direction_1_createdAt_-1'],
-      ['stocklevels', `/warehouse/stock-level?size=${PAGE}`, 'orgId_1_createdAt_-1'],
-      ['stockmovements', `/warehouse/movement?size=${PAGE}`, 'orgId_1_date_-1'],
+      ['invoices', `/invoices?size=${PAGE}&direction=outgoing`, 'orgId_1_direction_1_invoiceNumber_1'],
+      ['products', `/warehouse/stock-level?size=${PAGE}`, 'orgId_1_name_1'],
+      ['stockmovements', `/warehouse/movement?size=${PAGE}`, 'orgId_1_movementNumber_1'],
     ]
     for (const [collection, path, index] of cases) await servedFromIndex(path, await pageFind(collection, path), index)
   })
@@ -185,17 +186,35 @@ describe('FR-30.1: a list opens on a page, not on the collection', () => {
   it('with the lists\' usual filters', async () => {
     const cases: Array<[string, string, string]> = [
       // A warehouse chosen on Stock levels.
-      ['stocklevels', `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&warehouseId=${warehouseA}`, 'orgId_1_createdAt_-1'],
+      ['products', `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=productName&sortOrder=asc&warehouseId=${warehouseA}`, 'orgId_1_name_1'],
       // A type, and a status, chosen on Movements.
-      ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&status=confirmed`, 'orgId_1_createdAt_-1'],
+      ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&status=confirmed`, 'orgId_1_movementNumber_1'],
+      ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&type=receipt`, 'orgId_1_movementNumber_1'],
+      // A type, with the list sorted by its day.
       ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=date&sortOrder=desc&type=receipt`, 'orgId_1_type_1_date_-1'],
       // Open documents on Sales invoices (every status but the draft), and the plain invoices.
-      ['invoices', `/invoices?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&direction=outgoing&types=invoice,credit_note,debit_note&status=sent,paid,partially_paid,overdue`, 'orgId_1_direction_1_createdAt_-1'],
-      ['invoices', `/invoices?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc&direction=outgoing&types=invoice`, 'orgId_1_direction_1_createdAt_-1'],
+      ['invoices', `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=outgoing&types=invoice,credit_note,debit_note&status=sent,paid,partially_paid,overdue`, 'orgId_1_direction_1_invoiceNumber_1'],
+      ['invoices', `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=outgoing&types=invoice`, 'orgId_1_direction_1_invoiceNumber_1'],
       // Deactivated articles included (the list's "All").
-      ['products', `/warehouse/product?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc`, 'orgId_1_createdAt_-1'],
+      ['products', `/warehouse/product?page=0&size=${PAGE}&sortBy=name&sortOrder=asc`, 'orgId_1_name_1'],
     ]
     for (const [collection, path, index] of cases) await servedFromIndex(path, await pageFind(collection, path), index)
+  })
+
+  it('a list of one type and no direction (Proforma, Offers, the register in Reports) is read through its type', async () => {
+    // Not by the direction's index, which cannot order it: its documents only, sorted in memory (`config/list-sorts`).
+    const scan = await scanOf('invoices', 'orgId_1_type_1_issueDate_-1')
+    const cases: Array<[string, Record<string, unknown>]> = [
+      [`/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&type=proforma`, { type: 'proforma' }],
+      [`/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&types=cash_sale,cash_storno`, { type: { $in: ['cash_sale', 'cash_storno'] } }],
+    ]
+    for (const [path, filter] of cases) {
+      const op = await pageFind('invoices', path)
+      const ofType = await Invoice.countDocuments({ orgId, ...filter })
+      expect({ path, status: op.status, plan: op.planSummary?.includes(scan) ? 'type' : op.planSummary, sortInMemory: !!op.hasSortStage, read: op.docsExamined })
+        .toEqual({ path, status: 200, plan: 'type', sortInMemory: true, read: ofType })
+      expect({ path, sort: op.command.sort }).toEqual({ path, sort: { invoiceNumber: -1 } })
+    }
   })
 })
 
@@ -228,12 +247,11 @@ describe('FR-30.2: a list sorts only as it declares', () => {
   it('a sort the list does not declare runs the default sort, which reads a page', async () => {
     const cases: Array<[ListSortId, string, string]> = [
       // A name the server looks up after the page; and a field of the lines.
-      ['invoices', 'contactName', 'orgId_1_direction_1_createdAt_-1'],
-      ['invoices', 'lines.productId', 'orgId_1_direction_1_createdAt_-1'],
-      ['stockLevels', 'productName', 'orgId_1_createdAt_-1'],
-      ['stockLevels', 'warehouseName', 'orgId_1_createdAt_-1'],
+      ['invoices', 'contactName', 'orgId_1_direction_1_invoiceNumber_1'],
+      ['invoices', 'lines.productId', 'orgId_1_direction_1_invoiceNumber_1'],
+      // (Stock levels' default is its article's name, read off the articles: the suite below.)
       ['products', 'priceTiers', 'orgId_1_name_1'],
-      ['movements', 'lines', 'orgId_1_date_-1'],
+      ['movements', 'lines', 'orgId_1_movementNumber_1'],
     ]
     for (const [list, key, index] of cases) {
       const { collection, path } = LIST_PATHS[list]
@@ -245,10 +263,22 @@ describe('FR-30.2: a list sorts only as it declares', () => {
     }
   })
 
-  it('the default order is kept: the rows of the first page are the newest, as before', async () => {
-    const { json } = await get(LIST_PATHS.invoices.path('createdAt', 'desc'))
-    const expected = await Invoice.find({ orgId, direction: 'outgoing', type: { $in: ['invoice', 'credit_note', 'debit_note'] } }).sort({ createdAt: -1 }).limit(PAGE).lean()
-    expect(json.invoices.map((d: any) => d.invoiceNumber ?? d.number)).toEqual(expected.map((d: any) => d.invoiceNumber))
+  it('a list asked for no sort answers by the number, the highest first; a sort the grid names wins', async () => {
+    // Owner, 2026-12-08. A sort the grid names, the old default among them, still comes as asked.
+    const sales = { orgId, direction: 'outgoing', type: { $in: ['invoice', 'credit_note', 'debit_note'] } }
+    const numbers = (rows: any[]) => rows.map((d: any) => d.invoiceNumber ?? d.number)
+    const unasked = (await get(`/invoices?page=0&size=${PAGE}&direction=outgoing&types=invoice,credit_note,debit_note`)).json.invoices
+    expect(numbers(unasked)).toEqual(numbers(await Invoice.find(sales).sort({ invoiceNumber: -1 }).limit(PAGE).lean()))
+    const oldest = (await get(LIST_PATHS.invoices.path('createdAt', 'asc'))).json.invoices
+    expect(numbers(oldest)).toEqual(numbers(await Invoice.find(sales).sort({ createdAt: 1 }).limit(PAGE).lean()))
+    expect(numbers(oldest)).not.toEqual(numbers(unasked))
+    // The movements are dated out of the order they were numbered in: the API's old default, the day, is another order.
+    const moved = (rows: any[]) => rows.map((m: any) => m.number ?? m.movementNumber)
+    const byNumber = (await get(`/warehouse/movement?page=0&size=${PAGE}`)).json.stockMovements
+    expect(moved(byNumber)).toEqual(moved(await StockMovement.find({ orgId }).sort({ movementNumber: -1 }).limit(PAGE).lean()))
+    const byDay = (await get(LIST_PATHS.movements.path('date', 'desc'))).json.stockMovements
+    expect(moved(byDay)).toEqual(moved(await StockMovement.find({ orgId }).sort({ date: -1 }).limit(PAGE).lean()))
+    expect(moved(byDay)).not.toEqual(moved(byNumber))
   })
 
   it('the sorts no index serves are the ones written down, each with its reason', () => {
@@ -261,7 +291,7 @@ describe('FR-30.2: a list sorts only as it declares', () => {
     expect(unindexed).toEqual({
       products: ['_id', 'isActive', 'minStockLevel', 'purchasePrice', 'sellingPrice', 'type', 'unit'],
       invoices: ['_id', 'amountDue', 'currency', 'reference', 'status', 'subtotal', 'taxTotal', 'total', 'type'],
-      stockLevels: ['_id', 'quantity'],
+      stockLevels: ['_id', 'productName', 'quantity'],
       movements: ['_id', 'contactName', 'fromWarehouseName', 'status', 'toWarehouseName', 'total'],
     })
     for (const list of Object.keys(LIST_SORTS) as ListSortId[]) {
@@ -270,6 +300,114 @@ describe('FR-30.2: a list sorts only as it declares', () => {
         expect({ list, key, why: why.length > 5 }).toEqual({ list, key, why: true })
       }
     }
+  })
+})
+
+/**
+ * Owner, 2026-12-08: the Stock levels list opens by its article's name, A to Z. A level carries no name, so a page is
+ * read off the articles' name index, then only those articles' levels (`services/biz/stock-level-order`): FR-30.1's
+ * page, where an aggregation looking the name up for every level read the organization's levels for each page.
+ */
+describe('Stock levels by the article\'s name (owner, 2026-12-08)', () => {
+  const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+  /** A row as the test compares it: the article's name and the warehouse. */
+  const rowsOf = (json: any): string[] => json.stockLevels.map((l: any) => `${l.productName} @ ${l.warehouseId}`)
+  /** The levels in the order expected: by the article's name, then the warehouse (an article's levels together). */
+  async function expected(filter: Record<string, unknown>, order: 1 | -1): Promise<string[]> {
+    const names = new Map((await Product.find({ orgId }, { name: 1 }).lean()).map((p: any) => [String(p._id), String(p.name)]))
+    const nameOf = (l: any) => names.get(String(l.productId)) ?? ''
+    return (await StockLevel.find({ orgId, ...filter }).lean())
+      .sort((a: any, b: any) => cmp(nameOf(a), nameOf(b)) * order || cmp(String(a.warehouseId), String(b.warehouseId)))
+      .map((l: any) => `${nameOf(l)} @ ${String(l.warehouseId)}`)
+  }
+
+  it('reads a page of articles off their name index, then only their levels', async () => {
+    const levelsIndex = await scanOf('stocklevels', 'orgId_1_productId_1_warehouseId_1')
+    for (const path of [
+      `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=productName&sortOrder=asc`,
+      `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=productName&sortOrder=desc`,
+      `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=productName&sortOrder=asc&warehouseId=${warehouseA}`,
+      // A name the server looks up after the page, which the list does not declare: its default.
+      `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=warehouseName&sortOrder=desc`,
+    ]) {
+      await servedFromIndex(path, await pageFind('products', path), 'orgId_1_name_1')
+      // The page's articles' levels, then the page's rows by id. (The count is the list's own, as before.)
+      const reads = (await profiled('stocklevels', () => get(path))).filter((o) => o.command?.find === 'stocklevels')
+      const examined = reads.reduce((n, o) => n + (o.docsExamined ?? Infinity), 0)
+      expect({
+        path,
+        sortInMemory: reads.some((o) => !!o.hasSortStage),
+        plans: reads.map((o) => (o.planSummary?.includes(levelsIndex) ? 'levels' : o.planSummary?.includes('IXSCAN { _id: 1 }') ? 'rows' : o.planSummary)),
+        withinBudget: examined <= READ_BUDGET ? true : examined,
+      }).toEqual({ path, sortInMemory: false, plans: ['levels', 'rows'], withinBudget: true })
+    }
+  })
+
+  it('A to Z, an article\'s levels together, on every page to the last, and in "All"', async () => {
+    const all = await expected({}, 1)
+    expect(all.length).toBeGreaterThan(PAGE * 3)
+    const last = Math.ceil(all.length / PAGE) - 1
+    for (const page of [0, 1, 37, last]) {
+      const { json } = await get(`/warehouse/stock-level?page=${page}&size=${PAGE}&sortBy=productName&sortOrder=asc`)
+      expect({ page, rows: rowsOf(json), total: json.total }).toEqual({ page, rows: all.slice(page * PAGE, (page + 1) * PAGE), total: all.length })
+    }
+    // The API's own default, and "All" (here under the ceiling: every level).
+    expect(rowsOf((await get(`/warehouse/stock-level?size=${PAGE}`)).json)).toEqual(all.slice(0, PAGE))
+    expect(rowsOf((await get('/warehouse/stock-level?size=0')).json)).toEqual(all)
+  })
+
+  it('Z to A, and in one warehouse', async () => {
+    const desc = await expected({}, -1)
+    expect(rowsOf((await get(`/warehouse/stock-level?page=2&size=${PAGE}&sortBy=productName&sortOrder=desc`)).json)).toEqual(desc.slice(2 * PAGE, 3 * PAGE))
+    const inA = await expected({ warehouseId: warehouseA }, 1)
+    const { json } = await get(`/warehouse/stock-level?page=3&size=${PAGE}&sortBy=productName&sortOrder=asc&warehouseId=${warehouseA}`)
+    expect({ rows: rowsOf(json), total: json.total }).toEqual({ rows: inA.slice(3 * PAGE, 4 * PAGE), total: inA.length })
+  })
+
+  it('a column\'s sort keeps winning', async () => {
+    const op = await pageFind('stocklevels', `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=createdAt&sortOrder=desc`)
+    expect(op.command.sort).toEqual({ createdAt: -1 })
+  })
+})
+
+/** Owner, 2026-12-08: the Contacts page, its dialog and a request that names no sort list by the company's name. */
+describe('Contacts by the company\'s name (owner, 2026-12-08)', () => {
+  const CONTACTS = 60
+  /** Created in an order that is not the names' order. */
+  const nameOf = (i: number) => `Фирма ${String((i * 37) % CONTACTS).padStart(2, '0')}`
+
+  beforeAll(async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 1, 1) + i * 3_600_000)
+    const row = (org: mongoose.Types.ObjectId, i: number) => ({
+      _id: oid(), orgId: org, type: ['customer', 'supplier', 'both'][i % 3], companyName: nameOf(i), companyNameLower: nameOf(i).toLowerCase(),
+      isActive: true, tags: [], addresses: [], createdAt: at(i), updatedAt: at(i),
+    })
+    const ours = new mongoose.Types.ObjectId(orgId)
+    await Contact.collection.insertMany([
+      ...Array.from({ length: CONTACTS }, (_, i) => row(ours, i)),
+      ...Array.from({ length: 10 }, (_, i) => row(oid(), i)),
+    ] as any[])
+  })
+
+  it('reads a page off `{ orgId, companyName }`', async () => {
+    for (const path of [
+      // The Contacts page, and its dialog.
+      `/invoicing/contact?page=0&size=${PAGE}&sortBy=companyName&sortOrder=asc&fields=list`,
+      '/invoicing/contact?page=0&size=25&sortBy=companyName&sortOrder=asc&fields=list',
+      // The pickers that name no sort.
+      `/invoicing/contact?size=${PAGE}`,
+      `/invoicing/contact?type=customer&size=${PAGE}&fields=list`,
+    ]) await servedFromIndex(path, await pageFind('contacts', path), 'orgId_1_companyName_1')
+  })
+
+  it('A to Z, and a column\'s sort keeps winning', async () => {
+    const names = (json: any) => json.contacts.map((c: any) => c.companyName)
+    const byName = Array.from({ length: CONTACTS }, (_, i) => `Фирма ${String(i).padStart(2, '0')}`)
+    expect(names((await get(`/invoicing/contact?size=${PAGE}`)).json)).toEqual(byName.slice(0, PAGE))
+    expect(names((await get(`/invoicing/contact?page=5&size=${PAGE}`)).json)).toEqual(byName.slice(5 * PAGE, 6 * PAGE))
+    const newest = Array.from({ length: 3 }, (_, k) => nameOf(CONTACTS - 1 - k))
+    expect(names((await get('/invoicing/contact?size=3&sortBy=createdAt&sortOrder=desc')).json)).toEqual(newest)
+    expect(names((await get('/invoicing/contact?size=3&sortBy=companyName&sortOrder=desc')).json)).toEqual(byName.slice(-3).reverse())
   })
 })
 

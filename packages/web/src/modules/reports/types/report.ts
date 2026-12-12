@@ -33,8 +33,11 @@ export interface ParamDef {
   contactSide?: 'customer' | 'supplier'
 }
 
-/** `status`: a document status (`paid`, `voided`…), printed through `invoicing.status.*`. */
-export type ColumnType = 'text' | 'money' | 'quantity' | 'int' | 'percent' | 'date' | 'status'
+/**
+ * `status`: a document status (`paid`, `voided`…), printed through `invoicing.status.*`.
+ * `price`: a unit price or unit cost, to four decimals; `money`: an amount, to two.
+ */
+export type ColumnType = 'text' | 'money' | 'price' | 'quantity' | 'int' | 'percent' | 'date' | 'status'
 
 export interface ReportColumn {
   key: string

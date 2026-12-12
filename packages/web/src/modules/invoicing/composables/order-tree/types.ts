@@ -207,6 +207,11 @@ export interface TreeColumn {
   width?: string
   /** Left out while the table would otherwise scroll sideways; the screen says its figure another way (`columns.ts`). */
   optional?: boolean
+  /**
+   * A column the tree draws itself, right after the first: what a row says in it (an article's code, 2026-12-07). The
+   * screen's slots draw every other column, and do not count this one (`OrderTree.vue`).
+   */
+  text?: (node: TreeNode) => string
 }
 
 export interface FigureInput {

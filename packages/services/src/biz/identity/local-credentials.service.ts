@@ -18,6 +18,7 @@
  */
 import { Identity, LocalCredential, User, type IIdentity, type IUser } from 'db/models'
 import { nodeRole } from 'config'
+import { endPinFamiliesOf } from './refresh-scope.js'
 import { verifyPassword } from './session.service.js'
 
 export class LocalCredentialError extends Error {
@@ -106,6 +107,9 @@ function decoy(): Promise<string> {
  * Set or change the signed-in person's PIN, proving their password (FR-20.40): their LOCAL password
  * when they have a live one (P2-4c), which is the password that signs in here; otherwise the copy of
  * their lgrai.app one.
+ *
+ * Every till's PIN session of the person stops refreshing (2026-12): their PIN families end here, and
+ * a family begun on the old PIN would be refused anyway (`hasPin` with its `pinSetAt`).
  */
 export async function setPin(identityId: string, password: string, pin: string): Promise<void> {
   requireMaster()
@@ -130,21 +134,29 @@ export async function setPin(identityId: string, password: string, pin: string):
     { $set: { verifier, tvAtSet: identity.tokenVersion ?? 0, failures: 0, setAt: new Date() }, $unset: { nextAttemptAt: 1, source: 1, forOrgId: 1 } },
     { upsert: true },
   ).exec()
+  await endPinFamiliesOf(identity._id)
 }
 
+/** Remove the person's PIN here. Their tills' PIN sessions stop refreshing, as `setPin` says. */
 export async function removePin(identityId: string): Promise<void> {
   requireMaster()
   await LocalCredential.deleteOne({ identityId, kind: 'pin' }).exec()
+  await endPinFamiliesOf(identityId)
 }
 
-/** Whether the person has a PIN that still works here. */
-export async function hasPin(identityId: string): Promise<boolean> {
+/**
+ * Whether the person has a PIN that still works here. With `setAt`, whether it is the very PIN set
+ * then: a PIN family's question at every refresh (2026-12), which a PIN set again since answers no,
+ * whichever way it came (`setPin` here, or the credential feed from lgrai.app).
+ */
+export async function hasPin(identityId: string, setAt?: Date): Promise<boolean> {
   requireMaster()
   const [cred, identity] = await Promise.all([
-    LocalCredential.findOne({ identityId, kind: 'pin' }, { tvAtSet: 1 }).lean().exec(),
+    LocalCredential.findOne({ identityId, kind: 'pin' }, { tvAtSet: 1, setAt: 1 }).lean().exec(),
     Identity.findById(identityId, { tokenVersion: 1 }).lean().exec(),
   ])
-  return !!cred && !!identity && (cred as any).tvAtSet === ((identity as any).tokenVersion ?? 0)
+  if (!cred || !identity || cred.tvAtSet !== (identity.tokenVersion ?? 0)) return false
+  return !setAt || cred.setAt?.getTime() === setAt.getTime()
 }
 
 // ── Signing in ──────────────────────────────────────────────────────────────────────────────
@@ -158,8 +170,11 @@ export interface PinSignIn {
   now?: number
 }
 
-/** The membership and the person a correct PIN proves. Throws `LocalCredentialError` otherwise. */
-export async function pinSignIn(req: PinSignIn): Promise<{ user: IUser; identity: IIdentity }> {
+/**
+ * The membership and the person a correct PIN proves, and when that PIN was set (what a PIN family
+ * begins on: `refresh-scope.ts`). Throws `LocalCredentialError` otherwise.
+ */
+export async function pinSignIn(req: PinSignIn): Promise<{ user: IUser; identity: IIdentity; pinSetAt: Date }> {
   requireMaster()
   const now = req.now ?? Date.now()
 
@@ -204,5 +219,5 @@ export async function pinSignIn(req: PinSignIn): Promise<{ user: IUser; identity
     await LocalCredential.updateOne({ _id: cred!._id }, { $set: { failures: 0 }, $unset: { nextAttemptAt: 1 } }).exec()
   }
   if (req.desktopId) desktopStreaks.delete(req.desktopId)
-  return { user, identity }
+  return { user, identity, pinSetAt: cred!.setAt }
 }

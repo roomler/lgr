@@ -19,7 +19,7 @@ const d = config.desktop as { releaseGithubToken: string; releaseRepo: string }
 const original = { token: d.releaseGithubToken, repo: d.releaseRepo }
 const realFetch = globalThis.fetch
 
-type Call = { url: string; auth: string | null; redirect?: string }
+type Call = { url: string; auth: string | null; redirect?: string; accept?: string | null }
 let calls: Call[] = []
 
 const ASSETS = [
@@ -59,6 +59,38 @@ function fakeGitHub(release: any | null, opts: { status?: number } = {}) {
       const id = url.match(/^https:\/\/storage\.example\/(\d+)/)?.[1] ?? ''
       const body = BODIES[id] ?? 'INSTALLER-BYTES'
       return new Response(body, { status: 200, headers: { 'content-length': String(body.length) } })
+    }
+    return new Response('unexpected', { status: 500 })
+  }) as typeof fetch
+}
+
+/**
+ * GitHub after the repository moved (gjovanov/lgr went to roomler/lgr on 2026-12-08): the API
+ * answers an asset's OLD path with a 301 to the repository's id. That address sends the file (a 302
+ * to storage) only to an octet-stream Accept, and the asset's JSON description to anything else,
+ * with a 200. `loops` makes every API answer another move.
+ */
+function fakeMovedGitHub(release: any, opts: { loops?: boolean } = {}) {
+  let hop = 0
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input)
+    const headers = new Headers(init?.headers)
+    calls.push({ url, auth: headers.get('authorization'), redirect: init?.redirect, accept: headers.get('accept') })
+    // The lookup follows GitHub's redirect by itself (fetch's default), so it is answered here directly.
+    if (url.includes('/releases/tags/')) return Response.json(release)
+    if (opts.loops && url.startsWith('https://api.github.com/')) {
+      return new Response(null, { status: 301, headers: { location: `https://api.github.com/repositories/1152464955/hop/${++hop}` } })
+    }
+    const old = url.match(/^https:\/\/api\.github\.com\/repos\/gjovanov\/lgr\/releases\/assets\/(\d+)$/)
+    if (old) return new Response(null, { status: 301, headers: { location: `https://api.github.com/repositories/1152464955/releases/assets/${old[1]}` } })
+    const moved = url.match(/^https:\/\/api\.github\.com\/repositories\/1152464955\/releases\/assets\/(\d+)$/)
+    if (moved) {
+      return headers.get('accept') === 'application/octet-stream'
+        ? new Response(null, { status: 302, headers: { location: `https://storage.example/${moved[1]}?sig=x` } })
+        : Response.json({ id: Number(moved[1]), name: 'LGR.Desktop_0.1.5_x64-setup.exe', size: 5_000_000 })
+    }
+    if (url.startsWith('https://storage.example/')) {
+      return new Response('INSTALLER-BYTES', { status: 200, headers: { 'content-length': '15' } })
     }
     return new Response('unexpected', { status: 500 })
   }) as typeof fetch
@@ -168,6 +200,32 @@ describe('a desktop download', () => {
     expect(pub.redirect).toBe('manual')
     expect(calls.every(c => c.auth === null)).toBe(true)
     expect(calls.some(c => c.url.includes('/releases/assets/'))).toBe(false)
+  })
+
+  it('follows a repository that moved: the API\'s move is asked again with the token, and only storage goes without it', async () => {
+    // The old name stays configured (an env override, or a server that predates the move). The
+    // installer must arrive, not the asset's JSON description, which a 301 taken for the storage hop
+    // would fetch without the octet-stream Accept.
+    fakeMovedGitHub({ draft: false, prerelease: false, assets: ASSETS })
+    const res = await get('/api/desktop/download/0.1.5/LGR.Desktop_0.1.5_x64-setup.exe')
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('INSTALLER-BYTES')
+
+    const moved = calls.find(c => c.url === 'https://api.github.com/repositories/1152464955/releases/assets/1')!
+    expect(moved.auth).toBe('Bearer test-token')
+    expect(moved.accept).toBe('application/octet-stream')
+    expect(moved.redirect).toBe('manual')
+    const storage = calls.find(c => c.url.startsWith('https://storage.example/'))!
+    expect(storage.auth).toBeNull()
+  })
+
+  it('refuses an address that keeps moving, rather than following it', async () => {
+    fakeMovedGitHub({ draft: false, prerelease: false, assets: ASSETS }, { loops: true })
+    const res = await get('/api/desktop/download/0.1.5/LGR.Desktop_0.1.5_x64-setup.exe')
+    expect(res.status).toBe(502)
+    // The first ask and two moves; the third move is refused, and nothing reached storage.
+    expect(calls.filter(c => c.url.startsWith('https://api.github.com/') && !c.url.includes('/releases/tags/'))).toHaveLength(3)
+    expect(calls.some(c => c.url.startsWith('https://storage.example/'))).toBe(false)
   })
 
   it('refuses a file that is not one of the release\'s installers', async () => {

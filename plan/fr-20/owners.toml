@@ -17,8 +17,8 @@
 # as a part of its own change.
 
 [workspaces]
-lgr = "gjovanov/lgr"                # the product
-deploy = "gjovanov/lgr-deploy"      # the field harness (vmtest/), production's manifests, promotion
+lgr = "roomler/lgr"                 # the product
+deploy = "roomler/lgr-deploy"       # the field harness (vmtest/), production's manifests, promotion
 infra = "gjovanov/k8s-cluster-multi" # the cluster's hosts: the role that makes a host fit for the harness
 
 # ---- shared paths, each under its rule -----------------------------------------------------------
@@ -28,7 +28,7 @@ rule = "The plan and its definitions. Changed by the coordinator of the plan. A 
 paths = ["lgr:plan/fr-20/**", "lgr:.hive/**"]
 
 [[shared]]
-rule = "The harness's enumeration points and its matrix. B04 places a marked region for every planned lane. Until B04 is merged only B04 changes these files. After that a block changes the region that bears its lane's name, and nothing outside it."
+rule = "The harness's enumeration points and its matrix. B04 places a marked region for every planned lane. Until B04 is merged only B04 changes these files. After that a block changes the region that bears its lane's name, and nothing outside it. B34 adds the half of `host_clone` for a Windows guest and changes the lines of the lane table that keep the clone to Linux guests, and nothing else outside its regions. B15 changes no line of that Windows half."
 paths = [
   "deploy:vmtest/lib/lanes.sh",
   "deploy:vmtest/lgr-vmtest.sh",
@@ -95,6 +95,14 @@ paths = [
 ]
 
 [[shared]]
+rule = "The portal's table of routes and its guard. A block adds or changes the route of a page of its own, and no other."
+paths = ["lgr:packages/web/src/modules/portal/routes.ts"]
+
+[[shared]]
+rule = "The ratchets' own lists: the files that may use the raw driver, the long files, the counted casts, and the lint's baseline of open findings. A block changes the entry that its own change forces and no other, and never raises a count."
+paths = ["lgr:packages/tests/src/unit/code-ratchets.test.ts", "lgr:scripts/lint/baseline.json"]
+
+[[shared]]
 rule = "What a home is assembled from: the pins, and the scripts that fetch them and assemble a home. A block adds its own platform or its own key and changes no other."
 paths = [
   "lgr:packages/server/runtime.lock.json",
@@ -107,6 +115,28 @@ paths = [
 [[shared]]
 rule = "Production's manifests. Many sessions bump an image tag here every day. A block makes one change at a time, never a blanket edit of both image tags, and says in its lane before a roll."
 paths = ["deploy:k8s/**", "deploy:scripts/deploy.sh", "deploy:scripts/build-image.sh"]
+
+[[shared]]
+rule = "The test that lists every raw write of the home's code. A block that adds a raw write changes the entry of its own site and no other."
+paths = ["lgr:packages/tests/src/integration/home-write-guard.flow.test.ts"]
+
+[[shared]]
+rule = "The cloud's routes for its servers, the relays among them, and a server's outbox. B29, B30, B31, B32, B37 and B39 each add the route or the kind of item that is their own, and change no other."
+paths = [
+  "lgr:packages/api/src/controllers/node-v1.controller.ts",
+  "lgr:packages/services/src/biz/relay/**",
+]
+
+[[shared]]
+rule = "The cloud's Servers page, with each organisation's card for its server and its mirror. A block adds the line or the action about what it built, and changes no other."
+paths = ["lgr:packages/web/src/modules/portal/views/settings/ServersView.vue"]
+
+[[shared]]
+rule = "The stack of the end-to-end `node` project and its helpers, which B12 wrote. A block adds the helper or the double of its own spec and changes no other."
+paths = [
+  "lgr:packages/e2e/scripts/node-stack.ts",
+  "lgr:packages/e2e/tests/helpers/node.ts",
+]
 
 # ---- what only one run may hold at a time --------------------------------------------------------
 # Nodes are named as the person named them. Which machine a name stands for is written in the
@@ -225,9 +255,7 @@ paths = [
 
 [blocks.B12]
 paths = [
-  "lgr:packages/e2e/scripts/node-stack.ts",
   "lgr:packages/e2e/tests/node-*.spec.ts",
-  "lgr:packages/e2e/tests/helpers/node.ts",
 ]
 
 [blocks.B13]
@@ -293,7 +321,8 @@ paths = [
 paths = ["lgr:docs/guides/shop-rollout.md"]
 
 # B25 and B26 change the supervisor after B01, each in its turn: B25 a module of its own with the
-# smallest touch of the rest, B26 what differs on macOS.
+# smallest touch of the rest, B26 what differs on macOS. B26 also comes after B33, which changes
+# `config.rs` alone.
 [blocks.B25]
 paths = ["lgr:packages/server/src/**"]
 
@@ -307,4 +336,164 @@ paths = ["lgr:packages/server/packaging/macos/**"]
 paths = [
   "lgr:packages/services/src/biz/node/server-release.service.ts",
   "lgr:packages/tests/src/integration/server-release.flow.test.ts",
+]
+
+# ---- from the audit of 2026-12-07 ----------------------------------------------------------------
+# B29 to B32 and B37 each add one spec to the end-to-end `node` project, whose spec files are B12's,
+# so each joins B12. B40 changes files of B29 after it, in its turn. B35 and B36 are parked and own
+# nothing.
+
+[blocks.B29]
+paths = [
+  "lgr:packages/api/src/controllers/invite.controller.ts",
+  "lgr:packages/api/src/controllers/user.controller.ts",
+  "lgr:packages/services/src/biz/identity/account.service.ts",
+  "lgr:packages/services/src/biz/identity/identity.service.ts",
+  "lgr:packages/services/src/biz/identity/identity-feed.service.ts",
+  "lgr:packages/services/src/biz/replication/apply.ts",
+  "lgr:packages/db/src/models/invite.model.ts",
+  "lgr:packages/web/src/modules/portal/views/settings/UsersView.vue",
+  "lgr:packages/web/src/modules/portal/views/settings/InvitesView.vue",
+  "lgr:packages/web/src/modules/portal/views/settings/InviteResultDialog.vue",
+  "lgr:packages/web/src/modules/portal/views/settings/invite-errors.ts",
+  "lgr:packages/web/src/modules/portal/views/invite/InviteLandingView.vue",
+  "lgr:packages/web/src/modules/portal/store/invite.store.ts",
+  "lgr:packages/tests/src/integration/invite.flow.test.ts",
+  "lgr:packages/tests/src/integration/linked-master-people.flow.test.ts",
+  "lgr:packages/tests/src/integration/identity-feed.flow.test.ts",
+  "lgr:packages/tests/src/integration/linked-invite.flow.test.ts",
+  "lgr:packages/tests/src/integration/linked-join.flow.test.ts",
+  "lgr:packages/tests/src/unit/person-writers.test.ts",
+  "lgr:packages/e2e/tests/node-invite.spec.ts",
+  "lgr:packages/services/src/biz/identity/member-join.service.ts",
+  "lgr:packages/services/src/biz/identity/session.service.ts",
+  "lgr:packages/services/src/biz/identity/identity-migration.service.ts",
+  "lgr:packages/services/src/biz/auth.service.ts",
+  "lgr:packages/services/src/biz/backup/backup-restore.service.ts",
+  "lgr:packages/services/src/dao/invite.dao.ts",
+  "lgr:packages/api/src/controllers/auth.controller.ts",
+  "lgr:packages/db/src/models/outbox.model.ts",
+  "lgr:packages/tests/src/integration/linked-server.ts",
+  "lgr:packages/db/src/models/auth-token.model.ts",
+  "lgr:packages/api/src/auth/session-answer.ts",
+  "lgr:packages/services/src/biz/node/node-traffic.ts",
+  "lgr:packages/ui-shared/src/session/useOrgSession.ts",
+  "lgr:packages/web/src/modules/portal/views/OrgPickerView.vue",
+  "lgr:packages/web/src/modules/portal/views/auth/ActivateView.vue",
+  "lgr:packages/web/src/modules/portal/views/account/AccountView.vue",
+  "lgr:packages/web/src/modules/portal/views/invite/join-view.ts",
+  "lgr:packages/tests/src/unit/invite-join-view.test.ts",
+]
+
+[blocks.B30]
+paths = [
+  "lgr:packages/services/src/biz/node/reference-feed*.ts",
+  "lgr:packages/services/src/biz/currency.service.ts",
+  "lgr:packages/tests/src/integration/reference-feed.flow.test.ts",
+  "lgr:packages/e2e/tests/node-reference-feed.spec.ts",
+]
+
+[blocks.B31]
+paths = [
+  "lgr:packages/services/src/biz/move/move-worker.service.ts",
+  "lgr:packages/services/src/biz/move/move-back.service.ts",
+  "lgr:packages/services/src/biz/move/move.service.ts",
+  "lgr:packages/services/src/biz/move/kept-import.service.ts",
+  "lgr:packages/db/src/models/org-move.model.ts",
+  "lgr:packages/tests/src/integration/move.flow.test.ts",
+  "lgr:packages/tests/src/integration/move-back.flow.test.ts",
+  "lgr:packages/tests/src/integration/kept-import.flow.test.ts",
+  "lgr:packages/tests/src/two-node/move-e2e.script.ts",
+  "lgr:packages/e2e/tests/node-second-move.spec.ts",
+  "lgr:packages/services/src/biz/move/take-over.service.ts",
+  "lgr:packages/services/src/biz/move/drain-wait.ts",
+  "lgr:packages/services/src/biz/move/sale-ids.ts",
+  "lgr:packages/tests/src/unit/home-wait.test.ts",
+  "lgr:packages/tests/src/unit/move-back-wait.test.ts",
+  "lgr:packages/ui-shell/src/components/home-wait.ts",
+  "lgr:packages/web/src/modules/portal/views/settings/MoveBackWaiting.vue",
+  "lgr:packages/web/src/modules/portal/views/settings/move-back-wait.ts",
+]
+
+[blocks.B32]
+paths = [
+  "lgr:packages/services/src/biz/replication/mirror-blobs.ts",
+  "lgr:packages/services/src/biz/replication/reconcile.ts",
+  "lgr:packages/api/src/controllers/node.controller.ts",
+  "lgr:packages/tests/src/integration/mirror-files.flow.test.ts",
+  "lgr:packages/tests/src/integration/mirror-reconcile.flow.test.ts",
+  "lgr:packages/tests/src/two-node/mirror-e2e.script.ts",
+  "lgr:packages/e2e/tests/node-reconcile.spec.ts",
+]
+
+# B33 changes one file of the supervisor, `config.rs`, after B01 and B25 and before B26, in its turn:
+# the supervisor names the PDF tools' folder to the API as it names the PDF browser. The tools enter
+# the home through the shared `scripts/assemble-server-home.ts`, under its rule.
+[blocks.B33]
+paths = [
+  "lgr:packages/server/wix/main.wxs",
+  "lgr:packages/services/src/biz/doc-import/local-extract.ts",
+  "lgr:packages/tests/src/integration/local-extract.flow.test.ts",
+  "lgr:scripts/fetch-pdf-tools.ts",
+  "lgr:packages/server/src/config.rs",
+]
+
+# B34 changes two modules of the supervisor, and the lines of `main.rs` that start them, after B01,
+# B25 and B26, in its turn, and never the update helper. Its harness side is the shared runners and
+# enumeration points, under their rules.
+[blocks.B34]
+paths = [
+  "lgr:packages/server/src/arp*.rs",
+  "lgr:packages/server/src/night_restart*.rs",
+  "lgr:packages/server/src/main.rs",
+]
+
+[blocks.B37]
+paths = [
+  "lgr:packages/services/src/biz/company-lookup.service.ts",
+  "lgr:packages/api/src/invoicing/controllers/contact.controller.ts",
+  "lgr:packages/tests/src/integration/vat-lookup-relay.flow.test.ts",
+  "lgr:packages/e2e/tests/node-vat-lookup.spec.ts",
+]
+
+[blocks.B38]
+paths = [
+  "lgr:packages/services/src/biz/licence/grace-mail*.ts",
+  "lgr:packages/tests/src/integration/licence-grace-mail.flow.test.ts",
+]
+
+[blocks.B39]
+paths = [
+  "lgr:packages/api/src/controllers/local-auth.controller.ts",
+  "lgr:packages/services/src/biz/identity/local-credentials.service.ts",
+  "lgr:packages/services/src/biz/identity/onprem-credentials.service.ts",
+  "lgr:packages/tests/src/integration/onprem-credentials.flow.test.ts",
+  "lgr:packages/tests/src/integration/local-signin.flow.test.ts",
+]
+
+# B40 changes files of B29 after it, in its turn: the people a linked server made before B29.
+[blocks.B40]
+paths = [
+  "lgr:packages/api/src/controllers/invite.controller.ts",
+  "lgr:packages/services/src/biz/identity/account.service.ts",
+  "lgr:packages/services/src/biz/identity/identity.service.ts",
+  "lgr:packages/services/src/biz/replication/apply.ts",
+  "lgr:packages/db/src/models/invite.model.ts",
+  "lgr:packages/web/src/modules/portal/views/settings/UsersView.vue",
+  "lgr:packages/tests/src/integration/linked-invite.flow.test.ts",
+]
+
+[blocks.B41]
+paths = [
+  "lgr:packages/services/src/biz/move/kept-import.service.ts",
+  "lgr:packages/services/src/biz/move/move-back.service.ts",
+  "lgr:packages/tests/src/integration/kept-import.flow.test.ts",
+  "lgr:packages/tests/src/integration/move-back.flow.test.ts",
+]
+
+[blocks.B42]
+paths = [
+  "lgr:packages/services/src/biz/move/move-worker.service.ts",
+  "lgr:packages/services/src/biz/move/old-copy.service.ts",
+  "lgr:packages/tests/src/integration/old-copy.flow.test.ts",
 ]

@@ -61,8 +61,17 @@ export interface IProduct extends Document {
   sku: string
   barcode?: string
   name: string
-  /** The customs tariff number of the goods (HS / CN / TARIC), as the org writes it. Free text; empty when not kept. */
+  /**
+   * The customs tariff number of the goods (HS / CN / TARIC), as the org writes it. Free text; empty when not kept.
+   * Searched since 2026-12-08 (owner), FROM ITS START only (same day, owner): „7318" finds 73181552, „1000" does not
+   * find 82051000. The `fromStart` part of `searchLower`, after its own mark.
+   */
   tariffCode?: string
+  /**
+   * The article's code from the org's previous system (an internal number, an EAN, a customs number). Text, so its
+   * leading zeros stay; not unique (two articles may carry one). Searched like the SKU; empty when not kept.
+   */
+  code?: string
   description?: string
   category: string
   categoryId?: Types.ObjectId
@@ -96,7 +105,13 @@ export interface IProduct extends Document {
   barcodeLower?: string
   descriptionLower?: string
   categoryLower?: string
-  /** FR-30.11: the five mirrors joined (`plugins/search-field.ts`), the one field the product search reads. */
+  codeLower?: string
+  tariffCodeLower?: string
+  /**
+   * FR-30.11: the name, SKU, barcode and description mirrors joined (`plugins/search-field.ts`; no category since
+   * migration 0028), the one field the product search reads, then the code's mirror and, after its own mark, the tariff
+   * code's, each only when the article has one (an article without them keeps its value).
+   */
   searchLower?: string
   createdAt: Date
   updatedAt: Date
@@ -108,6 +123,7 @@ const productSchema = new Schema<IProduct>(
     barcode: String,
     name: { type: String, required: true },
     tariffCode: { type: String, trim: true },
+    code: { type: String, trim: true },
     description: String,
     category: { type: String, required: true },
     categoryId: { type: Schema.Types.ObjectId, ref: 'ProductCategory' },
@@ -198,7 +214,12 @@ const productSchema = new Schema<IProduct>(
     barcodeLower: { type: String, index: true },
     descriptionLower: String,
     categoryLower: { type: String },
-    // FR-30.11: the five mirrors joined, the one field the product search reads (`plugins/search-field.ts`).
+    // Trimmed like its source: an update's mirror is written from the text as sent, before the source's own trim.
+    codeLower: { type: String, trim: true },
+    tariffCodeLower: { type: String, trim: true },
+    // FR-30.11: the name, SKU, barcode and description mirrors joined, the one field the product search reads
+    // (`plugins/search-field.ts`; no category since migration 0028), then the code's mirror and, after its mark, the
+    // tariff code's, when the article has them.
     searchLower: String,
   },
   { timestamps: true },
@@ -212,8 +233,20 @@ productSchema.plugin(loweredFieldsPlugin, {
     barcode: 'barcodeLower',
     description: 'descriptionLower',
     category: 'categoryLower',
+    code: 'codeLower',
+    tariffCode: 'tariffCodeLower',
   },
-  joined: { field: 'searchLower', parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower'] },
+  // The code (2026-12-07) is an optional part, the tariff code (2026-12-08, owner) a `fromStart` one, matched only from
+  // its start: an article without them keeps the value it had. `scripts/backfill-product-search-field.ts` (which
+  // declares the same parts) fills a mirror stored without one, and the field after it.
+  // ⚠ No category (owner, 2026-12-08): typed text never finds an article by its category, the category filter does.
+  // Migration 0028 took it out of the articles written before.
+  joined: {
+    field: 'searchLower',
+    parts: ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower'],
+    optional: ['codeLower'],
+    fromStart: ['tariffCodeLower'],
+  },
 })
 productSchema.index({ orgId: 1, sku: 1 }, { unique: true })
 productSchema.index({ orgId: 1, barcode: 1 })

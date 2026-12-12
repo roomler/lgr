@@ -12,6 +12,11 @@
  * (`register.stornoState: 'partial'` or `'full'`). Other back-office and imported cash sales keep today's rules;
  * FR-20.51 owns those.
  *
+ * One thing of a payment receipt or a payment storno does change: its party (`contactId`). It follows its document's
+ * when the document moves to another contact (owner, 2026-12-08, `document/movement-party.ts#carryPartyToReceipts`),
+ * each change audit-logged. The slip prints no contact and SUPTO reads none from it, so what was printed and what is
+ * exported stay as they were; only whom our record says it was for moves with the invoice or note it pays or refunds.
+ *
  * ⚠ A back-office sale can be stornoed from the journal since R2. Its storno already returned the
  * goods and counts its total negative, so a void (which reverses the dispatch) or a delete on top
  * would reverse the sale a second time.

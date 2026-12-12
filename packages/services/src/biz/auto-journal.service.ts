@@ -12,6 +12,7 @@ import { getNextNumber } from './sequence.service.js'
 import { keptByMethod, posRowSign, type MethodTotals } from './cash-register/counting.js'
 import { logger } from '../logger/logger.js'
 import type { RepositoryRegistry } from 'dal'
+import type { IJournalEntry } from 'dal/entities'
 
 interface DefaultAccounts {
   receivableAccountId?: string
@@ -420,6 +421,60 @@ export async function createMovementValuationEntry(
     return je
   } catch (err: any) {
     logger.error({ orgId, movementId: movement.id, error: err.message }, 'Failed to create movement valuation entry')
+    if (opts.postingKey) throw err
+    return null
+  }
+}
+
+/**
+ * A reverted movement's entry undone (owner, 2026-12-07, `movement-revert.service`): the original entry's lines with
+ * debit and credit swapped, in its journal, and posted if it is posted. Undoing what the original posted, line for
+ * line, is the one way the two net to nothing whatever the original's type: a reversal's own type would value it
+ * from scratch, and a return out to a supplier is valued as goods coming in. Null when there is nothing to undo.
+ */
+export async function createMovementReversalEntry(
+  orgId: string,
+  reversal: { id: string; movementNumber: string; date?: Date; createdBy: string },
+  entry: IJournalEntry,
+  r?: RepositoryRegistry,
+  opts: PostingOptions = {},
+): Promise<IJournalEntry | null> {
+  const repos = r ?? getRepos()
+  if (entry.status === 'voided' || !entry.lines?.length) return null
+  const swapped = entry.lines.map(l => buildLine(
+    l.accountId,
+    `Reversal of ${entry.entryNumber}: ${l.description ?? ''}`.trim(),
+    Number(l.credit) || 0,
+    Number(l.debit) || 0,
+    l.currency || 'EUR',
+    Number(l.exchangeRate) || 1,
+    l.contactId,
+  ))
+  const { lines: balanced, totalDebit, totalCredit } = balanceLines(swapped)
+  const date = reversal.date ?? new Date()
+  const posted = entry.status === 'posted'
+  try {
+    const je: IJournalEntry = await createPostingEntry(repos, orgId, {
+      orgId,
+      ...(entry.journalId ? { journalId: entry.journalId } : {}),
+      entryNumber: await getNextNumber(orgId, 'JE', 5),
+      date,
+      fiscalPeriodId: await ensureFiscalPeriod(orgId, date, repos),
+      description: `Reversal of ${entry.entryNumber}: ${reversal.movementNumber}`,
+      type: 'standard',
+      status: posted ? 'posted' : 'draft',
+      lines: balanced,
+      totalDebit,
+      totalCredit,
+      sourceModule: 'warehouse',
+      sourceId: reversal.id,
+      createdBy: reversal.createdBy,
+      ...(posted ? { postedBy: reversal.createdBy, postedAt: new Date() } : {}),
+    }, opts)
+    await repos.stockMovements.update(reversal.id, { journalEntryId: je.id })
+    return je
+  } catch (err) {
+    logger.error({ orgId, movementId: reversal.id, error: err instanceof Error ? err.message : String(err) }, 'Failed to create movement reversal entry')
     if (opts.postingKey) throw err
     return null
   }

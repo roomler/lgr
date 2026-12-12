@@ -36,6 +36,8 @@ describe("a PIN session's reach", () => {
       ['GET', '/api/org/:orgId/trade/pos/catalog'], ['POST', '/api/org/:orgId/trade/pos/session/:id/transaction'],
       ['GET', '/api/org/:orgId/fiscal/device'], ['GET', '/api/org/:orgId/warehouse/product-category'],
       ['GET', '/api/org/:orgId'], ['GET', '/api/auth/me'], ['POST', '/api/auth/logout'], ['POST', '/api/auth/local/pin'],
+      // 2026-12: the refresh, which keeps a PIN session a PIN session (`refresh-scope.ts`).
+      ['POST', '/api/auth/refresh'],
     ]) expect(pinScopeRefusal(pin('sales'), method, route)).toBeNull()
   })
 
@@ -43,7 +45,7 @@ describe("a PIN session's reach", () => {
     for (const role of ['sales', 'admin']) {
       for (const [method, route] of [
         ['GET', '/api/org/:orgId/payroll/payslip'], ['GET', '/api/org/:orgId/invoices'], ['PUT', '/api/org/:orgId'],
-        ['POST', '/api/auth/switch'], ['POST', '/api/auth/password'], ['PUT', '/api/auth/local/pin'],
+        ['POST', '/api/auth/switch'], ['POST', '/api/auth/password'], ['PUT', '/api/auth/profile'], ['PUT', '/api/auth/local/pin'],
         ['GET', '/api/org/:orgId/warehouse/product'],
       ]) expect(accessRefusal(pin(role), method, route)?.code).toBe('pin_session_scope')
     }

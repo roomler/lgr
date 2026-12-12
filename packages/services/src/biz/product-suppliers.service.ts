@@ -277,6 +277,12 @@ async function collectFacts(orgId: string, productIds: string[]): Promise<Map<st
 
 const nameOfContact = (c: any) => c?.companyName || [c?.firstName, c?.lastName].filter(Boolean).join(' ') || ''
 
+/** The organization's deactivated contacts, which no default supplier names. A soft delete is rare: read them whole. */
+async function deactivatedContactIds(orgId: string): Promise<Set<string>> {
+  const rows: any[] = await Contact.find({ orgId: oid(orgId), isActive: false }, { _id: 1 }).lean().exec()
+  return new Set(rows.map((c) => idStr(c._id)))
+}
+
 async function namesOf(orgId: string, supplierIds: Iterable<string>): Promise<Map<string, string>> {
   const ids = validIds(supplierIds)
   if (!ids.length) return new Map()
@@ -368,7 +374,10 @@ export interface DefaultSupplier {
  *   3. the supplier of the newest supplier order with a line for the article, whatever its status (what the
  *      customer-order form's hint was before there were facts);
  *   4. none.
- * Articles with no answer are absent from the map. A handful of queries whatever the number of articles.
+ * Rules 2 and 3 read on past a DEACTIVATED supplier, as rule 1 does past a stale preference: what this names is
+ * prefilled as the supplier of a new order, and a deactivated contact is no party to new business
+ * (`inactive-contact.ts`, owner 2026-12-08). Articles with no answer are absent from the map. A handful of queries
+ * whatever the number of articles.
  */
 export async function getDefaultSuppliers(orgId: string, productIds: string[]): Promise<Map<string, DefaultSupplier>> {
   const ids = validIds(productIds)
@@ -380,10 +389,10 @@ export async function getDefaultSuppliers(orgId: string, productIds: string[]): 
   const open = ids.filter((id) => !out.has(id))
   if (!open.length) return out
 
-  const facts = await collectFacts(orgId, open)
+  const [facts, gone] = await Promise.all([collectFacts(orgId, open), deactivatedContactIds(orgId)])
   const unanswered: string[] = []
   for (const id of open) {
-    const first = facts.get(id)?.[0]
+    const first = facts.get(id)?.find((f) => !gone.has(f.supplierId))
     if (first) out.set(id, { supplierId: first.supplierId, basis: 'purchase' })
     else unanswered.push(id)
   }
@@ -395,7 +404,12 @@ export async function getDefaultSuppliers(orgId: string, productIds: string[]): 
     { $sort: { createdAt: -1, _id: -1 } },
     { $unwind: '$supplierGroups' },
     { $unwind: '$supplierGroups.lines' },
-    { $match: { 'supplierGroups.lines.productId': { $in: pids } } },
+    {
+      $match: {
+        'supplierGroups.lines.productId': { $in: pids },
+        ...(gone.size ? { 'supplierGroups.supplierId': { $nin: [...gone].map(oid) } } : {}),
+      },
+    },
     { $group: { _id: '$supplierGroups.lines.productId', supplierId: { $first: '$supplierGroups.supplierId' }, orderNumber: { $first: '$orderNumber' } } },
   ]).exec()
   for (const r of rows) {

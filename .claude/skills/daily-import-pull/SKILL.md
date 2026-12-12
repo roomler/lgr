@@ -1,6 +1,6 @@
 ---
 name: daily-import-pull
-description: Step 2 of the daily import - pull the day from each store's PlusMinus, re-pull the store's whole history and compare it with the previous run's to find documents edited, deleted or back-dated since, and scan the day for documents that moved no stock. Use after the preflight, before anything is predicted or booked.
+description: Daily import step 2 - pull the day from each store's PlusMinus, re-pull the whole history and compare it with the previous run's (edited, deleted, back-dated documents), scan the day for documents that moved no stock. Use after the preflight.
 allowed-tools: Bash(bun:*), Bash(roomler:*), Bash(curl:*)
 ---
 

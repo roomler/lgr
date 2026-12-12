@@ -3,7 +3,10 @@ import { sessionFor, stampLastLogin, type SessionUser } from 'services/biz/auth.
 import { membershipsOf, type Membership } from 'services/biz/identity/session.service'
 import { accessAnswerFor } from 'services/biz/access/live'
 import { recordAuditEntry } from 'services/biz/audit-log.service'
-import { setSessionCookie, SESSION_TTL_SECONDS } from './session-cookie.js'
+import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
+import type { RefreshScope } from 'services/biz/identity/refresh-scope'
+import { setRefreshCookie, setSessionCookie, SESSION_TTL_SECONDS } from './session-cookie.js'
+import { clientIp } from './client-ip.js'
 
 /**
  * What the sign-in endpoints answer (multi-org sign-in), shared by the auth and invite
@@ -20,6 +23,8 @@ export function orgList(memberships: Membership[], currentOrgId?: string) {
     ...(m.org.environment ? { environment: m.org.environment } : {}),
     role: m.role ?? '',
     current: m.org.id === currentOrgId,
+    // B29: kept on its server, where the person signs in; absent for every other membership.
+    ...(m.keptOnServer ? { keptOnServer: true } : {}),
   }))
 }
 
@@ -83,14 +88,42 @@ export async function auditSignIn(user: SessionUser, method: SignInMethod): Prom
 }
 
 /**
+ * Keep a person signed in past the session (2026-12): every interactive sign-in that yields a PERSON (claims carrying
+ * `iid`) gives the browser a refresh token in its `__Host-refresh` cookie, the first of a new family
+ * (`services/biz/identity/refresh-token.service.ts`). The family begins on the `tv` the session carries, and with the
+ * `scope` the sign-in names (`refresh-scope.ts`): a PIN family for a till's PIN sign-in, a desktop family for a sign-in
+ * redeemed on a desktop, none for the rest.
+ *
+ * ⚠ Never for a session without `iid`: a membership no person is linked to has no `tv`, so refreshing it would slip
+ * past revocation. ⚠ A PIN session (`amr: ['pin']`, a till's shift) gets a PIN family or none, and only a PIN session
+ * gets one: a refresh mints what its family says, so an ordinary family of a PIN session would mint it a full session.
+ * A switch does not call this: it keeps the cookie the browser has.
+ */
+export async function grantRefreshToken(
+  cookie: Record<string, any>,
+  claims: { iid?: string; tv?: number; amr?: string[] },
+  headers: Record<string, string | undefined> = {},
+  scope?: RefreshScope,
+): Promise<void> {
+  if (!claims.iid || !!claims.amr?.includes('pin') !== (scope?.kind === 'pin')) return
+  const token = await issueRefreshToken(claims.iid, claims.tv ?? 0, { ip: clientIp(headers), userAgent: headers['user-agent'] }, scope)
+  setRefreshCookie(cookie, token)
+}
+
+/**
  * Enter one org as the person: an ordinary org session for `member`, which the tenant guard and
  * every permission check treat like a sign-in's. It ends when the token it came from does (`exp`
  * is carried over, never extended), sets the cookie, records the sign-in, and makes this org where
- * the person lands next time.
+ * the person lands next time. Every way in but a switch also gives the browser a refresh token
+ * (`grantRefreshToken`); a switch keeps the one it has.
  */
 export async function enterOrg(
   // `sign` in method syntax: the jwt plugin's own `sign` takes its claim map, narrower than this one.
-  ctx: { jwt: { sign(payload: Record<string, unknown>): Promise<string> }; cookie: Record<string, any> },
+  ctx: {
+    jwt: { sign(payload: Record<string, unknown>): Promise<string> }
+    cookie: Record<string, any>
+    headers?: Record<string, string | undefined>
+  },
   member: IUser,
   identity: Pick<IIdentity, '_id' | 'tokenVersion'>,
   exp: number | undefined,
@@ -102,6 +135,7 @@ export async function enterOrg(
   const until = exp ?? now + SESSION_TTL_SECONDS
   const token = await ctx.jwt.sign({ ...claims, exp: until })
   setSessionCookie(ctx.cookie, token, Math.max(0, until - now))
+  if (method !== 'switch') await grantRefreshToken(ctx.cookie, claims, ctx.headers)
 
   await stampLastLogin(member)
   await Identity.updateOne({ _id: identity._id }, { $set: { lastOrgId: member.orgId } }).exec()

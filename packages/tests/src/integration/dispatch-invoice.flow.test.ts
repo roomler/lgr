@@ -5,6 +5,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestContact, createTestWarehouse, createTestProduct } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { dispatchInvoiceController } from 'api/src/invoicing/controllers/dispatch-invoice.controller'
+import { printableDocument } from 'api/src/invoicing/lib/invoice-pdf'
 import { movementController } from 'api/src/warehouse/controllers/movement.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { getProductLedger } from 'services/biz/product-ledger.service'
@@ -174,7 +175,11 @@ describe('an invoice made from a stock note (FR-22.61)', () => {
     // 100 + 16 = 116 net, 20 % VAT.
     expect([invoice.subtotal, invoice.discountTotal, invoice.taxTotal, invoice.total, invoice.amountDue, invoice.totalBase]).toEqual([116, 0, 23.2, 139.2, 139.2, 139.2])
     expect(invoice.billingAddress).toMatchObject({ street: '123 Main St', city: 'Berlin' })
-    expect(invoice.preparedBy).toBe('Мария Иванова')
+    // Owner, 2026-12-07: no name is copied onto it. It is prepared by whoever made it, and prints them by the name their
+    // account carries (`printableDocument`), never the one a session's token was issued with.
+    expect(invoice.preparedBy).toBeUndefined()
+    expect(String(invoice.createdBy)).toBe(String(w.user._id))
+    expect((await printableDocument(w.orgId, invoice)).preparedBy).toBe('Test User')
     // Every outgoing document carries „Словом".
     expect(invoice.notes).toContain('Словом')
 
@@ -465,8 +470,12 @@ describe('editing an invoice made from a stock note', () => {
     const added = await put([...lines, { ...lines[0], quantity: 1 }])
     expect([added.status, added.json.code]).toEqual([422, 'dispatch_quantity_mismatch'])
 
+    // Owner, 2026-12-08: another customer is taken by the invoice and by its note; a supplier is nobody's customer.
+    const notCustomer = await w.call('PUT', `/invoices/${id}`, { contactId: String(w.supplier._id) })
+    expect([notCustomer.status, notCustomer.json.code]).toEqual([422, 'customer_not_found'])
     const moved = await w.call('PUT', `/invoices/${id}`, { contactId: String(w.other._id) })
-    expect([moved.status, moved.json.code]).toEqual([422, 'customer_mismatch'])
+    expect(moved.status).toBe(200)
+    expect(String((await w.mv(n._id)).contactId)).toBe(String(w.other._id))
 
     // The same quantity split over two lines is still the note's.
     const split = [{ ...lines[0], quantity: 6 }, { ...lines[0], quantity: 4, unitPrice: 9.5 }, lines[1]]
@@ -869,5 +878,48 @@ describe('who may make an invoice from a stock note', () => {
     expect(refused.status).toBe(403)
     expect((await w.call('POST', `/invoicing/sales/${made.json.invoice.id}/link-dispatches`, { movementIds: [String(free._id)] }, asKeeper)).status).toBeGreaterThanOrEqual(403)
     expect((await w.mv(free._id)).invoiceId ?? null).toBeNull()
+  }, 60_000)
+})
+
+describe('an invoice\'s customer is its movements\' customer (owner, 2026-12-08)', () => {
+  it('its own dispatch takes the customer the invoice is moved to, with an audit entry', async () => {
+    const w = await world()
+    const invoice = await w.typed([[w.bolt, 3, 10]])
+    expect((await w.send(invoice)).status).toBe(200)
+    const own = await StockMovement.findOne({ orgId: w.orgId, invoiceId: invoice.id, type: 'dispatch' }).lean().exec() as any
+    expect(String(own.contactId)).toBe(String(w.customer._id))
+
+    expect((await w.call('PUT', `/invoices/${invoice.id}`, { contactId: String(w.other._id) })).status).toBe(200)
+    expect(String((await w.mv(own._id)).contactId)).toBe(String(w.other._id))
+    const audit = await auditRow({ orgId: w.org._id, action: 'update', entityId: own._id, 'changes.newValue': String(w.other._id) })
+    expect([audit?.entityType, String(audit?.correlationId)]).toEqual(['stock_movement', String(invoice.id)])
+    expect(audit.changes[0]).toMatchObject({ field: 'contactId', oldValue: String(w.customer._id) })
+  }, 60_000)
+
+  it('the next save puts right a movement an older edit left naming another party', async () => {
+    const w = await world()
+    const invoice = await w.typed([[w.bolt, 3, 10]])
+    expect((await w.send(invoice)).status).toBe(200)
+    const own = await StockMovement.findOne({ orgId: w.orgId, invoiceId: invoice.id, type: 'dispatch' }).lean().exec() as any
+    await StockMovement.updateOne({ _id: own._id }, { $set: { contactId: w.other._id } }).exec()
+
+    expect((await w.call('PUT', `/invoices/${invoice.id}`, { notes: 'бележка' })).status).toBe(200)
+    expect(String((await w.mv(own._id)).contactId)).toBe(String(w.customer._id))
+  }, 60_000)
+
+  it('a movement it was made from that names nobody is a correction, and stays nobody\'s', async () => {
+    const w = await world()
+    const n = await w.note([[w.bolt, 10]])
+    const made = await w.fromDispatch([n._id])
+    expect(made.status).toBe(200)
+    const id = made.json.invoice.id
+    // What an older import linked: a correction, claimed, naming nobody.
+    const correction = await w.movement('dispatch', [[w.nut, 1]], { contactId: null })
+    await StockMovement.updateOne({ _id: correction._id }, { $set: { invoiceId: id } }).exec()
+    await Invoice.updateOne({ _id: id }, { $push: { 'stockSource.movementIds': correction._id } }).exec()
+
+    expect((await w.call('PUT', `/invoices/${id}`, { contactId: String(w.other._id) })).status).toBe(200)
+    expect(String((await w.mv(n._id)).contactId)).toBe(String(w.other._id))
+    expect((await w.mv(correction._id)).contactId ?? null).toBeNull()
   }, 60_000)
 })

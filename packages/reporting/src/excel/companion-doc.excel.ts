@@ -119,7 +119,7 @@ export async function generateCompanionDocXLSX(data: CompanionDocData): Promise<
   const headerRow = addRow([
     H.lineNo,
     H.name,
-    // Spelled out on both kinds (#127); only the last column still differs between them.
+    // Abbreviated on both kinds (owner, 2026-12-10); only the last column still differs between them.
     H.unit,
     H.quantity,
     isCertificate ? H.certificate : H.remark,

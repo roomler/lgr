@@ -37,10 +37,12 @@ import {
   CashSaleInvoiceError, createInvoiceForCashSale, getCashSaleInvoicing, cashSaleCandidates, attachInvoiceToCashSale,
 } from 'services/biz/cash-sale-invoice.service'
 import { RegisterRefusal } from 'services/biz/cash-register/register.service'
-import { applyLinkedBillPrices, isReceiptLinked, linkedReceiptsOf, receiptsOverlapping, releaseReceiptLinks } from 'services/biz/receipt-bill.service'
+import { isReceiptLinked, linkedReceiptsOf, receiptsOverlapping, releaseReceiptLinks } from 'services/biz/receipt-bill.service'
+import { carryLinkedBillPrices } from 'services/biz/document/bill-prices'
 import { isDispatchLinked, linkedDispatchesOf, releaseDispatchLinks } from 'services/biz/dispatch-invoice.service'
 import { PAYMENT_STORNO } from 'services/biz/cash-register/pos-union'
 import { billStockReceipts, isSupplierBill } from 'services/biz/bill-stock-receipt.service'
+import { personNameOf } from 'services/biz/creator-name'
 import { answered, type Status } from 'services/biz/document/refused'
 import { ISSUE_IN_PROGRESS, draftTaken, rawOf, whoHolds } from 'services/biz/document/document-claims'
 import {
@@ -111,10 +113,12 @@ const orderRefBody = t.Object({
  * № column is `number`, which the list adds to each row only after the query: Mongo sorted on a
  * field no document has, so the rows stayed as found in both directions (FR-22.10). The stored
  * field is `invoiceNumber`. The list exports take the grid's sort too, so they map it the same way.
+ * With none named, the number, as the lists open (owner, 2026-12-08; the order is the caller's, desc
+ * when it names none).
  */
 export function invoiceSortField(sortBy: unknown): string {
   if (sortBy === 'number') return 'invoiceNumber'
-  return typeof sortBy === 'string' && sortBy ? sortBy : 'createdAt'
+  return typeof sortBy === 'string' && sortBy ? sortBy : 'invoiceNumber'
 }
 
 /** Companion documents printed alongside a sales document, each with its own counter. */
@@ -279,7 +283,7 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
 
     const page = Math.max(0, Number(query.page) || 0)
     const size = query.size !== undefined ? Number(query.size) : 10
-    // FR-30.2: a sort the list declares (`config/list-sorts`: the № column is `invoiceNumber`), else the newest first.
+    // FR-30.2: a sort the list declares (`config/list-sorts`: the № column is `invoiceNumber`), else the highest number first.
     const sort = chooseListSort('invoices', query.sortBy, query.sortOrder)
 
     // FR-30.7: `fields=list` (the grids) answers rows, without the lines; without it, the whole document as before.
@@ -465,11 +469,15 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     }
     // FR-30.10: each line names its article, so the form reads no article per line to show it (30 reads for 30 lines).
     const lines = await withLineArticles(orgId, invoice.lines)
+    // Owner, 2026-12-07: who made it, by the name they carry now — what its signature footer and its print name
+    // (`config/document-signers`). Absent when the creator names nobody of the org any more.
+    const createdByName = await personNameOf(orgId, invoice.createdBy)
 
     return {
       invoice: {
         ...invoice,
         ...(lines ? { lines } : {}),
+        ...(createdByName ? { createdByName } : {}),
         // FR-22.31: a bill made from goods receipts links them, and its form compares its prices
         // with what they were received at.
         ...(isReceiptLinked(invoice) ? { receipts: await linkedReceiptsOf(orgId, invoice) } : {}),
@@ -692,8 +700,8 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     await syncOrderForInvoice(orgId, updated || invoice, user.id)
 
     // A bill made from goods receipts moved nothing just now (its `stockSource`); it carries the
-    // supplier's prices forward to the next receipts instead (FR-22 D-2).
-    await applyLinkedBillPrices(orgId, updated || invoice, user.id)
+    // supplier's prices forward to the next receipts instead (FR-22 D-2), and its receipts take theirs again.
+    await carryLinkedBillPrices(orgId, updated || invoice, user.id)
 
     createAuditEntry({ orgId, userId: user.id, action: 'receive', module: 'invoicing', entityType: 'invoice', entityId: id, entityName: issuedNumber, changes: { invoiceNumber: { from: draftNumber, to: issuedNumber } } })
     if (overlap) auditOverlapAcknowledged(orgId, user.id, id, issuedNumber, overlap)

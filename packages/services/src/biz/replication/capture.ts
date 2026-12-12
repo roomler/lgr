@@ -8,9 +8,10 @@
  *   (`ensureCapturable`, FR-20.15): the API's user holds `dbAdmin` for it.
  * - **It journals every write, whatever issued it**: a route, a script, a `bulkWrite`, a `mongosh`
  *   fix. There is no write path to forget.
- * - **One transaction per batch** (up to 1,000 events or 200 ms): each org's `seq` advanced by its
- *   share, a journal row upserted per document, and the resume token saved, together. A batch is cut
- *   only where the commit time changes, so a transaction's writes are never split across two.
+ * - **One transaction per batch** (up to 1,000 events or 200 ms, whether the writes keep coming or
+ *   stop): each org's `seq` advanced by its share, a journal row upserted per document, and the resume
+ *   token saved, together. A batch is cut only where the commit time changes, so a transaction's
+ *   writes are never split across two.
  * - **One tailer per master**: a lease on `repl_engine`, renewed every 5 s and gone after 15.
  * - **Seeding** an org journals every document it already has, with `$setOnInsert`: a live change
  *   that got there first keeps its row.
@@ -44,6 +45,16 @@ export const LEASE_RENEW_MS = 5_000
 export const LEASE_TTL_MS = 15_000
 const BATCH_EVENTS = 1_000
 const BATCH_MS = 200
+/**
+ * How long one read of the stream waits for a change before it comes back empty (the server's
+ * default is a second). A batch is cut by its age on an empty read, so this is how soon the end of a
+ * burst is journaled: about `BATCH_MS` plus this. Just above `BATCH_MS`, so one empty read is enough
+ * for the cut. On an idle master it costs one empty read of the stream every 250 ms: a short command
+ * to the master's own database that finds no new change and answers when its time is up, and writes
+ * nothing (the resume token is saved only with a batch). The lease's renewal and the stop are checked
+ * between reads, so they are seen within this time too.
+ */
+const MAX_AWAIT_MS = 250
 /** How long a batch ending inside a transaction waits for the transaction's remaining events. */
 const TXN_SETTLE_MS = 1_000
 const SEED_PAGE = 500
@@ -369,7 +380,7 @@ export async function tail(o: TailerOptions): Promise<void> {
     const { resumeToken } = await engineDoc(db)
     const stream: ChangeStream = db.watch(
       [{ $match: { $or: [{ 'ns.coll': { $in: captured } }, { operationType: { $in: ['invalidate', 'dropDatabase'] } }] } }],
-      { fullDocument: 'whenAvailable', fullDocumentBeforeChange: 'whenAvailable', showExpandedEvents: true, ...(resumeToken ? { startAfter: resumeToken as any } : {}) },
+      { fullDocument: 'whenAvailable', fullDocumentBeforeChange: 'whenAvailable', showExpandedEvents: true, maxAwaitTimeMS: MAX_AWAIT_MS, ...(resumeToken ? { startAfter: resumeToken as any } : {}) },
     )
     const close = () => void stream.close().catch(() => {})
     o.signal?.addEventListener('abort', close, { once: true })
@@ -392,10 +403,13 @@ export async function tail(o: TailerOptions): Promise<void> {
             restart = true
             break
           }
-          // Cut only where the commit time changes: a transaction's events share it.
+          // Cut only where the commit time changes: a transaction's events share it. By size, and by age
+          // while events keep arriving: the cut below runs only on a read that comes back empty, which a
+          // stream written to more often than one read waits never gives, and the batch would grow
+          // until its size. The batch goes with its own last event's token; this event starts the next.
           const last = batch[batch.length - 1] as any
           const sameCommit = last && String(last.clusterTime) === String((ev as any).clusterTime)
-          if (batch.length >= BATCH_EVENTS && !sameCommit) {
+          if (batch.length && !sameCommit && (batch.length >= BATCH_EVENTS || Date.now() - batchStarted >= BATCH_MS)) {
             await flush(batch)
             batch = []
           }
@@ -403,6 +417,7 @@ export async function tail(o: TailerOptions): Promise<void> {
           batch.push(ev)
           continue
         }
+        // A read came back empty: the stream was quiet for `MAX_AWAIT_MS`.
         if (batch.length && Date.now() - batchStarted >= BATCH_MS) {
           const last = batch[batch.length - 1] as any
           // A batch ending in a transaction waits a moment for the rest of it.

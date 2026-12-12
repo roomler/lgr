@@ -324,7 +324,8 @@ test.describe('+ Warehouse and + Client are rows', () => {
     await warehouseRows(page, line).first().getByTestId('tree-addClient').click()
     await add.click()
     await expect(page.getByText('Choose a client')).toBeVisible()
-    await editor.locator('.v-field').first().click()
+    // Typed: the list opens by name (owner, 2026-12-08), and this run's client need not be among its first twenty.
+    await editor.getByRole('combobox', { name: /customer/i }).pressSequentially(`E2E tree client B ${w.ts}`, { delay: 25 })
     await page.getByRole('option', { name: new RegExp(`E2E tree client B ${w.ts}`) }).click()
     await expect(page.locator('[data-tree-editor-qty] input')).toHaveValue('3')
     await page.locator('[data-tree-editor-qty] input').fill('4')
@@ -343,6 +344,8 @@ test.describe('+ Warehouse and + Client are rows', () => {
     await lineRow(page, line).getByTestId('tree-toggle').click()
 
     await warehouseRows(page, line).first().getByTestId('tree-addClient').click()
+    // Typed: the list opens by name (owner, 2026-12-08), and this run's client need not be among its first twenty.
+    await page.locator('[data-tree-editor]').getByRole('combobox', { name: /customer/i }).pressSequentially(`E2E tree client A ${w.ts}`, { delay: 25 })
     await page.getByRole('option', { name: new RegExp(`E2E tree client A ${w.ts}`) }).click()
     await expect(page.locator('[data-tree-editor-qty] input')).toHaveValue('10')
     await page.locator('[data-tree-editor-qty] input').fill('4')
@@ -598,8 +601,10 @@ test.describe('The room the tree has (FR-28.41)', () => {
     expect(g.statusRight).toBeLessThanOrEqual(g.edge)
     expect(g.actionsRight).toBeLessThanOrEqual(g.edge)
     expect(g.columns).toEqual(['item', 'qty', 'unit', 'price', 'reserved', 'free', 'received', 'invoiced', 'status', 'actions'])
-    // English headers stay on one line; a figure left out is not lost, it is the tooltip of its neighbour.
-    expect(g.wrapped).toEqual([])
+    // English headers stay on one line, all but the article's ("Article / Warehouse / Client", the longest): since a price
+    // shows four decimals (2026-12-07) the price column takes the 9 px it needs from the article's, which goes onto a
+    // second line here. A figure left out is not lost, it is the tooltip of its neighbour.
+    expect(g.wrapped.filter((c: string) => c !== 'item')).toEqual([])
     await expect(cell(lineRow(page, line), 'invoiced')).toHaveAttribute('title', 'Invoiced 0 · Dispatched 0')
     await expect(cell(page.getByTestId('tree-totals'), 'invoiced')).toHaveAttribute('title', 'Invoiced 0 · Dispatched 0')
     // And the part that is there still works at this width.
@@ -694,7 +699,7 @@ test.describe('The room the tree has (FR-28.41)', () => {
     })
   }
 
-  test('every number typed into the tree shows whole: 12,500 and 99,999 in a quantity, 1,234.56 and 9,999.99 in a price', async ({ page }) => {
+  test('every number typed into the tree shows whole: 12,500 and 99,999 in a quantity, 1,234.5600 and 9,999.9900 in a price', async ({ page }) => {
     const { order, group } = await bigOrder()
     for (const [width, panelOpen] of [[1366, true], [1920, true]] as const) {
       await page.setViewportSize({ width, height: 800 })
@@ -706,7 +711,8 @@ test.describe('The room the tree has (FR-28.41)', () => {
       const n = await numbers(page)
       // Every kind of field is in the tree (a test that measured nothing would pass) ...
       expect([...new Set(n.inputs.map((i) => i.at))].sort(), `${width} px`).toEqual(['allocation/qty', 'line/price', 'line/qty', 'placeholder/qty', 'reservation/qty'])
-      expect(n.inputs.map((i) => i.value), `${width} px`).toEqual(expect.arrayContaining(['12500', '99999', '1234.56', '9999.99']))
+      // A price shows four decimals (owner, 2026-12-07).
+      expect(n.inputs.map((i) => i.value), `${width} px`).toEqual(expect.arrayContaining(['12500', '99999', '1234.5600', '9999.9900']))
       // ... and each one's text is no wider than its room (a pixel of rounding is allowed): a field that scrolls inside shows less than it holds.
       const cut = n.inputs.filter((i) => i.scroll > i.client + 1).map((i) => `${i.at} ${i.value}: ${i.scroll} px of text in ${i.client}`)
       expect(cut, `${width} px: fields that show less than their value`).toEqual([])

@@ -1,0 +1,115 @@
+---
+paths:
+  - "packages/api/src/warehouse/controllers/{product,product-category,pricing,price-list,bulk-pricing}.controller.ts"
+  - "packages/services/src/biz/*pric*"
+  - "packages/services/src/biz/*product*"
+  - "packages/services/src/biz/fastener-tags.utils.ts"
+  - "packages/config/src/price-*"
+  - "packages/db/src/models/{product,din-catalog,product-category,tag}.model.ts"
+  - "packages/web/src/modules/inventory/views/{Product,Products,BulkPrice,PriceList}*"
+  - "packages/web/src/modules/inventory/composables/product-*"
+  - "packages/web/src/modules/inventory/api/{products,product-categories,price-lists}.ts"
+  - "packages/ui-shared/src/components/{DecimalField,PriceCombobox,PriceSelectButton,PriceExplainButton,ProductPickerDialog,ListScaffold}.vue"
+  - "packages/ui-shared/src/components/product-list/**"
+  - "packages/ui-shared/src/composables/product-list/**"
+  - "packages/ui-shared/src/composables/{useContactSearch,usePriceOptions,price-lookups,price-precision,product-price-columns}.ts"
+  - "packages/tests/src/**/*{pric,product,fastener,tier}*"
+  - "packages/e2e/tests/*{pric,product,tier}*"
+  - "scripts/{assign-din-tags,assign-price-group-tags,seed-din-catalog,set-purchase-price-from-tier2,compare-products}.ts"
+  - "packages/web/src/modules/inventory/api/pricing.ts"
+  - "packages/web/src/modules/inventory/views/Category*"
+---
+
+# Rules and traps: Warehouse, products, pricing and orders: Products, pricing and the product list
+
+Part of [`warehouse.md`](../warehouse.md), the rule of its area: tag-based pricing, price tiers and „Цена с ТО" labels, the product form's Pricing tab, pinned prices, DecimalField, purchase price from „Цена 2", DIN/ISO fastener catalogue and product tags, product category, the one product search and picker, selection and orders from the Products list
+Every section stands here as it stood there. Why each one exists: [`docs/history/warehouse.md`](../../../docs/history/warehouse.md).
+
+## Tag-Based Pricing
+
+- **Tier-name tags convention**: seeded sales tiers carry `tags: [<tier name>]` (e.g. `"Цена 4"`) — tagging a contact with the same name selects that tier via resolution step 4 (legacy per-client price groups). The cost tier (`Доставна цена`: the STORED name, drawn as „Цена с ТО" since 2026-11-15, see below) and zero-price slots stay filterless (display-only). Wiring: `scripts/assign-price-group-tags.ts` (tags tiers + derives contact groups from imported invoices; dry-run default). PriceCombobox never overwrites a loaded line's stored historical price (`auto-apply-resolved=false` for `line.loaded`); `listPriceOptions` mirrors `resolvePrice` for its resolvedKey.
+
+- **Product form "Pricing" tab**: 10-row compact tier table. Always-visible columns: Name / % / Final Price. Filter chips (Contact, Tags, Min Qty, Validity) reveal optional columns. Editing `purchasePrice` cascades into all non-overridden tiers; editing a tier's `finalPrice` sets `manualOverride=true` (shown with lock icon).
+
+- **Since 2026-11-12** the table begins with two unnumbered rows, the purchase price and the selling price: the SAME models as the fields above (never tiers, never sent as such), shown to whoever sees the field above (`seesCosts`, `seesSelling`).
+
+- `ui-shared/components/DecimalField.vue` shows such a figure with every decimal at rest. ⚠ It emits only for what was TYPED, already rounded: a figure it was only handed is shown rounded and never written back (an import's 0.047231 stays until somebody changes that price), and a Ctrl+S with the field focused stores no fifth decimal.
+
+- ⚠ **A route's body schema is a whitelist.** Elysia drops a field the schema does not name and answers 200. `PUT /warehouse/product/:id` never named `type`, so the form's Type select did not save on an existing article until 2026-11-12. `integration/product-form-fields.flow.test.ts` reads the form's own fields out of `ProductFormView.vue` and holds each one to the update route: a field added to the form must be added to both schemas.
+
+- ⚠ **A price the person typed or picked is pinned, on every document** (`pricePinned`, `PriceCombobox#chosen`), so a resolved one does not come back over it on a quantity edit or a restored draft. `update:modelValue` cannot say so: a resolved price arrives by it too. A draft from before this has no pin, and its trail's `override` step stands in. A change of contact still re-resolves every line.
+
+- ⚠ In Bulgarian the name is „Цена с ТО" everywhere (owner, 2026-11-16). For a day the long form (the product
+  form's row, the price trail) spelled it out as „Цена с търговска отстъпка (Цена с ТО)": that text is a RETIRED
+  label (`RETIRED_TIER_LABELS`), never drawn and still read back to the slot when typed. The form's hint
+  (`warehouse.deliveryTierHint`) is where the term is spelled out.
+
+- ⚠ The label is put on at RENDER, in the UI only. `listPriceOptions`, `resolvePrice`'s steps and a line's stored
+  `priceExplanation` keep the stored name: the access rules class a price by it (`capOfTier`, `capOfPriceSource`),
+  and a relabelled cost slot would read as `products.price:other` and reach a role without costs.
+
+- Render sites: the Products list (`productColumnHeaders`, `opts.locale`), receipt and bill lines
+  (`grColumnLabel`), the price menus (`priceOptionLabel`), the price trail (`priceStepLabel`), the till, and the
+  product form, where a labelled slot's name is text and not a field (`data-testid="tier-label"`; `data-tier` stays
+  the stored name). A name a person types is taken back to the stored one (`tierNameOfLabel`): a label is never
+  stored. ⚠ A new place that draws a tier's name goes through `tierLabel`.
+
+- ⚠ The bg receipt column for the product's `purchasePrice` was headed „Доставна цена" as well: it reads „Покупна
+  цена" now (`warehouse.grCol.purchasePrice`).
+
+- **An import never re-derives it for a product that exists** (`PROTECTED_TIERS` and `persistMovement`'s strip
+  stand). Those are corrected once per org by `scripts/set-purchase-price-from-tier2.ts --org <slug>` (a dry run;
+  `--execute --backup <file>` writes; `--restore <file>` puts it back), core in
+  `services/biz/purchase-price-from-tier2.ts`. A product without „Цена 2" is left as it is. ⚠ ONCE: the run cannot
+  tell a stale figure from one a bill or a person set since, and a later run would put the approximation back over it.
+
+- ⚠ That run moves NO price: `finalPrice`, `sellingPrice`, `manualOverride` and avgCost stay (a written product's
+  `updatedAt` moves, as with any save). It rewrites `percent`
+  where a slot is fixed by hand or followed the purchase price (`marginsAfterPurchaseChange`), which is what the
+  form's cascade shows for such a slot; a backfilled slot (the selling price at 0 %) stays as stored.
+
+- ⚠ Nothing compares `purchasePrice` with PlusMinus's „Дост. цена" any more: the snapshot compare
+  (`compare-snapshot.service.ts`, `scripts/compare-products.ts`) holds that column to the SLOT. The daily import's
+  `prices.ts diff` still reports a changed `purchase` as PROTECTED, so the one-time run stays out of a run's
+  snapshot pair.
+
+## DIN/ISO Fastener Catalog + Product Tagging (2026-08-03)
+
+Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlugin — like ExchangeRate; explicit collection name) holds 165 DIN↔ISO/EN rows in 12 Bulgarian categories from the „DIN ↔ ISO/EN разширен каталог крепежни елементи" DOCX; data committed at `scripts/data/din-catalog.json`. `scripts/seed-din-catalog.ts` upserts it and (with `--org`) creates the 12 `ProductCategory` docs. `scripts/assign-din-tags.ts` derives **product tags from NAMES** — `DIN 933` (+whitelisted variants 7504-K/M/N/O/P/R, 125-A/B, 7380-1/2, 976-1; junk-proof against "- K 8.8" class markers), catalog cross-tags (`DIN 933`→`ISO 4017`, `EN 14399-4`→`DIN 6914`), canonical Cyrillic dimensions (`М8Х25`/`Ф90Х529`/`6Х70`, pipe fractions `1/2Х3/8` excluded), coating/material/strength (`ZN`/`BL`/`HDG`/`YELLOW ZINC`/`A2`/`A4`/`МЕСИНГ`/`6.8|8.8|10.9|12.9`) — via `$addToSet` + Tag vocabulary upserts, and **recategorizes** catalog-DIN products (first DIN wins; only out of „Общи"/the 12 unless `--force-category`; sets category+categoryId+categoryLower explicitly since bulkWrite bypasses loweredFieldsPlugin). Extraction: `packages/services/src/biz/fastener-tags.utils.ts` (import-pure; tests `packages/tests/src/unit/fastener-tags.test.ts`). ProductsView category filter now loads from `/warehouse/product-category` (was: derived from first page of products). Ops: re-run assign-din-tags after `receive-new-products`; after `seed-products --clean` re-run BOTH scripts (clean wipes tags+categories). Skill: `.claude/skills/assign-din-tags/`. ⚠ Bun transpiles Cyrillic regex literals to `\uXXXX` — never send them to Mongo as `$regex` (PCRE2 error 51091); query tags by equality.
+
+⚠ **A product carries its category twice**: `categoryId`, which the form edits, and the `category` name that lists, reports and imports read. Some articles carry only the NAME: on 2026-10-26, every product of the `regal` org and of the acme seed. On load, `ProductFormView` links such a name to the one category that carries it. Otherwise it shows the name as the field's placeholder and keeps it on save, and only clearing the field drops it. Until 2026-10-26, saving such an article wrote `category: ''` (regression test: `e2e/tests/product-category.spec.ts`).
+
+## One product search, and orders from the Products list (FR-28, #622, slices 3 and 4)
+
+- **One engine** (`ui-shared/composables/product-list`: `useProductList`, `product-list-params`,
+  `useProductColumns`, with `ProductFilterBar` and `ProductCell`) runs under the Products page AND
+  `ProductPickerDialog`, which is the Products list in a window ("Details"): the same filters, the same columns, the
+  user's saved column choice (`inventory.products`). `multiple` adds a tick column and "Add N articles", in the order
+  ticked; `stockWarehouseId` scopes the figures, never the rows; `source="till"` reads the cash register's catalogue.
+  A screen that picks an article takes the dialog; it does not write a search of its own.
+
+- ⚠ A Vuetify server table asks for its page when it mounts, so the engine keeps ONE request in flight per set of
+  parameters and a closed dialog does not fetch (`active`); a spec counts the requests (FR-28.29).
+
+- ⚠ **A picker searched on the server REPLACES its list with each answer** (`ui-shared/composables/useContactSearch`:
+  what the server found, plus the chosen ones so their chips keep a name). The Supplier filter once merged every
+  answer into one growing list under `no-filter`, a field that filters nothing itself, so typing changed nothing on
+  screen (2026-11-11). Do not write another search for a contact picker: use that composable. The filter also has
+  `hide-selected`, so its menu is only what the typing matches.
+
+- **The list reads on one line** (owner, 2026-11-11): a code never wraps (`.sku-cell`, cut only past 220 px), and
+  the name column is never narrower than `NAME_MIN_WIDTH` (360 px: a 36-character name in capitals). ⚠ The price is
+  FR-22.23's old fit: at 1366 px the list scrolls sideways even with the price tiers hidden, the name and the row menu
+  pinned; `product-actions.spec` holds the pinning there, the fit at 1920 px, and the one line. Each supplier in the
+  Suppliers column is a badge (`v-chip`, as each warehouse is in Stock), cut inside itself, never across the cell.
+
+- **Selection and orders** (FR-28.13 to .21): `ListScaffold` `selectable` + `v-model:selected` hold ids across pages;
+  "all that match" travels as the FILTER, never as ids, and the server resolves it with the list's own builder
+  (`services/biz/product-list-query.ts#resolveProductListFilter`, one function for the list and the preview). The cap
+  is **500** (422 `selection_too_large`). `services/biz/orders-from-products.service.ts`:
+  `POST invoicing/orders/from-products/preview`, `POST invoicing/orders/from-products` (ONE draft supplier order: a
+  group per supplier, a line per article, one allocation of the whole quantity, by the builder `generateExternalOrder`
+  also uses) and `POST invoicing/internal-orders/from-products` (ONE draft customer order). They need what creating an
+  order by hand needs. ⚠ **Idempotent on `requestId`**, made once per dialog opening: `createdFrom { source,
+  requestId }` under a PARTIAL unique index (a `sparse` one indexes every document under a null id and refuses the
+  second); an append goes to a DRAFT only, is one conditional update, and a replay answers `replayed: true`.

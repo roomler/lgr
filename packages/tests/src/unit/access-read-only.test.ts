@@ -138,6 +138,7 @@ const PERSONAL = new Set([
   'web/src/modules/portal/views/account/AccountView.vue',
   'web/src/modules/portal/views/account/OnpremCredentialsCard.vue',
   'web/src/modules/portal/views/account/TillPinCard.vue',
+  'web/src/modules/portal/views/auth/ActivateView.vue',
   'web/src/modules/portal/views/auth/ForgotPasswordView.vue',
   'web/src/modules/portal/views/auth/ResetPasswordView.vue',
   'web/src/modules/portal/views/idp/IdpAuthorizeView.vue',

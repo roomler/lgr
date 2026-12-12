@@ -333,7 +333,7 @@ async function toCatalogProducts(orgId: string, items: any[], warehouseId: unkno
   return items.map((p: any) => ({
     productId: p.id,
     productName: p.name,
-    sku: p.sku,
+    sku: p.sku, code: p.code, tariffCode: p.tariffCode, // the codes: columns of the till's product dialog
     barcode: p.barcode,
     unitPrice: p.sellingPrice,
     taxRate: p.taxRate ?? 0,
@@ -430,13 +430,13 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
         }
         return { session: await r.posSessions.findById(String(keyed._id)) }
       }
-      if (key) {
-        const keyed = await POSSession.findOne({ orgId, clientKey: clientKeyIs(key) }).lean().exec()
-        if (keyed) return replay(keyed)
-      }
+      const asRetry = () => (key ? POSSession.findOne({ orgId, clientKey: clientKeyIs(key) }).lean().exec().then(keyed => keyed && replay(keyed)) : null)
+      const replayed = await asRetry()
+      if (replayed) return replayed
 
       const existing = await r.posSessions.findOne({ orgId, cashierId: user.id, status: 'open' } as any)
-      if (existing) return status(400, { message: 'You already have an open session' })
+      // The key once more: a retry that crossed its first attempt missed it above, and meets that attempt's session here.
+      if (existing) return (await asRetry()) ?? status(400, { message: 'You already have an open session' })
       /**
        * #454: nor one being closed. A session opened beside a close that then died became a second open
        * session when that close was reopened, and the terminal shows the newest: the older was reachable only
@@ -1008,15 +1008,14 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       const hash = key ? requestHash(`pos.sale:${sessionId}`, body) : undefined
       /** The device and the checks that depend on it — for a new sale or a resumed one. */
       const context = () => tillContext(orgId, user, session, { needsOperator: false })
+      const asRetry = () => (key ? findKeyedTillDocument(orgId, key).then(doc => doc && settleKeyedDocument(doc, hash!, context, runSaleSteps).then(saleResponse)) : null)
 
       try {
         // ⚠ A keyed retry is answered BEFORE anything is allocated: a sale that already happened
         // must not draw a second УНП, number or receipt — even if the session has closed since (the
         // retry is of a sale made while it was open). A sale an older release rang up is found too.
-        if (key) {
-          const existing = await findKeyedTillDocument(orgId, key)
-          if (existing) return saleResponse(await settleKeyedDocument(existing, hash!, context, runSaleSteps))
-        }
+        const replayed = await asRetry()
+        if (replayed) return replayed
 
         if (session.status === 'closed') return status(400, { message: 'Session is closed' })
         // ⚠ Not "closed" alone: one being closed takes nothing new either, and goes on selling if it goes back to open.
@@ -1064,7 +1063,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
               productId: l.productId, warehouseId: String(session.warehouseId), quantity: l.quantity, description: l.name,
             })))
           } catch (e: any) {
-            return status(400, { code: 'insufficient_stock', message: e.message })
+            // The key once more: a retry that crossed its first attempt missed it above, and is short of the stock that attempt took.
+            return (await asRetry()) ?? status(400, { code: 'insufficient_stock', message: e.message })
           }
         }
 

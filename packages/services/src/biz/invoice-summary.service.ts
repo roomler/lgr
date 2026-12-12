@@ -1,5 +1,6 @@
 import { QUOTE_TYPES } from 'config/constants'
 import { Invoice } from 'db/models'
+import { listContactId } from './list-contact-filter.js'
 import { NOT_INVOICE_FOR_CASH_SALE, NOT_PAYMENT_RECEIPT, NOT_UNPROVED_STORNO } from './sale-counting.js'
 import { signedAmount } from './money-sign.js'
 
@@ -46,7 +47,10 @@ export async function getInvoiceSummary(
   // every one never converted as owed. A caller that names a type gets exactly that type.
   if (!match.type) match.type = { $nin: [...NOT_PAYMENT_RECEIPT.type.$nin, ...QUOTE_TYPES] }
   if (f.direction) match.direction = f.direction
-  if (f.contactId) match.contactId = f.contactId
+  // As an ObjectId: an aggregate casts nothing, and the id as a string matched no document (the lists' Contact filter
+  // is the first caller to send one).
+  const contactId = listContactId(f.contactId)
+  if (contactId) match.contactId = new Invoice.base.Types.ObjectId(contactId)
   if (f.tags) {
     const tagList = Array.isArray(f.tags) ? f.tags : String(f.tags).split(',')
     match.tags = { $in: tagList }

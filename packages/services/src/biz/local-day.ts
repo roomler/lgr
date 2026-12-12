@@ -77,6 +77,20 @@ export function localDayEnd(date: string, timeZone: string = BULGARIAN_TIME_ZONE
 }
 
 /**
+ * The zone named, when it is one this runtime knows (`Europe/Sofia`, `UTC`), else null: a zone a browser or a setting
+ * sends is checked before `Intl` meets it, which throws on one it does not know.
+ */
+export function knownTimeZone(zone: unknown): string | null {
+  if (typeof zone !== 'string' || !zone || zone.length > 64) return null
+  try {
+    new Intl.DateTimeFormat('en-GB', { timeZone: zone })
+    return zone
+  } catch {
+    return null
+  }
+}
+
+/**
  * A from/to filter of calendar dates as the instants it covers in `timeZone`: from 00:00 of `from`
  * to the last millisecond of `to`, either end optional. A value that is not a calendar date bounds
  * nothing; null when neither end does.

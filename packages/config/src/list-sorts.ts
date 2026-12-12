@@ -11,15 +11,17 @@
  *     the collection (`integration/list-plans.flow.test.ts` asserts it from `explain`, by the index name given here);
  *   - `scan`: no index orders it, so the database reads every document the filter keeps and sorts them, as every sort
  *     did before FR-30. Each says why it is kept. The test holds this list as it is: a new `scan` key is a decision.
- *   - `aggregate`: a name looked up on another collection, which only an aggregation orders (`MOVEMENT_SORT_BY_REF`).
+ *   - `aggregate`: a name on another collection, which no index of the list orders. The Movements list looks its names
+ *     up in an aggregation (`MOVEMENT_SORT_BY_REF`), which reads every row the filter keeps, as a `scan` does. The
+ *     Stock levels list reads its articles by name off their own index, a page's worth (`stock-level-order`).
  *
  * ⚠ `_id` is a key of EVERY list, and no grid offers it. It is for a client that reads a whole list in pages: the
  * import and audit tooling (`fetchAll` in `scripts/compare-stock-api.ts`, `.claude/skills/daily-import/predict.ts`
  * and others) sends `page=N&sortBy=_id&sortOrder=asc` until a page adds nothing. Pages need an order with no ties:
  * rows whose sort keys are equal come in whatever order the database finds them, which may differ for another skip,
- * so a page can repeat a row and leave another out, and nothing tells the reader. Every default sort here has ties
- * (a name, the moment a batch was inserted, a movement's day); the id has none. `unit/list-sorts.test.ts` holds
- * what the scripts and skills send to this table.
+ * so a page can repeat a row and leave another out, and nothing tells the reader. A default sort here can have ties
+ * (a name, the moment a batch was inserted, a number issued twice: FR-20.51); the id has none. `unit/list-sorts.test.ts`
+ * holds what the scripts and skills send to this table.
  *
  * Import-pure: the API and the grids read the same table.
  */
@@ -62,7 +64,8 @@ const BY_ID: ListSortKey = { field: '_id', served: { scan: WHOLE_LIST } }
 const PRODUCT_SPECIAL_SORT = /^(tier_[a-z0-9_]+|stock|reserved|onOrder)$/
 
 export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
-  // `GET /warehouse/product`. The API's own default is the name, the grid asks for the newest first.
+  // `GET /warehouse/product`. By name, A to Z: the API's own default and what the grid asks for (owner, 2026-12-08: the
+  // grid used to ask for the newest first).
   products: {
     defaultKey: 'name',
     defaultOrder: 'asc',
@@ -82,8 +85,13 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
     special: (key) => PRODUCT_SPECIAL_SORT.test(key),
   },
   // `GET /invoices`: Sales invoices, Bills, and every other list of documents (proforma, offers, cash sales).
+  // Owner, 2026-12-08: a list opens on the number, the highest first, and so do the grids. The number is text: a draft's
+  // `DRF-…` and another prefix of the series sort where their letters fall.
+  // ⚠ A list of one `type` and no direction (Proforma, Offers, the cash register's documents) is not ordered by the
+  // direction's index: its documents are read through `{ orgId, type, issueDate }` and sorted in memory, as they were
+  // by `createdAt` before. They are few beside the sales documents; `integration/list-plans.flow.test.ts` holds it.
   invoices: {
-    defaultKey: 'createdAt',
+    defaultKey: 'invoiceNumber',
     defaultOrder: 'desc',
     keys: {
       _id: BY_ID,
@@ -105,19 +113,21 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
       amountDue: { field: 'amountDue', served: { scan: SCAN_FIGURE } },
     },
   },
-  // `GET /warehouse/stock-level`. The product's and the warehouse's names are looked up after the page.
+  // `GET /warehouse/stock-level`. The product's and the warehouse's names are looked up after the page. By the article's
+  // name, A to Z (owner, 2026-12-08: it used to open on the newest level), which a level does not carry.
   stockLevels: {
-    defaultKey: 'createdAt',
-    defaultOrder: 'desc',
+    defaultKey: 'productName',
+    defaultOrder: 'asc',
     keys: {
       _id: BY_ID,
       createdAt: { field: 'createdAt', served: { index: 'orgId_1_createdAt_-1' } },
       quantity: { field: 'quantity', served: { scan: SCAN_FIGURE } },
+      productName: { field: 'productName', served: { aggregate: 'the article\'s name: the articles by name off their own index, then their levels (stock-level-order)' } },
     },
   },
-  // `GET /warehouse/movement`. The API's own default is the date; the grid asks for the newest made first.
+  // `GET /warehouse/movement`. Owner, 2026-12-08: the list opens on the number, the highest first, and so does the grid.
   movements: {
-    defaultKey: 'date',
+    defaultKey: 'number',
     defaultOrder: 'desc',
     keys: {
       _id: BY_ID,

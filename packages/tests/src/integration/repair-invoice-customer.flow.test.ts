@@ -67,6 +67,11 @@ beforeAll(async () => {
   await createTestContact(org._id, { companyName: 'САМО СНАБДИТЕЛ', type: 'supplier', taxId: '999000233' } as any)
 
   await imported('moved', '3000700101', other._id, PRINTED)
+  // Its dispatch, as booking made it: naming the invoice's customer.
+  ids.movedDispatch = (await mongoose.connection.db!.collection('stockmovements').insertOne({
+    orgId: org._id, movementNumber: 'SM-2026-00001', type: 'dispatch', status: 'completed', date: new Date('2026-09-15'),
+    contactId: other._id, invoiceId: ids.moved, lines: [], totalAmount: 0,
+  })).insertedId as any
   await imported('right', '3000700102', printedOne._id, PRINTED)
   await imported('bare', '3000700103', bare._id, PRINTED)
   await imported('till', '3000700104', other._id, PRINTED, { register: { sessionId: new Types.ObjectId() } })
@@ -135,6 +140,12 @@ describe('repair-invoice-customer: an invoice back on the customer it prints', (
     expect(String(moved.contactId)).toBe(String(printedOne._id))
     expect(moved.billingAddress).toEqual({ street: '123 Main St', city: 'Berlin', postalCode: '10115', country: 'DE' })
     expect(String((await Invoice.findById(ids.typed).lean() as any).contactId)).toBe(String(printedOne._id))
+    // Its dispatch moves with it, audited (owner, 2026-12-08, `document/movement-party.ts`): a completed movement cannot
+    // be edited, so a repair that left it would leave its page naming the old customer for good.
+    const dispatch: any = await mongoose.connection.db!.collection('stockmovements').findOne({ _id: ids.movedDispatch as any })
+    expect(String(dispatch.contactId)).toBe(String(printedOne._id))
+    const carried: any = await AuditLog.findOne({ orgId: org._id, entityType: 'stock_movement', entityId: ids.movedDispatch }).lean()
+    expect(carried?.changes?.[0]).toMatchObject({ field: 'contactId', oldValue: String(other._id), newValue: String(printedOne._id) })
     const newId = created.get(NEW.eik)!
     for (const k of ['new1', 'new2']) {
       const inv: any = await Invoice.findById(ids[k]).lean()
@@ -210,5 +221,33 @@ describe('repair-invoice-customer: a company number written another way', () => 
     } catch (e) { refused = e }
     expect(String(refused)).toContain('holds that number by now')
     expect(await Contact.countDocuments({ orgId: org2._id })).toBe(2)
+  })
+})
+
+describe('repair-invoice-customer: a credit note\'s refund storno moves with it', () => {
+  it('carries the storno its refund printed onto the customer it moves to, audited (owner, 2026-12-08)', async () => {
+    // An org of its own, so the counts above stay what they are. The script leaves an invoice a till receipt paid, but
+    // it moves a credit note, and the storno its refund printed names the note's customer: it moves along, as on the
+    // form (`document/movement-party.ts#carryPartyToReceipts`). The slip names nobody, so only our record says whose.
+    const org3: any = await createTestOrg()
+    const by = await createTestUser(org3._id)
+    const was = await createTestContact(org3._id, { companyName: 'ТЕСТ СТОРНО ООД', taxId: '999000274' } as any)
+    const right = await createTestContact(org3._id, { companyName: 'ТЕСТ СТОРНО ЕАД', taxId: '999000282' } as any)
+    const note: any = await createTestInvoice(org3._id, was._id, { invoiceNumber: 'INV-2026-3000700501', type: 'credit_note', status: 'paid' } as any)
+    const storno = (await mongoose.connection.db!.collection('invoices').insertOne({
+      orgId: org3._id, invoiceNumber: 'CS-2026-00001', type: 'payment_storno', direction: 'outgoing', status: 'paid', contactId: was._id,
+      issueDate: new Date('2026-12-01'), lines: [], total: 0,
+      register: { origin: 'pos', isFiscal: true, refundOf: note._id, refundOfNumber: note.invoiceNumber },
+    })).insertedId
+    const printed: PrintedDocument[] = [{ invoiceNumber: note.invoiceNumber, customer: { name: 'ТЕСТ СТОРНО ЕАД', company_id: '999000282', vat_id: 'BG999000282' } }]
+
+    const { plans } = await planInvoiceCustomers(org3._id, printed)
+    expect(plans.map(p => [p.invoiceNumber, 'contactId' in p.target ? p.target.contactId : 'create'])).toEqual([[note.invoiceNumber, String(right._id)]])
+    expect(await applyInvoiceCustomer(org3._id, plans[0], String(right._id), by._id, 'printed customer')).toBe(true)
+
+    expect(String((await Invoice.findById(storno).lean() as any).contactId)).toBe(String(right._id))
+    const carried: any = await AuditLog.findOne({ orgId: org3._id, entityType: 'invoice', entityId: storno }).lean()
+    expect(carried?.changes?.[0]).toMatchObject({ field: 'contactId', oldValue: String(was._id), newValue: String(right._id) })
+    expect(String(carried?.correlationId)).toBe(String(note._id))
   })
 })

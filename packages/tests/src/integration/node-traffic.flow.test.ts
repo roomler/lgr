@@ -170,10 +170,19 @@ describe('what a master sent, by channel and kind (AC 26)', () => {
     expect(trafficKind('http', 'POST /relay/documents')).toEqual({ kind: 'POST /relay/documents', carries: 'documents' })
     expect(trafficKind('http', 'POST /moves/:id/copied')).toEqual({ kind: 'POST /moves/:id/copied', carries: 'move' })
     expect(trafficKind('http', 'GET /reconcile/ids')).toEqual({ kind: 'GET /reconcile/ids', carries: 'mirror' })
+    expect(trafficKind('http', 'POST /reconcile/kept-sales')).toEqual({ kind: 'POST /reconcile/kept-sales', carries: 'mirror' })
     expect(trafficKind('http', 'POST /new-thing')).toEqual({ kind: 'other', carries: 'unknown' })
     expect(trafficKind('http', 'toString')).toEqual({ kind: 'other', carries: 'unknown' })
     expect(nodeRouteName('post', '/api/node/v1/relay/mail')).toBe('POST /relay/mail')
     expect(nodeRouteName('GET', '/api/node/v1/moves/:id/:part')).toBe('GET /moves/:id/:part')
+  })
+
+  it('a person joining by invitation is control: the proposal, its revocation, the joins and their acknowledgement (FR-20.42)', () => {
+    for (const route of ['/relay/invites', '/relay/invites/revoke', '/member-joins/ack']) {
+      const name = nodeRouteName('POST', `/api/node/v1${route}`)
+      expect(trafficKind('http', name)).toEqual({ kind: name, carries: 'control' })
+    }
+    expect(trafficKind('http', nodeRouteName('GET', '/api/node/v1/member-joins'))).toEqual({ kind: 'GET /member-joins', carries: 'control' })
   })
 })
 

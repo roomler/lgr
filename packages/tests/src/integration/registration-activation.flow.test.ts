@@ -3,7 +3,8 @@ import { Elysia } from 'elysia'
 import { setupTestDB, teardownTestDB } from '../setup'
 import { createApiApp } from '../../../api/src/api.js'
 import * as authService from 'services/biz/auth.service'
-import { Code, User } from 'db/models'
+import { inviteDao } from 'services/dao/invite.dao'
+import { Code, Identity, Org, User } from 'db/models'
 
 /**
  * S-06 — `POST /auth/register` handed the activation token back in its response.
@@ -183,6 +184,64 @@ describe('S-06: an expired link is recoverable', () => {
     const res = await post('/api/auth/activate/resend', { email: 'gone@s06.test' })
     expect(res.status).toBe(200)
     expect((await codeFor(reg.body.userId))!.token).toBe(original!.token)
+  })
+})
+
+describe('a registration through an invitation, as the page posts it', () => {
+  // The page hides the organisation's two fields from an invited person and posts them empty.
+  const asThePagePosts = { orgName: '', orgSlug: '', baseCurrency: 'EUR', locale: 'en' }
+
+  it('joins the inviting organisation: an empty field of an organisation is an absent one', async () => {
+    const org = await Org.findOne({ slug: SLUG }).lean().exec()
+    const invite = await inviteDao.createInvite({ orgId: String(org!._id), inviterId: userId })
+
+    const res = await post('/api/auth/register', {
+      ...asThePagePosts,
+      email: 'invited@s06.test',
+      username: 'invited',
+      password: PASSWORD,
+      firstName: 'Invited',
+      lastName: 'Person',
+      inviteCode: invite.code,
+    })
+
+    expect(res.status).toBe(200)
+    expect(res.body.org.slug).toBe(SLUG)
+    const member = await User.findById(res.body.userId).lean().exec()
+    expect(String(member!.orgId)).toBe(String(org!._id))
+    // Still S-06: joining by invitation proves the address like any other registration.
+    expect(member!.isActive).toBe(false)
+    expect(res.body.activationToken).toBeUndefined()
+  })
+
+  it('without an invitation the same empty fields found nothing, and the answer says what is missing', async () => {
+    const res = await post('/api/auth/register', {
+      ...asThePagePosts,
+      email: 'nobody@s06.test',
+      username: 'nobody',
+      password: PASSWORD,
+      firstName: 'No',
+      lastName: 'Body',
+    })
+
+    expect(res.status).toBe(400)
+    expect(res.body.message).toBe('Organization name and slug are required')
+    expect(await Identity.exists({ email: 'nobody@s06.test' })).toBeNull()
+  })
+
+  it('a name too short to be one is still refused as a field that is wrong', async () => {
+    const res = await post('/api/auth/register', {
+      orgName: 'x',
+      orgSlug: 'x',
+      email: 'short@s06.test',
+      username: 'short',
+      password: PASSWORD,
+      firstName: 'Too',
+      lastName: 'Short',
+    })
+
+    expect(res.status).toBe(422)
+    expect(await Identity.exists({ email: 'short@s06.test' })).toBeNull()
   })
 })
 

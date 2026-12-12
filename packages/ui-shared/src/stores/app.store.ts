@@ -14,6 +14,7 @@ import {
   getToken,
   lastOrgId,
   logoutEverywhere,
+  onTokenChange,
   setSession,
   updateOrg,
 } from '../session/session'
@@ -92,6 +93,7 @@ export interface Person {
   id: string
   email: string
   firstName: string
+  middleName?: string | null
   lastName: string
   emailVerified?: boolean
   hasPassword?: boolean
@@ -116,6 +118,10 @@ export interface SignInAnswer {
 export const useAppStore = defineStore('app', () => {
   // Auth state: this tab's session (multi-org: each tab keeps its own org, see ui-shared/session).
   const token = ref(getToken())
+  // A refresh (2026-12), a sign-out elsewhere or a 401 changes the tab's token outside this store.
+  onTokenChange(() => {
+    token.value = getToken()
+  })
   const user = ref<User | null>(null)
   const currentOrg = ref<Organization | null>(getOrg<Organization>())
   /** The signed-in person, when known (a linked account). */
@@ -161,8 +167,9 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function register(payload: {
-    orgName: string
-    orgSlug: string
+    /** The organisation's two fields come only from someone founding one, the invitation from someone joining one. */
+    orgName?: string
+    orgSlug?: string
     email: string
     username: string
     password: string
@@ -170,6 +177,7 @@ export const useAppStore = defineStore('app', () => {
     lastName: string
     baseCurrency: string
     locale: string
+    inviteCode?: string
   }) {
     // ⚠ A password registration does NOT sign anyone in. The account is created inactive and is
     // activated from the emailed link (S-06), so there is no token to store. This used to write
@@ -342,7 +350,7 @@ export const useAppStore = defineStore('app', () => {
     if (data.org) updateOrg(data.org)
   }
 
-  /** This tab's session after a password change: the server ended every other one. */
+  /** This tab's session after a password change (the server ended every other one) or a new name. */
   function replaceToken(next: string) {
     setSession(next, currentOrg.value)
     token.value = next

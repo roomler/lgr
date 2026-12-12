@@ -80,4 +80,16 @@ describe('Order sheet exports', () => {
     // Free remainder for WH1: 700 − (300+200) = 200.
     expect(text).toContain('200')
   })
+
+  // Owner, 2026-12-07: "All prices should always be displayed at 4 decimals on every screen."
+  it('internal variant: the expected price shows four decimals and keeps its figure', async () => {
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load((await generateOrderSheetXLSX(fixtureCtx(), 'internal')) as any)
+    const prices: { value: unknown; numFmt?: string }[] = []
+    wb.worksheets[0].eachRow((row) => {
+      const cell = row.getCell(6)
+      if (typeof cell.value === 'number') prices.push({ value: cell.value, numFmt: cell.numFmt })
+    })
+    expect(prices).toEqual([{ value: 0.05, numFmt: '#,##0.0000' }])
+  })
 })

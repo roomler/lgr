@@ -14,6 +14,42 @@
         {{ s.supervisor?.writtenAt ? $t('serverStatus.stale', { when: when(s.supervisor.writtenAt) }) : $t('serverStatus.noSupervisor') }}
       </v-alert>
 
+      <!-- B42: the old copy the organization left on this server when it moved away, and its removal asked for here. -->
+      <v-alert v-if="oldCopyGone" type="info" variant="tonal" class="mb-3" data-test="old-copy-gone">{{ $t('serverStatus.oldCopy.gone') }}</v-alert>
+      <v-card v-else-if="oldCopySaid" variant="outlined" class="mb-3" data-test="server-old-copy">
+        <v-card-title class="text-subtitle-1">{{ $t('serverStatus.oldCopy.title') }}</v-card-title>
+        <v-card-text>
+          <template v-if="oldCopySaid.open">
+            <p class="text-body-2 mb-1" data-test="old-copy-open">{{ oldCopySaid.open.line }}</p>
+            <p v-if="oldCopySaid.open.tried" class="text-caption text-medium-emphasis mb-2">{{ oldCopySaid.open.tried }}</p>
+          </template>
+          <template v-else-if="oldCopySaid.state === 'removable'">
+            <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.intro') }}</p>
+            <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.goes') }}</p>
+            <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.stays') }}</p>
+            <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.asksFirst') }}</p>
+            <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.after') }}</p>
+            <v-btn v-cap="'servers.manage'" size="small" color="error" variant="tonal" prepend-icon="mdi-delete-outline" data-test="old-copy-ask" @click="askOldCopy">{{ $t('serverStatus.oldCopy.action') }}</v-btn>
+          </template>
+          <p v-else-if="oldCopySaid.state === 'moving'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.moving') }}</p>
+          <p v-else-if="oldCopySaid.state === 'fenced'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.fenced') }}</p>
+          <p v-else-if="oldCopySaid.state === 'nothing_here'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.nothingHere') }}</p>
+          <template v-if="oldCopySaid.last">
+            <div class="text-subtitle-2 mt-3">{{ $t('serverStatus.oldCopy.lastTitle') }}</div>
+            <p class="text-body-2 mb-1" data-test="old-copy-last">{{ oldCopySaid.last.line }}</p>
+            <p v-if="oldCopySaid.last.tried" class="text-caption text-medium-emphasis mb-2" data-test="old-copy-last-tried">{{ oldCopySaid.last.tried }}</p>
+            <template v-if="oldCopySaid.last.removed">
+              <p class="text-body-2 mb-1">{{ oldCopySaid.last.removed }}</p>
+              <v-table v-if="oldCopySaid.last.rows.length" density="compact" data-test="old-copy-documents">
+                <tbody>
+                  <tr v-for="d in oldCopySaid.last.rows" :key="d.name"><td>{{ d.name }}</td><td class="text-right">{{ d.count }}</td></tr>
+                </tbody>
+              </v-table>
+            </template>
+          </template>
+        </v-card-text>
+      </v-card>
+
       <v-row dense>
         <!-- The server itself (FR-20.98). -->
         <v-col cols="12" md="6">
@@ -186,6 +222,35 @@
             </v-card-text>
           </v-card>
         </v-col>
+
+        <!-- B41: the issued sales lgrai.app's copy kept, asked for from lgrai.app and brought into this server's books. -->
+        <v-col v-if="keptRead" cols="12">
+          <v-card variant="outlined" data-test="server-kept-cloud">
+            <v-card-title class="text-subtitle-1">{{ $t('serverStatus.kept.cloud.title') }}</v-card-title>
+            <v-card-text>
+              <p class="text-body-2 mb-2">{{ $t('serverStatus.kept.cloud.intro') }}</p>
+              <v-btn v-cap="'servers.manage'" size="small" color="primary" variant="tonal" prepend-icon="mdi-download" class="mb-2" data-test="kept-cloud-ask" @click="askKeptCloud">{{ $t('serverStatus.kept.cloud.action') }}</v-btn>
+              <p v-if="!keptCloudRuns.length" class="text-body-2 text-medium-emphasis">{{ $t('serverStatus.kept.cloud.none') }}</p>
+              <div v-for="run in keptCloudRuns" :key="run.runId" class="mt-2" data-test="kept-cloud-run">
+                <p class="text-body-2 mb-1">{{ run.said.state }}</p>
+                <v-alert v-if="run.said.error" type="warning" variant="tonal" density="compact" class="mb-2">{{ run.said.error }}</v-alert>
+                <p v-if="run.counts" class="text-body-2 mb-1">{{ keptCounts(run.counts) }}</p>
+                <v-table v-if="run.rows.length" density="compact" data-test="kept-cloud-left">
+                  <thead><tr><th>{{ $t('serverStatus.kept.leftTitle') }}</th><th>{{ $t('serverStatus.kept.reasonHeader') }}</th></tr></thead>
+                  <tbody>
+                    <tr v-for="l in run.rows" :key="`${l.coll}|${l.docKey}`">
+                      <td>{{ l.number || `${l.coll} ${l.docKey}` }}</td>
+                      <td>
+                        {{ l.said.words }}
+                        <div v-if="l.said.caption" class="text-caption text-medium-emphasis">{{ l.said.caption }}</div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </v-table>
+              </div>
+            </v-card-text>
+          </v-card>
+        </v-col>
       </v-row>
     </template>
 
@@ -205,6 +270,44 @@
           <v-spacer />
           <v-btn variant="text" @click="keptDialog = false">{{ $t('common.cancel') }}</v-btn>
           <v-btn v-cap="'servers.manage'" color="primary" variant="flat" :loading="askingKept" data-test="kept-confirm" @click="confirmKept">{{ $t('serverStatus.kept.confirm') }}</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <v-dialog v-model="keptCloudDialog" max-width="600">
+      <v-card data-test="kept-cloud-dialog">
+        <v-card-title>{{ $t('serverStatus.kept.cloud.action') }}</v-card-title>
+        <v-card-text>
+          <p class="text-body-2 mb-2">{{ $t('serverStatus.kept.cloud.dialogIntro') }}</p>
+          <ul class="text-body-2 ml-4 mb-2">
+            <li>{{ $t('serverStatus.kept.cloud.ruleIn') }}</li>
+            <li>{{ $t('serverStatus.kept.cloud.ruleLeft') }}</li>
+            <li>{{ $t('serverStatus.kept.cloud.ruleNever') }}</li>
+          </ul>
+          <v-alert v-if="keptCloudError" type="error" variant="tonal" density="compact">{{ keptCloudError }}</v-alert>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="keptCloudDialog = false">{{ $t('common.cancel') }}</v-btn>
+          <v-btn v-cap="'servers.manage'" color="primary" variant="flat" :loading="askingKeptCloud" data-test="kept-cloud-confirm" @click="confirmKeptCloud">{{ $t('serverStatus.kept.confirm') }}</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <v-dialog v-model="oldCopyDialog" max-width="600">
+      <v-card data-test="old-copy-dialog">
+        <v-card-title>{{ $t('serverStatus.oldCopy.action') }}</v-card-title>
+        <v-card-text>
+          <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.goes') }}</p>
+          <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.stays') }}</p>
+          <p class="text-body-2 mb-3">{{ $t('serverStatus.oldCopy.after') }}</p>
+          <v-text-field v-model="oldCopyTyped" :label="$t('serverStatus.oldCopy.nameLabel', { name: oldCopy?.name ?? '' })" density="compact" autocomplete="off" spellcheck="false" data-test="old-copy-name" />
+          <v-alert v-if="oldCopyError" type="error" variant="tonal" density="compact">{{ oldCopyError }}</v-alert>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="oldCopyDialog = false">{{ $t('common.cancel') }}</v-btn>
+          <v-btn v-cap="'servers.manage'" color="error" variant="flat" :disabled="!oldCopyReady" :loading="askingOldCopy" data-test="old-copy-confirm" @click="confirmOldCopy">{{ $t('serverStatus.oldCopy.confirm') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -256,6 +359,8 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
 import { updateAlarmed, updateLine } from './update-line'
+import { keptCloudLeft, keptCloudRefusal, keptCloudRun, type KeptCloudRun } from './kept-cloud'
+import { oldCopyDocuments, oldCopyLastTry, oldCopyLine, oldCopyNameMatches, oldCopyRefusal, oldCopyShown, type OldCopy } from './old-copy-card'
 
 /**
  * A master's own status page (FR-20.98, FR-20.50, plan step P3-8b): on the server, for the org's
@@ -514,6 +619,108 @@ async function confirmKept() {
   }
 }
 
+// B41: the issued sales lgrai.app's copy kept, asked for from lgrai.app and brought into this server's books. The card
+// shows whenever the listing was read, which happens on a server's page only; what it says of a run is kept-cloud.ts's.
+const keptRead = ref(false)
+const keptCloud = ref<KeptCloudRun[]>([])
+const keptCloudDialog = ref(false)
+const askingKeptCloud = ref(false)
+const keptCloudError = ref('')
+const keptCloudRuns = computed(() =>
+  keptCloud.value.map(run => ({
+    ...run,
+    said: keptCloudRun(run, t, when),
+    rows: (run.left ?? []).map(l => ({ ...l, said: keptCloudLeft(l, t, te) })),
+  })),
+)
+function askKeptCloud() {
+  keptCloudError.value = ''
+  keptCloudDialog.value = true
+}
+async function confirmKeptCloud() {
+  const orgId = appStore.currentOrg?.id
+  if (!orgId) return
+  askingKeptCloud.value = true
+  try {
+    await httpClient.post(`/org/${orgId}/server/kept/from-cloud`)
+    keptCloudDialog.value = false
+    showSnackbar(t('serverStatus.kept.requested'), 'success')
+    await load()
+  } catch (e) {
+    const body = (e as { response?: { data?: Parameters<typeof keptCloudRefusal>[0] } } | null)?.response?.data
+    keptCloudError.value = keptCloudRefusal(body, t)
+  } finally {
+    askingKeptCloud.value = false
+  }
+}
+
+// B42: the old copy the organization left on this server when it moved away, and its removal asked for here. What the
+// card says is old-copy-card.ts's. The removal takes the organization's memberships here with the copy, so once this
+// page's request was accepted, a read refused with 403 says that in the card's place and the card stops reading.
+const oldCopy = ref<OldCopy | null>(null)
+const oldCopyAsked = ref(false)
+const oldCopyGone = ref(false)
+const oldCopyDialog = ref(false)
+const oldCopyTyped = ref('')
+const oldCopyError = ref('')
+const askingOldCopy = ref(false)
+const oldCopySaid = computed(() => {
+  const copy = oldCopy.value
+  if (!copy || !oldCopyShown(copy)) return null
+  const { open, last } = copy
+  return {
+    state: copy.state,
+    open: open ? { line: oldCopyLine(open, t, when), tried: oldCopyLastTry(open.reportTry, t, when) } : null,
+    last: last
+      ? {
+          line: oldCopyLine(last, t, when),
+          // A removal lgrai.app has not heard of yet is a finished request here: its last try to tell lgrai.app shows with it.
+          tried: last.phase === 'removed' && !last.heardAt ? oldCopyLastTry(last.reportTry, t, when) : null,
+          removed: last.phase === 'removed' ? oldCopyDocuments(last.documents, t) : null,
+          rows: last.documents ?? [],
+        }
+      : null,
+  }
+})
+const oldCopyReady = computed(() => oldCopyNameMatches(oldCopyTyped.value, oldCopy.value?.name))
+/** A read refused after this page's request was accepted: the removal took this administrator's membership here. */
+function oldCopyRefused(e: unknown) {
+  const status = (e as { response?: { status?: number } } | null)?.response?.status
+  if (oldCopyAsked.value && status === 403) oldCopyGone.value = true
+}
+/** The old copy, read with its own catch: a read that fails before a request was accepted shows no card. */
+async function readOldCopy(orgId: string) {
+  if (oldCopyGone.value) return
+  try {
+    oldCopy.value = (await httpClient.get(`/org/${orgId}/server/old-copy`)).data?.oldCopy ?? null
+  } catch (e) {
+    oldCopyRefused(e)
+    if (!oldCopyAsked.value) oldCopy.value = null
+  }
+}
+function askOldCopy() {
+  oldCopyTyped.value = ''
+  oldCopyError.value = ''
+  oldCopyDialog.value = true
+}
+async function confirmOldCopy() {
+  const orgId = appStore.currentOrg?.id
+  if (!orgId || !oldCopyReady.value) return
+  askingOldCopy.value = true
+  try {
+    await httpClient.post(`/org/${orgId}/server/old-copy`, { name: oldCopyTyped.value.trim() })
+    oldCopyAsked.value = true
+    oldCopyDialog.value = false
+    showSnackbar(t('serverStatus.oldCopy.asked'), 'success')
+    await load()
+  } catch (e) {
+    const body = (e as { response?: { data?: Parameters<typeof oldCopyRefusal>[0] } } | null)?.response?.data
+    oldCopyError.value = oldCopyRefusal(body, t)
+  } finally {
+    askingOldCopy.value = false
+  }
+}
+
 // #549: the numbering card, reloaded when the server's word on numbering changes. Never every 30 s:
 // a locked card asks each fiscal device for its last document.
 const numberingCard = ref<InstanceType<typeof LastNumbersCard> | null>(null)
@@ -533,9 +740,14 @@ async function load() {
     const locked = !!s.value?.org?.home?.numberingLocked
     if (numberingLocked !== null && locked !== numberingLocked) void numberingCard.value?.reload()
     numberingLocked = locked
-    kept.value = (await httpClient.get(`/org/${orgId}/server/kept`).catch(() => ({ data: { kept: [] } }))).data.kept ?? []
+    const listing = (await httpClient.get(`/org/${orgId}/server/kept`).catch(() => ({ data: null }))).data
+    kept.value = listing?.kept ?? []
+    keptCloud.value = listing?.cloud ?? []
+    keptRead.value = !!listing
+    await readOldCopy(orgId)
   } catch (e: any) {
     if (e?.response?.status === 404) elsewhere.value = true
+    else oldCopyRefused(e)
   } finally {
     loading.value = false
   }

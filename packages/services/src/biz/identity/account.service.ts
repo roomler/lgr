@@ -9,13 +9,16 @@ import { sendEmail } from '../email.service.js'
 import { allocateOperatorCode } from '../sequence.service.js'
 import { defaultOrgSettings, provisionNewOrg } from '../auth.service.js'
 import { IdentityError } from './identity.service.js'
+import { acceptNodeInvite, assertNotMember, isOwnWaitingJoin, settleJoin, type NodeJoinAnswer } from './member-join.service.js'
 import { normalizeEmail } from './email.js'
 import { forgetIdentity, verifyPassword } from './session.service.js'
+import { revokeRefreshTokensOf } from './refresh-token.service.js'
 import { isLinkedMaster } from '../node/link.js'
+import { recordAuditEntry } from '../audit-log.service.js'
 
 /**
- * The person's own account (multi-org sign-in, Phase 4): their password, and the orgs they join or
- * found themselves.
+ * The person's own account (multi-org sign-in, Phase 4): their password and their name, and the
+ * orgs they join or found themselves.
  *
  * Rule 3 runs through all of it: **joining or founding another org needs a credential the person
  * owns.** A password an admin set, or one the migration carried over, may be known to someone else;
@@ -31,11 +34,22 @@ export function hasOwnCredential(identity: Pick<IIdentity, 'password' | 'passwor
 }
 
 /**
+ * B29: whether the person has a password on lgrai.app, for `GET /auth/onprem`. A local password or PIN is proven by
+ * it only then (`onprem-credentials.service#setOnpremCredential`), so the account page asks for it only then: a person
+ * who signs in only with a provider has none to give. The hash itself is never read.
+ */
+export async function hasGlobalPassword(identityId: string): Promise<boolean> {
+  return !!(await Identity.exists({ _id: identityId, password: { $exists: true, $nin: [null, ''] } }).exec())
+}
+
+/**
  * Set a password the person chose (a change or a reset): it becomes theirs (`passwordSetBy: self`),
- * every session they hold ends (`tokenVersion`), and the legacy per-org copy follows on every
- * membership so a rollback still signs them in.
+ * every session they hold ends (`tokenVersion`) and so does every refresh family (2026-12; a change
+ * gives its own browser a new one), and the legacy per-org copy follows on every membership so a
+ * rollback still signs them in.
  */
 async function setOwnPassword(identityId: unknown, hash: string, extra: Record<string, unknown> = {}): Promise<void> {
+  await revokeRefreshTokensOf(identityId, 'password')
   await Identity.updateOne(
     { _id: identityId },
     {
@@ -62,6 +76,60 @@ export async function changePassword(identityId: unknown, current: string, next:
   if (!identity.password) throw new IdentityError('no_password')
   if (!(await verifyPassword(current, identity.password))) throw new IdentityError('wrong_password')
   await setOwnPassword(identityId, await Bun.password.hash(next))
+  return (await Identity.findById(identityId).exec())!
+}
+
+// ── The name ────────────────────────────────────────────────────────────────────────────────
+
+export interface OwnName {
+  firstName: string
+  middleName?: string
+  lastName: string
+}
+
+const NAME_FIELDS = ['firstName', 'middleName', 'lastName'] as const
+
+/**
+ * The person changes their own name: on the identity, and on every membership of an org whose home
+ * is here, as an admin's edit mirrors it. It is no credential, so their sessions stay (no
+ * `tokenVersion` bump), and each org whose membership was renamed has the change in its trail.
+ * Trimmed; the first and last name are required, and a blank middle name clears it. Null when there
+ * is no such person.
+ */
+export async function changeOwnName(identityId: unknown, input: OwnName): Promise<IIdentity | null> {
+  // FR-20.42: on a linked master the name is lgrai.app's, and reaches this server from there.
+  if (isLinkedMaster()) throw new IdentityError('edit_on_lgrai')
+  const name = { firstName: input.firstName.trim(), middleName: (input.middleName ?? '').trim(), lastName: input.lastName.trim() }
+  if (!name.firstName || !name.lastName) throw new IdentityError('name_required')
+
+  const identity = await Identity.findById(identityId).exec()
+  if (!identity) return null
+  type Named = Partial<Record<(typeof NAME_FIELDS)[number], string | null>>
+  const changedIn = (row: Named) => NAME_FIELDS.filter(f => (row[f] || '') !== name[f])
+  const set = { firstName: name.firstName, lastName: name.lastName, ...(name.middleName ? { middleName: name.middleName } : {}) }
+  const update = name.middleName ? { $set: set } : { $set: set, $unset: { middleName: 1 } }
+
+  // Through the model, so `updatedAt` moves and the identity feed carries the name to the masters.
+  if (changedIn(identity).length) await Identity.updateOne({ _id: identityId }, update).exec()
+  // FR-20.5: only the memberships of orgs whose home is here; a master takes its copies from the
+  // identity feed. Unscoped, the write guard would refuse the fan-out after the identity changed.
+  const scope = { identityId, ...(await homeScope()) }
+  const members = await User.find(scope, { orgId: 1, operatorCode: 1, firstName: 1, middleName: 1, lastName: 1 }).lean().exec()
+  const renamed = members.filter(m => changedIn(m).length)
+  if (renamed.length) await User.updateMany({ ...scope, _id: { $in: renamed.map(m => m._id) } }, update).exec()
+  for (const m of renamed) {
+    await recordAuditEntry({
+      orgId: String(m.orgId),
+      userId: String(m._id),
+      ...(m.operatorCode ? { operatorCode: m.operatorCode } : {}),
+      action: 'update',
+      module: 'admin',
+      entityType: 'user',
+      entityId: String(m._id),
+      entityName: `${name.firstName} ${name.lastName}`,
+      changes: Object.fromEntries(changedIn(m).map(f => [f, { from: m[f] || null, to: name[f] || null }])),
+    })
+  }
   return (await Identity.findById(identityId).exec())!
 }
 
@@ -144,25 +212,33 @@ export async function resetPassword(token: string, next: string): Promise<void> 
  * Accept an invitation as the signed-in person: a new membership in the invite's org, with the
  * invite's role. The invite is consumed BEFORE the membership is created (`incrementUseCount` is
  * the atomic check that the last use is ours, the S-17 pattern) and given back if creating fails.
+ * An invitation that a linked server proposed for an org living there makes no membership here: it
+ * records the join (`member-join.service#acceptNodeInvite`), and the server makes the membership.
  */
-export async function joinOrgByInvite(identityId: unknown, code: string): Promise<{ member: IUser; org: IOrg }> {
+export async function joinOrgByInvite(identityId: unknown, code: string): Promise<{ member: IUser; org: IOrg } | NodeJoinAnswer> {
   const identity = await Identity.findById(identityId).select('+password').exec()
   const invite = await inviteDao.findByCode(code)
   if (!identity || !invite) throw new IdentityError('invite_invalid')
-  if (!inviteDao.validate(invite).valid) throw new IdentityError('invite_invalid')
+  if (!inviteDao.validate(invite).valid) {
+    // B29: the person whose join of a server's invitation waits accepts again: the same answer, nothing written.
+    // A join that no server took is settled first, and then it waits no longer.
+    const join = await settleJoin(invite)
+    const org = isOwnWaitingJoin({ origin: invite.origin, join }, identity._id) ? await Org.findById(invite.orgId).exec() : null
+    if (org) return { joined: 'pending', org }
+    throw new IdentityError('invite_invalid')
+  }
   if (invite.targetEmail && normalizeEmail(invite.targetEmail) !== identity.email) throw new IdentityError('invite_for_other_email')
   if (!hasOwnCredential(identity)) throw new IdentityError('own_password_required')
 
   const org = await Org.findById(invite.orgId).exec()
   if (!org) throw new IdentityError('invite_invalid')
   // FR-20.5: never a membership in an org whose home is elsewhere; joining it is carried to its master.
-  if (!(await isHomeHere(org._id))) throw new IdentityError('org_home_elsewhere')
-  const existing = await User.findOne({ identityId: identity._id, orgId: org._id }).exec()
-  if (existing) throw new IdentityError(existing.isActive ? 'already_member' : 'membership_deactivated')
-  // Before the migration, the person may still be an unlinked user of that org.
-  if (await User.exists({ orgId: org._id, email: identity.email }).collation({ locale: 'en', strength: 2 }).exec()) {
-    throw new IdentityError('already_member')
+  if (!(await isHomeHere(org._id))) {
+    // FR-20.42 (B29): an invitation the org's server proposed is accepted here as a join, which that server takes.
+    if (invite.origin === 'node') return acceptNodeInvite(identity, invite, org)
+    throw new IdentityError('org_home_elsewhere')
   }
+  await assertNotMember(identity, org._id)
 
   const claimed = await inviteDao.incrementUseCount(String(invite._id))
   if (!claimed) throw new IdentityError('invite_invalid')
@@ -185,6 +261,9 @@ export async function createOrgForPerson(
   identityId: unknown,
   input: { name: string; slug: string; baseCurrency?: string; locale?: string },
 ): Promise<{ member: IUser; org: IOrg }> {
+  // FR-20.42 (B29): a linked master founds no org: one is founded on lgrai.app and moved to it. Refused before
+  // anything is read or written.
+  if (isLinkedMaster()) throw new IdentityError('found_on_lgrai')
   const identity = await Identity.findById(identityId).select('+password').exec()
   if (!identity) throw new IdentityError('own_password_required')
   if (!hasOwnCredential(identity)) throw new IdentityError('own_password_required')
@@ -245,14 +324,14 @@ async function createMembership(identity: IIdentity, org: IOrg): Promise<IUser> 
 }
 
 /** The name the person already goes by in another org, else their address's local part. */
-async function preferredUsername(identity: IIdentity): Promise<string> {
+export async function preferredUsername(identity: Pick<IIdentity, '_id' | 'email'>): Promise<string> {
   const other = await User.findOne({ identityId: identity._id }, { username: 1 }).sort({ createdAt: 1 }).lean().exec()
   const base = other?.username || identity.email.split('@')[0]
   return base.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 30) || 'user'
 }
 
 /** `base`, or `base2`, `base3`… whichever is free in this org (usernames are unique per org). */
-async function freeUsername(orgId: unknown, base: string): Promise<string> {
+export async function freeUsername(orgId: unknown, base: string): Promise<string> {
   for (let n = 1; n < 100; n++) {
     const candidate = n === 1 ? base : `${base}${n}`
     if (!(await User.exists({ orgId, username: candidate }).exec())) return candidate

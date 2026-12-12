@@ -159,7 +159,7 @@
     "lgr/no-as-any": 33
   },
   "packages/api/src/invoicing/controllers/invoice-export.controller.ts": {
-    "lgr/no-as-any": 51
+    "lgr/no-as-any": 47
   },
   "packages/api/src/invoicing/controllers/invoice.controller.ts": {
     "lgr/no-as-any": 34
@@ -254,7 +254,7 @@
     "lgr/no-as-any": 2
   },
   "packages/api/src/warehouse/controllers/movement.controller.ts": {
-    "lgr/no-as-any": 47
+    "lgr/no-as-any": 45
   },
   "packages/api/src/warehouse/controllers/opening-stock.controller.ts": {
     "lgr/no-as-any": 1
@@ -348,9 +348,6 @@
   "packages/services/src/biz/archive/archive.service.ts": {
     "lgr/no-as-any": 3
   },
-  "packages/services/src/biz/audit-log.service.ts": {
-    "lgr/no-as-any": 1
-  },
   "packages/services/src/biz/auth.service.ts": {
     "lgr/catch-drops-error": 4
   },
@@ -368,7 +365,7 @@
     "lgr/no-as-any": 1
   },
   "packages/services/src/biz/bill-stock-receipt.service.ts": {
-    "lgr/no-as-any": 3
+    "lgr/no-as-any": 2
   },
   "packages/services/src/biz/bulk-pricing.service.ts": {
     "lgr/no-as-any": 5
@@ -396,7 +393,7 @@
     "lgr/catch-drops-error": 1
   },
   "packages/services/src/biz/cash-sale-invoice.service.ts": {
-    "lgr/no-as-any": 42
+    "lgr/no-as-any": 41
   },
   "packages/services/src/biz/cash-settlement.service.ts": {
     "lgr/no-as-any": 4
@@ -477,7 +474,7 @@
     "lgr/no-as-any": 2
   },
   "packages/services/src/biz/doc-import/persist-movement.ts": {
-    "lgr/no-as-any": 9
+    "lgr/no-as-any": 8
   },
   "packages/services/src/biz/doc-import/persist.ts": {
     "lgr/no-as-any": 6
@@ -536,7 +533,7 @@
     "lgr/catch-drops-error": 1
   },
   "packages/services/src/biz/identity/local-credentials.service.ts": {
-    "lgr/no-as-any": 5
+    "lgr/no-as-any": 3
   },
   "packages/services/src/biz/identity/onprem-credentials.service.ts": {
     "lgr/catch-drops-error": 1
@@ -578,14 +575,13 @@
     "lgr/no-as-any": 2
   },
   "packages/services/src/biz/move/move-back.service.ts": {
-    "lgr/catch-drops-error": 3,
-    "lgr/no-as-any": 1
+    "lgr/catch-drops-error": 3
   },
   "packages/services/src/biz/move/move-bundle.ts": {
     "lgr/no-as-any": 11
   },
   "packages/services/src/biz/move/move-worker.service.ts": {
-    "lgr/catch-drops-error": 14,
+    "lgr/catch-drops-error": 12,
     "lgr/no-as-any": 13
   },
   "packages/services/src/biz/move/move.service.ts": {
@@ -710,7 +706,7 @@
     "lgr/no-as-any": 2
   },
   "packages/services/src/biz/reservation-ops.service.ts": {
-    "lgr/no-as-any": 58
+    "lgr/no-as-any": 56
   },
   "packages/services/src/biz/reservation.service.ts": {
     "lgr/no-as-any": 45

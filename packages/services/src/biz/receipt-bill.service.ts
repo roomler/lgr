@@ -156,7 +156,7 @@ export function billingStateOf(movement: any, invoices: Map<string, any>): Recei
   if (movement.status !== 'completed') return { billable: false, reason: 'receipt_not_completed' }
   // Rolled back with its document: it stays completed, and the goods have left again.
   if (movement.reversedBy) return { billable: false, reason: 'receipt_rolled_back' }
-  if (isRemovalReversalNote(movement.notes)) return { billable: false, reason: 'receipt_is_reversal' }
+  if (movement.reversalOf || isRemovalReversalNote(movement.notes)) return { billable: false, reason: 'receipt_is_reversal' }
   if (!movement.contactId && noteSaysNoDelivery(movement.notes)) return { billable: false, reason: 'receipt_not_a_delivery' }
   const free: ReceiptBillingState = movement.contactId ? { billable: true } : { billable: true, needsSupplier: true }
   const invId = idOf(movement.invoiceId)
@@ -738,7 +738,7 @@ export interface BillableReceipt {
 }
 
 /** What deciding on a receipt reads: `billingStateOf` and `asBillable`. */
-const RECEIPT_FIELDS = { movementNumber: 1, date: 1, toWarehouseId: 1, lines: 1, totalAmount: 1, invoiceId: 1, type: 1, status: 1, contactId: 1, notes: 1, reversedBy: 1 }
+const RECEIPT_FIELDS = { movementNumber: 1, date: 1, toWarehouseId: 1, lines: 1, totalAmount: 1, invoiceId: 1, type: 1, status: 1, contactId: 1, notes: 1, reversedBy: 1, reversalOf: 1 }
 
 function asBillable(m: any): BillableReceipt {
   return {
@@ -862,13 +862,12 @@ async function receivedByProduct(orgId: string, movementIds: string[]): Promise<
  * received, would be paid for and never be put in stock; less of one would leave received goods
  * that no bill can ever pay for (the receipt is claimed whole). Prices, units, tax rates, the
  * text and lines that hold no stock (a service, a fee, free text) stay free — the bill keeps the
- * supplier's prices as typed. Nor may the bill change supplier: the goods came from that one.
+ * supplier's prices as typed. A new supplier is one a receipt may name: the receipts take it (owner, 2026-12-08,
+ * `document/movement-party.ts`), where until then the change was refused.
  */
 export async function checkLinkedBillEdit(orgId: string, existing: any, body: { contactId?: string; lines?: any[] }): Promise<void> {
   if (!isReceiptLinked(existing)) return
-  if (body.contactId !== undefined && body.contactId && idOf(body.contactId) !== idOf(existing.contactId)) {
-    throw new ReceiptBillError(422, 'supplier_mismatch', `${existing.invoiceNumber} pays for goods received from its supplier on ${existing.stockSource.docNumber} — it cannot change supplier`)
-  }
+  if (body.contactId && idOf(body.contactId) !== idOf(existing.contactId)) await assertSupplier(orgId, body.contactId)
   if (!Array.isArray(body.lines)) return
   const { qty: received, numbers } = await receivedByProduct(orgId, linkedMovementIds(existing))
   const billedIds = body.lines.map(l => idOf(l.productId)).filter(Boolean)

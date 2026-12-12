@@ -13,8 +13,11 @@ import { answerConfirm, askConfirm, confirmState } from 'ui-shared/composables/c
  */
 
 const PACKAGES = resolve(import.meta.dir, '../../..')
-/** Raw number inputs in UI source after FR-31 B2 (92 when the audit counted them). Lower it as forms move; never raise. */
-const RAW_NUMBER_INPUTS_CEILING = 85
+/**
+ * Raw number inputs in UI source after FR-31 B2 (92 when the audit counted them). Lower it as forms move; never raise.
+ * 73 since the last prices moved to `DecimalField` (owner, 2026-12-07: a price shows four decimals on every screen).
+ */
+const RAW_NUMBER_INPUTS_CEILING = 73
 
 function* sources(dir: string, ext: RegExp): Generator<string> {
   for (const name of readdirSync(dir)) {

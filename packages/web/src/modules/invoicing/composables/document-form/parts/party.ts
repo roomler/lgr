@@ -172,8 +172,9 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   async function fetchContacts(search?: string) {
     loadingContacts.value = true
     try {
-      // FR-22.25: this document's side first, the most recently used at the top — customers on
-      // an outgoing document, suppliers on an incoming one.
+      // FR-22.25: this document's side first — customers on an outgoing document, suppliers on an
+      // incoming one — the most recently used at the top of the list the box opens on. A typed
+      // search lists the side by name (owner, 2026-12-08).
       const params: Record<string, any> = {
         ...(config.contactFetchParams || {}),
         size: 20,

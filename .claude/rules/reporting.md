@@ -6,7 +6,7 @@ paths:
   - "packages/services/src/biz/reports/**"
   - "packages/services/src/biz/report-registry*"
   - "packages/services/src/biz/digest/**"
-  - "packages/api/src/controllers/export*"
+  - "packages/api/src/**/*export*"
 ---
 
 # Rules and traps: Reports, exports, PDFs and the digest
@@ -168,3 +168,117 @@ doubled that day, then set to 75% of that.
 - A logo with an opaque white background prints a faint box on some printers: Chrome tags the
   image sRGB, and its pure white comes out one step (254) below the paper's 255. Give a letterhead
   a transparent background.
+
+## The letterhead on the title's line (2026-12-09)
+
+Owner: the logo prints on the SAME line as the title, on every document that carries one (the
+invoice form and its kinds, the companions, the stock movement and receipt sheets, and the house
+style's lists, reports and cash aggregates). Until then it had a line of its own above the title.
+
+- One helper, `logoTitleRow` (`pdf/logo.ts`): a three-column grid, logo | title | number/date
+  block, all three from the top of the line. The title is centred on the PAGE, not in the room the
+  other two leave: the outer columns are equal `1fr`, and the title's column is capped at the page
+  less twice the logo's printed width (`logoPrintWidthMm`, read from the image header by
+  `pdf/image-size.ts`, so it is known before Chrome lays out) and a gap, so it never takes the
+  logo's room. A longer title wraps between its words.
+- ⚠ **Nothing on this line may be wider than the page.** Chrome prints a page whose content is
+  wider than the page shrunk, ALL of it. So the number block's values may wrap (between the parts
+  of a till reference, `refParts` in `invoice.pdf.ts`, never inside a number), and when the line
+  cannot hold all three, a logo wider than 27% of the line gives way (its column's floor is the
+  smaller of its width and 27%), never the page. The shops' own logo (41 mm) is under 27% and
+  never gives way; the bundled one (62 mm) gives 1–4% beside „СЪОТВЕТСТВИЕ" (the word's width is
+  the font's: Windows and Linux Chrome differ), and a quarter beside a German compound such as
+  „KONFORMITÄTSERKLÄRUNG". Test that floor, never a measured width: it moves with the fonts.
+- Beside a number block wider than its half, the title moves off the centre, towards the logo
+  (a Macedonian storno with a till reference, beside the shops' logo: 8 to 10 mm).
+- `logoTitleRow` returns `null` without a logo, and each form then prints its title line as it
+  always did. In practice there is always one: `resolveLogo` falls back to the bundled asset.
+- Tests: `unit/pdf-logo-size.test.ts` measures the line in Chrome on all seven document kinds
+  (title within 0.5 mm of the logo's top, clear of it, centred within 0.5 mm, block at the right
+  edge), with the bundled logo and with the shops' 1374 x 854 px one.
+
+## Stock movement prices: none, one or several (2026-12-10)
+
+Owner: „Print Stock Movement" prints the prices the person picks, in the order they put them, on the ONE stock
+movement document (`pdf/stock-movement.pdf.ts`), which also took over the bill's „Складова разписка" sheet (deleted
+with `stock-receipt.pdf.ts`). The routes and who may print what: the warehouse rule ("Print"); a bill's: the
+invoicing rule.
+
+- **None prints the movement's sheet, byte for byte**: the one the movement e-mail attaches.
+  `unit/stock-movement-sheet-pin.test.ts` pins hashes taken from the builder before the change (eight movements,
+  every type, six locales). Every price row, column and CSS rule is appended only when a price prints: never let
+  the zero-price sheet go through the price path.
+- **One level**: „Цена" (four decimals) and „Стойност" (quantity × price, two), the level named in the info table
+  with its currency („Цена: Цена на едро (€)"), and no total.
+- **Several levels print a price list**: one column per level, in the order asked, headed by the
+  level's name, a dash where an article has no price at that level, and NO value column. A value per
+  price would double the line, and ⚠ Chrome prints a page whose content is wider than the page
+  shrunk, ALL of it. The levels are named once („Цени: a, b (€)"), with the currency mark per level
+  only when their currencies differ.
+- **„Цени към <date>"** follows the prices when the selling and slot prices are not of the movement's own day:
+  read from the catalogue at print time (a draft, or a movement that keeps none), or kept on another day (an edit,
+  the document saved later, a backfill). Never for `booked` alone: that is the movement's own figure.
+- **The page turns before the line overflows** (`PRICE_LIST_STEPS`, `priceListPage`): 2–5 levels
+  upright in 9 pt, 6–9 landscape in 9 pt, 10–12 landscape in 7 pt, 13–15 landscape in 6 pt. 15 is
+  every level there is, so a role that sees them all can always print what it picked. A column is as
+  wide as its widest figure or the longest word of its heading; the name takes the rest.
+- **Several movements, one file** (a bill that booked several receipts, `buildStockMovementsHtml`): each its own
+  document on its own page (`.section-break`, added only then), the page foot painted once.
+- `unit/stock-movement-prices.test.ts` reads the sheet's HTML (columns, names, dashes, „Цени към", sections, four
+  languages). `unit/pdf-page-layout.test.ts` holds 5 levels upright and 9, 12 and 15 landscape inside the page in
+  four languages, on a transfer carrying every row the sheet can add, the name keeping at least 15 mm. ⚠ On
+  Windows Chrome draws the sheet in Arial, narrower than DejaVu Sans (what the server and CI print in), so a local
+  pass is the easy case: the real check is CI's Linux Chrome. It bit once: „Ausbuchungspreis", one 16-letter word,
+  fitted on Windows and ran five German prices off the page on CI. A long compound in a heading carries a soft
+  hyphen (U+00AD) where it may break (`stock-movement.i18n.ts`). To measure in DejaVu on Windows, put
+  `DejaVuSans.ttf` and `DejaVuSans-Bold.ttf` (WSL: `/usr/share/fonts/truetype/dejavu/`) into the page's CSS as
+  `@font-face` data URLs and await `document.fonts.ready` before measuring.
+
+## A document prints its line grid's columns: `lineColumns` (2026-12-10)
+
+Owner: the print takes the columns the document's line grid shows, in the grid's order, on every invoicing
+document (the PDF and the Excel sheet), on the order sheets, and on every mail that attaches one.
+
+- ⚠ **Two parameters, two vocabularies.** `columns` is the legacy export dialog's catalog (`quantity`, `lineNo`,
+  and a `lineTotal` that prints the NET value). `lineColumns` is the grid's keys (`config/print-line-columns.ts`):
+  `qty`, `lineSubtotal` = NET, `lineTotal` = GROSS (the stored `lineTotal`, gross since migration 0023). With
+  `lineColumns` it ALONE decides the line table; without it the form prints byte for byte as before
+  (`unit/print-party-identity.test.ts`, and for the order sheets `unit/order-sheet-codes.test.ts`). Never fold the
+  two into one parameter: a saved print setting still sends `columns` with the old meaning.
+- An unknown `lineColumns` key is 422 `unknown_line_column` (the batch mail names the item); `columns` keeps its 400.
+- `gr:` columns (a bill's article fields and price levels) print on incoming documents and the DOWNLOAD only, trimmed
+  to what the caller's role sees (`visibleLineColumns`, FR-27). ⚠ Every mail route drops `gr:` keys, request-level
+  and per item: a mail never carries what the goods cost. The order sheets take `code` and `tariffCode` only, right
+  after the article; the customer order sheet still prints no price.
+- ⚠ **Never past the page, and never by counting columns.** The grid's columns run from 2 to 31, and a fitted column
+  cannot give up width. `pdf/print-line-fit.ts` measures the table in the Chrome that prints it, step by step:
+  upright 8.5pt, landscape 8.5pt, 7pt, 6pt; the first where every table fits AND the description keeps 30 mm wins.
+  None does: landscape 6pt with the columns in bands, one stacked table each (line number and description repeated),
+  every band measured again. Text columns (codes, warehouse, category) cap at 10em and wrap, headings at 8em between
+  words, so a smaller type narrows them too. The widths are the fonts': the server prints in DejaVu Sans, Chrome on
+  Windows in Arial. Measured with DejaVu Sans: every line key with a 60-character unbroken code and 7-digit amounts
+  → landscape 8.5pt (the description 35–52 mm); a bill with all 31 columns → landscape 6pt in 3 bands.
+- Compare two PDFs by their content streams, never their whole bytes: the creation time and Chrome's node ids
+  change between two renders of the same page.
+- Tests: `unit/print-line-columns`, `unit/print-line-table`, `unit/print-line-layout` (Chrome),
+  `unit/order-sheet-codes`, `integration/print-line-columns.flow`.
+
+## The unit and quantity headings are short in every export (2026-12-10)
+
+Owner: every PDF and Excel export heads its unit column and its quantity column with the short word, in every
+language: bg „Мяр." / „Кол.", en „UoM" / „Qty", de „ME" / „Mge.", mk „Мер." / „Кол.". It reverses #127, which had
+spelled them out. The screens keep their own words.
+
+- ⚠ **The file's word is not the screen's.** The server's dictionaries hold the short words (`i18n.ts` and
+  `invoice-doc.i18n.ts` headers, a bill's `article.unit`, the companion, ORDI, ORDO and stock movement sheets). An
+  export whose headings the SPA sends takes them from the catalogue's `export.heading.*`: the report runner maps a
+  column's `labelKey` through `web/src/modules/reports/export-headings.ts`, the Products export through
+  `fileHeadings`, the analytics sheet names `export.heading.unit`. Never head a screen with `export.heading.*`, nor a
+  file's unit or quantity column with a screen key.
+- A heading that spells either word out beside another takes the short word too („Res. Mge.", „Мин. кол.",
+  „Mge. Soll"); a German compound („Anfangsmenge", „Mindestbestand") and a „Unit price" keep theirs. SUPTO's
+  workbooks, the digest and the import parsers are not touched by this.
+- Tests: `unit/export-unit-qty-headings` (every dictionary in every language; no column heading that spells a word
+  out; every report column whose screen label spells one out is mapped), and the hashes of
+  `unit/print-party-identity`, `unit/stock-movement-sheet-pin` and `unit/order-sheet-codes`, re-taken that day with
+  the proof that the old words give the old hashes.

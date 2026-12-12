@@ -1,5 +1,5 @@
 import { config, nodeRole } from 'config'
-import { Identity, NodeState, User } from 'db/models'
+import { Identity, Invite, NodeState, User } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
@@ -13,7 +13,8 @@ import { forgetIdentity } from './session.service.js'
  * - **Global** (`identityChangesFor`) answers `GET /api/node/v1/identity-changes` with the people who
  *   are members of the node's orgs and changed after a cursor (`updatedAt`, then `_id`), oldest
  *   first. Every Identity writer moves `updatedAt`, so nothing has to remember to emit an event; a
- *   daily pass from the start catches whatever a raw write could have missed.
+ *   daily pass from the start catches whatever a raw write could have missed. A person whose join of
+ *   one of those orgs became `joined` after the cursor is given again, at that time (B29).
  * - ⚠ **Only who the person is**: email, names, `tokenVersion`, active (FR-20.44). Never a password
  *   hash, an OAuth link or a reset token. A test scans the payload.
  * - **The master** (`identityFeedTick`, every 30 s) applies them to the people it holds, and a
@@ -44,28 +45,125 @@ function parseCursor(cursor: unknown): { at: Date; id: string } | null {
   return Number.isFinite(at.getTime()) && /^[0-9a-f]{24}$/.test(id ?? '') ? { at, id } : null
 }
 
-/** Global: the node's people changed after `after`, oldest first, at most `limit`. */
+/** A person as a server is told of them: who they are, never a credential. `PERSON_FIELDS` is all it reads. */
+export const PERSON_FIELDS = 'email firstName lastName tokenVersion isActive'
+export function identityChangeOf(r: { _id: unknown; email: string; firstName?: string; lastName?: string; tokenVersion?: number; isActive?: boolean }): IdentityChange {
+  return { iid: String(r._id), email: r.email, firstName: r.firstName ?? '', lastName: r.lastName ?? '', tv: r.tokenVersion ?? 0, active: !!r.isActive }
+}
+
+/** A place in the feed: a time, then a person's id. The cursor is the place up to which the answer is complete. */
+interface FeedKey {
+  at: Date
+  id: string
+}
+const FEED_FIELDS = 'email firstName lastName tokenVersion isActive updatedAt'
+const byKey = (a: FeedKey, b: FeedKey): number => a.at.getTime() - b.at.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+const ownKey = (r: any): FeedKey => ({ at: new Date(r.updatedAt), id: String(r._id) })
+
+/**
+ * Global: the node's people changed after `after`, oldest first, at most `limit`. A person is at their
+ * own time of change, or later at the time their join of one of the node's orgs became `joined` (B29:
+ * by a server's acknowledgement, or by a reader that found the membership made). Until then global's
+ * copy may not link them to the node, so a change made while the join was on its way (route 3 read the
+ * person, route 4 came after) can lie behind the node's cursor. Such a person is given once more, as
+ * they are now. The person is not written for it, and the feeds of other nodes, whose orgs that join
+ * is not of, do not change.
+ */
 export async function identityChangesFor(node: any, after: unknown, limit = PAGE): Promise<{ items: IdentityChange[]; cursor: string | null; more: boolean }> {
-  const ids = await User.distinct('identityId', { orgId: { $in: node.orgIds ?? [] }, identityId: { $exists: true } })
+  const orgIds: unknown[] = node.orgIds ?? []
   const from = parseCursor(after)
+  // The joins first: an acknowledgement writes the copy before the state, so whoever is read as joined
+  // here is linked by the time the node's people are read.
+  const joined = from ? await joinedSince(orgIds, from) : new Map<string, Date>()
+  const ids = await User.distinct('identityId', { orgId: { $in: orgIds }, identityId: { $exists: true } })
   const filter: Record<string, unknown> = { _id: { $in: ids } }
   if (from) filter.$or = [{ updatedAt: { $gt: from.at } }, { updatedAt: from.at, _id: { $gt: from.id } }]
   // ⚠ Clamped once and used for both: a limit above the page size used to fetch PAGE + 1 rows and
   // compare them with the unclamped limit, so `more` said false while there were more.
   const n = Math.min(Math.max(1, Number(limit) || PAGE), PAGE)
   const rows: any[] = await Identity.find(filter)
-    .select('email firstName lastName tokenVersion isActive updatedAt')
+    .select(FEED_FIELDS)
     .sort({ updatedAt: 1, _id: 1 })
     .limit(n + 1)
     .lean()
-  const more = rows.length > n
-  const page = rows.slice(0, n)
-  const last = page[page.length - 1]
+  const own = rows.slice(0, n).map(r => ({ r, key: ownKey(r) }))
+  const { page, more, cursor } = joined.size && from
+    ? await withJoiners(rows, joined, ids, from, n)
+    : { page: own, more: rows.length > n, cursor: own[own.length - 1]?.key }
   return {
-    items: page.map(r => ({ iid: String(r._id), email: r.email, firstName: r.firstName ?? '', lastName: r.lastName ?? '', tv: r.tokenVersion ?? 0, active: !!r.isActive })),
-    cursor: last ? `${new Date(last.updatedAt).toISOString()}|${last._id}` : typeof after === 'string' && from ? after : null,
+    items: page.map(p => identityChangeOf(p.r)),
+    cursor: cursor ? `${cursor.at.toISOString()}|${cursor.id}` : typeof after === 'string' && from ? after : null,
     more,
   }
+}
+
+/** Who joined one of these orgs at or after the cursor's time (`join.joinedAt`), and when: the latest. */
+async function joinedSince(orgIds: unknown[], from: FeedKey): Promise<Map<string, Date>> {
+  const joins: any[] = await Invite.find(
+    { orgId: { $in: orgIds }, origin: 'node', 'join.state': 'joined', 'join.joinedAt': { $gte: from.at } },
+    { 'join.identityId': 1, 'join.joinedAt': 1 },
+  ).lean().exec()
+  const out = new Map<string, Date>()
+  for (const { join } of joins) {
+    const id = String(join.identityId)
+    const at = new Date(join.joinedAt)
+    const seen = out.get(id)
+    if (!seen || at > seen) out.set(id, at)
+  }
+  return out
+}
+
+/**
+ * The page when people joined after the cursor: each person at the later of their own change and their
+ * join's acknowledgement, in the feed's order. A person who changed later than the (n+1)th row of their
+ * own times is past this page, so nothing beyond that row (the horizon) is given yet. The cursor is the
+ * horizon when everyone placed at or before it is on the page, so that a page which gives nobody still
+ * moves on: such a person changed no later than the horizon, so they are among the rows or the joiners
+ * read. Otherwise it is the last one given.
+ */
+async function withJoiners(rows: any[], joined: Map<string, Date>, ids: unknown[], from: FeedKey, n: number) {
+  const linked = new Set(ids.map(String))
+  const fetched = new Set(rows.map(r => String(r._id)))
+  const missing = [...joined.keys()].filter(id => linked.has(id) && !fetched.has(id))
+  const extra: any[] = missing.length ? await Identity.find({ _id: { $in: missing } }).select(FEED_FIELDS).lean() : []
+  const horizon = rows.length > n ? ownKey(rows[n]) : null
+  const keyed = [...rows, ...extra]
+    .map(r => {
+      const own = ownKey(r)
+      const at = joined.get(own.id)
+      return { r, key: at && at > own.at ? { at, id: own.id } : own }
+    })
+    .filter(({ key }) => byKey(key, from) > 0 && (!horizon || byKey(key, horizon) <= 0))
+    .sort((a, b) => byKey(a.key, b.key))
+  const page = keyed.slice(0, n)
+  const cursor: FeedKey | undefined = horizon && keyed.length <= n ? horizon : page[page.length - 1]?.key
+  return { page, more: rows.length > n || keyed.length > n, cursor }
+}
+
+/**
+ * What the feed changes on a person a master holds: the address, the names, a higher token version (it only
+ * ever goes up here), active. The join of an invitation (`member-join-take.service.ts`) writes a person it
+ * holds the same way.
+ */
+export function personChanges(
+  local: { email?: string; firstName?: string; lastName?: string; tokenVersion?: number; isActive?: boolean },
+  it: IdentityChange,
+): Record<string, unknown> {
+  const set: Record<string, unknown> = {}
+  if (it.email && local.email !== it.email) set.email = it.email
+  if (local.firstName !== it.firstName) set.firstName = it.firstName
+  if (local.lastName !== it.lastName) set.lastName = it.lastName
+  if ((local.tokenVersion ?? 0) < it.tv) set.tokenVersion = it.tv
+  if (!!local.isActive !== it.active) set.isActive = it.active
+  return set
+}
+
+/** After `set` changed a person here: their cached session state goes, and a bump or a deactivation ends their local credentials. */
+export async function afterPersonChange(it: IdentityChange, set: Record<string, unknown>): Promise<void> {
+  forgetIdentity(it.iid)
+  // FR-20.40: a password change or a sign-out everywhere on lgrai.app, or a deactivation, ends the
+  // person's local credentials here too.
+  if (set.tokenVersion !== undefined || set.isActive === false) await dropDeadCredentials(it.iid, it.tv, it.active)
 }
 
 /** The master: apply changes to the people it holds. Returns how many changed. */
@@ -74,12 +172,7 @@ export async function applyIdentityChanges(items: readonly IdentityChange[]): Pr
   for (const it of items) {
     const local: any = await Identity.findById(it.iid).select('email firstName lastName tokenVersion isActive').lean()
     if (!local) continue
-    const set: Record<string, unknown> = {}
-    if (it.email && local.email !== it.email) set.email = it.email
-    if (local.firstName !== it.firstName) set.firstName = it.firstName
-    if (local.lastName !== it.lastName) set.lastName = it.lastName
-    if ((local.tokenVersion ?? 0) < it.tv) set.tokenVersion = it.tv
-    if (!!local.isActive !== it.active) set.isActive = it.active
+    const set = personChanges(local, it)
     if (!Object.keys(set).length) continue
     try {
       await Identity.updateOne({ _id: it.iid }, { $set: set })
@@ -90,10 +183,7 @@ export async function applyIdentityChanges(items: readonly IdentityChange[]): Pr
       delete set.email
       if (Object.keys(set).length) await Identity.updateOne({ _id: it.iid }, { $set: set })
     }
-    forgetIdentity(it.iid)
-    // FR-20.40: a password change or a sign-out everywhere on lgrai.app, or a deactivation, ends the
-    // person's local credentials here too.
-    if (set.tokenVersion !== undefined || set.isActive === false) await dropDeadCredentials(it.iid, it.tv, it.active)
+    await afterPersonChange(it, set)
     changed++
   }
   return changed

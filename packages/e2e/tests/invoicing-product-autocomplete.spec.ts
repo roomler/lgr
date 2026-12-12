@@ -16,6 +16,22 @@ import { lineDescription, lineQuantity, lineUnitPrice, restoreEntry } from './he
  */
 test.use({ viewport: { width: 1280, height: 1200 } })
 
+/**
+ * The articles these tests find, by a word of their NAME: the product search never matches a category (owner,
+ * 2026-12-08). The tests typed „Te" and found the fixtures by their category „Test"; with that rule they found nothing,
+ * and two of them, written to pass when nothing is found, passed without testing anything.
+ */
+const WORD = `Tefl${Date.now().toString(36)}`
+test.beforeAll(async () => {
+  const token = await apiLogin()
+  for (let n = 1; n <= 5; n++) {
+    const made = await apiPost(token, '/warehouse/product', {
+      sku: `E2E-${WORD}-${n}`, name: `${WORD} ${n}`, category: 'Test', type: 'goods', unit: 'pcs', sellingPrice: 10 + n, taxRate: 20,
+    })
+    expect(made.ok).toBe(true)
+  }
+})
+
 test.describe('Invoicing Product Autocomplete', () => {
   // The other half of the pin: a price nobody typed goes on resolving. Pinned, tiers stop working.
   test('a resolved price follows the quantity, a focus on the field changing nothing', { tag: '@smoke' }, async ({ page }) => {
@@ -38,19 +54,20 @@ test.describe('Invoicing Product Autocomplete', () => {
     await expect(found).toBeVisible({ timeout: 5000 })
     await found.scrollIntoViewIfNeeded()
     await found.click({ force: true })
-    await expect(row.getByTestId('price-combobox')).toContainText('10.00', { timeout: 5000 })
+    // A price shows four decimals (owner, 2026-12-07).
+    await expect(row.getByTestId('price-combobox')).toContainText('10.0000', { timeout: 5000 })
 
     await lineUnitPrice(row).click()
     await lineUnitPrice(row).press('Tab')
 
     await lineQuantity(row).fill('5')
     await lineQuantity(row).press('Tab')
-    await expect(row.getByTestId('price-combobox')).toContainText('8.00', { timeout: 5000 })
+    await expect(row.getByTestId('price-combobox')).toContainText('8.0000', { timeout: 5000 })
 
     // And back: the tier's price was resolved, not chosen, so it is not the line's to keep.
     await lineQuantity(row).fill('1')
     await lineQuantity(row).press('Tab')
-    await expect(row.getByTestId('price-combobox')).toContainText('10.00', { timeout: 5000 })
+    await expect(row.getByTestId('price-combobox')).toContainText('10.0000', { timeout: 5000 })
   })
 
   // A resolved price comes back by itself; one the person typed must not be replaced by it.
@@ -63,7 +80,7 @@ test.describe('Invoicing Product Autocomplete', () => {
     await page.locator('.v-overlay .v-list-item').first().click()
     await page.getByRole('button', { name: /add line/i }).click()
     const row = page.locator('.v-table tbody tr').first()
-    await lineDescription(row).locator('input').first().fill('Te')
+    await lineDescription(row).locator('input').first().fill(WORD)
     const found = page.locator('.pld-overlay .pld-item').first()
     await expect(found).toBeVisible({ timeout: 5000 })
     await found.scrollIntoViewIfNeeded()
@@ -73,12 +90,12 @@ test.describe('Invoicing Product Autocomplete', () => {
 
     await lineUnitPrice(row).fill('123.45')
     await lineUnitPrice(row).press('Tab')
-    await expect(row.getByTestId('price-combobox')).toContainText('123.45')
+    await expect(row.getByTestId('price-combobox')).toContainText('123.4500')
 
     await lineQuantity(row).fill('3')
     await lineQuantity(row).press('Tab')
     await page.waitForLoadState('networkidle')
-    await expect(row.getByTestId('price-combobox')).toContainText('123.45')
+    await expect(row.getByTestId('price-combobox')).toContainText('123.4500')
 
     // A page load leaves the form under Pending changes.
     await page.reload()
@@ -86,7 +103,7 @@ test.describe('Invoicing Product Autocomplete', () => {
     await restoreEntry(page, /EUR/)
     await expect(page).toHaveURL(/\/invoicing\/invoices\/new/, { timeout: 15000 })
     await page.waitForLoadState('networkidle')
-    await expect(row.getByTestId('price-combobox')).toContainText('123.45')
+    await expect(row.getByTestId('price-combobox')).toContainText('123.4500')
 
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect(page).toHaveURL(/\/invoicing\/invoices\/[^/]+\/edit/, { timeout: 15000 })
@@ -123,12 +140,13 @@ test.describe('Invoicing Product Autocomplete', () => {
     const descInput = descriptionCell.locator('input').first()
 
     // Type a product search query (at least 2 chars to trigger dropdown)
-    await descInput.fill('Te')
+    await descInput.fill(WORD)
     await page.waitForTimeout(500)
 
     // Results render in our own teleported overlay (NOT a v-menu).
     const menuList = page.locator('.pld-overlay .pld-item')
     const hasResults = await appears(menuList.first(), 3000)
+    expect(hasResults).toBe(true)
 
     if (hasResults) {
       // Select the first product
@@ -176,11 +194,11 @@ test.describe('Invoicing Product Autocomplete', () => {
 
     await descInput.click()
     // Real keyboard typing (this is what diverged from CDP/JS injection in prior debugging).
-    await page.keyboard.type('Te', { delay: 60 })
+    await page.keyboard.type(WORD, { delay: 60 })
 
     const items = page.locator('.pld-overlay .pld-item')
     const opened = await appears(items.first(), 4000)
-    if (!opened) return // no seed products matching 'Te' in this env — nothing to assert
+    expect(opened).toBe(true)
 
     // Press ArrowDown a few times; the overlay must STAY OPEN the whole time (the reported bug
     // was that the first ArrowDown moved one item then closed the list). Poll after each press to

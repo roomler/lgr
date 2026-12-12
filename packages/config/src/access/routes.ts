@@ -169,6 +169,8 @@ export const READ_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
 export const EXACT_READS: ReadonlyMap<string, AccessRule> = new Map([
   // A contact's amounts due and paid: the invoicing app's, not the pickers'.
   ['invoicing/contact/:id/summary', any('contacts.view')],
+  // Owner, 2026-12-08: the delete's question, so whoever may delete a contact.
+  ['invoicing/contact/:id/usage', any('contacts.delete')],
   // The documents that sum is made of are theirs who read the documents, as the ledger behind the Invoices button
   // is (FR-27.6). The bills among them go by the caller's own partition, in the controller.
   ['invoicing/contact/:id/unpaid', any('sales-docs.view')],
@@ -270,6 +272,11 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   ['POST accounting/import/journal', any('books-import.run')],
   ['POST accounting/import/finish', any('books-import.run')],
   ['POST payroll/run/:id/approve', any('payroll-runs.approve')],
+  // Owner, 2026-12-07: a booked movement's reversal, never through `warehouse/movement`'s `movements.create`.
+  ['POST warehouse/movement/:id/revert', any('movements.revert')],
+  // Owner, 2026-12-08: a booked movement is edited with `movements.edit-booked`, which may be a role's only movement
+  // work; a draft still asks the movements work (`movement.controller` PUT tells the two apart).
+  ['PUT warehouse/movement/:id', writes('movements', 'movements.create:transfer', 'movements.edit-booked')],
   // FR-25 §3.12: reading a value out of the sealed record, audit-logged by the route.
   ['POST payroll/employee/:id/reveal', any('payroll-people.reveal')],
   ['POST payroll/run/:id/reveal', any('payroll-people.reveal')],
@@ -305,6 +312,9 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   ['POST doc-import/commit', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],
   ['POST doc-import/convert', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],
 
+  // The Products page's Export (2026-12-10): a read sent as a POST, which `warehouse/product`'s writes would hold to
+  // the product work. Each column's own figures are the controller's (`product-export.service`).
+  ['POST warehouse/product/export', any('products.export')],
   // FR-28.9: what a person records about an article's supplier is editing the article. `warehouse/product` would
   // let a role that may only create articles do it.
   ['PUT warehouse/product/:id/suppliers/:supplierId', any('products.edit')],

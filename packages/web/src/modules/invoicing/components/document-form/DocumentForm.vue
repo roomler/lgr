@@ -39,6 +39,7 @@
                 :required="config.partyRequired"
                 :loading="loadingContacts"
                 :new-contact-type="config.partyRole"
+                :keep-ids="keptPartyIds"
                 class="flex-grow-1"
                 @update:model-value="onContactChange"
                 @update:search="onContactSearch"
@@ -177,12 +178,13 @@
       icon="mdi-printer"
       :companion-docs="companionDocs"
       collapsible-columns
+      :line-choice="lineChoice"
       :confirm-label="printDialogFor === 'issue' ? $t('invoicing.issueFlow.issueAndPrint') : undefined"
       @confirm="doc.onPrintDialogConfirm"
     />
 
-    <!-- FR-22.33a: a bill's „Складова разписка" asks which price to print before it prints anything. -->
-    <StockReceiptPrintDialog v-model="stockReceiptDialog" :loading="stockReceiptLoading" @confirm="printStockReceipt" />
+    <!-- Owner, 2026-12-10: a bill's „Print Stock Movement" asks which prices to print before it prints anything. -->
+    <MovementPrintDialog v-model="stockReceiptDialog" :loading="stockReceiptLoading" @confirm="printStockReceipt" />
 
     <!-- FR-22.17: issuing from the form checks stock as the list does, and offers the same transfers. -->
     <StockTransferDialog
@@ -235,7 +237,7 @@
               <tr v-for="(line, i) in form.lines.filter((l: any) => l.productId || l.description)" :key="i">
                 <td>{{ line.description }}</td>
                 <td class="text-end text-no-wrap">{{ line.quantity }} {{ line.unit }}</td>
-                <td class="text-end">{{ doc.fmtCurrency(line.unitPrice) }}</td>
+                <td class="text-end">{{ doc.fmtPrice(line.unitPrice) }}</td>
                 <td class="text-end">{{ line.taxRate }}%</td>
                 <td class="text-end">{{ doc.fmtCurrency(line.lineTotal) }}</td>
               </tr>
@@ -348,7 +350,7 @@
         <BankInfoRow :org="appStore.currentOrg" />
         <SignatureFooter
           v-if="config.showSignatureFooter"
-          :prepared-by="form.preparedBy || userFullName"
+          :prepared-by="shownPreparedBy"
           :place="form.placeOfTransaction"
           :org-place="config.direction === 'incoming' ? undefined : appStore.currentOrg?.placeOfIssue"
         />
@@ -380,7 +382,7 @@
       :initial-search="productPickerText"
       @select-many="onProductsPicked"
     />
-    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" :type="(config.contactFetchParams as any)?.type" @select="onContactPicked" />
+    <ContactPickerDialog v-model="contactPickerOpen" :org-url="orgUrl()" :type="(config.contactFetchParams as any)?.type" :keep-ids="keptPartyIds" @select="onContactPicked" />
 
     <!-- FR-22.32: the supplier's receipts this bill can pay for. The list scrolls: the receipts that
          name no supplier can run long, and what linking does must stay in view beside its button. -->
@@ -513,6 +515,7 @@
 <script setup lang="ts">
 import { formatDate } from 'ui-shared/format'
 import { computed, ref, watch } from 'vue'
+import { documentSigners } from 'config/document-signers'
 import { useI18n } from 'vue-i18n'
 import { emailDocument } from '../../api/document-email'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -531,7 +534,7 @@ import DispatchOverlapDialog from '../DispatchOverlapDialog.vue'
 import RecordPaymentDialog from '../RecordPaymentDialog.vue'
 import StockTransferDialog from 'ui-shared/components/StockTransferDialog.vue'
 import IssuePaymentConfirmDialog from '../IssuePaymentConfirmDialog.vue'
-import StockReceiptPrintDialog from '../StockReceiptPrintDialog.vue'
+import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
 import BankInfoRow from '../BankInfoRow.vue'
 import SignatureFooter from '../SignatureFooter.vue'
@@ -546,6 +549,7 @@ import { useBillReceipts } from '../../composables/document-form/useBillReceipts
 import { useInvoiceDispatches } from '../../composables/document-form/useInvoiceDispatches'
 import type { DocumentTypeConfig } from '../../composables/document-form/types'
 import { COLLAPSE, withOutputActions } from '../../composables/document-form/form-actions'
+import { withoutProductColumns } from '../../composables/print-line-columns'
 
 const props = defineProps<{
   config: DocumentTypeConfig
@@ -571,8 +575,30 @@ const HEADER_NOTE_MAX = 300
 /** Matches `companionNote`'s maxlength on the Invoice model. */
 const COMPANION_NOTE_MAX = 300
 
-/** Съставил fallback for the signature footer — the logged-in user's full name. */
-const userFullName = computed(() => doc.appStore.fullName || '')
+/**
+ * Съставил in the signature footer, as the printed form says it (`config/document-signers`, owner 2026-12-07): the
+ * document's creator by the name they carry now (`createdByName`), or the name an import carried in. A document not
+ * saved yet is being made by whoever fills it in.
+ */
+const shownPreparedBy = computed(() => documentSigners(
+  { direction: props.config.direction, preparedBy: doc.form.preparedBy },
+  doc.isEdit.value ? doc.invoiceData.value?.createdByName : doc.appStore.fullName,
+).preparedBy)
+
+/**
+ * The contacts the party pickers keep choosable although deactivated (`ui-shared/composables/inactive-contact.ts`), as
+ * the server does (`services/biz/inactive-contact.ts`): the field's value, the party the stored document was made out
+ * to, which an edit may keep, and on a note the party of the invoice it corrects. Any other deactivated contact is no
+ * party to a document.
+ */
+const keptPartyIds = computed(() => {
+  const idOf = (v: unknown) => (v && typeof v === 'object' ? String((v as { _id?: unknown })._id ?? '') : (v as string | undefined))
+  const stored = doc.isEdit.value ? doc.invoiceData.value?.contactId : undefined
+  // The picker's rows are whole list rows (`listDocuments`), though typed by what the picker shows.
+  const related: any = doc.form.relatedInvoiceId ? doc.invoices.value.find((i: any) => i._id === doc.form.relatedInvoiceId) : undefined
+  const corrected = related?.contactId
+  return [doc.form.contactId, idOf(stored), idOf(corrected)]
+})
 
 /**
  * Companion documents offered in the Print dialog. Outgoing documents only — on an incoming
@@ -636,6 +662,7 @@ const {
   attachDialogOpen,
   onAttached,
   lastPrint,
+  lineChoice,
   issueError,
   loadError,
   refusal,
@@ -713,6 +740,7 @@ async function onSendEmail(payload: { to: string; subject?: string; message?: st
     const answer = await emailDocument(id, {
       ...payload,
       locale: appStore.locale,
+      lineColumns: withoutProductColumns(doc.selectedCols.value), // the grid's, as Print sends them
     })
     showEmailDialog.value = false
     // FR-20.86: on a server, the mail waits for lgrai.app. Its history is updated when it has gone.

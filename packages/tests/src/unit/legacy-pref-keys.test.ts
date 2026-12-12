@@ -64,7 +64,10 @@ describe('invoice line columns and the legacy `anon` key', () => {
   it('a saved preference goes under the user, not `anon`', () => {
     const cols = useInvoiceLineColumns('invoice', USER)
     cols.toggle('taxRate')
-    expect(localStorage.getItem(`lgr:invoice-line-cols:user-1:${ORG}:invoice`)).not.toBeNull()
+    // One choice per document type since the two column dialogs became one (2026-12-07); the old key is only read.
+    expect(localStorage.getItem(`lgr:line-grid-cols:user-1:${ORG}:invoice`)).not.toBeNull()
+    expect(localStorage.getItem(`lgr:line-grid-cols:anon:${ORG}:invoice`)).toBeNull()
+    expect(localStorage.getItem(`lgr:invoice-line-cols:user-1:${ORG}:invoice`)).toBeNull()
     expect(localStorage.getItem(legacy)).toBeNull()
   })
 })

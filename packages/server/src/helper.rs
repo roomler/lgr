@@ -1900,9 +1900,9 @@ mod tests {
     /// version nothing would watch, and that the container's next recreation would throw away.
     #[test]
     fn a_container_is_told_it_updates_by_its_tag() {
-        let m = unwatched(Some("ghcr.io/gjovanov/lgr-server"));
-        assert!(m.starts_with("this server runs from the image ghcr.io/gjovanov/lgr-server"), "{m}");
-        assert!(m.contains("then run ghcr.io/gjovanov/lgr-server:<version>"), "{m}");
+        let m = unwatched(Some("ghcr.io/roomler/lgr-server"));
+        assert!(m.starts_with("this server runs from the image ghcr.io/roomler/lgr-server"), "{m}");
+        assert!(m.contains("then run ghcr.io/roomler/lgr-server:<version>"), "{m}");
         assert!(unwatched(None).contains("no systemd"));
         assert_eq!(unwatched(Some("")), unwatched(None));
     }

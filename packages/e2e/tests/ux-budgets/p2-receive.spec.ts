@@ -103,7 +103,8 @@ interface SupplierChoice {
 /** Uncounted: which supplier the walk receives from (see the header, B-8). */
 async function pickSupplier(api: Api): Promise<SupplierChoice> {
   const all: any[] = (await api.get('/invoicing/contact?size=500')).contacts || []
-  const oldField = new Set(((await api.get('/invoicing/contact')).contacts || []).map((c: any) => c._id))
+  // The old field's list: the API's first 10 contacts, which were its newest (the API opens by name since 2026-12-08).
+  const oldField = new Set(((await api.get('/invoicing/contact?sortBy=createdAt&sortOrder=desc')).contacts || []).map((c: any) => c._id))
   const suppliers = all.filter(c => c.type === 'supplier' || c.type === 'both')
   const unreachable = suppliers.filter(c => !oldField.has(c._id))
   const chosen = unreachable.find(c => c.companyName === SUPPLIER) || unreachable[0]
@@ -197,7 +198,8 @@ test('P2 receive: goods before the invoice — receipt with product update, incl
     await expect.poll(() => isFocused(qty), { timeout: 3000 }).toBe(true)
     await walk.fill(qty, String(t.qty), `line ${i + 1}: quantity ${t.qty}`, { focused: await isFocused(qty) })
     await walk.fill(cellInput(page, i, costCol), t.purchase, `line ${i + 1}: unit cost = new purchase price`)
-    await expect(cellInput(page, i, purchaseCol)).toHaveValue(t.purchase)
+    // The product's purchase price follows, shown as every price is: four decimals (owner, 2026-12-07).
+    await expect(cellInput(page, i, purchaseCol)).toHaveValue(Number(t.purchase).toFixed(4))
     await walk.fill(cellInput(page, i, sellingCol), t.selling, `line ${i + 1}: new selling price`)
   }
   // FR-22.28: „Наличност" on a receipt reads the warehouse the goods go INTO (what is free there).
@@ -221,9 +223,10 @@ test('P2 receive: goods before the invoice — receipt with product update, incl
   await walk.fill(dialog.getByTestId('quick-product-selling').locator('input'), target[newName].selling, 'new article: selling price')
   await walk.click(dialog.getByTestId('quick-product-create'), 'create the article')
   await expect(dialog).toBeHidden()
-  // The unit cost is a `DecimalField` with at least two decimals at rest (FR-31.16): 12.4 reads 12.40.
-  await expect(cellInput(page, 2, costCol)).toHaveValue(Number(target[newName].purchase).toFixed(2))
-  await expect(cellInput(page, 2, sellingCol)).toHaveValue(target[newName].selling)
+  // The unit cost and the product's prices are `DecimalField`s at four decimals at rest (FR-31.16, owner 2026-12-07):
+  // 12.4 reads 12.4000.
+  await expect(cellInput(page, 2, costCol)).toHaveValue(Number(target[newName].purchase).toFixed(4))
+  await expect(cellInput(page, 2, sellingCol)).toHaveValue(Number(target[newName].selling).toFixed(4))
   const qty3 = cellInput(page, 2, qtyCol)
   await expect.poll(() => isFocused(qty3), { timeout: 3000 }).toBe(true)
   await walk.fill(qty3, String(target[newName].qty), `line 3: quantity ${target[newName].qty}`, { focused: await isFocused(qty3) })

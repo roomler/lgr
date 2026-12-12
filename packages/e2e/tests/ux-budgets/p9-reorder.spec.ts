@@ -15,8 +15,8 @@ import { startWalk, uxApi } from '../helpers/ux-budget'
  * twelve articles of this walk, 50 or more clicks and 24 typed fields.
  *
  * Twelve articles of the walk's own are below their minimum (a page holds ten, so "all that match" has something to
- * select), and the walk's supplier is the newest, so it is among the first the dialog offers. The seed's own articles
- * may be below their minimum too: the figures do not depend on how many.
+ * select), and the walk's supplier is the first the dialog offers (`SUPPLIER`). The seed's own articles may be below
+ * their minimum too: the figures do not depend on how many.
  *
  * Starts on the Products list (reaching it is setup and is not counted).
  */
@@ -27,12 +27,18 @@ type Api = Awaited<ReturnType<typeof uxApi>>
 const BUDGET = { clicks: 8, typed: 0, dialogs: 1 }
 
 const stamp = Date.now().toString(36)
+/**
+ * The walk's supplier, named to be the first the dialog offers: its list opens by name, A to Z (owner, 2026-12-08). A
+ * digit sorts before every letter, and the stamp after it FALLS as time passes, so in a database kept across runs the
+ * newest walk's supplier still comes first. (It was the newest contact, when the list opened on the newest.)
+ */
+const SUPPLIER = `0 UX P9 Supplier ${(Number.MAX_SAFE_INTEGER - Date.now()).toString(36)}`
 const created: { products: string[]; supplier?: string; orders: string[] } = { products: [], orders: [] }
 let api: Api
 
 test.beforeAll(async () => {
   api = await uxApi()
-  const { contact } = await api.post('/invoicing/contact', { type: 'supplier', companyName: `UX P9 Supplier ${stamp}` })
+  const { contact } = await api.post('/invoicing/contact', { type: 'supplier', companyName: SUPPLIER })
   created.supplier = contact._id || contact.id
   for (let i = 1; i <= 12; i++) {
     const { product } = await api.post('/warehouse/product', {
@@ -83,7 +89,7 @@ test('P9 reorder: below minimum, select all that match, create a supplier order,
 
   // ── 4. Say whom it goes to: one supplier for every row (two clicks: open, choose) ──
   await walk.click(dialog.getByTestId('order-supplier-all').locator('.v-field'), 'open the supplier of all rows')
-  await walk.click(page.locator('.v-overlay--active .v-list-item').filter({ hasText: `UX P9 Supplier ${stamp}` }).first(), 'choose the supplier')
+  await walk.click(page.locator('.v-overlay--active .v-list-item').filter({ hasText: SUPPLIER }).first(), 'choose the supplier')
   await expect(dialog.getByTestId('order-missing')).toHaveCount(0)
   await expect(dialog.getByTestId('order-create')).toBeEnabled()
 

@@ -8,6 +8,7 @@ export { OrgLogo, type IOrgLogo } from './org-logo.model.js'
 export { User, type IUser, type IOAuthProvider, type IRoleHistoryEntry } from './user.model.js'
 export { Identity, type IIdentity, type IIdentityProvider, type PasswordSetBy } from './identity.model.js'
 export { AuthToken, type IAuthToken, type AuthTokenPurpose } from './auth-token.model.js'
+export { RefreshToken, type IRefreshToken, type IRefreshScope, type RefreshRevokeReason } from './refresh-token.model.js'
 export { Role, type IRole } from './role.model.js'
 export { Invite, type IInvite, type InviteStatus } from './invite.model.js'
 export { Code, type ICode, type CodeType } from './code.model.js'
@@ -137,7 +138,7 @@ export { FiscalPresence, type IFiscalPresence, FISCAL_HOLDER_KINDS, type FiscalH
 export { OrgLicence, type IOrgLicence } from './org-licence.model.js'
 export { OrgAddress, type IOrgAddress, type OrgAddressState } from './org-address.model.js'
 // A master's queued outbound work, and global's receipts for what it relayed (FR-20.59, FR-20.86).
-export { Outbox, type IOutbox, OUTBOX_KINDS, OUTBOX_STATES, type OutboxKind, type OutboxState } from './outbox.model.js'
+export { Outbox, type IOutbox, OUTBOX_KINDS, OUTBOX_STATES, type OutboxJoin, type OutboxKind, type OutboxState } from './outbox.model.js'
 export { RelayReceipt, RELAY_RECEIPT_KEEP_DAYS, type IRelayReceipt } from './relay-receipt.model.js'
 export { RelayJob, type IRelayJob, type RelayJobOp } from './relay-job.model.js'
 // "Sign in with LGR": the one-time codes a master redeems (FR-20.39). Global only.

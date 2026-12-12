@@ -4,6 +4,8 @@ import { grantOf } from 'services/biz/access/evaluate'
 import { seesCosts } from 'config/access'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { buildSearchFilter } from 'services/biz/search.utils'
+import { productIdsForList } from 'services/biz/product-list-filter'
+import { listContactId } from 'services/biz/list-contact-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
 import {
@@ -33,6 +35,8 @@ import { canExport } from '../lib/export-access.js'
 import { generateOrderSheetXLSX } from 'reporting/excel/order-sheet.excel'
 import { generateOrderSheetPDF } from 'reporting/pdf/order-sheet.pdf'
 import { buildOrderSheetCtx, nameMaps, withoutExpectedPrices } from '../lib/order-sheet.js'
+import { lineColumnsAsked } from '../lib/print-line-columns.js'
+import { ORDER_SHEET_LINE_COLUMN_KEYS } from 'config/print-line-columns'
 import { conversionAnswer } from '../lib/reservation-convert.js'
 
 // ── numbering ─────────────────────────────────────────────────────────────────
@@ -248,12 +252,19 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
         ...(ids.length ? [{ 'supplierGroups.supplierId': { $in: ids } }] : []),
       ]
     }
+    // Owner, 2026-12-07: the orders with an article on a line that the product search finds (`productIdsForList`).
+    const productIds = await productIdsForList(orgId, query)
+    if (productIds) filter['supplierGroups.lines.productId'] = { $in: productIds }
+    // Owner, 2026-12-08: the orders to one supplier, any of its groups (`list-contact-filter`: what is no id finds none).
+    const supplierId = listContactId(query.contactId)
+    if (supplierId) filter['supplierGroups.supplierId'] = supplierId
 
     const page = Math.max(0, Number(query.page) || 0)
     const size = query.size !== undefined ? Number(query.size) : 10
     // The grid's № column is `number`, which only the rows built below carry: sort on the
     // stored number, or Mongo sorts on a field no document has and nothing moves (B-12).
-    const sortBy = query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string) || 'createdAt'
+    // With no sort named, the number too, the highest first (owner, 2026-12-08).
+    const sortBy = query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string) || 'orderNumber'
     const sortOrder = (query.sortOrder as string) === 'asc' ? 1 : -1
 
     const [items, total] = await Promise.all([
@@ -796,8 +807,11 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
 
     const variant = query.variant === 'internal' ? 'internal' : 'supplier'
     const format = query.format === 'pdf' ? 'pdf' : 'xlsx'
+    // The order tree's code columns, right after the article (`lineColumns` ⊆ code, tariffCode).
+    const lineColumns = lineColumnsAsked(query.lineColumns, ORDER_SHEET_LINE_COLUMN_KEYS)
+    if (lineColumns.refused) return status(422, lineColumns.refused)
 
-    const ctx = await buildOrderSheetCtx({ orgId, order, group, variant, locale: (query.locale as string) || undefined })
+    const ctx = await buildOrderSheetCtx({ orgId, order, group, variant, locale: (query.locale as string) || undefined, lineColumns: lineColumns.keys })
 
     const filename = `${order.orderNumber}-${variant}.${format}`
     if (format === 'xlsx') {

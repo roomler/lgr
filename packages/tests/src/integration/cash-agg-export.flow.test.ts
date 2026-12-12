@@ -115,6 +115,19 @@ describe('Aggregated cash-register export (FR-03)', () => {
     expect(html).toContain('BOLT-M8X25')
     expect(html).toContain('1,92') // bg money format
     expect(html).toContain('ПРОБА')
+    // The average unit price is a price: four decimals (owner, 2026-12-07); the totals beside it keep two.
+    expect(html).toContain('>0,1100<')
+    expect(html).not.toContain('>0,11<')
+    expect(html).toContain('>1,60<')
+    const { default: ExcelJS } = await import('exceljs')
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(buffer as any)
+    const formats: Record<string, string | undefined> = {}
+    wb.worksheets[0].eachRow((row) => row.eachCell((cell) => {
+      if (cell.value === 0.11) formats.avgUnitPrice = cell.numFmt
+      if (cell.value === 1.92) formats.grossTotal ??= cell.numFmt
+    }))
+    expect(formats).toEqual({ avgUnitPrice: '#,##0.0000', grossTotal: '#,##0.00' })
 
     const empty = buildCashAggHtml({ title: 'x', sections: [], locale: 'en', orgName: 'Org' })
     expect(empty.html).toContain('(no lines)')

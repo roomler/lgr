@@ -394,9 +394,17 @@ export async function importMoveBundle(db: Db, orgId: ObjectId, path: string, op
   }
 }
 
-/** Remove what an aborted move imported. Only the move's own frozen org, which held nothing before it. */
-export async function discardMoveImport(db: Db, orgId: ObjectId): Promise<number> {
+/**
+ * Remove an org's documents, one delete per collection by the org's id: what an aborted move imported, the
+ * old copy a take-over replaces, or the old copy its administrator removes. `onDeleted` hears each
+ * collection that lost documents, with how many, as its delete runs.
+ */
+export async function discardMoveImport(db: Db, orgId: ObjectId, onDeleted?: (collection: string, deleted: number) => Promise<unknown>): Promise<number> {
   let n = 0
-  for (const e of moveCollections()) n += (await db.collection(e.collection).deleteMany(filterFor(e, orgId) as any)).deletedCount
+  for (const e of moveCollections()) {
+    const deleted = (await db.collection(e.collection).deleteMany(filterFor(e, orgId) as any)).deletedCount
+    n += deleted
+    if (deleted && onDeleted) await onDeleted(e.collection, deleted)
+  }
   return n
 }

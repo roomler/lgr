@@ -14,6 +14,7 @@ paths:
 Every ⚠ and every never/always rule of this area's history, copied whole with the bullet it sits in, by section.
 Why each one exists, and what was built around it: [`docs/history/web-app.md`](../../docs/history/web-app.md).
 `unit/claude-md.test.ts` fails when a ⚠ of that history is in neither this file nor `CLAUDE.md`.
+The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go through `ui-shared/src/session/session.ts`) is Access's: [`access.md`](access.md).
 
 ## One app, step by step (FR-24, #402)
 
@@ -75,7 +76,7 @@ Why each one exists, and what was built around it: [`docs/history/web-app.md`](.
 
 ## Line Items Column Picker + Status Translatability (2026-04-28; defaults reworked 2026-07-26)
 
-`ui-shared/composables/useInvoiceLineColumns(docType, { userId, orgId })` exposes 9-column catalog (description anchor, qty, unit, unitPrice, discount, taxRate, warehouse, **lineSubtotal** = qty×unitPrice net, lineTotal); per-doc-type localStorage key `lgr:invoice-line-cols:<userId>:<orgId>:<docType>` (falls back to the legacy `anon` key); Discount `defaultOn:false`; `discount` only on `invoice` + `proforma`. **Since 2026-07-26**: `lineSubtotal` defaultOn, `taxRate`/`warehouse`/`lineTotal` default OFF — the form shows doc-level single-value controls instead (TaxRateCombobox + WH autocomplete above the table, apply-to-all + seed for new lines; WH pin button persists a per-user default at `lgr:default-wh:<userId>:<orgId>`, init priority: loaded uniform → user default → org isDefault). Totals card shows "Tax Total (X%)" (`invoicing.taxTotalWithRate`) when all filled lines share one rate. Contact pickers in all 6 forms search server-side (debounced `search` + `size:20`; `contact.controller` `type` filter is `$in [type,'both']` so both-typed contacts appear as customer AND supplier). `LineColumnPickerDialog.vue` renders the checkbox grid with Select all / Clear / Reset Defaults. Cog button next to "+ Add line" on all 6 invoice form views drives `activeColumns` for thead/tbody. ⚠ A line's cells are rendered in that order too (`DocumentLineTable#lineCells`, 2026-11-15): they used to keep a fixed order of their own (subtotal before tax rate and warehouse), so with one of those two on a heading stood over another column's cells, and an order dragged in the picker moved only the headings. `usePaymentMethods()` in ui-shared returns translated `[{ value, text }]` from `pos.cash/card/bankTransfer/check`; v-selects use `item-title="text" item-value="value" persistent-placeholder` so labels render and placeholder stays visible. `StatusChip.vue` translates via `invoicing.status.<status>` with `te()` fallback to raw string. Status filter dropdowns (Sales/Purchase/Proforma/CreditNotes/DebitNotes/PaymentOrders) and kanban column titles migrated from raw string arrays / `statusDraft`-style flat keys to nested `invoicing.status.draft|sent|received|partially_paid|paid|overdue|voided|cancelled|completed|converted|issued|applied|approved|executed|accepted|expired` (16 keys × 4 locales).
+`ui-shared/composables/useInvoiceLineColumns(docType, { userId, orgId })` exposes an 11-column catalog (description anchor, code, tariffCode, qty, unit, unitPrice, discount, taxRate, warehouse, **lineSubtotal** = qty×unitPrice net, lineTotal); per-doc-type localStorage key `lgr:line-grid-cols:<userId>:<orgId>:<docType>` → `{v:2, order, hidden, shown}` since 2026-12-07 (a default-on column is shown unless `hidden` names it, a default-off one only when `shown` does); its first load starts from the two old dialogs' keys, `lgr:invoice-line-cols:<userId>:<orgId>:<docType>` and the bill's `lgr:gr-columns:<userId>:<orgId>` (each with its legacy `anon` fallback), and stores the result at once, so a reset sticks. The old keys are read, never written: a rollback finds them as they were; Discount `defaultOn:false`; `discount` only on `invoice` + `proforma`. **Since 2026-07-26**: `lineSubtotal` defaultOn, `taxRate`/`warehouse`/`lineTotal` default OFF — the form shows doc-level single-value controls instead (TaxRateCombobox + WH autocomplete above the table, apply-to-all + seed for new lines; WH pin button persists a per-user default at `lgr:default-wh:<userId>:<orgId>`, init priority: loaded uniform → user default → org isDefault). Totals card shows "Tax Total (X%)" (`invoicing.taxTotalWithRate`) when all filled lines share one rate. Contact pickers in all 6 forms search server-side (debounced `search` + `size:20`; `contact.controller` `type` filter is `$in [type,'both']` so both-typed contacts appear as customer AND supplier). `LineColumnPickerDialog.vue` is the line grid's ONE column dialog (2026-12-07): every column of the mode the grid is in, a checkbox each, reorderable by drag or by its up/down buttons, with Select all / Clear / Reset Defaults (each reaching only the columns listed). On a supplier bill with „With product update" on, the product-update columns are in it (`PRODUCT_UPDATE_COLUMNS`, keyed `gr:<key>`, drawn by `GRProductUpdateCell`) and in the grid in the order chosen; with the mode off they are not listed and keep their place and their tick. The bill's second dialog („Configure columns", `GRColumnPickerDialog`) is gone, and so is the movement form's `GRColumnPicker` (2026-12-07): the inventory movement form has ONE column choice too, in every mode (`ui-shared/composables/useMovementLineColumns`, `lgr:line-grid-cols:<userId>:<orgId>:movement`), which starts once from `lgr:gr-columns` — nothing writes that key any more. Every line grid (the invoicing documents, the movement form, the ORDO/ORDI trees: `…:order` / `…:internal_order`, the article and the two codes) offers **Code** and **Tariff Code** (`PRODUCT_CODE_COLUMNS`, after the article, off by default, read only): the article's CURRENT values via `ui-shared/composables/line-product-codes.ts`, one batched `?ids=` read, and only while a code column is shown; except that while a bill or a receipt updates its products („With product update" on) the **Tariff Code** cell is a text field writing the article's code through the product update (owner, 2026-12-07: `tariffCode` is a staged field of `gr-product-update.ts`, seeded from the article, sent only when changed, an emptied one CLEARS the article's — the one field where blank is not "no change"; the server takes text only, trimmed, ≤ `PRODUCT_TARIFF_CODE_MAX`). A tariff code is never searchable (owner's rule: no search mirror, no index); the Code stays read only; an old `{order, hidden}` turns on only the columns its dialog knew (`LEGACY_LINE_KEYS`), so the codes start off. Cog button next to "+ Add line" on all 6 invoice form views drives `activeColumns` for thead/tbody. ⚠ A line's cells are rendered in that order too (`DocumentLineTable#lineCells`, 2026-11-15): they used to keep a fixed order of their own (subtotal before tax rate and warehouse), so with one of those two on a heading stood over another column's cells, and an order dragged in the picker moved only the headings. `usePaymentMethods()` in ui-shared returns translated `[{ value, text }]` from `pos.cash/card/bankTransfer/check`; v-selects use `item-title="text" item-value="value" persistent-placeholder` so labels render and placeholder stays visible. `StatusChip.vue` translates via `invoicing.status.<status>` with `te()` fallback to raw string. Status filter dropdowns (Sales/Purchase/Proforma/CreditNotes/DebitNotes/PaymentOrders) and kanban column titles migrated from raw string arrays / `statusDraft`-style flat keys to nested `invoicing.status.draft|sent|received|partially_paid|paid|overdue|voided|cancelled|completed|converted|issued|applied|approved|executed|accepted|expired` (16 keys × 4 locales).
 
 - ⚠ A single-value select / combobox that draws its value through a **`#selection` slot** carries **`one-line-value`**, and `one-line-value--typing` while its `update:search` is non-empty (`PriceCombobox`, `TaxRateCombobox`, `LineUnitSelect`: the unit of a line, on every such table). Without it Vuetify puts the search input BESIDE the value and gives it 64 px on focus: in a narrow cell it wraps, the field grows from 32 to 60 px and the row jumps.
 
@@ -99,6 +100,21 @@ Why each one exists, and what was built around it: [`docs/history/web-app.md`](.
   direction, createdAt }` / `{ orgId, direction, invoiceNumber }`, `StockLevel { orgId, createdAt }`,
   `StockMovement { orgId, date }` / `{ orgId, createdAt }`. What is left in a list's time is its `countDocuments`.
 
+- ⚠ **The documents and the stock movements open on their number, the highest first** (owner, 2026-12-08), in
+  place of the `createdAt` and `date` defaults above: `{ orgId, direction, invoiceNumber }` and
+  `{ orgId, movementNumber }` read backwards; ORDO, ORDI, RES and the payment and cash orders on their unique number
+  index. Their grids ask for it (`usePaginatedTable({ defaultSortBy: 'number' })`), and a column the user sorts by
+  wins. A list of one `type` and no direction (Proforma, Offers, the register's documents) is read through
+  `{ orgId, type, issueDate }` and sorted in memory, as before. The number is text: a `DRF-…` draft and a series'
+  other prefixes sort where their letters fall. The cash-register journal and the ledgers stay in time order.
+
+- ⚠ **Products, stock levels and contacts open by name, A to Z** (owner, 2026-12-08), when the request or the grid
+  names no sort: `{ orgId, name }` and `{ orgId, companyName }`, and a column the user sorts by wins. A stock level
+  carries no name: `services/biz/stock-level-order.ts` reads the articles by name off `{ orgId, name }`, then their
+  levels off `{ orgId, productId, warehouseId }`, a page at a time. Never order it by a `$lookup` (`findPageSortedBy`):
+  that reads every level for every page, 1.1 s at shop size. The document party picker (`prefer=`) keeps recent use
+  first only for the list the empty box opens on; a typed search lists the document's side by name.
+
 - **A list answer carries at most 1 000 rows** (FR-30.8, `config/list-rows.ts#LIST_CEILING`): `findAll`,
   `paginateQuery` and the sorted-page helpers read "All" (`size <= 0`) and any larger size as the ceiling, and a cut
   answer says `truncated: true` with the real `total`. ⚠ Server code that needs every row uses `findMany`, or passes
@@ -107,11 +123,35 @@ Why each one exists, and what was built around it: [`docs/history/web-app.md`](.
 
 ## Cyrillic-Safe Search (2026-04-28)
 
-⚠ **The product search reads one field, `Product.searchLower`** (FR-30.11): the five mirrors joined by U+001F, kept by
-the plugin's `joined` option (`db/plugins/search-field.ts`) on save, `insertMany`, the update queries and `bulkWrite`,
-with an index `{ orgId, searchLower, isActive, _id }` (`findAll`'s `hint`). A raw driver write leaves it unset: the
-search still reads such an article by its mirrors, slower, until migration 0018 or
-`scripts/backfill-product-search-field.ts` fills it. `PRODUCT_SEARCH_FIELD=off` is the switch back to the five fields.
+⚠ **The product search reads one field, `Product.searchLower`** (FR-30.11): the name, SKU, barcode and description
+mirrors joined by U+001F, kept by the plugin's `joined` option (`db/plugins/search-field.ts`) on save, `insertMany`, the
+update queries and `bulkWrite`, with an index `{ orgId, searchLower, isActive, _id }` (`findAll`'s `hint`). A raw driver
+write leaves it unset: the search still reads such an article by its mirrors, slower, until migration 0018 (0028 since
+the category left) or `scripts/backfill-product-search-field.ts` fills it. `PRODUCT_SEARCH_FIELD=off` is the switch back
+to the per-field search.
+
+⚠ **Typed text never matches the CATEGORY** (owner, 2026-12-08). The category is chosen in the screen's category
+filter (`category` on the product lists, the pickers and the terminals' grid; `productCategory` on the movements list)
+and never by a word of the search box: „болт" used to bring every article of a category „Болтове" whatever its name.
+`categoryLower` is out of `searchLower`'s parts and of `PRODUCT_SEARCH_FIELDS`; the mirror itself stays (the plugin
+still writes it). Migration 0028 rebuilt the field without it. ⚠ Migration 0018's frozen config still names it: run
+again, it puts the category back on every article (and cuts the code and tariff code off) until 0028, the backfill or
+the article's next write.
+
+⚠ **The article's `code` and `tariffCode` are OPTIONAL parts of `searchLower`** (`joined.optional: ['codeLower']`,
+2026-12-07; `joined.fromStart: ['tariffCodeLower']`, 2026-12-08): each appended only when the article has one, so an
+article without them keeps its value. The tariff code comes last, after its own mark U+001E instead of the separator,
+and is matched only FROM ITS START (owner: „1000" must not find 82051000), or from a group's start when it is written in
+groups: `buildProductSearchFilter` reads the part before the mark as it reads every part, and the part after it from
+word starts; the per-field search does the same (`PRODUCT_SEARCH_FROM_START`), and `unit/search-text.test.ts` holds the
+two equal. A field written before the mark (the code after a separator) is matched anywhere, as before, until its next
+write or the backfill moves it. A `bulkWrite` sets the mirror itself (the mirrors' plugin runs no hook
+there: `applyProductUpdates` writes `codeLower` and `tariffCodeLower` beside the codes); the model's `bulkWrite` then refreshes
+`searchLower`. ⚠ A part added after its source already held values starts with no mirror, and the field, computed from
+the mirrors, does not look stale: `scripts/backfill-product-search-field.ts` fills the parts' mirrors from their sources
+(`OPTIONAL_SOURCES`) before the field. The tariff codes stored while it was display only needed exactly that.
+Migration 0018's frozen config names neither: run again, it cuts both off the field (found by everything else;
+their next write or the backfill, whose config declares the parts, puts them back).
 
 ## Generic grid column picker + price-select + Словом + perf (2026-07-26)
 
@@ -193,3 +233,29 @@ search still reads such an article by its mirrors, slower, until migration 0018 
   client to `composables/document-issue.ts` (whose functions the integration tests drive with
   theirs): its functions are not seen as writes. A view issues through `useDocumentIssue`, never by
   importing them.
+
+## Frontend Conventions
+
+- **Plugin order is critical**: i18n → vuetify → pinia → router (vuetify locale adapter requires i18n)
+- **Vuetify i18n**: `$vuetify.*` keys merged into i18n messages from `vuetify/lib/locale/`
+- **Views** make direct `httpClient` calls or use Pinia store actions — URLs must match controller prefixes exactly
+- **Organization interface** uses `id` (not `_id`): `appStore.currentOrg?.id`
+- Each module (`web/src/modules/<id>`) imports `ui-shell` for the shared app shell (top bar, app switcher, org selector, user menu)
+- Each module imports `ui-shared` for composables, Vuetify/i18n plugins
+- Each module declares its routes in its manifest; `web` composes them into the one router
+- Each module has its own Pinia stores
+
+### App Hub (Portal UI)
+
+The Portal's main authenticated view is the **App Hub** — a grid of available apps (like Google's app launcher). Clicking a tile navigates to the domain app's URL path (e.g., `/accounting/`).
+
+**App availability** is determined by:
+1. User permissions (user with `accounting.read` sees Accounting app tile; `pos.read` opens the Invoicing tile too, where the till lives)
+2. Org-level app activation (admin enables/disables apps in settings)
+
+The subscription plan limits no app: `PLAN_APP_LIMITS` (`packages/config/src/constants.ts`) holds the same
+number for every plan, and nothing reads it.
+
+**`APP_REGISTRY`** in `config/` defines metadata for all apps (name, icon, color, path, requiredPermission).
+
+**`OrgApp`** model tracks which apps an org has enabled: `{ orgId, appId, enabled, activatedAt }`.

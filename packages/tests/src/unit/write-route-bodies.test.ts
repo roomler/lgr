@@ -25,6 +25,7 @@ const MULTIPART = 'a multipart upload: the handler reads and checks its files fr
 const READS_NO_BODY: Record<string, string> = {
   'POST /api/auth/oauth-code/redeem': 'the code is in the query string',
   'POST /api/auth/logout': 'it ends the session the request carries',
+  'POST /api/auth/refresh': 'the refresh token is its cookie and the session its bearer',
   'POST /api/invite/:code/accept': 'the invite is the URL\'s code, the person the session',
   'POST /api/stripe/portal': 'it opens the billing portal of the session\'s org',
   'POST /api/stripe/webhook': 'Stripe\'s raw payload, read as text and verified by its signature',
@@ -40,6 +41,7 @@ const READS_NO_BODY: Record<string, string> = {
   'POST /api/org/:orgId/accounting/journal/postings/:id/retry': ACTION,
   'POST /api/org/:orgId/invoices/:id/receipt': ACTION,
   'POST /api/org/:orgId/invoices/:id/void': ACTION,
+  'POST /api/org/:orgId/warehouse/movement/:id/revert': ACTION,
   'POST /api/org/:orgId/invoicing/number-clashes/:id/prepare': ACTION,
   'POST /api/org/:orgId/invoicing/orders/:id/send': ACTION,
   'POST /api/org/:orgId/invoicing/orders/:id/cancel': ACTION,
@@ -77,6 +79,7 @@ const READS_NO_BODY: Record<string, string> = {
   'POST /api/org/:orgId/moves/fenced-exports/:exportId/import': ACTION,
   'POST /api/org/:orgId/moves/:id/abort': ACTION,
   'POST /api/org/:orgId/server/kept/:moveId/import': ACTION,
+  'POST /api/org/:orgId/server/kept/from-cloud': ACTION,
   'POST /api/admin/nodes/held/after-restore': 'it releases what the restore held, all of it',
   'POST /api/org/:orgId/address/': 'it asks lgrai.app for the org\'s address; nothing is chosen by the caller',
   'POST /api/admin/addresses/:id/approve': ACTION,

@@ -4,6 +4,7 @@ import { getRepos } from 'services/context'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { clientCreate, clientUpdate } from 'services/biz/server-owned'
 import { buildSearchFilter } from 'services/biz/search.utils'
+import { listContactId } from 'services/biz/list-contact-filter'
 
 async function getNextOrderNumber(orgId: string): Promise<string> {
   const r = getRepos()
@@ -33,7 +34,9 @@ export const cashOrderController = new Elysia({ prefix: '/org/:orgId/invoicing/c
 
     const page = Math.max(0, Number(query.page) || 0)
     const size = query.size !== undefined ? Number(query.size) : 10
-    const sortBy = (query.sortBy as string) || 'createdAt'
+    // The grid's # column is `number`, which the rows below carry: sort on the stored `orderNumber`, and on it, the
+    // highest first, when no sort is named (owner, 2026-12-08). The rows had no `number` and the column stood empty.
+    const sortBy = !query.sortBy || query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string)
     const sortOrder = (query.sortOrder as string) === 'desc' ? -1 : ((query.sortOrder as string) === 'asc' ? 1 : -1)
 
     const filter: Record<string, any> = { orgId: params.orgId }
@@ -41,6 +44,13 @@ export const cashOrderController = new Elysia({ prefix: '/org/:orgId/invoicing/c
       const searchFilter = buildSearchFilter(query.search as string, ['orderNumber', 'description'])
       Object.assign(filter, searchFilter)
     }
+    // Owner, 2026-12-08: one contact's orders (`list-contact-filter`: what is no id finds none). An order made out to
+    // a party typed as text names no contact, and no contact finds it.
+    const contactId = listContactId(query.contactId)
+    if (contactId) filter.contactId = contactId
+    // The list's Type filter (receipt, disbursement): the list has always sent it, and the route ignored it until
+    // 2026-12-08. A value the model does not know finds nothing.
+    if (typeof query.type === 'string' && query.type) filter.type = query.type
 
     const result = await r.cashOrders.findAll(filter, { page, size, sort: { [sortBy]: sortOrder } })
 
@@ -72,6 +82,7 @@ export const cashOrderController = new Elysia({ prefix: '/org/:orgId/invoicing/c
       const counterAccountName = counterAccount ? ((counterAccount as any).name || (counterAccount as any).code || '') : ''
       return {
         ...m,
+        number: m.orderNumber,
         contactName,
         accountName,
         counterAccountName,

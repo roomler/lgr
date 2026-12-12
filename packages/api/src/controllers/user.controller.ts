@@ -18,6 +18,7 @@ import {
   normalizeEmail,
 } from 'services/biz/identity/identity.service'
 import { endSessionsOf, forgetMembership } from 'services/biz/identity/session.service'
+import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
 
 /** An identity refusal as the HTTP answer: its status, and a code the UI can act on. */
 const refused = (err: unknown) =>
@@ -55,20 +56,29 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
     // S-14: the provider tokens an OAuth link has room for are excluded with it.
     const result = await paginateQuery(User, filter, query, { select: USER_PUBLIC_PROJECTION })
     // Multi-org (rule 2): who also works in another org. Their password, email and name are theirs
-    // alone, and the admin screen disables those fields for them (never which other org it is).
+    // alone, and the admin screen disables those fields for them (never which other org it is);
+    // on the admin's own row, only the email.
     const people = result.items.map((u: any) => u.identityId).filter(Boolean)
     const elsewhere = people.length
       ? await User.distinct('identityId', { identityId: { $in: people }, orgId: { $ne: orgId }, isActive: true }).exec()
       : []
     const shared = new Set(elsewhere.map(String))
     const users = result.items.map((u: any) => ({ ...u, multiOrg: !!u.identityId && shared.has(String(u.identityId)) }))
-    return { ...result, users, items: users }
+    // FR-20.42 (B29): on a linked server a newcomer is invited and accepts on lgrai.app; the page offers that instead
+    // of the user form. Absent on the cloud and on a server that is not linked.
+    return { ...result, users, items: users, ...(isLinkedMaster() ? { viaCloud: true } : {}) }
   }, { isSignIn: true })
   .post(
     '/',
     async ({ params: { orgId }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'users.edit')) return status(403, { message: 'Admin only' })
+      // FR-20.42 (B29): a linked master's people are lgrai.app's, so a new one is invited and accepts there. Answered
+      // before a person is read, so nothing is written and no operator code is taken. `manageOn` names lgrai.app.
+      if (isLinkedMaster()) {
+        const r = refused(new IdentityError('invite_only'))!
+        return status(r.status, { ...r.body, manageOn: linkedServer() })
+      }
       if (body.role !== undefined) return status(422, LEGACY_ROLE)
 
       // ⚠ Multi-org: an admin never attaches a person who already has an account (here or, before
@@ -219,7 +229,8 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       // one save away from having no admin at all. The role history (Appendix 29) is `assignRole`'s.
 
       // The person's own fields last, once every check above has passed: they may live on an
-      // identity this org does not own (refused while the person is active in another org).
+      // identity this org does not own (refused while the person is active in another org, except
+      // the admin's own name on their own row: the session's person says who that is).
       try {
         const applied = await applyAdminIdentityEdit(existing, orgId, {
           password: body.password,
@@ -227,7 +238,7 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
           firstName: body.firstName,
           middleName: body.middleName,
           lastName: body.lastName,
-        })
+        }, { iid: user.iid })
         if (applied.passwordHash) updateData.password = applied.passwordHash
         if (existing.identityId) {
           // A linked membership carries the identity's (normalised) address, never a re-cased one.

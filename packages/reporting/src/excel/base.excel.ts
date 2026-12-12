@@ -17,6 +17,12 @@ export async function createWorkbook(): Promise<{ workbook: ExcelJS.stream.xlsx.
   return { workbook, tmpFile }
 }
 
+/** Close and delete a workbook that will not be finished (its rows failed): no open stream, no file left behind. */
+export async function abandonWorkbook(workbook: ExcelJS.stream.xlsx.WorkbookWriter, tmpFile: string): Promise<void> {
+  await workbook.commit().catch(() => { /* the file is deleted next, and the caller rethrows the error that matters */ })
+  await unlink(tmpFile).catch(() => { /* never written, or already gone */ })
+}
+
 export async function finalizeWorkbook(workbook: ExcelJS.stream.xlsx.WorkbookWriter, tmpFile: string): Promise<Buffer<ArrayBuffer>> {
   await workbook.commit()
   const buffer = await Bun.file(tmpFile).arrayBuffer()
@@ -45,12 +51,17 @@ export function styleHeaderRow(worksheet: ExcelJS.Worksheet, columnCount: number
 /**
  * Cell kinds drive the number format and alignment, and keep amounts/dates real values
  * (not text) so a sheet stays sortable, filterable and summable in Excel.
+ *
+ * `price` is a unit price: four decimals (`12.5000`, `0.0472`), as every screen shows one (owner,
+ * 2026-12-07). `money` is an amount (a line's value, VAT, a total): two. Only the format differs;
+ * the cell holds the figure as stored either way.
  */
-export type CellType = 'text' | 'money' | 'quantity' | 'percent' | 'int' | 'date'
+export type CellType = 'text' | 'money' | 'price' | 'quantity' | 'percent' | 'int' | 'date'
 
 export const NUM_FMT = {
   text: undefined,
   money: '#,##0.00',
+  price: '#,##0.0000',
   quantity: '#,##0.###',
   percent: '0.##"%"',
   int: '0',

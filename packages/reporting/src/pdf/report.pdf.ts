@@ -12,6 +12,7 @@
  * its own grey-grid style, which they were not.
  */
 
+import { PRICE_DECIMALS } from 'config/price-precision'
 import { markdownToPdf, escHtml as esc, flattenHtml } from './base.pdf.js'
 import {
   HOUSE_CSS,
@@ -25,7 +26,11 @@ import {
   type TotalsBoxLine,
 } from './house-style.js'
 
-export type ReportCellType = 'text' | 'money' | 'quantity' | 'int' | 'percent' | 'date'
+/**
+ * `price` is a unit price or unit cost: four decimals („12.5000"), as every screen shows one (owner, 2026-12-07).
+ * `money` is an amount (a value, VAT, a total): two. Only the decimals differ, and a price never closes the box.
+ */
+export type ReportCellType = 'text' | 'money' | 'price' | 'quantity' | 'int' | 'percent' | 'date'
 
 export interface ReportPdfColumn {
   key: string
@@ -67,6 +72,11 @@ export interface ReportPdfOptions {
   grandKey?: string
   /** Printed instead of the box when the rows span several currencies. */
   mixedCurrencyNote?: string
+  /**
+   * With no rows, print the table's headings alone instead of the "no rows" note: what a list export of nothing gives
+   * (the Products export, as the invoicing exports answer an empty filter with a sheet of headings).
+   */
+  headWhenEmpty?: boolean
 }
 
 const NUMBER_LOCALE: Record<string, string> = { en: 'en-US', bg: 'bg-BG', de: 'de-DE', mk: 'mk-MK' }
@@ -75,15 +85,20 @@ function localeTag(locale?: string): string {
   return NUMBER_LOCALE[(locale || 'en').toLowerCase().split('-')[0]] || 'en-US'
 }
 
-function money(n: unknown, locale?: string): string {
+function money(n: unknown, locale?: string, decimals = 2): string {
   if (n === null || n === undefined || n === '') return ''
   const v = Number(n)
   if (Number.isNaN(v)) return ''
   try {
-    return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v)
+    return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(v)
   } catch {
-    return v.toFixed(2)
+    return v.toFixed(decimals)
   }
+}
+
+/** A unit price: as an amount, to four decimals („12.5000"). */
+function price(n: unknown, locale?: string): string {
+  return money(n, locale, PRICE_DECIMALS)
 }
 
 /** Quantities print without trailing zeros ("16", "2.5"), as on the printed forms. */
@@ -104,6 +119,7 @@ function day(v: unknown): string {
 function format(value: unknown, type: ReportCellType | undefined, locale?: string): string {
   switch (type) {
     case 'money': return money(value, locale)
+    case 'price': return price(value, locale)
     case 'quantity': return qty(value)
     case 'int': return value === null || value === undefined || value === '' ? '' : String(Math.round(Number(value) || 0))
     case 'percent': return value === null || value === undefined || value === '' ? '' : `${qty(value)}%`
@@ -113,7 +129,7 @@ function format(value: unknown, type: ReportCellType | undefined, locale?: strin
 }
 
 function isNumeric(type: ReportCellType | undefined): boolean {
-  return type === 'money' || type === 'quantity' || type === 'int' || type === 'percent'
+  return type === 'money' || type === 'price' || type === 'quantity' || type === 'int' || type === 'percent'
 }
 
 /**
@@ -283,7 +299,7 @@ export function buildReportHtml(opts: ReportPdfOptions): { html: string; css: st
     : ''
 
   const dense = cols.length > DENSE_COLUMN_COUNT
-  const table = opts.rows.length
+  const table = opts.rows.length || opts.headWhenEmpty
     ? `<table class="lines${dense ? ' dense' : ''}">${head}<tbody>${body}${totalsRow}</tbody></table>`
     : `<p class="empty-note">${esc(L.noRows || 'No rows for the selected filters.')}</p>`
 

@@ -20,6 +20,7 @@ import { saleInDoubt } from './in-doubt.js'
 import { saleLines } from './storno-lines.js'
 import { PAYMENT_RECEIPT, PAYMENT_STORNO, TILL_DOCUMENT_TYPES } from './pos-union.js'
 import { invoicedCashSaleIds, invoicingByCashSale } from '../cash-sale-invoice.service.js'
+import { productIdsForList } from '../product-list-filter.js'
 
 export type JournalKind = 'sale' | 'storno' | 'payment' | 'refund'
 export type JournalOrigin = 'pos' | 'backoffice' | 'import'
@@ -38,6 +39,10 @@ export interface JournalQuery {
   cashierId?: string
   contactId?: string
   paymentMethod?: string
+  /** Owner, 2026-12-07: the sales with an article on a line that the product search finds (`productIdsForList`). */
+  productSearch?: string
+  /** Owner, 2026-12-08: the sales with an article of this category on a line (`productIdsForList`). */
+  productCategory?: string
   /**
    * #171: sales an invoice was issued for (`yes`), or not (`no`). Only a cash sale held as a
    * document can be invoiced, so `yes` lists no POS row; neither lists a storno.
@@ -164,7 +169,7 @@ function fiscalStateMatch(state: string, stateField: string, receiptField: strin
 const KIND_TYPE: Record<JournalKind, string> = { sale: 'cash_sale', storno: 'cash_storno', payment: PAYMENT_RECEIPT, refund: PAYMENT_STORNO }
 const kindOf = (doc: any): JournalKind => (doc.type === 'cash_storno' ? 'storno' : doc.type === PAYMENT_RECEIPT ? 'payment' : doc.type === PAYMENT_STORNO ? 'refund' : 'sale')
 
-function documentMatch(q: JournalQuery, invoiced: any[] | null): Record<string, any> | null {
+function documentMatch(q: JournalQuery, invoiced: any[] | null, productIds: string[] | null = null): Record<string, any> | null {
   const and: Record<string, any>[] = [{ orgId: oid(q.orgId) }, { type: { $in: TILL_DOCUMENT_TYPES } }]
   if (q.kind) and.push({ type: KIND_TYPE[q.kind] })
   if (invoiced) and.push({ type: 'cash_sale', _id: q.invoiced === 'yes' ? { $in: invoiced } : { $nin: invoiced } })
@@ -214,6 +219,10 @@ function documentMatch(q: JournalQuery, invoiced: any[] | null): Record<string, 
   if (q.search) {
     const re = { $regex: escapeRegex(q.search.trim()), $options: 'i' }
     and.push({ $or: [{ invoiceNumber: re }, { 'register.unp': re }, { reference: re }] })
+  }
+  if (productIds) {
+    if (!productIds.length) return null
+    and.push({ 'lines.productId': { $in: productIds.map(oid) } })
   }
   const w = windowOf(q)
   if (w) and.push({ issueDate: w })
@@ -342,7 +351,8 @@ export async function listJournal(q: JournalQuery): Promise<JournalPage> {
   const by = q.sortBy || 'date'
 
   const invoiced = q.invoiced === 'yes' || q.invoiced === 'no' ? await invoicedCashSaleIds(q.orgId) : null
-  const docMatch = documentMatch(q, invoiced)
+  const productIds = await productIdsForList(q.orgId, { productSearch: q.productSearch, productCategory: q.productCategory })
+  const docMatch = documentMatch(q, invoiced, productIds)
   const docSort: Record<string, 1 | -1> = by === 'number' ? { invoiceNumber: dir, _id: dir } : by === 'total' ? { total: dir, _id: dir } : { issueDate: dir, createdAt: dir, _id: dir }
 
   const [docs, total] = await Promise.all([

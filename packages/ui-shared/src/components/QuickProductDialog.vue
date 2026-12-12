@@ -44,26 +44,28 @@
               class="mt-2"
             />
             <v-row dense class="mt-2">
-              <!-- FR-27.11.D: the purchase price is a cost figure; a role without them neither sees nor sets it. -->
+              <!-- FR-27.11.D: the purchase price is a cost figure; a role without them neither sees nor sets it.
+                   Both prices at four decimals, as the product form shows them (owner, 2026-12-07); an emptied one is
+                   no price, and the article is made without it. -->
               <v-col v-if="seesCosts" cols="6">
-                <v-text-field
+                <DecimalField
                   ref="purchaseRef"
-                  v-model.number="form.purchasePrice"
-                  type="number"
-                  min="0"
-                  step="0.0001"
+                  :model-value="form.purchasePrice"
+                  :decimals="PRICE_DECIMALS"
                   :label="$t('warehouse.purchasePrice')"
                   data-testid="quick-product-purchase"
+                  @update:model-value="form.purchasePrice = $event"
+                  @cleared="form.purchasePrice = null"
                 />
               </v-col>
               <v-col cols="6">
-                <v-text-field
-                  v-model.number="form.sellingPrice"
-                  type="number"
-                  min="0"
-                  step="0.0001"
+                <DecimalField
+                  :model-value="form.sellingPrice"
+                  :decimals="PRICE_DECIMALS"
                   :label="$t('warehouse.sellingPrice')"
                   data-testid="quick-product-selling"
+                  @update:model-value="form.sellingPrice = $event"
+                  @cleared="form.sellingPrice = null"
                 />
               </v-col>
             </v-row>
@@ -94,6 +96,8 @@ import { useAccess } from '../access/useAccess'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from '../composables/useHttpClient'
 import { useProductUnits } from '../composables/useProductUnits'
+import { PRICE_DECIMALS } from '../composables/price-precision'
+import DecimalField from './DecimalField.vue'
 import TaxRateCombobox from './TaxRateCombobox.vue'
 
 // FR-27.11.D: the purchase price only for a role that holds the cost figures.

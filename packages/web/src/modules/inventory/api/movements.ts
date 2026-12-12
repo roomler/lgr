@@ -48,6 +48,8 @@ export interface StockMovement {
   totalAmount?: number
   reference?: string
   notes?: string
+  /** Raised by each edit of the booked movement (`movement-edit.service`); absent on one never edited. */
+  revision?: number
 }
 
 /**
@@ -66,6 +68,12 @@ export interface StockMovementDetail extends StockMovement {
   needsCustomer?: boolean
   notInvoiceable?: MovementRefusalRef
   sale?: MovementDocumentRef
+  /** A revert's two ends (`movement-actions#revertEndsOf`): the reversal that took this one back, or the one this takes back. */
+  reversedBy?: string
+  reversedByNumber?: string
+  reversalOf?: string
+  reversalOfNumber?: string
+  recordOnly?: boolean
 }
 
 /** A line as the form sends it. */
@@ -98,7 +106,7 @@ export interface ReceiptWithUpdateBody extends Omit<MovementCreateBody, 'type'> 
 }
 
 /**
- * The body of `PUT /:id` (a draft). No `type`: it is fixed at the create. `null` clears a warehouse or the partner;
+ * The body of `PUT /:id` (a draft, or a booked movement by `movements.edit-booked`). No `type`: it is fixed at the create. `null` clears a warehouse or the partner;
  * left out, the draft keeps the one it has.
  */
 export interface MovementUpdateBody {
@@ -111,6 +119,8 @@ export interface MovementUpdateBody {
   lines?: MovementLineBody[]
   /** Receipts only: applied with the edit, in one transaction. */
   productUpdates?: Record<string, unknown>[]
+  /** A booked movement's edit: the revision the page loaded. Another one since is refused (`movement_changed`). */
+  revision?: number
 }
 
 /** What a create answers: the movement (`/with-update` answers its id and number only), and whether it was a replay. */
@@ -164,6 +174,21 @@ export async function updateMovement(id: string, body: MovementUpdateBody): Prom
  */
 export async function confirmMovement(id: string, body: { createCount?: boolean }): Promise<{ stockMovement: StockMovement }> {
   const { data } = await httpClient.post(orgPath(`${BASE}/${id}/confirm`), body)
+  return data
+}
+
+/**
+ * Owner, 2026-12-07: a booked movement reverted by its mirror image, booked at its own costs (`movement-revert.service`).
+ * The API names what it refuses (`warehouse.refusals.revert_*`).
+ */
+export interface MovementReverted {
+  stockMovement: StockMovement
+  reverted: { id: string; movementNumber: string }
+  cancelledCountId?: string
+}
+
+export async function revertMovement(id: string): Promise<MovementReverted> {
+  const { data } = await httpClient.post(orgPath(`${BASE}/${id}/revert`), {})
   return data
 }
 

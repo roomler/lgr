@@ -2,7 +2,7 @@
   <!-- FR-22.23: a list row's actions in one compact menu. A row of icons ran past the table's edge
        at 1366 px, and stacked, made each row several lines tall. Each list passes the actions the
        API allows for that row (`show`); nothing else is listed. -->
-  <v-menu v-if="shown.length" location="bottom end">
+  <v-menu v-if="shown.length || lazy" location="bottom end" @update:model-value="onToggle">
     <template #activator="{ props: menuProps }">
       <v-btn
         v-bind="menuProps"
@@ -16,6 +16,8 @@
       />
     </template>
     <v-list density="compact" min-width="220" data-testid="row-actions-list">
+      <!-- A list whose actions are read when it opens (`open`) says so while they are. -->
+      <v-progress-linear v-if="loading" indeterminate color="primary" class="mb-1" data-testid="row-actions-loading" />
       <template v-for="(a, i) in shown" :key="a.key">
         <v-divider v-if="a.divider && i > 0" class="my-1" />
         <!-- FR-22.47: an action this row cannot take now says why. A disabled item takes no pointer
@@ -40,6 +42,8 @@
           @click="a.handler?.()"
         />
       </template>
+      <!-- A list read when it opens may find nothing to offer: it says so rather than vanish under the pointer. -->
+      <v-list-item v-if="lazy && !loading && !shown.length" :title="$t('common.noActions')" disabled data-testid="row-actions-none" />
     </v-list>
   </v-menu>
 </template>
@@ -72,7 +76,21 @@ export interface RowAction {
   hint?: string
 }
 
-const props = defineProps<{ actions: RowAction[] }>()
+const props = defineProps<{
+  actions: RowAction[]
+  /** The row's actions are still being read: the list says so, above what it already offers. */
+  loading?: boolean
+  /**
+   * Its actions are read when it opens (`open`), and none may be known before: the ⋮ is offered anyway, and a list that
+   * turns out to hold none says so. Without it a menu with nothing to offer is not drawn at all.
+   */
+  lazy?: boolean
+}>()
+/** The menu opened: a row whose actions depend on more than the list row reads them now. */
+const emit = defineEmits<{ open: [] }>()
+function onToggle(open: boolean) {
+  if (open) emit('open')
+}
 
 const shown = computed(() => props.actions.filter((a) => a.show !== false && capShows(a.cap)))
 </script>

@@ -1,6 +1,6 @@
 ---
 name: run-desktop
-description: Build and run LGR Desktop (the Tauri shell) locally, point it at the hermetic stub hub, a local dev server or production, drive it over CDP, and read what it says about itself. Use when the user wants to run/launch/install the desktop app, enrol a desktop, reproduce something in the shell, run the desktop smoke walk, or diagnose a shell that will not start, shows the unreachable page, or hangs.
+description: Build and run LGR Desktop (the Tauri shell) locally against the stub hub, a dev server or production, drive it over CDP, read what it says about itself. Use to run, launch or install the desktop app, enrol a desktop, reproduce a shell problem, run the desktop smoke walk, or diagnose a shell that will not start, shows the unreachable page or hangs.
 allowed-tools: Bash, PowerShell, Read, Edit, Write, Glob, Grep
 ---
 
@@ -39,7 +39,7 @@ cargo build                       # debug is enough for everything here
 Installers (slower, only when you need one): `bun run tauri:build` → NSIS + MSI under
 `target/release/bundle/`. **Unsigned**, so SmartScreen warns — that is expected, not a fault.
 
-Or take CI's: `gh run download <desktop-ci run> --repo gjovanov/lgr -n lgr-desktop-windows`.
+Or take CI's: `gh run download <desktop-ci run> --repo roomler/lgr -n lgr-desktop-windows`.
 
 ## Three things to point it at
 

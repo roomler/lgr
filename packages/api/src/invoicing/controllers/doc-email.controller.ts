@@ -2,12 +2,16 @@ import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { mayEmailKind, previewDocEmail, sendDocEmail } from '../lib/doc-email.js'
 import { ColumnValidationError, normaliseColumns } from './invoice-export.controller.js'
+import { batchMailLineColumns } from '../lib/print-line-columns.js'
 
 /**
  * The ticked documents of a list, by e-mail (2026-11-16). Two routes beside the exports they print with:
  *
  *   POST /org/:orgId/invoicing/export/email/preview   { kind, ids }                → { documents: [...] }
  *   POST /org/:orgId/invoicing/export/email           { kind, to, items, … }       → { to, mails, queued, results }
+ *
+ * `lineColumns` (the grid's columns, `lib/print-line-columns.ts#batchMailLineColumns`) on the request, and on an
+ * invoice's item (`items[].lineColumns`, which wins). An unknown key is 422 `unknown_line_column`, naming the item.
  *
  * `kind` is `invoice` (any document of the invoice collection), `order` (a supplier order's sheets) or
  * `internal-order` (a customer order's sheet). The preview writes nothing; the mail is ONE recipient and at most ten
@@ -48,16 +52,21 @@ export const docEmailController = new Elysia({ prefix: '/org/:orgId/invoicing/ex
         if (!(e instanceof ColumnValidationError)) throw e
         return status(400, { message: e.message })
       }
+      // The grid's columns, as the print takes them: an invoice's line table (the request's, or an item's own), an order
+      // sheet's two code columns. A mail prints no `gr:` column.
+      const asked = batchMailLineColumns(body.kind, body.lineColumns, body.items)
+      if (asked.refused) return status(422, asked.refused)
       const reply = await sendDocEmail({
         orgId,
         user: user as any,
         kind: body.kind,
         to: body.to,
-        items: body.items,
+        items: asked.items,
         subject: body.subject,
         message: body.message,
         locale: body.locale,
         columns,
+        lineColumns: asked.lineColumns,
       })
       return reply.status === 200 ? reply.body : status(reply.status, reply.body)
     },
@@ -66,11 +75,12 @@ export const docEmailController = new Elysia({ prefix: '/org/:orgId/invoicing/ex
       body: t.Object({
         kind,
         to: t.String(),
-        items: t.Array(t.Object({ id: t.String(), groupId: t.Optional(t.String()) })),
+        items: t.Array(t.Object({ id: t.String(), groupId: t.Optional(t.String()), lineColumns: t.Optional(t.Array(t.String())) })),
         subject: t.Optional(t.String()),
         message: t.Optional(t.String()),
         locale: t.Optional(t.String()),
         columns: t.Optional(t.Array(t.String())),
+        lineColumns: t.Optional(t.Array(t.String())),
       }),
     },
   )

@@ -22,6 +22,9 @@
             <v-text-field v-model="productSearch" :label="$t('warehouse.product')" prepend-inner-icon="mdi-magnify" density="compact" hide-details clearable data-testid="ledger-product-search" />
           </v-col>
           <v-col cols="12" sm="6" md="2">
+            <ProductCategoryFilterField v-model="productCategory" :org-url="orgUrl" />
+          </v-col>
+          <v-col cols="12" sm="6" md="2">
             <v-text-field v-model="documentNumber" :label="$t('invoicing.invoiceNumber')" prepend-inner-icon="mdi-magnify" density="compact" hide-details clearable data-testid="ledger-number-search" />
           </v-col>
         </v-row>
@@ -57,7 +60,8 @@
             <entity-link v-if="item.productId" :label="item.productName || ''" :href="`/inventory/products/${item.productId}/edit`" />
             <span v-else>{{ item.productName }}</span>
           </template>
-          <template #item.unitPrice="{ item }">{{ item.unitPrice?.toFixed(2) }}</template>
+          <!-- A unit price shows four decimals, the line's total two (FR-31 D-5). -->
+          <template #item.unitPrice="{ item }">{{ item.unitPrice == null ? '' : formatPrice(item.unitPrice, null, { grouping: false }) }}</template>
           <template #item.lineTotal="{ item }">{{ item.lineTotal?.toFixed(2) }}</template>
           <template #no-data>
             <EmptyState
@@ -113,7 +117,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate, intlLocale } from 'ui-shared/format'
+import { formatDate, formatPrice, intlLocale } from 'ui-shared/format'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '../store/app.store'
@@ -124,6 +128,7 @@ import EntityLink from 'ui-shared/components/EntityLink'
 import LedgerMovementLinks from 'ui-shared/components/LedgerMovementLinks.vue'
 import DateField from 'ui-shared/components/DateField.vue'
 import EmptyState from 'ui-shared/components/EmptyState.vue'
+import ProductCategoryFilterField from 'ui-shared/components/ProductCategoryFilterField.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -139,7 +144,7 @@ const contactName = ref('')
 
 const {
   loading, entries, total, page, pageSize, dateFrom, dateTo, docTypes, summary,
-  productSearch, productQuery, documentNumber, numberQuery,
+  productSearch, productQuery, productCategory, documentNumber, numberQuery,
   docTypeOptions, headers, typeColor, typeLabel,
   fetchLedger, onUpdateOptions,
 } = useContactLedger(contactId, orgUrl)
@@ -175,5 +180,5 @@ onMounted(async () => {
   await fetchLedger()
 })
 
-watch([dateFrom, dateTo, docTypes, productQuery, numberQuery], () => { page.value = 0; fetchLedger() })
+watch([dateFrom, dateTo, docTypes, productQuery, productCategory, numberQuery], () => { page.value = 0; fetchLedger() })
 </script>

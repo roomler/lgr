@@ -2,8 +2,8 @@ import { computed, reactive, ref } from 'vue'
 import {
   DOC_EMAIL_FAILURES, NO_PARTNER, chunkDocuments, groupByPartner, idsThatWent, planByPartner, planForOneAddress, planTotals,
   sendableRows, wentOut,
-  type DocEmailAnswer, type DocEmailFailure, type DocEmailPlan, type DocEmailPreviewAnswer, type DocEmailPreviewRow,
-  type DocEmailRecipientGroup, type DocEmailRequest, type DocEmailResult,
+  type DocEmailAnswer, type DocEmailFailure, type DocEmailItem, type DocEmailPlan, type DocEmailPreviewAnswer,
+  type DocEmailPreviewRow, type DocEmailRecipientGroup, type DocEmailRequest, type DocEmailResult,
 } from 'config/doc-email'
 import { httpClient } from './useHttpClient'
 import { rememberedSetting } from './useUserDefaults'
@@ -64,6 +64,13 @@ export interface BatchEmailOptions {
   locale?: () => string | undefined
   /** For a kind whose print has columns (an invoice): the person's own. Read when the batch leaves. */
   columns?: () => string[] | undefined
+  /**
+   * The grid columns a print takes (`lineColumns`, owner 2026-12-10), read when the batch leaves: the request's (an
+   * order sheet's code columns), and a document's own (an invoice: its type's line grid), which wins on its item. A
+   * batch may hold several document types, so a recipient's mail is never split by them.
+   */
+  lineColumns?: () => string[] | undefined
+  itemLineColumns?: (row: DocEmailPreviewRow) => string[] | undefined
   /** What the subject starts as, from the documents that will go. */
   defaultSubject?: (sendable: DocEmailPreviewRow[]) => string
   /** The request itself, so a test can stand in for the server. */
@@ -99,6 +106,15 @@ export function shortList(numbers: readonly string[], max = 6): { shown: string[
 function failureOf(error: any): DocEmailFailure | undefined {
   const code = error?.response?.data?.code
   return (DOC_EMAIL_FAILURES as readonly string[]).includes(code) ? code : undefined
+}
+
+/** The mail request with its grid columns (`config/print-line-columns`): the request's, and an item's own. */
+type MailItem = DocEmailItem & { lineColumns?: string[] }
+type MailRequest = Omit<DocEmailRequest, 'items'> & { items: MailItem[]; lineColumns?: string[] }
+
+/** A row as its request names it: its id, an order's group, and its own line columns when it has any. */
+export function mailItem(row: Pick<DocEmailPreviewRow, 'id' | 'groupId'>, lineColumns?: string[]): MailItem {
+  return { id: row.id, ...(row.groupId ? { groupId: row.groupId } : {}), ...(lineColumns?.length ? { lineColumns } : {}) }
 }
 
 export function useBatchEmail(options: BatchEmailOptions) {
@@ -192,11 +208,13 @@ export function useBatchEmail(options: BatchEmailOptions) {
     const single = mode.value === 'single'
     const requests = entries.flatMap(entry => chunkDocuments(entry.rows).map(chunk => ({ to: entry.to, rows: chunk })))
     const byRecipient = new Map<string, BatchEmailRecipientResult>(entries.map(e => [e.to, { to: e.to, results: [], queued: false }]))
-    const shared: Pick<DocEmailRequest, 'subject' | 'message' | 'locale' | 'columns'> = {
+    const lineColumns = options.lineColumns?.()
+    const shared: Pick<MailRequest, 'subject' | 'message' | 'locale' | 'columns' | 'lineColumns'> = {
       subject: subject.value.trim() || undefined,
       message: message.value.trim() || undefined,
       locale: options.locale?.(),
       columns: options.columns?.(),
+      lineColumns: lineColumns?.length ? lineColumns : undefined,
     }
 
     phase.value = 'sending'
@@ -218,10 +236,10 @@ export function useBatchEmail(options: BatchEmailOptions) {
         continue
       }
       try {
-        const body: DocEmailRequest = {
+        const body: MailRequest = {
           kind: options.kind(),
           to: request.to,
-          items: request.rows.map(r => ({ id: r.id, ...(r.groupId ? { groupId: r.groupId } : {}) })),
+          items: request.rows.map(r => mailItem(r, options.itemLineColumns?.(r))),
           ...shared,
         }
         const { data } = await post<DocEmailAnswer>(url(options.emailPath()), body)

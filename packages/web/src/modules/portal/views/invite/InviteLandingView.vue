@@ -21,14 +21,14 @@
         </v-card>
 
         <!-- Invalid invite -->
-        <v-card v-else-if="inviteInfo && !inviteInfo.isValid" elevation="8" class="pa-6">
+        <v-card v-else-if="unavailable" elevation="8" class="pa-6">
           <v-card-title class="text-center">
             <v-icon color="warning" size="48">mdi-link-off</v-icon>
           </v-card-title>
           <v-card-text class="text-center text-h6">{{ $t('invite.unavailable') }}</v-card-text>
           <v-card-text class="text-center">
-            <v-chip :color="statusColor(inviteInfo.status)" variant="tonal" class="mb-2">
-              {{ inviteInfo.status }}
+            <v-chip :color="statusColor(unavailable.status)" variant="tonal" class="mb-2">
+              {{ unavailable.status }}
             </v-chip>
             <div class="text-body-2">{{ $t('invite.noLongerValid') }}</div>
           </v-card-text>
@@ -37,8 +37,26 @@
           </v-card-actions>
         </v-card>
 
+        <!-- FR-20 B29: a server's invitation once accepted, where its join stands. -->
+        <v-card v-else-if="joinCard && inviteInfo" elevation="8" class="pa-6" data-testid="invite-join-state">
+          <v-card-title class="text-center">
+            <v-icon :color="STATE_LOOK[joinCard.kind].color" size="48">{{ STATE_LOOK[joinCard.kind].icon }}</v-icon>
+          </v-card-title>
+          <v-card-text class="text-center text-h6">{{ $t(`invite.join.${joinCard.kind}Title`) }}</v-card-text>
+          <v-card-text class="text-center">
+            <div class="text-subtitle-1 mb-2">{{ inviteInfo.orgName }}</div>
+            <div class="text-body-2" :data-state="joinCard.kind">
+              {{ 'reasonKey' in joinCard ? $t(joinCard.reasonKey) : $t(`invite.join.${joinCard.kind}`) }}
+            </div>
+            <div v-if="joinCard.kind === 'ended'" class="text-body-2 mt-2">{{ $t('invite.join.inviteAgain') }}</div>
+          </v-card-text>
+          <v-card-actions v-if="joinCard.kind === 'joined'" class="justify-center">
+            <v-btn color="primary" variant="tonal" :to="{ name: 'account' }">{{ $t('identity.toAccount') }}</v-btn>
+          </v-card-actions>
+        </v-card>
+
         <!-- Valid invite -->
-        <v-card v-else-if="inviteInfo" elevation="8" class="pa-6">
+        <v-card v-else-if="offer && inviteInfo" elevation="8" class="pa-6">
           <v-card-title class="text-center text-h5">{{ $t('invite.title') }}</v-card-title>
           <v-card-text class="text-center">
             <div class="text-h6 mb-2">{{ inviteInfo.orgName }}</div>
@@ -46,6 +64,12 @@
               <v-icon size="small" class="mr-1">mdi-account-outline</v-icon>
               {{ $t('invite.invitedBy', { name: inviteInfo.inviterName }) }}
             </div>
+            <template v-if="offer.onServer">
+              <div v-if="offer.roleLabel" class="text-body-2 mb-2">{{ $t('invite.roleLabel', { role: offer.roleLabel }) }}</div>
+              <v-alert type="info" variant="tonal" density="compact" class="mb-4 text-left" data-testid="invite-on-server">
+                {{ $t('invite.onServer') }}
+              </v-alert>
+            </template>
 
             <!-- Not signed in -->
             <template v-if="!isAuth">
@@ -71,14 +95,17 @@
               </v-btn>
               <v-alert v-if="joinError" type="error" variant="tonal" density="compact" class="mt-4 text-left">
                 {{ joinError }}
-                <div v-if="joinCode === 'own_password_required'" class="mt-1">
-                  <router-link v-if="hasOrgSession()" :to="{ name: 'account' }">{{ $t('identity.toAccount') }}</router-link>
-                  <router-link v-else :to="{ name: 'auth.forgot-password' }">{{ $t('auth.forgotPassword') }}</router-link>
+                <!-- Only an action that can work for this refusal (join-view.ts#refusalAction). -->
+                <div v-if="joinAction === 'account'" class="mt-1">
+                  <router-link :to="{ name: 'account' }">{{ $t('identity.toAccount') }}</router-link>
                 </div>
-                <div v-else-if="joinCode === 'already_member'" class="mt-2">
+                <div v-else-if="joinAction === 'forgotPassword'" class="mt-1">
+                  <router-link :to="{ name: 'auth.forgot-password' }">{{ $t('auth.forgotPassword') }}</router-link>
+                </div>
+                <div v-else-if="joinAction === 'openOrg'" class="mt-2">
                   <v-btn size="small" color="primary" variant="tonal" @click="openOrg">{{ $t('invite.openOrg', { org: inviteInfo.orgName }) }}</v-btn>
                 </div>
-                <div v-else-if="joinCode === 'invite_for_other_email' || joinCode === 'not_a_person'" class="mt-2">
+                <div v-else-if="joinAction === 'signOut'" class="mt-2">
                   <v-btn size="small" variant="tonal" @click="signOutAndLogin">{{ $t('invite.signOutAndLogin') }}</v-btn>
                 </div>
               </v-alert>
@@ -98,13 +125,26 @@ import { useI18n } from 'vue-i18n'
 import { useInviteStore } from '../../store/invite.store'
 import { useAppStore } from '../../store/app.store'
 import { claims, hasOrgSession } from 'ui-shared/session/session'
-import { acceptInvite, fetchMyOrgs, refusalCode, switchOrg } from 'ui-shared/session/useOrgSession'
+import { acceptInvite, fetchMyOrgs, isPendingJoin, refusalCode, switchOrg } from 'ui-shared/session/useOrgSession'
+import { keptOnServer, landingCard, refusalAction } from './join-view'
 
 /**
  * An invitation to an org. Signed out: sign in (or register) and come back here. Signed in as a
  * person (multi-org sign-in, Phase 4): join it with one click, as yourself; the server checks the
  * invitation is for your address and that your password is your own (rule 3).
+ *
+ * FR-20 B29: an invitation that an organisation's own server proposed enters nothing when it is
+ * accepted. The cloud records the join, the server adds the person on its next connection, and this
+ * page says where the join stands. Which card shows is `join-view.ts#landingCard`'s decision.
  */
+
+/** How each state of a join looks. Only names the icon subset holds (`unit/icon-subset.test.ts`). */
+const STATE_LOOK = {
+  accepted: { icon: 'mdi-clock-outline', color: 'info' },
+  joined: { icon: 'mdi-check-circle-outline', color: 'success' },
+  refused: { icon: 'mdi-close-circle-outline', color: 'error' },
+  ended: { icon: 'mdi-alert-circle-outline', color: 'warning' },
+} as const
 
 const route = useRoute()
 const router = useRouter()
@@ -125,6 +165,13 @@ const signedInAs = computed(() => {
 const joining = ref(false)
 const joinError = ref('')
 const joinCode = ref('')
+/** This tab's acceptance of a server's invitation was answered: the join is recorded. */
+const acceptedNow = ref(false)
+const card = computed(() => (inviteInfo.value ? landingCard(inviteInfo.value, acceptedNow.value) : null))
+const unavailable = computed(() => (card.value?.kind === 'unavailable' ? card.value : null))
+const offer = computed(() => (card.value?.kind === 'offer' ? card.value : null))
+const joinCard = computed(() => (card.value && card.value.kind !== 'offer' && card.value.kind !== 'unavailable' ? card.value : null))
+const joinAction = computed(() => refusalAction(joinCode.value, { onServer: !!offer.value?.onServer, hasOrgSession: hasOrgSession() }))
 
 function statusColor(status: string) {
   const map: Record<string, string> = { active: 'success', revoked: 'error', exhausted: 'warning', expired: 'grey' }
@@ -142,16 +189,33 @@ async function join() {
   joinError.value = ''
   joinCode.value = ''
   try {
-    await acceptInvite(code.value)
+    const answer = await acceptInvite(code.value)
+    if (isPendingJoin(answer)) {
+      // Nothing to enter yet: the tab keeps its session, and this page says what happens next.
+      sessionStorage.removeItem('lgr_invite_code')
+      acceptedNow.value = true
+      joining.value = false
+      return
+    }
     enterApps()
   } catch (err) {
-    const refusal = refusalCode(err)
-    joinCode.value = refusal
-    joinError.value = refusal && te(`identity.errors.${refusal}`)
-      ? t(`identity.errors.${refusal}`)
-      : (err as any)?.response?.data?.message || t('invite.joinFailed')
+    joinCode.value = refusalCode(err)
+    joinError.value = refusalText(err, t('invite.joinFailed'))
     joining.value = false
+    // A join that no longer waits (accepted elsewhere, refused, ended): read it again, and its card says where it stands.
+    if (joinAction.value === 'reload') {
+      void inviteStore.fetchInviteInfo(code.value).catch(() => {
+        /* The card stays as it was: the refusal's text above already says the invitation no longer waits. */
+      })
+    }
   }
+}
+
+/** A refusal's text by its code (`identity.errors.<code>`), else the server's message. */
+function refusalText(err: unknown, fallback: string): string {
+  const refusal = refusalCode(err)
+  if (refusal && te(`identity.errors.${refusal}`)) return t(`identity.errors.${refusal}`)
+  return (err as { response?: { data?: { message?: string } } })?.response?.data?.message || fallback
 }
 
 /** Already a member: enter that org instead of joining it again. */
@@ -160,10 +224,15 @@ async function openOrg() {
     const { orgs } = await fetchMyOrgs()
     const target = orgs.find(o => o.slug === inviteInfo.value?.orgSlug)
     if (!target) return
+    // Its server keeps that membership: it is not entered here (the switch would answer `kept_on_server`).
+    if (keptOnServer(target)) {
+      joinError.value = t('identity.errors.kept_on_server')
+      return
+    }
     if (!target.current) await switchOrg(target.orgId)
     enterApps()
   } catch (err) {
-    joinError.value = (err as any)?.response?.data?.message || t('orgSwitcher.failed')
+    joinError.value = refusalText(err, t('orgSwitcher.failed'))
   }
 }
 

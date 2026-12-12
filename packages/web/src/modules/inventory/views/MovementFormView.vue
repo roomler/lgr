@@ -12,6 +12,8 @@
     back-to="/movements"
     :back-label="$t('nav.stockMovements')"
   >
+    <MovementReversal v-if="isEdit" ref="reversalPanel" :movement-id="String(route.params.id)" :number="movement.number" :ends="movement.revert" :has-count="!!movement.inventoryCountId" @reverted="onReverted" @refused="e => refused(stockRefusalMessage(e, t))" />
+    <v-alert v-if="bookedEditing" type="warning" variant="tonal" density="compact" class="mb-3" icon="mdi-pencil-lock" data-testid="movement-booked-editing">{{ $t('warehouse.bookedEdit.banner') }}</v-alert>
     <!-- FR-04 (#11): the linked inventory count, when this adjustment has one. -->
     <v-alert v-if="movement.inventoryCountId" type="info" variant="tonal" density="compact" class="mb-3">
       {{ $t('nav.inventoryCount') }}:
@@ -100,19 +102,23 @@
       </div>
 
       <div class="d-flex align-center mt-4 mb-2">
-        <span class="text-subtitle-2">{{ $t('invoicing.lineItems') }}</span>
-        <v-chip v-if="form.type === 'receipt' && !readonly" class="ml-3" size="small" :color="grWithUpdate ? 'primary' : undefined" :variant="grWithUpdate ? 'flat' : 'outlined'">
+        <span class="text-subtitle-2 font-weight-bold">{{ $t('invoicing.lineItems') }}</span>
+        <v-chip v-if="form.type === 'receipt' && !readonly && !bookedEditing" class="ml-3" size="small" :color="grWithUpdate ? 'primary' : undefined" :variant="grWithUpdate ? 'flat' : 'outlined'">
           <!-- FR-22.28: remembered per user and org, so a receipt that carries prices every day
                does not cost a click every day. -->
           <v-switch :model-value="grWithUpdate" density="compact" hide-details class="mr-2" color="white" style="width: 36px" @update:model-value="onGrSwitch" />
           {{ $t(grWithUpdate ? 'warehouse.withProductUpdate' : 'warehouse.withoutProductUpdate') }}
         </v-chip>
-        <v-btn v-if="grWithUpdate && !readonly" class="ml-2" size="small" variant="outlined" prepend-icon="mdi-view-column-outline" @click="columnPickerOpen = true">
-          {{ $t('warehouse.grPicker.button', { n: activeColumns.length }) }}
-        </v-btn>
         <v-spacer />
         <v-btn v-if="!readonly" variant="outlined" size="small" prepend-icon="mdi-plus" @click="addLine">{{ $t('invoicing.addLine') }}</v-btn>
+        <!-- The grid's one column dialog (2026-12-07), as a document's: the line's columns, the article's codes and, on a
+             receipt updating its products, the product ones. -->
+        <v-btn class="ml-2" variant="outlined" size="small" icon="mdi-cog" :title="$t('invoicing.linePicker.title')" :aria-label="$t('invoicing.linePicker.title')" data-testid="line-columns-button" @click="columnPickerOpen = true" />
       </div>
+      <!-- Owner, 2026-12-07: an adjustment's quantity carries its sign into „To Warehouse", said where it is typed. -->
+      <v-alert v-if="isAdjustment && !readonly" type="info" variant="tonal" density="compact" class="mb-2" data-testid="adjustment-sign-hint">
+        {{ form.fromWarehouseId ? $t('warehouse.adjustmentSign.writeOff') : $t('warehouse.adjustmentSign.into') }}
+      </v-alert>
       <!-- FR-22.28: the grid takes the keyboard the way the invoice lines do (Tab / Enter / arrows,
            a new line past the last one), and fits a 1366 px laptop: the article column takes what
            the fixed columns leave instead of half the viewport. -->
@@ -121,13 +127,10 @@
           <thead>
             <tr>
               <th style="min-width:220px">{{ $t('warehouse.product') }}</th>
-              <th style="width:76px">{{ $t('warehouse.stock') }}</th>
-              <th class="text-end" style="width:90px;min-width:80px">{{ $t('warehouse.quantity') }}</th>
-              <th v-if="seesCosts" class="text-end" :style="offersDischargePrice && !readonly ? 'width:136px;min-width:128px' : 'width:104px;min-width:96px'">{{ $t('warehouse.unitCost') }}</th>
-              <th v-if="seesCosts" class="text-end" style="width:96px">{{ $t('common.total') }}</th>
-              <!-- A fixed width: the room they leave goes to the article's name, which is what a line is read by. -->
-              <th v-for="col in (grWithUpdate ? activeColumns : [])" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''" style="width: 88px; min-width: 80px">
-                {{ grColumnLabel(col, $t, $i18n.locale) }}
+              <!-- Fixed widths (`movementColumnStyle`): the room they leave goes to the article's name, which is what a line is read by.
+                   A product column is headed as the article's field (a tier by its label). Heading and cells: one alignment, `lineCellAlign`. -->
+              <th v-for="col in lineCells" :key="col.key" :class="lineCellAlign(col)" :style="movementColumnStyle(col, offersDischargePrice && !readonly)">
+                {{ col.gr ? grColumnLabel(col.gr, $t, $i18n.locale) : $t(col.i18n || '') }}
               </th>
               <th v-if="!readonly" style="width:32px"></th>
             </tr>
@@ -154,94 +157,68 @@
                 </div>
                 <span v-else>{{ line.productName || line.productId }}</span>
               </td>
-              <td>
-                <v-chip v-if="line.stockQty != null" size="small" label color="info" variant="tonal">{{ line.stockQty }}</v-chip>
-                <span v-else class="text-grey">&mdash;</span>
-              </td>
-              <td><DecimalField v-model="line.quantity" :decimals="QTY_DECIMALS" :min-decimals="0" density="compact" hide-details variant="underlined" :disabled="readonly" /></td>
-              <td v-if="seesCosts">
-                <!-- A dispatch's or a transfer's „Цена на изписване" is picked with the tag icon, as on an invoice line. -->
-                <MovementCostField
-                  v-model="line.unitCost" :product-id="line.productId" :warehouse-id="stockWarehouseId" :quantity="line.quantity"
-                  :discharge="offersDischargePrice" :disabled="readonly" :org-url="appStore.orgUrl()" :currency="baseCurrency"
-                  @update:model-value="onUnitCostChange(idx)"
-                />
-              </td>
-              <td v-if="seesCosts" class="text-end text-no-wrap">{{ fmtCurrency(line.quantity * (line.unitCost || 0)) }}</td>
-
-              <!-- Extra product-update columns (only when grWithUpdate is ON) -->
-              <td v-for="col in (grWithUpdate ? activeColumns : [])" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''">
-                <v-select
-                  v-if="col.key === 'type'"
-                  :model-value="productUpdateFor(line).type"
-                  :items="productTypeItems()"
-                  density="compact"
-                  hide-details
-                  variant="underlined"
-                  @update:model-value="setUpdate(line, 'type', $event)"
-                />
-                <v-autocomplete
-                  v-else-if="col.key === 'categoryId'"
-                  :model-value="productUpdateFor(line).categoryId"
-                  :items="categories"
-                  item-title="name"
-                  item-value="_id"
-                  density="compact"
-                  hide-details
-                  variant="underlined"
-                  clearable
-                  @update:model-value="setUpdate(line, 'categoryId', $event)"
-                />
-                <v-autocomplete
-                  v-else-if="col.key === 'unit'"
-                  :model-value="productUpdateFor(line).unit"
-                  :items="uomOptions"
-                  item-title="title"
-                  item-value="value"
-                  density="compact"
-                  hide-details
-                  variant="underlined"
-                  @update:model-value="setUpdate(line, 'unit', $event)"
-                />
-                <!-- A tier by its NAME — blank when the article holds none of that name. -->
-                <v-text-field
-                  v-else-if="col.tierName"
-                  :model-value="tierPriceOf(line.priceTiers, col.tierName)"
-                  type="number"
-                  step="0.0001"
-                  density="compact"
-                  hide-details
-                  variant="underlined"
-                  @update:model-value="setTierPrice(line, col.tierName!, $event)"
-                />
-                <v-text-field
-                  v-else
-                  :model-value="productUpdateFor(line)[col.productField!]"
-                  :type="col.inputType === 'number' ? 'number' : 'text'"
-                  step="0.0001"
-                  density="compact"
-                  hide-details
-                  variant="underlined"
-                  @update:model-value="setUpdate(line, col.productField!, $event)"
-                />
-              </td>
+              <!-- The cells in the order of their headings: the catalog's, or the one the person put them in. -->
+              <template v-for="col in lineCells" :key="col.key">
+                <!-- The article's codes while the receipt updates its products: its own, to edit (LineCodeField). -->
+                <td v-if="isProductCodeKey(col.key) && grWithUpdate && !readonly && !bookedEditing && line.productId" :data-col="col.key">
+                  <LineCodeField :field="col.key" :model-value="line.productUpdate?.[col.key] ?? lineCodes.codeOf(line.productId, col.key)"
+                    @update:model-value="setUpdate(line, col.key, $event)" />
+                </td>
+                <!-- The article's codes: its current ones, read only, read whole on one line (a longer one is cut). -->
+                <td v-else-if="isProductCodeKey(col.key)" :data-col="col.key">
+                  <div class="text-truncate" style="max-width: 180px" :title="lineCodes.codeOf(line.productId, col.key) || undefined" :data-testid="`line-${col.key}`">{{ lineCodes.codeOf(line.productId, col.key) }}</div>
+                </td>
+                <td v-else-if="col.key === 'stock'" data-col="stock">
+                  <v-chip v-if="line.stockQty != null" size="small" label color="info" variant="tonal">{{ line.stockQty }}</v-chip>
+                  <span v-else class="text-grey">&mdash;</span>
+                </td>
+                <td v-else-if="col.key === 'qty'" :class="lineCellAlign(col)" data-col="qty"><DecimalField v-model="line.quantity" :decimals="QTY_DECIMALS" :min-decimals="0" density="compact" hide-details variant="underlined" :disabled="readonly" /></td>
+                <td v-else-if="col.key === 'unitCost'" :class="lineCellAlign(col)" data-col="unitCost">
+                  <!-- A dispatch's or a transfer's „Цена на изписване" is picked with the tag icon, as on an invoice line. -->
+                  <MovementCostField
+                    v-model="line.unitCost" :product-id="line.productId" :warehouse-id="stockWarehouseId" :quantity="line.quantity"
+                    :discharge="offersDischargePrice" :disabled="readonly" :org-url="appStore.orgUrl()" :currency="baseCurrency"
+                    @update:model-value="onUnitCostChange(idx)"
+                  />
+                </td>
+                <td v-else-if="col.key === 'total'" class="text-no-wrap" :class="lineCellAlign(col)" data-col="total">{{ fmtCurrency(line.quantity * (line.unitCost || 0)) }}</td>
+                <!-- A product column (a receipt with product update ON): the cell a supplier bill's product columns use, so
+                     the two show a price alike, at four decimals (owner, 2026-12-07). A tier goes by its NAME, blank when
+                     the article holds none of that name. -->
+                <td v-else-if="col.gr" :class="lineCellAlign(col)">
+                  <GRProductUpdateCell
+                    :col="col.gr"
+                    :product-update="productUpdateFor(line)"
+                    :price-tiers="line.priceTiers || []"
+                    :categories="categories"
+                    :uom-options="uomOptions"
+                    @set-field="(field, value) => setUpdate(line, field, value)"
+                    @set-tier="(name, value) => setTierPrice(line, name, value)"
+                  />
+                </td>
+              </template>
 
               <td v-if="!readonly"><v-btn icon="mdi-close" size="x-small" variant="text" tabindex="-1" :title="$t('common.remove')" @click="form.lines.splice(idx, 1)" /></td>
             </tr>
           </tbody>
           <tfoot>
-            <tr>
-              <td v-if="seesCosts" :colspan="4" class="text-end text-subtitle-2">{{ $t('common.total') }}</td>
-              <td v-if="seesCosts" class="text-end text-subtitle-2 text-no-wrap">{{ fmtCurrency(computedTotal) }}</td>
-              <td v-else :colspan="3"></td>
-              <td v-if="grWithUpdate" :colspan="activeColumns.length"></td>
-              <td v-if="!readonly"></td>
+            <!-- The total under the Total column, its label in the cells before it (at the end while Total is hidden). -->
+            <tr v-if="seesCosts">
+              <td v-if="footer.label" :colspan="footer.label" class="text-end text-subtitle-2">{{ $t('common.total') }}</td>
+              <td class="text-end text-subtitle-2 text-no-wrap">{{ fmtCurrency(computedTotal) }}</td>
+              <td v-if="footer.after" :colspan="footer.after"></td>
             </tr>
+            <tr v-else><td :colspan="footer.all"></td></tr>
           </tfoot>
         </v-table>
       </div>
 
-      <GRColumnPicker v-model="columnPickerOpen" />
+      <LineColumnPickerDialog
+        v-if="columnPickerOpen"
+        v-model="columnPickerOpen"
+        :entries="colEntries"
+        @toggle="toggleCol" @reorder="reorderCol" @move="moveCol" @select-all="selectAllCols" @select-none="selectNoCols" @reset-defaults="resetColDefaults"
+      />
 
       <v-textarea v-model="form.notes" :label="$t('invoicing.notes')" rows="2" class="mt-4" :disabled="readonly" density="compact" />
     </v-form>
@@ -271,85 +248,11 @@
       @created="onQuickProductCreated"
     />
 
-    <!-- Neither warehouse set: the movement would change no stock. Asked, not refused. -->
-    <v-dialog v-model="noWarehouseDialog" max-width="520">
-      <v-card data-testid="no-warehouse-dialog">
-        <v-card-title class="d-flex align-center ga-2">
-          <v-icon color="warning">mdi-alert-outline</v-icon>
-          {{ $t('warehouse.noWarehouseConfirm.title') }}
-        </v-card-title>
-        <v-card-text>
-          {{ noWarehouseAction === 'confirm' ? $t('warehouse.noWarehouseConfirm.confirmText') : $t('warehouse.noWarehouseConfirm.saveText') }}
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="answerNoWarehouse(false)">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="warning" variant="flat" @click="answerNoWarehouse(true)">
-            {{ noWarehouseAction === 'confirm' ? $t('warehouse.noWarehouseConfirm.confirmAnyway') : $t('warehouse.noWarehouseConfirm.saveAnyway') }}
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <NoWarehouseQuestion ref="noWarehouseQuestion" />
 
-    <!-- FR-22.31a: a receipt that names no supplier is billed once someone says whose goods they were. -->
-    <v-dialog v-model="billSupplierDialog" max-width="520">
-      <v-card data-testid="bill-supplier-dialog">
-        <v-card-title>{{ $t('warehouse.billSupplier.title') }}</v-card-title>
-        <v-card-text>
-          <div class="text-body-2 text-medium-emphasis mb-3">{{ $t('warehouse.billSupplier.hint') }}</div>
-          <v-defaults-provider :defaults="{ VAutocomplete: { density: 'compact' } }">
-            <ContactAutocompleteWithCreate
-              v-model="billSupplierId"
-              :contacts="billSuppliers.contacts.value"
-              :loading="billSuppliers.loading.value"
-              :label="$t('invoicing.supplier')"
-              :org-url="appStore.orgUrl()"
-              new-contact-type="supplier"
-              data-testid="bill-supplier"
-              @update:search="billSuppliers.onSearch"
-              @contact-created="billSuppliers.add"
-            />
-          </v-defaults-provider>
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="billSupplierDialog = false">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="primary" variant="flat" :disabled="!billSupplierId" :loading="billing" data-testid="bill-supplier-confirm" @click="createBill(billSupplierId)">
-            {{ $t('warehouse.billSupplier.confirm') }}
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
-
-    <!-- FR-22.61a: a dispatch that names no customer is invoiced once someone says whose goods they were. -->
-    <v-dialog v-model="invoiceCustomerDialog" max-width="520">
-      <v-card data-testid="invoice-customer-dialog">
-        <v-card-title>{{ $t('warehouse.invoiceCustomer.title') }}</v-card-title>
-        <v-card-text>
-          <div class="text-body-2 text-medium-emphasis mb-3">{{ $t('warehouse.invoiceCustomer.hint') }}</div>
-          <v-defaults-provider :defaults="{ VAutocomplete: { density: 'compact' } }">
-            <ContactAutocompleteWithCreate
-              v-model="invoiceCustomerId"
-              :contacts="invoiceCustomers.contacts.value"
-              :loading="invoiceCustomers.loading.value"
-              :label="$t('invoicing.customer')"
-              :org-url="appStore.orgUrl()"
-              new-contact-type="customer"
-              data-testid="invoice-customer"
-              @update:search="invoiceCustomers.onSearch"
-              @contact-created="invoiceCustomers.add"
-            />
-          </v-defaults-provider>
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="invoiceCustomerDialog = false">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="primary" variant="flat" :disabled="!invoiceCustomerId" :loading="invoicing" data-testid="invoice-customer-confirm" @click="createInvoice(invoiceCustomerId)">
-            {{ $t('warehouse.invoiceCustomer.confirm') }}
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <!-- FR-22.31 / FR-22.61: the receipt's bill, the dispatch's invoice, with their supplier and customer questions. -->
+    <MovementInvoicing ref="invoicingPanel" />
+    <MovementPrintDialog v-model="printOpen" source="movement" :movement="printedMovement" :loading="!!printing" @confirm="printAsked" />
 
     <!-- Single-document import: OCR one разписка and merge it into THIS movement.
          Nothing is booked — the user still has to save and confirm. -->
@@ -369,8 +272,14 @@ import { rowKey } from 'ui-shared/composables/row-key'
 import { intlLocale } from 'ui-shared/format'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import MovementCostField from '../components/MovementCostField.vue'
+import NoWarehouseQuestion from '../components/NoWarehouseQuestion.vue'
+// FR-30.23: the drag library comes with the column dialog, when it opens, and not with the screen.
+const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
+import MovementReversal from '../components/MovementReversal.vue'
+import MovementInvoicing from '../components/MovementInvoicing.vue'
+import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
 import { QTY_DECIMALS } from 'ui-shared/composables/price-precision'
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
@@ -378,13 +287,12 @@ import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { stockRefusalMessage } from 'ui-shared/composables/stock-refusals'
-import { movementWarehouseRefusal, namesExternalWarehouses, unusedWarehouseSide, type WarehouseSide } from 'config/movement-warehouses'
+import { movementQuantityRefusal, movementWarehouseRefusal, namesExternalWarehouses, unusedWarehouseSide, type WarehouseSide } from 'config/movement-warehouses'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
 import { pinnedWarehouseId, rememberedFlag } from 'ui-shared/composables/useUserDefaults'
-import { appHref, goTo } from 'ui-shared/nav/navigate'
-import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
+import { jwtUserId, sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { isTransferOnly } from 'ui-shared/nav/page-registry'
 import { useAccess } from 'ui-shared/access/useAccess'
 import EntityFormShell from 'ui-shared/components/EntityFormShell'
@@ -396,16 +304,19 @@ import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'
 import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
 import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompleteWithCreate.vue'
 import { useContactSearch } from 'ui-shared/composables/useContactSearch'
-import { useProductTypes } from 'ui-shared/composables/useProductTypes'
 import type { FormAction, StatusDef } from 'ui-shared/components/EntityFormShell.vue'
-import GRColumnPicker from '../components/GRColumnPicker.vue'
-import { useGRColumns } from '../composables/useGRColumns'
+import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
+import LineCodeField from 'ui-shared/components/LineCodeField.vue'
+import { lineCellAlign, movementColumnStyle, movementFooter, useMovementLineColumns } from 'ui-shared/composables/useMovementLineColumns'
+import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'
+import { useBookedEdit } from '../composables/useBookedEdit'
+import { movementActionKeys, movementButton, revertEndsOf, type MovementActionKey, type MovementViewer, type RevertEnds } from '../composables/movement-actions'
+import { billHref, saleHref } from '../composables/movement-links'
 import {
   confirmMovement, createMovement, createReceiptWithUpdate, getMovement, updateMovement,
-  type MovementCreateBody, type MovementType, type MovementUpdateBody, type ReceiptWithUpdateBody,
+  type MovementCreateBody, type MovementReverted, type MovementType, type MovementUpdateBody, type ReceiptWithUpdateBody,
 } from '../api/movements'
-import { billFromReceipt, saleFromDispatch } from '../api/invoicing'
 import { getProduct, listProducts } from '../api/products'
 import { listProductCategories } from '../api/product-categories'
 import { listStockLevels } from '../api/stock-levels'
@@ -413,7 +324,7 @@ import { listWarehouses } from '../api/warehouses'
 import { grColumnLabel } from 'ui-shared/composables/useGRColumns'
 // What a line stages for its product, and what reaches it — shared with the supplier bill's form.
 import {
-  buildProductUpdates, cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, setProductField, setTierPrice, tierPriceOf,
+  buildProductUpdates, cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, setProductField, setTierPrice,
   type GRBase, type GRTier,
 } from 'ui-shared/composables/gr-product-update'
 
@@ -441,13 +352,15 @@ interface MovementState {
   notInvoiceable?: { code: string; number?: string }
   /** FR-22.61: the live sales invoice that holds it. */
   sale?: { id: string; number: string }
+  /** Owner, 2026-12-07: the two ends of a revert, and whether it may be reverted (`MovementReversal`). */
+  revert?: RevertEnds
 }
 
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
 const appStore = useAppStore()
-const { showSuccess, showError } = useSnackbar()
+const { showSuccess } = useSnackbar()
 // FR-31.6 / .8: a record that did not load says so; a refused action stays at the top of the form.
 const { loadError, refusal, loadStarted, loadFailed, refused, succeeded, dismissRefusal } = useFormFeedback()
 const { formatCurrency } = useCurrency()
@@ -455,11 +368,10 @@ const { formatCurrency } = useCurrency()
 const isEdit = computed(() => !!route.params.id)
 const loading = ref(false)
 const saving = ref(false)
-const billing = ref(false)
-const invoicing = ref(false)
 const formRef = ref()
 const warehouses = ref<Warehouse[]>([])
 const movement = ref<MovementState>({ status: 'draft' })
+const { editing: bookedEditing, editable: bookedEditable, revision: bookedRevision, loaded: bookedLoaded } = useBookedEdit()
 /**
  * FR-26.8.5: a session that writes transfers only (a Seller, `inventory.transfer` without
  * `inventory.write`). The server refuses it every other type (`movement.controller#transferRefusal`).
@@ -467,9 +379,9 @@ const movement = ref<MovementState>({ status: 'draft' })
 const transferOnly = isTransferOnly(sessionViewer())
 // FR-27.11.D: cost figures only for a role that holds them (the server sends none otherwise).
 const seesCosts = computed(() => useAccess().can('products.costs'))
-// Draft movements stay editable; confirmed/completed are read-only (stock already applied). A
+// Draft movements stay editable; a completed one only while it is edited and booked again (`useBookedEdit`). A
 // transfer-only session reads a movement of any other type and changes nothing on it.
-const readonly = computed(() => (isEdit.value && movement.value.status !== 'draft') || (transferOnly && form.value.type !== 'transfer'))
+const readonly = computed(() => (isEdit.value && movement.value.status !== 'draft' && !bookedEditing.value) || (transferOnly && form.value.type !== 'transfer'))
 
 /**
  * The status pipeline. EntityFormShell translates each step as an i18n KEY, so the bare
@@ -583,7 +495,14 @@ function warehouseRefusal(): string | null {
     fromExternal: externalSide.value.from,
     toExternal: externalSide.value.to,
   })
-  return refusal ? stockRefusalMessage({ response: { data: refusal } }, t) : null
+  if (refusal) return stockRefusalMessage({ response: { data: refusal } }, t)
+  // The sign rule the server holds too: a negative quantity is an adjustment's, into its To warehouse.
+  const unsigned = movementQuantityRefusal({
+    type: form.value.type,
+    fromWarehouseId: form.value.fromWarehouseId,
+    lines: form.value.lines.filter((l: any) => l.productId).map((l: any) => ({ quantity: l.quantity })),
+  })
+  return unsigned ? stockRefusalMessage({ response: { data: unsigned } }, t) : null
 }
 
 /**
@@ -615,8 +534,8 @@ const isReceipt = computed(() => form.value.type === 'receipt')
 // What goods leave at is picked from the article's prices on these two (`MovementCostField`).
 const offersDischargePrice = computed(() => form.value.type === 'dispatch' || form.value.type === 'transfer')
 /**
- * An adjustment names a client or a supplier (owner, 2026-11-12). Every type was already searched, but the list opens on
- * the newest contacts, which in a shop that imported its suppliers are suppliers only, so a client read as not allowed.
+ * An adjustment names a client or a supplier (owner, 2026-11-12). Every type was already searched, but the list opened on
+ * the newest contacts, which in a shop that imported its suppliers were suppliers only, so a client read as not allowed.
  * The toggle makes the side explicit: the list, the label and a contact created from the field follow it.
  */
 const isAdjustment = computed(() => form.value.type === 'adjustment')
@@ -646,43 +565,32 @@ watch(adjustmentSide, (side) => {
   if (isAdjustment.value && !readonly.value && c && c.type !== side && c.type !== 'both') form.value.contactId = undefined
 })
 
-// ── neither warehouse set ──
-/**
- * A movement with no "from" and no "to" warehouse moves nothing: `confirmMovement` adjusts only
- * the warehouses that are set, so confirming it marks it completed and changes no stock at all.
- * Users asked for the warehouse to be required; it is occasionally intended (a note kept for the
- * record), so it is a question before saving or confirming rather than a refusal.
- */
-const noWarehouseDialog = ref(false)
-const noWarehouseAction = ref<'save' | 'confirm'>('save')
-let noWarehouseAnswer: ((proceed: boolean) => void) | null = null
-
-function hasNoWarehouse() {
-  return !form.value.fromWarehouseId && !form.value.toWarehouseId
-}
-
-function askNoWarehouse(action: 'save' | 'confirm'): Promise<boolean> {
-  noWarehouseAction.value = action
-  noWarehouseDialog.value = true
-  return new Promise(resolve => { noWarehouseAnswer = resolve })
-}
-
-function answerNoWarehouse(proceed: boolean) {
-  const answer = noWarehouseAnswer
-  noWarehouseAnswer = null
-  noWarehouseDialog.value = false
-  answer?.(proceed)
-}
-
-// Escape or a click outside closes the dialog: that is a "no".
-watch(noWarehouseDialog, (open) => { if (!open && noWarehouseAnswer) answerNoWarehouse(false) })
+// ── neither warehouse set: asked, not refused (`NoWarehouseQuestion`) ──
+const noWarehouseQuestion = ref<InstanceType<typeof NoWarehouseQuestion>>()
+const hasNoWarehouse = () => !form.value.fromWarehouseId && !form.value.toWarehouseId
+const askNoWarehouse = (action: 'save' | 'confirm') => noWarehouseQuestion.value?.ask(action) ?? Promise.resolve(false)
 
 // ── GR-with-update state ──
 const grWithUpdate = ref(false)
+
+// ── the line grid's one column choice (2026-12-07): the line's columns, the article's codes, the product columns ──
 const columnPickerOpen = ref(false)
-const { activeColumns } = useGRColumns()
+const {
+  activeColumns, selected: selectedCols, entries: colEntries, toggle: toggleCol, move: moveCol, reorder: reorderCol,
+  selectAll: selectAllCols, selectNone: selectNoCols, resetDefaults: resetColDefaults,
+} = useMovementLineColumns({
+  userId: jwtUserId, orgId: () => appStore.currentOrg?.id, productUpdate: () => grWithUpdate.value && !bookedEditing.value, seesCosts: () => seesCosts.value,
+})
+/** The columns after the article, in the order the headings and every line's cells share. */
+const lineCells = computed(() => activeColumns.value.filter((c) => c.key !== 'product'))
+const footer = computed(() => movementFooter(lineCells.value, !readonly.value))
+// The article's codes, for their two columns: read only while one of them is shown (`line-product-codes.ts`).
+const lineCodes = useLineProductCodes({
+  productIds: () => form.value.lines.map((l: any) => l.productId),
+  enabled: () => selectedCols.value.some(isProductCodeKey),
+  read: async (ids) => (await listProducts({ ids: ids.join(','), size: ids.length })).products,
+})
 const categories = ref<Array<{ _id: string; name: string }>>([])
-const { productTypeItems } = useProductTypes()
 const uomCodes = ['pcs', 'pair', 'set', 'box', 'pack', 'dozen', 'g', 'kg', 'ton', 'lb', 'oz', 'ml', 'L', 'm3', 'gal', 'mm', 'cm', 'm', 'km', 'in', 'ft', 'm2', 'ha', 'hr', 'day', 'month']
 const uomOptions = computed(() => uomCodes.map(code => ({ title: `${t(`warehouse.uom.${code}`, code)} (${code})`, value: code })))
 
@@ -738,51 +646,53 @@ const notInvoiceableText = computed(() => {
 })
 
 /**
- * FR-22.29: an editable movement's primary action books it — „Запази и потвърди" saves and
- * confirms in one go (it was Save, then a separate „Потвърди" on the draft it left). Plain Save
- * keeps a draft. FR-22.52: Ctrl+Enter runs „Запази и потвърди", Ctrl+S the plain Save. FR-22.31: a
- * completed receipt that is not billed yet offers „Входяща фактура" — its supplier's bill, made
- * from it. One that names no supplier asks for it first (FR-22.31a).
+ * What the movement offers is `movement-actions.ts`, the rule its row in the movements list offers by too (owner,
+ * 2026-12-09). FR-22.29: an editable movement's primary action, „Запази и потвърди", saves and confirms in one go
+ * (Ctrl+Enter); Save keeps a draft (Ctrl+S, FR-22.52). FR-22.31 / FR-22.61: a completed receipt or dispatch no
+ * document holds is made into its bill or invoice (`MovementInvoicing`). Owner, 2026-12-08: Edit books a completed
+ * movement again in place (`useBookedEdit`); 12-07: Revert takes it back by its mirror image (`MovementReversal`).
  */
-const formActions = computed<FormAction[]>(() => {
-  const actions: FormAction[] = []
-  if (!readonly.value) {
-    actions.push({ label: t('warehouse.saveAndConfirm'), color: 'primary', icon: 'mdi-check-all', handler: saveAndConfirm, loading: saving.value, primary: true })
-    actions.push({ label: t('common.save'), color: 'primary', variant: 'outlined', icon: 'mdi-content-save', handler: handleSubmit, loading: saving.value })
-    // Importing onto a confirmed movement would be pointless — its stock is already applied. A
-    // transfer-only session imports nothing: the import writes with `inventory.write` (FR-26).
-    if (!transferOnly) actions.push({
-      label: t('docImport.importFile'),
-      color: 'secondary',
-      variant: 'outlined',
-      icon: 'mdi-file-upload-outline',
-      handler: () => { importDialogOpen.value = true },
-    })
-  } else if (movement.value.billable && !transferOnly) {
-    actions.push({ label: t('warehouse.incomingInvoice'), color: 'primary', icon: 'mdi-receipt-text-plus-outline', handler: onIncomingInvoice, loading: billing.value })
-  } else if (movement.value.invoiceable && !transferOnly) {
-    // FR-22.61: a completed dispatch no document holds offers its customer's invoice, made from it.
-    actions.push({ label: t('warehouse.salesInvoice'), color: 'primary', icon: 'mdi-receipt-text-plus-outline', handler: onSalesInvoice, loading: invoicing.value })
-  }
-  // „Печат": the movement as a document, for whoever reads it. Any saved one, a draft too (the sheet
-  // says it is one); it prints what is saved, so a new movement has none until its first save.
-  if (isEdit.value) actions.push({
-    label: t('common.print'),
-    color: '',
-    variant: 'outlined',
-    icon: 'mdi-printer',
-    key: 'print',
-    testId: 'movement-print',
-    handler: onPrint,
-    loading: !!printing.value,
-  })
-  return actions
-})
-
-const { printing, printMovement } = useMovementPrint()
-function onPrint() {
-  void printMovement({ _id: route.params.id as string, number: movement.value.number })
+const viewer: MovementViewer = { transferOnly, can: cap => useAccess().can(cap) }
+const run: Record<MovementActionKey, () => void> = {
+  'save-and-confirm': saveAndConfirm,
+  'save': handleSubmit,
+  'import': () => { importDialogOpen.value = true },
+  'incoming-invoice': () => invoicingPanel.value?.incomingInvoice({ id: String(route.params.id), needsSupplier: movement.value.needsSupplier }),
+  'sales-invoice': () => invoicingPanel.value?.salesInvoice({ id: String(route.params.id), needsCustomer: movement.value.needsCustomer }),
+  'edit-booked': () => { bookedEditing.value = true },
+  'booked-save': handleSubmit,
+  'booked-cancel': () => void fetchItem(),
+  'revert': () => reversalPanel.value?.ask(),
+  // Owner, 2026-12-10: „Print Stock Movement" asks which prices to show (`MovementPrintDialog`), as the list's does.
+  'print': () => askPrint({ _id: String(route.params.id), number: movement.value.number, type: form.value.type, fromWarehouseId: form.value.fromWarehouseId }),
 }
+/** What shows an action busy: a save under way, its bill or invoice being made, its sheet being printed. */
+const busy: Partial<Record<MovementActionKey, () => boolean>> = {
+  'save-and-confirm': () => saving.value,
+  'save': () => saving.value,
+  'booked-save': () => saving.value,
+  'incoming-invoice': () => !!invoicingPanel.value?.billing,
+  'sales-invoice': () => !!invoicingPanel.value?.invoicing,
+  'print': () => !!printing.value,
+}
+const formActions = computed<FormAction[]>(() => movementActionKeys({
+  saved: isEdit.value, status: movement.value.status, type: form.value.type, billable: movement.value.billable,
+  invoiceable: movement.value.invoiceable, revert: movement.value.revert, editsBooked: bookedEditable.value, bookedEditing: bookedEditing.value,
+}, viewer).map((key) => {
+  const loading = busy[key]
+  // A booked movement's edit is not left while its save is under way.
+  return { ...movementButton(key, t), handler: run[key], ...(loading ? { loading: loading() } : {}), ...(key === 'booked-cancel' ? { disabled: saving.value } : {}) }
+}))
+
+const invoicingPanel = ref<InstanceType<typeof MovementInvoicing>>()
+const reversalPanel = ref<InstanceType<typeof MovementReversal>>()
+async function onReverted(done: MovementReverted) {
+  succeeded()
+  showSuccess(t('warehouse.revert.done', { number: done.reverted.movementNumber, reversal: done.stockMovement.movementNumber }))
+  await fetchItem()
+}
+
+const { printing, printOpen, printedMovement, askPrint, printAsked } = useMovementPrint()
 
 // ── single-document import ──
 const importDialogOpen = ref(false)
@@ -857,7 +767,9 @@ async function fetchItem() {
       sale: detail.sale || undefined,
       fromExternal: !!detail.fromExternal,
       toExternal: !!detail.toExternal,
+      revert: revertEndsOf(detail),
     }
+    bookedLoaded(detail)
     // ⚠ A booked movement names an external side in `externalFromWarehouseId` / `externalToWarehouseId`:
     // its stock fields name only the warehouses whose stock it moved. The page shows the side either way.
     await markLoaded(async () => {
@@ -911,13 +823,13 @@ async function save(): Promise<string | null> {
     })),
   }
 
-  if (grWithUpdate.value && form.value.type === 'receipt') {
+  if (grWithUpdate.value && form.value.type === 'receipt' && !bookedEditing.value) {
     // Only what the lines change on their products (`gr-product-update.ts`).
     basePayload.productUpdates = buildProductUpdates(form.value.lines)
   }
 
   if (isEdit.value) {
-    // Draft edit: type is immutable after create — PUT does not accept it. An emptied warehouse or
+    // Draft or booked edit: type is immutable after create — PUT does not accept it. An emptied warehouse or
     // partner is sent as `null`: left out, PUT keeps the one the draft has, and clearing it did
     // nothing. Once confirmed a receipt's wrong supplier refuses every other one for good.
     const { type: _type, ...fields } = basePayload
@@ -925,6 +837,7 @@ async function save(): Promise<string | null> {
     updateBody.fromWarehouseId = form.value.fromWarehouseId || null
     updateBody.toWarehouseId = form.value.toWarehouseId || null
     updateBody.contactId = form.value.contactId || null
+    if (bookedEditing.value) updateBody.revision = bookedRevision.value
     await updateMovement(route.params.id as string, updateBody)
     markSaved()
     return route.params.id as string
@@ -996,116 +909,6 @@ async function saveAndConfirm() {
   }
 }
 
-/**
- * FR-22.31 (#168): the supplier's bill for this receipt. The server makes it — a draft, linked,
- * so it will move no stock — and the user continues on it in invoicing: the supplier's invoice
- * number, then „Запази и получи". `contactId` is the supplier of a receipt that names none.
- */
-async function createBill(contactId?: string) {
-  billing.value = true
-  try {
-    const { invoice } = await billFromReceipt({
-      movementIds: [route.params.id as string],
-      ...(contactId ? { contactId } : {}),
-    })
-    goTo(billHref(invoice.id))
-  } catch (e: any) {
-    const res = e?.response?.data
-    // Billed meanwhile (a second click, another tab): go to that bill rather than refuse.
-    if (res?.code === 'receipt_already_billed' && res.invoiceId) {
-      goTo(billHref(res.invoiceId))
-      return
-    }
-    billing.value = false
-    // Its bill was voided in another tab, and took its supplier with it.
-    if (res?.code === 'receipt_without_supplier') {
-      askBillSupplier()
-      return
-    }
-    showError(stockRefusalMessage(e, t))
-  }
-}
-
-// ── FR-22.31a: the supplier of a receipt that names none ──
-const billSupplierDialog = ref(false)
-const billSupplierId = ref<string | undefined>(undefined)
-const billSuppliers = useContactSearch({
-  orgUrl: () => appStore.orgUrl(),
-  type: () => 'supplier',
-  selected: () => [billSupplierId.value],
-})
-
-function askBillSupplier() {
-  billSupplierId.value = undefined
-  billSupplierDialog.value = true
-  void billSuppliers.search()
-}
-
-function onIncomingInvoice() {
-  if (movement.value.needsSupplier) askBillSupplier()
-  else void createBill()
-}
-
-function billHref(id: string) {
-  return appHref('invoicing', `/invoicing/bills/${id}/edit`)
-}
-
-/**
- * FR-22.61 (#725): the customer's invoice for this dispatch. The server makes it, a draft, linked, so it will move
- * no stock, with each line at that customer's price; the user reads the prices there and issues it. `contactId` is
- * the customer of a dispatch that names none.
- */
-async function createInvoice(contactId?: string) {
-  invoicing.value = true
-  try {
-    const { invoice } = await saleFromDispatch({
-      movementIds: [route.params.id as string],
-      // „Словом" is written in the language the person works in, as the invoice form writes it.
-      locale: appStore.locale,
-      ...(contactId ? { contactId } : {}),
-    })
-    goTo(saleHref(invoice.id))
-  } catch (e: any) {
-    const res = e?.response?.data
-    // Invoiced meanwhile (a second click, another tab): go to that invoice rather than refuse.
-    if (res?.code === 'dispatch_already_invoiced' && res.invoiceId) {
-      goTo(saleHref(res.invoiceId))
-      return
-    }
-    invoicing.value = false
-    // Its invoice was voided in another tab, and took its customer with it.
-    if (res?.code === 'dispatch_without_customer') {
-      askInvoiceCustomer()
-      return
-    }
-    showError(stockRefusalMessage(e, t))
-  }
-}
-
-// ── FR-22.61a: the customer of a dispatch that names none ──
-const invoiceCustomerDialog = ref(false)
-const invoiceCustomerId = ref<string | undefined>(undefined)
-const invoiceCustomers = useContactSearch({
-  orgUrl: () => appStore.orgUrl(),
-  type: () => 'customer',
-  selected: () => [invoiceCustomerId.value],
-})
-
-function askInvoiceCustomer() {
-  invoiceCustomerId.value = undefined
-  invoiceCustomerDialog.value = true
-  void invoiceCustomers.search()
-}
-
-function onSalesInvoice() {
-  if (movement.value.needsCustomer) askInvoiceCustomer()
-  else void createInvoice()
-}
-
-function saleHref(id: string) {
-  return appHref('invoicing', `/invoicing/invoices/${id}/edit`)
-}
-
 function addLine() { form.value.lines.push(emptyLine()) }
 
 /** FR-22.28: keyboard across the line grid, as on the invoice forms. */
@@ -1118,11 +921,19 @@ const { onGridKeydown } = useGridNavigation({ addLine, getLines: () => form.valu
 const arriving = computed(() => isReceipt.value || externalSide.value.from)
 
 /**
+ * An adjustment of its To warehouse: a signed quantity changes the stock there (owner, 2026-12-07). Its lines read that
+ * warehouse's stock, so the person sees what they are correcting, and are priced at its average cost, which a
+ * correction then leaves where it is. Priced at the article's purchase price, a correction booked at 0 dragged the
+ * average down.
+ */
+const adjustsInto = computed(() => isAdjustment.value && !!form.value.toWarehouseId && !form.value.fromWarehouseId)
+
+/**
  * The warehouse a line's „Наличност" reads: where the goods arrive on a receipt (FR-22.28 — it
  * read the „От склад" a receipt does not have, so a receipt line always showed —) and on a transfer
- * from an external warehouse, where they leave from on everything else.
+ * from an external warehouse, the warehouse an adjustment corrects, and where they leave from on everything else.
  */
-const stockWarehouseId = computed(() => (arriving.value ? form.value.toWarehouseId : form.value.fromWarehouseId))
+const stockWarehouseId = computed(() => (arriving.value || adjustsInto.value ? form.value.toWarehouseId : form.value.fromWarehouseId))
 
 /**
  * What the warehouse currently holds for a line — CONTEXT, shown as the „stock" chip.
@@ -1150,7 +961,11 @@ async function fetchLineStock(idx: number, opts: { prefill?: boolean } = {}) {
     const sl = stockLevels[0]
     if (!sl) { line.stockQty = 0; return }
     line.stockQty = sl.availableQuantity ?? sl.quantity ?? 0
-    if (opts.prefill && !arriving.value && !Number(line.quantity)) {
+    // ⚠ An adjustment's quantity is the CHANGE, never what is on hand: started from the stock, a correction would add
+    // the whole stock again. Only its price is taken from the level.
+    if (opts.prefill && adjustsInto.value) {
+      if (Number(sl.avgCost) > 0) line.unitCost = sl.avgCost
+    } else if (opts.prefill && !arriving.value && !Number(line.quantity)) {
       line.quantity = line.stockQty
       line.unitCost = sl.avgCost || line.unitCost
     }
@@ -1164,6 +979,7 @@ async function onLineProductSelected(idx: number, product: any) {
   if (!line) return
   line.productId = product._id
   line.productName = product.name
+  lineCodes.remember(product)
   line.unitCost = product.purchasePrice ?? 0
   line.stockQty = null
   line.productUpdate = {}
@@ -1187,7 +1003,8 @@ const lineTableRef = ref<HTMLElement>()
 function focusQuantity(idx: number) {
   setTimeout(() => {
     const row = lineTableRef.value?.querySelectorAll('tbody > tr')[idx]
-    const input = row?.querySelectorAll('td')[2]?.querySelector('input') as HTMLInputElement | null
+    // By its column, not its place: the columns are the person's to show and order.
+    const input = row?.querySelector('td[data-col="qty"] input') as HTMLInputElement | null
     if (!input || input.disabled) return
     input.focus()
     try { input.select() } catch { /* number inputs may refuse select() */ }
@@ -1400,5 +1217,12 @@ onMounted(async () => {
 .line-table :deep(td) {
   padding-left: 6px !important;
   padding-right: 6px !important;
+}
+/* A price shows four decimals (owner, 2026-12-07): 9999.9999 is 76 px of the field's digits. The form's 8 px field
+   gutters (`EntityFormShell`) left a product-update column 60 of its 88 px, and 123.4500 lost its last digit; the
+   cell's own 6 px gutters are gutter enough for a figure. */
+.line-table :deep(.decimal-field .v-field) {
+  --v-field-padding-start: 0px;
+  --v-field-padding-end: 0px;
 }
 </style>

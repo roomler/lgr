@@ -16,7 +16,7 @@ import { migrateTill } from '../helpers/migrate-till'
 import { posController } from 'api/src/invoicing/controllers/pos.controller'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
-import { Invoice, POSSession, POSTransaction, StockMovement } from 'db/models'
+import { Invoice, Org, POSSession, POSTransaction, StockMovement } from 'db/models'
 import { getRepos } from 'services/context'
 import { getNextNumber, generateUNP } from 'services/biz/sequence.service'
 import { requestHash } from 'services/biz/hot-path-key'
@@ -420,6 +420,91 @@ describe('storno, session open and session close with a key', () => {
     expect([a.status, b.status, c.status]).toEqual([200, 200, 200])
     expect(new Set([a, b, c].map(x => x.json.session.id)).size).toBe(1)
     expect(await POSSession.countDocuments({ orgId: w.orgId, status: 'open' }).exec()).toBe(1)
+  }, 60_000)
+
+  it("a session open that crosses its first attempt returns that attempt's session", async () => {
+    const w = await world()
+    const openUrl = `/org/${w.orgId}/trade/pos/session`
+    // The world's session belongs to this cashier; close it out of the way first.
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { status: 'closed' } }).exec()
+    const body = { warehouseId: String((await session(w.sessionId)).warehouseId), openingBalance: 50, currency: 'EUR' }
+
+    // The window, every time: the retry's first lookup by key finds nothing, and before that answer is
+    // handed back the first attempt runs whole and opens its session. The handler awaits `.lean().exec()`
+    // on the query, so the real query is kept and only its `exec` is wrapped.
+    type Lookup = { exec: () => Promise<unknown> }
+    type FindOne = (this: unknown, filter?: Record<string, unknown>, ...rest: unknown[]) => Lookup
+    const original = POSSession.findOne
+    const findOne = original as unknown as FindOne
+    let crossed = false
+    let crossings = 0
+    let first: Awaited<ReturnType<typeof post>> | undefined
+    const crossing: FindOne = function (this: unknown, filter, ...rest) {
+      const query = findOne.call(this, filter, ...rest)
+      if (crossed || !filter || !('clientKey' in filter)) return query
+      crossed = true // set before the first attempt is sent, so its own lookup passes through untouched
+      const exec = query.exec.bind(query)
+      query.exec = async () => {
+        const found = await exec()
+        first = await post(openUrl, w.token, body, 'open-key-0002')
+        crossings++
+        return found
+      }
+      return query
+    }
+    POSSession.findOne = crossing as unknown as typeof original
+    try {
+      const retry = await post(openUrl, w.token, body, 'open-key-0002')
+
+      expect(crossings).toBe(1)
+      expect([first?.status, retry.status]).toEqual([200, 200])
+      expect(retry.json.session.id).toBe(first?.json.session.id)
+      expect(await POSSession.countDocuments({ orgId: w.orgId, status: 'open' }).exec()).toBe(1)
+    } finally {
+      POSSession.findOne = original
+    }
+  }, 60_000)
+
+  it("a sale that crosses its first attempt on the last stock returns that attempt's sale", async () => {
+    const w = await world()
+    // The till may not sell what the warehouse does not hold, and this sale takes all the world's 100.
+    await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.cashRegister.allowNegativeStock': false } }).exec()
+    const body = saleBody(String(w.product._id), 100)
+
+    // The window, every time, as above: the retry's first lookup by key finds nothing, and before that answer
+    // is handed back the first attempt runs whole and takes the last stock. Only the lookup's `exec` is wrapped.
+    type Lookup = { exec: () => Promise<unknown> }
+    type FindOne = (this: unknown, filter?: Record<string, unknown>, ...rest: unknown[]) => Lookup
+    const original = Invoice.findOne
+    const findOne = original as unknown as FindOne
+    let crossed = false
+    let crossings = 0
+    let first: Awaited<ReturnType<typeof post>> | undefined
+    const crossing: FindOne = function (this: unknown, filter, ...rest) {
+      const query = findOne.call(this, filter, ...rest)
+      if (crossed || !filter || !('clientKey' in filter)) return query
+      crossed = true // set before the first attempt is sent, so its own lookup passes through untouched
+      const exec = query.exec.bind(query)
+      query.exec = async () => {
+        const found = await exec()
+        first = await post(w.url, w.token, body, 'sale-key-0009')
+        crossings++
+        return found
+      }
+      return query
+    }
+    Invoice.findOne = crossing as unknown as typeof original
+    try {
+      const retry = await post(w.url, w.token, body, 'sale-key-0009')
+
+      expect(crossings).toBe(1)
+      expect([first?.status, retry.status, retry.json?.code]).toEqual([200, 200, undefined])
+      expect(retry.json.transaction.id).toBe(first?.json.transaction.id)
+      expect(await Invoice.countDocuments({ orgId: w.orgId, type: 'cash_sale' }).exec()).toBe(1)
+      expect(await movements(w.orgId)).toBe(1)
+    } finally {
+      Invoice.findOne = original
+    }
   }, 60_000)
 
   it('a session close retried with its key: one Z-report, and the close comes back', async () => {

@@ -7,7 +7,8 @@ import { replicate } from '../replication/declare.js'
  *
  * ⚠ One row per `(nodeId, channel)`, and the unique index is what detects a clone (FR-20.8,
  * FR-20.51). The same supervisor reconnecting carries the same `bootNonce` and takes its own row
- * over; a second LIVE connection with another `bootNonce` cannot insert one, and that is the alarm.
+ * over; a second LIVE connection with another `bootNonce` cannot insert one and opens a contest on
+ * it, and the alarm is raised only when the holder is heard again after that knock.
  */
 
 export const UPLINK_CHANNELS = ['interactive', 'bulk'] as const
@@ -32,6 +33,8 @@ export interface INodePresence extends Document {
   heartbeatAt: Date
   /** Set when a second live connection with another boot nonce tried to take this one's place. */
   clone?: { bootNonce: string; at: Date }
+  /** When another boot first knocked at this holder, and under which nonce. */
+  contest?: { bootNonce: string; at: Date }
   createdAt: Date
 }
 
@@ -46,6 +49,7 @@ const presenceSchema = new Schema<INodePresence>(
     connectedAt: { type: Date, required: true },
     heartbeatAt: { type: Date, required: true },
     clone: { bootNonce: String, at: Date },
+    contest: { bootNonce: String, at: Date },
   },
   { timestamps: { createdAt: true, updatedAt: false }, collection: 'node_presence' },
 )

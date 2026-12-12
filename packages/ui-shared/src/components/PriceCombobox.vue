@@ -25,8 +25,8 @@
     <template v-if="!typed" #prepend-inner>
       <v-icon size="x-small" icon="mdi-lock-outline" :title="$t('invoicing.pricePickOnly')" :aria-label="$t('invoicing.pricePickOnly')" data-testid="price-pick-only" />
     </template>
-    <!-- Closed control shows ONLY the number (≤5 decimals, no name); the "— {tag name}"
-         appears only in the open dropdown items (#item below). min-width fits 5 decimals + arrow.
+    <!-- Closed control shows ONLY the number (four decimals, no name); the "— {tag name}"
+         appears only in the open dropdown items (#item below). min-width fits 4 decimals + arrow.
          ⚠ A `#selection` slot is what made the field grow a second line on focus: `one-line-value`
          (ui-shared/styles/line-grid.css) keeps it on one, and a typed price takes the number's place. -->
     <template #selection>
@@ -45,12 +45,12 @@
 </template>
 
 <script setup lang="ts">
-import { formatNumber, priceDecimals } from '../format/format'
+import { formatNumber } from '../format/format'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { VCombobox, VSelect } from 'vuetify/components'
 import { fetchPriceOptions, formatPriceItem, priceOptionLabel, type PriceOption } from '../composables/usePriceOptions'
-import { parseTypedPrice } from '../composables/price-precision'
+import { PRICE_DECIMALS, parseTypedPrice } from '../composables/price-precision'
 import { latestOnly } from '../composables/latest-only'
 import { PRICE_LOOKUP_DELAY_MS, waitingPriceLookup } from '../composables/price-lookups'
 
@@ -114,12 +114,12 @@ const currentDisplay = computed(() => {
   return match || (props.modelValue != null ? String(props.modelValue) : '')
 })
 
-// Closed-state text: the price only, no name; two decimals, more only when the price has more, up to five (FR-31 D-5).
+// Closed-state text: the price only, no name, to four decimals like every price (FR-31 D-5: `12.5000`).
 const displayNumber = computed(() => {
   if (props.modelValue == null || props.modelValue === ('' as any)) return ''
   const n = Number(props.modelValue)
   if (Number.isNaN(n)) return String(props.modelValue)
-  return formatNumber(n, { decimals: priceDecimals(n), grouping: false })
+  return formatNumber(n, { decimals: PRICE_DECIMALS, grouping: false })
 })
 
 function typeIcon(type?: string) {

@@ -1,6 +1,6 @@
 ---
 name: daily-import-close
-description: Step 7 of the daily import - close the run. Drop the throwaway admin and prove it is gone, close the tunnel, collect the day's figures from the evidence, write the report in the shape of the previous one, record what the next run needs, and ask the owner about the next day. Use when the stores are verified and the books are checked, or when a run is abandoned and has to be left clean.
+description: Daily import step 7 - close the run - drop the throwaway admin and prove it, close the tunnel, collect the day's figures, write the report, record what the next run needs, ask the owner about the next day. Use when stores are verified and books checked, or to leave an abandoned run clean.
 allowed-tools: Bash(bun:*), Bash(bash:*), Bash(roomler:*)
 ---
 

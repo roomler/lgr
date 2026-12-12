@@ -1815,3 +1815,77 @@ row's path is the master's to choose.
   - Rust `replication::tests` (6 new);
   - `two-node/mirror-e2e.script.ts`, with a real supervisor: two files, one in three chunks, reach
     global and open there; records only stops a new file, and switching back sends it.
+
+## Moving to the same server again, and what holds a move back (2026-12-08, FR-20.80, B31)
+
+- A second move to a server the org was moved back from takes over the read-only copy that move back
+  left (`move/take-over.service.ts`). lgrai.app's record of the move back (`org_moves.verified`: the
+  digests, the line's version, `serverReleaseWhenLeft`) decides the preflight's `take_over` line or
+  an `old_copy_<code>` refusal. The server proves its old copy against those digests, downloads
+  lgrai.app's copy, proves it, records its licence (`removing`) and only then replaces the copy.
+  `TAKE_OVER_MASTER_VERSION` (0.1.17) is the first release that keeps the record; its cut confirms it.
+- A move back does not start while the server's legal numbering is locked (`numbering_open`).
+- The kept sale: at the last comparison lgrai.app asks the server for the ids of its issued sales in
+  the collections that differ (`need: 'sales'`) and names the sales its copy holds that the server
+  does not (`org_moves.salesOnlyHere`). Every answer that says to wait carries since when and the
+  latest detail; the Servers page shows them, and the server keeps them in its `draining` phase for
+  its banner (`home.movingBack`), from the move back that froze the org now.
+- The server's move round acts on each move inside one catch (`oneMove`): a failure ends only that
+  move's round.
+- Not yet:
+  - bringing a kept sale into the server's books;
+  - an administrator removing an old copy at the server.
+- Tests:
+  - `move.flow`, `move-back.flow`, `home-status.flow`, unit `home-wait` and `move-back-wait`;
+  - `two-node/move-e2e.script.ts --second-move` with a real supervisor: there, back, the same server
+    again through the take-over, back once more, and a copy changed by hand refused by name;
+    `--reconcile` also starts a move back that waits on the kept sale, then cancels it. The script
+    completes the server's setup through the supervisor's own setup calls after the first move,
+    because setup cannot finish before an org lives on the server. With `--second-move` it prints one
+    line saying which version its front reports to lgrai.app in the binary's place.
+
+## A VAT number through lgrai.app (2026-12-08, FR-20.59/86, B37)
+
+- A server with no key of its own asks lgrai.app to check an EU VAT number
+  (`relay/vat-relay.service.ts`, `lookupThroughCloud`, 15 s), and only when the supervisor's
+  `status.json` puts its link at Full. A Bulgarian EIK or BG VAT number stays at the server
+  (`takesEuCheck`).
+- lgrai.app answers at `POST /api/node/v1/relay/vat-lookup` (`relayVatLookup`) with the lookup its
+  own clerk runs, field by field. It refuses a clone alarm, an org not on the server, a link not at
+  Full (403 `relay_disabled`) and a number that does not take the EU check (422 `not_eu_vat`), in
+  that order, and answers 503 `lookup_unavailable` when the service could not check.
+- The service's 401, 403, 429 or 5xx, and a call that throws, now read as unavailable and never as
+  "not found", for lgrai.app's own clerk too.
+- The server's 503 `lookup_unavailable` carries a `reason` (`not_linked`, `link_not_full`,
+  `cloud_unreachable`, `cloud_too_old`, `cloud_lookup_unavailable`) with a sentence in en, bg, de
+  and mk (`invoicing.vatLookupUnavailable.*`). The contact form, the contact picker's create dialog
+  and the shell's refusal translator (`HomeBanner.vue`) say it, and a clerk reads it once.
+- `VERIFYVAT_URL` (`config.companyLookup.verifyVatUrl`) names where lgrai.app sends the check;
+  unset, it is the service's own address. `.env.example` lists it beside `VERIFYVAT_TOKEN`.
+- The route is not in `ROUTE_CARRIES`, so its traffic counts as `unknown`.
+- Tests:
+  - `vat-lookup-relay.flow` (16): the refusals in their order, the Full gate on both sides, each
+    reason, the service's failures read as unavailable, and the setting;
+  - `node-vat-lookup.spec` (3), in the `node` project's stack with a stand-in for the service: a
+    known number fills the form, a failure shows the sentence of `cloud_lookup_unavailable`, and an
+    unknown number shows "Company not found".
+
+## Kept sales reach their server: lgrai.app's half (2026-12-08, FR-20.51, FR-20.80, B41)
+
+- `POST /api/node/v1/reconcile/kept-sales` (`move/kept-sales.service.ts`) answers the org's home the
+  issued sales of one collection that lgrai.app's copy holds and the server's ids lack, whole and in
+  canonical EJSON, with the documents they name that the copy holds: at most 100 sales and about
+  4 MiB in one answer, never a document of another org. It answers only through `mayReconcile`, and
+  409 `reconciling` until the copy's reconcile is done.
+- When the server's complete ids show sales only the copy holds, the move back ends at once with the
+  action `import_kept_sales` (`KEPT_SALES_ACTION`, `KEPT_SALES_WORDS` in `move/move-back.service.ts`)
+  and is aborted with the same words; the server's next report is answered `ok: false`. A list that
+  is `over`, or absent, keeps the six-hour wait.
+- A reconcile keeps a contact, an article, a till session and a store that an issued invoice in the
+  copy names, each with a `named_kept` alarm (`replication/named-by-sales.ts`, the delete branch of
+  `replication/apply.ts`). The first three are one indexed lookup each; a store is one read of the
+  org's issued invoices for a page that deletes a store (`storesNamedBySales`), and none for a page
+  that deletes no store. A product category, and what only a till sale names, are not kept.
+- Not yet: the server's import of these sales into its own books.
+- Tests: `move-back.flow` (36), among them the route's refusals and pages, the end at once and the
+  wait it keeps, what a reconcile keeps, and one read of the stores for a page that deletes four.

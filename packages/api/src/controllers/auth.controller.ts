@@ -2,6 +2,8 @@ import { Elysia, t } from 'elysia'
 import { AuthService } from '../auth/auth.service.js'
 import {
   register,
+  registerForServerInvite,
+  activatePerson,
   login,
   sessionFor,
   tokenize,
@@ -10,7 +12,7 @@ import {
   INVALID_CREDENTIALS,
   type SessionUser,
 } from 'services/biz/auth.service'
-import { identityClaims, membershipsOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
+import { identityClaims, keptOnServer, membershipsOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
 import { accessAnswerFor, accessAnswerOf } from 'services/biz/access/live'
 import {
   BEARER_REQUIRED,
@@ -19,11 +21,17 @@ import {
   bearerPresent,
   callerOf,
   enterOrg,
+  grantRefreshToken,
   orgBrief,
   orgList,
   personSummary,
 } from '../auth/session-answer.js'
+import { revokeRefreshFamilyOf } from 'services/biz/identity/refresh-token.service'
+import { desktopScope } from 'services/biz/identity/refresh-scope'
+import { logger } from 'services/logger'
+import { bearerPersonOf } from '../auth/refresh-bearer.js'
 import {
+  changeOwnName,
   changePassword,
   createOrgForPerson,
   requestPasswordReset,
@@ -47,8 +55,15 @@ import {
   HANDOFF_REFUSED,
 } from 'services/biz/oauth.service'
 import { OAUTH_HANDOFF, readFlowCookie, clearFlowCookie } from '../auth/oauth-cookies.js'
-import { setSessionCookie, clearSessionCookie, SESSION_TTL_SECONDS } from '../auth/session-cookie.js'
+import {
+  setSessionCookie,
+  clearSessionCookie,
+  clearRefreshCookie,
+  refreshCookieValue,
+  SESSION_TTL_SECONDS,
+} from '../auth/session-cookie.js'
 import { orgDao } from 'services/dao/org.dao'
+import { userDao } from 'services/dao/user.dao'
 import { Identity, Invite, Org, Role, User, settingsForClient, type IIdentity } from 'db/models'
 import { roleDisplay } from 'config/access'
 import { codeDao } from 'services/dao/code.dao'
@@ -58,6 +73,8 @@ import { config, nodeRole } from 'config'
 
 /** Open invitations pinned to this address, with their org: what the person may join. */
 async function invitationsFor(email: string) {
+  // B29: on a linked server an invitation is accepted on the cloud, and a row of this server admits nobody.
+  if (isLinkedMaster()) return []
   const invites = await Invite.find({
     targetEmail: email,
     status: 'active',
@@ -97,7 +114,18 @@ export const authController = new Elysia({ prefix: '/auth' })
         const fromSetup = nodeRole() === 'master' && frontSource(headers) === 'console'
         // ⚠ S-06: the activation code is NOT in this response. It used to be, which let whoever
         // registered activate without the email — so the email proved nothing. It reaches the
-        // person only by mail; an expired link is replaced through `/activate/resend`.
+        // person only by mail; an expired link of either kind (a membership's, or a person's for
+        // one who registered through a server's invitation) is replaced through `/activate/resend`.
+        // B29 (journey row 4): a server's invitation of an org that lives there makes the person only.
+        const person = await registerForServerInvite(body)
+        if (person) {
+          return {
+            message: 'Registration successful. Please check your email to activate your account.',
+            active: false,
+            joinsOn: 'server' as const,
+            org: { id: String(person.org._id), name: person.org.name, slug: person.org.slug },
+          }
+        }
         const { org, user, active } = await register(body, { activeFromSetup: fromSetup })
 
         return {
@@ -117,6 +145,15 @@ export const authController = new Elysia({ prefix: '/auth' })
       }
     },
     {
+      // The registration page hides the organisation's two fields from an invited person and still posts
+      // them, empty. An empty one is an absent one: only someone founding an organisation names it, and
+      // `register` says so when it is missing. An invited person cannot fill a field the page does not show.
+      transform({ body }) {
+        const sent: unknown = body
+        if (!sent || typeof sent !== 'object') return
+        const fields = sent as Record<string, unknown>
+        for (const field of ['orgName', 'orgSlug']) if (fields[field] === '') delete fields[field]
+      },
       body: t.Object({
         orgName: t.Optional(t.String({ minLength: 2 })),
         orgSlug: t.Optional(t.String({ minLength: 2 })),
@@ -162,8 +199,11 @@ export const authController = new Elysia({ prefix: '/auth' })
         if (result.kind === 'choose') {
           // Signed in as a person, in no org yet (rule 5: nothing to land in that they chose). The
           // token names the person and reaches the identity routes only. No cookie: it is not a
-          // session, and must never replace the cookie another tab's session uses.
-          const token: string = await jwt.sign({ ...identityClaims(result.identity), exp })
+          // session, and must never replace the cookie another tab's session uses. It names a person, so
+          // the browser gets a refresh token: an identity-only session runs out too.
+          const person = identityClaims(result.identity)
+          const token: string = await jwt.sign({ ...person, exp })
+          await grantRefreshToken(cookie, person, headers)
           return {
             token,
             needsOrgChoice: true,
@@ -175,6 +215,8 @@ export const authController = new Elysia({ prefix: '/auth' })
         const { user, org } = result
         const token: string = await jwt.sign({ ...user, exp })
         setSessionCookie(cookie, token)
+        // Both paths, the person's and the legacy org one: a linked membership's session names its person.
+        await grantRefreshToken(cookie, user, headers)
         await auditSignIn(user, 'password')
 
         return {
@@ -193,6 +235,8 @@ export const authController = new Elysia({ prefix: '/auth' })
           // against anyone's password, so it is not a failure to count.
           if (err.code === 'ambiguous_login') set.status = 409
           if (err.code === 'no_role') set.status = 403
+          // B29: the copy of a membership its server keeps, answered as the switch answers it.
+          if (err.code === 'kept_on_server') set.status = 409
           // Only a wrong password counts. `not_activated` / `disabled` are said to someone who just
           // proved the password, and charging those to the throttle would lock out a real owner.
           if (err.code === 'invalid_credentials') {
@@ -246,7 +290,8 @@ export const authController = new Elysia({ prefix: '/auth' })
    * the tenant guard and every permission check work on it exactly as on a sign-in's.
    *
    * ⚠ Bearer only (rule 7): the switch must be what this tab's token asked for, never what a stale
-   * cookie named. ⚠ It never extends a session: the new token ends when the one it came from does.
+   * cookie named. ⚠ It never extends a session: the new token ends when the one it came from does,
+   * and the browser keeps the refresh token it has (`POST /auth/refresh` extends it).
    */
   .post(
     '/switch',
@@ -259,6 +304,10 @@ export const authController = new Elysia({ prefix: '/auth' })
       const identity = member ? await Identity.findById(caller.iid, { tokenVersion: 1 }).exec() : null
       if (!member || !identity) {
         return status(403, { message: 'You are not a member of that organization.', code: 'not_a_member' })
+      }
+      // B29: the cloud's copy of a membership that the org's server keeps grants nothing here.
+      if (await keptOnServer(member)) {
+        return status(409, { message: 'This organization keeps your membership on its own server. Sign in there.', code: 'kept_on_server' })
       }
       return enterOrg({ jwt, cookie }, member, identity, caller.exp, 'switch')
     },
@@ -284,6 +333,8 @@ export const authController = new Elysia({ prefix: '/auth' })
         return status(429, { message: 'Too many attempts. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
       }
       try {
+        // Every refresh family of the person ended with the change (`setOwnPassword`); this browser gets a new one,
+        // so the session that made the change stays signed in.
         const identity = await changePassword(caller.iid, body.currentPassword, body.newPassword)
         await clearLoginFailures(attempt).catch(() => undefined)
         const exp = caller.exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS
@@ -293,9 +344,12 @@ export const authController = new Elysia({ prefix: '/auth' })
           const claims = await sessionFor(member, identity)
           const token: string = await jwt.sign({ ...claims, exp })
           setSessionCookie(cookie, token, Math.max(0, exp - Math.floor(Date.now() / 1000)))
+          await grantRefreshToken(cookie, claims, headers)
           return { token, user: claims }
         }
-        return { token: await jwt.sign({ ...identityClaims(identity), exp }) }
+        const personClaims = identityClaims(identity)
+        await grantRefreshToken(cookie, personClaims, headers)
+        return { token: await jwt.sign({ ...personClaims, exp }) }
       } catch (err) {
         if (err instanceof IdentityError) {
           if (err.code === 'wrong_password') await recordLoginFailure(attempt).catch(() => undefined)
@@ -309,6 +363,41 @@ export const authController = new Elysia({ prefix: '/auth' })
         currentPassword: t.String({ maxLength: 256 }),
         // S-09: a new password has at least 12 characters.
         newPassword: t.String({ minLength: 12, maxLength: 256 }),
+      }),
+    },
+  )
+  /**
+   * The person changes their own name: on the person and on their memberships here, so every org
+   * they work in shows it, also one whose admin may not change it for them (`identity_shared`). It
+   * is no credential: their other sessions stay, and this tab gets a token carrying the new name,
+   * ending when the old one would have. Refused on a linked master (`edit_on_lgrai`). ⚠ Bearer only
+   * (rule 7), like the password.
+   */
+  .put(
+    '/profile',
+    async ({ jwt, body, user, person, headers, status }) => {
+      if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
+      const caller = callerOf(user, person)
+      if (!caller?.iid) return status(403, NOT_A_PERSON)
+      try {
+        const identity = await changeOwnName(caller.iid, body)
+        if (!identity) return status(401, { message: 'Unauthorized' })
+        const exp = caller.exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS
+        if (!user) return { token: await jwt.sign({ ...identityClaims(identity), exp }), person: personSummary(identity) }
+        const member = await userDao.findById(user.id)
+        if (!member) return status(401, { message: 'Unauthorized' })
+        const claims = await sessionFor(member, identity)
+        return { token: await jwt.sign({ ...claims, exp }), user: claims, person: personSummary(identity) }
+      } catch (err) {
+        if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
+        throw err
+      }
+    },
+    {
+      body: t.Object({
+        firstName: t.String({ maxLength: 100 }),
+        middleName: t.Optional(t.String({ maxLength: 100 })),
+        lastName: t.String({ maxLength: 100 }),
       }),
     },
   )
@@ -374,7 +463,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       try {
         const { member } = await createOrgForPerson(caller.iid, body)
         const identity = await Identity.findById(caller.iid, { tokenVersion: 1 }).exec()
-        return await enterOrg({ jwt, cookie }, member, identity!, caller.exp, 'new_org')
+        return await enterOrg({ jwt, cookie, headers }, member, identity!, caller.exp, 'new_org')
       } catch (err) {
         if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
         throw err
@@ -391,8 +480,15 @@ export const authController = new Elysia({ prefix: '/auth' })
   )
   .post(
     '/activate',
-    async ({ body: { userId, token }, set }) => {
+    async ({ body, set }) => {
       try {
+        // B29: the link of a person who registered through a server's invitation and has no membership yet.
+        if (!('userId' in body)) {
+          if (await activatePerson(body.identityId, body.token)) return { message: 'Account activated successfully. You can now sign in.' }
+          set.status = 400
+          return { message: 'Invalid or expired activation token' }
+        }
+        const { userId, token } = body
         const code = await codeDao.findActivationCode(userId, token)
         if (!code) {
           set.status = 400
@@ -434,10 +530,17 @@ export const authController = new Elysia({ prefix: '/auth' })
       }
     },
     {
-      body: t.Object({
-        userId: t.String(),
-        token: t.String({ minLength: 7, maxLength: 7 }),
-      }),
+      body: t.Union([
+        t.Object({
+          userId: t.String(),
+          token: t.String({ minLength: 7, maxLength: 7 }),
+        }),
+        // B29: a person's link (`personActivationUrl`) names the person, not a membership.
+        t.Object({
+          identityId: t.String(),
+          token: t.String({ minLength: 43, maxLength: 43 }),
+        }),
+      ]),
     },
   )
   /**
@@ -447,6 +550,8 @@ export const authController = new Elysia({ prefix: '/auth' })
    * recoverable from the email alone. The answer is the same whatever the address is (pending,
    * active, deactivated, unknown) and whatever happened to the send, so this cannot be used to
    * find out who has an account. A per-account cooldown is applied in `resendActivation`.
+   * B29: a person who registered through a server's invitation, and so waits in no membership,
+   * gets a new link of the person's kind by the same rules.
    */
   .post(
     '/activate/resend',
@@ -502,6 +607,7 @@ export const authController = new Elysia({ prefix: '/auth' })
         const identity = await Identity.findById(redeemed.person.iid).lean().exec()
         if (!identity) throw new HandoffError(HANDOFF_REFUSED)
         const token: string = await jwt.sign({ ...redeemed.person, exp })
+        await grantRefreshToken(cookie, redeemed.person, headers)
         return {
           token,
           needsOrgChoice: true,
@@ -513,6 +619,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       const { user, org } = redeemed
       const token: string = await jwt.sign({ ...user, exp })
       setSessionCookie(cookie, token)
+      await grantRefreshToken(cookie, user, headers)
 
       // Audit: login event (Appendix 29 requirement). An OAuth sign-in was never recorded — only
       // `POST /auth/login` was — so the audit log showed no login for anyone using Google.
@@ -549,16 +656,21 @@ export const authController = new Elysia({ prefix: '/auth' })
    * ⚠ 400, never 401, for the same reason the browser redeem gives: a 401 from a public route is
    * indistinguishable from the auth guard having bitten, which `anonymous-access.flow.test.ts`
    * probes for — and this is "that sign-in is not redeemable", not "your credentials failed".
+   *
+   * 2026-12: the window gets a refresh token of a DESKTOP family (`refresh-scope.ts`). Every
+   * refresh re-reads this desktop, as every desktop token does: revoked, re-keyed, re-enrolled or
+   * gone, the family ends, so the till's sign-in never outlives its registration.
    */
   .post(
     '/desktop-code/redeem',
-    async ({ jwt, cookie, body, set }) => {
+    async ({ jwt, cookie, body, set, headers }) => {
       try {
-        const { user, org } = await redeemDesktopHandoff(body.code, body.verifier)
+        const { user, org, desktop } = await redeemDesktopHandoff(body.code, body.verifier)
 
         const ttl = SESSION_TTL_SECONDS
         const token: string = await jwt.sign({ ...user, exp: Math.floor(Date.now() / 1000) + ttl })
         setSessionCookie(cookie, token)
+        await grantRefreshToken(cookie, user, headers, desktopScope(desktop))
 
         // Appendix 29 requires a login event, and a desktop OAuth sign-in is a login.
         createAuditEntry({
@@ -587,7 +699,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       }),
     },
   )
-  .post('/logout', async ({ cookie, user }) => {
+  .post('/logout', async ({ cookie, user, headers, jwt }) => {
     // Audit: logout event (Appendix 29 requirement)
     if (user) {
       createAuditEntry({
@@ -600,6 +712,16 @@ export const authController = new Elysia({ prefix: '/auth' })
         entityId: user.id,
         entityName: `${user.firstName} ${user.lastName}`,
       })
+    }
+    // The refresh family this browser holds ends: no tab of it signs in again without a password or a provider. Not
+    // when it is another person's, who signed in later in this browser (`revokeRefreshFamilyOf`): their cookie stays.
+    const refresh = refreshCookieValue(cookie, headers)
+    if (refresh) {
+      const ended = await revokeRefreshFamilyOf(refresh, await bearerPersonOf(jwt, headers.authorization)).catch(err => {
+        logger.warn({ err }, 'Revoking the refresh family on sign-out failed')
+        return 'unknown' as const
+      })
+      if (ended !== 'other_person') clearRefreshCookie(cookie)
     }
     clearSessionCookie(cookie)
     return { message: 'Logged out' }
@@ -616,6 +738,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       identity: person
         ? {
             ...personSummary(person),
+            middleName: person.middleName ?? null,
             emailVerified: person.emailVerified,
             hasPassword: !!person.password,
             passwordSetBy: person.passwordSetBy ?? null,

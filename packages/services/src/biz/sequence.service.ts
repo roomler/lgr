@@ -189,19 +189,23 @@ export async function reserveNumbers(orgId: string, prefix: string, count: numbe
  * on the {operatorCode, orgId} unique index — so pull the counter past the highest code
  * actually held before incrementing. Idempotent, and the `$inc` keeps concurrent callers
  * on distinct numbers.
+ *
+ * With `opts.session` the code is drawn in that transaction (as FR-29.11 draws a number): a
+ * membership whose write aborts draws none, and the next one gets the code that was next.
  */
-export async function allocateOperatorCode(orgId: string): Promise<string> {
+export async function allocateOperatorCode(orgId: string, opts?: SequenceOptions): Promise<string> {
   const held = await User.find(
     { orgId, operatorCode: { $exists: true, $ne: null } },
     { operatorCode: 1 },
+    inSession(opts),
   ).lean().exec()
   const maxHeld = held.reduce((max, u: any) => Math.max(max, parseInt(u.operatorCode, 10) || 0), 0)
-  await ensureSequenceAtLeast(orgId, 'OPERATOR', 0, maxHeld)
+  await ensureSequenceAtLeast(orgId, 'OPERATOR', 0, maxHeld, opts)
 
   const doc = await Sequence.findOneAndUpdate(
     { orgId, prefix: 'OPERATOR', year: 0 },
     { $inc: { lastNumber: 1 } },
-    { upsert: true, returnDocument: 'after' },
+    { upsert: true, returnDocument: 'after', ...inSession(opts) },
   ).exec()
   return String(doc!.lastNumber).padStart(4, '0')
 }

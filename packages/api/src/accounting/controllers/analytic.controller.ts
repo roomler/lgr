@@ -106,7 +106,7 @@ export const analyticController = new Elysia({ prefix: '/org/:orgId/accounting/a
         col('path', 'Path', 48),
         col('root', 'Root'),
         col('kind', 'Kind'),
-        col('unit', 'Unit'),
+        col('unit', 'UoM'),
         col('contact', 'Contact', 32),
         col('bankAccount', 'Bank account', 28),
         col('fixedAsset', 'Fixed asset', 28),

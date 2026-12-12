@@ -3,6 +3,7 @@
  * the pure `document-payload.ts`, from the same rounded parts the payload carries.
  */
 import { computed } from 'vue'
+import { formatPrice } from 'ui-shared/format'
 import { computeTotals, lineAmounts, round2 } from '../document-payload'
 import type { FormState, Line } from './state'
 
@@ -33,8 +34,12 @@ export function useFormTotals(s: FormState) {
   function fmtCurrency(amount: number): string {
     return formatCurrency(amount, form.currency || baseCurrency.value, localeCode.value)
   }
+  /** A unit price (a line's, the cost a line was received at): four decimals, where an amount has two (FR-31 D-5). */
+  function fmtPrice(price: number): string {
+    return formatPrice(price, form.currency || baseCurrency.value, { lang: localeCode.value })
+  }
 
-  return { totals, subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency }
+  return { totals, subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtPrice }
 }
 
 export type FormTotals = ReturnType<typeof useFormTotals>

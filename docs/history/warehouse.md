@@ -27,6 +27,18 @@ Products support custom pricing based on contact tags. Each custom price entry c
   - `ui-shared/components/DecimalField.vue` shows such a figure with every decimal at rest. ⚠ It emits only for what was TYPED, already rounded: a figure it was only handed is shown rounded and never written back (an import's 0.047231 stays until somebody changes that price), and a Ctrl+S with the field focused stores no fifth decimal.
   - The figures' columns have widths of their own (`th` hints, the fields' `min-width` in `ch`), and a column with no width takes the rest (`spareColumn`): in a table whose every column names a width the browser shares the slack out among them all. With every filter shown in a narrow window the table scrolls sideways before a field is cut. `e2e/tests/product-form.spec.ts` measures the room at 1366 and 1920.
 - **`Product.tariffCode`** (2026-11-12): the customs tariff number, free text, trimmed, ≤ `PRODUCT_TARIFF_CODE_MAX` (50), absent or empty when not kept. On the form's Edit tab after the name (lines: SKU, Name, Tariff code / Type, Category, Unit / Barcode, Description, Tags / Active). Not searched, not a list column, not on any document yet.
+- **`Product.code`** (2026-12-07): the article's code in the org's previous system (an internal number, an EAN, a customs number, 4 to 13 characters in the first shop's data), text so its leading zeros stay, trimmed, ≤ `PRODUCT_CODE_MAX` (50), **not unique**. Wired as `tariffCode` is (model, DAL entity, both route schemas, the form, the web API types). The form's Edit tab is three per line since: SKU, Name, Description / Type, Category, Unit / Tariff code, Code, Barcode / Tags (whole line) / Active.
+  - **Searched like the SKU**: the mirror `codeLower` is the OPTIONAL tail of `searchLower` (`SearchFieldConfig.optional`), appended after its own separator only when the article has a code. An article without one keeps exactly the value it had, so the field needed no backfill and no migration, and the index-only search stands. The per-field search (`PRODUCT_SEARCH_FIELDS`, `PRODUCT_SEARCH_LOWERED`, the switch back and the fallback for an article without the field) names it too. No index on the code: the search reads `searchLower`.
+  - A "Code" column on the Products list and the product dialog, on the cog (hidden by default), not sortable. The till's exact-code lookup (barcode, then SKU) is unchanged; its third rung, the grid's search, finds a unique code.
+- **`Product.code` editable with the products a document updates** (2026-12-08): the Code column of a bill's and a
+  goods receipt's line grid is an input while the document updates its products, exactly as the Tariff Code column
+  has been since 2026-12-07. `applyProductUpdates` takes `code` (text, trimmed, at most `PRODUCT_CODE_MAX`; empty
+  clears it) and writes `codeLower` beside it, since a bulkWrite runs no mirror hook; `ui-shared/LineCodeField.vue`
+  (was `LineTariffCodeField.vue`) serves both codes in both grids.
+- **`Product.tariffCode` searched** (2026-12-08, owner; it was display only since 2026-12-07): wired as the code is. Its mirror `tariffCodeLower` is the second OPTIONAL part of `searchLower`, after the code's, so the search reads it from the search index's keys (`{ orgId, searchLower, isActive, _id }`) like every other part; no index on the tariff code alone, which no query would read. Every product search finds an article by it: the Products list, the line pickers, the till and the cash-sale catalog, the stock levels, the ledgers' article filter. `applyProductUpdates` (a bill or a goods receipt „With product update") writes the mirror beside the code in its `bulkWrite`. The codes stored before had no mirror, so `scripts/backfill-product-search-field.ts` now fills the optional parts' mirrors from their sources (`OPTIONAL_SOURCES`), then the field: run once after the deploy (done on prod 2026-12-08; a dry rerun found nothing left).
+  - **A row leaves `searchLower` out** (2026-12-08). FR-30.7's article row (`fields=list`: the Products list and its pickers) dropped the mirrors but kept the field they are joined into, which FR-30.11 added after it, so every row carried its text a second time, lowered. `config/list-rows.ts` names it with the mirrors now, and `integration/list-projection.flow.test.ts` stores its articles with every mirror and the field, which it could not see before.
+  - **Matched from its start** (2026-12-08, owner, the same day). A customs code reads chapter → heading → subheading, and a keyword matched anywhere in it found unrelated goods: „1000" found every code with 1000 inside (82051000). A keyword now finds a tariff code only where it starts („7318" and „731815" find 73181552), or where a group of it starts when the org writes it in groups („8205 10 00", typed as written). The part is `SearchFieldConfig.fromStart`: appended after its own mark U+001E instead of the separator, so the search tells it apart (`buildProductSearchFilter` reads what is before the mark as it always did and what is after it from word starts; the per-field search does the same through `PRODUCT_SEARCH_FROM_START`). The read stays index-only: a pattern with `|` is never a "simple" regex to the planner, so the bounds stay the org's keys and the pattern is still tested on them. A field written before the mark (the code after a separator) is matched anywhere, as before, until the backfill rewrites it: run once after the deploy. The article's `code` is still matched anywhere, as the SKU is.
+  - **Filled by `scripts/import-product-codes.ts`** from a PlusMinus stock snapshot (`storeAvailability_*.json`): only `СТОКИ:` entries carry a `code`; matched to the org's article by name (`scripts/lib/snapshot-match.ts`: the folded name, then `looseName`, compare-stock-api's second pass), dry run by default, `--execute` writes `code` + `codeLower` by a `bulkWrite` that names the org, the article and the code it read. A name with several articles, or an article several entries name, is never written.
 - ⚠ **A route's body schema is a whitelist.** Elysia drops a field the schema does not name and answers 200. `PUT /warehouse/product/:id` never named `type`, so the form's Type select did not save on an existing article until 2026-11-12. `integration/product-form-fields.flow.test.ts` reads the form's own fields out of `ProductFormView.vue` and holds each one to the update route: a field added to the form must be added to both schemas.
 - **Goods-receipt with product update**: `POST /warehouse/movement/with-update` — atomic via Mongo transaction. Updates product fields (purchasePrice, sellingPrice, priceTiers, type, category, unit) AND creates the stock movement in one session. Requires replica set. On failure, transaction aborts → full rollback, no partial state. Audit-log: one entry per product update + one for the movement, correlated by movement id.
 - **Invoice lines**: `priceExplanation: IPriceStep[]` persisted for audit trail (types: `base | category | tag | contact | tier | override`)
@@ -597,3 +609,57 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
 - Tests: `integration/movement-discharge-price.flow.test.ts`, `unit/access-fields.test.ts`,
   `e2e/tests/movement-discharge-price.spec.ts` (`invoicing-inventory`). `unit/fields-and-dialogs`
   follows the Unit Cost into `MovementCostField` for its DecimalField rule.
+
+## A shop goes live: signed adjustments, the movement's number, revert (2026-12-07, #1085, #1086)
+
+Asked by the owner the day regal-pz started entering its documents in LGR.
+
+- **Adjustments take a signed quantity** (#1085). The API refused every negative quantity, so a reduction was typed
+  as positive quantities into an adjustment's To warehouse and doubled the stock it meant to cut. An adjustment into
+  its To warehouse now takes a negative quantity (it takes stock away, as a count's adjustment always has); every other
+  type, and a write-off (From), still refuses one at create, edit and confirm (`movementQuantityRefusal`, shared by the
+  form and the API). Such a line reads the corrected warehouse's stock and is priced at its average, which the
+  correction leaves where it is.
+- **The movements list's number opens the movement** (#1085).
+- **A booked movement can be reverted** (#1086): `POST /warehouse/movement/:id/revert` books its mirror image at the
+  original's own costs, restores the averages, mirrors the journal entry and cancels an adjustment's count. The movement
+  page has the action and links the two ends. Rules, refusals and access:
+  [`docs/models/warehouse/stock-movement.md`](../models/warehouse/stock-movement.md#reverting-a-movement-2026-12-07-1086).
+- Tests: `integration/movement-negative-adjustment.flow.test.ts` (#1085), `integration/movement-revert.flow.test.ts` (#1086).
+
+## A movement keeps its articles' prices (2026-12-10)
+
+The owner asked for one „Print Stock Movement" in place of the movement's print and the bill's „Print Stock
+Receipt": one or more price columns, at the values the prices had when the movement happened, the same however often
+it is reprinted, and moved along when the document that made the movement is saved.
+
+- Each line keeps its article's `prices` (`selling` and every canonical slot with a price), and the movement says when
+  (`pricesAt`) and on what (`pricesFrom`: `booking`, `edit`, `document`, `backfill`). Writers and their conditions:
+  [`docs/models/warehouse/stock-movement.md`](../models/warehouse/stock-movement.md#the-prices-of-the-moment-2026-12-10).
+- A booking takes them in the update that completes the movement, from the costing read it already made (one read of
+  the articles, as FR-29.5 asks). An edit of a booked movement and a save of its document take them again only when a
+  figure changed, so `pricesAt` keeps saying when the printed figures were the catalogue's.
+- Migration `0029-movement-price-snapshot` took them for everything booked before, from the catalogue of the day it
+  ran: the print says so („Цени към <date>") when that is another day than the movement's.
+- Tests: `integration/movement-prices.flow.test.ts`, `integration/movement-price-snapshot.migration.test.ts`,
+  `unit/movement-prices-taken.test.ts`.
+
+## One „Print Stock Movement", with the prices of the moment it happened (2026-12-10)
+
+Asked by the owner: one print of a stock movement, whose price columns show the prices the articles had when the
+movement happened.
+
+- **One document.** Every movement, of any type and status, prints as its stock movement document
+  (`GET /warehouse/movement/:id/export`) with none, one or several price levels, in the order chosen. A supplier
+  bill's stock receipt print (`GET /invoicing/export/:id?doc=stock_receipt`) is its receipts' own documents, a page
+  each. The „Складова разписка" sheet it printed until then (`stock-receipt.pdf.ts`) is deleted, and so are the
+  movement stock receipt's refusals (a dispatch, a write-off, a draft and goods taken back print now) and the list's
+  `printsStockReceipt`. `/warehouse/movement/:id/stock-receipt` stays, as an alias, for a tab open across the release.
+- **The prices of the moment.** A level prints what the movement kept when it was booked (`lines[].prices`,
+  `config/movement-prices`); a draft, or a movement that keeps none, prints the catalogue's of the print day and
+  says so („Цени към"). No price asked prints the sheet the movement e-mail attaches, byte for byte.
+- **`booked`** is named by the goods' direction (`bookedPriceWord`: „Цена на заприходяване" in, „Цена на изписване"
+  out or moved) and asks `products.costs` on a movement; on a bill it is the bill's price.
+- Rules: the warehouse rule ("Print"), the reporting rule ("Stock movement prices"), the invoicing rule (a bill's
+  print). Tests: `unit/stock-movement-prices.test.ts`, `unit/stock-movement-sheet-pin.test.ts`,
+  `integration/movement-print.flow.test.ts`, `integration/bill-stock-receipt.flow.test.ts`.

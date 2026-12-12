@@ -8,6 +8,7 @@
  *     name match: a name several companies share is how these invoices were mislinked (#487). With no contact
  *     holding it, one is created from the printed party, with the fields the import gives a contact it creates.
  *   - `billingAddress`, to that contact's, the way the import sets it (`map-invoice.ts`).
+ *   - the `contactId` of its stock movements, to that contact too (owner, 2026-12-08, `document/movement-party.ts`).
  * Everything else is counted and left alone: equal already; the printed party names no company number; the
  * linked contact holds no number, so nothing says it is another company; several contacts hold the number,
  * or only a deactivated or supplier-only one; a draft; anything a till holds (a session, a receipt holding
@@ -17,6 +18,7 @@
  */
 import { AuditLog, Contact, DocFile, Invoice } from '../../packages/db/src/models/index.js'
 import { recordAuditEntry, type AuditEntry } from '../../packages/services/src/biz/audit-log.service.js'
+import { carryDocumentParty } from '../../packages/services/src/biz/document/movement-party.js'
 import { partyAddressEntry } from '../../packages/services/src/biz/doc-import/matching.js'
 import { draftFromLayoutText } from '../../packages/services/src/biz/doc-import/parse-table.js'
 import { parsePartyAddresses } from '../../packages/services/src/biz/doc-import/parse-text.js'
@@ -207,6 +209,10 @@ export async function applyInvoiceCustomer(orgId: unknown, plan: CustomerPlan, t
       { field: 'reason', oldValue: null, newValue: reason },
     ],
   })
+  // Its stock movements and register receipts name the customer it moved to (owner, 2026-12-08): until then they kept
+  // the old one.
+  const saved = await Invoice.findById(plan.id, { contactId: 1, stockSource: 1, type: 1, direction: 1, status: 1 }).lean().exec()
+  await carryDocumentParty(String(orgId), saved, String(by), audited)
   return true
 }
 

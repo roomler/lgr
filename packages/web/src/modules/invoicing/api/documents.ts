@@ -119,6 +119,8 @@ export interface DocumentRow extends Omit<InvoiceDocument, 'lines'> {
   proformaNumber: string
   offerNumber: string
   relatedInvoiceNumber: string
+  /** A supplier bill's row: whether it booked goods, so its „Складова разписка" prints (owner, 2026-12-07). */
+  hasStockReceipt?: boolean
 }
 
 /** The contact as the one read names it, when it exists; else the stored id. */
@@ -142,6 +144,8 @@ export interface DocumentDetail extends Omit<InvoiceDocument, 'contactId'> {
   receipts?: unknown[]
   dispatches?: unknown[]
   stockMovements?: unknown[]
+  /** Who made it, by the name they carry now (`config/document-signers`); absent when they name nobody any more. */
+  createdByName?: string
 }
 
 export interface DocumentListParams {
@@ -177,6 +181,8 @@ export interface DocumentSummary {
 export interface DocumentSummaryParams {
   type?: string
   direction?: DocumentDirection
+  /** One contact's documents, as the list is filtered (what is no id counts nothing). */
+  contactId?: string
   tags?: string
   startDate?: string
   endDate?: string

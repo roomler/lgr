@@ -1,6 +1,6 @@
 ---
 name: adjust-stock
-description: Book stock WRITE-OFFS from a PlusMinus sklisk_*.pdf (ИСКАНЕ За отпускане на материали) — materials issued internally (consumed / damaged / lost). Each искане becomes ONE completed adjustment movement that REDUCES the warehouse quantity by each line's Кол. Use for daily materials-issue / write-off documents.
+description: Book stock write-offs from PlusMinus sklisk_*.pdf (искане за отпускане на материали) - one completed adjustment movement per искане, reducing the warehouse quantity. Use for daily materials-issue or write-off documents.
 allowed-tools: Bash(bun:*), Read
 ---
 

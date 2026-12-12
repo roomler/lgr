@@ -26,6 +26,9 @@
             <v-text-field v-model="productSearch" :label="$t('warehouse.product')" prepend-inner-icon="mdi-magnify" density="compact" hide-details clearable />
           </v-col>
           <v-col cols="12" sm="6" md="2">
+            <ProductCategoryFilterField v-model="productCategory" :org-url="orgUrl" />
+          </v-col>
+          <v-col cols="12" sm="6" md="2">
             <v-text-field v-model="documentNumber" :label="$t('invoicing.invoiceNumber')" prepend-inner-icon="mdi-magnify" density="compact" hide-details clearable />
           </v-col>
         </v-row>
@@ -73,7 +76,8 @@
             <entity-link v-if="item.productId" :label="item.productName || ''" :href="`/inventory/products/${item.productId}/edit`" />
             <span v-else>{{ item.productName }}</span>
           </template>
-          <template #item.unitPrice="{ item }">{{ item.unitPrice?.toFixed(2) }}</template>
+          <!-- A unit price shows four decimals, the line's total two (FR-31 D-5). -->
+          <template #item.unitPrice="{ item }">{{ item.unitPrice == null ? '' : formatPrice(item.unitPrice, null, { grouping: false }) }}</template>
           <template #item.lineTotal="{ item }">{{ item.lineTotal?.toFixed(2) }}</template>
         </v-data-table-server>
 
@@ -115,11 +119,12 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate } from '../format/format'
+import { formatDate, formatPrice } from '../format/format'
 import { ref, computed, watch } from 'vue'
 import { isMovementRow, useContactLedger, type ContactLedgerEntry } from '../composables/useContactLedger'
 import EntityLink from './EntityLink.vue'
 import LedgerMovementLinks from './LedgerMovementLinks.vue'
+import ProductCategoryFilterField from './ProductCategoryFilterField.vue'
 
 const props = defineProps<{
   modelValue: boolean
@@ -142,7 +147,7 @@ const orgUrlRef = computed(() => props.orgUrl)
 
 const {
   loading, entries, total, page, pageSize, dateFrom, dateTo, docTypes, summary,
-  productSearch, productQuery, documentNumber, numberQuery,
+  productSearch, productQuery, productCategory, documentNumber, numberQuery,
   docTypeOptions, headers, typeColor, typeLabel,
   fetchLedger, onUpdateOptions,
 } = useContactLedger(contactIdRef, orgUrlRef)
@@ -200,5 +205,5 @@ watch(() => props.modelValue, (open) => {
     fetchLedger()
   }
 })
-watch([dateFrom, dateTo, docTypes, productQuery, numberQuery], () => { page.value = 0; fetchLedger() })
+watch([dateFrom, dateTo, docTypes, productQuery, productCategory, numberQuery], () => { page.value = 0; fetchLedger() })
 </script>

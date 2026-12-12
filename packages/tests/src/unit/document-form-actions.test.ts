@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, statSync } from 'fs'
 import { join, relative, resolve } from 'path'
 import { collapseRanks, collapsedAt } from '../../../ui-shared/src/components/form-action-collapse'
 import { COLLAPSE, IMPORT_KEY, withOutputActions } from '../../../web/src/modules/invoicing/composables/document-form/form-actions'
+import { defaultSelection, documentColumns, filterColumns } from '../../../ui-shared/src/composables/useExportColumns'
 import en from '../../../ui-shared/src/locales/en.json'
 import bg from '../../../ui-shared/src/locales/bg.json'
 import de from '../../../ui-shared/src/locales/de.json'
@@ -187,10 +188,11 @@ describe('„Издай и печатай" asks how to print before it issues', 
   })
 })
 
-describe('„Складова разписка" asks which price to print before it prints', () => {
+describe('a bill\'s „Print Stock Movement" asks which prices to print before it prints', () => {
   const composable = read('web/src/modules/invoicing/composables/document-form/useDocumentForm.ts')
   const form = read('web/src/modules/invoicing/components/document-form/DocumentForm.vue')
-  const dialog = read('web/src/modules/invoicing/components/StockReceiptPrintDialog.vue')
+  // Owner, 2026-12-10: one dialog for a movement's print and a bill's, so it lives where both modules import it.
+  const dialog = read('ui-shared/src/components/MovementPrintDialog.vue')
   const between = (source: string, from: string, to: string) => {
     const a = source.indexOf(from)
     const b = source.indexOf(to, a)
@@ -208,9 +210,9 @@ describe('„Складова разписка" asks which price to print before
     }
   })
 
-  it('the dialog\'s „Печат" prints at the level it chose, then closes it; a refusal leaves it open', () => {
-    const body = between(composable, 'async function printStockReceipt(priceLevel: string)', 'const stockReceiptAction')
-    expect(body).toContain("'stock_receipt', undefined, { priceLevel })")
+  it('the dialog\'s „Печат" prints at the levels it chose, then closes it; a refusal leaves it open', () => {
+    const body = between(composable, 'async function printStockReceipt(priceLevels: string[])', 'const stockReceiptAction')
+    expect(body).toContain("'stock_receipt', undefined, stockReceiptLevelsQuery(priceLevels))")
     const printed = body.indexOf('await exportStockReceipt(')
     const closed = body.indexOf('stockReceiptDialog.value = false')
     const refused = body.indexOf('} catch')
@@ -221,11 +223,16 @@ describe('„Складова разписка" asks which price to print before
   })
 
   it('the form mounts it once, and it is the dialog that prints', () => {
-    const tags = templateOf(form).match(/<StockReceiptPrintDialog\b[^>]*\/>/g) ?? []
+    const tags = templateOf(form).match(/<MovementPrintDialog\b[^>]*\/>/g) ?? []
     expect(tags).toHaveLength(1)
     expect(tags[0]).toContain('v-model="stockReceiptDialog"')
     expect(tags[0]).toContain(':loading="stockReceiptLoading"')
     expect(tags[0]).toContain('@confirm="printStockReceipt"')
+  })
+
+  it('it reads „Print Stock Movement" wherever it is offered, and says what a bill prints', () => {
+    expect(composable).toMatch(/key: 'stock-receipt',\n\s+label: t\('warehouse\.printMovement'\),\n\s+title: t\('invoicing\.stockReceipt\.hint'\),/)
+    expect(templateOf(dialog)).toContain("$t('warehouse.printMovement')")
   })
 
   it('Cancel only closes; the choice is remembered when it is printed, never before', () => {
@@ -233,19 +240,24 @@ describe('„Складова разписка" asks which price to print before
     expect(template).toMatch(/data-testid="stock-receipt-cancel" @click="open = false"/)
     expect(template).toMatch(/data-testid="stock-receipt-confirm"\s+@click="confirm"/)
     const confirm = between(dialog, 'function confirm()', '</script>')
-    expect(confirm.indexOf('rememberPriceLevel(level.value)')).toBeGreaterThan(-1)
-    expect(confirm.indexOf("emit('confirm', level.value)")).toBeGreaterThan(confirm.indexOf('rememberPriceLevel(level.value)'))
-    expect((dialog.match(/rememberPriceLevel\(/g) ?? []).length).toBe(1)
+    expect(confirm.indexOf('rememberPriceLevels(levels)')).toBeGreaterThan(-1)
+    expect(confirm.indexOf("emit('confirm', levels)")).toBeGreaterThan(confirm.indexOf('rememberPriceLevels(levels)'))
+    expect((dialog.match(/rememberPriceLevels\(/g) ?? []).length).toBe(1)
   })
 
   it('it reads the levels and the last choice again every time it opens, from the one list the route checks', () => {
-    const opened = between(dialog, 'watch(open,', 'function focusPrint')
+    const opened = between(dialog, 'watch(open,', 'function rowLabel')
     expect(opened).toContain('accessGrant()')
     expect(opened).toContain('priceLevelItems(grant,')
-    expect(opened).toContain('level.value = startingPriceLevel(grant)')
-    const levels = read('web/src/modules/invoicing/composables/stock-receipt-price.ts')
+    // A movement's print (`source`) asks the cost figures for its booked price (S-39), so the levels follow it. It
+    // opens on the rows it starts with and on none of its own: no row is the sheet without prices, a choice too.
+    expect(opened).toContain('rows.value = toRows(startingPriceLevels(grant, props.source))')
+    expect(opened).not.toContain("['']")
+    const levels = read('ui-shared/src/composables/movement-print-prices.ts')
     expect(levels).toContain("from 'config/stock-receipt-price'")
     // Per user and org, through the session: never a key of its own.
+    expect(levels).toContain("rememberedSetting<string[]>('stock-receipt-prices')")
+    // The single level an older build remembered is still read: a list starts from it.
     expect(levels).toContain("rememberedSetting<string>('stock-receipt-price')")
     expect(levels).not.toMatch(/localStorage|sessionStorage/)
   })
@@ -277,12 +289,15 @@ describe('the Print dialog of a document keeps its columns folded', () => {
       'web/src/modules/invoicing/components/document-form/DocumentForm.vue',
     ])
     for (const d of prints) expect({ file: d.file, folded: /\n\s+collapsible-columns\n/.test(d.tag) }).toEqual({ file: d.file, folded: true })
+    // Owner, 2026-12-10: its line columns are the form's line grid's own choice, edited there and printed from there.
+    for (const d of prints) expect({ file: d.file, grid: d.tag.includes(':line-choice="lineChoice"') }).toEqual({ file: d.file, grid: true })
   })
 
   it('a list\'s export dialog shows its columns as it always did', () => {
     const lists = dialogs.filter((d) => !isPrint(d.tag))
     expect(lists.length).toBeGreaterThanOrEqual(5)
     for (const d of lists) expect({ file: d.file, folded: d.tag.includes('collapsible-columns') }).toEqual({ file: d.file, folded: false })
+    for (const d of lists) expect({ file: d.file, grid: d.tag.includes('line-choice') }).toEqual({ file: d.file, grid: false })
   })
 
   it('folded on every open, with the count of chosen columns in its header', () => {
@@ -292,8 +307,46 @@ describe('the Print dialog of a document keeps its columns folded', () => {
     const opened = dialog.slice(dialog.indexOf('watch(() => props.modelValue'), dialog.indexOf('watch(mode, resetSelection)'))
     expect(opened).toContain('columnsOpen.value = !props.collapsibleColumns')
     const template = templateOf(dialog)
-    expect(template).toContain(`$t('common.itemsSelected', { n: selectedColumns.length })`)
+    // The count is of everything ticked in it: with the grid's columns shown (detailed), the document's fields and the
+    // line grid's shown columns.
+    expect(template).toContain(`$t('common.itemsSelected', { n: shownCount })`)
+    expect(dialog).toContain('documentColumns(selectedColumns.value).length + props.lineChoice!.entries.filter(e => e.visible).length')
+    expect(dialog).toContain(': selectedColumns.value.length)')
     expect(template).toContain(':aria-expanded="columnsOpen ? \'true\' : \'false\'"')
+  })
+
+  it('beside the grid\'s columns it shows the document fields the Excel file prints above its lines, as before', () => {
+    const dialog = read('ui-shared/src/components/ExportDialog.vue')
+    const template = templateOf(dialog)
+    // Their own section, above the grid's list: the catalog's fields of the mode that are not the line table's.
+    expect(dialog).toContain('const headerColumns = computed(() => (gridColumns.value ? availableColumns.value.filter(c => !c.line) : []))')
+    const section = template.indexOf('v-for="col in headerColumns"')
+    expect(section).toBeGreaterThan(-1)
+    expect(section).toBeLessThan(template.indexOf('<LineColumnList'))
+    expect(template).toContain(`$t('export.documentFields')`)
+    expect(template).toContain(`$t('export.documentFieldsHint')`)
+    // Ticked from the selection the dialog opens with (the last print's, or the mode's defaults), and sent as `columns`
+    // without the line keys, which the grid's columns replace.
+    expect(template).toContain(':model-value="selectedSet.has(col.key)"')
+    expect(template).toContain('@update:model-value="toggle(col.key, $event)"')
+    expect(dialog).toContain('columns: gridColumns.value ? documentColumns(selectedColumns.value) : [...selectedColumns.value]')
+    // Select all, Clear and Reset reach both sections.
+    expect(dialog).toContain('if (gridColumns.value) props.lineChoice!.selectAll()')
+    expect(dialog).toContain('if (gridColumns.value) props.lineChoice!.selectNone()')
+    expect(dialog).toMatch(/function resetColumns\(\) \{\n\s+props\.lineChoice!\.resetDefaults\(\)\n\s+resetSelection\(\)/)
+  })
+
+  it('the document fields are the detailed mode\'s header keys, and a print without a saved choice ticks its defaults', () => {
+    expect(filterColumns('detailed', 'invoice').filter((c) => !c.line).map((c) => c.key))
+      .toEqual(['number', 'type', 'issueDate', 'contactName', 'status', 'currency', 'total'])
+    expect(documentColumns(defaultSelection('detailed', 'invoice'))).toEqual(['number', 'issueDate', 'contactName', 'status', 'currency', 'total'])
+    // The words, in four locales.
+    for (const [name, messages] of Object.entries({ en, bg, de, mk })) {
+      for (const key of ['export.documentFields', 'export.documentFieldsHint', 'invoicing.lineItems']) {
+        const value = key.split('.').reduce<any>((o, k) => o?.[k], messages)
+        expect({ name, key, ok: typeof value === 'string' && value.length > 0 }).toEqual({ name, key, ok: true })
+      }
+    }
   })
 })
 
@@ -303,8 +356,8 @@ describe('the words the bars and the dialog reuse, in four locales', () => {
     'export.columns', 'export.companionDocs', 'export.companionDocsHint',
     'invoicing.issueFlow.issueAndPrint', 'invoicing.issueFlow.printOptions',
     'invoicing.sendEmail.action', 'invoicing.sendEmail.draftBlocked', 'invoicing.sendEmail.lastSent',
-    'invoicing.stockReceipt.print', 'invoicing.stockReceipt.hint', 'invoicing.stockReceipt.price', 'invoicing.stockReceipt.booked',
-    'warehouse.sellingPrice',
+    'warehouse.printMovement', 'invoicing.stockReceipt.hint', 'invoicing.stockReceipt.price', 'invoicing.stockReceipt.booked',
+    'invoicing.stockReceipt.noPrices', 'warehouse.sellingPrice',
     'docImport.importFile',
   ]
   const at = (cat: any, key: string) => key.split('.').reduce((o, k) => o?.[k], cat)

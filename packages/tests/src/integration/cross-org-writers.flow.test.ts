@@ -3,10 +3,10 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { makeDesktopStub, enrollBody } from '../helpers/desktop-stub'
 import { mongoose } from 'db/connection'
-import { DesktopEnrollmentCode, DocFile, FiscalDevice, Identity, Invite, Org, OrgHome, User } from 'db/models'
+import { AuditLog, DesktopEnrollmentCode, DocFile, FiscalDevice, Identity, Invite, Org, OrgHome, User } from 'db/models'
 import { forgetAllHomes, homeScope } from 'db/home/home'
 import { inviteDao } from 'services/dao/invite.dao'
-import { changePassword, joinOrgByInvite } from 'services/biz/identity/account.service'
+import { changeOwnName, changePassword, joinOrgByInvite } from 'services/biz/identity/account.service'
 import { applyAdminIdentityEdit } from 'services/biz/identity/identity.service'
 import { DesktopError, enrollDesktop, mintEnrollmentCode } from 'services/biz/desktop/desktop.service'
 import { markUnheldDevicesOffline } from 'services/biz/fiscal-presence.service'
@@ -114,6 +114,20 @@ describe('identity fan-outs skip memberships of orgs homed elsewhere (AC 3)', ()
 
     const names = await Promise.all(members.map(m => User.findById(m._id).lean().exec() as any))
     expect(names.map(n => n.firstName)).toEqual(['Per', 'Renamed', 'Per'])
+  })
+
+  it('a person\'s own new name reaches their memberships here, and no on-prem one, nor its trail', async () => {
+    const { home, away } = await world()
+    const { identity, members } = await person([home, away])
+    await moveAway(away._id)
+
+    await changeOwnName(identity._id, { firstName: 'Renamed', lastName: 'Son' })
+
+    const names = await Promise.all(members.map(m => User.findById(m._id).lean().exec() as any))
+    expect(names.map(n => n.firstName)).toEqual(['Renamed', 'Per'])
+    expect((await Identity.findById(identity._id).lean() as any).firstName).toBe('Renamed')
+    const trail = await AuditLog.find({ entityType: 'user' }).lean().exec()
+    expect(trail.map(e => String(e.orgId))).toEqual([String(home._id)])
   })
 })
 

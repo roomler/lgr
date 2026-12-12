@@ -90,6 +90,12 @@ export interface DocEmailPreviewAnswer {
 export interface DocEmailItem {
   id: string
   groupId?: string
+  /**
+   * A document of the invoice collection: its own grid's line columns (`config/print-line-columns`), which win over
+   * the request's `lineColumns`. A batch may hold several document types, each with its own grid choice. An order's
+   * item carries none. A mail prints no `gr:` column, whatever is sent.
+   */
+  lineColumns?: string[]
 }
 
 export interface DocEmailRequest {
@@ -102,6 +108,11 @@ export interface DocEmailRequest {
   locale?: string
   /** The line columns of a printed invoice, as the person's „Печат" has them. Other kinds ignore it. */
   columns?: string[]
+  /**
+   * The grid's columns, in their order (`config/print-line-columns`): an invoice's line table, or an order sheet's
+   * two code columns (`code`, `tariffCode`). With it the legacy `columns` no longer decides the line table.
+   */
+  lineColumns?: string[]
 }
 
 export type DocEmailStatus = 'sent' | 'queued' | 'skipped' | 'failed'

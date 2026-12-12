@@ -134,7 +134,7 @@ if (import.meta.main) {
   }
   const outcome = await startNight({
     api: githubApi(token),
-    repo: process.env.GITHUB_REPOSITORY || 'gjovanov/lgr',
+    repo: process.env.GITHUB_REPOSITORY || 'roomler/lgr',
     now: new Date(),
     dryRun: process.env.DRY_RUN === 'true',
   })

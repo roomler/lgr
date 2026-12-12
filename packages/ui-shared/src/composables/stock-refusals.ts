@@ -12,6 +12,9 @@ export const STOCK_REFUSAL_CODES = [
   'receipt_with_from_warehouse',
   'transfer_without_from_warehouse',
   'adjustment_with_both_warehouses',
+  // Owner, 2026-12-07: a negative quantity is an adjustment's, into its To warehouse (`movementQuantityRefusal`).
+  'negative_quantity_not_adjustment',
+  'negative_quantity_write_off',
   'external_warehouse_not_transfer',
   'transfer_without_own_warehouse',
   'receipt_without_supplier',
@@ -48,6 +51,31 @@ export const STOCK_REFUSAL_CODES = [
   // FR-33.13, .14: a stock count with an article on two lines, and a warehouse changed under a count's lines.
   'count_article_repeated',
   'count_warehouse_locked',
+  // Owner, 2026-12-07: a movement that is not reverted (`movement-revert.service`), with what it names.
+  'revert_not_completed',
+  'revert_is_reversal',
+  'revert_already_reverted',
+  'revert_record_only',
+  'revert_nothing_booked',
+  'revert_referenced',
+  'revert_layered_costing',
+  'revert_short_stock',
+  // Owner, 2026-12-08: a booked movement that is not edited (`movement-edit.service`), and one changed since it was read.
+  'edit_booked_forbidden',
+  'edit_not_completed',
+  'edit_is_reversal',
+  'edit_reverted',
+  'edit_record_only',
+  'edit_referenced',
+  'edit_imported',
+  'edit_posted',
+  'edit_layered_costing',
+  'edit_count_warehouse',
+  'edit_short_stock',
+  'edit_no_lines',
+  'movement_changed',
+  // Owner, 2026-12-08: a deactivated contact as a new document's party (`services/biz/inactive-contact.ts`).
+  'contact_inactive',
 ] as const
 
 type Translate = (key: string, params?: Record<string, unknown>) => string

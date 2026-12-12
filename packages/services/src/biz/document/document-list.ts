@@ -1,10 +1,13 @@
 import { partitionFilter } from 'config/access'
 import { getRepos } from '../../context.js'
 import { grantOf } from '../access/evaluate.js'
+import { billsWithStockReceipts, isSupplierBill } from '../bill-stock-receipt.service.js'
 import { invoicedCashSaleIds, invoicingByCashSale } from '../cash-sale-invoice.service.js'
 import { printsOnPayment } from '../cash-register/payment-receipt.service.js'
 import { REGISTER_TYPES } from '../cash-register/pos-union.js'
+import { listContactId } from '../list-contact-filter.js'
 import { BULGARIAN_TIME_ZONE, localDayWindow } from '../local-day.js'
+import { productIdsForList } from '../product-list-filter.js'
 import { NOT_PAYMENT_RECEIPT } from '../sale-counting.js'
 import { buildSearchFilter } from '../search.utils.js'
 
@@ -133,7 +136,8 @@ export async function listFilter(orgId: string, query: any, user: any): Promise<
     if (list.length === 1) filter.status = list[0]
     else if (list.length > 1) filter.status = { $in: list }
   }
-  if (query.contactId) filter.contactId = query.contactId
+  const contactId = listContactId(query.contactId)
+  if (contactId) filter.contactId = contactId
   if (query.tags) {
     const tagList = Array.isArray(query.tags) ? query.tags : (query.tags as string).split(',')
     filter.tags = { $in: tagList }
@@ -162,6 +166,9 @@ export async function listFilter(orgId: string, query: any, user: any): Promise<
     const ids = (await invoicedCashSaleIds(orgId)).map(String)
     filter.id = query.invoiced === 'yes' ? { $in: ids } : { $nin: ids }
   }
+  // Owner, 2026-12-07: the documents with an article on a line that the product search finds (`productIdsForList`).
+  const productIds = await productIdsForList(orgId, query)
+  if (productIds) filter['lines.productId'] = productIds.length === 1 ? productIds[0] : { $in: productIds }
   return filter
 }
 
@@ -174,6 +181,8 @@ export async function listRows(orgId: string, items: any[]): Promise<any[]> {
   const invoicing = cashSaleIds.length ? await invoicingByCashSale(orgId, cashSaleIds) : new Map()
   // FR-23: what a Pay on the row prints, as the server will decide it.
   const printing = await printsOnPayment(orgId, items)
+  // Owner, 2026-12-07: a supplier bill's row offers its „Складова разписка" once the bill has booked goods, as its form does.
+  const withStockReceipt = await billsWithStockReceipts(orgId, items)
 
   // Manual batch lookups to replace .populate()
   const contactIds = new Set<string>()
@@ -223,6 +232,7 @@ export async function listRows(orgId: string, items: any[]): Promise<any[]> {
       ...(item.cashSaleRef ? { cashSaleId: String(item.cashSaleRef.cashSaleId), cashSaleNumber: item.cashSaleRef.number } : {}),
       statusHistory: synthesizeStatusHistory(item),
       printsOnPayment: printing.get(String(item.id)) ?? [],
+      ...(isSupplierBill(item) ? { hasStockReceipt: withStockReceipt.has(String(item.id)) } : {}),
     }
   })
 }

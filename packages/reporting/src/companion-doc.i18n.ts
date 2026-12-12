@@ -54,9 +54,10 @@ export interface CompanionDocI18n {
     lineNo: string
     name: string
     /**
-     * Unit and quantity headers, spelled out ("Мярка" / "Количество") on BOTH companion kinds.
-     * The declaration used to print the abbreviated "Мяр." / "Кол" the legacy PlusMinus form
-     * carried; it now reads like the protocol and the invoice (gjovanov/lgr#127).
+     * Unit and quantity headers, abbreviated („Мяр." / „Кол.") on BOTH companion kinds, as in every
+     * PDF and Excel export in every language (owner, 2026-12-10). #127 had spelled them out on both
+     * kinds („Мярка" / „Количество"), where the declaration had printed the legacy PlusMinus form's
+     * „Мяр." / „Кол"; the owner asked for the short words everywhere instead.
      */
     unit: string
     quantity: string
@@ -107,8 +108,8 @@ const bg: CompanionDocI18n = {
   header: {
     lineNo: 'No',
     name: 'Име',
-    unit: 'Мярка',
-    quantity: 'Количество',
+    unit: 'Мяр.',
+    quantity: 'Кол.',
     certificate: 'Сертификат',
     remark: 'Забележка',
   },
@@ -159,8 +160,8 @@ const en: CompanionDocI18n = {
   header: {
     lineNo: 'No',
     name: 'Name',
-    unit: 'Unit',
-    quantity: 'Quantity',
+    unit: 'UoM',
+    quantity: 'Qty',
     certificate: 'Certificate',
     remark: 'Remark',
   },
@@ -211,8 +212,8 @@ const de: CompanionDocI18n = {
   header: {
     lineNo: 'Nr',
     name: 'Bezeichnung',
-    unit: 'Einheit',
-    quantity: 'Menge',
+    unit: 'ME',
+    quantity: 'Mge.',
     certificate: 'Zertifikat',
     remark: 'Bemerkung',
   },
@@ -263,8 +264,8 @@ const mk: CompanionDocI18n = {
   header: {
     lineNo: 'Бр',
     name: 'Име',
-    unit: 'Мерка',
-    quantity: 'Количество',
+    unit: 'Мер.',
+    quantity: 'Кол.',
     certificate: 'Сертификат',
     remark: 'Забелешка',
   },

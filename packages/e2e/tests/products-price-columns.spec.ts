@@ -81,8 +81,8 @@ test('shows the trade-discount price, Цена на едро and Цена 1, 2, 
   }
   await closeColumnPicker(dialog)
   await expect.poll(async () => headerTitles(table)).toContain('Цена 3')
-  // The purchase price keeps its decimals too. It is its own figure, not the slot beside it.
-  await expect.poll(() => columnValues(table, 'Purchase Price')).toEqual(Array(4).fill('€0.05'))
+  // The purchase price is printed to four decimals too. It is its own figure, not the slot beside it.
+  await expect.poll(() => columnValues(table, 'Purchase Price')).toEqual(Array(4).fill('€0.0500'))
 
   // The choice is the user's, and it stays.
   await page.reload()
@@ -94,7 +94,8 @@ test('prints each tier\'s price to four decimals, a dash where the article has n
   await loginForApp(page)
   const table = await openList(page, '&sortBy=sku&sortOrder=asc')
   expect(await skus(table)).toEqual(['a', 'b', 'c', 'd'])
-  expect(await columnValues(table, 'Цена 1')).toEqual(['€2.50', '€0.0472', '—', '€1.00'])
+  // Four decimals on a round price too (owner, 2026-12-07): a column reads as one.
+  expect(await columnValues(table, 'Цена 1')).toEqual(['€2.5000', '€0.0472', '—', '€1.0000'])
   expect(await columnValues(table, 'Цена на едро')).toEqual(Array(4).fill('€0.0583'))
   expect(await columnValues(table, 'Цена 2')).toEqual(Array(4).fill('—'))
   // The column under the label reads the slot stored as „Доставна цена", not the purchase price (0.05).
@@ -120,16 +121,16 @@ test('sorts by a tier — every filtered article, the ones without a price last 
   const header = table.locator('thead th').filter({ hasText: /^Цена 1$/ })
 
   await header.click()
-  await expect(page).toHaveURL(/sortBy=tier_1&sortOrder=asc/)
+  // Ascending is the list's default order (owner, 2026-12-08: by name, A to Z), so the URL carries only the key.
+  await expect(page).toHaveURL(/[?&]sortBy=tier_1(&|$)/)
+  await expect(page).not.toHaveURL(/sortOrder=/)
   await expect.poll(() => skus(table)).toEqual(['b', 'd', 'a', 'c'])
 
   await header.click()
   await expect.poll(() => skus(table)).toEqual(['a', 'd', 'b', 'c'])
 
-  // The URL follows the table 250 ms later (`useListQueryState`); descending is the list's
-  // default order, so it is the one the URL leaves out.
-  await expect(page).not.toHaveURL(/sortOrder=asc/)
-  await expect(page).toHaveURL(/sortBy=tier_1/)
+  // The URL follows the table 250 ms later (`useListQueryState`); descending is not the default, so the URL says it.
+  await expect(page).toHaveURL(/sortBy=tier_1&sortOrder=desc/)
   await page.reload()
   await expect(table.locator('tbody tr')).toHaveCount(4, { timeout: 15000 })
   await expect.poll(() => skus(table)).toEqual(['a', 'd', 'b', 'c'])

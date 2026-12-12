@@ -1,12 +1,12 @@
 import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
-import { movementWarehouseRefusal } from 'config/movement-warehouses'
+import { movementQuantityRefusal, movementWarehouseRefusal } from 'config/movement-warehouses'
 import { sideIsExternal } from 'config/external-warehouse'
 import { chooseListSort } from 'config/list-sorts'
 import { listProjection } from 'config/list-rows'
 import { can, grantOf, type AccessCaller } from 'services/biz/access/evaluate'
 import { seesBills } from 'services/biz/access/partition'
-import { redactMovementLine, redactMovementTotals, seesCosts, sortsByMovementTotal } from 'config/access'
+import { redactMovement, redactMovementLine, redactMovementTotals, seesCosts, sortsByMovementTotal } from 'config/access'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { writesTransfersOnly } from '../lib/movement-access.js'
 import { getRepos } from 'services/context'
@@ -14,22 +14,33 @@ import { confirmMovement, MovementClaimedError, MovementNotDraftError, unclaimed
 import { DocFile, Invoice, StockMovement } from 'db/models'
 import { createMovementWithProductUpdates, updateMovementWithProductUpdates, GRValidationError } from 'services/biz/movement-with-update.service'
 import { createNumberedMovement, withMovementNumber } from 'services/biz/movement-number'
+import { MovementRevertError, revertMovement } from 'services/biz/movement-revert.service'
+import { editBookedMovement, MovementEditError, type BookedMovementEdit } from 'services/biz/movement-edit.service'
 import { nextCountNumber } from 'services/biz/count-number'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { isRequestIdTaken, readCreateRequestId } from 'services/biz/create-request-id'
 import { IdempotencyError } from 'services/biz/hot-path-key'
 import { buildSearchFilter } from 'services/biz/search.utils'
+import { listContactId, NO_CONTACT } from 'services/biz/list-contact-filter'
 import { buildProductListFilter, hasProductListFilter, productIdsMatching } from 'services/biz/product-list-filter'
 import { findPageSortedBy } from 'services/biz/sorted-page'
 import { billingByMovement, receiptBillingFor } from 'services/biz/receipt-bill.service'
 import { dispatchInvoicingFor, invoicingByMovement } from 'services/biz/dispatch-invoice.service'
 import { movementExternalSides } from 'services/biz/external-warehouses'
-import { renderStockMovementPdf } from 'services/biz/stock-movement-document.service'
+import { movementPrint } from 'services/biz/stock-movement-print.service'
 
 /** FR-22.61: the live sales invoice that holds a dispatch, as a list row and the movement page name it. */
 function saleOf(holder: { id: string; number: string; status: string; type: string; direction: string } | undefined): { id: string; number: string } | undefined {
   if (!holder || holder.type !== 'invoice' || holder.direction !== 'outgoing' || ['voided', 'cancelled'].includes(holder.status)) return undefined
   return { id: holder.id, number: holder.number }
+}
+
+/**
+ * A movement in an answer, as this role may read it (FR-27.11.C), like the movement's own page: its lines' costs and
+ * the prices they kept (`config/movement-prices`) by the role's levels, and its total by the costs (`redactMovement`).
+ */
+function shownTo(user: AccessCaller, movement: any): any {
+  return movement ? redactMovement(grantOf(user), movement) : movement
 }
 
 /**
@@ -63,9 +74,6 @@ const MOVEMENT_SORT_BY_REF: Record<string, Record<string, unknown>[]> = {
   }),
 }
 
-/** An id no contact has: what a `contactId` that is no id is read as, so it finds nothing. */
-const NO_CONTACT = '000000000000000000000000'
-
 /**
  * FR-26.7: a session that writes movements through `inventory.transfer` alone (a Seller) writes
  * transfers and nothing else. `inventory.write` keeps every type; `admin` is refused nothing.
@@ -76,6 +84,10 @@ function transferOnly(user: AccessCaller): boolean {
 }
 
 const TRANSFER_ONLY = { code: 'transfer_only', message: 'Your role moves stock between warehouses only: a transfer.' } as const
+/** Owner, 2026-12-08: a booked movement is edited only with `movements.edit-booked`, ticked on the role page. */
+const EDIT_BOOKED_REFUSED = { code: 'edit_booked_forbidden', message: 'Your role does not edit completed movements.' } as const
+/** A draft is edited by the movements work, as the route admitted it before `edit-booked` joined that route's rule. */
+const DRAFT_WORK = ['movements.create', 'movements.edit', 'movements.delete', 'movements.create:transfer'] as const
 
 /**
  * FR-29.13: the request's id (`Idempotency-Key`), or the refusal of a malformed one (a 400). `{}` when none was sent:
@@ -142,7 +154,8 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     if (query.status) filter.status = query.status
     // The movements that name one contact (the contact form's Movements button). What is no id finds nothing: the
     // button counts by the same field, and a list of everybody's movements under one contact's name is the wrong answer.
-    if (query.contactId !== undefined) filter.contactId = /^[0-9a-f]{24}$/i.test(String(query.contactId)) ? String(query.contactId) : NO_CONTACT
+    // An empty one too, here (the button never sends one): the other lists read it as no filter (`list-contact-filter`).
+    if (query.contactId !== undefined) filter.contactId = listContactId(query.contactId) ?? NO_CONTACT
     if (query.warehouseId) {
       // An external warehouse sits in the external pair once the movement is completed.
       filter.$or = [
@@ -181,7 +194,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     // does not order the list by it: asked to, the list comes in its usual order.
     const grant = grantOf(user as any)
     const usual = !seesCosts(grant) && sortsByMovementTotal(query.sortBy as string)
-    // FR-30.2: a sort the list declares, else the list's default (the newest first).
+    // FR-30.2: a sort the list declares, else the list's default (the highest number first).
     const sort = usual ? chooseListSort('movements', undefined, undefined) : chooseListSort('movements', query.sortBy, query.sortOrder)
 
     const byRef = MOVEMENT_SORT_BY_REF[sort.key]
@@ -285,7 +298,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       const requestId = request.id
       const made = async () => (requestId ? r.stockMovements.findOne({ orgId, requestId }) : null)
       const first = await made()
-      if (first) return { stockMovement: first, replayed: true }
+      if (first) return { stockMovement: shownTo(user, first), replayed: true }
 
       const notTransfer = transferRefusal(user, body, { warehouses: true })
       if (notTransfer) return status(notTransfer.status, notTransfer.body)
@@ -293,6 +306,9 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
 
       const misfit = movementWarehouseRefusal({ ...body, ...await movementExternalSides(orgId, body) })
       if (misfit) return status(422, misfit)
+      // A negative quantity is an adjustment's, into its To warehouse (owner, 2026-12-07).
+      const unsigned = movementQuantityRefusal(body)
+      if (unsigned) return status(422, unsigned)
 
       // A number the caller chose is saved or refused as it is. Otherwise the org's next one, and when another
       // movement took that at the same moment, the one after it (`createNumberedMovement`).
@@ -305,14 +321,14 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       } catch (e) {
         // The same request at the same moment: the one that saved first made the movement.
         const won = isRequestIdTaken(e) ? await made() : null
-        if (won) return { stockMovement: won, replayed: true }
+        if (won) return { stockMovement: shownTo(user, won), replayed: true }
         throw e
       }
       const movementNumber = movement.movementNumber
 
       createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'warehouse', entityType: 'stock_movement', entityId: movement.id, entityName: movementNumber })
 
-      return { stockMovement: movement }
+      return { stockMovement: shownTo(user, movement) }
     },
     {
       isSignIn: true,
@@ -334,9 +350,10 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         invoiceId: t.Optional(t.String()),
         lines: t.Array(t.Object({
           productId: t.String(),
-          quantity: t.Number({ minimum: 0 }),
+          // Signed on an adjustment into its To warehouse, and only there (`movementQuantityRefusal`).
+          quantity: t.Number(),
           unitCost: t.Number({ minimum: 0 }),
-          totalCost: t.Number({ minimum: 0 }),
+          totalCost: t.Number(),
           batchNumber: t.Optional(t.String()),
           serialNumbers: t.Optional(t.Array(t.String())),
           productUpdate: t.Optional(t.Any()),
@@ -481,20 +498,39 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       toExternal: sideIsExternal(movement, movement.toWarehouseId, movement.externalToWarehouseId, live.toExternal),
     }
 
+    // A revert's two ends, by number (`movement-revert.service`): the page links each to the other.
+    const ends = [movement.reversedBy, movement.reversalOf].filter(Boolean) as string[]
+    const named = ends.length ? await r.stockMovements.findMany({ orgId, id: { $in: ends } }, undefined, { select: ['movementNumber'] }) : []
+    const numberOf = (id?: string) => named.find(m => String(m.id) === String(id))?.movementNumber
+    const reversals = {
+      ...(movement.reversedBy ? { reversedByNumber: numberOf(movement.reversedBy) } : {}),
+      ...(movement.reversalOf ? { reversalOfNumber: numberOf(movement.reversalOf) } : {}),
+    }
+
     const hidden = await hiddenBills(user, orgId, [movement])
-    return { stockMovement: redactMovementTotals(grant, withoutBill(hidden, { ...movement, number: movement.movementNumber, lines, ...externalSides, ...billing, ...invoicing })) }
+    return { stockMovement: redactMovementTotals(grant, withoutBill(hidden, { ...movement, number: movement.movementNumber, lines, ...externalSides, ...billing, ...invoicing, ...reversals })) }
   }, { isSignIn: true })
   /**
-   * The movement as a printed document (`reporting/pdf/stock-movement.pdf`), for whoever may read it. It
-   * carries no price: a line's `unitCost` is a cost figure not every role sees, and the sheet leaves the org.
+   * „Print Stock Movement" (owner, 2026-12-10; `services/biz/stock-movement-print.service`): the movement as its
+   * printed document, any type and status, for whoever may read it, with the prices `?priceLevel=` / `?priceLevels=`
+   * ask for, each the role's to see. None asked prints none, the sheet the e-mail attaches.
    */
   .get('/:id/export', async ({ params: { orgId, id }, query, user, status, set }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    const rendered = await renderStockMovementPdf(orgId, id, { locale: (query.locale as string) || 'en' })
-    if (!rendered.ok) return status(rendered.status, { message: rendered.message, ...(rendered.detail ? { detail: rendered.detail } : {}) })
+    const printed = await movementPrint(orgId, grantOf(user), id, query, 'none')
+    if (!printed.ok) return status(printed.status, printed.body)
     set.headers['content-type'] = 'application/pdf'
-    set.headers['content-disposition'] = `attachment; filename="${rendered.filename}"`
-    return new Response(rendered.buffer as any)
+    set.headers['content-disposition'] = `attachment; filename="${printed.filename}"`
+    return new Response(printed.buffer)
+  }, { isSignIn: true })
+  /** `/export` under the name a tab of the SPA left open across the 2026-12-10 release calls: none asked prints the default price. */
+  .get('/:id/stock-receipt', async ({ params: { orgId, id }, query, user, status, set }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    const printed = await movementPrint(orgId, grantOf(user), id, query, 'default')
+    if (!printed.ok) return status(printed.status, printed.body)
+    set.headers['content-type'] = 'application/pdf'
+    set.headers['content-disposition'] = `attachment; filename="${printed.filename}"`
+    return new Response(printed.buffer)
   }, { isSignIn: true })
   .put(
     '/:id',
@@ -504,24 +540,57 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
 
       const existing = await r.stockMovements.findOne({ id, orgId } as any)
       if (!existing) return status(404, { message: 'Stock movement not found' })
-      if (existing.status !== 'draft') return status(400, { message: 'Can only edit draft movements' })
+      // Owner, 2026-12-08: a booked movement is edited too, by a role that holds `movements.edit-booked`, and booked
+      // again in place (`movement-edit.service`, which says what it refuses). Any other status is not edited.
+      const booked = existing.status === 'completed'
+      if (booked && !can(user, 'movements.edit-booked')) return status(403, EDIT_BOOKED_REFUSED)
+      if (!booked && existing.status !== 'draft') return status(400, { message: 'Can only edit draft movements' })
+      if (!booked && !DRAFT_WORK.some(c => can(user, c))) {
+        return status(403, { code: 'permission_required', permissions: [...DRAFT_WORK], message: 'Editing a draft movement needs the movements work' })
+      }
 
       // The movement as it would stand after this edit. A warehouse the body does not mention
       // stays; `null` clears it, which is how a draft saved with the wrong side gets repaired.
+      // A booked movement keeps an external side apart, in `externalFromWarehouseId` / `externalToWarehouseId`.
       const after = {
         type: existing.type,
-        fromWarehouseId: body.fromWarehouseId === undefined ? existing.fromWarehouseId : body.fromWarehouseId,
-        toWarehouseId: body.toWarehouseId === undefined ? existing.toWarehouseId : body.toWarehouseId,
+        fromWarehouseId: body.fromWarehouseId === undefined ? (existing.fromWarehouseId ?? (booked ? existing.externalFromWarehouseId : undefined)) : body.fromWarehouseId,
+        toWarehouseId: body.toWarehouseId === undefined ? (existing.toWarehouseId ?? (booked ? existing.externalToWarehouseId : undefined)) : body.toWarehouseId,
       }
       const notTransfer = transferRefusal(user, after, { warehouses: true })
       if (notTransfer) return status(notTransfer.status, notTransfer.body)
 
       const misfit = movementWarehouseRefusal({ ...after, ...await movementExternalSides(orgId, after) })
       if (misfit) return status(422, misfit)
+      // The lines as they would stand, on the sides as they would stand: a draft's side may change without its lines.
+      const unsigned = movementQuantityRefusal({ ...after, lines: body.lines ?? existing.lines })
+      if (unsigned) return status(422, unsigned)
 
       // Inline product-master updates (receipts only) ride the edit in one transaction.
       const productUpdates = (body as any).productUpdates as any[] | undefined
       delete (body as any).productUpdates
+      // The version the page loaded: a booked movement's only (`movement-edit.service`), never written onto a draft.
+      const revision = body.revision
+      delete body.revision
+
+      if (booked) {
+        if (Array.isArray(productUpdates) && productUpdates.length > 0) {
+          return status(422, { message: 'productUpdates is only supported for draft goods receipts' })
+        }
+        try {
+          const edit: BookedMovementEdit = { ...(body as BookedMovementEdit), ...(revision !== undefined ? { revision } : {}) }
+          const done = await editBookedMovement(orgId, id, edit, user.id, { keepCosts: !can(user, 'products.costs') })
+          if (!done) return status(404, { message: 'Stock movement not found' })
+          // FR-27.11.C.1 / C.2: no cost and no total for a role without them, as the page reads the movement.
+          const grant = grantOf(user)
+          const m = done.stockMovement
+          const answer = redactMovementTotals(grant, { ...m, lines: m.lines.map(l => redactMovementLine(grant, l)) })
+          return { stockMovement: answer, ...(done.countId ? { countId: done.countId } : {}) }
+        } catch (e) {
+          if (e instanceof MovementEditError) return status(e.status, e.body)
+          throw e
+        }
+      }
 
       let updated: any
       if (Array.isArray(productUpdates) && productUpdates.length > 0) {
@@ -546,7 +615,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       } else {
         updated = await r.stockMovements.updateInOrg(id, orgId, body as any)
       }
-      return { stockMovement: updated }
+      return { stockMovement: shownTo(user, updated) }
     },
     {
       isSignIn: true,
@@ -558,9 +627,10 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         contactId: t.Optional(t.Union([t.String(), t.Null()])),
         lines: t.Optional(t.Array(t.Object({
           productId: t.String(),
-          quantity: t.Number({ minimum: 0 }),
+          // Signed on an adjustment into its To warehouse, and only there (`movementQuantityRefusal`).
+          quantity: t.Number(),
           unitCost: t.Number({ minimum: 0 }),
-          totalCost: t.Number({ minimum: 0 }),
+          totalCost: t.Number(),
           batchNumber: t.Optional(t.String()),
           serialNumbers: t.Optional(t.Array(t.String())),
         }))),
@@ -569,6 +639,8 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         notes: t.Optional(t.String()),
         // Goods receipts only: inline product-master updates applied atomically with the edit.
         productUpdates: t.Optional(t.Array(AnObject)),
+        // A booked movement's edit: the revision the page loaded (`movement-edit.service`). A draft ignores it.
+        revision: t.Optional(t.Number()),
       }),
     },
   )
@@ -592,6 +664,8 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       ...await movementExternalSides(orgId, movement),
     })
     if (misfit) return status(422, misfit)
+    const unsigned = movementQuantityRefusal(movement)
+    if (unsigned) return status(422, unsigned)
 
     // FR-04 (#11): confirming a MANUAL adjustment can auto-create its completed inventory
     // count (the reverse of count-complete → adjustment). Opt-in via createCount — the UI
@@ -669,11 +743,28 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
 
     createAuditEntry({ orgId, userId: user.id, action: 'confirm', module: 'warehouse', entityType: 'stock_movement', entityId: id, entityName: (movement as any)?.movementNumber })
 
-    return { stockMovement: inventoryCountId ? { ...(confirmed as any), inventoryCountId } : confirmed }
+    const shown = shownTo(user, confirmed)
+    return { stockMovement: inventoryCountId ? { ...shown, inventoryCountId } : shown }
   }, {
     isSignIn: true,
     body: t.Optional(t.Object({ createCount: t.Optional(t.Boolean()) })),
   })
+  /**
+   * Owner, 2026-12-07: a booked movement reverted, by its mirror image booked at its own costs, so the stock and its
+   * average go back (`movement-revert.service`, which says what it refuses). `movements.revert` (`config/access/routes`):
+   * the Administrator, and a role somebody ticks it on.
+   */
+  .post('/:id/revert', async ({ params: { orgId, id }, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    try {
+      const done = await revertMovement(orgId, id, user.id)
+      if (!done) return status(404, { message: 'Stock movement not found' })
+      return { stockMovement: shownTo(user, done.reversal), reverted: shownTo(user, done.original), ...(done.cancelledCountId ? { cancelledCountId: done.cancelledCountId } : {}) }
+    } catch (e) {
+      if (e instanceof MovementRevertError) return status(e.status, e.body)
+      throw e
+    }
+  }, { isSignIn: true })
   /**
    * #448: a draft saved by mistake, or left behind by a field test, can go. It never moved anything,
    * and confirming it would. Only a DRAFT, and only one nothing else names: those are taken off by

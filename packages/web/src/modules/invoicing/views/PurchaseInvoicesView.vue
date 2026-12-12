@@ -27,6 +27,15 @@
 
     <template #filters>
       <FilterBar v-model:search="search">
+        <v-col cols="12" sm="6" md="3">
+          <ProductFilterField v-model="productSearch" />
+        </v-col>
+        <v-col cols="12" sm="6" md="2">
+          <ProductCategoryFilterField v-model="productCategory" :org-url="appStore.orgUrl()" />
+        </v-col>
+        <v-col cols="12" sm="6" md="3">
+          <ContactFilterField v-model="contactFilter" :org-url="appStore.orgUrl()" side="supplier" />
+        </v-col>
         <v-col cols="12" sm="6" md="2">
           <StatusMultiselect v-model="typeFilter" :items="typeOptions" :label="$t('invoicing.documentType')" :all-label="$t('common.allTypes')" />
         </v-col>
@@ -52,7 +61,7 @@
 
     <!-- The ticked bills by e-mail: all to one address (a colleague, the accountant), or each to its supplier. -->
     <template #bulk-bar>
-      <DocEmailBar v-model:selected="ticked" kind="invoice" :may-email="mailsTicked" />
+      <DocEmailBar v-model:selected="ticked" kind="invoice" direction="incoming" :may-email="mailsTicked" />
     </template>
 
     <!-- Cell renderers -->
@@ -133,6 +142,8 @@
     />
 
     <RecordPaymentDialog v-model="paymentDialog" :document="paymentDoc" @recorded="refresh" />
+    <!-- Owner, 2026-12-10: a row's „Print Stock Movement" asks which prices to print, as the bill's form does. -->
+    <MovementPrintDialog v-model="stockReceiptOpen" :loading="stockReceiptPrinting" @confirm="onStockReceiptConfirm" />
 
     <!-- FR-22.31c: receiving a bill for goods a receipt may already have booked. -->
     <ReceiptOverlapDialog
@@ -186,6 +197,8 @@ import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { sortableHeaders } from 'config/list-sorts'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
+import { useProductFilter } from 'ui-shared/composables/useProductFilter'
+import { useContactFilter } from 'ui-shared/composables/useContactFilter'
 import { useListQueryState, allOptionsParam } from 'ui-shared/composables/useListQueryState'
 import CreateButton from 'ui-shared/components/CreateButton.vue'
 import RowActionsMenu, { type RowAction } from 'ui-shared/components/RowActionsMenu.vue'
@@ -199,17 +212,21 @@ import ExportDialog from 'ui-shared/components/ExportDialog'
 import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
 import ListScaffold from 'ui-shared/components/ListScaffold.vue'
 import FilterBar from 'ui-shared/components/FilterBar.vue'
+import ProductFilterField from 'ui-shared/components/ProductFilterField.vue'
+import ProductCategoryFilterField from 'ui-shared/components/ProductCategoryFilterField.vue'
+import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import type { StatCardDef } from 'ui-shared/components/StatCard.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
 import RecordPaymentDialog from '../components/RecordPaymentDialog.vue'
 import ReceiptOverlapDialog from '../components/ReceiptOverlapDialog.vue'
+import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
 import { receiptOverlapOf, type ReceiptOverlap } from '../composables/receipt-overlap'
 import { useRowPrint } from '../composables/useRowPrint'
 import { useDocEmailAccess } from '../composables/doc-email-access'
 import * as can from '../composables/document-row-actions'
 import DocEmailBar from '../components/DocEmailBar.vue'
-interface Invoice { _id: string; number: string; type: string; supplierInvoiceNumber?: string; contactName: string; contactId?: string; issueDate: string; dueDate: string; status: string; total: number; amountPaid?: number; paymentMethod?: string; currency: string; exchangeRate?: number; notes?: string; lines?: any[] }
+interface Invoice { _id: string; number: string; type: string; supplierInvoiceNumber?: string; contactName: string; contactId?: string; issueDate: string; dueDate: string; status: string; total: number; amountPaid?: number; paymentMethod?: string; currency: string; exchangeRate?: number; notes?: string; lines?: any[]; hasStockReceipt?: boolean }
 
 const { t } = useI18n()
 const router = useRouter()
@@ -218,13 +235,27 @@ const { showSuccess, showError } = useSnackbar()
 const { formatCurrency } = useCurrency()
 const baseCurrency = computed(() => appStore.currentOrg?.baseCurrency || 'EUR')
 const localeCode = computed(() => intlLocale(appStore.locale))
-const { printRow } = useRowPrint()
+const { printRow, stockReceiptPrinting, printStockReceipt } = useRowPrint()
+
+/** The row whose stock movements the dialog prints: the action opens it, its „Печат" prints at the prices chosen. */
+const stockReceiptOpen = ref(false)
+const stockReceiptRow = ref<Invoice | null>(null)
+function openStockReceipt(item: Invoice) {
+  stockReceiptRow.value = item
+  stockReceiptOpen.value = true
+}
+/** The dialog closes once the file is there; a refusal leaves it open, with what the server said. */
+async function onStockReceiptConfirm(priceLevels: string[]) {
+  if (stockReceiptRow.value && await printStockReceipt(stockReceiptRow.value, priceLevels)) stockReceiptOpen.value = false
+}
 
 // The ticked rows by e-mail (their ids, so a tick holds across pages and filters), for a role that works on bills.
 const ticked = ref<string[]>([])
 const mailsTicked = useDocEmailAccess().invoices('bills')
 
 const { search, debouncedSearch } = useSearchDebounce()
+const { productSearch, productCategory, productQueryParam, productCategoryQueryParam, productFilterActive, withProductSearch } = useProductFilter()
+const { contactFilter, contactQueryParam, withContactFilter } = useContactFilter()
 const viewMode = ref('list')
 const deleteDialog = ref(false)
 const paymentDialog = ref(false)
@@ -268,7 +299,7 @@ const activeTypes = computed(() =>
 )
 
 const hasActiveFilters = computed(() =>
-  !!debouncedSearch.value || !allStatusesSelected.value || !allTypesSelected.value || !!dateFrom.value || !!dateTo.value || tagFilter.value.length > 0,
+  !!debouncedSearch.value || productFilterActive.value || !!contactFilter.value || !allStatusesSelected.value || !allTypesSelected.value || !!dateFrom.value || !!dateTo.value || tagFilter.value.length > 0,
 )
 
 const filters = computed(() => {
@@ -278,12 +309,15 @@ const filters = computed(() => {
   if (dateFrom.value) f.startDate = dateFrom.value
   if (dateTo.value) f.endDate = dateTo.value
   if (tagFilter.value.length) f.tags = tagFilter.value.join(',')
-  return f
+  return withContactFilter(withProductSearch(f))
 })
 
 // FR-05 (#12): grid state in the querystring; declared before usePaginatedTable.
 useListQueryState([
   { key: 'q', ref: search, mirror: debouncedSearch },
+  productQueryParam,
+  productCategoryQueryParam,
+  contactQueryParam,
   allOptionsParam('type', typeFilter, PURCHASE_TYPES),
   allOptionsParam('status', statusFilter, STATUSES, LEGACY_ALL_STATUSES),
   { key: 'from', ref: dateFrom, codec: 'date' },
@@ -297,6 +331,9 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   entityKey: 'invoices',
   filters,
   urlSync: true,
+  // Owner, 2026-12-08: the highest number first, until the user sorts by a column.
+  defaultSortBy: 'number',
+  defaultSortOrder: 'desc',
   // FR-30.7: rows, not whole documents.
   listFields: true,
 })
@@ -313,6 +350,8 @@ async function fetchSummary() {
   summaryLoading.value = true
   try {
     const params: Record<string, any> = { direction: 'incoming', type: 'invoice' }
+    // The strip counts what the list shows: one contact's documents when the list is filtered to it.
+    if (contactFilter.value) params.contactId = contactFilter.value
     if (dateFrom.value) params.startDate = dateFrom.value
     if (dateTo.value) params.endDate = dateTo.value
     if (tagFilter.value.length) params.tags = tagFilter.value.join(',')
@@ -521,7 +560,12 @@ function rowActions(item: Invoice): RowAction[] {
   return [
     { key: 'open', label: t('common.open'), icon: 'mdi-open-in-app', to: { name: 'invoicing.purchases.edit', params: { id: item._id } } },
     { key: 'receive', label: t('invoicing.receive'), icon: 'mdi-package-down', show: can.canIssue(row), handler: () => receiveInvoice(item) },
-    { key: 'print', label: t('common.print'), icon: 'mdi-printer', handler: () => printRow(item) },
+    { key: 'print', label: t('invoicing.printBill'), icon: 'mdi-printer', handler: () => printRow(item) },
+    // Owner, 2026-12-10: the stock movements the bill booked, as the bill's form prints them; offered once it booked some.
+    {
+      key: 'stock-receipt', label: t('warehouse.printMovement'), icon: 'mdi-clipboard-text-outline',
+      show: !!item.hasStockReceipt, handler: () => openStockReceipt(item),
+    },
     { key: 'payment', label: t('invoicing.recordPayment'), icon: 'mdi-cash', show: can.canRecordPayment(row), handler: () => openPaymentDialog(item) },
     { key: 'credit-note', label: t('invoicing.docType.credit_note'), icon: 'mdi-file-undo', show: can.canCorrect(row), to: note('credit_note') },
     { key: 'debit-note', label: t('invoicing.docType.debit_note'), icon: 'mdi-file-plus-outline', show: can.canCorrect(row), to: note('debit_note') },
@@ -578,7 +622,7 @@ async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detai
 }
 
 // KPI summary tracks the structural scope (dates/tags), not the status filter.
-watch([dateFrom, dateTo, tagFilter], fetchSummary, { deep: true })
+watch([dateFrom, dateTo, tagFilter, contactFilter], fetchSummary, { deep: true })
 
 onMounted(() => {
   fetchItems()

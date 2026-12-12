@@ -100,6 +100,12 @@ export function personKey(claims: SessionClaims | null): string {
   return id ? `user:${id}` : ''
 }
 
+/** Two tokens of one session: the same person in the same org, or both in none. */
+export function sameSession(a: SessionClaims | null, b: SessionClaims | null): boolean {
+  const who = personKey(a)
+  return !!who && who === personKey(b) && (a?.orgId ?? '') === (b?.orgId ?? '') && (a?.type === 'identity') === (b?.type === 'identity')
+}
+
 function parseOrg(raw: string | null): SessionOrg | null {
   if (!raw) return null
   try {
@@ -132,9 +138,23 @@ export function createSession(deps: SessionDeps) {
     }
   }
 
-  const expired = (token: string) => {
+  /** How long `token` has left, in ms: negative once it ran out, Infinity when it names no `exp`. */
+  const msLeft = (token: string) => {
     const exp = decodeClaims(token)?.exp
-    return typeof exp === 'number' && exp * 1000 <= now()
+    return typeof exp === 'number' ? exp * 1000 - now() : Infinity
+  }
+  const expired = (token: string) => msLeft(token) <= 0
+
+  /** Told whenever this tab's token changes: the session refresh (`./refresh.ts`) re-arms its timer on it. */
+  const listeners = new Set<() => void>()
+  const changed = () => {
+    for (const listener of listeners) {
+      try {
+        listener()
+      } catch {
+        // A listener's failure is its own: the session it was told about stands.
+      }
+    }
   }
 
   /** This tab's token, adopting the new-tab default on first use. '' when signed out. */
@@ -148,6 +168,48 @@ export function createSession(deps: SessionDeps) {
     write(deps.tab, TOKEN_KEY, fallback)
     write(deps.tab, ORG_KEY, read(deps.shared, ORG_KEY) || null)
     return fallback
+  }
+
+  /**
+   * The token a session refresh presents as its bearer: this tab's own, even when it has run out. A tab that holds
+   * none yet (a NEW tab) presents the new-tab default, even when that has run out: the refresh cookie brings it back
+   * signed in where `getToken` alone would send it to the login page. '' for a tab that was signed out.
+   */
+  function refreshBearer(): string {
+    const own = read(deps.tab, TOKEN_KEY)
+    if (own) return own
+    if (read(deps.tab, SIGNED_OUT_KEY)) return ''
+    return read(deps.shared, TOKEN_KEY)
+  }
+
+  /**
+   * A refresh traded `presented` for `fresh`. The tab takes it only while it still holds `presented`, or, a tab that
+   * held nothing, while the new-tab default still is `presented` (it adopts it then, with the default's org): a switch
+   * or a sign-in that happened meanwhile wins, and no tab is ever moved. The new-tab default follows only when it
+   * holds the same person in the same org. Returns whether the tab took it.
+   */
+  function adoptRefreshed(presented: string, fresh: string): boolean {
+    if (!presented || !fresh) return false
+    const own = read(deps.tab, TOKEN_KEY)
+    if (own) {
+      if (own !== presented) return false
+    } else {
+      if (read(deps.tab, SIGNED_OUT_KEY) || read(deps.shared, TOKEN_KEY) !== presented) return false
+      write(deps.tab, ORG_KEY, read(deps.shared, ORG_KEY) || null)
+    }
+    write(deps.tab, TOKEN_KEY, fresh)
+    const shared = read(deps.shared, TOKEN_KEY)
+    if (shared && sameSession(decodeClaims(shared), decodeClaims(fresh))) write(deps.shared, TOKEN_KEY, fresh)
+    changed()
+    return true
+  }
+
+  /** Told whenever this tab's token changes. Returns the way to stop. */
+  function subscribe(listener: () => void): () => void {
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
   }
 
   /** This tab's org, or null when signed out or signed in as a person who has not chosen one. */
@@ -185,6 +247,7 @@ export function createSession(deps: SessionDeps) {
     write(deps.shared, TOKEN_KEY, token)
     write(deps.shared, ORG_KEY, orgJson)
     if (org?.id) write(deps.shared, LAST_ORG_KEY, org.id)
+    changed()
   }
 
   /** A fresher copy of this tab's org (from `/auth/me`). Ignored unless it is the token's org. */
@@ -211,6 +274,7 @@ export function createSession(deps: SessionDeps) {
       write(deps.shared, TOKEN_KEY, null)
       write(deps.shared, ORG_KEY, null)
     }
+    changed()
   }
 
   /**
@@ -235,6 +299,7 @@ export function createSession(deps: SessionDeps) {
     write(deps.tab, SIGNED_OUT_KEY, null)
     write(deps.tab, TOKEN_KEY, fallback)
     write(deps.tab, ORG_KEY, read(deps.shared, ORG_KEY) || null)
+    changed()
     return true
   }
 
@@ -280,6 +345,10 @@ export function createSession(deps: SessionDeps) {
 
   return {
     getToken,
+    refreshBearer,
+    adoptRefreshed,
+    msLeft,
+    subscribe,
     getOrg,
     claims,
     isPersonOnly,
@@ -325,6 +394,8 @@ let browser: SessionApi | null = null
  * In a browser there is always a window, so this never rebuilds one there.
  */
 let builtInWindow = false
+/** Who is told of a token change (`onTokenChange`), kept here so a session built again keeps telling them. */
+const tokenListeners = new Set<() => void>()
 // `nav/navigate` replaces this with the portal's sign-in page as seen from this origin.
 let signedOutHandler: () => void = () => {
   window.location.href = '/auth/login'
@@ -341,6 +412,7 @@ function session(): SessionApi {
   const channel = browserChannel()
   browser = createSession({ tab: browserStore('session'), shared: browserStore('local'), channel })
   builtInWindow = inWindow
+  for (const listener of tokenListeners) browser.subscribe(listener)
   if (inWindow) {
     const api = browser
     window.addEventListener('focus', () => api.publish())
@@ -369,3 +441,15 @@ export const updateOrg = (org: SessionOrg) => session().updateOrg(org)
 export const lastOrgId = () => session().lastOrgId()
 export const recoverFrom401 = (failedToken: string) => session().recoverFrom401(failedToken)
 export const logoutEverywhere = (notifyServer?: () => Promise<unknown>) => session().logoutEverywhere(notifyServer)
+// The session refresh (`./refresh.ts`): what it presents, what it keeps, and when to look again.
+export const refreshBearer = () => session().refreshBearer()
+export const adoptRefreshed = (presented: string, fresh: string) => session().adoptRefreshed(presented, fresh)
+export const msLeft = (token: string) => session().msLeft(token)
+export function onTokenChange(listener: () => void): () => void {
+  tokenListeners.add(listener)
+  const stop = session().subscribe(listener)
+  return () => {
+    tokenListeners.delete(listener)
+    stop()
+  }
+}

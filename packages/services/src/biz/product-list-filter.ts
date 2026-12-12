@@ -1,4 +1,5 @@
 import type { Filter, IBatchRepository, IProduct } from 'dal'
+import { getRepos } from '../context.js'
 import { buildProductSearchFilter } from './search.utils.js'
 
 /**
@@ -52,4 +53,37 @@ export function hasProductListFilter(q: ProductListQuery): boolean {
 export async function productIdsMatching(products: IBatchRepository<IProduct>, filter: Record<string, any>): Promise<string[]> {
   const rows = await products.aggregate<{ _id: unknown }>([{ $match: filter as Filter<IProduct> }, { $project: { _id: 1 } }] as any)
   return rows.map((r) => String(r._id))
+}
+
+/**
+ * Owner, 2026-12-07: the articles a document list finds its documents by, as the Movements list finds its movements —
+ * the Products list's search (`productSearch`: every keyword must match) and articles picked by id (`productId`,
+ * comma-separated), the one narrowing the other. Null when the list asks for neither; an empty list finds nothing.
+ *
+ * Owner, 2026-12-08: and the articles of one category (`productCategory`, the Products list's category filter), the
+ * one way a list finds them by category: the typed search never matches a category. With the search too, an article
+ * must satisfy both.
+ */
+export async function productIdsForList(
+  orgId: string,
+  query: { productSearch?: unknown; productCategory?: unknown; productId?: unknown },
+): Promise<string[] | null> {
+  let ids: string[] | null = typeof query.productId === 'string' && query.productId.trim()
+    ? query.productId.split(',').map(id => id.trim()).filter(id => /^[0-9a-f]{24}$/i.test(id))
+    : null
+  const search = typeof query.productSearch === 'string' ? query.productSearch.trim() : ''
+  const category = listProductCategory(query.productCategory)
+  if (search || category) {
+    const matching = new Set(await productIdsMatching(getRepos().products, buildProductListFilter(orgId, { search, category })))
+    ids = ids ? ids.filter(id => matching.has(id)) : [...matching]
+  }
+  return ids
+}
+
+/**
+ * A list's product category: a name, matched whole against the article's `category` as the Products list matches it
+ * (so never trimmed: a stored name keeps its spaces). A blank one, or a parameter sent twice, is none.
+ */
+export function listProductCategory(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined
 }

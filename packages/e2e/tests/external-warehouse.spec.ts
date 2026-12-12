@@ -127,15 +127,21 @@ async function pickArticle(page: Page, w: World) {
 
 /** „Печат" answers the movement as a PDF named after its number, asked for in the page's language. */
 async function expectPrints(page: Page, click: () => Promise<void>, id: string, number: string) {
+  // Owner, 2026-12-10: „Печат на стоково движение" asks which prices the sheet shows before it prints anything.
+  await click()
+  const dialog = page.getByTestId('stock-receipt-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('Печат на стоково движение')
   const answered = page.waitForResponse(r => r.url().includes(`/warehouse/movement/${id}/export`))
   const download = page.waitForEvent('download')
-  await click()
+  await dialog.getByTestId('stock-receipt-confirm').click()
   const response = await answered
   expect(response.status()).toBe(200)
   expect(response.url()).toContain('locale=bg')
   expect(response.headers()['content-type']).toContain('application/pdf')
   expect((await response.body()).subarray(0, 5).toString()).toBe('%PDF-')
   expect((await download).suggestedFilename()).toBe(`${number}.pdf`)
+  await expect(dialog).toBeHidden()
 }
 
 test.describe('an external warehouse', () => {

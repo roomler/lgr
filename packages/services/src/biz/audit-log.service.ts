@@ -1,6 +1,6 @@
 import { nodeRole } from 'config'
 import {
-  Account, AuditLog, Contact, Desktop, Employee, GlobalAuditEntry, InternalOrder, Invoice, JournalEntry, Order, POSSession, Product, Reservation,
+  Account, AuditLog, Contact, Desktop, Employee, GlobalAuditEntry, InternalOrder, Invoice, JournalEntry, Order, Org, POSSession, Product, Reservation,
   StockMovement, User, Warehouse,
 } from 'db/models'
 import { mongoose } from 'db/connection'
@@ -8,25 +8,15 @@ import { HomeElsewhereError } from 'db/home/home'
 import { currentRequest } from 'db/home/request-context'
 import { logger } from '../logger/logger.js'
 import { buildSearchFilter } from './search.utils.js'
-import { capsOfSortKey, seesCosts, seesEveryPrice, seesLevel, type Grant } from 'config/access'
+import { BULGARIAN_TIME_ZONE, isDateOnly, knownTimeZone, localDayEnd, localDayStart } from './local-day.js'
+import { capCreatedValues, createdRecord } from './audit-create-values.js'
+import { visibleChanges } from './audit-visible.js'
+import { type Grant } from 'config/access'
+import { isRecordId } from 'config/audit-search'
+import { escapeSearchRegex } from 'config/search-text'
 
-/** Records whose `lines` carry a cost (`unitCost`, `varianceCost`, an order's expected price). */
-const COST_LINE_ENTITIES = new Set(['stock_movement', 'inventory_count', 'order', 'StockMovement', 'InventoryCount', 'Order'])
-
-/**
- * FR-27.11.C.5 (#529): what changed is itself a figure. For a caller whose role does not see a price level or the cost
- * figures, a change of such a field is dropped from an entry (its field named as a sort key is: `purchasePrice`,
- * `priceTiers`, `sellingPrice`…, and a movement's, a count's or an order's `lines` without the costs). No grant: the
- * system's own reader (the digest), which sees everything.
- */
-export function visibleChanges<C extends { field: string }>(grant: Grant | null | undefined, entityType: string | undefined, changes: readonly C[] | null | undefined): C[] {
-  const list = Array.isArray(changes) ? [...changes] : []
-  if (!grant || seesEveryPrice(grant)) return list
-  return list.filter(c => {
-    if (c?.field === 'lines' && COST_LINE_ENTITIES.has(String(entityType)) && !seesCosts(grant)) return false
-    return capsOfSortKey(c?.field).every(cap => seesLevel(grant, cap))
-  })
-}
+// FR-27.11.C.5: the changes a reader is given, down to a key inside a value (`audit-visible.ts`).
+export { visibleChanges }
 const { Types } = mongoose
 
 const SENSITIVE_FIELDS = new Set(['password', 'token', 'secret', 'apiKey', 'creditCard', 'oauthProviders'])
@@ -109,13 +99,27 @@ export interface AuditQueryOptions {
   module?: string
   entityTypes?: string[]
   entityType?: string
+  /**
+   * The audit page's type filter as one condition, plain types and kinds alike (`audit-log-kinds.ts#auditTypeFilter`).
+   * Given, it stands in for `entityTypes` / `entityType`.
+   */
+  typeCondition?: Record<string, unknown> | null
   entityIds?: string[]
   userIds?: string[]
   userId?: string
   actions?: string[]
   action?: string
+  /** A calendar date (`YYYY-MM-DD`) is a whole day in `timeZone`; anything else is the instant it names. */
   dateFrom?: string
   dateTo?: string
+  /** The zone the period's days are counted in (the person's); absent or unknown, the org's, else Bulgarian time. */
+  timeZone?: string
+  /**
+   * The audit page's search by numbers (`config/audit-search.ts`): an entry whose `entityName` is one of the terms in
+   * any case, or whose `entityId` is a term that is an id or one of `termIds` (the records the numbers name).
+   */
+  terms?: string[]
+  termIds?: string[]
   page?: number
   size?: number
   /** FR-27.11.C.5: the caller's grant; changes of a figure it does not see are dropped. Absent: every change. */
@@ -164,6 +168,8 @@ async function writeEntry(entry: AuditEntry, keep: boolean): Promise<'trail' | '
   let doc: ReturnType<typeof auditDoc> | undefined
   try {
     doc = auditDoc(entry)
+    // A create that says nothing of what it made carries the values the record was made with. Never throws.
+    if (entry.action === 'create' && !doc.changes?.length) doc.changes = await createdValues(entry)
     await AuditLog.create(doc)
     return 'trail'
   } catch (err) {
@@ -180,6 +186,23 @@ async function writeEntry(entry: AuditEntry, keep: boolean): Promise<'trail' | '
     keptHere.count++
     keptHere.lastAt = new Date()
     return 'kept'
+  }
+}
+
+/**
+ * The values a record was created with, as changes from nothing (`audit-create-values.ts`: which records, which fields,
+ * the size caps). Undefined when the type names no record, the record is not found or cannot be read: the entry is
+ * then written without them. Looked up after the request's own writes, in the entry's fire-and-forget write.
+ */
+async function createdValues(entry: AuditEntry): Promise<AuditChange[] | undefined> {
+  try {
+    const made = await createdRecord(entry.orgId, entry.entityType, entry.entityId)
+    if (!made) return undefined
+    const changes = capCreatedValues(diffChanges({}, made).map(c => ({ ...c, oldValue: null })))
+    return changes.length ? changes : undefined
+  } catch (err) {
+    logger.warn({ entityType: entry.entityType, error: err instanceof Error ? err.message : String(err) }, 'Audit: the values of a created record were left out')
+    return undefined
   }
 }
 
@@ -310,6 +333,50 @@ async function auditPage(filter: Record<string, any>, skip: number, size: number
 }
 
 /**
+ * The search by numbers as a condition: the entry's `entityName` is one of the terms, in any case and whatever space
+ * surrounds it (one anchored pattern, each term escaped), or its `entityId` is a term that is an id or a record a
+ * number names. Null: no search.
+ */
+function termsFilter(terms: readonly string[] | undefined, termIds: readonly string[] | undefined): Record<string, unknown>[] | null {
+  if (!terms?.length) return null
+  const or: Record<string, unknown>[] = [{ entityName: new RegExp(`^\\s*(?:${terms.map(escapeSearchRegex).join('|')})\\s*$`, 'i') }]
+  const ids = [...new Set([...terms.filter(isRecordId), ...(termIds ?? [])].map(id => id.toLowerCase()))]
+  // `entityId` is Mixed: an id is stored as an ObjectId (`idOrString`), and is matched as its string too.
+  if (ids.length) or.push({ entityId: { $in: ids.flatMap(id => [new Types.ObjectId(id), id]) } })
+  return or
+}
+
+/** The org's time zone (`Org.settings.timezone`), when it names one; Bulgarian time otherwise. */
+async function orgTimeZone(orgId: string): Promise<string> {
+  const org: { settings?: { timezone?: unknown } } | null = await Org.findById(orgId, { 'settings.timezone': 1 }).lean().exec()
+  return knownTimeZone(org?.settings?.timezone) ?? BULGARIAN_TIME_ZONE
+}
+
+/**
+ * The period as instants. A calendar date (`YYYY-MM-DD`, what a date field holds) is a WHOLE day: `dateFrom` from its
+ * 00:00:00.000 and `dateTo` to its 23:59:59.999, in the zone the page names (the person's) or else the org's, so the
+ * same date in both finds that day. `new Date('2026-12-09')` as the end, as this read before, was the day's first
+ * millisecond in UTC and found nothing of it. Any other value is the instant it names; one that is no date bounds
+ * nothing.
+ */
+async function auditPeriod(orgId: string, options: AuditQueryOptions): Promise<{ $gte?: Date; $lte?: Date } | null> {
+  const { dateFrom: from, dateTo: to } = options
+  if (!from && !to) return null
+  const zone = isDateOnly(from) || isDateOnly(to) ? knownTimeZone(options.timeZone) ?? await orgTimeZone(orgId) : BULGARIAN_TIME_ZONE
+  const at = (value: string | undefined, day: (date: string, zone: string) => Date): Date | undefined => {
+    if (!value) return undefined
+    const d = isDateOnly(value) ? day(value, zone) : new Date(value)
+    return Number.isNaN(d.getTime()) ? undefined : d
+  }
+  const window: { $gte?: Date; $lte?: Date } = {}
+  const start = at(from, localDayStart)
+  const end = at(to, localDayEnd)
+  if (start) window.$gte = start
+  if (end) window.$lte = end
+  return start || end ? window : null
+}
+
+/**
  * Query audit logs with filters and pagination.
  */
 export async function queryAuditLogs(orgId: string, options: AuditQueryOptions = {}) {
@@ -319,8 +386,11 @@ export async function queryAuditLogs(orgId: string, options: AuditQueryOptions =
   const modules = options.modules?.length ? options.modules : options.module ? [options.module] : null
   if (modules) filter.module = modules.length === 1 ? modules[0] : { $in: modules }
 
+  // Every condition an entry must meet besides the plain fields: the type filter (when it names a kind), the numbers.
+  const and: Record<string, unknown>[] = []
   const entityTypes = options.entityTypes?.length ? options.entityTypes : options.entityType ? [options.entityType] : null
-  if (entityTypes) filter.entityType = entityTypes.length === 1 ? entityTypes[0] : { $in: entityTypes }
+  if (options.typeCondition) and.push(options.typeCondition)
+  else if (entityTypes) filter.entityType = entityTypes.length === 1 ? entityTypes[0] : { $in: entityTypes }
 
   const actions = options.actions?.length ? options.actions : options.action ? [options.action] : null
   if (actions) filter.action = actions.length === 1 ? actions[0] : { $in: actions }
@@ -334,11 +404,12 @@ export async function queryAuditLogs(orgId: string, options: AuditQueryOptions =
     filter.entityId = { $in: options.entityIds.flatMap(id => [idOrString(id), String(id)]) }
   }
 
-  if (options.dateFrom || options.dateTo) {
-    filter.timestamp = {} as any
-    if (options.dateFrom) filter.timestamp.$gte = new Date(options.dateFrom)
-    if (options.dateTo) filter.timestamp.$lte = new Date(options.dateTo)
-  }
+  const termFilter = termsFilter(options.terms, options.termIds)
+  if (termFilter) and.push({ $or: termFilter })
+  if (and.length) filter.$and = and
+
+  const period = await auditPeriod(orgId, options)
+  if (period) filter.timestamp = period
 
   const page = options.page ?? 0
   const size = options.size ?? 25
@@ -368,7 +439,7 @@ export async function queryAuditLogs(orgId: string, options: AuditQueryOptions =
     timestamp: d.timestamp?.toISOString(),
   }))
 
-  return { auditLogs: logs, total, page, size, totalPages: Math.ceil(total / size) }
+  return { auditLogs: logs, total, page, size, totalPages: size > 0 ? Math.ceil(total / size) : Math.min(total, 1) }
 }
 
 /** A field's values in the org's trail, and on global in the entries it kept for itself (`GlobalAuditEntry`). */
@@ -423,11 +494,14 @@ export const SEARCHABLE_ENTITY_TYPES: readonly string[] = Object.keys(ENTITY_SEA
 /**
  * Search entities by type for autocomplete. The keyword goes through `buildSearchFilter`, as every other search does:
  * escaped, so a keyword of pattern characters finds the rows that contain those characters and nothing else.
+ * `narrow`: a kind of the type (`audit-log-kinds.ts#kindSearch`), its records only, searched in its fields.
  */
-export async function searchEntitiesByType(orgId: string, entityType: string, query: string, limit = 10) {
+export async function searchEntitiesByType(orgId: string, entityType: string, query: string, limit = 10, narrow?: { filter: Record<string, unknown>; fields?: string[] }) {
   const cfg = ENTITY_SEARCH[entityType]
   if (!cfg) return []
-  const filter = { orgId: new Types.ObjectId(orgId), ...(query ? buildSearchFilter(query, cfg.fields, cfg.lowered ? { lowered: cfg.lowered } : undefined) : {}) }
+  const keyword = query ? buildSearchFilter(query, narrow?.fields ?? cfg.fields, cfg.lowered ? { lowered: cfg.lowered } : undefined) : {}
+  const parts = [narrow?.filter, keyword].filter(p => p && Object.keys(p).length)
+  const filter = { orgId: new Types.ObjectId(orgId), ...(parts.length ? { $and: parts } : {}) }
   const rows: any[] = await cfg.model().find(filter, { [cfg.label]: 1 }).sort({ [cfg.label]: 1 }).limit(limit).lean().exec()
   return rows.map(r => ({ id: String(r._id), label: String(r[cfg.label] ?? r._id) }))
 }

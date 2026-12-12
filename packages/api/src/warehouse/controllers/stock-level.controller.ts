@@ -7,8 +7,9 @@ import { getProductsSupplyTotals } from 'services/biz/product-supply.service'
 import { grantOf } from 'services/biz/access/evaluate'
 import { redactStockCost } from 'config/access'
 import { productIdsPassingStockFilter } from 'services/biz/product-stock-filter'
+import { byArticleName, findStockLevelPageByName } from 'services/biz/stock-level-order'
 import { chooseListSort } from 'config/list-sorts'
-import { COUNT_FIELDS, listProjection } from 'config/list-rows'
+import { COUNT_FIELDS, listProjection, pageUnderCeiling } from 'config/list-rows'
 
 export const stockLevelController = new Elysia({ prefix: '/org/:orgId/warehouse/stock-level' })
   .use(AppAuthService)
@@ -58,11 +59,15 @@ export const stockLevelController = new Elysia({ prefix: '/org/:orgId/warehouse/
     // FR-30.8: the count form's lean "all" (`fields=count`) is the one answer past the ceiling, and it is narrow: a count
     // of a warehouse lists every level in it. Anything else is a list's page, cut at the ceiling.
     const lean = query.fields === COUNT_FIELDS
-    const result = await r.stockLevels.findAll(
-      filter,
-      { page, size, sort: { [sort.field]: sort.order }, unbounded: lean },
-      { select: lean ? ['productId', 'warehouseId', 'quantity', 'avgCost'] : listProjection('stockLevels', query.fields) },
-    )
+    const select = lean ? ['productId', 'warehouseId', 'quantity', 'avgCost'] : listProjection('stockLevels', query.fields)
+    // By the article's name, which a level does not carry: a page is read in that order (`stock-level-order`). The lean
+    // "all" reads every level and its article's name below anyway, so it is put in order once it has them: a new
+    // count's lines come by name.
+    const byName = sort.key === 'productName'
+    const everyRow = lean && pageUnderCeiling(size, true).take === Infinity
+    const result = byName && !everyRow
+      ? await findStockLevelPageByName(r.stockLevels, filter, sort.order, page, size, select, lean)
+      : await r.stockLevels.findAll(filter, { page, size, sort: byName ? {} : { [sort.field]: sort.order }, unbounded: lean }, { select })
 
     // Manual lookups to replace .populate()
     const productIds = new Set<string>()
@@ -95,6 +100,7 @@ export const stockLevelController = new Elysia({ prefix: '/org/:orgId/warehouse/
         warehouseName: warehouse?.name || '',
       }
     })
+    if (byName && everyRow) stockLevels.sort(byArticleName(sort.order))
 
     return { stockLevels, total: result.total, page: result.page, size: result.size, totalPages: result.totalPages, ...(result.truncated ? { truncated: true } : {}) }
   }, { isSignIn: true })

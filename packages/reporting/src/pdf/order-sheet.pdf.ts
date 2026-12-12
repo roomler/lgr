@@ -1,5 +1,6 @@
 import { markdownToPdf, mdText } from './base.pdf.js'
 import { orderSheetI18n, type OrderSheetCtx } from '../order-sheet.i18n.js'
+import { sheetCodeColumns } from '../print-line-columns.js'
 
 /**
  * Per-supplier-group Order sheets as PDF (markdown, printed by `markdownToPdf`).
@@ -39,23 +40,30 @@ export function buildOrderSheetMarkdown(ctx: OrderSheetCtx, variant: 'supplier' 
   if (ctx.group.reference) supplierBits.push(`${t.notes}: ${ctx.group.reference}`)
   md += `| ${buyerBits.map(esc).join('<br>')} | ${supplierBits.map(esc).join('<br>')} |\n\n`
 
+  // The order tree's code columns (`lineColumns`), right after the article; none asked, the sheet as it always was.
+  const codes = sheetCodeColumns(ctx.lineColumns, ctx.locale)
+  const codeHeads = codes.map((c) => `${esc(c.heading)} | `).join('')
+  const codeRule = codes.map(() => '---|').join('')
+  const codeCells = (p: any) => codes.map((c) => `${esc(c.of(p))} | `).join('')
+  const codeBlanks = codes.map(() => ' | ').join('')
+
   if (variant === 'supplier') {
-    md += `| № | ${t.product} | ${t.sku} | ${t.qty} | ${t.unit} | ${t.offerPrice} | ${t.offerTotal} | ${t.deliveryTime} |\n`
-    md += `|---|---|---|---:|---|---|---|---|\n`
+    md += `| № | ${t.product} | ${codeHeads}${t.sku} | ${t.qty} | ${t.unit} | ${t.offerPrice} | ${t.offerTotal} | ${t.deliveryTime} |\n`
+    md += `|---|---|${codeRule}---|---:|---|---|---|---|\n`
     lines.forEach((line, i) => {
       const p = line.productId ? ctx.productInfo[String(line.productId)] : undefined
-      md += `| ${i + 1} | ${esc(line.description || p?.name)} | ${esc(line.sku || p?.sku || '')} | ${Number(line.quantity) || 0} | ${esc(line.unit || p?.unit || '')} |  |  |  |\n`
+      md += `| ${i + 1} | ${esc(line.description || p?.name)} | ${codeCells(p)}${esc(line.sku || p?.sku || '')} | ${Number(line.quantity) || 0} | ${esc(line.unit || p?.unit || '')} |  |  |  |\n`
     })
     md += `\n*${t.fillInHint}*\n\n`
   } else {
-    md += `| № | ${t.product} | ${t.qty} | ${t.warehouse} | ${t.allocated} | ${t.received} | ${t.reservedFor} | ${t.reservedQty} | ${t.free} |\n`
-    md += `|---|---|---:|---|---:|---:|---|---:|---:|\n`
+    md += `| № | ${t.product} | ${codeHeads}${t.qty} | ${t.warehouse} | ${t.allocated} | ${t.received} | ${t.reservedFor} | ${t.reservedQty} | ${t.free} |\n`
+    md += `|---|---|${codeRule}---:|---|---:|---:|---|---:|---:|\n`
     lines.forEach((line, i) => {
       const p = line.productId ? ctx.productInfo[String(line.productId)] : undefined
       const name = esc(line.description || p?.name)
       const allocations: any[] = line.allocations || []
       if (!allocations.length) {
-        md += `| ${i + 1} | **${name}** | ${Number(line.quantity) || 0} |  |  |  |  |  |  |\n`
+        md += `| ${i + 1} | **${name}** | ${codeCells(p)}${Number(line.quantity) || 0} |  |  |  |  |  |  |\n`
         return
       }
       let firstOfLine = true
@@ -65,14 +73,14 @@ export function buildOrderSheetMarkdown(ctx: OrderSheetCtx, variant: 'supplier' 
         const reservedSum = reservations.reduce((s: number, r: any) => s + (Number(r.quantity) || 0), 0)
         const free = Math.max(0, (Number(alloc.quantity) || 0) - reservedSum)
         if (!reservations.length) {
-          md += `| ${firstOfLine ? i + 1 : ''} | ${firstOfLine ? `**${name}**` : ''} | ${firstOfLine ? Number(line.quantity) || 0 : ''} | ${whName} | ${Number(alloc.quantity) || 0} | ${Number(alloc.receivedQuantity) || 0} |  |  | ${free} |\n`
+          md += `| ${firstOfLine ? i + 1 : ''} | ${firstOfLine ? `**${name}**` : ''} | ${firstOfLine ? codeCells(p) : codeBlanks}${firstOfLine ? Number(line.quantity) || 0 : ''} | ${whName} | ${Number(alloc.quantity) || 0} | ${Number(alloc.receivedQuantity) || 0} |  |  | ${free} |\n`
           firstOfLine = false
           continue
         }
         let firstOfAlloc = true
         for (const res of reservations) {
           const clientName = esc(ctx.contactNames[String(res.contactId)] || '')
-          md += `| ${firstOfLine ? i + 1 : ''} | ${firstOfLine ? `**${name}**` : ''} | ${firstOfLine ? Number(line.quantity) || 0 : ''} | ${firstOfAlloc ? whName : ''} | ${firstOfAlloc ? Number(alloc.quantity) || 0 : ''} | ${firstOfAlloc ? Number(alloc.receivedQuantity) || 0 : ''} | ${clientName} | ${Number(res.quantity) || 0} | ${firstOfAlloc ? free : ''} |\n`
+          md += `| ${firstOfLine ? i + 1 : ''} | ${firstOfLine ? `**${name}**` : ''} | ${firstOfLine ? codeCells(p) : codeBlanks}${firstOfLine ? Number(line.quantity) || 0 : ''} | ${firstOfAlloc ? whName : ''} | ${firstOfAlloc ? Number(alloc.quantity) || 0 : ''} | ${firstOfAlloc ? Number(alloc.receivedQuantity) || 0 : ''} | ${clientName} | ${Number(res.quantity) || 0} | ${firstOfAlloc ? free : ''} |\n`
           firstOfLine = false
           firstOfAlloc = false
         }
@@ -80,7 +88,7 @@ export function buildOrderSheetMarkdown(ctx: OrderSheetCtx, variant: 'supplier' 
       const allocated = allocations.reduce((s: number, a: any) => s + (Number(a.quantity) || 0), 0)
       const unallocated = Math.max(0, (Number(line.quantity) || 0) - allocated)
       if (unallocated > 0) {
-        md += `|  |  |  | *${t.unallocated}* | ${unallocated} |  |  |  |  |\n`
+        md += `|  |  | ${codeBlanks} | *${t.unallocated}* | ${unallocated} |  |  |  |  |\n`
       }
     })
     md += `\n`

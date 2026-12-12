@@ -1,6 +1,6 @@
 import { PRICE_TIERS, PRICE_TIER_COLUMN_PREFIX } from 'config/constants'
 import type { Filter, IBatchRepository, IProduct, PageResult, Projection } from 'dal'
-import { findPageSortedBy } from './sorted-page.js'
+import { findPageSortedBy, orderedIdsBy } from './sorted-page.js'
 
 /**
  * The Products list sorts by a price tier's column (`web/src/modules/inventory/.../product-price-columns.ts`).
@@ -28,6 +28,21 @@ export function findProductsByTierPrice(
   size: number,
   select?: Projection,
 ): Promise<PageResult<IProduct>> {
+  return findPageSortedBy(products, filter, tierPriceKeyStages(tierName), order, page, size, { name: 1 }, select)
+}
+
+/** Every filtered article's id, in the order `findProductsByTierPrice` pages them (the Products export). */
+export function orderedProductIdsByTierPrice(
+  products: IBatchRepository<IProduct>,
+  filter: Filter<IProduct>,
+  tierName: string,
+  order: 1 | -1,
+): Promise<string[]> {
+  return orderedIdsBy(products, filter, tierPriceKeyStages(tierName), order, { name: 1 })
+}
+
+/** The stage that keys an article by its price in the tier of this name (null when it has none there). */
+function tierPriceKeyStages(tierName: string): Record<string, unknown>[] {
   const squashed = tierName.replace(/\s+/g, '')
   const tierPrice = {
     $let: {
@@ -44,5 +59,5 @@ export function findProductsByTierPrice(
       in: { $cond: [{ $gt: ['$$t.finalPrice', 0] }, '$$t.finalPrice', null] },
     },
   }
-  return findPageSortedBy(products, filter, [{ $addFields: { sortKey: tierPrice } }], order, page, size, { name: 1 }, select)
+  return [{ $addFields: { sortKey: tierPrice } }]
 }

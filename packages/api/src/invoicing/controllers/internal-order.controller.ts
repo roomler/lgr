@@ -5,6 +5,8 @@ import { pinnedPriceRefusal } from 'services/biz/sales-lines'
 import { conversionAnswer } from '../lib/reservation-convert.js'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { buildSearchFilter } from 'services/biz/search.utils'
+import { productIdsForList } from 'services/biz/product-list-filter'
+import { listContactId } from 'services/biz/list-contact-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
 import { syncInternalOrderDerivedState } from 'services/biz/reservation.service'
@@ -29,6 +31,8 @@ import { linePricePinned, pinnedPriceOf } from 'config/order-line-price'
 import { buildConversionInvoice, planConversion, ConversionError, type ConversionItem, type ConversionPlan } from '../lib/reservation-convert.js'
 import { canExport } from '../lib/export-access.js'
 import { renderInternalOrderPdf } from '../lib/internal-order-pdf.js'
+import { lineColumnsAsked } from '../lib/print-line-columns.js'
+import { ORDER_SHEET_LINE_COLUMN_KEYS } from 'config/print-line-columns'
 
 // ── numbering ─────────────────────────────────────────────────────────────────
 // Internal orders: issued ORDI-YYYY-NNNNN (key INTERNAL_ORDER), drafts
@@ -196,12 +200,19 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
         ...(ids.length ? [{ contactId: { $in: ids } }] : []),
       ]
     }
+    // Owner, 2026-12-07: the orders with an article on a line that the product search finds (`productIdsForList`).
+    const productIds = await productIdsForList(orgId, query)
+    if (productIds) filter['lines.productId'] = { $in: productIds }
+    // Owner, 2026-12-08: one client's orders (`list-contact-filter`: what is no id finds none).
+    const contactId = listContactId(query.contactId)
+    if (contactId) filter.contactId = contactId
 
     const page = Math.max(0, Number(query.page) || 0)
     const size = query.size !== undefined ? Number(query.size) : 10
     // The grid's № column is `number`, which only the rows built below carry: sort on the
     // stored number, or Mongo sorts on a field no document has and nothing moves (B-12).
-    const sortBy = query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string) || 'createdAt'
+    // With no sort named, the number too, the highest first (owner, 2026-12-08).
+    const sortBy = query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string) || 'orderNumber'
     const sortOrder = (query.sortOrder as string) === 'asc' ? 1 : -1
 
     const [items, total] = await Promise.all([
@@ -630,7 +641,10 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     if (!user) return status(401, { message: 'Unauthorized' })
     if (!canExport(user)) return status(403, { message: 'Forbidden' })
 
-    const result = await renderInternalOrderPdf(orgId, id, { locale: (query.locale as string) || undefined })
+    // The order tree's code columns, right after the article (`lineColumns` ⊆ code, tariffCode). Still no price.
+    const lineColumns = lineColumnsAsked(query.lineColumns, ORDER_SHEET_LINE_COLUMN_KEYS)
+    if (lineColumns.refused) return status(422, lineColumns.refused)
+    const result = await renderInternalOrderPdf(orgId, id, { locale: (query.locale as string) || undefined, lineColumns: lineColumns.keys })
     if (!result.ok) return status(result.status, { message: result.message, ...(result.detail ? { detail: result.detail } : {}) })
     set.headers['content-type'] = 'application/pdf'
     set.headers['content-disposition'] = `attachment; filename="${result.filename}"`

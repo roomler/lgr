@@ -21,6 +21,7 @@ import { useI18n } from 'vue-i18n'
 import { httpClient, setRefusalTranslator, UNEXPECTED_ERROR_CODE } from 'ui-shared/composables/useHttpClient'
 import { STOCK_REFUSAL_CODES } from 'ui-shared/composables/stock-refusals'
 import { onHomeChanged } from 'ui-shared/composables/useHomeChanged'
+import { homeWaitText, type HomeWait } from './home-wait'
 
 /**
  * FR-20.75 (plan step P3-5) — where the org lives, above every page of every app, when it is not
@@ -36,7 +37,7 @@ import { onHomeChanged } from 'ui-shared/composables/useHomeChanged'
  */
 
 const props = defineProps<{ orgId?: string | null }>()
-const { t, locale } = useI18n()
+const { t, te, locale } = useI18n()
 
 interface HomeStatus {
   home: 'here' | 'master' | 'global'
@@ -47,6 +48,7 @@ interface HomeStatus {
   online?: boolean
   since?: string | null
   asOf?: string | null
+  waiting?: HomeWait | null
 }
 
 const status = ref<HomeStatus | null>(null)
@@ -91,6 +93,10 @@ const stopTranslating = setRefusalTranslator((code, data) => {
   if (REFUSALS[code]) return t(REFUSALS[code])
   if (code === UNEXPECTED_ERROR_CODE) return t('common.unexpectedError')
   if ((STOCK_REFUSAL_CODES as readonly string[]).includes(code)) return t(`warehouse.refusals.${code}`, data ?? {})
+  // B37: an EU VAT check that could not run, in the words of its reason. This is the message a clerk meets first:
+  // a 5xx is said here, and the form's own sentence queues behind it (the same words are said once).
+  const why = code === 'lookup_unavailable' && typeof data?.reason === 'string' ? `invoicing.vatLookupUnavailable.${data.reason}` : ''
+  if (why && te(why)) return t(why)
   return null
 })
 // A page that moved the org, or reopened its numbering, says so: look again now.
@@ -111,6 +117,9 @@ const kind = computed(() => {
 const text = computed(() => {
   const s = status.value
   if (!s) return ''
+  // FR-20.80, B31 (R12): on a server, what its move back waits on and since when, while lgrai.app says them.
+  const waits = homeWaitText(s, t, when)
+  if (waits) return waits
   if (s.moving) return t('home.moving')
   if (s.home === 'here') return s.seriesFrozen ? t('home.seriesFrozen') : ''
   if (s.home === 'master') {

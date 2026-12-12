@@ -17,6 +17,9 @@
     <template #filters>
       <FilterBar v-model:search="search">
         <v-col cols="12" sm="6" md="3">
+          <ContactFilterField v-model="contactFilter" :org-url="appStore.orgUrl()" />
+        </v-col>
+        <v-col cols="12" sm="6" md="3">
           <v-select v-model="typeFilter" :label="$t('common.type')" :items="typeFilterOptions" clearable />
         </v-col>
       </FilterBar>
@@ -100,6 +103,8 @@ import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
 import { useListQueryState } from 'ui-shared/composables/useListQueryState'
+import { useContactFilter } from 'ui-shared/composables/useContactFilter'
+import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import CreateButton from 'ui-shared/components/CreateButton.vue'
 import DateField from 'ui-shared/components/DateField.vue'
 import ListScaffold from 'ui-shared/components/ListScaffold.vue'
@@ -132,18 +137,21 @@ const typeOptions = computed(() => [
   { title: t('invoicing.disbursement'), value: 'disbursement' },
 ])
 
-const hasActiveFilters = computed(() => !!debouncedSearch.value || !!typeFilter.value)
+const { contactFilter, contactQueryParam, withContactFilter } = useContactFilter()
+
+const hasActiveFilters = computed(() => !!debouncedSearch.value || !!contactFilter.value || !!typeFilter.value)
 
 const filters = computed(() => {
   const f: Record<string, any> = {}
   if (debouncedSearch.value) f.search = debouncedSearch.value
   if (typeFilter.value) f.type = typeFilter.value
-  return f
+  return withContactFilter(f)
 })
 
 // FR-05 (#12): grid state in the querystring; declared before usePaginatedTable.
 useListQueryState([
   { key: 'q', ref: search, mirror: debouncedSearch },
+  contactQueryParam,
   { key: 'type', ref: typeFilter },
 ])
 
@@ -152,6 +160,9 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   entityKey: 'cashOrders',
   filters,
   urlSync: true,
+  // Owner, 2026-12-08: the highest number first, until the user sorts by a column.
+  defaultSortBy: 'number',
+  defaultSortOrder: 'desc',
 })
 
 const emptyForm = () => ({ type: 'receipt', party: '', date: new Date().toISOString().split('T')[0], amount: 0, accountId: '', counterAccountId: '', description: '' })

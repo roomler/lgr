@@ -75,6 +75,8 @@ export interface IProduct extends TenantEntity {
   barcode?: string
   name: string
   tariffCode?: string
+  /** The previous system's article code: text (leading zeros kept), not unique. */
+  code?: string
   description?: string
   category: string
   categoryId?: string
@@ -163,6 +165,8 @@ export interface IStockMovementLine {
   costAllocations?: ICostAllocation[]
   resolvedUnitCost?: number
   costingMethod?: string
+  /** The article's price at each level when the movement's prices were taken (`config/movement-prices`). */
+  prices?: Array<{ level: string; price: number }>
 }
 
 // ── StockLocation ──
@@ -234,6 +238,19 @@ export interface IStockMovement extends TenantEntity {
   /** The mirror that took its stock back when its document was removed. It stays `completed`. */
   reversedBy?: string
   reversedAt?: Date
+  /** The movement this one reverts (`movement-revert.service`). */
+  reversalOf?: string
+  /** How many times this booked movement was edited (`movement-edit.service`); absent until the first. */
+  revision?: number
+  /** The document it was booked from, by its number (`sklrazp_0000012698`), or what its author typed. */
+  reference?: string
+  editedAt?: Date
+  editedBy?: string
+  /** When the lines' `prices` were taken, and on what (`config/movement-prices`); absent until they are. */
+  pricesAt?: Date
+  pricesFrom?: 'booking' | 'edit' | 'document' | 'backfill'
+  /** FR-21.4: a record of goods another movement moved, kept for the history only (see the model). */
+  recordOnly?: boolean
   movementNumber: string
   type: string
   status: string

@@ -1,4 +1,5 @@
 import { Invoice } from 'db/models'
+import { personName } from 'config/document-signers'
 import { getRepos } from '../../context.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { documentAmounts } from '../document-amounts.js'
@@ -11,8 +12,25 @@ import { syncOrderForInvoice } from '../reservation.service.js'
 import { typedPriceRefusal, withArticleUnits } from '../sales-lines.js'
 import { PendingTransferError, checkPendingTransfers, discardPendingTransfers } from '../stock-transfer.service.js'
 import { upsertTags } from '../tag.service.js'
+import { personNameOf } from '../creator-name.js'
+import { inactivePartyRefusal } from '../inactive-contact.js'
 import { foreignCurrencyRefusal, statusEntry, validateRelatedInvoiceRef, validateReservationLineRefs } from './document-checks.js'
 import { refuse } from './refused.js'
+
+/**
+ * Whether the `preparedBy` of a document being created only repeats its own creator's name. „Съставил" on a document
+ * we issue IS its creator, by the name they carry when it prints (`config/document-signers`), so such a text says
+ * nothing the creator does not, and stored it would freeze that name across a rename: the cash-sale import scripts
+ * stamped the importing account's name until 2026-12-07. Compared with the session's name and the member's name now,
+ * since a session issued before a rename still carries the old one. A bill keeps its text: there it names the
+ * SUPPLIER's preparer, and its receiver is the creator.
+ */
+async function repeatsCreatorName(orgId: string, user: any, body: any): Promise<boolean> {
+  const text = typeof body.preparedBy === 'string' ? body.preparedBy.trim() : ''
+  if (!text || body.direction === 'incoming') return false
+  if (text === personName(user)) return true
+  return text === (await personNameOf(orgId, user?.id))
+}
 
 /**
  * FR-32.21 (#797): creating a document, `POST /invoices`. The route reads the key, says which kinds the session
@@ -146,6 +164,8 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
   // already moved the goods write it — the cash-sale invoice, the import's stock-note match,
   // `/invoicing/bills/from-receipt` — never a client (FR-22.31).
   delete body.stockSource
+  // „Съставил" is the creator, read when the document prints: a text that only repeats their name is not stored.
+  if (await repeatsCreatorName(orgId, user, body)) delete body.preparedBy
 
   // Inline product-master updates ride alongside the bill in one Mongo transaction.
   // Purchase bills only; not reachable from desktop/SQLite (desktop-ui has no bills form).
@@ -205,6 +225,13 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
   if (typed) {
     await discardRequested()
     return refuse(403, typed)
+  }
+  // A deactivated contact (deleted on the Contacts page) is no party to a new document; a note may still name the
+  // contact of the invoice it corrects (`inactive-contact.ts`). A definitive answer too, so the transfers go (#454).
+  const inactiveParty = await inactivePartyRefusal(orgId, { contactId: body.contactId, relatedInvoiceId: body.relatedInvoiceId })
+  if (inactiveParty) {
+    await discardRequested()
+    return refuse(422, inactiveParty)
   }
   if (pendingTransferIds?.length) {
     // Checked before the insert, so a refused list draws no CS number.

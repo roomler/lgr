@@ -211,7 +211,8 @@
                           <v-chip v-if="l.matchedBy" size="x-small" variant="text" class="ml-1">{{ l.matchedBy }}</v-chip>
                         </td>
                         <td class="text-caption text-end">{{ l.quantity ?? '—' }}</td>
-                        <td class="text-caption text-end">{{ l.unitPrice ?? '—' }}</td>
+                        <!-- A unit price: four decimals, as the document import's own review shows it (`DocImportLines`). -->
+                        <td class="text-caption text-end">{{ l.unitPrice == null ? '—' : formatPrice(l.unitPrice, null, { grouping: false }) }}</td>
                         <td class="text-caption">
                           <div v-for="(m, i) in l.messages" :key="i" :class="l.severity === 'error' ? 'text-error' : 'text-warning'">{{ m }}</div>
                         </td>
@@ -430,7 +431,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDateTime } from 'ui-shared/format'
+import { formatDateTime, formatPrice } from 'ui-shared/format'
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'

@@ -2,6 +2,7 @@ import type { RepositoryRegistry } from 'dal'
 import { DuplicateError } from 'dal'
 import type { IStockMovement } from 'dal/entities'
 import type { CostingMethod } from 'config'
+import type { MovementLinePrice } from 'config/movement-prices'
 import type { ClientSession } from 'mongoose'
 import { StockLevel, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
@@ -12,6 +13,7 @@ import {
 } from './costing.service.js'
 import { eventBus } from '../events/event-bus.js'
 import { externalWarehouseIds } from './external-warehouses.js'
+import { pricesAtBooking } from './movement-prices.service.js'
 import { inTransaction } from './transaction.js'
 import { ttlCache } from '../utils/ttl-cache.js'
 import { enqueuePosting } from './postings/posting.service.js'
@@ -181,14 +183,52 @@ export function announceMovementConfirmed(movement: IStockMovement): void {
 }
 
 /**
- * The writes of one booking, in `session`: the levels, the cost layers and the movement's status.
+ * The writes of one booking, in `session`: the levels and cost layers (`bookLines`), the movement's status with its
+ * articles' prices of this moment (`movement-prices.service#pricesAtBooking`, owner 2026-12-10), its posting.
+ */
+async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opts: ConfirmMovementOptions | undefined, session: ClientSession): Promise<IStockMovement> {
+  const movementId = String(movement.id)
+  const orgId = movement.orgId
+  const { lines: updatedLines, fromExternal, toExternal, prices } = await bookLines(movement, r, opts, session)
+
+  const updated = await r.stockMovements.update(movementId, {
+    status: 'completed',
+    // Its lines with their articles' prices of this moment, `pricesAt` and `pricesFrom` (the lines it books).
+    ...pricesAtBooking(movement, updatedLines, prices),
+    claimedUntil: null,
+    // An external side leaves the stock fields: completed, they name what moved (see above).
+    ...(fromExternal ? { fromWarehouseId: null, externalFromWarehouseId: movement.fromWarehouseId } : {}),
+    ...(toExternal ? { toWarehouseId: null, externalToWarehouseId: movement.toWarehouseId } : {}),
+  } as any, { session })
+  if (!updated) throw new Error('Failed to update movement status')
+  // FR-29.15: the valuation entry it owes, in the booking's own transaction (`postings/posting.service`).
+  await enqueuePosting(orgId, { event: 'stock.movement.confirmed', movementId, movementType: movement.type }, { session })
+  return updated
+}
+
+/**
+ * What one booking moved: its lines with what each moved at, which side named an external warehouse, and its
+ * articles' prices as the booking read them (`movement-prices.service`: the booking keeps them on its lines).
+ */
+export interface BookedLines {
+  lines: any[]
+  fromExternal: boolean
+  toExternal: boolean
+  prices: Map<string, MovementLinePrice[]>
+}
+
+/**
+ * The levels and cost layers of one booking, in `session`, and nothing else: no status, no posting. A draft's confirm
+ * books with it (`bookMovement`), and so does an edit of a booked movement (`movement-edit.service`), which books the
+ * old lines' mirror and then the new lines in one transaction. A movement carrying `reversalOf` books as a reversal:
+ * what leaves takes its own cost with it, and the average goes back (`moveLevel`).
  *
  * FR-29.5: what it reads does not grow with the lines: the warehouses' external flags, the articles'
- * costing (`costingOfArticles`, two reads) and, for goods from an external warehouse, what they cost
+ * costing and prices (`costingOfArticles`, two reads) and, for goods from an external warehouse, what they cost
  * here (`costsAt`, two). Per line it writes the level (one round trip, two when the level is new) and,
  * on a layered method, reads and takes the layers.
  */
-async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opts: ConfirmMovementOptions | undefined, session: ClientSession): Promise<IStockMovement> {
+export async function bookLines(movement: IStockMovement, r: RepositoryRegistry, opts: ConfirmMovementOptions | undefined, session: ClientSession): Promise<BookedLines> {
   const movementId = String(movement.id)
   const orgId = movement.orgId
   const movementDate = movement.date || new Date()
@@ -208,9 +248,14 @@ async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opt
   const uncosted = fromExternal && toWarehouseId ? movement.lines.filter(l => !(costOf(l) > 0)).map(l => l.productId) : []
   const costHere = uncosted.length ? await costsAt(orgId, toWarehouseId!, uncosted, r, session) : undefined
 
-  // FR-29.5: the org's costing method once and the articles' in one query, not per line.
-  const costing = await costingOfArticles(orgId, movement.lines.map(l => l.productId), r, { session })
-  const booking = (productId: unknown): BookingContext => ({ session, ...costing.get(String(productId)) })
+  // FR-29.5: the org's costing method once and the articles' in one query, not per line. The same query reads
+  // their prices, which `bookMovement` keeps on the lines.
+  const prices = new Map<string, MovementLinePrice[]>()
+  const costing = await costingOfArticles(orgId, movement.lines.map(l => l.productId), r, { session, prices })
+  // A reversal (owner, 2026-12-07, `movement-revert.service`) takes the goods back at what they moved at, and what it
+  // takes out of a level takes that value with it: the average goes back to what it was (`moveLevel`).
+  const restoring = !!movement.reversalOf
+  const booking = (productId: unknown): BookingContext => ({ session, ...costing.get(String(productId)), ...(restoring ? { restoreAverage: true } : {}) })
 
   for (const line of movement.lines) {
     const productId = line.productId
@@ -221,7 +266,7 @@ async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opt
       // ⚠ A dispatch's `unitCost` is the sale price. What leaves a level never moves its average, so
       // this only says what a level opened by this movement starts with: no cost known, and not
       // what the goods sold for, which the next sale out of it would read as their cost (FR-25).
-      const leavingAt = movement.type === 'dispatch' ? 0 : line.unitCost
+      const leavingAt = restoring ? costOf(line) : movement.type === 'dispatch' ? 0 : line.unitCost
       consumptionResult = await adjustStock(orgId, productId, fromWarehouseId, -line.quantity, leavingAt, r, booking(productId))
     }
 
@@ -267,28 +312,17 @@ async function bookMovement(movement: IStockMovement, r: RepositoryRegistry, opt
       costingMethod: consumptionResult?.costingMethod,
     })
   }
-
-  const updated = await r.stockMovements.update(movementId, {
-    status: 'completed',
-    lines: updatedLines,
-    claimedUntil: null,
-    // An external side leaves the stock fields: completed, they name what moved (see above).
-    ...(fromExternal ? { fromWarehouseId: null, externalFromWarehouseId: movement.fromWarehouseId } : {}),
-    ...(toExternal ? { toWarehouseId: null, externalToWarehouseId: movement.toWarehouseId } : {}),
-  } as any, { session })
-  if (!updated) throw new Error('Failed to update movement status')
-  // FR-29.15: the valuation entry it owes, in the booking's own transaction (`postings/posting.service`).
-  await enqueuePosting(orgId, { event: 'stock.movement.confirmed', movementId, movementType: movement.type }, { session })
-  return updated
+  return { lines: updatedLines, fromExternal, toExternal, prices }
 }
 
 /**
  * What each of these articles costs in a warehouse, for goods that arrive saying nothing of their own:
  * today's average of its level there, so their arrival moves no average, then what the article is
  * bought at (as a return no dispatch prices, `invoicing.service#costNoDispatchSays`). An article with
- * neither is not in the answer.
+ * neither is not in the answer. Also what an edit by a role that sees no costs prices a line it adds at
+ * (`movement-edit.service`).
  */
-async function costsAt(orgId: string, warehouseId: string, productIds: unknown[], r: RepositoryRegistry, session?: ClientSession): Promise<Map<string, number>> {
+export async function costsAt(orgId: string, warehouseId: string, productIds: unknown[], r: RepositoryRegistry, session?: ClientSession): Promise<Map<string, number>> {
   const ids = [...new Set(productIds.map(String))]
   // In order, not at once: both run in the booking's transaction (see `costingOfArticles`).
   const levels = await r.stockLevels.findMany({ orgId, warehouseId, productId: { $in: ids } } as any, undefined, { select: ['productId', 'avgCost'], session })
@@ -306,8 +340,11 @@ async function costsAt(orgId: string, warehouseId: string, productIds: unknown[]
  * a quantity computed from that read loses a movement whenever two land on one level at once: both
  * read 7, both write 8, and both movements still say `completed`.
  */
-function moveLevel(orgId: string, productId: string, warehouseId: string, quantity: number, unitCost: number, session?: ClientSession) {
+function moveLevel(orgId: string, productId: string, warehouseId: string, quantity: number, unitCost: number, session?: ClientSession, restoreAverage = false) {
   const newQuantity = { $add: ['$quantity', quantity] }
+  // A reversal's goods leave at what they came in at: what stays is worth what it was less that, which is the average
+  // the level had before they came. With nothing left, or no value left (sold since below it), the average stays.
+  const remaining = { $subtract: [{ $multiply: ['$quantity', '$avgCost'] }, Math.abs(quantity) * unitCost] }
   // Weighted average cost (maintained for WAC and as fallback)
   const avgCost = quantity > 0
     ? {
@@ -317,7 +354,9 @@ function moveLevel(orgId: string, productId: string, warehouseId: string, quanti
           unitCost,
         ],
       }
-    : '$avgCost'
+    : restoreAverage
+      ? { $cond: [{ $and: [{ $gt: [newQuantity, 0] }, { $gt: [remaining, 0] }] }, { $divide: [remaining, newQuantity] }, '$avgCost'] }
+      : '$avgCost'
   return StockLevel.findOneAndUpdate(
     { orgId, productId, warehouseId } as any,
     [{ $set: { quantity: newQuantity, availableQuantity: { $subtract: [newQuantity, { $ifNull: ['$reservedQuantity', 0] }] }, avgCost } }],
@@ -331,6 +370,8 @@ function moveLevel(orgId: string, productId: string, warehouseId: string, quanti
  */
 export interface BookingContext extends Partial<ArticleCosting> {
   session?: ClientSession
+  /** A reversal's booking: what leaves takes its own cost out of the level's value (`moveLevel`). WAC only. */
+  restoreAverage?: boolean
 }
 
 /**
@@ -348,7 +389,7 @@ export async function adjustStock(
 ): Promise<ConsumptionResult | undefined> {
   const r = repos ?? getRepos()
   const { session } = ctx
-  let stockLevel = await moveLevel(orgId, productId, warehouseId, quantity, unitCost, session)
+  let stockLevel = await moveLevel(orgId, productId, warehouseId, quantity, unitCost, session, ctx.restoreAverage)
 
   if (!stockLevel) {
     try {
@@ -367,7 +408,7 @@ export async function adjustStock(
       // Another movement made the row after this one looked: this one lands on that row. Not inside a
       // transaction, which the duplicate key has aborted: the booking runs again (`inTransaction`).
       if (!(err instanceof DuplicateError) || session) throw err
-      stockLevel = await moveLevel(orgId, productId, warehouseId, quantity, unitCost)
+      stockLevel = await moveLevel(orgId, productId, warehouseId, quantity, unitCost, undefined, ctx.restoreAverage)
       if (!stockLevel) throw err
     }
   }
@@ -375,6 +416,10 @@ export async function adjustStock(
   // For outgoing stock, consume cost layers if using layer-based method
   if (quantity < 0) {
     const method: CostingMethod = ctx.method ?? await getEffectiveCostingMethod(orgId, productId, r)
+    // A reversal's goods leave at their own cost (`moveLevel`), and a transfer back arrives at it.
+    if (ctx.restoreAverage && method === 'wac') {
+      return { allocations: [], totalCost: Math.abs(quantity) * unitCost, weightedUnitCost: unitCost, costingMethod: 'wac' }
+    }
     if (method !== 'wac' && method !== 'standard') {
       return consumeCostLayers(orgId, productId, warehouseId, Math.abs(quantity), method, r, {
         stockLevel: { avgCost: stockLevel.avgCost },

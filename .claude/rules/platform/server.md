@@ -1,0 +1,93 @@
+---
+paths:
+  - "packages/api/src/**"
+  - "packages/services/src/**"
+  - "packages/config/src/**"
+  - "packages/fiscal/src/**"
+  - "packages/reporting/src/**"
+  - "packages/migrations/src/**"
+  - ".env.example"
+  - "docker-compose.yml"
+  - "deploy/ocr/**"
+  - "packages/tests/src/unit/{published-secrets,outbound-timeouts}*"
+---
+
+# Rules and traps: Platform: Secrets, auth, outbound calls, startup and events
+
+Part of [`platform.md`](../platform.md), the rule of its area: secrets and node role, outbound deadlines, the auth plugins and the session cookie, startup, schedulers, background task owners, shutdown, the event bus
+Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps one line of each rule there and points here.
+
+## Secrets and node role (S-02, #157, FR-20.1/FR-20.17)
+
+- `config.requiredSecret` refuses in production: an empty value, the dev fallback, anything under 32
+  characters, and **every secret value published in `.env.example`, `docker-compose.yml` and
+  `deploy/ocr/ocr-secret.example.yaml`** (`PUBLISHED_EXAMPLE_SECRETS`, SHA-256 only, never the values).
+  ⚠ Adding an example secret to any of those files fails `unit/published-secrets.test.ts` until its
+  hash is added to the list.
+- `LGR_NODE_ROLE` = `global` (default) or `master`; anything else refuses to start. Feature code asks
+  `nodeRole()` from `config`, never a host name or another variable.
+
+## Outbound calls have deadlines (FR-20.53)
+
+`fetch` has none: a host that accepts and never answers holds the request forever. Every call to
+another server goes through **`services/biz/outbound-fetch.ts#fetchWithTimeout`** (or passes its own
+`signal`): `until: 'body'` (default) bounds the whole exchange, `until: 'headers'` only the wait for the
+response, for a body streamed on to a client (the installer download). ⚠ `unit/outbound-timeouts.test.ts`
+scans server code and fails on any `fetch(` call without one.
+
+## Auth Pattern
+
+`AuthService` is an Elysia plugin (`packages/api/src/auth/auth.service.ts`) that:
+- Derives `user` from the `Authorization: Bearer` header, or from the session cookie only when no
+  header is sent (S-22: a non-empty Bearer is used exclusively, and an invalid one is never rescued
+  by the cookie). Rules in `services/biz/session-token.ts`, shared by both auth plugins.
+- ⚠ **The session cookie is `__Host-auth`** (FR-20.72, P0a-8), and so are the OAuth flow cookies
+  (`__Host-oauth_state` / `_handoff` / `_pending`, `api/src/auth/oauth-cookies.ts`): an
+  org's address `<slug>.lgrai.app` is a sibling subdomain, and the prefix is what stops it planting
+  them. Always `Secure` + `Path=/`, and cleared with explicit attributes, **never `remove()`**
+  (it sends no Path/Secure, so the browser ignores it). **A same-site request never authenticates
+  by cookie** (`isSameSiteRequest`: `Sec-Fetch-Site: same-site`, or, from a browser that sends
+  none, an `Origin` that is another origin of `OAUTH_FRONTEND_URL`'s site); `oauth_state` is
+  exempt (the callback is same-site against a localhost fake provider). ⚠ **The plain names
+  (`auth`, `oauth_*`) are neither written nor read** since release N+1 (2026-10-24): a subdomain
+  CAN plant a plain cookie for lgrai.app, so never add a fallback to them.
+- `api/src/isolation-headers.ts` puts `Cross-Origin-Resource-Policy: same-origin` and
+  `Origin-Agent-Cluster: ?1` on every response. ⚠ Elysia's `onRequest` takes a handler ONLY: an
+  options object passed first (`{ as: 'global' }`) is registered AS the hook and every request
+  throws. Request hooks are always global.
+- Provides `{ isSignIn: true }` macro for route protection
+- JWT payload: `{ id, email, username, firstName, lastName, orgId, operatorCode?, rid?, rv?, iid?, tv?, amr? }`. ⚠ FR-27 P3-5:
+  no `role`, `permissions` or `areas`: what a person may do is their role, read live on every request (`grantOf`, `can`),
+  and the SPA gets it from the sign-in answer and `/auth/me` (`access`). Never add a reader of the token's legacy claims.
+- Single JWT issued by Portal, validated by all controllers in the same process
+
+Every controller of a domain (`packages/api/src/<domain>/controllers/`) uses `AppAuthService` instead
+(`packages/services/src/http/app-auth.service.ts`): the same chain (`session-auth.ts`), which verifies a
+token and issues none, and admits no identity-only token. The portal's own controllers
+(`packages/api/src/controllers/`) use `AuthService`.
+
+A person and their memberships (multi-org sign-in), each browser tab keeping its own org (⚠ never read
+`lgr_token` / `lgr_org` yourself), OAuth and FR-27's roles: [`.claude/rules/access.md`](../access.md).
+
+## Startup & Shutdown
+
+- **Startup**: NTP time verification, schedule periodic time sync. No reset of fiscal device statuses at boot
+  (FR-24.46): with two pods it marked offline the devices the sibling held. The `fiscal-presence` scheduler
+  marks offline only what no live presence row holds
+- **Schedulers start independently** (FR-20.23): `unified.ts` hands them to
+  `services/scheduler/registry.ts#startSchedulers`, each in its own `try`, each tick caught, each with a
+  health record (`schedulerHealth()`). ⚠ They used to share one `try { } catch { }`, so a failed NTP check
+  at boot silently left backup, digest and retention unstarted. A new scheduler goes in that list.
+- **Background tasks have an owner** (`services/background/task-owner.ts`): `{process, pod, heartbeatAt}`,
+  refreshed every 30 s by the process running them. Any process fails open tasks whose owner went
+  quiet for 2 minutes (or, for tasks recorded before owners, started over an hour ago) — never every
+  `processing` task at boot, which would fail the tasks of the pods still running.
+- **Shutdown**: SIGTERM/SIGINT → disconnect all fiscal devices via `disconnectAll()`
+
+## Cross-Module Event Bus (implemented)
+
+In-process typed event bus at `packages/services/src/events/event-bus.ts`. Handlers registered at startup in `unified.ts` via `registerEventHandlers()`.
+
+**Active event flows** (the actual `DomainEvent` union): `invoice.posted` → Accounting `JournalEntry`; `payment.recorded` → payment `JournalEntry`; `stock.movement.confirmed` → valuation `JournalEntry`; `pos.session.closed` → batch dispatch + `JournalEntry`.
+
+**Planned event flows (not yet implemented):** `sales.order.confirmed` / `purchase.order.confirmed` / `approval.*` / `production.completed`. Order↔reservation sync is deliberately NOT event-driven — it's direct `syncOrderForInvoice` calls from the invoice controller.

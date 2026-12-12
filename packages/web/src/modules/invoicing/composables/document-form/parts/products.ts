@@ -10,7 +10,7 @@ import type { FormPricing } from './pricing'
 import type { FormProductUpdate } from './product-update'
 
 export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProductUpdate) {
-  const { config, form, emptyLine, grColumnsVisible, productPickerOpen, productPickerRowIdx, productPickerText } = s
+  const { config, form, emptyLine, grColumnsVisible, productPickerOpen, productPickerRowIdx, productPickerText, rememberCodes } = s
   const { resolvePriceForLine, docPriceKey, applyDocPriceToLine, useLastPrice, applyLastPriceToLine } = pricing
   const { seedLineProductUpdate, seedUnseededLines } = gr
 
@@ -36,6 +36,8 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
   async function onProductSelected(idx: number, product: any) {
     const line = form.lines[idx]
     if (!line) return
+    // Its codes come with it: the code columns show them without reading the article again.
+    rememberCodes(product)
     // A price chosen for the previous product means nothing for this one…
     line.pricePinned = false
     // …nor does what was staged for its product: the line is seeded again, for this one.

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestContact, createTestInvoice } from '../helpers/factories'
 import { generateInvoicingListXLSX } from 'reporting/excel/invoicing-list.excel'
-import { generateInvoicingListPDF } from 'reporting/pdf/invoicing-list.pdf'
+import { buildListHtml, generateInvoicingListPDF } from 'reporting/pdf/invoicing-list.pdf'
 import { generateInvoicingSingleXLSX } from 'reporting/excel/invoicing-single.excel'
 import { buildInvoiceHtml, HEADER_NOTE_MAX } from 'reporting/pdf/invoice.pdf'
 import { buildCompanionHtml } from 'reporting/pdf/companion-doc.pdf'
@@ -158,6 +158,51 @@ describe('Invoice export generation', () => {
       .map(r => r.getCell(3))
       .find(c => typeof c.value === 'number' && Number.isInteger(c.value))
     expect(qty?.numFmt).toBe('#,##0')
+  })
+
+  // Owner, 2026-12-07: "All prices should always be displayed at 4 decimals on every screen."
+  it('XLSX: a unit price cell shows four decimals and a line total two; both hold the figure as stored', async () => {
+    const org = await createTestOrg()
+    const contact = await createTestContact(org._id)
+    const inv = await createTestInvoice(org._id, contact._id, {
+      invoiceNumber: 'INV-2026-PRICE4',
+      lines: [{ description: 'Washer', quantity: 100, unit: 'pcs', unitPrice: 0.0472, discount: 0, taxRate: 20, taxAmount: 0.94, lineTotal: 5.66 }] as any,
+    })
+    const { default: ExcelJS } = await import('exceljs')
+    /** The cell under each named heading: its value and its number format. */
+    const under = async (buf: any, headings: string[]) => {
+      const wb = new ExcelJS.Workbook()
+      await wb.xlsx.load(buf)
+      const sheet = wb.worksheets[0]
+      const found: Record<string, { value: unknown; numFmt?: string }> = {}
+      sheet.eachRow((row, n) => row.eachCell((cell, col) => {
+        const v = cell.value
+        if (typeof v === 'string' && headings.includes(v) && !found[v]) {
+          const below = sheet.getRow(n + 1).getCell(col)
+          found[v] = { value: below.value, numFmt: below.numFmt }
+        }
+      }))
+      return found
+    }
+    const sheets = {
+      single: await generateInvoicingSingleXLSX(mapInvoiceToRow(inv), 'detailed', undefined, 'en'),
+      list: await generateInvoicingListXLSX({ title: 'Invoices', mode: 'detailed', rows: [mapInvoiceToRow(inv)], locale: 'en' }),
+    }
+    for (const [name, buf] of Object.entries(sheets)) {
+      const cells = await under(buf, ['Unit Price', 'Line Total'])
+      expect({ name, ...cells['Unit Price'] }).toEqual({ name, value: 0.0472, numFmt: '#,##0.0000' })
+      expect({ name, numFmt: cells['Line Total']?.numFmt }).toEqual({ name, numFmt: '#,##0.00' })
+      expect(typeof cells['Line Total']?.value).toBe('number')
+    }
+
+    // The list's PDF, line by line: the same rule.
+    const { html } = buildListHtml({ title: 'Invoices', orgName: 'Test Org', mode: 'detailed', rows: [mapInvoiceToRow(inv)], locale: 'en' })
+    const at = html.indexOf('Washer')
+    const tr = html.slice(html.lastIndexOf('<tr', at), html.indexOf('</tr>', at))
+    const cells = [...tr.matchAll(/<td[^>]*>([^<]*)<\/td>/g)].map((m) => m[1])
+    expect(cells).toContain('0.0472')
+    // The last cell is the line total: an amount.
+    expect(cells.at(-1)).toMatch(/^\d+\.\d\d$/)
   })
 
   it('single-object XLSX: no notes block — the sheet is the document, not its commentary', async () => {

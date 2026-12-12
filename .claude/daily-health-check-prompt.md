@@ -11,8 +11,8 @@ log your reasoning, and produce a structured final report.
 
 ## Configuration
 
-- **App repo**: /home/gjovanov/lgr
-- **Deploy repo**: https://github.com/gjovanov/lgr-deploy (clone to /tmp/lgr-deploy)
+- **App repo**: ~/lgr
+- **Deploy repo**: https://github.com/roomler/lgr-deploy (clone to /tmp/lgr-deploy)
 - **Production URL**: https://lgrai.app
 - **Test credentials**: acme-corp / admin / test123
 
@@ -107,13 +107,13 @@ This creates E2E-prefixed test data in all modules:
 ### STEP 4C — Run Playwright E2E tests against deployed version
 
 ```bash
-PW_CLI="/home/gjovanov/lgr/node_modules/.bun/playwright@1.58.2/node_modules/playwright/cli.js"
+PW_CLI="$HOME/lgr/node_modules/.bun/playwright@1.58.2/node_modules/playwright/cli.js"
 
 # Install browsers if needed
 node "$PW_CLI" install chromium --with-deps
 
 # Run all E2E tests against lgrai.app
-cd /home/gjovanov/lgr/packages/e2e
+cd ~/lgr/packages/e2e
 CI=true BASE_URL=https://lgrai.app node "$PW_CLI" test \
   --config=playwright.config.ts \
   --reporter=list \
@@ -193,10 +193,9 @@ Update CLAUDE.md with:
 - `## Known Issues` — append new, mark resolved old
 - `## Architecture Decisions Log` — if new decisions were made
 
-Update `.claude/skills/` files:
-- `performance-patterns.md` — new optimizations discovered
-- `security-patterns.md` — new security findings
-- `bug-patterns.md` — new bug patterns fixed
+Record what was learned where the repository keeps it (FR-32.13):
+- a new trap (⚠) or never/always rule: the rule file of its area, `.claude/rules/<area>.md`, or the part of that area
+- how it was found and fixed: the history of its area, `docs/history/<area>.md`
 
 Commit: `docs(claude): health-check learnings [date]`
 

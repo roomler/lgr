@@ -1,0 +1,191 @@
+---
+paths:
+  - "packages/services/src/biz/node/**"
+  - "packages/services/src/biz/licence/**"
+  - "packages/services/src/biz/idp/**"
+  - "packages/services/src/biz/relay/**"
+  - "packages/services/src/biz/backup/**"
+  - "packages/services/src/biz/route-permission.ts"
+  - "packages/services/src/biz/route-class.ts"
+  - "packages/services/src/biz/identity/identity-feed.service.ts"
+  - "packages/services/src/biz/identity/local-credentials.service.ts"
+  - "packages/services/src/biz/crypto/ed-jws.ts"
+  - "packages/api/src/auth/till.ts"
+  - "packages/api/src/controllers/local-auth.controller.ts"
+  - "packages/api/src/controllers/node*"
+  - "packages/api/src/controllers/admin-nodes.controller.ts"
+  - "packages/api/src/controllers/admin-licences.controller.ts"
+  - "packages/api/src/controllers/idp.controller.ts"
+  - "packages/api/src/websocket/uplink.ts"
+  - "packages/web/src/modules/invoicing/pos/composables/useTillPin.ts"
+  - "packages/config/src/licence-keys.json"
+  - "packages/db/src/models/{server-node,node-presence,node-state,local-credential,org-licence,outbox,node-enrollment}.model.ts"
+  - "packages/server/src/{register,uplink,licence,node_key,node_token,ingress}.rs"
+  - "packages/db/src/home/node-state.ts"
+  - "packages/desktop/src-tauri/src/web.rs"
+---
+
+# Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: A master's link services and local features
+
+Part of [`nodes.md`](../nodes.md), the rule of its area: masters registered with global, node tokens and revocation, the uplink and clone check, licences, mail and VAT relays through lgrai.app, Sign in with LGR, the identity feed, till PINs, a master's own backups
+Every section stands here as it stood there. Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md).
+
+## A master's own backups (2026-10-25, FR-20.21, plan step P1-9)
+
+- ⚠ A format of its own, so a reader that only knows `-1` (paths under `docs/`) refuses it
+  rather than putting files where they never lived.
+
+- The restore anchors at whichever root the header names, and never writes into `backups/`:
+  a crafted entry there could otherwise overwrite the bundles a later restore needs.
+  `restoreTarget` judges every path, on the RESOLVED form (`./backups/x` passed a check of
+  the raw string, and on Windows so did `Backups/x` and `backups./x`).
+
+- ⚠ **Read sidecar lines through `splitLines`, never `chunk.toString()` per chunk.** A chunk
+  boundary inside a Cyrillic character turned it into U+FFFD, and the restore wrote the file
+  under a name nothing points at: 3 of 3000 `фактура-*.pdf` paths on a real zstd stream (16 KB
+  and 8 KB chunks). The checksum covers the content, not the name, so nothing said so.
+
+- ⚠ A location that is not there is a `failed` destination, never a failed run, and it is
+  never created: a "copy" made on the master's own disk would be no copy at all.
+
+- ⚠ **And on a master, a location on the disk the uploads are on is `failed` too**
+  (`localDisk.sameAsData`, `stat().dev`; the volume on Windows). On Linux an unplugged drive
+  leaves its mount point behind, an empty folder on the system disk, and "is it there?" passed
+  it: the copy landed beside the database, read back fine and said `reached` every night.
+  Tests whose folders all share one disk stand a second disk in through that seam (`freshLocal`).
+
+- ⚠ The region alone proves little: `us-east-1` is SigV4's default answer.
+
+- ⚠ **The cloud is told, not stopped.** FR-20.97 binds its copies too (§2.8). Enforcing it the
+  day this deployed would have stopped production's off-site backups until someone attested a
+  region, which is the owner's decision. It logs a warning once a process.
+
+## Till PINs on a master (2026-10-25, FR-20.40, plan step P1-5)
+
+- **Where.** Only a paired desktop on the LAN ingress (`x-lgr-source: lan` plus its token: the
+  desktop's org is the org signed in to), or the console. ⚠ Never the tunnel. `frontSource` is the
+  supervisor's stamp, and a master with no front offers no PIN at all.
+
+- **Stored** in `local_credentials` (`identityId`, `kind`, argon2id `verifier`, `tvAtSet`): node
+  state, no `orgId`, never in a bundle. ⚠ Never on `Identity`, which travels in every bundle of
+  the person's orgs.
+
+- **Backs off, never locks** (trap 32): 3 free tries, then 1 s doubling to 60 s, per person
+  (persisted) and per desktop (in memory). During the wait the answer is 429 with `Retry-After`,
+  and the PIN is not checked. Every attempt costs one argon2 verify, decoy included, as `login()`
+  does.
+
+- ⚠ **A PIN session (`amr: ['pin']`, 12 h) reaches the till only** (`pinScopeRefusal`, first in
+  `accessRefusal`, so the Administrator too): the POS routes, the shell's `me`/`logout`, and the PIN pad
+  itself (the next operator signs in over the last one's session). Inside them the role still
+  counts, so a manager's PIN authorises a storno. A new route the POS terminal calls must be added
+  to `PIN_SCOPE_ORG`, or a till breaks on it. ⚠ Keep `/auth/switch` out: it would mint a FULL
+  session from a PIN session.
+
+- ⚠ Those calls use plain `fetch` (`web/src/modules/invoicing/pos/composables/useTillPin.ts`), never the shared
+  HTTP client. They run with no session, or with the last operator's, and the client's 401
+  recovery would sign the tab out or send it to the portal.
+
+- ⚠ **A master's PASSWORD sign-in backs off too.** There the password is the person's local
+  credential, so `/auth/login`'s S-08 throttle uses the PIN's curve once a counter reaches its
+  limit, never the cloud's 15-minute lock. A lock would let anyone at a till lock the admin out
+  for an outage. Password-reset requests still lock: that only stops a mail flood. The cloud is
+  unchanged.
+
+## Masters registered with global (2026-10-25, FR-20.2, plan step P2-1)
+
+- ⚠ **Every node route is 404 on a master**, and `NODE_TOKEN_SECRET` is required in production on
+  global only. It is sealed in `lgr-secret` (lgr-deploy 7d7d29a). Without it global refuses to
+  start.
+
+- ⚠ **Revocation is per org.** `POST /org/:orgId/nodes/:id/revoke` takes only that org off. The node
+  is revoked with its last org (an ephemeral one is deleted), and each step is conditional on the
+  row as read.
+
+- ⚠ **`GLOBAL_STATE_WRITES` (route-class.ts) is the home gate's one exception**: routes under
+  `/org/:orgId/` that write global's registry, never org data, so they work while the org's home is
+  the master being revoked. The models carry no tenant plugin. They are node state, never bundled.
+
+- Reusable keys for the field lanes need `Org.settings.node.ephemeralKeysEnabled`. Their nodes are
+  reaped after 24 h of silence (`NODE_REAPER_INTERVAL_MS`, 0 in tests), and never a permanent node.
+
+- Its key is `keys/node.key`: DPAPI at machine scope on Windows, a `0600` file elsewhere.
+  ⚠ A key that does not open is a refusal, never a new key, since a new key would leave the master
+  registered with one it no longer holds.
+
+## The uplink, global's side (2026-10-25, FR-20.52, plan step P2-2a)
+
+- ⚠ **`node_presence` (unique per node and channel) is the clone check.**
+
+- ⚠ 4403 stops the uplink until the master registers again. It never stops the shop: the
+  supervisor and the API keep running.
+
+- Global keeps it sanitised on `ServerNode.health`. ⚠ Only known fields, bounded, with undefined
+  dropped: a Mixed field would store each undefined as null. At most one per 20 s.
+
+- ⚠ `ServerNode.cloneAlarm` is a single nested subdocument with `default: undefined`. As a nested
+  path holding an array it defaulted to `{bootNonces: []}` on every node, and every hello read as an
+  alarm.
+
+## Licences on a master (2026-10-25, FR-20.55, plan step P2-3b)
+
+- The keys a master accepts are `packages/config/src/licence-keys.json`, read by the API AND the
+  supervisor (`include_str!`). ⚠ A production master accepts those and nothing else; outside
+  production a process also accepts the key it signs with (`allowInDevelopment`).
+
+- ⚠ **A session still opens** (FR-23, owner 2026-11-01). Where LGR prints, a payment on a document
+  needs a session, so refusing one refused the payment the gate promises to leave alone. The sale is
+  what stops: `/transaction` answers 402 in a session opened on or after `restrictedFrom`, and one
+  opened before keeps selling (`licenceGate`'s `started`). A receipt for a document started since is
+  refused too (`prepareReceipt`): only a debit note can be one, and its lines are whatever it was given.
+
+- ⚠ **The auth plugins never read a body** for this: naming `body` in a shared Elysia hook makes
+  every route parse its body, and the Stripe webhook needs its raw one. `POST /invoices`, which
+  decides on its body (credit notes go through), asks `licenceGate` in its handler.
+
+- `OrgLicence` is NODE STATE (`home/node-state.ts`): never in an org's bundle.
+
+## Mail through lgrai.app (2026-10-25, FR-20.59/86, plan step P2-6)
+
+- On a master `sendEmail` QUEUES (`Outbox`, node state) and answers `{ok: true, queued: true}`.
+  ⚠ Callers must say "queued", never "sent": the invoice email route answers 202, the digest run
+  says `queued`, and an invoice's `emailedTo` changes only when the mail has gone.
+
+## A VAT number through lgrai.app (2026-12-08, FR-20.59/86, B37)
+
+- ⚠ Only a link at Full carries a lookup, and both sides check it: the server reads its level from
+  the supervisor's `status.json` and asks nothing below Full, and lgrai.app refuses a server whose
+  link is not at Full (403 `relay_disabled`) before it looks anything up.
+- ⚠ A failed call of the service (401, 403, 429, any 5xx, a call that throws) is unavailable, 503
+  `lookup_unavailable`, never "not found".
+- ⚠ A Bulgarian number never goes to lgrai.app: the server sends only what `takesEuCheck` takes,
+  and lgrai.app refuses the rest (422 `not_eu_vat`).
+- ⚠ The server holds no key and no address of the service: `VERIFYVAT_TOKEN` and `VERIFYVAT_URL`
+  are lgrai.app's, and the route answers the lookup's fields by name (`relayedCompany`), nothing of
+  its configuration.
+- ⚠ The route never answers 404 of its own: a 404 tells the server that lgrai.app is older
+  (`cloud_too_old`).
+
+## Sign in with LGR (2026-10-25, FR-20.39, plan step P2-4)
+
+- ⚠ The identity keys are not the licence keys, and the JWS types differ (`lgr-idp+jws`): an
+  assertion can never pass for a licence. Both use `services/biz/crypto/ed-jws.ts`.
+
+- ⚠ **On the setup console, lgrai.app's redirect back is a cross-site navigation, and the console's
+  `SameSite=Strict` session does not come with one.** Until 2026-11-23, Cancel and Continue both landed
+  on 403 "Setup needs its link", and a reload did not help because the browser keeps the cross-site
+  start. Only a test that presses the button in a real browser could see it: the HTTP-level checks
+  carry the cookie themselves. The console now answers that one request, a cookieless
+  `GET /auth/idp/callback` whose Fetch Metadata says `cross-site`, `navigate` and `document`, with
+  `IDP_RETURN_PAGE` (`ingress.rs`). That page requests the same address again from the console's own
+  origin, and that request needs the cookie like any other, so nothing without the session reaches
+  the API. ⚠ Never fix it with `SameSite=Lax`: then any other site's top-level GET carries the setup
+  session. The desktop is not affected, because its shell takes the flow over with `lgr://login`
+  (`web.rs`, `finish_master_idp`).
+
+## The identity feed (2026-10-25, FR-20.43/44, plan step P2-5)
+
+- ⚠ The payload is email, names, `tokenVersion` and active, nothing else (FR-20.44). A new field
+  there needs the same care: `identity-feed.flow` scans for hash and token shapes.
+
+- `NodeState` (`node_state`): a master's own small records by name. No `orgId`, so never bundled.

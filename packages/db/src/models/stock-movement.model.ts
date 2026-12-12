@@ -1,6 +1,7 @@
 import { Schema, model, type Document, type Types } from 'mongoose'
 import { tenantPlugin } from '../plugins/tenant.plugin.js'
 import { replicate } from '../replication/declare.js'
+import { MOVEMENT_PRICES_FROM, type MovementLinePrice, type MovementPricesFrom } from 'config/movement-prices'
 
 export interface ICostAllocation {
   costLayerId: Types.ObjectId
@@ -20,6 +21,11 @@ export interface IStockMovementLine {
   costAllocations?: ICostAllocation[]
   resolvedUnitCost?: number
   costingMethod?: string
+  /**
+   * The article's price at each level when the movement's prices were taken (`pricesAt`): what „Print Stock Movement"
+   * prints, at any levels, however often (`config/movement-prices`). Absent until they are taken.
+   */
+  prices?: MovementLinePrice[]
 }
 
 export interface IStockMovement extends Document {
@@ -70,6 +76,26 @@ export interface IStockMovement extends Document {
    */
   reversedBy?: Types.ObjectId
   reversedAt?: Date
+  /**
+   * The movement this one reverts (owner, 2026-12-07, `movement-revert.service`): its mirror image, booked at the
+   * original's own costs so the stock and its average go back. Set on the reversal only; the original carries
+   * `reversedBy`. No bill or invoice is made from a reversal, and a reversal is not reverted again.
+   */
+  reversalOf?: Types.ObjectId
+  /**
+   * How many times this BOOKED movement was edited (owner, 2026-12-08, `movement-edit.service`); absent until the first.
+   * An edit and a revert each name the revision they read, so neither acts on lines the other changed meanwhile.
+   */
+  revision?: number
+  editedAt?: Date
+  editedBy?: Types.ObjectId
+  /**
+   * When the lines' `prices` were taken from the catalogue, and on what (`config/movement-prices`): its booking, an
+   * edit of it, a save of the document that booked it, or the backfill of a movement booked before (migration 0029).
+   * Absent on a draft and on a movement whose prices were never taken: the print then reads the catalogue as it is.
+   */
+  pricesAt?: Date
+  pricesFrom?: MovementPricesFrom
   /**
    * FR-29.13: the `Idempotency-Key` of the request that created this movement (the movement form sends one), so a
    * second request with it is answered with this movement instead of making another. Absent on every other movement.
@@ -122,6 +148,11 @@ const stockMovementSchema = new Schema<IStockMovement>(
         // movement shows "With product update" with the prices it actually carried.
         productUpdate: { type: Schema.Types.Mixed },
         priceTiers: [{ type: Schema.Types.Mixed }],
+        // The article's prices when the movement's were taken (`pricesAt`, `config/movement-prices`).
+        prices: {
+          type: [{ _id: false, level: { type: String, required: true }, price: { type: Number, required: true } }],
+          default: undefined,
+        },
       },
     ],
     totalAmount: { type: Number, default: 0 },
@@ -134,6 +165,12 @@ const stockMovementSchema = new Schema<IStockMovement>(
     recordOnly: Boolean,
     reversedBy: { type: Schema.Types.ObjectId, ref: 'StockMovement' },
     reversedAt: Date,
+    reversalOf: { type: Schema.Types.ObjectId, ref: 'StockMovement' },
+    revision: Number,
+    editedAt: Date,
+    editedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    pricesAt: Date,
+    pricesFrom: { type: String, enum: [...MOVEMENT_PRICES_FROM] },
     requestId: { type: String },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },

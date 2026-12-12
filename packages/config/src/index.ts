@@ -491,9 +491,8 @@ export const config = {
   },
   companyLookup: {
     verifyVatToken: process.env.VERIFYVAT_TOKEN || '',
-  },
-  exchangeRate: {
-    apiKey: process.env.EXCHANGE_RATE_API_KEY || '',
+    /** Where an EU VAT number is checked. A stand-in's address in a test; the service's own by default. */
+    verifyVatUrl: process.env.VERIFYVAT_URL || 'https://api.verifyvat.com/v1/verify',
   },
   stripe: {
     secretKey: process.env.STRIPE_SECRET_KEY || '',
@@ -667,9 +666,9 @@ export const config = {
      * The repository whose `desktop-v<version>` releases the download route serves. Public: the
      * route reads it anonymously. The installers are still streamed through this server
      * (`/api/desktop/download/*`), because corporate allow-lists trust this domain rather than
-     * github.com, the way roomler serves its own.
+     * github.com, the way roomler serves its own. Moved from `gjovanov/lgr` on 2026-12-08.
      */
-    releaseRepo: (process.env.DESKTOP_RELEASE_REPO || 'gjovanov/lgr').trim(),
+    releaseRepo: (process.env.DESKTOP_RELEASE_REPO || 'roomler/lgr').trim(),
     /**
      * A read-only token for `releaseRepo` (fine-grained: Contents read). A secret, and OPTIONAL: the
      * repository is public, so without it the route asks GitHub anonymously (60 API calls an hour
@@ -694,7 +693,7 @@ export const config = {
   serverRelease: {
     /** The version masters are offered (N.N.N). Empty: nothing is offered. A human promotes it. */
     version: (process.env.SERVER_RELEASE_VERSION || '').trim(),
-    repo: (process.env.SERVER_RELEASE_REPO || process.env.DESKTOP_RELEASE_REPO || 'gjovanov/lgr').trim(),
+    repo: (process.env.SERVER_RELEASE_REPO || process.env.DESKTOP_RELEASE_REPO || 'roomler/lgr').trim(),
     /** Optional and read-only, shared with the desktop's: GitHub's higher API limit. */
     githubToken: (process.env.DESKTOP_RELEASE_GITHUB_TOKEN || '').trim(),
   },

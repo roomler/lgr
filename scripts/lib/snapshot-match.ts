@@ -14,6 +14,17 @@
 /** The folded name key. Two names with this key are the same article or twins of it. */
 export const collapseName = (s: string) => s.replace(/\s+/g, ' ').trim().toLocaleLowerCase('bg')
 
+/**
+ * The looser key of the second pass: no `<label>:` before the first colon (СТОКИ:/УСЛУГИ:/a kit label), no quote
+ * marks, folded like `collapseName`. LGR's own name carries neither the label nor PlusMinus's inch marks (regal-sf,
+ * 2026-10-31). ⚠ A fallback only, for the names the folded key left unmatched on both sides: as the first key it
+ * would fold two different articles together.
+ */
+export const looseName = (s: string) => collapseName(s.replace(/^[^:]+:/, '').replace(/["']/g, ''))
+
+/** A snapshot key's article name. Only `СТОКИ:` is dropped: other labels are part of the name. */
+export const snapshotName = (key: string) => key.replace(/^СТОКИ:/, '')
+
 export interface SnapshotRow { name: string; qty: number }
 
 export interface SnapshotLine<P> {
@@ -40,7 +51,7 @@ export interface SnapshotMatch<P> {
 /** A pulled `storeAvailability_*.json` warehouse object as rows. Only `СТОКИ:` is dropped: other labels are part of the name. */
 export function snapshotRows(rows: Record<string, { quantity?: string | number }>): SnapshotRow[] {
   return Object.keys(rows).map(k => ({
-    name: k.replace(/^СТОКИ:/, ''),
+    name: snapshotName(k),
     qty: parseFloat(String(rows[k].quantity ?? '0')) || 0,
   }))
 }

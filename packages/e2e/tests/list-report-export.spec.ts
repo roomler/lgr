@@ -7,8 +7,9 @@ import { openSelect } from './helpers/vuetify'
  * FR-31.11 (#796): an Export that is offered exports.
  *
  * Eight inventory lists offered an Export whose handler only wrote a line to the browser's console. Now Stock levels,
- * Movements and Valuation open their report in Reports on the list's filters, and the report's own Excel works; the
- * other five offer no Export.
+ * Movements and Valuation open their report in Reports on the list's filters, and the report's own Excel works; four
+ * others offer no Export. Products has had an export of its own since 2026-12-10 (the catalogue's: the ticked, the
+ * filtered or every active article, `products-export.spec.ts`), and no report link.
  */
 
 const exportLink = (page: any) => page.getByTestId('report-export')
@@ -81,13 +82,22 @@ test.describe('a list’s Export opens its report (FR-31.11)', () => {
     }
   })
 
-  test('the five lists without an export of their own offer none', async ({ page }) => {
+  test('the four lists without an export of their own offer none', async ({ page }) => {
     await loginForApp(page)
-    for (const list of ['categories', 'warehouses', 'price-lists', 'inventory-counts', 'products']) {
+    for (const list of ['categories', 'warehouses', 'price-lists', 'inventory-counts']) {
       await page.goto(`/inventory/${list}`)
       await expect(page.locator('.v-data-table, .v-table').first()).toBeVisible({ timeout: 15000 })
       await expect(page.getByRole('button', { name: /^export$/i })).toHaveCount(0)
       await expect(exportLink(page)).toHaveCount(0)
     }
+  })
+
+  test('Products offers its own export, once, and no report link', async ({ page }) => {
+    await loginForApp(page)
+    await page.goto('/inventory/products')
+    await expect(page.locator('.v-data-table, .v-table').first()).toBeVisible({ timeout: 15000 })
+    await expect(page.getByTestId('products-export')).toBeVisible()
+    await expect(page.getByRole('button', { name: /^export$/i })).toHaveCount(1)
+    await expect(exportLink(page)).toHaveCount(0)
   })
 })

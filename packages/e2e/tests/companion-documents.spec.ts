@@ -125,7 +125,8 @@ test.describe('companion documents (Bulgarian UI)', () => {
     const plain = await issuedInvoice(session)
 
     await signInForUx(page)
-    // The newest documents lead the list: all three are on its first page.
+    // The list opens on the number, the highest first, and the three just issued hold the highest: all three are on
+    // its first page.
     await page.goto('/invoicing/invoices', { waitUntil: 'networkidle' })
     const head = page.locator('.v-data-table thead')
     await expect(head).toContainText('Свързани документи')

@@ -54,6 +54,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { priceStepLabel } from '../composables/usePriceOptions'
+import { formatPrice as formatPriceText } from '../format/format'
 
 export interface PriceStep {
   type: 'base' | 'tag' | 'contact' | 'override' | 'tier' | 'category' | 'customer'
@@ -90,8 +91,9 @@ function stepColor(type: string): string {
   }
 }
 
+/** A step's price is a unit price: four decimals, as every price is shown (FR-31 D-5). */
 function formatPrice(price: number): string {
-  return price.toFixed(2)
+  return formatPriceText(price, null, { grouping: false })
 }
 </script>
 

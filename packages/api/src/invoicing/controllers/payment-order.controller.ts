@@ -4,6 +4,7 @@ import { getRepos } from 'services/context'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { clientCreate, clientUpdate } from 'services/biz/server-owned'
 import { buildSearchFilter } from 'services/biz/search.utils'
+import { listContactId } from 'services/biz/list-contact-filter'
 
 function mapPaymentOrderBody(body: any) {
   const mapped = { ...body }
@@ -48,7 +49,9 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
 
     const page = Math.max(0, Number(query.page) || 0)
     const size = query.size !== undefined ? Number(query.size) : 10
-    const sortBy = (query.sortBy as string) || 'createdAt'
+    // The grid's # column is `number`, which the rows below carry: sort on the stored `orderNumber`, and on it, the
+    // highest first, when no sort is named (owner, 2026-12-08). The rows had no `number` and the column stood empty.
+    const sortBy = !query.sortBy || query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string)
     const sortOrder = (query.sortOrder as string) === 'desc' ? -1 : ((query.sortOrder as string) === 'asc' ? 1 : -1)
 
     const filter: Record<string, any> = { orgId: params.orgId }
@@ -56,6 +59,12 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
       const searchFilter = buildSearchFilter(query.search as string, ['orderNumber', 'description'])
       Object.assign(filter, searchFilter)
     }
+    // Owner, 2026-12-08: one contact's orders (`list-contact-filter`: what is no id finds none).
+    const contactId = listContactId(query.contactId)
+    if (contactId) filter.contactId = contactId
+    // The list's Status filter: the list has always sent it, and the route ignored it until 2026-12-08. A value the
+    // model does not know finds nothing.
+    if (typeof query.status === 'string' && query.status) filter.status = query.status
 
     const result = await r.paymentOrders.findAll(filter, { page, size, sort: { [sortBy]: sortOrder } })
 
@@ -86,6 +95,7 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
       const type = m.type === 'payment' ? 'outgoing' : m.type === 'receipt' ? 'incoming' : m.type
       return {
         ...m,
+        number: m.orderNumber,
         contactName,
         bankAccountName,
         type,

@@ -153,7 +153,7 @@ export function invoicingStateOf(movement: any, invoices: Map<string, any>): Dis
   if (movement.status !== 'completed') return { invoiceable: false, reason: 'dispatch_not_completed' }
   // Rolled back with its document: it stays completed, and the goods are back.
   if (movement.reversedBy) return { invoiceable: false, reason: 'dispatch_rolled_back' }
-  if (isRemovalReversalNote(movement.notes)) return { invoiceable: false, reason: 'dispatch_is_reversal' }
+  if (movement.reversalOf || isRemovalReversalNote(movement.notes)) return { invoiceable: false, reason: 'dispatch_is_reversal' }
   if (movement.recordOnly) return { invoiceable: false, reason: 'dispatch_not_a_delivery' }
   if (!movement.contactId && noteSaysNoDelivery(movement.notes)) return { invoiceable: false, reason: 'dispatch_not_a_delivery' }
   const free: DispatchInvoicingState = movement.contactId ? { invoiceable: true } : { invoiceable: true, needsCustomer: true }
@@ -529,7 +529,8 @@ export async function createInvoiceFromDispatches(orgId: string, actor: Actor, i
   const totals = invoiceTotalsOf(lines)
   const issueDate = input.issueDate ? new Date(input.issueDate) : new Date(isoDay(new Date()))
   const numbers = movements.map(m => m.movementNumber).join(', ')
-  const preparedBy = [actor.firstName, actor.lastName].filter(Boolean).join(' ').trim()
+  // No `preparedBy` (owner, 2026-12-07): the invoice is prepared by its `createdBy`, the actor, and prints and shows
+  // them by the name they carry then (`config/document-signers`). Text written here would freeze today's.
 
   let invoice: any = null
   for (let attempt = 0; attempt < 3 && !invoice; attempt++) {
@@ -550,7 +551,6 @@ export async function createInvoiceFromDispatches(orgId: string, actor: Actor, i
         currency: defaults.currency,
         exchangeRate: 1,
         ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
-        ...(preparedBy ? { preparedBy } : {}),
         // Every outgoing document carries „Словом" (`useDocumentForm.buildPayload`); so does this one.
         notes: upsertAmountInWords(input.notes || '', totals.total, totals.subtotal, defaults.currency, input.locale || 'bg'),
         lines,
@@ -747,7 +747,7 @@ export interface InvoiceableDispatch {
 }
 
 /** What deciding on a note reads: `invoicingStateOf` and `asInvoiceable`. */
-const DISPATCH_FIELDS = { movementNumber: 1, date: 1, fromWarehouseId: 1, 'lines.productId': 1, 'lines.quantity': 1, invoiceId: 1, type: 1, status: 1, contactId: 1, notes: 1, reversedBy: 1, recordOnly: 1 }
+const DISPATCH_FIELDS = { movementNumber: 1, date: 1, fromWarehouseId: 1, 'lines.productId': 1, 'lines.quantity': 1, invoiceId: 1, type: 1, status: 1, contactId: 1, notes: 1, reversedBy: 1, reversalOf: 1, recordOnly: 1 }
 
 function asInvoiceable(m: any): InvoiceableDispatch {
   const moved = (m.lines || []).filter((l: any) => num(l.quantity) > 0)
@@ -862,14 +862,13 @@ export async function dispatchesOverlapping(orgId: string, invoice: any): Promis
  * Check a `PUT` to an invoice made from stock notes (a note is invoiced once and whole).
  *
  * The invoice moves no stock, so every stock-held quantity on it must be one its notes dispatched
- * (`quantityDifferences`). Prices, discounts, units, tax rates, the text and lines that hold no stock stay free. Nor
- * may the invoice change customer: the goods went to that one.
+ * (`quantityDifferences`). Prices, discounts, units, tax rates, the text and lines that hold no stock stay free. A new
+ * customer is one a note may name: the notes take it (owner, 2026-12-08, `document/movement-party.ts`), where until
+ * then the change was refused.
  */
 export async function checkLinkedInvoiceEdit(orgId: string, existing: any, body: { contactId?: string; lines?: any[] }): Promise<void> {
   if (!isDispatchLinked(existing)) return
-  if (body.contactId !== undefined && body.contactId && idOf(body.contactId) !== idOf(existing.contactId)) {
-    throw new DispatchInvoiceError(422, 'customer_mismatch', `${existing.invoiceNumber} is for goods its customer received on ${existing.stockSource.docNumber}: it cannot change customer`)
-  }
+  if (body.contactId && idOf(body.contactId) !== idOf(existing.contactId)) await assertCustomer(orgId, body.contactId)
   if (!Array.isArray(body.lines)) return
   const movements: any[] = await StockMovement.find(
     { orgId, _id: { $in: linkedDispatchIds(existing) } } as any,

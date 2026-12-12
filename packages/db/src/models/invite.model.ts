@@ -2,6 +2,8 @@ import { Schema, model, type Document, type Types } from 'mongoose'
 import { replicate } from '../replication/declare.js'
 
 export type InviteStatus = 'active' | 'expired' | 'revoked' | 'exhausted'
+/** B29: a join waits for the server (`accepted`), was made there (`joined`), or not (`refused`, `ended`). */
+export type InviteJoinState = 'accepted' | 'joined' | 'refused' | 'ended'
 
 export interface IInvite extends Document {
   _id: Types.ObjectId
@@ -18,6 +20,41 @@ export interface IInvite extends Document {
    */
   assignRoleId?: Types.ObjectId
   expiresAt?: Date
+  /**
+   * FR-20.42 (B29): an invitation a linked server proposed, which global recorded and mailed. Absent on
+   * an invitation made on global itself (every row before B29). `proposalId` is the server's id for it:
+   * the key against a second copy, and the id the membership will have.
+   */
+  origin?: 'node'
+  /** The server that proposed it (`ServerNode._id`). */
+  nodeId?: string
+  proposalId?: Types.ObjectId
+  /** The person the server said invited, as global knows them; `inviterId` is global's copy of their membership. */
+  inviterIdentityId?: Types.ObjectId
+  /** The role's name as the server shows it: letters, digits and spaces, shown on global's page, never mailed. */
+  roleLabel?: string
+  /** Whether global's mail went. Absent: global stopped before it knew, and a repeat answers `not_sent`. */
+  mailOutcome?: 'sent' | 'not_sent'
+  /**
+   * B29: the person who accepted a server's invitation, when, and where the join stands. Written on global by
+   * the one conditional update of the acceptance, which also claims the use. Global makes no membership then:
+   * the org's server makes it when it takes the join.
+   */
+  join?: {
+    identityId: Types.ObjectId
+    acceptedAt: Date
+    state: InviteJoinState
+    /** Why a join was `refused` (the server's code) or `ended` (global's): shown to the newcomer and the administrator. */
+    reason?: string
+    /** When global first raised `join_collision` for it: the alarm is raised once a join, not once a round. */
+    alarmedAt?: Date
+    /**
+     * When it became `joined`: by the server's acknowledgement (route 4), or by a reader that found the
+     * membership made (`settleJoin`). Global's copy links the person to the server's org by then, and the
+     * identity feed carries the person from then on (`identity-feed.service.ts`).
+     */
+    joinedAt?: Date
+  }
   createdAt: Date
   updatedAt: Date
 }
@@ -37,11 +74,35 @@ const inviteSchema = new Schema<IInvite>(
     },
     assignRoleId: { type: Schema.Types.ObjectId, ref: 'Role' },
     expiresAt: { type: Date },
+    origin: { type: String, enum: ['node'] },
+    nodeId: { type: String },
+    proposalId: { type: Schema.Types.ObjectId },
+    inviterIdentityId: { type: Schema.Types.ObjectId, ref: 'Identity' },
+    roleLabel: { type: String, maxlength: 120 },
+    mailOutcome: { type: String, enum: ['sent', 'not_sent'] },
+    // A single nested subdocument with no default: "no join" is the path's absence, which the acceptance's
+    // update asks for (`join: {$exists: false}`).
+    join: {
+      type: new Schema(
+        {
+          identityId: { type: Schema.Types.ObjectId, ref: 'Identity' },
+          acceptedAt: Date,
+          state: { type: String, enum: ['accepted', 'joined', 'refused', 'ended'] },
+          reason: { type: String },
+          alarmedAt: Date,
+          joinedAt: Date,
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
   },
   { timestamps: true },
 )
 
 inviteSchema.index({ orgId: 1, status: 1 })
+/** B29: one invitation per proposal, forever. Rows made on global have no `proposalId` and are not indexed. */
+inviteSchema.index({ proposalId: 1 }, { unique: true, partialFilterExpression: { proposalId: { $exists: true } } })
 
 replicate(inviteSchema, { class: 'G' })
 

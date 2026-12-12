@@ -8,12 +8,17 @@
       :items="allItems"
       :item-title="contactTitle"
       item-value="_id"
+      :item-props="itemProps"
       :rules="required ? [rules.required] : []"
       clearable
       no-filter
       :loading="loading"
       :disabled="disabled"
     >
+      <!-- A party that was deactivated after the document named it: it stays, and says what it is. -->
+      <template v-if="chosenInactive" #append-inner>
+        <v-chip size="x-small" color="error" variant="tonal" label data-testid="contact-inactive-chip">{{ $t('common.inactive') }}</v-chip>
+      </template>
       <template #append-item>
         <!-- Only for a session that may create one: the save would be refused otherwise. -->
         <div v-cap="'contacts.create'">
@@ -128,12 +133,17 @@
  * SHOWS `contacts`: the caller owns the list and answers `update:search` with a server query —
  * `useContactSearch` does that for a form that has no list of its own, `useDocumentForm` does it
  * for the invoice forms.
+ *
+ * A deactivated contact (deleted on the Contacts page) is listed, marked „Inactive", and cannot be
+ * chosen, unless the field holds it already or it is among `keepIds`, the stored document's party
+ * (`composables/inactive-contact.ts`). `inactiveChoosable` marks it only (a payment order).
  */
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from '../composables/useHttpClient'
 import { useSnackbar } from '../composables/useSnackbar'
 import { contactTitle } from '../composables/useContactSearch'
+import { inactiveContactItemProps, isInactiveContact } from '../composables/inactive-contact'
 import { buildContactPayload, isValidOptionalEmail } from '../composables/contact-payload'
 import AddressBankEditor from './AddressBankEditor.vue'
 
@@ -150,6 +160,17 @@ const props = defineProps<{
   disabled?: boolean
   /** The type a contact created here starts as: a supplier on a receipt, a customer elsewhere. */
   newContactType?: 'customer' | 'supplier' | 'both'
+  /**
+   * Contacts that stay choosable although deactivated: the party the stored document was made out to, which an
+   * edit may keep. The field's own value always is.
+   */
+  keepIds?: ReadonlyArray<string | null | undefined>
+  /**
+   * A deactivated contact is marked but may still be chosen: the field settles business already done (a payment of
+   * a deleted supplier's open bill), and refusing it would only make the user reactivate the contact, which opens it
+   * to new documents again.
+   */
+  inactiveChoosable?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -158,7 +179,7 @@ const emit = defineEmits<{
   'contact-created': [contact: Contact]
 }>()
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const { showSuccess, showError } = useSnackbar()
 
 /**
@@ -196,6 +217,13 @@ const emptyContact = () => ({
 const newContact = ref(emptyContact())
 
 const allItems = computed(() => props.contacts)
+const itemProps = computed(() => inactiveContactItemProps(
+  () => t('common.inactive'),
+  () => [props.modelValue, ...(props.keepIds ?? [])],
+  { markOnly: props.inactiveChoosable },
+))
+/** The chosen contact is a deactivated one: an older document's party. */
+const chosenInactive = computed(() => isInactiveContact(props.contacts.find(c => c._id === props.modelValue)))
 const rules = {
   required: (v: string) => !!v || t('validation.required'),
   email: (v: string) => isValidOptionalEmail(v) || t('validation.invalidEmail'),
@@ -226,8 +254,12 @@ async function doLookup(value: string) {
       if (!newContact.value.addresses.includes(billing)) newContact.value.addresses.push(billing)
     }
     showSuccess(info.companyName ? t('invoicing.companyFound') : t('invoicing.vatConfirmed'))
-  } catch {
-    showError(t('invoicing.companyNotFound'))
+  } catch (e: any) {
+    // Why the check could not run, in the person's language. An answer with no reason it knows (an
+    // older server) reads as before.
+    const reason = e?.response?.data?.reason
+    const why = typeof reason === 'string' ? `invoicing.vatLookupUnavailable.${reason}` : ''
+    showError(why && te(why) ? t(why) : t('invoicing.companyNotFound'))
   } finally {
     lookingUp.value = false
   }

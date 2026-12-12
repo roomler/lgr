@@ -8,6 +8,7 @@ import ExcelJS from 'exceljs'
 import { buildSearchFilter } from 'services/biz/search.utils'
 import { adjustStock } from 'services/biz/warehouse.service'
 import { withMovementNumber } from 'services/biz/movement-number'
+import { articlePrices, withPrices } from 'services/biz/movement-prices.service'
 import { Product, StockLevel, StockMovement } from 'db/models'
 
 const DATA_START = 6
@@ -101,12 +102,15 @@ export async function applyOpeningStock(
   let movementNumber: string | undefined
   if (movementLines.length) {
     const totalAmount = movementLines.reduce((s, l) => s + l.totalCost, 0)
+    // Booked above rather than by `bookMovement`, so it takes its articles' prices of this moment itself, as a
+    // booking does (owner, 2026-12-10, `movement-prices.service`).
+    const prices = await articlePrices(orgId, movementLines.map(l => l.productId))
     // The org's latest `SM-<year>-NNNNN` + 1, like every movement (never the `SM` sequence counter, which no
     // other path advances), and the one after it when another movement took that at the same moment.
     movementNumber = await withMovementNumber(orgId, async (number) => {
       await StockMovement.create({
         orgId, movementNumber: number, type: 'adjustment', status: 'completed', date: new Date(),
-        toWarehouseId: warehouseId, lines: movementLines,
+        toWarehouseId: warehouseId, lines: withPrices(movementLines, prices), pricesAt: new Date(), pricesFrom: 'booking',
         totalAmount, notes: 'Opening stock import', createdBy: userId,
       } as any)
       return number

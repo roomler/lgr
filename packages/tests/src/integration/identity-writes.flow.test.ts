@@ -8,7 +8,7 @@ import { createApiApp } from '../../../api/src/api.js'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import { Identity, Invite, Org, User } from 'db/models'
-import { register } from 'services/biz/auth.service'
+import { register, sessionFor } from 'services/biz/auth.service'
 import { getOrCreateUser, registerWithOAuth, type OAuthUserInfo } from 'services/biz/oauth.service'
 import { inviteDao } from 'services/dao/invite.dao'
 import { codeDao } from 'services/dao/code.dao'
@@ -200,6 +200,54 @@ describe('an admin editing a user', () => {
     const ok = await api('PUT', path, token, { position: 'Buyer', roleKey: 'manager' })
     expect(ok.status).toBe(200)
     expect((await User.findById(inA._id).lean().exec())!.position).toBe('Buyer')
+  })
+
+  it("lets an admin who also works elsewhere change their OWN name on their own row, never their own email or password", async () => {
+    const { a, identity, inA, inB } = await sharedPerson('self.edit@example.com')
+    // The person is an admin of `a` (the factory's default role), signed in as themselves.
+    const token = await sign({ ...(await sessionFor(inA as any, identity)), exp: Math.floor(Date.now() / 1000) + 3600 })
+    const path = `/org/${a._id}/user/${inA._id}`
+
+    const res = await api('PUT', path, token, { firstName: 'Ana', middleName: 'Maria', lastName: 'Test', email: 'self.edit@example.com' })
+    expect(res.status).toBe(200)
+    const after = await Identity.findById(identity._id).select('+password').lean().exec()
+    expect([after!.firstName, after!.middleName, after!.lastName]).toEqual(['Ana', 'Maria', 'Test'])
+    // Their other org shows it too, as an admin's edit of someone who works only here would.
+    for (const id of [inA._id, inB._id]) {
+      const row = (await User.findById(id).lean().exec())!
+      expect([row.firstName, row.middleName, row.lastName]).toEqual(['Ana', 'Maria', 'Test'])
+    }
+    // An emptied middle name clears it: the Users screen sends it empty.
+    expect((await api('PUT', path, token, { middleName: '' })).status).toBe(200)
+    expect((await User.findById(inB._id).lean().exec())!.middleName || undefined).toBeUndefined()
+
+    // What recovers the account stays with the account page, even for themselves, and even beside a name.
+    for (const edit of [{ email: 'moved@example.com' }, { password: PW_B }, { firstName: 'Other', password: PW_B }]) {
+      const refused = await api('PUT', path, token, edit)
+      expect({ edit, status: refused.status, code: refused.body?.code }).toEqual({ edit, status: 403, code: 'identity_shared' })
+    }
+    const still = await Identity.findById(identity._id).select('+password').lean().exec()
+    expect([still!.email, still!.firstName, still!.tokenVersion]).toEqual(['self.edit@example.com', 'Ana', 0])
+    expect(await Bun.password.verify(PW_A, still!.password!)).toBe(true)
+  })
+
+  it("still refuses another shared person's name to an admin who is a person too, and their own to a session with no person", async () => {
+    const { a, identity, inA } = await sharedPerson('other.one@example.com')
+    // An admin of `a` who is a linked person too: being someone is not being THIS someone.
+    const adminIdentity = await Identity.create({ email: 'linked.admin@example.com', firstName: 'Lin', lastName: 'Ked' })
+    const admin = await createTestUser(a._id as Types.ObjectId, { email: 'linked.admin@example.com', identityId: adminIdentity._id } as any)
+    const asAdmin = await sign({ ...(await sessionFor(admin as any, adminIdentity)), exp: Math.floor(Date.now() / 1000) + 3600 })
+    const other = await api('PUT', `/org/${a._id}/user/${inA._id}`, asAdmin, { firstName: 'Renamed' })
+    expect([other.status, other.body?.code]).toEqual([403, 'identity_shared'])
+
+    // Their own row, from a session issued before the membership was linked (no `iid`, no `tv` to revoke it by).
+    const unlinkedSession = await sign({
+      id: String(inA._id), orgId: String(a._id), email: inA.email, username: inA.username, firstName: 'Sam', lastName: 'Two',
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    })
+    const own = await api('PUT', `/org/${a._id}/user/${inA._id}`, unlinkedSession, { firstName: 'Renamed' })
+    expect([own.status, own.body?.code]).toEqual([403, 'identity_shared'])
+    expect((await Identity.findById(identity._id).lean().exec())!.firstName).toBe('Sam')
   })
 
   it('lets the admin manage the person again once their other membership is deactivated', async () => {

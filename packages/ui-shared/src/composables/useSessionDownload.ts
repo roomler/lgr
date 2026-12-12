@@ -1,5 +1,8 @@
 import { httpClient } from './useHttpClient'
-import { decodeBlobError, triggerBlobDownload } from './useInvoicingExport'
+import { decodeBlobError, filenameFromDisposition, triggerBlobDownload } from './useInvoicingExport'
+
+/** The filename a `Content-Disposition` header names: read here too, where every other download takes it from. */
+export { filenameFromDisposition }
 
 /**
  * Download a file as THIS tab's session (multi-org sign-in, Phase 3).
@@ -21,15 +24,15 @@ export async function downloadAsSession(path: string, fallbackName = 'download')
   }
 }
 
-/** The filename a `Content-Disposition` header names (RFC 6266 `filename*` first), or ''. */
-export function filenameFromDisposition(disposition?: string | null): string {
-  if (!disposition) return ''
-  const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)
-  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(disposition)
-  const raw = extended?.[1] ?? plain?.[1] ?? ''
+/**
+ * The same, for a route that takes what to render as a JSON body (the Products export: a filter, the columns and their
+ * headings). A failure is thrown with its JSON body decoded (`decodeBlobError`), so the caller reads `code` and `message`.
+ */
+export async function postDownloadAsSession(path: string, body: unknown, fallbackName = 'download'): Promise<void> {
   try {
-    return decodeURIComponent(raw.trim())
-  } catch {
-    return raw.trim()
+    const res = await httpClient.post(path, body, { responseType: 'blob' })
+    triggerBlobDownload(res.data, filenameFromDisposition(res.headers['content-disposition']) || fallbackName)
+  } catch (e) {
+    await decodeBlobError(e)
   }
 }

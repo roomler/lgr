@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { mongoose } from 'db/connection'
-import { BOOKS_LEDGER, Invoice, Contact, StockMovement, JournalEntry } from 'db/models'
+import { BOOKS_LEDGER, Invoice, StockMovement, JournalEntry } from 'db/models'
 import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
@@ -13,6 +13,7 @@ import { freezeRefusal } from './cash-register/payment-receipt.service.js'
 import { releaseOrphanClaims } from './cash-register/register.service.js'
 import { leftByMethod, lineKey, returnedByLine } from './cash-register/storno-lines.js'
 import { heldOn, notBeingVoided } from './invoice-payment.js'
+import { loadNewParty } from './inactive-contact.js'
 import { invoiceTotalsOf } from './document-amounts.js'
 import { localDayEnd, localDayOf, localDayStart } from './local-day.js'
 import { upsertAmountInWords } from 'config/amount-in-words'
@@ -586,7 +587,6 @@ function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wan
     : invoiceTotalsOf(lines)
   const issueDate = input.issueDate ? new Date(input.issueDate) : new Date(isoDay(new Date()))
   const exchangeRate = num(cs.exchangeRate) || 1
-  const name = [actor.firstName, actor.lastName].filter(Boolean).join(' ').trim()
   return {
     orgId,
     type: 'invoice',
@@ -606,7 +606,8 @@ function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wan
     // Every outgoing document carries „Словом" (`useDocumentForm.buildPayload`); so does this one.
     notes: upsertAmountInWords(input.notes || '', totals.total, totals.subtotal, cs.currency || 'EUR', input.locale || 'bg'),
     printNote: input.printNote || undefined,
-    preparedBy: name || cs.preparedBy || undefined,
+    // No `preparedBy` (owner, 2026-12-07): the invoice is prepared by whoever makes it, its `createdBy`, and it prints
+    // and shows them by the name they carry then (`config/document-signers`). Text written here would freeze today's.
     placeOfTransaction: cs.placeOfTransaction || undefined,
     paymentMethod: cs.paymentMethod || undefined,
     cashSaleRef: {
@@ -703,8 +704,7 @@ export async function createInvoiceForCashSale(
       orgId, [CASH_SALE_REF_ID]: cs._id, invoiceNumber: { $regex: `^${PENDING_NUMBER}` }, leaseUntil: { $lt: new Date() },
     } as any).exec()
     if (!input.contactId) throw new CashSaleInvoiceError(422, 'contact_required', 'Choose the customer the invoice is for')
-    const contact: any = await Contact.findOne({ _id: input.contactId, orgId } as any).lean().exec()
-    if (!contact || contact.isActive === false) throw new CashSaleInvoiceError(404, 'contact_not_found', 'Customer not found')
+    const contact: any = await loadNewParty(orgId, input.contactId, (r) => r ? new CashSaleInvoiceError(422, r.code, r.message, r) : new CashSaleInvoiceError(404, 'contact_not_found', 'Customer not found'))
     if (contact.type === 'supplier') throw new CashSaleInvoiceError(422, 'contact_not_customer', 'The contact is a supplier only — choose a customer')
     if (input.issueDate && isoDay(input.issueDate) < isoDay(cs.issueDate)) {
       throw new CashSaleInvoiceError(422, 'issue_date_before_sale', `The invoice cannot be dated before the sale (${isoDay(cs.issueDate)})`)

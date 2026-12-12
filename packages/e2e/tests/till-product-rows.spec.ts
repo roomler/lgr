@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test'
 import { loginForApp } from './helpers/login'
 import { apiLogin, apiDelete } from './helpers/api'
 import { closeTillSession, openTillSession, ownCashier } from './helpers/cash-register'
+import { badgeInk } from './helpers/ink'
 
 /**
  * The cash register's articles, one to a row (goran, 2026-11-12): the name on the first line in a
@@ -150,12 +151,19 @@ test.describe('the till lists its articles one to a row', () => {
       await expect(row.getByTestId('register-card-sku')).toHaveText(f.five.sku)
       await expect(row.getByTestId('register-card-price')).toHaveText(/12\.3400/)
 
-      // The stock: green while there is some, red at none.
-      await expect(row.getByTestId('register-card-stock')).toHaveText('Stock: 5')
-      await expect(row.getByTestId('register-card-stock')).toHaveClass(/bg-success/)
+      // The stock: dark green on a pale green while there is some, dark red on a pale red at none (owner, 2026-12-10:
+      // "darker text, more contrast between the text and its background"), read as the eye gets it: at least 4.5:1.
+      const stock = row.getByTestId('register-card-stock')
+      await expect(stock).toHaveText('Stock: 5')
+      await expect(stock).toHaveClass(/text-stock-in/)
       const zero = card(page, f.zero).getByTestId('register-card-stock')
       await expect(zero).toHaveText('Stock: 0')
-      await expect(zero).toHaveClass(/bg-error/)
+      await expect(zero).toHaveClass(/text-stock-out/)
+      for (const [badge, hue] of [[stock, 'green'], [zero, 'red']] as const) {
+        const ink = await badgeInk(badge)
+        expect(ink.hue, `the ${hue} badge's text (${ink.text})`).toBe(hue)
+        expect(ink.contrast, `the ${hue} badge's text against its background (${ink.text} on ${ink.background})`).toBeGreaterThanOrEqual(4.5)
+      }
 
       // A name too long for its row ends in an ellipsis on one line, and says itself in full on hover.
       const longName = card(page, f.long).getByTestId('register-card-name')

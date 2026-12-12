@@ -8,6 +8,7 @@ import { initServiceContext } from 'services/context'
 import { createMongoRepositories } from 'dal-mongo'
 import { logger } from 'services/logger'
 import { TEST_IDP_KEYS_ENV, TEST_KEYS_BUILD, TEST_LICENCE_KEYS_ENV, testTrustKeys } from 'services/biz/crypto/test-keys'
+import { TEST_SUPTO_DECLARED_ENV, declaredSuptoVersions } from 'services/biz/node/supto-declared'
 
 // The whole API route table lives in `api.ts` so tests can mount it — see the header there.
 import { createApiApp } from './api.js'
@@ -165,9 +166,10 @@ if (nodeRole() === 'master' && !config.front.secret) {
 if (TEST_KEYS_BUILD) {
   const licence = testTrustKeys(process.env[TEST_LICENCE_KEYS_ENV]).length
   const idp = testTrustKeys(process.env[TEST_IDP_KEYS_ENV]).length
-  logger.warn(`A TEST build (config/src/build-kind.json): it trusts ${licence} licence and ${idp} identity key(s) named at run time. It must never serve a real org.`)
-} else if (process.env[TEST_LICENCE_KEYS_ENV] || process.env[TEST_IDP_KEYS_ENV]) {
-  logger.warn(`${TEST_LICENCE_KEYS_ENV} and ${TEST_IDP_KEYS_ENV} are ignored: this is not a test build`)
+  const supto = process.env[TEST_SUPTO_DECLARED_ENV]?.trim() ? ` Its update offers count SUPTO version(s) ${declaredSuptoVersions().join(', ')} as declared.` : ''
+  logger.warn(`A TEST build (config/src/build-kind.json): it trusts ${licence} licence and ${idp} identity key(s) named at run time.${supto} It must never serve a real org.`)
+} else if (process.env[TEST_LICENCE_KEYS_ENV] || process.env[TEST_IDP_KEYS_ENV] || process.env[TEST_SUPTO_DECLARED_ENV]) {
+  logger.warn(`${TEST_LICENCE_KEYS_ENV}, ${TEST_IDP_KEYS_ENV} and ${TEST_SUPTO_DECLARED_ENV} are ignored: this is not a test build`)
 }
 
 // ── The graceful stop and the control socket (FR-20.23, FR-20.16) ─────────────────────────
@@ -435,6 +437,12 @@ setTimeout(async () => {
       name: 'identity-feed', where: 'one', intervalMs: config.node.role === 'master' ? config.identityFeed.intervalMs : 0, immediate: true,
       ...lazy(() => import('services/biz/identity/identity-feed.service'), m => m.identityFeedTick()),
     },
+    // FR-20.42 (B29) — on a linked master, the joins of its invitations accepted on lgrai.app: the person, then the
+    // membership, then the acknowledgement. People come down at the identity feed's pace (IDENTITY_FEED_INTERVAL_MS).
+    {
+      name: 'member-joins', where: 'one', intervalMs: config.node.role === 'master' ? config.identityFeed.intervalMs : 0, immediate: true,
+      ...lazy(() => import('services/biz/identity/member-join-take.service'), m => m.memberJoinsTick()),
+    },
     // FR-20.40 (P2-4c) — on a master, its seal key's public half where the supervisor signs it into
     // its token assertions: before registration too, so the first token already carries it.
     {
@@ -489,6 +497,12 @@ setTimeout(async () => {
     {
       name: 'kept-import-tick', where: 'one', intervalMs: config.node.role === 'master' ? config.move.tickMs : 0, immediate: true,
       ...lazy(() => import('services/biz/move/kept-import.service'), m => m.keptImportTick()),
+    },
+    // B42: on a master, the round decides the requests to remove the old copy an org left here, removes each
+    // confirmed copy under its fence, lifts the fence and reports the removal to lgrai.app.
+    {
+      name: 'old-copy-round', where: 'one', intervalMs: config.node.role === 'master' ? config.move.tickMs : 0, immediate: true,
+      ...lazy(() => import('services/biz/move/old-copy-removal.service'), m => m.oldCopyRound()),
     },
     {
       name: 'move-worker', where: 'one', intervalMs: config.node.role === 'master' ? config.move.workerMs : 0, immediate: true,

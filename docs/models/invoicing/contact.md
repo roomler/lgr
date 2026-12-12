@@ -145,9 +145,43 @@ interface IContact extends Document {
 | POST | `/` | Create contact | Yes | - |
 | GET | `/:id` | Get contact by ID | Yes | - |
 | PUT | `/:id` | Update contact | Yes | - |
-| DELETE | `/:id` | Delete contact | Yes | - |
+| GET | `/:id/usage` | What names the contact, kind by kind: `{ usage: { rows: [{kind, count, model?}], total, deletable } }` (`contacts.delete`) | Yes | - |
+| DELETE | `/:id` | Delete contact: a soft delete, `isActive: false` + `deactivatedAt`. With `permanent=true`, deleted for good, only while nothing names it (else 409 `contact_in_use` with the usage) | Yes | `permanent` |
 
 **List response key:** `contacts`
+
+### A deleted (deactivated) contact
+
+Since 2026-12-08 ((regal-pz deleted a customer and could still pick it on new invoices)):
+
+- Every party picker still LISTS it, so a search for it says why it cannot be had: marked „Inactive" in the error
+  colour, last in a partner picker's `prefer=` order, and disabled, except the contact the field already holds
+  (`ui-shared/composables/inactive-contact.ts`). The „Search Contact" dialog tints its row and explains instead of
+  choosing.
+- The server refuses it as the party of a NEW document, reservation or supplier order: 422 `contact_inactive`, with
+  `name` and `contactIds` (`services/biz/inactive-contact.ts`; orders from products answer `client_inactive` /
+  `supplier_inactive`). A document already made out to it keeps it: edits, the form's whole re-save and issuing go
+  through, and a credit or debit note may name the customer of the invoice it corrects.
+- No supplier hint or order prefill names it (`getDefaultSuppliers` reads on past it).
+- Report and ledger filters, an accounting analytic's link and a payment order still take it, marked: those name
+  history or settle business already done (a deleted supplier's open bill is still paid), not new business.
+
+Reactivating it (`PUT /:id` with `isActive: true`) makes it a party again.
+
+### Deleting it for good (owner, 2026-12-08)
+
+The Contacts page's delete first asks what names the contact (`GET /:id/usage`,
+`services/biz/contact-usage.service.ts`), and shows a count per kind, each opening its list filtered to the contact:
+sales and purchase documents by type, cash-register documents, stock movements, customer and supplier orders,
+reservations, payment and cash orders, POS transactions, journal entries, analytic accounts, product prices and
+suppliers, supplier article names. The kinds come from the schemas (every `ref: 'Contact'` path), so a model added
+later is counted the day it is added (as `other` until it gets a name).
+
+- Nothing names it: delete it for good (`DELETE /:id?permanent=true`) or deactivate it.
+- Anything names it: deactivate only. The server takes the count again before a delete for good and answers 409
+  `contact_in_use` with the usage, whatever the dialog showed.
+- A caller is not told of what its role does not see (FR-27.6): bills without `bills.view`, orders and reservations
+  without the order capabilities. Those still count, in one `hidden` row.
 
 **MongoDB indexes:**
 - `{ orgId: 1, type: 1 }`

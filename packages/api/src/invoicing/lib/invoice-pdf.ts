@@ -3,7 +3,11 @@ import { generateInvoicePDF, HEADER_NOTE_MAX } from 'reporting/pdf/invoice.pdf'
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
 import { paidByReceipts } from 'services/biz/cash-register/payment-receipt.service'
 import { orgFooterLine } from 'services/biz/org-footer-line'
+import { personNameOf } from 'services/biz/creator-name'
+import { documentSigners } from 'config/document-signers'
+import type { Grant } from 'config/access'
 import { logger } from 'services/logger'
+import { printLineSpec } from './print-line-columns.js'
 
 // The issuer line of the page foot. It lives in `services` since the stock movement prints it too;
 // re-exported here, where the export and the email path have always read it.
@@ -28,6 +32,12 @@ export interface RenderInvoicePdfOptions {
   note?: string
   /** Whether this caller is allowed to persist a changed note. */
   canPersistNote?: boolean
+  /**
+   * The grid's columns (`lineColumns`, already checked): when set, they alone decide the line table. `grant` is the
+   * caller's, which trims the `gr:` columns whose figures its role does not see (`print-line-columns.ts`).
+   */
+  lineColumns?: readonly string[]
+  grant?: Grant | null
 }
 
 export type RenderInvoicePdfResult =
@@ -71,6 +81,10 @@ async function relatedInvoiceRefOf(orgId: string, doc: any) {
  * The document as its printout reads it: a storno names the sale it reverses, a note the invoice it
  * corrects, and an invoice or a debit note the fiscal receipts that paid it (FR-23), as an invoice for a
  * cash sale names that sale.
+ *
+ * And who signs it (owner, 2026-12-07, `config/document-signers`): „Съставил" is the person who created it, by the
+ * name they carry now, unless an import carried in the name it was made under elsewhere; on a supplier's bill,
+ * „Получател" is the person who entered it. Print and e-mail read it here, so both carry the same names.
  */
 export async function printableDocument(orgId: string, invoice: any): Promise<any> {
   const stornoRef = invoice.type === 'cash_storno' || invoice.type === 'payment_storno' ? await stornoRefOf(orgId, invoice) : undefined
@@ -80,7 +94,15 @@ export async function printableDocument(orgId: string, invoice: any): Promise<an
   // on a document wholly due is a false statement on a tax document. So is it of a text receipt: no
   // device recorded one, as an invoice for a text sale names no receipt either.
   const paidBy = receipts.filter(r => !r.text && (r.method !== 'cash_on_delivery' || invoice.status === 'paid'))
-  return { ...invoice, ...(stornoRef ? { stornoRef } : {}), ...(relatedInvoiceRef ? { relatedInvoiceRef } : {}), ...(paidBy.length ? { paymentReceipts: paidBy } : {}) }
+  const signers = documentSigners(invoice, await personNameOf(orgId, invoice.createdBy))
+  return {
+    ...invoice,
+    preparedBy: signers.preparedBy,
+    ...(signers.receivedBy ? { receivedBy: signers.receivedBy } : {}),
+    ...(stornoRef ? { stornoRef } : {}),
+    ...(relatedInvoiceRef ? { relatedInvoiceRef } : {}),
+    ...(paidBy.length ? { paymentReceipts: paidBy } : {}),
+  }
 }
 
 export async function renderInvoicePdf(
@@ -114,6 +136,7 @@ export async function renderInvoicePdf(
       locale,
       footerText: orgFooterLine(org),
       headerNote: supplied ?? stored,
+      lineColumns: await printLineSpec(orgId, invoice, opts.lineColumns, opts.grant),
     })
     if (!buffer) return { ok: false, status: 503, message: 'PDF renderer unavailable' }
     return { ok: true, buffer, filename: `${(invoice as any).invoiceNumber}.pdf`, invoice }

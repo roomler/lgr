@@ -280,7 +280,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate, formatMoney, formatNumber } from 'ui-shared/format'
+import { formatDate, formatMoney, formatNumber, formatPrice } from 'ui-shared/format'
 import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
@@ -296,6 +296,7 @@ import EmptyState from 'ui-shared/components/EmptyState.vue'
 import ReportParamField from './ReportParamField.vue'
 import { appHref } from 'ui-shared/nav/navigate'
 import { useAppStore } from '../store/app.store'
+import { exportHeadingKey } from '../export-headings'
 import { PERIOD_PRESETS, type ReportMeta, type ReportRunResult, type ColumnType, type PeriodValue } from '../types/report'
 
 /**
@@ -489,6 +490,9 @@ function formatCell(value: any, type: ColumnType | undefined): string {
   switch (type) {
     case 'money':
       return formatNumber(Number(value) || 0, { lang, decimals: 2 })
+    // A unit price or cost: four decimals (owner, 2026-12-07).
+    case 'price':
+      return formatPrice(Number(value) || 0, null, { lang })
     case 'quantity':
       return formatNumber(Number(value) || 0, { lang, maxDecimals: 3 })
     case 'percent':
@@ -544,9 +548,10 @@ async function doExport() {
   try {
     // Headers are localized here: the registry names columns by i18n key, and the message
     // catalogue that resolves them lives in the UI.
-    // …and only the columns the user actually has on screen, in their order.
+    // …and only the columns the user actually has on screen, in their order. The file's unit and quantity headings
+    // are the short words every export prints (`export-headings.ts`); the table on screen keeps its own.
     const labels: Record<string, string> = {}
-    for (const c of visibleColumns.value) labels[c.key] = t(c.labelKey)
+    for (const c of visibleColumns.value) labels[c.key] = t(exportHeadingKey(c.labelKey))
     // …and so are the statuses, the values the user reads on screen in their own words.
     const valueLabels: Record<string, Record<string, string>> = {}
     for (const c of visibleColumns.value.filter(col => col.type === 'status')) {

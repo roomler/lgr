@@ -41,7 +41,7 @@ const COLUMNS: ReportColumn[] = [
   { key: 'ordered',      labelKey: 'reports.columns.ordered',     type: 'quantity', align: 'end' },
   { key: 'received',     labelKey: 'reports.columns.received',    type: 'quantity', align: 'end' },
   { key: 'outstanding',  labelKey: 'reports.columns.outstanding', type: 'quantity', align: 'end' },
-  { key: 'unitPrice',    labelKey: 'reports.columns.price',       type: 'money',    align: 'end' },
+  { key: 'unitPrice',    labelKey: 'reports.columns.price',       type: 'price',    align: 'end' },
   { key: 'value',        labelKey: 'reports.columns.value',       type: 'money',    align: 'end' },
 ]
 

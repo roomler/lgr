@@ -88,6 +88,8 @@ function tillRow(r: any): ProductRow {
   return {
     _id: String(r.productId),
     sku: r.sku || '',
+    code: r.code || undefined,
+    tariffCode: r.tariffCode || undefined,
     name: r.productName || '',
     category: r.category || '',
     type: r.type || 'goods',
@@ -161,8 +163,10 @@ export function useProductList(opts: UseProductListOptions) {
 
   // ── paging ──
   const defaultSize = opts.defaultSize ?? 10
-  const defaultSortBy = opts.defaultSortBy ?? 'createdAt'
-  const defaultSortOrder = opts.defaultSortOrder ?? 'desc'
+  // By name, A to Z (owner, 2026-12-08: the Products page used to open on the newest article), unless the user sorts by
+  // a column. It is the API's own default too (`config/list-sorts`).
+  const defaultSortBy = opts.defaultSortBy ?? 'name'
+  const defaultSortOrder = opts.defaultSortOrder ?? 'asc'
   const items = ref<ProductRow[]>([])
   const loading = ref(false)
   const pagination = ref<PaginationState>({

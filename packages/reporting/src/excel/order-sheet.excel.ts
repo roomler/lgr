@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs'
-import { createWorkbook, finalizeWorkbook } from './base.excel.js'
+import { NUM_FMT, createWorkbook, finalizeWorkbook } from './base.excel.js'
 import { orderSheetI18n, type OrderSheetCtx } from '../order-sheet.i18n.js'
+import { sheetCodeColumns } from '../print-line-columns.js'
 
 /**
  * Per-supplier-group Order sheets.
@@ -44,18 +45,26 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
     row.alignment = { vertical: 'middle', horizontal: 'center' }
   }
 
+  // The order tree's code columns (`lineColumns`), right after the article: every column after it moves along by `n`.
+  const codes = sheetCodeColumns(ctx.lineColumns, ctx.locale)
+  const n = codes.length
+  const at = <T>(values: T[], inserted: T[]): T[] => [...values.slice(0, 2), ...inserted, ...values.slice(2)]
+  const codeWidths = codes.map((c) => ({ width: c.key === 'code' ? 16 : 14 }))
+  const codesOf = (p: any) => codes.map((c) => c.of(p))
+  const noCodes = codes.map(() => '')
+
   if (variant === 'supplier') {
-    ws.columns = [
+    ws.columns = at<any>([
       { width: 6 }, { width: 50 }, { width: 16 }, { width: 12 }, { width: 10 },
       { width: 18 }, { width: 16 }, { width: 18 },
-    ] as any
-    const header = ws.addRow(['№', t.product, t.sku, t.qty, t.unit, t.offerPrice, t.offerTotal, t.deliveryTime])
+    ], codeWidths) as any
+    const header = ws.addRow(at(['№', t.product, t.sku, t.qty, t.unit, t.offerPrice, t.offerTotal, t.deliveryTime], codes.map((c) => c.heading)))
     styleHeader(header)
     header.commit()
 
     lines.forEach((line, i) => {
       const p = line.productId ? ctx.productInfo[String(line.productId)] : undefined
-      const r = ws.addRow([
+      const r = ws.addRow(at<any>([
         i + 1,
         line.description || p?.name || '',
         line.sku || p?.sku || '',
@@ -64,8 +73,8 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
         '', // supplier fills the price
         '', // supplier fills the total
         '', // supplier fills the delivery time
-      ])
-      r.getCell(4).alignment = { horizontal: 'right' }
+      ], codesOf(p)))
+      r.getCell(4 + n).alignment = { horizontal: 'right' }
       r.commit()
     })
     ws.addRow([]).commit()
@@ -73,30 +82,36 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
     hint.getCell(1).font = { italic: true }
     hint.commit()
   } else {
-    ws.columns = [
+    ws.columns = at<any>([
       { width: 6 }, { width: 44 }, { width: 14 }, { width: 12 }, { width: 9 }, { width: 14 },
       { width: 22 }, { width: 13 }, { width: 12 }, { width: 26 }, { width: 12 }, { width: 11 },
-    ] as any
-    const header = ws.addRow([
+    ], codeWidths) as any
+    const header = ws.addRow(at([
       '№', t.product, t.sku, t.qty, t.unit, t.expectedPrice,
       t.warehouse, t.allocated, t.received, t.reservedFor, t.reservedQty, t.free,
-    ])
+    ], codes.map((c) => c.heading)))
     styleHeader(header)
     header.commit()
+    /** The expected price is a unit price: four decimals, the figure itself unchanged (`NUM_FMT.price`). */
+    const priced = (row: ExcelJS.Row): ExcelJS.Row => {
+      row.getCell(6 + n).numFmt = NUM_FMT.price
+      return row
+    }
+    const lineBlanks = at(['', '', '', '', '', ''], noCodes)
 
     lines.forEach((line, i) => {
       const p = line.productId ? ctx.productInfo[String(line.productId)] : undefined
-      const base = [
+      const base = at<any>([
         i + 1,
         line.description || p?.name || '',
         line.sku || p?.sku || '',
         Number(line.quantity) || 0,
         line.unit || p?.unit || '',
         line.expectedUnitPrice != null ? Number(line.expectedUnitPrice) : '',
-      ]
+      ], codesOf(p))
       const allocations: any[] = line.allocations || []
       if (!allocations.length) {
-        ws.addRow([...base, '', '', '', '', '', '']).commit()
+        priced(ws.addRow([...base, '', '', '', '', '', ''])).commit()
         return
       }
       let firstOfLine = true
@@ -106,10 +121,10 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
         const reservedSum = reservations.reduce((s: number, r: any) => s + (Number(r.quantity) || 0), 0)
         const free = Math.max(0, (Number(alloc.quantity) || 0) - reservedSum)
         if (!reservations.length) {
-          const r = ws.addRow([
-            ...(firstOfLine ? base : ['', '', '', '', '', '']),
+          const r = priced(ws.addRow([
+            ...(firstOfLine ? base : lineBlanks),
             whName, Number(alloc.quantity) || 0, Number(alloc.receivedQuantity) || 0, '', '', free,
-          ])
+          ]))
           if (firstOfLine) r.font = { bold: false }
           r.commit()
           firstOfLine = false
@@ -118,15 +133,15 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
         let firstOfAlloc = true
         for (const res of reservations) {
           const clientName = ctx.contactNames[String(res.contactId)] || ''
-          ws.addRow([
-            ...(firstOfLine ? base : ['', '', '', '', '', '']),
+          priced(ws.addRow([
+            ...(firstOfLine ? base : lineBlanks),
             firstOfAlloc ? whName : '',
             firstOfAlloc ? Number(alloc.quantity) || 0 : '',
             firstOfAlloc ? Number(alloc.receivedQuantity) || 0 : '',
             clientName,
             Number(res.quantity) || 0,
             firstOfAlloc ? free : '',
-          ]).commit()
+          ])).commit()
           firstOfLine = false
           firstOfAlloc = false
         }
@@ -135,8 +150,8 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
       const allocated = allocations.reduce((s: number, a: any) => s + (Number(a.quantity) || 0), 0)
       const unallocated = Math.max(0, (Number(line.quantity) || 0) - allocated)
       if (unallocated > 0) {
-        const r = ws.addRow(['', '', '', '', '', '', t.unallocated, unallocated, '', '', '', ''])
-        r.getCell(7).font = { italic: true }
+        const r = ws.addRow([...lineBlanks, t.unallocated, unallocated, '', '', '', ''])
+        r.getCell(7 + n).font = { italic: true }
         r.commit()
       }
     })

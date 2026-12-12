@@ -383,7 +383,7 @@ test.describe('The keyboard (FR-28.47)', () => {
   })
 })
 
-test.describe('A quantity and a price are read whole (a line of 12,500 at 9,999.99)', () => {
+test.describe('A quantity and a price are read whole (a line of 12,500 at 9,999.9900)', () => {
   /** The right panel (notes and activity) starts folded; the user who keeps it open has it open before the page loads. */
   const panel = (page: any, open: boolean) => page.addInitScript((v: string) => localStorage.setItem('lgr:entity-form-sidebar:collapsed', v), String(!open))
 
@@ -407,7 +407,8 @@ test.describe('A quantity and a price are read whole (a line of 12,500 at 9,999.
       const fields = await numbers(page)
       // Both lines' quantity and price, and the blank line waiting for an article (its quantity starts at 0).
       const typed = fields.filter((f: any) => f.value !== '')
-      expect(typed.map((f: any) => f.value)).toEqual(expect.arrayContaining(['12500', '9999.99', '99999', '1234.5']))
+      // A price shows four decimals (owner, 2026-12-07).
+      expect(typed.map((f: any) => f.value)).toEqual(expect.arrayContaining(['12500', '9999.9900', '99999', '1234.5000']))
       for (const f of fields) expect(f.scroll, `${f.label} = ${f.value} is cut short in a field ${f.client}px wide`).toBeLessThanOrEqual(f.client + 1)
 
       // Each price has its „Select price" before it, in the same cell: a target of its own, clear of the figure.
@@ -462,18 +463,18 @@ test.describe('A line\'s price is picked from the article\'s prices, as on an in
     await open(page, ordi)
 
     const row = lineRow(page, ordi.lines[0]._id)
-    await expect(priceOf(row)).toHaveValue('10')
+    await expect(priceOf(row)).toHaveValue('10.0000')
     // As the API wrote it, with no choice made: the figure is an indication, and the button says nothing more.
     await expect(pickerOf(row)).not.toHaveAttribute('data-pinned', 'true')
     await pickerOf(row).click()
     await expect(options(page).filter({ hasText: 'Цена 1' })).toBeVisible()
     await expect(options(page).filter({ hasText: 'Цена 2' })).toBeVisible()
     // The selling price is among them too: the list is every price the article has, not only the others.
-    await expect(options(page).filter({ hasText: '10.00' })).toBeVisible()
+    await expect(options(page).filter({ hasText: '10.0000' })).toBeVisible()
     // Nothing was chosen yet, so there is no choice to give back.
     await expect(page.getByTestId('price-release')).toHaveCount(0)
     await options(page).filter({ hasText: 'Цена 2' }).click()
-    await expect(priceOf(row)).toHaveValue('8')
+    await expect(priceOf(row)).toHaveValue('8.0000')
     // The pick is the order's own price: the line says so.
     await expect(pickerOf(row)).toHaveAttribute('data-pinned', 'true')
     await expect(pickerOf(row)).toHaveAttribute('title', /its invoice charges it/i)
@@ -517,15 +518,15 @@ test.describe('A line\'s price is picked from the article\'s prices, as on an in
     // (The form reads the order again after a save: nothing is typed into it until a reload has it settled.)
     await page.reload()
     await expect(row).toBeVisible({ timeout: 15000 })
-    await expect(priceOf(row)).toHaveValue('9.5')
+    await expect(priceOf(row)).toHaveValue('9.5000')
     await expect(pickerOf(row)).toHaveAttribute('data-pinned', 'true')
 
     // Given back: the menu's first entry, with what the client resolves to today. This client is in no price group,
     // so that is the selling price; the line shows it, as an indication again.
     await pickerOf(row).click()
-    await expect(page.getByTestId('price-release')).toContainText('10.00')
+    await expect(page.getByTestId('price-release')).toContainText('10.0000')
     await page.getByTestId('price-release').click()
-    await expect(priceOf(row)).toHaveValue('10')
+    await expect(priceOf(row)).toHaveValue('10.0000')
     await expect(pickerOf(row)).not.toHaveAttribute('data-pinned', 'true')
     const back = await save()
     expect(back.expectedUnitPrice).toBe(10)
@@ -549,17 +550,17 @@ test.describe('A line\'s price is picked from the article\'s prices, as on an in
     }
 
     await choose(priced.sku)
-    await expect(priceOf(row)).toHaveValue('10')
+    await expect(priceOf(row)).toHaveValue('10.0000')
     // The selling price the form filled in is an indication: nobody chose it.
     await expect(pickerOf(row)).not.toHaveAttribute('data-pinned', 'true')
     await pickerOf(row).click()
     await options(page).filter({ hasText: 'Цена 1' }).click()
-    await expect(priceOf(row)).toHaveValue('9')
+    await expect(priceOf(row)).toHaveValue('9.0000')
     await expect(pickerOf(row)).toHaveAttribute('data-pinned', 'true')
 
     // The 9.00 was chosen for the first article. The second (sold at 3.00) does not inherit it.
     await choose(w.p1.sku)
-    await expect(priceOf(row)).toHaveValue('3')
+    await expect(priceOf(row)).toHaveValue('3.0000')
     await expect(pickerOf(row)).not.toHaveAttribute('data-pinned', 'true')
   })
 
@@ -585,7 +586,7 @@ test.describe('A line\'s price is picked from the article\'s prices, as on an in
     const row = lineRow(page, ordi.lines[0]._id)
     await pickerOf(row).click()
     await options(page).filter({ hasText: 'Цена 2' }).click()
-    await expect(priceOf(row)).toHaveValue('8')
+    await expect(priceOf(row)).toHaveValue('8.0000')
     await expect(pickerOf(row)).toHaveAttribute('data-pinned', 'true')
 
     // Convert, with the pick not saved: what the form shows is what is invoiced.
@@ -601,17 +602,17 @@ test.describe('A line\'s price is picked from the article\'s prices, as on an in
     // (FR-30.10); opened, the prices for this client are loaded and must leave the line's alone.
     await page.waitForURL(new RegExp(`/invoicing/invoices/${idOf(invoice)}/edit$`))
     const line = page.locator('tr').filter({ has: page.getByTestId('price-combobox') }).first()
-    await expect(line.getByTestId('price-combobox')).toContainText('8.00', { timeout: 15000 })
+    await expect(line.getByTestId('price-combobox')).toContainText('8.0000', { timeout: 15000 })
     const pricesLoaded = page.waitForResponse((r: any) => r.url().includes('/pricing/options') && r.url().includes(idOf(priced)))
     await line.getByTestId('price-combobox').locator('input').first().focus()
     await pricesLoaded
-    await expect(line.getByTestId('price-combobox')).toContainText('8.00')
+    await expect(line.getByTestId('price-combobox')).toContainText('8.0000')
 
     // A quantity edited on it reads the prices again, and still leaves the line's alone; so does the save.
     const again = page.waitForResponse((r: any) => r.url().includes('/pricing/options') && r.url().includes(idOf(priced)))
     await line.locator('input[type="number"]').first().fill('1')
     await again
-    await expect(line.getByTestId('price-combobox')).toContainText('8.00')
+    await expect(line.getByTestId('price-combobox')).toContainText('8.0000')
     const put = page.waitForResponse((r: any) => r.request().method() === 'PUT' && r.url().includes(`/invoices/${idOf(invoice)}`))
     await page.getByRole('button', { name: /^save$/i }).first().click()
     expect((await put).status()).toBe(200)
@@ -631,7 +632,7 @@ test.describe('A line\'s price is picked from the article\'s prices, as on an in
     await loginForApp(page)
     await page.goto(`/invoicing/internal-orders/${internalOrder._id}/edit`)
     const row = lineRow(page, internalOrder.lines[0]._id)
-    await expect(priceOf(row)).toHaveValue('10', { timeout: 15000 })
+    await expect(priceOf(row)).toHaveValue('10.0000', { timeout: 15000 })
     await pickerOf(row).click()
     await options(page).filter({ hasText: 'Цена 1' }).click()
     await expect(pickerOf(row)).toHaveAttribute('data-pinned', 'true')
@@ -643,7 +644,7 @@ test.describe('A line\'s price is picked from the article\'s prices, as on an in
     expect(stored.status).toBe('confirmed')
     expect(stored.lines[0]).toMatchObject({ expectedUnitPrice: 9, pricePinned: true })
     // And the form, read again after the confirmation, still shows it.
-    await expect(priceOf(row)).toHaveValue('9')
+    await expect(priceOf(row)).toHaveValue('9.0000')
     await expect(pickerOf(row)).toHaveAttribute('data-pinned', 'true')
   })
 
@@ -664,11 +665,11 @@ test.describe('A line\'s price is picked from the article\'s prices, as on an in
     await search.click()
     await page.keyboard.type(priced.sku, { delay: 20 })
     await page.locator('.pld-overlay .pld-item').filter({ hasText: priced.sku }).first().click()
-    await expect(priceOf(row)).toHaveValue('10')
+    await expect(priceOf(row)).toHaveValue('10.0000')
 
     await pickerOf(row).click()
     await options(page).filter({ hasText: 'Цена 1' }).click()
-    await expect(priceOf(row)).toHaveValue('9')
+    await expect(priceOf(row)).toHaveValue('9.0000')
   })
 
   test('a closed order shows its prices and offers no pick', async ({ page }) => {
@@ -679,7 +680,8 @@ test.describe('A line\'s price is picked from the article\'s prices, as on an in
     await loginForApp(page)
     await page.goto(`/invoicing/internal-orders/${ordi._id}/edit`)
     const row = lineRow(page, ordi.lines[0]._id)
-    await expect(priceOf(row)).toHaveValue('3', { timeout: 15000 })
+    // Four decimals, as every price is shown (owner, 2026-12-07).
+    await expect(priceOf(row)).toHaveValue('3.0000', { timeout: 15000 })
     await expect(pickerOf(row)).toHaveCount(0)
   })
 })

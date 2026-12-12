@@ -52,10 +52,12 @@
           </div>
           <div v-if="entry.type === 'note'" class="text-body-2">{{ entry.text }}</div>
           <div v-else class="text-caption text-medium-emphasis">
-            <span class="font-weight-medium">{{ entry.action }}</span>
+            <span class="font-weight-medium" :title="entry.action">{{ auditLabel(i18n, 'action', entry.action) }}</span>
             <template v-if="entry.changes?.length">
               <div v-for="change in entry.changes" :key="change.field" class="change-item">
-                {{ change.field }}: <span class="text-decoration-line-through">{{ change.oldValue }}</span> → {{ change.newValue }}
+                <!-- A create holds the values the record was made with: each one, shortened. -->
+                <template v-if="entry.action === 'create'">{{ fieldLabel(change) }}: {{ shortValue(change, change.newValue) }}</template>
+                <template v-else>{{ fieldLabel(change) }}: <span class="text-decoration-line-through">{{ shortValue(change, change.oldValue) }}</span> → {{ shortValue(change, change.newValue) }}</template>
               </div>
             </template>
           </div>
@@ -68,8 +70,12 @@
 <script setup lang="ts">
 import { formatDate } from '../format/format'
 import { ref, onMounted, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { shownChanges } from 'config/audit-changes'
 import { httpClient } from '../composables/useHttpClient.js'
 import { reportError } from '../composables/report-error.js'
+import { auditLabel, type AuditI18n } from '../audit/audit-labels'
+import { auditValue } from '../audit/audit-values'
 
 interface NoteEntry {
   id: string
@@ -88,6 +94,10 @@ const props = defineProps<{
   entityType: string
   entityId?: string
 }>()
+
+const { t, te } = useI18n()
+/** The trail's raw names and values in the person's language, as the audit page shows them. */
+const i18n: AuditI18n = { t: key => t(key), te: key => te(key) }
 
 const newNote = ref('')
 const saving = ref(false)
@@ -116,7 +126,8 @@ async function fetchEntries() {
       userName: log.userName || log.userId,
       system: !!log.system,
       timestamp: new Date(log.timestamp || log.createdAt),
-      changes: log.changes?.filter((c: any) => c.field !== 'note'),
+      // Never a change with no field nor a search mirror (`config/audit-changes`), as on the audit page.
+      changes: shownChanges<{ field: string; oldValue: unknown; newValue: unknown }>(log.changes).filter(c => c.field !== 'note'),
     }))
     entries.value = logs
   } catch (e) { reportError(e) } finally {
@@ -142,16 +153,26 @@ async function submitNote() {
   }
 }
 
+/** A change's field under its label (`admin.audit.field.*`). */
+function fieldLabel(change: { field: string }): string {
+  return auditLabel(i18n, 'field', change.field)
+}
+
+/** A value on one line, as the audit page shows it (`audit/audit-values.ts`): yes/no, a date, a status by its name. */
+function shortValue(change: { field: string }, value: unknown): string {
+  return auditValue(i18n, value, { entityType: props.entityType, field: change.field, max: 120 })
+}
+
 function formatRelativeTime(date: Date): string {
   const now = new Date()
   const diff = now.getTime() - date.getTime()
   const minutes = Math.floor(diff / 60000)
-  if (minutes < 1) return 'just now'
-  if (minutes < 60) return `${minutes}m ago`
+  if (minutes < 1) return t('pendingChanges.justNow')
+  if (minutes < 60) return t('pendingChanges.minutesAgo', { n: minutes })
   const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours}h ago`
+  if (hours < 24) return t('pendingChanges.hoursAgo', { n: hours })
   const days = Math.floor(hours / 24)
-  if (days < 30) return `${days}d ago`
+  if (days < 30) return t('pendingChanges.daysAgo', { n: days })
   return formatDate(date)
 }
 

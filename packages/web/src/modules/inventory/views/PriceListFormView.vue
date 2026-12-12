@@ -34,15 +34,16 @@
 
       <!-- Price Items -->
       <div class="d-flex align-center mt-4 mb-2">
-        <span class="text-subtitle-2">{{ $t('warehouse.priceItems') }}</span>
+        <span class="text-subtitle-2 font-weight-bold">{{ $t('warehouse.priceItems') }}</span>
         <v-spacer />
         <v-btn variant="outlined" size="small" prepend-icon="mdi-plus" @click="addItem">{{ $t('warehouse.addItem') }}</v-btn>
       </div>
-      <v-table density="compact">
+      <v-table density="compact" class="line-table">
         <thead>
           <tr>
             <th>{{ $t('warehouse.product') }}</th>
-            <th class="text-end" style="width:120px">{{ $t('warehouse.price') }}</th>
+            <!-- 132 px: a price of four digits and four decimals (9999.9999) fits the field. -->
+            <th class="text-end" style="width:132px">{{ $t('warehouse.price') }}</th>
             <th class="text-end" style="width:120px">{{ $t('warehouse.minQuantity') }}</th>
             <th class="text-end" style="width:100px">{{ $t('invoicing.discount') }}</th>
             <th style="width:40px"></th>
@@ -65,9 +66,11 @@
                 <ProductDetailsButton @click="openPicker(idx)" />
               </div>
             </td>
-            <td><v-text-field v-model.number="item.price" type="number" step="0.01" density="compact" hide-details variant="underlined" /></td>
-            <td><v-text-field v-model.number="item.minQuantity" type="number" density="compact" hide-details variant="underlined" /></td>
-            <td><v-text-field v-model.number="item.discount" type="number" suffix="%" density="compact" hide-details variant="underlined" /></td>
+            <!-- A price: four decimals, typed and at rest (owner, 2026-12-07). The figures stand at the end of their cells,
+                 under their headings (`text-end`: ui-shared/styles/line-grid.css, owner 2026-12-10). -->
+            <td class="text-end"><DecimalField v-model="item.price" :decimals="PRICE_DECIMALS" density="compact" hide-details variant="underlined" :aria-label="$t('warehouse.price')" /></td>
+            <td class="text-end"><v-text-field v-model.number="item.minQuantity" type="number" density="compact" hide-details variant="underlined" /></td>
+            <td class="text-end"><v-text-field v-model.number="item.discount" type="number" suffix="%" density="compact" hide-details variant="underlined" /></td>
             <td><v-btn :aria-label="$t('common.close')" :title="$t('common.close')" icon="mdi-close" size="x-small" variant="text" @click="form.items.splice(idx, 1)" /></td>
           </tr>
         </tbody>
@@ -105,6 +108,8 @@ import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
 import ProductSearch from 'ui-shared/components/ProductSearch'
 import ProductPickerDialog from 'ui-shared/components/ProductPickerDialog'
 import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { PRICE_DECIMALS } from 'ui-shared/composables/price-precision'
 
 const route = useRoute()
 const router = useRouter()

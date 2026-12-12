@@ -60,12 +60,13 @@ export async function apiGet(session: ApiSession, path: string): Promise<any> {
 }
 
 /**
- * The newest ACTIVE contact of a side, for a fixture that needs "a supplier" or "a customer".
+ * An ACTIVE contact of a side, the first in the list's order (by name, owner 2026-12-08; it was the
+ * newest first), for a fixture that needs "a supplier" or "a customer".
  *
- * ⚠ Never `contacts[0]`. The list is newest first and keeps deactivated contacts, and the specs that
- * make contacts of their own (`product-suppliers*`, `product-orders`) deactivate them when they
- * finish. The suite runs in file-name order in one database, so for every later spec the first
- * contact is one of those, and a deactivated one is refused where it matters:
+ * ⚠ Never `contacts[0]`. The list keeps deactivated contacts, and the specs that make contacts of
+ * their own (`product-suppliers*`, `product-orders`) deactivate them when they finish. The suite
+ * runs in file-name order in one database, so for a later spec the first contact can be one of
+ * those, and a deactivated one is refused where it matters:
  * `POST /invoicing/bills/from-receipt` (422 `supplier_not_found`), and a new supplier order or
  * customer order (`supplier_inactive`, `client_inactive`).
  *

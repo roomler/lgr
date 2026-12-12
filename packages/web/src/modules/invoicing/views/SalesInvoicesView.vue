@@ -29,6 +29,15 @@
     <template #filters>
       <NumberClashBanner />
       <FilterBar v-model:search="search">
+        <v-col cols="12" sm="6" md="3">
+          <ProductFilterField v-model="productSearch" />
+        </v-col>
+        <v-col cols="12" sm="6" md="2">
+          <ProductCategoryFilterField v-model="productCategory" :org-url="appStore.orgUrl()" />
+        </v-col>
+        <v-col cols="12" sm="6" md="3">
+          <ContactFilterField v-model="contactFilter" :org-url="appStore.orgUrl()" side="customer" />
+        </v-col>
         <v-col cols="12" sm="6" md="2">
           <StatusMultiselect v-model="typeFilter" :items="typeOptions" :label="$t('invoicing.documentType')" :all-label="$t('common.allTypes')" />
         </v-col>
@@ -205,6 +214,8 @@ import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { sortableHeaders } from 'config/list-sorts'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
+import { useProductFilter } from 'ui-shared/composables/useProductFilter'
+import { useContactFilter } from 'ui-shared/composables/useContactFilter'
 import { useListQueryState, allOptionsParam } from 'ui-shared/composables/useListQueryState'
 import CreateButton from 'ui-shared/components/CreateButton.vue'
 import NumberClashBanner from '../components/NumberClashBanner.vue'
@@ -224,6 +235,9 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import SendEmailDialog from 'ui-shared/components/SendEmailDialog.vue'
 import ListScaffold from 'ui-shared/components/ListScaffold.vue'
 import FilterBar from 'ui-shared/components/FilterBar.vue'
+import ProductFilterField from 'ui-shared/components/ProductFilterField.vue'
+import ProductCategoryFilterField from 'ui-shared/components/ProductCategoryFilterField.vue'
+import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import type { StatCardDef } from 'ui-shared/components/StatCard.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
@@ -282,6 +296,8 @@ const ticked = ref<string[]>([])
 const mailsTicked = useDocEmailAccess().invoices('sales')
 
 const { search, debouncedSearch } = useSearchDebounce()
+const { productSearch, productCategory, productQueryParam, productCategoryQueryParam, productFilterActive, withProductSearch } = useProductFilter()
+const { contactFilter, contactQueryParam, withContactFilter } = useContactFilter()
 const viewMode = ref('list')
 const deleteDialog = ref(false)
 const paymentDialog = ref(false)
@@ -317,7 +333,7 @@ const activeTypes = computed(() =>
 )
 
 const hasActiveFilters = computed(() =>
-  !!debouncedSearch.value || !allStatusesSelected.value || !allTypesSelected.value || !!dateFrom.value || !!dateTo.value || tagFilter.value.length > 0,
+  !!debouncedSearch.value || productFilterActive.value || !!contactFilter.value || !allStatusesSelected.value || !allTypesSelected.value || !!dateFrom.value || !!dateTo.value || tagFilter.value.length > 0,
 )
 
 const filters = computed(() => {
@@ -327,13 +343,16 @@ const filters = computed(() => {
   if (dateFrom.value) f.startDate = dateFrom.value
   if (dateTo.value) f.endDate = dateTo.value
   if (tagFilter.value.length) f.tags = tagFilter.value.join(',')
-  return f
+  return withContactFilter(withProductSearch(f))
 })
 
 // FR-05 (#12): the grid state lives in the querystring — Back restores the exact view.
 // Declared BEFORE usePaginatedTable so its filters-watcher sees hydrated values.
 useListQueryState([
   { key: 'q', ref: search, mirror: debouncedSearch },
+  productQueryParam,
+  productCategoryQueryParam,
+  contactQueryParam,
   allOptionsParam('type', typeFilter, SALES_TYPES),
   allOptionsParam('status', statusFilter, STATUSES),
   { key: 'from', ref: dateFrom, codec: 'date' },
@@ -347,6 +366,9 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   entityKey: 'invoices',
   filters,
   urlSync: true,
+  // Owner, 2026-12-08: the highest number first, until the user sorts by a column.
+  defaultSortBy: 'number',
+  defaultSortOrder: 'desc',
   // FR-30.7: rows, not whole documents.
   listFields: true,
 })
@@ -365,6 +387,8 @@ async function fetchSummary() {
   summaryLoading.value = true
   try {
     const params: Record<string, any> = { direction: 'outgoing', type: 'invoice' }
+    // The strip counts what the list shows: one contact's documents when the list is filtered to it.
+    if (contactFilter.value) params.contactId = contactFilter.value
     if (dateFrom.value) params.startDate = dateFrom.value
     if (dateTo.value) params.endDate = dateTo.value
     if (tagFilter.value.length) params.tags = tagFilter.value.join(',')
@@ -646,7 +670,7 @@ async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detai
 }
 
 // KPI summary tracks the structural scope (dates/tags), not the status filter.
-watch([dateFrom, dateTo, tagFilter], fetchSummary, { deep: true })
+watch([dateFrom, dateTo, tagFilter, contactFilter], fetchSummary, { deep: true })
 
 onMounted(() => {
   fetchItems()

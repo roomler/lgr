@@ -172,8 +172,16 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
     why: 'node-local: the went-back record on the org\'s journal row (repl_orgs.wentBack, FR-20.51), set once',
   },
   'services/src/biz/move/move-worker.service.ts': {
-    count: 2,
-    why: 'node-local: a re-seed (FR-20.71) clears the org\'s page chain when it freezes the org, and its went-back record when done (repl_orgs)',
+    count: 3,
+    why: 'node-local: a re-seed (FR-20.71) clears the org\'s page chain when it freezes the org, and its went-back record when done; an org that arrives by a move clears an earlier tenure\'s went-back record (repl_orgs)',
+  },
+  'services/src/biz/move/take-over.service.ts': {
+    count: 3,
+    why: 'node-local: a take-over (FR-20.80, B31) clears the org\'s page chain when it freezes the copy a move back left (repl_orgs), and after its licence removes this server\'s own desktop enrollment keys and codes of the org with that copy, while the org is frozen',
+  },
+  'services/src/biz/move/old-copy-removal.service.ts': {
+    count: 4,
+    why: 'node-local: the removal of an old copy on a server (FR-20.80, B42), past its licence and only while the home row here carries the removal\'s own fence: this server\'s own desktop enrollment keys, codes and key uses of the org go, raw because the row is frozen and the write guard refuses its writes, and the org\'s page chain is emptied (repl_orgs); the fence and its lifting are conditional writes on the home row of the org on this server, through the handle the service keeps of the home rows',
   },
   'services/src/biz/move/reseed.service.ts': {
     count: 1,
@@ -188,8 +196,8 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
     why: 'global\'s node state (FR-20.65, P3-2c): the mirror\'s set-aside documents, recorded and resolved in the apply\'s transaction, and re-asked for',
   },
   'services/src/biz/replication/apply.ts': {
-    count: 1,
-    why: 'THE mirror applier on global (FR-20.65): writes a master-homed org\'s documents past the home guard by design, only after the isolation checks (FR-20.66); this one is mirror_state (a refusal; P3-7f took out the reconcile_required write)',
+    count: 3,
+    why: 'THE mirror applier on global (FR-20.65): writes a master-homed org\'s documents past the home guard by design, only after the isolation checks (FR-20.66); one is mirror_state (a refusal; P3-7f took out the reconcile_required write); two are bornMembership (FR-20.42, B29): global\'s copy of a membership the org\'s server acknowledged it made for a person who joined, $setOnInsert only from global\'s own rows, and the operator code that acknowledgement names, on that copy only while it has none',
   },
   'services/src/biz/cash-register/copy-org.ts': {
     count: 3,
@@ -205,7 +213,7 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
   },
   'services/src/biz/move/move-bundle.ts': {
     count: 4,
-    why: 'the move\'s import on a master (FR-20.79): only into an EMPTY org the master froze for the move, type-exact past every hook; the documents and the people (insertMany), a held person\'s tokenVersion only ever up, and an aborted import\'s own documents',
+    why: 'the move\'s import on a master (FR-20.79): only into an EMPTY org the master froze for the move, type-exact past every hook; the documents and the people (insertMany), a held person\'s tokenVersion only ever up, and an aborted import\'s own documents, and by the same delete the documents of an old copy that a server removes on record (FR-20.80)',
   },
   'services/src/biz/move/move.service.ts': {
     count: 4,

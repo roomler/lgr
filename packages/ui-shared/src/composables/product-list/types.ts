@@ -9,6 +9,10 @@ import type { TierLike } from '../product-price-columns'
 export interface ProductRow {
   _id: string
   sku: string
+  /** The previous system's article code, when the article has one. */
+  code?: string
+  /** The customs tariff code (CN), when the article has one. */
+  tariffCode?: string
   name: string
   category: string
   type: string

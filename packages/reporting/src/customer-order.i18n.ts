@@ -51,8 +51,8 @@ const en: CustomerOrderI18n = {
   phone: 'Phone',
   product: 'Article',
   sku: 'SKU',
-  qty: 'Quantity',
-  unit: 'Unit',
+  qty: 'Qty',
+  unit: 'UoM',
   notes: 'Notes',
   terms: 'Terms',
   generated: 'Generated on',
@@ -73,8 +73,8 @@ const bg: CustomerOrderI18n = {
   phone: 'Телефон',
   product: 'Артикул',
   sku: 'Код',
-  qty: 'Количество',
-  unit: 'Мярка',
+  qty: 'Кол.',
+  unit: 'Мяр.',
   notes: 'Бележки',
   terms: 'Условия',
   generated: 'Изготвено на',
@@ -95,8 +95,8 @@ const de: CustomerOrderI18n = {
   phone: 'Telefon',
   product: 'Artikel',
   sku: 'Art.-Nr.',
-  qty: 'Menge',
-  unit: 'Einheit',
+  qty: 'Mge.',
+  unit: 'ME',
   notes: 'Bemerkungen',
   terms: 'Bedingungen',
   generated: 'Erstellt am',
@@ -117,8 +117,8 @@ const mk: CustomerOrderI18n = {
   phone: 'Телефон',
   product: 'Артикл',
   sku: 'Шифра',
-  qty: 'Количина',
-  unit: 'Мерка',
+  qty: 'Кол.',
+  unit: 'Мер.',
   notes: 'Белешки',
   terms: 'Услови',
   generated: 'Изготвено на',
@@ -154,8 +154,10 @@ export interface CustomerOrderCtx {
   /** The client who placed it. */
   customer: CustomerOrderParty
   /** By product id: the name, SKU and unit a line falls back to when it carries none of its own. */
-  productInfo: Record<string, { name?: string; sku?: string; unit?: string }>
+  productInfo: Record<string, { name?: string; sku?: string; unit?: string; code?: string; tariffCode?: string }>
   locale?: string
+  /** The order tree's code columns (`lineColumns` ⊆ code, tariffCode), printed right after the article. No price. */
+  lineColumns?: readonly string[]
   /** The day the foot names. Unset: today (UTC), as on the supplier order's sheet. */
   generatedAt?: Date
 }

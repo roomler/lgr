@@ -365,6 +365,9 @@ billable-receipts,:id/link-receipts}`.
 - ⚠ PUT keeps the bill to what was received (D-2: billed once and whole): every stock-tracked
   quantity must equal the receipts' (422 `receipt_quantity_mismatch`), the supplier cannot change.
   Prices, text and lines that hold no stock (a fee, a service) stay free.
+  **Superseded 2026-12-08 (owner):** the supplier may change, and the receipts take it with the bill
+  (`services/biz/document/movement-party.ts`); a new supplier must be one a receipt may name (422
+  `supplier_not_found`). The invoice made from stock notes likewise (`customer_not_found`).
 - Receiving it moves `purchasePrice` to the billed price for future receipts — only where it still
   equals the receipts' cost (a newer price stays), or the „Цена 2" / 1.2 approximation when the bill
   states a price of its own, one that differs from every receipt's cost (2026-11-15: a bill that only
@@ -943,3 +946,41 @@ A movement is in the ledger one of two ways, never both (`services/biz/contact-l
   one document stands in 12 px type on an 11 px line each, so three fit the 36 px row.
 - Tests: `integration/companion-documents.flow.test.ts`, `e2e/tests/companion-documents.spec.ts`,
   and `document-form-actions.spec` (the issue-and-print file names).
+
+## Search: every word must match one article, and every document grid searches by product (2026-12-07, #1085, #1087)
+
+- **Short words start a word** (#1085). A typed product search was already an AND of its words, but each word matched
+  anywhere in the article's joined text, SKU included; with every SKU starting with the org's code, the "L" of
+  "L БОЛТ М12" was in every article and the search read as an OR. A word of one or two characters now matches only
+  where a word starts (at the start, after a non-alphanumeric, or where letters and digits meet). One rule in
+  `config/search-text`, read by every product search and the count screen's matcher (`unit/search-text`).
+- **Search by product in every document grid** (#1087): sales documents, bills, proformas, offers, cash sales, external
+  and internal orders list the documents with a line whose article that search finds (`productSearch`, kept in the
+  URL as `product`; `productId` picks ids). One resolver, `product-list-filter#productIdsForList`; the list's Export is
+  unchanged (it never took the text search either). Tests: `integration/document-product-search.flow.test.ts`.
+
+## The document lists open on the number, the highest first (2026-12-08)
+
+The owner asked for every search of documents and stock movements to be sorted by number by default. A list that
+names no sort, or one outside its keys, now answers in number order, highest first; it was the moment a document was
+made (`createdAt`), or a movement's day (`date`) on the API and the moment it was made in the grid.
+
+- **The server's default** (`config/list-sorts`): `invoices` → `invoiceNumber` desc, served by `{ orgId, direction,
+  invoiceNumber }` read backwards; `movements` → `number` (`movementNumber`) desc, by `{ orgId, movementNumber }`. The
+  list exports (`/invoicing/export/list`, `/kind/:kind`) take the same default. ORDO, ORDI and RES fall back to their
+  number too, and so do the payment and cash orders, whose rows now carry `number`: their grids' № column read it, the
+  rows had only `orderNumber`, so the column stood empty and sorting by it moved nothing.
+- **The grids ask for it**: Sales, Bills, Proforma, Offers, the three orders lists, payment and cash orders, the Reports
+  export tab and Movements pass `defaultSortBy: 'number'` to `usePaginatedTable`; every other list keeps `createdAt`.
+  A column the user sorts by wins, and is kept in the URL as before. The pickers that name no sort (a note's related
+  invoice, a payment order's unpaid invoices, the import's order) get the server's default.
+- ⚠ A list of one `type` and no direction (Proforma, Offers, the register's documents in Reports) is not ordered by the
+  direction's index: it is read through `{ orgId, type, issueDate }` and sorted in memory, as it was by `createdAt`.
+  `integration/list-plans.flow.test.ts` holds that, beside the direction lists' index-only pages.
+- The number is text. A draft's `DRF-…` and a series' older prefixes (the notes' `CRN-`/`DBN-` from before they joined
+  the `INV` series, the till's `TXN-`) sort where their letters fall: on Bills the drafts lead (`DRF-BILL` sorts after
+  `BILL`), on the other lists they follow the issued numbers. A continuous ten-digit series beside a yearly one sorts by
+  its digits. Accepted.
+- **Unchanged, on purpose**: the cash-register journal (`journal.service`, by date) and the ledgers (contact, product)
+  are chronological by definition. The POS transactions and inventory counts were not part of the ask.
+- Tests: `unit/list-sorts`, `integration/list-plans.flow`, `invoice-list-sort.flow`, `order-list-sort.flow`.

@@ -107,7 +107,7 @@
                   />
                   <span v-else>{{ row.take }}</span>
                 </td>
-                <td class="text-end">{{ fmt(row.unitPrice) }}</td>
+                <td class="text-end">{{ fmtPrice(row.unitPrice) }}</td>
                 <td class="text-end">{{ row.taxRate }}%</td>
                 <td class="text-end text-no-wrap">{{ fmt(lineTotal(row)) }}</td>
               </tr>
@@ -149,7 +149,7 @@
 </template>
 
 <script setup lang="ts">
-import { intlLocale } from 'ui-shared/format'
+import { formatPrice, intlLocale } from 'ui-shared/format'
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getCashSaleInvoicing, invoiceCashSale, type CashSaleInvoiceBody, type CashSaleInvoicing, type InvoiceDocument } from '../api/documents'
@@ -160,6 +160,7 @@ import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import DateField from 'ui-shared/components/DateField.vue'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompleteWithCreate.vue'
+import { inactiveContactRefusalText } from 'ui-shared/composables/inactive-contact'
 import { useAppStore } from '../store/app.store'
 
 /**
@@ -199,6 +200,10 @@ function today(): string {
 }
 
 const localeCode = computed(() => intlLocale(appStore.locale))
+/** A unit price: four decimals, where an amount (`fmt`) has two (FR-31 D-5). */
+function fmtPrice(v: number) {
+  return formatPrice(v, state.value?.cashSale.currency || 'EUR', { lang: localeCode.value })
+}
 function fmt(v: number) {
   return formatCurrency(v, state.value?.cashSale.currency || 'EUR', localeCode.value)
 }
@@ -316,7 +321,8 @@ async function submit(issue: boolean) {
     emit('issued', invoice)
     emit('update:modelValue', false)
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    // A deactivated customer — the sale's own included — in the reader's language (`inactive-contact.ts`).
+    showError(inactiveContactRefusalText(e, t) ?? (e?.response?.data?.message || t('common.operationFailed')))
     // A refusal can mean someone else invoiced part of the sale meanwhile: show the fresh state.
     if (e?.response?.status === 409) await load()
   } finally {

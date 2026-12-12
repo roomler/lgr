@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { signInHref } from 'ui-shared/nav/navigate'
 import { hasOrgSession } from 'ui-shared/session/session'
+import { restoreSession } from 'ui-shared/session/refresh'
 import { whenAccessSettled } from 'ui-shared/access/live-grant'
 import { useAppStore } from 'ui-shared/stores/app.store'
 import { getI18n } from 'ui-shared/plugins'
@@ -33,6 +34,9 @@ router.beforeEach(async (to, from, next) => {
   }
   if (staleNavigation(to, from)) return next(false)
   if (to.name === 'pos.pin') return next()
+  // 2026-12: a tab whose session ran out, or a new tab whose new-tab default did, is signed in again from the refresh
+  // cookie before anything below decides it is signed out: no flash of the login page.
+  await restoreSession()
   // FR-27 P3-5 (#529): the token says nothing of what the role allows, so a page load or a new tab learns the grant
   // (`/auth/me`, once) before the first decision that reads it: the till's, the portal's and every page's.
   if (hasOrgSession()) {

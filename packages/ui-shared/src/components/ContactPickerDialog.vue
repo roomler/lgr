@@ -55,11 +55,16 @@
           item-value="_id"
           density="compact"
           hover
+          :row-props="rowProps"
           @click:row="onRowClick"
           class="picker-table"
         >
           <template #item.companyName="{ item }">
             {{ item.companyName || [item.firstName, item.lastName].filter(Boolean).join(' ') }}
+            <!-- A deactivated contact: listed so a search for it says why it cannot be had (`inactive-contact.ts`). -->
+            <v-chip v-if="isInactiveContact(item)" size="x-small" color="error" variant="tonal" label class="ml-1" data-testid="contact-inactive-chip">
+              {{ $t('common.inactive') }}
+            </v-chip>
           </template>
           <template #item.type="{ item }">
             <v-chip size="x-small" variant="tonal" :color="item.type === 'supplier' ? 'info' : item.type === 'both' ? 'primary' : undefined">
@@ -77,6 +82,8 @@ import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePaginatedTable } from '../composables/usePaginatedTable'
 import { useSearchDebounce } from '../composables/useSearchDebounce'
+import { useSnackbar } from '../composables/useSnackbar'
+import { canChooseContact, isInactiveContact } from '../composables/inactive-contact'
 
 export interface PickerContact {
   _id: string
@@ -89,6 +96,8 @@ export interface PickerContact {
   vatNumber?: string
   email?: string
   phone?: string
+  /** False once the contact is deleted on the Contacts page; absent means active. */
+  isActive?: boolean
 }
 
 const props = defineProps<{
@@ -97,6 +106,11 @@ const props = defineProps<{
   /** Fixed type filter (customer|supplier — 'both'-typed contacts are included server-side).
    *  Omit to search all contacts with an in-dialog type filter. */
   type?: 'customer' | 'supplier'
+  /**
+   * The contacts that stay choosable although deactivated: the field's own value and the stored document's party.
+   * Every other deactivated contact is listed in its own colour and cannot be chosen.
+   */
+  keepIds?: ReadonlyArray<string | null | undefined>
 }>()
 
 const emit = defineEmits<{
@@ -128,6 +142,9 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   entityKey: 'contacts',
   filters,
   defaultSize: 25,
+  // By the company's name, A to Z (owner, 2026-12-08), unless the user sorts by the column.
+  defaultSortBy: 'companyName',
+  defaultSortOrder: 'asc',
   // FR-30.7: the picker's rows, not whole contacts.
   listFields: true,
 })
@@ -141,7 +158,22 @@ const headers = computed(() => [
   { title: t('common.type'), key: 'type', sortable: false },
 ])
 
+const { showError } = useSnackbar()
+
+/** A deactivated contact's row reads in its own colour; one that cannot be chosen says so to the pointer too. */
+function rowProps({ item }: { item: PickerContact }) {
+  if (!isInactiveContact(item)) return {}
+  const blocked = !canChooseContact(item, props.keepIds ?? [])
+  return { class: ['picker-row--inactive', { 'picker-row--blocked': blocked }], 'data-inactive': 'true' }
+}
+
 function onRowClick(_e: Event, row: { item: PickerContact }) {
+  if (!canChooseContact(row.item, props.keepIds ?? [])) {
+    // The sentence the server refuses such a save with: the picker stays open for another choice.
+    const name = row.item.companyName || [row.item.firstName, row.item.lastName].filter(Boolean).join(' ')
+    showError(t('warehouse.refusals.contact_inactive', { name }))
+    return
+  }
   emit('select', row.item)
   emit('update:modelValue', false)
 }
@@ -155,5 +187,13 @@ watch(() => props.modelValue, (open) => {
 <style scoped>
 .picker-table :deep(tbody tr) {
   cursor: pointer;
+}
+/* A deactivated contact: tinted with the theme's error colour, its text at medium emphasis, in light and dark alike. */
+.picker-table :deep(tbody tr.picker-row--inactive) {
+  background-color: rgba(var(--v-theme-error), 0.08);
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+}
+.picker-table :deep(tbody tr.picker-row--blocked) {
+  cursor: not-allowed;
 }
 </style>

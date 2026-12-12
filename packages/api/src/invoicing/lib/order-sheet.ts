@@ -27,7 +27,8 @@ export function withoutExpectedPrices(order: any): any {
 
 // ── enrichment lookups ────────────────────────────────────────────────────────
 
-export async function nameMaps(orgId: string, order: any, reservations: any[] = []) {
+/** `codes`: also each article's two codes, which only a sheet printing the code columns reads. */
+export async function nameMaps(orgId: string, order: any, reservations: any[] = [], opts: { codes?: boolean } = {}) {
   const contactIds = new Set<string>()
   const warehouseIds = new Set<string>()
   const productIds = new Set<string>()
@@ -57,7 +58,7 @@ export async function nameMaps(orgId: string, order: any, reservations: any[] = 
   const [contacts, warehouses, products, internalOrders] = await Promise.all([
     contactIds.size ? Contact.find({ orgId, _id: { $in: [...contactIds] } } as any, { companyName: 1, firstName: 1, lastName: 1 }).lean().exec() : [],
     warehouseIds.size ? Warehouse.find({ orgId, _id: { $in: [...warehouseIds] } } as any, { name: 1, code: 1 }).lean().exec() : [],
-    productIds.size ? Product.find({ orgId, _id: { $in: [...productIds] } } as any, { name: 1, sku: 1, unit: 1 }).lean().exec() : [],
+    productIds.size ? Product.find({ orgId, _id: { $in: [...productIds] } } as any, { name: 1, sku: 1, unit: 1, ...(opts.codes ? { code: 1, tariffCode: 1 } : {}) }).lean().exec() : [],
     internalOrderIds.size ? InternalOrder.find({ orgId, _id: { $in: [...internalOrderIds] } } as any, { orderNumber: 1, status: 1 }).lean().exec() : [],
   ])
 
@@ -65,7 +66,7 @@ export async function nameMaps(orgId: string, order: any, reservations: any[] = 
   return {
     contacts: Object.fromEntries(contacts.map((c: any) => [String(c._id), contactName(c)])),
     warehouses: Object.fromEntries(warehouses.map((w: any) => [String(w._id), w.name])),
-    products: Object.fromEntries(products.map((p: any) => [String(p._id), { name: p.name, sku: p.sku, unit: p.unit }])),
+    products: Object.fromEntries(products.map((p: any) => [String(p._id), { name: p.name, sku: p.sku, unit: p.unit, ...(opts.codes ? { code: p.code, tariffCode: p.tariffCode } : {}) }])),
     internalOrders: Object.fromEntries(internalOrders.map((o: any) => [String(o._id), { orderNumber: o.orderNumber, status: o.status }])),
     invoices: Object.fromEntries(linkedInvoices.map((i: any) => [String(i._id), {
       invoiceNumber: i.invoiceNumber, type: i.type, direction: i.direction, status: i.status,
@@ -92,13 +93,15 @@ export async function buildOrderSheetCtx(input: {
   group: any
   variant: OrderSheetVariant
   locale?: string
+  /** The order tree's code columns (`lineColumns` ⊆ code, tariffCode, checked by the route). */
+  lineColumns?: readonly string[]
 }): Promise<OrderSheetCtx> {
   const { orgId, order, group, variant } = input
   const resDocs = variant === 'internal'
     ? await Reservation.find({ orgId, orderId: order._id, status: { $ne: 'cancelled' } } as any).lean().exec()
     : []
   const [lookup, org, supplier] = await Promise.all([
-    nameMaps(orgId, order, resDocs),
+    nameMaps(orgId, order, resDocs, { codes: !!input.lineColumns?.length }),
     Org.findById(orgId).lean().exec(),
     Contact.findOne({ _id: group.supplierId, orgId } as any).lean().exec(),
   ])
@@ -127,5 +130,6 @@ export async function buildOrderSheetCtx(input: {
     contactNames: lookup.contacts,
     reservations: resByAlloc,
     locale: input.locale,
+    ...(input.lineColumns?.length ? { lineColumns: input.lineColumns } : {}),
   }
 }
