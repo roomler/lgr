@@ -146,14 +146,21 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  * words put back in the dictionaries, and the companion form's old CSS comment (its hash covers the CSS), every form and
  * worksheet hashed to its value before that again: 25ee22a1…, 73c6ef73…, 9eff645e…, 51daa371…, 45b583ab…, 630e30ea…,
  * 6932e3da…, d51cf1b8…, 1cfe5c2e…, 699fb606….
+ *
+ * The six invoice forms were re-taken on 2026-12-12, when a line's „Стойност" became the figure the document's page
+ * shows (owner): its own terms, not the stored gross less the stored VAT. The second line (2.5 × 4.0000 less 1 %,
+ * stored 9) prints 9.90 where its form takes the discount (the sales invoice, the note, the proforma) and 10.00 where
+ * it takes none (the bill, the cash sale), in place of 9.00. With 9.00 put back in those cells, every form hashed to
+ * its value from 2026-12-10 again: c9d4e446…, 7b08de42…, 6c6e5a66…, 684d9dd9…, caf0f98e…, df19f63b…. The companions
+ * print no figure and keep theirs.
  */
 const BEFORE: Record<string, string> = {
-  'invoice: sales invoice, with its place (bg)': 'c9d4e4464b66431bfcf5bc84bf5742ef29b3253ecab3059d26d09d6800619174',
-  'invoice: sales invoice, no place (en)': '7b08de42cf8b4b94af88b166e7ce246c8a1f1f8b833f209ab91f698787e82ac0',
-  'invoice: bill (bg)': '6c6e5a668e11f4122c48ec0246e8e573f19aee50c403223ef157379c7f5c7ef6',
-  'invoice: credit note (de)': '684d9dd91af3b569c9758306d80f449b3feff59b70abdfef075ec22d86147784',
-  'invoice: draft proforma (mk)': 'caf0f98e5b9919fabf8a78699591ffce4c62509623b39a7d01c05a0d3796ad88',
-  'invoice: cash sale (bg)': 'df19f63b2531a59bad94ed6339f64758c7003e0670bbe857e35acdcbdbc9fa92',
+  'invoice: sales invoice, with its place (bg)': '5dcdf4f19855aa82d26faf4bd93949b5ffad0c6f20132b9788c7245f3bfe32f4',
+  'invoice: sales invoice, no place (en)': '3e4e0cd1fab9058315f6268fa468f6c93bddeba24380e7a4a0ae53db28778d03',
+  'invoice: bill (bg)': '143bb2421463ac157715a45e5c73c2fc6f76ac34491025a8d38d010b68254761',
+  'invoice: credit note (de)': '87c3af4929c2d3610741db55bd7c9505f4b2acdd0cdf8cb0c6506e6a23ceb915',
+  'invoice: draft proforma (mk)': '5b950ea035152d687860a5e320d71d09b8614e959f21e70c9ff315dfcad624a7',
+  'invoice: cash sale (bg)': '3ddb0f8a6e20408e57934f40483af0dcc70c1bb574cebacb21933ae32e88c17f',
   'companion: certificate (bg)': '3848445ca7469527c1fa8afde3fd3eb83daa32ae34ddeaef86e870b04a46bfc1',
   'sheet: certificate (bg)': 'c507749cdbe5d1b5b91cb3a71b31c277823de598ae4accc0027a81310796211a',
   'companion: handover protocol (en)': 'e658ee0dbf4515c40b8d24479863cc01e33f90ee95ea38ac70bd144c67b10536',

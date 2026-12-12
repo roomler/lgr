@@ -1,4 +1,11 @@
+import { lineHasDiscount } from 'config/line-amounts'
 import type { DocType, DocumentTypeConfig } from './types'
+
+/**
+ * Whether a form's lines come off their discount: the rule every print of the document reads too
+ * (`config/line-amounts#lineHasDiscount`), so a printed line shows the figures this form shows (owner, 2026-12-12).
+ */
+const takesDiscount = (apiType: string, direction: 'outgoing' | 'incoming'): boolean => lineHasDiscount(apiType, direction) === true
 
 /**
  * DOCUMENT_CONFIGS — the per-type variation matrix (Pillar A). Each entry fully
@@ -78,7 +85,7 @@ export const DOCUMENT_CONFIGS: Record<DocType, DocumentTypeConfig> = {
     linkStockNote: true,
 
     totals: { showDiscountRow: true, emitDiscountTotal: true, emitTaxTotal: true, emitTotalBase: true },
-    line: { hasDiscount: true, hasAccountId: true, unitFallback: false },
+    line: { hasDiscount: takesDiscount('invoice', 'outgoing'), hasAccountId: true, unitFallback: false },
     payload: {
       emitDateField: false,
       emitIssueDate: true,
@@ -151,7 +158,7 @@ export const DOCUMENT_CONFIGS: Record<DocType, DocumentTypeConfig> = {
     allowCreateProduct: true,
 
     totals: { showDiscountRow: false, emitDiscountTotal: false, emitTaxTotal: false, emitTotalBase: false },
-    line: { hasDiscount: false, hasAccountId: false, unitFallback: true },
+    line: { hasDiscount: takesDiscount('invoice', 'incoming'), hasAccountId: false, unitFallback: true },
     payload: {
       emitDateField: false,
       emitIssueDate: true,
@@ -222,7 +229,7 @@ export const DOCUMENT_CONFIGS: Record<DocType, DocumentTypeConfig> = {
     stockTransferFlow: false,
 
     totals: { showDiscountRow: true, emitDiscountTotal: false, emitTaxTotal: false, emitTotalBase: false },
-    line: { hasDiscount: true, hasAccountId: false, unitFallback: true },
+    line: { hasDiscount: takesDiscount('proforma', 'outgoing'), hasAccountId: false, unitFallback: true },
     payload: {
       emitDateField: false,
       emitIssueDate: true,
@@ -295,7 +302,7 @@ export const DOCUMENT_CONFIGS: Record<DocType, DocumentTypeConfig> = {
     stockTransferFlow: false,
 
     totals: { showDiscountRow: true, emitDiscountTotal: false, emitTaxTotal: false, emitTotalBase: false },
-    line: { hasDiscount: true, hasAccountId: false, unitFallback: true },
+    line: { hasDiscount: takesDiscount('offer', 'outgoing'), hasAccountId: false, unitFallback: true },
     payload: {
       emitDateField: false,
       emitIssueDate: true,
@@ -366,7 +373,7 @@ export const DOCUMENT_CONFIGS: Record<DocType, DocumentTypeConfig> = {
 
     // FR-22.4: a note credits (or charges) what the corrected document charged, discount included.
     totals: { showDiscountRow: true, emitDiscountTotal: true, emitTaxTotal: false, emitTotalBase: false },
-    line: { hasDiscount: true, hasAccountId: false, unitFallback: true },
+    line: { hasDiscount: takesDiscount('credit_note', 'outgoing'), hasAccountId: false, unitFallback: true },
     payload: {
       emitDateField: true,
       emitIssueDate: true,
@@ -437,7 +444,7 @@ export const DOCUMENT_CONFIGS: Record<DocType, DocumentTypeConfig> = {
 
     // FR-22.4: a note credits (or charges) what the corrected document charged, discount included.
     totals: { showDiscountRow: true, emitDiscountTotal: true, emitTaxTotal: false, emitTotalBase: false },
-    line: { hasDiscount: true, hasAccountId: false, unitFallback: true },
+    line: { hasDiscount: takesDiscount('debit_note', 'outgoing'), hasAccountId: false, unitFallback: true },
     payload: {
       emitDateField: true,
       emitIssueDate: true,
@@ -510,7 +517,7 @@ export const DOCUMENT_CONFIGS: Record<DocType, DocumentTypeConfig> = {
 
     // FR-22.4: a note credits (or charges) what the corrected document charged, discount included.
     totals: { showDiscountRow: true, emitDiscountTotal: true, emitTaxTotal: false, emitTotalBase: false },
-    line: { hasDiscount: true, hasAccountId: false, unitFallback: true },
+    line: { hasDiscount: takesDiscount('credit_note', 'incoming'), hasAccountId: false, unitFallback: true },
     payload: {
       emitDateField: true,
       emitIssueDate: true,
@@ -581,7 +588,7 @@ export const DOCUMENT_CONFIGS: Record<DocType, DocumentTypeConfig> = {
 
     // FR-22.4: a note credits (or charges) what the corrected document charged, discount included.
     totals: { showDiscountRow: true, emitDiscountTotal: true, emitTaxTotal: false, emitTotalBase: false },
-    line: { hasDiscount: true, hasAccountId: false, unitFallback: true },
+    line: { hasDiscount: takesDiscount('debit_note', 'incoming'), hasAccountId: false, unitFallback: true },
     payload: {
       emitDateField: true,
       emitIssueDate: true,
@@ -648,7 +655,7 @@ export const DOCUMENT_CONFIGS: Record<DocType, DocumentTypeConfig> = {
     stockTransferFlow: true,
 
     totals: { showDiscountRow: false, emitDiscountTotal: false, emitTaxTotal: false, emitTotalBase: false },
-    line: { hasDiscount: false, hasAccountId: false, unitFallback: true },
+    line: { hasDiscount: takesDiscount('cash_sale', 'outgoing'), hasAccountId: false, unitFallback: true },
     payload: {
       emitDateField: true,
       emitIssueDate: true,

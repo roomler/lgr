@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia'
 import { grantOf } from 'services/biz/access/evaluate'
 import { kindOfDocument, readsKind } from 'config/access'
 import { representativeOf } from 'config/party-identity'
+import { documentLineFigures } from 'config/line-amounts'
 import { documentSigners } from 'config/document-signers'
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
 import { AppAuthService } from '../auth/app-auth.service.js'
@@ -196,6 +197,7 @@ export async function toExportRows(invoices: any[], opts: { signStornos?: boolea
       // Methods actually used, in payment order; falls back to the header-level
       // `paymentMethod` for documents recorded without payment rows.
       paymentMethod: Object.keys(paymentsByMethod).join(',') || inv.paymentMethod || '',
+      // A line's gross is the figure its document's page shows (owner, 2026-12-12), signed as the row is.
       lines: (inv.lines || []).map((l: any) => ({
         description: l.description,
         quantity: l.quantity,
@@ -203,7 +205,7 @@ export async function toExportRows(invoices: any[], opts: { signStornos?: boolea
         unitPrice: l.unitPrice,
         discount: l.discount,
         taxRate: l.taxRate,
-        lineTotal: l.lineTotal,
+        lineTotal: documentLineFigures(l, inv).gross,
       })),
     }
   })

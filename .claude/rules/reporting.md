@@ -241,7 +241,7 @@ document (the PDF and the Excel sheet), on the order sheets, and on every mail t
 
 - ⚠ **Two parameters, two vocabularies.** `columns` is the legacy export dialog's catalog (`quantity`, `lineNo`,
   and a `lineTotal` that prints the NET value). `lineColumns` is the grid's keys (`config/print-line-columns.ts`):
-  `qty`, `lineSubtotal` = NET, `lineTotal` = GROSS (the stored `lineTotal`, gross since migration 0023). With
+  `qty`, `lineSubtotal` = NET, `lineTotal` = GROSS, each the figure the page shows (the next section). With
   `lineColumns` it ALONE decides the line table; without it the form prints byte for byte as before
   (`unit/print-party-identity.test.ts`, and for the order sheets `unit/order-sheet-codes.test.ts`). Never fold the
   two into one parameter: a saved print setting still sends `columns` with the old meaning.
@@ -262,6 +262,25 @@ document (the PDF and the Excel sheet), on the order sheets, and on every mail t
   change between two renders of the same page.
 - Tests: `unit/print-line-columns`, `unit/print-line-table`, `unit/print-line-layout` (Chrome),
   `unit/order-sheet-codes`, `integration/print-line-columns.flow`.
+
+## A line prints the figures its page shows (2026-12-12)
+
+Owner, 2026-12-12: every figure a print shows for a line is the one the document's page shows for it. 1 × 1.2143 at
+20 % printed 1.22 (the stored gross 1.46 less the stored VAT 0.24, each rounded on its own); its page showed 1.21.
+
+- A line's NET and GROSS are `config/line-amounts#documentLineFigures`: the line's own terms (`lineAmounts`), each to
+  the cent, half away from zero. Whether its discount comes off is its form's rule, `lineHasDiscount` (a purchase
+  invoice and a cash sale take none), which the forms' `configs.ts` read too, and the page's line cells
+  (`document-form/parts/totals.ts`) call `lineFigures`: the page and the print cannot part. A kind no form computes (a
+  till's storno, a payment's receipt) prints what it stores, as its page shows it.
+- ⚠ Never the stored gross less the stored VAT, never `toFixed` (`money()` is `formatFixed`), and never `roundTo` of a
+  computed product: 1 × 1.8375 × 1.2 is 2.2049999999999996 as a double, which `roundTo` reads as written (2.20).
+  `roundCents` gives 2.21, as the cash-sale page (`computePosTotals`) shows it.
+- Where: the legacy columns (`pdf/invoice.pdf.ts`), the grid's (`print-line-columns.ts`, PDF and sheet, the document
+  passed in as `spec.document`), the legacy sheet and the list exports (`toExportRows` puts the gross in a row's line).
+  The totals box, „Словом" and SUPTO's workbooks print what is stored.
+- Tests: `unit/line-amounts` (the rule, every form, the cash-sale page over 20 000 lines),
+  `integration/print-line-figures.flow` (three such lines through the routes), `unit/print-party-identity` (re-taken).
 
 ## The unit and quantity headings are short in every export (2026-12-10)
 

@@ -4,7 +4,8 @@
  */
 import { computed } from 'vue'
 import { formatPrice } from 'ui-shared/format'
-import { computeTotals, lineAmounts, round2 } from '../document-payload'
+import { lineFigures } from 'config/line-amounts'
+import { computeTotals, round2 } from '../document-payload'
 import type { FormState, Line } from './state'
 
 export function useFormTotals(s: FormState) {
@@ -20,16 +21,18 @@ export function useFormTotals(s: FormState) {
   /** What VAT is charged on: the subtotal less the line discounts, from the same rounded parts as the total. */
   const taxBase = computed(() => round2(totals.value.subtotal) - round2(totals.value.discountTotal))
 
+  /** The line's gross for the lineTotal column, to the cent: the figure every print of the document shows for it. */
   function computeLineTotal(l: Line): number {
-    return lineAmounts(l, config.line.hasDiscount).total
+    return lineFigures(l, config.line.hasDiscount).gross
   }
   /**
    * The line's net amount for the lineSubtotal column: qty × unit price LESS the line discount,
    * before tax. It showed qty × unit price, so a discounted line displayed its pre-discount
-   * amount as the line's value — what users asked to have fixed.
+   * amount as the line's value — what users asked to have fixed. To the cent, by the rule every print of the
+   * document reads (`config/line-amounts#lineFigures`, owner, 2026-12-12), so the page and the PDF say the same.
    */
   function computeLineSubtotal(l: Line): number {
-    return lineAmounts(l, config.line.hasDiscount).taxable
+    return lineFigures(l, config.line.hasDiscount).net
   }
   function fmtCurrency(amount: number): string {
     return formatCurrency(amount, form.currency || baseCurrency.value, localeCode.value)

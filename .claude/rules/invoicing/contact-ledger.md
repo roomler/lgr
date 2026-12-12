@@ -58,8 +58,8 @@ key of their own, so `outgoingOnly` (FR-26.6) still decides what a session sees.
   through the form are gross already, and stay. Only `lineTotal` is written, each write guarded by the
   values it read; a second run changes nothing. It logs per org: documents and lines converted, lines
   already gross, without VAT, matching neither.
-- **The print** (`invoice.pdf.ts`): „Стойност" prints `lineTotal − taxAmount`, the net the totals box
-  adds up to the tax base, on every invoice.
+- **The print** reads neither since 2026-12-12 (owner): a line's „Стойност" and „Общо" are the figures its
+  page shows, from the line's own terms (`config/line-amounts#documentLineFigures`; the reporting rule).
 
 ## The contact ledger shows the stock movements (2026-11-12)
 

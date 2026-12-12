@@ -234,7 +234,7 @@ describe('the download: GET invoicing/export/:id?lineColumns=', () => {
     const { headings, lines } = await lineTable(res, 2, ['No', 'Description'])
     expect(headings).toEqual(['No', 'Description', 'Tariff code', 'Qty', 'Code', 'Warehouse', 'Amount', 'Total'])
     // The codes are the article's own, as the grid shows them; a line of no article has none. `lineSubtotal` is the
-    // NET value, `lineTotal` the stored GROSS one.
+    // NET value, `lineTotal` the GROSS one, each as the page shows it.
     expect(lines).toEqual([
       [1, 'Bolt M8, zinc', '73181568', 2, 'BLT-08', 'Main store', 100, 120],
       [2, 'Delivery', '', 1, '', '', 10, 12],
