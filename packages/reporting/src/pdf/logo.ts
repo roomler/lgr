@@ -61,16 +61,16 @@ function imgTag(src: string): string {
 }
 
 /**
- * The box a letterhead prints in, in mm. A logo is scaled down to fit it with its proportions
- * kept, and never up: a logo smaller than the box prints at its own size (its pixels at 96 dpi),
- * since blowing a small image up only prints it blurred.
+ * The most a letterhead may print at, in mm. Since 2026-12-12 a logo is as tall as the title beside it
+ * (`letterhead-fit.ts`, decided in the Chrome that prints): its visible part reaches from the top of the
+ * line to the lowest ink of the title block's last line, its proportions kept, and this box bounds it.
+ * On an invoice that is about 16 mm, beside a one-line title about 8 mm. `LOGO_CSS` alone (the layout
+ * before the fit, and what prints where the fit leaves a line alone) scales a logo down into the box
+ * and never up.
  *
  * 67.5 x 25.5 mm: one and a half times the 45 x 17 mm it was until 2026-12-06. That day it was first
- * doubled (90 x 34 mm), then set to 75% of that, each way. Scaling the box the same way in both
- * directions scales a logo the same way, since it fills the box in its tighter direction. The bundled
- * logo (480 x 197 px, bounded by the height) prints at 62.1 x 25.5 mm (41.4 x 17 mm before), and the
- * REGAL shops' logo (1374 x 854 px) at 41.0 x 25.5 mm. `unit/pdf-logo-size.test.ts` measures it on every
- * form as Chrome prints it.
+ * doubled (90 x 34 mm), then set to 75% of that, each way. `unit/pdf-logo-size.test.ts` measures the
+ * letterhead on every form as Chrome prints it.
  *
  * ⚠ The letterhead box, the upload resize target and the upload byte cap move together.
  * `LOGO_MAX_WIDTH` x `LOGO_MAX_HEIGHT` (`ui-shared/src/composables/useImageResize.ts`) covers this
@@ -83,9 +83,10 @@ export const LOGO_BOX_MM = { width: 67.5, height: 25.5 } as const
 const MM_PER_PX = 25.4 / 96
 
 /**
- * How wide the letterhead prints, in mm: the logo scaled into `LOGO_BOX_MM` with its proportions kept and never up,
- * as `LOGO_CSS` has Chrome do it. A logo whose header cannot be read counts as the box's full width, which can only
- * make the title's column narrower than it needed to be (`logoTitleRow`).
+ * How wide the letterhead prints before the fit, in mm: the logo scaled into `LOGO_BOX_MM` with its proportions kept
+ * and never up, as `LOGO_CSS` has Chrome do it. A logo whose header cannot be read counts as the box's full width, which
+ * can only make the title's column narrower than it needed to be (`logoTitleRow`). The fit (`letterhead-fit.ts`) sets
+ * the line's `--logo-w` to the width the logo then prints at.
  */
 export function logoPrintWidthMm(src: string): number {
   const size = imagePixelSize(src)
@@ -109,7 +110,8 @@ export interface LogoTitleRowParts {
  * on the page, the number/date block at the right edge, all three from the top of the line. Until then the logo had a
  * line of its own above the title. `null` when there is no logo: the form then prints its title line as it always has.
  *
- * How the line shares its width is `LOGO_CSS`'s.
+ * How the line shares its width is `LOGO_CSS`'s. How tall the logo prints is decided when the page prints: as tall as
+ * the title cell's content, its last line's lowest ink (`letterhead-fit.ts`, owner, 2026-12-12).
  */
 export function logoTitleRow(parts: LogoTitleRowParts): string | null {
   const src = resolveLogo(parts.logo)
@@ -131,7 +133,8 @@ const TITLE_ROW_GAP_MM = 3
  * Three columns. The two outer ones are equal unless the number block needs more than its half, so the title is
  * centred on the page, not in the room the logo and the block leave. The title's column is at most the page less the
  * logo's width (or 27%, the side cells' width without a logo, if that is more) and a gap on each side, so it never
- * takes the logo's room: a longer title wraps between its words.
+ * takes the logo's room: a longer title wraps between its words. The logo's width is `--logo-w`: the build's estimate,
+ * then the width the fit sizes it to (`letterhead-fit.ts`, which crops it in a `div.org-logo-crop`).
  *
  * ⚠ Nothing on this line may be wider than the page: Chrome prints a page whose content is wider than the page shrunk,
  * ALL of it. That is why the block's values wrap here (an invoice's reference to its till sale is wider than half the
