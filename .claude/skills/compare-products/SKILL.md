@@ -1,6 +1,6 @@
 ---
 name: compare-products
-description: Reconcile an LGR org's catalog + warehouse stock against a PlusMinus storeAvailability_*.xlsx snapshot and report QUANTITY and PRICE discrepancies (read-only). Use to verify that a day's imports (sales dispatch, cash, receipts) leave LGR in agreement with the PlusMinus end-of-day inventory, or to spot price drift and missing products.
+description: Compare an LGR org's catalog and stock with a PlusMinus storeAvailability_*.xlsx snapshot and report quantity and price differences (read-only). Use to verify a day's imports against the end-of-day inventory, or to spot price drift and missing products.
 allowed-tools: Bash(bun:*)
 ---
 

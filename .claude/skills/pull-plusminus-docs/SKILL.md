@@ -1,6 +1,6 @@
 ---
 name: pull-plusminus-docs
-description: Export a business day's documents out of the legacy PlusMinus POS on the regal-pz store PC — sales invoices, stock receipts, transfer notes, write-offs, the till report and the stock snapshot — into the `_docs/regal-pz/<YYYY-MM-DD>/` day folder the import skills read, byte-verified, then optionally email them. Use when a day's PlusMinus files have to be fetched from the store PC, re-pulled, or exported there over Roomler remote desktop.
+description: Export a day's documents from the PlusMinus POS on the regal-pz store PC (invoices, receipts, transfers, write-offs, till report, stock snapshot) into _docs/regal-pz/<YYYY-MM-DD>/, byte-verified, optionally emailed. Use when a day's files must be fetched or re-pulled from the store PC, or exported there over Roomler remote desktop.
 ---
 
 # pull-plusminus-docs

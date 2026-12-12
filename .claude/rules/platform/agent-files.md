@@ -33,6 +33,16 @@ which change. It stays at most 100 lines: `packages/tests/src/unit/claude-md.tes
   History written in `CLAUDE.md` is what made it 5 700 lines.
 - A code comment that says "see CLAUDE.md" may mean a section that now lives in one of those files: search
   `.claude/rules/`, `docs/agents/` and `docs/history/` for its words.
+- **A section is found, not read whole.** `bun docs/tools/docs-find.cjs <words>` prints the sections of the rule
+  files, the history pages, the specs and the skills that answer a question, each as `path:first-last`; `--rules <path>`
+  names the rule files that bind a file, `--fr <N>` an FR's row and spec outline, `--outline <doc>` a page's headings.
+  Its questions are `docs/tools/docs-find-cases.tsv` (tune the ranking and the aliases on these) and
+  `docs-find-heldout.tsv` (judge on these, never tune to them). A case names a heading: when you rename a heading,
+  `unit/docs-tools.test.ts` fails with the line to correct.
+- **`docs/agents/code-graph.md`, `code-graph.svg` and `docs-graph.md` are written by a tool**,
+  `bun docs/tools/code-graph.cjs --write`, and never by hand. They are pictures of the commit they name; write them
+  again when a package, its dependencies or an area's rule files change. No test holds them fresh, since every change
+  of the code would fail it.
 - `bun scripts/claude-md-warnings.ts [<ref>]` lists every ⚠ of `CLAUDE.md` at a git ref that is in neither
   `CLAUDE.md` nor a rule file now. Since #1197 `CLAUDE.md` holds no ⚠, so against a ref after it the script has
   nothing to compare, and no test holds the ⚠ that moved from it into the parts of `platform.md`.

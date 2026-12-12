@@ -1,6 +1,6 @@
 ---
 name: seed-user
-description: Create a user in an existing LGR org, fully wired for RBAC + SUPTO — hashed password, atomic operator code, an FR-27 role and a roleHistory activity entry. Use when the user wants to add an admin/manager/accountant/etc. account to an org (e.g. a new tenant's first admin), seed a login for testing, or provision staff accounts. Runs locally against the dev DB or against the production cluster Mongo.
+description: Create a user in an existing LGR org, wired for RBAC and SUPTO (hashed password, operator code, FR-27 role, roleHistory entry). Use to add an admin, manager, accountant or staff account, or a test login, on the dev DB or the production Mongo.
 allowed-tools: Bash(bun:*), Bash(kubectl:*), Bash(tmux:*), Bash(docker:*)
 ---
 

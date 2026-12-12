@@ -2,6 +2,10 @@
 
 Moved whole from `CLAUDE.md` (#1197). Open it before you add a package, a domain, a controller or a web module, or when you need to know where something lives.
 
+## Who imports what
+
+The packages, the busiest roads between them, the files most code rests on and the code each area's rule files name are drawn in [`code-graph.md`](code-graph.md), and the pages and their links in [`docs-graph.md`](docs-graph.md). Both are pictures of one commit, written by `bun docs/tools/code-graph.cjs --write`. For the tree as it is now, ask the tool: `--users <path>`, `--deps <path>`, `--packages`, `--area <area>`.
+
 ## Project Overview
 
 **LGR (Ledger)** is a full-stack multi-tenant ERP system built as a Bun monorepo. Stack: Elysia.js + MongoDB/Mongoose + Vue 3/Vuetify 3 + Pinia.

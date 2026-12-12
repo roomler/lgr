@@ -1,6 +1,6 @@
 ---
 name: seed-clients
-description: Idempotently upsert customer contacts into an LGR org from a legacy ap_КЛИЕНТИ_*.json export (Bulgarian clients list, CP1251-encoded). Use when the user wants to bulk-load or refresh a tenant's customers/clients from the accounting-system export. Runs locally against the dev DB or against the production cluster Mongo.
+description: Upsert customer contacts into an LGR org from a legacy ap_КЛИЕНТИ_*.json export (CP1251), idempotently. Use to bulk-load or refresh an org's customers, on the dev DB or the production Mongo.
 allowed-tools: Bash(bun:*), Bash(kubectl:*), Bash(tmux:*), Bash(docker:*)
 ---
 

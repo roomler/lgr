@@ -1,6 +1,6 @@
 ---
 name: pull-plusminus-api
-description: Pull a PlusMinus day or date range directly over its /mobile RPC API — invoices, stock receipts, transfers, write-offs (per org) and the full stock snapshot — as structured JSON, parametrized by org, date range and warehouse. An alternative data path to pull-plusminus-docs' GUI export, proven live 2026-10-27 against regal-pz. Use when the user wants a fast, OCR-free extraction of a day's PlusMinus documents for an already-configured org, or wants to add a new org to the config.
+description: Pull a PlusMinus day or date range over its /mobile RPC API as JSON - invoices, receipts, transfers, write-offs and the stock snapshot, by org, dates and warehouse. Use for a fast, OCR-free pull for a configured org (the alternative to pull-plusminus-docs' GUI export), or to add an org to the config.
 ---
 
 # pull-plusminus-api
