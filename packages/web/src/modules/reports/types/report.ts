@@ -44,7 +44,22 @@ export interface ReportColumn {
   labelKey: string
   type?: ColumnType
   align?: 'start' | 'end' | 'center'
+  /** Heading and cells on one line, as wide as the widest value; a `date` column is, unless it says `false`. */
+  nowrap?: boolean
+  /** A column that may wrap (a contact's name): its widest, in px. */
+  maxWidth?: number
+  /** The keys that order the rows this column leaves tied (`config/report-sort`). */
+  sortWith?: string[]
 }
+
+/** One of several pages a cell opens, under its own label. */
+export interface ReportLink {
+  label: string
+  href: string
+}
+
+/** A row's link for a column (`row._links[key]`): one page for the cell, or a page per name it lists. */
+export type ReportCellLink = string | ReportLink[]
 
 export interface ReportMeta {
   id: string

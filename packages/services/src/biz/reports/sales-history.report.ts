@@ -77,15 +77,19 @@ export function effectiveMethods(doc: {
   return []
 }
 
+/**
+ * The date orders by the whole moment, the time and then the number breaking a day's ties; the numbers sit on one line
+ * and the contact's name may take two, in a narrower column (owner, 2026-12-12).
+ */
 const COLUMNS: ReportColumn[] = [
-  { key: 'date', labelKey: 'reports.columns.date', type: 'date' },
-  { key: 'time', labelKey: 'reports.columns.time' },
+  { key: 'date', labelKey: 'reports.columns.date', type: 'date', sortWith: ['time', 'number'] },
+  { key: 'time', labelKey: 'reports.columns.time', nowrap: true },
   { key: 'register', labelKey: 'reports.columns.register' },
   { key: 'userName', labelKey: 'reports.columns.user' },
-  { key: 'number', labelKey: 'reports.columns.operationNumber' },
-  { key: 'contactName', labelKey: 'reports.columns.contact' },
+  { key: 'number', labelKey: 'reports.columns.operationNumber', nowrap: true },
+  { key: 'contactName', labelKey: 'reports.columns.contact', maxWidth: 200 },
   { key: 'status', labelKey: 'common.status', type: 'status' },
-  { key: 'invoiceNumber', labelKey: 'reports.columns.invoiceNumber' },
+  { key: 'invoiceNumber', labelKey: 'reports.columns.invoiceNumber', nowrap: true },
   { key: 'total', labelKey: 'reports.columns.value', type: 'money', align: 'end' },
   { key: 'paymentLabel', labelKey: 'reports.columns.payment' },
 ]
@@ -202,6 +206,10 @@ export async function runSalesHistory(ctx: ReportHandlerContext): Promise<Report
         invoiceNumber: d.type === 'invoice'
           ? d.invoiceNumber
           : d.type === 'cash_sale' ? (invoicedAs.get(String(d._id))?.invoices || []).map((i: any) => i.number).join(', ') : '',
+        // …each of a cash sale's invoices opening on its own page (the registry's `links`).
+        invoiceRefs: d.type === 'cash_sale'
+          ? (invoicedAs.get(String(d._id))?.invoices || []).map((i: any) => ({ id: String(i.id), number: String(i.number) }))
+          : [],
         total: +((Number(d.total) || 0) * sign).toFixed(2),
         currency: d.currency || 'EUR',
         methods: methods.map(m => ({ method: m.method, amount: +(m.amount * sign).toFixed(2) })),
@@ -316,6 +324,8 @@ export async function runSalesHistory(ctx: ReportHandlerContext): Promise<Report
     const { _sortAt, methods, contactId, userId, registerWarehouseId, ...rest } = r
     return {
       ...rest,
+      // The page the contact's name opens (the registry's `links`); no column prints it.
+      contactId: contactId ? String(contactId) : null,
       contactName: contactLabel(contactMap.get(String(contactId))),
       userName: userLabel(userMap.get(String(userId))),
       // A document has no register identity; the dominant line warehouse is the best proxy.

@@ -39,6 +39,14 @@ import {
 } from './reports/accounting-books.report.js'
 import { ANALYTIC_ROOTS } from './accounting-books/registry.js'
 import {
+  billHref,
+  cashSaleHref,
+  contactHref,
+  invoiceHref,
+  journalHref,
+  salesDocumentHref,
+} from './reports/report-links.js'
+import {
   rowCapFor,
   type ReportCaller,
   type ReportEntry,
@@ -136,6 +144,11 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
     },
     meta: { truncated, cap, rowCount: page.length },
   }
+}
+
+/** A sales-history row's document: a till row on the journal's page, a document by its type (`salesDocumentHref`). */
+function salesHistoryHref(row: Record<string, any>): string | undefined {
+  return row.rowType === 'pos' ? journalHref(row.posId) : salesDocumentHref(row.invoiceId, row.docType)
 }
 
 // ── The registry ────────────────────────────────────────────────────────────
@@ -288,38 +301,38 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/sales-history',
     handler: runSalesHistory,
-    drilldown: (row) =>
-      row.rowType === 'pos'
-        ? `/invoicing/cash-sales/${row.posId}/view`
-        : row.invoiceId
-          // A cash sale opens on its own page; the invoice form would show it as an invoice (FR-21.3),
-          // and a storno on the journal's, where it reads as a storno.
-          ? row.docType === 'cash_sale'
-            ? `/invoicing/cash-sales/${row.invoiceId}/edit`
-            : row.docType === 'cash_storno'
-              ? `/invoicing/cash-sales/${row.invoiceId}/view`
-              : `/invoicing/invoices/${row.invoiceId}/edit`
-          : undefined,
+    drilldown: salesHistoryHref,
+    links: {
+      number: salesHistoryHref,
+      contactName: (row) => contactHref(row.contactId),
+      // An invoice's own number; a cash sale's invoices, each to its own page.
+      invoiceNumber: (row) => (row.docType === 'invoice'
+        ? invoiceHref(row.invoiceId)
+        : (row.invoiceRefs as { id: string; number: string }[] | undefined)
+            ?.map(i => ({ label: i.number, href: invoiceHref(i.id) ?? '' }))),
+    },
   },
 
   // ── P2: the document registers ──
   // Same three populations as `POST /invoicing/export/kind/:kind`, as runnable tables.
   ...(['outgoing', 'incoming', 'cash_register'] as const).map<ReportEntry>(kind => {
+    // Where a row's document opens: an invoice or a note on the invoice form, a bill on the bill form, a cash sale on
+    // its own page and a storno on the journal's, where it reads as a storno.
     const spec = {
       outgoing: {
         id: 'sales-documents', category: 'sales' as const, icon: 'mdi-file-document-outline',
-        i18n: 'salesDocuments', drilldownApp: '/invoicing/invoices', cap: 'sales-docs.view' as const,
-        contactSide: 'customer' as const,
+        i18n: 'salesDocuments', cap: 'sales-docs.view' as const, contactSide: 'customer' as const,
+        documentHref: (row: Record<string, any>) => salesDocumentHref(row.invoiceId, row.docType),
       },
       incoming: {
         id: 'purchase-documents', category: 'purchase' as const, icon: 'mdi-file-import-outline',
-        i18n: 'purchaseDocuments', drilldownApp: '/invoicing/bills', cap: 'bills.view' as const,
-        contactSide: 'supplier' as const,
+        i18n: 'purchaseDocuments', cap: 'bills.view' as const, contactSide: 'supplier' as const,
+        documentHref: (row: Record<string, any>) => billHref(row.invoiceId),
       },
       cash_register: {
         id: 'cash-register', category: 'sales' as const, icon: 'mdi-cash-register',
-        i18n: 'cashRegister', drilldownApp: '/invoicing/cash-sales', cap: 'cash-sales.view' as const,
-        contactSide: 'customer' as const,
+        i18n: 'cashRegister', cap: 'cash-sales.view' as const, contactSide: 'customer' as const,
+        documentHref: (row: Record<string, any>) => salesDocumentHref(row.invoiceId, row.docType),
       },
     }[kind]
 
@@ -352,12 +365,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
       view: 'runner',
       route: `/${spec.id}`,
       handler: makeDocumentsReport(kind),
-      // A storno reads as a storno on the journal's page; the cash-sale form would show a sale.
-      drilldown: (row) => (!row.invoiceId
-        ? undefined
-        : row.docType === 'cash_storno'
-          ? `/invoicing/cash-sales/${row.invoiceId}/view`
-          : `${spec.drilldownApp}/${row.invoiceId}/edit`),
+      drilldown: spec.documentHref,
+      // The number opens the document, the cash sale an invoice was issued for its own page, the contact its form.
+      links: {
+        number: spec.documentHref,
+        contactName: (row) => contactHref(row.contactId),
+        ...(kind === 'outgoing' ? { cashSale: (row: Record<string, any>) => cashSaleHref(row.cashSaleId) } : {}),
+      },
     }
   }),
 

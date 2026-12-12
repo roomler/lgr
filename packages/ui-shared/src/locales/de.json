@@ -5072,7 +5072,7 @@
       "ordered": "Bestellt",
       "received": "Erhalten",
       "outstanding": "Ausstehend",
-      "cashSale": "Zum Barverkauf"
+      "cashSale": "Barverkauf"
     },
     "export": {
       "label": "Belegexport",

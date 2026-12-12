@@ -211,12 +211,13 @@ function paidByMethod(doc: {
 }
 
 const COL = {
-  date:        { key: 'date',        labelKey: 'reports.columns.date',        type: 'date' },
-  number:      { key: 'number',      labelKey: 'reports.columns.document' },
+  // A day's documents in number order, both ways (`config/report-sort`).
+  date:        { key: 'date',        labelKey: 'reports.columns.date',        type: 'date', sortWith: ['number'] },
+  number:      { key: 'number',      labelKey: 'reports.columns.document', nowrap: true },
   docType:     { key: 'docType',     labelKey: 'reports.columns.docType' },
   // #171: the cash sale an invoice was issued for. That sale is already in the cash register
   // report, so whoever adds the two registers up must take these out once.
-  cashSale:    { key: 'cashSale',    labelKey: 'reports.columns.cashSale' },
+  cashSale:    { key: 'cashSale',    labelKey: 'reports.columns.cashSale', nowrap: true },
   contactName: { key: 'contactName', labelKey: 'reports.columns.contact' },
   status:      { key: 'status',      labelKey: 'common.status', type: 'status' },
   currency:    { key: 'currency',    labelKey: 'common.currency' },
@@ -313,6 +314,9 @@ export function makeDocumentsReport(kind: DocumentKind) {
           number: '$invoiceNumber',
           docType: '$type',
           cashSale: { $ifNull: ['$cashSaleRef.number', ''] },
+          // The pages the number, the cash sale and the contact open (the registry's `links`); no column prints them.
+          cashSaleId: { $toString: '$cashSaleRef.cashSaleId' },
+          contactId: { $toString: '$contactId' },
           contactName: {
             $ifNull: [
               '$contact.companyName',

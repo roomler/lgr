@@ -34,6 +34,7 @@
     "./supto": "./src/supto.ts",
     "./list-sorts": "./src/list-sorts.ts",
     "./list-rows": "./src/list-rows.ts",
+    "./report-sort": "./src/report-sort.ts",
     "./document-lookup": "./src/document-lookup.ts",
     "./audit-search": "./src/audit-search.ts",
     "./audit-kinds": "./src/audit-kinds.ts",

@@ -12,10 +12,12 @@ import {
   validateParams,
   ReportParamError,
   rowCapFor,
+  rowLinks,
   withoutFieldGroups,
   type ReportEntry,
   type ReportResult,
 } from 'services/biz/report-registry'
+import { sortReportRows } from 'config/report-sort'
 import { generateReportExcel } from 'reporting/excel/report.excel'
 import { generateReportPdf } from 'reporting/pdf/report.pdf'
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
@@ -90,6 +92,8 @@ function pickColumns(
     key: c.key,
     header: (labels?.[c.key] || c.labelKey).slice(0, MAX_LABEL_LEN),
     type: c.type,
+    // A document number prints on one line in the PDF, as on screen.
+    ...(c.nowrap ? { nowrap: true } : {}),
   }))
 }
 
@@ -117,6 +121,32 @@ export function withValueLabels(
     }
     return out
   })
+}
+
+/**
+ * What a report's file prints, Excel and PDF alike: the columns the grid shows, in its order, and the rows in its sort
+ * (owner, 2026-12-12), each status in the UI's word. The rows are sorted with the grid's comparator
+ * (`config/report-sort`), a status by the word the UI sent for it; an id or a link is in no column, so none prints.
+ */
+export function exportTable(
+  result: ReportResult,
+  b: { columns?: string[]; labels?: Record<string, string>; valueLabels?: unknown; sortBy?: { key: string; order?: 'asc' | 'desc' }[]; locale?: string },
+) {
+  const columns = pickColumns(result, b.columns, b.labels)
+  const words = b.valueLabels && typeof b.valueLabels === 'object' ? b.valueLabels as Record<string, Record<string, unknown>> : {}
+  const sorted = sortReportRows(result.rows, b.sortBy, result.columns, {
+    word: (key, value) => {
+      const word = words[key]?.[String(value)]
+      return typeof word === 'string' ? word : undefined
+    },
+    locale: b.locale,
+  })
+  return {
+    // The renderers have no 'status' type: by now its values are the UI's words, printed as text.
+    // Handed 'status', the sheet wrote them as numbers, which left every status cell empty.
+    columns: columns.map(c => ({ ...c, type: c.type === 'status' ? 'text' as const : c.type })),
+    rows: withValueLabels(sorted, columns, b.valueLabels),
+  }
 }
 
 /**
@@ -221,12 +251,19 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
 
     // FR-6.10: the drill-down is the registry's rule, resolved here per row, so the runner keeps
     // no second copy of it — that copy opened every document as an invoice, a cash sale and a
-    // bill included. Null when the rule names no page for a row.
-    const drilldown = resolved.entry.drilldown
+    // bill included. Null when the rule names no page for a row. The entry's `links` the same way,
+    // a page per column (owner, 2026-12-12).
+    const { drilldown, links } = resolved.entry
     return {
       id,
       columns: result.columns,
-      rows: drilldown ? result.rows.map((row) => ({ ...row, _href: drilldown(row) ?? null })) : result.rows,
+      rows: drilldown || links
+        ? result.rows.map((row) => ({
+            ...row,
+            ...(drilldown ? { _href: drilldown(row) ?? null } : {}),
+            ...(links ? { _links: rowLinks(resolved.entry, row) } : {}),
+          }))
+        : result.rows,
       totals: result.totals,
       meta: {
         ...result.meta,
@@ -275,11 +312,7 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
 
     const org = await Org.findById(orgId).lean()
     const orgName = (org as any)?.name || 'Organization'
-    const columns = pickColumns(result, b.columns, b.labels)
-    const rows = withValueLabels(result.rows, columns, b.valueLabels)
-    // The renderers have no 'status' type: by now its values are the UI's words, printed as text.
-    // Handed 'status', the sheet wrote them as numbers, which left every status cell empty.
-    const printed = columns.map(c => ({ ...c, type: c.type === 'status' ? 'text' as const : c.type }))
+    const { columns: printed, rows } = exportTable(result, b)
     const title = b.title || id
     // A `period` param, when the report has one, is what the header block prints.
     const period = Object.values(resolved.params).find(
@@ -333,6 +366,11 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
       params: t.Optional(t.Record(t.String(), t.Any())),
       /** Ordered column keys from the picker; unknown keys are ignored. */
       columns: t.Optional(t.Array(t.String())),
+      /** The grid's sort, which the file's rows follow (`config/report-sort`); a key no column has is ignored. */
+      sortBy: t.Optional(t.Array(t.Object({
+        key: t.String({ maxLength: 120 }),
+        order: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
+      }), { maxItems: 8 })),
       /** Column key → localized header, resolved by the UI from the registry's labelKeys. */
       labels: t.Optional(t.Record(t.String(), t.String())),
       // Per `status` column: value → the word the UI prints for it.

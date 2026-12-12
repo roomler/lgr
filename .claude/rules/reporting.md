@@ -282,3 +282,23 @@ spelled them out. The screens keep their own words.
   out; every report column whose screen label spells one out is mapped), and the hashes of
   `unit/print-party-identity`, `unit/stock-movement-sheet-pin` and `unit/order-sheet-codes`, re-taken that day with
   the proof that the old words give the old hashes.
+
+## A report's columns: one line, a link per page, one sort, the file as on screen (2026-12-12)
+
+Owner, 2026-12-12: a date and a document number sit on one line, every column with a details page links to it, every
+column sorts the whole run, and the export has the columns on screen in their order and the rows in its sort.
+
+- A column says `nowrap` (a `date` is, by default) and the runner keeps heading and cells on one line; the PDF too.
+  A name that may wrap says `maxWidth` (the sales history's contact, 200 px).
+- ⚠ **The entry's `links` names a page per column**, and the run route resolves them into `row._links` (`rowLinks`),
+  one href or a labelled list (a cash sale's invoices). The runner links every visible column that has one; an
+  entry with only `drilldown` still links its first column. Build a path with `reports/report-links.ts`: each is a
+  route of its app (`/invoicing/orders/<id>` is none: the order opens on `…/edit`). A row carries the ids its links
+  need; the export prints only the columns it is asked for, so no id or link reaches a file.
+- ⚠ **One comparator, `config/report-sort`**: the grid's header `sortRaw` and the export's `sortReportRows` (the UI
+  sends `sortBy`). A date orders by the whole moment (its column's `sortWith`: the time, then the number), text
+  naturally („INV-999" before „INV-1000"), a status by its word (the UI's `valueLabels`), blanks last both ways,
+  ties as the server listed them. Vuetify hands a descending `sortRaw` its pair swapped: the runner swaps it back.
+  A run cut at its cap is never re-sorted on the server: the alert says to narrow it.
+- Tests: `unit/report-sort`, `integration/report-links-sort.flow` (the links of four reports, the xlsx and PDF
+  columns and row order).
