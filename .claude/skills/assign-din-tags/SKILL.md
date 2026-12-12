@@ -1,6 +1,6 @@
 ---
 name: assign-din-tags
-description: Assign fastener facet tags (DIN/ISO/EN standard numbers + catalog cross-equivalents, dimensions like М8Х25/Ф90Х529/6Х70, coating/material/strength codes ZN/BL/HDG/A2/A4/МЕСИНГ/8.8) to an org's products derived from product NAMES, and recategorize catalog-matched DIN products into the 12 fastener categories. Use after seeding/importing products (receive-new-products leaves new products untagged in Общи), after a clean reseed (which wipes tags+categories), or to refresh tags for regal-pz. Runs locally against the dev DB or against the production cluster Mongo.
+description: Tag an org's fastener products from their names (DIN/ISO/EN numbers and catalog equivalents, dimensions like М8Х25/Ф90Х529/6Х70, coating, material and strength codes ZN/BL/HDG/A2/A4/МЕСИНГ/8.8) and move catalog-matched DIN products into the 12 fastener categories. Use after seeding or importing products (receive-new-products leaves new ones untagged in Общи), after a clean reseed, or to refresh regal-pz's tags.
 allowed-tools: Bash(bun:*), Bash(kubectl:*), Bash(tmux:*), Bash(docker:*)
 ---
 

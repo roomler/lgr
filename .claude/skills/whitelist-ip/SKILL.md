@@ -1,6 +1,6 @@
 ---
 name: whitelist-ip
-description: Whitelist a public IP for SSH on the cluster hosts (mars / zeus / jupiter) in BOTH layers, fail2ban and the nftables ssh_guard rate-limiter, both saved to disk and applied live, and lift any ban already in force. Use when SSH to a host times out from one network but works from another, after a laptop's IP changes (new ISP lease, VPN, hotel/office network), or when onboarding a teammate's IP. Also documents the headless jump-host route via jupiter/zeus for when you are locked out of the target host entirely.
+description: Whitelist a public IP for SSH on the cluster hosts in both layers (fail2ban and the nftables ssh_guard rate-limiter), saved to disk and applied live, and lift a ban in force. Use when SSH times out from one network but works from another, after an IP change, or to onboard a teammate's IP. Also holds the jump-host route for when you are locked out.
 allowed-tools: Bash(ssh:*), Bash(ssh-keygen:*), Bash(scp:*)
 ---
 

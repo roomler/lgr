@@ -1,6 +1,6 @@
 ---
 name: daily-import-book
-description: Step 4 of the daily import - dry-run and book the day into LGR, one org and one family at a time, in order (receipts, transfers, write-offs, till, invoices), including the cases a plain run gets wrong - a line whose product is named differently in LGR (a corrected copy), a back-dated document, a document that is held, an invoice whose product a receipt of the day creates. Use after the prediction says 0 or every residual is named.
+description: Daily import step 4 - dry-run and book the day, one org and one family at a time (receipts, transfers, write-offs, till, invoices), with the cases a plain run gets wrong (a product named differently, a back-dated or held document, a product a receipt of the day creates). Use after the prediction says 0 or every residual is named.
 allowed-tools: Bash(bun:*)
 ---
 

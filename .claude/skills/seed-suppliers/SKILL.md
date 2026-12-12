@@ -1,6 +1,6 @@
 ---
 name: seed-suppliers
-description: Idempotently upsert supplier contacts into an LGR org from a legacy ap_ДОСТАВЧИЦИ_*.json export (Bulgarian suppliers list, CP1251-encoded). Use when the user wants to bulk-load or refresh a tenant's suppliers/vendors from the accounting-system export. Runs locally against the dev DB or against the production cluster Mongo.
+description: Upsert supplier contacts into an LGR org from a legacy ap_ДОСТАВЧИЦИ_*.json export (CP1251), idempotently. Use to bulk-load or refresh an org's suppliers, on the dev DB or the production Mongo.
 allowed-tools: Bash(bun:*), Bash(kubectl:*), Bash(tmux:*), Bash(docker:*)
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: temp-admin
-description: A throwaway LGR admin account (jamesbond-<tag>) for a job that needs API access to production and has no live session - create it in one or more orgs, prove what its session reads, use it, then drop it and prove the drop. Use when a script asks for LGR_USERNAME and LGR_PASSWORD (the importers, the audits, a field test) and when such a job ends or is abandoned.
+description: A throwaway LGR admin (jamesbond-<tag>) for a job that needs production API access and has no live session - create it, prove what its session reads, use it, drop it and prove the drop. Use when a script asks for LGR_USERNAME and LGR_PASSWORD (the importers, the audits, a field test), and when such a job ends or is abandoned.
 allowed-tools: Bash(bash:*), Bash(bun:*)
 ---
 
