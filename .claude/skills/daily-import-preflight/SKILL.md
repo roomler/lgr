@@ -1,6 +1,6 @@
 ---
 name: daily-import-preflight
-description: Step 1 of the daily import - the go/no-go before anything is pulled or written. The day's word from the owner, the start time, whether each store's PC and PlusMinus answer, the import checkout proven to carry the importers production was built with (and the server's change since the last run read), and a throwaway admin whose session is proven to read everything. Use at the start of a daily import run.
+description: Daily import step 1 - the go/no-go before anything is pulled or written - the owner's word for the day, each store's PC and PlusMinus answering, the import checkout proven to match production, a throwaway admin proven to read everything. Use at the start of a run.
 allowed-tools: Bash(bun:*), Bash(bash:*), Bash(roomler:*), Bash(git:*), Bash(ssh:*), Bash(curl:*)
 ---
 

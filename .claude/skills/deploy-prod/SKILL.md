@@ -1,6 +1,6 @@
 ---
 name: deploy-prod
-description: Ship LGR to the production Kubernetes cluster — build the Docker image on the master-node build host, push it to registry.roomler.ai, bump the image tag in the separate lgr-deploy GitOps repo, and let ArgoCD roll it out. Use when the user wants to deploy/ship/release master to prod, rebuild the OCR sidecar, roll back to a previous image tag, or diagnose a rollout that is stuck or serving old code.
+description: Ship LGR to the production Kubernetes cluster - build the image on the build host, push it to the registry, bump the tag in the lgr-deploy GitOps repo, let ArgoCD roll it out. Use to deploy, ship or release master, rebuild the OCR sidecar, roll back to an earlier tag, or diagnose a rollout that is stuck or serves old code.
 allowed-tools: Bash(ssh:*), Bash(scp:*), Bash(git:*), Bash(kubectl:*), Bash(docker:*)
 ---
 

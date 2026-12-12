@@ -36,6 +36,21 @@ names before you make that kind of change.**
 - **Bun is pinned** (`.bun-version`): a bump changes its four places together. [`platform/environment.md`](.claude/rules/platform/environment.md)
 - **A trap of one area goes in its rule file**, its story in its history; only a rule every change needs gets a line here. [`platform/agent-files.md`](.claude/rules/platform/agent-files.md)
 
+## Find it, do not read it whole
+
+The rule files, the history pages and the specs are long. Ask for the section, then read the range it prints.
+
+| To find | Run |
+|---|---|
+| the section that answers a question | `bun docs/tools/docs-find.cjs <words of the question>` |
+| the rule files that bind a file | `bun docs/tools/docs-find.cjs --rules <path>` |
+| an FR's row and the outline of its spec | `bun docs/tools/docs-find.cjs --fr <N>` |
+| a page's headings with their line ranges | `bun docs/tools/docs-find.cjs --outline <doc>` |
+| who imports a file or folder, or what it imports | `bun docs/tools/code-graph.cjs --users <path>`, `--deps <path>` |
+| the code an area's rule files name | `bun docs/tools/code-graph.cjs --area <area>` |
+
+Both read the tree the shell stands in (`--root <worktree>` for another). The packages and the areas in one picture: [`docs/agents/code-graph.md`](docs/agents/code-graph.md).
+
 ## Daily commands
 
 ```bash
@@ -53,26 +68,27 @@ Every command and what it does: [`docs/agents/commands.md`](docs/agents/commands
 | Before you | Read |
 |---|---|
 | write code for an issue, or open a pull request | [`docs/agents/issue-workflow.md`](docs/agents/issue-workflow.md) |
-| add or change a route, a controller, a model, a query, a body schema or a store's list call | [`.claude/rules/platform/tenancy.md`](.claude/rules/platform/tenancy.md) |
-| add a model, write to the database from a route, a service, a sweep, a scheduler or a script, or add a migration | [`.claude/rules/platform/home-writes.md`](.claude/rules/platform/home-writes.md) |
-| touch sign-in, cookies, secrets, `.env.example`, an outbound `fetch`, startup, a scheduler or an event | [`.claude/rules/platform/server.md`](.claude/rules/platform/server.md) |
-| write, run or trust a test in `packages/tests` or `packages/e2e` | [`.claude/rules/platform/testing.md`](.claude/rules/platform/testing.md), and Known Issues in [`.claude/rules/platform.md`](.claude/rules/platform.md) |
-| bump Bun or a dependency, or change an env file, docker compose, the local MongoDB or a workflow under `.github/` | [`.claude/rules/platform/environment.md`](.claude/rules/platform/environment.md), and Known Issues in [`.claude/rules/platform.md`](.claude/rules/platform.md) |
-| deploy, build an image, change a workflow under `.github/` or the self-hosted CI runners (`infra/ci-runner/`), or run anything against production | [`.claude/rules/deployment.md`](.claude/rules/deployment.md) and the `deploy-prod` skill |
+| add or change a route, a controller, a model, a query, a body schema or a store's list call | [`platform/tenancy.md`](.claude/rules/platform/tenancy.md) |
+| add a model, write to the database from a route, a service, a sweep, a scheduler or a script, or add a migration | [`platform/home-writes.md`](.claude/rules/platform/home-writes.md) |
+| touch sign-in, cookies, secrets, `.env.example`, an outbound `fetch`, startup, a scheduler or an event | [`platform/server.md`](.claude/rules/platform/server.md) |
+| write, run or trust a test in `packages/tests` or `packages/e2e` | [`platform/testing.md`](.claude/rules/platform/testing.md), and Known Issues in [`platform.md`](.claude/rules/platform.md) |
+| bump Bun or a dependency, or change an env file, docker compose, the local MongoDB or a workflow under `.github/` | [`platform/environment.md`](.claude/rules/platform/environment.md), and Known Issues in [`platform.md`](.claude/rules/platform.md) |
+| deploy, build an image, change a workflow under `.github/` or the self-hosted CI runners (`infra/ci-runner/`), or run anything against production | [`deployment.md`](.claude/rules/deployment.md) and the `deploy-prod` skill |
 | add a package, a domain or a web module, or look for where something lives | [`docs/agents/architecture.md`](docs/agents/architecture.md) |
-| edit `CLAUDE.md`, a rule file or a history page | [`.claude/rules/platform/agent-files.md`](.claude/rules/platform/agent-files.md) |
-| change code of Access: people, orgs, sessions, roles (FR-27) | [`.claude/rules/access.md`](.claude/rules/access.md); built: [`docs/history/access.md`](docs/history/access.md) |
-| change code of Accounting, payroll, sealed personal data | [`.claude/rules/accounting.md`](.claude/rules/accounting.md); built: [`docs/history/accounting.md`](docs/history/accounting.md) |
-| change Deployment and the cluster | [`.claude/rules/deployment.md`](.claude/rules/deployment.md); built: [`docs/history/deployment.md`](docs/history/deployment.md) |
-| change code of Files, document import, storage, backups, the OCR sidecar (`packages/ocr-server`) | [`.claude/rules/files.md`](.claude/rules/files.md); built: [`docs/history/files.md`](docs/history/files.md) |
-| change code of Fiscal devices, the till, SUPTO | [`.claude/rules/fiscal.md`](.claude/rules/fiscal.md); built: [`docs/history/fiscal.md`](docs/history/fiscal.md) |
-| change code of Invoicing documents | [`.claude/rules/invoicing.md`](.claude/rules/invoicing.md); built: [`docs/history/invoicing.md`](docs/history/invoicing.md) |
-| change code of Nodes: masters, supervisor, mirror, desktops (FR-20) | [`.claude/rules/nodes.md`](.claude/rules/nodes.md); built: [`docs/history/nodes.md`](docs/history/nodes.md) |
-| change code anywhere under `packages/` or `scripts/` (Platform: module catalogue, plans, known issues) | [`.claude/rules/platform.md`](.claude/rules/platform.md); built: [`docs/history/platform.md`](docs/history/platform.md) |
-| change code of Reports, exports, PDFs, the digest | [`.claude/rules/reporting.md`](.claude/rules/reporting.md); built: [`docs/history/reporting.md`](docs/history/reporting.md) |
-| change code of Warehouse, products, pricing, orders | [`.claude/rules/warehouse.md`](.claude/rules/warehouse.md); built: [`docs/history/warehouse.md`](docs/history/warehouse.md) |
-| change code of The web app and its lists (FR-24) | [`.claude/rules/web-app.md`](.claude/rules/web-app.md); built: [`docs/history/web-app.md`](docs/history/web-app.md) |
+| edit `CLAUDE.md`, a rule file or a history page | [`platform/agent-files.md`](.claude/rules/platform/agent-files.md) |
+| change code of Access: people, orgs, sessions, roles (FR-27) | [rule](.claude/rules/access.md), [built](docs/history/access.md) |
+| change code of Accounting, payroll, sealed personal data | [rule](.claude/rules/accounting.md), [built](docs/history/accounting.md) |
+| change Deployment and the cluster | [rule](.claude/rules/deployment.md), [built](docs/history/deployment.md) |
+| change code of Files, document import, storage, backups, the OCR sidecar (`packages/ocr-server`) | [rule](.claude/rules/files.md), [built](docs/history/files.md) |
+| change code of Fiscal devices, the till, SUPTO | [rule](.claude/rules/fiscal.md), [built](docs/history/fiscal.md) |
+| change code of Invoicing documents | [rule](.claude/rules/invoicing.md), [built](docs/history/invoicing.md) |
+| change code of Nodes: masters, supervisor, mirror, desktops (FR-20) | [rule](.claude/rules/nodes.md), [built](docs/history/nodes.md) |
+| change code anywhere under `packages/` or `scripts/` (Platform: module catalogue, plans, known issues) | [rule](.claude/rules/platform.md), [built](docs/history/platform.md) |
+| change code of Reports, exports, PDFs, the digest | [rule](.claude/rules/reporting.md), [built](docs/history/reporting.md) |
+| change code of Warehouse, products, pricing, orders | [rule](.claude/rules/warehouse.md), [built](docs/history/warehouse.md) |
+| change code of The web app and its lists (FR-24) | [rule](.claude/rules/web-app.md), [built](docs/history/web-app.md) |
 
-An area's rule file with a table of parts names the part of each sub-area: read the part you change. The specs are
+In the table, **rule** is an area's traps and **built** is what was built there, release by release. An area's rule
+file with a table of parts names the part of each sub-area: read the part you change. The specs are
 `docs/fr/FR-*.md`, the architecture pages `docs/architecture/`. A code comment that says "see CLAUDE.md" may mean a
 section that now lives in a rule file or in `docs/agents/`: search them for its words.

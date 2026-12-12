@@ -1,6 +1,6 @@
 ---
 name: import-cash-register-sales
-description: Import a day's cash-register (каса) sales from the legacy PlusMinus salesAnalysis_*.xlsx export (or, for regal-sf, from its direct /mobile API pull) into an LGR org as ONE issued cash-sale document (CSR-...) with a line per sold product. Use when the user wants to import daily каса/cash-register sales, with or without dispatching stock. Runs against the deployed API.
+description: Import a day's cash-register (каса) sales from PlusMinus salesAnalysis_*.xlsx (for regal-sf, its /mobile API pull) as one issued cash-sale document (CSR-) with a line per product. Use to import daily каса sales, with or without dispatching stock. Runs against the deployed API.
 allowed-tools: Bash(bun:*)
 ---
 

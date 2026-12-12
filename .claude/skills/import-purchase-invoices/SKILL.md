@@ -1,6 +1,6 @@
 ---
 name: import-purchase-invoices
-description: Import a batch of supplier invoice PDFs against an Order (ORD-) into an LGR org via the deployed ORD-aware OCR→AI-draft pipeline, then convert the drafts to received BILL- purchase invoices that book the stock receipt per the order's warehouse allocations, activate client-reservation holds, and learn per-supplier product-name aliases (DIN vs ISO wording). Use when a supplier delivery for a previously created ORD- order arrives with its invoice PDFs, or to re-run/convert a partially imported delivery.
+description: Import supplier invoice PDFs against an order (ORD-) through the OCR → AI-draft pipeline, and convert the drafts to received BILL- invoices that book the stock receipt, activate reservation holds and learn supplier product-name aliases. Use when a delivery for an ORD- order arrives with its invoices, or to re-run or convert a partly imported delivery.
 allowed-tools: Bash(bun:*)
 ---
 
