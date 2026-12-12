@@ -1,6 +1,7 @@
 import { config } from 'config'
 import { productCredit } from '../product-credit.js'
 import { PAGE_SIDE_MARGIN, pageMargin, type PageMargin } from './page-margins.js'
+import { fitLetterheads } from './letterhead-fit.js'
 import markdownCss from '../assets/markdown.css' with { type: 'text' }
 import highlightCss from 'highlight.js/styles/github.css' with { type: 'text' }
 
@@ -211,8 +212,25 @@ export async function pageHtml(content: string): Promise<string> {
 async function renderInProcess(content: string, options?: MarkdownToPdfOptions): Promise<Buffer<ArrayBuffer>> {
   return withRenderedPage(content, options, async (page) => {
     await page.emulateMediaType('screen')
+    // The letterhead is as tall as the title beside it, measured at the width the page prints at (`letterhead-fit.ts`).
+    await fitLetterheads(page, printedBodyWidthPx(options))
     return Buffer.from(await page.pdf({ printBackground: true, ...pageOptions(options) }))
   })
+}
+
+const PX_PER_MM = 96 / 25.4
+const PX_PER_UNIT: Record<string, number> = { px: 1, mm: PX_PER_MM, cm: 10 * PX_PER_MM, in: 96 }
+
+/** A page margin as Puppeteer reads it (px, mm, cm or in; a bare number is px), in CSS px. */
+function marginPx(value: string | number | undefined): number {
+  const m = /^\s*(-?[\d.]+)\s*(px|mm|cm|in)?\s*$/i.exec(String(value ?? 0))
+  return m ? parseFloat(m[1]!) * PX_PER_UNIT[(m[2] || 'px').toLowerCase()]! : 0
+}
+
+/** The width an A4 page leaves its body between the side margins, in CSS px: what Chrome lays the print out at. */
+export function printedBodyWidthPx(options?: MarkdownToPdfOptions): number {
+  const { landscape, margin } = pageOptions(options)
+  return (landscape ? 297 : 210) * PX_PER_MM - marginPx(margin.left) - marginPx(margin.right)
 }
 
 /**
@@ -233,14 +251,19 @@ export async function onRenderedPage<T>(content: string, options: MarkdownToPdfO
 
 /**
  * Evaluate a script expression in the page exactly as Chrome is about to print it, every
- * stylesheet applied. Exported for the layout tests, which measure where the text lands.
+ * stylesheet applied and the letterhead sized (`letterhead-fit.ts`, at the width the page is laid
+ * out at: a measurement sets the printed width in its own stylesheet). Exported for the layout
+ * tests, which measure where the text lands.
  */
 export async function evaluateRenderedPage<T = unknown>(
   content: string,
   options: MarkdownToPdfOptions | undefined,
   expression: string,
 ): Promise<T> {
-  return withRenderedPage(content, options, page => page.evaluate(expression))
+  return withRenderedPage(content, options, async (page) => {
+    await fitLetterheads(page, null)
+    return page.evaluate(expression)
+  })
 }
 
 /**

@@ -150,7 +150,8 @@ So a form carries everything inline: a remote image, font or stylesheet never lo
 ## The letterhead box: 67.5 x 25.5 mm (2026-12-06)
 
 `LOGO_BOX_MM` in `pdf/logo.ts`, one rule for every printed form. It was 45 x 17 mm until 2026-12-06,
-doubled that day, then set to 75% of that.
+doubled that day, then set to 75% of that. Since 2026-12-12 it is the most a logo prints at: its size is
+the title's (the next section but one).
 
 - ⚠ **The letterhead box, the upload resize target and the upload byte cap move together.**
   `LOGO_BOX_MM` is what prints. `LOGO_MAX_WIDTH` x `LOGO_MAX_HEIGHT`
@@ -178,24 +179,55 @@ style's lists, reports and cash aggregates). Until then it had a line of its own
 - One helper, `logoTitleRow` (`pdf/logo.ts`): a three-column grid, logo | title | number/date
   block, all three from the top of the line. The title is centred on the PAGE, not in the room the
   other two leave: the outer columns are equal `1fr`, and the title's column is capped at the page
-  less twice the logo's printed width (`logoPrintWidthMm`, read from the image header by
-  `pdf/image-size.ts`, so it is known before Chrome lays out) and a gap, so it never takes the
-  logo's room. A longer title wraps between its words.
+  less twice the logo's printed width (`--logo-w`: `logoPrintWidthMm` from the image header at
+  build time, then the width the fit below sizes it to) and a gap, so it never takes the logo's
+  room. A longer title wraps between its words.
 - ⚠ **Nothing on this line may be wider than the page.** Chrome prints a page whose content is
   wider than the page shrunk, ALL of it. So the number block's values may wrap (between the parts
   of a till reference, `refParts` in `invoice.pdf.ts`, never inside a number), and when the line
   cannot hold all three, a logo wider than 27% of the line gives way (its column's floor is the
-  smaller of its width and 27%), never the page. The shops' own logo (41 mm) is under 27% and
-  never gives way; the bundled one (62 mm) gives 1–4% beside „СЪОТВЕТСТВИЕ" (the word's width is
-  the font's: Windows and Linux Chrome differ), and a quarter beside a German compound such as
-  „KONFORMITÄTSERKLÄRUNG". Test that floor, never a measured width: it moves with the fonts.
+  smaller of its width and 27%), never the page. Sized to the title (2026-12-12) the bundled logo
+  prints about 40 mm wide beside an invoice's title and one shaped like the shops' about 31 mm,
+  both under 27%; a logo twelve times as wide as tall gives way beside a German compound such as
+  „KONFORMITÄTSERKLÄRUNG".
+- ⚠ **27% is not a floor the logo keeps** (owner, 2026-12-12). In a font wider than the one the
+  line was tried in, the word, the block's widest value and a logo at 27% need more than the line
+  (Linux Chrome's DejaVu Sans: 1.1 mm past the edge, where Windows' Arial fits). So the fit
+  measures what reaches past the line's right edge and narrows the logo by that much, its
+  proportions kept, its column following it (`letterhead-fit.ts`, step 5). Test that it is at most
+  the floor, fills its column and nothing passes the edge, never a measured width: it moves with
+  the fonts (a case forces Verdana on the line to be wider on every OS).
 - Beside a number block wider than its half, the title moves off the centre, towards the logo
   (a Macedonian storno with a till reference, beside the shops' logo: 8 to 10 mm).
 - `logoTitleRow` returns `null` without a logo, and each form then prints its title line as it
   always did. In practice there is always one: `resolveLogo` falls back to the bundled asset.
 - Tests: `unit/pdf-logo-size.test.ts` measures the line in Chrome on all seven document kinds
   (title within 0.5 mm of the logo's top, clear of it, centred within 0.5 mm, block at the right
-  edge), with the bundled logo and with the shops' 1374 x 854 px one.
+  edge), with the bundled logo and with one shaped like the shops' (1374 x 854 px).
+
+## The letterhead is as tall as the title beside it (2026-12-12)
+
+Owner, 2026-12-12: on every document with a letterhead the logo's lowest visible pixel is level with
+the lowest ink of the title block's last line (an invoice: the bottom of „ОРИГИНАЛ" under „ФАКТУРА"),
+its top at the top of the line as before, its proportions kept, never larger than `LOGO_BOX_MM`. A
+transparent or white margin in the file does not count: the visible part is what aligns.
+
+- Decided in the Chrome that prints, where the text is laid out: `pdf/letterhead-fit.ts`, run by
+  `base.pdf.ts` before every print and inside `evaluateRenderedPage` (through the debugger: the page
+  still runs no script). It scans the image on a canvas for its visible box, reads the last line's
+  baseline off a zero-size inline-block and its glyphs' descent with `measureText`, then scales and
+  crops the logo (`div.org-logo-crop`) and sets `--logo-w`, repeating until the size holds.
+- ⚠ **It measures at the width the page prints at** (`printedBodyWidthPx`: A4 less the margins):
+  Chrome lays a print out again at the paper's width. A measurement passes that width in its own
+  stylesheet, as the layout tests do. `renderedPageDom` (the md-to-pdf parity) is the page before it.
+- The builders' markup and `LOGO_CSS` did not change, so no print-identity hash did: the fit is the
+  print's, not the builder's. Where it cannot measure (no logo, nothing visible, no title text) the
+  line prints as `LOGO_CSS` has it.
+- A small logo grows to the title (within the box); a blank last line (the unmarked copy's „&nbsp;")
+  counts to its baseline, so both copies print the same logo.
+- Tests: `unit/pdf-logo-size.test.ts` photographs the line at 300 dpi and compares the lowest ink
+  rows (within 3 px: a screen photograph snaps the logo's edge). The PDFs rasterized by poppler at
+  300 dpi were within 1 px on every kind, 2026-12-12.
 
 ## Stock movement prices: none, one or several (2026-12-10)
 
