@@ -1,0 +1,65 @@
+# Held out from tuning: the ranking and the alias list are never changed to fit a question of this file.
+# One a line, four fields with a TAB between them: topic, question, doc, and
+# words of the heading that answers it (any heading above the answer counts).
+# A question is asked in everyday words, not in the words of its heading. When
+# a heading is renamed the bench reports the line as GONE: correct it here.
+tenancy	what must a maintenance script check before it changes an org's records	.claude/rules/platform/home-writes.md	only the home writes
+tenancy	should the delete endpoint for a warehouse or contact remove the row	.claude/rules/platform/tenancy.md	Soft-Delete Pattern
+tenancy	a bulk update over all companies is refused once one company runs on its own server	docs/architecture/nodes.md	Writes that cross orgs
+tenancy	does the data layer add the company filter to every query by itself	docs/architecture/overview.md	Multi-Tenancy
+access	a cashier types their own line price and the server answers 403, which prices pass	.claude/rules/access.md	One access model: Phase 1
+access	how does the browser learn that someone changed my permissions without signing in again	.claude/rules/access.md	One access model: Phase 1
+access	why do the till's quick-code calls avoid the shared http client	.claude/rules/nodes/master-services.md	Till PINs on a master
+access	which name must the sign-in cookie carry and why never a plain one	.claude/rules/platform/server.md	Auth Pattern
+invoicing	my script inserts sales documents through the driver, which fields must it derive	.claude/rules/invoicing/numbering.md	read from a stored running number
+invoicing	a goods-return note settled in cash on issue refuses another payback, what now	.claude/rules/invoicing/cash-sales.md	A credit note refunded at the counter
+invoicing	mailing ten selected documents with one draft among them still answers 200, why	.claude/rules/invoicing/email.md	A list's ticked documents
+invoicing	how should the create or issue logic refuse so the route does not return 200	.claude/rules/invoicing.md	The document services
+invoicing	is the stored line amount with VAT included or without it	.claude/rules/invoicing/contact-ledger.md	One meaning for a line's
+warehouse	why must every inventory level write carry the database session along	.claude/rules/warehouse/movements.md	A stock booking is one transaction
+warehouse	why does turning a storage location into a third-party one answer 422	.claude/rules/warehouse/movements.md	External warehouse
+warehouse	how can customer holds be added on a supplier document that was never saved yet	.claude/rules/warehouse/orders.md	client reservations where the order is
+warehouse	printing an old inventory transfer shows today's catalogue figures, not those of its day	.claude/rules/warehouse/movements.md	A movement keeps its articles' prices
+fiscal	old point-of-sale links stored on desktops still open, what keeps them working	.claude/rules/fiscal/till-pages.md	The till lives in Invoicing
+fiscal	what happens to the shift when the closing report fails on the printer	.claude/rules/fiscal/cash-register.md	POS end-of-day close
+fiscal	the printer answers that the operation is not permitted right now, what causes it	docs/guides/eltrade-fiscal-device.md	Troubleshooting
+fiscal	two cashiers on one printer got the same receipt identifiers, how is that numbered now	.claude/rules/fiscal.md	SequenceService
+fiscal	the USB relay tab disconnected mid-print, is the printer command repeated on the new one	.claude/rules/fiscal/devices.md	A sale waits for a bridge
+nodes	how do paired desktops come to trust the on-prem server's next certificate issuer	.claude/rules/nodes/supervisor.md	The LAN CA rotates
+nodes	the on-prem server came back after it was killed and its jobs sit idle	docs/guides/server-install.md	After a crash or a power cut
+nodes	which layers stop a change to a company whose data lives on another node	docs/architecture/nodes.md	Where a write is refused
+nodes	how is the invented trial company kept from looking like a real customer	.claude/rules/nodes.md	The synthetic field-test org
+nodes	passing a websocket close code 1006 to close throws, why	.claude/rules/nodes.md	The two-node harness
+deployment	the build machine ran out of space during a push, what should run first	.claude/rules/deployment.md	Disk hygiene
+deployment	I changed the image on the cluster by hand and a minute later it was undone	.claude/skills/deploy-prod/SKILL.md	Gotchas
+deployment	which built image holds the sources and node_modules, and which does not	docs/deployment.md	three targets, two of them production's
+deployment	how can I count calls and their duration per endpoint in production	docs/deployment.md	A line per request
+testing	how do I run only one integration test file locally	CLAUDE.md	Daily commands
+testing	the typecheck fails after I fixed an error, how do I shrink the baseline	docs/agents/commands.md	Commands
+testing	how should a test assert that a promise fails without hanging on Windows	CLAUDE.md	Rules that bind every change
+accounting	the balance sheet mixes customers who owe us with those who paid ahead	.claude/rules/accounting.md	A company's books, imported as booked
+accounting	how does server code read an employee's encrypted bank account number	.claude/rules/accounting.md	Personal data is sealed
+accounting	which ledger account takes shop sales paid electronically at the till	.claude/rules/accounting.md	A card at the counter
+accounting	the scheduled ledger run for an org wrote nothing and was held, why	.claude/rules/accounting.md	The shadow posted each night
+files	an old system's warehouse operations report arrives, is it stock in or a day's takings	.claude/rules/files.md	Document Import
+files	can retention locking be switched on for an existing S3 bucket later	.claude/rules/files.md	Object storage
+files	how do I prove the backup encryption private half really opens production archives	docs/guides/google-drive-backup.md	the seal key
+files	a shop rings a sale on the till and also invoices it, goods leave twice	.claude/rules/files.md	Document Import
+reporting	if I enlarge the printed logo area, what else must change with it	.claude/rules/reporting.md	The letterhead box
+reporting	does the sign-in macro alone keep strangers out of the analytics endpoints	.claude/rules/reporting.md	Reports app module
+reporting	a new report column shows what goods cost, what must it declare	.claude/rules/access.md	One access model: Phase 1
+reporting	a German price heading fits on my Windows machine but overflows on CI	.claude/rules/reporting.md	Stock movement prices: none, one or several
+web-app	assigning window.location in a view fails a unit test, what should I use	.claude/rules/web-app.md	One app, step by step
+web-app	on the sales grid, which action cancels an issued invoice and which removes a draft	.claude/rules/web-app.md	Document lists: one row menu
+web-app	in what order must the Vue plugins be registered at startup	.claude/rules/web-app.md	Frontend Conventions
+web-app	what decides whether a module tile shows on the start screen grid	.claude/rules/web-app.md	App Hub (Portal UI)
+import	why does the run stop when the helper administrator cannot see purchase prices	.claude/skills/daily-import-preflight/SKILL.md	The temp admin, and what its session reads
+import	the second pull of the day differs from the first, what happens next	.claude/skills/daily-import-verify/SKILL.md	After
+import	a line of a shop receipt names an article differently from ours, how is it booked	.claude/skills/daily-import-book/SKILL.md	Read the dry runs
+import	the importers on master are newer than what production runs, what now	.claude/skills/daily-import-preflight/SKILL.md	The checkout against the deployed commit
+import	one shop's computer was switched off yesterday, how is the next run done	.claude/skills/daily-import/SKILL.md	A store that is off
+platform	upgrading the JavaScript runtime version, which files must change together	.claude/rules/platform/environment.md	Environment
+platform	how should a nightly job name itself as author of a history entry	.claude/rules/platform.md	The audit trail
+platform	where should I write down a new pitfall I found in warehouse code	.claude/rules/platform/agent-files.md	What CLAUDE.md holds
+platform	what creates the journal entry when a sales invoice is posted	.claude/rules/platform/server.md	Cross-Module Event Bus
+platform	what must I do with a GitHub ticket before writing code for it	docs/agents/issue-workflow.md	assign before you implement

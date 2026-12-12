@@ -1,6 +1,6 @@
 ---
 name: receive-stock
-description: Import a day's goods receipts (Доставки) from the legacy PlusMinus storeOperations_*.xlsx export into an LGR org as ONE completed receipt StockMovement (quantities only — prices untouched). Use when the user wants to import daily deliveries/заприходяване into the warehouse. Runs against the deployed API.
+description: Import a day's goods receipts (Доставки) from PlusMinus storeOperations_*.xlsx as one completed receipt StockMovement (quantities only, prices untouched). Use to import daily deliveries (заприходяване) into the warehouse. Runs against the deployed API.
 allowed-tools: Bash(bun:*)
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: daily-import
-description: The hub for the daily PlusMinus → LGR import of the stores (regal-pz, regal-sf) and the books check that goes with it - the order of the steps, the rules, the gate between each step and the next, and which step skill does what. Use when the user asks to import a day's or today's store documents, to run or continue the daily import, or to import store and accounting docs.
+description: Hub of the daily PlusMinus → LGR import of the stores (regal-pz, regal-sf) and its books check - the order of the steps, the rules, the gate between steps, which step skill does what. Use when asked to import a day's or today's store documents, store and accounting docs, or to run or continue the daily import.
 allowed-tools: Bash(bun:*), Bash(bash:*), Bash(roomler:*)
 ---
 

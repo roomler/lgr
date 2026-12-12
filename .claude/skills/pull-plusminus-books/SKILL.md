@@ -1,6 +1,6 @@
 ---
 name: pull-plusminus-books
-description: Export the accountant's books and payroll (Regal's real ledger, kept in a local-mode PlusMinus on the books PC) without the GUI — fetch the PC's nightly database archive, read the journal, chart, analytics, openings, personnel and salary sheets straight out of it, plus the filed VAT and payroll files, into a day folder the FR-25 importers take with --books. Use for the daily accounting/payroll sync before go-live, to re-export a day after the accountant corrects something, to re-import a year into regal-acc, or to prove the archive against GUI exports of the same day.
+description: Export the accountant's books and payroll from the books PC's nightly archive of its local-mode PlusMinus, without the GUI - journal, chart, analytics, openings, personnel, salary sheets, filed VAT and payroll files - into a day folder for the FR-25 importers (--books). Use for the daily accounting sync, to re-export a corrected day, to re-import a year into regal-acc, or to prove the archive against GUI exports.
 ---
 
 # pull-plusminus-books

@@ -1,6 +1,6 @@
 ---
 name: daily-import-books
-description: Step 6 of the daily import - the accounting books check that goes with a store import. One by-hand run of the nightly books import, what each of the day's imports brought, and the list of filings on the books PC that are not here yet. It never pulls or imports VAT or payroll files. Use when the user asks for the accounting docs together with the stores', or after the stores are booked.
+description: Daily import step 6 - the accounting books check - one by-hand run of the nightly books import, what each import brought, which filings on the books PC are not here yet. Never pulls or imports VAT or payroll files. Use when asked for the accounting docs with the stores', or after the stores are booked.
 allowed-tools: Bash(bun:*), Bash(powershell:*)
 ---
 

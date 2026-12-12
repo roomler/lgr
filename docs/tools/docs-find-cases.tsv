@@ -1,0 +1,45 @@
+# The questions `bun docs/tools/docs-find.cjs --bench` holds the search against.
+# One a line, four fields with a TAB between them: topic, question, doc, and
+# words of the heading that answers it (any heading above the answer counts).
+# A question is asked in everyday words, not in the words of its heading. When
+# a heading is renamed the bench reports the line as GONE: correct it here.
+tenancy	why does a find with an empty filter return rows of every company	.claude/rules/platform/tenancy.md	Multi-Tenancy
+tenancy	what must every new Mongoose schema state before the build stops failing	.claude/rules/platform/tenancy.md	DB Model Pattern
+tenancy	a client sends createdBy in the request body and gets 422, why	.claude/rules/platform/tenancy.md	Controller Pattern
+access	a membership was switched off but its session still works, how is it refused	.claude/rules/access.md	People and their orgs
+access	two windows open on different companies and saves land in the wrong one	.claude/rules/access.md	Each browser tab keeps its own org
+access	how is a sync kept from overwriting a live company's books with demo data	.claude/rules/access.md	Test copies of real orgs
+invoicing	why does the trial balance keep old figures after someone changes a sent sales document	.claude/rules/invoicing.md	Issued Invoice Numbering
+invoicing	should a new receivables report count price estimates sent to customers	.claude/rules/invoicing.md	a quote before the proforma
+invoicing	why must the action that mails a document to a customer avoid the word send	.claude/rules/invoicing/email.md	email an outgoing invoice
+warehouse	how are two quick undo presses kept from booking two mirror documents	.claude/rules/warehouse/movements.md	Reverting a movement
+warehouse	a field on the article form does not save although the update returns 200	.claude/rules/warehouse/products.md	Tag-Based Pricing
+warehouse	is the vendor we last bought an article from stored on the product	.claude/rules/warehouse/suppliers.md	Supplier facts
+fiscal	a till sale is retried after a lost answer, could the slip print twice	.claude/rules/fiscal/devices.md	Fiscal Package
+fiscal	an admin pressed Connect on a browser-held printer and every sale now fails	.claude/rules/fiscal/devices.md	SUPTO Controller Endpoints
+fiscal	why is an invoice paid in cash refused when no register shift is open	.claude/rules/fiscal/payment-receipts.md	A fiscal receipt for every payment
+nodes	a server's database was put back from an older copy, what must happen before selling	docs/guides/server-install.md	Restored from a disk image or a snapshot
+nodes	can I auto-format the Rust crate of the on-prem server package	.claude/rules/nodes/supervisor.md	The API behind the supervisor
+nodes	the nightly copy to an unplugged USB drive keeps reporting success	.claude/rules/nodes/master-services.md	A master's own backups
+deployment	which pod do I exec into to run a repository script on live data	.claude/rules/deployment.md	Deployment Workflow
+deployment	why did the image build suddenly take five minutes instead of under one	.claude/rules/deployment.md	How long a deploy takes
+deployment	going back to last month's release leaves the new pod unable to pull its image	.claude/skills/deploy-prod/SKILL.md	Roll back
+testing	the whole suite stalls on Windows and every later file reports ECONNREFUSED	.claude/rules/platform.md	Known Issues, resolved
+testing	my Playwright locator finds no toggle control on a Vuetify form	.claude/rules/platform/testing.md	Test Setup
+testing	after editing a Pinia store, which check should I run first	.claude/rules/platform/testing.md	Post-Implementation Testing
+accounting	how should salary contributions be rounded so the filed files match to the cent	.claude/rules/accounting.md	Bulgarian payroll
+accounting	downloading a filed tax declaration answers stale, what is compared	.claude/rules/accounting.md	VAT files
+accounting	employee details answer 503 locked on a freshly installed server	docs/guides/personal-data-key.md	What happens without it
+files	a unit test fails when my code opens an upload by its saved location	.claude/rules/files.md	Stored file paths
+files	an org administrator's fourth hand-made archive of the day is refused	.claude/rules/files.md	The backup screen
+files	the nightly cloud upload fails with invalid_client after sealing the refresh token	.claude/rules/files.md	Google Drive: one owned root folder
+reporting	starting a dev server in the evening sent the morning summary mail for real	.claude/rules/reporting.md	daily digest email
+reporting	an organisation logo given as a web address does not appear on PDFs	.claude/rules/reporting.md	A printed page runs nothing
+reporting	which words head the measure and amount columns in spreadsheet and PDF files	.claude/rules/reporting.md	The unit and quantity headings are short
+web-app	paging through every product with a script skips some rows and repeats others	.claude/rules/web-app.md	Lists sort as they declare
+web-app	typing a word in the article box brings back every item of a matching group	.claude/rules/web-app.md	Cyrillic-Safe Search
+web-app	may an inventory screen call the HTTP client directly	.claude/rules/web-app.md	Typed API modules
+import	what time of day may the evening shop documents be booked, and on whose word	.claude/skills/daily-import/SKILL.md	Rules
+import	the old system's puller exits with code 3 because the login is taken	.claude/skills/pull-plusminus-api/SKILL.md	A dedicated account per store
+platform	a call to a partner server hangs forever, what must wrap it	.claude/rules/platform/server.md	Outbound calls have deadlines
+platform	why did the nightly backup and digest never begin after a time check failed at boot	.claude/rules/platform/server.md	Startup & Shutdown

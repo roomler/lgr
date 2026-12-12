@@ -1,6 +1,6 @@
 ---
 name: audit-regal-sf-period
-description: Full-history audit for regal-sf — pull every PlusMinus doc type for a date range (invoices, stock receipts, cash-register/till, the stock snapshot), confirm each is imported into LGR, reconcile LGR's stock against the snapshot, and true up any residual quantity gap. Use whenever the user wants to check regal-sf's docs/diffs for a period, re-verify the daily cadence kept up, or close out a backlog of quantity drift.
+description: Audit regal-sf against PlusMinus over a date range - pull every document type and the stock snapshot, confirm each is in LGR, reconcile stock, true up the residual. Use to check regal-sf's documents or stock differences for a period, or to close out drift.
 allowed-tools: Bash(bun:*), Bash(roomler:*)
 ---
 

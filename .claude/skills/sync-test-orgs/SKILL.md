@@ -1,6 +1,6 @@
 ---
 name: sync-test-orgs
-description: Keep the test copies of the real shops (test-regal-pz from regal-pz, test-regal-sf from regal-sf) current, and set up, mark, reset or check a test org. Use when the user asks to refresh, resync, rebuild or check the test orgs, to add a shop's test copy, to mark an org PROD or DEV (the badge in the org menu), or when the daily job (CronJob lgr-org-sync) failed. Runs against the deployed database.
+description: Keep the test copies of the real shops (test-regal-pz, test-regal-sf) current, and set up, mark, reset or check a test org. Use to refresh, resync, rebuild or check the test orgs, add a shop's test copy, mark an org PROD or DEV, or when the daily job (CronJob lgr-org-sync) failed.
 allowed-tools: Bash(bun:*), Bash(kubectl:*), Bash(ssh:*), Bash(scp:*)
 ---
 
