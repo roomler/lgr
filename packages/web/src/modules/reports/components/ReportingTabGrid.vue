@@ -53,14 +53,21 @@
         hover
         @update:options="onUpdateOptions"
       >
+        <!-- Owner, 2026-12-12: a number, a date and a contact on one line (`nowrap` on their headers), and what has a
+             page of its own opens it: the document, its contact, the cash sale a storno gives back. -->
         <template #item.number="{ item }">
           <entity-link :label="item.number" :href="numberLinkHref(item)" />
           <div v-if="item.type === 'cash_storno' && item.relatedInvoiceNumber" class="text-caption text-medium-emphasis text-no-wrap">
-            {{ $t('cashRegister.detail.stornoOf') }} {{ item.relatedInvoiceNumber }}
+            {{ $t('cashRegister.detail.stornoOf') }}
+            <entity-link v-if="item.relatedInvoiceId" :label="item.relatedInvoiceNumber" :href="cashSaleHref(item.relatedInvoiceId)" data-testid="storno-of-link" />
+            <template v-else>{{ item.relatedInvoiceNumber }}</template>
           </div>
         </template>
         <template #item.issueDate="{ item }">{{ formatDate(item.issueDate) || formatDate(item.date) }}</template>
-        <template #item.contactName="{ item }">{{ item.contactName }}</template>
+        <template #item.contactName="{ item }">
+          <entity-link v-if="item.contactId" :label="item.contactName" :href="contactHref(item.contactId)" data-testid="contact-link" />
+          <span v-else>{{ item.contactName }}</span>
+        </template>
         <template #item.status="{ item }">
           <StatusChip :status="item.status" />
         </template>
@@ -80,9 +87,11 @@
         </template>
       </v-data-table-server>
 
+      <!-- The file opens on the grid's columns, in the grid's order (owner, 2026-12-12); more can be ticked. -->
       <ExportDialog
         v-model="showExportDialog"
         :doc-type="docType"
+        :initial-columns="gridColumnKeys"
         :loading="exportLoading"
         default-format="pdf"
         :show-aggregate="kind === 'cash_register'"
@@ -104,6 +113,7 @@ import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useListQueryState, allOptionsParam } from 'ui-shared/composables/useListQueryState'
 import { appHref } from 'ui-shared/nav/navigate'
+import { sortableHeaders } from 'config/list-sorts'
 import { usePaymentMethods } from 'ui-shared/composables/usePaymentMethods'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
 import EntityLink from 'ui-shared/components/EntityLink'
@@ -210,14 +220,21 @@ const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginated
   listFields: true,
 })
 
-const headers = computed(() => [
-  { title: t('invoicing.invoiceNumber'), key: 'number',      sortable: true },
-  { title: t('invoicing.issueDate'),     key: 'issueDate',   sortable: true },
-  { title: t('invoicing.contact'),       key: 'contactName', sortable: false },
+// Owner, 2026-12-12: every column sorts on the server, across the pages (`config/list-sorts`: the contact by its name,
+// ties by the id), and the number, the date and the contact keep one line.
+const headers = computed(() => sortableHeaders('invoices', [
+  { title: t('invoicing.invoiceNumber'), key: 'number',      sortable: true, nowrap: true },
+  { title: t('invoicing.issueDate'),     key: 'issueDate',   sortable: true, nowrap: true },
+  { title: t('invoicing.contact'),       key: 'contactName', sortable: true, nowrap: true },
   { title: t('common.status'),           key: 'status',      sortable: true },
-  { title: t('common.currency'),         key: 'currency',    sortable: false },
-  { title: t('common.total'),            key: 'total',       sortable: true, align: 'end' as const },
-])
+  { title: t('common.currency'),         key: 'currency',    sortable: true },
+  { title: t('common.total'),            key: 'total',       sortable: true, nowrap: true, align: 'end' as const },
+]))
+/** The export's columns: the grid's, in its order (every key is a column of the export's catalog). */
+const gridColumnKeys = computed(() => headers.value.map(h => h.key))
+
+function contactHref(contactId: string) { return appHref('invoicing', `/invoicing/contacts/${contactId}/edit`) }
+function cashSaleHref(cashSaleId: string) { return appHref('invoicing', `/invoicing/cash-sales/${cashSaleId}/edit`) }
 
 /**
  * FR-6.19: this grid now lives in the Reports SPA, so the document links must be absolute

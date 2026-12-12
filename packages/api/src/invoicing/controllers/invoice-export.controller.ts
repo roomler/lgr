@@ -18,7 +18,9 @@ import { billMovementsPrint } from 'services/biz/stock-movement-print.service'
 import { personNameOf } from 'services/biz/creator-name'
 import { docTitleFor, exportI18n } from 'reporting/i18n'
 import { sourceDocLabel } from 'reporting/companion-doc.i18n'
-import { getNextCompanionNumber, companionNumberField, buildPaymentMethodFilter, invoiceSortField, type CompanionDocKind } from './invoice.controller.js'
+import { getNextCompanionNumber, companionNumberField, buildPaymentMethodFilter, type CompanionDocKind } from './invoice.controller.js'
+import { chooseListSort } from 'config/list-sorts'
+import { orderedListIds, sortOf } from 'services/biz/document/document-list'
 import { canExport, canWrite } from '../lib/export-access.js'
 import { emailRequestBlock, isValidRecipient, RESEND_WINDOW_MS } from '../lib/email-guards.js'
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
@@ -42,12 +44,17 @@ const ALLOWED_COLUMN_KEYS = new Set([
   'lineNo', 'description', 'quantity', 'unit', 'unitPrice', 'discount', 'taxRate', 'lineTotal',
 ])
 
-const ALLOWED_SORT_FIELDS = new Set([
-  'createdAt', 'updatedAt', 'issueDate', 'dueDate', 'invoiceNumber', 'total', 'status', 'amountDue',
-])
-
-function isAllowedSortField(key: string): boolean {
-  return ALLOWED_SORT_FIELDS.has(key)
+/**
+ * The documents of a list export, in the grid's sort as `GET /invoices` pages it (`config/list-sorts`): a key the list
+ * does not declare is its default, the number, the highest first. Owner, 2026-12-12: the export follows the grid, and
+ * a grid sorted by the contact, the currency or the tax answered 400 „Invalid sortBy" here.
+ */
+async function exportedInvoices(filter: Record<string, any>, sortBy: unknown, sortOrder: unknown): Promise<any[]> {
+  const sort = chooseListSort('invoices', sortBy, sortOrder)
+  const ids = await orderedListIds(filter, sort, MAX_ROWS)
+  if (!ids) return Invoice.find(filter).sort(sortOf(sort)).limit(MAX_ROWS).lean()
+  const found = new Map((await Invoice.find({ _id: { $in: ids } }).lean()).map((d: any) => [String(d._id), d]))
+  return ids.map((id) => found.get(id)).filter(Boolean)
 }
 
 export class ColumnValidationError extends Error {}
@@ -509,10 +516,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       // With no sort named, the lists' own: the number, the highest first. Accept explicit
       // overrides from the caller so the export row order mirrors what the user sees on screen.
       // The grid's sort, № included (`number` is the column, `invoiceNumber` the field).
-      const sortBy = invoiceSortField((body as any).sortBy)
-      const sortOrder = ((body as any).sortOrder as string) === 'asc' ? 1 : -1
-      if (!isAllowedSortField(sortBy)) return status(400, { message: `Invalid sortBy: ${sortBy}` })
-      const invoices = await Invoice.find(filter).sort({ [sortBy]: sortOrder }).limit(MAX_ROWS).lean()
+      const invoices = await exportedInvoices(filter, (body as any).sortBy, (body as any).sortOrder)
       if (invoices.length === 0) return status(404, { message: 'No documents match the filter' })
 
       const rows = await toExportRows(invoices)
@@ -674,11 +678,8 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         return status(res.error.code, { message: res.error.message, ...(res.error.detail ? { detail: res.error.detail } : {}) })
       }
 
-      const sortBy = invoiceSortField(b.sortBy)
-      const sortOrder = (b.sortOrder as string) === 'asc' ? 1 : -1
-      if (!isAllowedSortField(sortBy)) return status(400, { message: `Invalid sortBy: ${sortBy}` })
-
-      const invoices = await Invoice.find(filter).sort({ [sortBy]: sortOrder }).limit(MAX_ROWS).lean()
+      // The grid's sort, as on the list (`exportedInvoices`).
+      const invoices = await exportedInvoices(filter, b.sortBy, b.sortOrder)
       const rows = await toExportRows(invoices)
 
       const mode = ((b.mode as 'compact' | 'detailed')) || 'compact'

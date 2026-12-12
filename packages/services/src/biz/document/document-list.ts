@@ -1,5 +1,8 @@
 import { partitionFilter } from 'config/access'
+import { tieBreakOf, type ChosenSort } from 'config/list-sorts'
+import type { Projection } from 'dal'
 import { getRepos } from '../../context.js'
+import { findPageSortedBy, orderedIdsBy } from '../sorted-page.js'
 import { grantOf } from '../access/evaluate.js'
 import { billsWithStockReceipts, isSupplierBill } from '../bill-stock-receipt.service.js'
 import { invoicedCashSaleIds, invoicingByCashSale } from '../cash-sale-invoice.service.js'
@@ -170,6 +173,55 @@ export async function listFilter(orgId: string, query: any, user: any): Promise<
   const productIds = await productIdsForList(orgId, query)
   if (productIds) filter['lines.productId'] = productIds.length === 1 ? productIds[0] : { $in: productIds }
   return filter
+}
+
+/**
+ * The contact's name as a row prints it (`listRows`): the company, else the person's first and last name. A document
+ * stores only the contact's id, so the list sorts by it through an aggregation (`config/list-sorts`, owner 2026-12-12).
+ */
+const CONTACT_NAME_KEY: Record<string, unknown>[] = [
+  { $lookup: { from: 'contacts', localField: 'contactId', foreignField: '_id', as: '_ref' } },
+  {
+    $addFields: {
+      sortKey: {
+        $let: {
+          vars: { c: { $first: '$_ref' } },
+          in: {
+            $cond: [
+              { $gt: [{ $strLenCP: { $ifNull: ['$$c.companyName', ''] } }, 0] },
+              '$$c.companyName',
+              { $trim: { input: { $concat: [{ $ifNull: ['$$c.firstName', ''] }, ' ', { $ifNull: ['$$c.lastName', ''] }] } } },
+            ],
+          },
+        },
+      },
+    },
+  },
+]
+
+/**
+ * One page of `GET /invoices` in the sort `chooseListSort` chose. A key the database cannot sort by (the contact's
+ * name) is ordered by an aggregation; every other key by the find, its ties broken by the id unless an index serves
+ * it (`tieBreakOf`), so a page never repeats a row of another page.
+ */
+export async function findListPage(filter: any, sort: ChosenSort, page: number, size: number, select?: Projection) {
+  const r = getRepos()
+  if (sort.key === 'contactName') return findPageSortedBy(r.invoices, filter, CONTACT_NAME_KEY, sort.order, page, size, {}, select)
+  return r.invoices.findAll(filter, { page, size, sort: sortOf(sort) }, { select })
+}
+
+/**
+ * The ids of a list export's documents (at most `limit`) in the order the list pages them, for a key the database
+ * cannot sort by; null for every other key, which the export's own find sorts (`sortOf`).
+ */
+export async function orderedListIds(filter: any, sort: ChosenSort, limit: number): Promise<string[] | null> {
+  if (sort.key !== 'contactName') return null
+  return (await orderedIdsBy(getRepos().invoices, filter, CONTACT_NAME_KEY, sort.order)).slice(0, limit)
+}
+
+/** The list's sort as a find takes it: the key's stored field, then its tie-break (`tieBreakOf`). */
+export function sortOf(sort: ChosenSort): Record<string, 1 | -1> {
+  return { [sort.field]: sort.order, ...tieBreakOf('invoices', sort) }
 }
 
 /** The list's rows: each document with the names its row shows, as `GET /invoices` answers them. */

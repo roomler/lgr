@@ -124,6 +124,15 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
   that reads every level for every page, 1.1 s at shop size. The document party picker (`prefer=`) keeps recent use
   first only for the list the empty box opens on; a typed search lists the document's side by name.
 
+- ⚠ **Every column of a document list sorts across its pages** (owner, 2026-12-12: the Export page's three tabs, and
+  the Sales and Purchases lists through `sortableHeaders`). The contact sorts by its name as the row prints it
+  (`contactName`, an `aggregate` key of `invoices`: `document-list#findListPage` orders it with `findPageSortedBy`), and
+  a key no index serves breaks its ties by the id (`config/list-sorts#tieBreakOf`): sorted in memory, rows with equal
+  keys (every document in EUR) could come in another order for another skip, so a page repeated a row and left another
+  out. The list exports read the same table (`invoice-export.controller#exportedInvoices`): a grid sorted by the
+  contact, the currency or the tax answered 400 „Invalid sortBy" there. The Export page's file opens on the grid's
+  columns, in their order (`ExportDialog :initial-columns`).
+
 - **A list answer carries at most 1 000 rows** (FR-30.8, `config/list-rows.ts#LIST_CEILING`): `findAll`,
   `paginateQuery` and the sorted-page helpers read "All" (`size <= 0`) and any larger size as the ceiling, and a cut
   answer says `truncated: true` with the real `total`. ⚠ Server code that needs every row uses `findMany`, or passes
