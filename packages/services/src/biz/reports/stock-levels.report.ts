@@ -40,7 +40,7 @@ async function categoryWithDescendants(orgId: string, categoryId: string): Promi
 }
 
 const COLUMNS: ReportColumn[] = [
-  { key: 'sku',           labelKey: 'reports.columns.sku' },
+  { key: 'sku',           labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'name',          labelKey: 'reports.columns.product' },
   { key: 'category',      labelKey: 'reports.columns.category' },
   { key: 'warehouseName', labelKey: 'reports.columns.warehouse' },

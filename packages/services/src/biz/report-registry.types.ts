@@ -85,7 +85,28 @@ export interface ReportColumn {
    * its cells and its total for any other, on screen and in the file (`withoutFieldGroups`).
    */
   fieldGroup?: 'costs'
+  /**
+   * Heading and cells on one line, the column as wide as its widest value (owner, 2026-12-12): a document number, a
+   * name of a document. A `date` column is on one line unless it says `false`.
+   */
+  nowrap?: boolean
+  /** A column that may wrap (a contact's name): its widest, in px, so a long name takes a second line. */
+  maxWidth?: number
+  /**
+   * The keys that order the rows this column leaves tied, in turn (`config/report-sort`): a date's time of day where
+   * the row has one, then its document number.
+   */
+  sortWith?: string[]
 }
+
+/** One of several pages a cell opens: the cell lists them, each under its own label. */
+export interface ReportLink {
+  label: string
+  href: string
+}
+
+/** A row's link for a column: one page for the whole cell, or a labelled page per name the cell lists. */
+export type ReportCellLink = string | ReportLink[]
 
 export interface ReportResult {
   columns: ReportColumn[]
@@ -247,6 +268,27 @@ export interface ReportEntry extends ReportMeta {
   fieldGroup?: 'costs'
   /** Row → absolute, cross-SPA href of the source document (FR-6.10). */
   drilldown?: (row: Record<string, any>) => string | undefined
+  /**
+   * Column key → the page a row's cell opens (owner, 2026-12-12): the document, its cash sale, its contact, its
+   * article. The run route resolves them per row into `row._links` (`rowLinks`), and the runner links every visible
+   * column that has one; an entry with only `drilldown` links its first visible column, as before. An export prints no
+   * link and no id: only the columns it is asked for.
+   */
+  links?: Record<string, (row: Record<string, any>) => ReportCellLink | undefined>
+}
+
+/** The links of one row, column key → link; a column whose rule names no page for this row is absent. */
+export function rowLinks(entry: Pick<ReportEntry, 'links'>, row: Record<string, any>): Record<string, ReportCellLink> {
+  const out: Record<string, ReportCellLink> = {}
+  for (const [key, rule] of Object.entries(entry.links || {})) {
+    const link = rule(row)
+    if (typeof link === 'string' && link) out[key] = link
+    else if (Array.isArray(link)) {
+      const list = link.filter(l => l && typeof l.href === 'string' && l.href && l.label)
+      if (list.length) out[key] = list
+    }
+  }
+  return out
 }
 
 // ── Parameter helpers ───────────────────────────────────────────────────────

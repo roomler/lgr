@@ -31,11 +31,11 @@ function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
 function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
 
 const LINE_COLUMNS: ReportColumn[] = [
-  { key: 'date',           labelKey: 'reports.columns.date',      type: 'date' },
-  { key: 'movementNumber', labelKey: 'reports.columns.document' },
+  { key: 'date',           labelKey: 'reports.columns.date',      type: 'date', sortWith: ['movementNumber'] },
+  { key: 'movementNumber', labelKey: 'reports.columns.document', nowrap: true },
   { key: 'type',           labelKey: 'reports.columns.operation' },
   { key: 'status',         labelKey: 'common.status' },
-  { key: 'sku',            labelKey: 'reports.columns.sku' },
+  { key: 'sku',            labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'productName',    labelKey: 'reports.columns.product' },
   { key: 'fromWarehouse',  labelKey: 'reports.columns.fromWarehouse' },
   { key: 'toWarehouse',    labelKey: 'reports.columns.toWarehouse' },
@@ -46,8 +46,8 @@ const LINE_COLUMNS: ReportColumn[] = [
 ]
 
 const DOC_COLUMNS: ReportColumn[] = [
-  { key: 'date',           labelKey: 'reports.columns.date',      type: 'date' },
-  { key: 'movementNumber', labelKey: 'reports.columns.document' },
+  { key: 'date',           labelKey: 'reports.columns.date',      type: 'date', sortWith: ['movementNumber'] },
+  { key: 'movementNumber', labelKey: 'reports.columns.document', nowrap: true },
   { key: 'type',           labelKey: 'reports.columns.operation' },
   { key: 'status',         labelKey: 'common.status' },
   { key: 'fromWarehouse',  labelKey: 'reports.columns.fromWarehouse' },
@@ -166,6 +166,7 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
           fromWarehouse: { $first: { $ifNull: ['$fromWh.name', ''] } },
           toWarehouse: { $first: { $ifNull: ['$toWh.name', ''] } },
           contactName: { $first: contactNameExpr },
+          contactId: { $first: { $toString: '$contact._id' } },
           lineCount: { $sum: 1 },
           quantity: { $sum: '$lines.quantity' },
           totalCost: { $sum: { $ifNull: ['$lines.totalCost', 0] } },
@@ -179,7 +180,7 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
           movementId: { $toString: '$_id' },
           date: { $dateToString: { format: '%Y-%m-%d', date: '$date' } },
           movementNumber: 1, type: 1, status: 1,
-          fromWarehouse: 1, toWarehouse: 1, contactName: 1,
+          fromWarehouse: 1, toWarehouse: 1, contactName: 1, contactId: 1,
           lineCount: 1,
           quantity: { $round: ['$quantity', 3] },
           totalCost: { $round: ['$totalCost', 2] },
@@ -202,6 +203,7 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
           fromWarehouse: { $ifNull: ['$fromWh.name', ''] },
           toWarehouse: { $ifNull: ['$toWh.name', ''] },
           contactName: contactNameExpr,
+          contactId: { $toString: '$contact._id' },
           quantity: { $round: ['$lines.quantity', 3] },
           unitCost: { $round: [{ $ifNull: ['$lines.unitCost', 0] }, 4] },
           totalCost: { $round: [{ $ifNull: ['$lines.totalCost', 0] }, 2] },

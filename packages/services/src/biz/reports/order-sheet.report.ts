@@ -31,11 +31,11 @@ function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
 function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
 
 const COLUMNS: ReportColumn[] = [
-  { key: 'date',         labelKey: 'reports.columns.date',        type: 'date' },
-  { key: 'orderNumber',  labelKey: 'reports.columns.document' },
+  { key: 'date',         labelKey: 'reports.columns.date',        type: 'date', sortWith: ['orderNumber'] },
+  { key: 'orderNumber',  labelKey: 'reports.columns.document', nowrap: true },
   { key: 'status',       labelKey: 'common.status' },
   { key: 'supplierName', labelKey: 'reports.columns.supplier' },
-  { key: 'sku',          labelKey: 'reports.columns.sku' },
+  { key: 'sku',          labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'description',  labelKey: 'reports.columns.product' },
   { key: 'unit',         labelKey: 'reports.columns.unit' },
   { key: 'ordered',      labelKey: 'reports.columns.ordered',     type: 'quantity', align: 'end' },
@@ -117,6 +117,8 @@ export async function runOrderSheet(ctx: ReportHandlerContext): Promise<ReportRe
       $project: {
         _id: 0,
         orderId: { $toString: '$_id' },
+        // The supplier's form (the registry's `links`).
+        supplierId: { $toString: '$supplierGroups.supplierId' },
         productId: { $toString: '$line.productId' },
         date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate' } },
         orderNumber: 1,

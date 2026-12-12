@@ -154,7 +154,7 @@ async function categoryWithDescendants(orgId: string, categoryId: string): Promi
 }
 
 const PRODUCT_COLUMNS: ReportColumn[] = [
-  { key: 'sku', labelKey: 'reports.columns.sku' },
+  { key: 'sku', labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'name', labelKey: 'reports.columns.product' },
   { key: 'unit', labelKey: 'reports.columns.unit' },
   { key: 'category', labelKey: 'reports.columns.category' },
@@ -166,12 +166,12 @@ const PRODUCT_COLUMNS: ReportColumn[] = [
 ]
 
 const DOCUMENT_COLUMNS: ReportColumn[] = [
-  { key: 'date', labelKey: 'reports.columns.date', type: 'date' },
-  { key: 'documentNumber', labelKey: 'reports.columns.document' },
+  { key: 'date', labelKey: 'reports.columns.date', type: 'date', sortWith: ['documentNumber'] },
+  { key: 'documentNumber', labelKey: 'reports.columns.document', nowrap: true },
   { key: 'docType', labelKey: 'reports.columns.docType' },
   { key: 'contactName', labelKey: 'reports.columns.contact' },
   { key: 'warehouseName', labelKey: 'reports.columns.warehouse' },
-  { key: 'sku', labelKey: 'reports.columns.sku' },
+  { key: 'sku', labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'name', labelKey: 'reports.columns.product' },
   { key: 'unit', labelKey: 'reports.columns.unit' },
   { key: 'quantity', labelKey: 'reports.columns.quantity', type: 'quantity', align: 'end' },
@@ -358,6 +358,9 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
           movementId: { $toString: '$_id' },
           productId: { $toString: '$lines.productId' },
           invoiceId: unlessBillHidden({ $cond: [{ $ifNull: ['$invoice._id', false] }, { $toString: '$invoice._id' }, null] }, null),
+          // The pages the number and the contact open (the registry's `links`): a bill on the bill form.
+          invoiceDirection: { $ifNull: ['$invoice.direction', null] },
+          contactId: { $toString: '$contact._id' },
           date: '$effectiveDate',
           documentNumber: 1,
           docType: 1,

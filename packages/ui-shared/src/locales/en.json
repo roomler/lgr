@@ -5038,7 +5038,7 @@
       "document": "Document",
       "docType": "Doc. type",
       "stockMovement": "Stock movement",
-      "contact": "Counterparty",
+      "contact": "Contact",
       "warehouse": "Warehouse",
       "batch": "Batch",
       "time": "Time",
@@ -5072,7 +5072,7 @@
       "ordered": "Ordered",
       "received": "Received",
       "outstanding": "Outstanding",
-      "cashSale": "For cash sale"
+      "cashSale": "Cash sale"
     },
     "export": {
       "label": "Document Export",

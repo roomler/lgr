@@ -161,14 +161,30 @@
           @reset="resetCols"
         />
 
-        <v-data-table :headers="effectiveHeaders" :items="rows" :loading="loading" density="compact" :items-per-page="25" hover>
+        <v-data-table
+          v-model:sort-by="sortBy"
+          :headers="effectiveHeaders"
+          :items="rows"
+          :loading="loading"
+          density="compact"
+          :items-per-page="25"
+          hover
+        >
+          <!-- A link in every column whose page the registry names (`_links`), several joined by ", "; a report
+               with only a drill-down links its first visible column. A name column that may wrap keeps to its width. -->
           <template v-for="col in visibleColumns" :key="col.key" #[`item.${col.key}`]="{ item }">
-            <entity-link
-              v-if="col.key === firstColumnKey && drilldownHref(item)"
-              :label="String(item[col.key] ?? '')"
-              :href="drilldownHref(item)"
-            />
-            <span v-else>{{ formatCell(item[col.key], col.type) }}</span>
+            <span
+              :class="{ 'report-cell--wrap': !!col.maxWidth }"
+              :style="col.maxWidth ? { maxWidth: `${col.maxWidth}px` } : undefined"
+            >
+              <template v-if="cellLinks(item, col)">
+                <template v-for="(link, i) in cellLinks(item, col)" :key="i"
+                  ><template v-if="i">, </template
+                  ><entity-link :label="link.label" :href="link.href"
+                /></template>
+              </template>
+              <template v-else>{{ formatCell(item[col.key], col.type) }}</template>
+            </span>
           </template>
 
           <template v-if="result?.totals" #body.append>
@@ -297,7 +313,16 @@ import ReportParamField from './ReportParamField.vue'
 import { appHref } from 'ui-shared/nav/navigate'
 import { useAppStore } from '../store/app.store'
 import { exportHeadingKey } from '../export-headings'
-import { PERIOD_PRESETS, type ReportMeta, type ReportRunResult, type ColumnType, type PeriodValue } from '../types/report'
+import { compareReportRows, type ReportSortContext } from 'config/report-sort'
+import {
+  PERIOD_PRESETS,
+  type ReportMeta,
+  type ReportRunResult,
+  type ReportColumn,
+  type ReportCellLink,
+  type ColumnType,
+  type PeriodValue,
+} from '../types/report'
 
 /**
  * FR-6.9 — the generic report runner. It knows nothing about any individual report: the
@@ -337,12 +362,29 @@ const exportFormats = computed(() =>
   props.meta.outputs.filter((o): o is 'xlsx' | 'pdf' => o === 'xlsx' || o === 'pdf'),
 )
 
+/** The grid's sort; the export is sent it, so the file's rows come in the order on screen. */
+const sortBy = ref<{ key: string; order: 'asc' | 'desc' }[]>([])
+
+/** A status is compared by the word on screen, in the person's language (`config/report-sort`). */
+const sortContext = computed<ReportSortContext>(() => ({
+  word: (_key, value) => statusLabel(String(value)),
+  locale: appStore.locale,
+}))
+
 const headers = computed(() =>
   columns.value.map(c => ({
     title: t(c.labelKey),
     key: c.key,
     align: (c.align || (c.type && c.type !== 'text' && c.type !== 'date' ? 'end' : 'start')) as 'start' | 'end' | 'center',
     sortable: true,
+    // A date and a document number on one line (owner, 2026-12-12).
+    nowrap: c.nowrap ?? c.type === 'date',
+    // The export's comparator, over the whole run, so page 2 follows page 1. Vuetify hands a descending sort the
+    // pair swapped: it is swapped back here, which keeps a blank cell last both ways.
+    sortRaw: (x: Record<string, unknown>, y: Record<string, unknown>) =>
+      sortBy.value.find(s => s.key === c.key)?.order === 'desc'
+        ? compareReportRows(y, x, c, 'desc', sortContext.value, columns.value)
+        : compareReportRows(x, y, c, 'asc', sortContext.value, columns.value),
   })),
 )
 
@@ -509,6 +551,28 @@ function formatCell(value: any, type: ColumnType | undefined): string {
 }
 
 /**
+ * The links a cell shows, or null for plain text. A report whose registry entry names pages per column sends them per
+ * row (`_links`, owner 2026-12-12): one page for the cell, under the cell's own text, or a page per name the cell
+ * lists. A report with only a drill-down links its first visible column, as before.
+ */
+function cellLinks(row: Record<string, any>, col: ReportColumn): { label: string; href: string }[] | null {
+  if (row._links && typeof row._links === 'object') {
+    const link = (row._links as Record<string, ReportCellLink>)[col.key]
+    if (typeof link === 'string') return [{ label: formatCell(row[col.key], col.type), href: hrefOf(link) }]
+    if (Array.isArray(link) && link.length) return link.map(l => ({ label: l.label, href: hrefOf(l.href) }))
+    return null
+  }
+  if (col.key !== firstColumnKey.value) return null
+  const href = drilldownHref(row)
+  return href ? [{ label: formatCell(row[col.key], col.type), href }] : null
+}
+
+/** A path of another app's SPA, as an href (never a route name: Vue Router cannot cross them). */
+function hrefOf(path: string): string {
+  return appHref(String(path).split('/')[1], path)
+}
+
+/**
  * FR-6.10 — drill-down. The registry's `drilldown` is a server-side function, so the row
  * carries the id and the runner builds the href here. Cross-app links MUST be hrefs, never
  * route names: each domain UI is a separate SPA and Vue Router cannot cross them.
@@ -552,9 +616,10 @@ async function doExport() {
     // are the short words every export prints (`export-headings.ts`); the table on screen keeps its own.
     const labels: Record<string, string> = {}
     for (const c of visibleColumns.value) labels[c.key] = t(exportHeadingKey(c.labelKey))
-    // …and so are the statuses, the values the user reads on screen in their own words.
+    // …and so are the statuses, the values the user reads on screen in their own words: every status column's, so
+    // the file's rows follow a sort by one that is hidden, too.
     const valueLabels: Record<string, Record<string, string>> = {}
-    for (const c of visibleColumns.value.filter(col => col.type === 'status')) {
+    for (const c of columns.value.filter(col => col.type === 'status')) {
       const seen = new Set((result.value?.rows || []).map(r => r[c.key]).filter(v => typeof v === 'string'))
       valueLabels[c.key] = Object.fromEntries([...seen].map(v => [v, statusLabel(v)]))
     }
@@ -565,6 +630,8 @@ async function doExport() {
         format: exportFormat.value,
         params: values.value,
         columns: visibleColumns.value.map(c => c.key),
+        // The rows in the order on screen: the server sorts what it re-reads with the grid's comparator.
+        sortBy: sortBy.value,
         labels,
         valueLabels,
         title: t(props.meta.labelKey),
@@ -626,6 +693,12 @@ onMounted(() => {
 .totals-row {
   border-top: 2px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background: rgba(var(--v-theme-surface-variant), 0.06);
+}
+
+/* A name that may wrap, within its column's width. */
+.report-cell--wrap {
+  display: inline-block;
+  white-space: normal;
 }
 
 /* The whole card is the hit target, so it has to look like one. */

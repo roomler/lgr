@@ -39,6 +39,8 @@ export interface ReportPdfColumn {
   type?: ReportCellType
   /** Relative width; actual percentages are computed over the picked set. */
   weight?: number
+  /** A text column on one line, as wide as its widest value, as on screen: a document number (owner, 2026-12-12). */
+  nowrap?: boolean
 }
 
 export interface ReportPdfOptions {
@@ -193,7 +195,7 @@ function widths(cols: ReportPdfColumn[], opts: ReportPdfOptions): string[] {
     // A date and a number are known-width values, so they take a floor from their content
     // rather than the free-text default — in a wide register that default was crowding out
     // the columns that actually needed the room.
-    const sized = isNumeric(c.type) || c.type === 'date'
+    const sized = isNumeric(c.type) || c.type === 'date' || c.nowrap === true
     const base = sized ? 10 : 18
     const headerFloor = longestWord(c.header) * WEIGHT_PER_HEADER_CHAR + WEIGHT_PADDING
     const valueFloor = sized ? longestValue(c, opts) * WEIGHT_PER_VALUE_CHAR + WEIGHT_PADDING : 0
@@ -277,7 +279,7 @@ export function buildReportHtml(opts: ReportPdfOptions): { html: string; css: st
   const body = opts.rows
     .map(row => `<tr>${cols
       .map(c => {
-        const cls = `a-${isNumeric(c.type) ? 'right' : 'left'}${isNumeric(c.type) || c.type === 'date' ? ' nowrap' : ''}`
+        const cls = `a-${isNumeric(c.type) ? 'right' : 'left'}${isNumeric(c.type) || c.type === 'date' || c.nowrap ? ' nowrap' : ''}`
         return `<td class="${cls}">${esc(format(row[c.key], c.type, opts.locale))}</td>`
       })
       .join('')}</tr>`)

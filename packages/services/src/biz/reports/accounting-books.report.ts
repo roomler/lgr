@@ -52,13 +52,18 @@ function capped<T>(rows: T[], ctx: ReportHandlerContext) {
 export async function runAccountingTrialBalance(ctx: ReportHandlerContext): Promise<ReportResult> {
   const { currency, rows } = await trialBalance(ctx.orgId, periodOf(ctx))
   const { page, meta } = capped(rows, ctx)
+  // The account's form, which its code and name open (the registry's `links`).
+  const accounts: any[] = page.length
+    ? await Account.find({ orgId: ctx.orgId, code: { $in: page.map(r => r.code) } }, { code: 1 }).lean()
+    : []
+  const idOf = new Map(accounts.map(a => [String(a.code), String(a._id)]))
   return {
     columns: [
-      { key: 'code', labelKey: 'reports.accountingBooks.columns.code' },
+      { key: 'code', labelKey: 'reports.accountingBooks.columns.code', nowrap: true },
       { key: 'name', labelKey: 'reports.accountingBooks.columns.account' },
       ...moneyColumns,
     ],
-    rows: page.map(r => ({ code: r.code, name: r.name, ...moneyCells(r) })),
+    rows: page.map(r => ({ code: r.code, name: r.name, accountId: idOf.get(String(r.code)) ?? null, ...moneyCells(r) })),
     totals: totalsOf(rows),
     meta: { ...meta, currency },
   }
@@ -129,10 +134,10 @@ export async function runAccountingMainBook(ctx: ReportHandlerContext): Promise<
 /** Хронологична ведомост of one account, in order, with a running balance from its opening. */
 export async function runAccountingChronology(ctx: ReportHandlerContext): Promise<ReportResult> {
   const columns: ReportColumn[] = [
-    { key: 'date', labelKey: 'reports.columns.date', type: 'date' },
+    { key: 'date', labelKey: 'reports.columns.date', type: 'date', sortWith: ['docNumber'] },
     { key: 'docType', labelKey: 'reports.columns.docType' },
-    { key: 'docNumber', labelKey: 'reports.columns.document' },
-    { key: 'counterCode', labelKey: 'reports.accountingBooks.columns.counterAccount' },
+    { key: 'docNumber', labelKey: 'reports.columns.document', nowrap: true },
+    { key: 'counterCode', labelKey: 'reports.accountingBooks.columns.counterAccount', nowrap: true },
     { key: 'counterPath', labelKey: 'reports.accountingBooks.columns.counterAnalytic' },
     { key: 'path', labelKey: 'reports.accountingBooks.columns.analytic' },
     { key: 'comment', labelKey: 'reports.accountingBooks.columns.comment' },
@@ -167,9 +172,9 @@ export async function runAccountingDocuments(ctx: ReportHandlerContext): Promise
   const { rows, truncated } = await documentJournal(ctx.orgId, periodOf(ctx), ctx.params.docType, cap)
   return {
     columns: [
-      { key: 'date', labelKey: 'reports.columns.date', type: 'date' },
+      { key: 'date', labelKey: 'reports.columns.date', type: 'date', sortWith: ['docNumber'] },
       { key: 'docType', labelKey: 'reports.columns.docType' },
-      { key: 'docNumber', labelKey: 'reports.columns.document' },
+      { key: 'docNumber', labelKey: 'reports.columns.document', nowrap: true },
       { key: 'partner', labelKey: 'reports.columns.contact' },
       { key: 'comment', labelKey: 'reports.accountingBooks.columns.comment' },
       { key: 'vatKind', labelKey: 'reports.accountingBooks.columns.vatKind' },

@@ -39,6 +39,20 @@ import {
 } from './reports/accounting-books.report.js'
 import { ANALYTIC_ROOTS } from './accounting-books/registry.js'
 import {
+  accountHref,
+  billHref,
+  cashSaleHref,
+  contactHref,
+  invoiceHref,
+  journalHref,
+  movementHref,
+  offerHref,
+  orderHref,
+  productHref,
+  proformaHref,
+  salesDocumentHref,
+} from './reports/report-links.js'
+import {
   rowCapFor,
   type ReportCaller,
   type ReportEntry,
@@ -120,7 +134,7 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
 
   return {
     columns: [
-      { key: 'sku',        labelKey: 'reports.columns.sku' },
+      { key: 'sku',        labelKey: 'reports.columns.sku', nowrap: true },
       { key: 'name',       labelKey: 'reports.columns.product' },
       { key: 'category',   labelKey: 'reports.columns.category' },
       { key: 'unit',       labelKey: 'reports.columns.unit' },
@@ -136,6 +150,28 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
     },
     meta: { truncated, cap, rowCount: page.length },
   }
+}
+
+/** A sales-history row's document: a till row on the journal's page, a document by its type (`salesDocumentHref`). */
+function salesHistoryHref(row: Record<string, any>): string | undefined {
+  return row.rowType === 'pos' ? journalHref(row.posId) : salesDocumentHref(row.invoiceId, row.docType)
+}
+
+/**
+ * A contact ledger's document: a movement no document carries on its page, a cash sale on its own, a proforma and an
+ * offer on theirs, the rest on the invoice form, as before (the ledger's row names no direction).
+ */
+function contactLedgerHref(row: Record<string, any>): string | undefined {
+  const id = row.documentId
+  if (row.documentType === STOCK_MOVEMENT_TYPE) return movementHref(id)
+  if (row.documentType === 'proforma') return proformaHref(id)
+  if (row.documentType === 'offer') return offerHref(id)
+  return salesDocumentHref(id, row.documentType)
+}
+
+/** A product ledger's document: its invoice, else its movement. */
+function productLedgerHref(row: Record<string, any>): string | undefined {
+  return row.invoiceId ? invoiceHref(row.invoiceId) : movementHref(row.documentId)
 }
 
 // ── The registry ────────────────────────────────────────────────────────────
@@ -193,7 +229,8 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/inventory-valuation',
     handler: runInventoryValuation,
-    drilldown: (row) => (row.productId ? `/inventory/products/${row.productId}/edit` : undefined),
+    drilldown: (row) => productHref(row.productId),
+    links: { sku: (row) => productHref(row.productId), name: (row) => productHref(row.productId) },
   },
 
   // ── FR-07 (#16) — „Складови операции" ──
@@ -247,7 +284,16 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/warehouse-operations',
     handler: runWarehouseOperations,
-    drilldown: (row) => (row.productId ? `/inventory/products/${row.productId}/edit` : undefined),
+    drilldown: (row) => productHref(row.productId),
+    // Per document: its invoice (a bill on the bill form), else the movement; per article: the article.
+    links: {
+      documentNumber: (row) => (row.invoiceId
+        ? row.invoiceDirection === 'incoming' ? billHref(row.invoiceId) : salesDocumentHref(row.invoiceId, row.docType)
+        : movementHref(row.movementId)),
+      contactName: (row) => contactHref(row.contactId),
+      sku: (row) => productHref(row.productId),
+      name: (row) => productHref(row.productId),
+    },
   },
 
   // ── FR-08 (#17) — „История на продажбите" ──
@@ -288,38 +334,38 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/sales-history',
     handler: runSalesHistory,
-    drilldown: (row) =>
-      row.rowType === 'pos'
-        ? `/invoicing/cash-sales/${row.posId}/view`
-        : row.invoiceId
-          // A cash sale opens on its own page; the invoice form would show it as an invoice (FR-21.3),
-          // and a storno on the journal's, where it reads as a storno.
-          ? row.docType === 'cash_sale'
-            ? `/invoicing/cash-sales/${row.invoiceId}/edit`
-            : row.docType === 'cash_storno'
-              ? `/invoicing/cash-sales/${row.invoiceId}/view`
-              : `/invoicing/invoices/${row.invoiceId}/edit`
-          : undefined,
+    drilldown: salesHistoryHref,
+    links: {
+      number: salesHistoryHref,
+      contactName: (row) => contactHref(row.contactId),
+      // An invoice's own number; a cash sale's invoices, each to its own page.
+      invoiceNumber: (row) => (row.docType === 'invoice'
+        ? invoiceHref(row.invoiceId)
+        : (row.invoiceRefs as { id: string; number: string }[] | undefined)
+            ?.map(i => ({ label: i.number, href: invoiceHref(i.id) ?? '' }))),
+    },
   },
 
   // ── P2: the document registers ──
   // Same three populations as `POST /invoicing/export/kind/:kind`, as runnable tables.
   ...(['outgoing', 'incoming', 'cash_register'] as const).map<ReportEntry>(kind => {
+    // Where a row's document opens: an invoice or a note on the invoice form, a bill on the bill form, a cash sale on
+    // its own page and a storno on the journal's, where it reads as a storno.
     const spec = {
       outgoing: {
         id: 'sales-documents', category: 'sales' as const, icon: 'mdi-file-document-outline',
-        i18n: 'salesDocuments', drilldownApp: '/invoicing/invoices', cap: 'sales-docs.view' as const,
-        contactSide: 'customer' as const,
+        i18n: 'salesDocuments', cap: 'sales-docs.view' as const, contactSide: 'customer' as const,
+        documentHref: (row: Record<string, any>) => salesDocumentHref(row.invoiceId, row.docType),
       },
       incoming: {
         id: 'purchase-documents', category: 'purchase' as const, icon: 'mdi-file-import-outline',
-        i18n: 'purchaseDocuments', drilldownApp: '/invoicing/bills', cap: 'bills.view' as const,
-        contactSide: 'supplier' as const,
+        i18n: 'purchaseDocuments', cap: 'bills.view' as const, contactSide: 'supplier' as const,
+        documentHref: (row: Record<string, any>) => billHref(row.invoiceId),
       },
       cash_register: {
         id: 'cash-register', category: 'sales' as const, icon: 'mdi-cash-register',
-        i18n: 'cashRegister', drilldownApp: '/invoicing/cash-sales', cap: 'cash-sales.view' as const,
-        contactSide: 'customer' as const,
+        i18n: 'cashRegister', cap: 'cash-sales.view' as const, contactSide: 'customer' as const,
+        documentHref: (row: Record<string, any>) => salesDocumentHref(row.invoiceId, row.docType),
       },
     }[kind]
 
@@ -352,12 +398,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
       view: 'runner',
       route: `/${spec.id}`,
       handler: makeDocumentsReport(kind),
-      // A storno reads as a storno on the journal's page; the cash-sale form would show a sale.
-      drilldown: (row) => (!row.invoiceId
-        ? undefined
-        : row.docType === 'cash_storno'
-          ? `/invoicing/cash-sales/${row.invoiceId}/view`
-          : `${spec.drilldownApp}/${row.invoiceId}/edit`),
+      drilldown: spec.documentHref,
+      // The number opens the document, the cash sale an invoice was issued for its own page, the contact its form.
+      links: {
+        number: spec.documentHref,
+        contactName: (row) => contactHref(row.contactId),
+        ...(kind === 'outgoing' ? { cashSale: (row: Record<string, any>) => cashSaleHref(row.cashSaleId) } : {}),
+      },
     }
   }),
 
@@ -392,11 +439,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/contact-ledger',
     handler: runContactLedger,
-    drilldown: (row) => (!row.documentId
-      ? undefined
-      : row.documentType === STOCK_MOVEMENT_TYPE
-        ? `/inventory/movements/${row.documentId}`
-        : `/invoicing/invoices/${row.documentId}/edit`),
+    drilldown: contactLedgerHref,
+    links: {
+      documentNumber: contactLedgerHref,
+      movementNumbers: (row) => (row.movementRefs as { id: string; number: string }[] | undefined)
+        ?.map(m => ({ label: m.number, href: movementHref(m.id) ?? '' })),
+      productName: (row) => productHref(row.productId),
+    },
   },
   {
     id: 'product-ledger',
@@ -416,12 +465,8 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/product-ledger',
     handler: runProductLedger,
-    drilldown: (row) =>
-      row.invoiceId
-        ? `/invoicing/invoices/${row.invoiceId}/edit`
-        : row.documentId
-          ? `/inventory/movements/${row.documentId}`
-          : undefined,
+    drilldown: productLedgerHref,
+    links: { documentRef: productLedgerHref, contactName: (row) => contactHref(row.contactId) },
   },
 
   // ── P2: stock ──
@@ -452,6 +497,7 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     route: '/stock-levels',
     handler: runStockLevels,
     drilldown: (row) => (row.productId ? `/inventory/products/${row.productId}/levels` : undefined),
+    links: { sku: (row) => productHref(row.productId), name: (row) => productHref(row.productId) },
   },
   {
     id: 'stock-movements',
@@ -486,7 +532,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/stock-movements',
     handler: runStockMovements,
-    drilldown: (row) => (row.movementId ? `/inventory/movements/${row.movementId}` : undefined),
+    drilldown: (row) => movementHref(row.movementId),
+    links: {
+      movementNumber: (row) => movementHref(row.movementId),
+      sku: (row) => productHref(row.productId),
+      productName: (row) => productHref(row.productId),
+      contactName: (row) => contactHref(row.contactId),
+    },
   },
 
   // ── P2: purchasing ──
@@ -512,7 +564,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/order-sheet',
     handler: runOrderSheet,
-    drilldown: (row) => (row.orderId ? `/invoicing/orders/${row.orderId}` : undefined),
+    drilldown: (row) => orderHref(row.orderId),
+    links: {
+      orderNumber: (row) => orderHref(row.orderId),
+      supplierName: (row) => contactHref(row.supplierId),
+      sku: (row) => productHref(row.productId),
+      description: (row) => productHref(row.productId),
+    },
   },
 
   // ── FR-25: the books, as the accountant reads them ──
@@ -529,6 +587,7 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/accounting-trial-balance',
     handler: runAccountingTrialBalance,
+    links: { code: (row) => accountHref(row.accountId), name: (row) => accountHref(row.accountId) },
   },
   {
     id: 'accounting-analytic-balance',

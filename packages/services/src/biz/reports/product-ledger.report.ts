@@ -18,8 +18,8 @@ import {
 } from '../report-registry.types.js'
 
 const COLUMNS: ReportColumn[] = [
-  { key: 'date',           labelKey: 'reports.columns.date',        type: 'date' },
-  { key: 'documentRef',    labelKey: 'reports.columns.document' },
+  { key: 'date',           labelKey: 'reports.columns.date',        type: 'date', sortWith: ['documentRef'] },
+  { key: 'documentRef',    labelKey: 'reports.columns.document', nowrap: true },
   { key: 'eventType',      labelKey: 'reports.columns.operation' },
   { key: 'warehouseName',  labelKey: 'reports.columns.warehouse' },
   { key: 'contactName',    labelKey: 'reports.columns.contact' },
