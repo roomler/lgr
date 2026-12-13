@@ -18,6 +18,8 @@ import {
   normalizeEmail,
 } from 'services/biz/identity/identity.service'
 import { endSessionsOf, forgetMembership } from 'services/biz/identity/session.service'
+import { addExistingMember } from 'services/biz/identity/account.service'
+import { isEmailAddress } from 'services/biz/invite-email.service'
 import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
 
 /** An identity refusal as the HTTP answer: its status, and a code the UI can act on. */
@@ -166,6 +168,44 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
         // FR-27.3: the person's role, by id or by its built-in template key; one of the two.
         roleId: t.Optional(t.String()),
         roleKey: roleKeyField,
+      }),
+    },
+  )
+  /**
+   * Owner, 2026-12-13: add a person who already has an LGR account, without an invitation
+   * (`account.service#addExistingMember`): whoever may invite, a role within their reach, and only someone they already
+   * work with; any other address gets one answer (`invite_instead`), and the page offers the invitation. The answer is
+   * the member as the list shows one.
+   */
+  .post(
+    '/add-existing',
+    async ({ params: { orgId }, body, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!can(user, 'invites.manage')) return status(403, { message: 'Admin only' })
+      // FR-20.42 (B29): a linked server's people are lgrai.app's: one reaches it by an invitation accepted there, as its
+      // Add user says. Answered before a person is read.
+      if (isLinkedMaster()) {
+        const r = refused(new IdentityError('invite_only'))!
+        return status(r.status, { ...r.body, manageOn: linkedServer() })
+      }
+      const email = body.email.trim()
+      if (!isEmailAddress(email)) return status(422, { code: 'invalid_email', message: 'Enter the email address of the person to add.' })
+      try {
+        const { member, reactivated } = await addExistingMember(user, orgId, { email, roleId: body.roleId })
+        // `multiOrg`: they work in another org of the actor's, which is what let them be added.
+        return { user: { ...publicUser(member.toJSON() as Record<string, any>), multiOrg: true }, reactivated }
+      } catch (e) {
+        if (e instanceof RoleRefusal) return status(e.status, e.body)
+        const r = refused(e)
+        if (r) return status(r.status, r.body)
+        throw e
+      }
+    },
+    {
+      isSignIn: true,
+      body: t.Object({
+        email: t.String({ minLength: 1, maxLength: 320 }),
+        roleId: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
       }),
     },
   )

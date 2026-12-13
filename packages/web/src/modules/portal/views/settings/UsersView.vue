@@ -27,6 +27,9 @@
       <!-- Multi-org sign-in: a person who also works in another org. Their name, email and
            password are theirs, not this org's, so the edit dialog locks those fields: all but the
            name on the admin's own row. -->
+      <template #item.firstName="{ item }">
+        <span data-testid="user-name">{{ [item.firstName, item.middleName, item.lastName].filter(Boolean).join(' ') }}</span>
+      </template>
       <template #item.email="{ item }">
         {{ item.email }}
         <v-tooltip v-if="item.multiOrg" :text="$t('settings.multiOrgBadge')" location="top">
@@ -114,12 +117,13 @@
       </v-card>
     </v-dialog>
 
-    <!-- Invite User Dialog -->
-    <v-dialog v-model="inviteDialog" max-width="400" persistent>
+    <!-- Invite User Dialog. Owner, 2026-12-13: it also adds at once someone who already works with the
+         administrator in another organization (add-member-view.ts); anyone else is offered the invitation. -->
+    <v-dialog v-model="inviteDialog" max-width="480" persistent>
       <v-card>
         <v-card-title>{{ $t('settings.inviteUser') }}</v-card-title>
         <v-card-text>
-          <v-text-field v-model="inviteEmail" :label="$t('common.email')" type="email" class="mb-2" />
+          <v-text-field v-model="inviteEmail" :label="$t('common.email')" type="email" class="mb-2" @update:model-value="addRefusal = null" />
           <v-select
             v-model="inviteRoleId"
             :label="$t('access.ui.role')"
@@ -128,10 +132,27 @@
             item-value="value"
             data-testid="invite-role-select"
           />
+          <p class="text-body-2 text-medium-emphasis">{{ $t('settings.addPerson.hint') }}</p>
+          <v-alert
+            v-if="addRefusal"
+            :type="addRefusal.offerInvite ? 'info' : 'error'"
+            variant="tonal"
+            density="compact"
+            class="mt-3"
+            data-testid="add-person-refusal"
+          >
+            {{ addRefusal.text }}
+            <div v-if="addRefusal.offerInvite" class="mt-2">
+              <v-btn size="small" color="primary" variant="tonal" :loading="inviting" data-testid="add-person-invite" @click="sendInvite">
+                {{ $t('settings.inviteInstead') }}
+              </v-btn>
+            </div>
+          </v-alert>
         </v-card-text>
         <v-card-actions>
           <v-spacer />
           <v-btn @click="inviteDialog = false">{{ $t('common.cancel') }}</v-btn>
+          <v-btn variant="tonal" :loading="adding" :disabled="!inviteEmail.trim()" data-testid="add-person" @click="addPerson">{{ $t('settings.addPerson.add') }}</v-btn>
           <v-btn color="primary" :loading="inviting" :disabled="!inviteEmail.trim()" @click="sendInvite">{{ $t('settings.sendInvite') }}</v-btn>
         </v-card-actions>
       </v-card>
@@ -160,6 +181,7 @@ import InviteResultDialog, { type InviteResult } from './InviteResultDialog.vue'
 import LinkedInviteDialog from './LinkedInviteDialog.vue'
 import { inviteErrorText } from './invite-errors'
 import { userFormRefusalKey, usersPageButtons, viaCloudOf, type InviteOutcome } from './invite-admin-view'
+import { addBody, addRefusalOf, addedKey, type AddRefusal } from './add-member-view'
 
 const { t, te } = useI18n()
 const store = useSettingsStore()
@@ -181,7 +203,10 @@ const linkedInvite = ref(false)
 const inviteOutcome = ref<InviteOutcome | null>(null)
 function openInvite() {
   if (buttons.value.invite === 'linkedInvite') linkedInvite.value = true
-  else inviteDialog.value = true
+  else {
+    addRefusal.value = null
+    inviteDialog.value = true
+  }
 }
 function openAdd() {
   if (buttons.value.add === 'linkedInvite') linkedInvite.value = true
@@ -195,6 +220,9 @@ const saving = ref(false)
 const inviting = ref(false)
 const inviteEmail = ref('')
 const inviteRoleId = ref<string>('')
+const adding = ref(false)
+/** What the add answered when it added no one; `offerInvite` when no one by that address can be added. */
+const addRefusal = ref<AddRefusal | null>(null)
 
 /**
  * FR-27.4, P3-3 (#529): the org's roles, the one thing this screen gives a person. Read with `roles.view`; without it
@@ -257,7 +285,9 @@ const roleHint = computed(() => {
 })
 
 const headers = computed(() => [
-  { title: t('common.name'), key: 'fullName' },
+  // The person's name: a membership stores its parts (`firstName`, `middleName`, `lastName`), no `fullName`, so the
+  // column was empty; `#item.firstName` shows them whole, and the server sorts by the first name.
+  { title: t('common.name'), key: 'firstName' },
   { title: t('common.email'), key: 'email' },
   { title: t('auth.username'), key: 'username' },
   { title: t('settings.role'), key: 'role' },
@@ -373,11 +403,35 @@ async function inviteInstead() {
   }
 }
 
+/**
+ * Owner, 2026-12-13: add the person at once, without an invitation, when they already work with this administrator in
+ * another organization. On success they are in the list straight away; otherwise the dialog says why, and offers the
+ * invitation with the same address and role when no one by that address can be added.
+ */
+async function addPerson() {
+  adding.value = true
+  addRefusal.value = null
+  try {
+    const { data } = await httpClient.post(`${appStore.orgUrl()}/user/add-existing`, addBody(inviteEmail.value, inviteRoleId.value))
+    inviteDialog.value = false
+    inviteEmail.value = ''
+    inviteRoleId.value = defaultRoleId.value
+    const name = `${data.user?.firstName ?? ''} ${data.user?.lastName ?? ''}`.trim() || data.user?.email || ''
+    showSuccess(t(addedKey(data), { name }))
+    await fetchItems()
+  } catch (e: unknown) {
+    addRefusal.value = addRefusalOf(e, t)
+  } finally {
+    adding.value = false
+  }
+}
+
 async function sendInvite() {
   inviting.value = true
   try {
     const data = await store.inviteUser(inviteEmail.value.trim(), inviteRoleId.value || undefined)
     inviteDialog.value = false
+    addRefusal.value = null
     inviteEmail.value = ''
     inviteRoleId.value = defaultRoleId.value
     // #510: it used to say "Saved successfully" and nothing was sent. Now it says what happened.

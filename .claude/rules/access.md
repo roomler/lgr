@@ -47,6 +47,19 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   because the person is shared with other orgs and the live row holds the current password and
   `tokenVersion`. A rollback removes only the people that restore added.
 
+## Adding someone who already has an account (owner, 2026-12-13)
+
+- `POST /org/:orgId/user/add-existing { email, roleId? }` (`account.service#addExistingMember`, the Users page's
+  invitation dialog, "Add now") makes a membership without an invitation. Whoever may invite (`invites.manage`, the
+  route's floor; `users.edit` is not asked) gives a role within reach (`assertAssignable`), the join's steps follow,
+  and a switched-off membership here is switched on again with that role, never a second one.
+- ⚠ **Only someone the actor already works with**: an ACTIVE member of another org where the actor is active too
+  (`worksWith`). No account and a stranger get ONE answer, 422 `invite_instead`, same status and body: never answer
+  "no such account" or "not shared" apart, or the route tells who has an account. The role is decided before the
+  person is looked up, for the same reason.
+- No seat limit (an accepted invitation applies none) and no rule 3 (the person does not act; the owner's staff hold
+  passwords an administrator set). A linked server refuses it as its Add user (`invite_only`).
+
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 
 - ⚠ **Never read `lgr_token` / `lgr_org` yourself.** Every SPA reads and writes its session

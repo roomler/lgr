@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'crypto'
-import { giveStartingRole, startingRoleOf } from '../access/role.service.js'
+import { RoleRefusal, assertAssignable, assignRole, defaultRoleOf, giveStartingRole, startingRoleOf } from '../access/role.service.js'
 import { config } from 'config'
-import { AuthToken, Identity, Org, User, type IIdentity, type IOrg, type IUser } from 'db/models'
+import { AuthToken, Identity, Org, Role, User, type IIdentity, type IOrg, type IUser } from 'db/models'
 import { homeNewOrg, homeScope, isHomeHere, unhomeNewOrg } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { inviteDao } from '../../dao/invite.dao.js'
@@ -11,7 +11,7 @@ import { defaultOrgSettings, provisionNewOrg } from '../auth.service.js'
 import { IdentityError } from './identity.service.js'
 import { acceptNodeInvite, assertNotMember, isOwnWaitingJoin, settleJoin, type NodeJoinAnswer } from './member-join.service.js'
 import { normalizeEmail } from './email.js'
-import { forgetIdentity, verifyPassword } from './session.service.js'
+import { forgetIdentity, forgetMembership, verifyPassword } from './session.service.js'
 import { revokeRefreshTokensOf } from './refresh-token.service.js'
 import { isLinkedMaster } from '../node/link.js'
 import { recordAuditEntry } from '../audit-log.service.js'
@@ -252,6 +252,108 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
     await inviteDao.releaseUse(String(invite._id)).catch(() => undefined)
     throw err
   }
+}
+
+/** Who adds a person (`addExistingMember`): the session's membership (`id`), its person (`iid`) and its role's grant. */
+export type AddingActor = Parameters<typeof assignRole>[0] & { iid?: string }
+
+/**
+ * Owner, 2026-12-13: add a person who already has an LGR account to this org, without an invitation, as whoever may
+ * invite (`invites.manage`, the route's). The join's steps (`joinOrgByInvite`), with the actor in the invitation's
+ * place: the org's home here (FR-20.5), a role within the actor's reach (FR-27.8, as an invitation), not already an
+ * active member, then the membership (`createMembership`) and its role (`giveStartingRole`, the history entry naming
+ * the actor). A membership of the person here that was switched off is switched on again with the chosen role, as the
+ * Users page switches one on, never a second one.
+ *
+ * ⚠ Privacy: only someone the actor already works with, an ACTIVE member of another org where the actor is active too.
+ * No account, or an account the actor shares no such org with, is ONE answer (`invite_instead`), so the route never
+ * tells whether an address has an account, and no stranger's name reaches another org without their acceptance. The
+ * role is decided before the person is looked up, so its refusal says nothing of them either.
+ *
+ * No seat limit: an accepted invitation applies none (`subscription.maxUsers` is read by no path that adds a person).
+ * Rule 3 (a credential the person owns) is not asked: the person does not act here, the actor does, and the staff an
+ * owner adds were given their passwords by an administrator.
+ */
+export async function addExistingMember(
+  actor: AddingActor,
+  orgId: string,
+  input: { email: string; roleId?: string },
+): Promise<{ member: IUser; reactivated: boolean }> {
+  const org = await Org.findById(orgId).exec()
+  if (!org || !(await isHomeHere(org._id))) throw new IdentityError('org_home_elsewhere')
+  const roleId = input.roleId || (await roleWhenNoneNamed(actor, orgId))
+  await assertAssignable(actor, orgId, roleId)
+
+  const address = normalizeEmail(input.email)
+  const identity = address ? await Identity.findOne({ email: address }).exec() : null
+  const here = identity ? await User.findOne({ identityId: identity._id, orgId: org._id }).exec() : null
+  // Already in this org: a person the actor sees in its users list, so saying so tells nothing new.
+  if (here?.isActive) throw new IdentityError('already_member')
+  if (!here && address && (await User.exists({ orgId: org._id, email: address }).collation({ locale: 'en', strength: 2 }).exec())) {
+    throw new IdentityError('already_member')
+  }
+  if (!identity || !(await worksWith(actor.iid, identity._id, org._id))) throw new IdentityError('invite_instead')
+
+  const start = await startingRoleOf(org._id, { roleId })
+  let member: IUser
+  if (here) {
+    // As the Users page switches a membership on (`PUT /user/:id`, isActive): the deactivation date goes. The role is
+    // given as a change of role, with its history entry and its audit row.
+    await assignRole(actor, orgId, String(here._id), roleId)
+    await User.updateOne({ _id: here._id, orgId: org._id }, { $set: { isActive: true, deactivatedAt: null } }).exec()
+    forgetMembership(here._id)
+    member = (await User.findOne({ _id: here._id, orgId: org._id }).exec())!
+  } else {
+    let made: IUser | undefined
+    try {
+      made = await createMembership(identity, org)
+      await giveStartingRole(org._id, made._id, start, actor.id)
+    } catch (err: any) {
+      const madeId = made?._id
+      if (madeId) {
+        await User.deleteOne({ _id: madeId, orgId: org._id }).exec()
+          .catch(cleanup => logger.warn({ err: cleanup, memberId: madeId }, 'Could not remove a membership after a failed add'))
+      }
+      // Two adds of one person at once: the second meets the first's membership.
+      if (err?.code === 11000 && err?.keyPattern?.identityId) throw new IdentityError('already_member')
+      throw err
+    }
+    member = (await User.findOne({ _id: made._id, orgId: org._id }).exec())!
+  }
+
+  // The org's trail: who added whom, with which role. Written before the answer, as a join's sign-in is.
+  await recordAuditEntry({
+    orgId,
+    userId: actor.id,
+    action: here ? 'update' : 'create',
+    module: 'admin',
+    entityType: 'user',
+    entityId: String(member._id),
+    entityName: `${member.firstName ?? ''} ${member.lastName ?? ''}`.trim() || member.email,
+    changes: [
+      { field: 'method', oldValue: null, newValue: 'add_existing' },
+      { field: 'role', oldValue: null, newValue: start?.role?.name ?? null },
+      ...(here ? [{ field: 'isActive', oldValue: false, newValue: true }] : []),
+    ],
+  })
+  return { member, reactivated: !!here }
+}
+
+/** The role an add that names none gives: the org's default when the actor may give it, else the built-in Member (as an invitation). */
+async function roleWhenNoneNamed(actor: AddingActor, orgId: string): Promise<string> {
+  const fallback = await defaultRoleOf(orgId)
+  if (fallback && (await assertAssignable(actor, orgId, fallback).then(() => true, () => false))) return fallback
+  const member: any = await Role.findOne({ orgId, isBuiltin: true, templateKey: 'member' }, { _id: 1 }).lean().exec()
+  if (!member) throw new RoleRefusal(422, { code: 'no_role', message: 'This organization has no role to give.' })
+  return String(member._id)
+}
+
+/** Whether the person is an active member of an org, other than this one, where the actor is active too. */
+async function worksWith(actorIdentityId: unknown, personId: unknown, orgId: unknown): Promise<boolean> {
+  if (!actorIdentityId) return false
+  const mine = await User.distinct('orgId', { identityId: actorIdentityId, isActive: true, orgId: { $ne: orgId } }).exec()
+  if (!mine.length) return false
+  return !!(await User.exists({ identityId: personId, isActive: true, orgId: { $in: mine } }).exec())
 }
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
