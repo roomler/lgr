@@ -22,6 +22,7 @@ paths:
   - "packages/tests/src/unit/{storno-lines,cash-register}*"
   - "packages/web/src/modules/invoicing/composables/document-form/document-payload.ts"
   - "packages/e2e/tests/till-partial-storno*"
+  - "packages/e2e/tests/till-discount*"
 ---
 
 # Rules and traps: Fiscal devices, the till and SUPTO: Cash register, sessions and stornos
@@ -239,3 +240,16 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   one payment type per storno, so with no method named a part goes by one method when one still holds it
   (`refundOfPart`). A line on a storno carries its discount, whole or in part. SUPTO version 5. Tests:
   `integration/till-partial-storno.flow.test.ts`, `unit/storno-lines.test.ts`; e2e `till-partial-storno.spec.ts`.
+
+## A line discount at the till (owner, 2026-12-13)
+
+- The till (`PosTerminalView`, `/cash-sales/new`) takes a line discount as an invoice does: the cart's cog opens the
+  cash sale's line columns (`useInvoiceLineColumns('cash_sale')`, one choice per person and org, the cash-sale form's
+  and its print's too); their Discount, off by default, puts a field on each line (`RegisterTerminal` `discountField`,
+  emitting `discount`), and „Discount Total" shows while it is on or a line has one. No right of its own: whoever
+  sells at the till gives one (owner: "like in invoices").
+- ⚠ **What the till posts is `pos/till-sale.ts#tillSaleBody`**: each line's discount and `tillLineAmounts`, totals
+  from `tillTotals`. The server needed nothing new; it prints the line with the device's own percent (`Б30.00*4,-10.00`),
+  and a storno, whole or part, carries the discount (`integration/cash-sale-discount.flow`, e2e `till-discount.spec.ts`).
+- ⚠ The field is taken as the quantity is: on leaving it, 0–100, Enter back to the search. A scanned code typed
+  into it (8+ digits) goes to the search: left in place it would have been 100 % off the line.

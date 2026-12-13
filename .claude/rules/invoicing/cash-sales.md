@@ -86,6 +86,22 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   sale's quantities but moves nothing (the dispatch came back on attach), so an invoice attached
   by mistake — a separate sale after all — needs a new invoice that dispatches its goods.
 
+## A discount on a back-office cash sale (owner, 2026-12-13)
+
+- `lineHasDiscount('cash_sale')` is true: the form (`CashSaleTerminal.vue`), the page's line gross and every print take
+  a line's discount. Its column is the invoice's (`useInvoiceLineColumns`, off by default), toggled in the same picker
+  (the cart's cog, the one choice the Print dialog edits too); „Discount Total" shows in the cart's totals while the
+  column is on or a line has one (`RegisterTerminal` `showDiscount`, the invoice's test).
+- ⚠ **A cash sale's line amounts are `cashSaleLineAmounts`, on the form and the server alike**
+  (`document-payload.ts#savedLineAmounts`): the discount-aware sum only where a line HAS a discount. The discount-aware
+  sum rounds a half cent the other way on about 1 undiscounted line in 1,300 (27 × 50.0625 at 20 %: 1622.03, not
+  1622.02), so a line without one keeps the amounts every earlier sale stored.
+- The server needs nothing new: it already stored a line's discount, totalled with `computePosTotals` and printed the
+  line with the device's own percent (`receipt-lines.ts`, `sentDiscount`), as the till does. A new sale is rung up on
+  the till (`PosTerminalView`, `/cash-sales/new`), which takes the same discount through the same column choice
+  (`fiscal/cash-register.md`, "A line discount at the till"); the form serves a restored draft and a saved sale.
+  `integration/cash-sale-discount.flow` holds the form's sale, its receipt and its invoice, and the till's sale and storno.
+
 ## A credit note refunded at the counter is refunded as it is issued (2026-11-27, FR-25 R3, #471)
 
 - **What.** `syncCashSettlement` (`services/biz/cash-settlement.service.ts`) settles an issued outgoing credit note

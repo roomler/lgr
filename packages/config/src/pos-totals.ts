@@ -151,8 +151,8 @@ export function deviceTotals(doc: GrossSource): { taxTotal: number; subtotal: nu
  * which is what `grossByRate` shares the sale's total by. So the server computes them from the line's terms, whatever
  * the request says (#573); the terminal sends the same.
  *
- * The terminal gives no discount, and for it these are the amounts they always were. A discount, which only an API
- * client sends, comes off the net, as `computePosTotals` takes it off the total.
+ * A line without a discount has the amounts it always had. A discount (the terminal's since 2026-12-13, typed while
+ * its Discount column is on) comes off the net, as `computePosTotals` takes it off the total.
  */
 export function tillLineAmounts(line: PosTotalsLine): { taxAmount: number; lineTotal: number } {
   const base = line.quantity * line.unitPrice

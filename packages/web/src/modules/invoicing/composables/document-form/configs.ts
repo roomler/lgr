@@ -654,7 +654,8 @@ export const DOCUMENT_CONFIGS: Record<DocType, DocumentTypeConfig> = {
 
     stockTransferFlow: true,
 
-    totals: { showDiscountRow: false, emitDiscountTotal: false, emitTaxTotal: false, emitTotalBase: false },
+    // Owner, 2026-12-13: a line discount, its column toggled as on an invoice, and „Discount Total" in the totals.
+    totals: { showDiscountRow: true, emitDiscountTotal: true, emitTaxTotal: false, emitTotalBase: false },
     line: { hasDiscount: takesDiscount('cash_sale', 'outgoing'), hasAccountId: false, unitFallback: true },
     payload: {
       emitDateField: true,

@@ -117,10 +117,11 @@ export const INVOICE_LINE_COLUMNS: LineColumn[] = [
   { key: 'unit',        i18n: 'invoicing.unit',      defaultOn: true,                  width: '84px' },
   // the price picker icon + a combobox that shows the price to four decimals ("19.6000")
   { key: 'unitPrice',   i18n: 'invoicing.unitPrice', defaultOn: true,  align: 'end',  width: '168px' },
-  // discount is wired on the documents whose lines carry one: Invoice, the quotes (Proforma, Offer)
-  // and the notes that correct an invoice (FR-22.4 — a note copies the invoice's discounted lines).
+  // discount is wired on the documents whose lines carry one: Invoice, the quotes (Proforma, Offer),
+  // the notes that correct an invoice (FR-22.4 — a note copies the invoice's discounted lines) and a
+  // cash sale (owner, 2026-12-13: toggled on and off as on an invoice).
   { key: 'discount',    i18n: 'invoicing.discount',  defaultOn: false, align: 'end',  width: '72px',
-    docs: ['invoice', 'proforma', 'offer', 'credit_note', 'debit_note', 'purchase_credit_note', 'purchase_debit_note'] },
+    docs: ['invoice', 'proforma', 'offer', 'credit_note', 'debit_note', 'purchase_credit_note', 'purchase_debit_note', 'cash_sale'] },
   { key: 'taxRate',     i18n: 'invoicing.taxRate',   defaultOn: false, align: 'end',  width: '100px' },
   { key: 'warehouse',   i18n: 'warehouse.warehouse', defaultOn: false,                 width: '150px' },
   // net line amount (qty × unit price, less the line discount) — the default money column,

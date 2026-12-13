@@ -19,7 +19,7 @@
 import type { DocumentTypeConfig } from './types'
 import { MAX_PRICE_TIERS } from 'config/constants'
 import { computePosTotals, deviceTotals } from 'config/pos-totals'
-import { lineAmounts } from 'config/line-amounts'
+import { cashSaleLineAmounts, lineAmounts } from 'config/line-amounts'
 import { buildProductUpdates as buildGRProductUpdates, type GRBase, type GRTier } from 'ui-shared/composables/gr-product-update'
 
 /**
@@ -161,7 +161,7 @@ export function computeTotals(
     // form, its „Словом" note and the stored document say the same.
     const stored = deviceTotals({
       total: t.total, discountTotal: t.discountTotal,
-      lines: filled.map((l) => ({ taxRate: num(l.taxRate), lineTotal: round2(lineAmounts(l, hasDiscount).total) })),
+      lines: filled.map((l) => ({ taxRate: num(l.taxRate), lineTotal: savedLineAmounts(l, config).lineTotal })),
     })
     return { subtotal: stored?.subtotal ?? t.subtotal, discountTotal: t.discountTotal, taxTotal: stored?.taxTotal ?? t.taxTotal, total: t.total }
   }
@@ -177,6 +177,17 @@ export function computeTotals(
   return { subtotal, discountTotal, taxTotal, total: round2(subtotal) - round2(discountTotal) + round2(taxTotal) }
 }
 
+/**
+ * A line's VAT and gross as the document stores them, each rounded on its own. A cash sale's are the server's own
+ * (`cashSaleLineAmounts`, #573), so the form shows and sends what is stored: its discount comes off where a line has
+ * one, and a line without keeps the amounts it always had (owner, 2026-12-13).
+ */
+function savedLineAmounts(l: LineInput, config: DocumentTypeConfig): { taxAmount: number; lineTotal: number } {
+  if (config.docType === 'cash_sale') return cashSaleLineAmounts(l)
+  const a = lineAmounts(l, config.line.hasDiscount)
+  return { taxAmount: round2(a.taxAmount), lineTotal: round2(a.total) }
+}
+
 /** The persisted line objects (one per filled line), with config-gated keys. */
 export function buildPayloadLines(
   lines: LineInput[] | undefined,
@@ -184,7 +195,7 @@ export function buildPayloadLines(
 ): Record<string, any>[] {
   const { hasDiscount, hasAccountId, unitFallback } = config.line
   return filledLines(lines).map((l) => {
-    const a = lineAmounts(l, hasDiscount)
+    const a = savedLineAmounts(l, config)
     const out: Record<string, any> = {
       productId: l.productId || undefined,
       description: l.description,
@@ -194,8 +205,8 @@ export function buildPayloadLines(
     }
     if (hasDiscount) out.discount = l.discount
     out.taxRate = l.taxRate
-    out.taxAmount = round2(a.taxAmount)
-    out.lineTotal = round2(a.total)
+    out.taxAmount = a.taxAmount
+    out.lineTotal = a.lineTotal
     if (hasAccountId) out.accountId = l.accountId || undefined
     out.warehouseId = l.warehouseId || undefined
     out.priceExplanation = l.priceExplanation || undefined
