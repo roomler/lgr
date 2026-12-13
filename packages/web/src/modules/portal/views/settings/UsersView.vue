@@ -27,6 +27,9 @@
       <!-- Multi-org sign-in: a person who also works in another org. Their name, email and
            password are theirs, not this org's, so the edit dialog locks those fields: all but the
            name on the admin's own row. -->
+      <template #item.firstName="{ item }">
+        <span data-testid="user-name">{{ [item.firstName, item.middleName, item.lastName].filter(Boolean).join(' ') }}</span>
+      </template>
       <template #item.email="{ item }">
         {{ item.email }}
         <v-tooltip v-if="item.multiOrg" :text="$t('settings.multiOrgBadge')" location="top">
@@ -282,7 +285,9 @@ const roleHint = computed(() => {
 })
 
 const headers = computed(() => [
-  { title: t('common.name'), key: 'fullName' },
+  // The person's name: a membership stores its parts (`firstName`, `middleName`, `lastName`), no `fullName`, so the
+  // column was empty; `#item.firstName` shows them whole, and the server sorts by the first name.
+  { title: t('common.name'), key: 'firstName' },
   { title: t('common.email'), key: 'email' },
   { title: t('auth.username'), key: 'username' },
   { title: t('settings.role'), key: 'role' },
