@@ -460,10 +460,24 @@ describe('buildPayload — cash sale', () => {
         { productId: 'p6', description: 'Coffee', quantity: 2, unit: 'pcs', unitPrice: 3, taxRate: 20, taxAmount: 1.2, lineTotal: 7.2, warehouseId: 'w4' },
       ],
       subtotal: 6,
+      // Owner, 2026-12-13: a cash sale takes a line discount, and says its total, as an invoice does.
+      discountTotal: 0,
       total: 7.2,
       notes: 'Walk-in',
       tags: [],
     })
+  })
+
+  it('sends each line\'s discount and the discount total, off the till\'s total (owner, 2026-12-13)', () => {
+    const sale = { ...state, lines: [
+      { productId: 'p6', description: 'Coffee', quantity: 2, unit: 'pcs', unitPrice: 3, discount: 10, taxRate: 20, warehouseId: 'w4' },
+      { productId: 'p7', description: 'Tea', quantity: 1, unit: 'pcs', unitPrice: 5, taxRate: 20, warehouseId: 'w4' },
+    ] }
+    const p = wire(buildPayload(sale, DOCUMENT_CONFIGS.cash_sale))
+    // 6 less 10 % is 5.40, at 20 % 6.48; 5 at 20 % is 6. The till's total of both: 12.48, 0.60 of it off.
+    expect(p.lines.map((l: any) => [l.discount, l.taxAmount, l.lineTotal])).toEqual([[10, 1.08, 6.48], [undefined, 1, 6]])
+    expect({ subtotal: p.subtotal, discountTotal: p.discountTotal, total: p.total }).toEqual({ subtotal: 11, discountTotal: 0.6, total: 12.48 })
+    expect(computeTotals(sale.lines, DOCUMENT_CONFIGS.cash_sale)).toMatchObject({ discountTotal: 0.6, taxTotal: 2.08, total: 12.48 })
   })
 
   it('drops empty contactId and never emits a due date', () => {

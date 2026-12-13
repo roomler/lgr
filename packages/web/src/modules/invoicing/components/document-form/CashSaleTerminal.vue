@@ -165,6 +165,7 @@
           :lines="cartRows"
           :totals="registerTotals"
           :line-gross="lineGross"
+          :show-discount="showDiscount"
           :readonly="readonly"
           :search-label="$t('common.search')"
           :contact-id="form.contactId || undefined"
@@ -204,6 +205,27 @@
               :currency="form.currency"
               @select="onLinePriceSelected(cartLines[i].idx, $event)"
             />
+            <!-- The line's discount, while its column is on: the invoice's own cell (owner, 2026-12-13). -->
+            <DecimalField
+              v-if="isColActive('discount')"
+              v-model="line.discount"
+              :decimals="2"
+              :min-decimals="0"
+              min="0"
+              max="100"
+              suffix="%"
+              density="compact"
+              hide-details
+              variant="underlined"
+              :label="$t('invoicing.discount')"
+              style="max-width: 90px"
+              data-testid="cart-discount"
+            />
+          </template>
+          <!-- The line columns, as an invoice's: the one choice the print edits too. Its Discount turns the
+               lines' discount on and off (owner, 2026-12-13). -->
+          <template #cart-title>
+            <v-btn variant="outlined" size="small" icon="mdi-cog" :title="$t('invoicing.linePicker.title')" :aria-label="$t('invoicing.linePicker.title')" data-testid="line-columns-button" @click="columnPickerOpen = true" />
           </template>
           <template #cart-actions>
             <v-textarea v-model="notesModel" :label="$t(config.notesFieldLabelKey)" rows="2" auto-grow />
@@ -270,6 +292,18 @@
           </template>
         </RegisterTerminal>
 
+        <LineColumnPickerDialog
+          v-if="columnPickerOpen"
+          v-model="columnPickerOpen"
+          :entries="lineColumnEntries"
+          @toggle="toggleCol"
+          @reorder="reorderCol"
+          @move="moveCol"
+          @select-all="selectAllCols"
+          @select-none="selectNoCols"
+          @reset-defaults="resetColDefaults"
+        />
+
         <v-divider class="my-4" />
         <BankInfoRow :org="appStore.currentOrg" />
         <SignatureFooter
@@ -294,7 +328,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, defineAsyncComponent } from 'vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
 import EntityFormShell from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
 import ExportDialog from 'ui-shared/components/ExportDialog'
@@ -321,6 +356,9 @@ import { joinedSaleReceipt } from '../../composables/document-issue'
 import { useRouter } from 'vue-router'
 import { useDocumentForm, type UseDocumentFormOptions } from '../../composables/document-form/useDocumentForm'
 import type { DocumentTypeConfig } from '../../composables/document-form/types'
+
+// FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
+const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
 
 /**
  * FR-03: POS-terminal layout for cash sales — product cards left, cart right.
@@ -351,10 +389,11 @@ const {
   notesModel, appStore, ledgerDialog, showExportDialog, exportLoading, onExportSingle, companionNote, lineChoice,
   onSave, submitCreate, onAddLedgerLines, orgUrl, warehouses,
   docWarehouseId, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
-  paymentMethods, fmtCurrency, subtotal, taxTotal, documentTotal, uniformTaxRate,
+  paymentMethods, fmtCurrency, subtotal, discountTotal, taxTotal, documentTotal, uniformTaxRate,
   computeLineTotal, removeLine, addLine, resolvePriceForLine,
   onLinePriceChange, onLinePriceSelected,
   loadError, refusal, dismissRefusal, loadDocument,
+  columnPickerOpen, lineColumnEntries, isColActive, toggleCol, moveCol, reorderCol, selectAllCols, selectNoCols, resetColDefaults,
 } = doc
 
 /** Cash sales are issued (paid) the moment they are saved — existing ones are read-only. */
@@ -405,8 +444,17 @@ const cartLines = computed(() =>
 const cartRows = computed(() => cartLines.value.map((x: any) => x.line))
 
 // FR-21.30: the form's totals are `computePosTotals` for a cash sale (`computeTotals`), the till's.
-const registerTotals = computed(() => ({ subtotal: subtotal.value, taxTotal: taxTotal.value, total: documentTotal.value }))
-const lineGross = (l: any) => computePosTotals([{ quantity: Number(l.quantity) || 0, unitPrice: Number(l.unitPrice) || 0, taxRate: Number(l.taxRate) || 0 }]).total
+const registerTotals = computed(() => ({
+  subtotal: subtotal.value, discountTotal: discountTotal.value, taxTotal: taxTotal.value, total: documentTotal.value,
+}))
+// Owner, 2026-12-13: a line's discount comes off its gross, as `computePosTotals` takes it off the total.
+const lineGross = (l: any) => computePosTotals([{
+  quantity: Number(l.quantity) || 0, unitPrice: Number(l.unitPrice) || 0, taxRate: Number(l.taxRate) || 0,
+  discount: config.line.hasDiscount ? Number(l.discount) || 0 : 0,
+}]).total
+// The invoice's test (`DocumentTotalsCard`): while the Discount column is on, or whenever a line has a discount, so a
+// subtotal and VAT never stand above a total they do not add up to.
+const showDiscount = computed(() => config.totals.showDiscountRow && (isColActive('discount') || discountTotal.value > 0))
 
 /** A quantity RegisterTerminal settled (zero removes the line there). */
 function onCartQuantity(i: number, quantity: number) {

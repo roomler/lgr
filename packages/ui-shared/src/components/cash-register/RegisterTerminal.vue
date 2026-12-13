@@ -102,7 +102,12 @@
     <!-- ── Right: the cart, its totals, and the door's own actions ── -->
     <v-col cols="12" :md="readonly ? 12 : 5">
       <v-card variant="outlined">
-        <v-card-title>{{ $t('pos.cart') }} ({{ lines.length }})</v-card-title>
+        <v-card-title class="d-flex align-center">
+          {{ $t('pos.cart') }} ({{ lines.length }})
+          <v-spacer />
+          <!-- The door's own controls for its lines (the cash-sale form: its line columns). -->
+          <slot name="cart-title" />
+        </v-card-title>
         <v-card-text>
           <slot name="cart-top" />
           <v-list v-if="lines.length" density="compact">
@@ -124,6 +129,7 @@
                   </slot>
                 </template>
                 <span v-else>{{ line.quantity }} × {{ fmt(line.unitPrice, 4) }}</span>
+                <span v-if="readonly && Number(line.discount) > 0" data-testid="cart-line-discount">−{{ line.discount }} %</span>
               </v-list-item-subtitle>
               <template v-if="!readonly" #prepend>
                 <div class="d-flex align-center mr-2">
@@ -162,6 +168,10 @@
              check and the fiscal device's: gross rounded once per VAT rate. -->
         <v-card-text>
           <div class="d-flex justify-space-between mb-1"><span>{{ $t('pos.subtotal') }}</span><span data-testid="register-subtotal">{{ fmt(totals.subtotal) }}</span></div>
+          <!-- As on an invoice's totals: while the door's discount is on, or a line has one (owner, 2026-12-13). -->
+          <div v-if="showDiscount" class="d-flex justify-space-between mb-1">
+            <span>{{ $t('invoicing.discountTotal') }}</span><span class="text-error" data-testid="register-discount">-{{ fmt(totals.discountTotal ?? 0) }}</span>
+          </div>
           <div class="d-flex justify-space-between mb-1"><span>{{ $t('pos.tax') }}</span><span data-testid="register-tax">{{ fmt(totals.taxTotal) }}</span></div>
           <v-divider class="my-2" />
           <div class="d-flex justify-space-between text-h6"><span>{{ $t('pos.total') }}</span><span data-testid="register-total">{{ fmt(totals.total) }}</span></div>
@@ -257,9 +267,11 @@ const props = withDefaults(defineProps<{
    * the one function the till, the server's check and the fiscal device's arithmetic share. The
    * door computes them: it holds the lines.
    */
-  totals: { subtotal: number; taxTotal: number; total: number }
+  totals: { subtotal: number; taxTotal: number; total: number; discountTotal?: number }
   lineGross: (line: L) => number
-}>(), { active: true, readonly: false })
+  /** The „Discount Total" row, `totals.discountTotal` off the subtotal (the door decides when, as an invoice does). */
+  showDiscount?: boolean
+}>(), { active: true, readonly: false, showDiscount: false })
 
 const emit = defineEmits<{
   (e: 'add', product: RegisterCatalogProduct): void

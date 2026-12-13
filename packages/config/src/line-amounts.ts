@@ -55,15 +55,14 @@ export function lineAmounts(l: LineTerms, hasDiscount: boolean): LineAmounts {
 /**
  * Whether a document's lines come off their discount, as its form computes them: the one rule the forms
  * (`web/…/document-form/configs.ts`, `line.hasDiscount`) and every print read (owner, 2026-12-12). A purchase invoice's
- * form and a cash sale's take no discount; every other form does. A document without a type is a sales invoice, as the
- * printed form reads one. Null for a kind no form computes (a till's storno, a payment's receipt and its storno): its
- * page shows the amounts it stores.
+ * form takes no discount; every other form does, a cash sale's too since 2026-12-13 (owner: a discount on a cash sale,
+ * toggled as on an invoice). A document without a type is a sales invoice, as the printed form reads one. Null for a
+ * kind no form computes (a till's storno, a payment's receipt and its storno): its page shows the amounts it stores.
  */
 export function lineHasDiscount(type: string | null | undefined, direction?: string | null): boolean | null {
   switch (type || 'invoice') {
     case 'invoice': return direction !== 'incoming'
-    case 'cash_sale': return false
-    case 'proforma': case 'offer': case 'credit_note': case 'debit_note': return true
+    case 'cash_sale': case 'proforma': case 'offer': case 'credit_note': case 'debit_note': return true
     default: return null
   }
 }
@@ -103,8 +102,9 @@ export function documentLineFigures(
 
 /**
  * #573 — a back-office cash sale's line as the server stores it: its VAT and its gross `lineTotal`, each rounded on
- * its own, exactly as the cash-sale form sends them (no discount). A discount, which only an API client sends, comes
- * off the way the discount-aware forms take it, so the line's gross is the money its terms ask for.
+ * its own. The cash-sale form sends these very amounts (`document-payload.ts`). A line's discount (the form's since
+ * 2026-12-13) comes off the way the discount-aware forms take it, so the line's gross is the money its terms ask for;
+ * a line without one keeps the amounts it always had (the discount-aware sum can round a half cent the other way).
  */
 export function cashSaleLineAmounts(l: LineTerms): { taxAmount: number; lineTotal: number } {
   const a = lineAmounts(l, num(l.discount) !== 0)
