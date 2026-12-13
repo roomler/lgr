@@ -5351,6 +5351,7 @@
     "safetyTaken": "Safety backup taken",
     "restoresTitle": "Restore history",
     "subtitleOrgAdmin": "Make a backup of this organisation and download it.",
+    "subtitleRestorer": "Restore this organisation's data from its backups. Restoring writes to live data; people, roles and sign-in data stay as they are.",
     "orgAdminTitle": "You can make and download backups of this organisation here.",
     "orgAdminHint": "A backup made here holds the database records without the document files and stays on this server. Up to {n} can be made in 24 hours.",
     "adminOnly": "This screen is for the organisation’s administrators.",
@@ -5388,7 +5389,8 @@
       "packing": "Packing documents",
       "verifying": "Verifying",
       "done": "Done"
-    }
+    },
+    "crossOrgOperatorOnly": "This backup belongs to another organization. Only a system administrator can restore it here."
   },
   "fiscalYear": {
     "subtitle": "Accounting periods, and which of them are closed to further change",
@@ -6544,7 +6546,8 @@
       "pricing": "Prices",
       "stock-availability": "Stock availability",
       "doc-import": "Document import",
-      "tags": "Tags"
+      "tags": "Tags",
+      "backup": "Backups"
     },
     "action": {
       "view": "View",
@@ -6594,7 +6597,8 @@
       "price_8": "Цена 8",
       "price_9": "Цена 9",
       "price_10": "Цена 10",
-      "price_other": "Other prices (own names, tag and customer prices)"
+      "price_other": "Other prices (own names, tag and customer prices)",
+      "restore": "Restore from a backup"
     },
     "group": {
       "invoicing": "Invoicing",
@@ -6655,7 +6659,7 @@
       "people": "People",
       "builtin": "Built-in",
       "edited": "Edited",
-      "administratorFixed": "The Administrator holds everything, including what a later release adds, and is not edited.",
+      "administratorFixed": "The Administrator holds everything, including what a later release adds, but what only the owner grants (below). It is not edited otherwise.",
       "nraAuditorFixed": "The NRA Auditor (Read Only) is the audit profile the SUPTO documents describe: it reads and exports, and is not edited.",
       "unknownCaps": "Options this release no longer knows (not granted)",
       "extras": "Extras",
@@ -6676,7 +6680,11 @@
       "landingHint": "Where the role's people land after signing in, and from a page their role does not open.",
       "landingDefault": "The Dashboard",
       "pricesNote": "Prices it may see: hidden only once the organization's access model is \"roles\". A customer's price still applies at a level the role does not see, and a role that edits contacts can read a hidden level by tagging a contact with its name; take \"Contacts: edit\" away to close that.",
-      "pricesHidden": "Prices not visible"
+      "pricesHidden": "Prices not visible",
+      "ownerGranted": "Owner-granted",
+      "ownerGrantedHint": "Only you, the organization's owner, give this or take it away, on any role, the Administrator's included. It applies at once.",
+      "ownerGrantedOnlyOwner": "Only the organization's owner can change this.",
+      "ownerGrantedLocked": "This role is locked: nothing is added to it."
     },
     "notAvailable": {
       "title": "Not available for your role",

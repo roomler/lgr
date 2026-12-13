@@ -43,6 +43,28 @@
         {{ $t('access.ui.unknownCaps') }}: {{ role.unknownCaps.join(', ') }}
       </v-alert>
 
+      <!-- FR-13.26 P2 (owner, 2026-12-13): what only the org's owner gives, on every role, the Administrator's too. -->
+      <v-card variant="outlined" class="mb-4" data-testid="role-owner-granted">
+        <v-card-title class="text-subtitle-1">{{ $t('access.ui.ownerGranted') }}</v-card-title>
+        <v-card-text>
+          <v-switch
+            v-for="c in OWNER_CAPS"
+            :key="c"
+            :model-value="selected.has(c)"
+            :label="actionLabel(c)"
+            :readonly="!ownerMayChange"
+            :loading="savingOwner"
+            color="primary"
+            density="compact"
+            hide-details
+            inset
+            :data-cap="c"
+            @update:model-value="(on: any) => setOwnerCap(c, !!on)"
+          />
+          <div class="text-caption text-medium-emphasis mt-1" data-testid="role-owner-granted-why">{{ ownerWhy }}</div>
+        </v-card-text>
+      </v-card>
+
       <v-card variant="outlined" class="mb-4">
         <v-card-text class="text-body-2">
           <div><strong>{{ $t('access.ui.canCreate') }}:</strong> {{ names(summary.canCreate) }}</div>
@@ -144,7 +166,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
-  EDITOR_FEATURES, FEATURE_GROUPS, LEVELS, beyondLevel, levelOf, levelsOf, offersLevel, summarize,
+  EDITOR_FEATURES, FEATURE_GROUPS, LEVELS, OWNER_GRANTED, beyondLevel, isOwnerGranted, levelOf, levelsOf, offersLevel, summarize,
   type CapabilityId, type Grant, type Level,
 } from 'config/access'
 import { useAppStore } from '../../store/app.store'
@@ -169,7 +191,19 @@ const form = reactive({ name: '', description: '', landing: null as string | nul
 const selected = ref(new Set<CapabilityId>())
 const openGroups = ref<string[]>(['invoicing', 'inventory'])
 
-const grant = computed<Grant>(() => (role.value?.all ? { all: true } : { caps: selected.value }))
+const grant = computed<Grant>(() => (role.value?.all ? { all: true, caps: selected.value } : { caps: selected.value }))
+/** FR-13.26 P2: the owner-granted capabilities, each a switch of its own. */
+const OWNER_CAPS = [...OWNER_GRANTED].sort()
+/** Whether this person is the org's owner (`GET /roles/:id` says so): only they change an owner-granted switch. */
+const isOwner = ref(false)
+const savingOwner = ref(false)
+/** The NRA Auditor stays locked (the server refuses it too); the Administrator takes the owner's switch. */
+const ownerMayChange = computed(() => isOwner.value && (!!role.value?.all || !role.value?.locked))
+const ownerWhy = computed(() => {
+  if (!isOwner.value) return t('access.ui.ownerGrantedOnlyOwner')
+  if (!ownerMayChange.value) return t('access.ui.ownerGrantedLocked')
+  return t('access.ui.ownerGrantedHint')
+})
 /**
  * #529: a role the org cannot edit (the server's `isLockedRole`, sent as `locked`): the Administrator and the NRA
  * Auditor (Read Only). Shown, never editable; the server refuses an edit too (409).
@@ -244,10 +278,33 @@ async function load() {
     form.description = data.role.description ?? ''
     form.landing = data.role.landing ?? null
     selected.value = new Set(data.role.caps as CapabilityId[])
+    isOwner.value = !!data.isOwner
   } catch (e: any) {
     showError(e?.response?.data?.message ?? t('common.operationFailed'))
   } finally {
     loading.value = false
+  }
+}
+
+/**
+ * FR-13.26 P2: the owner's switch saves at once and alone (`ownerCaps`), so it changes nothing else of the role, and
+ * works on the Administrator, which has no Save. What is being edited in the levels stays as it is.
+ */
+async function setOwnerCap(c: CapabilityId, on: boolean) {
+  const owner = new Set([...selected.value].filter(isOwnerGranted))
+  if (on) owner.add(c)
+  else owner.delete(c)
+  savingOwner.value = true
+  try {
+    const { data } = await httpClient.put(`${appStore.orgUrl()}/roles/${role.value.id}`, { ownerCaps: [...owner] })
+    role.value = { ...role.value, version: data.role.version, caps: data.role.caps }
+    const saved = (data.role.caps as CapabilityId[]).filter(isOwnerGranted)
+    selected.value = new Set([...[...selected.value].filter(x => !isOwnerGranted(x)), ...saved])
+    showSuccess(t('access.ui.saved'))
+  } catch (e: any) {
+    showError(e?.response?.data?.message ?? t('common.operationFailed'))
+  } finally {
+    savingOwner.value = false
   }
 }
 

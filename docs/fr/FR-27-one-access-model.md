@@ -464,6 +464,7 @@ Labels: en / bg. Abbreviations in the routes column:
 | `numbering` | Last numbers / Последни номера | view | manage | `numbering/*` (admin, or `admin.settings`) | |
 | `audit-log` | Audit log / Одит | view | | R `audit-logs/*` (self: all of it with `admin.audit`; one record's history to whoever reads its module) | `/admin/audit-log` |
 | `org` | Your organizations / Вашите организации | | | extra `switch` (P0.5, #493 item 4) | the org menu, `/orgs` |
+| `backup` | Backups / Архиви | | | `restore`, OWNER-GRANTED (owner, 2026-12-13, FR-13.26 P2): not in `all`, in no template; only the org's owner gives it, on any role | self `backup/*` §5.7 (`requireRestorer`) |
 
 #### Helpers, `ALWAYS`, `system`
 

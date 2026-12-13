@@ -52,6 +52,7 @@ import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.
 import { orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
+import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptSection, keptWarning } from './restore-bounds.js'
 
 /** Documents per `insertMany`. Large enough to be worth batching, small enough to stay bounded. */
 const INSERT_BATCH = 500
@@ -277,6 +278,7 @@ export interface RestoreOptions {
   actor?: RestoreActor
   /** FR-13.29 — also put the `docs/` bytes back, when the bundle came with a sidecar. */
   restoreFiles?: boolean
+  bounded?: boolean   // FR-13.26 P2: a role-holder's restore (`backup.restore`), not an operator's: `restore-bounds.ts`
 }
 
 /**
@@ -291,6 +293,7 @@ export async function inspectBundle(
   orgId: string,
   src: RestoreSourceRef,
   actor?: RestoreActor,
+  opts: { bounded?: boolean } = {},   // FR-13.26 P2: a role-holder's, which reads this org's data only
 ): Promise<any> {
   const started = Date.now()
   const resolved = await resolveSource(orgId, src)
@@ -347,10 +350,11 @@ export async function inspectBundle(
       )
     }
 
+    if (opts.bounded) warnings.push(...boundsWarnings(orgId, manifest, byCollection), ...keptWarning(byCollection))   // FR-13.26 P2, said before apply
     const collections: any[] = []
     for (const name of new Set([...byCollection.keys(), ...tenantCollections()])) {
       // Never restored (see `applyRestore`): an older bundle may still carry them.
-      if (bundleExclusion(name)) continue
+      if (bundleExclusion(name) || (opts.bounded && !isOrgSection(name))) continue
       const docs = byCollection.get(name) || []
       // For the people section, `inLive` counts only the bundle's own people that exist live:
       // every other person in the database is outside this org's backup by design.
@@ -854,6 +858,7 @@ export async function applyRestore(
       throw new Error(`bundle schema ${manifest.schemaVersion} is not ${BUNDLE_FORMAT}`)
     }
 
+    if (opts.bounded) assertBounded(orgId, manifest, byCollection)   // FR-13.26 P2: a role-holder's stays inside this org
     // ── FR-13.32: the cross-tenant refusal ─────────────────────────────────────
     const crossOrg = String(manifest.orgId) !== String(orgId)
     if (crossOrg && !opts.remap) {
@@ -911,7 +916,8 @@ export async function applyRestore(
 
     // People first, so every membership written below has its person (see `restorePeople`).
     const peopleDocs = byCollection.get(PEOPLE_MODEL) || []
-    if (peopleDocs.length) {
+    if (opts.bounded) await boundedPeople(byCollection, warnings, results)   // FR-13.26 P2: no person, and what it keeps
+    else if (peopleDocs.length) {
       const people = await restorePeople(peopleDocs)
       insertedPeople.push(...people.insertedIds)
       documentsInserted += people.inserted
@@ -934,7 +940,7 @@ export async function applyRestore(
     }
 
     for (const [name, rawDocs] of byCollection) {
-      if (name === PEOPLE_MODEL) continue
+      if (name === PEOPLE_MODEL || (opts.bounded && await keptSection(name, rawDocs, String(orgId), results))) continue   // FR-13.26 P2
       // ⚠ A section this deployment no longer bundles, from a bundle made before it stopped: node
       // state (FR-20.3) or the scheduler's bookkeeping. Restoring it would rewrite who the org's
       // home is, or revive a job owned by a process that is not here. Reported, never written.

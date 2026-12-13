@@ -188,6 +188,16 @@ nightly run. Requires the Drive API enabled on the client's project.
 
 ## The backup screen: the org's admin backs up, an operator restores (2026-11-15)
 
+- **A role-holder restores too** (owner, 2026-12-13, FR-13.26 P2): `backup.restore`, owner-granted (`access.md`),
+  admits to every §5.7 route beside the allow-list (`backup.controller#requireRestorer`), and `/runs` to pick a run.
+  ⚠ Its restore is BOUNDED (`restore-bounds.ts`, `bounded: true`): an uploaded bundle re-seals, so its checksums say
+  nothing of whose rows it holds; a role-holder's is refused for another org's bundle (remap or not), a row of another
+  org, a section that is not an org's data, and writes no person. An operator's stays unbounded.
+  Inside the org it writes business data only (2026-12-13): memberships, roles, invites, apps, every credential and the
+  audit log stay as they are live (`BOUNDED_RESTORE_KEEPS`), skipped and named in one warning. ⚠ A new model with an
+  `orgId` takes a side there or in `BOUNDED_RESTORE_DATA`, or `unit/restore-bounds-classes.test.ts` fails; when in
+  doubt it is kept, and unclassified it is kept.
+
 - ⚠ Anyone can found an org and be its admin, so an org admin's create is bounded where an
   operator's is not: the `data` variant only (`full` answers 403), `offsite: false` and
   `mail: false` on the run, one at a time (409 `backup_running`) and `BACKUP_MANUAL_PER_DAY` (3)

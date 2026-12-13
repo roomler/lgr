@@ -102,6 +102,11 @@ export const CATALOGUE = [
   { id: 'audit-log', group: 'settings', actions: ['view', 'lookup'] },
   // The org menu's other orgs, invitations and New organization, and `/orgs` inside an org (#493 item 4).
   { id: 'org', group: 'settings', actions: ['switch'] },
+  // FR-13.26 P2 (owner, 2026-12-13): restore the org's data from one of its backups, upload a bundle to restore, and the
+  // restore history. OWNER-GRANTED (`OWNER_GRANTED`): never part of `all`, in no template, and only the org's owner
+  // adds it to a role or takes it away (`role.service`). The org admin's own backups (make, list, verify, download)
+  // stay the Administrator's (`backup.controller#guard`).
+  { id: 'backup', group: 'settings', actions: ['restore'] },
 
   // ── Helpers: no row in the editor; what several forms share ──
   { id: 'pricing', group: 'helpers', actions: ['read'] },
@@ -120,6 +125,19 @@ export const CAPABILITIES: ReadonlySet<string> = new Set(CATALOGUE.flatMap(f => 
 
 export function isCapability(id: string): id is CapabilityId {
   return CAPABILITIES.has(id)
+}
+
+/**
+ * FR-13.26 P2 (owner, 2026-12-13): the capabilities only the org's OWNER (`Org.ownerId`) gives or takes away, on any
+ * role, the Administrator's included. ⚠ `all` does not hold them (`grant.ts#can`): the Administrator holds one only when
+ * the owner adds it to that role, which then stores it beside `all: true` (`roles.ts#grantOfRole`). No template ships
+ * one, the role editor shows them as switches of their own, never in a level, and `role.service` refuses anyone but the
+ * owner who adds or removes one (403 `owner_only_capability`).
+ */
+export const OWNER_GRANTED: ReadonlySet<CapabilityId> = new Set<CapabilityId>(['backup.restore'])
+
+export function isOwnerGranted(cap: string): boolean {
+  return OWNER_GRANTED.has(cap as CapabilityId)
 }
 
 /** Every capability of one feature. */

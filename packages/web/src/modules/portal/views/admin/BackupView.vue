@@ -3,7 +3,8 @@
     <h1 class="text-h4 mb-1">{{ $t('backup.title') }}</h1>
     <!-- Empty until the server has said who is asking: an operator must not read the org admin's line first. -->
     <div class="text-caption text-medium-emphasis mb-4" style="min-height: 1.25rem" data-testid="backup-subtitle">
-      <template v-if="accessKnown">{{ store.sysAdmin ? $t('backup.subtitle') : $t('backup.subtitleOrgAdmin') }}</template>
+      <!-- FR-13.26 P2: a role-holder's restore is bounded to the org's data, and the line says what is theirs. -->
+      <template v-if="accessKnown">{{ store.canRestore ? $t(store.sysAdmin ? 'backup.subtitle' : 'backup.subtitleRestorer') : $t('backup.subtitleOrgAdmin') }}</template>
     </div>
 
     <!--
@@ -12,7 +13,7 @@
       restoring one takes the server's allow-list, and this banner says so rather than leaving a
       wall of 403s to explain itself.
     -->
-    <template v-if="accessKnown && !store.sysAdmin">
+    <template v-if="accessKnown && !store.canRestore">
       <v-alert v-if="store.canCreate" type="info" variant="tonal" class="mb-4" density="comfortable" data-testid="backup-org-admin-note">
         <div class="font-weight-medium">{{ $t('backup.orgAdminTitle') }}</div>
         <div v-if="store.createPerDay" class="text-caption mt-1">{{ $t('backup.orgAdminHint', { n: store.createPerDay }) }}</div>
@@ -109,7 +110,7 @@
               @click="verify(item)"
             />
             <v-btn
-              v-if="store.sysAdmin"
+              v-if="store.canRestore"
               icon="mdi-database-import" size="x-small" variant="text"
               :disabled="item.artifactPruned || !item.filename"
               :title="$t('backup.useForRestore')"
@@ -121,7 +122,7 @@
     </v-card>
 
     <!-- ── Restore (FR-13.30–13.36) ─────────────────────────────────────── -->
-    <v-card v-if="store.sysAdmin" class="mb-4" variant="outlined">
+    <v-card v-if="store.canRestore" class="mb-4" variant="outlined">
       <v-card-title class="text-subtitle-1 d-flex align-center">
         <v-icon icon="mdi-restore-alert" color="error" class="mr-2" />
         {{ $t('backup.restoreTitle') }}
@@ -212,14 +213,18 @@
           </v-radio-group>
 
           <v-checkbox
-            v-if="crossOrg"
+            v-if="crossOrg && store.sysAdmin"
             v-model="remap"
             :label="$t('backup.remap')"
             density="compact"
             hide-details
             class="mt-2"
           />
-          <div v-if="crossOrg" class="text-caption text-medium-emphasis ml-8">{{ $t('backup.remapHint') }}</div>
+          <div v-if="crossOrg && store.sysAdmin" class="text-caption text-medium-emphasis ml-8">{{ $t('backup.remapHint') }}</div>
+          <!-- FR-13.26 P2: a role-holder restores this organization's own backups only; the server refuses the rest. -->
+          <v-alert v-if="crossOrg && !store.sysAdmin" type="warning" variant="tonal" density="compact" class="mt-2" data-testid="backup-cross-org-operator">
+            {{ $t('backup.crossOrgOperatorOnly') }}
+          </v-alert>
 
           <v-checkbox
             v-model="restoreFiles"
@@ -293,7 +298,7 @@
     </v-card>
 
     <!-- ── Restore history ──────────────────────────────────────────────── -->
-    <v-card v-if="store.sysAdmin">
+    <v-card v-if="store.canRestore">
       <v-card-title class="text-subtitle-1">{{ $t('backup.restoresTitle') }}</v-card-title>
       <v-card-text>
         <v-data-table

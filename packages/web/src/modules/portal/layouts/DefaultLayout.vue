@@ -79,6 +79,7 @@ import PendingChangesPanel from 'ui-shell/components/PendingChangesPanel'
 import NotAvailable from 'ui-shell/components/NotAvailable'
 import { usePageAccess, useRoleLanding } from 'ui-shared/access/page-access'
 import { accessGrant } from 'ui-shared/access/useAccess'
+import { can } from 'config/access'
 import { useAppStore } from '../store/app.store'
 import { useNotificationStore } from '../store/notification.store'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
@@ -145,12 +146,13 @@ onMounted(async () => {
     // the question itself being an error, and a failure to answer simply hides the entries.
     // FR-27 acceptance 4: only an Administrator is ever answered (its guard asks the admin role), so nobody else
     // asks: a page never loads with a 403.
-    if (accessGrant().all) {
+    // FR-13.26 P2: a role the org's owner gave `backup.restore` reaches the screen too, to restore.
+    if (accessGrant().all || can(accessGrant(), 'backup.restore')) {
       try {
         const { data } = await httpClient.get(`/org/${appStore.currentOrg.id}/backup/access`)
         canAdminBackups.value = !!data?.sysAdmin
         // `create` is what a server that lets org admins make backups says; one that does not says only `sysAdmin`.
-        canBackup.value = !!(data?.create ?? data?.sysAdmin)
+        canBackup.value = !!(data?.create ?? data?.sysAdmin) || !!data?.restore
       } catch {
         canAdminBackups.value = false
         canBackup.value = false

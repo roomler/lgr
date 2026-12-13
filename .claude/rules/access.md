@@ -226,6 +226,16 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   a form gains a new way to put a price on a line: a price the form offers and the route refuses blocks the Seller's
   sale.
 
+- **Owner-granted capabilities** (owner, 2026-12-13; FR-13.26 P2): `config/access/catalogue.ts#OWNER_GRANTED`, today
+  `backup.restore` only. ⚠ `all` does NOT hold one (`grant.ts#can`): the Administrator holds it only when the org's
+  owner (the membership `Org.ownerId`) gives it, stored in `caps` beside `all: true`; an unedited built-in role keeps
+  its template and adds it (`roles.ts#grantOfRole`, never `edited`). No template ships one, the editor shows it as a
+  switch (never a level: `EDITOR_FEATURES` leaves it out), and `/auth/me` answers it in an Administrator's `caps`.
+  `role.service`: only the owner adds or removes one, on create, update and copy (403 `owner_only_capability`); the
+  owner's switch is `PUT /roles/:id { ownerCaps }`, alone in its body, allowed on the Administrator and on the owner's
+  own role, never on the NRA Auditor; a script's `setRoleCapsBySystem` keeps the ones a role holds. ⚠ A new
+  owner-granted capability: no `anyOf` route rule may name it (`accessRefusal` lets `all` through every rule).
+
 - **The SPA follows the role live** (`ui-shared/access/live-grant.ts`): `/auth/me` and every sign-in answer `access`
   (`{ all, caps, role }`, null for a person with no role). `sessionViewer()` carries it as `grant`, the only grant it has
   (FR-27 P3-5: the token carries no claims, and a viewer without its grant holds nothing), so every page gate and

@@ -5351,6 +5351,7 @@
     "safetyTaken": "Sicherheitskopie erstellt",
     "restoresTitle": "Wiederherstellungsverlauf",
     "subtitleOrgAdmin": "Erstellen Sie eine Sicherung dieser Organisation und laden Sie sie herunter.",
+    "subtitleRestorer": "Stellen Sie die Daten dieser Organisation aus ihren Sicherungen wieder her. Eine Wiederherstellung schreibt in die Live-Daten; Personen, Rollen und Anmeldedaten bleiben, wie sie sind.",
     "orgAdminTitle": "Hier können Sie Sicherungen dieser Organisation erstellen und herunterladen.",
     "orgAdminHint": "Eine hier erstellte Sicherung enthält die Datenbankzeilen ohne die Dokumentdateien und bleibt auf diesem Server. In 24 Stunden sind höchstens {n} möglich.",
     "adminOnly": "Dieser Bildschirm ist für die Administratoren der Organisation.",
@@ -5388,7 +5389,8 @@
       "packing": "Dokumente werden gepackt",
       "verifying": "Wird geprüft",
       "done": "Fertig"
-    }
+    },
+    "crossOrgOperatorOnly": "Diese Sicherung gehört einer anderen Organisation. Nur ein Systemadministrator kann sie hier wiederherstellen."
   },
   "fiscalYear": {
     "subtitle": "Buchungsperioden und welche davon für Änderungen geschlossen sind",
@@ -6544,7 +6546,8 @@
       "pricing": "Preise",
       "stock-availability": "Verfügbarkeit",
       "doc-import": "Belegimport",
-      "tags": "Tags"
+      "tags": "Tags",
+      "backup": "Sicherungen"
     },
     "action": {
       "view": "Ansehen",
@@ -6594,7 +6597,8 @@
       "price_8": "Цена 8",
       "price_9": "Цена 9",
       "price_10": "Цена 10",
-      "price_other": "Andere Preise (eigene Namen, Etiketten- und Kundenpreise)"
+      "price_other": "Andere Preise (eigene Namen, Etiketten- und Kundenpreise)",
+      "restore": "Aus einer Sicherung wiederherstellen"
     },
     "group": {
       "invoicing": "Fakturierung",
@@ -6655,7 +6659,7 @@
       "people": "Personen",
       "builtin": "Integriert",
       "edited": "Bearbeitet",
-      "administratorFixed": "Der Administrator hat alles, auch was spätere Versionen hinzufügen, und wird nicht bearbeitet.",
+      "administratorFixed": "Der Administrator hat alles, auch was spätere Versionen hinzufügen, außer dem, was nur der Inhaber vergibt (unten). Sonst wird er nicht bearbeitet.",
       "nraAuditorFixed": "Der NRA-Prüfer (nur Lesen) ist das in der SUPTO-Dokumentation beschriebene Prüfprofil: Er liest und exportiert und wird nicht bearbeitet.",
       "unknownCaps": "Optionen, die diese Version nicht mehr kennt (nicht gewährt)",
       "extras": "Extras",
@@ -6676,7 +6680,11 @@
       "landingHint": "Wo die Personen dieser Rolle nach der Anmeldung landen, und von einer Seite aus, die ihre Rolle nicht öffnet.",
       "landingDefault": "Das Dashboard",
       "pricesNote": "Sichtbare Preise: erst ausgeblendet, wenn das Zugriffsmodell der Organisation „Rollen“ ist. Der Preis eines Kunden gilt auch auf einer Stufe, die die Rolle nicht sieht, und eine Rolle, die Kontakte bearbeitet, kann eine ausgeblendete Stufe lesen, indem sie einen Kontakt mit ihrem Namen markiert; entziehen Sie „Kontakte: bearbeiten“, um das zu schließen.",
-      "pricesHidden": "Nicht sichtbare Preise"
+      "pricesHidden": "Nicht sichtbare Preise",
+      "ownerGranted": "Vom Inhaber vergeben",
+      "ownerGrantedHint": "Nur Sie, der Inhaber der Organisation, vergeben oder entziehen dies, bei jeder Rolle, auch beim Administrator. Es gilt sofort.",
+      "ownerGrantedOnlyOwner": "Nur der Inhaber der Organisation kann dies ändern.",
+      "ownerGrantedLocked": "Diese Rolle ist gesperrt: Ihr wird nichts hinzugefügt."
     },
     "notAvailable": {
       "title": "Für Ihre Rolle nicht verfügbar",
