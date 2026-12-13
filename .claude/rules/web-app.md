@@ -252,6 +252,19 @@ their next write or the backfill, whose config declares the parts, puts them bac
   theirs): its functions are not seen as writes. A view issues through `useDocumentIssue`, never by
   importing them.
 
+## The top bar's document search (FR-31.22; owner, 2026-12-13)
+
+- The field (`ui-shell/components/DocumentJump.vue`) asks as the person types: from 2 characters, 250 ms after the
+  last key, an answer to an older question dropped. A single match found while typing is only listed; Enter opens the
+  chosen row or the one match (`document-route.ts#enterStep`, held by `unit/document-jump`).
+- ⚠ **A field inside a `v-menu` with `close-on-content-click="false"` stops its own Enter** (`.stop`): Vuetify's
+  `VMenu` takes Enter in its content as Tab, focusing the next control, and with none after the field closes the
+  panel, before the answer can show.
+- ⚠ The lookup's part-of-a-number query (`document-lookup.service.ts`) names only the number index's fields (org, an
+  invoice's side, the number), so the pattern is matched on the index keys and a document is read only to be returned.
+  A condition on another field (an invoice's `type`, for a role of some of them) fetches every document whose number
+  matches to check it. The explain test of `integration/document-lookup.flow` counts the documents read.
+
 ## Frontend Conventions
 
 - **Plugin order is critical**: i18n → vuetify → pinia → router (vuetify locale adapter requires i18n)

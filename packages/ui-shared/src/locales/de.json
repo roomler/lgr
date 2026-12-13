@@ -6678,11 +6678,11 @@
     "jump": {
       "open": "Beleg nach Nummer finden (Strg+K)",
       "label": "Belegnummer",
-      "hint": "Nummer eingeben oder einfügen, dann Enter drücken",
-      "none": "Kein Beleg hat die Nummer {number}.",
+      "hint": "Einen Teil der Nummer eingeben; ↑/↓ wählen, Enter öffnet",
+      "none": "Keine Belegnummer enthält {number}.",
       "several": "Mehrere Belege haben die Nummer {number}. Bitte einen wählen:",
-      "prefix": "Nummern, die mit {number} beginnen:",
-      "more": "Nur die ersten {n} werden angezeigt: geben Sie mehr von der Nummer ein.",
+      "contains": "Nummern, die {number} enthalten:",
+      "more": "Zu viele Belege passen: nur die ersten {n} werden angezeigt. Geben Sie mehr von der Nummer ein, um die Suche einzugrenzen.",
       "failed": "Die Suche hat nicht geantwortet. Bitte erneut versuchen.",
       "viaDraft": "Entwurf {number}",
       "kind": {

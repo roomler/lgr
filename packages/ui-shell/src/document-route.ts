@@ -1,9 +1,41 @@
-import type { LookupMatch } from 'config/document-lookup'
+import { lookupNumber, type LookupAnswer, type LookupMatch } from 'config/document-lookup'
 
 /**
- * FR-31.22 (#796, slice B5): where a document the top bar found opens, what it is called and its icon, and the key
- * that focuses the field (D-7). Pure, so `unit/document-jump.test.ts` holds it without a browser.
+ * FR-31.22 (#796, slice B5): where a document the top bar found opens, what it is called and its icon, the key that
+ * focuses the field (D-7), and what the field does as it is typed in. Pure, so `unit/document-jump.test.ts` holds it
+ * without a browser.
  */
+
+/**
+ * The field searches as the person types (owner, 2026-12-13): from this many characters, this long after the last
+ * key. Enter searches at once, whatever was typed.
+ */
+export const JUMP_TYPED_MIN = 2
+export const JUMP_PAUSE_MS = 250
+
+/** Whether what is typed is searched without Enter. */
+export function searchesAsTyped(typed: string): boolean {
+  return lookupNumber(typed).length >= JUMP_TYPED_MIN
+}
+
+/** The row ↓ or ↑ highlights: from none, ↓ the first and ↑ the last; it stops at either end. -1 is none. */
+export function moveHighlight(current: number, count: number, step: 1 | -1): number {
+  if (count <= 0) return -1
+  if (current < 0 || current >= count) return step > 0 ? 0 : count - 1
+  return Math.min(count - 1, Math.max(0, current + step))
+}
+
+/**
+ * What Enter does: opens the highlighted row, or the one match; asks at once when what is typed has no answer yet
+ * (Enter before the pause ends), the component then opening its one match; otherwise nothing, the list staying. A match
+ * found while typing is never opened by itself: only Enter or a click opens it.
+ */
+export function enterStep(typed: string, answer: LookupAnswer | null, highlight: number): LookupMatch | 'ask' | null {
+  const number = lookupNumber(typed)
+  if (!number) return null
+  if (!answer || answer.number !== number) return 'ask'
+  return answer.matches[highlight] ?? (answer.matches.length === 1 ? answer.matches[0]! : null)
+}
 
 export interface DocumentRoute {
   name: string

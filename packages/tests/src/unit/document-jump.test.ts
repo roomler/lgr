@@ -1,8 +1,13 @@
 import { describe, it, expect } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { LOOKUP_FAMILIES, lookupNumber, lookupSpellings, prefixPattern, type LookupMatch } from 'config/document-lookup'
-import { documentIcon, documentKindKey, documentRoute, isJumpShortcut, type JumpKeyEvent } from '../../../ui-shell/src/document-route'
+import {
+  LOOKUP_FAMILIES, beginsWith, containsPattern, lookupNumber, lookupSpellings, prefixPattern, type LookupAnswer, type LookupMatch,
+} from 'config/document-lookup'
+import {
+  JUMP_PAUSE_MS, JUMP_TYPED_MIN, documentIcon, documentKindKey, documentRoute, enterStep, isJumpShortcut, moveHighlight, searchesAsTyped,
+  type JumpKeyEvent,
+} from '../../../ui-shell/src/document-route'
 import { accessRuleFor } from 'config/access'
 
 /**
@@ -66,7 +71,7 @@ describe('what a match is called, in every language', () => {
   it('every kind and every word of the field has a text in en, bg, de and mk', () => {
     const keys = new Set(CASES.map(documentKindKey))
     expect(keys.size).toBe(14)
-    for (const k of ['open', 'label', 'hint', 'none', 'several', 'prefix', 'more', 'failed', 'viaDraft']) keys.add(`shell.jump.${k}`)
+    for (const k of ['open', 'label', 'hint', 'none', 'several', 'contains', 'more', 'failed', 'viaDraft']) keys.add(`shell.jump.${k}`)
     for (const l of LOCALES) {
       for (const key of keys) {
         const text = at(catalogue[l], key)
@@ -121,6 +126,57 @@ describe('the number as it is looked up', () => {
     expect(prefixPattern('SM-.*').test('SM-2026')).toBe(false)
     expect(prefixPattern('INV').test('XINV')).toBe(false)
   })
+
+  it('a part of a number, anywhere and in any case, its characters only characters (owner, 2026-12-13)', () => {
+    expect(containsPattern('00012').test('INV-2026-00012')).toBe(true)
+    expect(containsPattern('6-0001').test('INV-2026-00012')).toBe(true)
+    expect(containsPattern('6-0002').test('INV-2026-00012')).toBe(false)
+    expect(containsPattern('inv').test('XINV-1')).toBe(true)
+    expect(containsPattern('t.1').test('DOT.1')).toBe(true)
+    expect(containsPattern('t.1').test('DOTX1')).toBe(false)
+    expect(containsPattern('a(b').test('XA(B')).toBe(true)
+    expect(beginsWith('INV-2026-1', 'inv')).toBe(true)
+    expect(beginsWith('DRF-INV-2026-1', 'inv')).toBe(false)
+  })
+})
+
+describe('the field as it is typed in (owner, 2026-12-13)', () => {
+  const m = (number: string): LookupMatch => ({ family: 'sales', id: number, number })
+  const answer = (number: string, ...found: string[]): LookupAnswer => ({ number, exact: false, matches: found.map(m), more: false })
+
+  it('searches from two characters, a quarter of a second after the last key', () => {
+    expect(JUMP_TYPED_MIN).toBe(2)
+    expect(JUMP_PAUSE_MS).toBe(250)
+    expect(searchesAsTyped('I')).toBe(false)
+    expect(searchesAsTyped(' I  ')).toBe(false)
+    expect(searchesAsTyped('IN')).toBe(true)
+  })
+
+  it('↓ and ↑ move the chosen row and stop at either end', () => {
+    expect(moveHighlight(-1, 3, 1)).toBe(0)
+    expect(moveHighlight(-1, 3, -1)).toBe(2)
+    expect(moveHighlight(0, 3, 1)).toBe(1)
+    expect(moveHighlight(2, 3, 1)).toBe(2)
+    expect(moveHighlight(0, 3, -1)).toBe(0)
+    expect(moveHighlight(5, 3, 1)).toBe(0)
+    expect(moveHighlight(0, 0, 1)).toBe(-1)
+  })
+
+  it('Enter opens the chosen row or the one match, and asks at once a number not answered yet', () => {
+    const several = answer('INV', 'INV-1', 'INV-2')
+    expect(enterStep('INV', several, 1)).toEqual(m('INV-2'))
+    // Several and none chosen: the list stays.
+    expect(enterStep('INV', several, -1)).toBeNull()
+    // The one match, chosen or not.
+    expect(enterStep('INV-1', answer('INV-1', 'INV-1'), -1)).toEqual(m('INV-1'))
+    // A space at an end is the same number.
+    expect(enterStep(' INV ', several, 0)).toEqual(m('INV-1'))
+    // Typed on since the answer, or before any: asked at once.
+    expect(enterStep('INV-', several, 0)).toBe('ask')
+    expect(enterStep('I', null, -1)).toBe('ask')
+    expect(enterStep('   ', null, -1)).toBeNull()
+    expect(enterStep('NOPE', answer('NOPE'), -1)).toBeNull()
+  })
 })
 
 describe('where it lives', () => {
@@ -130,6 +186,10 @@ describe('where it lives', () => {
     const jump = read('ui-shell', 'src', 'components', 'DocumentJump.vue')
     expect(jump).toContain('/lookup/documents')
     expect(jump).toContain('isJumpShortcut')
+    // The menu's own Enter moves on to the next control and, with none after the field, closes the panel: the field's
+    // Enter stops before it.
+    expect(jump).toContain('@keydown.enter.prevent.stop="onEnter"')
+    expect(jump).toContain('JUMP_PAUSE_MS')
   })
 
   it('the route has a rule: the service decides what each caller finds', () => {

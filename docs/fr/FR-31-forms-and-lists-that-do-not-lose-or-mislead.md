@@ -322,8 +322,20 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 **FR-31.22 — Jump to a document by its number (SHOULD).**
 - Typing a document's number in the top bar and pressing Enter opens it, from any screen.
 - A number that matches several documents lists them. A number that matches none says so.
+- Any part of a number finds it (owner, 2026-12-13). An exact number wins: when one exists, only the exact matches are
+  listed (a document's number, or the draft number an issued one had). Otherwise every number that contains the text
+  matches, in any case, the text taken as characters (a `.` is a dot). The numbers that begin with it come first, then
+  the rest; inside each, newest first (the document's date), then the higher number. A draft number is found only whole.
+- At most 10 rows are listed (owner, 2026-12-13). When more match, the first 10 are listed with a message that there are
+  too many and that typing more of the number narrows the search, in en, bg, de and mk.
+- The field searches as the person types (owner, 2026-12-13): from 2 characters, 250 ms after the last key, an older
+  answer dropped. The matches list under the field: ↑/↓ choose a row, Enter or a click opens it, Esc closes the panel.
+- A single match found while typing is not opened by itself (owner, 2026-12-13): it shows as the one row. Enter with
+  one match opens it, also when pressed before the pause ends (the field asks at once, then opens the one match).
 - A document the caller may not read is not found.
-- The lookup reads through the numbers' indexes: an `explain` test shows no collection scan.
+- The lookup reads through the numbers' indexes: an `explain` test shows no collection scan. The contains query names
+  the org (and the invoice's side) and the pattern on the indexed number: the database reads the index's keys, fetching
+  only the documents that match.
 
 ### Across this FR
 
