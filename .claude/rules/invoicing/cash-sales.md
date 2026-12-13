@@ -97,9 +97,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   sum rounds a half cent the other way on about 1 undiscounted line in 1,300 (27 × 50.0625 at 20 %: 1622.03, not
   1622.02), so a line without one keeps the amounts every earlier sale stored.
 - The server needs nothing new: it already stored a line's discount, totalled with `computePosTotals` and printed the
-  line with the device's own percent (`receipt-lines.ts`, `sentDiscount`), as the till does. ⚠ **The till
-  (`PosTerminalView`, `/cash-sales/new`) still sends `discount: 0`**: a new sale is rung up there, the form serves a
-  restored draft and a saved sale. `integration/cash-sale-discount.flow` holds the form's sale, its receipt and its invoice.
+  line with the device's own percent (`receipt-lines.ts`, `sentDiscount`), as the till does. A new sale is rung up on
+  the till (`PosTerminalView`, `/cash-sales/new`), which takes the same discount through the same column choice
+  (`fiscal/cash-register.md`, "A line discount at the till"); the form serves a restored draft and a saved sale.
+  `integration/cash-sale-discount.flow` holds the form's sale, its receipt and its invoice, and the till's sale and storno.
 
 ## A credit note refunded at the counter is refunded as it is issued (2026-11-27, FR-25 R3, #471)
 

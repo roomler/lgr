@@ -3,11 +3,12 @@ import type { Elysia } from 'elysia'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { tillApp, tillWorld, forgetDevices, type TillWorld } from '../helpers/till-world'
 import { createTestContact, createTestProduct, createTestStockLevel } from '../helpers/factories'
-import { Invoice } from 'db/models'
+import { Invoice, StockLevel } from 'db/models'
 import { computePosTotals, tillLineAmounts, tillTotals } from 'config/pos-totals'
 import { documentLineFigures } from 'config/line-amounts'
 import { buildPayloadLines, computeTotals } from '../../../web/src/modules/invoicing/composables/document-form/document-payload'
 import { DOCUMENT_CONFIGS } from '../../../web/src/modules/invoicing/composables/document-form/configs'
+import { tillSaleBody, type TillCartLine } from '../../../web/src/modules/invoicing/pos/till-sale'
 
 /**
  * Owner, 2026-12-13: a back-office cash sale takes a line discount, toggled as on an invoice. The form sends each line's
@@ -50,6 +51,90 @@ function formLines(w: TillWorld, tap: Article, union: Article) {
 }
 
 const stored = (id: string) => Invoice.findById(id).lean().exec() as Promise<any>
+
+/** The same two lines in the till's cart: the taps 10 % off, typed in the Discount column; the union as it is. */
+function tillCart(tap: Article, union: Article): TillCartLine[] {
+  return [
+    { productId: tap.id, name: tap.name, quantity: 4, unitPrice: tap.price, taxRate: 20, discount: 10 },
+    { productId: union.id, name: union.name, quantity: 1, unitPrice: union.price, taxRate: 20 },
+  ]
+}
+
+const onHand = async (w: TillWorld, a: Article) =>
+  ((await StockLevel.findOne({ orgId: w.oid, productId: a.id, warehouseId: w.warehouse._id }).lean().exec()) as any)?.quantity
+const deviceLines = (r: { sales: { quantity: number; price: number; percent: number; amount: number }[] }) =>
+  r.sales.map((s) => [s.quantity, s.price, s.percent, s.amount])
+
+describe('a discount at the till (owner, 2026-12-13)', () => {
+  it('is sent with its line, stored with the till\'s totals, printed with the device\'s own percent, and reversed by the storno', async () => {
+    const w = await tillWorld(app)
+    const [tap, union] = await articles(w)
+
+    // What the terminal posts for that cart, paid in cash.
+    const body = tillSaleBody(tillCart(tap, union), 'cash')
+    expect(body.lines.map((l) => [l.discount, l.taxAmount, l.lineTotal])).toEqual([[10, 18, 90], [0, 2, 10]])
+    const till = computePosTotals(body.lines)
+    expect(till).toEqual({ subtotal: 110, discountTotal: 10, taxTotal: 20, total: 120 })
+    expect({ subtotal: body.subtotal, discountTotal: body.discountTotal, taxTotal: body.taxTotal, total: body.total }).toEqual(till)
+    expect(body.payments).toEqual([{ method: 'cash', amount: 120 }])
+
+    const res = await w.call('POST', `/trade/pos/session/${w.sessionId}/transaction`, body)
+    expect(res.status).toBe(200)
+    const saleId = String(res.json.transaction.id)
+    const sale = await stored(saleId)
+    expect(sale.register.origin).toBe('pos')
+    expect(sale.register.fiscal.state).toBe('printed')
+    // Stored: the line's discount and `computePosTotals`' figures; each line's gross with its discount off.
+    expect({ subtotal: sale.subtotal, discountTotal: sale.discountTotal, taxTotal: sale.taxTotal, total: sale.total }).toEqual(till)
+    expect(sale.lines.map((l: any) => [l.discount ?? 0, l.taxAmount, l.lineTotal])).toEqual([[10, 18, 108], [0, 2, 12]])
+    expect(sale.lines.map((l: any) => documentLineFigures(l, sale))).toEqual([{ net: 90, gross: 108 }, { net: 10, gross: 12 }])
+
+    // On the device: the discounted line at its own price, its 10 % sent as the device's discount — as the form's sale.
+    const receipt = w.sim!.receipts.at(-1)!
+    expect(receipt.kind).toBe('fiscal')
+    expect(deviceLines(receipt)).toEqual([[4, 30, -10, 108], [1, 12, 0, 12]])
+    expect(receipt.total).toBe(120)
+    expect([await onHand(w, tap), await onHand(w, union)]).toEqual([46, 49])
+
+    // The storno reverses what was sold: the same lines, the same discount, the same money, on the device too.
+    const storno = await w.storno(saleId)
+    expect(storno.status).toBe(200)
+    const back = await stored(String(storno.json.transaction.id))
+    expect(back.type).toBe('cash_storno')
+    expect(back.lines.map((l: any) => [l.quantity, l.unitPrice, l.discount ?? 0, l.taxAmount, l.lineTotal])).toEqual(
+      sale.lines.map((l: any) => [l.quantity, l.unitPrice, l.discount ?? 0, l.taxAmount, l.lineTotal]),
+    )
+    expect({ subtotal: back.subtotal, discountTotal: back.discountTotal, taxTotal: back.taxTotal, total: back.total }).toEqual(till)
+    expect(back.payments.map((p: any) => [p.method, p.amount])).toEqual([['cash', 120]])
+    const reversed = w.sim!.receipts.at(-1)!
+    expect(reversed.kind).toBe('storno')
+    expect(deviceLines(reversed)).toEqual(deviceLines(receipt))
+    expect(reversed.total).toBe(120)
+    expect((await stored(saleId)).register.stornoState).toBe('full')
+    expect([await onHand(w, tap), await onHand(w, union)]).toEqual([50, 50])
+  }, 120_000)
+
+  it('a storno of part of the discounted line gives back what that part was sold for', async () => {
+    const w = await tillWorld(app)
+    const [tap, union] = await articles(w)
+    const res = await w.call('POST', `/trade/pos/session/${w.sessionId}/transaction`, tillSaleBody(tillCart(tap, union), 'cash'))
+    expect(res.status).toBe(200)
+    const sale = await stored(String(res.json.transaction.id))
+    const tapLine = sale.lines.find((l: any) => String(l.productId) === tap.id)
+
+    // Two of the four taps come back: 2 × 30.00 less 10 %, 54.00.
+    const part = await w.storno(String(sale._id), undefined, { lines: [{ lineId: String(tapLine._id), quantity: 2 }] })
+    expect(part.status).toBe(200)
+    const back = await stored(String(part.json.transaction.id))
+    expect(back.lines.map((l: any) => [l.quantity, l.unitPrice, l.discount ?? 0, l.lineTotal])).toEqual([[2, 25, 10, 54]])
+    expect([back.discountTotal, back.total]).toEqual([5, 54])
+    const reversed = w.sim!.receipts.at(-1)!
+    expect(reversed.kind).toBe('storno')
+    expect(deviceLines(reversed)).toEqual([[2, 30, -10, 54]])
+    expect(reversed.total).toBe(54)
+    expect(await onHand(w, tap)).toBe(48)
+  }, 120_000)
+})
 
 describe('a discount on a back-office cash sale (owner, 2026-12-13)', () => {
   it('is stored, totalled as the till totals it, printed as the till prints it, and on the page and every print', async () => {

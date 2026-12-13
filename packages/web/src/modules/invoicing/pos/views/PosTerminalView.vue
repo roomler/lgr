@@ -74,12 +74,20 @@
         :lines="cart"
         :totals="totals"
         :line-gross="lineGross"
+        :show-discount="showDiscount"
+        :discount-field="discountOn"
         :filters="{ type: true, tags: true }"
         @add="addToCart"
         @quantity="(idx: number, q: number) => { if (!basketFrozen) cart[idx].quantity = q }"
         @remove="(idx: number) => { if (!basketFrozen) cart.splice(idx, 1) }"
         @price="onLinePriceSelected"
+        @discount="(idx: number, d: number) => { if (!basketFrozen) cart[idx].discount = d }"
       >
+        <!-- The line columns, as an invoice's and the cash-sale form's: one choice per person. Its Discount turns the
+             lines' discount on and off (owner, 2026-12-13). -->
+        <template #cart-title>
+          <v-btn variant="outlined" size="small" icon="mdi-cog" :title="$t('invoicing.linePicker.title')" :aria-label="$t('invoicing.linePicker.title')" data-testid="line-columns-button" @click="columnPickerOpen = true" />
+        </template>
         <template #cart-top>
               <!-- FR-22.54: the sale just made stays on screen until the next article goes into
                    the cart: its number, what was paid, and what printed — or that nothing did. -->
@@ -132,6 +140,17 @@
               </v-btn>
         </template>
       </RegisterTerminal>
+      <LineColumnPickerDialog
+        v-if="columnPickerOpen"
+        v-model="columnPickerOpen"
+        :entries="lineColumnEntries"
+        @toggle="toggleCol"
+        @reorder="reorderCol"
+        @move="moveCol"
+        @select-all="selectAllCols"
+        @select-none="selectNoCols"
+        @reset-defaults="resetColDefaults"
+      />
     </template>
 
     <!-- Open Session Dialog -->
@@ -203,10 +222,12 @@
 
 <script setup lang="ts">
 import { formatDate, formatMoney } from 'ui-shared/format'
-import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
-import { computePosTotals, tillLineAmounts, tillTotals } from 'config/pos-totals'
+import { computePosTotals, tillTotals } from 'config/pos-totals'
+import { useInvoiceLineColumns } from 'ui-shared/composables/useInvoiceLineColumns'
+import { tillSaleBody, type TillCartLine } from '../till-sale'
 import { useAppStore } from '../../store/app.store'
 import { listPosSessions, openPosSession, ringUpSale, type PosSaleAnswer, type PosSaleBody } from '../../api/pos'
 import { listFiscalDevices, recordFiscalDeviceStatus } from '../../api/fiscal-devices'
@@ -224,8 +245,10 @@ import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 
-/** `priceName`: the named price chosen for the line (#145), shown beside it; unset = selling price. */
-interface CartItem { productId: string; name: string; quantity: number; unitPrice: number; taxRate: number; priceName?: string }
+// FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
+const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
+
+type CartItem = TillCartLine
 /** FR-22.54: the sale just completed, as the cart area shows it until the next article goes in. */
 interface LastSale { number: string; total: number; change: number; paidBy: string; receipt: string; warnings: string[]; tone: 'success' | 'warning' }
 interface CatalogProduct { productId: string; productName: string; unitPrice: number; taxRate: number; stockAvailable: number | null; type?: string; category?: string }
@@ -303,11 +326,22 @@ const activeSession = computed<Session | null>(() => sessions.value.find(s => s.
 // VAT per line here once asked for 21.48 while the receipt said 21.47 with 0.01 change. The VAT
 // and net are what the sale will store, its device's (#554).
 const totals = computed(() => tillTotals(cart.value))
-const subtotal = computed(() => totals.value.subtotal)
-const taxAmount = computed(() => totals.value.taxTotal)
-const total = computed(() => totals.value.total)
-/** A line's gross, as the device prints it (FR-21.30). */
-const lineGross = (l: { quantity: number; unitPrice: number; taxRate?: number }) => computePosTotals([l]).total
+/** A line's gross, as the device prints it (FR-21.30), its discount off. */
+const lineGross = (l: { quantity: number; unitPrice: number; taxRate?: number; discount?: number }) => computePosTotals([l]).total
+
+// ── A line discount, as on an invoice (owner, 2026-12-13) ─────────────────────────────────
+//
+// The cash sale's line columns (`useInvoiceLineColumns('cash_sale')`): one choice per person and org, the cash-sale
+// form's and its print's too. Its Discount column (off by default) puts a discount field on each line; „Discount
+// Total" shows while it is on or a line has a discount, the invoice's test. Whoever sells here gives one: no right
+// of its own, as on an invoice.
+const columnPickerOpen = ref(false)
+const {
+  selected: selectedCols, entries: lineColumnEntries, toggle: toggleCol, move: moveCol, reorder: reorderCol,
+  selectAll: selectAllCols, selectNone: selectNoCols, resetDefaults: resetColDefaults,
+} = useInvoiceLineColumns('cash_sale', { userId: jwtUserId, orgId: () => appStore.currentOrg?.id })
+const discountOn = computed(() => selectedCols.value.includes('discount'))
+const showDiscount = computed(() => discountOn.value || totals.value.discountTotal > 0)
 
 function addToCart(p: CatalogProduct) {
   if (basketFrozen.value) return
@@ -579,16 +613,8 @@ async function completeSale() {
   loading.value = true
   selling.value = true
   try {
-    const lines = cart.value.map(c => ({
-      productId: c.productId, name: c.name, quantity: c.quantity, unitPrice: c.unitPrice,
-      discount: 0, taxRate: c.taxRate,
-      ...tillLineAmounts(c),
-    }))
-    const body: PosSaleBody = {
-      type: 'sale', lines,
-      subtotal: subtotal.value, discountTotal: 0, taxTotal: taxAmount.value, total: total.value,
-      payments: [{ method: paymentMethod.value, amount: total.value }], changeDue: 0,
-    }
+    // Each line's terms, its discount among them, and the totals on screen (`till-sale.ts`).
+    const body: PosSaleBody = tillSaleBody(cart.value, paymentMethod.value)
     let data: PosSaleAnswer
     try {
       data = await ringUpSale(activeSession.value._id, body, saleAttempt.headers(body))
