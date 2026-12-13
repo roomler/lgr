@@ -10,7 +10,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, BackupRun, Contact, Identity, Org, Role, Sequence } from 'db/models'
+import { AuditLog, BackupRun, Contact, DesktopEnrollmentKey, Identity, Invite, Org, Role, Sequence, User } from 'db/models'
 import { backupController } from '../../../api/src/controllers/backup.controller'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { bundleDir } from 'services/biz/backup/backup-bundle.service'
@@ -266,7 +266,7 @@ describe('a role-holder restores this org\'s own data, and nothing else (FR-13.2
     expect(await Contact.countDocuments({ orgId: a.orgId })).toBe(0)
   })
 
-  it('writes no person: one the bundle carries that is not on this server is named, not created', async () => {
+  it('writes no person: one the bundle carries that is not on this server is counted, not created', async () => {
     const a = await orgWithRestorer('role-people')
     config.backup.sysAdmins = []
     const { absolutePath } = await bundleOf(a.orgId)
@@ -278,8 +278,96 @@ describe('a role-holder restores this org\'s own data, and nothing else (FR-13.2
     const people = await Identity.countDocuments()
     const { applied } = await restoreAs(a.restorerToken, a.orgId, path)
     expect(applied.status).toBe(200)
-    expect(applied.json.warnings.join(' ')).toContain('were not restored')
+    expect(applied.json.warnings.join(' ')).toContain('were kept as they are')
+    expect(applied.json.collections.find((c: any) => c.name === 'Identity')).toMatchObject({ missing: 1, inserted: 0 })
     expect(await Identity.countDocuments({ _id: stranger })).toBe(0)
     expect(await Identity.countDocuments()).toBe(people)
+  })
+})
+
+describe('inside the org, a role-holder\'s restore writes business data only (FR-13.26 P2)', () => {
+  /** Who may do what and the credentials, as the database holds them: what a role-holder's restore must not move. */
+  async function accessOf(orgId: string) {
+    const users = await User.find({ orgId }, { identityId: 1, roleId: 1, role: 1, email: 1 }).sort({ _id: 1 }).lean().exec()
+    const roles = await Role.find({ orgId }, { name: 1, all: 1, caps: 1, version: 1 }).sort({ _id: 1 }).lean().exec()
+    const keys = await DesktopEnrollmentKey.find({ orgId }).lean().exec()
+    const invites = await Invite.find({ orgId }).lean().exec()
+    const audit = await AuditLog.countDocuments({ orgId, entityName: 'planted' }).exec()
+    return JSON.stringify({ users, roles, keys, invites, audit })
+  }
+
+  /**
+   * The org's own bundle, rewritten as a role-holder bent on taking the org over would: the OWNER's membership points at
+   * the restorer's person, the restorer's membership at the Administrator role, the Administrator role holds
+   * `backup.restore`, a new role holds everything, a new membership is an administrator, an enrolment key, an invite
+   * and an audit entry are planted. Re-sealed, so it verifies.
+   */
+  async function takeover(slug: string) {
+    const a = await orgWithRestorer(slug)
+    const ownerRow: any = await User.findOne({ orgId: a.orgId, email: `admin@${slug}.test` }).lean().exec()
+    await Org.updateOne({ _id: a.org._id }, { $set: { ownerId: ownerRow._id } }).exec()
+    const restorerRow: any = await User.findById(a.restorerId).lean().exec()
+    const adminRole: any = await Role.findOne({ orgId: a.orgId, all: true }).lean().exec()
+    const lost = await createTestContact(a.org._id as Types.ObjectId, { companyName: 'Изтрит' } as any)
+    const { absolutePath } = await bundleOf(a.orgId)
+    await Contact.deleteOne({ _id: lost._id }).exec()
+    const ids = { user: objectId(), role: objectId(), key: objectId(), invite: objectId() }
+    const person = restorerRow.identityId ? String(restorerRow.identityId) : objectId()
+    const path = craft(absolutePath, a.orgId, `${slug}.ndjson.zst`, sections => {
+      const users = sections.get('User')!
+      for (const u of users) {
+        if (u._id === String(ownerRow._id)) u.identityId = person
+        if (u._id === a.restorerId) { u.roleId = String(adminRole._id); u.role = 'admin' }
+      }
+      users.push({ ...users[0], _id: ids.user, email: `planted@${slug}.test`, username: `planted-${slug}`, identityId: objectId(), roleId: ids.role })
+      const roles = sections.get('Role')!
+      for (const r of roles) if (r._id === String(adminRole._id)) r.caps = [RESTORE]
+      roles.push({ ...roles[0], _id: ids.role, name: 'Shadow', isBuiltin: false, templateKey: undefined, all: true, caps: [RESTORE] })
+      sections.set('DesktopEnrollmentKey', [{ _id: ids.key, orgId: a.orgId, name: 'planted', keyHash: 'f'.repeat(64), keyPrefix: 'lgrk_planted', createdBy: a.restorerId }])
+      sections.set('Invite', [{ _id: ids.invite, orgId: a.orgId, email: `invited@${slug}.test`, code: 'planted-code', assignRoleId: ids.role, status: 'pending', expiresAt: new Date(Date.now() + 86_400_000).toISOString() }])
+      sections.set('AuditLog', [...(sections.get('AuditLog') ?? []), { _id: objectId(), orgId: a.orgId, userId: String(ownerRow._id), action: 'update', module: 'admin', entityType: 'role', entityName: 'planted' }])
+    })
+    return { a, slug, lost, ids, person, path, ownerRow }
+  }
+
+  for (const mode of ['merge', 'replace'] as const) {
+    it(`a ${mode} keeps memberships, roles, credentials and the audit trail as they are, and restores the business rows`, async () => {
+      const t = await takeover(`role-keep-${mode}`)
+      config.backup.sysAdmins = []
+      const before = await accessOf(t.a.orgId)
+
+      const extra = mode === 'replace' ? { mode, confirmSlug: t.slug } : {}
+      const { inspected, applied } = await restoreAs(t.a.restorerToken, t.a.orgId, t.path, extra)
+      // Said before the apply, and again in its report.
+      expect(inspected.json.warnings.join(' ')).toContain('were kept as they are')
+      expect(applied.status).toBe(200)
+      expect(applied.json.status).toBe('completed')
+      const said = applied.json.warnings.find((w: string) => w.includes('were kept as they are'))
+      for (const name of ['AuditLog', 'DesktopEnrollmentKey', 'Invite', 'Role', 'User']) expect(said).toContain(name)
+      expect(applied.json.collections.find((c: any) => c.name === 'User')).toMatchObject({ inserted: 0, deleted: 0 })
+
+      expect(await accessOf(t.a.orgId)).toBe(before)
+      expect(await Role.countDocuments({ _id: t.ids.role })).toBe(0)
+      expect(await User.countDocuments({ _id: t.ids.user })).toBe(0)
+      expect(await DesktopEnrollmentKey.countDocuments({ _id: t.ids.key })).toBe(0)
+      expect(await Invite.countDocuments({ _id: t.ids.invite })).toBe(0)
+      expect((await User.findById(t.ownerRow._id).lean().exec() as any).identityId).toEqual(t.ownerRow.identityId)
+      // The business row deleted after the backup is back.
+      expect(await Contact.countDocuments({ _id: t.lost._id, orgId: t.a.orgId })).toBe(1)
+    })
+  }
+
+  it('an operator\'s restore of the same bundle still writes all of it', async () => {
+    const t = await takeover('role-keep-operator')
+    config.backup.sysAdmins = ['admin@role-keep-operator.test']
+    const { applied } = await restoreAs(t.a.adminToken, t.a.orgId, t.path, { mode: 'replace', confirmSlug: t.slug })
+    expect(applied.status).toBe(200)
+    expect(applied.json.warnings.join(' ')).not.toContain('were kept as they are')
+    expect(await Role.countDocuments({ _id: t.ids.role, all: true })).toBe(1)
+    expect(await User.countDocuments({ _id: t.ids.user })).toBe(1)
+    expect(await DesktopEnrollmentKey.countDocuments({ _id: t.ids.key })).toBe(1)
+    expect(await Invite.countDocuments({ _id: t.ids.invite })).toBe(1)
+    expect(String((await User.findById(t.ownerRow._id).lean().exec() as any).identityId)).toBe(t.person)
+    expect(await Contact.countDocuments({ _id: t.lost._id, orgId: t.a.orgId })).toBe(1)
   })
 })

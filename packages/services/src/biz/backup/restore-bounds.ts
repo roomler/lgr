@@ -4,7 +4,8 @@
  * Restoring is the owner-granted `backup.restore` since 2026-12-13, beside the operators' allow-list
  * (`backup.controller#requireRestorer`). An operator's restore is unbounded, as before: a bundle's rows are written as
  * they stand (or remapped onto this org), its people are inserted, any section with a model is written. A role-holder's
- * is BOUNDED (`RestoreOptions.bounded`): it writes this org's own data and nothing else.
+ * is BOUNDED (`RestoreOptions.bounded`): it writes this org's own business data and nothing else. Inside the org it
+ * leaves who may do what, every credential and the audit trail as they are (`BOUNDED_RESTORE_KEEPS`).
  *
  * ⚠ Why a bound and not trust in the bundle: an uploaded bundle is the uploader's text. It re-seals (every section's
  * count and checksum are in its own manifest), so integrity says nothing about WHOSE rows it holds. Without the bound, a
@@ -20,6 +21,70 @@ import type { BackupBundleManifest } from './backup-bundle.types.js'
 /** Whether a bundle section is an org's data (or its people), the only sections a bounded restore reads or writes. */
 export function isOrgSection(name: string): boolean {
   return name === PEOPLE_MODEL || tenantCollections().includes(name)
+}
+
+/**
+ * Inside the org, what a bounded restore leaves exactly as it is live, and why: whatever decides who may do what, holds
+ * a credential, or records who did what. Its section is skipped, never refused (every bundle carries these), and the
+ * report names it (`keptWarning`). An operator's restore writes them, as before.
+ *
+ * ⚠ Why: a re-sealed bundle could otherwise rewrite the owner's membership onto the restorer's person (and with it the
+ * power to grant `backup.restore`), write a role holding owner-granted capabilities, admit someone by an invite, or
+ * plant an enrolment key a desktop signs in with. Restoring is for the org's data, not for who may touch it.
+ */
+export const BOUNDED_RESTORE_KEEPS: Readonly<Record<string, string>> = {
+  User: 'access: the memberships, each one\'s role and the person who signs in as it',
+  Role: 'access: what each role may do, owner-granted capabilities included',
+  Invite: 'access: admits a person to the org with a role, by a code of its own',
+  OrgApp: 'access: which apps the org uses',
+  Code: 'a credential: a one-time activation code',
+  OAuthHandoff: 'a credential: a one-time sign-in handoff',
+  Desktop: 'a credential: an enrolled desktop signs in with its key',
+  DesktopEnrollmentCode: 'a credential: enrols a desktop into the org',
+  DesktopEnrollmentKey: 'a credential: enrols desktops into the org',
+  DesktopEnrollmentKeyUse: 'a credential\'s use: what an enrolment key enrolled',
+  AuditLog: 'the record of who did what, this restore included',
+}
+
+/**
+ * The org's business data: what a bounded restore writes. With `BOUNDED_RESTORE_KEEPS` it names every tenant collection
+ * once, and `unit/restore-bounds-classes.test.ts` fails on one named in neither: a model added later takes a side before
+ * it ships, and until it does a bounded restore keeps it (`keptByBoundedRestore`). When in doubt, it is kept.
+ *
+ * `PersonalDataKey` is data: its restore only adds keys this server's KEK opens, as retired keys (FR-25 §3.12,
+ * `personal-data/restore.ts`), and without them the payroll of a bundle older than the org's last key change would not
+ * open. `Sequence` takes its own path too (FR-13.35, `reconcileSequences`).
+ */
+export const BOUNDED_RESTORE_DATA: ReadonlySet<string> = new Set([
+  'AbsenceEntry', 'Account', 'AccountingAnalytic', 'ArchiveUnit', 'BankAccount', 'BankReconciliation', 'CashOrder',
+  'Contact', 'CostLayer', 'DocFile', 'EmailLog', 'Employee', 'EmploymentContract', 'ExchangeRate', 'File', 'FiscalDevice',
+  'FiscalPeriod', 'FiscalPosition', 'FiscalYear', 'FixedAsset', 'GroupCostOverride', 'InternalOrder', 'InventoryCount',
+  'Invoice', 'Journal', 'JournalEntry', 'LeaveBalance', 'Notification', 'OperationType', 'Order', 'OrgLogo',
+  'POSPaymentMethod', 'POSSession', 'POSTransaction', 'PaymentOrder', 'PaymentTerm', 'PayrollElement', 'PayrollRun',
+  'Payslip', 'PersonalDataKey', 'PostingJob', 'PostingRule', 'PriceList', 'Product', 'ProductCategory', 'ProductGroupMap',
+  'ProductSupplier', 'Reservation', 'Sequence', 'StockLevel', 'StockLocation', 'StockLot', 'StockMovement',
+  'SupplierProductAlias', 'Tag', 'TaxReturn', 'Timesheet', 'VatRegisterEntry', 'Warehouse', 'Workstation',
+])
+
+/** Whether a bounded restore leaves this section as it is live: anything not declared the org's business data. */
+export function keptByBoundedRestore(name: string): boolean {
+  return !BOUNDED_RESTORE_DATA.has(name)
+}
+
+/** The sections of this bundle with rows that a bounded restore leaves as they are: its people, and what it keeps. */
+export function keptSections(byCollection: Map<string, any[]>): string[] {
+  return [...byCollection.entries()]
+    .filter(([name, docs]) => docs.length && (name === PEOPLE_MODEL || (isOrgSection(name) && keptByBoundedRestore(name))))
+    .map(([name]) => name)
+    .sort()
+}
+
+/** The one warning naming what a bounded restore kept (said by the inspection before, and by the report after). */
+export function keptWarning(byCollection: Map<string, any[]>): string[] {
+  const kept = keptSections(byCollection)
+  return kept.length
+    ? [`people, roles, sign-in data and the audit log were kept as they are; a system administrator restores those: ${kept.join(', ')}`]
+    : []
 }
 
 /**
@@ -62,14 +127,26 @@ export function boundsWarnings(orgId: string, manifest: BackupBundleManifest, by
 
 /**
  * A bounded restore writes no person: one is shared by every org they work in, and signs in with what the row holds.
- * Adds the people section's line to the report, and a warning naming how many are not on this server.
+ * Adds the people section's line to the report, and the one warning naming everything it keeps (`keptWarning`).
  */
-export async function boundedPeople(docs: any[], warnings: string[], results: any[]): Promise<void> {
+export async function boundedPeople(byCollection: Map<string, any[]>, warnings: string[], results: any[]): Promise<void> {
+  warnings.push(...keptWarning(byCollection))
+  const docs = byCollection.get(PEOPLE_MODEL) || []
+  if (!docs.length) return
   const ids = docs.map(d => String(d?._id ?? '')).filter(id => mongoose.Types.ObjectId.isValid(id))
   const present = ids.length ? await Identity.countDocuments({ _id: { $in: ids } }).exec() : 0
-  const missing = docs.length - present
-  if (missing > 0) {
-    warnings.push(`${PEOPLE_MODEL}: ${missing} people in this bundle are not on this server and were not restored (only a system administrator restores a person); their memberships have no one to sign in`)
-  }
-  results.push({ name: PEOPLE_MODEL, inBundle: docs.length, inLive: present, missing, differing: 0, inserted: 0, deleted: 0, skipped: docs.length })
+  results.push({ name: PEOPLE_MODEL, inBundle: docs.length, inLive: present, missing: docs.length - present, differing: 0, inserted: 0, deleted: 0, skipped: docs.length })
+}
+
+/**
+ * A section a bounded restore keeps as it is live (`keptByBoundedRestore`): its line in the report, every row skipped,
+ * and true. Never in the restore's `touched`, so a rollback has nothing to undo there. False for a section it writes,
+ * and for one every restore skips (excluded, or with no model here), which the restore reports itself.
+ */
+export async function keptSection(name: string, docs: any[], orgId: string, results: any[]): Promise<boolean> {
+  const model = mongoose.models[name]
+  if (!keptByBoundedRestore(name) || bundleExclusion(name) || !model) return false
+  const inLive = await model.countDocuments({ orgId }).exec()
+  results.push({ name, inBundle: docs.length, inLive, missing: 0, differing: 0, inserted: 0, deleted: 0, skipped: docs.length })
+  return true
 }

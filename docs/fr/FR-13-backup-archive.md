@@ -647,7 +647,10 @@ org**. There is no cross-org identity and no platform operator. Therefore:
   route here takes the allow-list (unchanged) OR the caller's live grant in this org. A
   role-holder's restore is bounded (`services/biz/backup/restore-bounds.ts`): this org's own
   bundle (no remap), every row of this org, no person and no global collection; refused before
-  any write. `BACKUP_SYS_ADMINS` unset: only role-holders restore.
+  any write. `BACKUP_SYS_ADMINS` unset: only role-holders restore. Inside the org it writes the
+  business data only: who may do what (memberships, roles, invites, apps), every credential
+  (enrolments, sign-in and activation codes) and the audit log stay as they are, and the report
+  says so; a system administrator restores those.
 
 **FR-13.27 — where it lives.** A new route `admin/backup` → `web/src/modules/portal/views/admin/
 BackupView.vue`, beside the existing `admin/audit-log` → `views/admin/AuditLogView.vue`

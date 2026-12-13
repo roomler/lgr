@@ -5336,6 +5336,7 @@
     "safetyTaken": "Sicherheitskopie erstellt",
     "restoresTitle": "Wiederherstellungsverlauf",
     "subtitleOrgAdmin": "Erstellen Sie eine Sicherung dieser Organisation und laden Sie sie herunter.",
+    "subtitleRestorer": "Stellen Sie die Daten dieser Organisation aus ihren Sicherungen wieder her. Eine Wiederherstellung schreibt in die Live-Daten; Personen, Rollen und Anmeldedaten bleiben, wie sie sind.",
     "orgAdminTitle": "Hier können Sie Sicherungen dieser Organisation erstellen und herunterladen.",
     "orgAdminHint": "Eine hier erstellte Sicherung enthält die Datenbankzeilen ohne die Dokumentdateien und bleibt auf diesem Server. In 24 Stunden sind höchstens {n} möglich.",
     "adminOnly": "Dieser Bildschirm ist für die Administratoren der Organisation.",

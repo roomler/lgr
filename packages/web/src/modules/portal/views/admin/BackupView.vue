@@ -3,7 +3,8 @@
     <h1 class="text-h4 mb-1">{{ $t('backup.title') }}</h1>
     <!-- Empty until the server has said who is asking: an operator must not read the org admin's line first. -->
     <div class="text-caption text-medium-emphasis mb-4" style="min-height: 1.25rem" data-testid="backup-subtitle">
-      <template v-if="accessKnown">{{ store.canRestore ? $t('backup.subtitle') : $t('backup.subtitleOrgAdmin') }}</template>
+      <!-- FR-13.26 P2: a role-holder's restore is bounded to the org's data, and the line says what is theirs. -->
+      <template v-if="accessKnown">{{ store.canRestore ? $t(store.sysAdmin ? 'backup.subtitle' : 'backup.subtitleRestorer') : $t('backup.subtitleOrgAdmin') }}</template>
     </div>
 
     <!--
