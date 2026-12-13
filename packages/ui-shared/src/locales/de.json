@@ -2337,6 +2337,7 @@
         "closingBreakdown": "Abschluss nach Zahlungsart",
         "closingEntryId": "Abschlussbuchung",
         "code": "Code",
+        "color": "Farbe",
         "companionNote": "Vermerk für die Begleitdokumente",
         "companyName": "Firmenname",
         "completedBy": "Abgeschlossen von",
