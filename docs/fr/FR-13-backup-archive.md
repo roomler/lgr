@@ -640,6 +640,14 @@ org**. There is no cross-org identity and no platform operator. Therefore:
   role, with the deploy → backfill → re-login sequence written down before it ships.
 - **The allow-list MUST be empty by default.** An unset `config.backup.sysAdmins` means the
   restore routes 403 for everyone, including org admins. Failing closed is the point.
+- **P2 done, 2026-12-13, as an owner-granted capability (owner, 2026-12-13):** `backup.restore`
+  (restore from a listed run, upload a bundle and restore from it, the restore history). Not part
+  of the Administrator's `all` and in no template: only the org's owner (`Org.ownerId`) gives it to
+  a role or takes it away, the Administrator's included (Settings → Roles, „Owner-granted"). Every
+  route here takes the allow-list (unchanged) OR the caller's live grant in this org. A
+  role-holder's restore is bounded (`services/biz/backup/restore-bounds.ts`): this org's own
+  bundle (no remap), every row of this org, no person and no global collection; refused before
+  any write. `BACKUP_SYS_ADMINS` unset: only role-holders restore.
 
 **FR-13.27 — where it lives.** A new route `admin/backup` → `web/src/modules/portal/views/admin/
 BackupView.vue`, beside the existing `admin/audit-log` → `views/admin/AuditLogView.vue`

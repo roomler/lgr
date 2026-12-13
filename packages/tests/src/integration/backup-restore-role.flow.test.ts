@@ -1,0 +1,285 @@
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
+import { Elysia } from 'elysia'
+import jwt from '@elysiajs/jwt'
+import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
+import { config } from 'config'
+import { mongoose } from 'db/connection'
+import { AuditLog, BackupRun, Contact, Identity, Org, Role, Sequence } from 'db/models'
+import { backupController } from '../../../api/src/controllers/backup.controller'
+import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
+import { bundleDir } from 'services/biz/backup/backup-bundle.service'
+import type { Types } from 'mongoose'
+
+/**
+ * FR-13.26 P2 (owner, 2026-12-13) — restoring by the owner-granted `backup.restore`, beside the sys-admin allow-list.
+ *
+ * A role that holds it reaches §5.7 (upload, inspect, apply, the history), read live from the role; anyone else gets
+ * 403 as before, an Administrator too (`all` does not hold it). And such a role-holder restores BOUNDED: this org's own
+ * bundle only, every row this org's, nothing global. The crafted bundles below are re-sealed (every section's count
+ * and checksum recomputed), so it is the bounds that refuse them, never the integrity check.
+ *
+ * NOTE: no `.rejects` / `.resolves` (the Bun-on-Windows deadlock).
+ */
+
+let TMP = ''
+let app: Elysia
+const SYS_ADMINS_WERE = config.backup.sysAdmins
+const RESTORE = 'backup.restore'
+const DAY = '2026-09-10'
+
+beforeAll(async () => {
+  await setupTestDB()
+  TMP = mkdtempSync(join(tmpdir(), 'lgr-restore-role-'))
+  config.upload.dir = TMP
+  app = new Elysia().use(backupController)
+}, 60_000)
+
+afterAll(async () => {
+  await teardownTestDB()
+  if (TMP) rmSync(TMP, { recursive: true, force: true })
+}, 60_000)
+
+afterEach(async () => {
+  config.backup.sysAdmins = SYS_ADMINS_WERE
+  await clearCollections()
+}, 30_000)
+
+const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
+const tokenFor = async (user: { id: string; orgId: string; email: string }) =>
+  (signer as any).decorator.jwt.sign({ ...user, username: 'u', permissions: [] })
+
+async function call(path: string, opts: { method?: string; token?: string; body?: any } = {}): Promise<{ status: number; json: any }> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  if (opts.token) headers.authorization = `Bearer ${opts.token}`
+  const res = await app.handle(new Request(`http://localhost${path}`, {
+    method: opts.method || 'GET', headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+  }))
+  let json: any = null
+  try { json = await res.clone().json() } catch { /* not json */ }
+  return { status: res.status, json }
+}
+
+/** An org, its Administrator, and a person whose role holds `backup.restore` and nothing of the Administrator's. */
+async function orgWithRestorer(slug: string) {
+  const org = await createTestOrg({ slug, settings: { timezone: 'Europe/Sofia' } } as any)
+  const orgId = String(org._id as Types.ObjectId)
+  const admin = await createTestUser(org._id as Types.ObjectId, { email: `admin@${slug}.test`, role: 'admin' } as any)
+  const role = await Role.create({ orgId: org._id, name: 'Restorer', isBuiltin: false, all: false, caps: ['sales-docs.view', RESTORE], version: 1 })
+  const restorer = await createTestUser(org._id as Types.ObjectId, { email: `restorer@${slug}.test`, roleId: role._id } as any)
+  const member = await createTestUser(org._id as Types.ObjectId, { email: `member@${slug}.test`, role: 'member' } as any)
+  return {
+    org, orgId, role,
+    adminToken: await tokenFor({ id: String(admin._id), orgId, email: `admin@${slug}.test` }),
+    restorerId: String(restorer._id),
+    restorerToken: await tokenFor({ id: String(restorer._id), orgId, email: `restorer@${slug}.test` }),
+    memberToken: await tokenFor({ id: String(member._id), orgId, email: `member@${slug}.test` }),
+  }
+}
+
+async function bundleOf(orgId: string) {
+  const outcome = await runBackupForOrg(orgId, DAY, { kind: 'full' })
+  expect(outcome?.status).toBe('completed')
+  const run: any = await BackupRun.findOne({ orgId, date: DAY }).lean().exec()
+  return { run, absolutePath: join(bundleDir(orgId), run.filename) }
+}
+
+/**
+ * A bundle as `mutate` leaves its sections, re-sealed so that it verifies, placed in `orgId`'s uploads as `POST /upload`
+ * would. Returns the path a §5.7 body names.
+ */
+function craft(fromPath: string, orgId: string, name: string, mutate: (sections: Map<string, any[]>) => void): string {
+  const lines = zstdDecompressSync(readFileSync(fromPath)).toString('utf8').split('\n').filter(Boolean)
+  const header = JSON.parse(lines[0])
+  const sections = new Map<string, any[]>()
+  let current: any[] | null = null
+  for (const line of lines.slice(1)) {
+    if (line.startsWith('{"$collection":')) { current = []; sections.set(JSON.parse(line).$collection, current); continue }
+    current!.push(JSON.parse(line))
+  }
+  mutate(sections)
+  const out = [JSON.stringify(header)]
+  const collections: any[] = []
+  for (const [section, docs] of sections) {
+    const body = docs.map(d => `${JSON.stringify(d)}\n`).join('')
+    const known = header.manifest.collections.find((c: any) => c.name === section)
+    collections.push({ name: section, collection: known?.collection ?? section.toLowerCase(), count: docs.length, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex') })
+    out.push(JSON.stringify({ $collection: section, collection: known?.collection ?? section.toLowerCase(), count: docs.length }))
+    for (const d of docs) out.push(JSON.stringify(d))
+  }
+  header.manifest.collections = collections
+  header.manifest.documentCount = collections.reduce((n, c) => n + c.count, 0)
+  out[0] = JSON.stringify(header)
+  const dir = join(bundleDir(orgId), 'uploads')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, name), zstdCompressSync(Buffer.from(out.join('\n') + '\n', 'utf8')))
+  return join('uploads', name)
+}
+
+/** Inspect, then apply, as the given caller; the apply's answer. */
+async function restoreAs(token: string, orgId: string, path: string, extra: Record<string, unknown> = {}) {
+  const source = { type: 'path', path }
+  const inspected = await call(`/org/${orgId}/backup/restore/inspect`, { method: 'POST', token, body: { source } })
+  expect(inspected.status).toBe(200)
+  const applied = await call(`/org/${orgId}/backup/restore/apply`, {
+    method: 'POST', token, body: { source, inspectionId: String(inspected.json._id), mode: 'merge', ...extra },
+  })
+  return { inspected, applied }
+}
+
+const objectId = () => new mongoose.Types.ObjectId().toHexString()
+
+describe('who reaches §5.7 (FR-13.26 P2)', () => {
+  it('a role holding backup.restore does, read live from the role; the Administrator without it and a member do not', async () => {
+    const a = await orgWithRestorer('role-gate')
+    config.backup.sysAdmins = []
+    const routes: [string, string][] = [
+      ['POST', `/org/${a.orgId}/backup/restore/inspect`],
+      ['POST', `/org/${a.orgId}/backup/restore/apply`],
+      ['GET', `/org/${a.orgId}/backup/restores`],
+      ['GET', `/org/${a.orgId}/backup/restore/6a99000000000000000000ff`],
+    ]
+    const body = { source: { type: 'run', runId: '6a99000000000000000000ff' }, inspectionId: '6a99000000000000000000ff' }
+    for (const token of [a.adminToken, a.memberToken]) {
+      for (const [method, path] of routes) {
+        const res = await call(path, { method, token, body: method === 'POST' ? body : undefined })
+        expect([method, path, res.status]).toEqual([method, path, 403])
+      }
+    }
+    // The role-holder passes the gate: a 422 / 404 here is the route's own answer about a run that does not exist.
+    expect((await call(`/org/${a.orgId}/backup/restores`, { token: a.restorerToken })).status).toBe(200)
+    expect((await call(`/org/${a.orgId}/backup/restore/6a99000000000000000000ff`, { token: a.restorerToken })).status).toBe(404)
+    expect((await call(`/org/${a.orgId}/backup/restore/inspect`, { method: 'POST', token: a.restorerToken, body })).status).toBe(422)
+    // They list the runs to pick one; downloading one stays the Administrator's.
+    expect((await call(`/org/${a.orgId}/backup/runs`, { token: a.restorerToken })).status).toBe(200)
+    expect((await call(`/org/${a.orgId}/backup/6a99000000000000000000ff/download`, { token: a.restorerToken })).status).toBe(403)
+    expect((await call(`/org/${a.orgId}/backup/access`, { token: a.restorerToken })).json)
+      .toEqual({ sysAdmin: false, configured: false, create: false, restore: true })
+
+    // Live: taken from the role, the next request is refused, with the same token.
+    await Role.updateOne({ _id: a.role._id }, { $set: { caps: ['sales-docs.view'] }, $inc: { version: 1 } }).exec()
+    const { forgetRole } = await import('services/biz/access/live')
+    forgetRole(a.role._id)
+    expect((await call(`/org/${a.orgId}/backup/restores`, { token: a.restorerToken })).status).toBe(403)
+  })
+
+  it('the Administrator role the owner gave it to restores, and another org\'s role-holder does not', async () => {
+    const a = await orgWithRestorer('role-admin')
+    const b = await orgWithRestorer('role-admin-b')
+    config.backup.sysAdmins = []
+    await Role.updateOne({ orgId: a.org._id, all: true }, { $set: { caps: [RESTORE] }, $inc: { version: 1 } }).exec()
+    expect((await call(`/org/${a.orgId}/backup/restores`, { token: a.adminToken })).status).toBe(200)
+    expect((await call(`/org/${a.orgId}/backup/access`, { token: a.adminToken })).json).toMatchObject({ create: true, restore: true })
+    expect((await call(`/org/${a.orgId}/backup/restores`, { token: b.restorerToken })).status).toBe(403)
+  })
+})
+
+describe('a role-holder restores this org\'s own data, and nothing else (FR-13.26 P2)', () => {
+  it('restores what was deleted from the org\'s own bundle, and the audit log names them', async () => {
+    const a = await orgWithRestorer('role-merge')
+    config.backup.sysAdmins = []
+    const lost = await createTestContact(a.org._id as Types.ObjectId, { companyName: 'Изтрит' } as any)
+    const { run } = await bundleOf(a.orgId)
+    await Contact.deleteOne({ _id: lost._id }).exec()
+
+    const source = { type: 'run', runId: String(run._id) }
+    const inspected = await call(`/org/${a.orgId}/backup/restore/inspect`, { method: 'POST', token: a.restorerToken, body: { source } })
+    expect(inspected.status).toBe(200)
+    const applied = await call(`/org/${a.orgId}/backup/restore/apply`, {
+      method: 'POST', token: a.restorerToken, body: { source, inspectionId: String(inspected.json._id), mode: 'merge' },
+    })
+    expect(applied.status).toBe(200)
+    expect(applied.json.status).toBe('completed')
+    expect(await Contact.countDocuments({ _id: lost._id, orgId: a.orgId })).toBe(1)
+
+    // The audit rows are written without the restore waiting on them: read them when they are there.
+    const end = Date.now() + 5000
+    let rows: any[] = []
+    while (rows.length < 2 && Date.now() < end) {
+      rows = await AuditLog.find({ orgId: a.org._id, entityType: 'restore', userId: a.restorerId }).lean().exec()
+      if (rows.length < 2) await Bun.sleep(20)
+    }
+    expect(rows.map(r => r.action).sort()).toEqual(['update', 'view'])
+  })
+
+  it('refuses a bundle with a row of another org, and writes nothing', async () => {
+    const a = await orgWithRestorer('role-foreign')
+    const b = await orgWithRestorer('role-foreign-b')
+    config.backup.sysAdmins = []
+    await createTestContact(a.org._id as Types.ObjectId, { companyName: 'Свой' } as any)
+    const { absolutePath } = await bundleOf(a.orgId)
+    const planted = objectId()
+    const path = craft(absolutePath, a.orgId, 'foreign-row.ndjson.zst', sections => {
+      const contacts = sections.get('Contact')!
+      contacts.push({ ...contacts[0], _id: planted, orgId: b.orgId, companyName: 'Подхвърлен' })
+      // A sequence of the other org too: written as it stands, it would raise B's numbering.
+      sections.set('Sequence', [...(sections.get('Sequence') ?? []), { _id: objectId(), orgId: b.orgId, prefix: 'INV', year: 2026, lastNumber: 999999 }])
+    })
+    const before = { a: await Contact.countDocuments({ orgId: a.orgId }), b: await Contact.countDocuments({ orgId: b.orgId }) }
+
+    const { inspected, applied } = await restoreAs(a.restorerToken, a.orgId, path)
+    expect(inspected.json.warnings.join(' ')).toContain('do not belong to this organisation')
+    expect(applied.status).toBe(422)
+    expect(applied.json.detail).toContain('do not belong to this organisation')
+    expect(await Contact.countDocuments({ _id: planted })).toBe(0)
+    expect(await Sequence.countDocuments({ orgId: b.orgId })).toBe(0)
+    expect({ a: await Contact.countDocuments({ orgId: a.orgId }), b: await Contact.countDocuments({ orgId: b.orgId }) }).toEqual(before)
+
+    // The same bundle is an operator's to restore (the allow-list): its unbounded path is unchanged.
+    config.backup.sysAdmins = ['admin@role-foreign.test']
+    const operator = await restoreAs(a.adminToken, a.orgId, path)
+    expect(operator.applied.status).toBe(200)
+  })
+
+  it('refuses a bundle with a section that is not an org\'s data', async () => {
+    const a = await orgWithRestorer('role-global')
+    config.backup.sysAdmins = []
+    const { absolutePath } = await bundleOf(a.orgId)
+    const orgs = await Org.countDocuments()
+    const path = craft(absolutePath, a.orgId, 'global.ndjson.zst', sections => {
+      sections.set('Org', [{ _id: objectId(), name: 'Planted', slug: 'planted-org', ownerId: objectId() }])
+    })
+    const { inspected, applied } = await restoreAs(a.restorerToken, a.orgId, path)
+    // Their inspection never counts a live collection that is not an org's data.
+    expect(inspected.json.collections.map((c: any) => c.name)).not.toContain('Org')
+    expect(applied.status).toBe(422)
+    expect(applied.json.detail).toContain('"Org"')
+    expect(await Org.countDocuments()).toBe(orgs)
+    expect(await Org.countDocuments({ slug: 'planted-org' })).toBe(0)
+  })
+
+  it('refuses another org\'s bundle, remap or not', async () => {
+    const a = await orgWithRestorer('role-cross')
+    const b = await orgWithRestorer('role-cross-b')
+    config.backup.sysAdmins = []
+    await createTestContact(b.org._id as Types.ObjectId, { companyName: 'Чужд' } as any)
+    const { absolutePath } = await bundleOf(b.orgId)
+    const path = craft(absolutePath, a.orgId, 'from-b.ndjson.zst', () => {})
+    const { applied } = await restoreAs(a.restorerToken, a.orgId, path, { remap: true })
+    expect(applied.status).toBe(422)
+    expect(applied.json.detail).toContain('only a system administrator')
+    expect(await Contact.countDocuments({ orgId: a.orgId })).toBe(0)
+  })
+
+  it('writes no person: one the bundle carries that is not on this server is named, not created', async () => {
+    const a = await orgWithRestorer('role-people')
+    config.backup.sysAdmins = []
+    const { absolutePath } = await bundleOf(a.orgId)
+    const stranger = objectId()
+    const path = craft(absolutePath, a.orgId, 'people.ndjson.zst', sections => {
+      const people = sections.get('Identity') ?? []
+      sections.set('Identity', [...people, { ...(people[0] ?? {}), _id: stranger, email: 'planted@role-people.test', tokenVersion: 0 }])
+    })
+    const people = await Identity.countDocuments()
+    const { applied } = await restoreAs(a.restorerToken, a.orgId, path)
+    expect(applied.status).toBe(200)
+    expect(applied.json.warnings.join(' ')).toContain('were not restored')
+    expect(await Identity.countDocuments({ _id: stranger })).toBe(0)
+    expect(await Identity.countDocuments()).toBe(people)
+  })
+})

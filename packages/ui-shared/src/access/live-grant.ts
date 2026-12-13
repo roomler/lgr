@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import { isCapability, type CapabilityId, type Grant } from 'config/access'
+import { isCapability, isOwnerGranted, type CapabilityId, type Grant } from 'config/access'
 import { claims } from '../session/session'
 
 /**
@@ -48,7 +48,11 @@ export function setLiveAccess(access: LiveAccess | null | undefined): void {
     held.value = null
     return
   }
-  const grant: Grant = access.all ? { all: true } : { caps: new Set(access.caps.filter(isCapability) as CapabilityId[]) }
+  // An Administrator's `caps` name only what the org's owner gave the role beyond `all` (FR-13.26 P2).
+  const extras = access.caps.filter(c => isOwnerGranted(c)) as CapabilityId[]
+  const grant: Grant = access.all
+    ? (extras.length ? { all: true, caps: new Set(extras) } : { all: true })
+    : { caps: new Set(access.caps.filter(isCapability) as CapabilityId[]) }
   held.value = {
     who,
     grant,

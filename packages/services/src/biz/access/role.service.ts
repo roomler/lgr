@@ -1,6 +1,6 @@
 import {
-  CAPABILITIES, PAGE_ACCESS, ROLE_TEMPLATES, TEMPLATE_WITHHOLDS, canOpen, grantOfRole, isCapability, isLockedRole,
-  templateDefaults, templateOf, unknownCaps, withImplied, type CapabilityId, type Grant,
+  CAPABILITIES, PAGE_ACCESS, ROLE_TEMPLATES, TEMPLATE_WITHHOLDS, canOpen, grantOfRole, isCapability, isLockedRole, isOwnerGranted,
+  ownerGrantedOf, templateDefaults, templateOf, unknownCaps, withImplied, type CapabilityId, type Grant,
 } from 'config/access'
 import { Org, Role, User, type IRoleHistoryEntry } from 'db/models'
 import { mongoose } from 'db/connection'
@@ -51,18 +51,43 @@ function assertManages(actor: Actor): void {
   if (!grant.all && !grant.caps.has('roles.edit')) refuse(403, 'roles_required', 'Managing roles is not part of your role.')
 }
 
-/** FR-27.8: what this actor may give: nothing beyond their own grant; `*` and the roles capabilities an Administrator's only. */
+/**
+ * FR-27.8: what this actor may give: nothing beyond their own grant; `*` and the roles capabilities an Administrator's only.
+ * An owner-granted capability is not judged here: the org's owner gives it whatever their own role holds (`assertOwnerOnly`).
+ */
 function assertWithin(actor: Actor, grant: Grant): void {
   const mine = grantOf(actor)
   if (mine.all) return
   if (grant.all) refuse(403, 'administrator_only', 'Only an Administrator gives the Administrator role.')
   for (const cap of grant.all ? [] : grant.caps) {
+    if (isOwnerGranted(cap)) continue
     if (ROLE_CAPS.includes(cap)) refuse(403, 'administrator_only', 'Only an Administrator gives the right to manage roles.', { capability: cap })
     if (!mine.caps.has(cap)) refuse(403, 'beyond_your_role', `You cannot give what your own role does not hold: ${cap}.`, { capability: cap })
   }
 }
 
-const capsOf = (grant: Grant): CapabilityId[] => (grant.all ? [] : [...grant.caps].sort())
+/** A role's capabilities as stored and answered. An Administrator's: only what the org's owner gave it beyond `all`. */
+const capsOf = (grant: Grant): CapabilityId[] => (grant.all ? ownerGrantedOf(grant) : [...grant.caps].sort())
+
+/** Whether this person is the org's owner: their membership is `Org.ownerId` (FR-13.26 P2, owner 2026-12-13). */
+export async function isOrgOwner(actor: { id?: string } | null | undefined, orgId: string): Promise<boolean> {
+  if (!actor?.id || !mongoose.isValidObjectId(orgId)) return false
+  const org: any = await Org.findById(orgId, { ownerId: 1 }).lean().exec()
+  return !!org?.ownerId && String(org.ownerId) === String(actor.id)
+}
+
+/**
+ * FR-13.26 P2 (owner, 2026-12-13): an owner-granted capability (`OWNER_GRANTED`, `backup.restore`) is added to a role or
+ * taken from it by the org's owner only, on any role, the Administrator's included. Anyone else who would change one
+ * is refused before anything is written: 403 `owner_only_capability`.
+ */
+async function assertOwnerOnly(actor: Actor, orgId: string, before: readonly string[], after: readonly string[]): Promise<void> {
+  const was = new Set(before.filter(isOwnerGranted))
+  const now = new Set(after.filter(isOwnerGranted))
+  const changed = [...new Set([...was, ...now])].filter(c => was.has(c) !== now.has(c))
+  if (!changed.length || (await isOrgOwner(actor, orgId))) return
+  refuse(403, 'owner_only_capability', 'Only the owner of the organization can give or take away “Restore from a backup”.', { capabilities: changed })
+}
 
 /** The stored ids a body names: unknown ones are kept out (FR-27.8), and listed back. */
 function cleanCaps(caps: readonly string[] | undefined): { caps: CapabilityId[]; unknown: string[] } {
@@ -195,6 +220,11 @@ export interface RoleInput {
   landing?: string | null
   /** Copy a template's or another role's access (FR-27.4). */
   from?: { templateKey?: string; roleId?: string }
+  /**
+   * FR-13.26 P2: the owner-granted capabilities the role holds, whole, and nothing else in the body: the owner's switch
+   * on any role's page, the Administrator's included (`setOwnerGranted`).
+   */
+  ownerCaps?: string[]
 }
 
 export async function createRole(actor: Actor, orgId: string, input: RoleInput): Promise<RoleView> {
@@ -212,9 +242,11 @@ export async function createRole(actor: Actor, orgId: string, input: RoleInput):
   } else {
     grant = { caps: new Set(withImplied(cleanCaps(input.caps).caps)) }
   }
-  // A copy of the Administrator is a role with every capability there is today, not `*`.
-  if (grant.all) grant = { caps: new Set([...CAPABILITIES] as CapabilityId[]) }
+  // A copy of the Administrator is a role with every capability there is today, not `*`: the owner-granted ones only
+  // where the copied role holds them (FR-13.26 P2), as `all` does.
+  if (grant.all) grant = { caps: new Set([...CAPABILITIES].filter(c => !isOwnerGranted(c)).concat(ownerGrantedOf(grant)) as CapabilityId[]) }
   assertWithin(actor, grant)
+  await assertOwnerOnly(actor, orgId, [], capsOf(grant))
   const landing = cleanLanding(input.landing, grant)
   const role = await Role.create({ orgId, name, description: input.description, isBuiltin: false, edited: false, all: false, caps: capsOf(grant), version: 1, ...(landing ? { landing } : {}) })
   createAuditEntry({ orgId, userId: actor.id, action: 'create', module: 'admin', entityType: 'role', entityId: String(role._id), entityName: name, changes: [{ field: 'caps', oldValue: [], newValue: capsOf(grant) }] })
@@ -224,9 +256,12 @@ export async function createRole(actor: Actor, orgId: string, input: RoleInput):
 export async function updateRole(actor: Actor, orgId: string, roleId: string, input: RoleInput): Promise<RoleView> {
   assertManages(actor)
   const role = await roleInOrg(orgId, roleId)
+  if (input.ownerCaps !== undefined) return setOwnerGranted(actor, orgId, role, input)
   assertEditable(role)
   const me = await User.findOne({ _id: actor.id, orgId }, { roleId: 1 }).lean().exec()
   if (me && String((me as any).roleId) === String(role._id)) refuse(403, 'own_role', 'You cannot edit your own role.')
+  // FR-13.26 P2: the owner-granted capabilities the body names are the role's own as they stand, unless the owner asks.
+  if (input.caps !== undefined) await assertOwnerOnly(actor, orgId, capsOf(grantOfRole(role)), input.caps)
 
   return applyRoleUpdate(orgId, role, input, { userId: actor.id }, (before, after) => {
     assertWithin(actor, after)
@@ -234,6 +269,38 @@ export async function updateRole(actor: Actor, orgId: string, roleId: string, in
     // neither give nor remove.
     assertWithin(actor, { caps: new Set([...(before.all ? [] : before.caps)].filter(c => !(after as any).caps.has(c))) })
   })
+}
+
+/**
+ * FR-13.26 P2 (owner, 2026-12-13): the owner's switch. Sets the owner-granted capabilities a role holds, whole, and
+ * changes nothing else of it: not its name, its other capabilities or its landing, and not `edited` (a built-in role
+ * still follows its template, the Administrator stays `all`). So it is allowed on the Administrator, which is otherwise
+ * never edited, and on the owner's own role (the owner-granted capabilities are the owner's to decide). The NRA Auditor
+ * stays locked (409). A new version (FR-27.5), so the people on the role follow at once, and an audit row.
+ */
+async function setOwnerGranted(actor: Actor, orgId: string, role: any, input: RoleInput): Promise<RoleView> {
+  const asked = [...new Set(input.ownerCaps ?? [])]
+  if (!(await isOrgOwner(actor, orgId))) {
+    refuse(403, 'owner_only_capability', 'Only the owner of the organization can give or take away “Restore from a backup”.', { capabilities: asked })
+  }
+  if (input.name !== undefined || input.description !== undefined || input.caps !== undefined || input.landing !== undefined || input.from !== undefined) {
+    refuse(422, 'owner_caps_alone', 'The owner-granted capabilities are saved on their own.')
+  }
+  const foreign = asked.filter(c => !isOwnerGranted(c))
+  if (foreign.length) refuse(422, 'not_owner_granted', `Not an owner-granted capability: ${foreign.join(', ')}.`, { capabilities: foreign })
+  if (!role.all && isLockedRole(role)) assertEditable(role)
+  const before = ownerGrantedOf(grantOfRole(role))
+  const after = [...asked].sort() as CapabilityId[]
+  const stored = ((role.caps ?? []) as string[]).filter(c => !isOwnerGranted(c))
+  const changed = before.join(',') !== after.join(',')
+  const updated = changed
+    ? await Role.findOneAndUpdate({ _id: role._id, orgId }, { $set: { caps: [...stored, ...after] }, $inc: { version: 1 } }, { new: true }).lean().exec()
+    : role
+  forgetRole(role._id)
+  if (changed) {
+    createAuditEntry({ orgId, userId: actor.id, action: 'update', module: 'admin', entityType: 'role', entityId: String(role._id), entityName: String(role.name), changes: [{ field: 'ownerCaps', oldValue: before, newValue: after }] })
+  }
+  return view(updated, await User.countDocuments({ orgId, roleId: role._id, isActive: { $ne: false } }))
 }
 
 /**
@@ -251,7 +318,9 @@ export async function setRoleCapsBySystem(
   const role = await roleInOrg(orgId, roleId)
   assertEditable(role)
   const before = capsOf(grantOfRole(role))
-  const view = await applyRoleUpdate(orgId, role, { caps: [...caps] }, { userId: '', via })
+  // FR-13.26 P2: a script never gives or takes an owner-granted capability; the role keeps the ones it holds.
+  const kept = [...caps.filter(c => !isOwnerGranted(c)), ...ownerGrantedOf(grantOfRole(role))]
+  const view = await applyRoleUpdate(orgId, role, { caps: kept }, { userId: '', via })
   return { before, after: view.caps as CapabilityId[], role: view }
 }
 

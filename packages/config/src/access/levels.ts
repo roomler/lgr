@@ -1,4 +1,4 @@
-import { CATALOGUE, type CapabilityId, type FeatureId } from './catalogue'
+import { CATALOGUE, isOwnerGranted, type CapabilityId, type FeatureId } from './catalogue'
 import type { Grant } from './grant'
 import { PRICE_LEVEL_CAPS } from './fields'
 
@@ -48,8 +48,12 @@ const EXTRAS: Partial<Record<FeatureId, readonly string[]>> = {
   org: ['switch'],
 }
 
-/** The features the editor lists: every one but the helpers, which roles get through `withImplied`. */
-export const EDITOR_FEATURES: readonly Feature[] = CATALOGUE.filter(f => f.group !== 'helpers')
+/**
+ * The features the editor lists: every one but the helpers, which roles get through `withImplied`, and the owner-granted
+ * ones (FR-13.26 P2), which the editor shows as switches of their own (`OWNER_GRANTED`), never as a level.
+ */
+export const EDITOR_FEATURES: readonly Feature[] = CATALOGUE.filter(f =>
+  f.group !== 'helpers' && !(f.actions as readonly string[]).every(a => isOwnerGranted(`${f.id}.${a}`)))
 
 const cap = (f: Feature, action: string) => `${f.id}.${action}` as CapabilityId
 

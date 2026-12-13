@@ -9,7 +9,7 @@ import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { bundleDir, verifyBundle, BUNDLE_DATE_RE } from 'services/biz/backup/backup-bundle.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { isSysAdmin } from 'services/biz/sys-admin'
-import { grantOf } from 'services/biz/access/evaluate'
+import { can, grantOf } from 'services/biz/access/evaluate'
 import { orgLocalParts } from 'services/biz/digest/daily-digest.service'
 
 /**
@@ -98,6 +98,37 @@ function requireSysAdmin(user: any, orgId: string, status: any) {
     return status(403, { message: 'This action requires a system administrator' })
   }
   return null
+}
+
+/** Whether the caller passes `requireSysAdmin` in this org: the unbounded restore, an operator's (FR-13.26 P1). */
+function sysAdminHere(user: any, orgId: string): boolean {
+  return requireSysAdmin(user, orgId, () => 'refused') === null
+}
+
+/**
+ * FR-13.26 P2 (owner, 2026-12-13) — who may reach §5.7: the sys-admin allow-list as before (`requireSysAdmin`), OR a
+ * member of THIS org whose role holds `backup.restore`, read live from the role (`can`, the grant the auth plugin
+ * attached from the role, never from the token). The capability is owner-granted: the Administrator does not hold it
+ * by `all`, only when the org's owner gives it to the role (`config/access/catalogue.ts#OWNER_GRANTED`).
+ *
+ * A role-holder who is not a system administrator restores BOUNDED (`bounded: true` to the restore service): this
+ * org's own bundle only, never a remap, never a person or anything global (`backup-restore.service#boundsRefusal`).
+ * `BACKUP_SYS_ADMINS` unset: only role-holders may restore.
+ *
+ * Returns an error response to return, or `null` when the caller may proceed.
+ */
+function requireRestorer(user: any, orgId: string, status: any) {
+  if (!user) return status(401, { message: 'Unauthorized' })
+  if (String(user.orgId || '') !== String(orgId)) {
+    return status(403, { message: 'This backup belongs to a different organisation' })
+  }
+  if (restorerOf(user, orgId)) return null
+  return requireSysAdmin(user, orgId, status)
+}
+
+/** A member of THIS org whose live grant holds the owner-granted `backup.restore` (FR-13.26 P2). */
+function restorerOf(user: any, orgId: string): boolean {
+  return !!user && String(user.orgId || '') === String(orgId) && can(user, 'backup.restore')
 }
 
 /** A bundle a person asked for: `POST /create` gives each one a claim of its own, `manual-<variant>-<time>`. */
@@ -218,9 +249,12 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     },
   )
 
-  /** History: sizes, checksums, per-collection counts, and whether the mail carried it. */
+  /**
+   * History: sizes, checksums, per-collection counts, and whether the mail carried it. Also a role-holder's of
+   * `backup.restore` (FR-13.26 P2), who picks a listed run to restore from it; downloading one stays the Administrator's.
+   */
   .get('/runs', async ({ params: { orgId }, query, user, status }) => {
-    const denied = guard(user, orgId, status)
+    const denied = restorerOf(user, orgId) ? null : guard(user, orgId, status)
     if (denied) return denied
 
     const size = Math.min(Number(query.size) || 30, 100)
@@ -321,16 +355,21 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    * `create`: the org's own admin may press "Create backup now", and anyone this route answers
    * at all is one. `createPerDay` is the limit the screen tells them about; an operator has
    * none, so it is absent for one. Nothing is authorised by this route.
+   * `restore` (FR-13.26 P2): whether §5.7 answers this caller (`requireRestorer`): a system administrator, or a role
+   * holding `backup.restore`. Such a role-holder who is not this org's Administrator is answered too, `create: false`.
    */
   .get('/access', async ({ params: { orgId }, user, status }) => {
-    const denied = guard(user, orgId, status)
+    const restorer = restorerOf(user, orgId)
+    const denied = restorer ? null : guard(user, orgId, status)
     if (denied) return denied
-    const sysAdmin = isSysAdmin(user)
+    const admin = !!grantOf(user).all
+    const sysAdmin = admin && isSysAdmin(user)
     return {
       sysAdmin,
       configured: config.backup.sysAdmins.length > 0,
-      create: true,
-      ...(sysAdmin ? {} : { createPerDay: config.backup.manualPerDay }),
+      create: admin,
+      restore: sysAdmin || restorer,
+      ...(sysAdmin || !admin ? {} : { createPerDay: config.backup.manualPerDay }),
     }
   }, { isSignIn: true })
 
@@ -463,7 +502,8 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
 
   // ── §5.7 — the system-administrator surface ────────────────────────────────────
   //
-  // Everything below is gated on `requireSysAdmin`, never on `guard` alone.
+  // Everything below is gated on `requireRestorer` (the allow-list, or since FR-13.26 P2 the owner-granted
+  // `backup.restore`, bounded to this org), never on `guard` alone.
   //
   // ⚠ Open decision 2 on issue #24 ("should create + download of an org's OWN backup stay
   // self-service?") is answered here by splitting the screen rather than the routes' names:
@@ -486,7 +526,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
   .post(
     '/upload',
     async ({ params: { orgId }, body, request, user, status }) => {
-      const denied = requireSysAdmin(user, orgId, status)
+      const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
 
       // Same shape as `api/src/files/controllers/file.controller.ts:40-51`: Elysia's `t.Files()`
@@ -538,13 +578,13 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
   .post(
     '/restore/inspect',
     async ({ params: { orgId }, body, user, status }) => {
-      const denied = requireSysAdmin(user, orgId, status)
+      const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
 
       const b = (body || {}) as any
       const { inspectBundle } = await import('services/biz/backup/backup-restore.service')
       try {
-        const run = await inspectBundle(orgId, sourceFromBody(b), { userId: user!.id, email: user!.email })
+        const run = await inspectBundle(orgId, sourceFromBody(b), { userId: user!.id, email: user!.email }, { bounded: !sysAdminHere(user, orgId) })
         return run
       } catch (e: any) {
         return status(422, { message: 'The bundle could not be inspected', detail: e?.message })
@@ -572,7 +612,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
   .post(
     '/restore/apply',
     async ({ params: { orgId }, body, user, status }) => {
-      const denied = requireSysAdmin(user, orgId, status)
+      const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
 
       const b = (body || {}) as any
@@ -586,6 +626,8 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
           inspectionId: String(b.inspectionId || ''),
           restoreFiles: b.restoreFiles === true,
           actor: { userId: user!.id, email: user!.email },
+          // FR-13.26 P2: a role-holder's restore stays inside this org (`boundsRefusal`); an operator's is unbounded.
+          bounded: !sysAdminHere(user, orgId),
         })
         return run
       } catch (e: any) {
@@ -620,7 +662,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
 
   /** Restore history — inspections included, because an inspection is an operator act too. */
   .get('/restores', async ({ params: { orgId }, query, user, status }) => {
-    const denied = requireSysAdmin(user, orgId, status)
+    const denied = requireRestorer(user, orgId, status)
     if (denied) return denied
     const size = Math.min(Number(query.size) || 20, 100)
     const runs = await RestoreRun.find({ orgId }).sort({ startedAt: -1 }).limit(size).lean().exec()
@@ -629,7 +671,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
 
   /** One restore's full report: counts, clamps, dangling files, rollback state. */
   .get('/restore/:id', async ({ params: { orgId, id }, user, status }) => {
-    const denied = requireSysAdmin(user, orgId, status)
+    const denied = requireRestorer(user, orgId, status)
     if (denied) return denied
     if (badId(id)) return status(404, { message: 'No such restore' })
     const run = await RestoreRun.findOne({ _id: id, orgId }).lean().exec()

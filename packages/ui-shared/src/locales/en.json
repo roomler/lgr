@@ -5373,7 +5373,8 @@
       "packing": "Packing documents",
       "verifying": "Verifying",
       "done": "Done"
-    }
+    },
+    "crossOrgOperatorOnly": "This backup belongs to another organization. Only a system administrator can restore it here."
   },
   "fiscalYear": {
     "subtitle": "Accounting periods, and which of them are closed to further change",
@@ -6529,7 +6530,8 @@
       "pricing": "Prices",
       "stock-availability": "Stock availability",
       "doc-import": "Document import",
-      "tags": "Tags"
+      "tags": "Tags",
+      "backup": "Backups"
     },
     "action": {
       "view": "View",
@@ -6579,7 +6581,8 @@
       "price_8": "Цена 8",
       "price_9": "Цена 9",
       "price_10": "Цена 10",
-      "price_other": "Other prices (own names, tag and customer prices)"
+      "price_other": "Other prices (own names, tag and customer prices)",
+      "restore": "Restore from a backup"
     },
     "group": {
       "invoicing": "Invoicing",
@@ -6661,7 +6664,11 @@
       "landingHint": "Where the role's people land after signing in, and from a page their role does not open.",
       "landingDefault": "The Dashboard",
       "pricesNote": "Prices it may see: hidden only once the organization's access model is \"roles\". A customer's price still applies at a level the role does not see, and a role that edits contacts can read a hidden level by tagging a contact with its name; take \"Contacts: edit\" away to close that.",
-      "pricesHidden": "Prices not visible"
+      "pricesHidden": "Prices not visible",
+      "ownerGranted": "Owner-granted",
+      "ownerGrantedHint": "Only you, the organization's owner, give this or take it away, on any role, the Administrator's included. It applies at once.",
+      "ownerGrantedOnlyOwner": "Only the organization's owner can change this.",
+      "ownerGrantedLocked": "This role is locked: nothing is added to it."
     },
     "notAvailable": {
       "title": "Not available for your role",

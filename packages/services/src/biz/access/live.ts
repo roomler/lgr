@@ -1,4 +1,4 @@
-import { grantOfRole, roleDisplay, type Grant } from 'config/access'
+import { grantOfRole, ownerGrantedOf, roleDisplay, type Grant } from 'config/access'
 import { mongoose } from 'db/connection'
 import { Role, User } from 'db/models'
 
@@ -133,7 +133,8 @@ export function accessAnswerOf(user: object | null | undefined): AccessAnswer | 
   const grant = (user as { access?: Grant } | null | undefined)?.access
   if (!grant) return null
   const role = (user as { accessRole?: ReturnType<typeof accessRoleOf> }).accessRole ?? null
-  return { all: !!grant.all, caps: grant.all ? [] : [...grant.caps].sort(), role, landing: role?.landing ?? null }
+  // An Administrator's `caps` are the owner-granted capabilities the org's owner gave the role (FR-13.26 P2), only.
+  return { all: !!grant.all, caps: grant.all ? ownerGrantedOf(grant) : [...grant.caps].sort(), role, landing: role?.landing ?? null }
 }
 
 /**

@@ -1,4 +1,4 @@
-import { isCapability, type CapabilityId } from './catalogue'
+import { isCapability, isOwnerGranted, type CapabilityId } from './catalogue'
 import { ALL, type Grant } from './grant'
 import type { LegacyClaims } from './legacy'
 import { templateGrant, templateOf } from './templates'
@@ -21,8 +21,16 @@ export interface RoleLike {
 
 export function grantOfRole(role: RoleLike | null | undefined): Grant {
   if (!role) return { caps: new Set() }
-  if (role.all) return ALL
-  if (role.isBuiltin && !role.edited && role.templateKey) return templateGrant(role.templateKey)
+  // FR-13.26 P2 (owner, 2026-12-13): the owner-granted capabilities the org's owner gave this role, stored in `caps`
+  // whatever else decides its grant. Never anything else of `caps` for the Administrator or an unedited built-in role:
+  // giving one freezes nothing (the built-in role still follows its template, the Administrator stays `all`).
+  const owner = (role.caps ?? []).filter(isOwnerGranted) as CapabilityId[]
+  if (role.all) return owner.length ? { all: true, caps: new Set(owner) } : ALL
+  if (role.isBuiltin && !role.edited && role.templateKey) {
+    const template = templateGrant(role.templateKey)
+    if (!owner.length) return template
+    return template.all ? { all: true, caps: new Set(owner) } : { caps: new Set([...template.caps, ...owner]) }
+  }
   return { caps: new Set((role.caps ?? []).filter(isCapability) as CapabilityId[]) }
 }
 
@@ -68,8 +76,11 @@ export function isLockedRole(role: RoleLike | null | undefined): boolean {
 
 /** Whether two grants allow exactly the same. */
 export function sameGrant(a: Grant, b: Grant): boolean {
-  if (a.all || b.all) return !!a.all && !!b.all
-  return a.caps.size === b.caps.size && [...a.caps].every(c => b.caps.has(c))
+  const same = (x: ReadonlySet<CapabilityId> | undefined, y: ReadonlySet<CapabilityId> | undefined) =>
+    (x?.size ?? 0) === (y?.size ?? 0) && [...(x ?? [])].every(c => !!y?.has(c))
+  // Two Administrators differ by the owner-granted capabilities one of them carries (FR-13.26 P2).
+  if (a.all || b.all) return !!a.all && !!b.all && same(a.caps, b.caps)
+  return same(a.caps, b.caps)
 }
 
 /**
