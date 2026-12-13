@@ -43,18 +43,10 @@
     </v-bottom-sheet>
   </template>
 
-  <!-- Desktop: dropdown menu. FR-05 (#12): hover-opens on true-hover desktops. -->
-  <v-menu
-    v-else
-    :close-on-content-click="true"
-    min-width="320"
-    :open-on-hover="hoverEnabled"
-    :open-on-click="true"
-    :open-delay="openDelay"
-    :close-delay="closeDelay"
-  >
+  <!-- Desktop: dropdown menu. Opens on a click only (owner, 2026-12-13: hover-open withdrawn). -->
+  <v-menu v-else :close-on-content-click="true" min-width="320">
     <template #activator="{ props }">
-      <v-btn v-bind="hoverActivator(props)" icon variant="text">
+      <v-btn v-bind="props" icon variant="text">
         <v-icon>mdi-apps</v-icon>
       </v-btn>
     </template>
@@ -94,7 +86,6 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useHoverMenus } from 'ui-shared/composables/useHoverMenus'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { holdsPortal } from 'ui-shared/nav/page-registry'
 import type { AppInfo } from './types'
@@ -112,7 +103,6 @@ const emit = defineEmits<{
 const sheet = ref(false)
 // FR-26.8.4: no Portal tile for a session without the portal area (a Seller). FR-27.5: the live role's, reactive.
 const showPortal = computed(() => holdsPortal(sessionViewer()))
-const { hoverEnabled, hoverActivator, openDelay, closeDelay } = useHoverMenus()
 
 function navigateToPortal() {
   sheet.value = false

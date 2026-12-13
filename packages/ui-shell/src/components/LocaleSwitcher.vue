@@ -1,8 +1,8 @@
 <template>
-  <!-- FR-05 (#12): hover-opens on true-hover desktops; tap unchanged. -->
-  <v-menu :open-on-hover="hoverEnabled" :open-on-click="true" :open-delay="openDelay" :close-delay="closeDelay">
+  <!-- Opens on a click only (owner, 2026-12-13: hover-open withdrawn). -->
+  <v-menu>
     <template #activator="{ props }">
-      <v-btn v-bind="hoverActivator(props)" variant="text" size="small">
+      <v-btn v-bind="props" variant="text" size="small">
         <v-icon start>mdi-translate</v-icon>
         {{ currentLocale.toUpperCase() }}
         <v-icon end size="small">mdi-menu-down</v-icon>
@@ -21,14 +21,10 @@
 </template>
 
 <script setup lang="ts">
-import { useHoverMenus } from 'ui-shared/composables/useHoverMenus'
-
 defineProps<{
   locales: string[]
   currentLocale: string
 }>()
-
-const { hoverEnabled, hoverActivator, openDelay, closeDelay } = useHoverMenus()
 
 defineEmits<{
   change: [locale: string]
