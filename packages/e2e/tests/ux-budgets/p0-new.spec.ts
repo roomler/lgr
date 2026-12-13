@@ -6,8 +6,8 @@ import { startWalk } from '../helpers/ux-budget'
  *
  * „+ Нов" sits in every app's top bar. Each leg starts on a page of one app and ends on the new
  * form of a document that lives in a different one (the till's leg stays inside Invoicing, where
- * the till lives now); the budget is ≤ 2 clicks (FR-22 §3). On a desktop the menu opens on hover
- * (FR-05), so a leg costs one click, and the recorder counts a second when hover did not open it.
+ * the till lives now); the budget is ≤ 2 clicks (FR-22 §3). The menu opens on a click only (owner,
+ * 2026-12-13: FR-05's hover-open withdrawn), so a leg costs two: open „+ Нов", choose the entry.
  * Crossing apps is a page load, which the leg records.
  *
  * Nothing is saved, so the walk needs no data of its own.

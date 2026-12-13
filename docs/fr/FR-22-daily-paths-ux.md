@@ -481,7 +481,7 @@ already delivered took them out of stock a second time, and nothing said so unti
   and debit note (#203.1, D-8).
 - **FR-22.51 (SHOULD)** ★ (favorites):
   - pins forms (`/new`) and filtered lists;
-  - opens on hover;
+  - opens on a click (hover-open withdrawn, owner, 2026-12-13);
   - appears on the App Hub and the dashboard.
 - **FR-22.52 (SHOULD)** Keyboard:
   - Ctrl+S saves;

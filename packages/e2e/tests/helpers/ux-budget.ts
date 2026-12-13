@@ -129,20 +129,15 @@ export class UxWalk {
   }
 
   /**
-   * A top-menu entry. On a desktop the group opens on hover (FR-05), so reaching an entry costs
-   * one click; when hover does not open it, the click on the group is counted as well.
+   * A top-menu entry: a click opens the group, a second one chooses the entry. A menu opens on a
+   * click only (owner, 2026-12-13: FR-05's hover-open withdrawn), so the walk counts both.
    */
   async menu(group: string, item: string | RegExp): Promise<void> {
     const inline = this.page.locator('.top-menu-inline').getByRole('button', { name: group, exact: true })
     const button = (await inline.count()) ? inline.first() : this.page.getByRole('button', { name: group, exact: true }).first()
     const entry = this.page.locator('.v-overlay--active .v-list-item').filter({ hasText: item }).first()
-    await this.hover(button, `menu „${group}"`)
-    try {
-      await entry.waitFor({ state: 'visible', timeout: 3000 })
-    } catch {
-      await this.click(button, `open the „${group}" menu (hover did not)`)
-      await entry.waitFor({ state: 'visible' })
-    }
+    await this.click(button, `open the „${group}" menu`)
+    await entry.waitFor({ state: 'visible' })
     await this.click(entry, `menu „${group}" → „${item}"`)
   }
 

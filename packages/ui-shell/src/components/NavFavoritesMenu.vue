@@ -1,18 +1,8 @@
 <template>
-  <!-- FR-22.51: opens on hover on a desktop (FR-05), like the menus beside it. -->
-  <v-menu
-    v-model="open"
-    :close-on-content-click="false"
-    location="bottom end"
-    min-width="300"
-    max-width="360"
-    :open-on-hover="hoverEnabled"
-    :open-on-click="true"
-    :open-delay="openDelay"
-    :close-delay="closeDelay"
-  >
+  <!-- FR-22.51: opens on a click only, like the menus beside it (owner, 2026-12-13: hover-open withdrawn). -->
+  <v-menu v-model="open" :close-on-content-click="false" location="bottom end" min-width="300" max-width="360">
     <template #activator="{ props }">
-      <v-btn v-bind="hoverActivator(props)" icon variant="text" :title="$t('nav.favorites')" data-testid="favorites-menu">
+      <v-btn v-bind="props" icon variant="text" :title="$t('nav.favorites')" data-testid="favorites-menu">
         <v-icon>{{ currentIsFav ? 'mdi-star' : 'mdi-star-outline' }}</v-icon>
       </v-btn>
     </template>
@@ -67,7 +57,6 @@ import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { usePageFavorites } from 'ui-shared/composables/usePageFavorites'
-import { useHoverMenus } from 'ui-shared/composables/useHoverMenus'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { PAGE_REGISTRY, APP_NAV_META, canOpenPage, matchPage, type PageDef } from 'ui-shared/nav/page-registry'
 import { openPage } from 'ui-shared/nav/open-page'
@@ -76,7 +65,6 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const { isFavorite, toggleFavorite, groupItems } = usePageFavorites()
-const { hoverEnabled, hoverActivator, openDelay, closeDelay } = useHoverMenus()
 const open = ref(false)
 
 // The router path is app-relative; window.location is the full app-prefixed one that the
