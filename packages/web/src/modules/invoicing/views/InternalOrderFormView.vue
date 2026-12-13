@@ -50,6 +50,7 @@
                 @update:search="(s: string) => onContactSearch(s, 'client')"
               />
               <v-btn v-if="!readonly" icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="openContactPicker({ kind: 'client' })" />
+              <ContactEditButton :contact-id="form.contactId" :org-url="orgUrl()" size="x-small" @updated="refreshContact" />
             </div>
           </v-col>
           <v-col cols="6" sm="3" md="2">
@@ -376,6 +377,7 @@ import PriceSelectButton from 'ui-shared/components/PriceSelectButton'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import { PRICE_DECIMALS } from 'ui-shared/composables/price-precision'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
+import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
 import EntityLink from 'ui-shared/components/EntityLink'
 import CollapsiblePanel from 'ui-shared/components/CollapsiblePanel.vue'
 import ProductLineDescription from '../components/ProductLineDescription.vue'
@@ -420,7 +422,7 @@ const {
   loadError, refusal, loadStarted, loadFailed, refused, succeeded, dismissRefusal, showSuccess, showError, showSnackbar, conversion, uomOptions,
   isEdit, formRef, loading, saving, orderStatus, orderNumber, documentNumber, readonly, baseCurrency, localeCode, rules, orgUrl, fmtCurrency,
   reservations, linkedInvoices, linkedOrderNumbers: orderNumbers, clientOptions, supplierOptions, loadingContacts,
-  contactNames, knownProducts, knownOf, onContactSearch, fetchContacts, adoptContact, warehouses, fetchWarehouses, warehouseName,
+  contactNames, knownProducts, knownOf, onContactSearch, fetchContacts, adoptContact, refreshContact, warehouses, fetchWarehouses, warehouseName,
   createAttempt, fetchPeekedNumber, deleteOrder, doAction, cascade, cascadeNow, cancelOrder, completeOrder, confirmCascade,
 } = useOrderFormBase({
   routes: customerOrderRoutes,

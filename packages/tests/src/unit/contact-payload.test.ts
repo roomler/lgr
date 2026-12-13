@@ -2,6 +2,7 @@ import { describe, it, expect } from 'bun:test'
 // PURE module. In ui-shared since FR-22.6, with the contact picker that uses it.
 import {
   buildContactPayload,
+  contactDialogForm,
   isValidOptionalEmail,
   type ContactFormState,
 } from 'ui-shared/composables/contact-payload'
@@ -160,5 +161,59 @@ describe('buildContactPayload — the МОЛ (representative)', () => {
   it('a form with no such field (the picker\'s create dialog) leaves the key out, so an import\'s МОЛ is never cleared', () => {
     expect('representative' in buildContactPayload(blankForm(), 'create')).toBe(false)
     expect('representative' in buildContactPayload(blankForm(), 'update')).toBe(false)
+  })
+})
+
+/**
+ * Owner, 2026-12-13: a document's party is edited from the document, in the picker's own dialog (`ContactDialog`).
+ * It edits the fields it shows and nothing else: the contact page's notes, МОЛ, other names, tags and payment terms
+ * stay as stored.
+ */
+describe('contactDialogForm — the party picker\'s dialog, to create or to edit', () => {
+  const stored = {
+    type: 'supplier',
+    companyName: 'Fixture Supplies Ltd',
+    firstName: 'Ana',
+    email: 'orders@fixture.test',
+    taxNumber: '000000001',
+    notes: 'call first',
+    representative: 'A. Fixture',
+    aliases: ['Fixture'],
+    tags: ['vip'],
+    paymentTermsDays: 15,
+    isActive: true,
+    addresses: [{ _id: 'a1', type: 'billing', street: 'Main 1', city: 'Sofia', isDefault: true }],
+    bankDetails: [{ _id: 'b1', bankName: 'Bank', accountNumber: '1', currency: 'EUR' }],
+  }
+
+  it('empty to create, of the type the form gives', () => {
+    const form = contactDialogForm(undefined, 'supplier')
+    expect(form.type).toBe('supplier')
+    expect(form.companyName).toBe('')
+    expect(form.addresses).toEqual([])
+    expect(contactDialogForm(null).type).toBe('customer')
+  })
+
+  it('the stored contact to edit: its type, not the form\'s, and copies of its rows', () => {
+    const form = contactDialogForm(stored, 'customer')
+    expect([form.type, form.companyName, form.firstName, form.lastName, form.email, form.taxNumber])
+      .toEqual(['supplier', 'Fixture Supplies Ltd', 'Ana', '', 'orders@fixture.test', '000000001'])
+    form.addresses[0].street = 'Changed 2'
+    form.bankDetails[0].bankName = 'Other'
+    expect(stored.addresses[0].street).toBe('Main 1')
+    expect(stored.bankDetails[0].bankName).toBe('Bank')
+  })
+
+  it('its update names only what the dialog shows, so the rest stays as stored', () => {
+    const body = buildContactPayload(contactDialogForm(stored), 'update')
+    for (const k of ['notes', 'representative', 'aliases', 'tags', 'paymentTermsDays', 'isActive']) expect(k in body).toBe(false)
+    expect(body.addresses).toEqual([{ _id: 'a1', type: 'billing', street: 'Main 1', city: 'Sofia', isDefault: true }])
+    expect(body.bankDetails).toEqual([{ _id: 'b1', bankName: 'Bank', accountNumber: '1', currency: 'EUR', isDefault: false }])
+  })
+
+  it('a box cleared in the dialog clears the stored value', () => {
+    const form = contactDialogForm(stored)
+    form.email = ''
+    expect(buildContactPayload(form, 'update').email).toBe('')
   })
 })

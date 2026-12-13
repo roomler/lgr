@@ -18,7 +18,7 @@ import type { FormProductUpdate } from './product-update'
 import type { FormProducts } from './products'
 
 export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricing, gr: FormProductUpdate, products: FormProducts) {
-  const { config, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine } = s
+  const { config, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus } = s
   const { syncDocLevelFromLines } = lines
   const { priceOptionsCache, docPriceKey, useLastPrice, reResolveLinePrices } = pricing
   const { seedUnseededLines } = gr
@@ -57,6 +57,21 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     contacts.value.push(contact)
     form.contactId = contact._id
     onContactChange(form.contactId)
+  }
+
+  /**
+   * The party, edited from the document in the picker's dialog (owner, 2026-12-13): the list shows its new data, and
+   * the document keeps it. A new document or a draft re-takes what it copies from its party (the billing address);
+   * an issued one keeps the party data it was issued with. Not `onContactChange`: prices are not re-resolved, so a
+   * fixed name never reprices a line.
+   */
+  function onContactUpdated(contact: { _id: string }) {
+    const id = contact._id
+    contacts.value = contacts.value.some((c: any) => c._id === id)
+      ? contacts.value.map((c: any) => (c._id === id ? contact : c))
+      : [contact, ...contacts.value]
+    const draft = !isEdit.value || invoiceStatus.value === 'draft'
+    if (id === form.contactId && draft && config.captureBillingAddress) captureBilling(id)
   }
 
   // ── related-invoice autofill (credit / debit) ──
@@ -274,7 +289,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   }
 
   return {
-    onContactChange, onContactCreated, prefillFromInvoice, prefillFromCopy, prefillFromProduct,
+    onContactChange, onContactCreated, onContactUpdated, prefillFromInvoice, prefillFromCopy, prefillFromProduct,
     fetchContacts, onContactSearch, contactPickerOpen, onContactPicked, ensureSelectedContactLoaded,
     fetchWarehouses, fetchInvoices, onRelatedInvoiceSearch, ensureSelectedRelatedInvoiceLoaded,
   }

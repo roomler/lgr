@@ -220,6 +220,18 @@ describe('useContactSearch', () => {
     expect(s.contacts.value.map((c) => c._id)).toEqual(['c9'])
   })
 
+  it('a contact edited in the dialog takes its place in the list, with its new name; one not listed is added', async () => {
+    const calls = server()
+    const s = useContactSearch({ orgUrl: () => '/org/o1' })
+    const a = s.search('')
+    calls[0].answer([{ _id: 'c1', companyName: 'Bob' }, { _id: 'c2', companyName: 'Bolt' }])
+    await a
+    s.update({ _id: 'c2', companyName: 'Bolt Fixed Ltd', type: 'supplier' })
+    expect(s.contacts.value.map((c) => [c._id, c.companyName])).toEqual([['c1', 'Bob'], ['c2', 'Bolt Fixed Ltd']])
+    s.update({ id: 'c3', companyName: 'New' })
+    expect(s.contacts.value.map((c) => c._id)).toEqual(['c3', 'c1', 'c2'])
+  })
+
   it('types are debounced: one request for a word typed quickly', async () => {
     const calls = server()
     const s = useContactSearch({ orgUrl: () => '/org/o1', delayMs: 20 })

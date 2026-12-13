@@ -71,6 +71,7 @@
                   @update:search="(s: string) => onContactSearch(s, 'supplier')"
                 />
                 <v-btn v-if="!readonly" icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="openContactPicker({ kind: 'supplier', gi })" />
+                <ContactEditButton :contact-id="group.supplierId" :org-url="orgUrl()" size="x-small" @updated="refreshContact" />
               </div>
               <v-text-field v-model="group.reference" :label="$t('invoicing.reference')" hide-details style="max-width: 200px" :readonly="readonly" />
             </template>
@@ -183,6 +184,7 @@
                         @update:model-value="focusDraftQuantity"
                       />
                       <v-btn icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="openContactPicker({ kind: 'draftClient' })" />
+                      <ContactEditButton :contact-id="draft.contactId" :org-url="orgUrl()" size="x-small" @updated="refreshContact" />
                     </template>
                   </div>
                   <!-- Nothing below this row yet. -->
@@ -423,8 +425,10 @@
       :client-options="clientOptions"
       :loading-contacts="loadingContacts"
       :warehouse-name="warehouseName"
+      :org-url="orgUrl()"
       @search="(s: string) => onContactSearch(s, 'client')"
       @find="openContactPicker({ kind: 'client' })"
+      @contact-updated="refreshContact"
       @submit="submitReservation"
     />
     <ConvertToInvoicesDialog v-model="convertDialog" :reservations="reservations" :contact-names="contactNames" :order-id="route.params.id as string" :reload="() => loadOrder()" />
@@ -464,6 +468,7 @@ import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import { PRICE_DECIMALS } from 'ui-shared/composables/price-precision'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
+import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
 import CollapsiblePanel from 'ui-shared/components/CollapsiblePanel.vue'
 import ProductLineDescription from '../components/ProductLineDescription.vue'
 import OrderCascadeDialog from '../components/OrderCascadeDialog.vue'
@@ -502,7 +507,7 @@ const {
   loadError, refusal, loadStarted, loadFailed, refused, succeeded, dismissRefusal, showSuccess, showError, uomOptions,
   isEdit, formRef, loading, saving, orderStatus, orderNumber, documentNumber, readonly, baseCurrency, localeCode, rules, orgUrl, fmtCurrency,
   reservations, linkedInvoices, linkedOrderNumbers: internalOrderNumbers, clientOptions, supplierOptions, loadingContacts, contactNames,
-  knownProducts, knownOf, onContactSearch, fetchContacts, withKnown, adoptContact, warehouses, fetchWarehouses, warehouseName,
+  knownProducts, knownOf, onContactSearch, fetchContacts, withKnown, adoptContact, refreshContact, warehouses, fetchWarehouses, warehouseName,
   createAttempt, fetchPeekedNumber, deleteOrder, doAction, cascade, cascadeNow, cancelOrder, completeOrder, confirmCascade,
 } = useOrderFormBase({
   routes: supplierOrderRoutes,

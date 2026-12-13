@@ -88,17 +88,16 @@
           <ContactAutocompleteWithCreate
             v-model="form.contactId"
             class="flex-grow-1"
-            :contacts="partners.contacts.value"
-            :loading="partners.loading.value"
+            :contacts="partners.contacts.value" :loading="partners.loading.value"
             :label="partnerLabel"
             :org-url="appStore.orgUrl()"
             :new-contact-type="partnerSide ?? undefined"
             :disabled="readonly"
             data-testid="movement-partner"
-            @update:search="partners.onSearch"
-            @contact-created="partners.add"
+            @update:search="partners.onSearch" @contact-created="partners.add"
           />
         </v-defaults-provider>
+        <ContactEditButton :contact-id="form.contactId" :org-url="appStore.orgUrl()" class="mt-1" @updated="partners.update" />
       </div>
 
       <div class="d-flex align-center mt-4 mb-2">
@@ -303,6 +302,7 @@ import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'
 import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
 import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompleteWithCreate.vue'
+import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
 import { useContactSearch } from 'ui-shared/composables/useContactSearch'
 import type { FormAction, StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'

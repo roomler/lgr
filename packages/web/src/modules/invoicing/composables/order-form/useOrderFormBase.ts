@@ -92,6 +92,7 @@ export interface OrderFormBase extends FormFeedback {
   fetchContacts: (pool: ContactPool, search?: string) => Promise<void>
   withKnown: (list: any[], pool: ContactPool) => any[]
   adoptContact: (c: Contact, pool: ContactPool) => string | null
+  refreshContact: (c: Pick<Contact, '_id' | 'companyName' | 'firstName' | 'lastName'>) => void
   warehouses: Ref<Warehouse[]>
   fetchWarehouses: () => Promise<void>
   warehouseName: (id: string) => string
@@ -203,6 +204,18 @@ export function useOrderFormBase(spec: OrderFormSpec): OrderFormBase {
     return id
   }
 
+  /**
+   * A contact edited from the form (`ContactEditButton`, owner 2026-12-13): its new name wherever the form shows it,
+   * in both pools. The order keeps the contact, and copies nothing else from it.
+   */
+  function refreshContact(c: Pick<Contact, '_id' | 'companyName' | 'firstName' | 'lastName'>) {
+    const name = contactName(c)
+    contactNames.value[c._id] = name
+    for (const options of [supplierOptions, clientOptions]) {
+      if (options.value.some((o) => o._id === c._id)) options.value = options.value.map((o) => (o._id === c._id ? { ...o, ...c, companyName: name } : o))
+    }
+  }
+
   async function fetchWarehouses() {
     try {
       warehouses.value = (await listWarehouses({ size: 1000 })).warehouses
@@ -283,7 +296,7 @@ export function useOrderFormBase(spec: OrderFormSpec): OrderFormBase {
     baseCurrency, localeCode, rules, orgUrl, fmtCurrency,
     reservations, activeReservations, linkedInvoices, linkedOrderNumbers, resStatusColor,
     clientOptions, supplierOptions, loadingContacts, contactNames, knownProducts, knownOf,
-    onContactSearch, fetchContacts, withKnown, adoptContact, warehouses, fetchWarehouses, warehouseName,
+    onContactSearch, fetchContacts, withKnown, adoptContact, refreshContact, warehouses, fetchWarehouses, warehouseName,
     createAttempt, fetchPeekedNumber, deleteOrder, doAction,
     cascade, cascadeNow, cancelOrder, completeOrder, confirmCascade,
   }
