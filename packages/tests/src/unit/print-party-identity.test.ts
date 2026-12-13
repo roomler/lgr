@@ -155,6 +155,10 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  * it takes none (the bill, the cash sale), in place of 9.00. With 9.00 put back in those cells, every form hashed to
  * its value from 2026-12-10 again: c9d4e446…, 7b08de42…, 6c6e5a66…, 684d9dd9…, caf0f98e…, df19f63b…. The companions
  * print no figure and keep theirs.
+ *
+ * The cash sale was re-taken on 2026-12-13, when its form began to take a line discount (owner): its second line prints
+ * 9.90 where it printed 10.00, the one difference (3ddb0f8a… before). A cash sale without a discount, as every one stored
+ * before that day, prints byte for byte as it did (`CASH_SALE_NO_DISCOUNT`, below).
  */
 const BEFORE: Record<string, string> = {
   'invoice: sales invoice, with its place (bg)': '5dcdf4f19855aa82d26faf4bd93949b5ffad0c6f20132b9788c7245f3bfe32f4',
@@ -162,12 +166,21 @@ const BEFORE: Record<string, string> = {
   'invoice: bill (bg)': '143bb2421463ac157715a45e5c73c2fc6f76ac34491025a8d38d010b68254761',
   'invoice: credit note (de)': '87c3af4929c2d3610741db55bd7c9505f4b2acdd0cdf8cb0c6506e6a23ceb915',
   'invoice: draft proforma (mk)': '5b950ea035152d687860a5e320d71d09b8614e959f21e70c9ff315dfcad624a7',
-  'invoice: cash sale (bg)': '3ddb0f8a6e20408e57934f40483af0dcc70c1bb574cebacb21933ae32e88c17f',
+  'invoice: cash sale (bg)': '345f5f5b4d77d570f8af1df3aa958df2602e7599d49de1423ebd7a10ced8f8e8',
   'companion: certificate (bg)': '3848445ca7469527c1fa8afde3fd3eb83daa32ae34ddeaef86e870b04a46bfc1',
   'sheet: certificate (bg)': 'c507749cdbe5d1b5b91cb3a71b31c277823de598ae4accc0027a81310796211a',
   'companion: handover protocol (en)': 'e658ee0dbf4515c40b8d24479863cc01e33f90ee95ea38ac70bd144c67b10536',
   'sheet: handover protocol (en)': '8285b80e8e04574a40164a56b2880d9f74e8eb75fefa1a67674f426da190716e',
 }
+
+/** The cash sale's print with no line discount, taken from the renderer before a cash sale took one (master at c195bedb). */
+const CASH_SALE_NO_DISCOUNT = '865e8ce5184516d46a6a2749b047dd201748eaffb8e799453affe0c9d575728c'
+
+describe('a cash sale without a discount prints exactly as before a cash sale took one (2026-12-13)', () => {
+  it('the invoice form: cash sale (bg), its lines without a discount', () => {
+    expect(sha(invoiceHtml('cash sale (bg)', ORG, CONTACT, { lines: LINES.map(l => ({ ...l, discount: 0 })) }))).toBe(CASH_SALE_NO_DISCOUNT)
+  })
+})
 
 describe('a document that names no МОЛ and no place of issue prints exactly as before FR-25a', () => {
   for (const name of Object.keys(INVOICES)) {
