@@ -25,6 +25,7 @@
             @update:search="(s: string) => emit('search', s)"
           />
           <v-btn icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="emit('find')" />
+          <ContactEditButton :contact-id="state.contactId" :org-url="orgUrl" size="x-small" @updated="(c) => emit('contact-updated', c)" />
         </div>
         <v-text-field
           v-model.number="state.quantity"
@@ -62,6 +63,7 @@
  */
 import { useI18n } from 'vue-i18n'
 import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
+import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
 import type { ClientChangeState } from '../../composables/order-form/useStagedReservations'
 
 const props = defineProps<{
@@ -69,6 +71,8 @@ const props = defineProps<{
   clientOptions: any[]
   loadingContacts: boolean
   warehouseName: (id: string) => string
+  /** `/org/<id>` of the tab's org, where the client is edited. */
+  orgUrl: string
 }>()
 const { t } = useI18n()
 /** A deactivated contact is marked, and choosable only as the client the reservation holds now. */
@@ -78,6 +82,8 @@ const emit = defineEmits<{
   search: [text: string]
   /** The wide contact picker, for this dialog's client. */
   find: []
+  /** The client, edited in the party picker's dialog (owner, 2026-12-13): the form shows its new name. */
+  'contact-updated': [contact: { _id: string; companyName?: string }]
   submit: []
 }>()
 </script>

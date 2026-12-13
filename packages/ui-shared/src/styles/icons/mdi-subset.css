@@ -38,6 +38,10 @@
   content: "\F1372";
 }
 
+.mdi-account-edit::before {
+  content: "\F06BC";
+}
+
 .mdi-account-edit-outline::before {
   content: "\F0FFB";
 }

@@ -11,6 +11,7 @@ paths:
   - "packages/web/src/modules/inventory/components/ProductDocActions.vue"
   - "packages/ui-shared/src/components/{EntityFormShell,FormActionBar,ListScaffold,ListLoadError,RowActionsMenu,GRProductUpdateCell}.vue"
   - "packages/ui-shared/src/components/form-action-collapse.ts"
+  - "packages/ui-shared/src/components/{ContactAutocompleteWithCreate,ContactDialog,ContactEditButton}.vue"
   - "packages/ui-shared/src/composables/{usePendingChanges,latest-only,row-key,confirm,useFormFeedback,load-failure,usePaginatedTable,useListQueryState}.ts"
   - "packages/ui-shared/src/format/**"
   - "packages/config/src/price-precision.ts"
@@ -191,3 +192,18 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   bridge holds makes every sale on it a 503 until a connect or an `online`/`offline` write clears it. The create takes
   the form's `isActive` (default true). A device's warehouse is the model's required field: both schemas refuse `null`,
   and the form cannot clear it.
+
+## The party edited from the document (owner, 2026-12-13)
+
+- **„Edit contact" (`mdi-account-edit`) stands beside every document's party**: the document forms, right of „Create New
+  Contact" (the picker's `openEditDialog`); the stock movement, the orders' supplier and customer, and a reservation's
+  client (`ui-shared/components/ContactEditButton.vue`). It shows for a chosen contact to a person with `contacts.edit`
+  (`v-cap`), on an issued or booked document too: it edits the contact, not the document. The server's check decides.
+- **One dialog creates and edits** (`ui-shared/components/ContactDialog.vue`). An edit reads the contact by id and saves
+  `PUT /invoicing/contact/:id` with `buildContactPayload(contactDialogForm(…), 'update')`, which names only the fields the
+  dialog shows: the notes, the МОЛ, the other names, the tags and the payment terms stay as stored.
+- ⚠ **After the save the form takes the new data without `onContactChange`** (`parts/party.ts#onContactUpdated`): the
+  picker shows it and the document keeps its `contactId`; a new document or a draft re-takes the billing address, an
+  issued one keeps the party data it was issued with; no line is repriced (`onContactChange` re-resolves the prices, and
+  a fixed name must not change one). `unit/document-party-contact-edit.test.ts` and `e2e/contact-inline-create.spec.ts`
+  hold it.

@@ -10,22 +10,26 @@
         <!-- FR-22.37: why the API refused it, where the user is looking. -->
         <v-alert v-if="error" type="error" variant="tonal" density="compact" class="mb-3" role="alert" data-testid="reservation-create-error">{{ error }}</v-alert>
 
-        <v-autocomplete
-          ref="clientRef"
-          v-model="contactId"
-          :items="clients.contacts.value"
-          :item-title="contactTitle"
-          item-value="_id"
-          :item-props="clientItemProps"
-          :label="$t('invoicing.customer')"
-          :loading="clients.loading.value"
-          no-filter
-          density="compact"
-          variant="outlined"
-          class="mb-2"
-          @update:search="onClientSearch"
-          @update:model-value="onClientPicked"
-        />
+        <div class="d-flex align-start ga-1 mb-2">
+          <v-autocomplete
+            ref="clientRef"
+            v-model="contactId"
+            :items="clients.contacts.value"
+            :item-title="contactTitle"
+            item-value="_id"
+            :item-props="clientItemProps"
+            :label="$t('invoicing.customer')"
+            :loading="clients.loading.value"
+            no-filter
+            density="compact"
+            variant="outlined"
+            class="flex-grow-1"
+            @update:search="onClientSearch"
+            @update:model-value="onClientPicked"
+          />
+          <!-- The client, edited in the party picker's dialog (owner, 2026-12-13). -->
+          <ContactEditButton :contact-id="contactId" :org-url="orgUrl()" class="mt-1" @updated="clients.update" />
+        </div>
 
         <v-autocomplete
           ref="productRef"
@@ -136,6 +140,7 @@ import { createReservation, getReservationSources, repeatReservation } from '../
 import { getProduct, listProducts, type Product } from '../api/products'
 import { useContactSearch, contactTitle } from 'ui-shared/composables/useContactSearch'
 import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
+import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
 import { useAppStore } from '../store/app.store'
 import {
   defaultSourceKey, demandKey, keyOfReservation, sourceBody, sourceOptions,

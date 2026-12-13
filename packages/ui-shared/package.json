@@ -32,6 +32,7 @@
     "./components/ContactPickerDialog.vue": "./src/components/ContactPickerDialog.vue",
     "./components/ContactAutocompleteWithCreate": "./src/components/ContactAutocompleteWithCreate.vue",
     "./components/ContactAutocompleteWithCreate.vue": "./src/components/ContactAutocompleteWithCreate.vue",
+    "./components/ContactEditButton.vue": "./src/components/ContactEditButton.vue",
     "./composables/useContactSearch": "./src/composables/useContactSearch.ts",
     "./composables/inactive-contact": "./src/composables/inactive-contact.ts",
     "./composables/stock-refusals": "./src/composables/stock-refusals.ts",

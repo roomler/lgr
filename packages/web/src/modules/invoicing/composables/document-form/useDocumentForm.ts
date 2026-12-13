@@ -73,7 +73,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     onProductPicked,
   } = products
   const party = useFormParty(state, lines, pricing, gr, products)
-  const { onContactChange, onContactCreated, onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch } = party
+  const { onContactChange, onContactCreated, onContactUpdated, onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch } = party
   const load = useFormLoad(state, lines, gr, party)
   const { applyImportedDocument, loadDocument } = load
   const {
@@ -372,7 +372,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // one price for the whole document
     docPriceEnabled, docPriceKey, docPriceItems, docPriceLoading, hasPricedLines, loadDocPriceChoices, applyDocPrice,
     // #145: the customer's last price
-    lastPriceEnabled, useLastPrice, lastPriceLoading, onUseLastPriceChange, onContactChange, onContactCreated,
+    lastPriceEnabled, useLastPrice, lastPriceLoading, onUseLastPriceChange, onContactChange, onContactCreated, onContactUpdated,
     onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch,
     // export
     showExportDialog, printNote, companionNote, companionNumbers, exportLoading, onExportSingle,

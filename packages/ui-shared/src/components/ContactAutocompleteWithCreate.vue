@@ -28,97 +28,8 @@
       </template>
     </v-autocomplete>
 
-    <!-- Inline Create Contact Dialog — wide, mirrors ContactFormView layout -->
-    <v-dialog v-model="createDialog" max-width="1400" scrollable persistent>
-      <v-card>
-        <v-toolbar color="surface" flat density="compact">
-          <v-toolbar-title class="text-body-1 font-weight-bold">{{ $t('invoicing.createContact') }}</v-toolbar-title>
-          <v-spacer />
-          <v-btn :aria-label="$t('common.close')" :title="$t('common.close')" icon="mdi-close" variant="text" size="small" @click="createDialog = false" />
-        </v-toolbar>
-        <v-card-text class="pa-4">
-          <v-form ref="createFormRef">
-            <v-defaults-provider :defaults="{
-              VTextField: { density: 'compact', variant: 'outlined' },
-              VSelect: { density: 'compact', variant: 'outlined' },
-              VAutocomplete: { density: 'compact', variant: 'outlined' },
-              VTextarea: { density: 'compact', variant: 'outlined' },
-            }">
-              <h3 class="text-subtitle-2 font-weight-bold mb-2">{{ $t('invoicing.generalInfo') }}</h3>
-              <v-row dense>
-                <v-col cols="12" md="6">
-                  <v-text-field v-model="newContact.companyName" :label="`${$t('invoicing.companyName')} *`" :rules="[rules.required]" autofocus />
-                </v-col>
-                <v-col cols="12" md="6">
-                  <v-select
-                    v-model="newContact.type"
-                    :label="`${$t('common.type')} *`"
-                    :items="[
-                      { title: $t('invoicing.customer'), value: 'customer' },
-                      { title: $t('invoicing.supplier'), value: 'supplier' },
-                      { title: $t('invoicing.both'), value: 'both' },
-                    ]"
-                    :rules="[rules.required]"
-                  />
-                </v-col>
-              </v-row>
-              <v-row dense>
-                <v-col cols="12" md="4">
-                  <v-text-field v-model="newContact.firstName" :label="$t('common.firstName')" />
-                </v-col>
-                <v-col cols="12" md="4">
-                  <v-text-field v-model="newContact.lastName" :label="$t('common.lastName')" />
-                </v-col>
-                <v-col cols="12" md="4">
-                  <v-text-field v-model="newContact.email" :label="$t('invoicing.email')" type="email" :rules="[rules.email]" />
-                </v-col>
-              </v-row>
-              <v-row dense>
-                <v-col cols="12" md="4">
-                  <v-text-field v-model="newContact.phone" :label="$t('invoicing.phone')" />
-                </v-col>
-                <v-col cols="12" md="4">
-                  <v-text-field v-model="newContact.mobile" :label="$t('invoicing.mobile')" />
-                </v-col>
-                <v-col cols="12" md="4">
-                  <v-text-field v-model="newContact.taxId" :label="$t('invoicing.taxId')" />
-                </v-col>
-              </v-row>
-              <v-row dense>
-                <v-col cols="12" md="4">
-                  <v-text-field v-model="newContact.taxNumber" :label="$t('invoicing.taxNumber')">
-                    <template #append-inner>
-                      <v-btn icon="mdi-magnify" size="x-small" variant="text" :loading="lookingUp" :title="$t('invoicing.lookupCompany')" @click="doLookup(newContact.taxNumber)" />
-                    </template>
-                  </v-text-field>
-                </v-col>
-                <v-col cols="12" md="4">
-                  <v-text-field v-model="newContact.vatNumber" :label="$t('invoicing.vatNumber')">
-                    <template #append-inner>
-                      <v-btn icon="mdi-magnify" size="x-small" variant="text" :loading="lookingUp" :title="$t('invoicing.lookupCompany')" @click="doLookup(newContact.vatNumber)" />
-                    </template>
-                  </v-text-field>
-                </v-col>
-                <v-col cols="12" md="4">
-                  <v-text-field v-model="newContact.website" :label="$t('invoicing.website')" />
-                </v-col>
-              </v-row>
-
-              <v-divider class="my-4" />
-
-              <AddressBankEditor v-model:addresses="newContact.addresses" v-model:bankDetails="newContact.bankDetails" />
-
-              <p class="text-caption text-medium-emphasis mt-3 mb-0">{{ $t('common.requiredFieldsNote') }}</p>
-            </v-defaults-provider>
-          </v-form>
-        </v-card-text>
-        <v-card-actions class="px-4 py-2">
-          <v-spacer />
-          <v-btn variant="text" @click="createDialog = false">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="primary" variant="flat" :loading="saving" @click="saveContact">{{ $t('common.save') }}</v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <!-- The contact dialog: a new contact, or the chosen one edited (owner, 2026-12-13). -->
+    <ContactDialog ref="dialogRef" :org-url="orgUrl" :new-contact-type="newContactType" @created="onCreated" @updated="onUpdated" />
   </div>
 </template>
 
@@ -127,7 +38,8 @@
  * A party picker that can also create the party: every document form's customer or supplier (an
  * offer's, a proforma's and a bill's too), the cash sale's customer and the goods receipt's
  * „Доставчик". Creating needs `contacts.create`: without it the entry at the foot of the list is
- * hidden (`v-cap`), and the picker only picks.
+ * hidden (`v-cap`), and the picker only picks. The chosen contact is edited in the same dialog
+ * (`openEditDialog`, `ContactDialog`), from a button the form shows to a person with `contacts.edit`.
  *
  * Promoted from the invoicing module (FR-22.6) so the receipt form in inventory could use it. It only
  * SHOWS `contacts`: the caller owns the list and answers `update:search` with a server query —
@@ -140,12 +52,9 @@
  */
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { httpClient } from '../composables/useHttpClient'
-import { useSnackbar } from '../composables/useSnackbar'
 import { contactTitle } from '../composables/useContactSearch'
 import { inactiveContactItemProps, isInactiveContact } from '../composables/inactive-contact'
-import { buildContactPayload, isValidOptionalEmail } from '../composables/contact-payload'
-import AddressBankEditor from './AddressBankEditor.vue'
+import ContactDialog from './ContactDialog.vue'
 
 interface Contact { _id: string; companyName?: string; [key: string]: any }
 
@@ -177,10 +86,11 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
   'update:search': [value: string]
   'contact-created': [contact: Contact]
+  /** The chosen contact, edited in the dialog: the route's answer. The field keeps it; the caller's list takes it. */
+  'contact-updated': [contact: Contact]
 }>()
 
-const { t, te } = useI18n()
-const { showSuccess, showError } = useSnackbar()
+const { t } = useI18n()
 
 /**
  * Vuetify writes the chosen contact's name back into the search box. That is not a query: passed
@@ -192,29 +102,7 @@ function onSearch(text: string) {
   emit('update:search', text)
 }
 
-const createDialog = ref(false)
-const createFormRef = ref()
-const saving = ref(false)
-const lookingUp = ref(false)
-
-const emptyAddress = () => ({ type: 'billing', street: '', city: '', postalCode: '', country: '', isDefault: true })
-const emptyBank = () => ({ bankName: '', accountNumber: '', iban: '', swift: '', currency: 'EUR', isDefault: false })
-const emptyContact = () => ({
-  companyName: '',
-  type: props.newContactType || 'customer',
-  firstName: '',
-  lastName: '',
-  email: '',
-  phone: '',
-  mobile: '',
-  taxId: '',
-  taxNumber: '',
-  vatNumber: '',
-  website: '',
-  addresses: [] as Array<ReturnType<typeof emptyAddress>>,
-  bankDetails: [] as Array<ReturnType<typeof emptyBank>>,
-})
-const newContact = ref(emptyContact())
+const dialogRef = ref<InstanceType<typeof ContactDialog> | null>(null)
 
 const allItems = computed(() => props.contacts)
 const itemProps = computed(() => inactiveContactItemProps(
@@ -226,64 +114,30 @@ const itemProps = computed(() => inactiveContactItemProps(
 const chosenInactive = computed(() => isInactiveContact(props.contacts.find(c => c._id === props.modelValue)))
 const rules = {
   required: (v: string) => !!v || t('validation.required'),
-  email: (v: string) => isValidOptionalEmail(v) || t('validation.invalidEmail'),
 }
-
-function orgUrl() { return props.orgUrl }
 
 function openCreateDialog() {
-  newContact.value = emptyContact()
-  createDialog.value = true
+  dialogRef.value?.openCreate()
 }
 
-async function doLookup(value: string) {
-  if (!value?.trim()) return
-  lookingUp.value = true
-  try {
-    const { data } = await httpClient.get(`${orgUrl()}/invoicing/contact/lookup/${encodeURIComponent(value.trim())}`)
-    const info = data.company || data
-    if (info.taxNumber) newContact.value.taxNumber = info.taxNumber
-    if (info.vatNumber) newContact.value.vatNumber = info.vatNumber
-    if (info.companyName) newContact.value.companyName = info.companyName
-    if (info.address) {
-      const billing = newContact.value.addresses.find(a => a.type === 'billing') || emptyAddress()
-      billing.street = info.address.street || billing.street
-      billing.city = info.address.city || billing.city
-      billing.postalCode = info.address.postalCode || billing.postalCode
-      billing.country = info.address.country || billing.country
-      if (!newContact.value.addresses.includes(billing)) newContact.value.addresses.push(billing)
-    }
-    showSuccess(info.companyName ? t('invoicing.companyFound') : t('invoicing.vatConfirmed'))
-  } catch (e: any) {
-    // Why the check could not run, in the person's language. An answer with no reason it knows (an
-    // older server) reads as before.
-    const reason = e?.response?.data?.reason
-    const why = typeof reason === 'string' ? `invoicing.vatLookupUnavailable.${reason}` : ''
-    showError(why && te(why) ? t(why) : t('invoicing.companyNotFound'))
-  } finally {
-    lookingUp.value = false
-  }
+/**
+ * The chosen contact, edited where the document is (owner, 2026-12-13): the same dialog, read from the contact as
+ * stored. A form shows its way in beside its create button, to a person with `contacts.edit`.
+ */
+function openEditDialog() {
+  if (props.modelValue) void dialogRef.value?.openEdit(props.modelValue)
 }
 
-async function saveContact() {
-  const { valid } = await createFormRef.value.validate()
-  if (!valid) return
-  saving.value = true
-  try {
-    const { data } = await httpClient.post(`${orgUrl()}/invoicing/contact`, buildContactPayload(newContact.value, 'create'))
-    const created = data.contact || data
-    showSuccess(t('invoicing.contactCreated'))
-    emit('contact-created', created)
-    emit('update:modelValue', created._id || created.id)
-    createDialog.value = false
-  } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
-  } finally {
-    saving.value = false
-  }
+function onCreated(created: Contact) {
+  emit('contact-created', created)
+  emit('update:modelValue', created._id || created.id)
 }
 
-// The document banner has its own "new contact" button: the create entry at the foot of the
-// dropdown is only found by scrolling past every listed contact.
-defineExpose({ openCreateDialog })
+function onUpdated(updated: Contact) {
+  emit('contact-updated', updated)
+}
+
+// The document banner has its own "new contact" and "edit contact" buttons: the create entry at the
+// foot of the dropdown is only found by scrolling past every listed contact.
+defineExpose({ openCreateDialog, openEditDialog })
 </script>

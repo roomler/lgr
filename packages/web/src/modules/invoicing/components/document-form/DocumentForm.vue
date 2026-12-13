@@ -44,6 +44,7 @@
                 @update:model-value="onContactChange"
                 @update:search="onContactSearch"
                 @contact-created="onContactCreated"
+                @contact-updated="onContactUpdated"
               />
               <v-btn
                 icon="mdi-magnify-expand"
@@ -66,6 +67,21 @@
                 :aria-label="$t('invoicing.createContact')"
                 data-testid="create-contact-btn"
                 @click="contactCreateRef?.openCreateDialog()"
+              />
+              <!-- The chosen party, edited in the same dialog (owner, 2026-12-13), by a person who may edit
+                   contacts. A draft re-takes its billing address; an issued document keeps what it was issued
+                   with (`parts/party.ts#onContactUpdated`). -->
+              <v-btn
+                v-if="form.contactId"
+                v-cap="'contacts.edit'"
+                icon="mdi-account-edit"
+                size="small"
+                variant="text"
+                color="primary"
+                :title="$t('invoicing.editContact')"
+                :aria-label="$t('invoicing.editContact')"
+                data-testid="edit-contact-btn"
+                @click="contactCreateRef?.openEditDialog()"
               />
               <v-btn
                 v-if="form.contactId"
@@ -632,6 +648,7 @@ const {
   rules,
   onContactChange,
   onContactCreated,
+  onContactUpdated,
   onContactSearch,
   contactPickerOpen,
   onContactPicked,

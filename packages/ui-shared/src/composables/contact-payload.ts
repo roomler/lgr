@@ -140,6 +140,88 @@ function cleanBankDetails(list: ContactFormBankDetail[]): ContactFormBankDetail[
   return out
 }
 
+/** A row of the dialog's address editor (`AddressBankEditor`): every box it shows holds a string. */
+export type ContactDialogAddress = {
+  _id?: string
+  type: string
+  street: string
+  street2?: string
+  city: string
+  state?: string
+  postalCode: string
+  country: string
+  isDefault: boolean
+}
+
+/** A row of the dialog's bank editor. */
+export type ContactDialogBankDetail = {
+  _id?: string
+  bankName: string
+  accountNumber: string
+  iban: string
+  swift: string
+  currency: string
+  isDefault: boolean
+}
+
+/** What the party picker's contact dialog shows (`ContactDialog`): the fields of a contact it creates or edits. */
+export interface ContactDialogForm extends ContactFormState {
+  companyName: string
+  firstName: string
+  lastName: string
+  email: string
+  phone: string
+  mobile: string
+  taxId: string
+  taxNumber: string
+  vatNumber: string
+  website: string
+  addresses: ContactDialogAddress[]
+  bankDetails: ContactDialogBankDetail[]
+}
+
+/**
+ * The dialog's state: empty, of `type`, to create a contact; the stored contact, to edit it (owner, 2026-12-13: the
+ * party is edited from every document). Only the fields the dialog shows, its rows copied: an update built from it
+ * (`buildContactPayload(…, 'update')`) names no other field, so what the dialog does not show (the notes, the МОЛ,
+ * the other names, the tags, the payment terms, whether it is active) stays as stored.
+ */
+export function contactDialogForm(contact?: Partial<ContactFormState> | null, type = 'customer'): ContactDialogForm {
+  const c = contact ?? {}
+  return {
+    companyName: c.companyName || '',
+    type: c.type || type,
+    firstName: c.firstName || '',
+    lastName: c.lastName || '',
+    email: c.email || '',
+    phone: c.phone || '',
+    mobile: c.mobile || '',
+    taxId: c.taxId || '',
+    taxNumber: c.taxNumber || '',
+    vatNumber: c.vatNumber || '',
+    website: c.website || '',
+    // A box the stored row leaves out is an empty one here; the save leaves an empty one out again.
+    addresses: (c.addresses ?? []).map(a => ({
+      ...a,
+      type: a.type || 'billing',
+      street: a.street || '',
+      city: a.city || '',
+      postalCode: a.postalCode || '',
+      country: a.country || '',
+      isDefault: !!a.isDefault,
+    })),
+    bankDetails: (c.bankDetails ?? []).map(b => ({
+      ...b,
+      bankName: b.bankName || '',
+      accountNumber: b.accountNumber || '',
+      iban: b.iban || '',
+      swift: b.swift || '',
+      currency: b.currency || 'EUR',
+      isDefault: !!b.isDefault,
+    })),
+  }
+}
+
 /**
  * `create` leaves out every text field left empty. `update` sends `''`, so that clearing a box
  * on an existing contact actually clears the stored value.
