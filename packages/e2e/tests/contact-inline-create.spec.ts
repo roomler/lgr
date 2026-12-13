@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { loginForApp } from './helpers/login'
-import { apiDelete, apiGet, apiLogin } from './helpers/api'
+import { apiDelete, apiGet, apiLogin, apiPost } from './helpers/api'
 import { openSelect } from './helpers/vuetify'
 
 test.describe('Inline Contact Creation', () => {
@@ -169,4 +169,123 @@ test.describe('A new contact from the offer, proforma and bill forms', () => {
       expect(found.map((c: any) => [c.companyName, c.type])).toEqual([[name, form.side]])
     })
   }
+})
+
+/**
+ * Owner, 2026-12-13: the party of every financial document is edited from the document, in the dialog that creates
+ * one, opened in an edit mode (`ContactDialog`). After the save the picker shows the new name, the document keeps the
+ * contact, and no line changes: a fixed name must not reprice a line, as choosing another party does. Each document
+ * here is its own draft, of a contact of its own whose line price is not the article's (a reprice would show).
+ */
+test.describe('The contact edited from the document', () => {
+  const stamp = Date.now().toString(36)
+  const made: string[] = []
+
+  test.afterAll(async () => {
+    const session = await apiLogin()
+    for (const id of made) await apiDelete(session, `/invoicing/contact/${id}`)
+  })
+
+  /** A contact of its own, an article whose price is not the line's, and a warehouse. */
+  async function party(name: string) {
+    const s = await apiLogin()
+    const contactRes = await apiPost(s, '/invoicing/contact', {
+      type: 'both', companyName: name,
+      addresses: [{ type: 'billing', street: `Fixture street ${stamp}`, city: 'Fixture city', isDefault: true }],
+    })
+    expect(contactRes.ok, 'the contact is created').toBeTruthy()
+    const contact = (await contactRes.json()).contact
+    made.push(String(contact._id))
+    const productRes = await apiPost(s, '/warehouse/product', {
+      sku: `E2E-EDIT-${name.length}-${stamp}`, name: `E2E edit article ${stamp}`, category: 'General', type: 'goods', unit: 'pcs',
+      purchasePrice: 2.5, sellingPrice: 4, taxRate: 20,
+    })
+    expect(productRes.ok, 'the article is created').toBeTruthy()
+    const product = (await productRes.json()).product
+    const warehouses = (await apiGet(s, '/warehouse/warehouse?size=100')).warehouses || []
+    const warehouse = warehouses.find((w: any) => w.isDefault) || warehouses[0]
+    expect(warehouse, 'the seed has a warehouse').toBeTruthy()
+    return { s, contact, product, warehouse, today: new Date().toISOString().slice(0, 10) }
+  }
+
+  /** Every line's text and the values of its fields. */
+  const lineFields = (page: Parameters<typeof loginForApp>[0]) => page.locator('main tbody tr').evaluateAll((rows) => rows.map((r) =>
+    [r.textContent || '', ...Array.from(r.querySelectorAll('input, textarea')).map((i) => (i as HTMLInputElement).value)].join(' | ')))
+
+  async function editName(page: Parameters<typeof loginForApp>[0], from: string, to: string) {
+    const button = page.getByTestId('edit-contact-btn')
+    await expect(button).toBeVisible()
+    await expect(button).toHaveAttribute('data-cap', 'contacts.edit')
+    await button.click()
+    const dialog = page.locator('.v-dialog').filter({ hasText: /edit contact/i })
+    await expect(dialog).toBeVisible()
+    const companyName = dialog.getByLabel(/company name/i)
+    // Read from the contact as stored, not from the picker's row.
+    await expect(companyName).toHaveValue(from)
+    await companyName.fill(to)
+    await dialog.getByRole('button', { name: /^save$/i }).click()
+    await expect(dialog).toBeHidden()
+  }
+
+  test('an invoice: the picker shows the new name, the document keeps the contact, and no line is repriced', async ({ page }) => {
+    const name = `E2E edit invoice party ${stamp}`
+    const { s, contact, product, warehouse, today } = await party(name)
+    const invoiceRes = await apiPost(s, '/invoices', {
+      type: 'invoice', direction: 'outgoing', contactId: contact._id, issueDate: today, currency: 'EUR',
+      lines: [{ productId: product._id, warehouseId: warehouse._id, description: product.name, quantity: 3, unit: 'pcs', unitPrice: 7.25, taxRate: 20 }],
+      subtotal: 21.75, total: 26.1,
+    })
+    expect(invoiceRes.ok, 'the draft invoice is created').toBeTruthy()
+    const invoice = (await invoiceRes.json()).invoice
+    const id = String(invoice._id || invoice.id)
+
+    await loginForApp(page)
+    await page.goto(`/invoicing/invoices/${id}/edit`)
+    const partyField = page.locator('.doc-banner-party')
+    await expect(partyField).toContainText(name, { timeout: 15000 })
+    await page.waitForLoadState('networkidle')
+    const before = await lineFields(page)
+    expect(before.join(' ')).toContain('7.25')
+
+    const renamed = `${name} renamed`
+    await editName(page, name, renamed)
+    await expect(partyField).toContainText(renamed)
+    await page.waitForLoadState('networkidle')
+    expect(await lineFields(page)).toEqual(before)
+
+    // Stored: the contact has its new name; the invoice still names it, as it was saved.
+    expect((await apiGet(s, `/invoicing/contact/${contact._id}`)).contact.companyName).toBe(renamed)
+    const stored = (await apiGet(s, `/invoices/${id}`)).invoice
+    expect([String(stored.contactId?._id ?? stored.contactId), stored.lines[0].unitPrice]).toEqual([String(contact._id), 7.25])
+  })
+
+  test('a stock movement: the picker shows the new name and the movement keeps its partner and its lines', async ({ page }) => {
+    const name = `E2E edit movement party ${stamp}`
+    const { s, contact, product, warehouse, today } = await party(name)
+    const movementRes = await apiPost(s, '/warehouse/movement', {
+      type: 'receipt', date: today, toWarehouseId: warehouse._id, contactId: contact._id,
+      lines: [{ productId: product._id, quantity: 3, unitCost: 3.15, totalCost: 9.45 }], totalAmount: 9.45,
+    })
+    expect(movementRes.ok, 'the draft movement is created').toBeTruthy()
+    const movement = (await movementRes.json()).stockMovement
+    const id = String(movement._id || movement.id)
+
+    await loginForApp(page)
+    await page.goto(`/inventory/movements/${id}`)
+    const partner = page.getByTestId('movement-partner')
+    await expect(partner).toContainText(name, { timeout: 15000 })
+    await page.waitForLoadState('networkidle')
+    const before = await lineFields(page)
+    expect(before.join(' ')).toContain('3.15')
+
+    const renamed = `${name} renamed`
+    await editName(page, name, renamed)
+    await expect(partner).toContainText(renamed)
+    await page.waitForLoadState('networkidle')
+    expect(await lineFields(page)).toEqual(before)
+
+    expect((await apiGet(s, `/invoicing/contact/${contact._id}`)).contact.companyName).toBe(renamed)
+    const stored = (await apiGet(s, `/warehouse/movement/${id}`)).stockMovement
+    expect(String(stored.contactId?._id ?? stored.contactId)).toBe(String(contact._id))
+  })
 })
