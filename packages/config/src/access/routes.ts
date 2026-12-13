@@ -325,6 +325,10 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   ['PUT tags/:id', any('tags.edit')],
   ['DELETE tags/:id', any('tags.edit')],
 
+  // Owner, 2026-12-13: whoever may invite adds someone they already work with, without an invitation. `user`'s rule
+  // (users.edit) would refuse an inviter who may not edit people.
+  ['POST user/add-existing', self('invites.manage, a role within reach (FR-27.8) and only a person the caller works with (account.service#addExistingMember)', ['invites.manage'])],
+
   // What every member does for themselves.
   ['POST audit-logs', member('a note on a record, attributed to its author; the controller accepts action `note` and nothing else')],
   ['PUT notification/:id/read', member("the caller's own notifications only (filtered on userId)")],

@@ -63,6 +63,9 @@ export type IdentityRefusal =
   | 'found_on_lgrai'
   // FR-20.42 (B29): the org's server cannot take a join now (not registered, a clone alarm, the org not active on it)
   | 'home_unavailable'
+  // Owner, 2026-12-13: adding a person by address finds no one the actor works with: the one answer for no account
+  // and for a stranger alike (`account.service#addExistingMember`)
+  | 'invite_instead'
 
 const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   identity_exists: {
@@ -127,6 +130,10 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   home_unavailable: {
     status: 409,
     message: 'This organization’s server cannot take new people right now. Try again later, or ask its administrator.',
+  },
+  invite_instead: {
+    status: 422,
+    message: 'There is no one we can add by this address. Send an invitation instead.',
   },
 }
 
