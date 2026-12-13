@@ -6678,11 +6678,11 @@
     "jump": {
       "open": "Find a document by its number (Ctrl+K)",
       "label": "Document number",
-      "hint": "Type or paste a number, then press Enter",
-      "none": "No document has the number {number}.",
+      "hint": "Type any part of a number; ↑/↓ choose, Enter opens",
+      "none": "No document number contains {number}.",
       "several": "Several documents have the number {number}. Choose one:",
-      "prefix": "Numbers that begin with {number}:",
-      "more": "Only the first {n} are listed: type more of the number.",
+      "contains": "Numbers that contain {number}:",
+      "more": "Too many documents match: only the first {n} are listed. Type more of the number to narrow the search.",
       "failed": "The search did not answer. Try again.",
       "viaDraft": "draft {number}",
       "kind": {
