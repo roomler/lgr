@@ -2005,6 +2005,21 @@
       "emailNotConfigured": "Auf diesem Server ist keine E-Mail eingerichtet, daher wurde nichts an {email} gesendet. Senden Sie den Link bitte selbst.",
       "emailFailed": "Die E-Mail an {email} konnte nicht gesendet werden. Senden Sie den Link bitte selbst."
     },
+    "addPerson": {
+      "add": "Jetzt hinzufügen",
+      "hint": "Wer bereits in einer anderen Organisation mit Ihnen arbeitet, kann sofort hinzugefügt werden, ohne Einladung.",
+      "added": "{name} ist jetzt Mitglied dieser Organisation.",
+      "reactivated": "Die Mitgliedschaft von {name} in dieser Organisation ist wieder aktiv.",
+      "errors": {
+        "invite_instead": "Unter dieser Adresse können wir niemanden hinzufügen. Senden Sie stattdessen eine Einladung.",
+        "invalid_email": "Geben Sie die E-Mail-Adresse der Person ein, die Sie hinzufügen.",
+        "administrator_only": "Nur ein Administrator vergibt die Rolle Administrator oder das Recht, Rollen zu verwalten.",
+        "beyond_your_role": "Sie können keine Rolle vergeben, die mehr erlaubt als Ihre eigene.",
+        "role_not_found": "Diese Rolle gibt es in der Organisation nicht mehr. Wählen Sie eine andere.",
+        "no_role": "Diese Organisation hat keine Rolle, die vergeben werden kann.",
+        "org_home_elsewhere": "Diese Organisation wird auf ihrem eigenen Server verwaltet: Fügen Sie Personen dort hinzu."
+      }
+    },
     "inviteErrors": {
       "invite_only": "Auf einem mit lgrai.app verbundenen Server treten Personen dieser Organisation per Einladung bei und nehmen sie auf lgrai.app an. Laden Sie sie stattdessen ein.",
       "cloud_unreachable": "Dieser Server erreicht lgrai.app gerade nicht, daher wurde nichts geändert. Versuchen Sie es später erneut.",

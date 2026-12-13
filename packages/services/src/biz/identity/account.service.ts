@@ -309,7 +309,11 @@ export async function addExistingMember(
       made = await createMembership(identity, org)
       await giveStartingRole(org._id, made._id, start, actor.id)
     } catch (err: any) {
-      if (made) await User.deleteOne({ _id: made._id, orgId: org._id }).exec().catch(() => undefined)
+      const madeId = made?._id
+      if (madeId) {
+        await User.deleteOne({ _id: madeId, orgId: org._id }).exec()
+          .catch(cleanup => logger.warn({ err: cleanup, memberId: madeId }, 'Could not remove a membership after a failed add'))
+      }
       // Two adds of one person at once: the second meets the first's membership.
       if (err?.code === 11000 && err?.keyPattern?.identityId) throw new IdentityError('already_member')
       throw err

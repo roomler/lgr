@@ -1434,6 +1434,21 @@
       "emailNotConfigured": "Email is not set up on this server, so nothing was sent to {email}. Send them this link yourself.",
       "emailFailed": "The email to {email} could not be sent. Send them this link yourself."
     },
+    "addPerson": {
+      "add": "Add now",
+      "hint": "Someone who already works with you in another organization can be added at once, without an invitation.",
+      "added": "{name} is now a member of this organization.",
+      "reactivated": "The membership of {name} in this organization is active again.",
+      "errors": {
+        "invite_instead": "There is no one we can add by this address. Send an invitation instead.",
+        "invalid_email": "Enter the email address of the person to add.",
+        "administrator_only": "Only an Administrator gives the Administrator role or the right to manage roles.",
+        "beyond_your_role": "You cannot give a role that allows more than your own.",
+        "role_not_found": "That role is no longer in this organization. Choose another.",
+        "no_role": "This organization has no role to give.",
+        "org_home_elsewhere": "This organization is managed on its own server: add people there."
+      }
+    },
     "inviteErrors": {
       "invite_only": "On a server linked to lgrai.app, people join this organization by invitation and accept it on lgrai.app. Invite them instead.",
       "cloud_unreachable": "This server cannot reach lgrai.app right now, so nothing was changed. Try again later.",
