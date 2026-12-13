@@ -2,7 +2,7 @@ import { Elysia, t } from 'elysia'
 import { nodeRole } from 'config'
 import { Org } from 'db/models'
 import { accessAnswerFor } from 'services/biz/access/live'
-import { roleDisplayOfMember } from 'services/biz/identity/session.service'
+import { orgWarehouseOf, roleDisplayOfMember } from 'services/biz/identity/session.service'
 import {
   LocalCredentialError, hasPin, pinSignIn, removePin, setPin, PIN_MAX, PIN_MIN,
 } from 'services/biz/identity/local-credentials.service'
@@ -57,11 +57,13 @@ export const localAuthController = new Elysia({ prefix: '/auth/local' })
       setSessionCookie(cookie as any, token, PIN_SESSION_TTL_SECONDS)
       await grantRefreshToken(cookie, session, headers, pinScope(till, orgId, pinSetAt))
       await auditSignIn(session, 'pin')
+      // Owner, 2026-12-13: the top bar names the org by its own warehouse, on a till too.
+      const warehouse = await orgWarehouseOf(org._id)
       return {
         user: session,
         token,
-        org: { id: String(org._id), name: org.name, slug: org.slug },
-        orgs: [{ orgId: String(org._id), name: org.name, slug: org.slug, role: await roleDisplayOfMember(user._id), current: true }],
+        org: { id: String(org._id), name: org.name, slug: org.slug, ...(warehouse ? { warehouse } : {}) },
+        orgs: [{ orgId: String(org._id), name: org.name, slug: org.slug, ...(warehouse ? { warehouse } : {}), role: await roleDisplayOfMember(user._id), current: true }],
         needsOrgChoice: false,
         // FR-27 P3-5 (#529): the token carries no grant.
         access: await accessAnswerFor(session),

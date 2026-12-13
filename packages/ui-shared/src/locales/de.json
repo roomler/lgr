@@ -2337,6 +2337,7 @@
         "closingBreakdown": "Abschluss nach Zahlungsart",
         "closingEntryId": "Abschlussbuchung",
         "code": "Code",
+        "color": "Farbe",
         "companionNote": "Vermerk für die Begleitdokumente",
         "companyName": "Firmenname",
         "completedBy": "Abgeschlossen von",
@@ -3616,6 +3617,21 @@
     "default": "Standard",
     "external": "Extern",
     "externalWarehouse": "Externes Lager",
+    "color": "Farbe im Organisationsmenü",
+    "colorHint": "Das Standardlager benennt die Organisation in der oberen Leiste, in dieser Farbe.",
+    "colorNone": "Keine Farbe",
+    "colors": {
+      "purple": "Lila",
+      "blue": "Blau",
+      "green": "Grün",
+      "orange": "Orange",
+      "red": "Rot",
+      "teal": "Petrol",
+      "pink": "Rosa",
+      "brown": "Braun",
+      "indigo": "Indigo",
+      "grey": "Grau"
+    },
     "externalWarehouseHint": "Das Lager eines anderen Standorts. Hier wird dafür kein Bestand geführt: Eine Umlagerung dorthin oder von dort ändert nur Ihr eigenes Lager, und ihr Beleg kann an die Kollegen dort gehen.",
     "externalNotDefault": "Ein externes Lager führt hier keinen Bestand und kann deshalb nicht das Standardlager sein.",
     "externalHoldsStock": "Artikel mit Bestand oder Reservierung in diesem Lager: {articles}. Ein externes Lager führt keinen Bestand: Lagern Sie die Ware zuerst um oder buchen Sie sie aus.",
@@ -6673,7 +6689,7 @@
   "shell": {
     "apps": "Apps",
     "portal": "Portal",
-    "theme": "Helles oder dunkles Design",
+    "darkMode": "Dunkelmodus",
     "menu": "Menü",
     "jump": {
       "open": "Beleg nach Nummer finden (Strg+K)",

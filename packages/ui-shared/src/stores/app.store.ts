@@ -24,6 +24,7 @@ import { initialLocale, loadLocale } from '../plugins/i18n'
 import { portalHref } from '../nav/navigate'
 import { currentAppId } from '../session/useOrgSession'
 import { setAccessRefetch, setLiveAccess, type LiveAccess } from '../access/live-grant'
+import type { OrgWarehouse } from 'config/warehouse-colors'
 
 export interface User {
   _id: string
@@ -70,6 +71,8 @@ export interface Organization {
   slug: string
   /** The PROD / DEV marker (`Org.settings.environment`); absent = no badge. */
   environment?: 'prod' | 'dev'
+  /** The org's own warehouse, its badge in the top bar (owner, 2026-12-13); absent = none. */
+  warehouse?: OrgWarehouse
   baseCurrency?: string
   locale?: string
   taxNumber?: string

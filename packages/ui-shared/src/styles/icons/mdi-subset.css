@@ -1166,6 +1166,10 @@
   content: "\F113D";
 }
 
+.mdi-theme-light-dark::before {
+  content: "\F050E";
+}
+
 .mdi-ticket-percent-outline::before {
   content: "\F142B";
 }
@@ -1276,14 +1280,6 @@
 
 .mdi-warehouse::before {
   content: "\F0F81";
-}
-
-.mdi-weather-night::before {
-  content: "\F0594";
-}
-
-.mdi-weather-sunny::before {
-  content: "\F0599";
 }
 
 .mdi-blank::before {

@@ -4,6 +4,7 @@ import { APP_NAV_META, canOpenPage, matchPage, type PageViewer } from '../nav/pa
 import { portalHref } from '../nav/navigate'
 import { getOrg, setSession, type SessionOrg } from './session'
 import { setLiveAccess, type LiveAccess } from '../access/live-grant'
+import type { OrgWarehouse } from 'config/warehouse-colors'
 
 /**
  * The signed-in person's orgs, and moving this tab between them (multi-org sign-in, Phase 3).
@@ -19,6 +20,8 @@ export interface OrgChoice {
   slug: string
   /** The PROD / DEV marker of the org; absent = no badge. */
   environment?: 'prod' | 'dev'
+  /** The org's own warehouse, the row's badge in the org menu (owner, 2026-12-13); absent = none. */
+  warehouse?: OrgWarehouse
   role: string
   current: boolean
   /**

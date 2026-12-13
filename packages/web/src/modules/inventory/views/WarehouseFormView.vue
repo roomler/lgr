@@ -59,6 +59,32 @@
           <v-switch v-model="form.isActive" :label="$t('common.active')" color="primary" density="compact" />
         </v-col>
       </v-row>
+      <!-- Owner, 2026-12-13: the colour the org menu shows the default warehouse in. A swatch, or none. -->
+      <v-row>
+        <v-col cols="12">
+          <p class="text-subtitle-2 mb-1" id="warehouse-color-label">{{ $t('warehouse.color') }}</p>
+          <div class="warehouse-swatches" role="radiogroup" aria-labelledby="warehouse-color-label" data-testid="warehouse-color">
+            <button
+              v-for="c in swatches"
+              :key="c.key || 'none'"
+              type="button"
+              role="radio"
+              class="warehouse-swatch"
+              :class="[c.fill ? `bg-${c.fill}` : 'warehouse-swatch--none', { 'warehouse-swatch--on': form.color === c.key }]"
+              :aria-checked="form.color === c.key ? 'true' : 'false'"
+              :aria-label="c.label"
+              :title="c.label"
+              :disabled="!writes"
+              :data-testid="`warehouse-color-${c.key || 'none'}`"
+              @click="form.color = c.key"
+            >
+              <v-icon v-if="form.color === c.key" size="18">mdi-check</v-icon>
+              <v-icon v-else-if="!c.key" size="18">mdi-cancel</v-icon>
+            </button>
+          </div>
+          <p class="text-caption text-medium-emphasis mt-1">{{ $t('warehouse.colorHint') }}</p>
+        </v-col>
+      </v-row>
       <v-row>
         <v-col cols="12">
           <v-switch
@@ -96,6 +122,7 @@ import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import EntityFormShell from 'ui-shared/components/EntityFormShell'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
+import { WAREHOUSE_COLORS, isWarehouseColor, warehouseFill, type WarehouseColor } from 'config/warehouse-colors'
 
 const route = useRoute()
 const router = useRouter()
@@ -115,10 +142,17 @@ const formRef = ref()
 interface IAddress { street: string; city: string; state: string; postalCode: string; country: string }
 const emptyAddress = (): IAddress => ({ street: '', city: '', state: '', postalCode: '', country: '' })
 // `isExternal`: another site's warehouse, named here for transfers. It keeps no stock in this organization.
-const emptyForm = () => ({ code: '', name: '', type: 'warehouse', manager: '', address: emptyAddress(), isDefault: false, isExternal: false, isActive: true })
+// `color`: a palette key (`config/warehouse-colors`), '' for none.
+const emptyForm = () => ({ code: '', name: '', type: 'warehouse', manager: '', address: emptyAddress(), isDefault: false, isExternal: false, isActive: true, color: '' as WarehouseColor | '' })
 const form = ref(emptyForm())
 /** The form as the routes take it. Its type select offers the four kinds the schemas accept. */
 const body = (): WarehouseCreateBody => ({ ...form.value, type: form.value.type as WarehouseType })
+
+/** The swatches: none first, then the palette, each in the shade its badge is filled with. */
+const swatches = computed(() => [
+  { key: '' as const, fill: undefined, label: t('warehouse.colorNone') },
+  ...WAREHOUSE_COLORS.map(key => ({ key, fill: warehouseFill(key), label: t(`warehouse.colors.${key}`) })),
+])
 
 const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   appId: 'inventory',
@@ -158,6 +192,7 @@ async function fetchItem() {
         isDefault: item.isDefault,
         isExternal: !!item.isExternal,
         isActive: item.isActive,
+        color: isWarehouseColor(item.color) ? item.color : '',
       }
     })
   } catch (e: any) {
@@ -215,3 +250,38 @@ onMounted(async () => {
   fetchItem()
 })
 </script>
+
+<style scoped>
+.warehouse-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.warehouse-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  cursor: pointer;
+  border: 2px solid transparent;
+}
+.warehouse-swatch:disabled {
+  cursor: default;
+}
+.warehouse-swatch--none {
+  background: rgba(var(--v-theme-on-surface), 0.06);
+  color: rgba(var(--v-theme-on-surface), 0.6);
+  box-shadow: inset 0 0 0 1px rgba(var(--v-theme-on-surface), 0.24);
+}
+/* The chosen one: a ring in the page's ink, readable on either theme. */
+.warehouse-swatch--on {
+  outline: 2px solid rgb(var(--v-theme-on-surface));
+  outline-offset: 2px;
+}
+.warehouse-swatch:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: 2px;
+}
+</style>

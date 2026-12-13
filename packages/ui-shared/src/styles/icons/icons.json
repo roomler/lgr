@@ -286,6 +286,7 @@
   "mdi-text-box-outline",
   "mdi-text-box-search-outline",
   "mdi-text-recognition",
+  "mdi-theme-light-dark",
   "mdi-ticket-percent-outline",
   "mdi-timeline-text-outline",
   "mdi-transfer",
@@ -313,7 +314,5 @@
   "mdi-volume-low",
   "mdi-volume-medium",
   "mdi-volume-variant-off",
-  "mdi-warehouse",
-  "mdi-weather-night",
-  "mdi-weather-sunny"
+  "mdi-warehouse"
 ]

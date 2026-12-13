@@ -1766,6 +1766,7 @@
         "closingBreakdown": "Closing count by method",
         "closingEntryId": "Closing entry",
         "code": "Code",
+        "color": "Colour",
         "companionNote": "Companion documents note",
         "companyName": "Company name",
         "completedBy": "Completed by",
@@ -3616,6 +3617,21 @@
     "default": "Default",
     "external": "External",
     "externalWarehouse": "External warehouse",
+    "color": "Colour in the organization menu",
+    "colorHint": "The default warehouse names the organization in the top bar, in this colour.",
+    "colorNone": "No colour",
+    "colors": {
+      "purple": "Purple",
+      "blue": "Blue",
+      "green": "Green",
+      "orange": "Orange",
+      "red": "Red",
+      "teal": "Teal",
+      "pink": "Pink",
+      "brown": "Brown",
+      "indigo": "Indigo",
+      "grey": "Grey"
+    },
     "externalWarehouseHint": "Another site's warehouse. No stock is kept for it here: a transfer to or from it changes only your own warehouse, and its document can go to the people there.",
     "externalNotDefault": "An external warehouse keeps no stock here, so it cannot be the default warehouse.",
     "externalHoldsStock": "Articles with stock or a reservation in this warehouse: {articles}. An external warehouse keeps none: move the goods out or write them off first.",
@@ -6673,7 +6689,7 @@
   "shell": {
     "apps": "Apps",
     "portal": "Portal",
-    "theme": "Light or dark theme",
+    "darkMode": "Dark mode",
     "menu": "Menu",
     "jump": {
       "open": "Find a document by its number (Ctrl+K)",

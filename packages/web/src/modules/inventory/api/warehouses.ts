@@ -1,5 +1,6 @@
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { orgPath, type ListPage } from './org-path'
+import type { WarehouseColor } from 'config/warehouse-colors'
 
 /** `api/src/warehouse/controllers/warehouse.controller.ts`, `/org/:orgId/warehouse/warehouse`. */
 const BASE = '/warehouse/warehouse'
@@ -30,6 +31,8 @@ export interface Warehouse {
   isExternal?: boolean
   isActive: boolean
   tags?: string[]
+  /** A key of `config/warehouse-colors`: the org menu's badge colour. Absent: none. */
+  color?: WarehouseColor
 }
 
 /** The body of `POST /`, as its schema declares it. */
@@ -44,6 +47,8 @@ export interface WarehouseCreateBody {
   isExternal?: boolean
   isActive?: boolean
   tags?: string[]
+  /** A palette key, or '' for none (on an update: clears it). Anything else is refused (422). */
+  color?: WarehouseColor | ''
 }
 
 /** The body of `PUT /:id`: every field of the create, each optional. */

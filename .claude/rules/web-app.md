@@ -265,6 +265,19 @@ their next write or the backfill, whose config declares the parts, puts them bac
   A condition on another field (an invoice's `type`, for a role of some of them) fetches every document whose number
   matches to check it. The explain test of `integration/document-lookup.flow` counts the documents read.
 
+## The org menu's warehouse badge, and the user menu (owner, 2026-12-13)
+
+- Two orgs of one company carry one name; the org menu tells them apart by the org's own warehouse: its `isDefault`
+  warehouse that is active and not external, of several the oldest (`session.service#orgWarehouses`, ONE `$in` query
+  for all the person's orgs; none: no key). `/auth/orgs`, every sign-in or switch answer's `org` and `/auth/me`'s carry
+  `warehouse: { name, color? }`; a membership kept on its server (B29) never does. The rows show the badge where they
+  showed `slug · role`; the role is the user menu's third line (`access.role.display`, `live-grant#liveRoleDisplay`).
+- `Warehouse.color` is a key of `config/warehouse-colors` (never a hex; `''` in a body clears it, anything else 422). A
+  badge is filled with the key's dark shade (`warehouseFill`), so its white text reads in both themes.
+- ⚠ **A row of a `v-menu` that must leave it open stops its own click** (`@click.stop`, the user menu's „Dark mode"):
+  the menu closes on any click that reaches its content (`close-on-content-click`). The switch in the row is display
+  only (`pointer-events: none`): a click on it is the row's, so the theme flips once.
+
 ## Frontend Conventions
 
 - **Plugin order is critical**: i18n → vuetify → pinia → router (vuetify locale adapter requires i18n)
