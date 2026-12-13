@@ -6643,7 +6643,7 @@
       "people": "People",
       "builtin": "Built-in",
       "edited": "Edited",
-      "administratorFixed": "The Administrator holds everything, including what a later release adds, and is not edited.",
+      "administratorFixed": "The Administrator holds everything, including what a later release adds, but what only the owner grants (below). It is not edited otherwise.",
       "nraAuditorFixed": "The NRA Auditor (Read Only) is the audit profile the SUPTO documents describe: it reads and exports, and is not edited.",
       "unknownCaps": "Options this release no longer knows (not granted)",
       "extras": "Extras",

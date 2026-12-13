@@ -52,7 +52,7 @@
             :key="c"
             :model-value="selected.has(c)"
             :label="actionLabel(c)"
-            :disabled="!ownerMayChange"
+            :readonly="!ownerMayChange"
             :loading="savingOwner"
             color="primary"
             density="compact"

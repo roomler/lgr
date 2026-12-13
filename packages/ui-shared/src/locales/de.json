@@ -6643,7 +6643,7 @@
       "people": "Personen",
       "builtin": "Integriert",
       "edited": "Bearbeitet",
-      "administratorFixed": "Der Administrator hat alles, auch was spätere Versionen hinzufügen, und wird nicht bearbeitet.",
+      "administratorFixed": "Der Administrator hat alles, auch was spätere Versionen hinzufügen, außer dem, was nur der Inhaber vergibt (unten). Sonst wird er nicht bearbeitet.",
       "nraAuditorFixed": "Der NRA-Prüfer (nur Lesen) ist das in der SUPTO-Dokumentation beschriebene Prüfprofil: Er liest und exportiert und wird nicht bearbeitet.",
       "unknownCaps": "Optionen, die diese Version nicht mehr kennt (nicht gewährt)",
       "extras": "Extras",
