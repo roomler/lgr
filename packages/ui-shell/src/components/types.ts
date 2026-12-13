@@ -1,3 +1,5 @@
+import type { OrgWarehouse } from 'config/warehouse-colors'
+
 export interface AppInfo {
   id: string
   name: string
@@ -22,4 +24,6 @@ export interface ShellOrg {
   slug: string
   /** The PROD / DEV marker (`Org.settings.environment`); absent = no badge. */
   environment?: 'prod' | 'dev' | string | null
+  /** The org's own warehouse, its badge in the org menu (owner, 2026-12-13); absent = none. */
+  warehouse?: OrgWarehouse | null
 }

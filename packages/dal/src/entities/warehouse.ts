@@ -130,6 +130,8 @@ export interface IWarehouse extends TenantEntity {
   isActive: boolean
   deactivatedAt?: Date
   tags?: string[]
+  /** A key of `config/warehouse-colors`: the org menu's badge of the org's default warehouse. */
+  color?: string
 }
 
 // ── StockLevel ──

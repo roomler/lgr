@@ -1,4 +1,4 @@
-import { grantOfRole, type Grant } from 'config/access'
+import { grantOfRole, roleDisplay, type Grant } from 'config/access'
 import { mongoose } from 'db/connection'
 import { Role, User } from 'db/models'
 
@@ -79,9 +79,19 @@ export interface LiveSession {
   amr?: readonly string[]
 }
 
-/** What `/auth/me` and the sign-in answers say of a role (FR-27.5): its id, name, version and landing page. */
-export function accessRoleOf(role: LiveRole): { id: string; name: string; version: string; landing: string | null } {
-  return { id: String(role._id), name: role.name ?? '', version: `${String(role._id)}:${role.version ?? 1}`, landing: role.landing ?? null }
+/**
+ * What `/auth/me` and the sign-in answers say of a role (FR-27.5): its id, name, version and landing page, and how the
+ * user menu names it (`display`, `roleDisplay`: a built-in role's template key the SPA translates, any other its name;
+ * owner, 2026-12-13).
+ */
+export function accessRoleOf(role: LiveRole): { id: string; name: string; display: string; version: string; landing: string | null } {
+  return {
+    id: String(role._id),
+    name: role.name ?? '',
+    display: roleDisplay(role),
+    version: `${String(role._id)}:${role.version ?? 1}`,
+    landing: role.landing ?? null,
+  }
 }
 
 /**

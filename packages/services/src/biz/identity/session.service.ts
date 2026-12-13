@@ -1,6 +1,7 @@
-import { Identity, Org, Role, User, type IIdentity, type IUser } from 'db/models'
+import { Identity, Org, Role, User, Warehouse, type IIdentity, type IUser } from 'db/models'
 import { isHomeHere } from 'db/home/home'
 import { roleDisplay } from 'config/access'
+import { isWarehouseColor, type OrgWarehouse } from 'config/warehouse-colors'
 import { normalizeEmail } from './email.js'
 
 /**
@@ -88,7 +89,8 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
 
 export interface Membership {
   user: IUser
-  org: { id: string; name: string; slug: string; environment?: 'prod' | 'dev' }
+  /** `warehouse`: the org's own warehouse (`orgWarehouses`), never for a membership kept on its server. */
+  org: { id: string; name: string; slug: string; environment?: 'prod' | 'dev'; warehouse?: OrgWarehouse }
   /** FR-27 P3-5: the person's role there, for display (`roleDisplay`). */
   role?: string
   /** B29: the membership is kept on its server (`keptOnServer`): listed, never landed in, never switched into. */
@@ -117,6 +119,31 @@ export async function roleDisplayOfMember(userId: unknown): Promise<string> {
   return member ? ((await roleDisplaysOf([member])).get(String(member._id)) ?? '') : ''
 }
 
+/**
+ * Each org's own warehouse, by org id (owner, 2026-12-13): what the org menu names a shop by, so two orgs of one company
+ * (one name) are told apart. The org's default warehouse that is active and not external; of several, the oldest. An
+ * org with none is absent. One query for all the orgs asked.
+ */
+export async function orgWarehouses(orgIds: readonly unknown[]): Promise<Map<string, OrgWarehouse>> {
+  const found = new Map<string, OrgWarehouse>()
+  if (!orgIds.length) return found
+  const rows = await Warehouse.find(
+    { orgId: { $in: orgIds }, isDefault: true, isActive: true, isExternal: { $ne: true } },
+    { orgId: 1, name: 1, color: 1 },
+  ).sort({ createdAt: 1, _id: 1 }).lean().exec()
+  for (const w of rows) {
+    const key = String(w.orgId)
+    if (found.has(key)) continue
+    found.set(key, { name: w.name, ...(isWarehouseColor(w.color) ? { color: w.color } : {}) })
+  }
+  return found
+}
+
+/** One org's own warehouse (`orgWarehouses`), or undefined. */
+export async function orgWarehouseOf(orgId: unknown): Promise<OrgWarehouse | undefined> {
+  return orgId ? (await orgWarehouses([orgId])).get(String(orgId)) : undefined
+}
+
 /** The person's active memberships, with their orgs, in a stable order (org name). */
 export async function membershipsOf(identityId: unknown): Promise<Membership[]> {
   const users = await User.find({ identityId, isActive: true }).exec()
@@ -125,15 +152,25 @@ export async function membershipsOf(identityId: unknown): Promise<Membership[]> 
   const roles = await roleDisplaysOf(users)
   const kept = new Set<string>()
   for (const u of users) if (await keptOnServer(u)) kept.add(String(u._id))
+  // B29: a membership its server keeps is listed and never entered here: no warehouse of that org is read.
+  const warehouses = await orgWarehouses(users.filter(u => !kept.has(String(u._id))).map(u => u.orgId))
   return users
     .filter(u => byId.has(String(u.orgId)))
     .map(user => {
       const o = byId.get(String(user.orgId))!
+      const isKept = kept.has(String(user._id))
+      const warehouse = isKept ? undefined : warehouses.get(String(o._id))
       return {
         user,
         role: roles.get(String(user._id)) ?? '',
-        org: { id: String(o._id), name: o.name, slug: o.slug, ...(o.settings?.environment ? { environment: o.settings.environment } : {}) },
-        ...(kept.has(String(user._id)) ? { keptOnServer: true as const } : {}),
+        org: {
+          id: String(o._id),
+          name: o.name,
+          slug: o.slug,
+          ...(o.settings?.environment ? { environment: o.settings.environment } : {}),
+          ...(warehouse ? { warehouse } : {}),
+        },
+        ...(isKept ? { keptOnServer: true as const } : {}),
       }
     })
     .sort((a, b) => a.org.name.localeCompare(b.org.name))

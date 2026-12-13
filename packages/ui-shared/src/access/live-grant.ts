@@ -16,7 +16,8 @@ import { claims } from '../session/session'
 export interface LiveAccess {
   all: boolean
   caps: readonly string[]
-  role: { id: string; name: string; version: string } | null
+  /** `display` (owner, 2026-12-13): how the user menu names the role, `roleDisplay` (a template key or the name). */
+  role: { id: string; name: string; display?: string; version: string } | null
   /** FR-27.4: the page the role starts its people on, or null. */
   landing?: string | null
 }
@@ -26,6 +27,8 @@ interface Held {
   grant: Grant
   version: string | null
   landing: string | null
+  /** The role as the user menu names it (`roleDisplay`); empty: none said. */
+  role: string
 }
 
 const held = shallowRef<Held | null>(null)
@@ -46,13 +49,29 @@ export function setLiveAccess(access: LiveAccess | null | undefined): void {
     return
   }
   const grant: Grant = access.all ? { all: true } : { caps: new Set(access.caps.filter(isCapability) as CapabilityId[]) }
-  held.value = { who, grant, version: access.role?.version ?? null, landing: access.landing ?? null }
+  held.value = {
+    who,
+    grant,
+    version: access.role?.version ?? null,
+    landing: access.landing ?? null,
+    role: access.role?.display || access.role?.name || '',
+  }
 }
 
 /** FR-27.4: the role's landing page id, live, or null (no role decides, or it names none). */
 export function liveLanding(): string | null {
   const h = held.value
   return h && h.who === membership() ? h.landing : null
+}
+
+/**
+ * The person's role in this tab's org, as the user menu names it (owner, 2026-12-13): a built-in role's template key
+ * (the SPA translates `settings.roles.<key>`) or the role's name; empty while not known or with no role. Live: a role
+ * given or renamed follows with the grant.
+ */
+export function liveRoleDisplay(): string {
+  const h = held.value
+  return h && h.who === membership() ? h.role : ''
 }
 
 /**

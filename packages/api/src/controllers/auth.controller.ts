@@ -12,7 +12,7 @@ import {
   INVALID_CREDENTIALS,
   type SessionUser,
 } from 'services/biz/auth.service'
-import { identityClaims, keptOnServer, membershipsOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
+import { identityClaims, keptOnServer, membershipsOf, orgWarehouseOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
 import { accessAnswerFor, accessAnswerOf } from 'services/biz/access/live'
 import {
   BEARER_REQUIRED,
@@ -25,6 +25,7 @@ import {
   orgBrief,
   orgList,
   personSummary,
+  warehouseFor,
 } from '../auth/session-answer.js'
 import { revokeRefreshFamilyOf } from 'services/biz/identity/refresh-token.service'
 import { desktopScope } from 'services/biz/identity/refresh-scope'
@@ -222,7 +223,7 @@ export const authController = new Elysia({ prefix: '/auth' })
         return {
           user,
           token,
-          org: orgBrief(org),
+          org: orgBrief(org, await warehouseFor(result.memberships, user.orgId)),
           orgs: orgList(result.memberships, user.orgId),
           needsOrgChoice: false,
           // FR-27 P3-5 (#529): the token carries no grant; the SPA decides on this until `/auth/me`.
@@ -274,8 +275,9 @@ export const authController = new Elysia({ prefix: '/auth' })
       // issued before it was. Its org is all it has; it carries no `tv` to be revoked by, so it
       // must not mint sessions in other orgs. The next sign-in names the person.
       const org = await orgDao.findById(user.orgId)
+      const warehouse = org ? await orgWarehouseOf(user.orgId) : undefined
       return {
-        orgs: org ? [{ orgId: user.orgId, name: org.name, slug: org.slug, ...(org.settings?.environment ? { environment: org.settings.environment } : {}), role: await roleDisplayOfMember(user.id), current: true }] : [],
+        orgs: org ? [{ orgId: user.orgId, name: org.name, slug: org.slug, ...(org.settings?.environment ? { environment: org.settings.environment } : {}), ...(warehouse ? { warehouse } : {}), role: await roleDisplayOfMember(user.id), current: true }] : [],
         invitations: [],
       }
     }
@@ -625,13 +627,15 @@ export const authController = new Elysia({ prefix: '/auth' })
       // `POST /auth/login` was — so the audit log showed no login for anyone using Google.
       await auditSignIn(user, 'oauth')
 
+      const memberships = user.iid ? await membershipsOf(user.iid) : []
+      const warehouse = await warehouseFor(memberships, user.orgId)
       return {
         user,
         token,
-        org: orgBrief(org),
+        org: orgBrief(org, warehouse),
         orgs: user.iid
-          ? orgList(await membershipsOf(user.iid), user.orgId)
-          : [{ orgId: user.orgId, name: org.name, slug: org.slug, role: await roleDisplayOfMember(user.id), current: true }],
+          ? orgList(memberships, user.orgId)
+          : [{ orgId: user.orgId, name: org.name, slug: org.slug, ...(warehouse ? { warehouse } : {}), role: await roleDisplayOfMember(user.id), current: true }],
         needsOrgChoice: false,
         access: await accessAnswerFor(user),
       }
@@ -684,7 +688,7 @@ export const authController = new Elysia({ prefix: '/auth' })
           entityName: `${user.firstName} ${user.lastName}`,
         })
 
-        return { user, token, org: orgBrief(org), access: await accessAnswerFor(user) }
+        return { user, token, org: orgBrief(org, await orgWarehouseOf(user.orgId)), access: await accessAnswerFor(user) }
       } catch (err: any) {
         set.status = 400
         return { message: err instanceof HandoffError ? err.message : HANDOFF_REFUSED }
@@ -733,6 +737,8 @@ export const authController = new Elysia({ prefix: '/auth' })
     // The person behind this membership, for the account page: never the hash, only whether
     // there is one and who set it.
     const person = user.iid ? await Identity.findById(user.iid).select('+password').lean().exec() : null
+    // Owner, 2026-12-13: the top bar names the org by its own warehouse (`orgWarehouses`).
+    const warehouse = org ? await orgWarehouseOf(user.orgId) : undefined
 
     return {
       identity: person
@@ -753,7 +759,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       access: accessAnswerOf(user),
       org: org
         ? {
-            ...orgBrief(org),
+            ...orgBrief(org, warehouse),
             taxNumber: (org as any).taxNumber || undefined,
             vatNumber: (org as any).vatNumber || undefined,
             email: (org as any).email || undefined,

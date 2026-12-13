@@ -1,6 +1,7 @@
 import { Identity, Org, type IIdentity, type IUser } from 'db/models'
 import { sessionFor, stampLastLogin, type SessionUser } from 'services/biz/auth.service'
-import { membershipsOf, type Membership } from 'services/biz/identity/session.service'
+import { membershipsOf, orgWarehouseOf, type Membership } from 'services/biz/identity/session.service'
+import type { OrgWarehouse } from 'config/warehouse-colors'
 import { accessAnswerFor } from 'services/biz/access/live'
 import { recordAuditEntry } from 'services/biz/audit-log.service'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
@@ -21,6 +22,8 @@ export function orgList(memberships: Membership[], currentOrgId?: string) {
     slug: m.org.slug,
     // The PROD / DEV badge the menu shows beside the name; absent for an org that has none.
     ...(m.org.environment ? { environment: m.org.environment } : {}),
+    // Owner, 2026-12-13: the org's own warehouse (`orgWarehouses`), the row's badge; absent for an org that has none.
+    ...(m.org.warehouse ? { warehouse: m.org.warehouse } : {}),
     role: m.role ?? '',
     current: m.org.id === currentOrgId,
     // B29: kept on its server, where the person signs in; absent for every other membership.
@@ -29,17 +32,31 @@ export function orgList(memberships: Membership[], currentOrgId?: string) {
 }
 
 /**
- * The org as a sign-in answers it: what the top bar needs (name, slug, and the PROD / DEV badge)
- * until `/auth/me` brings the whole record. One place, so every way into an org says it alike.
+ * The org as a sign-in answers it: what the top bar needs (name, slug, the PROD / DEV badge, and the org's own
+ * warehouse, `orgWarehouses`) until `/auth/me` brings the whole record. One place, so every way into an org says it
+ * alike. The caller reads the warehouse: from the membership list it answers anyway, or `orgWarehouseOf`.
  */
-export function orgBrief(org: { _id?: unknown; id?: unknown; name?: string | null; slug?: string | null; settings?: { environment?: string | null } | null }) {
+export function orgBrief(
+  org: { _id?: unknown; id?: unknown; name?: string | null; slug?: string | null; settings?: { environment?: string | null } | null },
+  warehouse?: OrgWarehouse,
+) {
   const environment = org.settings?.environment
   return {
     id: String(org._id ?? org.id),
     name: org.name ?? '',
     slug: org.slug ?? '',
     ...(environment === 'prod' || environment === 'dev' ? { environment } : {}),
+    ...(warehouse ? { warehouse } : {}),
   }
+}
+
+/**
+ * The org's own warehouse for `orgBrief`: as the membership list the answer carries holds it (`membershipsOf`, no
+ * second query), or read when the list does not hold the org (a membership no person is linked to).
+ */
+export async function warehouseFor(memberships: readonly Membership[], orgId: unknown): Promise<OrgWarehouse | undefined> {
+  const here = memberships.find(m => m.org.id === String(orgId))
+  return here ? here.org.warehouse : orgWarehouseOf(orgId)
 }
 
 export function personSummary(identity: Pick<IIdentity, '_id' | 'email' | 'firstName' | 'lastName'>) {
@@ -141,11 +158,12 @@ export async function enterOrg(
   await Identity.updateOne({ _id: identity._id }, { $set: { lastOrgId: member.orgId } }).exec()
   await auditSignIn(claims, method)
 
+  const memberships = await membershipsOf(identity._id)
   return {
     user: claims,
     token,
-    org: orgBrief({ ...(org ?? {}), _id: member.orgId }),
-    orgs: orgList(await membershipsOf(identity._id), claims.orgId),
+    org: orgBrief({ ...(org ?? {}), _id: member.orgId }, await warehouseFor(memberships, member.orgId)),
+    orgs: orgList(memberships, claims.orgId),
     needsOrgChoice: false,
     // FR-27 P3-5 (#529): the token carries no grant; the SPA decides where it lands on this.
     access: await accessAnswerFor(claims),
