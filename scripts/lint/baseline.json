@@ -247,8 +247,7 @@
     "lgr/no-as-any": 9
   },
   "packages/api/src/warehouse/controllers/inventory-count.controller.ts": {
-    "lgr/catch-drops-error": 1,
-    "lgr/no-as-any": 29
+    "lgr/no-as-any": 21
   },
   "packages/api/src/warehouse/controllers/movement-email.controller.ts": {
     "lgr/no-as-any": 2
@@ -278,7 +277,7 @@
     "lgr/no-as-any": 1
   },
   "packages/api/src/warehouse/controllers/product.controller.ts": {
-    "lgr/no-as-any": 23
+    "lgr/no-as-any": 16
   },
   "packages/api/src/warehouse/controllers/stock-level.controller.ts": {
     "lgr/no-as-any": 7

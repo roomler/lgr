@@ -2,12 +2,15 @@ import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
-import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
+import { createAuditEntry } from 'services/biz/audit-log.service'
+import { recordProductTags, updateProductAs } from 'services/biz/product-save.service'
+import { importProducts, readImportUpload } from 'services/biz/product-import.service'
 import { resolveProductListFilter } from 'services/biz/product-list-query'
 import { lookupProductCode } from 'services/biz/product-code-lookup'
 import { QuickProductError, createQuickProduct } from 'services/biz/quick-product.service'
 import { createWithSku, peekNextSku } from 'services/biz/product-sku.service'
 import { findProductsByTierPrice, tierForSortKey } from 'services/biz/product-tier-sort'
+import { allowLongRequest } from '../../lib/long-request.js'
 import { findProductsByStockColumn, stockColumnForSortKey } from 'services/biz/product-stock-sort'
 import { can, grantOf } from 'services/biz/access/evaluate'
 import { exportProducts } from 'services/biz/product-export.service'
@@ -45,16 +48,6 @@ const PRODUCT_EXPORT_BODY = t.Object({
 })
 
 const EXPORT_REFUSAL = { code: 'permission_required', capabilities: ['products.export'], message: 'Not part of your role: products.export' } as const
-
-/** The tags an article was saved with, into the org's product tag vocabulary (what the tag fields offer next). */
-async function recordProductTags(orgId: string, tags: string[] | undefined): Promise<void> {
-  if (!tags?.length) return
-  const r = getRepos()
-  for (const value of tags) {
-    const existing = await r.tags.findOne({ orgId, type: 'product', value } as any)
-    if (!existing) await r.tags.create({ orgId, type: 'product', value } as any)
-  }
-}
 
 /** The filter fields of the Products list's plain query: the org, and the active switch (FR-22.48). */
 const PLAIN_LIST_FIELDS = new Set(['orgId', 'isActive'])
@@ -244,6 +237,20 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
     const { bytes, contentType, filename } = done.file
     return new Response(bytes, { headers: { 'content-type': contentType, 'content-disposition': `attachment; filename="${filename}"` } })
   }, { isSignIn: true, body: PRODUCT_EXPORT_BODY })
+  // The Products page's Import (owner, 2026-12-14, #1225; `config/product-import`, `services/biz/product-import.service.ts`):
+  // the Export's Excel file back, any of its columns in any order, matched by SKU. `dryRun` answers what it would
+  // change and writes nothing; without it the ticked fields are saved through the form's path, and a quantity per
+  // warehouse is booked as a completed inventory count. Multipart: `file` and `options` (JSON), read by hand.
+  // A file of every article with every row changed is a minute's work (25,000 rows: 59 s, measured): past Elysia's 30 s.
+  .post('/import', async ({ params: { orgId }, body, request, server, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    allowLongRequest(server, request)
+    const upload = await readImportUpload(body, request)
+    if ('refusal' in upload) return status(upload.refusal.statusCode, upload.refusal.body)
+    const done = await importProducts(orgId, upload, user)
+    if ('refusal' in done) return status(done.refusal.statusCode, done.refusal.body)
+    return done.summary
+  }, { isSignIn: true })
   // The SKU an article created without one gets next, without drawing it: what the new-article form shows.
   .get('/next-sku', async ({ params: { orgId }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -277,16 +284,12 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
         }))
       }
 
-      // FR-27.6: a role that read the product without its costs keeps the stored ones: its body has none to send,
-      // and the tiers it sends come back with the cost slot and every margin as stored.
-      const grant = grantOf(user as any)
-      const product = await r.products.updateInOrg(id, orgId, keepStoredCosts(grant, body, existing as any) as any)
+      // The save keeps what the role may not see, audits and records the tags: `services/biz/product-save.service.ts`,
+      // the path the Products import (#1225) saves each article through too.
+      const product = await updateProductAs(orgId, id, body as Record<string, unknown>, user, { existing })
+      if (!product) return status(404, { message: 'Product not found' })
 
-      createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'warehouse', entityType: 'product', entityId: id, entityName: (product as any).name, changes: diffChanges(existing as any, product as any) })
-
-      await recordProductTags(orgId, body.tags)
-
-      return { product: redactProduct(grant, product as any) }
+      return { product: redactProduct(grantOf(user as any), product as any) }
     },
     {
       isSignIn: true,

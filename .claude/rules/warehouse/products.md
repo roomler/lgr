@@ -21,6 +21,8 @@ paths:
   - "packages/web/src/modules/inventory/api/pricing.ts"
   - "packages/web/src/modules/inventory/views/Category*"
   - "packages/web/src/modules/inventory/components/UpdatePricesDialog.vue"
+  - "packages/config/src/product-{import,export}.ts"
+  - "packages/reporting/src/excel/read-sheet.excel.ts"
 ---
 
 # Rules and traps: Warehouse, products, pricing and orders: Products, pricing and the product list
@@ -150,6 +152,51 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
 - **The audit is Bulk Pricing's:** one `bulk_price_adjust` entry for the run (its prices, ids, filter and counts) and
   one `update` per changed article with each price before and after, under one correlation id
   (`audit-log.service#recordAuditEntries`, insertMany in thousands). ⚠ The article entries are written AFTER the
-  answer, like every `createAuditEntry`: Elysia cuts a request at 30 s (`idleTimeout`), and a whole catalogue (25 000
-  articles, three prices) took 13 s for the prices and 10 s more for the entries on the dev PC. A cut request reads as
-  failed after its prices changed, and a second run raises them twice: keep the route's own work under that limit.
+  answer, like every `createAuditEntry`: a whole catalogue (25 000 articles, three prices) took 13 s for the prices and
+  10 s more for the entries on the dev PC. Bun cuts a request at Elysia's 30 s (`idleTimeout`, measured on production
+  2026-12-14), so the route gives its own 300 s (`lib/long-request.ts#allowLongRequest`, platform/server.md). A cut
+  request reads as failed after its prices changed, and a second run raises them twice (no idempotency key): keep
+  the route's own work well under that.
+
+## Products Import (2026-12-14, #1225)
+
+The Products page's Import takes back the Excel file its Export writes, any of its columns in any order:
+`POST /warehouse/product/import` (multipart `file` + `options` JSON, `products.edit`), contract `config/product-import.ts`,
+service `services/biz/product-import.service.ts`, parsing `product-import-parse.ts`, the dialog
+`ui-shared/components/product-list/ProductImportDialog.vue` with its pure half `product-import-dialog.ts`. A preview
+(`dryRun`) writes nothing; the apply saves the ticked fields.
+
+- **Matched by SKU only**: exactly, trimmed, in the org, inactive articles too. An SKU no article has is reported and
+  never created; one two articles share is skipped (`ambiguous`); one the file repeats applies its first row only.
+- **A restated or empty cell changes nothing.** A field changes only when it is ticked and the value differs, so a
+  re-run of the same file changes nothing and a person may delete the columns they do not mean to change.
+- **Each article is saved the way the form saves it**, through `product-save.service.ts` (the PUT's own body, its audit
+  and its tags). A tier's price from the file is a price set by hand: `config/price-precision#fixTierPrice`, the
+  form's own rule (fixed, its margin over the purchase price); a purchase price that moves carries the tiers that
+  follow it, as the form's cascade does (`tiersFollowPurchase` in the answer). A category the file names that does not
+  exist is created once, for every row that names it, and only with `categories.create`.
+- **Stock only as a completed inventory count**, one per warehouse with its adjustment movement, through the count
+  page's own completion (`inventory-count-complete.service.ts`, the lease kept). The quantity is never ticked by
+  itself. The `stock` column needs its warehouse: the one the file's header block names as its filter, else the org's
+  only one, else the person picks it (the select's "none" makes the column change nothing); `stockByWarehouse` names
+  its warehouses by name. Only the warehouses the file names change.
+- **The headings are found in any of the four languages**: the dialog sends the Export's own heading words
+  (`exportHeadings` / `fileHeadings`) of all four catalogues, and the service finds the heading row by them. ⚠ A heading
+  renamed in a catalogue stops the import from reading a file exported before under the old word: keep the old word
+  beside the new one (`headingsIn` takes a list, as the unit's two words show).
+- ⚠ **exceljs's streaming reader breaks Cyrillic**: 4.4.0 decodes each 16 KB piece of a part's XML on its own, and a
+  letter cut there comes out as two U+FFFD. An unchanged Bulgarian export of 25,000 articles previewed six changes and
+  three new categories with broken names. `reporting/excel/read-sheet.excel.ts` reads a sheet whole when a streamed
+  cell holds U+FFFD (`damaged`): for a large Bulgarian file, always in practice (~450 MB at its peak for 25,000 rows
+  and 24 columns). A file exceljs's non-streaming writer wrote is read whole anyway, so a test of the reader writes
+  its file with the streaming writer, as `unit/read-sheet.test.ts` does. Never trust the streaming reader alone with
+  text that is not ASCII.
+- **No transaction across the import.** The categories are made first, the articles saved eight at a time, each on its
+  own, the counts last; a failure half way leaves what was written, and the same file run again applies only what
+  still differs.
+- **One request, no background job.** Measured on 25,000 articles with 13 tiers (in-memory Mongo, 2026-12-14): a
+  preview 7 s, an apply of 1,000 rows changed 12 s, an apply of every row changed in one field 59 s. ⚠ Past Elysia's
+  30 s: Bun cuts the connection with the handler still running (measured in production's scripts pod, 2026-12-14: a
+  40 s handler cut at 32 s), so the route calls `lib/long-request.ts#allowLongRequest` first, 300 s, the front
+  nginx's `proxy_read_timeout` (platform/server.md). An import that outruns even that reads as failed while the server
+  finishes it; the same file run again applies only what still differs.

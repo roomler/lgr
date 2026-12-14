@@ -3,6 +3,7 @@ import { PRICE_UPDATE_KEYS, PRICE_UPDATE_PERCENT } from 'config/price-update'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { PriceUpdateError, updateProductPrices } from 'services/biz/bulk-pricing.service'
 import { createAuditEntry, generateCorrelationId, recordAuditEntries } from 'services/biz/audit-log.service'
+import { allowLongRequest } from '../../lib/long-request.js'
 
 /**
  * #1224 — Update Prices, the Products page's dialog (`services/biz/bulk-pricing.service.ts`). Under the route rule of
@@ -12,8 +13,11 @@ export const bulkPricingController = new Elysia({ prefix: '/org/:orgId/warehouse
   .use(AppAuthService)
   .post(
     '/update',
-    async ({ params: { orgId }, body, user, status }) => {
+    async ({ params: { orgId }, body, request, server, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
+      // A whole catalogue took 13 s on the dev PC (25,000 articles, three prices): a larger one, or a slower disk, may
+      // pass Elysia's 30 s, and a cut run reads as failed after its prices changed.
+      allowLongRequest(server, request)
       let result
       try {
         result = await updateProductPrices(orgId, user, body)

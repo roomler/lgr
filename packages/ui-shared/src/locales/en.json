@@ -6470,6 +6470,87 @@
       "taxRate": "Tax rate"
     }
   },
+  "productImport": {
+    "title": "Import articles",
+    "hint": "Choose an Excel file the Products export wrote, with any of its columns in any order. Each row is matched to an article by its SKU: an SKU that is not found is reported, never created. An empty cell changes nothing.",
+    "file": "Excel file (.xlsx)",
+    "reading": "Reading the file…",
+    "applying": "Applying the changes…",
+    "apply": "Apply",
+    "rows": "Rows read: {n}",
+    "matched": "Articles matched: {n}",
+    "changedArticles": "Articles that change: {n}",
+    "fields": "What to update",
+    "fieldsHint": "Tick what the import changes. A quantity is a stock change: tick it only to book one.",
+    "changes": "{n} to change",
+    "tiersFollow": "In {n} articles the price slots that follow the purchase price move with it, as in the product form.",
+    "newCategories": "Categories it creates ({n}):",
+    "unknownColumns": "Columns it does not read: {list}",
+    "field": {
+      "quantity": "Quantity per warehouse"
+    },
+    "refusal": {
+      "costs": "Your role does not see purchase prices",
+      "level": "Your role does not see this price level",
+      "counts": "Your role may not count stock"
+    },
+    "stock": {
+      "title": "Stock",
+      "hint": "A quantity that differs from the stock is booked as an inventory count of that warehouse, completed: its adjustment movement changes the stock. Only the warehouses the file names change.",
+      "warehouse": "Warehouse of the Stock column",
+      "warehouseHint": "The warehouse whose stock the “{column}” column states.",
+      "noWarehouse": "None: the column changes nothing",
+      "articles": "Articles",
+      "difference": "Difference",
+      "none": "No quantity differs from the stock."
+    },
+    "report": {
+      "notFound": "SKUs not found ({n})",
+      "ambiguous": "SKUs that name more than one article ({n})",
+      "repeated": "SKUs the file repeats ({n})",
+      "problems": "Problems by row ({n})",
+      "more": "… and {n} more"
+    },
+    "row": {
+      "notFound": "Row {row}: SKU {sku} is not found",
+      "ambiguous": "Row {row}: SKU {sku} names more than one article, so the row is skipped",
+      "repeated": "Row {row}: SKU {sku} is repeated; row {first} is taken"
+    },
+    "problem": {
+      "no_sku": "Row {row}: no SKU, so the row is skipped",
+      "bad_number": "Row {row}, {sku}: {field}: “{value}” is not a number",
+      "negative": "Row {row}, {sku}: {field}: “{value}” is below zero",
+      "too_long": "Row {row}, {sku}: {field} is longer than an article takes",
+      "unknown_type": "Row {row}, {sku}: “{value}” is not a type of article",
+      "unknown_warehouse": "Row {row}, {sku}: there is no warehouse named “{value}”",
+      "external_warehouse": "Row {row}, {sku}: “{value}” is another site’s warehouse and keeps no stock here",
+      "bad_quantity": "Row {row}, {sku}: “{value}” is not a warehouse with its quantity",
+      "not_tracked": "Row {row}, {sku}: the article keeps no stock (a service, or its stock is not tracked)",
+      "category_not_allowed": "Row {row}, {sku}: the category “{value}” does not exist, and your role may not create one",
+      "quantity_conflict": "Row {row}, {sku}: the file states different quantities for one warehouse ({value})",
+      "no_free_slot": "Row {row}, {sku}: {field}: the article has no free price slot"
+    },
+    "done": {
+      "updated": "Articles updated: {n}",
+      "field": "{field}: {n}",
+      "categories": "Categories created: {list}",
+      "count": "{warehouse}: inventory count",
+      "movement": "adjustment"
+    },
+    "error": {
+      "notXlsx": "Choose an Excel file (.xlsx): the file the Products export wrote.",
+      "no_file": "No file was sent: choose the Excel file the Products export wrote.",
+      "too_large": "The file is larger than an import takes ({mb} MB).",
+      "bad_options": "The import could not read its options: close the dialog and try again.",
+      "unreadable": "The file could not be read as an Excel workbook (.xlsx).",
+      "no_headings": "No row of the file has the SKU heading beside another column’s: choose a file the Products export wrote.",
+      "too_many_rows": "The file has more rows than an import takes ({rows}).",
+      "field_not_allowed": "Your role may not change some of the ticked fields.",
+      "no_fields": "Tick at least one field the file carries.",
+      "bad_warehouse": "The warehouse chosen for the Stock column is not one of this organisation’s own.",
+      "failed": "The import failed. Try again."
+    }
+  },
   "access": {
     "feature": {
       "sales-docs": "Sales documents",

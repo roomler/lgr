@@ -1,4 +1,5 @@
 import type { PRODUCT_TYPES } from 'config/constants'
+import type { ProductImportOptions, ProductImportSummary } from 'config/product-import'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { orgPath, type ListPage } from './org-path'
 
@@ -181,5 +182,19 @@ export async function updateProduct(id: string, body: ProductUpdateBody): Promis
 /** Deactivates it (the route keeps the record). */
 export async function deleteProduct(id: string): Promise<{ message: string }> {
   const { data } = await httpClient.delete(orgPath(`${BASE}/${id}`))
+  return data
+}
+
+/**
+ * The Products page's Import (#1225, `config/product-import`): the Export's Excel file back. With `options.dryRun` the
+ * answer is what it would change and nothing is written; without it the ticked fields are saved. The form is multipart
+ * (`file`, and `options` as JSON), so the route has no body schema (`unit/write-route-bodies`).
+ */
+export async function importProductsFile(file: File, options: ProductImportOptions): Promise<ProductImportSummary> {
+  const fd = new FormData()
+  fd.append('file', file)
+  fd.append('options', JSON.stringify(options))
+  // The browser sets the multipart boundary itself: the client's JSON content type is taken off.
+  const { data } = await httpClient.post(orgPath(`${BASE}/import`), fd, { headers: { 'Content-Type': undefined } })
   return data
 }
