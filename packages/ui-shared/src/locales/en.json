@@ -3893,7 +3893,7 @@
     "quickProduct": {
       "option": "+ New product “{name}”",
       "defaultCategoryNew": "“{name}” will be created",
-      "skuHint": "The SKU continues the organisation's sequence; the price tiers follow its template.",
+      "button": "New product — it goes on this line",
       "exists": "This product already exists: {sku} — {name}",
       "useExisting": "Use it"
     },

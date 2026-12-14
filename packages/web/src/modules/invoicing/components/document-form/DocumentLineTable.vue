@@ -161,6 +161,8 @@
                 @details="openProductPicker(idx, $event)"
               />
               <ProductDetailsButton @click="openProductPicker(idx)" />
+              <!-- Owner, 2026-12-14: a new article from the line, in the Products page's form; what was typed is its name. -->
+              <NewProductButton :org-url="orgUrl()" :name="line.productId ? '' : line.description" @created="onNewProduct(idx, $event)" />
             </div>
             <!-- FR-31.8: a refused issue says on the line what it is about (the stock it lacks), beside the alert at the top. -->
             <div v-if="lineRefusalOf(line)" class="text-caption text-error" role="alert" data-testid="line-refusal">
@@ -291,11 +293,12 @@
     </div>
 
     <!-- FR-22.30: the article the line's search did not find, created without leaving the document. -->
-    <QuickProductDialog
+    <NewProductDialog
+      v-if="quickOpen"
       v-model="quickOpen"
       :org-url="orgUrl()"
       :initial-name="quickName"
-      @created="onQuickProductCreated"
+      @created="onNewProduct(quickLine, $event)"
     />
   </div>
 </template>
@@ -318,7 +321,9 @@ import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
 import LineCodeField from 'ui-shared/components/LineCodeField.vue'
 import { lineCellAlign, type LineGridColumn } from 'ui-shared/composables/useInvoiceLineColumns'
 import { isProductCodeKey } from 'ui-shared/composables/line-product-codes'
-import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'
+import NewProductButton from 'ui-shared/components/product-form/NewProductButton.vue'
+// The product form comes with its dialog, when it opens (as the column picker above).
+const NewProductDialog = defineAsyncComponent(() => import('ui-shared/components/product-form/NewProductDialog.vue'))
 import { computed, ref, defineAsyncComponent } from 'vue'
 import type { DocumentFormApi } from '../../composables/document-form/useDocumentForm'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
@@ -417,24 +422,24 @@ function unitLocked(line: any): boolean {
   return config.direction === 'outgoing' && !!line?.productId
 }
 
-// ── FR-22.30: „+ Нов продукт „…"" on a line ──
+// ── FR-22.30: „+ Нов продукт „…"" on a line, and the New Product button beside its search ──
 const quickOpen = ref(false)
 const quickName = ref('')
-let quickLine = -1
+const quickLine = ref(-1)
 
 function openQuickProduct(idx: number, name: string) {
-  quickLine = idx
+  quickLine.value = idx
   quickName.value = name
   quickOpen.value = true
 }
 
 /** The new article (or the catalog's own, when it had it) goes on the line it was asked from: the route's answer. */
-async function onQuickProductCreated(product: any) {
-  const line = form.lines[quickLine]
+async function onNewProduct(idx: number, product: any) {
+  const line = form.lines[idx]
   if (!line || !product) return
   line.productId = product._id
   line.description = product.name
-  await onProductSelected(quickLine, product)
+  await onProductSelected(idx, product)
 }
 </script>
 

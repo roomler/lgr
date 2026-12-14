@@ -46,6 +46,16 @@ const PRODUCT_EXPORT_BODY = t.Object({
 
 const EXPORT_REFUSAL = { code: 'permission_required', capabilities: ['products.export'], message: 'Not part of your role: products.export' } as const
 
+/** The tags an article was saved with, into the org's product tag vocabulary (what the tag fields offer next). */
+async function recordProductTags(orgId: string, tags: string[] | undefined): Promise<void> {
+  if (!tags?.length) return
+  const r = getRepos()
+  for (const value of tags) {
+    const existing = await r.tags.findOne({ orgId, type: 'product', value } as any)
+    if (!existing) await r.tags.create({ orgId, type: 'product', value } as any)
+  }
+}
+
 /** The filter fields of the Products list's plain query: the org, and the active switch (FR-22.48). */
 const PLAIN_LIST_FIELDS = new Set(['orgId', 'isActive'])
 
@@ -131,13 +141,7 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
 
       createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'warehouse', entityType: 'product', entityId: product.id, entityName: (product as any).name })
 
-      // Upsert tags
-      if (body.tags?.length) {
-        for (const value of body.tags) {
-          const existing = await r.tags.findOne({ orgId, type: 'product', value } as any)
-          if (!existing) await r.tags.create({ orgId, type: 'product', value } as any)
-        }
-      }
+      await recordProductTags(orgId, body.tags)
 
       return { product: redactProduct(grant, product as any) }
     },
@@ -174,16 +178,20 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
       }),
     },
   )
-  // FR-22.30: „+ Нов продукт „…"" from a receipt or bill line — the next SKU, the org's tier
-  // template, „Общи" unless a category is chosen. 409 `product_exists` (with the article) for a
-  // name the catalog already has. See services/biz/quick-product.service.ts.
+  // FR-22.30: „+ Нов продукт „…"" from a document line, and the New Product button beside its search: the next SKU (or
+  // the one typed), the org's tier template under what the form set, „Общи" unless a category is chosen. 409
+  // `product_exists` (with the article) for a name the catalog already has. See services/biz/quick-product.service.ts.
+  // Since 2026-12-14 the line's dialog is the product form, and this schema names each of its fields
+  // (`integration/product-form-fields.flow.test.ts` holds the two to each other): one it does not name never arrives.
   .post(
     '/quick',
     async ({ params: { orgId }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       try {
         const grant = grantOf(user as any)
-        return { product: redactProduct(grant, await createQuickProduct(orgId, user, keepStoredCosts(grant, body, null) as typeof body) as any) }
+        const product = await createQuickProduct(orgId, user, keepStoredCosts(grant, body, null) as typeof body)
+        await recordProductTags(orgId, body.tags)
+        return { product: redactProduct(grant, product as any) }
       } catch (e: any) {
         if (e instanceof QuickProductError) return status(e.statusCode, { code: e.code, message: e.message, ...(e.details || {}) })
         throw e
@@ -194,10 +202,25 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
       body: t.Object({
         name: t.String({ minLength: 1, maxLength: 300 }),
         unit: t.Optional(t.String({ minLength: 1 })),
-        categoryId: t.Optional(t.String()),
+        categoryId: t.Optional(t.Union([t.String(), t.Null()])),
+        category: t.Optional(t.String()),
         taxRate: t.Optional(t.Number({ minimum: 0, maximum: 100 })),
         purchasePrice: t.Optional(t.Number({ minimum: 0 })),
         sellingPrice: t.Optional(t.Number({ minimum: 0 })),
+        sku: t.Optional(t.String()),
+        barcode: t.Optional(t.String()),
+        tariffCode: t.Optional(t.String({ maxLength: PRODUCT_TARIFF_CODE_MAX })),
+        code: t.Optional(t.String({ maxLength: PRODUCT_CODE_MAX })),
+        description: t.Optional(t.String()),
+        type: t.Optional(PRODUCT_TYPE),
+        isActive: t.Optional(t.Boolean()),
+        trackInventory: t.Optional(t.Boolean()),
+        minStockLevel: t.Optional(t.Number()),
+        maxStockLevel: t.Optional(t.Number()),
+        costingMethod: t.Optional(t.Union([t.Literal('wac'), t.Literal('fifo'), t.Literal('lifo'), t.Literal('fefo'), t.Literal('standard'), t.Null()])),
+        standardCost: t.Optional(t.Union([t.Number(), t.Null()])),
+        tags: t.Optional(t.Array(t.String())),
+        priceTiers: t.Optional(t.Array(AnObject)),
       }),
     },
   )
@@ -261,13 +284,7 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
 
       createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'warehouse', entityType: 'product', entityId: id, entityName: (product as any).name, changes: diffChanges(existing as any, product as any) })
 
-      // Upsert tags
-      if (body.tags?.length) {
-        for (const value of body.tags) {
-          const existingTag = await r.tags.findOne({ orgId, type: 'product', value } as any)
-          if (!existingTag) await r.tags.create({ orgId, type: 'product', value } as any)
-        }
-      }
+      await recordProductTags(orgId, body.tags)
 
       return { product: redactProduct(grant, product as any) }
     },

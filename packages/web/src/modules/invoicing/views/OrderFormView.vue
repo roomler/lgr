@@ -124,6 +124,7 @@
                       @details="openProductPicker(node.source.groupIndex, node.source.lineIndex!, $event)"
                     />
                     <ProductDetailsButton @click="openProductPicker(node.source.groupIndex, node.source.lineIndex!)" />
+                    <NewProductButton v-if="!readonly" :org-url="orgUrl()" :name="lineOf(node).productId ? '' : lineOf(node).description" @created="takeNewProduct(lineOf(node), $event)" />
                   </div>
                   <!-- A warehouse the line is allocated to. -->
                   <template v-else-if="node.kind === 'allocation'">
@@ -463,6 +464,7 @@ import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/comp
 import EntityLink from 'ui-shared/components/EntityLink'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
 import ProductPickerDialog from 'ui-shared/components/ProductPickerDialog'
+import NewProductButton from 'ui-shared/components/product-form/NewProductButton.vue'
 import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
@@ -596,6 +598,8 @@ function onContactPicked(c: any) {
 }
 
 // ── line helpers ──
+/** Owner, 2026-12-14: the article made from the line (New Product beside its search) goes on it, as a picked one does. */
+function takeNewProduct(line: LineRow, p: any) { line.productId = p._id; line.description = p.name; onProductSelected(line, p) }
 function onProductSelected(line: LineRow, product: any) {
   codeColumns.remember(product)
   line.unit = product.unit || line.unit

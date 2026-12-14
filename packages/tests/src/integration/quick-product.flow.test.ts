@@ -5,7 +5,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestProduct } from '../helpers/factories'
 import { productController } from 'api/src/warehouse/controllers/product.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
-import { Product, ProductCategory } from 'db/models'
+import { Product, ProductCategory, Tag } from 'db/models'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS, MAX_PRICE_TIERS } from 'config/constants'
 
@@ -15,6 +15,9 @@ import { DEFAULT_ROLE_PERMISSIONS, MAX_PRICE_TIERS } from 'config/constants'
  * the org's sequence, the org's tier template — but at the org's own currency and VAT, in „Общи"
  * (made when the org has none: the API refuses an article without a category), and never as a
  * second copy of one the catalog has.
+ *
+ * Since 2026-12-14 the line's dialog is the Products page's own form (Edit, Price, Settings), and the route takes every
+ * field of it; `integration/product-form-fields.flow.test.ts` holds the form's field list to it.
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -84,5 +87,33 @@ describe('a new article from a receipt or bill line (FR-22.30)', () => {
     const unknown = await w.quick({ name: 'Нещо', categoryId: '6a0000000000000000000000' })
     expect([unknown.status, unknown.json.code]).toEqual([422, 'category_not_found'])
     expect(await Product.countDocuments({ orgId: w.orgId }).exec()).toBe(2)
+  }, 60_000)
+
+  it('takes the whole product form: a typed SKU, the codes, the settings, the tiers set, the tags into the vocabulary', async () => {
+    const w = await world()
+    const res = await w.quick({
+      name: 'Шайба М16', sku: 'MY-16', barcode: '3800000000016', tariffCode: '73182200', code: '016', description: 'DIN 125',
+      type: 'goods', unit: 'pcs', category: 'Друго', categoryId: null, purchasePrice: 0.12, sellingPrice: 0.2, taxRate: 20,
+      isActive: true, trackInventory: true, minStockLevel: 10, maxStockLevel: 100, costingMethod: null, standardCost: null,
+      tags: ['DIN 125'],
+      priceTiers: [{ name: 'Цена 1', percent: 50, finalPrice: 0.18, manualOverride: true, contactIds: [], tags: [] }],
+    })
+    expect(res.status).toBe(200)
+    const p: any = await Product.findById(res.json.product.id).lean().exec()
+    expect([p.sku, p.barcode, p.tariffCode, p.code, p.description, p.minStockLevel, p.maxStockLevel, p.tags, p.purchasePrice, p.sellingPrice])
+      .toEqual(['MY-16', '3800000000016', '73182200', '016', 'DIN 125', 10, 100, ['DIN 125'], 0.12, 0.2])
+    // No category picked (`categoryId: null`): „Общи", as without one. The name the form carries beside the id is not
+    // read: the article takes its category's.
+    expect(p.category).toBe('Общи')
+    // The tiers as the form set them, not the template's.
+    expect(p.priceTiers.map((t: any) => [t.name, t.percent, t.finalPrice, t.manualOverride])).toEqual([['Цена 1', 50, 0.18, true]])
+    expect(await Tag.countDocuments({ orgId: w.orgId, type: 'product', value: 'DIN 125' } as any).exec()).toBe(1)
+
+    // A blank SKU is none: the next of the series, which the typed one did not take.
+    const next = await w.quick({ name: 'Шайба М20', sku: '' })
+    expect([next.status, next.json.product.sku]).toEqual([200, 'PRD-0003'])
+    // And the form never makes a second copy either.
+    const dup = await w.quick({ name: 'шайба м16', sku: 'MY-17', priceTiers: [] })
+    expect([dup.status, dup.json.code, dup.json.product?.sku]).toEqual([409, 'product_exists', 'MY-16'])
   }, 60_000)
 })

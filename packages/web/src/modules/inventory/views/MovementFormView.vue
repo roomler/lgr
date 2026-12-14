@@ -239,13 +239,13 @@
       @select-many="onProductsPicked"
     />
 
-    <!-- FR-22.30: the article the line's search did not find, created without leaving the receipt. -->
-    <QuickProductDialog
+    <!-- FR-22.30: the article the line's search did not find, created without leaving the receipt, in the product form. -->
+    <NewProductDialog
+      v-if="quickOpen"
       v-model="quickOpen"
       :org-url="appStore.orgUrl()"
       :initial-name="quickName"
-      @created="onQuickProductCreated"
-    />
+      @created="onQuickProductCreated" />
 
     <NoWarehouseQuestion ref="noWarehouseQuestion" />
 
@@ -299,7 +299,7 @@ import DateField from 'ui-shared/components/DateField.vue'
 import ProductSearch from 'ui-shared/components/ProductSearch.vue'
 import ProductPickerDialog from 'ui-shared/components/ProductPickerDialog'
 import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
-import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'
+const NewProductDialog = defineAsyncComponent(() => import('ui-shared/components/product-form/NewProductDialog.vue'))
 import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
 import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompleteWithCreate.vue'
 import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'

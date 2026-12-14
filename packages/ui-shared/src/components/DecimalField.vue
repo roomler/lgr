@@ -51,7 +51,7 @@ const emit = defineEmits<{
 }>()
 
 const field = ref<{ focus?: () => void } | null>(null)
-/** The caret into the field, for a parent that puts it there (`QuickProductDialog`'s purchase price). */
+/** The caret into the field, for a parent that puts it there (the product form's first price, `ProductFormTabs`). */
 defineExpose({ focus: () => field.value?.focus?.() })
 
 const isBlank = (value: unknown) => value === null || value === undefined || value === ''

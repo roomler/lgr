@@ -16,8 +16,9 @@ import { startWalk, uxApi } from '../helpers/ux-budget'
  *  - „Към склад" comes preselected (the user's pinned warehouse, else the org's default);
  *  - picking an article adds the next line and puts the caret in its quantity;
  *  - the article the catalog does not have is created from its line („+ Нов продукт „…""), in a
- *    compact dialog, so there is no detour through Products — P2b, which measured that detour
- *    (43 clicks), is retired;
+ *    dialog, so there is no detour through Products — P2b, which measured that detour (43 clicks),
+ *    is retired. Since 2026-12-14 the dialog is the Products page's own form (Edit, Price,
+ *    Settings): the name comes from the line, the prices are one tab click away;
  *  - „Запази и потвърди" saves and books in one action, and the page then shows the SM- number.
  *
  * The switch „С актуализация на продукт" is clicked on, as on a user's first receipt, and the walk
@@ -212,16 +213,17 @@ test('P2 receive: goods before the invoice — receipt with product update, incl
   const create = page.locator('.v-overlay--active .v-list-item').filter({ hasText: `Нов продукт „${newName}“` }).first()
   await expect(create).toBeVisible()
   await walk.click(create, `line 3: „+ Нов продукт „${newName}"`)
-  const dialog = page.getByTestId('quick-product-dialog')
+  const dialog = page.getByTestId('new-product-dialog')
   await expect(dialog).toBeVisible()
-  walk.dialog('new article (name, unit, category „Общи", VAT and prices preset)')
-  await expect(dialog.getByTestId('quick-product-name').locator('input')).toHaveValue(newName)
-  const purchaseIn = dialog.getByTestId('quick-product-purchase').locator('input')
-  await expect.poll(() => isFocused(purchaseIn), { timeout: 3000 }).toBe(true)
+  walk.dialog('new article: the Products page form (name from the line; unit, category „Общи" and VAT preset)')
+  await expect(dialog.getByTestId('product-name').locator('input')).toHaveValue(newName)
   await walk.shot('new-article-dialog')
+  await walk.click(dialog.getByTestId('new-product-tab-pricing'), 'new article: the Price tab')
+  const purchaseIn = dialog.getByTestId('base-purchase-price').locator('input')
+  await expect.poll(() => isFocused(purchaseIn), { timeout: 3000 }).toBe(true)
   await walk.fill(purchaseIn, target[newName].purchase, 'new article: purchase price', { focused: await isFocused(purchaseIn) })
-  await walk.fill(dialog.getByTestId('quick-product-selling').locator('input'), target[newName].selling, 'new article: selling price')
-  await walk.click(dialog.getByTestId('quick-product-create'), 'create the article')
+  await walk.fill(dialog.getByTestId('base-selling-price').locator('input'), target[newName].selling, 'new article: selling price')
+  await walk.click(dialog.getByTestId('new-product-create'), 'create the article')
   await expect(dialog).toBeHidden()
   // The unit cost and the product's prices are `DecimalField`s at four decimals at rest (FR-31.16, owner 2026-12-07):
   // 12.4 reads 12.4000.
