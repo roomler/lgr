@@ -85,8 +85,6 @@ graph TB
 | `/invoicing/purchases` | `invoicing.purchases` | PurchaseInvoicesView | Purchase invoice list |
 | `/invoicing/proforma` | `invoicing.proforma` | ProformaInvoicesView | Proforma invoices |
 | `/invoicing/credit-notes` | `invoicing.credit-notes` | CreditNotesView | Credit notes |
-| `/invoicing/payment-orders` | `invoicing.payment-orders` | PaymentOrdersView | Payment orders |
-| `/invoicing/cash-orders` | `invoicing.cash-orders` | CashOrdersView | Cash orders |
 | `/invoicing/contacts` | `invoicing.contacts` | ContactsView | Customer/supplier directory |
 | `/invoicing/contacts/new` | `invoicing.contacts.new` | ContactFormView | Create contact |
 | `/invoicing/contacts/:id` | `invoicing.contacts.edit` | ContactFormView | Edit contact |
@@ -102,7 +100,10 @@ graph TB
 | `/warehouse/stock-levels` | `warehouse.stock-levels` | StockLevelsView | Current stock levels |
 | `/warehouse/movements` | `warehouse.movements` | MovementsView | Stock movement list |
 | `/warehouse/inventory-count` | `warehouse.inventory-count` | InventoryCountView | Physical inventory counts |
-| `/warehouse/price-lists` | `warehouse.price-lists` | PriceListsView | Price list configurations |
+
+The Payments menu (payment and cash orders) and the Price Lists menu (price lists, bulk pricing) are gone since
+2026-12-14 (#1223): their old addresses redirect to the sales documents and to the Products list. Their data and
+their API stay.
 
 ### Payroll
 

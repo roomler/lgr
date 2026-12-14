@@ -636,6 +636,56 @@ describe('the till\'s old addresses', () => {
   })
 })
 
+describe('the pages the owner took away (2026-12-14, #1223)', () => {
+  // Each old address, and where it lands now.
+  const GONE: Array<[string, string]> = [
+    ['/inventory/price-lists', '/inventory/products'],
+    ['/inventory/price-lists/new', '/inventory/products'],
+    ['/inventory/price-lists/6a1b/edit', '/inventory/products'],
+    ['/inventory/bulk-pricing', '/inventory/products'],
+    ['/invoicing/payment-orders', '/invoicing/invoices'],
+    ['/invoicing/cash-orders', '/invoicing/invoices'],
+  ]
+  const NAMES = ['inventory.price-lists', 'inventory.price-lists.new', 'inventory.price-lists.edit', 'inventory.bulk-pricing', 'invoicing.payment-orders', 'invoicing.cash-orders']
+
+  // A menu shows a person a part of its manifest's entries (`visibleMenu`): what the manifest lacks, nobody is offered.
+  it('no menu holds them, nor their groups, and neither do ★ and the page search', () => {
+    const old = GONE.map(([from]) => from)
+    expect(menuPaths(inventory.menu).filter(p => old.includes(`/inventory${p}`))).toEqual([])
+    expect(menuPaths(invoicing.menu).filter(p => old.includes(`/invoicing${p}`))).toEqual([])
+    expect(inventory.menu!.map(g => g.labelKey)).not.toContain('nav.priceLists')
+    expect(invoicing.menu!.map(g => g.labelKey)).not.toContain('nav.payments')
+    // ★ pins, and the page search finds, a row of the registry: none is at an old address, or above one.
+    expect(old.map(o => [o, matchPage(o)?.id ?? null])).toEqual(old.map(o => [o, null]))
+  })
+
+  it('their old addresses land on the Products list and the sales documents, without what the old page read', async () => {
+    for (const [from, to] of GONE) expect({ from, landed: await landing(from) }).toEqual({ from, landed: to })
+    expect(await landing('/invoicing/cash-orders?page=2&sortBy=date&restore=e1')).toBe('/invoicing/invoices')
+  })
+
+  it('keep their route names, which a push, a pending change and a grid\'s columns name', async () => {
+    const router = oneRouter()
+    expect(NAMES.filter(n => !router.hasRoute(n))).toEqual([])
+    // A pending change of the price list's form reopens by its name (`ModuleLayout#handleRestore`): on the list.
+    let landed = ''
+    router.beforeEach((to) => {
+      landed = to.fullPath
+      return false
+    })
+    await router.push({ name: 'inventory.price-lists.edit', params: { id: '6a1b' }, query: { restore: 'e3' } })
+    expect(landed).toBe('/inventory/products')
+  })
+
+  it('are pages no more: each route is a redirect, with no view to load', () => {
+    const routes = [...leaves(inventory.routes), ...leaves(invoicing.routes)]
+    for (const name of NAMES) {
+      const r = routes.find(x => x.name === name)
+      expect({ name, redirect: !!r?.redirect, view: !!r?.component }).toEqual({ name, redirect: true, view: false })
+    }
+  })
+})
+
 describe('the invoicing menu, as each person sees it', () => {
   const role = (r: Role): PageViewer => ({ grant: templateGrant(r) })
   const entries = (who: PageViewer | null) => visibleMenu(invoicing.menu!, who).flatMap(g => g.children!.filter(c => c.to).map(c => c.to))

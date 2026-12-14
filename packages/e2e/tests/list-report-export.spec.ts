@@ -8,7 +8,7 @@ import { openSelect } from './helpers/vuetify'
  *
  * Eight inventory lists offered an Export whose handler only wrote a line to the browser's console. Now Stock levels,
  * Movements and Valuation open their report in Reports on the list's filters, and the report's own Excel works; four
- * others offer no Export. Products has had an export of its own since 2026-12-10 (the catalogue's: the ticked, the
+ * others offer no Export (three since the owner took the price lists' page away, #1223). Products has had an export of its own since 2026-12-10 (the catalogue's: the ticked, the
  * filtered or every active article, `products-export.spec.ts`), and no report link.
  */
 
@@ -82,9 +82,9 @@ test.describe('a list’s Export opens its report (FR-31.11)', () => {
     }
   })
 
-  test('the four lists without an export of their own offer none', async ({ page }) => {
+  test('the three lists without an export of their own offer none', async ({ page }) => {
     await loginForApp(page)
-    for (const list of ['categories', 'warehouses', 'price-lists', 'inventory-counts']) {
+    for (const list of ['categories', 'warehouses', 'inventory-counts']) {
       await page.goto(`/inventory/${list}`)
       await expect(page.locator('.v-data-table, .v-table').first()).toBeVisible({ timeout: 15000 })
       await expect(page.getByRole('button', { name: /^export$/i })).toHaveCount(0)

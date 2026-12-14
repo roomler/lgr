@@ -110,8 +110,8 @@ const LISTS: Partial<Record<Row['kind'], { page: string; query?: Record<string, 
   internal_order: { page: '/invoicing/internal-orders' },
   external_order: { page: '/invoicing/orders' },
   reservation: { page: '/invoicing/reservations' },
-  payment_order: { page: '/invoicing/payment-orders' },
-  cash_order: { page: '/invoicing/cash-orders' },
+  // A payment order and a cash order have no list since the owner took their pages away (#1223): they are
+  // counted, with no link.
 }
 
 function linkOf(row: Row): RouteLocationRaw | null {

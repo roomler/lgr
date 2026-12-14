@@ -2,7 +2,7 @@ import { httpClient } from './useHttpClient'
 import { formatPrice } from '../format/format'
 
 /**
- * FR-28.24 — ONE result row for the two inline product searches (`ProductSearch`, the movement and price-list
+ * FR-28.24 — ONE result row for the two inline product searches (`ProductSearch`, the movement and count
  * field; `ProductLineDescription`, a document line's description). They stay two FIELDS, because they do two
  * jobs (a movement line must name an article; a document line is a description that may stay free text, with a
  * chip once an article is picked), but they stop being two SEARCHES: the same request, the same ten hits, the

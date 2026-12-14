@@ -34,14 +34,14 @@ describe('a line’s key (FR-31.12)', () => {
     expect(rowKey({ ...line })).not.toBe(rowKey(line))
   })
 
-  it('the eight grids of §1.6 key their rows by it', () => {
+  // §1.6 named eight; the price list's went with its page (#1223).
+  it('the grids of §1.6 key their rows by it', () => {
     const grids: [string, RegExp][] = [
       ['web/src/modules/invoicing/components/document-form/DocumentLineTable.vue', /v-for="\(line, idx\) in form\.lines" :key="rowKey\(line\)"/],
       ['web/src/modules/inventory/views/MovementFormView.vue', /v-for="\(line, idx\) in form\.lines" :key="rowKey\(line\)"/],
       // FR-30.17 / FR-33.1: the count's lines are a data table keyed by their article (a count holds each article once),
       // so a typed quantity stays with its article through a filter, a toggle or a scroll.
       ['web/src/modules/inventory/views/InventoryCountFormView.vue', /item-value="productId"/],
-      ['web/src/modules/inventory/views/PriceListFormView.vue', /v-for="\(item, idx\) in form\.items" :key="rowKey\(item\)"/],
       // The product form's tiers: the Products page and the New Product dialog of a document line draw the one table.
       ['ui-shared/src/components/product-form/ProductFormTabs.vue', /v-for="\(tier, i\) in priceTiers" :key="rowKey\(tier\)"/],
       ['web/src/modules/accounting/views/accounting/JournalEntryFormView.vue', /v-for="\(line, idx\) in form\.lines" :key="rowKey\(line\)"/],

@@ -350,7 +350,6 @@ test.describe('Line items: the headings of a document\'s lines are bold', () => 
     { name: 'a customer order', path: '/invoicing/internal-orders/new', table: '[data-testid="order-tree"]' },
     { name: 'a stock movement', path: '/inventory/movements/new', table: '.line-table', title: 'Line Items' },
     { name: 'an inventory count', path: '/inventory/inventory-counts/new', table: '[data-testid="count-lines"]', title: 'Count Items' },
-    { name: 'a price list', path: '/inventory/price-lists/new', table: '.line-table', title: 'Price Items' },
     { name: 'a journal entry', path: '/accounting/journal-entries/new', table: '.line-table', title: 'Lines' },
   ]
 

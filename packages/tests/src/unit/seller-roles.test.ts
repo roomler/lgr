@@ -46,8 +46,6 @@ describe('the invoicing menu (§2.1)', () => {
     const shown = entries(invoicing.menu!, consultant)
     expect(shown).toEqual(expect.arrayContaining(['/orders', '/internal-orders', '/reservations', '/invoices', '/contacts']))
     expect(shown).not.toContain('/bills')
-    expect(shown).not.toContain('/payment-orders')
-    expect(shown).not.toContain('/cash-orders')
     expect(shown).not.toContain('/configuration/sequences')
   })
 })
@@ -116,7 +114,8 @@ describe('★ and the page search', () => {
   it('a Seller opens no page of Accounting, Payroll, Reports or Files, and none of the parts FR-26 carved out', () => {
     const opened = PAGE_REGISTRY.filter(p => canOpenPage(p, seller))
     expect(opened.filter(p => ['accounting', 'payroll', 'reports', 'files'].includes(p.appId))).toEqual([])
-    const carved = ['/invoicing/orders', '/invoicing/internal-orders', '/invoicing/reservations', '/invoicing/bills', '/invoicing/payment-orders', '/invoicing/cash-orders', '/inventory/stock-levels', '/inventory/inventory-counts', '/inventory/inventory-valuation', '/inventory/opening-stock', '/inventory/price-lists', '/inventory/bulk-pricing']
+    // The payment and cash orders, the price lists and the bulk pricing were carved out too, until their pages went (#1223).
+    const carved = ['/invoicing/orders', '/invoicing/internal-orders', '/invoicing/reservations', '/invoicing/bills', '/inventory/stock-levels', '/inventory/inventory-counts', '/inventory/inventory-valuation', '/inventory/opening-stock']
     expect(opened.map(p => p.id).filter(id => carved.some(c => id === c || id.startsWith(`${c}/`)))).toEqual([])
   })
 

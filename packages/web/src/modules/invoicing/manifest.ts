@@ -54,14 +54,7 @@ export const manifest: ModuleManifest = {
       { labelKey: 'nav.purchaseDocs', icon: 'mdi-receipt-text', to: '/bills' },
     ],
   },
-  {
-    labelKey: 'nav.payments',
-    icon: 'mdi-bank-transfer',
-    children: [
-      { labelKey: 'nav.paymentOrders', icon: 'mdi-bank-transfer', to: '/payment-orders' },
-      { labelKey: 'nav.cashOrders', icon: 'mdi-cash', to: '/cash-orders' },
-    ],
-  },
+  // The owner, 2026-12-14 (#1223): the Payments group is gone, with its two pages.
   // FR-06 (#14): the "Reporting" group held exactly these two items, and both moved to the
   // Reports app — so the group is gone. The App Hub tile (and the app switcher) replaces it.
   {
@@ -144,9 +137,11 @@ export const manifest: ModuleManifest = {
       { path: 'cash-sales/:id/view', name: 'invoicing.cash-sales.view', component: () => import('./views/CashSaleJournalDocumentView.vue'), meta: { till: true } },
       { path: 'cash-register/sessions', name: 'pos.sessions', component: () => import('./pos/views/PosSessionsView.vue'), meta: { till: true } },
 
-      // ── Payments ──
-      { path: 'payment-orders', name: 'invoicing.payment-orders', component: () => import('./views/PaymentOrdersView.vue') },
-      { path: 'cash-orders', name: 'invoicing.cash-orders', component: () => import('./views/CashOrdersView.vue') },
+      // ── Payments: the owner took its pages away (2026-12-14, #1223) ──
+      // Named redirects to the sales documents, as the credit notes' above. They drop the old page's query (its
+      // grid's state, a pending change's `restore`), which means nothing on that list.
+      { path: 'payment-orders', name: 'invoicing.payment-orders', redirect: { name: 'invoicing.sales', query: {} } },
+      { path: 'cash-orders', name: 'invoicing.cash-orders', redirect: { name: 'invoicing.sales', query: {} } },
       // ── Moved to the Reports app (FR-06 #14) ──
       // Both pages now live at /reports/*. These redirects keep the OLD ROUTE NAMES alive (the
       // repo-wide constraint: Playwright navigates by name and useGridColumns keys column

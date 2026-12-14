@@ -9,7 +9,7 @@ export const manifest: ModuleManifest = {
   base: '/inventory',
   titleKey: 'apps.inventory',
   pendingChanges: true,
-  // FR-26.8.2: each entry through `canOpenPage`, as the invoicing menu: a Seller sees no price lists.
+  // FR-26.8.2: each entry through `canOpenPage`, as the invoicing menu: a Seller sees no stock control.
   menu: withPageRules('/inventory', [
   {
     labelKey: 'nav.products',
@@ -31,14 +31,7 @@ export const manifest: ModuleManifest = {
       { labelKey: 'nav.openingStock', icon: 'mdi-database-import-outline', to: '/opening-stock' },
     ],
   },
-  {
-    labelKey: 'nav.priceLists',
-    icon: 'mdi-tag-multiple',
-    children: [
-      { labelKey: 'nav.priceLists', icon: 'mdi-tag-multiple', to: '/price-lists' },
-      { labelKey: 'nav.bulkPricing', icon: 'mdi-percent', to: '/bulk-pricing' },
-    ],
-  },
+  // The owner, 2026-12-14 (#1223): the Price Lists group is gone, with its two pages.
 ]),
   routes: [
       { path: '', redirect: { name: 'inventory.products' } },
@@ -72,10 +65,13 @@ export const manifest: ModuleManifest = {
       { path: 'inventory-counts/:id/edit', name: 'inventory.inventory-counts.edit', component: () => import('./views/InventoryCountFormView.vue') },
       { path: 'inventory-valuation', name: 'inventory.valuation', component: () => import('./views/InventoryValuationView.vue') },
 
-      // ── Pricing ──
-      { path: 'price-lists', name: 'inventory.price-lists', component: () => import('./views/PriceListsView.vue') },
-      { path: 'price-lists/new', name: 'inventory.price-lists.new', component: () => import('./views/PriceListFormView.vue') },
-      { path: 'price-lists/:id/edit', name: 'inventory.price-lists.edit', component: () => import('./views/PriceListFormView.vue') },
-      { path: 'bulk-pricing', name: 'inventory.bulk-pricing', component: () => import('./views/BulkPriceAdjustmentView.vue') },
+      // ── Pricing: the owner took its pages away (2026-12-14, #1223) ──
+      // Named redirects to the Products list, as the credit notes' are in Invoicing: a bookmark, a ★ and a
+      // router.push({ name }) still land on a page. They drop what the old page read, which means nothing on
+      // the list: its query (its grid's state, a pending change's `restore`) and a price list's id.
+      { path: 'price-lists', name: 'inventory.price-lists', redirect: { name: 'inventory.products', query: {} } },
+      { path: 'price-lists/new', name: 'inventory.price-lists.new', redirect: { name: 'inventory.products', query: {} } },
+      { path: 'price-lists/:id/edit', name: 'inventory.price-lists.edit', redirect: { name: 'inventory.products', params: {}, query: {} } },
+      { path: 'bulk-pricing', name: 'inventory.bulk-pricing', redirect: { name: 'inventory.products', query: {} } },
     ],
 }
