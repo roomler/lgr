@@ -424,8 +424,9 @@ test('the dialog keeps the columns the user chose for the Products list', async 
 })
 
 // The stock range's two inputs sat in a twelfth of the filter row each (about 86 px at 1366), so their labels read
-// "Stoc…" and said nothing. A label that is cut has a scroll width wider than its box. The tags filter's label is the
-// longest of the first row: „Филтриране по тагове" was cut to "Филтриране по таг…" there, five pixels short.
+// "Stoc…" and said nothing. A label that is cut has a scroll width wider than its box. The tags filter's label was the
+// longest of the first row: „Филтриране по тагове" was cut to "Филтриране по таг…" there, five pixels short. Since
+// #1224 the two tag filters, „Филтриране по продуктови тагове" and „…по ценови тагове", share a row of their own.
 const STOCK_WORD = { en: 'Stock', bg: 'Наличност', de: 'Bestand', mk: 'Залиха' } as const
 for (const lang of ['en', 'bg', 'de', 'mk'] as const) {
   test(`the labels of the stock range and of the tags filter are not cut at 1366 px, in the Products list and in the dialog (${lang})`, async ({ page }) => {
@@ -442,8 +443,11 @@ for (const lang of ['en', 'bg', 'de', 'mk'] as const) {
         await expect(label).toContainText(word)
         expect(await label.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth), `${where}: ${id} label "${await label.innerText()}" is not cut`).toBe(true)
       }
-      const tags = scope.locator('.product-filter-bar .v-combobox').locator(resting)
-      expect(await tags.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth), `${where}: the tags label "${await tags.innerText()}" is not cut`).toBe(true)
+      for (const id of ['filter-tags', 'filter-price-tags']) {
+        const tags = scope.getByTestId(id).locator(resting)
+        await expect(tags).toBeVisible()
+        expect(await tags.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth), `${where}: the ${id} label "${await tags.innerText()}" is not cut`).toBe(true)
+      }
     }
 
     await page.goto('/inventory/products')

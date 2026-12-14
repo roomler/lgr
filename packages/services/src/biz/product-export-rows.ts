@@ -100,17 +100,39 @@ export async function exportRowIds(
   if (sorted) return { refusal: { statusCode: 403, body: sorted } }
   const scoped = shown.warehouseId ? { warehouseId: shown.warehouseId } : {}
 
+  const union = await selectionFilter(
+    orgId,
+    req.scope === 'selected' ? req.productIds : undefined,
+    req.scope === 'all' ? { isActive: 'true' } : hasFilter ? query : null,
+    user,
+  )
+  if ('refusal' in union) return union
+  if (!union.filter) return { ids: [], ...scoped }
+  return { ids: await orderedIds(orgId, union.filter, shown), ...scoped }
+}
+
+/**
+ * The articles a selection names, as ONE filter: the ticked ids (this org's, active or not) and, given a list query,
+ * what the list's own builder matches for it (`resolveProductListFilter`, its Status included): the union. Null when it
+ * names nothing. The export reads its scopes here, and so does Update Prices (#1224), which changes exactly the
+ * articles an export of the same choice would carry.
+ */
+export async function selectionFilter(
+  orgId: string,
+  productIds: readonly unknown[] | undefined,
+  query: ProductListQuery | null,
+  user: AccessCaller | null | undefined,
+): Promise<{ refusal: ExportRowsRefusal } | { filter: Filter<IProduct> | null }> {
   const parts: Filter<IProduct>[] = []
-  const ticked = req.scope === 'selected' ? idsOf(req.productIds) : []
+  const ticked = idsOf(productIds)
   if (ticked.length) parts.push({ orgId, id: { $in: ticked } } as Filter<IProduct>)
-  if (req.scope === 'all' || hasFilter) {
-    const resolved = await resolveProductListFilter(orgId, req.scope === 'all' ? { isActive: 'true' } : query, user)
+  if (query) {
+    const resolved = await resolveProductListFilter(orgId, query, user)
     if (resolved.refusal) return { refusal: { statusCode: 403, body: { ...resolved.refusal.body, capabilities: [...resolved.refusal.body.capabilities] } } }
     parts.push(resolved.filter as Filter<IProduct>)
   }
-  if (!parts.length) return { ids: [], ...scoped }
-  const filter = parts.length === 1 ? parts[0]! : ({ orgId, $or: parts } as Filter<IProduct>)
-  return { ids: await orderedIds(orgId, filter, shown), ...scoped }
+  if (!parts.length) return { filter: null }
+  return { filter: parts.length === 1 ? parts[0]! : ({ orgId, $or: parts } as Filter<IProduct>) }
 }
 
 /**

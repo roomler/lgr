@@ -134,7 +134,7 @@ test.describe('Tags Feature', () => {
     const rowsBefore = await countTableRows(page)
 
     // Use the tag filter
-    const tagFilter = page.locator('.v-combobox').filter({ hasText: /filter by tags/i })
+    const tagFilter = page.getByTestId('filter-tags')
     const filterCombobox = tagFilter.locator('input[type="text"]')
     await filterCombobox.click()
     await filterCombobox.fill(filterTag)

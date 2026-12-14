@@ -1,27 +1,33 @@
 import { httpClient } from 'ui-shared/composables/useHttpClient'
+import type { PriceUpdateKey } from 'config/price-update'
 import { orgPath } from './org-path'
 
 /**
- * The body of `POST /warehouse/bulk-pricing/adjust` (`api/src/warehouse/controllers/bulk-pricing.controller.ts`), as
- * its schema declares it. By the articles' tags: their selling price, and their customer and tag prices when asked. By
- * a price tag: the tag prices with that tag.
+ * #1224: the body of `POST /warehouse/bulk-pricing/update` (`api/src/warehouse/controllers/bulk-pricing.controller.ts`),
+ * as its schema declares it. Which articles: the ticked ones (`productIds`) and the list's filter (`filter`, every
+ * article it matches on every page), the union, exactly as the export and the order dialogs send a selection. Which
+ * prices: each with its percentage, negative to lower it.
  */
-export interface BulkAdjustBody {
-  productTagFilters?: string[]
-  customPriceTagFilters?: string[]
-  sellingPricePercent?: number
-  adjustCustomPrices?: boolean
-  customPricePercent?: number
+export interface UpdatePricesBody {
+  productIds?: string[]
+  filter?: Record<string, string>
+  prices: Array<{ key: PriceUpdateKey; percent: number }>
+  /** Count what would change, and change nothing. */
+  dryRun?: boolean
 }
 
-/** `services/biz/bulk-pricing.service.ts#BulkAdjustResult`. */
-export interface BulkAdjustResult {
+/** `services/biz/bulk-pricing.service.ts#PriceUpdateResult`, as the route answers it. */
+export interface UpdatePricesResult {
+  dryRun: boolean
+  /** How many articles the choice names. */
+  matched: number
   productsUpdated: number
   pricesAdjusted: number
-  productChanges: Array<{ productId: string; productName: string; changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> }>
+  /** Articles saved by someone else while the run wrote: left as they are. */
+  skipped: number
 }
 
-export async function bulkAdjustPrices(body: BulkAdjustBody): Promise<BulkAdjustResult> {
-  const { data } = await httpClient.post(orgPath('/warehouse/bulk-pricing/adjust'), body)
+export async function updatePrices(body: UpdatePricesBody): Promise<UpdatePricesResult> {
+  const { data } = await httpClient.post(orgPath('/warehouse/bulk-pricing/update'), body)
   return data
 }

@@ -1,7 +1,7 @@
 <template>
-  <!-- FR-28.22 — the filters of the product list: the Products page and the product dialog show these same two
-       rows, so what a user filters by in one is what they filter by in the other. The till's catalog has the
-       first row's four (search, category, type, tags): it is active articles only, in one warehouse. -->
+  <!-- FR-28.22 — the filters of the product list: the Products page and the product dialog show these same three
+       rows, so what a user filters by in one is what they filter by in the other. The till's catalog has four
+       (search, category, type, tags) in one row: it is active articles only, in one warehouse. -->
   <div class="product-filter-bar">
     <v-row v-if="variant === 'till'">
       <v-col cols="12" md="4">
@@ -20,7 +20,7 @@
 
     <template v-else>
       <v-row>
-        <v-col cols="12" md="2">
+        <v-col cols="12" md="4">
           <v-text-field ref="searchField" v-model="list.search" prepend-inner-icon="mdi-magnify" :label="$t('common.search')" clearable hide-details density="compact" :autofocus="autofocusSearch" data-testid="filter-search" @keydown="$emit('search-keydown', $event)" />
         </v-col>
         <v-col cols="12" md="2">
@@ -42,14 +42,21 @@
         <v-col cols="12" md="2">
           <v-select v-model="list.typeFilter" :label="$t('common.type')" :items="productTypeItems(['goods', 'service'])" clearable hide-details density="compact" />
         </v-col>
-        <!-- Less padding on this one column: at 1366 px „Филтриране по тагове" was cut to "…таг…" in Bulgarian, five
-             pixels short of its room, and the field is 16 px wider without it (`product-search.spec` asserts it). -->
-        <v-col cols="12" md="2" class="px-1">
-          <TagInput v-model="list.tagFilter" type="product" :org-url="orgUrl" :label="$t('common.filterByTags')" />
-        </v-col>
         <v-col cols="12" md="2">
           <!-- FR-22.48: a deactivated article stays out of the list unless this asks for it. -->
           <v-select v-model="list.activeFilter" :label="$t('common.status')" :items="activeFilterItems" hide-details density="compact" />
+        </v-col>
+      </v-row>
+      <!-- #1224: the article's own tags, and the tags its prices carry (a price slot's contact tags, „Цена 4", and the
+           older tag prices), side by side on a row of their own. In a sixth of the first row „Филтриране по тагове" was
+           already five pixels short at 1366 px; the two longer labels need this room, and so do their chips
+           (`product-search.spec` asserts the labels are not cut, in every language). -->
+      <v-row class="mt-1">
+        <v-col cols="12" md="6">
+          <TagInput v-model="list.tagFilter" type="product" :org-url="orgUrl" :label="$t('warehouse.filterByProductTags')" data-testid="filter-tags" />
+        </v-col>
+        <v-col cols="12" md="6">
+          <TagInput v-model="list.priceTagFilter" type="contact" :org-url="orgUrl" :label="$t('warehouse.filterByPriceTags')" data-testid="filter-price-tags" />
         </v-col>
       </v-row>
       <!-- FR-28.3: who we buy it from, and how much of it there is. The quantity is the Stock column's own

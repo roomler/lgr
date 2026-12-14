@@ -273,7 +273,7 @@ describe('the filters in words', () => {
 
   it('name each filter that narrows, in the filter bar\'s order and words, ids as names', () => {
     const meta = filterMeta({
-      isActive: 'false', search: 'bolt', warehouseId: 'w1', category: 'Fasteners', type: 'goods', tags: 'a,b',
+      isActive: 'false', search: 'bolt', warehouseId: 'w1', category: 'Fasteners', type: 'goods', tags: 'a,b', priceTags: 'Цена 4,loyal',
       supplierId: 's1,s9', stockMin: '1', stockMax: '5', belowMin: 'true', basis: 'projected',
     }, words)
     expect(meta).toEqual([
@@ -281,7 +281,9 @@ describe('the filters in words', () => {
       { label: '‹warehouse.warehouse›', value: 'Main' },
       { label: '‹warehouse.category›', value: 'Fasteners' },
       { label: '‹common.type›', value: 'type:goods' },
-      { label: '‹common.tags›', value: 'a, b' },
+      // #1224: two tag filters, each line saying whose tags.
+      { label: '‹warehouse.productTags›', value: 'a, b' },
+      { label: '‹warehouse.priceTags›', value: 'Цена 4, loyal' },
       { label: '‹common.status›', value: '‹warehouse.activeFilter.inactive›' },
       // An id the page has no name for stays an id.
       { label: '‹warehouse.supplierFacts.filterSupplier›', value: 'Supplier A, s9' },
