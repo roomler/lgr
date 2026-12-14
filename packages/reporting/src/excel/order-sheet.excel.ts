@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs'
-import { NUM_FMT, createWorkbook, finalizeWorkbook } from './base.excel.js'
+import { NUM_FMT, createWorkbook, finalizeWorkbook, lineBorder, type LineNeighbours } from './base.excel.js'
 import { orderSheetI18n, type OrderSheetCtx } from '../order-sheet.i18n.js'
 import { sheetCodeColumns } from '../print-line-columns.js'
 
@@ -53,12 +53,22 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
   const codesOf = (p: any) => codes.map((c) => c.of(p))
   const noCodes = codes.map(() => '')
 
+  /**
+   * The dotted rule where a line meets the next (`LINE_RULE`), across every column of the line table. The sheet draws
+   * no other rule, so a row away from any other line is left as it was.
+   */
+  const separate = (row: ExcelJS.Row, columns: number, at: LineNeighbours) => {
+    if (!at.above && !at.below) return
+    for (let c = 1; c <= columns; c++) row.getCell(c).border = lineBorder({}, at)
+  }
+
   if (variant === 'supplier') {
     ws.columns = at<any>([
       { width: 6 }, { width: 50 }, { width: 16 }, { width: 12 }, { width: 10 },
       { width: 18 }, { width: 16 }, { width: 18 },
     ], codeWidths) as any
-    const header = ws.addRow(at(['№', t.product, t.sku, t.qty, t.unit, t.offerPrice, t.offerTotal, t.deliveryTime], codes.map((c) => c.heading)))
+    const headings = at(['№', t.product, t.sku, t.qty, t.unit, t.offerPrice, t.offerTotal, t.deliveryTime], codes.map((c) => c.heading))
+    const header = ws.addRow(headings)
     styleHeader(header)
     header.commit()
 
@@ -75,6 +85,7 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
         '', // supplier fills the delivery time
       ], codesOf(p)))
       r.getCell(4 + n).alignment = { horizontal: 'right' }
+      separate(r, headings.length, { above: i > 0, below: i < lines.length - 1 })
       r.commit()
     })
     ws.addRow([]).commit()
@@ -86,10 +97,11 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
       { width: 6 }, { width: 44 }, { width: 14 }, { width: 12 }, { width: 9 }, { width: 14 },
       { width: 22 }, { width: 13 }, { width: 12 }, { width: 26 }, { width: 12 }, { width: 11 },
     ], codeWidths) as any
-    const header = ws.addRow(at([
+    const headings = at([
       '№', t.product, t.sku, t.qty, t.unit, t.expectedPrice,
       t.warehouse, t.allocated, t.received, t.reservedFor, t.reservedQty, t.free,
-    ], codes.map((c) => c.heading)))
+    ], codes.map((c) => c.heading))
+    const header = ws.addRow(headings)
     styleHeader(header)
     header.commit()
     /** The expected price is a unit price: four decimals, the figure itself unchanged (`NUM_FMT.price`). */
@@ -100,6 +112,14 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
     const lineBlanks = at(['', '', '', '', '', ''], noCodes)
 
     lines.forEach((line, i) => {
+      // A line takes a row of its own, or one per allocation and reservation and one for its remainder. They are
+      // committed once the line is complete: the dotted rule falls above its first row and under its last.
+      const lineRows: ExcelJS.Row[] = []
+      const addLineRow = (values: any[]): ExcelJS.Row => {
+        const r = ws.addRow(values)
+        lineRows.push(r)
+        return r
+      }
       const p = line.productId ? ctx.productInfo[String(line.productId)] : undefined
       const base = at<any>([
         i + 1,
@@ -110,10 +130,7 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
         line.expectedUnitPrice != null ? Number(line.expectedUnitPrice) : '',
       ], codesOf(p))
       const allocations: any[] = line.allocations || []
-      if (!allocations.length) {
-        priced(ws.addRow([...base, '', '', '', '', '', ''])).commit()
-        return
-      }
+      if (!allocations.length) priced(addLineRow([...base, '', '', '', '', '', '']))
       let firstOfLine = true
       for (const alloc of allocations) {
         const whName = ctx.warehouseNames[String(alloc.warehouseId)] || ''
@@ -121,19 +138,18 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
         const reservedSum = reservations.reduce((s: number, r: any) => s + (Number(r.quantity) || 0), 0)
         const free = Math.max(0, (Number(alloc.quantity) || 0) - reservedSum)
         if (!reservations.length) {
-          const r = priced(ws.addRow([
+          const r = priced(addLineRow([
             ...(firstOfLine ? base : lineBlanks),
             whName, Number(alloc.quantity) || 0, Number(alloc.receivedQuantity) || 0, '', '', free,
           ]))
           if (firstOfLine) r.font = { bold: false }
-          r.commit()
           firstOfLine = false
           continue
         }
         let firstOfAlloc = true
         for (const res of reservations) {
           const clientName = ctx.contactNames[String(res.contactId)] || ''
-          priced(ws.addRow([
+          priced(addLineRow([
             ...(firstOfLine ? base : lineBlanks),
             firstOfAlloc ? whName : '',
             firstOfAlloc ? Number(alloc.quantity) || 0 : '',
@@ -141,19 +157,22 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
             clientName,
             Number(res.quantity) || 0,
             firstOfAlloc ? free : '',
-          ])).commit()
+          ]))
           firstOfLine = false
           firstOfAlloc = false
         }
       }
-      // Unallocated remainder, if the line isn't fully split across warehouses.
+      // Unallocated remainder, if the line isn't fully split across warehouses. A line with no allocation is its one row.
       const allocated = allocations.reduce((s: number, a: any) => s + (Number(a.quantity) || 0), 0)
       const unallocated = Math.max(0, (Number(line.quantity) || 0) - allocated)
-      if (unallocated > 0) {
-        const r = ws.addRow([...lineBlanks, t.unallocated, unallocated, '', '', '', ''])
+      if (allocations.length && unallocated > 0) {
+        const r = addLineRow([...lineBlanks, t.unallocated, unallocated, '', '', '', ''])
         r.getCell(7 + n).font = { italic: true }
-        r.commit()
       }
+      lineRows.forEach((r, k) => {
+        separate(r, headings.length, { above: i > 0 && k === 0, below: i < lines.length - 1 && k === lineRows.length - 1 })
+        r.commit()
+      })
     })
   }
 

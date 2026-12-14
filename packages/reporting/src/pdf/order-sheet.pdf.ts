@@ -1,6 +1,10 @@
 import { markdownToPdf, mdText } from './base.pdf.js'
+import { SHEET_LINE_SEPARATOR_CSS } from './line-grid.js'
 import { orderSheetI18n, type OrderSheetCtx } from '../order-sheet.i18n.js'
 import { sheetCodeColumns } from '../print-line-columns.js'
+
+/** On top of the plain markdown page: the dotted rule between two lines (`line-grid.ts`). */
+export const ORDER_SHEET_CSS = SHEET_LINE_SEPARATOR_CSS
 
 /**
  * Per-supplier-group Order sheets as PDF (markdown, printed by `markdownToPdf`).
@@ -9,7 +13,7 @@ import { sheetCodeColumns } from '../print-line-columns.js'
  *  - 'internal': allocation + reservation breakdown for warehouse/transport planning.
  */
 export async function generateOrderSheetPDF(ctx: OrderSheetCtx, variant: 'supplier' | 'internal'): Promise<Buffer<ArrayBuffer> | undefined> {
-  return markdownToPdf(buildOrderSheetMarkdown(ctx, variant), { locale: ctx.locale })
+  return markdownToPdf(buildOrderSheetMarkdown(ctx, variant), { locale: ctx.locale, css: ORDER_SHEET_CSS })
 }
 
 /**

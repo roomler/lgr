@@ -51,15 +51,19 @@ function pages(locale: string | undefined): string {
  * Re-taken the same day, when every export's unit and quantity columns took the short words (owner: „Мяр." / „Кол.",
  * „UoM" / „Qty", „ME" / „Mge.", „Мер." / „Кол."). With the old words put back in `stockMovementI18n`'s headings, every
  * language hashed to its value before that again: 4b7dc0ea…, 398663e1… (en, none, xx), 3f98f3ba…, da10b511….
+ *
+ * Re-taken on 2026-12-14, when a dotted rule began to fall between two lines on every document (owner, #1226:
+ * `LINE_SEPARATOR` in `LINE_GRID_CSS`, `reporting/pdf/line-grid.ts`). With the one rule taken out of `LINE_GRID_CSS`,
+ * every language hashed to its value before again: 169f8912…, 6e46f031… (en, none, xx), c1ea52a7…, cd97ca41….
  */
 const TODAY: Record<string, string> = {
-  bg: '169f89125531ad9e3dd97e014dfb1b31f62d677cd0405daec58ae6b58271a35e',
-  en: '6e46f03105a7346481a2b49c3fd546143f253bbe5b976388e6c69bd417020c6f',
-  de: 'c1ea52a7164c8038f2fb6e9c85de3a95633732f466ceda80fe9ce181cb6b346d',
-  mk: 'cd97ca418a296904e526d20ce2117885249e90d78b5ba40440abfcc4c12800d0',
+  bg: '3132ed54192882288a587b361d7c2fbb97f6194b0c4c13c82ab276e4bc1b841c',
+  en: '20a84d1fa536c6bfe873a4d07ece70d34ab6326ec2643476df167010a58a490a',
+  de: 'e469f28a11c08522806c9d2a36e9fec34111d567e78bff2d55daf7d1fa0022d6',
+  mk: '37dd5563a68afff9780972ceb973c1dca0e82ac48bc9bf8cb9382f79c2b392cb',
   // No language, and one it does not know: English.
-  none: '6e46f03105a7346481a2b49c3fd546143f253bbe5b976388e6c69bd417020c6f',
-  xx: '6e46f03105a7346481a2b49c3fd546143f253bbe5b976388e6c69bd417020c6f',
+  none: '20a84d1fa536c6bfe873a4d07ece70d34ab6326ec2643476df167010a58a490a',
+  xx: '20a84d1fa536c6bfe873a4d07ece70d34ab6326ec2643476df167010a58a490a',
 }
 
 describe('the movement sheet with no price is the sheet it always was, byte for byte', () => {
