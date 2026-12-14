@@ -75,7 +75,10 @@ describe('the scheduled sync', () => {
 
   test('a server clock verified but three days off sets nothing either', async () => {
     const set = fakeDevice('dev-a', 0)
-    await serverClock(3 * 24 * 60 * MIN)
+    // Half an hour off the unit's edge (#1232): the drift is measured from the request's midpoint, and the fake source
+    // stamps somewhere inside the request, so the reading is a few ms either side of what is set. On exactly three
+    // days a reading 1 ms short floors to "+2 d 23 h" (`formatStep` keeps two units, each floored).
+    await serverClock(3 * 24 * 60 * MIN + 30 * MIN)
     const r = await syncAllFiscalDevices()
     expect(set).toEqual([])
     expect(r.held[0].reason).toContain('the server clock is off by +3 d 0 h')
