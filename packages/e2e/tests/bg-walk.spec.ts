@@ -17,13 +17,10 @@ const SCREENS = [
   '/invoicing/invoices',
   '/invoicing/invoices/new',
   '/invoicing/bills',
-  '/invoicing/payment-orders',
-  '/invoicing/cash-orders',
   '/inventory/products',
   '/inventory/movements',
   '/inventory/movements/new',
   '/inventory/stock-levels',
-  '/inventory/bulk-pricing',
 ]
 
 const CHROME = 'h1, h2, h3, th, label, .v-label, button, .v-tab, .v-messages__message, .v-card-title, .v-alert, .v-chip__content'

@@ -4,6 +4,7 @@ import { loginForApp } from './helpers/login'
 /**
  * FR-31.1 (#796): saving does not switch the unsaved-edits guard off. On the eight forms that stay open after a save,
  * an edit made after it was dropped on leaving without a word: the form had said "saved" once, and never asked again.
+ * Seven are left: the owner took the price list's away (#1223).
  *
  * Each case: edit, Save, edit again, leave — the leave asks. And on the warehouse and the movement form, the two the
  * field test walks (§8): a form left untouched, and one left right after its save, never ask.
@@ -69,15 +70,6 @@ const cases: FormCase[] = [
     },
     field: { role: 'textbox', label: 'Name' },
     values: ['E2E Категория saved', 'E2E Категория edited after the save'],
-  },
-  {
-    name: 'price list',
-    open: async (api) => {
-      const { priceList } = await api.call('POST', '/warehouse/price-list', { name: `E2E Ценова листа ${stamp()}`, currency: 'EUR', items: [] })
-      return `/inventory/price-lists/${idOf(priceList)}/edit`
-    },
-    field: { role: 'textbox', label: 'Name' },
-    values: ['E2E Ценова листа saved', 'E2E Ценова листа edited after the save'],
   },
   {
     name: 'inventory count',

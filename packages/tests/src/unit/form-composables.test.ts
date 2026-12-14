@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'bun:test'
-import { Vue, Pinia, memoryStorage, settle, withSetup } from '../helpers/vue-harness'
+import { Vue, Pinia, memoryStorage, settle } from '../helpers/vue-harness'
 import { usePendingChangesStore } from 'ui-shared/stores/pending-changes.store'
-import { useDialogPendingChanges } from 'ui-shared/composables/useDialogPendingChanges'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
 import { useContactSearch } from 'ui-shared/composables/useContactSearch'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
@@ -87,53 +86,6 @@ describe('the pending-changes store', () => {
     expect(s.isDialogAcknowledged()).toBe(true)
     s.load('o1', 'u2')
     expect(s.isDialogAcknowledged()).toBe(false)
-  })
-})
-
-describe('useDialogPendingChanges', () => {
-  async function dialog() {
-    const visible = Vue.ref(false)
-    const form = Vue.reactive({ amount: 0, note: '' })
-    const { result, pinia, unmount } = await withSetup(() => useDialogPendingChanges({
-      appId: 'invoicing', entityType: 'cashOrder', dialogId: 'cash-order', dialogVisible: visible,
-      getFormData: () => ({ ...form }),
-      getPreviewFields: () => [],
-      setFormData: (d) => { Object.assign(form, d) },
-      isEdit: () => false,
-    }), '/cash-orders')
-    const store = usePendingChangesStore(pinia)
-    /** The dialog takes its clean state on the tick after it opens: wait until it has. */
-    async function opened() {
-      for (let i = 0; i < 50 && result.isDirty(); i++) await settle(1)
-      expect(result.isDirty()).toBe(false)
-    }
-    return { visible, form, guard: result, store, unmount, opened }
-  }
-
-  it('closing with an edit keeps it; closing untouched or after a save keeps nothing', async () => {
-    const d = await dialog()
-    d.visible.value = true
-    await d.opened()
-    d.visible.value = false
-    await settle()
-    expect(d.store.count).toBe(0)
-
-    d.visible.value = true
-    await d.opened()
-    d.form.amount = 12
-    expect(d.guard.isDirty()).toBe(true)
-    d.visible.value = false
-    await settle()
-    expect(d.store.entries.map((e) => [e.dialogId, e.formData.amount])).toEqual([['cash-order', 12]])
-
-    d.visible.value = true
-    await d.opened()
-    d.form.note = 'paid'
-    d.guard.markSaved()
-    d.visible.value = false
-    await settle()
-    expect(d.store.count).toBe(1)
-    d.unmount()
   })
 })
 

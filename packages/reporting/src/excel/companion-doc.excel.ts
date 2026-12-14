@@ -128,7 +128,7 @@ export async function generateCompanionDocXLSX(data: CompanionDocData): Promise<
   const types: (CellType | undefined)[] = ['int', 'text', 'text', 'quantity', 'text']
   data.lines.forEach((l, i) => {
     const r = addRow([i + 1, l.name, unitLabel(l.unit, data.locale), Number(l.quantity || 0), l.note || ''])
-    styleDataCells(r, types, i % 2 === 1)
+    styleDataCells(r, types, i % 2 === 1, { above: i > 0, below: i < data.lines.length - 1 })
     r.commit()
   })
 

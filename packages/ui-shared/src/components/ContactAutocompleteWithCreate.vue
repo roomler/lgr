@@ -48,7 +48,7 @@
  *
  * A deactivated contact (deleted on the Contacts page) is listed, marked „Inactive", and cannot be
  * chosen, unless the field holds it already or it is among `keepIds`, the stored document's party
- * (`composables/inactive-contact.ts`). `inactiveChoosable` marks it only (a payment order).
+ * (`composables/inactive-contact.ts`).
  */
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -74,12 +74,6 @@ const props = defineProps<{
    * edit may keep. The field's own value always is.
    */
   keepIds?: ReadonlyArray<string | null | undefined>
-  /**
-   * A deactivated contact is marked but may still be chosen: the field settles business already done (a payment of
-   * a deleted supplier's open bill), and refusing it would only make the user reactivate the contact, which opens it
-   * to new documents again.
-   */
-  inactiveChoosable?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -108,7 +102,6 @@ const allItems = computed(() => props.contacts)
 const itemProps = computed(() => inactiveContactItemProps(
   () => t('common.inactive'),
   () => [props.modelValue, ...(props.keepIds ?? [])],
-  { markOnly: props.inactiveChoosable },
 ))
 /** The chosen contact is a deactivated one: an older document's party. */
 const chosenInactive = computed(() => isInactiveContact(props.contacts.find(c => c._id === props.modelValue)))

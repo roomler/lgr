@@ -111,6 +111,30 @@ export const GRID_RULE = { style: 'thin' as const, color: { argb: BORDER_COLOR }
 export const GRID_BORDER = { top: GRID_RULE, bottom: GRID_RULE, left: GRID_RULE, right: GRID_RULE }
 
 /**
+ * The rule between two line items of a document's sheet (owner, 2026-12-14): dotted, in the grey
+ * the printed document draws it in (`pdf/line-grid.ts`, `LINE_SEPARATOR`). It falls only between
+ * two lines: the line table's heading band, its sides, the rule under its last line and the totals
+ * beneath it keep theirs. The list and report exports are not documents and keep the grid.
+ */
+export const LINE_RULE = { style: 'dotted' as const, color: { argb: 'FF777777' } }
+
+/** Whether a document's line row has another line above it and another below it: the edges `LINE_RULE` takes. */
+export interface LineNeighbours { above: boolean; below: boolean }
+
+/**
+ * `border` with `LINE_RULE` on each edge the row shares with another line. ⚠ Both rows of such an
+ * edge carry it, the upper one's bottom and the lower one's top: two cells that give one edge
+ * different borders leave the viewer to pick one, and the grid's solid rule would win it back.
+ */
+export function lineBorder(border: Partial<ExcelJS.Borders>, at: LineNeighbours): Partial<ExcelJS.Borders> {
+  return {
+    ...border,
+    ...(at.above ? { top: LINE_RULE } : {}),
+    ...(at.below ? { bottom: LINE_RULE } : {}),
+  }
+}
+
+/**
  * Heading band: bold black on the sheet's own background, closed by a hairline rule. Styled per
  * cell over `columnCount` columns so the rule stops at the last data column rather than running
  * the full sheet width.
@@ -132,14 +156,15 @@ export function styleHeaderBand(row: any, columnCount: number, height = 30) {
  * Per-cell data formatting. The streaming writer drops the `style` set on
  * `worksheet.columns`, so number formats and alignment have to be stamped on the cells —
  * otherwise amounts render unformatted and dates fall back to Excel's mm-dd-yy default.
+ * A document's line row passes `line`: where it meets another line, the dotted `LINE_RULE`.
  */
-export function styleDataCells(row: any, types: (CellType | undefined)[], zebra: boolean) {
+export function styleDataCells(row: any, types: (CellType | undefined)[], zebra: boolean, line?: LineNeighbours) {
   types.forEach((type, i) => {
     const cell = row.getCell(i + 1)
     const fmt = fmtForValue(type, cell.value)
     if (fmt) cell.numFmt = fmt
     cell.alignment = { horizontal: alignFor(type), vertical: 'middle', wrapText: false }
-    cell.border = { ...GRID_BORDER }
+    cell.border = line ? lineBorder(GRID_BORDER, line) : { ...GRID_BORDER }
     if (zebra) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA_FILL } }
   })
 }

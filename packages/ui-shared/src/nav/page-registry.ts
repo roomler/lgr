@@ -63,8 +63,8 @@ export const PAGE_REGISTRY: PageDef[] = [
   page('invoicing', '/offer', 'nav.offers', 'mdi-file-sign'),
   page('invoicing', '/bills', 'nav.purchaseDocs', 'mdi-receipt-text'),
   tillPage('/cash-sales', 'nav.crSales', 'mdi-cash-register'),
-  page('invoicing', '/payment-orders', 'nav.paymentOrders', 'mdi-bank-transfer'),
-  page('invoicing', '/cash-orders', 'nav.cashOrders', 'mdi-cash'),
+  // The payment and cash orders' pages are gone (#1223), as are the price lists' and the bulk pricing's below:
+  // their old paths redirect, and a ★ pinned to one is no page of the menu any more.
   // FR-06 (#14): the aging report and the export page moved to the Reports app — their rows
   // are under "Reports" below. The old paths still resolve (redirect stubs), and existing
   // favorites on them are remapped on load, see LEGACY_PAGE_IDS.
@@ -79,8 +79,6 @@ export const PAGE_REGISTRY: PageDef[] = [
   page('inventory', '/inventory-counts', 'nav.inventoryCount', 'mdi-clipboard-check'),
   page('inventory', '/inventory-valuation', 'nav.inventoryValuation', 'mdi-chart-areaspline'),
   page('inventory', '/opening-stock', 'nav.openingStock', 'mdi-database-import-outline'),
-  page('inventory', '/price-lists', 'nav.priceLists', 'mdi-tag-multiple'),
-  page('inventory', '/bulk-pricing', 'nav.bulkPricing', 'mdi-percent'),
   // ── New documents (FR-22.49, FR-22.51) ──
   // The daily forms, blank: ★ can pin one, and „+ Нов" lists them (NEW_DOCUMENT_MENU below).
   // `matchPage` prefers these over their lists, so a pin made on /invoicing/invoices/new pins
