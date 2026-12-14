@@ -178,10 +178,6 @@
   content: "\F0E80";
 }
 
-.mdi-bank-transfer::before {
-  content: "\F0A27";
-}
-
 .mdi-bell::before {
   content: "\F009A";
 }
@@ -930,10 +926,6 @@
   content: "\F0CB6";
 }
 
-.mdi-percent::before {
-  content: "\F03F0";
-}
-
 .mdi-percent-outline::before {
   content: "\F1278";
 }
@@ -1144,10 +1136,6 @@
 
 .mdi-tag-check::before {
   content: "\F1A7A";
-}
-
-.mdi-tag-multiple::before {
-  content: "\F04FB";
 }
 
 .mdi-tag-multiple-outline::before {

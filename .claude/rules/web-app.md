@@ -246,8 +246,8 @@ their next write or the backfill, whose config declares the parts, puts them bac
   function it imports from a `src/api/` module whose body sends one of those. The write functions are
   read from the modules, so a new module needs no list; but a write function must send its request in
   its own body (a module function that only calls another helper that writes is not seen). Such a view
-  must consult access (`v-cap`, a form action's `cap`, …) like any other: the bulk price adjustment
-  and the opening-stock import pass by their `v-cap`. ⚠ `web/src/modules/invoicing/api/issue.ts` hands the
+  must consult access (`v-cap`, a form action's `cap`, …) like any other: the opening-stock import
+  passes by its `v-cap`. ⚠ `web/src/modules/invoicing/api/issue.ts` hands the
   client to `composables/document-issue.ts` (whose functions the integration tests drive with
   theirs): its functions are not seen as writes. A view issues through `useDocumentIssue`, never by
   importing them.

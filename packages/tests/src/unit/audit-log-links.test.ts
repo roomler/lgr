@@ -104,4 +104,11 @@ describe('the entries the owner named open the record itself', () => {
     expect(auditEntryRoute({ entityType: 'digest', entityId: ID }, opts)).toBeNull()
     expect(auditEntryRoute({ entityType: 'not_a_kind', entityId: ID }, opts)).toBeNull()
   })
+
+  // Their old routes are redirects to other lists, which would not show the record the entry names.
+  it('a price list, a payment order and a cash order open nothing: the owner took their pages away (#1223)', () => {
+    for (const entityType of ['price_list', 'payment_order', 'cash_order']) {
+      for (const entityId of [ID, ORG]) expect({ entityType, entityId, to: auditEntryRoute({ entityType, entityId }, opts) }).toEqual({ entityType, entityId, to: null })
+    }
+  })
 })

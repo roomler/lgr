@@ -43,8 +43,6 @@ export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   '/invoicing/offer': p('proforma.view'),
   '/invoicing/bills': p('bills.view'),
   '/invoicing/cash-sales': till('cash-sales.view'),
-  '/invoicing/payment-orders': p('payments.view'),
-  '/invoicing/cash-orders': p('payments.view'),
   '/invoicing/contacts': p('contacts.view', 'contacts.browse'),
   '/invoicing/configuration/sequences': p('sequences.view'),
   // ── Inventory ──
@@ -56,8 +54,6 @@ export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   '/inventory/inventory-counts': p('inventory-counts.view'),
   '/inventory/inventory-valuation': p('valuation.view'),
   '/inventory/opening-stock': p('opening-stock.view'),
-  '/inventory/price-lists': p('price-lists.view'),
-  '/inventory/bulk-pricing': p('bulk-pricing.view'),
   // ── New documents ──
   '/invoicing/invoices/new': p('sales-docs.create'),
   '/invoicing/invoices/new?type=credit_note': p('sales-docs.create'),

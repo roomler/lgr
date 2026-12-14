@@ -45,8 +45,6 @@ const LISTS: { name: string; path: string; endpoint: RegExp }[] = [
   { name: 'Orders', path: '/invoicing/orders', endpoint: /\/invoicing\/orders$/ },
   { name: 'Internal orders', path: '/invoicing/internal-orders', endpoint: /\/invoicing\/internal-orders$/ },
   { name: 'Reservations', path: '/invoicing/reservations', endpoint: /\/invoicing\/reservations$/ },
-  { name: 'Payment orders', path: '/invoicing/payment-orders', endpoint: /\/invoicing\/payment-order$/ },
-  { name: 'Cash orders', path: '/invoicing/cash-orders', endpoint: /\/invoicing\/cash-order$/ },
 ]
 
 const listCalls = (requests: Request[], endpoint: RegExp) => requests.filter((r) => endpoint.test(new URL(r.url()).pathname))

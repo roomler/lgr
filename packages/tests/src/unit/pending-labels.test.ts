@@ -7,8 +7,8 @@ import { join, relative, resolve } from 'path'
  *
  * Forty labels were handed to the Pending Changes panel as English literals (`{ label: 'Name', … }`): a Bulgarian
  * person read "Name" and "Date" there. A label is the key the field itself is labelled with (`t('common.name')`).
- * This fails on a string literal as a `label` inside the `getPreviewFields` of a `usePendingChanges` or
- * `useDialogPendingChanges` call. It sits beside `web-catalogue-i18n.test.ts`.
+ * This fails on a string literal as a `label` inside the `getPreviewFields` of a `usePendingChanges` call. It sits
+ * beside `web-catalogue-i18n.test.ts`.
  */
 
 const PACKAGES = resolve(import.meta.dir, '../../..')

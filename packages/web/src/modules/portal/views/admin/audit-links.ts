@@ -34,7 +34,8 @@ export const ENTITY_PAGES: Readonly<Record<string, EntityPages>> = {
   warehouse: { record: 'inventory.warehouses.edit', list: 'inventory.warehouses' },
   stock_movement: { record: 'inventory.movements.view', list: 'inventory.movements' },
   inventory_count: { record: 'inventory.inventory-counts.edit', list: 'inventory.inventory-counts' },
-  price_list: { record: 'inventory.price-lists.edit', list: 'inventory.price-lists' },
+  // A price list, a payment order and a cash order have no page since the owner took them away (#1223): an entry
+  // about one opens nothing. Their old routes are redirects to other lists, which would not show it.
   contact: { record: 'invoicing.contacts.edit', list: 'invoicing.contacts' },
   // The sales form sends a bill or a quote on to its own form; the server's `doc` says which form first.
   invoice: { record: 'invoicing.sales.edit', list: 'invoicing.sales' },
@@ -50,8 +51,6 @@ export const ENTITY_PAGES: Readonly<Record<string, EntityPages>> = {
   order: { record: 'invoicing.orders.edit', list: 'invoicing.orders' },
   internal_order: { record: 'invoicing.internalOrders.edit', list: 'invoicing.internalOrders' },
   reservation: { record: 'invoicing.reservations.detail', list: 'invoicing.reservations' },
-  cash_order: { list: 'invoicing.cash-orders' },
-  payment_order: { list: 'invoicing.payment-orders' },
   sequence: { list: 'invoicing.configuration.sequences' },
   fiscal_device: { record: 'pos.devices.detail', list: 'pos.devices' },
   fiscalDevice: { record: 'pos.devices.detail', list: 'pos.devices' },
