@@ -11,6 +11,7 @@
     "./pos-totals": "./src/pos-totals.ts",
     "./price-precision": "./src/price-precision.ts",
     "./price-tiers": "./src/price-tiers.ts",
+    "./price-update": "./src/price-update.ts",
     "./stock-receipt-price": "./src/stock-receipt-price.ts",
     "./movement-prices": "./src/movement-prices.ts",
     "./product-export": "./src/product-export.ts",

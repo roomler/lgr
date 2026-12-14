@@ -3655,6 +3655,10 @@
       "active": "Active",
       "inactive": "Deactivated"
     },
+    "filterByProductTags": "Filter by product tags",
+    "filterByPriceTags": "Filter by price tags",
+    "productTags": "Product tags",
+    "priceTags": "Price tags",
     "movementProducts": {
       "search": "Search products",
       "type": "Product type",
@@ -3735,10 +3739,6 @@
     "maxStockLevel": "Max Stock Level",
     "minStockLevel": "Min Stock Level",
     "stock": "Stock",
-    "bulkPriceAdjustment": "Bulk Price Adjustment",
-    "byProductTags": "By Product Tags",
-    "byCustomPriceTags": "By Custom Price Tags",
-    "applyAdjustment": "Apply Adjustment",
     "productStock": "Product Stock",
     "stockLevels": "Stock Levels",
     "productLedger": "Product Ledger",
@@ -4054,23 +4054,6 @@
       "dispatch_not_invoiceable": "This dispatch was booked by {number}, which is voided. It is no delivery, and no invoice is made from it.",
       "orphan": "This dispatch belongs to a document that no longer exists. It is no delivery, and no invoice is made from it.",
       "dispatch_is_reversal": "This dispatch takes out the goods of a removed document. It is no delivery, and no invoice is made from it."
-    },
-    "bulkPricing": {
-      "intro": "Select product tags and adjust the selling price by a percentage. Optionally adjust all custom prices too.",
-      "introCustom": "Select custom price tags (e.g. \"loyal-customers\"). Only custom prices with matching tags will be adjusted.",
-      "productTags": "Product Tags",
-      "sellingPercent": "Selling Price %",
-      "decreaseHint": "Negative = decrease",
-      "alsoCustom": "Also adjust custom prices",
-      "customPercent": "Custom Price %",
-      "customDefaultsHint": "Defaults to selling %",
-      "customPriceTags": "Custom Price Tags",
-      "adjustPercent": "Adjust %",
-      "confirmProducts": "Adjust the selling price by {percent}% for products tagged {tags}.",
-      "confirmAlsoCustom": "Also adjust custom prices by {percent}%.",
-      "confirmCustom": "Adjust custom prices by {percent}% for tag {tags}.",
-      "decreaseWarning": "This lowers the prices.",
-      "result": "Updated {products} products, adjusted {prices} prices."
     }
   },
   "pricing": {
@@ -6441,6 +6424,28 @@
       "loadFailed": "The articles could not be loaded.",
       "empty": "None of the selected articles can be ordered."
     }
+  },
+  "productPrices": {
+    "button": "Update Prices",
+    "title": "Update prices",
+    "scope": {
+      "label": "Which articles",
+      "result": "Every article of the list, on every page ({n})",
+      "ticked": "Only the ticked articles ({n})"
+    },
+    "pricesLabel": "Which prices, and by how much",
+    "hint": "Tick a price and give its percentage: 10 raises it by 10 %, -5 lowers it by 5 %. Prices are rounded to four decimals; a price of 0 stays 0.",
+    "same": "The same percentage for every ticked price",
+    "percent": "Percentage",
+    "percentRange": "A percentage above {above} and at most {max}.",
+    "other": "Other prices (by contact, tag, category)",
+    "counting": "Counting what would change…",
+    "preview": "Articles that will change: {products}. Prices that will change: {prices}.",
+    "nothing": "Nothing would change: every ticked price is 0 on these articles, or stays the same when rounded.",
+    "confirm": "Change the prices",
+    "running": "Changing the prices…",
+    "done": "Articles updated: {products}. Prices changed: {prices}.",
+    "skipped": "Articles saved by someone else meanwhile, left as they are: {n}."
   },
   "productExport": {
     "title": "Export articles",

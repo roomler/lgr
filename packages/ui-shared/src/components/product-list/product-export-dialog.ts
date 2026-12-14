@@ -256,7 +256,9 @@ export function filterMeta(filter: Record<string, string> | undefined, w: Filter
   if (filter.warehouseId) add('warehouse.warehouse', names(filter.warehouseId, w.warehouseName))
   add('warehouse.category', filter.category)
   if (filter.type) add('common.type', w.typeName?.(filter.type) || filter.type)
-  if (filter.tags) add('common.tags', filter.tags.split(',').filter(Boolean).join(', '))
+  // #1224: two tag filters, so each line says whose tags they are.
+  if (filter.tags) add('warehouse.productTags', filter.tags.split(',').filter(Boolean).join(', '))
+  if (filter.priceTags) add('warehouse.priceTags', filter.priceTags.split(',').filter(Boolean).join(', '))
   if (filter.isActive !== 'true') {
     add('common.status', w.t(filter.isActive === 'false' ? 'warehouse.activeFilter.inactive' : 'common.all'))
   }

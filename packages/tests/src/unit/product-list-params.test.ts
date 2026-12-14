@@ -29,6 +29,12 @@ describe('the request of the product list', () => {
     }), sees)).toEqual({ search: 'bolt', category: 'Hardware', type: 'goods', tags: 'a,b', warehouseId: 'w1', isActive: 'true' })
   })
 
+  it('sends the price tags (#1224) apart from the article\'s own tags, each as a list', () => {
+    expect(productListParams(f({ tags: ['DIN 933'], priceTags: ['Цена 4', 'loyal'] }), sees))
+      .toEqual({ tags: 'DIN 933', priceTags: 'Цена 4,loyal', isActive: 'true' })
+    expect(productListParams(f({ priceTags: [] }), sees)).toEqual({ isActive: 'true' })
+  })
+
   it('sends the supplier and quantity filters (FR-28.3)', () => {
     expect(productListParams(f({ supplierIds: ['s1', 's2'], stockMin: '1', stockMax: '5', belowMin: true, projected: true }), sees))
       .toEqual({ isActive: 'true', supplierId: 's1,s2', stockMin: '1', stockMax: '5', belowMin: 'true', basis: 'projected' })
@@ -50,7 +56,7 @@ describe('the request of the product list', () => {
 
 describe('the till\'s catalog', () => {
   it('has the four filters of the grid and the session warehouse, and no isActive: it lists active articles only', () => {
-    expect(tillCatalogParams(f({ search: 'x', category: 'C', type: 'goods', tags: ['t'], supplierIds: ['s'], belowMin: true }), 'wh'))
+    expect(tillCatalogParams(f({ search: 'x', category: 'C', type: 'goods', tags: ['t'], priceTags: ['p'], supplierIds: ['s'], belowMin: true }), 'wh'))
       .toEqual({ warehouseId: 'wh', search: 'x', category: 'C', type: 'goods', tags: 't' })
   })
 
@@ -68,7 +74,7 @@ describe('"are filters narrowing the list?"', () => {
 
   it('is true for any filter that narrows, and for a status other than active', () => {
     for (const over of [
-      { search: 'a' }, { category: 'C' }, { type: 'goods' }, { tags: ['t'] }, { warehouse: 'w' }, { status: 'all' as const },
+      { search: 'a' }, { category: 'C' }, { type: 'goods' }, { tags: ['t'] }, { priceTags: ['Цена 4'] }, { warehouse: 'w' }, { status: 'all' as const },
       { supplierIds: ['s'] }, { noSupplier: true }, { stockMin: '0' }, { stockMax: '0' }, { belowMin: true },
     ]) expect(hasActiveProductFilters(f(over), sees)).toBe(true)
   })

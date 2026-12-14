@@ -3655,6 +3655,10 @@
       "active": "Aktive",
       "inactive": "Deaktivierte"
     },
+    "filterByProductTags": "Nach Produkt-Tags filtern",
+    "filterByPriceTags": "Nach Preis-Tags filtern",
+    "productTags": "Produkt-Tags",
+    "priceTags": "Preis-Tags",
     "movementProducts": {
       "search": "Produkte suchen",
       "type": "Produkttyp",
@@ -3735,10 +3739,6 @@
     "maxStockLevel": "Maximaler Lagerbestand",
     "minStockLevel": "Minimaler Lagerbestand",
     "stock": "Bestand",
-    "bulkPriceAdjustment": "Massenpreisanpassung",
-    "byProductTags": "Nach Produkt-Tags",
-    "byCustomPriceTags": "Nach Preis-Tags",
-    "applyAdjustment": "Anpassung anwenden",
     "productStock": "Produktbestand",
     "stockLevels": "Lagerbestände",
     "productLedger": "Produktbuch",
@@ -4054,23 +4054,6 @@
       "dispatch_not_invoiceable": "Dieser Warenausgang wurde von {number} gebucht, das storniert ist. Er ist keine Lieferung und wird nicht fakturiert.",
       "orphan": "Dieser Warenausgang gehört zu einem Dokument, das es nicht mehr gibt. Er ist keine Lieferung und wird nicht fakturiert.",
       "dispatch_is_reversal": "Dieser Warenausgang bucht die Ware eines entfernten Dokuments aus. Er ist keine Lieferung und wird nicht fakturiert."
-    },
-    "bulkPricing": {
-      "intro": "Wählen Sie Artikel-Tags und ändern Sie den Verkaufspreis um einen Prozentsatz. Optional auch alle Sonderpreise.",
-      "introCustom": "Wählen Sie Sonderpreis-Tags (z. B. „Stammkunden“). Nur Sonderpreise mit diesen Tags werden geändert.",
-      "productTags": "Artikel-Tags",
-      "sellingPercent": "Verkaufspreis %",
-      "decreaseHint": "Negativ = Senkung",
-      "alsoCustom": "Auch Sonderpreise ändern",
-      "customPercent": "Sonderpreis %",
-      "customDefaultsHint": "Standard: wie Verkaufspreis %",
-      "customPriceTags": "Sonderpreis-Tags",
-      "adjustPercent": "Änderung %",
-      "confirmProducts": "Verkaufspreis um {percent}% ändern für Artikel mit dem Tag {tags}.",
-      "confirmAlsoCustom": "Auch Sonderpreise um {percent}% ändern.",
-      "confirmCustom": "Sonderpreise um {percent}% ändern für den Tag {tags}.",
-      "decreaseWarning": "Damit werden die Preise gesenkt.",
-      "result": "{products} Artikel aktualisiert, {prices} Preise geändert."
     }
   },
   "pricing": {
@@ -6441,6 +6424,28 @@
       "loadFailed": "Die Artikel konnten nicht geladen werden.",
       "empty": "Keiner der gewählten Artikel kann bestellt werden."
     }
+  },
+  "productPrices": {
+    "button": "Preise aktualisieren",
+    "title": "Preise aktualisieren",
+    "scope": {
+      "label": "Welche Artikel",
+      "result": "Alle Artikel der Liste, auf allen Seiten ({n})",
+      "ticked": "Nur die markierten Artikel ({n})"
+    },
+    "pricesLabel": "Welche Preise, und um wie viel",
+    "hint": "Einen Preis ankreuzen und seinen Prozentsatz angeben: 10 erhöht ihn um 10 %, -5 senkt ihn um 5 %. Preise werden auf vier Nachkommastellen gerundet; ein Preis von 0 bleibt 0.",
+    "same": "Derselbe Prozentsatz für alle angekreuzten Preise",
+    "percent": "Prozentsatz",
+    "percentRange": "Ein Prozentsatz über {above} und höchstens {max}.",
+    "other": "Weitere Preise (nach Kontakt, Tag, Kategorie)",
+    "counting": "Änderungen werden gezählt…",
+    "preview": "Artikel, die sich ändern: {products}. Preise, die sich ändern: {prices}.",
+    "nothing": "Nichts würde sich ändern: Jeder angekreuzte Preis ist bei diesen Artikeln 0 oder bleibt nach dem Runden gleich.",
+    "confirm": "Preise ändern",
+    "running": "Die Preise werden geändert…",
+    "done": "Aktualisierte Artikel: {products}. Geänderte Preise: {prices}.",
+    "skipped": "Inzwischen von jemand anderem gespeicherte Artikel blieben unverändert: {n}."
   },
   "productExport": {
     "title": "Artikel exportieren",

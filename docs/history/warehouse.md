@@ -691,6 +691,35 @@ have the Products page's tabs (Edit, Price, Settings) with the same form and fie
   `integration/quick-product.flow.test.ts`, `unit/price-precision`, `unit/price-tier-slots`, `unit/row-key` (repointed),
   `e2e/tests/line-new-product.spec.ts`, `e2e/tests/ux-budgets/p2-receive.spec.ts` (one click more: the Price tab).
 
+## Update Prices and the price tags filter on the Products page (2026-12-14, #1224)
+
+The owner asked for three things on the Products page: "Filter by tags" renamed "Filter by product tags", a "Filter by
+price tags" beside it, and an "Update Prices" button doing what the Bulk Pricing page did, on the articles of the list's
+result (all its pages), in a dialog listing every price with a checkbox and a percentage of its own, and an option to
+give every ticked price the same percentage.
+
+- **The filters.** "Filter by product tags" is the old filter under its new name (`warehouse.filterByProductTags`;
+  `common.filterByTags` stays the till's and the other lists'). "Filter by price tags" (`priceTags`) lists the articles
+  with a slot tagged with one of the tags (`priceTiers.tags`: a sales slot carries its own name, „Цена 4") or an older
+  tag price of one (`tagPrices.tag`). `resolveProductListFilter` ANDs it, so "all that match" for an order, the export
+  (its filter lines name both tag filters) and Update Prices read it as the list does. The two filters have a row of
+  their own: at 1366 px „Филтриране по тагове" was already cut by five pixels in a sixth of the first row.
+- **Update Prices** (`POST /warehouse/bulk-pricing/update`, under Bulk Pricing's route rule; the button is behind
+  `bulk-pricing.create`/`.edit`): the purchase price, the selling price, the thirteen slots and "other prices" (by
+  contact, tag and category), each the role sees, ticked with a percentage above -100 and at most 1 000. The dialog
+  takes every article of the list's result, or only the ticked ones when some are; Apply asks the server what would
+  change (`dryRun`), the confirm step says it, then the run writes. The arithmetic and the slot's `manualOverride` and
+  margin are `config/price-update#planPriceUpdate`'s; the writes are held to each article's `updatedAt`.
+- **What went.** The `/adjust` route and `bulkAdjustPrices`, which took the articles of some product tags (their
+  selling price, and on request their prices by contact and tag) or the tag prices of some tags, and never touched a
+  slot; the Bulk Pricing page itself went in #1223. The audit is written as Bulk Pricing wrote it.
+- **A whole catalogue** (25 000 articles with 13 slots, three prices, on the dev PC against the e2e `mongo:7`): the
+  count (dry run) 5 s, the run 13 s, and its 25 000 audit entries 10 s more, written after the answer.
+- Rules: the products part ("Update Prices and price tags"). Tests: `unit/price-update.test.ts`,
+  `unit/product-price-update.test.ts`, `integration/bulk-pricing.flow.test.ts` (rewritten),
+  `integration/products-price-tags.flow.test.ts`, `e2e/tests/product-update-prices.spec.ts`; the labels at 1366 px in
+  `e2e/tests/product-search.spec.ts`.
+
 ## Products Import: the exported Excel back, any columns, any order (2026-12-14, #1225)
 
 The owner asked for an Import on the Products page that takes back the Excel file the page's Export writes, with

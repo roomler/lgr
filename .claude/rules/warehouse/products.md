@@ -20,13 +20,14 @@ paths:
   - "scripts/{assign-din-tags,assign-price-group-tags,seed-din-catalog,set-purchase-price-from-tier2,compare-products}.ts"
   - "packages/web/src/modules/inventory/api/pricing.ts"
   - "packages/web/src/modules/inventory/views/Category*"
+  - "packages/web/src/modules/inventory/components/UpdatePricesDialog.vue"
   - "packages/config/src/product-{import,export}.ts"
   - "packages/reporting/src/excel/read-sheet.excel.ts"
 ---
 
 # Rules and traps: Warehouse, products, pricing and orders: Products, pricing and the product list
 
-Part of [`warehouse.md`](../warehouse.md), the rule of its area: tag-based pricing, price tiers and „Цена с ТО" labels, the product form's Pricing tab, pinned prices, DecimalField, purchase price from „Цена 2", DIN/ISO fastener catalogue and product tags, product category, the one product search and picker, selection and orders from the Products list
+Part of [`warehouse.md`](../warehouse.md), the rule of its area: tag-based pricing, price tiers and „Цена с ТО" labels, the product form's Pricing tab, pinned prices, DecimalField, purchase price from „Цена 2", DIN/ISO fastener catalogue and product tags, product category, the one product search and picker, selection and orders from the Products list, the price tags filter and Update Prices
 Every section stands here as it stood there. Why each one exists: [`docs/history/warehouse.md`](../../../docs/history/warehouse.md).
 
 ## Tag-Based Pricing
@@ -120,6 +121,41 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
   requestId }` under a PARTIAL unique index (a `sparse` one indexes every document under a null id and refuses the
   second); an append goes to a DRAFT only, is one conditional update, and a replay answers `replayed: true`.
 
+## Update Prices and price tags (2026-12-14, #1224)
+
+- **Two tag filters.** "Filter by product tags" is the article's own `tags`; "Filter by price tags" (`priceTags`, a CSV
+  in the query and the address) is the tags its PRICES carry: a slot's `priceTiers.tags` (a sales slot carries its own
+  name, „Цена 4") or an older tag price's `tagPrices.tag`, either one. Never the article's tags. It is ANDed in
+  `resolveProductListFilter`, so the list, "all that match", the export and Update Prices read it alike. ⚠ The orders'
+  preview names each key of the list's filter (`order.controller.ts#listFilterBody`): a new filter key goes there too,
+  or Elysia drops it and "all that match" orders more articles than the list showed. The export's filter lines name it
+  in `product-export-dialog.ts#filterMeta`.
+
+- **Update Prices** (`POST /warehouse/bulk-pricing/update`, `services/biz/bulk-pricing.service.ts`) replaced the Bulk
+  Pricing page and its `/adjust`; the route keeps Bulk Pricing's rule (`writes('bulk-pricing')`). Its scope is the
+  export's (`product-export-rows#selectionFilter`): the ids ticked and the list's filter resolved by the list's builder,
+  the UNION. The dialog sends the FILTER for "every article of the list", never its ids. A price the role does not see
+  is refused, 422 `price_not_visible` with its `keys` (FR-27.11); also 422 `no_articles`, `duplicate_price`.
+
+- ⚠ **Only the ticked prices move** (`config/price-update#planPriceUpdate`): new = `priceAtMargin(old, pct)`, four
+  decimals; a price that comes out the same (0 stays 0) is no change and is not counted. A slot that moves is
+  `manualOverride: true` with `percent = marginOver(new purchase, new price)`, as the product form leaves a typed price.
+  When the purchase price moves, an unticked slot keeps its PRICE and only its margin follows
+  (`marginsAfterPurchaseChange`): the form's cascade would move the price, which a run must not. "Other prices" scales
+  every `customPrices`, `tagPrices` and `categoryPrices` entry alike.
+
+- ⚠ **A write is held to the article's `updatedAt`.** Batches of 1 000, read with the price fields only, one
+  `bulkWrite` of dotted `$set`s each, `timestamps: false` with one stamp for the batch. An article saved between the
+  read and the write is read and planned again once, then left and counted as `skipped`. Writing a whole subdocument
+  array instead would undo what a person saved meanwhile.
+
+- **The audit is Bulk Pricing's:** one `bulk_price_adjust` entry for the run (its prices, ids, filter and counts) and
+  one `update` per changed article with each price before and after, under one correlation id
+  (`audit-log.service#recordAuditEntries`, insertMany in thousands). ⚠ The article entries are written AFTER the
+  answer, like every `createAuditEntry`: Elysia cuts a request at 30 s (`idleTimeout`), and a whole catalogue (25 000
+  articles, three prices) took 13 s for the prices and 10 s more for the entries on the dev PC. A cut request reads as
+  failed after its prices changed, and a second run raises them twice: keep the route's own work under that limit.
+
 ## Products Import (2026-12-14, #1225)
 
 The Products page's Import takes back the Excel file its Export writes, any of its columns in any order:
@@ -157,4 +193,6 @@ service `services/biz/product-import.service.ts`, parsing `product-import-parse.
   own, the counts last; a failure half way leaves what was written, and the same file run again applies only what
   still differs.
 - **One request, no background job.** Measured on 25,000 articles with 13 tiers (in-memory Mongo, 2026-12-14): a
-  preview 7 s, an apply of 1,000 rows changed 12 s, an apply of every row changed in one field 59 s.
+  preview 7 s, an apply of 1,000 rows changed 12 s, an apply of every row changed in one field 59 s. The server does
+  not cut such a request: Elysia's `idleTimeout` (30 s) let a handler answer after 40 s on the production image's
+  Bun (1.4.4, Linux) and after 65 s on Windows (2026-12-14). A proxy in front of it may.
