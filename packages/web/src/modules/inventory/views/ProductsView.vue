@@ -13,6 +13,8 @@
     @update:options="list.onUpdateOptions"
   >
     <template #actions>
+      <!-- The Export's Excel file back (#1225): what the person ticks of what it carries, for the articles it names by SKU. -->
+      <v-btn v-cap="'products.edit'" variant="outlined" prepend-icon="mdi-upload" data-testid="products-import" @click="importDialog = true">{{ $t('common.import') }}</v-btn>
       <!-- The catalogue's export (owner, 2026-12-10): the ticked articles, the filter on every page, or all of them. -->
       <v-btn v-if="exports" variant="outlined" prepend-icon="mdi-download" data-testid="products-export" @click="exportDialog = true">{{ $t('common.export') }}</v-btn>
       <responsive-btn v-if="writes" color="primary" icon="mdi-plus" :to="{ name: 'inventory.products.new', params: { tab: 'edit' } }">{{ $t('common.create') }}</responsive-btn>
@@ -123,6 +125,8 @@
       :title="$t('nav.products')"
     />
 
+    <ProductImportDialog v-if="importDialog" v-model="importDialog" :send="importProductsFile" @applied="list.fetchItems()" />
+
     <v-dialog v-model="deleteDialog" max-width="400">
       <v-card>
         <v-card-title>{{ $t('common.confirm') }}</v-card-title>
@@ -145,7 +149,7 @@ import { useI18n } from 'vue-i18n'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { exportsCatalog, writesInventory } from 'ui-shared/nav/page-registry'
 import { useAppStore } from '../store/app.store'
-import { deleteProduct } from '../api/products'
+import { deleteProduct, importProductsFile } from '../api/products'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useProductList } from 'ui-shared/composables/product-list/useProductList'
 import { useProductSelection } from 'ui-shared/composables/product-list/useProductSelection'
@@ -162,6 +166,8 @@ import RowActionsMenu, { type RowAction } from 'ui-shared/components/RowActionsM
 import { useProductDocActions } from '../composables/useProductDocActions'
 // With its column list (and the drag library it brings) only when Export is pressed.
 const ProductExportDialog = defineAsyncComponent(() => import('ui-shared/components/product-list/ProductExportDialog.vue'))
+// The import's dialog (#1225), with the four catalogues it reads a file's headings in, only when Import is pressed.
+const ProductImportDialog = defineAsyncComponent(() => import('ui-shared/components/product-list/ProductImportDialog.vue'))
 
 const { t } = useI18n()
 const router = useRouter()
@@ -217,6 +223,8 @@ const writes = writesInventory(sessionViewer())
 // `products.export` (`page-registry#exportsCatalog`), from what is ticked, the filter or every active article.
 const exports = computed(() => exportsCatalog(sessionViewer()))
 const exportDialog = ref(false)
+// The import (#1225): for `products.edit`, the route's own rule; the list is read again once it has written.
+const importDialog = ref(false)
 
 function stockTab(item: ProductRow) { return { name: 'inventory.products.stock', params: { id: item._id, tab: 'stock' } } }
 

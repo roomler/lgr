@@ -6491,6 +6491,87 @@
       "taxRate": "Steuersatz"
     }
   },
+  "productImport": {
+    "title": "Artikel importieren",
+    "hint": "Wählen Sie eine Excel-Datei, die der Export der Produkte geschrieben hat, mit beliebigen Spalten in beliebiger Reihenfolge. Jede Zeile wird über die Artikelnummer einem Artikel zugeordnet: eine unbekannte Nummer wird gemeldet, nie angelegt. Eine leere Zelle ändert nichts.",
+    "file": "Excel-Datei (.xlsx)",
+    "reading": "Die Datei wird gelesen…",
+    "applying": "Die Änderungen werden gespeichert…",
+    "apply": "Übernehmen",
+    "rows": "Gelesene Zeilen: {n}",
+    "matched": "Zugeordnete Artikel: {n}",
+    "changedArticles": "Geänderte Artikel: {n}",
+    "fields": "Was aktualisiert wird",
+    "fieldsHint": "Haken Sie an, was der Import ändert. Eine Menge ist eine Bestandsänderung: nur anhaken, um sie zu buchen.",
+    "changes": "{n} zu ändern",
+    "tiersFollow": "Bei {n} Artikeln ändern sich die Preisstufen, die dem Einkaufspreis folgen, mit ihm, wie im Artikelformular.",
+    "newCategories": "Neue Kategorien ({n}):",
+    "unknownColumns": "Nicht gelesene Spalten: {list}",
+    "field": {
+      "quantity": "Menge je Lager"
+    },
+    "refusal": {
+      "costs": "Ihre Rolle sieht keine Einkaufspreise",
+      "level": "Ihre Rolle sieht diese Preisstufe nicht",
+      "counts": "Ihre Rolle darf keine Inventur machen"
+    },
+    "stock": {
+      "title": "Bestand",
+      "hint": "Eine vom Bestand abweichende Menge wird als abgeschlossene Inventur des Lagers gebucht: ihre Korrekturbewegung ändert den Bestand. Nur die Lager, die die Datei nennt, ändern sich.",
+      "warehouse": "Lager der Spalte Bestand",
+      "warehouseHint": "Das Lager, dessen Bestand die Spalte „{column}“ angibt.",
+      "noWarehouse": "Keines: die Spalte ändert nichts",
+      "articles": "Artikel",
+      "difference": "Differenz",
+      "none": "Keine Menge weicht vom Bestand ab."
+    },
+    "report": {
+      "notFound": "Nicht gefundene Artikelnummern ({n})",
+      "ambiguous": "Artikelnummern mehrerer Artikel ({n})",
+      "repeated": "In der Datei wiederholte Artikelnummern ({n})",
+      "problems": "Probleme je Zeile ({n})",
+      "more": "… und {n} weitere"
+    },
+    "row": {
+      "notFound": "Zeile {row}: Artikelnummer {sku} nicht gefunden",
+      "ambiguous": "Zeile {row}: Artikelnummer {sku} gehört mehreren Artikeln, die Zeile wird übersprungen",
+      "repeated": "Zeile {row}: Artikelnummer {sku} wiederholt; Zeile {first} gilt"
+    },
+    "problem": {
+      "no_sku": "Zeile {row}: keine Artikelnummer, die Zeile wird übersprungen",
+      "bad_number": "Zeile {row}, {sku}: {field}: „{value}“ ist keine Zahl",
+      "negative": "Zeile {row}, {sku}: {field}: „{value}“ ist kleiner als null",
+      "too_long": "Zeile {row}, {sku}: {field} ist länger, als ein Artikel es zulässt",
+      "unknown_type": "Zeile {row}, {sku}: „{value}“ ist kein Artikeltyp",
+      "unknown_warehouse": "Zeile {row}, {sku}: es gibt kein Lager „{value}“",
+      "external_warehouse": "Zeile {row}, {sku}: „{value}“ ist das Lager eines anderen Standorts und führt hier keinen Bestand",
+      "bad_quantity": "Zeile {row}, {sku}: „{value}“ ist kein Lager mit Menge",
+      "not_tracked": "Zeile {row}, {sku}: der Artikel führt keinen Bestand (eine Dienstleistung, oder der Bestand wird nicht geführt)",
+      "category_not_allowed": "Zeile {row}, {sku}: die Kategorie „{value}“ gibt es nicht, und Ihre Rolle darf keine anlegen",
+      "quantity_conflict": "Zeile {row}, {sku}: die Datei nennt verschiedene Mengen für ein Lager ({value})",
+      "no_free_slot": "Zeile {row}, {sku}: {field}: der Artikel hat keine freie Preisstufe"
+    },
+    "done": {
+      "updated": "Aktualisierte Artikel: {n}",
+      "field": "{field}: {n}",
+      "categories": "Angelegte Kategorien: {list}",
+      "count": "{warehouse}: Inventur",
+      "movement": "Korrektur"
+    },
+    "error": {
+      "notXlsx": "Wählen Sie eine Excel-Datei (.xlsx): die Datei, die der Export der Produkte geschrieben hat.",
+      "no_file": "Es wurde keine Datei gesendet: wählen Sie die Excel-Datei, die der Export der Produkte geschrieben hat.",
+      "too_large": "Die Datei ist größer, als ein Import annimmt ({mb} MB).",
+      "bad_options": "Der Import konnte seine Einstellungen nicht lesen: schließen Sie den Dialog und versuchen Sie es erneut.",
+      "unreadable": "Die Datei konnte nicht als Excel-Arbeitsmappe (.xlsx) gelesen werden.",
+      "no_headings": "Keine Zeile der Datei hat die Überschrift der Artikelnummer neben der einer anderen Spalte: wählen Sie eine Datei, die der Export der Produkte geschrieben hat.",
+      "too_many_rows": "Die Datei hat mehr Zeilen, als ein Import annimmt ({rows}).",
+      "field_not_allowed": "Ihre Rolle darf einige der angehakten Felder nicht ändern.",
+      "no_fields": "Haken Sie mindestens ein Feld an, das die Datei enthält.",
+      "bad_warehouse": "Das für die Spalte Bestand gewählte Lager ist keines der eigenen Lager dieser Organisation.",
+      "failed": "Der Import ist fehlgeschlagen. Versuchen Sie es erneut."
+    }
+  },
   "access": {
     "feature": {
       "sales-docs": "Verkaufsbelege",

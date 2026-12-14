@@ -82,6 +82,11 @@ export function initialTicks(summary: Pick<ProductImportSummary, 'fields'>): str
   return summary.fields.filter((f) => f.allowed && !UNTICKED_FIELDS.includes(f.key)).map((f) => f.key)
 }
 
+/** The ticks once the preview has run again (another warehouse for the Stock column): the person's, of what is still offered. */
+export function keptTicks(ticked: readonly string[], summary: Pick<ProductImportSummary, 'fields'>): string[] {
+  return ticked.filter((k) => summary.fields.some((f) => f.key === k && f.allowed))
+}
+
 /** A tick moved; a field the role may not change never becomes ticked. */
 export function toggleTick(ticked: readonly string[], key: string, summary: Pick<ProductImportSummary, 'fields'>): string[] {
   if (ticked.includes(key)) return ticked.filter((k) => k !== key)
@@ -150,12 +155,21 @@ export function rowReports(s: ProductImportSummary, t: Translate, headings: Read
   return out.filter((r) => r.count > 0)
 }
 
+/** The limits, as the words about them name them: `{rows}` the rows a file may hold, `{mb}` its size. */
+export function limitParams(fmt: (n: number) => string = String): { rows: string; mb: string } {
+  return { rows: fmt(PRODUCT_IMPORT_LIMITS.rows), mb: fmt(Math.round(PRODUCT_IMPORT_LIMITS.bytes / 1024 / 1024)) }
+}
+
+/** The server's refusals the dialog says in the person's words (`productImport.error.<code>`). */
+export const KNOWN_FAILURES: readonly string[] = [
+  'no_file', 'too_large', 'bad_options', 'unreadable', 'no_headings', 'too_many_rows', 'field_not_allowed', 'no_fields', 'bad_warehouse',
+]
+
 /** What a failed request says: the server's refusal in the person's words where the dialog has them, else its own. */
-export function importFailure(e: any, t: Translate): string {
-  const data = e?.response?.data
+export function importFailure(e: unknown, t: Translate, fmt: (n: number) => string = String): string {
+  const data = (e as { response?: { data?: { code?: unknown; message?: unknown } } } | null | undefined)?.response?.data
   const code = typeof data?.code === 'string' ? data.code : ''
-  const known = ['no_file', 'too_large', 'unreadable', 'no_headings', 'too_many_rows', 'field_not_allowed', 'no_fields', 'bad_warehouse']
-  if (known.includes(code)) return t(`productImport.error.${code}`, { limit: PRODUCT_IMPORT_LIMITS.rows })
+  if (KNOWN_FAILURES.includes(code)) return t(`productImport.error.${code}`, limitParams(fmt))
   if (typeof data?.message === 'string' && data.message) return data.message
   return t('productImport.error.failed')
 }
