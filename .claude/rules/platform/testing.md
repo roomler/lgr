@@ -40,6 +40,10 @@ Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps on
 7. **`locator.isVisible({ timeout })` does not wait**: use `tests/helpers/vuetify.ts#appears`.
 8. **"Passed on its second try" is not "flaky" until it is counted**: a retried test may fail every time on the
    faster runner. The nightly opens an issue naming a retried or failed test.
+9. **A server you started for E2E keeps the `index.html` it read when it started**: after `bun run build` it names
+   chunks that are gone, and every page shows "LGR could not start" (`web/index.html`). Restart it after each build.
+10. **Chromium does not hand a spec the body of a multipart request that carries a file**: `postData()` and
+    `postDataBuffer()` come back empty. Prove what such a request asked by what the server did (`products-import.spec.ts`).
 
 ## Post-Implementation Testing
 

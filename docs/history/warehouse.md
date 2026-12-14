@@ -690,3 +690,35 @@ have the Products page's tabs (Edit, Price, Settings) with the same form and fie
 - Tests: `integration/product-form-fields.flow.test.ts` (the form's fields against both routes),
   `integration/quick-product.flow.test.ts`, `unit/price-precision`, `unit/price-tier-slots`, `unit/row-key` (repointed),
   `e2e/tests/line-new-product.spec.ts`, `e2e/tests/ux-budgets/p2-receive.spec.ts` (one click more: the Price tab).
+
+## Products Import: the exported Excel back, any columns, any order (2026-12-14, #1225)
+
+The owner asked for an Import on the Products page that takes back the Excel file the page's Export writes, with
+whatever columns it carries, and updates the code, the tariff code, the category (created when it does not exist), the
+type, the prices, the unit, the min. quantity and the quantity per warehouse.
+
+- **The route** `POST /warehouse/product/import` (`products.edit`; multipart `file` + `options`) answers a preview
+  (`dryRun`, nothing written) and applies the ticked fields with the same request. The contract is
+  `config/product-import.ts`; the service `services/biz/product-import.service.ts` finds the heading row by the
+  Export's words in the four languages (`product-import-parse.ts`), matches the rows by SKU, plans each article as the
+  product form saves it and saves it through `product-save.service.ts`, the PUT's body moved out of the controller.
+  `fixTierPrice` (`config/price-precision`) is the form's "a tier's price set by hand" rule, now shared with the import.
+- **The stock** is booked as stock is: one partial inventory count per warehouse, completed through
+  `inventory-count-complete.service.ts` (the body of `POST inventory-count/:id/complete`, moved out of the controller,
+  its lease kept), whose adjustment movement changes the stock.
+- **The dialog** (`ui-shared/components/product-list/ProductImportDialog.vue`, the button `products-import` before
+  Export): a chosen file is previewed at once (rows, articles matched and changing, each field's changes, the
+  categories it creates, the stock changes per warehouse and the Stock column's warehouse, the SKUs not found, shared
+  or repeated, the problems by row); the person ticks what to change, the quantity unticked to begin with; the answer
+  links each inventory count and its adjustment, and the list is read again.
+- **Its first run in a browser** found the field ticks unclickable: a `v-checkbox-btn` grows from no width in a flex
+  row, its name sat in the middle, and a click on it missed the box (now its label, `flex-0-0`; rule in `web-app.md`).
+- **The 25,000-article timing** found exceljs's streaming reader breaking Cyrillic at the 16 KB pieces it decodes one by
+  one: the unchanged Bulgarian export previewed six changes and three new categories with broken names, and an apply
+  of every row wrote two broken codes. `reporting/excel/read-sheet.excel.ts` now reads a sheet whole when a streamed
+  cell holds U+FFFD. With that, on 25,000 articles with 13 tiers: a preview 7 s, an apply of 1,000 rows (code, selling
+  price, stock) 12 s, an apply of every row in one field 59 s, each one request.
+- Rules: the products rule ("Products Import"). Tests: `integration/product-import.flow.test.ts`,
+  `unit/product-import-parse.test.ts`, `unit/product-import-dialog.test.ts`, `unit/read-sheet.test.ts`,
+  `e2e/tests/products-import.spec.ts` (a Bulgarian session: the Export dialog's own file, edited with exceljs, previewed
+  and applied, then the articles and the count read back over the API, and the same file again changing nothing).

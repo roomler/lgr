@@ -291,6 +291,10 @@ their next write or the backfill, whose config declares the parts, puts them bac
 - **No menu, select or autocomplete opens on hover** (owner, 2026-12-13; FR-05's hover-open withdrawn): a `v-menu`
   keeps Vuetify's click-only default, never `open-on-hover`, and nothing opens on `mouseenter`. A person resting the
   pointer on a menu means to click it, and the click closed what the hover had opened. Tooltips stay on hover.
+- ⚠ **A `v-checkbox-btn` in a `d-flex` row grows from no width** (`.v-selection-control { flex: 1 0 }`): its box takes
+  half the row, the text beside it lands in the middle, and a click on the row misses the box; with `flex-grow-0`
+  alone its label breaks at every letter. Give it `class="flex-0-0"` and its words as `label`, so a click on them
+  ticks too (the Products import's fields, #1225, found by its e2e).
 
 ### App Hub (Portal UI)
 
