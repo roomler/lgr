@@ -497,3 +497,10 @@ paths = [
   "lgr:packages/services/src/biz/move/old-copy.service.ts",
   "lgr:packages/tests/src/integration/old-copy.flow.test.ts",
 ]
+
+[blocks.B43]
+paths = [
+  "lgr:docs/architecture/updates-without-a-gap.md",
+  "deploy:vmtest/lib/gap-probe.sh",
+  "deploy:vmtest/lib/test-gap-probe.sh",
+]

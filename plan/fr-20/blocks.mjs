@@ -905,7 +905,7 @@ export default [
   {
     id: "B20",
     title: "The first shop runs on its own server",
-    phase: 3, area: "rollout", workflow: "rollout", klass: "C", mix: "accept", lanes: 1, person: 600, deps: ["B16", "B18", "B19", "B29", "B30", "B31", "B34", "B37", "B41", "B42"],
+    phase: 3, area: "rollout", workflow: "rollout", klass: "C", mix: "accept", lanes: 1, person: 600, deps: ["B16", "B18", "B19", "B29", "B30", "B31", "B34", "B37", "B41", "B42", "B43"],
     closes: ["P3-9"],
     nodes: [["first-shop:site", 12]],
     waitDays: 7,
@@ -941,6 +941,7 @@ export default [
       "Only the person provides: the date, the shop's readiness, the accountant's written confirmation, and the word to the tax authority.",
       "Only the person provides: the decision on the evening, and the close after the week.",
       "The open defect that bears on a shop at Full, #784 (the supervisor's memory), is closed or accepted by the person before the onboarding day. The server's version carries the two fixes of the slow trading day, which are in server-v0.1.13 and later.",
+      "B43's design of an update with no gap the shop sees is accepted by the person before the onboarding day. Whether the first shop also waits for the blocks it writes is the person's ruling.",
     ],
     open: [
       ["Which evening?", "A Saturday after closing, with Sunday free of trade."],
@@ -1464,6 +1465,52 @@ export default [
     refs: [
       FR + " (FR-20.80: the old copy stays until an administrator removes it)",
       "`packages/services/src/biz/move/move-worker.service.ts` (what a take-over removes), and the server's status page",
+    ],
+  },
+  {
+    id: "B43",
+    title: "Updating a master and its tills with no gap the shop sees, and the way back: the design",
+    phase: 3, area: "supervisor", workflow: "block", klass: "C", mix: "critical", lanes: 1, person: 45, deps: [],
+    nodes: [["shop-host:lane", 3]],
+    goal: "Before the first shop trades on its own server, it is measured how long its people lose the server and a till to an update and to a way back today. Then it is designed how both reach the shop with no gap that anyone selling sees: the happy path and the way back, for the master and for its tills, inside the night's watch and after it, with the internet down. The design ends in blocks of this plan that build it.",
+    tasks: [
+      [1, "Measure the gap today. A probe in the harness asks the master's LAN for its health and for a till's page every 250 ms through the master's update, rollback and restart lanes on Ubuntu and on Windows 11, and through a till's own update. It writes the longest stretch with no answer, the requests that failed, and each stretch against the steps of the switch: the backup, the stop, the pointer, the start, the migrations, `mongod`, the confirmation."],
+      [1.5, "The master's happy path with no gap. The new version starts beside the one that runs, against the same database with the contract steps held, and proves itself on a probe. It then takes the LAN over while the supervisor's LAN ingress keeps the listening socket and holds new requests for the seconds of the handover. The design says what happens to a request in flight, a WebSocket, a fiscal command and a till's open receipt, and what still needs the whole service restarted (the supervisor's own binary, a new `mongod`) and how that is made short and rare. It also says whether the gate can then ask only for no fiscal command in flight, so that a shop open at night updates too."],
+      [1.5, "The master's way back, inside the watch (today 3 restarts in 10 minutes, 3 minutes down, or nothing clean by 20 minutes) and after the confirmation, when a fault shows only in the morning's trade. The design says how long the version before stays startable and its data readable: the contract steps and the compatibility version are held for a stated number of days, not released at the confirmation. It says who asks for the way back and where (at the server, on the cloud's page of the node, offline). The way back is the same handover in reverse, and a day's sales written by the new version are never lost by it: a backup is restored only when nothing was written after it."],
+      [1, "The tills. An update installs only when no one sells on that till (no open receipt, no fiscal command, or at the shell's next start), on one till of a shop at a time. The next till waits until the first has passed its health check, which asks more than a crash loop does: the web app served, the fiscal bridge and the printer answering. The design gives the way back for the per-machine MSI, macOS and Linux builds, which today only report. It also covers versions side by side: a till's open page of the version before against the new API, and a master behind the cloud while it is offline."],
+      [0.5, "The decisions, and the table of failures: each fault, where it is caught, what the shop sees and how it goes back. The blocks that build it are written into this plan with their own checklists, each with a lane that measures the gap it closes. `docs/architecture/nodes.md` and `docs/architecture/desktop.md` point at the design."],
+    ],
+    out: [
+      "Building any of it. This block measures, designs and plans; the build is the blocks it writes.",
+      "The cloud's own rollout on the cluster, which has its deploy script and its rollback.",
+      "A change of the signing, the offer or the promotion of a release.",
+    ],
+    constraints: [
+      "Every step of an update and of its way back works with the internet down, from what is already on the machine.",
+      "One server and its tills: no design asks a shop for a second server.",
+      "A fiscal command in flight is never cut, and a request retried across a handover never books a document twice.",
+      "The rules of an update that are built hold unless the design says why one changes: no downgrade, no version that failed, two versions kept, no backup no switch, the contract steps held until the confirmation.",
+      ...PRODUCT,
+    ],
+    done: [
+      ["node", "The probe's numbers for today, each from a run on real machines, are in the design: the longest gap and the failed requests of an update, a rollback and a restart of the master on Ubuntu and on Windows 11, and of a till's own update."],
+      ["script", "The plan holds the blocks the design writes: `plan.mjs lint` passes with them, and each has a checklist line that a lane measuring its gap ticks."],
+      ["verifier", "A reviewer in a fresh session, given the design and this brief, finds no fault in the table without the place it is caught and its way back. Nor do they find a step of the happy path or the way back that needs the internet, cuts a fiscal command, books a document twice or leaves a shop with no till that sells."],
+      ["person", "The person accepts the design and rules its open questions: the window of a shop open at night, how long the way back stays open after the confirmation, and whether the first shop waits for the blocks that build it."],
+    ],
+    tests: [
+      ["unit", "The probe on doubles: a stretch with no answer, a failed request, and the steps' times read from the lane's log."],
+      ["node", "The probe in the master's update, rollback and restart lanes, and in a till's update."],
+    ],
+    needs: ["The update as built is what is measured (FR-20.20, FR-20.56, FR-14.28, FR-14.29). Nothing of it changes in this block."],
+    open: [
+      ["Is a gap of seconds at night enough, instead of none?", "The measured numbers answer it. Where the gate already places the gap when no one sells, a short gap may do. The handover is built only where the numbers, or a shop open at night, ask for it. The person rules."],
+      ["Does the first shop wait for the blocks this design writes?", "It waits for the design. Whether it also waits for the build is the person's ruling, on the table of failures."],
+    ],
+    refs: [
+      FR + " (FR-20.20 server updates, FR-20.56 desktop updates through the master)",
+      "`docs/architecture/nodes.md` (Server updates, the database's compatibility version) and `docs/architecture/desktop.md` (Updates, FR-14.28, FR-14.29)",
+      "`packages/server/src/{install,pointer,helper,updates,migration_hold}.rs`, and the shell's `packages/desktop/src-tauri/src/{update,install,rollback}.rs`",
     ],
   },
 ];
