@@ -34,7 +34,7 @@ packages/
                          (src/controllers/), plus auth/, front/, lib/, tunnel/, websocket/
     src/accounting/    → accounting controllers
     src/invoicing/     → invoicing controllers (invoices, orders, reservations, POS, document import, …)
-    src/warehouse/     → warehouse controllers (includes pricing, bulk-pricing, ledgers)
+    src/warehouse/     → warehouse controllers (includes pricing, the Products page's Update Prices, ledgers)
     src/payroll/       → payroll controllers
     src/reports/       → 1 reports controller (catalog + generic runner + generic export)
     src/files/         → 1 files controller (document ingest, FR-12)

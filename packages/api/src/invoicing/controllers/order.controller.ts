@@ -192,6 +192,8 @@ const listFilterBody = t.Object({
   category: t.Optional(t.String()),
   type: t.Optional(t.String()),
   tags: t.Optional(t.Union([t.String(), t.Array(t.String())])),
+  // #1224: a schema is a whitelist; a filter key it does not name is dropped, and the preview would match more.
+  priceTags: t.Optional(t.Union([t.String(), t.Array(t.String())])),
   isActive: t.Optional(t.String()),
   warehouseId: t.Optional(t.String()),
   supplierId: t.Optional(t.String()),

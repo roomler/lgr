@@ -14,7 +14,10 @@ export interface ProductFilterState {
   search: string
   category: string | null
   type: string | null
+  /** The article's own tags ("Filter by product tags"). */
   tags: string[]
+  /** #1224: the tags a price of the article carries: a price slot's (`priceTiers.tags`) or an older tag price's. */
+  priceTags: string[]
   /** The warehouse the user chose to RESTRICT the list to (not the one the screen's figures read). */
   warehouse: string | null
   status: ActiveFilter
@@ -31,6 +34,7 @@ export const DEFAULT_PRODUCT_FILTERS: ProductFilterState = {
   category: null,
   type: null,
   tags: [],
+  priceTags: [],
   warehouse: null,
   status: 'active',
   supplierIds: [],
@@ -52,6 +56,7 @@ export function productListParams(f: ProductFilterState, opts: { seesSuppliers: 
   if (f.category) p.category = f.category
   if (f.type) p.type = f.type
   if (f.tags.length) p.tags = f.tags.join(',')
+  if (f.priceTags.length) p.priceTags = f.priceTags.join(',')
   if (f.warehouse) p.warehouseId = f.warehouse
   if (f.status !== 'all') p.isActive = f.status === 'active' ? 'true' : 'false'
   if (opts.seesSuppliers) {
@@ -83,7 +88,7 @@ export function tillCatalogParams(f: ProductFilterState, warehouseId?: string | 
 /** True when any filter narrows the list: switches the empty state to "no matches". (`projected` only changes a figure.) */
 export function hasActiveProductFilters(f: ProductFilterState, opts: { seesSuppliers: boolean }): boolean {
   return !!(
-    f.search || f.category || f.type || f.tags.length || f.warehouse || f.status !== 'active'
+    f.search || f.category || f.type || f.tags.length || f.priceTags.length || f.warehouse || f.status !== 'active'
     || (opts.seesSuppliers && (f.supplierIds.length || f.noSupplier))
     || f.stockMin !== '' || f.stockMax !== '' || f.belowMin
   )

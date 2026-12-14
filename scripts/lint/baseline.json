@@ -368,7 +368,7 @@
     "lgr/no-as-any": 2
   },
   "packages/services/src/biz/bulk-pricing.service.ts": {
-    "lgr/no-as-any": 5
+    "lgr/no-as-any": 3
   },
   "packages/services/src/biz/cash-register/copy-org.ts": {
     "lgr/no-as-any": 1

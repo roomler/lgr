@@ -154,6 +154,28 @@ export async function recordAuditEntry(entry: AuditEntry, opts: { keepOnGlobal?:
   return (await writeEntry(entry, opts.keepOnGlobal === true)) !== 'failed'
 }
 
+/**
+ * Many entries written together (#1224: Update Prices writes one per changed article, up to a whole catalogue): one
+ * insert per thousand instead of an insert each. Never throws; a failed insert is counted and logged as a failed
+ * entry is. It is a writing route's: the home gate has refused the request already where the org is not home, so no
+ * entry here is one global keeps for itself.
+ */
+export async function recordAuditEntries(entries: readonly AuditEntry[]): Promise<void> {
+  for (let i = 0; i < entries.length; i += 1000) {
+    const batch = entries.slice(i, i + 1000)
+    try {
+      await AuditLog.insertMany(batch.map(auditDoc), { ordered: false })
+    } catch (err) {
+      failures.count += batch.length
+      failures.lastAt = new Date()
+      logger.error(
+        { module: batch[0]!.module, action: batch[0]!.action, entries: batch.length, error: err instanceof Error ? err.message : String(err) },
+        'Audit log write failed',
+      )
+    }
+  }
+}
+
 /** The write guard's refusal of an org whose home is not here, as global meets it. */
 function refusedOnGlobal(err: unknown): err is HomeElsewhereError {
   if (nodeRole() !== 'global' || typeof err !== 'object' || err === null) return false
