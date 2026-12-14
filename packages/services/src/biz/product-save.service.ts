@@ -19,8 +19,8 @@ export async function recordProductTags(orgId: string, tags: string[] | undefine
   if (!tags?.length) return
   const r = getRepos()
   for (const value of tags) {
-    const existing = await r.tags.findOne({ orgId, type: 'product', value } as any)
-    if (!existing) await r.tags.create({ orgId, type: 'product', value } as any)
+    const existing = await r.tags.findOne({ orgId, type: 'product', value })
+    if (!existing) await r.tags.create({ orgId, type: 'product', value })
   }
 }
 
@@ -45,12 +45,12 @@ export async function updateProductAs(
   const grant = grantOf(user)
   // FR-27.6: a role that read the product without its costs keeps the stored ones: its body has none to send,
   // and the tiers it sends come back with the cost slot and every margin as stored.
-  const product = await getRepos().products.updateInOrg(id, orgId, keepStoredCosts(grant, body, opts.existing as any) as any)
+  const product = await getRepos().products.updateInOrg(id, orgId, keepStoredCosts(grant, body, opts.existing))
   if (!product) return null
 
   const entry = {
-    orgId, userId: user.id, action: 'update', module: 'warehouse', entityType: 'product', entityId: id, entityName: (product as any).name,
-    changes: diffChanges(opts.existing as any, product as any, opts.auditFields),
+    orgId, userId: user.id, action: 'update', module: 'warehouse', entityType: 'product', entityId: id, entityName: product.name,
+    changes: diffChanges(opts.existing, product, opts.auditFields),
     ...(opts.correlationId ? { correlationId: opts.correlationId } : {}),
   }
   if (opts.awaitAudit) await recordAuditEntry(entry)

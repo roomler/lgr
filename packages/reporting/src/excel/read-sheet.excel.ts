@@ -30,7 +30,7 @@ function plain(value: unknown): SheetValue {
   if (value instanceof Date) return value
   if (typeof value === 'object') {
     const v = value as Record<string, unknown>
-    if (Array.isArray(v.richText)) return v.richText.map((part: any) => String(part?.text ?? '')).join('')
+    if (Array.isArray(v.richText)) return v.richText.map((part: { text?: unknown } | null) => String(part?.text ?? '')).join('')
     if ('formula' in v || 'sharedFormula' in v) return plain(v.result)
     if ('text' in v) return plain(v.text)
     if ('error' in v) return null
@@ -61,7 +61,8 @@ function rowOf(values: unknown, number: number): SheetRow | null {
 
 async function loadFirstSheet(bytes: Uint8Array, opts: { maxRows: number }): Promise<SheetRead> {
   const wb = new ExcelJS.Workbook()
-  await wb.xlsx.load(Buffer.from(bytes) as any)
+  // exceljs takes an ArrayBuffer (its `Buffer` type); a copy of the bytes is one, whatever buffer they were sent in.
+  await wb.xlsx.load(new Uint8Array(bytes).buffer)
   const rows: SheetRow[] = []
   let more = 0
   wb.worksheets[0]?.eachRow((row, n) => {
@@ -88,9 +89,9 @@ async function streamFirstSheet(bytes: Uint8Array, opts: { maxRows: number }): P
     // Every sheet is read to its end (the zip is one stream); only the first one's rows are kept.
     const keep = first
     first = false
-    for await (const row of sheet as any) {
+    for await (const row of sheet) {
       if (!keep) continue
-      const r = rowOf(row?.values, Number(row?.number) || rows.length + 1)
+      const r = rowOf(row.values, Number(row.number) || rows.length + 1)
       if (!r) continue
       if (rows.length < opts.maxRows) rows.push(r)
       else more++

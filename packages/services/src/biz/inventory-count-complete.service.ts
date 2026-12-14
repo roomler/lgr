@@ -1,3 +1,4 @@
+import type { IInventoryCount } from 'dal'
 import { InventoryCount } from 'db/models'
 import { getRepos } from '../context.js'
 import { confirmMovement } from './warehouse.service.js'
@@ -19,12 +20,12 @@ export interface CountRefusal {
 }
 
 /** What an edit, a delete or a second completion is told while a completion holds the count. */
-export const countBusy = (count: any) => ({ code: 'count_busy', message: `${count?.countNumber || 'This count'} is being completed right now — try again in a moment` })
+export const countBusy = (count: Pick<IInventoryCount, 'countNumber'> | null | undefined) => ({ code: 'count_busy', message: `${count?.countNumber || 'This count'} is being completed right now — try again in a moment` })
 
-export async function completeInventoryCount(orgId: string, id: string, user: { id: string }, opts: { correlationId?: string } = {}): Promise<{ refusal: CountRefusal } | { completed: any }> {
+export async function completeInventoryCount(orgId: string, id: string, user: { id: string }, opts: { correlationId?: string } = {}): Promise<{ refusal: CountRefusal } | { completed: IInventoryCount | null }> {
   const r = getRepos()
 
-  const found = await r.inventoryCounts.findOne({ id, orgId } as any)
+  const found = await r.inventoryCounts.findOne({ id, orgId })
   if (!found) return { refusal: { statusCode: 404, body: { message: 'Inventory count not found' } } }
   if (found.status === 'completed') return { refusal: { statusCode: 400, body: { message: 'Already completed' } } }
 
@@ -33,7 +34,7 @@ export async function completeInventoryCount(orgId: string, id: string, user: { 
   // a large count was still being booked) booked the adjustment again, and the stock was corrected twice. Two
   // at the very same moment used to be kept apart only by colliding on the adjustment's number.
   if (!await takeLease(InventoryCount, orgId, id)) {
-    const now = await r.inventoryCounts.findOne({ id, orgId } as any)
+    const now = await r.inventoryCounts.findOne({ id, orgId })
     if (!now) return { refusal: { statusCode: 404, body: { message: 'Inventory count not found' } } }
     if (now.status === 'completed') return { refusal: { statusCode: 400, body: { message: 'Already completed' } } }
     return { refusal: { statusCode: 409, body: countBusy(found) } }
@@ -42,15 +43,15 @@ export async function completeInventoryCount(orgId: string, id: string, user: { 
   const stopRenewing = keepLease(InventoryCount, id)
   try {
     // The count as it stands under the hold.
-    const doc = await r.inventoryCounts.findOne({ id, orgId } as any)
+    const doc = await r.inventoryCounts.findOne({ id, orgId })
     if (!doc) return { refusal: { statusCode: 404, body: { message: 'Inventory count not found' } } }
     // FR-33.13: a count saved before the rule, or past the routes, is refused before anything is booked.
     const repeated = await articleRepeatedRefusal(orgId, doc.lines)
-    if (repeated) return { refusal: { statusCode: 422, body: repeated as any } }
+    if (repeated) return { refusal: { statusCode: 422, body: repeated } }
 
     // FR-27.11.C.4: priced again now, at the average cost the adjustment is booked against.
-    const priced = await priceCountLines(orgId, doc.warehouseId, doc.lines as any[])
-    ;(doc as any).lines = priced
+    const priced = await priceCountLines(orgId, doc.warehouseId, doc.lines)
+    doc.lines = priced
     // Build adjustment lines for products with non-zero variance
     const varianceLines = priced.filter(line => line.variance !== 0)
 
@@ -87,9 +88,9 @@ export async function completeInventoryCount(orgId: string, id: string, user: { 
     } else {
       // No variance — update lastCountDate on stock levels: one write for the count, not a read and a
       // write per line (FR-29.5).
-      const counted = [...new Set((doc.lines ?? []).map((l: any) => String(l.productId)).filter(Boolean))]
+      const counted = [...new Set((doc.lines ?? []).map((l) => String(l.productId)).filter(Boolean))]
       if (counted.length) {
-        await r.stockLevels.updateMany({ orgId, warehouseId: doc.warehouseId, productId: { $in: counted } } as any, { lastCountDate: new Date() } as any)
+        await r.stockLevels.updateMany({ orgId, warehouseId: doc.warehouseId, productId: { $in: counted } }, { lastCountDate: new Date() })
       }
     }
 
@@ -99,16 +100,18 @@ export async function completeInventoryCount(orgId: string, id: string, user: { 
       completedAt: new Date(),
       completedBy: user.id,
       ...(adjustmentMovementId ? { adjustmentMovementId } : {}),
-    } as any)
+    })
 
     createAuditEntry({ orgId, userId: user.id, action: 'complete', module: 'warehouse', entityType: 'inventory_count', entityId: id, entityName: doc.countNumber, ...(opts.correlationId ? { correlationId: opts.correlationId } : {}) })
 
-    const { leaseUntil: _held, ...answer } = (completed ?? {}) as any
-    return { completed: completed ? answer : null }
+    if (!completed) return { completed: null }
+    // The completion's hold is the model's own field (`hot-path-key`), never an answer's.
+    const { leaseUntil: _held, ...answer }: IInventoryCount & { leaseUntil?: Date } = completed
+    return { completed: answer }
   } finally {
     // The hold goes when the completion ends. Completed, nothing takes one on this count again; failed, the
     // count is given back at once and the completion can be asked for again without waiting the hold out.
     stopRenewing()
-    await InventoryCount.updateOne({ _id: id, orgId }, { $unset: { leaseUntil: 1 } }).exec().catch(() => undefined)
+    await InventoryCount.updateOne({ _id: id, orgId }, { $unset: { leaseUntil: 1 } }).exec().catch(() => { /* not given back, the hold lapses at its time */ })
   }
 }

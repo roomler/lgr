@@ -1,7 +1,7 @@
-import type { IProduct } from 'dal'
+import type { IProduct, IProductCategory, IStockLevel } from 'dal'
 import { capOfTier, seesCosts, seesLevel } from 'config/access'
 import { MAX_PRICE_TIERS, PRODUCT_CODE_MAX, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
-import { QTY_DECIMALS, cascadeTiers, fixTierPrice, markFollowers, roundPrice, roundTo } from 'config/price-precision'
+import { QTY_DECIMALS, cascadeTiers, fixTierPrice, markFollowers, roundPrice, roundTo, type CascadeTier } from 'config/price-precision'
 import {
   PRODUCT_IMPORT_FIELDS,
   PRODUCT_IMPORT_HEADING_SCAN,
@@ -168,11 +168,17 @@ const lower = (s: unknown) => String(s ?? '').trim().toLocaleLowerCase('bg')
 const squash = (s: unknown) => String(s ?? '').replace(/\s+/g, '').toLowerCase()
 const qty = (v: unknown) => roundTo(Number(v) || 0, QTY_DECIMALS)
 /** An article that keeps no stock: a service, or one whose stock is not tracked. */
-const keepsNoStock = (p: IProduct) => (p as any).type === 'service' || (p as any).trackInventory === false
+const keepsNoStock = (p: IProduct) => p.type === 'service' || p.trackInventory === false
+/** The stored value of a field the import names by its key (`code`, `unit`, `minStockLevel` …: each a product field). */
+const storedOf = (p: IProduct, key: string): unknown => p[key as keyof IProduct]
 
-function plainTier(t: any): Record<string, any> {
-  const o = t?.toObject ? t.toObject() : { ...t }
-  return { ...o, percent: Number(o.percent) || 0, finalPrice: Number(o.finalPrice) || 0, manualOverride: !!o.manualOverride }
+/** A price slot as stored. */
+type StoredTier = IProduct['priceTiers'][number]
+/** A price slot as the plan moves it: the stored slot, and the form's note of whether it follows the purchase price. */
+type PlanTier = StoredTier & CascadeTier
+
+function plainTier(t: StoredTier): PlanTier {
+  return { ...t, percent: Number(t.percent) || 0, finalPrice: Number(t.finalPrice) || 0, manualOverride: !!t.manualOverride }
 }
 
 async function eachLimited<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -246,15 +252,15 @@ export async function importProducts(
   const reads = new Set(reading.map((f) => f.key))
 
   // ── the warehouses a quantity may go to ──
-  const warehouses = await r.warehouses.findMany({ orgId } as any, {}, { select: ['name', 'isExternal', 'isActive'] })
-  const ownWarehouses = warehouses.filter((w: any) => !w.isExternal && w.isActive !== false)
-  const warehouseByName = new Map(warehouses.map((w: any) => [lower(w.name), w]))
+  const warehouses = await r.warehouses.findMany({ orgId }, {}, { select: ['name', 'isExternal', 'isActive'] })
+  const ownWarehouses = warehouses.filter((w) => !w.isExternal && w.isActive !== false)
+  const warehouseByName = new Map(warehouses.map((w) => [lower(w.name), w]))
   const stockWords = Object.values(options.headings).flatMap((h) => [h.stock].flat().filter((x): x is string => typeof x === 'string'))
   const named = headerValue(sheet.rows, heading.index, [...(options.warehouseLabels ?? []), ...stockWords])
-  const fromFile = named ? ownWarehouses.find((w: any) => lower(w.name) === lower(named)) : undefined
+  const fromFile = named ? ownWarehouses.find((w) => lower(w.name) === lower(named)) : undefined
   const suggestedWarehouseId = fromFile ? String(fromFile.id) : ownWarehouses.length === 1 ? String(ownWarehouses[0].id) : null
   let stockWarehouseId: string | null = options.stockWarehouseId === undefined ? suggestedWarehouseId : options.stockWarehouseId
-  if (stockWarehouseId && !ownWarehouses.some((w: any) => String(w.id) === stockWarehouseId)) {
+  if (stockWarehouseId && !ownWarehouses.some((w) => String(w.id) === stockWarehouseId)) {
     return refuse(422, 'bad_warehouse', 'The warehouse chosen for the Stock column is not one of this organisation\'s own warehouses.')
   }
   if (!heading.columns.has('stock')) stockWarehouseId = null
@@ -270,10 +276,10 @@ export async function importProducts(
   const ambiguous: ProductImportRowRef[] = []
   const repeated: (ProductImportRowRef & { firstRow: number })[] = []
 
-  const skuRows = await r.products.findMany({ orgId } as any, {}, { select: ['sku'] })
+  const skuRows = await r.products.findMany({ orgId }, {}, { select: ['sku'] })
   const bySku = new Map<string, string[]>()
   for (const p of skuRows) {
-    const k = String((p as any).sku ?? '').trim()
+    const k = String(p.sku ?? '').trim()
     if (!k) continue
     const list = bySku.get(k) ?? []
     list.push(String(p.id))
@@ -306,18 +312,20 @@ export async function importProducts(
   for (let i = 0; i < matches.length; i += BATCH) {
     const ids = matches.slice(i, i + BATCH).map((m) => m.productId)
     const [found, stock] = await Promise.all([
-      r.products.findMany({ orgId, id: { $in: ids } } as any, {}, { select: PRODUCT_FIELDS }),
-      reads.has('quantity') ? r.stockLevels.findMany({ orgId, productId: { $in: ids } } as any, {}, { select: ['productId', 'warehouseId', 'quantity'] }) : Promise.resolve([]),
+      r.products.findMany({ orgId, id: { $in: ids } }, {}, { select: PRODUCT_FIELDS }),
+      reads.has('quantity')
+        ? r.stockLevels.findMany({ orgId, productId: { $in: ids } }, {}, { select: ['productId', 'warehouseId', 'quantity'] })
+        : Promise.resolve<IStockLevel[]>([]),
     ])
     for (const p of found) products.set(String(p.id), p)
-    for (const s of stock as any[]) {
+    for (const s of stock) {
       const byWarehouse = levels.get(String(s.productId)) ?? new Map<string, number>()
       byWarehouse.set(String(s.warehouseId), (byWarehouse.get(String(s.warehouseId)) ?? 0) + (Number(s.quantity) || 0))
       levels.set(String(s.productId), byWarehouse)
     }
   }
   const categories = reads.has('category')
-    ? categoryIndex((await r.productCategories.findMany({ orgId } as any, {}, { select: ['name', 'isActive'] })) as any)
+    ? categoryIndex(await r.productCategories.findMany({ orgId }, {}, { select: ['name', 'isActive'] }))
     : new Map<string, { id: string; name: string }>()
   const types = typeWords()
   const language = heading.language
@@ -350,15 +358,15 @@ export async function importProducts(
       if (f.kind === 'text') {
         const text = cellText(v)
         if (text.length > (TEXT_MAX[f.key] ?? 300)) { problem(f.key, 'too_long', text); continue }
-        if (text !== String((p as any)[f.key] ?? '').trim()) { plan.set[f.key] = text; plan.changed.add(f.key) }
+        if (text !== String(storedOf(p, f.key) ?? '').trim()) { plan.set[f.key] = text; plan.changed.add(f.key) }
       } else if (f.kind === 'category') {
         const name = cellText(v)
         // The name the article carries, in any case, changes nothing, with a category of it or without (an article
         // may carry only the name: `products.md`).
-        if (lower(name) === lower((p as any).category)) continue
+        if (lower(name) === lower(p.category)) continue
         const cat = categories.get(lower(name))
         if (cat) {
-          if (String((p as any).categoryId ?? '') !== cat.id || String((p as any).category ?? '') !== cat.name) {
+          if (String(p.categoryId ?? '') !== cat.id || String(p.category ?? '') !== cat.name) {
             plan.set.category = cat.name
             plan.set.categoryId = cat.id
             plan.changed.add('category')
@@ -374,38 +382,38 @@ export async function importProducts(
       } else if (f.kind === 'type') {
         const t = types.get(headingKey(cellText(v)))
         if (!t) { problem('type', 'unknown_type', v); continue }
-        if (t !== (p as any).type) { plan.set.type = t; plan.changed.add('type') }
+        if (t !== p.type) { plan.set.type = t; plan.changed.add('type') }
       } else if (f.kind === 'quantity-level') {
         const n = numberOf(col)
-        if (n !== null && qty(n) !== qty((p as any)[f.key])) { plan.set[f.key] = qty(n); plan.changed.add(f.key) }
+        if (n !== null && qty(n) !== qty(storedOf(p, f.key))) { plan.set[f.key] = qty(n); plan.changed.add(f.key) }
       } else if (f.kind === 'price') {
         const n = numberOf(col)
         if (n === null) continue
         const price = roundPrice(n)
         if (f.tier) tierValues.set(f.key, price)
         else if (f.key === 'purchasePrice') {
-          if (price !== roundPrice((p as any).purchasePrice)) { newPurchase = price; plan.set.purchasePrice = price; plan.changed.add(f.key) }
-        } else if (price !== roundPrice((p as any)[f.key])) { plan.set[f.key] = price; plan.changed.add(f.key) }
+          if (price !== roundPrice(p.purchasePrice)) { newPurchase = price; plan.set.purchasePrice = price; plan.changed.add(f.key) }
+        } else if (price !== roundPrice(storedOf(p, f.key))) { plan.set[f.key] = price; plan.changed.add(f.key) }
       }
     }
 
     // The slots, as the product form saves them: a new purchase price moves the slots that follow it (and the margins
     // of those fixed by hand), then a price the file states for a slot is fixed by hand at it.
     if (newPurchase !== undefined || tierValues.size) {
-      const stored = Array.isArray((p as any).priceTiers) ? (p as any).priceTiers.map(plainTier) : []
-      const tiers = stored.map((t: Record<string, any>) => ({ ...t }))
-      const visible = tiers.filter((t: any) => seesLevel(access.grant, capOfTier(t.name)))
-      const purchase = newPurchase ?? (Number((p as any).purchasePrice) || 0)
-      markFollowers(visible, (p as any).purchasePrice)
+      const stored = Array.isArray(p.priceTiers) ? p.priceTiers.map(plainTier) : []
+      const tiers: PlanTier[] = stored.map((t) => ({ ...t }))
+      const visible = tiers.filter((t) => seesLevel(access.grant, capOfTier(t.name)))
+      const purchase = newPurchase ?? (Number(p.purchasePrice) || 0)
+      markFollowers(visible, p.purchasePrice)
       if (newPurchase !== undefined) cascadeTiers(visible, newPurchase)
-      const before = new Map<string, Record<string, any>>(stored.map((t: any) => [squash(t.name), t]))
+      const before = new Map(stored.map((t) => [squash(t.name), t]))
       const stated = new Set<string>()
       for (const [key, price] of tierValues) {
         const name = productImportField(key)!.tier!
         const k = squash(name)
         // A cell that restates the stored price states nothing: a slot that follows the purchase price moves with it.
         if (before.has(k) && roundPrice(before.get(k)!.finalPrice) === price) continue
-        let tier = tiers.find((t: any) => squash(t.name) === k)
+        let tier = tiers.find((t) => squash(t.name) === k)
         if (!tier) {
           if (tiers.length >= MAX_PRICE_TIERS) { problem(key, 'no_free_slot', price); continue }
           tier = { name, percent: 0, finalPrice: 0, manualOverride: false, contactIds: [], tags: [] }
@@ -418,12 +426,12 @@ export async function importProducts(
         }
         plan.changed.add(key)
       }
-      const moved = tiers.some((t: any) => {
+      const moved = tiers.some((t) => {
         const was = before.get(squash(t.name))
         return !was || was.finalPrice !== t.finalPrice || was.percent !== t.percent || was.manualOverride !== t.manualOverride
       })
-      plan.followersMoved = tiers.some((t: any) => !stated.has(squash(t.name)) && before.get(squash(t.name))?.finalPrice !== t.finalPrice)
-      if (moved) plan.set.priceTiers = tiers.map(({ followsPurchase: _note, ...t }: any) => t)
+      plan.followersMoved = tiers.some((t) => !stated.has(squash(t.name)) && before.get(squash(t.name))?.finalPrice !== t.finalPrice)
+      if (moved) plan.set.priceTiers = tiers.map(({ followsPurchase: _note, ...t }): StoredTier => t)
     }
 
     // The quantity per warehouse: what the stock-by-warehouse cell names, and the Stock column for its warehouse.
@@ -438,7 +446,7 @@ export async function importProducts(
           const { entries, bad } = parseStockByWarehouse(cellText(listed), language)
           for (const part of bad) problem('stockByWarehouse', 'bad_quantity', part)
           for (const e of entries) {
-            const w: any = warehouseByName.get(lower(e.name))
+            const w = warehouseByName.get(lower(e.name))
             if (!w) problem('stockByWarehouse', 'unknown_warehouse', e.name)
             else if (w.isExternal) problem('stockByWarehouse', 'external_warehouse', e.name)
             else wanted.set(String(w.id), [...(wanted.get(String(w.id)) ?? []), e.quantity])
@@ -475,7 +483,7 @@ export async function importProducts(
       stockByWarehouse.set(s.warehouseId, t)
     }
   }
-  const nameOf = (id: string) => String((warehouses.find((w: any) => String(w.id) === id) as any)?.name ?? '')
+  const nameOf = (id: string) => String(warehouses.find((w) => String(w.id) === id)?.name ?? '')
   const cap = <T>(list: T[]) => list.slice(0, PRODUCT_IMPORT_LIST_CAP)
   const changed = plans.filter((p) => p.changed.size)
   const summary: ProductImportSummary = {
@@ -510,7 +518,7 @@ export async function importProducts(
       columns: ['stock', 'stockByWarehouse'].filter((c) => heading.columns.has(c)),
       warehouseId: stockWarehouseId,
       suggestedWarehouseId,
-      warehouses: ownWarehouses.map((w: any) => ({ id: String(w.id), name: String(w.name ?? '') })),
+      warehouses: ownWarehouses.map((w) => ({ id: String(w.id), name: String(w.name ?? '') })),
       changes: [...stockByWarehouse].map(([warehouseId, t]) => ({ warehouseId, name: nameOf(warehouseId), ...t }))
         .sort((a, b) => a.name.localeCompare(b.name, 'bg')),
     },
@@ -525,13 +533,13 @@ export async function importProducts(
   const categoryOf = new Map<string, { id: string; name: string }>()
   for (const [key, name] of newCategories) {
     // As the Categories page's New creates one; one created meanwhile (the same name) is taken instead.
-    let cat: any = await r.productCategories.findOne({ orgId, name } as any)
+    let cat: IProductCategory | null = await r.productCategories.findOne({ orgId, name })
     if (!cat) {
       try {
-        cat = await r.productCategories.create({ orgId, name, description: '', icon: '', color: '', sortOrder: 0 } as any)
+        cat = await r.productCategories.create({ orgId, name, description: '', icon: '', color: '', sortOrder: 0, isActive: true, isSystem: false })
         createdCategories.push({ id: String(cat.id), name: String(cat.name) })
       } catch (e) {
-        cat = await r.productCategories.findOne({ orgId, name } as any)
+        cat = await r.productCategories.findOne({ orgId, name })
         if (!cat) throw e
       }
     }
@@ -561,15 +569,15 @@ export async function importProducts(
     // Priced as the count page's save prices a count, at the stock level's average cost.
     const priced = await priceCountLines(orgId, w.warehouseId, lines)
     const countNumber = await nextCountNumber(orgId)
-    const count: any = await r.inventoryCounts.create({
+    const count = await r.inventoryCounts.create({
       orgId, warehouseId: w.warehouseId, date: new Date(), type: 'partial', status: 'in_progress', lines: priced, createdBy: user.id, countNumber,
       notes: `Products import${upload.fileName ? `: ${upload.fileName}` : ''}`,
-    } as any)
+    })
     createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'warehouse', entityType: 'inventory_count', entityId: String(count.id), entityName: countNumber, correlationId })
     const done = await completeInventoryCount(orgId, String(count.id), user, { correlationId })
     if ('refusal' in done) throw new Error(`Inventory count ${countNumber} was created but could not be completed: ${String(done.refusal.body.message ?? '')}`)
     const movementId = done.completed?.adjustmentMovementId ? String(done.completed.adjustmentMovementId) : undefined
-    const movement: any = movementId ? await r.stockMovements.findOne({ id: movementId, orgId } as any) : null
+    const movement = movementId ? await r.stockMovements.findOne({ id: movementId, orgId }) : null
     counts.push({
       id: String(count.id), number: countNumber, warehouseId: w.warehouseId,
       ...(movementId ? { movementId, movementNumber: String(movement?.movementNumber ?? '') } : {}),
