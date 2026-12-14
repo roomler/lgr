@@ -54,7 +54,7 @@ async function seesTheProductForm(page: Page) {
   await expect(d.getByTestId('new-product-tab-pricing')).toHaveText(/Pric/)
   await expect(d.getByTestId('new-product-tab-settings')).toHaveText(/Settings/)
   // Edit: the identity of the article, with the server's next SKU offered.
-  for (const label of ['SKU', 'Name', 'Category', 'Unit', 'Tariff code', 'Code', 'Barcode']) {
+  for (const label of ['SKU', 'Name', 'Category', 'Unit', 'Tariff Code', 'Code', 'Barcode']) {
     await expect(d.getByLabel(label, { exact: true }).first(), `Edit tab: ${label}`).toBeVisible()
   }
   // Price: the base prices and the tier table.
@@ -105,6 +105,10 @@ for (const screen of SCREENS) {
     await dialog(page).getByTestId('new-product-tab-pricing').click()
     const purchase = dialog(page).getByTestId('base-purchase-price').locator('input')
     await expect(purchase).toBeFocused()
+    // The caret went in scrolling nothing: a focus during the pane's slide left its window 12 px sideways, the pane's
+    // first letters cut off.
+    await page.waitForTimeout(500)
+    expect(await dialog(page).locator('.v-window').first().evaluate((w) => w.scrollLeft)).toBe(0)
     await purchase.fill('3.25')
     await dialog(page).getByTestId('base-selling-price').locator('input').fill('5.5')
     await dialog(page).getByTestId('new-product-create').click()

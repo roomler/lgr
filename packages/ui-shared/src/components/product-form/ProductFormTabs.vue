@@ -359,11 +359,22 @@ const nameRef = ref<any>()
 const purchaseRef = ref<any>()
 const sellingRef = ref<any>()
 
+/**
+ * The caret into a field, scrolling nothing. Asked while its pane still slides in (the dialog's Price tab), a focus that
+ * scrolls the field into view moved the window's clipped content sideways, and it stayed there: the pane's first letters
+ * cut off on the left.
+ */
+function focusInPlace(field: any) {
+  const input: HTMLElement | null = field?.$el?.querySelector?.('input') ?? null
+  if (input) input.focus({ preventScroll: true })
+  else field?.focus?.()
+}
+
 defineExpose({
   /** The caret into the name (a new article with nothing typed yet). */
-  focusName: () => nameRef.value?.focus?.(),
+  focusName: () => focusInPlace(nameRef.value),
   /** The caret into the first price this role types: the purchase price, else the selling price. */
-  focusFirstPrice: () => (purchaseRef.value ?? sellingRef.value)?.focus?.(),
+  focusFirstPrice: () => focusInPlace(purchaseRef.value ?? sellingRef.value),
 })
 </script>
 

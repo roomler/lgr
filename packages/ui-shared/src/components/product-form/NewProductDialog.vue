@@ -2,7 +2,17 @@
   <!-- A new article without leaving the document (FR-22.30): the Products page's own form, its three tabs and every field
        of them (owner, 2026-12-14). Mounted for one opening (`v-if`), so each opening starts a fresh article. Closes on a
        click outside or Esc only while nothing was changed: a form this long is not lost to a stray click. -->
-  <v-dialog :model-value="modelValue" max-width="1100" scrollable :persistent="dirty" @update:model-value="(v: boolean) => { if (!v) close() }">
+  <!-- One height for the three tabs (the Pricing pane's, or the screen's: the pane scrolls inside it). Sized by its pane,
+       the dialog re-centred on each tab, and the tab bar moved under the pointer between two clicks on it. On the
+       dialog's box, not the card: the card is a flex child of it (`flex: 1 1 100%`), whose height a basis overrides. -->
+  <v-dialog
+    :model-value="modelValue"
+    max-width="1100"
+    height="min(820px, calc(100vh - 48px))"
+    scrollable
+    :persistent="dirty"
+    @update:model-value="(v: boolean) => { if (!v) close() }"
+  >
     <v-card data-testid="new-product-dialog">
       <v-card-title class="d-flex align-center ga-2">
         <v-icon color="primary">mdi-package-variant-plus</v-icon>
