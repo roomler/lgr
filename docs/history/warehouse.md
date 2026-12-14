@@ -751,3 +751,42 @@ type, the prices, the unit, the min. quantity and the quantity per warehouse.
   `unit/product-import-parse.test.ts`, `unit/product-import-dialog.test.ts`, `unit/read-sheet.test.ts`,
   `e2e/tests/products-import.spec.ts` (a Bulgarian session: the Export dialog's own file, edited with exceljs, previewed
   and applied, then the articles and the count read back over the API, and the same file again changing nothing).
+
+## Update Prices applies a run once, under its Idempotency-Key (2026-12-14, #1231)
+
+Update Prices (#1224) carried no idempotency key, so the same request arriving twice applied its percentage twice: +10 %
+became +21 %. It happens when the answer is lost (a network error, a proxy's 502 or 504, the 300 s limit) while the
+server finishes and the person presses again, when a browser retries a POST on a reset connection, and when a process
+dies part way through a run that is then run again.
+
+- **The contract is the hot path's** (`services/biz/hot-path-key.ts`, #155), and the key lives on the run itself: a
+  new model, `PriceUpdateRun` (`db/models/price-update-run.model.ts`, unique `{orgId, clientKey}`, a guard index,
+  class R; as a posting job, the org's data in a bundle and in a role-holder's restore, and never copied into a test
+  org). `services/biz/price-update-run.service.ts` takes a
+  non-dry request with a key: same key and body, the run's outcome with the whole run's counts; 409
+  `idempotency_in_progress` while a request holds its lease (`LEASE_MS`, renewed every 40 s as it works); another body,
+  422 `idempotency_key_reused`. No key: the old path, unchanged. A dry run is never keyed.
+- **A run that died is finished, not started over.** The articles go in id order, and each batch of 1 000 commits in
+  ONE transaction with its prices, their audit entries, the run's `cursor` (the batch's last id) and its counts, so the
+  cursor never says less than the prices did, nor more. A request that failed lets go of the run at once; one that
+  died leaves its lease to lapse. The same key then reads the scope again and goes on after the cursor. Each commit
+  names its `holder` and the cursor it left, so a request whose lease lapsed under it, and whose run another request
+  took over, commits nothing more.
+- **Rejected**: keeping the resolved ids on the run (a whole catalogue is half a megabyte, written again with every
+  batch on a master's journal) and marking each article with the run that wrote it (a field on every product, and a
+  second run over the same article would wipe the first one's mark).
+- **The audit** of a keyed run is written in each batch's transaction, once per article it changed, and the run's own
+  `bulk_price_adjust` entry with the run's completion: a replay writes none, and a run that died has the entries of
+  every batch it committed. Entries that fail alone commit again without them, logged and counted (D-6).
+- **A whole catalogue** (25 000 articles with 13 slots, three prices, on the dev PC against the e2e `mongo:7`, through
+  the server): the keyed run 9.0 s with its 25 000 entries in the database at its answer, its replay 0.0 s; the same
+  run without a key 5.2 s, its entries written after the answer.
+- **The dialog** keeps one key per confirmed run (`product-price-update#createRunKeys`, the repo's key maker
+  `newIdempotencyKey`, since `crypto.randomUUID` needs a secure context and a master's LAN over plain HTTP is not one),
+  across closing and opening it, until a run answers; another choice of articles, prices or percentages is another
+  key. A 409 says the prices are still being changed and the button becomes "Check again"; a failure that may have
+  changed prices (no answer, 408, 5xx) says pressing again finishes the run without changing a price twice.
+- Rules: the products rule ("Update Prices and price tags"). Tests: `integration/bulk-pricing.flow.test.ts` (#1231's
+  cases: the same key twice, two at once, another body, a live lease, a run that died part way, a run that failed after
+  its first batch of 1 000 and was asked again, entries that fail alone, a keyed dry run, a malformed key),
+  `unit/product-price-update.test.ts` (the key's life), `e2e/tests/product-update-prices.spec.ts`.

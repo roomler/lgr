@@ -10,7 +10,7 @@
  */
 
 /** A random key. `crypto.randomUUID` needs a secure context; a shop LAN over plain HTTP is not one. */
-function newKey(): string {
+export function newIdempotencyKey(): string {
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
@@ -51,7 +51,7 @@ export function createIdempotentAction(): IdempotentAction {
     headers(body) {
       const fp = JSON.stringify(body ?? null)
       if (!key || fp !== fingerprint) {
-        key = newKey()
+        key = newIdempotencyKey()
         fingerprint = fp
       }
       return { 'Idempotency-Key': key }

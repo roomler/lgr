@@ -6,8 +6,9 @@ import type { UpdatePricesBody, UpdatePricesResult } from '../api/pricing'
 
 /**
  * #1224 — the Products page's Update Prices, as its dialog decides it: which prices it offers and under what names,
- * which articles it sends, what a percentage typed means, when Apply can be pressed, and what it says. Pure:
- * `unit/product-price-update.test.ts` holds the rules. `components/UpdatePricesDialog.vue` only wires them to the page.
+ * which articles it sends, what a percentage typed means, when Apply can be pressed, the run's key (#1231), and what it
+ * says. Pure: `unit/product-price-update.test.ts` holds the rules. `components/UpdatePricesDialog.vue` only wires them
+ * to the page.
  */
 
 type Translate = (key: string, params?: Record<string, unknown>) => string
@@ -118,6 +119,49 @@ export function updateBody(
   dryRun: boolean,
 ): UpdatePricesBody {
   return { ...scopeBody(scope, selection, listFilter), prices: pricesToSend(form), ...(dryRun ? { dryRun: true } : {}) }
+}
+
+// ── the run's key (#1231) ──
+
+/**
+ * One `Idempotency-Key` per confirmed run, the same on every retry of it: after an error, after a 409, after the dialog
+ * was closed and opened again on the same choice. The server answers a key it knows with that run's outcome, or goes on
+ * with it where it stopped, and never applies it twice. A run that answered is over, and the next is a new one; so is
+ * any other choice of articles, prices or percentages (the server refuses one key for two requests, 422).
+ */
+export interface RunKeys {
+  /** The key for this request: the one held when it is the same request, else a new one. */
+  keyFor(body: UpdatePricesBody): string
+  /** The run answered: the next one confirmed is a new run. */
+  done(): void
+}
+
+export function createRunKeys(make: () => string): RunKeys {
+  let held: { key: string; request: string } | null = null
+  return {
+    keyFor(body) {
+      const request = JSON.stringify(body)
+      if (!held || held.request !== request) held = { key: make(), request }
+      return held.key
+    },
+    done() {
+      held = null
+    },
+  }
+}
+
+/** The run under this key is still going (409): the dialog says so, and lets the person ask again. */
+export function isStillRunning(e: any): boolean {
+  return e?.response?.status === 409 && e?.response?.data?.code === 'idempotency_in_progress'
+}
+
+/**
+ * A failure after which the run may have changed prices: no answer, a proxy's (408, 502, 504) or the server's own (5xx).
+ * Pressing again finishes it under the same key. Any other answer is a refusal, and nothing changed.
+ */
+export function mayHaveRun(e: any): boolean {
+  const status = e?.response?.status
+  return !status || status === 408 || status >= 500
 }
 
 // ── the words ──

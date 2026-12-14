@@ -61,7 +61,7 @@ export const BOUNDED_RESTORE_DATA: ReadonlySet<string> = new Set([
   'FiscalPeriod', 'FiscalPosition', 'FiscalYear', 'FixedAsset', 'GroupCostOverride', 'InternalOrder', 'InventoryCount',
   'Invoice', 'Journal', 'JournalEntry', 'LeaveBalance', 'Notification', 'OperationType', 'Order', 'OrgLogo',
   'POSPaymentMethod', 'POSSession', 'POSTransaction', 'PaymentOrder', 'PaymentTerm', 'PayrollElement', 'PayrollRun',
-  'Payslip', 'PersonalDataKey', 'PostingJob', 'PostingRule', 'PriceList', 'Product', 'ProductCategory', 'ProductGroupMap',
+  'Payslip', 'PersonalDataKey', 'PostingJob', 'PostingRule', 'PriceList', 'PriceUpdateRun', 'Product', 'ProductCategory', 'ProductGroupMap',
   'ProductSupplier', 'Reservation', 'Sequence', 'StockLevel', 'StockLocation', 'StockLot', 'StockMovement',
   'SupplierProductAlias', 'Tag', 'TaxReturn', 'Timesheet', 'VatRegisterEntry', 'Warehouse', 'Workstation',
 ])

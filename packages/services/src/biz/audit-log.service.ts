@@ -1,3 +1,4 @@
+import type { ClientSession } from 'mongoose'
 import { nodeRole } from 'config'
 import {
   Account, AuditLog, Contact, Desktop, Employee, GlobalAuditEntry, InternalOrder, Invoice, JournalEntry, Order, Org, POSSession, Product, Reservation,
@@ -166,14 +167,30 @@ export async function recordAuditEntries(entries: readonly AuditEntry[]): Promis
     try {
       await AuditLog.insertMany(batch.map(auditDoc), { ordered: false })
     } catch (err) {
-      failures.count += batch.length
-      failures.lastAt = new Date()
-      logger.error(
-        { module: batch[0]!.module, action: batch[0]!.action, entries: batch.length, error: err instanceof Error ? err.message : String(err) },
-        'Audit log write failed',
-      )
+      auditEntriesNotWritten(batch, err)
     }
   }
+}
+
+/**
+ * #1231: entries written in the caller's transaction, so that they commit with what they describe, or not at all (an
+ * Update Prices batch: its prices and their entries). Unlike the others it THROWS, as a write in a transaction must for
+ * the transaction to abort. A caller that then goes on without the entries says so with `auditEntriesNotWritten`: the
+ * action still succeeds, and the failure is loud (D-6).
+ */
+export async function insertAuditEntries(entries: readonly AuditEntry[], session: ClientSession): Promise<void> {
+  if (entries.length) await AuditLog.insertMany(entries.map(auditDoc), { session, ordered: true })
+}
+
+/** Entries that could not be written, logged at error level and counted for health as a failed entry is (D-6). */
+export function auditEntriesNotWritten(entries: readonly AuditEntry[], err: unknown): void {
+  if (!entries.length) return
+  failures.count += entries.length
+  failures.lastAt = new Date()
+  logger.error(
+    { module: entries[0]!.module, action: entries[0]!.action, entries: entries.length, error: err instanceof Error ? err.message : String(err) },
+    'Audit log write failed',
+  )
 }
 
 /** The write guard's refusal of an org whose home is not here, as global meets it. */

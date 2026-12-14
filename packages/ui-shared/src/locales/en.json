@@ -6445,7 +6445,10 @@
     "confirm": "Change the prices",
     "running": "Changing the prices…",
     "done": "Articles updated: {products}. Prices changed: {prices}.",
-    "skipped": "Articles saved by someone else meanwhile, left as they are: {n}."
+    "skipped": "Articles saved by someone else meanwhile, left as they are: {n}.",
+    "stillRunning": "The prices you confirmed are still being changed. Check again in a moment: the change is applied once, however often you check.",
+    "checkAgain": "Check again",
+    "retrySafe": "Press the button again to finish it: a price it has already changed does not change a second time."
   },
   "productExport": {
     "title": "Export articles",

@@ -6445,7 +6445,10 @@
     "confirm": "Preise ändern",
     "running": "Die Preise werden geändert…",
     "done": "Aktualisierte Artikel: {products}. Geänderte Preise: {prices}.",
-    "skipped": "Inzwischen von jemand anderem gespeicherte Artikel blieben unverändert: {n}."
+    "skipped": "Inzwischen von jemand anderem gespeicherte Artikel blieben unverändert: {n}.",
+    "stillRunning": "Die bestätigte Preisänderung läuft noch. Prüfen Sie gleich noch einmal: Die Änderung wird nur einmal angewendet, wie oft Sie auch prüfen.",
+    "checkAgain": "Erneut prüfen",
+    "retrySafe": "Drücken Sie die Schaltfläche erneut, um die Änderung abzuschließen: Ein bereits geänderter Preis wird kein zweites Mal geändert."
   },
   "productExport": {
     "title": "Artikel exportieren",

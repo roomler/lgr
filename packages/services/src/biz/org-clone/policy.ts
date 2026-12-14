@@ -39,6 +39,7 @@ export const NEVER_CLONED: Readonly<Record<string, string>> = {
   Notification: "a person's inbox",
   PersonalDataKey: 'sealed personal data (FR-25): its key row is never copied, and a source that holds one is refused unless it keeps books, whose payroll stays out of the copy',
   PostingJob: 'an owed journal entry (FR-29.15): the copy carries its documents and their entries as they stand, and owes nothing it did not do',
+  PriceUpdateRun: "an Update Prices run under a request's key (#1231): the copy carries the prices as they stand, and no request was made to it under that key",
 }
 
 /**
