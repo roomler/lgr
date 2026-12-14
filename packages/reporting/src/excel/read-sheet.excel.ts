@@ -4,9 +4,11 @@ import ExcelJS from 'exceljs'
 /**
  * The first worksheet of an .xlsx, as plain values: what an import reads (the Products import, #1225).
  *
- * Read with exceljs's streaming reader, so a sheet of 50,000 rows is never held as exceljs's cell objects, only as the
- * values. A cell comes out as a string, a number, a boolean or a Date; a formula as its result; rich text and a
- * hyperlink as their text; an error, and an empty cell, as null.
+ * Read with exceljs's streaming reader, so a sheet is not held as exceljs's cell objects, only as the values, where that
+ * reader reads it right; else read whole (`damaged`): a large file with Cyrillic text in practice, which costs ~450 MB
+ * at its peak for an Export of 25,000 articles and 24 columns, and as long as the stream (1.6 s; #1225, measured). A
+ * cell comes out as a string, a number, a boolean or a Date; a formula as its result; rich text and a hyperlink as
+ * their text; an error, and an empty cell, as null.
  */
 
 export type SheetValue = string | number | boolean | Date | null
@@ -43,12 +45,25 @@ export async function readFirstSheet(bytes: Uint8Array, opts: { maxRows: number 
   // An .xlsx is a zip: anything else is refused here, before the reader takes it for a workbook with no sheet.
   if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) throw new Error('Not an .xlsx workbook')
   try {
-    return await streamFirstSheet(bytes, opts)
+    const streamed = await streamFirstSheet(bytes, opts)
+    if (!damaged(streamed)) return streamed
   } catch {
     // The streaming reader needs the workbook's parts in the order Excel and the Export write them; a file written
     // in another order (exceljs's own non-streaming writer puts the workbook after its sheets) is read whole.
-    return loadFirstSheet(bytes, opts)
   }
+  return loadFirstSheet(bytes, opts)
+}
+
+/**
+ * ⚠ exceljs 4.4.0's streaming reader decodes each piece of a part's XML on its own (`lib/utils/parse-sax.js`: a
+ * `TextDecoder` without `stream: true`), and the inflated pieces are cut every 16 KB whatever the text. A letter of two
+ * bytes or more cut there comes out as two U+FFFD: in a Bulgarian Export of 25,000 articles, ~40 cells, units, codes and
+ * category names among them, so an UNCHANGED file previewed six changes and three new categories (#1225, measured). A
+ * correct decoding never makes U+FFFD, so a sheet that has one is read whole, which decodes every part at once. A file
+ * whose own text holds U+FFFD is read twice, and right.
+ */
+function damaged(read: SheetRead): boolean {
+  return read.rows.some((r) => r.cells.some((c) => typeof c === 'string' && c.includes('�')))
 }
 
 function rowOf(values: unknown, number: number): SheetRow | null {

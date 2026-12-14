@@ -30,7 +30,10 @@
             <span data-testid="product-import-changed">{{ $t('productImport.changedArticles', { n: fmt(summary.changedArticles) }) }}</span>
           </div>
 
-          <!-- The fields the file carries: ticked as the dialog suggests, a field the role may not change disabled with why. -->
+          <!-- The fields the file carries: ticked as the dialog suggests, a field the role may not change disabled with why.
+               The name is the tick's own label, so a click on it ticks. `flex-0-0`: a selection control grows from a
+               zero width by default, which put the name in the middle of the row and took clicks that missed the box;
+               only growing switched off, its label broke at every letter. -->
           <strong>{{ $t('productImport.fields') }}</strong>
           <p class="text-body-2 text-medium-emphasis mb-1">{{ $t('productImport.fieldsHint') }}</p>
           <div data-testid="product-import-fields">
@@ -38,11 +41,12 @@
               <v-checkbox-btn
                 :model-value="ticked.includes(f.key)"
                 :disabled="busy || !f.allowed"
+                :label="fieldLabel(f.key, headings, tr)"
                 density="compact"
+                class="flex-0-0"
                 :data-testid="`product-import-tick-${f.key}`"
                 @update:model-value="tick(f.key)"
               />
-              <span :class="{ 'text-disabled': !f.allowed }">{{ fieldLabel(f.key, headings, tr) }}</span>
               <v-spacer />
               <span v-if="f.allowed" class="text-body-2" :data-testid="`product-import-changes-${f.key}`">{{ $t('productImport.changes', { n: fmt(f.changes) }) }}</span>
               <span v-else class="text-body-2 text-medium-emphasis" :data-testid="`product-import-refusal-${f.key}`">
