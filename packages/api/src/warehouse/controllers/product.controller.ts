@@ -10,6 +10,7 @@ import { lookupProductCode } from 'services/biz/product-code-lookup'
 import { QuickProductError, createQuickProduct } from 'services/biz/quick-product.service'
 import { createWithSku, peekNextSku } from 'services/biz/product-sku.service'
 import { findProductsByTierPrice, tierForSortKey } from 'services/biz/product-tier-sort'
+import { allowLongRequest } from '../../lib/long-request.js'
 import { findProductsByStockColumn, stockColumnForSortKey } from 'services/biz/product-stock-sort'
 import { can, grantOf } from 'services/biz/access/evaluate'
 import { exportProducts } from 'services/biz/product-export.service'
@@ -240,8 +241,10 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
   // the Export's Excel file back, any of its columns in any order, matched by SKU. `dryRun` answers what it would
   // change and writes nothing; without it the ticked fields are saved through the form's path, and a quantity per
   // warehouse is booked as a completed inventory count. Multipart: `file` and `options` (JSON), read by hand.
-  .post('/import', async ({ params: { orgId }, body, request, user, status }) => {
+  // A file of every article with every row changed is a minute's work (25,000 rows: 59 s, measured): past Elysia's 30 s.
+  .post('/import', async ({ params: { orgId }, body, request, server, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
+    allowLongRequest(server, request)
     const upload = await readImportUpload(body, request)
     if ('refusal' in upload) return status(upload.refusal.statusCode, upload.refusal.body)
     const done = await importProducts(orgId, upload, user)

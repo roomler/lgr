@@ -35,6 +35,17 @@ another server goes through **`services/biz/outbound-fetch.ts#fetchWithTimeout`*
 response, for a body streamed on to a client (the installer download). ⚠ `unit/outbound-timeouts.test.ts`
 scans server code and fails on any `fetch(` call without one.
 
+## A request answers within 30 s, unless its route says otherwise (#1225)
+
+Elysia starts `Bun.serve` with `idleTimeout: 30`, and Bun closes a connection whose handler has not answered by
+then, the handler still running: the person sees a failure (a 502 behind nginx) for work the server goes on to
+finish. Measured in production's scripts pod on 2026-12-14 (Bun 1.4.4): a handler answering after 40 s was cut at
+32 s. ⚠ A route whose own work may pass that over a large org calls **`lib/long-request.ts#allowLongRequest(server,
+request)`** first thing, which gives that request 300 s, what the front nginx of lgrai.app waits
+(`proxy_read_timeout 300`, `client_max_body_size 50m`): the Products import and Update Prices do. Never raise
+`idleTimeout` for the whole server: it is what frees the connections of clients that went away. In a test that
+calls `app.handle`, `server` is null and the call does nothing.
+
 ## Auth Pattern
 
 `AuthService` is an Elysia plugin (`packages/api/src/auth/auth.service.ts`) that:

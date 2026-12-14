@@ -152,9 +152,11 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
 - **The audit is Bulk Pricing's:** one `bulk_price_adjust` entry for the run (its prices, ids, filter and counts) and
   one `update` per changed article with each price before and after, under one correlation id
   (`audit-log.service#recordAuditEntries`, insertMany in thousands). ⚠ The article entries are written AFTER the
-  answer, like every `createAuditEntry`: Elysia cuts a request at 30 s (`idleTimeout`), and a whole catalogue (25 000
-  articles, three prices) took 13 s for the prices and 10 s more for the entries on the dev PC. A cut request reads as
-  failed after its prices changed, and a second run raises them twice: keep the route's own work under that limit.
+  answer, like every `createAuditEntry`: a whole catalogue (25 000 articles, three prices) took 13 s for the prices and
+  10 s more for the entries on the dev PC. Bun cuts a request at Elysia's 30 s (`idleTimeout`, measured on production
+  2026-12-14), so the route gives its own 300 s (`lib/long-request.ts#allowLongRequest`, platform/server.md). A cut
+  request reads as failed after its prices changed, and a second run raises them twice (no idempotency key): keep
+  the route's own work well under that.
 
 ## Products Import (2026-12-14, #1225)
 
@@ -193,6 +195,8 @@ service `services/biz/product-import.service.ts`, parsing `product-import-parse.
   own, the counts last; a failure half way leaves what was written, and the same file run again applies only what
   still differs.
 - **One request, no background job.** Measured on 25,000 articles with 13 tiers (in-memory Mongo, 2026-12-14): a
-  preview 7 s, an apply of 1,000 rows changed 12 s, an apply of every row changed in one field 59 s. The server does
-  not cut such a request: Elysia's `idleTimeout` (30 s) let a handler answer after 40 s on the production image's
-  Bun (1.4.4, Linux) and after 65 s on Windows (2026-12-14). A proxy in front of it may.
+  preview 7 s, an apply of 1,000 rows changed 12 s, an apply of every row changed in one field 59 s. ⚠ Past Elysia's
+  30 s: Bun cuts the connection with the handler still running (measured in production's scripts pod, 2026-12-14: a
+  40 s handler cut at 32 s), so the route calls `lib/long-request.ts#allowLongRequest` first, 300 s, the front
+  nginx's `proxy_read_timeout` (platform/server.md). An import that outruns even that reads as failed while the server
+  finishes it; the same file run again applies only what still differs.
