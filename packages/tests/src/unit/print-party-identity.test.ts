@@ -159,22 +159,31 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  * The cash sale was re-taken on 2026-12-13, when its form began to take a line discount (owner): its second line prints
  * 9.90 where it printed 10.00, the one difference (3ddb0f8a… before). A cash sale without a discount, as every one stored
  * before that day, prints byte for byte as it did (`CASH_SALE_NO_DISCOUNT`, below).
+ *
+ * All eight forms and that cash sale were re-taken on 2026-12-14, when a dotted rule began to fall between two lines on
+ * every document (owner, #1226: `LINE_SEPARATOR` in `LINE_GRID_CSS`, `reporting/pdf/line-grid.ts`). With the one rule
+ * taken out of `LINE_GRID_CSS`, every form hashed to its value from 2026-12-13 again: 5dcdf4f1…, 3e4e0cd1…, 143bb242…,
+ * 87c3af49…, 5b950ea0…, 345f5f5b…, 3848445c…, e658ee0d…, and the cash sale without a discount 865e8ce5…. The
+ * worksheets' hashes read their cells' values, which the rule does not touch: they keep theirs.
  */
 const BEFORE: Record<string, string> = {
-  'invoice: sales invoice, with its place (bg)': '5dcdf4f19855aa82d26faf4bd93949b5ffad0c6f20132b9788c7245f3bfe32f4',
-  'invoice: sales invoice, no place (en)': '3e4e0cd1fab9058315f6268fa468f6c93bddeba24380e7a4a0ae53db28778d03',
-  'invoice: bill (bg)': '143bb2421463ac157715a45e5c73c2fc6f76ac34491025a8d38d010b68254761',
-  'invoice: credit note (de)': '87c3af4929c2d3610741db55bd7c9505f4b2acdd0cdf8cb0c6506e6a23ceb915',
-  'invoice: draft proforma (mk)': '5b950ea035152d687860a5e320d71d09b8614e959f21e70c9ff315dfcad624a7',
-  'invoice: cash sale (bg)': '345f5f5b4d77d570f8af1df3aa958df2602e7599d49de1423ebd7a10ced8f8e8',
-  'companion: certificate (bg)': '3848445ca7469527c1fa8afde3fd3eb83daa32ae34ddeaef86e870b04a46bfc1',
+  'invoice: sales invoice, with its place (bg)': '9a49156bfbd176c487a3fd7a8f89927017d561d9f467b861429baf685e1a8c5f',
+  'invoice: sales invoice, no place (en)': '4840bb027fb0f588c873a90fd5430a267d01afcd8da25bb441ad316c3fa2c5c0',
+  'invoice: bill (bg)': '4d76d01107cdb1e5d0db25c11910ac4ef7a649744c25ecfe68690af305548fe3',
+  'invoice: credit note (de)': '9f029458dfb7fd146cef42621b6f8bbd99e758b8ae23d726f8494fdf373f59c3',
+  'invoice: draft proforma (mk)': 'dc360c6fbda27109e8474a3982576b58c1fffcb1cbbf8ad553ef53c117dfdd38',
+  'invoice: cash sale (bg)': '0bf9ba839511e97a963ab02353e791de5e6af6ebe09bf0494c83e1e45c400eb0',
+  'companion: certificate (bg)': '78e522bef03317d26b5fc1adcdf39a8a6cef2648be8b2a5b5a8ca6e853d48491',
   'sheet: certificate (bg)': 'c507749cdbe5d1b5b91cb3a71b31c277823de598ae4accc0027a81310796211a',
-  'companion: handover protocol (en)': 'e658ee0dbf4515c40b8d24479863cc01e33f90ee95ea38ac70bd144c67b10536',
+  'companion: handover protocol (en)': '1c242a58648d0eef3b8522af043addfa4573bb0c23e1141d70e7d300384c6332',
   'sheet: handover protocol (en)': '8285b80e8e04574a40164a56b2880d9f74e8eb75fefa1a67674f426da190716e',
 }
 
-/** The cash sale's print with no line discount, taken from the renderer before a cash sale took one (master at c195bedb). */
-const CASH_SALE_NO_DISCOUNT = '865e8ce5184516d46a6a2749b047dd201748eaffb8e799453affe0c9d575728c'
+/**
+ * The cash sale's print with no line discount, taken from the renderer before a cash sale took one (master at c195bedb),
+ * and re-taken with every form on 2026-12-14 for the dotted rule between two lines (865e8ce5… before; above).
+ */
+const CASH_SALE_NO_DISCOUNT = '0c26df57bb55d6e394f5896b3055213f4b97ab242beefd1f11de6c43fc5e7004'
 
 describe('a cash sale without a discount prints exactly as before a cash sale took one (2026-12-13)', () => {
   it('the invoice form: cash sale (bg), its lines without a discount', () => {

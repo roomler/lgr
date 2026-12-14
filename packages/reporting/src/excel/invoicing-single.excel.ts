@@ -162,10 +162,11 @@ export async function generateInvoicingSingleXLSX(
     headerRow.commit()
 
     const types = lineDefs.map(c => c.type)
+    const lineCount = row.lines!.length
     row.lines!.forEach((line, i) => {
       const r = worksheet.addRow(lineDefs.map(c => c.value(line, i)))
       rowNo++
-      styleDataCells(r, types, i % 2 === 1)
+      styleDataCells(r, types, i % 2 === 1, { above: i > 0, below: i < lineCount - 1 })
       r.commit()
     })
 

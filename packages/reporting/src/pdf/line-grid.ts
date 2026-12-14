@@ -1,7 +1,7 @@
 /**
  * The line-items grid of the document forms (2026-11-08): the invoicing documents (sales
- * invoice, bill, proforma, credit and debit note, cash sale and storno), the protocol and the
- * certificate printed beside them, and the stock receipt. The list and report exports keep
+ * invoice, bill, proforma, offer, credit and debit note, cash sale and storno), the protocol and
+ * the certificate printed beside them, and the stock movement. The list and report exports keep
  * their own banded table (house-style.ts).
  *
  * - **A small inset at the outer edges.** The grid's box runs from margin to margin, as the
@@ -20,10 +20,14 @@
  *   space's distance the pair reads as ONE figure. Rendered side by side on 2026-11-08, 6px and
  *   8px still read that way, 10px did not. The old grid had 12px plus fixed column widths.
  *
- * Each form keeps its own `table.lines` rules (type size, rules, shading, vertical padding) and
- * writes its horizontal cell padding as `GRID_CELL_PADDING_X`. `LINE_GRID_CSS` then sets the
- * outer edges and sizes the fitted columns. Its selectors are more specific than those per-form
- * rules, so it does not depend on where in the stylesheet it is placed.
+ * - **A dotted rule between two lines** (owner, 2026-12-14): `LINE_SEPARATOR`, the same on every
+ *   document, PDF and Excel.
+ *
+ * Each form keeps its own `table.lines` rules (type size, the solid rules of the heading and of
+ * the table's end, shading, vertical padding) and writes its horizontal cell padding as
+ * `GRID_CELL_PADDING_X`. `LINE_GRID_CSS` then sets the outer edges, sizes the fitted columns and
+ * rules the lines apart. Its selectors are more specific than those per-form rules, so it does not
+ * depend on where in the stylesheet it is placed.
  */
 
 /** The whole gap between two neighbouring columns' text. */
@@ -50,9 +54,20 @@ export const GRID_EDGE_PADDING_X = `${GRID_EDGE_PADDING_PX}px`
 export const GRID_FIT_CLASS = 'fit'
 
 /**
- * Edges and fitted columns, for a grid whose cells are `table.lines thead th` and
- * `table.lines tbody td`. A fitted cell never wraps: the column's width is its widest entry, and
- * the name column, which may wrap, absorbs whatever is left of the line.
+ * The rule between two line items (owner, 2026-12-14: „Line items in all printed docs separated
+ * with dotted lines"). Dotted and grey, it reads lighter than the solid black rules every form
+ * draws under its heading and under its last line, and those stay: the rule falls only between
+ * two lines, never above the first or under the last. It is the row's border, so a line whose
+ * text wraps over several rows gets one rule under all of it. A document's Excel sheet draws it
+ * in the same grey (`excel/base.excel.ts`, `LINE_RULE`).
+ */
+export const LINE_SEPARATOR = '1px dotted #777'
+
+/**
+ * Edges, fitted columns and the rule between two lines, for a grid whose cells are
+ * `table.lines thead th` and `table.lines tbody td`; every band of a banded table is a
+ * `table.lines` of its own and gets them all. A fitted cell never wraps: the column's width is its
+ * widest entry, and the name column, which may wrap, absorbs whatever is left of the line.
  *
  * ⚠ The free-text cells break ANYWHERE as a last resort. A fitted column cannot give up any
  * width, so a name with nothing to break at (a long product code) would otherwise push the
@@ -66,4 +81,26 @@ export const LINE_GRID_CSS = `
   table.lines thead th:last-child, table.lines tbody td:last-child { padding-right: ${GRID_EDGE_PADDING_X}; }
   table.lines th.${GRID_FIT_CLASS}, table.lines td.${GRID_FIT_CLASS} { width: 1%; white-space: nowrap; }
   table.lines th:not(.${GRID_FIT_CLASS}), table.lines td:not(.${GRID_FIT_CLASS}) { overflow-wrap: anywhere; }
+  table.lines tbody tr:not(:last-child) td { border-bottom: ${LINE_SEPARATOR}; }
+`
+
+/**
+ * The same rule on the sheets printed from markdown (the supplier order's two, the customer
+ * order's), passed as their `css`. Their line table is the page's second table: the first holds
+ * the two parties, and is left as it is.
+ *
+ * ⚠ The renderer's own stylesheet (`assets/markdown.css`) rules every row of every table in a
+ * solid light grey, and where a dotted and a solid border meet on one edge, the solid one is drawn.
+ * So the rule takes the edge on both sides: the upper row's cells' bottom, and the lower row's and
+ * its cells' top.
+ *
+ * A row whose first cell, the line's number, is empty continues the line above it (the internal
+ * sheet's allocations and reservations, and its remainder), so the rule falls above a line's first
+ * row only: under all the rows of a line, as under a line whose text wraps. The rows within one
+ * line keep the sheet's own grey rules.
+ */
+export const SHEET_LINE_SEPARATOR_CSS = `
+  table:nth-of-type(2) tbody tr:has(+ tr > td:first-child:not(:empty)) > td { border-bottom: ${LINE_SEPARATOR}; }
+  table:nth-of-type(2) tbody tr + tr:has(> td:first-child:not(:empty)),
+  table:nth-of-type(2) tbody tr + tr:has(> td:first-child:not(:empty)) > td { border-top: ${LINE_SEPARATOR}; }
 `

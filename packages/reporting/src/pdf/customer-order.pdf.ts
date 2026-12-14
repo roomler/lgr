@@ -1,4 +1,5 @@
 import { markdownToPdf, mdText } from './base.pdf.js'
+import { SHEET_LINE_SEPARATOR_CSS } from './line-grid.js'
 import { customerOrderI18n, type CustomerOrderCtx, type CustomerOrderI18n, type CustomerOrderParty } from '../customer-order.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
 import { sheetCodeColumns } from '../print-line-columns.js'
@@ -134,9 +135,9 @@ export function buildCustomerOrderMarkdown(ctx: CustomerOrderCtx): string {
   return `${blocks.filter(Boolean).join('\n\n')}\n`
 }
 
-/** On top of the plain markdown page: `codeCell`'s one line. */
-const SHEET_CSS = '.one-line { white-space: nowrap; }'
+/** On top of the plain markdown page: `codeCell`'s one line, and the dotted rule between two lines (`line-grid.ts`). */
+export const CUSTOMER_ORDER_CSS = `.one-line { white-space: nowrap; }\n${SHEET_LINE_SEPARATOR_CSS}`
 
 export async function generateCustomerOrderPDF(ctx: CustomerOrderCtx): Promise<Buffer<ArrayBuffer> | undefined> {
-  return markdownToPdf(buildCustomerOrderMarkdown(ctx), { locale: ctx.locale, css: SHEET_CSS })
+  return markdownToPdf(buildCustomerOrderMarkdown(ctx), { locale: ctx.locale, css: CUSTOMER_ORDER_CSS })
 }
