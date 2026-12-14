@@ -54,6 +54,7 @@ const READS_NO_BODY: Record<string, string> = {
   'POST /api/org/:orgId/doc-import/extract': MULTIPART,
   'POST /api/org/:orgId/invoicing/payment-order/:id/execute': ACTION,
   'POST /api/org/:orgId/warehouse/opening-stock/': MULTIPART,
+  'POST /api/org/:orgId/warehouse/product/import': MULTIPART,
   'POST /api/org/:orgId/warehouse/inventory-count/:id/complete': ACTION,
   'POST /api/org/:orgId/warehouse/cost-layer/initialize/:productId': ACTION,
   'POST /api/org/:orgId/payroll/run/:id/approve': ACTION,

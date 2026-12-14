@@ -188,6 +188,7 @@
     "./components/product-list/OrderFromProductsDialog.vue": "./src/components/product-list/OrderFromProductsDialog.vue",
     "./components/product-list/ProductExportDialog.vue": "./src/components/product-list/ProductExportDialog.vue",
     "./components/product-list/product-export-dialog": "./src/components/product-list/product-export-dialog.ts",
+    "./components/product-list/product-import-dialog": "./src/components/product-list/product-import-dialog.ts",
     "./composables/useGridColumns": "./src/composables/useGridColumns.ts",
     "./composables/useStorageIdentity": "./src/composables/useStorageIdentity.ts",
     "./composables/row-key": "./src/composables/row-key.ts",

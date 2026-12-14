@@ -8,7 +8,7 @@ import { inactiveContactItemProps } from '../inactive-contact'
 import { useProductTypes } from '../useProductTypes'
 import { useProductUnits } from '../useProductUnits'
 import { tierSlotsToAdd } from '../product-price-columns'
-import { cascadeTiers, marginOver, markFollowers, priceAtMargin } from '../price-precision'
+import { cascadeTiers, fixTierPrice, marginOver, markFollowers, priceAtMargin } from '../price-precision'
 import { listFormCategories, orgDefaultVatRate, type ProductFormCategory } from './product-form-api'
 import { useNextSku } from './useNextSku'
 
@@ -195,10 +195,8 @@ export function useProductForm(opts: ProductFormOptions) {
   }
 
   function onTierFinalPriceChange(i: number) {
-    const tier = priceTiers.value[i]
-    tier.manualOverride = true
-    tier.followsPurchase = false
-    if (form.purchasePrice) tier.percent = marginOver(form.purchasePrice, tier.finalPrice)
+    // The Products import sets a slot's price from a cell by the same rule.
+    fixTierPrice(priceTiers.value[i], form.purchasePrice)
   }
 
   /** The stored tiers as the table edits them. */

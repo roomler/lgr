@@ -119,6 +119,17 @@ export function markFollowers(tiers: CascadeTier[], loadedPurchase: unknown): vo
 }
 
 /**
+ * A tier's price was set by hand (already on `tier.finalPrice`): from now on it is fixed, and its margin is the one over
+ * `purchase`, or stays as it was while there is no purchase price. The product form's edit of a tier's price
+ * (`useProductForm#onTierFinalPriceChange`) and the Products import's cell (`product-import.service`) are this one rule.
+ */
+export function fixTierPrice(tier: CascadeTier, purchase: unknown): void {
+  tier.manualOverride = true
+  tier.followsPurchase = false
+  if (num(purchase)) tier.percent = marginOver(purchase, tier.finalPrice)
+}
+
+/**
  * The purchase price moved to `purchase`.
  *   - A tier that follows it goes to the new price plus its margin.
  *   - A tier fixed by hand keeps its price, so its margin is what moves.
