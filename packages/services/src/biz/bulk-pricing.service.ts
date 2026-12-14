@@ -1,8 +1,10 @@
+import type { ClientSession } from 'mongoose'
 import { Product } from 'db/models'
 import { tierLabel } from 'config/price-tiers'
 import { PRICE_UPDATE_PERCENT, hiddenPriceUpdateKeys, planPriceUpdate, priceUpdateRow, type PriceChange } from 'config/price-update'
 import { getRepos } from '../context.js'
 import { grantOf, type AccessCaller } from './access/evaluate.js'
+import type { AuditEntry } from './audit-log.service.js'
 import { listQueryOf, selectionFilter } from './product-export-rows.js'
 import { productIdsMatching } from './product-list-filter.js'
 
@@ -76,7 +78,22 @@ function priceName(key: string): string {
 }
 
 export async function updateProductPrices(orgId: string, user: AccessCaller, req: PriceUpdateRequest): Promise<PriceUpdateResult> {
-  // What it changes: each price once, and only one the role sees (FR-27.11: a role cannot write a figure it cannot see).
+  const percents = checkedPercents(user, req)
+  const ids = await priceUpdateScope(orgId, user, req)
+  const result = emptyPriceUpdateResult(!!req.dryRun, ids.length)
+  if (!Object.keys(percents).length) return result
+  for (let i = 0; i < ids.length; i += PRICE_UPDATE_BATCH) {
+    await updateBatch(orgId, ids.slice(i, i + PRICE_UPDATE_BATCH), percents, result)
+  }
+  return result
+}
+
+/**
+ * What the body asks, refused before anything is read: each price once, only one the role sees (FR-27.11: a role
+ * cannot write a figure it cannot see), each percentage in range, and some articles named. The percentages by price,
+ * without the ones at 0, which change nothing.
+ */
+export function checkedPercents(user: AccessCaller, req: PriceUpdateRequest): Record<string, number> {
   const keys = req.prices.map((p) => p.key)
   if (new Set(keys).size !== keys.length) throw new PriceUpdateError(422, 'Each price can be named once.', { code: 'duplicate_price' })
   const hidden = hiddenPriceUpdateKeys(grantOf(user), keys)
@@ -91,29 +108,45 @@ export async function updateProductPrices(orgId: string, user: AccessCaller, req
     }
     if (p.percent) percents[p.key] = p.percent
   }
-
-  // Which articles: exactly the ones an export of the same choice carries.
-  const hasFilter = !!req.filter && typeof req.filter === 'object'
-  if (!req.productIds?.length && !hasFilter) {
+  if (!req.productIds?.length && !hasFilter(req)) {
     throw new PriceUpdateError(422, 'Name the articles to change: the ticked ones, or the list\'s filter.', { code: 'no_articles' })
   }
-  const scope = await selectionFilter(orgId, req.productIds, hasFilter ? listQueryOf(req.filter) : null, user)
-  if ('refusal' in scope) throw new PriceUpdateError(scope.refusal.statusCode, scope.refusal.body.message, { ...scope.refusal.body })
-  const ids = scope.filter ? await productIdsMatching(getRepos().products, scope.filter) : []
-
-  const result: PriceUpdateResult = { dryRun: !!req.dryRun, matched: ids.length, productsUpdated: 0, pricesAdjusted: 0, skipped: 0, productChanges: [] }
-  if (!Object.keys(percents).length) return result
-  for (let i = 0; i < ids.length; i += PRICE_UPDATE_BATCH) {
-    await updateBatch(orgId, ids.slice(i, i + PRICE_UPDATE_BATCH), percents, result)
-  }
-  return result
+  return percents
 }
 
-/** One batch: read, plan, write; what was saved in between is read and planned again, once. */
-async function updateBatch(orgId: string, batch: string[], percents: Record<string, number>, result: PriceUpdateResult): Promise<void> {
+const hasFilter = (req: PriceUpdateRequest) => !!req.filter && typeof req.filter === 'object'
+
+/**
+ * The run's articles, exactly the ones an export of the same choice carries, in id order: a run interrupted part way
+ * goes on after the last one it wrote (`price-update-run.service.ts`).
+ */
+export async function priceUpdateScope(orgId: string, user: AccessCaller, req: PriceUpdateRequest): Promise<string[]> {
+  const scope = await selectionFilter(orgId, req.productIds, hasFilter(req) ? listQueryOf(req.filter) : null, user)
+  if ('refusal' in scope) throw new PriceUpdateError(scope.refusal.statusCode, scope.refusal.body.message, { ...scope.refusal.body })
+  const ids = scope.filter ? await productIdsMatching(getRepos().products, scope.filter) : []
+  // Ids of one length in lower-case hex: their text order is their order.
+  return ids.sort()
+}
+
+export function emptyPriceUpdateResult(dryRun: boolean, matched: number): PriceUpdateResult {
+  return { dryRun, matched, productsUpdated: 0, pricesAdjusted: 0, skipped: 0, productChanges: [] }
+}
+
+/**
+ * One batch: read, plan, write; what was saved in between is read and planned again, once. With a `session`, all of it
+ * inside the caller's transaction: there, an article saved meanwhile is a write conflict, and the transaction runs the
+ * batch again.
+ */
+export async function updateBatch(
+  orgId: string,
+  batch: string[],
+  percents: Record<string, number>,
+  result: PriceUpdateResult,
+  session?: ClientSession,
+): Promise<void> {
   let pending = batch
   for (let attempt = 0; attempt < 2 && pending.length; attempt++) {
-    const rows: any[] = await Product.find({ orgId, _id: { $in: pending } } as any, PRICE_FIELDS).lean().exec()
+    const rows: any[] = await Product.find({ orgId, _id: { $in: pending } } as any, PRICE_FIELDS).session(session ?? null).lean().exec()
     const planned = new Map<string, { row: any; plan: ReturnType<typeof planPriceUpdate> }>()
     for (const row of rows) {
       const plan = planPriceUpdate(row, percents)
@@ -133,13 +166,13 @@ async function updateBatch(orgId: string, batch: string[], percents: Record<stri
         timestamps: false,
       },
     }))
-    const written = await Product.bulkWrite(ops as any, { ordered: false })
+    const written = await Product.bulkWrite(ops as any, { ordered: false, session })
     let done: Set<string>
     if (written.matchedCount === ops.length) {
       done = new Set(planned.keys())
     } else {
       // Which ones the write took is told by the stamp it left.
-      const stamped = await Product.find({ orgId, _id: { $in: [...planned.keys()] }, updatedAt: stamp } as any, { _id: 1 }).lean().exec()
+      const stamped = await Product.find({ orgId, _id: { $in: [...planned.keys()] }, updatedAt: stamp } as any, { _id: 1 }).session(session ?? null).lean().exec()
       done = new Set(stamped.map((r: any) => String(r._id)))
     }
     for (const [id, { row, plan }] of planned) {
@@ -148,6 +181,42 @@ async function updateBatch(orgId: string, batch: string[], percents: Record<stri
     pending = [...planned.keys()].filter((id) => !done.has(id))
   }
   result.skipped += pending.length
+}
+
+/** An article's audit entry, as Bulk Pricing wrote it: each price before and after. */
+export function priceArticleEntry(orgId: string, userId: string, correlationId: string, pc: ProductPriceChange): AuditEntry {
+  return {
+    orgId, userId, action: 'update', module: 'warehouse',
+    entityType: 'product', entityId: pc.productId, entityName: pc.productName,
+    correlationId,
+    changes: pc.changes,
+  }
+}
+
+/** The run's own entry, as Bulk Pricing wrote it: its prices, the articles as they were asked for, and its counts. */
+export function priceRunEntry(
+  orgId: string,
+  userId: string,
+  correlationId: string,
+  req: PriceUpdateRequest,
+  counts: Pick<PriceUpdateResult, 'productsUpdated' | 'pricesAdjusted'>,
+): AuditEntry {
+  return {
+    orgId, userId, action: 'bulk_price_adjust', module: 'warehouse',
+    entityType: 'product', entityId: orgId, entityName: 'Update Prices',
+    correlationId,
+    changes: [{
+      field: 'bulkAdjust',
+      oldValue: null,
+      newValue: {
+        prices: req.prices,
+        ...(req.productIds?.length ? { productIds: req.productIds } : {}),
+        ...(req.filter ? { filter: req.filter } : {}),
+        productsUpdated: counts.productsUpdated,
+        pricesAdjusted: counts.pricesAdjusted,
+      },
+    }],
+  }
 }
 
 function count(result: PriceUpdateResult, changed: ProductPriceChange | null, changes: PriceChange[]): void {

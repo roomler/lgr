@@ -62,9 +62,16 @@
           <v-alert :type="preview && preview.productsUpdated ? 'warning' : 'info'" variant="tonal" density="compact" data-testid="update-prices-preview">
             {{ preview ? previewText(preview, tr, fmt) : '' }}
           </v-alert>
+          <!-- #1231: the run confirmed is still going (409); the button asks again under its key. -->
+          <v-alert v-if="stillRunning" type="info" variant="tonal" density="compact" class="mt-3" data-testid="update-prices-still-running">
+            {{ $t('productPrices.stillRunning') }}
+          </v-alert>
         </template>
 
-        <v-alert v-if="error" type="error" variant="tonal" density="compact" class="mt-3" data-testid="update-prices-error">{{ error }}</v-alert>
+        <v-alert v-if="error" type="error" variant="tonal" density="compact" class="mt-3" data-testid="update-prices-error">
+          {{ error }}
+          <div v-if="retrySafe" class="mt-1" data-testid="update-prices-retry-safe">{{ $t('productPrices.retrySafe') }}</div>
+        </v-alert>
       </v-card-text>
 
       <v-card-actions class="px-4 pb-3">
@@ -86,13 +93,24 @@
             data-testid="update-prices-confirm"
             @click="run"
           >
-            {{ $t('productPrices.confirm') }}
+            {{ $t(stillRunning ? 'productPrices.checkAgain' : 'productPrices.confirm') }}
           </v-btn>
         </template>
       </v-card-actions>
     </v-card>
   </v-dialog>
 </template>
+
+<script lang="ts">
+import { newIdempotencyKey } from 'ui-shared/composables/idempotency'
+import { createRunKeys } from '../composables/product-price-update'
+
+/**
+ * #1231: the confirmed run's `Idempotency-Key`, kept across the dialog's openings (it is mounted only while open): a
+ * person who closes it after an error and confirms the same choice again retries that run, and never applies it twice.
+ */
+const runKeys = createRunKeys(newIdempotencyKey)
+</script>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
@@ -108,6 +126,8 @@ import {
   canApply,
   defaultPriceScope,
   emptyForm,
+  isStillRunning,
+  mayHaveRun,
   offeredPriceRows,
   percentError,
   previewText,
@@ -153,6 +173,10 @@ const labelOf = (key: PriceUpdateKey) => {
 const step = ref<'edit' | 'confirm'>('edit')
 const busy = ref(false)
 const error = ref('')
+/** The confirmed run is still going: the server said so (409), and the button asks again. */
+const stillRunning = ref(false)
+/** The last run failed in a way that may have changed prices: pressing again finishes it, applying nothing twice. */
+const retrySafe = ref(false)
 const form = ref<PriceUpdateForm>(emptyForm(rows, (row) => priceLabel(row, tr, String(locale.value))))
 const scope = ref<PriceUpdateScope>('result')
 const preview = ref<UpdatePricesResult | null>(null)
@@ -182,6 +206,8 @@ function open() {
   preview.value = null
   counted.value = null
   error.value = ''
+  stillRunning.value = false
+  retrySafe.value = false
   busy.value = false
 }
 
@@ -202,16 +228,28 @@ async function count() {
   }
 }
 
+/**
+ * The run, under its key (#1231): pressing again after an error or while it is still going sends the same key, and the
+ * server answers that run's outcome or goes on with it, never applying it twice.
+ */
 async function run() {
   if (!counted.value || busy.value) return
   busy.value = true
   error.value = ''
+  stillRunning.value = false
+  retrySafe.value = false
   try {
-    const result = await updatePrices(counted.value)
+    const result = await updatePrices(counted.value, runKeys.keyFor(counted.value))
+    runKeys.done()
     emit('done', result)
     emit('update:modelValue', false)
   } catch (e) {
-    error.value = updateFailure(e, tr)
+    if (isStillRunning(e)) {
+      stillRunning.value = true
+    } else {
+      error.value = updateFailure(e, tr)
+      retrySafe.value = mayHaveRun(e)
+    }
   } finally {
     busy.value = false
   }
@@ -220,6 +258,8 @@ async function run() {
 function back() {
   step.value = 'edit'
   error.value = ''
+  stillRunning.value = false
+  retrySafe.value = false
 }
 
 function close() { emit('update:modelValue', false) }

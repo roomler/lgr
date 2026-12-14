@@ -36,7 +36,7 @@ const ORG_DATA = [
   'FiscalDevice', 'FiscalPeriod', 'FiscalPosition', 'FiscalYear', 'FixedAsset', 'GroupCostOverride', 'InternalOrder',
   'InventoryCount', 'Invite', 'Invoice', 'Journal', 'JournalEntry', 'LeaveBalance', 'Notification', 'OAuthHandoff',
   'OperationType', 'Order', 'OrgApp', 'OrgLogo', 'POSPaymentMethod', 'POSSession', 'POSTransaction',
-  'PaymentOrder', 'PaymentTerm', 'PayrollElement', 'PayrollRun', 'Payslip', 'PersonalDataKey', 'PostingJob', 'PostingRule', 'PriceList', 'Product',
+  'PaymentOrder', 'PaymentTerm', 'PayrollElement', 'PayrollRun', 'Payslip', 'PersonalDataKey', 'PostingJob', 'PostingRule', 'PriceList', 'PriceUpdateRun', 'Product',
   'ProductCategory', 'ProductGroupMap', 'ProductSupplier', 'Reservation', 'Role', 'Sequence', 'StockLevel', 'StockLocation', 'StockLot',
   'StockMovement', 'SupplierProductAlias', 'Tag', 'TaxReturn', 'Timesheet', 'User', 'VatRegisterEntry', 'Warehouse',
   'Workstation',

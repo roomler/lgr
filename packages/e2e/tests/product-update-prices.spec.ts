@@ -15,6 +15,7 @@ import { okJson } from './helpers/bills'
  * them over the list's own filter (the filter travels, never ids), says what will change before it does, and the run
  * raises exactly the ticked price by exactly its percentage on those two. The arithmetic, the rounding and the margins
  * are `unit/price-update.test.ts`'s and `integration/bulk-pricing.flow.test.ts`'s.
+ * #1231: a confirmed run whose answer is lost, pressed again, is the same run under the same key: applied once.
  * Serial: the cases share the articles.
  */
 test.describe.configure({ mode: 'serial' })
@@ -119,4 +120,49 @@ test('filter by price tags, then raise the selling price of every article of the
   expect(one.priceTiers.find((t: any) => t.name === 'Цена 4')?.finalPrice).toBe(TIER_4)
   expect(two.tagPrices.find((t: any) => t.tag === 'loyal')?.price).toBe(LOYAL)
   expect([one.purchasePrice, two.purchasePrice, three.purchasePrice]).toEqual([5, 5, 5])
+})
+
+test('#1231: the answer is lost after the server changed the prices; pressing again applies the run once', async ({ page }) => {
+  await loginForApp(page)
+  await page.goto(`/inventory/products?q=${prefix}&priceTags=${encodeURIComponent('Цена 4,loyal')}`)
+  await expect(rows(page)).toHaveCount(2, { timeout: 15000 })
+
+  // The first confirmed run reaches the server, which changes the prices, and its answer is lost on the way back, as a
+  // proxy that gave up loses it (502). Each run's key is kept.
+  const keys: string[] = []
+  await page.route(/\/warehouse\/bulk-pricing\/update$/, async (route: any) => {
+    if (route.request().postDataJSON()?.dryRun) return route.continue()
+    keys.push(route.request().headers()['idempotency-key'])
+    const response = await route.fetch()
+    if (keys.length === 1) return route.fulfill({ status: 502, contentType: 'text/html', body: '<html>Bad Gateway</html>' })
+    return route.fulfill({ response })
+  })
+
+  await page.getByTestId('products-update-prices').click()
+  const dialog = page.getByTestId('update-prices-dialog')
+  await dialog.getByTestId('update-prices-tick-sellingPrice').locator('input').check()
+  await dialog.getByTestId('update-prices-percent-sellingPrice').locator('input').fill('10')
+  const counted = nextUpdate(page)
+  await dialog.getByTestId('update-prices-apply').click()
+  expect((await counted).sent.dryRun).toBe(true)
+
+  await dialog.getByTestId('update-prices-confirm').click()
+  // The dialog stays, says it failed, and that pressing again finishes the run without changing a price twice.
+  await expect(dialog.getByTestId('update-prices-retry-safe')).toBeVisible({ timeout: 15000 })
+  // The server did change them: 11 → 12.1.
+  expect((await apiGet(admin, `/warehouse/product/${products[0]}`)).product.sellingPrice).toBe(12.1)
+
+  const again = nextUpdate(page)
+  await dialog.getByTestId('update-prices-confirm').click()
+  const second = await again
+  expect(second.status).toBe(200)
+  // The first run's outcome, under the first run's key: nothing applied a second time.
+  expect(second.body).toMatchObject({ dryRun: false, matched: 2, productsUpdated: 2, pricesAdjusted: 2, skipped: 0 })
+  expect(keys).toHaveLength(2)
+  expect(keys[0]).toMatch(/^[0-9a-f]{32}$/)
+  expect(keys[1]).toBe(keys[0])
+  await expect(dialog).toHaveCount(0)
+
+  const [one, two, three] = await Promise.all(products.map(async (id) => (await apiGet(admin, `/warehouse/product/${id}`)).product))
+  expect([one.sellingPrice, two.sellingPrice, three.sellingPrice]).toEqual([12.1, 12.1, SELLING])
 })

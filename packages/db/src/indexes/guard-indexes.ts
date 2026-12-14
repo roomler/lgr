@@ -30,6 +30,7 @@ export const GUARD_INDEXES: readonly GuardIndex[] = [
   { model: 'JournalEntry', key: { orgId: 1, importKey: 1 }, guards: 'one imported entry per key (FR-25 §5.5)' },
   { model: 'JournalEntry', key: { orgId: 1, postingKey: 1 }, guards: 'one entry per posting (FR-29.14)' },
   { model: 'PostingJob', key: { orgId: 1, postingKey: 1 }, guards: 'one owed posting per key (FR-29.15)' },
+  { model: 'PriceUpdateRun', key: { orgId: 1, clientKey: 1 }, guards: 'one Update Prices run per Idempotency-Key: its prices move once (#1231)' },
   { model: 'ProductGroupMap', key: { orgId: 1, productId: 1 }, guards: 'one accounting group per product (FR-25 §3.6)' },
   { model: 'PostingRule', key: { orgId: 1, code: 1 }, guards: 'one posting rule per code: two seed runs insert it once (FR-25 §3.7)' },
   { model: 'GroupCostOverride', key: { orgId: 1, analyticId: 1, from: 1 }, guards: "one override of a goods group's average a day (FR-25 R3)" },

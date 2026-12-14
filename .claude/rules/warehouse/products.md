@@ -5,7 +5,7 @@ paths:
   - "packages/services/src/biz/*product*"
   - "packages/services/src/biz/fastener-tags.utils.ts"
   - "packages/config/src/price-*"
-  - "packages/db/src/models/{product,din-catalog,product-category,tag}.model.ts"
+  - "packages/db/src/models/{product,din-catalog,product-category,tag,price-update-run}.model.ts"
   - "packages/web/src/modules/inventory/views/{Product,Products,BulkPrice,PriceList}*"
   - "packages/web/src/modules/inventory/composables/product-*"
   - "packages/web/src/modules/inventory/api/{products,product-categories,price-lists}.ts"
@@ -27,7 +27,7 @@ paths:
 
 # Rules and traps: Warehouse, products, pricing and orders: Products, pricing and the product list
 
-Part of [`warehouse.md`](../warehouse.md), the rule of its area: tag-based pricing, price tiers and „Цена с ТО" labels, the product form's Pricing tab, pinned prices, DecimalField, purchase price from „Цена 2", DIN/ISO fastener catalogue and product tags, product category, the one product search and picker, selection and orders from the Products list, the price tags filter and Update Prices
+Part of [`warehouse.md`](../warehouse.md), the rule of its area: tag-based pricing, price tiers and „Цена с ТО" labels, the product form's Pricing tab, pinned prices, DecimalField, purchase price from „Цена 2", DIN/ISO fastener catalogue and product tags, product category, the one product search and picker, selection and orders from the Products list, the price tags filter and Update Prices, its run applied once under its Idempotency-Key
 Every section stands here as it stood there. Why each one exists: [`docs/history/warehouse.md`](../../../docs/history/warehouse.md).
 
 ## Tag-Based Pricing
@@ -150,13 +150,27 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
   array instead would undo what a person saved meanwhile.
 
 - **The audit is Bulk Pricing's:** one `bulk_price_adjust` entry for the run (its prices, ids, filter and counts) and
-  one `update` per changed article with each price before and after, under one correlation id
-  (`audit-log.service#recordAuditEntries`, insertMany in thousands). ⚠ The article entries are written AFTER the
-  answer, like every `createAuditEntry`: a whole catalogue (25 000 articles, three prices) took 13 s for the prices and
-  10 s more for the entries on the dev PC. Bun cuts a request at Elysia's 30 s (`idleTimeout`, measured on production
-  2026-12-14), so the route gives its own 300 s (`lib/long-request.ts#allowLongRequest`, platform/server.md). A cut
-  request reads as failed after its prices changed, and a second run raises them twice (no idempotency key): keep
-  the route's own work well under that.
+  one `update` per changed article with each price before and after, under one correlation id (`priceRunEntry`,
+  `priceArticleEntry`). A keyed run (below) writes them in each batch's transaction. Without a key the article entries
+  are written AFTER the answer, like every `createAuditEntry` (`recordAuditEntries`, insertMany in thousands): a whole
+  catalogue (25 000 articles, three prices) took 13 s for the prices and 10 s more for the entries on the dev PC. Bun
+  cuts a request at Elysia's 30 s (`idleTimeout`, measured on production 2026-12-14), so the route gives its own 300 s
+  (`lib/long-request.ts#allowLongRequest`, platform/server.md).
+
+- **A confirmed run is applied once** (#1231, `services/biz/price-update-run.service.ts`, the run is `PriceUpdateRun`).
+  The dialog sends one `Idempotency-Key` per confirmed run (`product-price-update#createRunKeys`), the same on every
+  retry of it, even after the dialog was closed; a new one once the run answered or the choice changed. Same key and
+  body: the run's outcome, the whole run's counts; 409 `idempotency_in_progress` while a request holds its lease (the
+  dialog says it is still running and offers "Check again"); once that request died (its lease lapsed, or it failed
+  and let go), the request goes on with it. Another body: 422 `idempotency_key_reused`. No key: as before. A dry run is
+  never keyed.
+  - ⚠ **Each batch commits in ONE transaction**: its prices, their audit entries, the run's `cursor` (the batch's last
+    id) and counts. A batch's prices written outside it would be prices the cursor does not know, and the run that goes
+    on would apply them twice. The commit names its `holder` and the cursor it left: a request whose lease lapsed
+    under it commits nothing more.
+  - ⚠ The articles go in id order (`priceUpdateScope` sorts them), and a run that goes on reads the scope again and
+    takes only the ids after the cursor: never from the start, never from a list kept elsewhere.
+  - Entries that fail alone never fail the prices (D-6): the batch commits again without them, logged and counted.
 
 ## Products Import (2026-12-14, #1225)
 

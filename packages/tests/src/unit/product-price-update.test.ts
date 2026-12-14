@@ -1,15 +1,18 @@
 import { describe, it, expect } from 'bun:test'
 import {
-  canApply, defaultPriceScope, doneText, emptyForm, offeredPriceRows, percentError, percentOf, previewText, priceLabel,
-  pricesToSend, scopeBody, signedPercent, updateBody, updateFailure, type PriceUpdateForm,
+  canApply, createRunKeys, defaultPriceScope, doneText, emptyForm, isStillRunning, mayHaveRun, offeredPriceRows, percentError,
+  percentOf, previewText, priceLabel, pricesToSend, scopeBody, signedPercent, updateBody, updateFailure, type PriceUpdateForm,
 } from '../../../web/src/modules/inventory/composables/product-price-update'
+import type { UpdatePricesBody } from '../../../web/src/modules/inventory/api/pricing'
+import { newIdempotencyKey } from 'ui-shared/composables/idempotency'
+import { readIdempotencyKey } from 'services/biz/hot-path-key'
 import { PRICE_UPDATE_ROWS } from 'config/price-update'
 import { PRICE_LEVEL_CAPS, type CapabilityId } from 'config/access'
 
 /**
  * #1224 — the Products page's Update Prices dialog, as it decides (`inventory/composables/product-price-update.ts`):
  * the prices it offers and their names, what a typed percentage means, when Apply can be pressed, which articles it
- * sends and what it says. The route's own rules are `integration/bulk-pricing.flow.test.ts`'s.
+ * sends, the run's key (#1231) and what it says. The route's own rules are `integration/bulk-pricing.flow.test.ts`'s.
  */
 
 const t = (key: string, params?: Record<string, unknown>) => (params ? `‹${key}›${JSON.stringify(params)}` : `‹${key}›`)
@@ -140,5 +143,60 @@ describe('what it says', () => {
     expect(updateFailure({ response: { data: { message: 'Your role does not see the purchase price: it cannot change it.' } } }, t))
       .toBe('Your role does not see the purchase price: it cannot change it.')
     expect(updateFailure(new Error('Network Error'), t)).toBe('‹common.operationFailed›')
+  })
+})
+
+describe('#1231: the run\'s Idempotency-Key', () => {
+  const counter = () => {
+    let n = 0
+    return () => `key-${++n}`
+  }
+  const body = (percent: number, over: Partial<UpdatePricesBody> = {}): UpdatePricesBody =>
+    ({ filter: { tags: 'bolts' }, prices: [{ key: 'sellingPrice', percent }], ...over })
+
+  it('one key per confirmed run: the same request again (after an error, a 409, the dialog opened anew) sends the same key', () => {
+    const keys = createRunKeys(counter())
+    expect(keys.keyFor(body(10))).toBe('key-1')
+    expect(keys.keyFor(body(10))).toBe('key-1')
+    // The body as `updateBody` builds it again from the same choice.
+    expect(keys.keyFor(updateBody('result', {}, { tags: 'bolts' }, ticked(form(), { sellingPrice: '10' }), false))).toBe('key-1')
+  })
+
+  it('any other choice is another run: other articles, another tick, another percentage', () => {
+    const keys = createRunKeys(counter())
+    keys.keyFor(body(10))
+    expect(keys.keyFor(body(11))).toBe('key-2')
+    expect(keys.keyFor(body(11, { filter: { tags: 'nuts' } }))).toBe('key-3')
+    expect(keys.keyFor(body(11, { filter: undefined, productIds: ['64b000000000000000000001'] }))).toBe('key-4')
+    expect(keys.keyFor({ filter: { tags: 'nuts' }, prices: [{ key: 'sellingPrice', percent: 11 }, { key: 'purchasePrice', percent: 11 }] })).toBe('key-5')
+    // Only the last request's key is held: going back to the first choice is a new run.
+    expect(keys.keyFor(body(10))).toBe('key-6')
+  })
+
+  it('a run that answered is over: the same choice confirmed again is a new run', () => {
+    const keys = createRunKeys(counter())
+    keys.keyFor(body(10))
+    keys.done()
+    expect(keys.keyFor(body(10))).toBe('key-2')
+  })
+
+  it('the key made is one the server takes', () => {
+    const key = newIdempotencyKey()
+    expect(key).toMatch(/^[0-9a-f]{32}$/)
+    expect(readIdempotencyKey({ 'idempotency-key': key })).toBe(key)
+    expect(newIdempotencyKey()).not.toBe(key)
+  })
+
+  it('"still running" is the 409 of a key in progress, and nothing else', () => {
+    expect(isStillRunning({ response: { status: 409, data: { code: 'idempotency_in_progress' } } })).toBe(true)
+    expect(isStillRunning({ response: { status: 409, data: { code: 'org_home_elsewhere' } } })).toBe(false)
+    expect(isStillRunning({ response: { status: 422, data: { code: 'idempotency_key_reused' } } })).toBe(false)
+    expect(isStillRunning(new Error('Network Error'))).toBe(false)
+  })
+
+  it('a failure that may have changed prices: no answer, a proxy\'s, the server\'s own; a refusal changed nothing', () => {
+    expect(mayHaveRun(new Error('Network Error'))).toBe(true)
+    for (const status of [408, 500, 502, 503, 504]) expect(mayHaveRun({ response: { status } })).toBe(true)
+    for (const status of [400, 403, 409, 422]) expect(mayHaveRun({ response: { status } })).toBe(false)
   })
 })

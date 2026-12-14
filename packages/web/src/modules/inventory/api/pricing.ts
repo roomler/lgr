@@ -27,7 +27,15 @@ export interface UpdatePricesResult {
   skipped: number
 }
 
-export async function updatePrices(body: UpdatePricesBody): Promise<UpdatePricesResult> {
-  const { data } = await httpClient.post(orgPath('/warehouse/bulk-pricing/update'), body)
+/**
+ * #1231: a confirmed run goes with its `Idempotency-Key` (`product-price-update#createRunKeys`), so a request repeated
+ * under it is that run, answered with its outcome, never a second one. A dry run takes none.
+ */
+export async function updatePrices(body: UpdatePricesBody, idempotencyKey?: string): Promise<UpdatePricesResult> {
+  const { data } = await httpClient.post(
+    orgPath('/warehouse/bulk-pricing/update'),
+    body,
+    idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined,
+  )
   return data
 }

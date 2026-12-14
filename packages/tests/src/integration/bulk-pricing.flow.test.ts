@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, spyOn } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB } from '../setup'
@@ -6,11 +6,14 @@ import { createTestContact, createTestOrg, createTestProduct, createTestUser } f
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
-import { AuditLog, Org, Product, ProductCategory, Role, User } from 'db/models'
+import { AuditLog, Org, PriceUpdateRun, Product, ProductCategory, Role, User } from 'db/models'
 import { marginOver } from 'config/price-precision'
 import { PRICE_LEVEL_CAPS, type CapabilityId } from 'config/access'
 import { tokenize } from 'services/biz/auth.service'
 import { forgetMember, forgetRole } from 'services/biz/access/live'
+import { auditHealth, generateCorrelationId } from 'services/biz/audit-log.service'
+import { PRICE_UPDATE_BATCH } from 'services/biz/bulk-pricing.service'
+import { priceRunHash } from 'services/biz/price-update-run.service'
 
 /**
  * #1224 — Update Prices: `POST /warehouse/bulk-pricing/update`, which replaces Bulk Pricing's `/adjust`.
@@ -20,7 +23,8 @@ import { forgetMember, forgetRole } from 'services/biz/access/live'
  *   - the arithmetic: exactly the ticked prices, by exactly their percentages, rounded as prices are; a changed slot is
  *     fixed by hand with its margin over the purchase price; nothing unticked and no other field moves;
  *   - the dry run counts and writes nothing; the real run writes the audit as Bulk Pricing wrote it;
- *   - the gates: Bulk Pricing's write right (403), and a price the role does not see (422).
+ *   - the gates: Bulk Pricing's write right (403), and a price the role does not see (422);
+ *   - #1231: a run under its `Idempotency-Key` is applied once, and one whose request died is finished, not redone.
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -31,9 +35,11 @@ let org: any
 let orgId: string
 let other: any
 const tokens: Record<string, string> = {}
+const people: Record<string, string> = {}
 
 async function personWith(key: string, caps: CapabilityId[] | null): Promise<void> {
   const person = await createTestUser(org._id, { role: caps ? 'member' : 'admin', username: `prices-${key}`, email: `${key}@prices.test` } as any)
+  people[key] = String(person._id)
   if (caps) {
     const role: any = await Role.create({ orgId: org._id, name: `Prices ${key}`, caps, isBuiltin: false, edited: true, version: 1, legacy: { role: 'member', permissions: [] } } as any)
     await User.updateOne({ _id: person._id }, { $set: { roleId: role._id } }).exec()
@@ -43,14 +49,17 @@ async function personWith(key: string, caps: CapabilityId[] | null): Promise<voi
   tokens[key] = await (signer as any).decorator.jwt.sign(await tokenize((await User.findById(person._id).exec())!))
 }
 
-async function update(body: unknown, who = 'admin', forOrg = orgId) {
+async function update(body: unknown, who = 'admin', forOrg = orgId, key?: string) {
   const res = await app.handle(new Request(`http://localhost/api/org/${forOrg}/warehouse/bulk-pricing/update`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${tokens[who]}`, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${tokens[who]}`, 'content-type': 'application/json', ...(key ? { 'idempotency-key': key } : {}) },
     body: JSON.stringify(body),
   }))
   return { status: res.status, json: (await res.json().catch(() => null)) as any }
 }
+
+/** A run the dialog confirmed: the admin's, under its key. */
+const confirmed = (key: string, body: unknown) => update(body, 'admin', orgId, key)
 
 async function list(query: string) {
   const res = await app.handle(new Request(`http://localhost/api/org/${orgId}/warehouse/product?${query}`, { headers: { authorization: `Bearer ${tokens.admin}` } }))
@@ -332,5 +341,188 @@ describe('who may change prices', () => {
     expect(twice.status).toBe(422)
     expect(twice.json.code).toBe('duplicate_price')
     expect((await lean(a._id)).sellingPrice).toBe(10)
+  })
+})
+
+describe('#1231: a run under its Idempotency-Key is applied once', () => {
+  const raise = (tag: string, percent = 10) => ({ filter: { tags: tag }, prices: [{ key: 'sellingPrice', percent }] })
+  const runOf = (key: string) => PriceUpdateRun.findOne({ orgId: org._id, clientKey: key }).lean().exec() as Promise<any>
+  const selling = async (ids: unknown[]) => (await Product.find({ _id: { $in: ids } }, { sellingPrice: 1 }).sort({ _id: 1 }).lean().exec()).map((p: any) => p.sellingPrice)
+  const articleEntries = (correlationId: unknown, ids?: unknown[]) =>
+    AuditLog.countDocuments({ orgId: org._id, action: 'update', correlationId, ...(ids ? { entityId: { $in: ids } } : {}) })
+  const runEntries = (correlationId: unknown) => AuditLog.countDocuments({ orgId: org._id, action: 'bulk_price_adjust', correlationId })
+
+  /** A run as a request leaves it in the database: the admin's, under `key`, for `body`. */
+  const seededRun = (key: string, body: ReturnType<typeof raise>, over: Record<string, unknown>) => PriceUpdateRun.create({
+    orgId: org._id, clientKey: key, requestHash: priceRunHash(body), userId: people.admin, prices: body.prices,
+    correlationId: generateCorrelationId(), ...over,
+  })
+
+  it('the same key twice moves the prices once and answers the same; the audit is written once, with the prices', async () => {
+    const tag = 'once'
+    const a = await product(tag, { sellingPrice: 10 })
+    const b = await product(tag, { sellingPrice: 20 })
+    const first = await confirmed('once-key-0001', raise(tag))
+    expect(first.status).toBe(200)
+    expect(first.json).toEqual({ dryRun: false, matched: 2, productsUpdated: 2, pricesAdjusted: 2, skipped: 0 })
+
+    const again = await confirmed('once-key-0001', raise(tag))
+    expect(again.status).toBe(200)
+    expect(again.json).toEqual(first.json)
+    expect(await selling([a._id, b._id])).toEqual([11, 22])
+
+    const run = await runOf('once-key-0001')
+    expect(run).toMatchObject({ matched: 2, processed: 2, productsUpdated: 2, pricesAdjusted: 2, skipped: 0 })
+    expect(String(run.userId)).toBe(people.admin)
+    expect(run.completedAt).toBeInstanceOf(Date)
+    expect(run.holder).toBeUndefined()
+    expect(run.leaseUntil).toBeUndefined()
+    // Committed with the prices, so already there when the answer is: one per article and one for the run, none twice.
+    expect(await articleEntries(run.correlationId, [a._id, b._id])).toBe(2)
+    expect(await runEntries(run.correlationId)).toBe(1)
+
+    // Another key is another run.
+    expect((await confirmed('once-key-0002', raise(tag))).json.productsUpdated).toBe(2)
+    expect(await selling([a._id, b._id])).toEqual([12.1, 24.2])
+  })
+
+  it('two requests under one key at once: one run, the prices moved once', async () => {
+    const tag = 'at-once'
+    const a = await product(tag, { sellingPrice: 10 })
+    const both = await Promise.all([confirmed('at-once-key-01', raise(tag)), confirmed('at-once-key-01', raise(tag))])
+    // The other is told the run is going (409), or, when it came after the run was done, given its outcome.
+    expect(both.map((r) => r.status)).toContain(200)
+    for (const r of both) if (r.status !== 200) expect({ status: r.status, code: r.json.code }).toEqual({ status: 409, code: 'idempotency_in_progress' })
+    expect(await selling([a._id])).toEqual([11])
+    expect(await PriceUpdateRun.countDocuments({ orgId: org._id, clientKey: 'at-once-key-01' })).toBe(1)
+  })
+
+  it('the same key with another body: 422 in words, and nothing moves again', async () => {
+    const tag = 'reused'
+    const a = await product(tag, { sellingPrice: 10 })
+    await confirmed('reused-key-001', raise(tag))
+    const other = await confirmed('reused-key-001', raise(tag, 20))
+    expect(other.status).toBe(422)
+    expect(other.json).toMatchObject({ code: 'idempotency_key_reused', message: 'This Idempotency-Key was already used for a different request' })
+    expect(await selling([a._id])).toEqual([11])
+  })
+
+  it('while a request holds the run: 409 in words, and nothing moves', async () => {
+    const tag = 'held'
+    const a = await product(tag, { sellingPrice: 10 })
+    // As a request still working on it leaves it: its lease live, nothing committed yet.
+    await seededRun('held-key-0001', raise(tag), { matched: 1, holder: 'a-live-request', leaseUntil: new Date(Date.now() + 60_000) })
+    const r = await confirmed('held-key-0001', raise(tag))
+    expect(r.status).toBe(409)
+    expect(r.json).toMatchObject({ code: 'idempotency_in_progress' })
+    expect(r.json.message).toContain('still running')
+    expect(await selling([a._id])).toEqual([10])
+    expect(await runOf('held-key-0001')).toMatchObject({ holder: 'a-live-request', processed: 0 })
+  })
+
+  it('a run whose request died is finished after the last batch it committed, and answers the whole run', async () => {
+    const tag = 'resumed'
+    const made = [await product(tag, { sellingPrice: 10 }), await product(tag, { sellingPrice: 10 }), await product(tag, { sellingPrice: 10 })]
+    const [first, ...rest] = made.map((p: any) => p._id).sort((x: any, y: any) => String(x).localeCompare(String(y)))
+    // As a request that died leaves it: its first batch (the first article in id order) committed with its price, and
+    // its lease lapsed.
+    await Product.updateOne({ _id: first }, { $set: { sellingPrice: 11 } }).exec()
+    const dead = await seededRun('resumed-key-01', raise(tag), {
+      cursor: first, matched: 3, processed: 1, productsUpdated: 1, pricesAdjusted: 1, holder: 'a-dead-request', leaseUntil: new Date(Date.now() - 1000),
+    })
+
+    const r = await confirmed('resumed-key-01', raise(tag))
+    expect(r.status).toBe(200)
+    expect(r.json).toEqual({ dryRun: false, matched: 3, productsUpdated: 3, pricesAdjusted: 3, skipped: 0 })
+    // Every article once: the first not again.
+    expect(await selling([first, ...rest])).toEqual([11, 11, 11])
+    // This request's entries are the articles it priced; the run's own entry is written once, by whoever finishes it.
+    expect(await articleEntries(dead.correlationId, rest)).toBe(2)
+    expect(await articleEntries(dead.correlationId, [first])).toBe(0)
+    expect(await runEntries(dead.correlationId)).toBe(1)
+    expect(await runOf('resumed-key-01')).toMatchObject({ processed: 3, cursor: rest[1] })
+  })
+
+  it('a run that fails part way lets go of the run at once, and the same key goes on after the last batch committed', async () => {
+    const tag = 'cut'
+    const n = PRICE_UPDATE_BATCH + 1
+    await Product.insertMany(Array.from({ length: n }, (_, i) => ({
+      orgId: org._id, sku: `CUT-${String(i).padStart(5, '0')}`, name: `Cut ${i}`, category: 'General', type: 'goods', unit: 'pcs',
+      purchasePrice: 5, sellingPrice: 10, currency: 'EUR', taxRate: 20, tags: [tag], isActive: true,
+    })))
+    const atEleven = () => Product.countDocuments({ orgId: org._id, tags: tag, sellingPrice: 11 })
+
+    // The second batch's write fails, as a lost database would fail it.
+    const write = Product.bulkWrite.bind(Product)
+    let writes = 0
+    const spy = spyOn(Product, 'bulkWrite').mockImplementation(((ops: any, opts: any) => {
+      if (++writes === 2) throw new Error('The database went away')
+      return write(ops, opts)
+    }) as any)
+    let cut: Awaited<ReturnType<typeof confirmed>>
+    try {
+      cut = await confirmed('cut-key-00001', raise(tag))
+    } finally {
+      spy.mockRestore()
+    }
+    expect(cut.status).toBe(500)
+    expect(await atEleven()).toBe(PRICE_UPDATE_BATCH)
+    const left = await runOf('cut-key-00001')
+    expect(left).toMatchObject({ matched: n, processed: PRICE_UPDATE_BATCH, productsUpdated: PRICE_UPDATE_BATCH })
+    expect(left.completedAt).toBeUndefined()
+    // Let go: no lease to wait out.
+    expect(left.holder).toBeUndefined()
+    expect(left.leaseUntil).toBeUndefined()
+
+    const again = await confirmed('cut-key-00001', raise(tag))
+    expect(again.status).toBe(200)
+    expect(again.json).toEqual({ dryRun: false, matched: n, productsUpdated: n, pricesAdjusted: n, skipped: 0 })
+    expect(await atEleven()).toBe(n)
+    expect(await articleEntries(left.correlationId)).toBe(n)
+    expect(await runEntries(left.correlationId)).toBe(1)
+  }, 60_000)
+
+  it('entries that cannot be written never fail the prices: the batch commits without them, and the failure is counted', async () => {
+    const tag = 'entries-refused'
+    const a = await product(tag, { sellingPrice: 10 })
+    const failedBefore = auditHealth().writeFailures
+    const insert = AuditLog.insertMany.bind(AuditLog)
+    let inserts = 0
+    const spy = spyOn(AuditLog, 'insertMany').mockImplementation(((docs: any, opts: any) => {
+      if (++inserts === 1) throw new Error('The audit store refused it')
+      return insert(docs, opts)
+    }) as any)
+    let r: Awaited<ReturnType<typeof confirmed>>
+    try {
+      r = await confirmed('entries-key-01', raise(tag))
+    } finally {
+      spy.mockRestore()
+    }
+    expect(r.status).toBe(200)
+    expect(r.json.productsUpdated).toBe(1)
+    expect(await selling([a._id])).toEqual([11])
+    expect(auditHealth().writeFailures).toBe(failedBefore + 1)
+    const run = await runOf('entries-key-01')
+    expect(await articleEntries(run.correlationId)).toBe(0)
+    expect(await runEntries(run.correlationId)).toBe(1)
+  })
+
+  it('a dry run is never keyed: it counts, and leaves no run behind', async () => {
+    const tag = 'dry-keyed'
+    const a = await product(tag, { sellingPrice: 10 })
+    const r = await confirmed('dry-key-000001', { ...raise(tag), dryRun: true })
+    expect(r.json).toEqual({ dryRun: true, matched: 1, productsUpdated: 1, pricesAdjusted: 1, skipped: 0 })
+    expect(await runOf('dry-key-000001')).toBeNull()
+    // So the run confirmed after it, under the same key, is a run of its own.
+    expect((await confirmed('dry-key-000001', raise(tag))).json.productsUpdated).toBe(1)
+    expect(await selling([a._id])).toEqual([11])
+  })
+
+  it('a malformed key is refused, never ignored', async () => {
+    const a = await product('bad-key', { sellingPrice: 10 })
+    const r = await confirmed('no', raise('bad-key'))
+    expect(r.status).toBe(400)
+    expect(r.json.code).toBe('idempotency_key_invalid')
+    expect(await selling([a._id])).toEqual([10])
   })
 })

@@ -90,6 +90,7 @@ export const REPLICATION_META: Readonly<Record<string, Readonly<MetaEntry>>> = {
   PostingRule: { collection: 'postingrules', class: 'R', orgPath: 'orgId' },
   POSTransaction: { collection: 'postransactions', class: 'R', orgPath: 'orgId' },
   PriceList: { collection: 'pricelists', class: 'R', orgPath: 'orgId' },
+  PriceUpdateRun: { collection: 'priceupdateruns', class: 'R', orgPath: 'orgId' },
   Product: { collection: 'products', class: 'R', orgPath: 'orgId' },
   ProductCategory: { collection: 'productcategories', class: 'R', orgPath: 'orgId' },
   ProductGroupMap: { collection: 'productgroupmaps', class: 'R', orgPath: 'orgId' },
