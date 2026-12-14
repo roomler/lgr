@@ -231,10 +231,12 @@ describe('a change of type', () => {
   }, 60_000)
 })
 
-describe('the product form and the update route name the same fields', () => {
-  // The form's own state: every key of it is sent on a save (`{ ...form, priceTiers }`).
-  const view = readFileSync(join(import.meta.dir, '../../../web/src/modules/inventory/views/ProductFormView.vue'), 'utf8')
-  const block = view.slice(view.indexOf('const form = reactive({'), view.indexOf('\n})', view.indexOf('const form = reactive({')))
+describe('the product form and its routes name the same fields', () => {
+  // The form's own state: every key of it is sent on a save (`{ ...form, priceTiers }`). ONE form since 2026-12-14: the
+  // Products page's and the New Product dialog's of a document line (`ui-shared/composables/product-form`).
+  const view = readFileSync(join(import.meta.dir, '../../../ui-shared/src/composables/product-form/useProductForm.ts'), 'utf8')
+  const start = view.indexOf('const form = reactive({')
+  const block = view.slice(start, view.indexOf('})', start))
   const formFields = [...block.slice(block.indexOf('{') + 1).matchAll(/(?:^|,)\s*([A-Za-z]+):/gm)].map(m => m[1])
 
   it('reads the form\'s fields', () => {
@@ -273,6 +275,30 @@ describe('the product form and the update route name the same fields', () => {
     const got: Record<string, any> = {}
     for (const key of Object.keys(sent)) got[key] = key === 'categoryId' ? String(doc[key]) : doc[key]
     expect(got).toEqual(sent)
+    expect(doc.priceTiers.map((t: any) => [t.name, t.percent, t.finalPrice])).toEqual([['Цена 1', 25, 0.059]])
+  }, 60_000)
+
+  it('every field the form sends reaches the article made from a document line (`/quick`)', async () => {
+    const w = await world()
+    const category = await ProductCategory.create({ orgId: w.org._id, name: 'Крепежи' } as any)
+    // The same values as the update above: the New Product dialog of a line is the Products page's form.
+    const sent: Record<string, any> = {
+      sku: 'FF-9', name: 'From a line', tariffCode: '73181595', code: '0001234', type: 'service', category: 'Крепежи', categoryId: String(category._id),
+      unit: 'kg', barcode: '222', description: 'from the line', isActive: false,
+      purchasePrice: 0.0472, sellingPrice: 0.059, taxRate: 20,
+      trackInventory: false, minStockLevel: 5, maxStockLevel: 50,
+      costingMethod: 'standard', standardCost: 0.0481,
+      tags: ['DIN 933', 'ZN'],
+    }
+    expect(Object.keys(sent).sort()).toEqual([...formFields].sort())
+
+    const res = await w.call('POST', '/quick', { ...sent, priceTiers: [{ name: 'Цена 1', percent: 25, finalPrice: 0.059, manualOverride: false }] })
+    expect(res.status).toBe(200)
+    const doc = await w.stored(res.json.product.id)
+    const got: Record<string, any> = {}
+    for (const key of Object.keys(sent)) got[key] = key === 'categoryId' ? String(doc[key]) : doc[key]
+    expect(got).toEqual(sent)
+    // The tiers as the form set them, not the template's an imported article is born with.
     expect(doc.priceTiers.map((t: any) => [t.name, t.percent, t.finalPrice])).toEqual([['Цена 1', 25, 0.059]])
   }, 60_000)
 })

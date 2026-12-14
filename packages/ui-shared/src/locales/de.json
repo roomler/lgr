@@ -3893,7 +3893,7 @@
     "quickProduct": {
       "option": "+ Neues Produkt „{name}“",
       "defaultCategoryNew": "„{name}“ wird angelegt",
-      "skuHint": "Die Artikelnummer setzt die Nummernfolge der Organisation fort; die Preisstufen folgen ihrer Vorlage.",
+      "button": "Neues Produkt — kommt in diese Zeile",
       "exists": "Dieses Produkt gibt es schon: {sku} — {name}",
       "useExisting": "Dieses verwenden"
     },

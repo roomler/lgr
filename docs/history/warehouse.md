@@ -663,3 +663,30 @@ movement happened.
 - Rules: the warehouse rule ("Print"), the reporting rule ("Stock movement prices"), the invoicing rule (a bill's
   print). Tests: `unit/stock-movement-prices.test.ts`, `unit/stock-movement-sheet-pin.test.ts`,
   `integration/movement-print.flow.test.ts`, `integration/bill-stock-receipt.flow.test.ts`.
+
+## A new article from any document line, in the Products page's own form (2026-12-14)
+
+The owner asked for a New Product button right next to the product search icon of every line (sales invoice, bill,
+cash sale, customer and supplier order, proforma, reservation): the search's „+ Нов продукт" row was hard to find and
+needed a name typed first. And the dialog it opened had a name, a unit, a VAT rate and two prices, no tiers: it was to
+have the Products page's tabs (Edit, Price, Settings) with the same form and fields.
+
+- **One form.** The Products page's form moved whole into `ui-shared`: its state, rules and price arithmetic in
+  `composables/product-form/useProductForm.ts`, its three panes in `components/product-form/ProductFormTabs.vue`, the
+  tab list in `tabs.ts`. `ProductFormView` keeps its frame (address, the article's other tabs, kept edits, Save) and
+  went from 1 015 lines to 221 (off `LARGE_FILES`). The dead legacy `priceEntries` went with the move; an edit kept
+  before carries it and the page drops it on restore.
+- **The dialog** (`NewProductDialog.vue`) is that form in a window, opening on Edit with what was typed on the line as
+  its name, „Общи" as its category until another is picked, the org's VAT rate; the Price tab puts the caret in the
+  first price. It closes on a click outside only while nothing was changed. It replaced `QuickProductDialog.vue`.
+- **The button** (`NewProductButton.vue`, `products.create`) is beside the search icon on `DocumentLineTable` (every
+  invoicing document), both order forms, the reservation dialog and the till (`RegisterTerminal`, which reads the new
+  article back through its catalog lookup, so the cart has the till's price). The stock receipt keeps its search row,
+  which opens the new dialog.
+- **`POST /warehouse/product/quick`** names every field of the form (a typed SKU, the codes, the description, the type,
+  the tags, the settings, the tiers), and what it is sent stands over what an imported article is born with
+  (`newProductDoc`). The never-a-second-copy guard (409 `product_exists`) and „Общи" stay; the category's name in the
+  body is not read. The tag vocabulary is written by one helper for the three create and update routes.
+- Tests: `integration/product-form-fields.flow.test.ts` (the form's fields against both routes),
+  `integration/quick-product.flow.test.ts`, `unit/price-precision`, `unit/price-tier-slots`, `unit/row-key` (repointed),
+  `e2e/tests/line-new-product.spec.ts`, `e2e/tests/ux-budgets/p2-receive.spec.ts` (one click more: the Price tab).

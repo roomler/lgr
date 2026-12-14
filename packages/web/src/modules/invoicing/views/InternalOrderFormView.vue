@@ -105,6 +105,7 @@
                       @details="openProductPicker(node.source.lineIndex!, $event)"
                     />
                     <ProductDetailsButton @click="openProductPicker(node.source.lineIndex!)" />
+                    <NewProductButton v-if="!readonly" :org-url="orgUrl()" :name="lineOf(node).productId ? '' : lineOf(node).description" @created="takeNewProduct(lineOf(node), $event)" />
                   </div>
                   <!-- A reservation of the line (#203): its number, where the goods come from, and the warehouse. -->
                   <div v-else-if="node.kind === 'reservation' && node.reservation" class="d-flex align-center flex-wrap text-body-2" style="min-width: 0; column-gap: 8px">
@@ -371,6 +372,7 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
 import ProductPickerDialog from 'ui-shared/components/ProductPickerDialog'
+import NewProductButton from 'ui-shared/components/product-form/NewProductButton.vue'
 import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 import PriceSelectButton from 'ui-shared/components/PriceSelectButton'
@@ -563,6 +565,8 @@ function keepSupplier(entry: { _id: string; companyName: string }) {
   if (!supplierOptions.value.some((o) => o._id === entry._id)) supplierOptions.value = [entry, ...supplierOptions.value]
 }
 
+/** Owner, 2026-12-14: the article made from the line (New Product beside its search) goes on it, as a picked one does. */
+function takeNewProduct(line: LineRow, p: any) { setLineArticle(line, p._id); line.description = p.name; onProductSelected(line, p) }
 function onProductSelected(line: LineRow, product: any) {
   codeColumns.remember(product)
   line.unit = product.unit || line.unit

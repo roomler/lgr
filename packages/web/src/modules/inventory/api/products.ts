@@ -77,7 +77,7 @@ export interface Product {
 
 /** The body of `POST /`, as its schema declares it. The arrays of prices are objects the model judges (`AnObject`). */
 export interface ProductCreateBody {
-  /** Absent or blank: the server gives the article the next SKU of the org's series (`peekNextSku` shows it). */
+  /** Absent or blank: the server gives the article the next SKU of the org's series (the form's `useNextSku` shows it). */
   sku?: string
   barcode?: string
   name: string
@@ -159,15 +159,6 @@ export async function listProducts(params: ProductListParams, signal?: AbortSign
  */
 export async function lookupProductCode(code: string): Promise<{ product: Product | null; matchedBy: 'barcode' | 'sku' | 'search' | null }> {
   const { data } = await httpClient.get(orgPath(`${BASE}/lookup`), { params: { code } })
-  return data
-}
-
-/**
- * The SKU the next article created without one gets (`GET /next-sku`), the org's series as the sequences page
- * configures it. A look: it draws nothing, so the article saved may get a later one if another was made meanwhile.
- */
-export async function peekNextSku(): Promise<{ next: string; prefix: string; pad: number; counter: number }> {
-  const { data } = await httpClient.get(orgPath(`${BASE}/next-sku`))
   return data
 }
 

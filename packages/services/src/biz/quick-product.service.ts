@@ -5,16 +5,20 @@ import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { findSeparatorTwins } from './doc-import/matching.js'
 import { DEFAULT_CATEGORY, newProductDoc } from './doc-import/persist-movement.js'
-import { createWithNextSku } from './product-sku.service.js'
+import { createWithSku } from './product-sku.service.js'
 
 /**
- * „+ Нов продукт „…"" on a receipt or bill line (FR-22.30, #3).
+ * „+ Нов продукт „…"" on a document line (FR-22.30, #3), and the New Product button beside a line's product search.
  *
- * The article search found nothing, so the user creates the article without leaving the document:
- * name, unit, category, VAT, purchase and selling price. It is born exactly as an imported article
- * is (`newProductDoc` — doc-import's creator): the next SKU of the org's series (`product-sku.service`), the price tiers
- * of the org's tier template with their tier-name tags. Only what the import hard-codes for regal
- * comes from the org instead: its currency and its default VAT rate.
+ * The article search found nothing, so the user creates the article without leaving the document. It is born as an
+ * imported article is (`newProductDoc` — doc-import's creator): the next SKU of the org's series (`product-sku.service`),
+ * the price tiers of the org's tier template. Only what the import hard-codes for regal comes from the org instead: its
+ * currency and its default VAT rate.
+ *
+ * Since 2026-12-14 the line's dialog is the Products page's own form (owner: "the same tabs … with same form and
+ * fields"), and it sends every field of it: a SKU typed (else the next of the series), the codes, the description, the
+ * type, the tags, the inventory settings and the price tiers the person set. What the form sends stands over what an
+ * imported article is born with; what it leaves out keeps the import's value.
  *
  * The category defaults to „Общи", where every catalog-new article lands until it is
  * recategorised (`assign-din-tags`). An org that has no such category gets it — the API refuses an
@@ -37,15 +41,49 @@ export class QuickProductError extends Error {
   }
 }
 
+/** The product form's fields besides the name, unit, category, rate and prices: each stored as the form sent it. */
+export const QUICK_PRODUCT_FORM_FIELDS = [
+  'barcode', 'tariffCode', 'code', 'description', 'type', 'isActive', 'trackInventory', 'minStockLevel', 'maxStockLevel',
+  'costingMethod', 'standardCost', 'tags', 'priceTiers',
+] as const
+
 export interface QuickProductInput {
   name: string
   unit?: string
-  /** A category of the org; absent → „Общи". */
-  categoryId?: string
+  /** A category of the org; absent (or null) → „Общи". */
+  categoryId?: string | null
+  /**
+   * The category's NAME, as the product form sends it beside the id: not read. The article takes the name of the
+   * category it lands in, so the two never disagree.
+   */
+  category?: string
   /** Absent → the org's default VAT rate. */
   taxRate?: number
   purchasePrice?: number
   sellingPrice?: number
+  /** Kept as typed; absent or blank → the next SKU of the org's series. */
+  sku?: string
+  barcode?: string
+  tariffCode?: string
+  code?: string
+  description?: string
+  type?: string
+  isActive?: boolean
+  trackInventory?: boolean
+  minStockLevel?: number
+  maxStockLevel?: number
+  costingMethod?: string | null
+  standardCost?: number | null
+  tags?: string[]
+  /** The slots as the form set them; absent → the org's tier template. */
+  priceTiers?: Array<Record<string, unknown>>
+}
+
+/** The form's fields the request carries: only those, so an absent one keeps what an imported article is born with. */
+function formFieldsOf(input: QuickProductInput): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const key of QUICK_PRODUCT_FORM_FIELDS) if (input[key] !== undefined) out[key] = input[key]
+  return out
 }
 
 function num(v: unknown): number {
@@ -111,10 +149,14 @@ export async function createQuickProduct(
   const cost = Math.max(0, num(input.purchasePrice))
   const selling = input.sellingPrice !== undefined && input.sellingPrice !== null ? Math.max(0, num(input.sellingPrice)) : undefined
 
-  // The next SKU of the org's series: one atomic counter for every door, a SKU typed ahead of it skipped.
-  const created: any = await createWithNextSku(orgId, sku => Product.create(newProductDoc(orgId, { name, unit: input.unit || 'pcs', cost, selling, tiers: {} }, {
-    sku, categoryName: category.name, categoryId: category._id, currency, taxRate,
-  })))
+  // A SKU typed in the form, kept as typed; else the next of the org's series: one atomic counter for every door, a SKU
+  // typed ahead of it skipped.
+  const created: any = await createWithSku(orgId, input.sku, sku => Product.create({
+    ...newProductDoc(orgId, { name, unit: input.unit || 'pcs', cost, selling, tiers: {} }, {
+      sku, categoryName: category.name, categoryId: category._id, currency, taxRate,
+    }),
+    ...formFieldsOf(input),
+  }))
   const id = String(created._id)
   createAuditEntry({ orgId, userId: actor.id, action: 'create', module: 'warehouse', entityType: 'product', entityId: id, entityName: name })
   return r.products.findOne({ id, orgId } as any)

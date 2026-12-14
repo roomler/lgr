@@ -278,7 +278,7 @@
     "lgr/no-as-any": 1
   },
   "packages/api/src/warehouse/controllers/product.controller.ts": {
-    "lgr/no-as-any": 25
+    "lgr/no-as-any": 23
   },
   "packages/api/src/warehouse/controllers/stock-level.controller.ts": {
     "lgr/no-as-any": 7

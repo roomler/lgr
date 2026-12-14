@@ -199,20 +199,26 @@ describe('which tiers a change of the purchase price moves', () => {
 })
 
 describe('the product form computes with the one rule', () => {
-  const form = readFileSync(join(import.meta.dir, '../../../web/src/modules/inventory/views/ProductFormView.vue'), 'utf8')
+  // ONE form for the Products page and the New Product dialog of a document line (2026-12-14): its logic, its tabs, and
+  // the page, which keeps its edits for later.
+  const read = (rel: string) => readFileSync(join(import.meta.dir, '../../..', rel), 'utf8')
+  const logic = read('ui-shared/src/composables/product-form/useProductForm.ts')
+  const tabs = read('ui-shared/src/components/product-form/ProductFormTabs.vue')
+  const page = read('web/src/modules/inventory/views/ProductFormView.vue')
+  const dialog = read('ui-shared/src/components/product-form/NewProductDialog.vue')
 
   it('moves its tiers by the shared cascade, and notes on load which of them follow', () => {
-    expect(form).toMatch(/function recomputeTiersFromPurchase\(\) \{\s*cascadeTiers\(priceTiers\.value, form\.purchasePrice\)\s*\}/)
-    expect(form).toContain('markFollowers(priceTiers.value, product?.purchasePrice)')
+    expect(logic).toMatch(/function recomputeTiersFromPurchase\(\) \{\s*cascadeTiers\(priceTiers\.value, form\.purchasePrice\)\s*\}/)
+    expect(logic).toContain('markFollowers(priceTiers.value, product?.purchasePrice)')
     // The tiers are part of what the form holds, so an edit of a tier alone is an unsaved change.
-    expect(form).toContain('priceTiers: priceTiers.value }),')
+    expect(page).toContain('priceTiers: priceTiers.value }),')
   })
 
-  const pricing = form.slice(form.indexOf('<v-tabs-window-item value="pricing">'), form.indexOf('<!-- Inventory Settings -->'))
+  const pricing = tabs.slice(tabs.indexOf('<v-tabs-window-item value="pricing">'), tabs.indexOf('<!-- Inventory Settings -->'))
 
   it('rounds nothing by itself', () => {
-    expect(form).not.toMatch(/toFixed\(/)
-    expect(form).toContain("from 'ui-shared/composables/price-precision'")
+    for (const text of [logic, tabs, page, dialog]) expect(text).not.toMatch(/toFixed\(/)
+    expect(logic).toContain("from '../price-precision'")
   })
 
   it('every price and margin on the pricing tab is a DecimalField with its decimals named', () => {

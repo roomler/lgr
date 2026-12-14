@@ -31,27 +31,32 @@
           <ContactEditButton :contact-id="contactId" :org-url="orgUrl()" class="mt-1" @updated="clients.update" />
         </div>
 
-        <v-autocomplete
-          ref="productRef"
-          v-model="productId"
-          :items="products"
-          item-title="label"
-          item-value="_id"
-          :label="$t('invoicing.product')"
-          :placeholder="$t('invoicing.searchProduct')"
-          :loading="loadingProducts"
-          :readonly="!!repeat"
-          no-filter
-          density="compact"
-          variant="outlined"
-          class="mb-2"
-          @update:search="onProductSearch"
-          @update:model-value="onProductPicked"
-        >
-          <template #item="{ item, props: itemProps }">
-            <v-list-item v-bind="itemProps" :subtitle="[item.raw.sku, item.raw.unit].filter(Boolean).join(' · ')" />
-          </template>
-        </v-autocomplete>
+        <div class="d-flex align-start ga-1 mb-2">
+          <v-autocomplete
+            ref="productRef"
+            v-model="productId"
+            :items="products"
+            item-title="label"
+            item-value="_id"
+            :label="$t('invoicing.product')"
+            :placeholder="$t('invoicing.searchProduct')"
+            :loading="loadingProducts"
+            :readonly="!!repeat"
+            no-filter
+            density="compact"
+            variant="outlined"
+            class="flex-grow-1"
+            @update:search="onProductSearch"
+            @update:model-value="onProductPicked"
+          >
+            <template #item="{ item, props: itemProps }">
+              <v-list-item v-bind="itemProps" :subtitle="[item.raw.sku, item.raw.unit].filter(Boolean).join(' · ')" />
+            </template>
+          </v-autocomplete>
+          <!-- Owner, 2026-12-14: an article the catalog does not have yet, made here and reserved; what was typed is its
+               name. Not while a reservation is repeated: its article is fixed. -->
+          <NewProductButton v-if="!repeat" :org-url="orgUrl()" :name="productId ? '' : productQuery" class="mt-1" @created="takeNewProduct" />
+        </div>
 
         <v-text-field
           ref="qtyRef"
@@ -141,6 +146,7 @@ import { getProduct, listProducts, type Product } from '../api/products'
 import { useContactSearch, contactTitle } from 'ui-shared/composables/useContactSearch'
 import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
 import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
+import NewProductButton from 'ui-shared/components/product-form/NewProductButton.vue'
 import { useAppStore } from '../store/app.store'
 import {
   defaultSourceKey, demandKey, keyOfReservation, sourceBody, sourceOptions,
@@ -251,9 +257,12 @@ async function loadSources() {
 
 let productTimer: ReturnType<typeof setTimeout> | null = null
 let productRequest = 0
+/** What was typed in the product field last: the name a new article made from here starts with. */
+const productQuery = ref('')
 function onProductSearch(text: string | null) {
   // Vuetify writes the chosen product's title back into the box: that is not a query.
   if (!text || text === product.value?.label) return
+  productQuery.value = text
   if (productTimer) clearTimeout(productTimer)
   productTimer = setTimeout(() => searchProducts(text), 300)
 }
@@ -309,6 +318,12 @@ function onClientPicked(id: string | null) {
   clientTimer = setTimeout(loadSources, 0)
   if (id) focusSoon(productId.value ? qtyRef : productRef, !!productId.value)
 }
+/** The article made with New Product: the field holds it, as if it had been picked. */
+function takeNewProduct(p: Product) {
+  products.value = [asOption(p), ...products.value.filter((o) => o._id !== p._id)]
+  productId.value = p._id
+  onProductPicked(p._id)
+}
 function onProductPicked(id: string | null) {
   error.value = ''
   sourceKey.value = null
@@ -337,6 +352,7 @@ watch(() => props.modelValue, async (open) => {
   sources.value = null
   sourceKey.value = null
   sourceTouched.value = false
+  productQuery.value = ''
   const r = props.repeat
   if (r) {
     contactId.value = String(r.contactId || '') || null

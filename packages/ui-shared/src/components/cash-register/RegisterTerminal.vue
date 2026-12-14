@@ -25,6 +25,9 @@
           <!-- FR-28.25: the grid stays the till's search; "Details" is the Products list in a window, reading this
                catalog (active articles, this warehouse's stock), for the article the grid does not show. -->
           <ProductDetailsButton class="align-self-center" @click="openDetails" />
+          <!-- Owner, 2026-12-14: an article the catalog does not have yet, made here in the Products page's form and put
+               in the cart; what was typed in the search is its name. -->
+          <NewProductButton class="align-self-center" :org-url="orgUrl" :name="search || ''" @created="addCreated" />
           <v-select
             v-model="categoryFilter"
             :items="categoryOptions"
@@ -253,6 +256,7 @@ import TagInput from '../TagInput.vue'
 import PriceSelectButton from '../PriceSelectButton.vue'
 import { tierLabel } from 'config/price-tiers'
 import ProductDetailsButton from '../ProductDetailsButton.vue'
+import NewProductButton from '../product-form/NewProductButton.vue'
 import ProductPickerDialog from '../ProductPickerDialog.vue'
 
 /** An article as `/trade/pos/catalog` answers it. */
@@ -530,6 +534,22 @@ async function fetchCategories() {
 let enterQueue: Promise<void> = Promise.resolve()
 function onSearchEnter() {
   enterQueue = enterQueue.then(addTypedCode, addTypedCode)
+}
+
+/**
+ * The article made with New Product, into the cart as the till sells it: read through the catalog's own lookup (by its
+ * SKU), so its price and stock are the grid's. One the catalog does not offer (made inactive) is only made.
+ */
+async function addCreated(created: { sku?: string; barcode?: string } | null) {
+  const code = created?.sku || created?.barcode
+  if (!code || props.readonly || props.active === false) return
+  let product: RegisterCatalogProduct | null = null
+  try {
+    const { data } = await httpClient.get(`${props.orgUrl}/trade/pos/catalog/lookup`, { params: { ...gridParams(), code } })
+    product = data?.product ?? null
+  } catch { /* made, and the grid offers it: the clerk picks it there */ }
+  if (product) await pick([product])
+  await fetchCatalog(0)
 }
 
 async function addTypedCode() {

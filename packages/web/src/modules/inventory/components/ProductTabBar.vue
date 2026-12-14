@@ -21,6 +21,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAccess } from 'ui-shared/access/useAccess'
+import { PRODUCT_FORM_TABS } from 'ui-shared/composables/product-form/tabs'
 
 const props = defineProps<{
   /** URL tab slug — one of edit|pricing|settings|stock|ledger|movements|levels|suppliers */
@@ -43,9 +44,8 @@ const seesSuppliers = useAccess().can('bills.view')
 // document list (/movements) "Ledger"/"Дневник". Keys, slugs and routes are unchanged;
 // do not "fix" the locale values back.
 const tabs = computed(() => [
-  { value: 'edit',      label: t('warehouse.tabEdit'),      icon: 'mdi-pencil',            disabled: false },
-  { value: 'pricing',   label: t('warehouse.tabPricing'),   icon: 'mdi-currency-usd',      disabled: false },
-  { value: 'settings',  label: t('warehouse.tabSettings'),  icon: 'mdi-cog-outline',       disabled: false },
+  // The form's three, as the New Product dialog of a document line shows them too (`PRODUCT_FORM_TABS`).
+  ...PRODUCT_FORM_TABS.map(f => ({ value: f.value as string, label: t(f.labelKey), icon: f.icon, disabled: false })),
   { value: 'stock',     label: t('warehouse.tabStock'),     icon: 'mdi-warehouse',         disabled: !!props.isNew },
   { value: 'ledger',    label: t('warehouse.tabLedger'),    icon: 'mdi-book-open-variant', disabled: !!props.isNew },
   { value: 'movements', label: t('warehouse.tabMovements'), icon: 'mdi-swap-horizontal',   disabled: !!props.isNew },
