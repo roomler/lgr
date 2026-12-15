@@ -194,11 +194,15 @@ test('P7 chain: client order → reserve → external order → send → invoice
   await settledShot(walk, 'ordi-filled')
 
   await walk.click(page.locator('.form-actions-bar').getByRole('button', { name: 'Запази' }), 'save')
-  // #1264 (owner, 2026-12-15): Save returns to the client orders; the order opens again from its number there.
+  // #1264 (owner, 2026-12-15): Save returns to the client orders; the order opens again from its number there. The
+  // list puts the highest number first (owner, 2026-12-08), so a new draft (DRF-…) stands after every numbered order,
+  // often on a later page: the person finds it by the customer's name.
   await page.waitForURL(/\/internal-orders(\?|$)/)
   await expect(snackbar(walk, 'Успешно запазено')).toBeVisible()
   const ordiId = await walk.offTheClock(() => newClientOrder(api, p28._id))
-  await walk.click(page.getByRole('link', { name: await walk.offTheClock(() => orderNumberOf(api, ordiId)) }).first(), 'open the saved client order from the list')
+  const draftNumber = await walk.offTheClock(() => orderNumberOf(api, ordiId))
+  await walk.type(page.getByRole('textbox', { name: 'Търсене' }).first(), CUSTOMER, 'find the client order by its customer')
+  await walk.click(page.getByRole('link', { name: draftNumber }).first(), 'open the saved client order from the list')
   await page.waitForURL(new RegExp(`/internal-orders/${ordiId}/edit`))
   const confirmBtn = page.locator('.form-actions-bar').getByRole('button', { name: 'Потвърди' })
   await expect(confirmBtn).toBeVisible()
@@ -350,6 +354,7 @@ test('P7 chain: client order → reserve → external order → send → invoice
   // (no click on its number) and on the new invoice, which issues on its own form (one click where
   // the sales list took a menu and a row action). FR-22's target is ≤ 22. Owner, 2026-11-12: issuing it confirms its
   // payment method first, one more click (Yes). Owner, 2026-12-15 (#1264): Save, Confirm and Send return to their list,
-  // and the walk opens the order again from its number each time: three clicks more, FR-22's target.
-  expect(result.clicks).toBeLessThanOrEqual(22)
+  // and the walk opens the order again from its number each time, the new draft found by its customer's name first
+  // (the list's highest number first puts a draft last): four clicks more, one over FR-22's target.
+  expect(result.clicks).toBeLessThanOrEqual(23)
 })

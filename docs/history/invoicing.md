@@ -1097,4 +1097,6 @@ open since 2026-10-26. FR-22.16 is reversed on his word.
   `offer`, `stock-note-to-invoice`, `receipt-to-bill`, `line-product-codes`, `receipt-product-update`,
   `movement-discharge-price`, `external-warehouse`, `translated-page`, `unsaved-after-save` (the smoke's „edit,
   save, edit again, leave" is the warehouse form's now: `unit/e2e-smoke`). The walks: P6 15 → 16 clicks and
-  P7-chain 19 → 22 (the order or the proforma opened again from its list), P7-new ends on the list.
+  P7-chain 19 → 23 (the order or the proforma opened again from its list), P7-new ends on the list. P7-chain is
+  one over FR-22's 22: the client orders list puts the highest number first (owner, 2026-12-08), so a new draft
+  (DRF-ORDI-…) stands after every numbered order, and the walk finds it by its customer's name.
