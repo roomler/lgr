@@ -461,7 +461,7 @@ onMounted(async () => {
   else loaded.value = true
 })
 
-// A link opens the entry it names on this same page: the route's id changes, the view stays.
+// A link to another entry: the shell mounts this view afresh for it (#1274); where the view stays, it loads it here.
 watch(() => route.params.id, (id, was) => {
   if (id && id !== was) void loadEntry(String(id))
 })

@@ -58,12 +58,13 @@ export interface Mounted {
 
 /**
  * Mount `routes` under one `<router-view>`, at `path`, as the one SPA does: a route's component is the page, and the
- * guards it registers bind to its route record.
+ * guards it registers bind to its route record. `root` is the component that holds the `<router-view>`, for a test of
+ * how a shell keys it (`ui-shared/nav/record-view-key`); by default an unkeyed one.
  */
-export async function mountRoutes(routes: import('vue-router').RouteRecordRaw[], path: string): Promise<Mounted> {
+export async function mountRoutes(routes: import('vue-router').RouteRecordRaw[], path: string, root?: import('vue').Component): Promise<Mounted> {
   const router = VueRouter.createRouter({ history: VueRouter.createMemoryHistory(), routes })
   const pinia = Pinia.createPinia()
-  const app = renderer.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+  const app = renderer.createApp(root ?? { render: () => Vue.h(VueRouter.RouterView) })
   app.use(pinia)
   app.use(router)
   await router.push(path)

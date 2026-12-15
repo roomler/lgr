@@ -67,7 +67,8 @@
     <!-- FR-27.7: a Settings or Admin page the role does not open shows why instead; its view never mounts. -->
     <NotAvailable v-if="pageAccess.state.value === 'blocked'" :page="pageAccess.page.value" />
     <v-progress-linear v-else-if="pageAccess.state.value === 'waiting'" indeterminate color="primary" data-testid="page-access-waiting" />
-    <router-view v-else />
+    <!-- #1274: a view moved from one stored record onto another mounts afresh (`useRecordViewKey`). -->
+    <router-view v-else :key="recordViewKey" />
   </AppShell>
 </template>
 
@@ -87,6 +88,7 @@ import { jwtUserId, sessionViewer } from 'ui-shared/composables/useStorageIdenti
 import { portalPagesFor } from 'ui-shared/nav/page-registry'
 import { appHomeHref, goTo } from 'ui-shared/nav/navigate'
 import { pendingRestoreUrl } from 'ui-shared/nav/open-page'
+import { useRecordViewKey } from 'ui-shared/nav/record-view-key'
 import { usePendingChangesStore } from 'ui-shared/stores/pending-changes.store'
 import type { AppInfo } from 'ui-shell/components/types'
 import type { PendingChangeEntry } from 'ui-shared/stores/pending-changes.types'
@@ -111,6 +113,7 @@ const offered = (path: string) => offeredPages.value.has(path)
 // FR-27.7: "Not available for your role"; FR-27.4: a role's landing page, the first time the Dashboard opens.
 const pageAccess = usePageAccess()
 useRoleLanding()
+const recordViewKey = useRecordViewKey()
 
 function handleRestore(entry: PendingChangeEntry) {
   pendingChangesOpen.value = false

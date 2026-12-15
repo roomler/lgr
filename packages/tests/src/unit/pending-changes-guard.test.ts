@@ -210,7 +210,12 @@ describe('the clean state is taken when the load resolves (FR-31.2)', () => {
     const h = await openForm('/items/w1', { load: async () => ({ name: 'One', code: 'W1', lines: [] }) })
     await settle()
     h.form.code = 'EDITED'
-    await h.router.replace('/items/w2')
+    // The move asks first, and keeps the edit under Pending Changes as w1's (#1274).
+    const moving = h.router.replace('/items/w2')
+    await settle()
+    h.store.resolveLeaveDecision('ok')
+    await moving
+    expect(h.store.entries.map((e) => [e.entityId, e.formData.code])).toEqual([['w1', 'EDITED']])
     await h.guard.markLoaded(() => { Object.assign(h.form, { name: 'Two', code: 'W2', lines: [] }) })
     expect({ ...h.form }).toEqual({ name: 'Two', code: 'W2', lines: [] })
     expect(h.guard.isDirty()).toBe(false)
@@ -358,6 +363,65 @@ describe('a form takes no typing until it holds its record (#1260)', () => {
     expect(h.waiting()).toEqual({ guard: false, shell: false })
     h.form.name = 'Main store'
     expect(h.guard.isDirty()).toBe(true)
+    h.unmount()
+  })
+})
+
+describe('a move onto another record under the same route is a leave (#1274)', () => {
+  // vue-router runs a record's leave guards only when a move leaves the record. From one article to another under the
+  // same route it leaves none, and the shell mounts the other article's form afresh: the edits went with the first.
+
+  /** Move the form in place onto `path`; how the person answers the question, if one is asked. */
+  async function moveTo(h: Harness, path: string, answer: 'cancel' | 'ok' = 'ok') {
+    const before = h.router.currentRoute.value.fullPath
+    const moving = h.router.push(path)
+    await settle()
+    const asked = h.store.leaveDialogOpen
+    if (asked) h.store.resolveLeaveDecision(answer)
+    await moving
+    return { asked, moved: h.router.currentRoute.value.fullPath !== before }
+  }
+  const one = async () => ({ name: 'One', code: 'W1', lines: [] as string[] })
+
+  it('an edit, then a move onto another record: the question; Cancel stays with the edit, OK keeps it under Pending Changes', async () => {
+    const h = await openForm('/items/w1', { load: one })
+    await settle()
+    h.form.name = 'One edited'
+    expect(await moveTo(h, '/items/w2', 'cancel')).toEqual({ asked: true, moved: false })
+    expect(h.form.name).toBe('One edited')
+    expect(h.store.entries).toHaveLength(0)
+    expect(await moveTo(h, '/items/w2', 'ok')).toEqual({ asked: true, moved: true })
+    // Kept as the first record's: its restore reopens that one.
+    expect(h.store.entries.map((e) => [e.entityId, e.routePath, e.formData.name])).toEqual([['w1', '/items/w1', 'One edited']])
+    h.unmount()
+  })
+
+  it('a form left untouched moves onto another record without a question', async () => {
+    const h = await openForm('/items/w1', { load: one })
+    await settle()
+    expect(await moveTo(h, '/items/w2')).toEqual({ asked: false, moved: true })
+    expect(h.store.entries).toHaveLength(0)
+    h.unmount()
+  })
+
+  it('a change of query on the same record (a deep link to a line, a restore) asks nothing, and the edit stays', async () => {
+    const h = await openForm('/items/w1', { load: one })
+    await settle()
+    h.form.name = 'One edited'
+    expect(await moveTo(h, '/items/w1?line=2')).toEqual({ asked: false, moved: true })
+    expect(h.guard.isDirty()).toBe(true)
+    expect(h.store.entries).toHaveLength(0)
+    h.unmount()
+  })
+
+  it('a create that has saved moves onto its own edit route without a question, and an edit after it is still guarded', async () => {
+    const h = await openForm('/items/new')
+    h.form.name = 'Main'
+    h.guard.markSaved()
+    expect(await moveTo(h, '/items/w1')).toEqual({ asked: false, moved: true })
+    h.form.name = 'Main store'
+    expect(await moveTo(h, '/items/w2', 'ok')).toEqual({ asked: true, moved: true })
+    expect(h.store.entries.map((e) => [e.entityId, e.formData.name])).toEqual([['w1', 'Main store']])
     h.unmount()
   })
 })

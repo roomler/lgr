@@ -169,7 +169,7 @@ test.describe('a form takes no typing until it holds its record (#1260)', () => 
     await expect(link).toBeVisible()
     await expectHeld(page)
 
-    // The view stays mounted and reads the other movement: until it has, the form still shows this one.
+    // The shell mounts the view afresh for the other movement (#1274): until that one has loaded, the form takes nothing.
     const { seen, release } = await hold(page, (u) => u.pathname.endsWith(`/warehouse/movement/${reversal}`))
     await link.click()
     await seen

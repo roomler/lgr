@@ -1118,7 +1118,7 @@ watch(stockWarehouseId, () => {
   })
 })
 
-// Navigating from one movement to another reuses this view: load the one now shown.
+// From one movement to another the shell mounts this view afresh (#1274); where the view stays, load the one shown.
 watch(() => route.params.id, (id, was) => {
   if (id && id !== was && !saving.value) void fetchItem()
 })

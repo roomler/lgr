@@ -4,6 +4,7 @@ import { usePendingChangesStore } from '../stores/pending-changes.store'
 import { registerUnsavedCheck } from '../session/switch-guards'
 import { jwtUserId, orgIdFromStorage } from './useStorageIdentity'
 import { RECORD_LOAD_PENDING } from './record-load'
+import { movesToAnotherRecord } from '../nav/record-view-key'
 
 export { RECORD_LOAD_PENDING }
 
@@ -18,17 +19,14 @@ export interface PendingChangesConfig {
   entityId?: () => string | undefined
   /**
    * The view loads another record itself when its route moves onto that record's id, and only then does the form wait
-   * again for its record (`recordLoadPending`, #1260). No `<router-view>` is keyed, so a move from one id to another
-   * keeps the same view, and a view that does not load the new id would never end that wait: its form would stay
-   * locked for good. Set by JournalEntryFormView and MovementFormView, which follow a link from one entry or movement
-   * to the next in place; a document form is mounted afresh for each document (`useDocumentRouteKey`).
+   * again for its record (`recordLoadPending`, #1260). Since #1274 the shell mounts a view afresh when it moves from
+   * one stored record onto another under the same route (`nav/record-view-key`), so this wait only comes where the same
+   * view stays across such a move (a view no shell's `<router-view>` keys). A view that does not load the new id would
+   * never end it: its form would stay locked for good. Set by JournalEntryFormView and MovementFormView, which follow a
+   * link from one entry or movement to the next; a document form is also mounted afresh for each document
+   * (`useDocumentRouteKey`).
    */
   reloadsOnIdChange?: boolean
-}
-
-/** An id a record is stored under: none, and a new record's, are not. */
-function isStoredId(id: unknown): id is string {
-  return typeof id === 'string' && id !== '' && id !== 'new'
 }
 
 /** A copy of what a form holds, as it would be stored, or null when it cannot be written down. */
@@ -219,7 +217,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
   // explanatory dialog ("your work is saved under Pending Changes"). After they
   // acknowledge with the "don't show again" checkbox, future leaves go straight
   // to capture. The capture itself always runs — we never silently drop changes.
-  const leaveGuard: NavigationGuard = async () => {
+  async function askOrKeep(): Promise<false | undefined> {
     if (!isDirty()) return
     if (store.isDialogAcknowledged()) {
       captureIfDirty()
@@ -230,20 +228,30 @@ export function usePendingChanges(config: PendingChangesConfig) {
     if (decision === 'ack') store.acknowledgeDialog()
     captureIfDirty()
   }
+  const leaveGuard: NavigationGuard = () => askOrKeep()
+  /**
+   * The same question on a move that stays on the route record and takes its `:id` from one stored record onto another
+   * (#1274). vue-router runs a record's leave guards only when the move leaves that record, and the shell then mounts
+   * the other record's view afresh (`nav/record-view-key`): the edits went with the form, and nothing was said. A change
+   * of tab or of query, and a create moving onto its own edit route, keep the form and are no leave.
+   */
+  const moveGuard: NavigationGuard = (to, from) => (movesToAnotherRecord(from.params.id, to.params.id) ? askOrKeep() : undefined)
 
   /**
-   * `onBeforeRouteLeave`, except that the guard follows the route record the form is shown under.
-   * vue-router binds it to the record of the moment it is registered, and a new document's form
-   * stays mounted as it moves onto its own edit route once saved (FR-22.16): left on the `new`
-   * record, the guard would never run again, and every later edit would be dropped on leaving.
+   * `onBeforeRouteLeave` and `onBeforeRouteUpdate`, except that the guards follow the route record the form is shown
+   * under. vue-router binds them to the record of the moment they are registered, and a new document's form stays
+   * mounted as it moves onto its own edit route once saved (FR-22.16): left on the `new` record, the guard would never
+   * run again, and every later edit would be dropped on leaving.
    */
   const shownUnder = inject(matchedRouteKey, null)
   let guarded: RouteRecordNormalized | undefined
   function guardRecord(record: RouteRecordNormalized | undefined) {
     if (record === guarded) return
     guarded?.leaveGuards.delete(leaveGuard)
+    guarded?.updateGuards.delete(moveGuard)
     guarded = record
     guarded?.leaveGuards.add(leaveGuard)
+    guarded?.updateGuards.add(moveGuard)
   }
   // As vue-router's own guard does under <keep-alive>: a cached, hidden form guards nothing, and
   // must not follow the record of the page shown in its place.
@@ -254,13 +262,13 @@ export function usePendingChanges(config: PendingChangesConfig) {
   onUnmounted(() => guardRecord(undefined))
 
   // A view that loads another record in place moved from one stored record onto another (`recordLoadPending`): the
-  // form shows the one before until the other has loaded. Only such a view (`reloadsOnIdChange`): any other keeps
-  // showing the one before and never loads the other, so its form would wait for good. Never from no record, or a
-  // new one's, to an id: that is a create's own save moving onto its edit route (FR-22.16), and the form holds what
-  // it saved.
+  // form shows the one before until the other has loaded. Only such a view (`reloadsOnIdChange`): any other never
+  // loads the other where it stays mounted, so its form would wait for good (under a shell the view is mounted afresh
+  // for the other record instead, #1274). Never from no record, or a new one's, to an id: that is a create's own save
+  // moving onto its edit route (FR-22.16), and the form holds what it saved.
   if (config.reloadsOnIdChange && config.entityId) {
     watch(config.entityId, (id, was) => {
-      if (active && isStoredId(was) && isStoredId(id) && id !== was) recordLoadPending.value = true
+      if (active && movesToAnotherRecord(was, id)) recordLoadPending.value = true
     })
   }
 
