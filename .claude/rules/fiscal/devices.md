@@ -298,6 +298,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   other failure is logged (`markOnline`). A device row is written in its org (`writeDevice`, `updateInOrg`). Until
   #1222 the refused status write escaped to the socket's catch-all: the till's bridge held a routed socket its hub
   never answered, its sales printing, its link `opening` for ever.
+- ⚠ **The hub lets go when an organisation leaves** (#1222, the owner's ruling). Each presence tick (5 s) first runs
+  `letGoOffHome` (`websocket/fiscal-bridge-device.ts`): every held bridge of an org not written here now, frozen for
+  a move or living on another server, is refused with `org_home_elsewhere` and closed, its presence row released.
+  It tries again, and is refused until the org is home again. Never cut: one with a command out, or whose device's
+  turn is taken (`deviceTurnTaken`), leaves the routing at once and goes on the first tick after it ends. Until
+  #1222 a till's bridge held its master's hub through the org's whole stay on the cloud.
 
 ## A sale waits for a bridge that has just dropped (#869, 2026-11-19)
 

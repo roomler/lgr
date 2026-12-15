@@ -1103,3 +1103,43 @@ only a manager's „Приключване без фискален отчет" g
   regal-pz's two Eltrade A3 keep theirs (gate on).
 - Tests: `integration/pos-close.flow.test.ts` gets three new cases (the cashier's close with the gate off and the
   device away, the same close with the gate on, a held device with the gate off). The code: PR #1267.
+
+## A till's bridge through its organisation's move to the cloud and back (#1222, 2026-12-15)
+
+- **Seen** on the lab's linked shop at Full (`move-roundtrip`, with the paired till): after the organisation moved
+  from its master to the cloud and back, the till's bridge printed through the master's hub but was never told
+  `fiscal:bridge:registered`. Its link stayed `opening`, its last line the move's failed credential.
+- **Three mends, merged together once a lab run passed:**
+  1. **The hub routes a bridge only where its organisation is written, and answers every bridge it routes.** The
+     bridge had registered while the organisation was freezing for its move out: the hub routed its printer and
+     claimed its presence row, the home guard then refused the device's status write, nothing caught it, and the
+     bridge was never answered. A registration now asks `offHome` (`websocket/fiscal-bridge-device.ts`) before the
+     device lookup, the presence row and the routing, and is refused with `org_home_elsewhere`, which a bridge tries
+     again. Once routed, `markOnline` answers it whatever the status write does: a home that left in between takes
+     the routing back (`withdraw`), any other failure is logged. A device row is written in its org (`writeDevice`).
+  2. **A desktop's heartbeat while its organisation moves is answered from a read** (`websocket/desktop.ts`,
+     `heartbeatRow`). The first heartbeat after the freeze wrote the desktop's row by its id, the home guard refused
+     it, and the socket handler let the rejection go: the API process ended at every move out, every socket with
+     it. The handler now catches what fails, and the desktop row's writes name its org.
+  3. **The hub lets go when an organisation leaves** (the owner's ruling, "Hub lets go"). With the first two nothing
+     crashed, but the bridge held the master's hub through the organisation's whole stay on the cloud. Each presence
+     tick (5 s) first runs `letGoOffHome`: every held bridge of an org not written here, frozen for a move or living
+     on another server, is refused with `org_home_elsewhere` and closed, its presence row released, and is refused
+     on each try until the org is home again; then it registers and is told so. Never cut: a bridge with a command
+     out, or whose device's turn is taken (`fiscal/device-turn.ts#deviceTurnTaken`, a document between two of its
+     commands), leaves the routing at once and goes on the first tick after it ends. In time: the freeze forgets
+     the cached home, and the org leaves no sooner than `DRAIN_AFTER_MS` (20 s) after it, so nothing new reaches a
+     bridge of the org once it lives elsewhere.
+- **Proved on the lab:** a test build 0.1.17 of the three mends, the moves group with the till (run `n4ddry`): every
+  check as in the run before the third mend, and `move-roundtrip` PASS: "its printer registered with its master's
+  hub again (… 5 registrations and 13 losses of the hub, 4 and 7 before the move), and it printed a sale without
+  being paired again". The master's API log, one process at a time and no crash: frozen 19:22:27, the bridge let go
+  19:22:32, refused at each try, the org on the cloud 19:22:57, home again 19:23:47, registered 19:24:07; the second
+  round trip the same (frozen 19:25:07, let go 19:25:12).
+- `fiscal-bridge.ts` stays under its FR-32.26 ceiling (1 081 of 1 083 lines): what the mends add lives in
+  `fiscal-bridge-device.ts`.
+- Tests: `integration/fiscal-bridge-home.flow.test.ts` (8: a registration refused while freezing and answered once
+  home again, a status write that fails after the routing, a home that left before it; let go within one tick of a
+  freeze and once on the cloud, a bridge with a command out and one printing a document let go only after it),
+  `integration/desktop-ws-home.flow.test.ts` (the heartbeat while the org moves, a revoked desktop, the heartbeat once
+  home again).
