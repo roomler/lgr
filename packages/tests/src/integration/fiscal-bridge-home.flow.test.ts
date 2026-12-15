@@ -4,14 +4,15 @@ import { createTestOrg, createTestWarehouse, createTestFiscalDevice } from '../h
 import { captureRejection } from '../helpers/capture-rejection.js'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { Desktop, FiscalDevice, OrgHome } from 'db/models'
+import { Desktop, FiscalDevice, FiscalPresence, OrgHome } from 'db/models'
 import { HomeElsewhereError, forgetAllHomes, homeOf } from 'db/home/home'
-import { getPrinter, isDeviceConnected } from 'fiscal/fiscal-device.service'
+import { getPrinter, isDeviceConnected, printerRegistered } from 'fiscal/fiscal-device.service'
 import { deviceTurn } from 'fiscal/device-turn'
 import { livePresence } from 'services/biz/fiscal-presence.service'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
 import { logger } from 'services/logger'
 import { bridgeHolder, handleClose, handleMessage, presenceTick } from '../../../api/src/websocket/fiscal-bridge'
+import { writeDevice } from '../../../api/src/websocket/fiscal-bridge-device'
 
 /**
  * roomler/lgr#1222: a till's bridge is routed only where its organisation is written, and every bridge the hub routes
@@ -100,10 +101,15 @@ async function expectHeld(t: Till, ws: ReturnType<typeof fakeWs>) {
   expect(await livePresence({ orgId: t.orgId, deviceNumber: t.deviceNumber })).not.toBeNull()
 }
 
-/** A status write of the device that fails, whichever call makes it. */
-function failingStatusWrite(error: Error) {
-  const query: any = { exec: async () => { throw error }, lean: () => query }
+/** A status write of the device that fails, whichever call makes it; once `after` has settled, when given. */
+function failingStatusWrite(error: Error | (() => Promise<Error>), after?: Promise<unknown>) {
+  const query: any = { exec: async () => { await after; throw typeof error === 'function' ? await error() : error }, lean: () => query }
   return spyOn(FiscalDevice, 'findOneAndUpdate').mockImplementation((() => query) as any)
+}
+
+/** A command's answer from the till: the printer's own error, which ends the command. */
+async function answer(ws: ReturnType<typeof fakeWs>, command: { commandId: string }) {
+  await handleMessage(ws, { type: 'fiscal:response:error', commandId: command.commandId, error: 'the printer answered' })
 }
 
 beforeAll(async () => {
@@ -283,6 +289,165 @@ describe('the hub lets go of an organisation\'s bridges when it leaves (#1222)',
       await expectLetGo(t, ws)
     } finally {
       await handleClose(ws)
+    }
+  })
+})
+
+/**
+ * No refused write cuts a command (#1222). A registration wakes the prints waiting for its device (#869), and one may
+ * send its first command before the device's status write is refused: the registration then lets the bridge go by the
+ * tick's rule, never under the command.
+ */
+describe('a refused write never cuts a command, and every bridge is answered (#1222)', () => {
+  it('a print the registration woke goes on through a refused status write, whole, and the bridge goes once it has', async () => {
+    const t = await till('active')
+    // Its bridge was lost here a moment ago, so a print waits for it.
+    await handleClose(await registered(t))
+    let commandSent!: () => void
+    const sent = new Promise<void>(resolve => { commandSent = resolve })
+    // The freeze lands between the registration's home check and its status write, once the woken print has sent.
+    const write = failingStatusWrite(async () => {
+      await homeState(t.orgId, 'freezing')
+      return new HomeElsewhereError(t.orgId, await homeOf(t.orgId))
+    }, sent)
+    const print = printerRegistered(t.deviceId, 5_000).then(() => {
+      const status = getPrinter(t.deviceId).getStatus()
+      commandSent()
+      return status
+    })
+    const ws = fakeWs()
+    try {
+      const thrown = await captureRejection(handleMessage(ws, t.msg))
+      expect(thrown).toBeNull()
+      const command = ws.last('fiscal:command')
+      expect(command?.commandId).toBeTruthy()
+      // Out of the routing at once, and told nothing while its command is out.
+      await expectHeld(t, ws)
+      expect(ws.has('fiscal:bridge:registered')).toBe(false)
+      expect(isDeviceConnected(t.deviceId)).toBe(false)
+      await answer(ws, command)
+      expect((await print).errors).toEqual(['the printer answered'])
+      await presenceTick()
+      await expectLetGo(t, ws)
+    } finally {
+      write.mockRestore()
+      await handleClose(ws)
+    }
+  })
+
+  it('a till whose organisation is frozen here and whose device row is missing (a move imports it) is told to try again', async () => {
+    const t = await till('frozen')
+    await FiscalDevice.collection.deleteOne({ _id: new mongoose.Types.ObjectId(t.deviceId) })
+    const ws = fakeWs()
+    try {
+      const thrown = await captureRejection(handleMessage(ws, t.msg))
+      expect(thrown).toBeNull()
+      // Never `device_not_found`, which the till's bridge takes as final.
+      expect(ws.last('fiscal:bridge:error')?.code).toBe('org_home_elsewhere')
+      expect(ws.closed.map(c => c.reason)).toEqual(['org_home_elsewhere'])
+      expect(await livePresence({ orgId: t.orgId, deviceNumber: t.deviceNumber })).toBeNull()
+    } finally {
+      await handleClose(ws)
+    }
+  })
+
+  it('a till whose desktop row is missing while its organisation is frozen here is told to try again; a revoked one is revoked', async () => {
+    const t = await till('frozen')
+    const desktop = { orgId: new mongoose.Types.ObjectId(t.orgId) }
+    const revoked = fakeWs()
+    const missing = fakeWs()
+    try {
+      await Desktop.collection.updateOne(desktop, { $set: { status: 'revoked' } })
+      await handleMessage(revoked, t.msg)
+      expect(revoked.last('fiscal:bridge:error')?.code).toBe('desktop_revoked')
+      // A move's import replaces the organisation's copy here, its desktops' rows with it: for a moment there is none.
+      await Desktop.collection.deleteMany(desktop)
+      const thrown = await captureRejection(handleMessage(missing, t.msg))
+      expect(thrown).toBeNull()
+      expect(missing.last('fiscal:bridge:error')?.code).toBe('org_home_elsewhere')
+      expect(missing.closed.map(c => c.reason)).toEqual(['org_home_elsewhere'])
+    } finally {
+      await handleClose(revoked)
+      await handleClose(missing)
+    }
+  })
+
+  it('a registration that fails once its socket is authenticated is answered with a code the bridge tries again on, and closed', async () => {
+    const t = await till('active')
+    const lookup = spyOn(FiscalDevice, 'findOne').mockImplementation((() => ({ exec: async () => { throw new Error('the database did not answer in time') } })) as any)
+    const ws = fakeWs()
+    try {
+      const thrown = await captureRejection(handleMessage(ws, t.msg))
+      expect(thrown).toBeNull()
+      expect(ws.last('fiscal:bridge:error')?.code).toBe('registration_failed')
+      expect(ws.closed.map(c => c.reason)).toEqual(['registration_failed'])
+      expect(bridgeHolder(t.orgId, t.deviceNumber)).toBeNull()
+      // Nothing of it is left authenticated.
+      await handleMessage(ws, { type: 'ping' })
+      expect(ws.last('fiscal:bridge:error')?.code).toBe('unauthenticated')
+    } finally {
+      lookup.mockRestore()
+      await handleClose(ws)
+    }
+  })
+
+  it('a device row is written only in its own organisation', async () => {
+    const t = await till('active')
+    const other = await till('active')
+    await writeDevice(t.deviceId, other.orgId, { firmwareVersion: 'written from another organisation' })
+    const row: any = await FiscalDevice.findOne({ _id: t.deviceId, orgId: t.orgId }).lean()
+    expect(row?.firmwareVersion).not.toBe('written from another organisation')
+  })
+})
+
+describe('the hub\'s tick through a move (#1222)', () => {
+  it('a bridge out of the routing whose organisation is home again before its command ended is routed again, nothing cut', async () => {
+    const t = await till('active')
+    const ws = await registered(t)
+    try {
+      const status = getPrinter(t.deviceId).getStatus()
+      const command = ws.last('fiscal:command')
+      await homeState(t.orgId, 'freezing')
+      await presenceTick()
+      expect(isDeviceConnected(t.deviceId)).toBe(false)
+      // The move stops before the command has ended: the organisation is written here again.
+      await homeState(t.orgId, 'active')
+      await presenceTick()
+      await expectHeld(t, ws)
+      expect(isDeviceConnected(t.deviceId)).toBe(true)
+      await answer(ws, command)
+      expect((await status).errors).toEqual(['the printer answered'])
+      await presenceTick()
+      await expectHeld(t, ws)
+      expect(isDeviceConnected(t.deviceId)).toBe(true)
+    } finally {
+      await handleClose(ws)
+    }
+  })
+
+  it('a home that cannot be read is logged, and the heartbeat of every bridge still runs', async () => {
+    const t = await till('active')
+    const other = await till('active')
+    const ws = await registered(t)
+    const kept = await registered(other)
+    const before = new Date(Date.now() - 10_000)
+    await FiscalPresence.collection.updateMany({}, { $set: { heartbeatAt: before } })
+    forgetAllHomes()
+    const logged = spyOn(logger, 'error')
+    const read = spyOn(OrgHome, 'findOne').mockImplementation((() => { throw new Error('the database did not answer in time') }) as any)
+    try {
+      const thrown = await captureRejection(presenceTick())
+      expect(thrown).toBeNull()
+      expect(logged.mock.calls.some(c => String(c[1]).includes('the heartbeat goes on'))).toBe(true)
+      for (const x of [t, other]) {
+        const row: any = await FiscalPresence.findOne({ orgId: new mongoose.Types.ObjectId(x.orgId), deviceNumber: x.deviceNumber }).lean()
+        expect(new Date(row?.heartbeatAt).getTime()).toBeGreaterThan(before.getTime())
+      }
+    } finally {
+      read.mockRestore()
+      logged.mockRestore()
+      await handleClose(ws)
+      await handleClose(kept)
     }
   })
 })

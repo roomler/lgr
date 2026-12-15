@@ -44,10 +44,10 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { OFF_HOME, createBridgePrinter, letGoOffHome, markOnline, offHome, writeDevice, type BridgeRefusal, type HeldBridge } from './fiscal-bridge-device.js'
+import { OFF_HOME, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoOffHome, markOnline, offHome, probeBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
-import type { IFiscalPrinter, FiscalExchangeOptions } from 'fiscal/types'
+import type { FiscalExchangeOptions } from 'fiscal/types'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { requestVia } from '../front/front-guard.js'
 import { logger } from 'services/logger'
@@ -377,9 +377,9 @@ async function authenticateDesktopBridge(
     desktop = await loadActiveDesktop(claims)
   } catch (e) {
     // `desktop_revoked` / `key_rotated` — the shell acts differently on each (FR-14.22), so the
-    // code is passed through rather than flattened into `unauthenticated`.
-    const code = e instanceof DesktopError ? e.code : 'unauthenticated'
-    const message = e instanceof DesktopError ? e.message : 'A desktop credential is required.'
+    // code is passed through rather than flattened into `unauthenticated`. #1222: a row a move's
+    // import has not put back yet is no revocation (`goneWhileAway`).
+    const { code, message } = (await goneWhileAway(claims, e)) ?? (e instanceof DesktopError ? e : { code: 'unauthenticated', message: 'A desktop credential is required.' })
     refuse(ws, message, code)
     closeSocket(ws, code)
     return null
@@ -487,6 +487,19 @@ async function withdraw(ws: any, refusal: BridgeRefusal): Promise<void> {
   await handleClose(ws)
 }
 
+/** A socket's bridge as `letGo` sees it, or null once it is no device's. */
+function heldOf(ws: any): HeldBridge | null {
+  const entry = wsDeviceMap.get(socketKey(ws))
+  return entry ? { ...entry, deviceNumber: String(entry.deviceNumber), connId: connIdOf(ws), ws, key: socketKey(ws) } : null
+}
+
+/** What `letGo` asks of the hub (#1222): the same on the tick and on a refused registration. */
+const hub: HubOfBridges = {
+  holds: h => sameSocket(bridgeConnections.get(bridgeKey(h.orgId, h.deviceNumber)), h.ws),
+  commandOut: h => [...pendingCommands.values()].some(p => sameSocket(p.ws, h.ws)),
+  withdraw: h => withdraw(h.ws, OFF_HOME),
+}
+
 /** The audit entry of a takeover, wherever the evicted bridge was (FR-24.48). */
 function auditTakeover(taker: UserPrincipal, device: any, fromLabel: string | null, holder: BridgePrincipal | null = null): void {
   createAuditEntry({
@@ -578,141 +591,9 @@ export async function handleMessage(ws: any, raw: any) {
   }
 
   switch (msg.type) {
-    case 'fiscal:bridge:register': {
-      const { deviceNumber, warehouseId } = msg
-      logger.info({ deviceNumber, warehouseId }, 'Fiscal bridge registration request received')
-      if (!deviceNumber) {
-        refuse(ws, 'deviceNumber required')
-        return
-      }
-
-      // ── Authenticate BEFORE anything else ────────────────────────────────────────────────
-      const principal = await authenticateBridge(ws, msg)
-      if (!principal) return // authenticateBridge has already answered and closed
-      const orgId = principal.orgId
-
-      // ⚠ The org comes from the TOKEN, never from the message. A caller naming another org's id
-      // would otherwise pick the device to look up, and the only thing standing between that and
-      // another tenant's printer would be the token check we are already doing — so take the org
-      // from the credential and let a mismatched `msg.orgId` be a loud refusal rather than a
-      // silently ignored field.
-      if (msg.orgId && String(msg.orgId) !== orgId) {
-        refuse(ws, 'The signed-in organization does not match the requested one', 'org_mismatch')
-        return
-      }
-
-      // ── Only where the organisation is written (FR-20.4, #1222): before the lookup, the presence row and the routing ──
-      const away = await offHome(orgId, { deviceNumber: String(deviceNumber), kind: principal.kind })
-      if (away) {
-        refuse(ws, away.message, away.code)
-        closeSocket(ws, away.code)
-        return
-      }
-
-      // ⚠ The device must be of a type THIS kind of bridge may serve. The filter is what keeps
-      // the two bridges off one port: a browser never finds a `desktop` device here, and a
-      // desktop never finds a `browser` one.
-      const device = await FiscalDevice.findOne({
-        deviceNumber,
-        orgId,
-        connectionType: { $in: BRIDGEABLE_CONNECTION_TYPES[principal.kind] },
-        isActive: true,
-      }).exec()
-
-      if (!device) {
-        // Within an authenticated org, saying WHY is worth more than uniformity: "it exists but
-        // a till owns its port" is the one answer that stops a cashier retrying for ten minutes.
-        // Nothing here is an oracle — the caller already proved it belongs to this org.
-        const otherKind = await FiscalDevice.exists({ deviceNumber, orgId, isActive: true })
-        if (otherKind && principal.kind === 'user') {
-          refuse(
-            ws,
-            'This fiscal device is bridged by an LGR Desktop, so a browser cannot open its port.',
-            'bridged_by_desktop',
-          )
-          return
-        }
-        refuse(
-          ws,
-          principal.kind === 'desktop'
-            ? `No active desktop-bridged fiscal device found: ${deviceNumber}`
-            : `No active browser fiscal device found: ${deviceNumber}`,
-          'device_not_found',
-        )
-        return
-      }
-
-      // ── The assignment is the desktop's authority over the device (FR-14.26) ─────────────
-      if (principal.kind === 'desktop' && !mayDesktopBridge(principal, device)) {
-        refuse(
-          ws,
-          'This fiscal device is not assigned to this desktop.',
-          'device_not_assigned',
-        )
-        closeSocket(ws, 'device_not_assigned')
-        return
-      }
-
-      const key = bridgeKey(orgId, deviceNumber)
-      const held = bridgeConnections.get(key)
-      const deviceIdStr = String(device._id)
-
-      // ── No silent eviction, on any pod (FR-24.45) ────────────────────────────────────────
-      // A second opener used to unregister the first without telling anybody, which is how a
-      // shop's printer went offline mid-day. The presence row decides now, so a bridge held on a
-      // sibling pod counts too. Re-registering the SAME socket stays idempotent; the same tab or
-      // desktop reconnecting takes its own row over; a dead row (20 s) is anyone's.
-      // ⚠ `principal.kind === 'user'` restates what `canTakeOver` already guarantees, because the
-      // compiler cannot narrow through a boolean helper and `evict` needs a `userId`. The two must
-      // agree: a desktop never evicts.
-      const takeover = principal.kind === 'user' && canTakeOver(principal, msg)
-      const claim = await claimPresence(
-        { orgId, deviceNumber: String(deviceNumber), deviceId: deviceIdStr },
-        holderFor(principal),
-        { connId: connIdOf(ws), podAddr: podAddr() },
-        { takeover },
-      )
-      if (!claim.ok) {
-        refuse(ws, `This device is already connected by ${claim.holder.label}.`, 'bridge_in_use')
-        return
-      }
-      if (held && !sameSocket(held, ws)) {
-        const holder = wsAuthMap.get(socketKey(held))?.principal ?? null
-        if (takeover && principal.kind === 'user') {
-          evict(held, principal, device, holder)
-        } else {
-          // The same principal reconnected, or the old socket's row had died: it is stale here.
-          dropLocal(held, 'replaced', null)
-        }
-      } else if (takeover && principal.kind === 'user' && claim.previous && claim.previous.podId !== POD_ID_SELF) {
-        // Held on a sibling pod: its next heartbeat sees the row is no longer its own and lets go.
-        auditTakeover(principal, device, claim.previous.label)
-      }
-
-      // Register this WS as the bridge
-      bridgeConnections.set(key, ws)
-      wsDeviceMap.set(socketKey(ws), { deviceNumber, orgId, deviceId: deviceIdStr })
-
-      // Create the correct printer type based on manufacturer
-      const sendCommand = createSendCommand(ws)
-      const manufacturer = device.manufacturer || 'datecs'
-      const printer = createBridgePrinter(manufacturer, sendCommand, deviceIdStr)
-      registerPrinter(deviceIdStr, printer)
-      logger.info({ deviceId: deviceIdStr, manufacturer, printerType: printer.constructor.name }, 'Printer instance created')
-
-      // #1222: the routing is set, so the bridge is answered whatever its device's status write does (`markOnline`); a
-      // home that left since `offHome` takes the routing back instead and says why, and the bridge tries again.
-      if (!(await markOnline(deviceIdStr, orgId, String(deviceNumber)))) return withdraw(ws, OFF_HOME)
-
-      ws.send(JSON.stringify({ type: 'fiscal:bridge:registered', deviceNumber, manufacturer }))
-      logger.info({ deviceNumber, deviceId: String(device._id) }, 'Fiscal bridge registered via WebSocket')
-
-      // The Eltrade answers a harmless identity read, so check right away that the port the
-      // cashier picked really is this device and that it is listening — rather than finding
-      // out on the first sale. Sent after 'registered': the browser switches to relaying on it.
-      if (manufacturer === 'eltrade') void probeBridgeDevice(ws, device, printer)
-      break
-    }
+    case 'fiscal:bridge:register':
+      // #1222: whatever fails in it is answered with a code the bridge tries again on, and its socket closed.
+      return register(ws, msg).catch((e: unknown) => registrationFailed(ws, e))
 
     case 'fiscal:response': {
       const { commandId, frame } = msg
@@ -747,45 +628,154 @@ export async function handleMessage(ws: any, raw: any) {
   }
 }
 
+/** A bridge's registration (`fiscal:bridge:register`): authenticate it, route the device it names, and answer it. */
+async function register(ws: any, msg: any): Promise<void> {
+  const { deviceNumber, warehouseId } = msg
+  logger.info({ deviceNumber, warehouseId }, 'Fiscal bridge registration request received')
+  if (!deviceNumber) {
+    refuse(ws, 'deviceNumber required')
+    return
+  }
+
+  // ── Authenticate BEFORE anything else ────────────────────────────────────────────────
+  const principal = await authenticateBridge(ws, msg)
+  if (!principal) return // authenticateBridge has already answered and closed
+  const orgId = principal.orgId
+
+  // ⚠ The org comes from the TOKEN, never from the message. A caller naming another org's id
+  // would otherwise pick the device to look up, and the only thing standing between that and
+  // another tenant's printer would be the token check we are already doing — so take the org
+  // from the credential and let a mismatched `msg.orgId` be a loud refusal rather than a
+  // silently ignored field.
+  if (msg.orgId && String(msg.orgId) !== orgId) {
+    refuse(ws, 'The signed-in organization does not match the requested one', 'org_mismatch')
+    return
+  }
+
+  // ── Only where the organisation is written (FR-20.4, #1222): before the lookup, the presence row and the routing ──
+  const away = await offHome(orgId, { deviceNumber: String(deviceNumber), kind: principal.kind })
+  if (away) {
+    refuse(ws, away.message, away.code)
+    closeSocket(ws, away.code)
+    return
+  }
+
+  // ⚠ The device must be of a type THIS kind of bridge may serve. The filter is what keeps
+  // the two bridges off one port: a browser never finds a `desktop` device here, and a
+  // desktop never finds a `browser` one.
+  const device = await FiscalDevice.findOne({
+    deviceNumber,
+    orgId,
+    connectionType: { $in: BRIDGEABLE_CONNECTION_TYPES[principal.kind] },
+    isActive: true,
+  }).exec()
+
+  if (!device) {
+    // Within an authenticated org, saying WHY is worth more than uniformity: "it exists but
+    // a till owns its port" is the one answer that stops a cashier retrying for ten minutes.
+    // Nothing here is an oracle — the caller already proved it belongs to this org.
+    const otherKind = await FiscalDevice.exists({ deviceNumber, orgId, isActive: true })
+    if (otherKind && principal.kind === 'user') {
+      refuse(
+        ws,
+        'This fiscal device is bridged by an LGR Desktop, so a browser cannot open its port.',
+        'bridged_by_desktop',
+      )
+      return
+    }
+    refuse(
+      ws,
+      principal.kind === 'desktop'
+        ? `No active desktop-bridged fiscal device found: ${deviceNumber}`
+        : `No active browser fiscal device found: ${deviceNumber}`,
+      'device_not_found',
+    )
+    return
+  }
+
+  // ── The assignment is the desktop's authority over the device (FR-14.26) ─────────────
+  if (principal.kind === 'desktop' && !mayDesktopBridge(principal, device)) {
+    refuse(
+      ws,
+      'This fiscal device is not assigned to this desktop.',
+      'device_not_assigned',
+    )
+    closeSocket(ws, 'device_not_assigned')
+    return
+  }
+
+  const key = bridgeKey(orgId, deviceNumber)
+  const held = bridgeConnections.get(key)
+  const deviceIdStr = String(device._id)
+
+  // ── No silent eviction, on any pod (FR-24.45) ────────────────────────────────────────
+  // A second opener used to unregister the first without telling anybody, which is how a
+  // shop's printer went offline mid-day. The presence row decides now, so a bridge held on a
+  // sibling pod counts too. Re-registering the SAME socket stays idempotent; the same tab or
+  // desktop reconnecting takes its own row over; a dead row (20 s) is anyone's.
+  // ⚠ `principal.kind === 'user'` restates what `canTakeOver` already guarantees, because the
+  // compiler cannot narrow through a boolean helper and `evict` needs a `userId`. The two must
+  // agree: a desktop never evicts.
+  const takeover = principal.kind === 'user' && canTakeOver(principal, msg)
+  const claim = await claimPresence(
+    { orgId, deviceNumber: String(deviceNumber), deviceId: deviceIdStr },
+    holderFor(principal),
+    { connId: connIdOf(ws), podAddr: podAddr() },
+    { takeover },
+  )
+  if (!claim.ok) {
+    refuse(ws, `This device is already connected by ${claim.holder.label}.`, 'bridge_in_use')
+    return
+  }
+  if (held && !sameSocket(held, ws)) {
+    const holder = wsAuthMap.get(socketKey(held))?.principal ?? null
+    if (takeover && principal.kind === 'user') {
+      evict(held, principal, device, holder)
+    } else {
+      // The same principal reconnected, or the old socket's row had died: it is stale here.
+      dropLocal(held, 'replaced', null)
+    }
+  } else if (takeover && principal.kind === 'user' && claim.previous && claim.previous.podId !== POD_ID_SELF) {
+    // Held on a sibling pod: its next heartbeat sees the row is no longer its own and lets go.
+    auditTakeover(principal, device, claim.previous.label)
+  }
+
+  // Register this WS as the bridge
+  bridgeConnections.set(key, ws)
+  wsDeviceMap.set(socketKey(ws), { deviceNumber, orgId, deviceId: deviceIdStr })
+
+  // Create the correct printer type based on manufacturer
+  const sendCommand = createSendCommand(ws)
+  const manufacturer = device.manufacturer || 'datecs'
+  const printer = createBridgePrinter(manufacturer, sendCommand, deviceIdStr)
+  registerPrinter(deviceIdStr, printer)
+  logger.info({ deviceId: deviceIdStr, manufacturer, printerType: printer.constructor.name }, 'Printer instance created')
+
+  // #1222: the routing is set, so the bridge is answered whatever its device's status write does (`markOnline`). A home
+  // that left since `offHome` lets it go by the tick's rule: at once, or once a print the routing woke has ended.
+  if (!(await markOnline(deviceIdStr, orgId, String(deviceNumber)))) {
+    const self = heldOf(ws) // null once its socket closed meanwhile: nothing of it is left to take back
+    if (self) await letGo(self, hub, false)
+    return
+  }
+
+  ws.send(JSON.stringify({ type: 'fiscal:bridge:registered', deviceNumber, manufacturer }))
+  logger.info({ deviceNumber, deviceId: String(device._id) }, 'Fiscal bridge registered via WebSocket')
+
+  // The Eltrade answers a harmless identity read, so check right away that the port the
+  // cashier picked really is this device and that it is listening — rather than finding
+  // out on the first sale. Sent after 'registered': the browser switches to relaying on it.
+  if (manufacturer === 'eltrade') void probeBridgeDevice(ws, device, printer, () => sameSocket(bridgeConnections.get(key), ws))
+}
+
+/** #1222: a registration that failed is answered with a code the bridge tries again on, and closed: never left authenticated and unanswered. */
+async function registrationFailed(ws: any, e: unknown): Promise<void> {
+  logger.error({ err: e }, 'Fiscal bridge: a registration failed; the bridge is told to try again')
+  await withdraw(ws, TRY_AGAIN)
+}
+
 /** The driver a bridge's device is given: `fiscal-bridge-device.ts`, exported from here as it always was. */
 export { createBridgePrinter }
-
-/**
- * Read the device's identity and state once the bridge is up and tell the browser what it is
- * talking to. Everything here is advisory — a failure is reported, never thrown.
- */
-async function probeBridgeDevice(ws: any, device: any, printer: IFiscalPrinter): Promise<void> {
-  const deviceNumber = String(device.deviceNumber)
-  try {
-    const status = await printer.getStatus()
-    const serial = status.serialNumber?.toUpperCase()
-    const info = {
-      type: 'fiscal:bridge:info',
-      deviceNumber,
-      responding: status.connected,
-      device: {
-        model: status.model,
-        serialNumber: status.serialNumber,
-        fiscalMemoryNumber: status.fiscalMemoryNumber,
-        firmwareVersion: status.firmwareVersion,
-        fiscalized: status.fiscalized,
-        paperPresent: status.paperPresent,
-        serialMismatch: !!serial && serial !== deviceNumber.toUpperCase(),
-        errors: status.errors || [],
-        warnings: status.warnings || [],
-      },
-    }
-    if (sameSocket(bridgeConnections.get(bridgeKey(String(device.orgId), deviceNumber)), ws)) {
-      ws.send(JSON.stringify(info))
-    }
-    if (status.connected) {
-      await writeDevice(String(device._id), String(device.orgId), { lastCommunicationAt: new Date(), ...(status.firmwareVersion ? { firmwareVersion: status.firmwareVersion } : {}) })
-    }
-    logger.info({ deviceNumber, ...info.device, responding: status.connected }, 'Fiscal bridge device probed')
-  } catch (e: any) {
-    logger.warn({ deviceNumber, error: e?.message }, 'Fiscal bridge device probe failed')
-  }
-}
 
 /**
  * Handle WS disconnect — clean up bridge registration.
@@ -889,18 +879,10 @@ export function handleOpen(ws: any): void {
  * here now (`letGoOffHome`). Runs every `HEARTBEAT_MS` until `closeAllBridges` stops it. Exported for the tests.
  */
 export async function presenceTick(): Promise<void> {
-  const held: HeldBridge[] = []
-  for (const ws of bridgeConnections.values()) {
-    const entry = wsDeviceMap.get(socketKey(ws))
-    if (entry) held.push({ ...entry, deviceNumber: String(entry.deviceNumber), connId: connIdOf(ws), ws, key: socketKey(ws) })
-  }
+  const held = [...bridgeConnections.values()].map(heldOf).filter((h): h is HeldBridge => !!h)
   if (!held.length) return
   // #1222: first, the bridges of an organisation not written here go, each once nothing of it is in flight.
-  const gone = await letGoOffHome(held, {
-    holds: h => sameSocket(bridgeConnections.get(bridgeKey(h.orgId, h.deviceNumber)), h.ws),
-    commandOut: h => [...pendingCommands.values()].some(p => sameSocket(p.ws, h.ws)),
-    withdraw: h => withdraw(h.ws, OFF_HOME),
-  })
+  const gone = await letGoOffHome(held, hub)
   for (const lost of await heartbeatPresence(held.filter(h => !gone.has(h)))) {
     const h = held.find(x => x.connId === lost.connId)
     if (!h) continue

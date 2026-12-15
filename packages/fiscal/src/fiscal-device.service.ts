@@ -200,11 +200,15 @@ export function registerPrinter(deviceId: string, printer: IFiscalPrinter): void
  *
  * `lost`: its bridge went away by itself (#869), so a request for the device may wait a few seconds for it to come
  * back (`bridge-hold.ts`). Not for a deliberate stop.
+ *
+ * Returns the printer it took out, if any: a bridge the hub took out of the routing is routed again with it (#1222).
  */
-export function unregisterPrinter(deviceId: string, opts: { lost?: boolean } = {}): void {
+export function unregisterPrinter(deviceId: string, opts: { lost?: boolean } = {}): IFiscalPrinter | undefined {
+  const printer = activeConnections.get(deviceId)
   activeConnections.delete(deviceId)
   if (opts.lost) lostAt.set(deviceId, Date.now())
   logger.info({ deviceId, ...(opts.lost ? { lost: true } : {}) }, 'Fiscal printer unregistered')
+  return printer
 }
 
 /** #869: when this process last lost the device's bridge (ms since the epoch); undefined when it has not, or it came back. */
