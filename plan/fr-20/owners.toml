@@ -566,8 +566,8 @@ paths = [
   "lgr:packages/ui-shared/src/composables/idempotency.ts",
   "lgr:packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue",
   "lgr:packages/web/src/modules/invoicing/api/pos.ts",
-  "lgr:packages/api/src/front/graceful-stop.ts",
-  "lgr:packages/api/src/invoicing/lib/cash-register-till.ts",
+  "lgr:packages/api/src/unified.ts",
+  "lgr:packages/services/src/biz/fiscal-presence.service.ts",
   "lgr:packages/desktop/src-tauri/src/kept_sale.rs",
   "lgr:packages/desktop/src-tauri/src/proxy.rs",
 ]
@@ -665,4 +665,6 @@ paths = [
 paths = [
   "lgr:packages/web/src/stale.ts",
   "lgr:packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue",
+  "lgr:packages/fiscal/src/device-turn.ts",
+  "lgr:packages/config/src/access/routes.ts",
 ]
