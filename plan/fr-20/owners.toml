@@ -504,3 +504,160 @@ paths = [
   "deploy:vmtest/lib/gap-probe.sh",
   "deploy:vmtest/lib/test-gap-probe.sh",
 ]
+
+# ---- updates without a gap: the blocks of B43's design ------------------------------------------
+# The supervisor's folder is held whole by B01, B25 and B26. A block below that changes a file of it
+# joins after B26, as B34 does, so that their pull requests go first on that folder. Where two blocks
+# below would change one file and the design orders them not, the one that changes it less leaves it
+# out and asks it of the other's owner: its `needs` says so. Each lane's own harness file is new
+# ground that its block adds; the shared runners and enumeration points are changed under their rules.
+
+[blocks.B44]
+paths = [
+  "lgr:packages/server/src/helper.rs",
+  "lgr:packages/server/src/updates.rs",
+  "lgr:packages/server/src/supervisor.rs",
+  "lgr:packages/api/src/front/graceful-stop.ts",
+  "lgr:packages/server/src/service.rs",
+  "lgr:packages/server/src/config.rs",
+  "lgr:packages/server/src/pointer.rs",
+]
+
+[blocks.B45]
+paths = [
+  "deploy:vmtest/lib/version-before.sh",
+  "deploy:vmtest/lib/test-version-before.sh",
+  "deploy:scripts/promote-server-release.sh",
+]
+
+[blocks.B46]
+paths = [
+  "lgr:packages/server/src/updates.rs",
+  "lgr:packages/server/src/install.rs",
+  "lgr:packages/server/src/migration_hold.rs",
+  "lgr:packages/server/src/fcv.rs",
+  "lgr:packages/server/src/uplink.rs",
+  "lgr:packages/server/src/helper.rs",
+  "lgr:packages/db/src/indexes/verify.ts",
+  "lgr:packages/db/src/indexes/guard-indexes.ts",
+]
+
+[blocks.B47]
+paths = [
+  "lgr:packages/server/src/install.rs",
+  "lgr:packages/server/src/pointer.rs",
+  "lgr:packages/server/src/updates.rs",
+  "lgr:packages/server/src/helper.rs",
+  "lgr:packages/api/src/unified.ts",
+]
+
+[blocks.B48]
+paths = ["lgr:packages/server/src/uplink.rs"]
+
+[blocks.B49]
+paths = ["lgr:packages/server/src/ingress.rs"]
+
+[blocks.B50]
+paths = [
+  "lgr:packages/ui-shared/src/composables/useHttpClient.ts",
+  "lgr:packages/ui-shared/src/composables/idempotency.ts",
+  "lgr:packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue",
+  "lgr:packages/web/src/modules/invoicing/api/pos.ts",
+  "lgr:packages/api/src/front/graceful-stop.ts",
+  "lgr:packages/api/src/invoicing/lib/cash-register-till.ts",
+  "lgr:packages/desktop/src-tauri/src/kept_sale.rs",
+  "lgr:packages/desktop/src-tauri/src/proxy.rs",
+]
+
+[blocks.B51]
+paths = [
+  "lgr:packages/migrations/src/registry.ts",
+  "lgr:packages/migrations/src/start.ts",
+  "lgr:packages/api/src/unified.ts",
+  "lgr:packages/db/src/connection.ts",
+  "lgr:packages/db/src/indexes/verify.ts",
+]
+
+[blocks.B52]
+paths = [
+  "lgr:packages/server/src/child.rs",
+  "lgr:packages/server/src/ingress.rs",
+  "lgr:packages/server/src/config.rs",
+  "lgr:packages/api/src/unified.ts",
+  "lgr:packages/services/src/scheduler/registry.ts",
+  "lgr:packages/api/src/websocket/fiscal-bridge.ts",
+]
+
+[blocks.B53]
+paths = [
+  "lgr:packages/server/src/helper.rs",
+  "lgr:packages/server/src/pointer.rs",
+]
+
+[blocks.B54]
+paths = ["lgr:packages/server/src/helper.rs", "lgr:packages/server/src/night_restart.rs"]
+
+[blocks.B55]
+paths = [
+  "lgr:packages/api/src/websocket/desktop.ts",
+  "lgr:packages/config/src/access/routes.ts",
+  "lgr:packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue",
+  "lgr:packages/ui-shared/src/components/cash-register/StornoDialog.vue",
+]
+
+[blocks.B56]
+paths = [
+  "lgr:packages/desktop/src-tauri/src/update.rs",
+  "lgr:packages/api/src/controllers/desktop-v1.controller.ts",
+  "lgr:packages/api/src/controllers/desktop.controller.ts",
+  "lgr:packages/api/src/websocket/desktop.ts",
+  "lgr:packages/config/src/access/routes.ts",
+  "lgr:packages/desktop/src-tauri/src/main.rs",
+  "lgr:packages/fiscal/src/device-turn.ts",
+  "lgr:packages/api/src/invoicing/lib/cash-register-till.ts",
+]
+
+[blocks.B57]
+paths = [
+  "lgr:packages/desktop/src-tauri/src/update.rs",
+  "lgr:packages/api/src/controllers/desktop-v1.controller.ts",
+  "lgr:packages/api/src/controllers/desktop.controller.ts",
+  "lgr:packages/api/src/websocket/desktop.ts",
+  "lgr:packages/api/src/websocket/fiscal-bridge.ts",
+  "lgr:packages/fiscal/src/device-reach.ts",
+  "lgr:packages/services/src/biz/desktop/release-cache.ts",
+  "lgr:packages/server/src/desktop_releases.rs",
+  "lgr:packages/desktop/src-tauri/src/main.rs",
+  "lgr:packages/desktop/src-tauri/src/rollback.rs",
+]
+
+[blocks.B58]
+paths = [
+  "lgr:packages/desktop/src-tauri/src/main.rs",
+  "lgr:packages/desktop/src-tauri/src/update.rs",
+]
+
+[blocks.B59]
+paths = [
+  "lgr:packages/desktop/src-tauri/src/rollback.rs",
+  "lgr:packages/desktop/src-tauri/tauri.conf.json",
+  "lgr:packages/desktop/src-tauri/src/update.rs",
+]
+
+[blocks.B60]
+paths = [
+  "lgr:packages/desktop/src-tauri/src/rollback.rs",
+  "lgr:packages/desktop/src-tauri/src/update.rs",
+]
+
+[blocks.B61]
+paths = [
+  "lgr:packages/desktop/src-tauri/tauri.conf.json",
+  "lgr:packages/desktop/src-tauri/src/rollback.rs",
+]
+
+[blocks.B62]
+paths = [
+  "lgr:packages/web/src/stale.ts",
+  "lgr:packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue",
+]
