@@ -2964,7 +2964,9 @@
       "quantity": "Transfer Qty",
       "needed": "Needed",
       "total": "Total transfer",
-      "notCovered": "Some products are not fully covered. Adjust transfer quantities to proceed."
+      "notCovered": "Some products are not fully covered. Adjust transfer quantities to proceed.",
+      "issueWithout": "Issue without transfer",
+      "goesNegative": "What the transfers do not cover goes below zero: the organization allows negative stock."
     }
   },
   "pos": {

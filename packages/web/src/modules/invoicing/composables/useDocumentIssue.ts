@@ -32,6 +32,8 @@ export function useStockTransfer() {
   const shortfalls = ref<any[]>([])
   const proposals = ref<any[]>([])
   const allResolvable = ref(false)
+  /** #1240: the org allows negative stock: the dialog lets the document be issued without the transfer. */
+  const negativeAllowed = ref(false)
   const confirming = ref(false)
 
   /** Open the dialog on an availability answer that came back short. */
@@ -39,6 +41,7 @@ export function useStockTransfer() {
     shortfalls.value = check.shortfalls
     proposals.value = check.proposals
     allResolvable.value = check.allResolvable
+    negativeAllowed.value = !!check.negativeAllowed
     open.value = true
   }
 
@@ -55,7 +58,7 @@ export function useStockTransfer() {
     return createIssueTransfers(confirmed)
   }
 
-  return { open, shortfalls, proposals, allResolvable, confirming, show, check, createTransfers }
+  return { open, shortfalls, proposals, allResolvable, negativeAllowed, confirming, show, check, createTransfers }
 }
 
 /**
@@ -240,15 +243,26 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
   }
 
   /** The transfer dialog confirmed: create the transfers, then issue with them (backend confirms them first). */
-  async function confirmTransfers(confirmed: any[]): Promise<IssueOutcome> {
+  function confirmTransfers(confirmed: any[]): Promise<IssueOutcome> {
+    return issuePending(async () => ({ pendingTransferIds: await transfer.createTransfers(confirmed) }))
+  }
+
+  /**
+   * #1240: the org allows negative stock, and the person issues the document without the transfer the dialog offered:
+   * what the warehouse does not hold goes below zero.
+   */
+  function issueWithoutTransfers(): Promise<IssueOutcome> {
+    return issuePending(async () => ({}))
+  }
+
+  /** Issue the document waiting on the transfer dialog, with what the dialog decided (`decided`: the transfers, or none). */
+  async function issuePending(decided: () => Promise<{ pendingTransferIds?: string[] }>): Promise<IssueOutcome> {
     if (!pending) return 'failed'
     const { id, type, then, acknowledgeOverlap } = pending
     transfer.confirming.value = true
     try {
-      // Create transfer movements
-      const transferIds = await transfer.createTransfers(confirmed)
-      // Send invoice with pending transfer IDs (backend confirms transfers first)
-      const sendBody = { pendingTransferIds: transferIds, ...(acknowledgeOverlap ? { acknowledgeOverlap: true } : {}) }
+      // The transfers, when confirmed, are created first: the backend confirms them before it dispatches.
+      const sendBody = { ...(await decided()), ...(acknowledgeOverlap ? { acknowledgeOverlap: true } : {}) }
       const issued = await issueAttempt.run({ id, ...sendBody }, headers => sendDocumentIssue(id, sendBody, headers))
       if (!issued?.receiptError) showSuccess(t(ISSUED_KEY[type] || ISSUED_KEY.invoice))
       pending = null
@@ -271,7 +285,7 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
   }
 
   return {
-    transfer, issue, confirmTransfers, lastError, lastShortages, lastReceiptError, lastReceiptTakesPayment, paymentConfirm, answerPayment,
+    transfer, issue, confirmTransfers, issueWithoutTransfers, lastError, lastShortages, lastReceiptError, lastReceiptTakesPayment, paymentConfirm, answerPayment,
     dispatchOverlap, issueDespiteOverlap, overlapLinked,
   }
 }

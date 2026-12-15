@@ -2,7 +2,7 @@ import type { RepositoryRegistry } from 'dal'
 import type { IInvoice, IStockMovement } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
 import { QUOTE_TYPES, isQuoteType } from 'config/constants'
-import { Reservation, Product, StockMovement } from 'db/models'
+import { Org, Reservation, Product, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
 import { confirmMovement, MovementClaimedError, unclaimedMovement } from './warehouse.service.js'
 import { loadAllocationSupply } from './reservation.service.js'
@@ -167,6 +167,17 @@ export async function loadReservationBudgets(orgId: string, reservationIds: stri
       return exempt
     },
   }
+}
+
+/**
+ * #1240: whether the organization lets a document take its stock below zero (Settings → Organization, „Allow Negative
+ * Stock", `settings.inventory.allowNegativeStock`). Unset or false, a dispatch a warehouse cannot cover is refused
+ * (`validateStockAvailability`), as ever. Not the till's switch: the till has its own (`settings.cashRegister`,
+ * FR-21.16), and `assertDispatchAvailable` stays the check it runs.
+ */
+export async function orgAllowsNegativeStock(orgId: unknown): Promise<boolean> {
+  const org: any = await Org.findById(orgId, { 'settings.inventory.allowNegativeStock': 1 }).lean().exec()
+  return org?.settings?.inventory?.allowNegativeStock === true
 }
 
 export async function validateStockAvailability(
@@ -582,10 +593,11 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
   const linesToBook = [...byWarehouse.values()].flat()
 
   // Validate stock availability for dispatch movements (outgoing).
-  // Migration imports pass allowNegative to permit dispatching items not yet in stock.
+  // Migration imports pass allowNegative to permit dispatching items not yet in stock, and an org
+  // that allows negative stock (#1240) dispatches what its warehouse does not hold.
   // Incoming credit notes reduce stock too but deliberately skip validation — returning
   // more than is on hand is an operational reality the correction itself documents.
-  if (movementType === 'dispatch' && !opts?.allowNegative) {
+  if (movementType === 'dispatch' && !opts?.allowNegative && !(await orgAllowsNegativeStock(orgId))) {
     await validateStockAvailability(orgId, linesToBook, r)
   }
 
@@ -688,7 +700,8 @@ export async function reverseInvoiceStockMovement(invoice: IInvoice, userId: str
   // Validate stock availability for reverse dispatch movements. ORD-linked bill voids
   // pass allowNegative: the goods being dispatched back out are the very stock whose
   // receipt created the reservation holds — the next order sync re-balances the holds.
-  if (reverseType === 'dispatch' && !opts?.allowNegative) {
+  // An org that allows negative stock (#1240) takes them out below zero too.
+  if (reverseType === 'dispatch' && !opts?.allowNegative && !(await orgAllowsNegativeStock(orgId))) {
     await validateStockAvailability(orgId, productLines, r)
   }
 

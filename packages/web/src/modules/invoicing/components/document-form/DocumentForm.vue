@@ -209,7 +209,9 @@
       :proposals="transferProposals"
       :all-resolvable="transferAllResolvable"
       :confirming="transferConfirming"
+      :negative-allowed="transferNegativeAllowed"
       @confirm="confirmTransfers"
+      @issue-without="issueWithoutTransfers"
     />
 
     <IssuePaymentConfirmDialog :ask="paymentConfirm" @answer="answerPayment" />
@@ -697,6 +699,7 @@ const {
   onPaymentRecorded,
   isDraftDoc,
   confirmTransfers,
+  issueWithoutTransfers,
   paymentConfirm,
   answerPayment,
   dispatchOverlap,
@@ -716,6 +719,7 @@ const {
   shortfalls: transferShortfalls,
   proposals: transferProposals,
   allResolvable: transferAllResolvable,
+  negativeAllowed: transferNegativeAllowed,
   confirming: transferConfirming,
 } = doc.transfer
 

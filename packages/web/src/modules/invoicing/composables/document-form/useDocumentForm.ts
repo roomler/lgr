@@ -398,6 +398,8 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     printDeliveryReceipt, paymentDialog, payableDoc, onPaymentRecorded,
     transfer: issuer.transfer,
     confirmTransfers: issuer.confirmTransfers,
+    // #1240: the org allows negative stock: issue without the transfer the dialog offered.
+    issueWithoutTransfers: issuer.issueWithoutTransfers,
     // Owner, 2026-11-12: the payment method an outgoing invoice is issued with, confirmed first.
     paymentConfirm: issuer.paymentConfirm,
     answerPayment: issuer.answerPayment,

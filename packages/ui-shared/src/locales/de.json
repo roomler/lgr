@@ -3535,7 +3535,9 @@
       "quantity": "Umbuchungsmenge",
       "needed": "Benötigt",
       "total": "Umbuchung gesamt",
-      "notCovered": "Einige Artikel sind nicht vollständig gedeckt. Passen Sie die Umbuchungsmengen an, um fortzufahren."
+      "notCovered": "Einige Artikel sind nicht vollständig gedeckt. Passen Sie die Umbuchungsmengen an, um fortzufahren.",
+      "issueWithout": "Ohne Umbuchung ausstellen",
+      "goesNegative": "Was die Umbuchungen nicht decken, geht unter null: die Organisation erlaubt Negativbestand."
     }
   },
   "warehouse": {

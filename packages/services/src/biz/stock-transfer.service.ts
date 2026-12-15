@@ -1,7 +1,7 @@
 import { Invoice, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
 import { confirmMovement } from './warehouse.service.js'
-import { loadReservationBudgets } from './invoicing.service.js'
+import { loadReservationBudgets, orgAllowsNegativeStock } from './invoicing.service.js'
 import { createNumberedMovement } from './movement-number.js'
 
 export interface StockShortfall {
@@ -36,6 +36,12 @@ export interface StockAvailabilityResult {
   shortfalls: StockShortfall[]
   proposals: TransferProposal[]
   allResolvable: boolean
+  /**
+   * #1240: the org lets a document take its stock below zero (`orgAllowsNegativeStock`): a shortfall is told, and
+   * stops no issue. The form goes on when no other warehouse can give anything, and offers the transfer, with an
+   * issue without it, when one can.
+   */
+  negativeAllowed: boolean
 }
 
 /**
@@ -174,6 +180,7 @@ export async function checkCrossWarehouseAvailability(
     shortfalls,
     proposals,
     allResolvable: proposals.every(p => p.deficit === 0),
+    negativeAllowed: await orgAllowsNegativeStock(orgId),
   }
 }
 
