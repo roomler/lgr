@@ -58,13 +58,15 @@ export const TRY_AGAIN: BridgeRefusal = {
 /**
  * A desktop's refusal while its organisation is not written here, whose row is missing (#1222): a move's import
  * replaces the organisation's copy here, its desktops' rows with it (`take-over.service.ts`, `replaceOldCopy`), and a
- * till that comes in between finds none. `OFF_HOME`, which it tries again, never `desktop_revoked`, final for a till.
- * A row that says revoked is revoked, and a missing row where the organisation is written is gone: null for both.
+ * till that comes in between finds none. `OFF_HOME`, which it tries again, never `desktop_revoked`, final for a till:
+ * it deletes its key, and an admin must enrol it again. Asked by the bridge's registration and by the desktop socket,
+ * at its sign in and at its heartbeat (`desktop.ts`). A row that says revoked is revoked, and a missing row where the
+ * organisation is written is gone: null for both.
  */
 export async function goneWhileAway(claims: { desktopId: string; orgId: string }, e: unknown): Promise<BridgeRefusal | null> {
   if ((e as { code?: string })?.code !== 'desktop_revoked' || (await isHomeHere(claims.orgId))) return null
   if (await Desktop.exists({ _id: claims.desktopId, orgId: claims.orgId })) return null
-  logger.warn({ ...claims }, 'Fiscal bridge refused: its desktop row is missing while its organisation is not written here')
+  logger.warn({ ...claims }, 'Desktop not revoked: its row is missing while its organisation is not written here')
   return OFF_HOME
 }
 

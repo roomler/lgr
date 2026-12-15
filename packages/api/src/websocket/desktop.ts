@@ -8,6 +8,7 @@ import {
 } from 'services/biz/desktop/desktop.service'
 import { movedFor, type Moved } from 'services/biz/desktop/repoint.service'
 import { logger } from 'services/logger'
+import { goneWhileAway } from './fiscal-bridge-device.js'
 
 /**
  * `/ws/desktop` — presence, update requests and revocation notices (FR-14.21).
@@ -31,6 +32,12 @@ import { logger } from 'services/logger'
  * and at the flip itself (`repointOrgDesktops`), and then closed. Nothing of it is written here: the
  * org's rows on global are the mirror now, which only the home writes. A shell older than P3-6b
  * ignores the new types and takes the `org_moved` error that follows, as any refusal.
+ *
+ * ⚠ A move back never revokes a till (#1222). Its import replaces the org's copy on its master, the desktops' rows
+ * with it, while the org is frozen there: a till that comes in between finds no row. While the org is not written
+ * here a missing row is no revocation (`goneWhileAway`): the heartbeat is acknowledged, and the sign in is told
+ * `org_home_elsewhere`, which a shell tries again, its key kept. `desktop:revoked`, or `desktop_revoked`, would make
+ * it delete its key, and an admin would enrol it again. A row that says revoked revokes, here or not.
  *
  * ⚠ Several pods (FR-24): a desktop's socket is on ONE of them, and an admin's request lands on
  * any. So what an admin does reaches the socket through the row, at its next heartbeat (#565): a
@@ -231,8 +238,10 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
       deliverPendingUpdate(ws, desktop.updateRequestedAt)
       logger.info({ desktopId: id, orgId: String(desktop.orgId) }, 'Desktop socket authenticated')
     } catch (e: any) {
-      send(ws, { type: 'desktop:error', code: e?.code ?? 'unauthenticated', message: e?.message ?? 'Refused.' })
-      closeSocket(ws, e?.code ?? 'unauthenticated')
+      // #1222: a row a move's import has not put back yet is no revocation (`goneWhileAway`): it tries again.
+      const { code, message } = (await goneWhileAway(claims, e)) ?? { code: e?.code ?? 'unauthenticated', message: e?.message ?? 'Refused.' }
+      send(ws, { type: 'desktop:error', code, message })
+      closeSocket(ws, code)
     }
     return
   }
@@ -253,14 +262,15 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
     }
     // ⚠ Only an ACTIVE row. A revoke the other pod served reaches this socket here, within one
     // heartbeat (#565): no row matched means revoked, or an ephemeral row deleted. An error is not
-    // that, and is never read as it.
+    // that, and is never read as it. #1222: nor is a row missing while the org is not written here
+    // (`goneWhileAway`, asked as `loadActiveDesktop` refuses): acknowledged, and asked again next time.
     const row: any = await heartbeatRow(st, msg.clientTime)
-    if (!row) {
+    if (!row && !(await goneWhileAway({ desktopId: st.desktopId, orgId: String(st.orgId) }, { code: 'desktop_revoked' }))) {
       sendRevoked(ws, await orgName(st.orgId))
       return
     }
     send(ws, { type: 'desktop:heartbeat:ack', serverTime: new Date().toISOString() })
-    deliverPendingUpdate(ws, row.updateRequestedAt)
+    deliverPendingUpdate(ws, row?.updateRequestedAt)
     return
   }
 
