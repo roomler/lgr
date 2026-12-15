@@ -223,7 +223,9 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
       state.set(socketKey(ws), { timer: null, desktopId: id, orgId, connId })
       if (!sockets.has(id)) sockets.set(id, new Set())
       sockets.get(id)!.add(ws)
-      await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, { $set: { lastSeenAt: new Date(), 'lastPresence.connId': connId } })
+      // #1222: while its organisation is freezing or frozen here the write is refused, and the read above answers.
+      await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, { $set: { lastSeenAt: new Date(), 'lastPresence.connId': connId } }).exec()
+        .catch((e: unknown) => { if (!(e instanceof HomeElsewhereError)) throw e })
       send(ws, { type: 'desktop:authenticated', desktopId: id, serverTime: new Date().toISOString() })
       // A request made while it was reconnecting, on whichever pod.
       deliverPendingUpdate(ws, desktop.updateRequestedAt)
@@ -305,13 +307,16 @@ export function tickDesktops(): number {
 
 let ticker: ReturnType<typeof setInterval> | null = null
 
+/** The socket's handlers, as `setupDesktopWS` wires them. Exported for the tests. */
+export const desktopSocketHandlers = {
+  open(ws: any) { handleDesktopOpen(ws) },
+  // ⚠ Caught: a rejection let go here ends the API process, every socket with it (#1222).
+  message(ws: any, message: any) { handleDesktopMessage(ws, message).catch((err: unknown) => logger.error({ err }, 'desktop socket: a message failed')) },
+  close(ws: any) { handleDesktopClose(ws)?.catch((err: unknown) => logger.error({ err }, 'desktop socket: a close failed')) },
+}
+
 export function setupDesktopWS(app: any): void {
-  app.ws('/ws/desktop', {
-    open(ws: any) { handleDesktopOpen(ws) },
-    // ⚠ Caught: a rejection let go here ends the API process, every socket with it (#1222).
-    message(ws: any, message: any) { handleDesktopMessage(ws, message).catch((err: unknown) => logger.error({ err }, 'desktop socket: a message failed')) },
-    close(ws: any) { handleDesktopClose(ws)?.catch((err: unknown) => logger.error({ err }, 'desktop socket: a close failed')) },
-  })
+  app.ws('/ws/desktop', desktopSocketHandlers)
   if (!ticker) {
     ticker = setInterval(tickDesktops, DESKTOP_TICK_MS)
     // It must never be what keeps a process alive (a test run, a graceful stop).

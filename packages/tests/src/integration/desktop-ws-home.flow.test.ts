@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup.js'
 import { createTestOrg } from '../helpers/factories.js'
 import { captureRejection } from '../helpers/capture-rejection.js'
@@ -7,7 +7,8 @@ import { mongoose } from 'db/connection'
 import { Desktop, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
-import { handleDesktopClose, handleDesktopMessage, handleDesktopOpen } from '../../../api/src/websocket/desktop'
+import { logger } from 'services/logger'
+import { desktopSocketHandlers, handleDesktopClose, handleDesktopMessage, handleDesktopOpen } from '../../../api/src/websocket/desktop'
 
 /**
  * roomler/lgr#1222: a desktop's heartbeat is answered while its organisation is freezing or frozen on its master.
@@ -37,15 +38,15 @@ function fakeWs() {
   }
 }
 
-/** A master's till, its desktop's socket authenticated while the org is written here. */
-async function authenticatedTill() {
+/** A master's till, its desktop's socket authenticated while its org is in `state` here (written, by default). */
+async function authenticatedTill(state: 'active' | 'freezing' = 'active') {
   const org = await createTestOrg()
   const desktop = await Desktop.create({
     orgId: org._id, name: 'Till 1', machineId: 'm-1', installationId: `inst-${Math.random()}`,
     publicKey: 'x'.repeat(60), keyEpoch: 1, status: 'active', lastSeenAt: new Date('2026-12-01T08:00:00Z'),
   })
   const { token } = signDesktopToken({ desktopId: String(desktop._id), orgId: String(org._id), keyEpoch: 1 })
-  await OrgHome.collection.insertOne({ orgId: org._id, home: NODE, epoch: 1, state: 'active', since: new Date() } as any)
+  await OrgHome.collection.insertOne({ orgId: org._id, home: NODE, epoch: 1, state, since: new Date() } as any)
   ;(config.node as any).role = 'master'
   ;(config.node as any).id = NODE
   forgetAllHomes()
@@ -53,9 +54,9 @@ async function authenticatedTill() {
   handleDesktopOpen(ws)
   await handleDesktopMessage(ws, JSON.stringify({ type: 'desktop:auth', token }))
   expect(ws.has('desktop:authenticated')).toBe(true)
-  // Seen long ago, so that any write of a heartbeat shows.
+  // Seen long ago, so that any write of a heartbeat shows. Raw: the org may be freezing.
   const seen = new Date('2026-12-01T08:00:00Z')
-  await Desktop.updateOne({ _id: desktop._id, orgId: org._id }, { $set: { lastSeenAt: seen } })
+  await Desktop.collection.updateOne({ _id: desktop._id, orgId: org._id }, { $set: { lastSeenAt: seen } })
   return { orgId: String(org._id), desktopId: String(desktop._id), ws, seen }
 }
 
@@ -125,6 +126,53 @@ describe("a desktop's heartbeat while its organisation moves (#1222)", () => {
       expect(thrown).toBeNull()
       expect(await lastSeen(t)).not.toBe(new Date(t.seen).toISOString())
     } finally {
+      await handleDesktopClose(t.ws)
+    }
+  })
+})
+
+describe('a desktop socket through a move (#1222)', () => {
+  it('authenticates a till while its organisation is freezing, answered from a read, and writes nothing', async () => {
+    const t = await authenticatedTill('freezing')
+    try {
+      expect(t.ws.has('desktop:error')).toBe(false)
+      expect(t.ws.closed).toEqual([])
+      expect(await lastSeen(t)).toBe(new Date(t.seen).toISOString())
+    } finally {
+      await handleDesktopClose(t.ws)
+    }
+  })
+
+  it('a heartbeat writes its row, and reads it while the organisation moves, in its organisation', async () => {
+    const t = await authenticatedTill()
+    const write = spyOn(Desktop, 'findOneAndUpdate')
+    const read = spyOn(Desktop, 'findOne')
+    const inOrg = (c: any[]) => String(c[0]?._id) === t.desktopId && String(c[0]?.orgId) === t.orgId
+    try {
+      await handleDesktopMessage(t.ws, heartbeat())
+      await homeState(t.orgId, 'freezing')
+      await handleDesktopMessage(t.ws, heartbeat())
+      expect(write.mock.calls.length).toBeGreaterThan(0)
+      expect(write.mock.calls.every(inOrg)).toBe(true)
+      expect(read.mock.calls.some(inOrg)).toBe(true)
+    } finally {
+      write.mockRestore()
+      read.mockRestore()
+      await handleDesktopClose(t.ws)
+    }
+  })
+
+  it("the socket's message handler catches what fails, and logs it: it never ends the API process", async () => {
+    const t = await authenticatedTill()
+    const logged = spyOn(logger, 'error')
+    const write = spyOn(Desktop, 'findOneAndUpdate').mockImplementation((() => ({ lean: async () => { throw new Error('the database did not answer in time') } })) as any)
+    try {
+      desktopSocketHandlers.message(t.ws, heartbeat())
+      for (let i = 0; i < 100 && !logged.mock.calls.length; i++) await new Promise(resolve => setTimeout(resolve, 10))
+      expect(logged.mock.calls.some(c => String(c[1]).includes('a message failed'))).toBe(true)
+    } finally {
+      write.mockRestore()
+      logged.mockRestore()
       await handleDesktopClose(t.ws)
     }
   })

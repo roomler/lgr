@@ -157,7 +157,8 @@ export function setupWebSocket(app: Elysia) {
 
   return app.ws('/ws/tasks', {
     open(ws) { handleTasksOpen(ws) },
-    message(ws, message: any) { void handleTasksMessage(ws, message) },
+    // ⚠ Caught: a rejection let go here ends the API process, every socket with it (#1222).
+    message(ws, message: any) { handleTasksMessage(ws, message).catch((err: unknown) => logger.error({ err }, 'tasks socket: a message failed')) },
     close(ws) { handleTasksClose(ws) },
   })
 }
