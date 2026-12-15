@@ -521,6 +521,8 @@ paths = [
   "lgr:packages/server/src/service.rs",
   "lgr:packages/server/src/config.rs",
   "lgr:packages/server/src/pointer.rs",
+  "lgr:packages/server/src/child.rs",
+  "lgr:packages/api/src/unified.ts",
 ]
 
 [blocks.B45]
