@@ -286,3 +286,37 @@ focused field is never padded.
   `typing-during-load.spec.ts` (3: a bill, an article's pricing, a movement opened from the one it reverts). With the
   record in, an invoice, an article's Edit and its Pricing page shot at 1366 px are pixel for pixel the same with the
   fieldset as with it taken out of the page.
+
+## An edit view moved onto another record shows that record (#1274, 2026-12-15)
+
+Reproduced on production (the demo org, read-only): on article A's form, the app's own router moved to article B's
+address; the address read B, and the inputs still read A's SKU and name 4 s later, so a Save there would have written
+A into B. A change of `:id` alone kept the view, and every edit view but the documents (`useDocumentRouteKey`), the
+journal entries and the movements (`reloadsOnIdChange`) reads its record once, on mount: Product, Contact, the client
+and internal orders, Account, BankAccount, ExchangeRate, FixedAsset, Category, InventoryCount, Warehouse,
+PosDeviceDetail, Employee, PayrollRun, Timesheet. The move people make is a restore from the Pending Changes panel
+(`ModuleLayout#handleRestore`): on article A's form, restoring a kept edit of article B showed A, and B's kept edit was
+never applied (`tryRestore` runs on mount).
+- `ui-shared/nav/record-view-key`: `nextRecordView` (pure) and `useRecordViewKey`, the key of the `<router-view>` in
+  `ModuleLayout` (beside `viewKey`, FR-24.6) and in the portal's `DefaultLayout`. The issue named `App.vue` and
+  `DefaultLayout`; the module views render under `ModuleLayout`'s, through each module's `ModuleOutlet`.
+- `usePendingChanges` runs its leave guard on such a move too (`updateGuards`): vue-router runs a record's leave guards
+  only when the move leaves the record, and A's unsaved edits went with the remounted form without a word. A change of
+  tab or query, and a create moving onto its own route, ask nothing.
+- ⚠ **A view moved from one stored record onto another is mounted afresh** (#1274): the `<router-view>` of `ModuleLayout`
+  and of the portal's `DefaultLayout` is keyed by `ui-shared/nav/record-view-key#useRecordViewKey`, which changes only
+  when the same route record moves its `:id` from one stored id to another (`new` and no id are not stored). Unkeyed,
+  Vue Router kept the view, and a form that reads its record on mount went on showing article A under B's address (a
+  restore from the Pending Changes panel moved it so); its Save wrote A into B. So a new edit view reads its record on
+  mount and needs no watcher on `route.params.id`. The key stays for a create moving onto its own edit route (FR-22.16:
+  `useDocumentRouteKey#adopt`, `MovementFormView#showSaved`, a document's issue), for a change of tab or query
+  (`?restore=`, `?line=`), and for a move onto another route record. Two records that show the same component with a
+  stored id on each are NOT remounted between them, and a move from a stored record onto `new` is the view's own
+  (`useDocumentRouteKey`, `openPage`'s `viewKey`): give an edit view one record. `usePendingChanges` puts its leave
+  guard on the record's `updateGuards` too, so such a move asks about unsaved edits, or keeps them, as a leave does.
+- `useDocumentRouteKey` and the in-place reloads of JournalEntryFormView and MovementFormView stay, for the moves the
+  key leaves to them (onto a new document; a view the same instance keeps).
+- Tests: `unit/record-view-key.test.ts` (15), `unit/pending-changes-guard.test.ts` (+4; the load of another record now
+  answers the question first), e2e `in-place-record-move.spec.ts` (3: an in-place move shows B and a Save writes B; the
+  panel's restore of B on A's form; an unsaved edit of A is asked about, and kept). On master's build each of the
+  three failed at its first check of the move.

@@ -310,9 +310,10 @@ their next write or the backfill, whose config declares the parts, puts them bac
 - ⚠ **An edit form takes no input until it holds its record** (#1260): a figure typed while the record loaded ended as
   another (`0.12345678` stored as 0.12003457). `usePendingChanges#recordLoadPending` is true from setup on an edit
   form, and again when the view moves from one stored record onto another, but only on a view that sets
-  `reloadsOnIdChange` (JournalEntryFormView and MovementFormView): no `<router-view>` is keyed, so the same view stays
-  across the move, and only those two load the new id in place. Set it on any other view and a move onto another
-  record (a restore from the Pending Changes panel does one) locks the form for good. It ends with `markLoaded`,
+  `reloadsOnIdChange` (JournalEntryFormView and MovementFormView), which load the new id in place where the same view
+  stays across the move. Under a shell such a move mounts the view afresh (#1274, the next bullet), and it waits from
+  setup. Set it on a view that does not load a new id in place, and a move that keeps that view on another record
+  locks the form for good. It ends with `markLoaded`,
   `markClean`, the returned `snapshot`, `markSaved` or a restore, and only when they succeed. `EntityFormShell` reads
   it (`RECORD_LOAD_PENDING`): a progress line, the paper's fieldset `disabled` and `inert`, the actions disabled. So:
   a view's load must end in one of those or in `loadFailed` (the error card), and nothing it awaits before may throw
@@ -321,6 +322,17 @@ their next write or the backfill, whose config declares the parts, puts them bac
   inert. `inert` is needed beside `disabled`: a select or autocomplete opens its menu on a press on the field around
   its input, which a disabled fieldset does not stop. A browser test types once the field is enabled: `fill` and
   `click` wait for that, `focus()`, `press` and `pressSequentially` do not (`typing-during-load.spec`).
+- ⚠ **A view moved from one stored record onto another is mounted afresh** (#1274): the `<router-view>` of `ModuleLayout`
+  and of the portal's `DefaultLayout` is keyed by `ui-shared/nav/record-view-key#useRecordViewKey`, which changes only
+  when the same route record moves its `:id` from one stored id to another (`new` and no id are not stored). Unkeyed,
+  Vue Router kept the view, and a form that reads its record on mount went on showing article A under B's address (a
+  restore from the Pending Changes panel moved it so); its Save wrote A into B. So a new edit view reads its record on
+  mount and needs no watcher on `route.params.id`. The key stays for a create moving onto its own edit route (FR-22.16:
+  `useDocumentRouteKey#adopt`, `MovementFormView#showSaved`, a document's issue), for a change of tab or query
+  (`?restore=`, `?line=`), and for a move onto another route record. Two records that show the same component with a
+  stored id on each are NOT remounted between them, and a move from a stored record onto `new` is the view's own
+  (`useDocumentRouteKey`, `openPage`'s `viewKey`): give an edit view one record. `usePendingChanges` puts its leave
+  guard on the record's `updateGuards` too, so such a move asks about unsaved edits, or keeps them, as a leave does.
 
 ### App Hub (Portal UI)
 
