@@ -12,7 +12,7 @@ import { livePresence } from 'services/biz/fiscal-presence.service'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
 import { logger } from 'services/logger'
 import { bridgeHolder, handleClose, handleMessage, presenceTick } from '../../../api/src/websocket/fiscal-bridge'
-import { writeDevice } from '../../../api/src/websocket/fiscal-bridge-device'
+import { letGo, writeDevice, type HeldBridge } from '../../../api/src/websocket/fiscal-bridge-device'
 
 /**
  * roomler/lgr#1222: a till's bridge is routed only where its organisation is written, and every bridge the hub routes
@@ -422,6 +422,43 @@ describe('a refused write never cuts a command, and every bridge is answered (#1
       const thrown = await captureRejection(handleMessage(ws, t.msg))
       expect(thrown).toBeNull()
       expect(ws.last('fiscal:bridge:error')?.code).toBe('desktop_revoked')
+    } finally {
+      await handleClose(ws)
+    }
+  })
+
+  // The import puts the row back between the registration's read and the check (frozen), or puts it back and the org
+  // is home again (active): the row is read once, and a row now active is tried again, never revoked.
+  for (const state of ['frozen', 'active'] as const) {
+    it(`a till whose first read found no desktop row, the row back by the check (${state}), is told to try again`, async () => {
+      const t = await till(state)
+      const read = spyOn(Desktop, 'findById').mockImplementationOnce((() => Promise.resolve(null)) as any)
+      const ws = fakeWs()
+      try {
+        const thrown = await captureRejection(handleMessage(ws, t.msg))
+        expect(thrown).toBeNull()
+        expect(read.mock.calls.length).toBeGreaterThan(0)
+        expect(ws.last('fiscal:bridge:error')?.code).toBe('org_home_elsewhere')
+        expect(ws.closed.map(c => c.reason)).toEqual(['org_home_elsewhere'])
+      } finally {
+        read.mockRestore()
+        await handleClose(ws)
+      }
+    })
+  }
+
+  it('a let go of a socket the hub no longer holds never takes the printer of the bridge that replaced it', async () => {
+    const t = await till('active')
+    const ws = await registered(t)
+    try {
+      // The same till's earlier socket, replaced by `ws`, with a command of its own still out.
+      const old: HeldBridge = { orgId: t.orgId, deviceNumber: t.deviceNumber, deviceId: t.deviceId, connId: 'replaced', ws: fakeWs(), key: {} }
+      const withdrawn: HeldBridge[] = []
+      const hub = { holds: () => false, commandOut: () => true, withdraw: async (h: HeldBridge) => { withdrawn.push(h) } }
+      expect(await letGo(old, hub)).toBe(true)
+      expect(withdrawn).toEqual([old])
+      expect(isDeviceConnected(t.deviceId)).toBe(true)
+      expect(bridgeHolder(t.orgId, t.deviceNumber)).not.toBeNull()
     } finally {
       await handleClose(ws)
     }

@@ -270,6 +270,40 @@ describe('a move back never revokes a till (#1222)', () => {
     }
   })
 
+  // The import puts the row back between the heartbeat's read and the check (frozen), or puts it back and the org is
+  // home again (active): the row is read once, and a row now active is tried again, never revoked.
+  for (const state of ['frozen', 'active'] as const) {
+    it(`a heartbeat whose read found no row, the row back by the check (${state}), is acknowledged, never revoked`, async () => {
+      const t = await authenticatedTill()
+      if (state === 'frozen') await homeState(t.orgId, state)
+      const read = spyOn(Desktop, 'findOneAndUpdate').mockImplementationOnce((() => ({ lean: async () => null })) as any)
+      try {
+        const thrown = await captureRejection(handleDesktopMessage(t.ws, heartbeat()))
+        expect(thrown).toBeNull()
+        expect(t.ws.has('desktop:revoked')).toBe(false)
+        expect(t.ws.has('desktop:heartbeat:ack')).toBe(true)
+        expect(t.ws.closed).toEqual([])
+      } finally {
+        read.mockRestore()
+        await handleDesktopClose(t.ws)
+      }
+    })
+  }
+
+  it("a token whose organisation is not its row's is revoked where that organisation is written, the row active", async () => {
+    const mine = await till()
+    const other = await till()
+    // The token names this org, the row is the other org's: the check of the row reads it in the token's org only.
+    const { token } = signDesktopToken({ desktopId: other.desktopId, orgId: mine.orgId, keyEpoch: 1 })
+    const ws = await signIn(token)
+    try {
+      expect(ws.has('desktop:authenticated')).toBe(false)
+      expect(ws.sent.filter(m => m.type === 'desktop:error').map(m => m.code)).toEqual(['desktop_revoked'])
+    } finally {
+      await handleDesktopClose(ws)
+    }
+  })
+
   it('a row that says revoked revokes while the organisation is frozen, at the sign in too', async () => {
     const t = await till('frozen')
     await Desktop.collection.updateOne({ _id: new mongoose.Types.ObjectId(t.desktopId) }, { $set: { status: 'revoked' } })

@@ -35,9 +35,13 @@ import { goneWhileAway } from './fiscal-bridge-device.js'
  *
  * ⚠ A move back never revokes a till (#1222). Its import replaces the org's copy on its master, the desktops' rows
  * with it, while the org is frozen there: a till that comes in between finds no row. While the org is not written
- * here a missing row is no revocation (`goneWhileAway`): the heartbeat is acknowledged, and the sign in is told
- * `org_home_elsewhere`, which a shell tries again, its key kept. `desktop:revoked`, or `desktop_revoked`, would make
- * it delete its key, and an admin would enrol it again. A row that says revoked revokes, here or not.
+ * here a missing row is no revocation, nor anywhere a row active again by the check (`goneWhileAway`): the heartbeat
+ * is acknowledged, and the sign in is told `org_home_elsewhere`. A row that says revoked revokes, here or not.
+ * What the shell does with each (`presence.rs`, `main.rs`, `enroll.rs`, `bridge.rs`): `desktop:revoked` stops its
+ * bridge and deletes its key, and an admin must enrol it again; the token mint's 401 `desktop_revoked` does the same.
+ * A `desktop:error` at the sign in, whatever its code, `desktop_revoked` too, is a refusal: the shell says "Signed
+ * out", keeps its key and tries again in 60 s. On the bridge's socket `desktop_revoked` is final, the bridge stops and
+ * never tries again, while `org_home_elsewhere` it tries again.
  *
  * ⚠ Several pods (FR-24): a desktop's socket is on ONE of them, and an admin's request lands on
  * any. So what an admin does reaches the socket through the row, at its next heartbeat (#565): a

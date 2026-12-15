@@ -62,11 +62,17 @@ export const TRY_AGAIN: BridgeRefusal = {
  * it deletes its key, and an admin must enrol it again. Asked by the bridge's registration and by the desktop socket,
  * at its sign in and at its heartbeat (`desktop.ts`). A row that says revoked is revoked, and a missing row where the
  * organisation is written is gone: null for both.
+ *
+ * ⚠ The row is read once, after the home, and a row active now is tried again, here or not: the import may put it
+ * back between the caller's read and this one, and the org may be home again by then. Before, a row found again was
+ * taken as revoked, and a till whose heartbeat fell in that moment deleted its key.
  */
 export async function goneWhileAway(claims: { desktopId: string; orgId: string }, e: unknown): Promise<BridgeRefusal | null> {
-  if ((e as { code?: string })?.code !== 'desktop_revoked' || (await isHomeHere(claims.orgId))) return null
-  if (await Desktop.exists({ _id: claims.desktopId, orgId: claims.orgId })) return null
-  logger.warn({ ...claims }, 'Desktop not revoked: its row is missing while its organisation is not written here')
+  if ((e as { code?: string })?.code !== 'desktop_revoked') return null
+  const here = await isHomeHere(claims.orgId)
+  const row = await Desktop.findOne({ _id: claims.desktopId, orgId: claims.orgId }, { status: 1 }).lean()
+  if (row ? row.status !== 'active' : here) return null
+  logger.warn({ ...claims, row: row ? 'active' : 'missing' }, 'Desktop not revoked: its row is active now, or missing while its organisation is not written here')
   return OFF_HOME
 }
 
