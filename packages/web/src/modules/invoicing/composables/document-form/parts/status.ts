@@ -10,6 +10,7 @@ import { canOpenPage, pageById } from 'ui-shared/nav/page-registry'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import type { SmartButtonDef, StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import { canRecordPayment } from '../../document-row-actions'
+import { statusLine } from '../configs'
 import type { FormState } from './state'
 import type { FormLoad } from './load'
 
@@ -23,14 +24,8 @@ export function useFormStatus(s: FormState, load: FormLoad) {
   // ── status pipeline (i18n) ──
   // Carry the i18n KEYS (not resolved strings) so EntityFormShell resolves them in the render
   // path (`{{ $t(step) }}`) — that re-runs on locale change, unlike a pre-resolved string array
-  // which only refreshes on remount.
-  const statusDef = computed<StatusDef | undefined>(() => {
-    if (!isEdit.value) return undefined
-    const steps = config.status.map((s) => s.i18n)
-    const matchIdx = config.status.findIndex((s) => s.match.includes(invoiceStatus.value))
-    const idx = matchIdx >= 0 ? matchIdx : 0
-    return { steps, current: steps[idx] }
-  })
+  // which only refreshes on remount. A status on no step is named as itself (#1270, `configs.ts#statusLine`).
+  const statusDef = computed<StatusDef | undefined>(() => (isEdit.value ? statusLine(config, invoiceStatus.value) : undefined))
 
   /** #171: the cash sale this invoice was issued for — its lines are that sale's, so no import. */
   const cashSaleRef = computed<{ cashSaleId: string; number: string; issueDate: string } | null>(() => invoiceData.value?.cashSaleRef || null)
