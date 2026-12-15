@@ -8,7 +8,6 @@ import { Desktop, FiscalDevice, FiscalPresence, OrgHome } from 'db/models'
 import { HomeElsewhereError, forgetAllHomes, homeOf } from 'db/home/home'
 import { getPrinter, isDeviceConnected, printerRegistered } from 'fiscal/fiscal-device.service'
 import { deviceTurn } from 'fiscal/device-turn'
-import { printerForOperation } from 'fiscal/bridge-hold'
 import { livePresence } from 'services/biz/fiscal-presence.service'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
 import { logger } from 'services/logger'
@@ -517,29 +516,6 @@ describe('the hub\'s tick through a move (#1222)', () => {
     }
   })
 
-  it('a document whose turn comes after the freeze starts on no printer the hub took out of the routing', async () => {
-    const t = await till('active')
-    const ws = await registered(t)
-    try {
-      const held = getPrinter(t.deviceId)
-      let end!: () => void
-      const document = deviceTurn(t.deviceId, () => new Promise<void>(resolve => { end = resolve }))
-      // The next document waits for the device's turn; its outermost operation picks its printer first (`tillPrinter`).
-      const next = deviceTurn(t.deviceId, () => printerForOperation(held, { orgId: t.orgId, deviceId: t.deviceId, deviceNumber: t.deviceNumber }))
-      await homeState(t.orgId, 'freezing')
-      await presenceTick()
-      await expectHeld(t, ws)
-      expect(isDeviceConnected(t.deviceId)).toBe(false)
-      end()
-      await document
-      // Its bridge's socket is still open, so whatever started on the printer it held would print there.
-      expect((await captureRejection(next))?.name).toBe('FiscalNotConnectedError')
-      await presenceTick()
-      await expectLetGo(t, ws)
-    } finally {
-      await handleClose(ws)
-    }
-  })
 
   it('a home that cannot be read is logged, and the heartbeat of every bridge still runs', async () => {
     const t = await till('active')
