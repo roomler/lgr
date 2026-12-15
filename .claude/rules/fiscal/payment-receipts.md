@@ -57,7 +57,8 @@ invoice still due until the courier pays).
   wrote. ⚠ `isImportedDocument` is `ocr_import` on its FIRST status entry and nothing else, because a
   copy does not carry that and no route writes it. The `ocr-import` tag is copied by „Копирай" and a
   user can type it; `importedFrom` is LGR moving its own document between nodes, which prints like
-  any other.
+  any other. Since #1248 a credit note on an imported invoice may print a storno, citing the receipt a person brought
+  for the invoice (`fiscal/cash-register.md`); the invoice itself still prints nothing.
 
 - ⚠ **Where LGR prints, `PUT` never settles**: `syncCashSettlement` takes one input, `settles`, and with
   `settles: false` it never adds or shrinks a payment and only says what is owed, so a raised total is

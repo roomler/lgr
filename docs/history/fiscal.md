@@ -1029,3 +1029,51 @@ invoice issued for a till sale, that sale's own). The door is `api/src/invoicing
   back on another pod, never back: the route's own answer after 5 s, lost long ago, a GET), the hub's stamp and a
   revocation's none, a command in flight never sent through the next bridge, and three till sales on the Eltrade
   simulator (one arriving in the gap, one that waited for its turn across a drop and a return, one dropped mid-print).
+
+## A credit note on an imported invoice refunds in cash or by card, by a storno of the other system's receipt (2026-12-15, #1248)
+
+regal-pz's invoices imported from PlusMinus are paid at the counter, and PlusMinus printed their receipts on the
+shop's Eltrade device. A credit note on one could be refunded only by bank: LGR had no receipt of its own to storno,
+and the refund was refused (`no_receipt_to_storno`, reason `imported` since #1247, in `docs/history/invoicing.md`). The
+owner, 2026-12-15: "yes, build that". FR-23 §2.5 now says so.
+
+- **The cashier brings the receipt off the slip.** On that refusal the credit note's form and the refund dialog offer
+  „Въведи бона" (`bringsForeignReceipt`, `BringReceiptDialog.vue`) to whoever holds `cash-sales.storno`. Its dialog
+  asks for the УНП, the receipt number, the date and the time, and opens on a receipt brought before, to correct it,
+  or else on a УНП found in the invoice's notes (`unpInNotes`) and the invoice's date. Its button saves, then issues
+  the note or records the refund again.
+- **`POST /org/:orgId/invoices/:id/foreign-receipt`** (`foreign-receipt.controller.ts`, under `cash-sales.storno`, the
+  permission a refund at the counter already needs) checks them and stores them on the invoice as
+  `register.foreignReceipt` (`unp`, `receiptNumber`, `printedAt`, `deviceId`, `broughtBy`, `broughtAt`). The trail
+  records `foreign_receipt`. It reaches no device: the refund itself goes through `/send` or `/payments` on the note,
+  as every refund does.
+- **The storno** (`services/biz/cash-register/foreign-receipt.ts`): `refundBacking` counts the invoice itself as the
+  receipt brought (`broughtReceipt`), so the machinery is a receipt's, unchanged. Its budget is the invoice's money
+  per VAT rate, claimed in the invoice's `register.refundClaims`, so a second note sees what the first took. The storno
+  cites the brought УНП, number and moment, and prints only on the device the УНП names (else
+  `receipt_on_other_device`).
+- **Which invoices**: an outgoing invoice imported from another system (`statusHistory[0].reason === 'ocr_import'`, read
+  by `isImportedDocument`, now in `imported-document.ts`), paid in full in cash or by card at the counter, and not
+  voided. Otherwise 422 `foreign_receipt_refused` with reason `not_imported` (its refund cites LGR's own receipt) or
+  `not_at_counter` (refund it by bank). A partial counter payment is still refunded by bank: nothing proves what its
+  receipt printed rate by rate.
+- **What is cited**: a УНП in the fiscal form (`ED338085-1111-0082884`, upper-cased), the number's digits, and a date
+  and time read in Bulgarian time that are a real moment and not in the future (else `unp`, `number`, `date`). The
+  УНП's first part must be one of the org's fiscal devices (else `device`, which names the number to add). regal-pz's
+  PlusMinus receipts carry `ED338085`, the shop's online Eltrade device.
+- **Refunded once**: a receipt belongs to one invoice. The same УНП, or the same device's number within 31 days, is 409
+  `taken`, which names the invoice that cites it.
+- **Corrections** until a storno cites it, then 409 `foreign_receipt_cited`. One that lands between a storno's claim
+  and its print is refused, 409 `foreign_receipt_changed`: the claim is given back, nothing prints, and the next press
+  cites the receipt as it stands.
+- **Frozen once cited**: the invoice stands as a fiscally paid one (`freezeRefusal`: `fiscally_paid`, `foreign: true`).
+  Its total no longer changes, and it is neither voided nor rolled back.
+- The refusals have their words in the four languages (`FOREIGN_RECEIPT_KEYS` and `foreignReceiptRefusalKey` in
+  `receipt-refusal.ts`; `cashRegister.receipt.foreignReceiptChanged`).
+- On prod, read for the pull request on 2026-12-15: only 7 of regal-pz's 916 imported counter invoices carry „УНП:"
+  in their notes, so the cashier will mostly type it off the slip.
+- Tests: `integration/cash-invoice-foreign-receipt.flow.test.ts` (new: every refusal, the input ones too; the storno on
+  the named device, in cash at issue and by card later; the budget per rate across two notes; `taken`; a correction;
+  the freeze; the claim given back on a moved citation), `unit/receipt-lines.test.ts` (the refusal helpers,
+  `unpInNotes`, the keys in all four languages).
+- The code: PR #1259.

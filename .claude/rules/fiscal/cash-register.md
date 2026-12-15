@@ -201,6 +201,31 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   the four locales: without them the screens show the general words. On any of these the document form offers
   „Издай по банков път" (`refundGoesByBank`, `issue-by-bank`), which sets the method, saves and issues.
 
+- ⚠ **A note on an imported invoice refunds at the counter by a storno of the receipt the other system printed**
+  (#1248, `foreign-receipt.ts`; the owner, 2026-12-15). Only on an outgoing invoice that is imported
+  (`isImportedDocument`), paid in full in cash or by card at the counter and not voided. On `no_receipt_to_storno` /
+  `imported` the form and the refund dialog offer „Въведи бона" (`bringsForeignReceipt`, `BringReceiptDialog.vue`) to
+  whoever holds `cash-sales.storno`: the cashier copies the УНП, number, date and time off the slip, and
+  `POST /invoices/:id/foreign-receipt` (under that permission) stores them as `register.foreignReceipt`. `refundBacking`
+  then counts the invoice itself as that receipt (`broughtReceipt`): the budget is the invoice's money per rate,
+  claimed in the invoice's own `register.refundClaims`, and the storno cites the brought УНП, number and moment, on the
+  device the УНП names. A partial counter payment printed nothing that splits by rate: it stays `imported`, by bank.
+  `isImportedDocument` lives in `imported-document.ts` (`payment-receipt.service.ts` re-exports it), and
+  `foreign-receipt.ts` reads it there: `payment-receipt.service.ts` imports `foreign-receipt.ts`.
+
+- ⚠ **The door refuses before it writes**: 422 `foreign_receipt_refused` with `reason` `not_imported` (any invoice but
+  an imported outgoing one not issued for a till sale), `not_at_counter`, `unp` (not in the fiscal form,
+  `ED338085-1111-0082884`), `number` (not digits), `date` (not a moment in Bulgarian time, or in the future) or `device`
+  (the УНП's device is not one of the org's); 409 `taken` when another invoice cites the same УНП, or the same device's
+  number within 31 days. A new `reason` needs its key in `FOREIGN_RECEIPT_KEYS` (`receipt-refusal.ts`) and in the four
+  locales.
+
+- ⚠ **A brought receipt is corrected until a storno cites it, and never after**: the write's own filter asks for no
+  claim on the invoice (409 `foreign_receipt_cited`), and `takeFromCited` reads the citation again after its claim
+  (`citationMoved`): one corrected in between gives the claim back, and nothing prints (409 `foreign_receipt_changed`).
+  Once cited, the invoice is frozen as one whose receipt printed (`freezeRefusal` → `foreignFreeze`: `fiscally_paid`,
+  `foreign: true`): its total stays, and it is neither voided nor rolled back.
+
 - ⚠ **A refund at issue is for what the issue decided** (`issue.tender`, `tenderMoved`). Its claim stands until
   the storno does, as a receipt's, and moved, nothing prints (`receiptCode: 'issue_tender_moved'`). Between two
   stornos nothing holds the note, and on a retry nothing holds it at all, so `refund` asks `refundMoved` before each
