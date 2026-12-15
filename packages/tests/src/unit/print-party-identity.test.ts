@@ -165,12 +165,15 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  * taken out of `LINE_GRID_CSS`, every form hashed to its value from 2026-12-13 again: 5dcdf4f1…, 3e4e0cd1…, 143bb242…,
  * 87c3af49…, 5b950ea0…, 345f5f5b…, 3848445c…, e658ee0d…, and the cash sale without a discount 865e8ce5…. The
  * worksheets' hashes read their cells' values, which the rule does not touch: they keep theirs.
+ *
+ * The credit note was re-taken on 2026-12-15, when a credit or debit note began to print as the ОРИГИНАЛ and an
+ * unmarked copy, as a sales invoice does (owner, #1251: `printsOriginalAndCopy`). It was 9f029458… before.
  */
 const BEFORE: Record<string, string> = {
   'invoice: sales invoice, with its place (bg)': '9a49156bfbd176c487a3fd7a8f89927017d561d9f467b861429baf685e1a8c5f',
   'invoice: sales invoice, no place (en)': '4840bb027fb0f588c873a90fd5430a267d01afcd8da25bb441ad316c3fa2c5c0',
   'invoice: bill (bg)': '4d76d01107cdb1e5d0db25c11910ac4ef7a649744c25ecfe68690af305548fe3',
-  'invoice: credit note (de)': '9f029458dfb7fd146cef42621b6f8bbd99e758b8ae23d726f8494fdf373f59c3',
+  'invoice: credit note (de)': '33e076130ffd98298303b207d45b9f8df7751c3e87fff5db632ef33594fc98c8',
   'invoice: draft proforma (mk)': 'dc360c6fbda27109e8474a3982576b58c1fffcb1cbbf8ad553ef53c117dfdd38',
   'invoice: cash sale (bg)': '0bf9ba839511e97a963ab02353e791de5e6af6ebe09bf0494c83e1e45c400eb0',
   'companion: certificate (bg)': '78e522bef03317d26b5fc1adcdf39a8a6cef2648be8b2a5b5a8ca6e853d48491',

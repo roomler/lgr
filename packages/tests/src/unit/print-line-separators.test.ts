@@ -316,9 +316,11 @@ describe('the Excel sheets: a dotted border between two line rows', () => {
   it('the invoicing document, the legacy columns and the grid\'s', async () => {
     const row = { ...INVOICE, contactName: 'КЛИЕНТ ПРОБА ЕООД' } as any
     const legacy = await firstSheet(await generateInvoicingSingleXLSX(row, 'detailed', undefined, 'bg'))
-    expectRuledGrid(numberedRows(legacy), 8)
+    // #1251: an issued invoice prints as the ОРИГИНАЛ and a copy, and each copy's table is ruled alike.
+    const copies = (rows: ExcelJS.Row[]) => [rows.slice(0, LINES.length), rows.slice(LINES.length)]
+    for (const copy of copies(numberedRows(legacy))) expectRuledGrid(copy, 8)
     const grid = await firstSheet(await generateInvoicingSingleXLSX(row, 'detailed', undefined, 'bg', GRID_COLUMNS))
-    expectRuledGrid(numberedRows(grid), 8)
+    for (const copy of copies(numberedRows(grid))) expectRuledGrid(copy, 8)
     // The totals under the table keep the grid.
     const totals = legacy.getRow(numberedRows(legacy).at(-1)!.number + 1)
     expect(rowSide(totals, 8, 'top').filter((s) => s !== '-')).toEqual([GRID_X])
