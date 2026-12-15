@@ -1531,7 +1531,7 @@ export default [
     goal: "A new API that exits again and again under a supervisor that runs is gone back from in minutes, not at the twentieth.",
     tasks: [
       [1, "The supervisor's status says how often the API exited since the switch and for how long it has not served. The helper's watch counts both by today's numbers: 3 exits in 10 minutes, 3 minutes down. The status also says that the version that runs is still being watched, a word the tills' turn reads (B56): its API has not yet served its five clean minutes. After a handover that is the first part of the watch, and the turn does not wait for the restart that follows."],
-      [0.5, "Before any way back by a restart, the helper asks the API, through the supervisor, whether fiscal work is in flight, as the gate of an update asks it, and waits for it to end, asking every second. Its own way back, when a version failed inside the watch, waits up to five minutes and then goes on. The API's stop (`packages/api/src/front/graceful-stop.ts`) waits for a fiscal operation in flight until it ends, up to the longest time a driver gives an operation, and keeps the 25 seconds for requests that are not fiscal. A test of each."],
+      [0.5, "Before any way back by a restart, the helper asks the API, through the supervisor, whether fiscal work is in flight, as the gate of an update asks it, and waits for it to end, asking every second. An API that gives no answer within 5 seconds, because it is not running, is restarting or hangs, is read as nothing in flight, where the gate of an update reads it as busy. Its own way back, when a version failed inside the watch, waits up to five minutes and then goes on, and goes on at once when the API gives no answer. The API's stop (`packages/api/src/front/graceful-stop.ts`) waits for a fiscal operation in flight until it ends, up to the longest time a driver gives an operation, and keeps the 25 seconds for requests that are not fiscal. A test of each."],
     ],
     out: ["The way back after the confirmation: the block \"The way back at the server\".", "The watch of a handover: the block \"The helper switches by handover, and goes back by it\"."],
     constraints: [OFFLINE, REQ, ...PRODUCT],
@@ -1542,7 +1542,7 @@ export default [
     ],
     tests: [
       ["unit", "The counts on a fake clock: three exits in ten minutes, three minutes not served, and the helper's verdict."],
-      ["unit", "On a fake clock: the helper's wait asks every second and goes on at five minutes; the API's stop waits for a fiscal operation past 25 seconds, and keeps the 25 seconds for a request that is not fiscal."],
+      ["unit", "On a fake clock: the helper's wait asks every second and goes on at five minutes; an API that gives no answer within 5 seconds is read as nothing in flight, and the way back goes on at once; the API's stop waits for a fiscal operation past 25 seconds, and keeps the 25 seconds for a request that is not fiscal."],
       ["node", "The API alone ended three times, on the build as it is and on this block's."],
       ["node", "A way back by a restart begun while a receipt prints: it waits, and the receipt ends whole."],
     ],
@@ -1619,7 +1619,7 @@ export default [
     nodes: [["shop-host:lane", 2]],
     goal: "A person in trouble goes back to the version before with one command at the server, and loses nothing written.",
     tasks: [
-      [1, "The helper's way back after the confirmation, by a restart as built: the state, the failed list, the pointers. `lgr-server update back`, and what it says before the yes. A person's way back asks for fiscal work in flight and waits for it as the helper's own does (B44), and is called off after 60 seconds of waiting, saying that a receipt is printing. The status lists the steps of a version gone back from that changed what data means."],
+      [1, "The helper's way back after the confirmation, by a restart as built: the state, the failed list, the pointers. `lgr-server update back`, and what it says before the yes. A person's way back asks for fiscal work in flight and waits for it as the helper's own does (B44), and is called off after 60 seconds of waiting, saying that a receipt is printing. When the API gives no answer within 5 seconds, it says that the server's API does not answer and that a sale under way at a till is then of unknown outcome, and goes on after the person's yes, with no 60 seconds of waiting. The status lists the steps of a version gone back from that changed what data means."],
       [1, "The four lines of a version's signed `HOME.json`: its API knows standby, the oldest supervisor its API runs under, the oldest API its supervisor starts, the oldest version that reads what it writes. The release file a person writes the last one in, the release build that writes them, the helper's judgement, the update's line before it installs, and the refusal."],
       [0.5, "The restore of the backup counts what is newer and refuses when that is more than nothing."],
     ],
@@ -1631,12 +1631,12 @@ export default [
     ],
     done: [
       ["script", "The helper's tests are green in CI: the way back after the confirmation, the four lines and their refusal, and a restore refused when anything newer was written. " + CI],
-      ["node", "Its lane on the shop host, on Ubuntu and on Windows 11: from the yes at the server to the version before serving, with the gap probe's longest stretch with no answer and its failed requests written down, and the proof of the version before's reads run through it."],
+      ["node", "Its lane on the shop host, on Ubuntu and on Windows 11: from the yes at the server to the version before serving, with the gap probe's longest stretch with no answer and its failed requests written down, and the proof of the version before's reads run through it. Every scheduled job, by name, is cut in mid-run by a stop and runs again, and nothing is booked twice; and an import's commit cut by a stop is started again and books nothing twice."],
       ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 13, 14 and 20 of the page's table of failures, finds no path on which a way back loses a document written after the backup, and none on which a release is cut without its four lines."],
     ],
     tests: [
       ["unit", "The helper's judgement of the four lines and its refusal, and the restore's count of what is newer."],
-      ["node", "`lgr-server update back` after the confirmation, on both systems."],
+      ["node", "`lgr-server update back` after the confirmation, on both systems. Every scheduled job, by name, cut in mid-run by a stop and run again, with nothing booked twice; and an import's commit cut by a stop and started again, with nothing booked twice."],
     ],
     needs: [
       GATED, TURN,
@@ -1698,7 +1698,7 @@ export default [
   {
     id: "B50",
     title: "A till sells through the hold",
-    phase: 5, area: "api", workflow: "block", klass: "B", mix: "critical", lanes: 1, person: 10, deps: ["B43", "B49"], after: ["B44", "B55"],
+    phase: 5, area: "api", workflow: "block", klass: "B", mix: "critical", lanes: 1, person: 10, deps: ["B43", "B49"], after: ["B44", "B55", "B62"],
     nodes: [["shop-host:lane", 3]],
     goal: "A sale pressed while the server makes it wait is booked once, with one receipt, and the till sells again by itself within seconds.",
     tasks: [
@@ -1723,7 +1723,7 @@ export default [
       ["integration", "The kept attempt: kept at the press and on an unknown outcome, dropped on a final answer and for another session. A bridge closed with 1012 and registered 2 seconds after a sale (one sale with its receipt) or 6 seconds after it (refused, nothing written). The gate with a till below the minimum."],
       ["node", "A sale held past the budget, a page reloaded while its sale is held, and the device away and back."],
     ],
-    needs: [GATED, "The words for the code go into the four languages, under the shared rule of the texts.", "It changes the API's stop (`packages/api/src/front/graceful-stop.ts`) after B44, which changes that file first."],
+    needs: [GATED, "The words for the code go into the four languages, under the shared rule of the texts.", "It changes the API's stop (`packages/api/src/front/graceful-stop.ts`) after B44, which changes that file first.", "It changes the sale page (`packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue`) after B62, which changes it after B55."],
     refs: [GAP + " (The blocks that build it: A till sells through the hold; A till's page and its fiscal device across the hold)", FR + " (FR-20.20 server updates)", "`packages/ui-shared/src/composables/{useHttpClient,idempotency}.ts`, `packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue`, `packages/web/src/modules/invoicing/api/pos.ts`, `packages/api/src/front/graceful-stop.ts`, `packages/api/src/invoicing/lib/cash-register-till.ts`"],
   },
   {
@@ -1760,7 +1760,7 @@ export default [
     goal: "The supervisor changes the API under the shop with a hold of seconds, or calls it off.",
     tasks: [
       [1.5, "A second API child from another version's directory, with a port, a control socket and a secret of its own. The check of free memory."],
-      [1.5, "The hold; the drain, in which the API that runs starts no new scheduled run, and which counts the scheduled runs in flight with the requests and the fiscal work; the stop, which then gives back every lease; the serve, the change of where the ingresses send, the call-off, the budgets."],
+      [1.5, "The hold; the drain, in which the API that runs starts no new scheduled run, and which counts the scheduled runs and the background tasks in flight with the requests and the fiscal work; a scheduled run or a background task that held every try of one window is not counted in the next; the stop, which then gives back every lease, and which the supervisor ends after a grace of 5 seconds, not the stop's 25 and 15, since the drain found nothing in flight; the serve, the change of where the ingresses send, the call-off, the budgets."],
       [1, "The tunnel, the console and the supervisor's own calls to the API follow. The status says which version's API serves."],
       [1, "Tests on doubles, and two real processes on both systems."],
     ],
@@ -1768,13 +1768,13 @@ export default [
     constraints: [FISCAL, OFFLINE, "One server and its tills: no step asks a shop for a second server.", REQ, ...PRODUCT],
     done: [
       ["script", "The supervisor's tests are green in CI, on doubles and with two real processes on Linux and on Windows. " + CI],
-      ["node", "Its lane on the shop host: the gap probe through a handover on Ubuntu, on Windows 11 and on a machine with 4 GB. No request fails, the longest wait is under the budget, a sale whose fiscal receipt is in flight is booked once, and the hold and the memory at the peak are written down. A till's bridge closed with 1012 registers on the new API with the credential it had before, and the seconds between, written down, stay under a sale's wait for its device. A handover is also made while a scheduled job runs, and the job has run once. Every scheduled job, by name, is cut in mid-run by a stop and runs again, and nothing is booked twice."],
+      ["node", "Its lane on the shop host: the gap probe through a handover on Ubuntu, on Windows 11 and on a machine with 4 GB. No request fails, the longest wait is under the budget, a sale whose fiscal receipt is in flight is booked once, and the hold and the memory at the peak are written down. A till's bridge closed with 1012 registers on the new API with the credential it had before, and the seconds between, written down, stay under a sale's wait for its device. A handover is also made while a scheduled job runs, and the job has run once. Another is made while an import's commit runs, and the commit has ended once."],
       ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 4, 8 to 10, 16, 17, 31 and 55 of the page's table of failures, finds no path on which a handover cuts a fiscal command, books a document twice, or leaves the shop with no API that serves."],
     ],
     tests: [
       ["unit", "The handover on doubles: the hold, the drain, the stop, the serve, the call-off, the budgets, the check of free memory."],
       ["integration", "Two real processes on Linux and on Windows: one hands over to the other."],
-      ["node", "A handover under the gap probe on Ubuntu, on Windows 11 and on a machine with 4 GB, and one while a scheduled job runs. Every scheduled job, by name, cut in mid-run by a stop and run again, with nothing booked twice."],
+      ["node", "A handover under the gap probe on Ubuntu, on Windows 11 and on a machine with 4 GB, and one while a scheduled job runs. One while an import's commit runs, and the commit has ended once."],
     ],
     needs: [GATED, TURN, "A guest with 4 GB among the shop host's lanes, for the memory at the peak."],
     refs: [GAP + " (The blocks that build it: The supervisor hands over; The handover, step by step; What happens to what is under way; Memory and disk on the smallest machine)", FR + " (FR-20.20 server updates)", "`packages/server/src/{child,ingress,config}.rs`"],
@@ -1788,7 +1788,7 @@ export default [
     tasks: [
       [1, "The helper's choice between a handover and a restart, from the lines in the bundle's `HOME.json` and from what the supervisor says of itself."],
       [1.5, "The order: the standby with the update lock let go, the mark, the handover, the mark taken back when it is called off, the pointers moved with nothing stopped. A helper that ends between the mark and the pointers asks the supervisor at its next start which version's API serves: the new one, and it moves the pointers with nothing stopped and goes on with the watch; the version before, and it takes its mark back, and the update begins again at the next gate. When the supervisor answers and no API serves yet, the usual state after a power cut, it waits until an API serves, up to the start's own time, before it judges. Only when the supervisor does not answer does it stop the service and start it, as its check at the start does today."],
-      [1.5, "The supervisor's watch of the API, the helper's handling of its verdict, the handover in reverse, and the way back as built when that fails. A way back by handover that a person asks, whose drain does not empty, is tried again every 10 seconds for 60 seconds; then the person is told what holds it (requests in flight, a scheduled run, fiscal work) and is offered the way back by a restart, with its gap said before the yes. The count of 5xx answers the ingress passed since the handover, beside the hour before it, in the status and on the cloud's page of the node."],
+      [1.5, "The supervisor's watch of the API, the helper's handling of its verdict, the handover in reverse, and the way back as built when that fails. The helper's own handover in reverse, whose drain does not empty, is tried again every 10 seconds for 60 seconds, and has then failed. A way back by handover that a person asks, whose drain does not empty, is tried again every 10 seconds for 60 seconds; then the person is told what holds it (requests in flight, a scheduled run, a background task, fiscal work) and is offered the way back by a restart, with its gap said before the yes. The count of 5xx answers the ingress passed since the handover, beside the hour before it, in the status and on the cloud's page of the node."],
       [1, "The lanes."],
     ],
     out: ["The restart of the new supervisor that follows: the block \"The restart that follows\"."],
@@ -1956,18 +1956,18 @@ export default [
     goal: "A till that somebody else installs returns to the version before by itself, with a standard user's rights.",
     tasks: [
       [1, "Y's installer keeps X in `previous\\` and does not run while the till sells, by an action of its own, as the server's installer has one (`packages/server/src/msi.rs`)."],
-      [1, "The start guard starts the kept version: a third thing a start may do, beside running an installer again and reporting."],
+      [1, "The start guard starts the kept version: a third thing a start may do, beside running an installer again and reporting. A failed check sends the till back by itself, when it is free, by the same step, and under the same conditions as on the per-user build (B57)."],
     ],
     out: ["The way back of the per-user build: the block \"The check after an update, and the way back it starts\"."],
     constraints: [OFFLINE, "The right is given once, by whoever installs Y with an administrator's rights. The shell never asks to raise its rights on a till.", REQ, ...PRODUCT],
     done: [
       ["script", "The shell's tests and the per-machine build are green in CI: X kept in `previous\\`, the installer's own action, and the start guard's third way. " + CI],
-      ["node", "Its lane `till-rollback.msi` on the shop host: a standard user, a rule against programs from the user's folders, and a build that ends at its start, installed by an administrator. X runs again after the third start, with no question on the screen, and the seconds it takes are written down."],
+      ["node", "Its lane `till-rollback.msi` on the shop host: a standard user, a rule against programs from the user's folders, and a build that ends at its start, installed by an administrator. X runs again after the third start, with no question on the screen, and the seconds it takes are written down. The check's test with a bridge that never registers, `till-check.broken-bridge`, runs on this build too, and the till is back on X and sells."],
       ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 35, 45 and 46 of the page's table of failures, finds no path on which Y's installer removes X or runs while the till sells, and none on which the start guard asks for rights."],
     ],
     tests: [
       ["unit", "The start guard's three ways: an installer again, a report, and the kept version started."],
-      ["node", "A per-machine install by an administrator, used by a standard user, with a build that ends at its start."],
+      ["node", "A per-machine install by an administrator, used by a standard user, with a build that ends at its start. The check's test with a bridge that never registers, on this build: the till is back on X and sells."],
     ],
     needs: [
       GATED,
@@ -1981,18 +1981,18 @@ export default [
     phase: 5, area: "desktop", workflow: "block", klass: "C", mix: "platform", lanes: 1, person: 5, deps: ["B43", "B59"], after: ["B61"],
     goal: "A Mac till returns to the version before by itself.",
     tasks: [
-      [1.5, "The update archive is kept as the installer is on Windows. The swap back. The copy for a bundle the user cannot write."],
+      [1.5, "The update archive is kept as the installer is on Windows. The swap back. The copy for a bundle the user cannot write. A failed check sends the till back by itself, when it is free, by the same step its start guard uses, and under the same conditions as on the per-user build (B57)."],
     ],
     out: ["The start guard's third way, which it uses: the block \"The per-machine build goes back\"."],
     constraints: [OFFLINE, "X is kept where this user can write: its update archive in the shell's own folder, or a copy of X's bundle in the user's own folder when the bundle is not the user's to write.", REQ, ...PRODUCT],
     done: [
       ["script", "The shell's tests are green in CI on macOS: the archive kept, the swap back, and the copy for a bundle the user cannot write. " + CI],
-      ["node", "Its lane `till-rollback.macos`, on a Mac: a build that ends at its start. X runs again, and the seconds it takes are written down."],
+      ["node", "Its lane `till-rollback.macos`, on a Mac: a build that ends at its start. X runs again, and the seconds it takes are written down. The check's test with a bridge that never registers runs on this build too, and the till is back on X and sells."],
       ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 35, 44 and 45 of the page's table of failures, finds no path on which X is not kept before Y runs, and none on which the swap back asks the user for a right."],
     ],
     tests: [
       ["unit", "The archive kept, the swap back, and the copy for a bundle the user cannot write."],
-      ["node", "A build that ends at its start, on a Mac."],
+      ["node", "A build that ends at its start, on a Mac. The check's test with a bridge that never registers, on a Mac: the till is back on X and sells."],
     ],
     needs: [
       GATED,
@@ -2008,18 +2008,18 @@ export default [
     nodes: [["shop-host:lane", 2]],
     goal: "A Linux till returns to the version before by itself.",
     tasks: [
-      [1, "The packages keep the program before in their script, and the start guard starts it."],
+      [1, "The packages keep the program before in their script, and the start guard starts it. A failed check sends the till back by itself, when it is free, by the same step, and under the same conditions as on the per-user build (B57)."],
     ],
     out: ["The start guard's third way, which it uses: the block \"The per-machine build goes back\"."],
     constraints: [OFFLINE, "Root gives the right once: Y's package keeps X in `previous/` under the package's own folder, in its script before the install.", REQ, ...PRODUCT],
     done: [
       ["script", "The packages' build and the shell's tests are green in CI: X kept in `previous/` by the package's script, and the start guard starts it. " + CI],
-      ["node", "Its lane `till-rollback.linux` on the shop host: a build that ends at its start. X runs again, and the seconds it takes are written down."],
+      ["node", "Its lane `till-rollback.linux` on the shop host: a build that ends at its start. X runs again, and the seconds it takes are written down. The check's test with a bridge that never registers runs on this build too, and the till is back on X and sells."],
       ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 35 and 45 of the page's table of failures, finds no path on which Y's package removes X, and none on which going back needs root."],
     ],
     tests: [
       ["unit", "The package's script keeps X, and the start guard starts it."],
-      ["node", "A build that ends at its start, on a Linux till."],
+      ["node", "A build that ends at its start, on a Linux till. The check's test with a bridge that never registers, on a Linux till: the till is back on X and sells."],
     ],
     needs: [
       GATED,
@@ -2030,7 +2030,7 @@ export default [
   {
     id: "B62",
     title: "Versions side by side",
-    phase: 5, area: "api", workflow: "block", klass: "B", mix: "contract", lanes: 1, person: 5, deps: ["B43"], after: ["B53"],
+    phase: 5, area: "api", workflow: "block", klass: "B", mix: "contract", lanes: 1, person: 5, deps: ["B43"], after: ["B55"],
     nodes: [["shop-host:lane", 3]],
     goal: "A sale that is open across the server's update is sent once and answered.",
     tasks: [
@@ -2050,7 +2050,7 @@ export default [
     ],
     needs: [
       GATED,
-      "Its first step starts after nothing. Its lanes run after \"The helper switches by handover, and goes back by it\" (B53), which it joins.",
+      "It changes the sale page (`packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue`) after B55, which changes it first.",
     ],
     refs: [GAP + " (The blocks that build it: Versions side by side; Versions side by side under The tills)", FR + " (FR-20.56 desktop updates through the master)", "`packages/web/src/stale.ts`, `packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue`"],
   },
