@@ -1,4 +1,5 @@
 import { computed, reactive, type ComputedRef, type Ref } from 'vue'
+import { QTY_DECIMALS, roundTo } from 'ui-shared/composables/price-precision'
 import type { ReservationRow, StagedChanges } from '../order-tree/types'
 import { newKey, type AllocRow, type LineRow, type ReservationChangesBody } from './supplier-order'
 import type { Translate } from './shared'
@@ -135,7 +136,7 @@ export function useStagedReservations(deps: StagedDeps): StagedReservations {
     reserveDialog.contactId = row.contactId
     reserveDialog.quantity = row.quantity
     reserveDialog.description = line.description
-    reserveDialog.free = deps.allocFree(alloc) + row.quantity
+    reserveDialog.free = roundTo(deps.allocFree(alloc) + row.quantity, QTY_DECIMALS)
     reserveDialog.warehouseId = alloc.warehouseId
     reserveDialog.open = true
   }

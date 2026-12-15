@@ -1,4 +1,5 @@
 import { computed, nextTick, reactive, ref, type ComputedRef, type Ref } from 'vue'
+import { QTY_DECIMALS, roundTo } from 'ui-shared/composables/price-precision'
 import type { OrderFigures } from '../order-tree/figures'
 import type { AddingRow, StagedChanges, SupplierOrderTree, TreeNode } from '../order-tree/types'
 import { newKey, type AllocRow, type LineRow } from './supplier-order'
@@ -68,7 +69,8 @@ export function useAddingRow(deps: AddingRowDeps): AddingRowEditor {
       if (!draft.warehouseId) out.warehouse = t('invoicing.tree.chooseWarehouse')
       const f = deps.figures().line(lineOf(parent))
       if (!(q > 0)) out.qty = t('invoicing.tree.qtyAboveZero')
-      else if (f.allocated + q > f.figures.quantity) out.qty = t('invoicing.overAllocated')
+      // To the places a quantity keeps (#1254): 0.1 placed and 0.2 more of an ordered 0.3 is all of it.
+      else if (roundTo(f.allocated + q, QTY_DECIMALS) > f.figures.quantity) out.qty = t('invoicing.overAllocated')
     } else {
       if (!draft.contactId) out.client = t('invoicing.tree.chooseClient')
       const free = deps.figures().allocation(allocOf(parent)).free ?? 0

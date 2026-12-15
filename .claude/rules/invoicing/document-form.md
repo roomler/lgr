@@ -74,17 +74,26 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   or `numberFormat(` outside `ui-shared/src/format/`: `unit/one-formatter.test.ts` fails, with an empty allow-list.
   Dates are `dd.MM.yyyy` (bg, de, mk) and `dd/MM/yyyy` (en); a list shows `formatDate(x)`, never `x.split('T')[0]`.
 
-- **A price shows four decimals, always; an amount two** (owner, 2026-12-07: "All prices should always be displayed at 4
-  decimals on every screen"). A price is a per-unit figure: a line's unit price, an article's buying or selling price,
-  a tier's, an order line's expected price, a price offered in a picker or the explain dialog. `formatPrice` and every
-  price field (`DecimalField :decimals="PRICE_DECIMALS"`, no `minDecimals`) show `12.5000`; the document PDFs print it
-  so (`invoice.pdf.ts`, `stock-movement.pdf.ts`, the list and cash-register exports) and an Excel price cell carries
-  `NUM_FMT.price` (`#,##0.0000`) with the figure unchanged. Line totals, VAT, totals, payments and balances keep two.
-  Display only: what is stored, the rounding and the totals' arithmetic are untouched, and so is what goes to a fiscal
-  device (`fiscalUnitPrice`, the drivers). The rule reaches past the documents: the catalog (`formatUnitPrice` is
-  `formatPrice`), a unit or average cost (a movement line, the product ledger, stock and valuation), the receipt's
-  product columns (the shared `GRProductUpdateCell`) and the Reports module, where a per-unit column is typed `price`
-  (`report-registry.types#ColumnType`: runner, sheet and PDF print it to four) and an amount stays `money`.
+- **A price keeps eight decimals and shows four at least; a quantity keeps eight and shows what it holds; an amount
+  two** (owner, 2026-12-07: "All prices should always be displayed at 4 decimals on every screen"; 2026-12-15, #1254:
+  "lets go with 8 decimal places and also price and qty froms allow up to 8 decimal places in all the number
+  controls"). A price is a per-unit figure: a line's unit price, an article's buying or selling price, a tier's, an
+  order line's expected price, a price offered in a picker or the explain dialog. It keeps `PRICE_DECIMALS` (8) and
+  shows `PRICE_MIN_DECIMALS` (4) at least: `formatPrice` and every price field (`DecimalField
+  :decimals="PRICE_DECIMALS" :min-decimals="PRICE_MIN_DECIMALS"`) show `12.5000` and `0.00012345`; the document PDFs
+  print it so (`formatPriceText`: `invoice.pdf.ts`, `stock-movement.pdf.ts`, the list and cash-register exports) and an
+  Excel price cell carries `NUM_FMT.price` (`#,##0.0000####`) with the figure unchanged. A line's quantity keeps
+  `QTY_DECIMALS` (8) and shows what it holds (`formatQuantity`, `formatQtyText`, `NUM_FMT.quantity`); the till's cart
+  and the cash sale keep `FISCAL_QTY_DECIMALS` (3), what a fiscal device prints. Line totals, VAT, totals, payments
+  and balances keep two. What goes to a fiscal device is the device's (`fiscalUnitPrice`, the drivers; a line finer
+  than it prints as one amount: `fiscal/payment-receipts.md`). The rule reaches past the documents: the catalog
+  (`formatUnitPrice` is `formatPrice`), a unit or average cost (a movement line, the product ledger, stock and
+  valuation), the receipt's product columns (the shared `GRProductUpdateCell`) and the Reports module, where a per-unit
+  column is typed `price` (`report-registry.types#ColumnType`: runner, sheet and PDF print it to four at least and
+  eight at most, and a report's pipeline `$round`s it to `PRICE_DECIMALS`, a quantity to `QTY_DECIMALS`) and an amount
+  stays `money`.
+  ⚠ A `DecimalField` without `minDecimals` shows every one of its `decimals` at rest: a price field without it reads
+  `12.50000000`, a quantity field without `:min-decimals="0"` reads `2.00000000`.
   ⚠ A price FIELD in a fixed-width column is cut, never widened: `9999.9999` is 76 px of the field's 16 px digits, and
   the form's 8 px field gutters (`EntityFormShell`) take 16 px of the column. The receipt's line table drops those
   gutters for its number fields and keeps a product-update column at 88 px or more; measure a new price column at

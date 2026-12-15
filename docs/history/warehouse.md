@@ -815,3 +815,33 @@ places or a crumb, so they came only from the running sums. The one the shop saw
   way, in the node's orgs, conditional in itself, and writes 0, never -0.
 - Tests: `unit/price-precision` (`roundLevel`), `integration/stock-level-crumbs.flow` (the booking's write, a first write,
   a crumb already stored, the reservations' sums), `stock-level-crumbs.migration`.
+
+## Prices and quantities keep eight decimals (2026-12-15, #1254)
+
+The owner, after the fastener shop's prices of a hundredth of a cent: "lets go with 8 decimal places and also price
+and qty froms allow up to 8 decimal places in all the number controls (inv, bill, prf, ofr, credit/debit note, res,
+ordo/ordi, sm as well as [the article's] pricing". No stored figure changes: a price or a quantity is kept as it was
+written, and only what is typed from now on is rounded at eight.
+
+- **`config/price-precision`**: `PRICE_DECIMALS` 4 → 8 with `PRICE_MIN_DECIMALS` = 4 shown at rest (D-5 of FR-31),
+  `QTY_DECIMALS` 3 → 8, `LEVEL_DECIMALS` 6 → 8 (finer than a line's quantity again, as #1245 meant), and
+  `FISCAL_QTY_DECIMALS` = 3 for the till's cart and the cash sale, what a fiscal device prints. `formatUpTo`,
+  `formatPriceText` (four to eight) and `formatQtyText` (none to eight) are the one text form of a printed figure.
+- **Every price and quantity field** of the documents (invoice, bill, proforma, offer, credit and debit note), the
+  orders, the movements and the article's pricing takes eight; a price field shows four at least
+  (`:min-decimals="PRICE_MIN_DECIMALS"`), so a price of four reads as before. `formatPrice` shows four to eight,
+  `formatQuantity` up to eight.
+- **Prints, sheets and reports**: the PDFs through `formatPriceText` / `formatQtyText`, the Excel formats
+  `#,##0.0000####` (price) and `#,##0.########` (quantity), the reports' `$round` at `PRICE_DECIMALS` /
+  `QTY_DECIMALS`. Fixed on the way: the companion certificate printed 2.5 kg as 3, and the cash sales' aggregate
+  rounded a quantity and the average price to the cent.
+- **The fiscal receipt**: a document line with more than three decimals of quantity prints as its one amount with how
+  it sold in text („0.12345678 x 12.00", `receipt-lines.ts#takes`), never as a quantity the device would round.
+- **Comparisons at eight**: the sales-price check's "rounded on its way" (`PRICE_TOLERANCE`, 0.6 of the eighth
+  decimal), a booked movement's edit (`lineKey`: an eighth-decimal change is an edit, a cost the form rounded is not),
+  Update Prices (`priceAtMargin`), and the supplier order's tree, whose sums of quantities `roundTo` eight (0.1 and 0.2
+  placed of an ordered 0.3 read as over-allocated). „Цена 2" / 1.2 stays at four (`TIER2_PURCHASE_DECIMALS`, D-2).
+- Tests: `unit/price-precision`, `one-formatter`, `price-update`, `product-price-columns`, `report-pdf-layout`,
+  `order-sheet-*`, `receipt-lines`, `supplier-order-tree`, `print-party-identity` (the certificate's quantity);
+  `integration/movement-edit.flow`, `stock-level-crumbs.flow`, `sales-line-rules.flow`, `bulk-pricing.flow`,
+  `invoice-export`; `e2e/fields-and-dialogs.spec.ts` loads a line of nine decimals and saves it untouched.
