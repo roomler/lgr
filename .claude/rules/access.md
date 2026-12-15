@@ -185,6 +185,8 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   (`config/access/levels.ts`). A level is never stored: Save sends capabilities, and the server adds the helpers their
   forms read (`withImplied`). `summarize(grant)` gives the three lines under a role, in the editor and the Users
   dialog. Users and Invites show one Role select once the org has roles, the legacy controls until then.
+  ⚠ A box of the editor reads the GRANT (`can(grant, c)`, `levelOf(f, grant)`), never `selected`: an `all` role's
+  `caps` hold only the owner-granted ones, so the Administrator's extras read unticked until #1242.
 
 - ⚠ Permission sets stay reachable (the empty Roles page links there) while an org has no roles, and hold the roles'
   projections. Phase 3 removes them.

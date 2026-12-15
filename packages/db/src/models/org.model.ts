@@ -127,6 +127,10 @@ export interface IOrg extends Document {
     }
     inventory?: {
       defaultCostingMethod?: string
+      /**
+       * „Allow Negative Stock" (#1240): an invoice's issue, and a received bill's void, may take more than the
+       * warehouse holds (`orgAllowsNegativeStock`). Default false. The till has its own, `cashRegister.allowNegativeStock`.
+       */
       allowNegativeStock?: boolean
       autoPostJournalEntries?: boolean
       defaultInventoryAccountId?: string
@@ -139,8 +143,8 @@ export interface IOrg extends Document {
        * Whether the till may sell what the warehouse does not hold (FR-21.16). Unset means YES,
        * which is what the till always did: it never checked. `false` checks the stock before a
        * receipt can print, and refuses the sale. Not `inventory.allowNegativeStock`, which
-       * defaults to false and which no code read: following it would have made every till that
-       * never touched it refuse sales.
+       * defaults to false: following it would have made every till that never touched it refuse
+       * sales. That one is the invoices' (#1240).
        */
       allowNegativeStock?: boolean
       /**
