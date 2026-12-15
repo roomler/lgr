@@ -288,21 +288,27 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   registered LGR Desktop (Rust `serialport`) relays commands from the LGR server to a USB fiscal
   printer. Protocol: `fiscal:bridge:register` → `fiscal:command` / `fiscal:response`, with
   `fiscal:bridge:evicted` and `fiscal:bridge:error` codes (`bridge_in_use`, `device_not_assigned`,
-  `bridged_by_desktop`, `desktop_revoked`, `key_rotated`, `org_moved`, `org_home_elsewhere`). ⚠ An
-  unauthenticated socket is closed after 10 s.
+  `bridged_by_desktop`, `desktop_revoked`, `key_rotated`, `org_moved`, `org_home_elsewhere`,
+  `registration_failed`). ⚠ An unauthenticated socket is closed after 10 s. ⚠ A till closes its socket on any
+  `fiscal:bridge:error`, so a bridge with a command out is told nothing until the command has ended.
 - ⚠ **A bridge is routed only where its organisation is written, and every bridge routed is answered** (#1222).
   The register handler asks `offHome` (`websocket/fiscal-bridge-device.ts`) before the device lookup, the presence
   row and the routing: while a master's org is freezing, frozen or homed elsewhere it refuses with
-  `org_home_elsewhere`, which a bridge tries again. Once the printer is routed nothing may escape before
-  `fiscal:bridge:registered`: a write the home guard refuses takes the routing back and says why (`withdraw`), any
-  other failure is logged (`markOnline`). A device row is written in its org (`writeDevice`, `updateInOrg`). Until
-  #1222 the refused status write escaped to the socket's catch-all: the till's bridge held a routed socket its hub
-  never answered, its sales printing, its link `opening` for ever.
+  `org_home_elsewhere`, which a bridge tries again; so is a desktop whose row a move's import has not put back yet
+  (`goneWhileAway`), never `desktop_revoked`, final for a till. Once the printer is routed nothing may escape before
+  `fiscal:bridge:registered`: a write the home guard refuses lets the bridge go by the tick's rule (`letGo`), any
+  other failure is logged (`markOnline`). Whatever else fails in a registration is answered `registration_failed`,
+  which a bridge tries again, and its socket closed: none is left authenticated and unanswered. A device row is
+  written in its org (`writeDevice`, `updateInOrg`). Until #1222 the refused status write escaped to the socket's
+  catch-all: the till's bridge held a routed socket its hub never answered, its sales printing, its link `opening`.
 - ⚠ **The hub lets go when an organisation leaves** (#1222, the owner's ruling). Each presence tick (5 s) first runs
   `letGoOffHome` (`websocket/fiscal-bridge-device.ts`): every held bridge of an org not written here now, frozen for
-  a move or living on another server, is refused with `org_home_elsewhere` and closed, its presence row released.
-  It tries again, and is refused until the org is home again. Never cut: one with a command out, or whose device's
-  turn is taken (`deviceTurnTaken`), leaves the routing at once and goes on the first tick after it ends. Until
+  a move or living on another server, goes by `letGo`, refused with `org_home_elsewhere` and closed, its presence
+  row released. It tries again, and is refused until the org is home again. **Never cut, on the tick and on a
+  registration alike:** one with a command out, or whose device's turn is taken (`deviceTurnTaken`), leaves the
+  routing at once and goes on the first tick after it ends. A registration wakes the prints waiting for its device
+  (#869), and one may send before its status write is refused. One whose org is home again first is routed again
+  with its printer. What fails in the letting go is logged, and the heartbeat of every bridge still runs. Until
   #1222 a till's bridge held its master's hub through the org's whole stay on the cloud.
 
 ## A sale waits for a bridge that has just dropped (#869, 2026-11-19)

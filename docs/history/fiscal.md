@@ -1136,10 +1136,33 @@ only a manager's „Приключване без фискален отчет" g
   being paired again". The master's API log, one process at a time and no crash: frozen 19:22:27, the bridge let go
   19:22:32, refused at each try, the org on the cloud 19:22:57, home again 19:23:47, registered 19:24:07; the second
   round trip the same (frozen 19:25:07, let go 19:25:12).
-- `fiscal-bridge.ts` stays under its FR-32.26 ceiling (1 081 of 1 083 lines): what the mends add lives in
-  `fiscal-bridge-device.ts`.
-- Tests: `integration/fiscal-bridge-home.flow.test.ts` (8: a registration refused while freezing and answered once
+- **Before the merge, no refused write cuts a command, and each rule is pinned by a test:**
+  - **A registration follows the tick's rule.** A registration wakes the prints waiting for its device (#869), and
+    one could send its first command before the status write was refused; the refusal then closed the bridge at
+    once, under the command, which could leave a receipt open on the device or printed with no record. Now the
+    registration lets the bridge go by `letGo`, the tick's own rule: out of the routing at once, told nothing while
+    its command is out (a till closes its socket on any `fiscal:bridge:error`), let go on the first tick after. The
+    order stays route, then write: a status written first would leave a socket that closed during the write routed.
+  - **A bridge out of the routing whose org is home again first is routed again** with its printer
+    (`unregisterPrinter` returns the printer it took out), instead of staying out until the till registered again.
+  - **The tick survives:** what fails in the letting go (a home that cannot be read) is logged, and the heartbeat of
+    every bridge still runs; one failed read skipped them all.
+  - **No socket is left authenticated and unanswered:** whatever fails in a registration is answered
+    `registration_failed`, which a bridge tries again, and the socket closed (`registrationFailed`).
+  - **A desktop row a move's import has not put back yet is no revocation.** A take-over replaces the org's copy on
+    the master, its desktops' rows with it (`replaceOldCopy`: `discardOrg`, then `importCopy`), and a till's retry
+    in between was told `desktop_revoked`, final for its bridge. While the org is not written here and the row is
+    missing, the bridge is told `org_home_elsewhere` (`goneWhileAway`); a row that says revoked is still revoked.
+  - **A till that authenticates while its org is freezing is answered from the row just read**, not closed.
+  - **Every socket handler catches:** the uplink's message and close and the tasks socket's message voided their
+    promise, and the tasks socket rethrows what is not a session check; `unit/socket-handlers-catch.test.ts`.
+- `fiscal-bridge.ts` stays under its FR-32.26 ceiling (1 063 of 1 083 lines): the registration is a function of its
+  own, and what the mends add lives in `fiscal-bridge-device.ts`, the device probe with it.
+- Tests: `integration/fiscal-bridge-home.flow.test.ts` (15: a registration refused while freezing and answered once
   home again, a status write that fails after the routing, a home that left before it; let go within one tick of a
-  freeze and once on the cloud, a bridge with a command out and one printing a document let go only after it),
-  `integration/desktop-ws-home.flow.test.ts` (the heartbeat while the org moves, a revoked desktop, the heartbeat once
-  home again).
+  freeze and once on the cloud, a bridge with a command out and one printing a document let go only after it; a
+  print the registration woke goes on whole through a refused write; a frozen org whose device row is missing, and
+  one whose desktop row is; a registration that fails; a device row written only in its org; routed again once home;
+  the tick through a failed read), `integration/desktop-ws-home.flow.test.ts` (7: the heartbeat while the org moves,
+  a revoked desktop, the heartbeat once home again, an authentication while freezing, the heartbeat's row in its
+  org, the message handler's catch), `unit/socket-handlers-catch.test.ts`.
