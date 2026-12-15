@@ -428,6 +428,73 @@ describe('a close while a sale is printing on the device', () => {
   })
 })
 
+describe('#1266: an org that needs no connected printer, and a device nothing holds', () => {
+  const Z_REPORT = 0x45
+  const GATE = 'settings.cashRegister.requireConnectedDevice'
+  const close = (w: TillWorld, key?: string) => w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 } }, key)
+  const preview = (w: TillWorld) => w.call('GET', `/trade/pos/session/${w.sessionId}/close-preview`)
+
+  /** regal-sf: an active device row (a Tremol nobody connects, its Z printed on the device by hand), the session its cashier's. */
+  async function awayDevice(gateOff: boolean) {
+    const w = await tillWorld(app, { role: 'sales' })
+    if (gateOff) await Org.updateOne({ _id: w.oid }, { $set: { [GATE]: false } }).exec()
+    forgetDevices()
+    return w
+  }
+
+  it('its cashier closes it: no Z, nothing sent to the device, the report kept and not printed, and the dialog told first', async () => {
+    const w = await awayDevice(true)
+    const sent = w.sim!.executed.length
+
+    const p = await preview(w)
+    expect(p.status).toBe(200)
+    expect(p.json.zOnDevice).toBe(true)
+    expect(p.json.fiscalDevice).toMatchObject({ id: w.deviceId, connected: false })
+
+    const r = await close(w, 'close-z-on-device')
+    expect(r.status).toBe(200)
+    expect(r.json).toMatchObject({ fiscalStatus: 'skipped', zOnDevice: true })
+    expect(r.json.reportError).toBeUndefined()
+    expect(w.sim!.executed).toHaveLength(sent)
+
+    const session: any = await POSSession.findById(w.sessionId).lean().exec()
+    expect(session.status).toBe('closed')
+    expect(session.fiscalStatus).toBe('skipped')
+    expect(session.fiscalError).toBeUndefined()
+    expect(session.report).toBeTruthy()
+    expect(session.reportPrintedAt).toBeUndefined()
+    expect(session.reportError).toBeUndefined()
+    const device: any = await FiscalDevice.findById(w.deviceId).lean().exec()
+    expect(device.status).not.toBe('error')
+    expect(await AuditLog.countDocuments({ orgId: w.oid, action: 'z_report_failed' })).toBe(0)
+  })
+
+  it('with the gate on (unset reads on), the same close is refused as before: 503, away, the session open', async () => {
+    const w = await awayDevice(false)
+    expect((await preview(w)).json.zOnDevice).toBeUndefined()
+
+    const r = await close(w)
+    expect(r.status).toBe(503)
+    expect(r.json).toMatchObject({ code: 'fiscal_error', away: true })
+    expect(r.json.zOnDevice).toBeUndefined()
+    const session: any = await POSSession.findById(w.sessionId).lean().exec()
+    expect(session.status).toBe('open')
+    expect(session.fiscalStatus).toBe('failed')
+  })
+
+  it('a device that is held still runs its Z with the gate off', async () => {
+    const w = await tillWorld(app, { role: 'sales' })
+    await Org.updateOne({ _id: w.oid }, { $set: { [GATE]: false } }).exec()
+    expect((await preview(w)).json.zOnDevice).toBeUndefined()
+
+    const r = await close(w)
+    expect(r.status).toBe(200)
+    expect(r.json.fiscalStatus).toBe('closed')
+    expect(r.json.zOnDevice).toBeUndefined()
+    expect(w.sim!.executed.filter(e => e.cmd === Z_REPORT)).toHaveLength(1)
+  })
+})
+
 describe('session model (FR-9.1/9.2)', () => {
   it('persists the breakdown and the fiscal outcome', async () => {
     const org = await createTestOrg()

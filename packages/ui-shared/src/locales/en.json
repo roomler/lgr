@@ -3087,6 +3087,8 @@
       "fiscalSkipped": "The register is closed, without a fiscal report",
       "fiscalFailed": "The fiscal day could NOT be closed — the session is still open",
       "noFiscalDevice": "No fiscal device is configured for this warehouse; the day will close without a fiscal report.",
+      "zOnDevice": "The fiscal device is not connected to LGR: the register closes without a Z report from LGR. Print the Z report on the device itself.",
+      "zOnDeviceDone": "LGR printed no Z report: print it on the fiscal device itself.",
       "otherSessionsOpen": "{n} other session(s) are still open on this warehouse. A Z-report closes the fiscal day for the whole device.",
       "notCounted": "With the courier, not counted",
       "receiptOpenTitle": "The session is still open",
