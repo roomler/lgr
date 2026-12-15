@@ -1077,3 +1077,29 @@ owner, 2026-12-15: "yes, build that". FR-23 §2.5 now says so.
   the freeze; the claim given back on a moved citation), `unit/receipt-lines.test.ts` (the refusal helpers,
   `unpInNotes`, the keys in all four languages).
 - The code: PR #1259.
+
+## A shop that prints its Z on the device closes its session without one (2026-12-15, #1266)
+
+regal-sf's cashiers could not close their till session: „Няма връзка с фискалното устройство. Денят НЕ е приключен.
+(Fiscal device … is not connected)". The org's printer gate is off. Its warehouse keeps one active device row, a
+non-fiscalized Tremol T20 that a till held for about 15 minutes on 12-13 and never since. The shop prints its Z on
+the device itself, which is not connected to LGR (owner, 2026-12-15: "they print z-report directly from the fiscal
+device, which is not connected with LGR. no need for z-report"). The close took the warehouse's device whatever its
+state (`resolveFiscalDeviceForClose`, FR-09 above) and ran the Z on it. The gate was read only by the sale path, so
+only a manager's „Приключване без фискален отчет" got a session closed (POS-2026-000003).
+
+- **The close reads the gate** (`cash-register-till.ts#zIsTheDevices`, beside `tillSettings`). Gate off and nothing
+  holding the device: no Z, the session closes as `skipped` for its cashier too, nothing is sent to the device, and
+  the session report is kept for a reprint, not printed. A device another pod holds has the close forwarded there
+  (FR-24.50), so in the handler "not held here" means held by nobody.
+- **The dialog says so first.** The close preview carries `zOnDevice`, and `CloseSessionDialog.vue` shows „Фискалното
+  устройство не е свързано с LGR: касата се приключва без Z-отчет от LGR. Отпечатайте Z-отчета на самото
+  устройство." It hides the manager's bypass and the note that text receipts are not on the Z. The answer carries
+  `zOnDevice` too, and the result says to print the Z on the device. Both keys are in all four languages.
+- **Nothing else moves.** A held device still runs its Z with the gate off. With the gate on (unset reads on), a device
+  nobody holds is still 503 `fiscal_error`, `away`.
+- `pos.controller.ts` keeps its length (1136, `LARGE_FILES`): the rule lives in the till's library.
+- Proved on prod with the code that runs (`v20261215-ac8472e5c4a4`): regal-sf's device closes without a Z, and
+  regal-pz's two Eltrade A3 keep theirs (gate on).
+- Tests: `integration/pos-close.flow.test.ts` gets three new cases (the cashier's close with the gate off and the
+  device away, the same close with the gate on, a held device with the gate off). The code: PR #1267.

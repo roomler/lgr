@@ -39,6 +39,9 @@ invoice still due until the courier pays).
   `fiscal_device_not_connected` (`noSession: true` for the first), no number, no УНП, no claim on the
   draft. Each refusal names the switch and where it lives (Settings → Organization → Cash register).
 
+- **The session close reads the same switch** (#1266): off, and nothing holding the warehouse's device,
+  the close runs no Z and closes for the cashier (FR-09 in [`cash-register.md`](cash-register.md)).
+
 - ⚠ **Off unless the org opts in, and unset still reads as ON** (owner, 2026-11-01). Every path that
   creates an org writes `false` explicitly (`defaultOrgSettings`; `new-org-printer-gate.flow.test.ts`
   walks them, and a new `Org.create` fails it until it is named). Never change the reading: `regal`'s real
