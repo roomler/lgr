@@ -1,8 +1,11 @@
-import { inject, watch, nextTick, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+import { inject, provide, readonly, ref, watch, nextTick, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useRoute, useRouter, matchedRouteKey, type NavigationGuard, type RouteRecordNormalized } from 'vue-router'
 import { usePendingChangesStore } from '../stores/pending-changes.store'
 import { registerUnsavedCheck } from '../session/switch-guards'
 import { jwtUserId, orgIdFromStorage } from './useStorageIdentity'
+import { RECORD_LOAD_PENDING } from './record-load'
+
+export { RECORD_LOAD_PENDING }
 
 export interface PendingChangesConfig {
   appId: string
@@ -13,6 +16,11 @@ export interface PendingChangesConfig {
   setFormData: (data: Record<string, any>) => void
   isEdit: () => boolean
   entityId?: () => string | undefined
+}
+
+/** An id a record is stored under: none, and a new record's, are not. */
+function isStoredId(id: unknown): id is string {
+  return typeof id === 'string' && id !== '' && id !== 'new'
 }
 
 /** A copy of what a form holds, as it would be stored, or null when it cannot be written down. */
@@ -48,11 +56,35 @@ export function editsSince(before: Record<string, any>, clean: Record<string, an
  *  - when the form mounts (a new record: what it starts with);
  *  - when its load resolves: `markLoaded()`, the first load and a reload after a save. No timer decides what an edit is;
  *  - when it is saved: `markSaved()`. The guard stays on, so an edit after a save that stays open is asked about.
+ *
+ * An edit form's fields take no typing until it holds its record (`recordLoadPending`, #1260).
  */
 export function usePendingChanges(config: PendingChangesConfig) {
   const store = usePendingChangesStore()
   const route = useRoute()
   const router = useRouter()
+
+  /**
+   * The form does not hold its record yet (#1260). Until it does, `EntityFormShell` takes no typing in the form and
+   * runs none of its actions (Ctrl+S included), and shows a progress line. A figure typed while the record loaded used
+   * to end as another: the loaded value replaced the text under the cursor, the edit was written back padded
+   * („0.12" → „2.5000" → „0.1200"), and the keys still to come were appended to that (`0.12345678` → `0.12003457`).
+   *
+   * It is set from setup on an edit form, and again when the same view moves from one stored record onto another (a
+   * link from one journal entry or movement to the next): until that one has loaded, the form still shows the one
+   * before, and a Save would write it into the other. A new record never waits, nor does one a create has just saved
+   * as it moves onto its own edit route, nor a reload after a save: the person has the real figures in front of them,
+   * and an edit made then is kept.
+   *
+   * It ends when the form holds the record or the person's kept edits: `markLoaded()`, `markClean()`, `snapshot()`
+   * (the orders take their clean state themselves), `markSaved()`, or a restore. A load that fails says so in the form
+   * instead (`loadError`, FR-31.6), and its Retry ends it.
+   */
+  const recordLoadPending = ref(config.isEdit())
+  provide(RECORD_LOAD_PENDING, readonly(recordLoadPending))
+  function recordLoaded() {
+    recordLoadPending.value = false
+  }
 
   // null until the form has taken its clean state: there is nothing to compare with yet.
   let initialSnapshot: string | null = null
@@ -111,11 +143,19 @@ export function usePendingChanges(config: PendingChangesConfig) {
       restoredEntryId = null
     }
     snapshot()
+    recordLoaded()
   }
 
   /** What the form shows now is what is stored (it was just read again); an edit from here is unsaved. */
   function markClean() {
     snapshot()
+    recordLoaded()
+  }
+
+  /** What the form shows now is its clean state: a form that takes it at the end of its own load (the orders). */
+  function snapshotLoaded() {
+    snapshot()
+    recordLoaded()
   }
 
   /**
@@ -124,7 +164,8 @@ export function usePendingChanges(config: PendingChangesConfig) {
    * Call it once the answer has arrived, with the assignment of the stored values as `apply`. An edit the person made
    * while the load was running is kept, over the loaded value of that field, and counts as an edit: the loaded
    * values never overwrite it silently. What `apply` itself awaits belongs to the load. Without `apply` the form's
-   * values as they stand now are the clean state.
+   * values as they stand now are the clean state. Such an edit is made during a reload after a save: a form that does
+   * not hold its record yet takes no typing (`recordLoadPending`), and it holds it once this resolves.
    *
    * A load of ANOTHER record (a link from one entry to the next on the same view) carries nothing over: the edits
    * were made to the record the form showed before.
@@ -139,6 +180,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
     const edits = before && clean ? editsSince(before, clean) : null
     snapshot()
     if (edits) config.setFormData({ ...config.getFormData(), ...edits })
+    recordLoaded()
   }
 
   // Restore from pending changes if ?restore= query param
@@ -151,6 +193,8 @@ export function usePendingChanges(config: PendingChangesConfig) {
     const entry = store.getById(restoreId)
     if (!entry) return false
     config.setFormData(entry.formData)
+    // The form holds the person's kept edits, and the views read no record over them: this is its record's load.
+    recordLoaded()
     // Remember the source entry — it will be removed on successful save (markSaved).
     // Until then, navigating away without saving must keep the entry visible.
     restoredEntryId = restoreId
@@ -200,6 +244,15 @@ export function usePendingChanges(config: PendingChangesConfig) {
   onActivated(() => { active = true; guardRecord(shownUnder?.value) })
   onUnmounted(() => guardRecord(undefined))
 
+  // The same view moved from one stored record onto another (`recordLoadPending`): the form shows the one before
+  // until the other has loaded. Never from no record, or a new one's, to an id: that is a create's own save moving
+  // onto its edit route (FR-22.16), and the form holds what it saved.
+  if (config.entityId) {
+    watch(config.entityId, (id, was) => {
+      if (active && isStoredId(was) && isStoredId(id) && id !== was) recordLoadPending.value = true
+    })
+  }
+
   // Browser close / tab close
   function handleBeforeUnload() {
     captureIfDirty()
@@ -224,5 +277,5 @@ export function usePendingChanges(config: PendingChangesConfig) {
     if (typeof window !== 'undefined') window.removeEventListener('beforeunload', handleBeforeUnload)
   })
 
-  return { markSaved, markClean, markLoaded, tryRestore, isDirty, snapshot }
+  return { markSaved, markClean, markLoaded, tryRestore, isDirty, snapshot: snapshotLoaded, recordLoadPending: readonly(recordLoadPending) }
 }

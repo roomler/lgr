@@ -15,7 +15,8 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { formatFixed, formatUpTo, parseTyped, roundTo } from '../composables/price-precision'
+import { parseTyped, roundTo } from '../composables/price-precision'
+import { decimalFieldText } from './decimal-field-text'
 
 /**
  * A number with a count of decimals: a price to eight (0.00012345), a margin to three (2000.555), a line's quantity.
@@ -25,6 +26,10 @@ import { formatFixed, formatUpTo, parseTyped, roundTo } from '../composables/pri
  *     for a price, `PRICE_MIN_DECIMALS`).
  *   - While the person types, the text is theirs („12." on its way to 12.5) and the model already holds the figure
  *     rounded to `decimals`: a save by keyboard, with the field still focused, stores no ninth decimal.
+ *   - ⚠ Never padded while it has the focus (#1260): a figure its parent hands in then (a reload that ends) is shown
+ *     plain, `2.5`, and padded once the field is left. Padded under the cursor, „0.12" came back as „0.1200" and the
+ *     keys still to come were taken as more decimals (`0.12003457`). The parent's figure still wins over the text:
+ *     never write the typed one back over it, which loops with a parent that clamps.
  *   - ⚠ It emits only for what was TYPED. A figure it was handed is shown rounded and never written back: an article
  *     loaded with 0.0472312345 keeps it until somebody changes that price.
  *   - A decimal comma is a decimal point (FR-31.16), on every system: a number field drops a typed comma („1,5" became
@@ -58,7 +63,7 @@ const isBlank = (value: unknown) => value === null || value === undefined || val
 
 /** The figure as the field shows it at rest. */
 function atRest(value: unknown, decimals: number): string {
-  return props.minDecimals === undefined ? formatFixed(value, decimals) : formatUpTo(value, decimals, props.minDecimals)
+  return decimalFieldText(value, decimals, { minDecimals: props.minDecimals })
 }
 
 const text = ref(atRest(props.modelValue, props.decimals))
@@ -66,13 +71,15 @@ const text = ref(atRest(props.modelValue, props.decimals))
 let held = roundTo(props.modelValue, props.decimals)
 /** The person has typed since the field took focus. */
 let typing = false
+/** The field has the focus: a figure handed in is shown plain, and padded once the field is left (#1260). */
+let focused = false
 
 watch(() => [props.modelValue, props.decimals] as const, ([value, decimals]) => {
   const next = roundTo(value, decimals)
   // The parent handing back the figure just typed is no reason to rewrite the text under the cursor.
   if (typing && next === held) return
   held = next
-  text.value = atRest(value, decimals)
+  text.value = decimalFieldText(value, decimals, { minDecimals: props.minDecimals, focused })
 })
 
 function onType(value: unknown) {
@@ -83,10 +90,12 @@ function onType(value: unknown) {
   if (!text.value.trim()) emit('cleared')
 }
 
-function onFocused(focused: boolean) {
-  if (focused) return
-  // A parent that took the emptied field as no figure holds none: the field shows that, not a 0 nobody will store.
-  if (typing) text.value = isBlank(props.modelValue) ? '' : atRest(held, props.decimals)
+function onFocused(isFocused: boolean) {
+  focused = isFocused
+  if (isFocused) return
+  // Left: padded at rest, what was typed and a figure handed in while it had the focus alike. A parent that took the
+  // emptied field as no figure holds none: the field shows that, not a 0 nobody will store.
+  text.value = isBlank(props.modelValue) ? '' : atRest(held, props.decimals)
   typing = false
 }
 

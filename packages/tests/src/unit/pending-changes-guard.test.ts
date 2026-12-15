@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
 import { Vue, VueRouter, mountRoutes, memoryStorage, settle, type Mounted } from '../helpers/vue-harness'
-import { usePendingChanges, editsSince } from 'ui-shared/composables/usePendingChanges'
+import { usePendingChanges, editsSince, RECORD_LOAD_PENDING } from 'ui-shared/composables/usePendingChanges'
 import { usePendingChangesStore } from 'ui-shared/stores/pending-changes.store'
 import { hasUnsavedWork } from 'ui-shared/session/switch-guards'
+import { captureRejection } from '../helpers/capture-rejection'
 
 // FR-31.1 to .3 (#796): the guard over a form's unsaved edits, run for real (a component under a router view, its
 // leave guard, the org switch's check), with no DOM.
@@ -17,15 +18,25 @@ interface Harness extends Mounted {
   store: ReturnType<typeof usePendingChangesStore>
   /** Leave the page; how the person answers the question, if one is asked. */
   leave: (answer?: 'cancel' | 'ok') => Promise<{ asked: boolean; left: boolean }>
+  /** Whether the form waits for its record (#1260): as the guard says it, and as the shell inside the page reads it. */
+  waiting: () => { guard: boolean; shell: boolean | null }
 }
 
 /**
  * A form page at /items/:id (or /items/new), a list at /items. `load` is the form's load: called on mount for a
- * record, with the stored values; resolving it is the answer arriving.
+ * record, with the stored values; resolving it is the answer arriving. The page renders a child that reads what the
+ * guard provides, as `EntityFormShell` does.
  */
 async function openForm(path: string, opts: { load?: (id: string) => Promise<Record<string, any>> } = {}): Promise<Harness> {
   let form!: Harness['form']
   let guard!: Harness['guard']
+  let shellSees: { readonly value: boolean } | null = null
+  const Shell = Vue.defineComponent({
+    setup() {
+      shellSees = Vue.inject(RECORD_LOAD_PENDING, null)
+      return () => null
+    },
+  })
   const Page = Vue.defineComponent({
     setup() {
       const route = VueRouter.useRoute()
@@ -47,7 +58,7 @@ async function openForm(path: string, opts: { load?: (id: string) => Promise<Rec
           await guard.markLoaded(() => { Object.assign(form, stored) })
         }
       })
-      return () => null
+      return () => Vue.h(Shell)
     },
   })
   const List = Vue.defineComponent({ render: () => null })
@@ -66,7 +77,8 @@ async function openForm(path: string, opts: { load?: (id: string) => Promise<Rec
     await moving
     return { asked, left: mounted.router.currentRoute.value.fullPath !== before }
   }
-  return { ...mounted, form, guard, store, leave }
+  const waiting = () => ({ guard: guard.recordLoadPending.value, shell: shellSees?.value ?? null })
+  return { ...mounted, form, guard, store, leave, waiting }
 }
 
 function deferred<T>() {
@@ -230,6 +242,106 @@ describe('a restored entry (FR-31.3)', () => {
     expect(h.store.getById(entry.id)).toBeTruthy()
     h.guard.markSaved()
     expect(h.store.getById(entry.id)).toBeUndefined()
+    h.unmount()
+  })
+})
+
+describe('a form takes no typing until it holds its record (#1260)', () => {
+  // A figure typed while the record loaded ended as another („0.12345678" stored as 0.12003457): the loaded value
+  // replaced the text under the cursor. `EntityFormShell` takes no input while the guard says the form waits.
+
+  it('an edit form waits from setup until its load resolves, and the shell inside it is told so', async () => {
+    const answer = deferred<Record<string, any>>()
+    const h = await openForm('/items/w1', { load: () => answer.promise })
+    expect(h.waiting()).toEqual({ guard: true, shell: true })
+    answer.resolve({ name: 'Stored', code: 'W1', lines: [] })
+    await settle()
+    expect(h.form.name).toBe('Stored')
+    expect(h.waiting()).toEqual({ guard: false, shell: false })
+    h.unmount()
+  })
+
+  it('a new record never waits', async () => {
+    const h = await openForm('/items/new')
+    expect(h.waiting()).toEqual({ guard: false, shell: false })
+    h.unmount()
+  })
+
+  it('a reload after a save does not wait again: an edit made before it resolves is kept, and is an edit', async () => {
+    const h = await openForm('/items/w1', { load: async () => ({ name: 'Stored', code: 'W1', lines: [] }) })
+    await settle()
+    h.form.name = 'Renamed'
+    h.guard.markSaved()
+    h.form.code = 'TYPED'
+    const reload = h.guard.markLoaded(() => { Object.assign(h.form, { name: 'Renamed', code: 'W1', lines: [] }) })
+    expect(h.waiting()).toEqual({ guard: false, shell: false })
+    await reload
+    expect({ ...h.form }).toEqual({ name: 'Renamed', code: 'TYPED', lines: [] })
+    expect(h.guard.isDirty()).toBe(true)
+    expect(h.waiting()).toEqual({ guard: false, shell: false })
+    h.unmount()
+  })
+
+  it('a restored entry is what the form holds: it waits for no load', async () => {
+    const stored = async () => ({ name: 'Stored', code: 'W1', lines: [] as string[] })
+    const first = await openForm('/items/w1', { load: stored })
+    await settle()
+    first.store.load('no-org', 'anon')
+    first.form.name = 'Kept for later'
+    await first.leave('ok')
+    const [entry] = first.store.entries
+    first.unmount()
+
+    const never = deferred<Record<string, any>>()
+    const h = await openForm(`/items/w1?restore=${entry.id}`, { load: () => never.promise })
+    await settle()
+    expect(h.form.name).toBe('Kept for later')
+    expect(h.waiting()).toEqual({ guard: false, shell: false })
+    h.unmount()
+  })
+
+  it('a form that takes its clean state itself (the orders) ends the wait with snapshot(), and markClean() does too', async () => {
+    for (const end of ['snapshot', 'markClean'] as const) {
+      const h = await openForm('/items/w1')
+      expect(h.waiting()).toEqual({ guard: true, shell: true })
+      h.guard[end]()
+      await settle()
+      expect(h.waiting()).toEqual({ guard: false, shell: false })
+      h.unmount()
+    }
+  })
+
+  it('a load whose apply fails leaves the form waiting: the view says the load failed instead', async () => {
+    const h = await openForm('/items/w1')
+    const err = await captureRejection(h.guard.markLoaded(() => { throw new Error('refused') }))
+    expect(err?.message).toBe('refused')
+    await settle()
+    expect(h.waiting()).toEqual({ guard: true, shell: true })
+    h.unmount()
+  })
+
+  it('another record on the same view waits again until it has loaded: the form still shows the one before', async () => {
+    const h = await openForm('/items/w1', { load: async () => ({ name: 'One', code: 'W1', lines: [] }) })
+    await settle()
+    expect(h.waiting()).toEqual({ guard: false, shell: false })
+    await h.router.replace('/items/w2')
+    await settle()
+    // A Save now would write w1's values into w2.
+    expect(h.waiting()).toEqual({ guard: true, shell: true })
+    await h.guard.markLoaded(() => { Object.assign(h.form, { name: 'Two', code: 'W2', lines: [] }) })
+    expect(h.waiting()).toEqual({ guard: false, shell: false })
+    h.unmount()
+  })
+
+  it('a create moving onto its own edit route does not wait: the form holds what it saved', async () => {
+    const h = await openForm('/items/new')
+    h.form.name = 'Main'
+    h.guard.markSaved()
+    await h.router.replace('/items/w1')
+    await settle()
+    expect(h.waiting()).toEqual({ guard: false, shell: false })
+    h.form.name = 'Main store'
+    expect(h.guard.isDirty()).toBe(true)
     h.unmount()
   })
 })

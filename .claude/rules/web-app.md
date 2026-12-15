@@ -195,7 +195,8 @@ their next write or the backfill, whose config declares the parts, puts them bac
   stored order and the reload after them dropped the edit, so "pick a price, press Convert" invoiced the client's
   price. The picker stands only while the order can still be saved, and by this person (draft or confirmed, the Save
   button's capability; else both buttons act on the stored order as before). The form's clean state is taken when
-  its load resolves, never on a timer (FR-31.2), so a browser test may edit as soon as the order shows. ⚠ There it is `density="comfortable"` (20 px,
+  its load resolves, never on a timer (FR-31.2), and it takes input from then on (#1260), so a browser test may edit
+  as soon as the order shows and the field is enabled. ⚠ There it is `density="comfortable"` (20 px,
   the till's and the invoice's is 32 px) inside `.order-tree__num-group`, and the price column is 108 px to hold it:
   the tree's number columns are budgeted to the pixel, and `customer-order-tree.spec` measures the field, the button
   and the sideways scroll at 1366 px and 1920 px.
@@ -306,6 +307,17 @@ their next write or the backfill, whose config declares the parts, puts them bac
   half the row, the text beside it lands in the middle, and a click on the row misses the box; with `flex-grow-0`
   alone its label breaks at every letter. Give it `class="flex-0-0"` and its words as `label`, so a click on them
   ticks too (the Products import's fields, #1225, found by its e2e).
+- ⚠ **An edit form takes no input until it holds its record** (#1260): a figure typed while the record loaded ended as
+  another (`0.12345678` stored as 0.12003457). `usePendingChanges#recordLoadPending` is true from setup on an edit
+  form, and again when the same view moves from one stored record onto another; it ends with `markLoaded`,
+  `markClean`, the returned `snapshot`, `markSaved` or a restore, and only when they succeed. `EntityFormShell` reads
+  it (`RECORD_LOAD_PENDING`): a progress line, the paper's fieldset `disabled` and `inert`, the actions disabled. So:
+  a view's load must end in one of those or in `loadFailed` (the error card), and nothing it awaits before may throw
+  (`Promise.allSettled` for reference data), or the form stays locked for good. A form without the shell builds it by
+  hand (`EmployeeFormView`). A presence attribute is bound as `:inert="x || undefined"`: `inert="false"` is still
+  inert. `inert` is needed beside `disabled`: a select or autocomplete opens its menu on a press on the field around
+  its input, which a disabled fieldset does not stop. A browser test types once the field is enabled: `fill` and
+  `click` wait for that, `focus()`, `press` and `pressSequentially` do not (`typing-during-load.spec`).
 
 ### App Hub (Portal UI)
 

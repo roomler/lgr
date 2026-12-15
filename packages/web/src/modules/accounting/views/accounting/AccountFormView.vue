@@ -284,7 +284,9 @@ async function loadAccount() {
 }
 
 onMounted(async () => {
-  await store.fetchAccounts()
+  // The chart feeds the parent picker, never a condition of reading the account: refused, it left the form waiting for
+  // a load that never started, and it takes no typing until its load has ended (#1260).
+  await Promise.allSettled([store.fetchAccounts()])
   if (tryRestore()) return
   if (isEdit.value) {
     await loadAccount()

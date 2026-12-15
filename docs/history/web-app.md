@@ -253,3 +253,31 @@ and the line grids did not hover at all.
   view's chunk, after the shell's: without the extra class its 4 % grey wins wherever a view loads later.
 - Checked with Vuetify's whole stylesheet loaded after the rule (the worst order), on both themes: the plain row's
   tint and strip are orange, a `row-warm` row's are the primary colour.
+
+## A form takes no input until it holds its record (#1260, 2026-12-15)
+
+`docs/fr/FR-31-forms-and-lists-that-do-not-lose-or-mislead.md` §2.2, FR-31.2 and its build log. The owner: a figure
+typed into a form before its record had loaded ended as a different figure. `usePendingChanges#markLoaded` applies the
+loaded values, waits a tick and writes back what the person changed; meanwhile `DecimalField` padded the text of the
+focused field („0.12" → „0.1200"), and the keys still to come were taken as more decimals, so `0.12345678` was stored
+as 0.12003457. The settled design is not "typing wins": the record's fields take no input until its load ends, and a
+focused field is never padded.
+- `usePendingChanges#recordLoadPending`, provided under `RECORD_LOAD_PENDING` (`ui-shared/composables/record-load.ts`):
+  true from setup on an edit form, and again when the same view moves from one stored record onto another (the
+  journal entry and the movement follow a link in place: a Save in that window wrote the record shown into the other
+  id). Never on a move from no record, or a new one's, to an id (a create's own save). It ends with `markLoaded`,
+  `markClean`, the returned `snapshot`, `markSaved` and a restore, only when they succeed.
+- `EntityFormShell` reads it: a 2 px progress line, the paper's slots in a `disabled` and `inert` fieldset that draws
+  nothing, the actions disabled in their places; a load error shows instead. `EmployeeFormView`, which has no shell,
+  does it by hand and gained the load error card (Back, Retry). Account, BankAccount and JournalEntry no longer wait
+  for the chart before reading the record (`Promise.allSettled`).
+- ⚠ **An edit form takes no input until it holds its record** (#1260): a figure typed while the record loaded ended as
+  another. A view's load must end in `markLoaded`, `markClean`, `snapshot`, `markSaved`, a restore or `loadFailed`,
+  and nothing it awaits before may throw, or the form stays locked for good. Bind a presence attribute as `:inert="x || undefined"` (`inert="false"` is still inert). `inert` is needed
+  beside `disabled`: a select opens its menu on a press on the field around its input, which a disabled fieldset does
+  not stop (the e2e took `inert` away and the menu opened). A browser test types once the field is enabled: `fill`
+  and `click` wait for it, `focus()`, `press` and `pressSequentially` do not.
+- Tests: `unit/pending-changes-guard.test.ts` (+8), `unit/decimal-field-text.test.ts` (4), e2e
+  `typing-during-load.spec.ts` (3: a bill, an article's pricing, a movement opened from the one it reverts). With the
+  record in, an invoice, an article's Edit and its Pricing page shot at 1366 px are pixel for pixel the same with the
+  fieldset as with it taken out of the page.

@@ -52,6 +52,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `onMounted` first, and the clean state is taken when the load resolves (FR-31 A1). `unit/document-form-parts.test`
   holds the order and the sizes; `unit/document-form-actions.test` reads the actions and the print in
   `useDocumentForm.ts` itself, so those stay there.
+- ⚠ **A document being edited takes no input until its load has resolved** (#1260): `usePendingChanges#recordLoadPending`
+  is true until `markLoaded` (`load.ts#loadDocument`) succeeds, and `EntityFormShell` then shows a progress line,
+  disables and makes inert the fieldset around the banner and the lines, and shows the actions disabled. Everything
+  `onMounted` awaits before the load (`Promise.all` of the contacts, the warehouses, the related invoices, the GR
+  categories) and everything `apply` awaits (the contact, a bill's seeded lines) keeps the form locked: a fetch there
+  that throws instead of catching leaves it locked for good. A browser test types once the field is enabled: `fill` and
+  `click` wait for that, `focus()`, `press` and `pressSequentially` do not.
 
 - **The latest question wins** (FR-31.4): a search, a list page or a price lookup goes through
   `ui-shared/composables/latest-only.ts#latestOnly`, one wrapper per consumer. Only the latest call's answer is
