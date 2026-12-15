@@ -21,6 +21,7 @@
  * - **All or nothing.** The reversal, its booking, the original's `reversedBy` and the cancelled count of an adjustment
  *   are one transaction. Two reverts of one movement at once: the second finds it reverted.
  */
+import { formatQtyText } from 'config/price-precision'
 import type { RepositoryRegistry } from 'dal'
 import type { IStockMovement, IStockMovementLine } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
@@ -99,7 +100,7 @@ export function reversalShape(m: BookedSides): ReversalShape | null {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100
-const fmtQty = (n: number) => String(+n.toFixed(4))
+const fmtQty = (n: number) => formatQtyText(n)
 
 /**
  * The document that holds this movement, by its number or name, or null. It is undone there, with its document, and

@@ -1,3 +1,4 @@
+import { QTY_DECIMALS, formatUpTo } from 'config/price-precision'
 import { markdownToPdf } from './base.pdf.js'
 import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_PX, LINE_GRID_CSS } from './line-grid.js'
@@ -55,9 +56,12 @@ function fmtDate(d: Date | string): string {
   return `${dd}.${mm}.${date.getFullYear()}`
 }
 
-/** Quantities print bare on the certificate and with 3 decimals on the protocol. */
+/**
+ * Quantities print bare on the certificate and with 3 decimals on the protocol, at least: a quantity that holds more
+ * prints them, up to the eight one keeps (#1254).
+ */
 function fmtQty(q: number, decimals: number): string {
-  return Number(q || 0).toFixed(decimals)
+  return formatUpTo(Number(q || 0), QTY_DECIMALS, decimals)
 }
 
 function esc(s: unknown): string {

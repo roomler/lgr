@@ -12,6 +12,7 @@
  * (`recomputeOrderReceipts`), so outstanding = ordered − received needs no re-derivation here.
  */
 
+import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { Order } from 'db/models'
 import {
   rowCapFor,
@@ -139,10 +140,10 @@ export async function runOrderSheet(ctx: ReportHandlerContext): Promise<ReportRe
         sku: { $ifNull: ['$line.sku', ''] },
         description: { $ifNull: ['$line.description', ''] },
         unit: { $ifNull: ['$line.unit', ''] },
-        ordered: { $round: ['$line.quantity', 3] },
-        received: { $round: [{ $ifNull: ['$line.receivedQuantity', 0] }, 3] },
-        outstanding: { $round: ['$outstanding', 3] },
-        unitPrice: { $round: [{ $ifNull: ['$line.expectedUnitPrice', 0] }, 4] },
+        ordered: { $round: ['$line.quantity', QTY_DECIMALS] },
+        received: { $round: [{ $ifNull: ['$line.receivedQuantity', 0] }, QTY_DECIMALS] },
+        outstanding: { $round: ['$outstanding', QTY_DECIMALS] },
+        unitPrice: { $round: [{ $ifNull: ['$line.expectedUnitPrice', 0] }, PRICE_DECIMALS] },
         value: {
           $round: [{ $multiply: ['$line.quantity', { $ifNull: ['$line.expectedUnitPrice', 0] }] }, 2],
         },
@@ -160,9 +161,9 @@ export async function runOrderSheet(ctx: ReportHandlerContext): Promise<ReportRe
     columns: COLUMNS,
     rows,
     totals: {
-      ordered: +rows.reduce((s, r) => s + (r.ordered || 0), 0).toFixed(3),
-      received: +rows.reduce((s, r) => s + (r.received || 0), 0).toFixed(3),
-      outstanding: +rows.reduce((s, r) => s + (r.outstanding || 0), 0).toFixed(3),
+      ordered: roundTo(rows.reduce((s, r) => s + (r.ordered || 0), 0), QTY_DECIMALS),
+      received: roundTo(rows.reduce((s, r) => s + (r.received || 0), 0), QTY_DECIMALS),
+      outstanding: roundTo(rows.reduce((s, r) => s + (r.outstanding || 0), 0), QTY_DECIMALS),
       value: +rows.reduce((s, r) => s + (r.value || 0), 0).toFixed(2),
     },
     meta: {

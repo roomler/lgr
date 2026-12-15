@@ -166,7 +166,7 @@
                   <DecimalField
                     :key="qtyResets[idx] || 0"
                     :model-value="line.quantity"
-                    :decimals="QTY_DECIMALS"
+                    :decimals="FISCAL_QTY_DECIMALS"
                     :min-decimals="0"
                     min="0"
                     hide-details
@@ -247,7 +247,7 @@ export interface RegisterLine {
 import { rowKey } from '../../composables/row-key'
 import { formatMoney, intlLocale } from '../../format/format'
 import DecimalField from '../DecimalField.vue'
-import { QTY_DECIMALS } from '../../composables/price-precision'
+import { FISCAL_QTY_DECIMALS, roundTo } from '../../composables/price-precision'
 import { computed, nextTick, onMounted, ref, toRaw, watch, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDisplay } from 'vuetify'
@@ -444,7 +444,8 @@ function setQuantity(idx: number, value: unknown) {
   if (typeof value === 'string' && !value.trim()) value = 1
   const q = Number(value)
   if (q === 0 || (typeof value === 'number' && value <= 0)) { emit('remove', idx); return }
-  emit('quantity', idx, Number.isFinite(q) && q > 0 ? Math.round(q * 1000) / 1000 : 1)
+  // A fiscal device takes a quantity to three places (`FISCAL_QTY_DECIMALS`), and every line of the cart goes to one.
+  emit('quantity', idx, Number.isFinite(q) && q > 0 ? roundTo(q, FISCAL_QTY_DECIMALS) : 1)
 }
 
 // ── The catalog ─────────────────────────────────────────────────────────────

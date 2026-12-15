@@ -60,14 +60,18 @@ describe('the formatter, per language (D-3 to D-5)', () => {
     expect(plain(formatMoney(1, 'XQZ1', { lang: 'en' }))).toBe('1.00 XQZ1')
   })
 
-  // Owner, 2026-12-07: "All prices should always be displayed at 4 decimals on every screen."
-  it('a unit price: four decimals, always (D-5); an amount keeps two', () => {
+  // Owner, 2026-12-07: "All prices should always be displayed at 4 decimals on every screen." And 2026-12-15 (#1254):
+  // a price keeps eight, so one that holds more than four shows them.
+  it('a unit price: four decimals at least (D-5), eight at most (#1254); an amount keeps two', () => {
     expect(plain(formatPrice(12.5, 'EUR', { lang: 'bg' }))).toBe('12.5000 €')
     expect(plain(formatPrice(12, 'EUR', { lang: 'en' }))).toBe('€12.0000')
     expect(plain(formatPrice(0.0472, 'EUR', { lang: 'bg' }))).toBe('0.0472 €')
     expect(formatPrice(0, null, { lang: 'de' })).toBe('0.0000')
-    // A price stored with more decimals than a price keeps is shown rounded, as a price field shows it.
-    expect(formatPrice(2000.55512, null, { lang: 'en' })).toBe('2,000.5551')
+    // A price that holds more than four shows them, up to the eight a price keeps; more is shown rounded, as a price
+    // field shows it.
+    expect(formatPrice(2000.55512, null, { lang: 'en' })).toBe('2,000.55512')
+    expect(plain(formatPrice(0.00012345, 'EUR', { lang: 'bg' }))).toBe('0.00012345 €')
+    expect(formatPrice(2000.555123456, null, { lang: 'en' })).toBe('2,000.55512346')
     expect(formatPrice(1234.5, null, { lang: 'en', grouping: false })).toBe('1234.5000')
     // No price, no figure (with a currency it is an amount of 0, as `formatMoney` has always said).
     expect(formatPrice(null, null, { lang: 'en' })).toBe('')
@@ -82,7 +86,10 @@ describe('the formatter, per language (D-3 to D-5)', () => {
     expect(formatNumber(-0.125, { lang: 'bg', decimals: 2 })).toBe('-0.13')
     expect(formatNumber('x', { lang: 'bg' })).toBe('')
     expect(formatQuantity(2.5, { lang: 'bg' })).toBe('2.5')
-    expect(formatQuantity(1.2345, { lang: 'bg' })).toBe('1.235')
+    // A quantity: as many decimals as it has, up to the eight one keeps (#1254; three before).
+    expect(formatQuantity(1.2345, { lang: 'bg' })).toBe('1.2345')
+    expect(formatQuantity(0.12345678, { lang: 'bg' })).toBe('0.12345678')
+    expect(formatQuantity(1.123456789, { lang: 'bg' })).toBe('1.12345679')
     expect(formatNumber(1234.5, { lang: 'en', grouping: false })).toBe('1234.5')
   })
 

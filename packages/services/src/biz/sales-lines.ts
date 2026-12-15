@@ -1,6 +1,7 @@
 import { mongoose } from 'db/connection'
 import { Invoice, InternalOrder, Product } from 'db/models'
 import { chargeablePrice, linePricePinned } from 'config/order-line-price'
+import { PRICE_DECIMALS } from 'config/price-precision'
 import { can, type AccessCaller } from './access/evaluate'
 import { listPriceOptions, resolvePrice } from './pricing.service'
 import { NOT_PAYMENT_RECEIPT } from './sale-counting'
@@ -32,8 +33,11 @@ import { NOT_PAYMENT_RECEIPT } from './sale-counting'
 
 const { isValidObjectId } = mongoose
 
-/** Half the last decimal a price keeps (`PRICE_DECIMALS` = 4): a figure rounded on the way is the same price. */
-const PRICE_TOLERANCE = 0.00005
+/**
+ * Half the last decimal a price keeps (`PRICE_DECIMALS`, eight since #1254): a figure rounded on the way is the same
+ * price. Six tenths of it, not five, so a half rounded away from zero is still inside after the double's own error.
+ */
+const PRICE_TOLERANCE = 0.6 / 10 ** PRICE_DECIMALS
 
 /** How many of the client's earlier documents a save reads for the prices they were charged. */
 const HISTORY_DOCUMENTS = 2000

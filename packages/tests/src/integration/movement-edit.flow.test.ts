@@ -144,6 +144,21 @@ describe('editing a booked movement (owner, 2026-12-08)', () => {
     expect(await w.level()).toMatchObject({ quantity: 20, avgCost: 5 })
   })
 
+  // #1254: a quantity keeps eight decimals, so a change in the eighth is an edit, booked as one. Compared at four, as
+  // until then, it was no change: the movement would have said one figure and the shelf held another.
+  it('a quantity edited in its eighth decimal is booked again: the level moves by it, to the eighth place', async () => {
+    const w = await world()
+    const fix = await w.booked('adjustment', w.into, [w.line(w.bolt, 2.12345678, 5)])
+    expect(await w.qty()).toBe(2.12345678)
+
+    expect((await w.edit(fix, { lines: [w.line(w.bolt, 2.12345679, 5)], revision: 0 })).status).toBe(200)
+    expect(await w.qty()).toBe(2.12345679)
+    expect(await w.movement(fix)).toMatchObject({ revision: 1, lines: [expect.objectContaining({ quantity: 2.12345679 })] })
+    const audit = await auditRow({ orgId: w.org._id, entityId: new mongoose.Types.ObjectId(fix), action: 'update' })
+    expect(audit.changes.map(({ field, oldValue, newValue }: any) => ({ field, oldValue, newValue })))
+      .toEqual([{ field: 'lines', oldValue: 'PRD-0001 2.12345678 @ 5', newValue: 'PRD-0001 2.12345679 @ 5' }])
+  })
+
   it('a correction\'s inventory count says what the correction now says', async () => {
     const w = await world()
     await w.stocked()

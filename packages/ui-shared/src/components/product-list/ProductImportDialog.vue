@@ -174,7 +174,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ProductImportOptions, ProductImportSummary } from 'config/product-import'
-import { formatNumber } from '../../format/format'
+import { formatNumber, formatQuantity } from '../../format/format'
 import EntityLink from '../EntityLink.vue'
 import { exportHeadings } from './product-export-dialog'
 import {
@@ -217,7 +217,7 @@ const emit = defineEmits<{
 const { t, locale } = useI18n()
 const tr = (key: string, params?: Record<string, unknown>) => (params ? t(key, params) : t(key))
 const fmt = (n: number) => formatNumber(n, { lang: locale.value, maxDecimals: 0 })
-const signed = (n: number) => (n > 0 ? '+' : '') + formatNumber(n, { lang: locale.value, maxDecimals: 3 })
+const signed = (n: number) => (n > 0 ? '+' : '') + formatQuantity(n, { lang: locale.value })
 
 /**
  * The four catalogues: a file's headings may be in any of the app's languages, and the app's i18n holds only the

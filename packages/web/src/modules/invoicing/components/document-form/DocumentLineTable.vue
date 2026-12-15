@@ -238,6 +238,7 @@
                 v-else
                 v-model="line.unitPrice"
                 :decimals="PRICE_DECIMALS"
+                :min-decimals="PRICE_MIN_DECIMALS"
                 density="compact"
                 hide-details
                 variant="underlined"
@@ -306,7 +307,7 @@
 <script setup lang="ts">
 import { rowKey } from 'ui-shared/composables/row-key'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
-import { PRICE_DECIMALS, QTY_DECIMALS } from 'ui-shared/composables/price-precision'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, QTY_DECIMALS } from 'ui-shared/composables/price-precision'
 import ProductLineDescription from '../ProductLineDescription.vue'
 import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import PriceCombobox from 'ui-shared/components/PriceCombobox.vue'

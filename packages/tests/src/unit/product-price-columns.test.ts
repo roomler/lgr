@@ -147,16 +147,18 @@ describe('tierPrice — a tier is found by its name', () => {
   })
 })
 
-describe('formatUnitPrice — four decimals, always', () => {
+describe('formatUnitPrice — four decimals at least, eight at most', () => {
   const plain = (s: string) => s.replace(/\s/g, ' ')
 
   // Owner, 2026-11-12: a decimal is shown with a point in every interface language (`number-display.ts`).
-  // Owner, 2026-12-07: a price shows four decimals on every screen, a round one too.
+  // Owner, 2026-12-07: a price shows four decimals on every screen, a round one too. 2026-12-15 (#1254): a price keeps
+  // eight, and shows those it holds.
   it('keeps a fraction of a cent, and pads a round price to four', () => {
     expect(plain(formatUnitPrice(0.0472, 'EUR', 'bg-BG'))).toBe('0.0472 €')
     expect(plain(formatUnitPrice(12.5, 'EUR', 'bg-BG'))).toBe('12.5000 €')
     expect(formatUnitPrice(185, 'EUR', 'en-US')).toBe('€185.0000')
-    expect(plain(formatUnitPrice(1.23456, 'EUR', 'bg-BG'))).toBe('1.2346 €')
+    expect(plain(formatUnitPrice(1.23456, 'EUR', 'bg-BG'))).toBe('1.23456 €')
+    expect(plain(formatUnitPrice(0.000123456789, 'EUR', 'bg-BG'))).toBe('0.00012346 €')
   })
 
   it('a missing price is zero, and a malformed currency still prints the figure', () => {

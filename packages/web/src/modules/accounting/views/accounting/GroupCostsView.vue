@@ -77,7 +77,7 @@
           <DecimalField
             v-model="form.unitCost"
             :decimals="UNIT_DECIMALS"
-            :min-decimals="PRICE_DECIMALS"
+            :min-decimals="PRICE_MIN_DECIMALS"
             :label="$t('accounting.groupCosts.unitCost')"
             suffix="EUR"
             density="compact"
@@ -103,7 +103,7 @@
                 {{ $t('accounting.groupCosts.average', {
                   day: formatDate(average.value.day),
                   unit: unitText(average.value.unitCost),
-                  quantity: formatNumber(average.value.quantity ?? 0, { maxDecimals: 3 }),
+                  quantity: formatQuantity(average.value.quantity ?? 0),
                 }) }}
                 <span v-if="change !== null" :class="change < 0 ? 'text-error' : 'text-success'">
                   ({{ change > 0 ? '+' : '' }}{{ formatNumber(change * 100, { maxDecimals: 1 }) }}%)
@@ -138,10 +138,10 @@ import { useAppStore } from '../../store/app.store'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { askConfirm } from 'ui-shared/composables/confirm'
-import { formatDate, formatDateTime, formatNumber } from 'ui-shared/format'
+import { formatDate, formatDateTime, formatNumber, formatQuantity } from 'ui-shared/format'
 import DateField from 'ui-shared/components/DateField.vue'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
-import { PRICE_DECIMALS } from 'ui-shared/composables/price-precision'
+import { PRICE_MIN_DECIMALS } from 'ui-shared/composables/price-precision'
 import { groupLabel, type GoodsGroup } from './product-groups-page'
 import {
   REASON_MAX, UNIT_DECIMALS, booksPlaceOf, changeOf, createBody, formProblems, lastChangeOf, sortOverrides, updateBody, writeErrorKey,
@@ -181,7 +181,7 @@ const headers = computed(() => [
 ])
 
 /** A unit cost: a price, so never fewer than four decimals (owner, 2026-12-07), and the six it keeps when it has them. */
-const unitText = (n: number | undefined) => (n === undefined ? '' : `${formatNumber(n, { minDecimals: PRICE_DECIMALS, maxDecimals: UNIT_DECIMALS })} EUR`)
+const unitText = (n: number | undefined) => (n === undefined ? '' : `${formatNumber(n, { minDecimals: PRICE_MIN_DECIMALS, maxDecimals: UNIT_DECIMALS })} EUR`)
 const groupItems = computed(() => groups.value.filter(g => g.active || g.id === form.analyticId).map(g => ({ title: groupLabel(g.path), value: g.id })))
 
 function refusal(e: any) {

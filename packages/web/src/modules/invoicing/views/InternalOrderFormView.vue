@@ -190,6 +190,7 @@
                         <DecimalField
                           v-model="lineOf(node).expectedUnitPrice"
                           :decimals="PRICE_DECIMALS"
+                          :min-decimals="PRICE_MIN_DECIMALS"
                           min="0"
                           class="order-tree__num"
                           density="compact"
@@ -377,7 +378,7 @@ import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 import PriceSelectButton from 'ui-shared/components/PriceSelectButton'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
-import { PRICE_DECIMALS } from 'ui-shared/composables/price-precision'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from 'ui-shared/composables/price-precision'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
 import EntityLink from 'ui-shared/components/EntityLink'

@@ -15,18 +15,18 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { formatFixed, parseTyped, roundTo } from '../composables/price-precision'
+import { formatFixed, formatUpTo, parseTyped, roundTo } from '../composables/price-precision'
 
 /**
- * A number with a fixed count of decimals: a price to four (0.0472), a margin to three (2000.555), a line's quantity.
+ * A number with a count of decimals: a price to eight (0.00012345), a margin to three (2000.555), a line's quantity.
  *
- *   - At rest it shows every decimal (`12.5000`), so a column of figures reads as one; with `minDecimals` it shows at
- *     least that many and the rest only when the figure has them (`5`, `2.5` for a quantity; `12.50`, `0.0472` for a
- *     price).
+ *   - At rest it shows every decimal (`2000.555`), so a column of figures reads as one; with `minDecimals` it shows at
+ *     least that many and the rest only when the figure has them (`5`, `2.5` for a quantity; `12.5000`, `0.00012345`
+ *     for a price, `PRICE_MIN_DECIMALS`).
  *   - While the person types, the text is theirs („12." on its way to 12.5) and the model already holds the figure
- *     rounded to `decimals`: a save by keyboard, with the field still focused, stores no fifth decimal.
+ *     rounded to `decimals`: a save by keyboard, with the field still focused, stores no ninth decimal.
  *   - ⚠ It emits only for what was TYPED. A figure it was handed is shown rounded and never written back: an article
- *     loaded with 0.04723 keeps it until somebody changes that price.
+ *     loaded with 0.0472312345 keeps it until somebody changes that price.
  *   - A decimal comma is a decimal point (FR-31.16), on every system: a number field drops a typed comma („1,5" became
  *     15), so the comma is typed as a point. A pasted figure with a comma is pasted with a point.
  *   - No spin buttons, so the mouse wheel over a focused field changes nothing (the style below).
@@ -58,11 +58,7 @@ const isBlank = (value: unknown) => value === null || value === undefined || val
 
 /** The figure as the field shows it at rest. */
 function atRest(value: unknown, decimals: number): string {
-  const fixed = formatFixed(value, decimals)
-  if (props.minDecimals === undefined || !fixed.includes('.')) return fixed
-  let [whole, frac] = fixed.split('.')
-  while (frac.length > props.minDecimals && frac.endsWith('0')) frac = frac.slice(0, -1)
-  return frac ? `${whole}.${frac}` : whole
+  return props.minDecimals === undefined ? formatFixed(value, decimals) : formatUpTo(value, decimals, props.minDecimals)
 }
 
 const text = ref(atRest(props.modelValue, props.decimals))

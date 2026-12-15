@@ -39,22 +39,22 @@ describe('the prices a run can change', () => {
 })
 
 describe('what a run does to one article', () => {
-  it('changes a ticked price by its percentage, rounded to four decimals; a negative one lowers it', () => {
+  it('changes a ticked price by its percentage, rounded to eight decimals (four until #1254); a negative one lowers it', () => {
     const plan = planPriceUpdate({ purchasePrice: 0.0472, sellingPrice: 19.99 }, { purchasePrice: 10, sellingPrice: -15 })
-    expect(plan.set).toEqual({ purchasePrice: 0.0519, sellingPrice: 16.9915 })
+    expect(plan.set).toEqual({ purchasePrice: 0.05192, sellingPrice: 16.9915 })
     expect(plan.changes).toEqual([
-      { field: 'purchasePrice', oldValue: 0.0472, newValue: 0.0519 },
+      { field: 'purchasePrice', oldValue: 0.0472, newValue: 0.05192 },
       { field: 'sellingPrice', oldValue: 19.99, newValue: 16.9915 },
     ])
   })
 
-  it('a half at the fifth decimal goes away from zero, as every price rounds (100 × 1.1 is 110, not 110.00000000000001)', () => {
-    expect(planPriceUpdate({ sellingPrice: 0.00005 }, { sellingPrice: 100 }).set).toEqual({ sellingPrice: 0.0001 })
+  it('a half at the ninth decimal goes away from zero, as every price rounds (100 × 1.1 is 110, not 110.00000000000001)', () => {
+    expect(planPriceUpdate({ sellingPrice: 0.0000123425 }, { sellingPrice: 100 }).set).toEqual({ sellingPrice: 0.00002469 })
     expect(planPriceUpdate({ sellingPrice: 100 }, { sellingPrice: 10 }).set).toEqual({ sellingPrice: 110 })
   })
 
   it('leaves a price of 0, and a figure that rounds back to itself, as no change', () => {
-    expect(planPriceUpdate({ sellingPrice: 0, purchasePrice: 0.0001 }, { sellingPrice: 50, purchasePrice: 1 })).toEqual({ set: {}, changes: [] })
+    expect(planPriceUpdate({ sellingPrice: 0, purchasePrice: 0.00000001 }, { sellingPrice: 50, purchasePrice: 1 })).toEqual({ set: {}, changes: [] })
   })
 
   it('changes nothing it was not asked to: a percentage of 0 or none is no price', () => {

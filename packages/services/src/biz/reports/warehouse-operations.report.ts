@@ -32,6 +32,7 @@
  *    invoice is issued; until then, and for a note nobody has invoiced, the note's own stand.
  */
 
+import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockMovement, ProductCategory } from 'db/models'
 import {
   rowCapFor,
@@ -375,8 +376,8 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
           name: { $ifNull: ['$product.name', ''] },
           unit: { $ifNull: ['$product.unit', ''] },
           batchNumber: { $ifNull: ['$lines.batchNumber', ''] },
-          quantity: { $round: ['$signedQty', 3] },
-          price: { $round: [{ $ifNull: ['$_soldAt', { $ifNull: ['$lines.unitCost', 0] }] }, 4] },
+          quantity: { $round: ['$signedQty', QTY_DECIMALS] },
+          price: { $round: [{ $ifNull: ['$_soldAt', { $ifNull: ['$lines.unitCost', 0] }] }, PRICE_DECIMALS] },
           value: { $round: ['$signedValue', 2] },
           currency: 1,
         },
@@ -410,7 +411,7 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
           unit: { $ifNull: ['$unit', ''] },
           category: { $ifNull: ['$category', ''] },
           batchNumber: { $ifNull: ['$batchNumber', ''] },
-          quantity: { $round: ['$quantity', 3] },
+          quantity: { $round: ['$quantity', QTY_DECIMALS] },
           value: { $round: ['$value', 2] },
           cost: { $round: ['$cost', 2] },
           // Weighted average, not the mean of the line prices.
@@ -418,7 +419,7 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
             $cond: [
               { $eq: ['$quantity', 0] },
               0,
-              { $round: [{ $divide: ['$value', '$quantity'] }, 4] },
+              { $round: [{ $divide: ['$value', '$quantity'] }, PRICE_DECIMALS] },
             ],
           },
           profit: { $round: [{ $subtract: ['$value', '$cost'] }, 2] },
@@ -443,7 +444,7 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
     : shown
 
   const totals: Record<string, number> = {
-    quantity: +rows.reduce((s, r) => s + (r.quantity || 0), 0).toFixed(3),
+    quantity: roundTo(rows.reduce((s, r) => s + (r.quantity || 0), 0), QTY_DECIMALS),
     value: +rows.reduce((s, r) => s + (r.value || 0), 0).toFixed(2),
   }
   if (!groupByDocument) {

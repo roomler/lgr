@@ -11,6 +11,7 @@
  * available for the eyeball view.
  */
 
+import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockMovement } from 'db/models'
 import {
   rowCapFor,
@@ -182,7 +183,7 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
           movementNumber: 1, type: 1, status: 1,
           fromWarehouse: 1, toWarehouse: 1, contactName: 1, contactId: 1,
           lineCount: 1,
-          quantity: { $round: ['$quantity', 3] },
+          quantity: { $round: ['$quantity', QTY_DECIMALS] },
           totalCost: { $round: ['$totalCost', 2] },
         },
       },
@@ -204,8 +205,8 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
           toWarehouse: { $ifNull: ['$toWh.name', ''] },
           contactName: contactNameExpr,
           contactId: { $toString: '$contact._id' },
-          quantity: { $round: ['$lines.quantity', 3] },
-          unitCost: { $round: [{ $ifNull: ['$lines.unitCost', 0] }, 4] },
+          quantity: { $round: ['$lines.quantity', QTY_DECIMALS] },
+          unitCost: { $round: [{ $ifNull: ['$lines.unitCost', 0] }, PRICE_DECIMALS] },
           totalCost: { $round: [{ $ifNull: ['$lines.totalCost', 0] }, 2] },
         },
       },
@@ -220,7 +221,7 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
     columns: byDocument ? DOC_COLUMNS : LINE_COLUMNS,
     rows,
     totals: {
-      quantity: +rows.reduce((s, r) => s + (r.quantity || 0), 0).toFixed(3),
+      quantity: roundTo(rows.reduce((s, r) => s + (r.quantity || 0), 0), QTY_DECIMALS),
       totalCost: +rows.reduce((s, r) => s + (r.totalCost || 0), 0).toFixed(2),
       ...(byDocument ? { lineCount: rows.reduce((s, r) => s + (r.lineCount || 0), 0) } : {}),
     },

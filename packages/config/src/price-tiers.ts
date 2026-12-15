@@ -1,5 +1,5 @@
 import { PRICE_TIERS } from './constants'
-import { followsPurchasePrice, marginOver, roundPrice, roundTo } from './price-precision'
+import { followsPurchasePrice, marginOver, roundTo } from './price-precision'
 
 /**
  * What a person READS for a price slot, and the purchase price an article takes from its „Цена 2" (owner, 2026-11-15).
@@ -103,8 +103,16 @@ export const PURCHASE_BASIS_TIER_NAME = 'Цена 2'
 export const PURCHASE_PRICE_DIVISOR = 1.2
 
 /**
- * The purchase price an article takes from its „Цена 2": `price2 / 1.2`, to the four decimals a price keeps, a half
- * going up. Null when there is no „Цена 2" to take it from (absent, zero, negative, not a number).
+ * Decimal places of the purchase price „Цена 2" / 1.2 gives: four, as a price kept when the owner gave the rule
+ * (2026-11-15), though a price keeps eight since #1254 (`PRICE_DECIMALS`). A bill moves a purchase price that is still
+ * this approximation, found by its exact figure (`receipt-bill.service#applyLinkedBillPrices`, D-2), and the one-time
+ * correction wrote every approximation to four: at eight, 1 / 1.2 would be 0.83333333 and match none of them.
+ */
+export const TIER2_PURCHASE_DECIMALS = 4
+
+/**
+ * The purchase price an article takes from its „Цена 2": `price2 / 1.2`, to {@link TIER2_PURCHASE_DECIMALS} places, a
+ * half going up. Null when there is no „Цена 2" to take it from (absent, zero, negative, not a number).
  *
  * Until 2026-11-15 an import wrote the delivery price as the purchase price. They are different figures: what
  * PlusMinus calls „Доставна цена" is the price with the trade discount, and it keeps no buying price at all.
@@ -115,7 +123,7 @@ export const PURCHASE_PRICE_DIVISOR = 1.2
 export function purchasePriceFromTier2(price2: unknown): number | null {
   const n = Number(price2)
   if (!Number.isFinite(n) || !(n > 0)) return null
-  return roundPrice(roundTo(n / PURCHASE_PRICE_DIVISOR, 8))
+  return roundTo(roundTo(n / PURCHASE_PRICE_DIVISOR, 8), TIER2_PURCHASE_DECIMALS)
 }
 
 export interface TierPriceLike {

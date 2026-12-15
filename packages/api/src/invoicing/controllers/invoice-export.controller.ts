@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia'
 import { grantOf } from 'services/biz/access/evaluate'
 import { kindOfDocument, readsKind } from 'config/access'
 import { documentLineFigures } from 'config/line-amounts'
+import { QTY_DECIMALS, roundPrice, roundTo } from 'config/price-precision'
 import { documentSigners } from 'config/document-signers'
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
 import { AppAuthService } from '../auth/app-auth.service.js'
@@ -298,8 +299,11 @@ export async function aggregateCashSales(filter: Record<string, any>): Promise<{
             productName: p?.name || a.productName,
             sku: p?.sku || '',
             unit: a.unit || p?.unit || '',
-            totalQuantity: round2(a.totalQuantity),
-            avgUnitPrice: a.totalQuantity ? round2(net / a.totalQuantity) : 0,
+            // A quantity keeps its own decimals (#1254), never a cent's two: a kilogram sold to the gram reads so.
+            totalQuantity: roundTo(a.totalQuantity, QTY_DECIMALS),
+            // A unit price, the day's average: to the decimals a price keeps (#1254), never a cent's two, where a
+            // fastener at 0.0472 read 0.05.
+            avgUnitPrice: a.totalQuantity ? roundPrice(net / a.totalQuantity) : 0,
             netTotal: net,
             taxTotal: round2(a.taxTotal),
             grossTotal: round2(a.grossTotal),

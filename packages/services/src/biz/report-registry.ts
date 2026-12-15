@@ -19,6 +19,7 @@
  * materialising a collection (precedent: dashboard `/summary`, 1.6s → 25ms).
  */
 
+import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockLevel } from 'db/models'
 import { runWarehouseOperations } from './reports/warehouse-operations.report.js'
 import { runSalesHistory } from './reports/sales-history.report.js'
@@ -116,13 +117,13 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
         name: { $ifNull: ['$product.name', ''] },
         category: { $ifNull: ['$product.category', ''] },
         unit: { $ifNull: ['$product.unit', ''] },
-        quantity: { $round: ['$quantity', 3] },
-        reserved: { $round: ['$reserved', 3] },
+        quantity: { $round: ['$quantity', QTY_DECIMALS] },
+        reserved: { $round: ['$reserved', QTY_DECIMALS] },
         avgCost: {
           $cond: [
             { $eq: ['$quantity', 0] },
             0,
-            { $round: [{ $divide: ['$totalValue', '$quantity'] }, 4] },
+            { $round: [{ $divide: ['$totalValue', '$quantity'] }, PRICE_DECIMALS] },
           ],
         },
         totalValue: { $round: ['$totalValue', 2] },
@@ -146,7 +147,7 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
     ],
     rows: page,
     totals: {
-      quantity: +page.reduce((s, r) => s + (r.quantity || 0), 0).toFixed(3),
+      quantity: roundTo(page.reduce((s, r) => s + (r.quantity || 0), 0), QTY_DECIMALS),
       totalValue: +page.reduce((s, r) => s + (r.totalValue || 0), 0).toFixed(2),
     },
     meta: { truncated, cap, rowCount: page.length },

@@ -42,7 +42,7 @@ test.describe('decimal fields in the line grid (FR-31.16)', () => {
     const customer = await activeContact(api, 'customer')
     const res = await apiPost(api, '/invoices', {
       type: 'invoice', direction: 'outgoing', contactId: customer.id || customer._id, issueDate: new Date().toISOString().slice(0, 10), currency: 'EUR',
-      lines: [{ description: `E2E decimals ${Date.now()}`, unit: 'pcs', quantity: 1.23456, unitPrice: 0.04723, discount: 0, taxRate: 20 }],
+      lines: [{ description: `E2E decimals ${Date.now()}`, unit: 'pcs', quantity: 1.234567891, unitPrice: 0.047231234, discount: 0, taxRate: 20 }],
       subtotal: 0.06, taxTotal: 0.01, total: 0.07,
     })
     expect(res.ok, `draft → ${res.status}`).toBe(true)
@@ -51,8 +51,8 @@ test.describe('decimal fields in the line grid (FR-31.16)', () => {
 
     await loginForApp(page)
     await page.goto(`/invoicing/invoices/${id}/edit`)
-    // Shown to the field's own decimals; held as it was loaded.
-    await expect(qtyOf(rows(page).first())).toHaveValue('1.235', { timeout: 15000 })
+    // Shown to the field's own decimals (eight since #1254); held as it was loaded.
+    await expect(qtyOf(rows(page).first())).toHaveValue('1.23456789', { timeout: 15000 })
     // A change elsewhere, so the form has something to save.
     await page.getByTestId('document-notes').locator('textarea').first().fill('E2E: saved without touching the line')
     const saved = page.waitForResponse(r => r.url().includes(`/invoices/${id}`) && r.request().method() === 'PUT')
@@ -60,8 +60,8 @@ test.describe('decimal fields in the line grid (FR-31.16)', () => {
     expect((await saved).ok()).toBe(true)
 
     const { invoice } = await apiGet(api, `/invoices/${id}`)
-    expect(invoice.lines[0].quantity).toBe(1.23456)
-    expect(invoice.lines[0].unitPrice).toBe(0.04723)
+    expect(invoice.lines[0].quantity).toBe(1.234567891)
+    expect(invoice.lines[0].unitPrice).toBe(0.047231234)
   })
 })
 

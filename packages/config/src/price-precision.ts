@@ -1,28 +1,45 @@
 /**
- * How many decimals an article's prices and margins keep, and the arithmetic between them.
+ * How many decimals an article's prices, a line's quantity and a stock level keep, and the arithmetic between them.
  *
- * A fastener's unit price is 0.0472 €, not 0.05 €: a price keeps FOUR decimals. A margin over the purchase price keeps
- * THREE (2000.555 %). The product form computes with these and shows them fixed (`DecimalField`), and the goods
- * receipt's cascade (`gr-product-update.ts`) rounds a recomputed tier with the same `roundPrice`, so both give an
- * article the same price from the same purchase price and margin.
+ * A fastener's unit price is 0.0472 €, a component's 0.00012345 €: a price keeps EIGHT decimals, and so does a line's
+ * quantity (#1254, the owner, 2026-12-15: "price and qty forms allow up to 8 decimal places in all the number
+ * controls"; four and three until then). A margin over the purchase price keeps THREE (2000.555 %). The product form
+ * computes with these (`DecimalField`), and the goods receipt's cascade (`gr-product-update.ts`) rounds a recomputed
+ * tier with the same `roundPrice`, so both give an article the same price from the same purchase price and margin.
  *
  * Pure: no Vue, no I/O. `unit/price-precision.test.ts` holds the rules.
  */
 
-/** Decimal places of a unit price: the selling price, the purchase price, a tier's price. */
-export const PRICE_DECIMALS = 4
+/**
+ * Decimal places a unit price keeps: the selling price, the purchase price, a tier's price, a line's. What a price
+ * field takes, and what a price worked out from another (a margin, Update Prices, „Цена 2" / 1.2) is rounded to.
+ */
+export const PRICE_DECIMALS = 8
 
-/** Decimal places a line's quantity keeps, as typed into a line grid (FR-31.16): a kilogram to the gram. */
-export const QTY_DECIMALS = 3
+/**
+ * Decimal places a unit price SHOWS at least (FR-31 D-5, the owner, 2026-12-07: "always four"): `12.5000` over `0.0472`,
+ * so a column of prices reads as one. A price that holds more shows them, up to {@link PRICE_DECIMALS} (`0.00012345`).
+ */
+export const PRICE_MIN_DECIMALS = 4
+
+/** Decimal places a line's quantity keeps, as typed into a line grid (FR-31.16); three until #1254, a kilogram to the gram. */
+export const QTY_DECIMALS = 8
+
+/**
+ * Decimal places of a quantity a fiscal device takes: three, in every driver (Datecs, Tremol, Eltrade). The till's cart
+ * and the cash sale print every line on a device, so a quantity is typed there to these. A document's line that holds
+ * more prints on a receipt as one amount, with how it sold in text (`receipt-lines#articleLine`).
+ */
+export const FISCAL_QTY_DECIMALS = 3
 
 /**
  * Decimal places a stock level keeps (#1245). The database works a level out in binary floating point, where a decimal
  * quantity is not exact: 1040.74 less 1000 is 40.74000000000001, and an adjustment of −40.74 then leaves 7.1e-15 where
- * the shop meant 0. So every write rounds the level to six places: finer than any quantity a line holds
- * (`QTY_DECIMALS`), so a sum of lines loses nothing, and than the finest level an import left (five places); far coarser
- * than a double's crumb (about 1e-10 at a million).
+ * the shop meant 0. So every write rounds the level, to as many places as a line's quantity keeps (`QTY_DECIMALS`), so
+ * a sum of lines loses nothing: eight since #1254, six before. Still far coarser than a double's crumb at a shop's
+ * levels (about 1e-10 at a million).
  */
-export const LEVEL_DECIMALS = 6
+export const LEVEL_DECIMALS = 8
 
 /** Decimal places of a margin over the purchase price. */
 export const PERCENT_DECIMALS = 3
@@ -65,6 +82,25 @@ export function formatFixed(value: unknown, decimals: number): string {
 }
 
 /**
+ * The figure to `max` places, the zeros past `min` dropped (`roundTo` rounds it): a price as a print writes it,
+ * `12.5000` and `0.00012345` ({@link formatPriceText}), and a quantity, `16`, `2.5` and `0.125` ({@link formatQtyText}).
+ * Empty for no figure at all.
+ */
+export function formatUpTo(value: unknown, max: number, min = 0): string {
+  const fixed = formatFixed(value, max)
+  const dot = fixed.indexOf('.')
+  if (dot < 0) return fixed
+  let end = fixed.length
+  while (end > dot + 1 + min && fixed[end - 1] === '0') end--
+  return fixed.slice(0, end === dot + 1 ? dot : end)
+}
+
+/** A unit price as a print or a sheet writes it: four decimals at least, eight at most (`12.5000`, `0.00012345`). */
+export const formatPriceText = (value: unknown): string => formatUpTo(value, PRICE_DECIMALS, PRICE_MIN_DECIMALS)
+/** A quantity as a print writes it: as many decimals as it has, up to {@link QTY_DECIMALS} (`16`, `2.5`). */
+export const formatQtyText = (value: unknown): string => formatUpTo(value, QTY_DECIMALS)
+
+/**
  * What a person typed into a number field, as a number: null for nothing, or for text that is no number. A comma is a
  * decimal point (a field that is not `type="number"` hands the text over as typed).
  */
@@ -99,8 +135,8 @@ export function marginOver(purchase: unknown, price: unknown): number {
 
 /**
  * How near "the purchase price plus its margin" a tier's price must be to count as derived from it: to the cent.
- * The product form rounded a recomputed tier to the cent until 2026-11-12 and rounds it to four decimals since, so
- * a tier it stored before is up to half a cent off, and one it stores now is well inside.
+ * The product form rounded a recomputed tier to the cent until 2026-11-12, to four decimals until #1254 and to eight
+ * since, so a tier it stored before is up to half a cent off, and one it stores now is well inside.
  */
 export const DERIVED_TOLERANCE = 0.005
 

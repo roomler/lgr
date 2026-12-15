@@ -1,4 +1,5 @@
 import { isRemovalReversalNote, noteSaysNoDelivery } from 'config/movement-notes'
+import { roundPrice } from 'config/price-precision'
 import { PURCHASE_BASIS_TIER_NAME, purchasePriceFromTier2, tierFinalPrice } from 'config/price-tiers'
 import { mongoose } from 'db/connection'
 import { Contact, Invoice, Org, Product, StockMovement, defaultVatRateOf } from 'db/models'
@@ -923,13 +924,14 @@ export async function applyLinkedBillPrices(orgId: string, bill: any, userId: st
   for (const l of bill.lines || []) {
     const id = idOf(l.productId)
     if (!id) continue
-    const p = round4(num(l.unitPrice))
+    const p = roundPrice(num(l.unitPrice))
     const seen = billedPrice.get(id)
     billedPrice.set(id, seen === undefined || seen === p ? p : null)
   }
   const updated: string[] = []
   for (const [id, price] of billedPrice) {
-    const receivedAt = [...new Set((cost.get(id) || []).map(round4))]
+    // At the decimals a price keeps (#1254: eight, four before), so a purchase price a receipt set is matched as stored.
+    const receivedAt = [...new Set((cost.get(id) || []).map(roundPrice))]
     if (price === null || !(price > 0) || !receivedAt.length) continue
     let approximated: number | null = null
     if (!receivedAt.includes(price)) {
@@ -957,10 +959,6 @@ export async function applyLinkedBillPrices(orgId: string, bill: any, userId: st
   }
   if (updated.length) logger.info({ orgId, bill: bill.invoiceNumber, products: updated.length }, 'receipt-bill: purchase prices moved to the billed prices')
   return updated
-}
-
-function round4(v: number): number {
-  return +num(v).toFixed(4)
 }
 
 // ── Reading the link ────────────────────────────────────────────────────────────────────────

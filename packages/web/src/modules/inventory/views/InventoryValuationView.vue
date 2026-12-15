@@ -87,7 +87,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatNumber, formatPrice, intlLocale } from 'ui-shared/format'
+import { formatPrice, formatQuantity, intlLocale } from 'ui-shared/format'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
@@ -129,7 +129,7 @@ const unitAggregation = computed(() => {
 function fmtCurrency(val: number) { return formatCurrency(val, baseCurrency.value, localeCode.value) }
 /** The average cost is a unit price: four decimals (owner, 2026-12-07). The value stays an amount. */
 function fmtPrice(val: number) { return formatPrice(val, baseCurrency.value, { lang: localeCode.value }) }
-function fmtQty(val: number) { return formatNumber(val, { lang: localeCode.value, maxDecimals: 2 }) }
+function fmtQty(val: number) { return formatQuantity(val, { lang: localeCode.value }) }
 
 function costingLabel(method: string) {
   const labels: Record<string, string> = {

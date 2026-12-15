@@ -7,7 +7,8 @@ import { adjustStock } from 'services/biz/warehouse.service'
 import { syncReservedQuantities } from 'services/biz/reservation.service'
 
 /**
- * #1245 — a stock level keeps six decimal places. The database worked a level out in binary floating point and never
+ * #1245 — a stock level keeps eight decimal places (six until #1254, when a line's quantity took eight). The database
+ * worked a level out in binary floating point and never
  * rounded it: on 2026-12-15 a shop's level of 1040.74 less a dispatch of 1000 was stored as 40.74000000000001, an
  * adjustment of −40.74 then left 7.1e-15, and the movement form printed that where the shop meant 0.
  *
@@ -81,6 +82,17 @@ describe('a stock level is rounded at each write (#1245)', () => {
     await w.move(2.38024)
     await w.move(-0.001)
     expect((await w.level()).quantity).toBe(2.37924)
+  })
+
+  it('a line of eight decimals moves the level by all eight, and taken back leaves exactly 0 (#1254)', async () => {
+    const w = await world()
+    await w.move(1040.12345678)
+    await w.move(-1000.00000001)
+    expect((await w.level()).quantity).toBe(40.12345677)
+    await w.move(-40.12345677)
+    const l = await w.level()
+    expect(Object.is(l.quantity, 0)).toBe(true)
+    expect(Object.is(l.availableQuantity, 0)).toBe(true)
   })
 
   it('the reservations\' sums are rounded as a level is: holds of 0.1 and 0.2 reserve 0.3', async () => {

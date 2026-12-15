@@ -2,6 +2,7 @@ import { markdownToPdf, escHtml as esc, fmtDate, currencyMark, flattenHtml } fro
 import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_FIT_CLASS, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
+import { formatPriceText, formatQtyText } from 'config/price-precision'
 import { tierLabel } from 'config/price-tiers'
 import { productCredit } from '../product-credit.js'
 import { stockMovementI18n, stockMovementTitleKind, type StockMovementDocumentKind, type StockMovementI18n } from '../stock-movement.i18n.js'
@@ -129,18 +130,18 @@ function round2(v: number): number {
   return Math.round((Number(v) || 0) * 100) / 100
 }
 
-/** Quantities print without trailing zeros ("16", "2.5"), as on the invoice form. */
+/** Quantities print without trailing zeros ("16", "2.5"), as on the invoice form, up to eight decimals. */
 function fmtQty(q: unknown): string {
-  const n = Number(q ?? 0)
-  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3)))
+  return formatQtyText(Number(q ?? 0))
 }
 
 /**
- * A unit price to four decimals, always („12.5000"): a fastener's 0.0472 is not 0.05, and every
- * screen shows a price so (owner, 2026-12-07). The value beside it is an amount: two (`fmtMoney`).
+ * A unit price to four decimals at least („12.5000"): a fastener's 0.0472 is not 0.05, and every
+ * screen shows a price so (owner, 2026-12-07); up to the eight a price keeps („0.00012345", #1254).
+ * The value beside it is an amount: two (`fmtMoney`).
  */
 function fmtPrice(v: unknown): string {
-  return (Number(v) || 0).toFixed(4)
+  return formatPriceText(Number(v) || 0)
 }
 
 function fmtMoney(v: unknown): string {

@@ -1,3 +1,4 @@
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, formatQtyText } from 'config/price-precision'
 import { markdownToPdf, escHtml as esc, fmtDate, flattenHtml } from './base.pdf.js'
 import { exportI18n } from '../i18n.js'
 import {
@@ -29,23 +30,22 @@ interface PdfOptions extends CashAggOptions {
 
 const NUMBER_LOCALE: Record<string, string> = { en: 'en-US', bg: 'bg-BG', de: 'de-DE', mk: 'mk-MK' }
 
-function money(n: number | undefined | null, locale?: string, decimals = 2): string {
+function money(n: number | undefined | null, locale?: string, decimals = 2, maxDecimals = decimals): string {
   if (n === null || n === undefined) return ''
   const value = Number(n)
   if (Number.isNaN(value)) return ''
   const tag = NUMBER_LOCALE[(locale || 'en').toLowerCase().split('-')[0]] || 'en-US'
   try {
-    return new Intl.NumberFormat(tag, { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value)
+    return new Intl.NumberFormat(tag, { minimumFractionDigits: decimals, maximumFractionDigits: maxDecimals }).format(value)
   } catch {
     return value.toFixed(decimals)
   }
 }
 
+/** A quantity without trailing zeros ("16", "2.5"), up to eight decimals. */
 function qty(v: number | undefined | null): string {
   if (v === null || v === undefined) return ''
-  const n = Number(v)
-  if (Number.isNaN(n)) return ''
-  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3)))
+  return formatQtyText(v)
 }
 
 // Shared look lives in `house-style.ts`; only the per-currency section row is local.
@@ -65,8 +65,9 @@ function cellValue(key: string, r: CashAggRow, locale?: string): string {
     case 'sku': return esc(r.sku || '')
     case 'unit': return esc(r.unit || '')
     case 'totalQuantity': return qty(r.totalQuantity)
-    // A unit price (the day's average): four decimals, as every screen shows one; the totals keep two.
-    case 'avgUnitPrice': return money(r.avgUnitPrice, locale, 4)
+    // A unit price (the day's average): four decimals at least, as every screen shows one, and up to the eight a price
+    // keeps (#1254); the totals keep two.
+    case 'avgUnitPrice': return money(r.avgUnitPrice, locale, PRICE_MIN_DECIMALS, PRICE_DECIMALS)
     case 'netTotal': return money(r.netTotal, locale)
     case 'taxTotal': return money(r.taxTotal, locale)
     case 'grossTotal': return money(r.grossTotal, locale)

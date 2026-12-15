@@ -1,3 +1,4 @@
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, formatQtyText } from 'config/price-precision'
 import { markdownToPdf, escHtml as esc, fmtDate, flattenHtml } from './base.pdf.js'
 import {
   HOUSE_CSS,
@@ -49,29 +50,30 @@ const NUMBER_LOCALE: Record<string, string> = { en: 'en-US', bg: 'bg-BG', de: 'd
  * Grouped, two-decimal amount in the reader's locale ("1 234,56" / "1,234.56"). Falls back to
  * a plain fixed-point string if the runtime lacks the locale data.
  */
-function money(n: number | undefined | null, locale?: string, decimals = 2): string {
+function money(n: number | undefined | null, locale?: string, decimals = 2, maxDecimals = decimals): string {
   if (n === null || n === undefined) return ''
   const value = Number(n)
   if (Number.isNaN(value)) return ''
   const tag = NUMBER_LOCALE[(locale || 'en').toLowerCase().split('-')[0]] || 'en-US'
   try {
-    return new Intl.NumberFormat(tag, { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value)
+    return new Intl.NumberFormat(tag, { minimumFractionDigits: decimals, maximumFractionDigits: maxDecimals }).format(value)
   } catch {
     return value.toFixed(decimals)
   }
 }
 
-/** A unit price: as an amount, to four decimals („12.5000"), as every screen shows one (owner, 2026-12-07). */
+/**
+ * A unit price: as an amount, to four decimals at least („12.5000"), as every screen shows one (owner, 2026-12-07), and
+ * up to the eight a price keeps („0.00012345", #1254).
+ */
 function price(n: number | undefined | null, locale?: string): string {
-  return money(n, locale, 4)
+  return money(n, locale, PRICE_MIN_DECIMALS, PRICE_DECIMALS)
 }
 
-/** Quantities print without trailing zeros ("16", "2.5"), as on the invoice form. */
+/** Quantities print without trailing zeros ("16", "2.5"), as on the invoice form, up to eight decimals. */
 function qty(v: number | undefined | null): string {
   if (v === null || v === undefined) return ''
-  const n = Number(v)
-  if (Number.isNaN(n)) return ''
-  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3)))
+  return formatQtyText(v)
 }
 
 // Kept in lockstep with COLUMN_DEFS in invoicing-list.excel.ts and the UI catalog.

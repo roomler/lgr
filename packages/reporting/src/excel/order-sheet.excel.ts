@@ -105,7 +105,7 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
     const header = ws.addRow(headings)
     styleHeader(header)
     header.commit()
-    /** The expected price is a unit price: four decimals, the figure itself unchanged (`NUM_FMT.price`). */
+    /** The expected price is a unit price: four decimals at least, the figure itself unchanged (`NUM_FMT.price`). */
     const priced = (row: ExcelJS.Row): ExcelJS.Row => {
       row.getCell(6 + n).numFmt = NUM_FMT.price
       return row
