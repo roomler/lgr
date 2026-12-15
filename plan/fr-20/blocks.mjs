@@ -1531,23 +1531,26 @@ export default [
     goal: "A new API that exits again and again under a supervisor that runs is gone back from in minutes, not at the twentieth.",
     tasks: [
       [1, "The supervisor's status says how often the API exited since the switch and for how long it has not served. The helper's watch counts both by today's numbers: 3 exits in 10 minutes, 3 minutes down. The status also says that the version that runs is still being watched, a word the tills' turn reads (B56): its API has not yet served its five clean minutes. After a handover that is the first part of the watch, and the turn does not wait for the restart that follows."],
-      [0.5, "Before any way back by a restart, the helper asks the API, through the supervisor, whether fiscal work is in flight, as the gate of an update asks it, and waits for it to end, asking every second. An API that gives no answer within 5 seconds, because it is not running, is restarting or hangs, is read as nothing in flight, where the gate of an update reads it as busy. Its own way back, when a version failed inside the watch, waits up to five minutes and then goes on, and goes on at once when the API gives no answer. The API's stop (`packages/api/src/front/graceful-stop.ts`) waits for a fiscal operation in flight until it ends, up to the longest time a driver gives an operation, and keeps the 25 seconds for requests that are not fiscal. The supervisor's grace for the API is raised to that time and 15 seconds more, and the service manager's limit for the whole service, 30 seconds in the unit on Ubuntu and the service's wait hint on Windows, above the supervisor's grace. A stop takes that long only while a fiscal operation is in flight. A test of each."],
+      [1, "Before any way back by a restart, the helper asks the API, through the supervisor, whether fiscal work is in flight, as the gate of an update asks it, and waits for it to end, asking every second. An API that gives no answer within 5 seconds, because it is not running, is restarting or hangs, is read as nothing in flight, where the gate of an update reads it as busy. Its own way back, when a version failed inside the watch, waits up to five minutes and then goes on, and goes on at once when the API gives no answer. The API's stop (`packages/api/src/front/graceful-stop.ts`) waits for a fiscal operation in flight until it ends, up to the longest time a driver gives an operation, and keeps the 25 seconds for requests that are not fiscal. The supervisor's grace for the API is raised to that time and 15 seconds more; the service manager's limit for the whole service, 30 seconds in the unit on Ubuntu and the service's wait hint on Windows, above the supervisor's grace; and the third limit, the helper's own wait for a stop it asked on Windows, which ends the service's process after two minutes today (`packages/server/src/pointer.rs`), above the other two. The unit's limit reaches a master updated by a bundle too: the helper writes it at its start, in a file beside the unit, when that file says otherwise, and has the service manager read it again. A stop takes that long only while a fiscal operation is in flight. A test of each."],
     ],
     out: ["The way back after the confirmation: the block \"The way back at the server\".", "The watch of a handover: the block \"The helper switches by handover, and goes back by it\"."],
     constraints: [OFFLINE, REQ, ...PRODUCT],
     done: [
-      ["script", "The supervisor's tests are green in CI with the counts of exits and of time not served, and the helper's verdict from them. So are the tests of the wait for fiscal work before a way back by a restart, and of the API's stop that waits for a fiscal operation in flight. " + CI],
-      ["node", "Its lane on the shop host: the API alone ended three times and the service left alone. The time until the version before serves is written down on the build as it is (the twentieth minute) and on this block's build (minutes). A way back by a restart begun while a receipt prints waits until the receipt has ended, and no fiscal command is cut."],
-      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 11, 12, 53 and 54 of the page's table of failures, finds no API that exits again and again, or does not serve, and is not gone back from within the watch's numbers, and no way back by a restart that cuts a fiscal command."],
+      ["script", "The supervisor's tests are green in CI with the counts of exits and of time not served, and the helper's verdict from them. So are the tests of the wait for fiscal work before a way back by a restart, of the API's stop that waits for a fiscal operation in flight, of the three limits outside the API raised above it, and of the unit's limit the helper writes beside the unit. " + CI],
+      ["node", "Its lane on the shop host: the API alone ended three times and the service left alone. The time until the version before serves is written down on the build as it is (the twentieth minute) and on this block's build (minutes). A way back by a restart begun while a receipt prints waits until the receipt has ended, and no fiscal command is cut. A fiscal operation longer than two minutes at a stop of the service ends whole on Windows 11, and on Ubuntu on a master that took this block's version by a bundle, once that version is confirmed."],
+      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 11, 12, 53, 54 and 61 of the page's table of failures, finds no API that exits again and again, or does not serve, and is not gone back from within the watch's numbers, and no way back by a restart that cuts a fiscal command."],
     ],
     tests: [
       ["unit", "The counts on a fake clock: three exits in ten minutes, three minutes not served, and the helper's verdict."],
-      ["unit", "On a fake clock: the helper's wait asks every second and goes on at five minutes; an API that gives no answer within 5 seconds is read as nothing in flight, and the way back goes on at once; the API's stop waits for a fiscal operation past 25 seconds, and keeps the 25 seconds for a request that is not fiscal."],
+      ["unit", "On a fake clock: the helper's wait asks every second and goes on at five minutes; an API that gives no answer within 5 seconds is read as nothing in flight, and the way back goes on at once; the API's stop waits for a fiscal operation past 25 seconds, and keeps the 25 seconds for a request that is not fiscal. The helper's own wait for a stop is above the service manager's limit, which is above the supervisor's grace; the helper writes the unit's limit beside the unit when that file says otherwise, and leaves it be when it says the same."],
       ["node", "The API alone ended three times, on the build as it is and on this block's."],
       ["node", "A way back by a restart begun while a receipt prints: it waits, and the receipt ends whole."],
-      ["node", "A fiscal operation of 60 seconds in flight at a stop of the service ends whole, on Ubuntu and on Windows 11."],
+      ["node", "A fiscal operation longer than two minutes in flight at a stop of the service ends whole, on Windows 11, and on Ubuntu on a master that took this block's version by a bundle, once that version is confirmed."],
     ],
-    needs: [GATED, TURN],
+    needs: [
+      GATED, TURN,
+      "It raises the helper's own wait for a stop on Windows in `packages/server/src/pointer.rs`, which the ownership map gives to B47 and B53, both started after this block: this block needs that file among its paths before it is built.",
+    ],
     refs: [GAP + " (The blocks that build it: The watch sees the API; Inside the watch)", FR + " (FR-20.20 server updates)", "`packages/server/src/helper.rs`, the supervisor's status, and the API's stop (`packages/api/src/front/graceful-stop.ts`)"],
   },
   {
@@ -1585,8 +1588,8 @@ export default [
     nodes: [["shop-host:lane", 3]],
     goal: "A confirmed version can still be left for seven days on which it ran, as the person ruled.",
     tasks: [
-      [1, "The update state says since when a version is confirmed and whether it is settled. The helper settles it on the last day counted, and on `lgr-server update settle`."],
-      [1, "`migration_hold` and `fcv` wait for settled, and so does a unique index that a release adds: it is declared as waiting for settled, and the API builds it only when it is told that the version is settled, as it runs the contract steps then. Their tests, and the real `mongod` test, follow, with a test that fails a new unique index that does not say whether it waits."],
+      [1, "The update state says since when a version is confirmed and whether it is settled. The helper settles it on the last day counted, and on `lgr-server update settle`, which it refuses, with the reason, while the version is not confirmed."],
+      [1, "`migration_hold` and `fcv` wait for settled, and so does a unique index that a release adds, but in two cases: the version before keeps the same rule, or it is a guard index (`packages/db/src/indexes/guard-indexes.ts`) on a field only the new version writes, holding only the documents where that field is set, which is built as a plain index is. Each new unique index is declared as one of the three, and the API builds one that waits only when it is told that the version is settled, as it runs the contract steps then. Their tests, and the real `mongod` test, follow, with a test that fails a new unique index that does not say which it is."],
       [0.5, "No newer version is switched to while the way back is open. The status and the frame to the cloud say until when."],
     ],
     out: ["The way back itself after the confirmation: the block \"The way back at the server\".", "Settling from the cloud's page of the node: the block \"The way back from the shop's page and the cloud\"."],
@@ -1597,11 +1600,11 @@ export default [
     ],
     done: [
       ["script", "The supervisor's tests are green in CI, the real `mongod` test with them: the contract steps, the compatibility version and a new unique index wait for settled, and no newer version is switched to before it. " + CI],
-      ["node", "Its lane on the shop host: on the day before the last the contract steps are still held and the version before starts on the data; on the last day they run; `update settle` ends it sooner."],
-      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 14, 15 and 24 of the page's table of failures, finds no path on which the contract steps run or the compatibility version is raised before the version is settled."],
+      ["node", "Its lane on the shop host: on the day before the last the contract steps are still held and the version before starts on the data; on the last day they run; `update settle` ends it sooner, and is refused before the confirmation."],
+      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 14, 15, 24 and 66 of the page's table of failures, finds no path on which the contract steps run or the compatibility version is raised before the version is settled, or a version is settled before it is confirmed."],
     ],
     tests: [
-      ["unit", "The days on a fake clock: counted by date, a clock that jumps, the last day, `update settle`. A new unique index that does not say whether it waits fails the test."],
+      ["unit", "The days on a fake clock: counted by date, a clock that jumps, the last day, `update settle`, and `update settle` refused before the confirmation. A new unique index that does not say which of the three it is fails the test."],
       ["integration", "A real `mongod`: the compatibility version is not raised, and a unique index that waits is not built, before settled."],
       ["node", "The day before the last, the last day, and `update settle`."],
     ],
@@ -1615,11 +1618,11 @@ export default [
   {
     id: "B47",
     title: "The way back at the server",
-    phase: 5, area: "supervisor", workflow: "block", klass: "B", mix: "critical", lanes: 1, person: 10, deps: ["B43", "B46"], after: ["B26"],
+    phase: 5, area: "supervisor", workflow: "block", klass: "B", mix: "critical", lanes: 1, person: 10, deps: ["B43", "B45", "B46"], after: ["B26"],
     nodes: [["shop-host:lane", 2]],
     goal: "A person in trouble goes back to the version before with one command at the server, and loses nothing written.",
     tasks: [
-      [1, "The helper's way back after the confirmation, by a restart as built: the state, the failed list, the pointers. `lgr-server update back`, and what it says before the yes. A person's way back asks for fiscal work in flight and waits for it as the helper's own does (B44), and is called off after 60 seconds of waiting, saying that a receipt is printing. When the API gives no answer within 5 seconds, it says that the server's API does not answer and that a sale under way at a till is then of unknown outcome, and goes on after the person's yes, with no 60 seconds of waiting. The status lists the steps of a version gone back from that changed what data means."],
+      [1.5, "The helper's way back after the confirmation, by a restart as built: the state, the failed list, the pointers. `lgr-server update back`, and what it says before the yes. A person's way back asks for fiscal work in flight and waits for it as the helper's own does (B44), and is called off after 60 seconds of waiting, saying that a receipt is printing. When the API gives no answer within 5 seconds, it says that the server's API does not answer and that a sale under way at a till is then of unknown outcome, and goes on after the person's yes, with no 60 seconds of waiting. The status lists the steps of a version gone back from that changed what data means. After a way back that a person asked, the helper watches the version gone back to, and when it does not run, returns by itself to the version it left, takes that version off the failed list, and says loudly that the way back failed."],
       [1, "The four lines of a version's signed `HOME.json`: its API knows standby, the oldest supervisor its API runs under, the oldest API its supervisor starts, the oldest version that reads what it writes. The release file a person writes the last one in, the release build that writes them, the helper's judgement, the update's line before it installs, and the refusal."],
       [0.5, "The restore of the backup counts what is newer and refuses when that is more than nothing."],
     ],
@@ -1630,17 +1633,18 @@ export default [
       OFFLINE, REQ, ...PRODUCT,
     ],
     done: [
-      ["script", "The helper's tests are green in CI: the way back after the confirmation, the four lines and their refusal, and a restore refused when anything newer was written. " + CI],
-      ["node", "Its lane on the shop host, on Ubuntu and on Windows 11: from the yes at the server to the version before serving, with the gap probe's longest stretch with no answer and its failed requests written down, and the proof of the version before's reads run through it. Every scheduled job, by name, is cut in mid-run by a stop and runs again, and nothing is booked twice; and an import's commit cut by a stop is started again and books nothing twice."],
-      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 13, 14 and 20 of the page's table of failures, finds no path on which a way back loses a document written after the backup, and none on which a release is cut without its four lines."],
+      ["script", "The helper's tests are green in CI: the way back after the confirmation, the return to the version left when the version gone back to does not run, the four lines and their refusal, and a restore refused when anything newer was written. " + CI],
+      ["node", "Its lane on the shop host, on Ubuntu and on Windows 11: from the yes at the server to the version before serving, with the gap probe's longest stretch with no answer and its failed requests written down, and the proof of the version before's reads (B45) run through it. A version before that does not start on the data: the helper returns to the version it left by itself, and the time with no server is written down. Every scheduled job, by name, is cut in mid-run by a stop and runs again, and nothing is booked twice; and an import's commit cut by a stop is started again and books nothing twice."],
+      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 13, 14, 20 and 65 of the page's table of failures, finds no path on which a way back loses a document written after the backup, none on which a release is cut without its four lines, and none on which a way back that a person asked leaves the shop with no version that runs."],
     ],
     tests: [
-      ["unit", "The helper's judgement of the four lines and its refusal, and the restore's count of what is newer."],
-      ["node", "`lgr-server update back` after the confirmation, on both systems. Every scheduled job, by name, cut in mid-run by a stop and run again, with nothing booked twice; and an import's commit cut by a stop and started again, with nothing booked twice."],
+      ["unit", "The helper's judgement of the four lines and its refusal, and the restore's count of what is newer. On doubles, a way back whose version gone back to does not run: the return to the version left, off the failed list."],
+      ["node", "`lgr-server update back` after the confirmation, on both systems, and once to a version before that does not start on the data. Every scheduled job, by name, cut in mid-run by a stop and run again, with nothing booked twice; and an import's commit cut by a stop and started again, with nothing booked twice."],
     ],
     needs: [
       GATED, TURN,
       "It changes the helper (`packages/server/src/helper.rs`) after B44 and B46, which change it first.",
+      "Its lane runs B45's proof, that the version before reads what the new one wrote, through its way back: it starts after B45.",
     ],
     refs: [GAP + " (The blocks that build it: The way back at the server; The way back is the handover in reverse)", FR + " (FR-20.20 server updates)", "`packages/server/src/{helper,install,pointer,updates}.rs`, and a release's signed `HOME.json`"],
   },
@@ -1652,19 +1656,19 @@ export default [
     goal: "The person who meets the fault in the shop, or the org's admin from afar, takes the same way back with no shell.",
     tasks: [
       [1, "The server's status page: the button, the API's word in its status, the supervisor's wake, the audit entry."],
-      [1.5, "The cloud's page of the node, the message down the link, and the alarm."],
+      [1.5, "The cloud's page of the node, the message down the link, and the alarm. Settle on that page too, by the same link, refused as at the server while the version is not confirmed."],
     ],
-    out: ["The way back itself: the block \"The way back at the server\"."],
+    out: ["The way back itself: the block \"The way back at the server\".", "Settle itself, and its refusal before the confirmation: the block \"Settled: the way back stays open for days\"."],
     constraints: [OFFLINE, REQ, ...PRODUCT],
     done: [
-      ["script", "The suite is green in CI with the button's route and its audit entry, the message down the link and the alarm. " + CI],
-      ["node", "Its lane on the shop host: from the yes on the server's status page, and from the yes on the cloud's page of the node, to the version before serving, with the gap probe's longest stretch with no answer and its failed requests; the audit entry and the cloud's alarm are read for each."],
-      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 14 and 23 of the page's table of failures, finds no path on which the button or the cloud's message takes another way back than the one at the server, and none without its audit entry."],
+      ["script", "The suite is green in CI with the button's route and its audit entry, the message down the link, the settle from the cloud's page, and the alarm. " + CI],
+      ["node", "Its lane on the shop host: from the yes on the server's status page, and from the yes on the cloud's page of the node, to the version before serving, with the gap probe's longest stretch with no answer and its failed requests; the audit entry and the cloud's alarm are read for each. A settle from the cloud's page ends the days, and one asked before the confirmation is refused."],
+      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 14, 23 and 66 of the page's table of failures, finds no path on which the button or the cloud's message takes another way back than the one at the server, none without its audit entry, and none on which the cloud's page settles a version that is not confirmed."],
     ],
     tests: [
-      ["integration", "The button's route with its access rule and audit entry, the message down the link, and the alarm."],
-      ["end to end", "The status page's button, and the cloud's page of the node."],
-      ["node", "The yes on each page, through to the version before serving."],
+      ["integration", "The button's route with its access rule and audit entry, the message down the link, the settle from the cloud's page and its refusal before the confirmation, and the alarm."],
+      ["end to end", "The status page's button, and the cloud's page of the node with its settle."],
+      ["node", "The yes on each page, through to the version before serving, and a settle from the cloud's page."],
     ],
     needs: [GATED, TURN],
     refs: [GAP + " (The blocks that build it: The way back from the shop's page and the cloud; Who asks for the way back, and where)", FR + " (FR-20.20 server updates)", "The server's status page and the cloud's Servers page, under their shared rules, and `packages/server/src/uplink.rs`"],
@@ -1705,7 +1709,7 @@ export default [
       [0.5, "The hold's 503 names itself: the code `server_updating` and a sentence, beside `Retry-After`. The ingress answers so only a request it never sent, so a request so answered never ran. The web app's HTTP client sends such a request again after its `Retry-After`, at most 5 seconds and at most twice, with the same headers, so a write keeps its key. Only the last answer reaches the page, which has words for the code. A 503 without the code, and the 502 of a request whose sending began, are never sent again."],
       [1, "An unanswered sale outlives its page. From the press until a final answer the till keeps the sale's attempt in storage that outlives the page and its window: its key, body, session, basket and method. In the desktop app the shell keeps it on disk, in the app's own data directory, since the page's address can change between two starts. The page's origin there is the shell's own proxy, which answers `/__lgr/boot` today (`packages/desktop/src-tauri/src/proxy.rs`). It answers a path of its own for the kept sale too: the page puts the sale's key and body there before it sends the sale, reads them at its start, and removes them at a final answer, so a window that closes, a shell that starts again, or a proxy that takes another port loses nothing. In a browser, the page's storage keeps it, as today. A page that loads with one shows the frozen basket and the warning that the sale may have been made, and the next press sends the same key."],
       [0.5, "A sale gives a device that left for a handover a few seconds. The API that stops writes on the device's presence row that it left for a handover, and when. A sale whose device left so less than 15 seconds ago waits up to 5 seconds for it to register on this API before the printer check refuses it."],
-      [0.5, "The page reads the device sooner while it is away: every 2 seconds for at most a minute after a read that finds it away or a sale refused for it, then every 15 again. And the gate checks the desktops' minimum: an update whose desktop minimum is above the build a till runs waits until that till has updated. The least version of the desktop app that this block names is the first whose shell keeps the sale."],
+      [0.5, "The page reads the device sooner while it is away: every 2 seconds for at most a minute after a read that finds it away or a sale refused for it, then every 15 again. And the gate checks the desktops' minimum: an update whose desktop minimum is above the build a till runs waits until that till has updated. The desktops that count are those registered to the server and not revoked, and such a closure counts toward the alarm after seven windows, naming the till. The least version of the desktop app that this block names is the first whose shell keeps the sale."],
     ],
     out: ["The client's timeout and the bridge's reconnect: nothing changes in them.", "The opening, the close and the storno, which need nothing beyond the first step."],
     constraints: [
@@ -1714,13 +1718,13 @@ export default [
       REQ, ...PRODUCT,
     ],
     done: [
-      ["script", "The suite is green in CI with the tests the page names: the client on a stub adapter, the kept attempt, a bridge registered 2 and 6 seconds after a sale, the page's reads on a fake clock, and the gate with a till below the minimum. " + CI],
+      ["script", "The suite is green in CI with the tests the page names: the client on a stub adapter, the kept attempt, a bridge registered 2 and 6 seconds after a sale, the page's reads on a fake clock, and the gate with a till below the minimum, its closure counted toward the alarm with the till named, and a revoked desktop not counted. " + CI],
       ["node", "Its lane on the shop host, behind a restart of the API alone: a sale held past the budget is booked once, with one receipt; a page reloaded while its sale is held, and pay pressed again: one sale, one receipt; the device away and back: the pay button usable within 2 seconds of its return."],
       ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 26 to 30, 32 and 33 of the page's table of failures, finds no path on which a sale is booked twice, and none on which a 503 without the code is sent again."],
     ],
     tests: [
       ["unit", "The client on a stub adapter: a 503 with the code and then a 200 give the 200, from two sends with one `Idempotency-Key`; three such 503 give the 503 and its words; a 503 without the code is sent once. The page's reads on a fake clock."],
-      ["integration", "The kept attempt: kept at the press and on an unknown outcome, dropped on a final answer and for another session. A bridge closed with 1012 and registered 2 seconds after a sale (one sale with its receipt) or 6 seconds after it (refused, nothing written). The gate with a till below the minimum."],
+      ["integration", "The kept attempt: kept at the press and on an unknown outcome, dropped on a final answer and for another session. A bridge closed with 1012 and registered 2 seconds after a sale (one sale with its receipt) or 6 seconds after it (refused, nothing written). The gate with a till below the minimum, its closure counted toward the alarm with the till named, and a revoked desktop not counted."],
       ["node", "A sale held past the budget, a page reloaded while its sale is held, and the device away and back."],
     ],
     needs: [GATED, "The words for the code go into the four languages, under the shared rule of the texts.", "It changes the API's stop (`packages/api/src/front/graceful-stop.ts`) after B44, which changes that file first.", "It changes the sale page (`packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue`) after B62, which changes it after B55."],
@@ -1759,8 +1763,8 @@ export default [
     nodes: [["shop-host:lane", 3]],
     goal: "The supervisor changes the API under the shop with a hold of seconds, or calls it off.",
     tasks: [
-      [1.5, "A second API child from another version's directory, with a port, a control socket and a secret of its own. The check of free memory."],
-      [1.5, "The hold; the drain, in which the API that runs starts no new scheduled run, and which counts the scheduled runs and the background tasks in flight with the requests and the fiscal work; a scheduled run or a background task that held every try of one window is not counted in the next; the stop, which then gives back every lease, and which the supervisor ends after a grace of 5 seconds, not the stop's 25 and 15, since the drain found nothing in flight: in the usual case the drain and the stop each take under a second, and when both take their whole time the hold passes its budget and held requests are answered as row 9 of the page's table of failures says; the serve, the change of where the ingresses send, the call-off, the budgets."],
+      [1.5, "A second API child from another version's directory, with a port, a control socket and a secret of its own. The check of free memory. A standby whose marked steps still run when the window ends, or that is proven and is not asked for the handover within 60 seconds, is stopped."],
+      [1.5, "The hold; the drain, in which the API that runs starts no new scheduled run and no fiscal work of its own, so that a bridge registering on it then has its device left unprobed, and which counts the scheduled runs and the background tasks in flight with the requests and the fiscal work; a scheduled run, a background task or a request that held every try of one window is not counted in the next; the stop, which then gives back every lease, and which the supervisor ends after a grace of 5 seconds, not the stop's 25 and 15, since the drain found nothing in flight: in the usual case the drain and the stop each take under a second, and when both take their whole time the hold passes its budget and held requests are answered as row 9 of the page's table of failures says; the serve, which has 30 seconds to say that it serves; the change of where the ingresses send, the call-off, the budgets."],
       [1, "The tunnel, the console and the supervisor's own calls to the API follow. The status says which version's API serves."],
       [1, "Tests on doubles, and two real processes on both systems."],
     ],
@@ -1769,14 +1773,17 @@ export default [
     done: [
       ["script", "The supervisor's tests are green in CI, on doubles and with two real processes on Linux and on Windows. " + CI],
       ["node", "Its lane on the shop host: the gap probe through a handover on Ubuntu, on Windows 11 and on a machine with 4 GB. No request fails, the longest wait is under the budget, a sale whose fiscal receipt is in flight is booked once, and the hold and the memory at the peak are written down. A till's bridge closed with 1012 registers on the new API with the credential it had before, and the seconds between, written down, stay under a sale's wait for its device. A handover is also made while a scheduled job runs, and the job has run once. Another is made while an import's commit runs, and the commit has ended once."],
-      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 4, 8 to 10, 16, 17, 31 and 55 of the page's table of failures, finds no path on which a handover cuts a fiscal command, books a document twice, or leaves the shop with no API that serves."],
+      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 4, 5, 8 to 10, 16, 17, 31, 55 and 60 of the page's table of failures, finds no path on which a handover cuts a fiscal command, books a document twice, or leaves the shop with no API that serves, and no standby, serve or drain left with no limit."],
     ],
     tests: [
-      ["unit", "The handover on doubles: the hold, the drain, the stop, the serve, the call-off, the budgets, the check of free memory."],
+      ["unit", "The handover on doubles: the hold, the drain, the stop, the serve, the call-off, the budgets, the check of free memory. A proven standby not asked for the handover within 60 seconds, and one whose marked steps run past the window, are stopped; a serve with no word in 30 seconds fails; a bridge that registers during the drain starts no probe; a request in flight from the window before is not counted."],
       ["integration", "Two real processes on Linux and on Windows: one hands over to the other."],
       ["node", "A handover under the gap probe on Ubuntu, on Windows 11 and on a machine with 4 GB, and one while a scheduled job runs. One while an import's commit runs, and the commit has ended once."],
     ],
-    needs: [GATED, TURN, "A guest with 4 GB among the shop host's lanes, for the memory at the peak."],
+    needs: [
+      GATED, TURN, "A guest with 4 GB among the shop host's lanes, for the memory at the peak.",
+      "A bridge that registers during the drain starts no probe of its device: that check sits in `packages/api/src/websocket/fiscal-bridge.ts`, which B57 holds and the design orders not against this block, so this block leaves that file out and asks the check of B57's owner.",
+    ],
     refs: [GAP + " (The blocks that build it: The supervisor hands over; The handover, step by step; What happens to what is under way; Memory and disk on the smallest machine)", FR + " (FR-20.20 server updates)", "`packages/server/src/{child,ingress,config}.rs`"],
   },
   {
@@ -1787,7 +1794,7 @@ export default [
     goal: "An update whose bundle allows it reaches the shop with no gap, and a version that fails after it is left with no restart.",
     tasks: [
       [1, "The helper's choice between a handover and a restart, from the lines in the bundle's `HOME.json` and from what the supervisor says of itself."],
-      [1.5, "The order: the standby with the update lock let go, the mark, the handover, the mark taken back when it is called off, the pointers moved with nothing stopped. A helper that ends between the mark and the pointers asks the supervisor at its next start which version's API serves: the new one, and it moves the pointers with nothing stopped and goes on with the watch; the version before, and it takes its mark back, and the update begins again at the next gate. When the supervisor answers and no API serves yet, the usual state after a power cut, it waits until an API serves, up to the start's own time, before it judges. Only when the supervisor does not answer does it stop the service and start it, as its check at the start does today."],
+      [1.5, "The order: the standby with the update lock let go, the mark, the handover, the mark taken back when it is called off, the pointers moved with nothing stopped. A helper that ends between the mark and the pointers asks the supervisor at its next start which version's API serves: the new one, and it moves the pointers with nothing stopped and goes on with the watch; the version before, and it takes its mark back, and the update begins again at the next gate. When the supervisor answers and no API serves yet, the usual state after a power cut, it waits until an API serves, up to the start's own time, before it judges. Only when the supervisor does not answer does it stop the service and start it, as its check at the start does today. Pointers that cannot be moved are tried again every 10 seconds for 60 seconds; then the helper goes back by the handover in reverse, puts the pointers back as they were, and makes the update again at a later chance."],
       [1.5, "The supervisor's watch of the API, the helper's handling of its verdict, the handover in reverse, and the way back as built when that fails. The helper's own handover in reverse, whose drain does not empty, is tried again every 10 seconds for 60 seconds, and has then failed. A way back by handover that a person asks, whose drain does not empty, is tried again every 10 seconds for 60 seconds; then the person is told what holds it (requests in flight, a scheduled run, a background task, fiscal work) and is offered the way back by a restart, with its gap said before the yes. The count of 5xx answers the ingress passed since the handover, beside the hour before it, in the status and on the cloud's page of the node."],
       [1, "The lanes."],
     ],
@@ -1804,7 +1811,7 @@ export default [
       ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 11 to 13, 19, 22, 52 and 56 of the page's table of failures, finds no path on which a handover is chosen that the bundle's lines do not allow, and none on which a failed handover leaves no version serving."],
     ],
     tests: [
-      ["unit", "The choice from the bundle's lines and the supervisor's word, the order with its marks, and the verdict."],
+      ["unit", "The choice from the bundle's lines and the supervisor's word, the order with its marks, the verdict, and pointers that cannot be moved."],
       ["node", "An update, a standby that fails, a handover in reverse, and an API that exits after the handover."],
     ],
     needs: [GATED, TURN],
@@ -1813,7 +1820,7 @@ export default [
   {
     id: "B54",
     title: "The restart that follows",
-    phase: 5, area: "supervisor", workflow: "block", klass: "B", mix: "critical", lanes: 1, person: 5, deps: ["B43", "B53"], after: ["B26", "B34"],
+    phase: 5, area: "supervisor", workflow: "block", klass: "B", mix: "critical", lanes: 1, person: 5, deps: ["B43", "B53", "B56"], after: ["B26", "B34"],
     nodes: [["shop-host:lane", 2]],
     goal: "The new version's supervisor comes at a quiet gate, and the version is confirmed only then.",
     tasks: [
@@ -1833,7 +1840,7 @@ export default [
       ["node", "An update by handover through to its confirmation."],
       ["node", "Libraries replaced after a handover: at the night's gate the service starts the new version's supervisor, and the API that serves is still the new version's."],
     ],
-    needs: [GATED, TURN],
+    needs: [GATED, TURN, "Its gate asks whether a till holds the turn, which B56 builds: it starts after B56."],
     refs: [GAP + " (The blocks that build it: The restart that follows; What still needs the whole service restarted; The gate)", FR + " (FR-20.20 server updates)", "`packages/server/src/helper.rs`"],
   },
   {
@@ -1870,7 +1877,7 @@ export default [
     nodes: [["shop-host:lane", 2]],
     goal: "The tills of a shop install one at a time, and never on a till that sells.",
     tasks: [
-      [1.5, "The rollout's record on the shop's home, with what replicates declared. The turn's route: ask, confirm, the holder's steps, and the server's own trial, a word that the supervisor's status gains (the version that runs is still being watched: its API has not yet served its five clean minutes) and that the turn reads. After a handover that is the first part of the watch: the turn does not wait for the restart that follows. The manifest route orders a shell from before the turn. The turn taken back, the stop, the first till with its way back kept."],
+      [1.5, "The rollout's record on the shop's home, with what replicates declared. The turn's route: ask, confirm, the holder's steps, and the server's own trial, a word that the supervisor's status gains (the version that runs is still being watched: its API has not yet served its five clean minutes) and that the turn reads. After a handover that is the first part of the watch: the turn does not wait for the restart that follows. The manifest route orders a shell from before the turn. The turn taken back, the stop, the first till with its way back kept. From the yes at the second question until `started`, or until the turn comes back, a sale of that till is refused before anything is written, by its device and its token, as the printer check refuses one."],
       [1, "The shell: fetch once and keep; ask, the notice with *Not now*, ask again, install. \"Waits for its turn\" is neither a deferral nor a failure. The listener for a `desktop:update` from the hub, which the shell today only writes to its log, so that the message starts the check now."],
       [1, "The Desktops page: the shop's rollout, the first till named, *Go on without it*, *Stop*, *Release again*. \"Update now\" and \"Update all\" under the order."],
     ],
@@ -1879,10 +1886,10 @@ export default [
     done: [
       ["script", "The suite and the shell's tests are green in CI: the turn's route (ask, confirm, taken back, stop), the manifest route for a shell from before the turn, the shell's ask and notice, and the Desktops page's actions. " + CI],
       ["node", "Its lane `till-turn.two-tills` on the shop host: two tills and one release, with the probe asking both tills' pages every 250 ms. The longest stretch with no till that sells: 0 seconds. Tills without a page at the same instant: never 2. A cart stays open on a till through the whole rollout, and the installs on a till that sells are counted: 0. How long a till takes to fetch, and whether the cashier signs in again after the update, are written down."],
-      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 41, 43, 47 and 49 of the page's table of failures, finds no path on which two tills of a shop install at once, or a till installs while it sells."],
+      ["verifier", "A reviewer in a fresh session, given the change, this brief and rows 39, 41, 43, 47, 49 and 67 of the page's table of failures, finds no path on which two tills of a shop install at once, a till installs while it sells, or a receipt opens on a till between the hub's yes and its install."],
     ],
     tests: [
-      ["integration", "The turn as one write that one till wins, taken back and stopped; the manifest route for a shell from before the turn; the rollout's record and what it replicates."],
+      ["integration", "The turn as one write that one till wins, taken back and stopped; the manifest route for a shell from before the turn; the rollout's record and what it replicates. A sale of the till refused after the yes at the second question, with nothing written, by its device and by its token, and served again after `started` and after the turn comes back."],
       ["unit", "The shell: fetch once and keep, ask, *Not now*, ask again, install, and a `desktop:update` that starts the check."],
       ["end to end", "The Desktops page's rollout and its actions."],
       ["node", "Two tills and one release under the probe, and a cart open on a till through the whole rollout."],
@@ -1890,6 +1897,7 @@ export default [
     needs: [
       GATED,
       "The word it reads in the supervisor's status, that the version that runs is still being watched, is added by B44, which this block starts after. It is about the first part of the watch, so the turn does not wait for the restart that follows.",
+      "The refusal of a sale on a till that has the hub's yes sits beside the printer check (`assertPrinterConnected`, `packages/api/src/invoicing/lib/cash-register-till.ts`), which B50 holds and the design orders not against this block: this block leaves that file out and asks the check of B50's owner.",
     ],
     refs: [GAP + " (The blocks that build it: The turn; When a till installs; One till at a time)", FR + " (FR-20.56 desktop updates through the master), and FR-14.28 and FR-14.29 in `docs/architecture/desktop.md`", "`packages/desktop/src-tauri/src/update.rs`, `packages/api/src/controllers/{desktop-v1,desktop}.controller.ts`, `packages/api/src/websocket/desktop.ts`, `packages/config/src/access/routes.ts`"],
   },
