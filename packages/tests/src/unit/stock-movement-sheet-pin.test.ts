@@ -55,15 +55,22 @@ function pages(locale: string | undefined): string {
  * Re-taken on 2026-12-14, when a dotted rule began to fall between two lines on every document (owner, #1226:
  * `LINE_SEPARATOR` in `LINE_GRID_CSS`, `reporting/pdf/line-grid.ts`). With the one rule taken out of `LINE_GRID_CSS`,
  * every language hashed to its value before again: 169f8912…, 6e46f031… (en, none, xx), c1ea52a7…, cd97ca41….
+ *
+ * Re-taken on 2026-12-15 (#1256), when the page foot left the page for Chrome's footer template, in the bottom margin
+ * (`reporting/pdf/page-foot.ts`): a fixed foot in the page had every page but the last print its lines over it. The
+ * sheet lost exactly three things, its `.page-foot` div, the CSS of it, and the body's `padding-bottom: 14mm` that
+ * reserved its room, and nothing else: every string these hashes read, before and after, was diffed whole. The issuer
+ * line and the credit still print, in the foot Chrome adds to every page. They were 3132ed54…, 20a84d1f… (en, none,
+ * xx), e469f28a…, 37dd5563….
  */
 const TODAY: Record<string, string> = {
-  bg: '3132ed54192882288a587b361d7c2fbb97f6194b0c4c13c82ab276e4bc1b841c',
-  en: '20a84d1fa536c6bfe873a4d07ece70d34ab6326ec2643476df167010a58a490a',
-  de: 'e469f28a11c08522806c9d2a36e9fec34111d567e78bff2d55daf7d1fa0022d6',
-  mk: '37dd5563a68afff9780972ceb973c1dca0e82ac48bc9bf8cb9382f79c2b392cb',
+  bg: 'a154a59e8132e98dbc9d06780aecf955c94e1e94d09ea9199d194c657b0a7e3f',
+  en: '71b09bd826c8b5b864eba3716b84eec3eaa624d17308dc76c861dae6317f9dcc',
+  de: '4be9f49fe8fc9bcea5f8915cf04d362039eee0f3feb2bd8024840b4342f1fa6c',
+  mk: '9bdf8745da51479fb878794690f8be451948e44df38cf9187cab17ac9fe54e4c',
   // No language, and one it does not know: English.
-  none: '20a84d1fa536c6bfe873a4d07ece70d34ab6326ec2643476df167010a58a490a',
-  xx: '20a84d1fa536c6bfe873a4d07ece70d34ab6326ec2643476df167010a58a490a',
+  none: '71b09bd826c8b5b864eba3716b84eec3eaa624d17308dc76c861dae6317f9dcc',
+  xx: '71b09bd826c8b5b864eba3716b84eec3eaa624d17308dc76c861dae6317f9dcc',
 }
 
 describe('the movement sheet with no price is the sheet it always was, byte for byte', () => {

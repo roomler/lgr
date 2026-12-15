@@ -173,25 +173,33 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  * to eight. The certificate printed it with none, so its 2.5 kg read 3 and its total of 12.5 read 13; it prints 2.5
  * and 12.5 now, as its worksheet always did. With the old `toFixed(0)` put back, it hashed to 78e522be… again. The
  * handover protocol prints three decimals at least, as before.
+ *
+ * All eight forms and the cash sale without a discount were re-taken on 2026-12-15 (#1256), when the page foot left the
+ * page for Chrome's footer template, in the bottom margin (`reporting/pdf/page-foot.ts`): a fixed foot in the page had
+ * every page but the last print its lines over it. Each form lost exactly three things, its `.page-foot` div, the CSS
+ * of it, and the body's `padding-bottom: 14mm` that reserved its room, and nothing else: every string these hashes
+ * read, before and after, was diffed whole. They were 9a49156b…, 4840bb02…, 4d76d011…, 33e07613…, dc360c6f…,
+ * 0bf9ba83…, 510e6fcc…, 1c242a58…, and the cash sale without a discount 0c26df57…. The worksheets keep theirs.
  */
 const BEFORE: Record<string, string> = {
-  'invoice: sales invoice, with its place (bg)': '9a49156bfbd176c487a3fd7a8f89927017d561d9f467b861429baf685e1a8c5f',
-  'invoice: sales invoice, no place (en)': '4840bb027fb0f588c873a90fd5430a267d01afcd8da25bb441ad316c3fa2c5c0',
-  'invoice: bill (bg)': '4d76d01107cdb1e5d0db25c11910ac4ef7a649744c25ecfe68690af305548fe3',
-  'invoice: credit note (de)': '33e076130ffd98298303b207d45b9f8df7751c3e87fff5db632ef33594fc98c8',
-  'invoice: draft proforma (mk)': 'dc360c6fbda27109e8474a3982576b58c1fffcb1cbbf8ad553ef53c117dfdd38',
-  'invoice: cash sale (bg)': '0bf9ba839511e97a963ab02353e791de5e6af6ebe09bf0494c83e1e45c400eb0',
-  'companion: certificate (bg)': '510e6fcc180a2e728967ce845bdf29a0b0cc686fa7ab122d455c5436d5d780ba',
+  'invoice: sales invoice, with its place (bg)': '78b6b1da7d180e0c0587d048ed2d108323ff3aa5f2456fc21fe41977dda1a8c1',
+  'invoice: sales invoice, no place (en)': '1f0618ca347f31e4e277ccb702af8b21cb62ed919be91830ae37041d54e63ecb',
+  'invoice: bill (bg)': '833273a7cb03dcd6cffba6e944a14c8c3a97b1dfb2e1e2d09841cf27a368c7a2',
+  'invoice: credit note (de)': '3aa2db7bf51a0066574e36c5c5496ad9b5ea2906b263c5ec72f1ca1257982254',
+  'invoice: draft proforma (mk)': '3ee0b60a0c3ce1be881c6edb1a2f13b6f6a3e015246257af75efe7f1b82c0aa2',
+  'invoice: cash sale (bg)': 'a7ff426804daa2666d05a3b743b17ce8fc3ecdb4530d176bdf1a88ff1f12a994',
+  'companion: certificate (bg)': 'b42cb8e3d353cf8c88835558ec286c6af037eba1d2ef38944036c3572185a3b4',
   'sheet: certificate (bg)': 'c507749cdbe5d1b5b91cb3a71b31c277823de598ae4accc0027a81310796211a',
-  'companion: handover protocol (en)': '1c242a58648d0eef3b8522af043addfa4573bb0c23e1141d70e7d300384c6332',
+  'companion: handover protocol (en)': '90cd5cc268b7540b90e42726c866c8b6c48dc37f99fac9e452c155cc640c0a5f',
   'sheet: handover protocol (en)': '8285b80e8e04574a40164a56b2880d9f74e8eb75fefa1a67674f426da190716e',
 }
 
 /**
  * The cash sale's print with no line discount, taken from the renderer before a cash sale took one (master at c195bedb),
- * and re-taken with every form on 2026-12-14 for the dotted rule between two lines (865e8ce5… before; above).
+ * and re-taken with every form on 2026-12-14 for the dotted rule between two lines (865e8ce5… before; above), and on
+ * 2026-12-15 for the page foot in the margin (#1256, 0c26df57… before; above).
  */
-const CASH_SALE_NO_DISCOUNT = '0c26df57bb55d6e394f5896b3055213f4b97ab242beefd1f11de6c43fc5e7004'
+const CASH_SALE_NO_DISCOUNT = 'e30658780fcd3227512dfb9b74d70e6afeaddc2d46fec8ec98d2e15235ed46f5'
 
 describe('a cash sale without a discount prints exactly as before a cash sale took one (2026-12-13)', () => {
   it('the invoice form: cash sale (bg), its lines without a discount', () => {
