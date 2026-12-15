@@ -252,3 +252,10 @@ moment").
   prices like any other. A create entry of a movement booked in its own request (a revert's mirror, an import) holds
   them too: `audit-visible` reads them level by level. Anything else that reads movements shapes its rows field by
   field (ledgers, reports, a bill's receipts): never spread a whole line into an answer.
+
+## The form's saves return to the list (2026-12-15, #1264)
+
+- **„Запази", „Запази и потвърди" and a booked movement's save go to `inventory.movements`** (`MovementFormView#backToList`),
+  on the owner's word: FR-22.16 kept the form open until then. A refused save stays. A confirm refused after its save
+  moves onto the saved draft (`showSaved`) and stays there, so pressing again confirms that draft rather than saving a
+  second one. `code-ratchets` holds the view to its line count: a change there is paid for in the same view.

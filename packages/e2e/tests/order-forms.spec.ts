@@ -99,7 +99,7 @@ test.describe('An untouched order form is not „unsaved changes" (FR-22.13)', (
     await expect(leaveDialog(page)).toHaveCount(0)
   })
 
-  test('an edit after a save is unsaved again, and leaving asks (FR-22.16)', { tag: '@smoke' }, async ({ page }) => {
+  test('„Save" returns to the client orders, saved, and nothing asks on the way (#1264)', async ({ page }) => {
     const api = await session()
     const w = await world(api)
     const ordi = await clientOrder(api, w, 2)
@@ -107,17 +107,32 @@ test.describe('An untouched order form is not „unsaved changes" (FR-22.13)', (
     await loginForApp(page)
     await page.goto(`/invoicing/internal-orders/${ordi._id}/edit`)
     await expect(page.locator('.form-paper-header').getByText(ordi.orderNumber)).toBeVisible({ timeout: 15000 })
-    const notes = page.getByRole('textbox', { name: 'Notes' })
-    await notes.fill('saved note')
+    await page.getByRole('textbox', { name: 'Notes' }).fill('saved note')
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect(page.getByText(/saved successfully/i).first()).toBeVisible()
-    // The toast comes first; the order is then reloaded and its clean baseline taken. An edit typed in that gap would be
-    // part of the baseline, not an edit: the Save button is busy until it is done.
-    await expect(page.getByRole('button', { name: /^save$/i }).first()).not.toHaveClass(/v-btn--loading/)
-    // The form stays on the order. An edit from here must not slip away unasked.
-    await notes.fill('saved note, then changed')
-    await page.getByTestId('form-back').click()
-    await expect(leaveDialog(page)).toHaveCount(1)
+    // It went to the list it came from (owner, 2026-12-15; FR-22.16 kept it open), with what was on the screen saved.
+    await page.waitForURL(/\/invoicing\/internal-orders(\?|$)/)
+    await expect(leaveDialog(page)).toHaveCount(0)
+    expect((await api.call('GET', `/invoicing/internal-orders/${ordi._id}`)).internalOrder.notes).toContain('saved note')
+  })
+
+  test('a supplier order\'s „Send Order" saves what was typed first, then returns to the supplier orders (#1264)', async ({ page }) => {
+    const api = await session()
+    const w = await world(api)
+    const { order } = await api.call('POST', '/invoicing/orders', {
+      issueDate: new Date().toISOString().slice(0, 10), expectedDate: '2026-12-31', currency: 'EUR', tags: [],
+      supplierGroups: [{ supplierId: w.supplierId, lines: [{ productId: w.productId, description: w.product.name, quantity: 4, unit: 'pcs', allocations: [{ warehouseId: w.warehouse._id, quantity: 4 }] }] }],
+    })
+
+    await loginForApp(page)
+    await page.goto(`/invoicing/orders/${order._id}/edit`)
+    await expect(page.locator('.form-paper-header').getByText(order.orderNumber)).toBeVisible({ timeout: 15000 })
+    await page.getByRole('textbox', { name: 'Notes' }).fill('sent with this note')
+    await page.locator('.form-actions-bar').getByRole('button', { name: 'Send Order' }).click()
+    await page.waitForURL(/\/invoicing\/orders(\?|$)/, { timeout: 20000 })
+    await expect(leaveDialog(page)).toHaveCount(0)
+    const stored = (await api.call('GET', `/invoicing/orders/${order._id}`)).order
+    expect({ status: stored.status, notes: stored.notes }).toEqual({ status: 'sent', notes: expect.stringContaining('sent with this note') })
   })
 
   test('a supplier order that loaded slowly', async ({ page }) => {

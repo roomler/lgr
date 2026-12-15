@@ -175,9 +175,22 @@ describe('„Издай и печатай" asks how to print before it issues', 
     const confirm = between('async function onPrintDialogConfirm', 'const printAction')
     expect(confirm).toContain('await issueFromForm(o)')
     const issue = between('async function issueFromForm(print: PrintChoice | null)', 'function openNote')
-    expect(issue).toContain('if (print) await onExportSingle(print)')
+    expect(issue).toContain('if (print) printed = await onExportSingle(print)')
     // Not the last settings: those are for the one-click „Печат".
     expect(issue).not.toContain('lastPrint')
+  })
+
+  it('#1264: issued, it returns to the list only once the print was handed over, and only with nothing left to answer', () => {
+    const issue = between('async function issueFromForm(print: PrintChoice | null)', 'function openNote')
+    const printedAt = issue.indexOf('if (print) printed = await onExportSingle(print)')
+    const leaveAt = issue.indexOf('if (read && printed && !waitsOnForm()) await leaveToList()')
+    expect(printedAt).toBeGreaterThan(-1)
+    expect(leaveAt).toBeGreaterThan(printedAt)
+    // A receipt that failed or is in doubt, or one still due, keeps the person on the document (FR-23).
+    expect(composable).toContain('const waitsOnForm = () => !!receiptError.value || deliveryReceiptDue.value || !!receiptInDoubt.value')
+    // The print says whether it reached the browser: a failed one keeps the form.
+    const print = read('web/src/modules/invoicing/composables/document-form/parts/print.ts')
+    expect(print).toContain('async function onExportSingle(o: PrintChoice): Promise<boolean>')
   })
 
   it('plain „Печат" stays one click with the last settings, and „Издай" issues without a dialog', () => {

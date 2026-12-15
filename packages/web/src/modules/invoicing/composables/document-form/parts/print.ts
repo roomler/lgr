@@ -20,9 +20,14 @@ export function useFormPrint(s: FormState) {
   /** FR-22.20: where a print starts — the user's last print settings (`../print-settings`). */
   const lastPrint = ref<PrintSettings>(readPrintSettings())
 
-  async function onExportSingle(o: PrintChoice) {
+  /**
+   * True once every file was handed to the browser as a download (`triggerBlobDownload`): the page may change after
+   * that without losing it (#1264: „Издай и печатай" returns to the list after its print). False when it failed: why is
+   * said, and the form stays.
+   */
+  async function onExportSingle(o: PrintChoice): Promise<boolean> {
     const id = route.params.id as string
-    if (!id) return
+    if (!id) return false
     const base = invoiceNumber.value || id
     // The document itself, then one file per ticked companion. Sequential so the browser
     // treats them as user-initiated downloads rather than a popup burst.
@@ -49,8 +54,10 @@ export function useFormPrint(s: FormState) {
       const settings: PrintSettings = { format: o.format, mode: o.mode, columns: columns.length ? columns : lastPrint.value.columns }
       lastPrint.value = settings
       writePrintSettings(settings)
+      return true
     } catch (e: any) {
       showError(e?.response?.data?.message || t('export.failed'))
+      return false
     }
   }
 

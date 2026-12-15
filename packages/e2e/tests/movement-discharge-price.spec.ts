@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { signInForUx, uxApi } from './helpers/ux-budget'
 import { openSelect } from './helpers/vuetify'
+import { bookedAndBack } from './helpers/movement-saved'
 
 /**
  * „Цена на изписване" in the Bulgarian UI (owner, 2026-12-03). On a dispatch and on a transfer, the tag icon before a
@@ -104,9 +105,7 @@ async function newMovement(page: Page, w: World, type: string, to?: string) {
 async function saveAndConfirm(page: Page): Promise<string> {
   const confirmed = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/confirm'))
   await actions(page).getByRole('button', { name: 'Запази и потвърди' }).click()
-  expect((await confirmed).status()).toBe(200)
-  await page.waitForURL(/\/inventory\/movements\/[0-9a-f]{24}/)
-  return page.url().match(/movements\/([0-9a-f]{24})/)![1]
+  return bookedAndBack(page, await confirmed)
 }
 
 test.describe('the discharge price of a movement line (Bulgarian UI)', () => {

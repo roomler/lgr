@@ -261,17 +261,19 @@ test('a bill updating its products: the Tariff Code is typed in the grid, saved 
   const isPut = (r: any) => r.method() === 'PUT' && /\/invoices\/[0-9a-f]{24}$/.test(r.url())
   await input.fill('90049010')
   let put = page.waitForRequest(isPut)
-  // A save reloads the bill, and its line takes its article's values again: wait for both before the next edit.
-  const reloaded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes(`/invoices/${billId}`))
-  const reseeded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes('/warehouse/product?') && r.url().includes(String(p._id)))
   await save(page).click()
   expect((await put).postDataJSON().productUpdates).toEqual([{ productId: p._id, tariffCode: '90049010' }])
+  // Saved, the bills list (#1264). Opened again, its line takes its article's values: wait for both before the next edit.
+  await page.waitForURL(/\/invoicing\/bills(\?|$)/)
+  await expect.poll(() => tariffOf(s, p._id)).toBe('90049010')
+  const reloaded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes(`/invoices/${billId}`))
+  const reseeded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes('/warehouse/product?') && r.url().includes(String(p._id)))
+  await page.goto(`/invoicing/bills/${billId}/edit`)
   await reloaded
   await reseeded
-  await expect.poll(() => tariffOf(s, p._id)).toBe('90049010')
 
-  // Emptied, it is no tariff code at all — not „unchanged".
-  await expect(input).toHaveValue('90049010')
+  // Emptied, it is no tariff code at all — not „unchanged". (The grid's columns are as they were left: Tariff Code shown.)
+  await expect(input).toHaveValue('90049010', { timeout: 15000 })
   await input.fill('')
   put = page.waitForRequest(isPut)
   await save(page).click()

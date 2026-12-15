@@ -54,7 +54,8 @@ describe('the party is edited from the document by a person with contacts.edit',
     const src = read('packages/ui-shared/src/components/ContactAutocompleteWithCreate.vue')
     expect(src).toContain('<ContactDialog')
     expect(src).toContain('openEdit(props.modelValue)')
-    expect(src).toContain('defineExpose({ openCreateDialog, openEditDialog })')
+    // #1263: and marks itself required when an issue finds no party.
+    expect(src).toContain('defineExpose({ openCreateDialog, openEditDialog, markRequired })')
   })
 
   for (const [form, path, held] of [

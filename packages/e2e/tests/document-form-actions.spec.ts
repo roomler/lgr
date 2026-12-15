@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { loginForApp } from './helpers/login'
-import { apiGet, apiLogin, apiPost } from './helpers/api'
+import { activeContact, apiGet, apiLogin, apiPost } from './helpers/api'
 import { draftDocument } from './helpers/draft-document'
 import { receivedBill } from './helpers/bills'
 import { answerIssuePayment } from './helpers/document-form'
@@ -82,13 +82,11 @@ test.describe('Document form: one list of actions, under the title and at the fo
       await expect(bar.locator('[data-action="email"]').getByRole('button', { name: /send by email/i })).toBeEnabled()
     }
 
-    // The Save under the title saves: the document is stored again, and the user stays on it.
+    // The Save under the title saves: the document is stored again, and its list follows (#1264).
     const saved = page.waitForResponse((r) => r.url().includes(`/invoices/${invoice.id}`) && r.request().method() === 'PUT')
     await headerBar(page).locator('[data-action="save"]').getByRole('button', { name: 'Save', exact: true }).click()
     expect((await saved).status()).toBe(200)
-    await expect(page).toHaveURL(new RegExp(`/invoicing/invoices/${invoice.id}/edit`))
-    await expect(page.locator(NUMBER)).toHaveText(invoice.number)
-    await expectBars(page, ['save', 'payment', 'credit-note', 'debit-note', 'attach', 'email', 'print'])
+    await page.waitForURL(/\/invoicing\/invoices(\?|$)/)
   })
 
   test('a supplier bill: new, then received with its goods booked', async ({ page }) => {
@@ -156,19 +154,28 @@ test.describe('Document form: one list of actions, under the title and at the fo
 })
 
 test.describe('„Issue and print" asks how to print first', () => {
-  test('a form that cannot be saved says so before it asks anything', async ({ page }) => {
+  test('a form that cannot be saved, or issued, says so before it asks anything', async ({ page }) => {
+    const customer = await activeContact(await apiLogin(), 'customer')
     await loginForApp(page)
     await page.goto('/invoicing/invoices/new')
     await expect(page.getByTestId('issue-and-print')).toBeVisible({ timeout: 15000 })
 
-    // A document with no date is one the form refuses to save.
+    // A document with no date is one the form refuses to save; one with no customer, to issue (#1263).
     const date = page.getByTestId('issue-date').locator('input')
     const today = await date.inputValue()
     expect(today).toMatch(/^\d{4}-\d{2}-\d{2}$/)
     await date.fill('')
     await page.getByTestId('issue-and-print').click()
 
-    // The form says what is missing, and no dialog was opened over it.
+    // The customer is asked for first, and no dialog was opened over the form.
+    await expect(page.getByTestId('form-refusal')).toContainText('Choose the customer')
+    await expect(page.getByTestId('export-confirm')).toHaveCount(0)
+
+    // Chosen, what was said of it goes; the date is what is missing now.
+    await page.locator('.v-autocomplete').first().locator('input').fill(customer.companyName)
+    await page.locator('.v-overlay--active .v-list-item').filter({ hasText: customer.companyName }).first().click()
+    await expect(page.getByTestId('form-refusal')).toHaveCount(0)
+    await page.getByTestId('issue-and-print').click()
     await expect(page.locator('[data-testid="issue-date"].v-input--error')).toBeVisible()
     await expect(page.getByTestId('export-confirm')).toHaveCount(0)
 
@@ -269,23 +276,25 @@ test.describe('„Issue and print" asks how to print first', () => {
     await expect(dialog).toBeHidden()
     await answerIssuePayment(page)
 
-    // Issued: a number of the issued series, and no longer a draft.
-    await expect(page.locator(NUMBER)).not.toHaveText(draft.invoiceNumber, { timeout: 20000 })
-    const number = (await page.locator(NUMBER).textContent())!.trim()
-    expect(number).not.toMatch(/^DRF-/)
+    // Printed as the dialog said, and only then the invoices list (#1264): the print is not lost by the move. The
+    // invoice and the document ticked with it, each a file, in Excel.
+    await expect.poll(() => downloads.length, { timeout: 60000 }).toBe(2)
+    await page.waitForURL(/\/invoicing\/invoices(\?|$)/, { timeout: 20000 })
+
+    // Issued: a number of the issued series, and no longer a draft. The declaration is named by its own number, the
+    // one its first print gave it and every reprint keeps.
     const session = await apiLogin()
     const issued = (await apiGet(session, `/invoices/${draft.id}`)).invoice
     expect(issued.status).not.toBe('draft')
-    expect(issued.invoiceNumber).toBe(number)
-
-    // Printed as the dialog said: the invoice and the document ticked with it, each a file, in Excel. The declaration
-    // is named by its own number, the one its first print gave it and every reprint keeps.
-    await expect.poll(() => downloads.length, { timeout: 60000 }).toBe(2)
-    const certificate = (await apiGet(session, `/invoices/${draft.id}`)).invoice.certificateNumber
+    const number = issued.invoiceNumber as string
+    expect(number).not.toMatch(/^DRF-/)
+    const certificate = issued.certificateNumber
     expect(certificate).toMatch(/^CERT-\d{4}-\d{5}$/)
     expect(downloads.map((d) => d.suggestedFilename())).toEqual([`${number}.xlsx`, `${certificate}.xlsx`])
 
-    // Issued, it offers what an issued invoice offers, in both bars.
+    // Opened again, it offers what an issued invoice offers, in both bars.
+    await page.goto(`/invoicing/invoices/${draft.id}/edit`)
+    await expect(page.locator(NUMBER)).toHaveText(number, { timeout: 15000 })
     await expectBars(page, ['save', 'payment', 'credit-note', 'debit-note', 'attach', 'email', 'print'])
 
     // Plain Print is still one click, and starts from what was just chosen: Excel, and no companion.
@@ -319,10 +328,11 @@ test.describe('„Issue and print" asks how to print first', () => {
     await expect(dialog.getByTestId('export-confirm')).toHaveText(/issue and print/i)
     await dialog.getByTestId('export-confirm').click()
 
-    await expect(page.locator(NUMBER)).not.toHaveText(draft.invoiceNumber, { timeout: 20000 })
-    const number = (await page.locator(NUMBER).textContent())!.trim()
-    expect(number).not.toMatch(/^DRF-/)
+    // Printed, then the proformas (#1264), with no payment question on the way.
     await expect.poll(() => downloads.length, { timeout: 60000 }).toBe(1)
+    await page.waitForURL(/\/invoicing\/proforma(\?|$)/, { timeout: 20000 })
+    const number = (await apiGet(await apiLogin(), `/invoices/${draft.id}`)).invoice.invoiceNumber as string
+    expect(number).not.toMatch(/^DRF-/)
     expect(downloads[0].suggestedFilename()).toBe(`${number}.pdf`)
     await expect(page.getByTestId('issue-payment-confirm')).toHaveCount(0)
   })

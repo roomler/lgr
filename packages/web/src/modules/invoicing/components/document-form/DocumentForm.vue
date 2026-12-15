@@ -31,7 +31,7 @@
               <!-- Every document type can create its party here, a bill its supplier: a contact made from
                    this picker starts as the form's party role. -->
               <ContactAutocompleteWithCreate
-                ref="contactCreateRef"
+                ref="partyRef"
                 v-model="form.contactId"
                 :contacts="contacts"
                 :label="$t(config.partyLabelKey)"
@@ -66,7 +66,7 @@
                 :title="$t('invoicing.createContact')"
                 :aria-label="$t('invoicing.createContact')"
                 data-testid="create-contact-btn"
-                @click="contactCreateRef?.openCreateDialog()"
+                @click="partyRef?.openCreateDialog()"
               />
               <!-- The chosen party, edited in the same dialog (owner, 2026-12-13), by a person who may edit
                    contacts. A draft re-takes its billing address; an issued document keeps what it was issued
@@ -81,7 +81,7 @@
                 :title="$t('invoicing.editContact')"
                 :aria-label="$t('invoicing.editContact')"
                 data-testid="edit-contact-btn"
-                @click="contactCreateRef?.openEditDialog()"
+                @click="partyRef?.openEditDialog()"
               />
               <v-btn
                 v-if="form.contactId"
@@ -596,8 +596,6 @@ const billReceipts = useBillReceipts(doc)
 // FR-22.61/.62: a sales invoice and the stock notes that delivered its goods.
 const invoiceDispatches = useInvoiceDispatches(doc)
 
-const contactCreateRef = ref<InstanceType<typeof ContactAutocompleteWithCreate> | null>(null)
-
 /** Same cap the print layout enforces, so the counter matches what will actually print. */
 const HEADER_NOTE_MAX = 300
 /** Matches `companionNote`'s maxlength on the Invoice model. */
@@ -653,6 +651,7 @@ const {
   smartButtons,
   formRef,
   issueDateRef,
+  partyRef,
   loading,
   form,
   contacts,

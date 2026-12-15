@@ -81,33 +81,38 @@ test.describe('Client reservations in the supplier order (#203)', () => {
 
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect.poll(async () => (await reservationsOf(token, orgId, s.orderId)).map(r => [r.quantity, r.status])).toEqual([[4, 'active']])
-    // The staged row is replaced by the saved one when the order reloads — not before.
-    await expect(page.getByText('unsaved changes')).toBeHidden()
+    // Saved, the supplier orders (#1264, owner 2026-12-15): each save below returns there too.
+    await page.waitForURL(/\/invoicing\/orders(\?|$)/)
     const number = (await reservationsOf(token, orgId, s.orderId))[0].reservationNumber
+    const reopen = async () => {
+      await page.goto(`/invoicing/orders/${s.orderId}/edit`)
+      await expect(page.getByRole('heading', { name: /edit supplier order/i }).first()).toBeVisible({ timeout: 15000 })
+    }
 
-    // The tree stays as the user left it across the save's reload, and folds and unfolds on demand.
+    // Opened again, a line that holds a reservation shows it without a click, and folds and unfolds on demand.
+    await reopen()
     const qtyField = page.getByRole('spinbutton', { name: new RegExp(number) })
-    await expect(qtyField).toBeVisible()
+    await expect(qtyField).toBeVisible({ timeout: 15000 })
+    await expect(lineToggle()).toHaveAttribute('aria-expanded', 'true')
     await lineToggle().click()
     await expect(qtyField).toBeHidden()
     await lineToggle().click()
     await expect(qtyField).toBeVisible()
-    // Opened fresh, a line that holds a reservation shows it without a click.
-    await page.reload()
-    await expect(qtyField).toBeVisible({ timeout: 15000 })
-    await expect(lineToggle()).toHaveAttribute('aria-expanded', 'true')
 
     // Change it in place, then cancel it — each a save of the order.
-    await page.getByRole('spinbutton', { name: new RegExp(number) }).fill('3')
+    await qtyField.fill('3')
     await expect(page.getByText('unsaved changes')).toBeVisible()
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect.poll(async () => (await reservationsOf(token, orgId, s.orderId))[0].quantity).toBe(3)
-    await expect(page.getByText('unsaved changes')).toBeHidden()
+    await page.waitForURL(/\/invoicing\/orders(\?|$)/)
 
+    await reopen()
+    await expect(qtyField).toBeVisible({ timeout: 15000 })
     await page.getByRole('button', { name: /cancel reservation/i }).first().click()
     await expect(page.getByText('cancelled on save').first()).toBeVisible()
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect.poll(async () => (await reservationsOf(token, orgId, s.orderId))[0].status).toBe('cancelled')
+    await page.waitForURL(/\/invoicing\/orders(\?|$)/)
   })
 
   test('the Reservations list names both orders and reserves a cancelled one again', async ({ page }) => {

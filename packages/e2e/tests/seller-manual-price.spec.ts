@@ -81,11 +81,15 @@ async function invoiceWithTheProduct(page: Page) {
   return row
 }
 
-/** Save the draft and read it back as the API stores it. */
+/** Save the draft and read it back as the API stores it. Saved, the form returns to the invoices (#1264). */
 async function saveAndRead(page: Page): Promise<any> {
+  const created = page.waitForResponse((r) => r.request().method() === 'POST' && /\/invoices$/.test(new URL(r.url()).pathname))
   await page.getByRole('button', { name: /^save$/i }).first().click()
-  await expect(page).toHaveURL(/\/invoicing\/invoices\/[^/]+\/edit/, { timeout: 15000 })
-  const id = new URL(page.url()).pathname.split('/').at(-2)!
+  const answer = await created
+  expect(answer.status()).toBeLessThan(300)
+  await page.waitForURL(/\/invoicing\/invoices(\?|$)/, { timeout: 15000 })
+  const saved = (await answer.json()).invoice
+  const id = String(saved.id || saved._id)
   invoices.push(id)
   const { invoice } = await apiGet(admin, `/invoices/${id}`)
   return invoice

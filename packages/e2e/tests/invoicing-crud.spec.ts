@@ -117,11 +117,12 @@ test.describe('Invoicing CRUD', () => {
     const taxTotalLabel = page.getByText(/tax total/i).or(page.getByText(/tax amount/i))
     await expect(taxTotalLabel).toBeVisible()
 
-    // Save the invoice. FR-22.16: it stays open, on its own edit route.
+    // Save the invoice. #1264 (owner, 2026-12-15; FR-22.16 kept it open): saved, it returns to the list; the form
+    // stays new when validation stops the save.
     await page.getByRole('button', { name: /^save$/i }).first().click()
 
     await expect(
-      page.getByRole('heading', { name: /edit invoice/i }).or(page.getByRole('heading', { name: /new invoice/i }))
+      page.getByRole('heading', { name: 'Sales Documents' }).or(page.getByRole('heading', { name: /new invoice/i }))
     ).toBeVisible({ timeout: 10000 })
   })
 

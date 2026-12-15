@@ -48,14 +48,17 @@ test('turning „With product update" on for a draft receipt sends no product up
   const isPut = (r: any) => r.method() === 'PUT' && /\/warehouse\/movement\/[0-9a-f]{24}$/.test(r.url())
 
   let put = page.waitForRequest(isPut)
-  // A save reloads the receipt, and its lines take their article's values again.
-  const reloaded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes(`/warehouse/movement/${movementId}`))
-  const reseeded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes('/warehouse/product?') && r.url().includes(String(product._id)))
   await save().click()
   expect((await put).postDataJSON().productUpdates).toEqual([])
+  // Saved, the movements list (#1264). Opened again, its lines take their article's values, the switch as it was saved.
+  await page.waitForURL(/\/inventory\/movements(\?|$)/)
+  expect((await apiGet(s, `/warehouse/product/${product._id}`)).product.purchasePrice).toBe(2.5)
+  const reloaded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes(`/warehouse/movement/${movementId}`))
+  const reseeded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes('/warehouse/product?') && r.url().includes(String(product._id)))
+  await page.goto(`/inventory/movements/${movementId}`)
   await reloaded
   await reseeded
-  expect((await apiGet(s, `/warehouse/product/${product._id}`)).product.purchasePrice).toBe(2.5)
+  await expect(cell(buying)).toHaveValue('2.5000', { timeout: 15000 })
 
   // A price typed into the tier „Цена 1" — which the article does not hold yet — adds it by name.
   const tier = heads.findIndex((h) => h.trim() === 'Цена 1')

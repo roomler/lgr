@@ -364,9 +364,16 @@ test.describe('+ Warehouse and + Client are rows', () => {
 
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect.poll(async () => (await api.call('GET', `/invoicing/orders/${order._id}`)).reservations.filter((r: any) => r.status === 'active').map((r: any) => r.quantity)).toEqual([4])
-    await expect(page.getByText('unsaved changes')).toHaveCount(0)
-    // The saved reservation has a number and a link where the staged one had „new".
-    await expect(rowsUnder(page, line).filter({ hasText: /RES-/ })).toHaveCount(1)
+    // Saved, the supplier orders (#1264, owner 2026-12-15), and nothing asked on the way out.
+    await page.waitForURL(/\/invoicing\/orders(\?|$)/)
+    await expect(page.getByText('You have unsaved changes')).toHaveCount(0)
+    // Opened again, the saved reservation has a number and a link where the staged one had „new". (A line that holds a
+    // live reservation may open by itself; one that did not is opened here.)
+    await open(page, order)
+    const saved = rowsUnder(page, line).filter({ hasText: /RES-/ })
+    await saved.first().waitFor({ timeout: 3000 }).catch(() => {})
+    if (!(await saved.count())) await lineRow(page, line).getByTestId('tree-toggle').click()
+    await expect(saved).toHaveCount(1)
   })
 
   test('a warehouse with nothing free offers no + Client', async ({ page }) => {

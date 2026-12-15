@@ -253,15 +253,19 @@ test('P2 receive: goods before the invoice — receipt with product update, incl
   expect(createRes.status(), `save: ${await createRes.text()}`).toBeLessThan(400)
   expect((await confirmed).status()).toBeLessThan(400)
   const movementId = (await createRes.json()).stockMovement?._id
-  await page.waitForURL(/\/movements\/[0-9a-f]{24}$/)
+  // #1264 (owner, 2026-12-15): booked, the movements list; the receipt stayed open until then.
+  await page.waitForURL(/\/inventory\/movements(\?|$)/)
   await expect(page.locator('.v-snackbar').filter({ hasText: 'Успешно завършено' })).toBeVisible()
-  // FR-22.29: the page names the receipt by its number, and its pipeline reads in Bulgarian.
-  await expect(page.locator('.form-header-bar')).toContainText(/SM-\d{4}-\d+/)
-  const chips = (await page.locator('.form-actions-bar .v-chip').allInnerTexts()).map(s => s.trim()).filter(Boolean)
-  expect(chips, 'the movement\'s status pipeline').toEqual(['Чернова', 'Потвърдена', 'Завършена'])
   await walk.shot('receipt-completed')
 
   const result = walk.finish()
+
+  // FR-22.29 (uncounted, the walk is over): the receipt, opened again, names itself by its number, and its pipeline reads
+  // in Bulgarian.
+  await page.goto(`/inventory/movements/${movementId}`, { waitUntil: 'networkidle' })
+  await expect(page.locator('.form-header-bar')).toContainText(/SM-\d{4}-\d+/)
+  const chips = (await page.locator('.form-actions-bar .v-chip').allInnerTexts()).map(s => s.trim()).filter(Boolean)
+  expect(chips, 'the movement\'s status pipeline').toEqual(['Чернова', 'Потвърдена', 'Завършена'])
 
   // ── Uncounted checks ──
   const after = await snapshot(api, ['PRD-0013', 'PRD-0014', newName], wh._id)

@@ -453,7 +453,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, nextTick, onMounted, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
 import { createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../api/orders'
@@ -504,14 +504,13 @@ const { t } = useI18n()
 /** A contact picker's items: a deactivated contact is marked, and choosable only as the value its field holds. */
 const contactItemProps = (held: unknown) => inactiveContactItemProps(() => t('common.inactive'), () => [held])
 const route = useRoute()
-const router = useRouter()
 const appStore = useAppStore()
 const {
   loadError, refusal, loadStarted, loadFailed, refused, succeeded, dismissRefusal, showSuccess, showError, uomOptions,
   isEdit, formRef, loading, saving, orderStatus, orderNumber, documentNumber, readonly, baseCurrency, localeCode, rules, orgUrl, fmtCurrency,
   reservations, linkedInvoices, linkedOrderNumbers: internalOrderNumbers, clientOptions, supplierOptions, loadingContacts, contactNames,
   knownProducts, knownOf, onContactSearch, fetchContacts, withKnown, adoptContact, refreshContact, warehouses, fetchWarehouses, warehouseName,
-  createAttempt, fetchPeekedNumber, deleteOrder, doAction, cascade, cascadeNow, cancelOrder, completeOrder, confirmCascade,
+  createAttempt, fetchPeekedNumber, deleteOrder, backToList, doAction, cascade, cascadeNow, cancelOrder, completeOrder, confirmCascade,
 } = useOrderFormBase({
   routes: supplierOrderRoutes,
   listRoute: 'invoicing.orders',
@@ -522,8 +521,7 @@ const {
   knownContactIds: (pool) => pool === 'supplier'
     ? form.supplierGroups.map((g) => g.supplierId)
     : reservations.value.map((r) => (r.contactId ? String(r.contactId) : '')),
-  // A completed or cancelled order is read-only, so what was staged on it can never be saved.
-  // After Send the order stays open and the staged changes stay with it.
+  // A completed or cancelled order is read-only, so what was staged on it can never be saved. Send saved it first.
   reload: (path) => loadOrder(undefined, { clearStaged: path === 'complete' || path === 'cancel' }),
   // FR-22.41: a cancelled order says whose client orders lost their reservations.
   actionSaid: (data) => {
@@ -771,7 +769,7 @@ const formActions = computed<FormAction[]>(() => [
 ])
 
 // ── pending changes ──
-const { markSaved, markClean, tryRestore, snapshot: snapshotPending } = usePendingChanges({
+const { markSaved, markClean, tryRestore, isDirty, snapshot: snapshotPending } = usePendingChanges({
   appId: 'invoicing',
   entityType: 'order',
   icon: 'mdi-clipboard-list-outline',
@@ -797,40 +795,43 @@ function buildPayload() {
   return supplierOrderBody(form, reservationChangesPayload())
 }
 
-async function onSave() {
+/** „Запази": the order as the form shows it, then the orders list (#1264, owner 2026-12-15; FR-22.16 kept it open). */
+async function onSave() { if (await save()) await backToList() }
+
+/** Stored as the form shows it? `step` (Send saves first): quiet, the form stays, a reload drops what was staged. */
+async function save(step = false): Promise<boolean> {
   const { valid } = (await formRef.value?.validate()) || { valid: true }
-  if (!valid) return
+  if (!valid) return false
   saving.value = true
   try {
     if (isEdit.value) {
       await updateOrder(route.params.id as string, buildPayload())
       adding.value = null
-      succeeded()
-      showSuccess(t('common.savedSuccessfully'))
-      markSaved()
-      await loadOrder(undefined, { clearStaged: true })
-      // It stays open on what it saved: an edit from here is unsaved again (FR-22.16, as the documents do).
-      markClean()
     } else {
       const payload = buildPayload()
-      const { order } = await createAttempt.run(payload, headers => createOrder(payload, headers))
-      succeeded()
-      showSuccess(t('common.savedSuccessfully'))
-      markSaved()
-      router.replace({ name: 'invoicing.orders.edit', params: { id: order._id } })
-      orderNumber.value = order.orderNumber
-      orderStatus.value = order.status
-      await loadOrder(order._id, { clearStaged: true })
+      await createAttempt.run(payload, headers => createOrder(payload, headers))
+    }
+    succeeded()
+    if (!step) showSuccess(t('common.savedSuccessfully'))
+    markSaved()
+    if (step) {
+      await loadOrder(undefined, { clearStaged: true })
       markClean()
     }
+    return true
   } catch (e: any) {
     refused(reservationErrorMessage(e, t))
+    return false
   } finally {
     saving.value = false
   }
 }
 
-function sendOrder() { doAction('send', 'invoicing.orderSent') }
+/** „Изпрати" sends what the form shows (an unsaved edit is saved first, as Issue does), then the orders list (#1264). */
+async function sendOrder() {
+  if (isDirty() && !(await save(true))) return
+  if (await doAction('send', 'invoicing.orderSent')) await backToList()
+}
 
 // ── group exports (supplier / internal sheets) ──
 async function exportGroup(group: GroupRow, variant: 'supplier' | 'internal', format: 'xlsx' | 'pdf') {

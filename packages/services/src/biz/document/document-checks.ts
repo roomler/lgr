@@ -1,3 +1,4 @@
+import { CONTACT_REQUIRED, missingParty, type DocumentParty } from 'config/document-party'
 import { Invoice, Org, Reservation } from 'db/models'
 import { getRepos } from '../../context.js'
 import { seesOrders } from '../access/partition.js'
@@ -147,6 +148,17 @@ export function stockFailureAnswer(e: IssueStockError, otherwise: number | null)
   if (failure instanceof StockBookingRefusedError) return [422, failure.toBody()]
   if (failure instanceof MovementClaimedError) return [409, { code: failure.code, message: failure.message }]
   return otherwise === null ? null : [otherwise, { message: failure?.message ?? String(failure) }]
+}
+
+/**
+ * #1263 (owner, 2026-12-15): a document is issued, and a bill received, only with its party (`config/document-party`).
+ * `/send` and `/receive` ask this after the overlap questions, which issue nothing and whose link writes the party a
+ * document lacks (FR-22.31a, FR-22.61), and before anything is moved — the counter, the claim, the stock, the number —
+ * so a refused draft stays the draft it was. Null when the document may go on.
+ */
+export function partyRefusal(invoice: any): { code: typeof CONTACT_REQUIRED; party: DocumentParty; message: string } | null {
+  const party = missingParty(invoice)
+  return party ? { code: CONTACT_REQUIRED, party, message: `Choose the ${party} first: a document is not issued without one` } : null
 }
 
 /**

@@ -17,7 +17,7 @@ import { carryLinkedBillPrices } from './bill-prices.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { PendingTransferError, confirmTransferMovements, discardPendingTransfers } from '../stock-transfer.service.js'
 import { ISSUE_IN_PROGRESS, holderOf, ruleSettles } from './document-claims.js'
-import { auditDispatchOverlapAcknowledged, auditOverlapAcknowledged, dispatchOverlapRefusal, receiptOverlapRefusal, stockFailureAnswer } from './document-checks.js'
+import { auditDispatchOverlapAcknowledged, auditOverlapAcknowledged, dispatchOverlapRefusal, partyRefusal, receiptOverlapRefusal, stockFailureAnswer } from './document-checks.js'
 import { refuse } from './refused.js'
 
 /**
@@ -128,6 +128,15 @@ export async function sendDocument(req: SendRequest): Promise<unknown> {
     // drew up are not sent again, and would stay in draft for somebody to confirm.
     await discardAsked()
     return refuse(409, dispatchOverlapRefusal(invoice, noteOverlap))
+  }
+
+  // #1263: no document is issued without its customer or supplier. Asked after the two questions above, which issue
+  // nothing and whose link writes the party the document lacks (FR-22.31a, FR-22.61), and before every step below:
+  // „issue anyway" on a document with no party ends here, as the draft it was.
+  const noParty = partyRefusal(invoice)
+  if (noParty) {
+    await discardAsked()
+    return refuse(422, noParty)
   }
 
   // FR-23 §2.3: a document paid at the counter prints, in the open session of whoever issues it.

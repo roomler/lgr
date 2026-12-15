@@ -39,6 +39,7 @@
     "./list-rows": "./src/list-rows.ts",
     "./report-sort": "./src/report-sort.ts",
     "./document-lookup": "./src/document-lookup.ts",
+    "./document-party": "./src/document-party.ts",
     "./audit-search": "./src/audit-search.ts",
     "./audit-kinds": "./src/audit-kinds.ts",
     "./audit-changes": "./src/audit-changes.ts",

@@ -1,6 +1,7 @@
 <template>
   <div>
     <v-autocomplete
+      ref="fieldRef"
       :model-value="modelValue"
       @update:model-value="$emit('update:modelValue', $event)"
       @update:search="onSearch"
@@ -130,7 +131,18 @@ function onUpdated(updated: Contact) {
   emit('contact-updated', updated)
 }
 
+const fieldRef = ref<{ validate: () => Promise<string[]>; focus: () => void } | null>(null)
+
+/**
+ * #1263: a document is issued only with its party. Its form asks this when an issue finds none: the field says it is
+ * required (its own `required` rule, which a draft's save never asks) and takes the focus.
+ */
+async function markRequired() {
+  await fieldRef.value?.validate()
+  fieldRef.value?.focus()
+}
+
 // The document banner has its own "new contact" and "edit contact" buttons: the create entry at the
 // foot of the dropdown is only found by scrolling past every listed contact.
-defineExpose({ openCreateDialog, openEditDialog })
+defineExpose({ openCreateDialog, openEditDialog, markRequired })
 </script>

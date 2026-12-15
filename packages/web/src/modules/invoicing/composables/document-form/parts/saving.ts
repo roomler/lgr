@@ -1,14 +1,15 @@
 /**
- * FR-32.22 (#797): saving the document — the payload, the validation every save, issue and print asks first, the save
- * itself (which keeps the user on the document), and the two actions that save and then go on: a bill's „Запази и
- * получи" and a quote's conversion.
+ * FR-32.22 (#797): saving the document — the payload, the validation every save, issue and print asks first, the party
+ * an issue asks for (#1263), the save itself (which returns to the document's list, #1264), and the two actions that
+ * save and then go on: a bill's „Запази и получи" and a quote's conversion.
  */
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { convertQuote, createDocument, receiveBill, updateDocument, type DocumentBody } from '../../../api/documents'
 import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { flushPriceLookups } from 'ui-shared/composables/price-lookups'
 import { stockRefusalMessage } from 'ui-shared/composables/stock-refusals'
 import { upsertAmountInWords } from 'config/amount-in-words'
+import { contactRequiredKey, missingParty } from 'config/document-party'
 import { receiptRefusalKey, receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { receiptOverlapOf, type ReceiptOverlap } from '../../receipt-overlap'
 import { buildPayload as buildPayloadPure, buildProductUpdates, type DocumentFormState } from '../document-payload'
@@ -21,7 +22,7 @@ import type { FormLoad } from './load'
 export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormLines, load: FormLoad, opts: UseDocumentFormOptions) {
   const {
     config, t, route, router, appStore, feedback, showSuccess, isEdit, loading, form, baseCurrency, formRef, issueDateRef,
-    grColumnsVisible, payMethodMemory, markSaved, printNote, companionNote, isDirtyNow,
+    partyRef, grColumnsVisible, payMethodMemory, markSaved, printNote, companionNote, isDirtyNow,
   } = s
   const { totals } = totalsPart
   const { showPlaceOfDeal } = lines
@@ -72,21 +73,43 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
     return dateErrors.length === 0 && main
   }
 
-  const createAttempt = createIdempotentAction()
+  /**
+   * #1263 (owner, 2026-12-15): a document is issued, and a bill received, only with its party. A draft is saved without
+   * one; an issue or a receive asks here first, before any dialog, save or request: without a party the field is
+   * marked and takes the focus, and the form says why where it says a refusal (FR-31.8). The server refuses the same
+   * (`422 contact_required`, `config/document-party`).
+   */
+  function partyChosen(): boolean {
+    if (!missingParty({ contactId: form.contactId, type: config.docType })) return true
+    feedback.refused(t(contactRequiredKey(config.partyRole)))
+    void partyRef.value?.markRequired()
+    return false
+  }
+  // Once the party is chosen, what was said of its want is no longer true, and goes (FR-31.8 keeps a refusal until then).
+  watch(() => form.contactId, (id) => {
+    if (id && feedback.refusal.value === t(contactRequiredKey(config.partyRole))) feedback.dismissRefusal()
+  })
 
   /**
-   * FR-22.16: saving keeps the user on the document, as stored — a new one moves onto its own edit
-   * route. Save used to return to the list, so every next step (issue, print, a note) began by
-   * finding the document again. A cash sale is the exception: it is issued as it is saved, and its
-   * journal is where the next one starts (FR-21 owns that screen; FR-22.58 plans „Запази и нова").
+   * #1264 (owner, 2026-12-15; it reverses FR-22.16): an action that saved, issued or received the document, and left
+   * nothing for the person to answer here, returns to the document's list. The list comes back as it was left
+   * (`list-query-memory`), and the form was saved, so the pending-changes guard has nothing to ask.
    */
-  const staysOnSave = config.docType !== 'cash_sale'
+  async function leaveToList() {
+    await router.push({ name: config.listRouteName })
+  }
+
+  const createAttempt = createIdempotentAction()
 
   /**
    * Save the payload. The document's id, or null when nothing was saved (the reason was shown).
    * `quiet`: no "saved" message — the save is a step of a longer action that reports itself.
+   * `leave`: the save is the action („Запази"), and its list is where the next step starts (#1264). Otherwise the save
+   * is a step (issue, receive, print, convert): the form stays on the document, and a new one moves onto its own edit
+   * route, so a following step acts on it. A cash sale always goes to its journal: it is issued as it is saved, and the
+   * journal is where the next one starts (FR-21 owns that screen; FR-22.58 plans „Запази и нова").
    */
-  async function persist(payload: Record<string, any>, persistOpts: { quiet?: boolean } = {}): Promise<string | null> {
+  async function persist(payload: Record<string, any>, persistOpts: { quiet?: boolean; leave?: boolean } = {}): Promise<string | null> {
     loading.value = true
     try {
       let id = route.params.id ? String(route.params.id) : ''
@@ -106,8 +129,8 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
       // older document changes nothing about the next.
       if (created) payMethodMemory?.write(form.paymentMethod || '')
       if (!persistOpts.quiet) showSuccess(t(config.successKey))
-      if (!staysOnSave) {
-        void router.push({ name: config.listRouteName })
+      if (persistOpts.leave || config.docType === 'cash_sale') {
+        await leaveToList()
         return id
       }
       if (String(route.params.id || '') !== id) {
@@ -159,19 +182,20 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
         return
       }
     }
-    await persist(payload)
+    await persist(payload, { leave: true })
   }
 
   /** Low-level create used by hooks after a suspended `onBeforeCreate` (e.g. transfer confirm). */
   async function submitCreate(extra?: Record<string, any>) {
     const payload = { ...buildPayload(), ...(opts.extraPayload ? opts.extraPayload() : {}), ...(extra || {}) }
-    await persist(payload)
+    await persist(payload, { leave: true })
   }
 
   /**
    * FR-22.33 — „Запази и получи": save the bill, then receive it (it takes its issued number,
-   * and books its goods unless it was made from receipts that already did). The user stays on
-   * the bill, which now reads as received. Receiving was a list-row icon only.
+   * and books its goods unless it was made from receipts that already did). Received, it returns to
+   * the bills (#1264); refused, or asked about receipts that may hold its goods, it stays on the bill,
+   * saved. Receiving was a list-row icon only.
    */
   const receiving = ref(false)
   /** FR-22.31c: the server asked first; `ReceiptOverlapDialog` carries the answer. */
@@ -179,6 +203,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
   async function onSaveAndReceive() {
     // The keyboard reaches a button that shows its spinner: Enter again would receive it again.
     if (receiving.value) return
+    if (!partyChosen()) return
     receiving.value = true
     let id: string | null = null
     try {
@@ -191,7 +216,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
       // A bill made from receipts books no stock: its receipts did (FR-22.31).
       feedback.succeeded()
       showSuccess(t(received.stockSource?.marker ? 'invoicing.linkDelivery.received' : 'invoicing.invoiceReceived'))
-      await loadDocument()
+      await leaveToList()
     } catch (e: any) {
       receiptOverlap.value = id ? receiptOverlapOf(e, id) : null
       // A refusal stays on the form, and goes with the next success (FR-31.8).
@@ -230,8 +255,8 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
   }
 
   return {
-    buildPayload, validate, saveIfNeeded, onSave, submitCreate, onSaveAndReceive, receiving, receiptOverlap,
-    onConvert, converting, convertingTo,
+    buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, submitCreate, onSaveAndReceive, receiving,
+    receiptOverlap, onConvert, converting, convertingTo,
   }
 }
 

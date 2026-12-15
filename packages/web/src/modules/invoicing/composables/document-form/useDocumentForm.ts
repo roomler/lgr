@@ -46,7 +46,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   const state = useFormState(config)
   const {
     t, route, router, appStore, showError, feedback, vatRates, defaultVatRate, baseCurrency, localeCode, isEdit,
-    formRef, issueDateRef, loading, loadingContacts, contacts, warehouses, invoices, invoiceStatus, invoiceNumber,
+    formRef, issueDateRef, partyRef, loading, loadingContacts, contacts, warehouses, invoices, invoiceStatus, invoiceNumber,
     invoiceData, ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText, importDialogOpen,
     columnPickerOpen, selectedCols, availableLineColumns, activeLineColumns, lineColumnEntries, toggleCol, moveCol,
     reorderCol, selectAllCols, selectNoCols, resetColDefaults, isColActive, lineChoice, codeOf, uomOptions, withProductUpdate,
@@ -133,8 +133,8 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     : null))
 
   const {
-    buildPayload, validate, saveIfNeeded, onSave, submitCreate, onSaveAndReceive, receiving, receiptOverlap, onConvert,
-    converting, convertingTo,
+    buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, submitCreate, onSaveAndReceive, receiving,
+    receiptOverlap, onConvert, converting, convertingTo,
   } = useFormSaving(state, totals, lines, load, opts)
   const {
     issuer, issuing, issuingWithPrint, issueError, receiptError, lineRefusalOf, receiptTakesPayment, paymentDialog,
@@ -168,6 +168,10 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
    */
   const savesIssued = config.docType !== 'cash_sale'
 
+  /** #1263: what an issue or a receive asks for first, said on its button while the party is missing. */
+  const partyHint = computed(() => (form.contactId ? undefined
+    : t(config.partyRole === 'supplier' ? 'invoicing.contactRequired.chooseSupplier' : 'invoicing.contactRequired.chooseCustomer')))
+
   const formActions = computed<FormAction[]>(() => {
     const save: FormAction = { key: 'save', label: t('common.save'), color: 'primary', handler: onSave, loading: loading.value, save: true }
     const outlinedSave: FormAction = { ...save, variant: 'outlined' }
@@ -184,7 +188,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // primary one, so it comes first; plain Save keeps a draft.
     if (config.saveAndReceive && isDraftDoc.value) {
       const receive: FormAction = {
-        key: 'receive', label: t('invoicing.saveAndReceive'), color: 'primary', icon: 'mdi-package-down', handler: onSaveAndReceive, loading: receiving.value, primary: true,
+        key: 'receive', label: t('invoicing.saveAndReceive'), color: 'primary', icon: 'mdi-package-down', handler: onSaveAndReceive, loading: receiving.value, primary: true, title: partyHint.value,
       }
       return [receive, outlinedSave, importAction]
     }
@@ -206,8 +210,8 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     if (issuable && isDraftDoc.value) {
       const busy = issuing.value
       return [
-        { key: 'issue-print', label: t('invoicing.issueFlow.issueAndPrint'), color: 'primary', icon: 'mdi-printer-check', handler: onIssueAndPrint, loading: busy && issuingWithPrint.value, disabled: busy && !issuingWithPrint.value, primary: true, testId: 'issue-and-print' },
-        { key: 'issue', label: t(isDirtyNow.value ? 'invoicing.issueFlow.saveAndIssue' : 'invoicing.issueFlow.issue'), color: 'primary', variant: 'outlined', icon: 'mdi-send-check', handler: () => issueFromForm(null), loading: busy && !issuingWithPrint.value, disabled: busy && issuingWithPrint.value },
+        { key: 'issue-print', label: t('invoicing.issueFlow.issueAndPrint'), color: 'primary', icon: 'mdi-printer-check', handler: onIssueAndPrint, loading: busy && issuingWithPrint.value, disabled: busy && !issuingWithPrint.value, primary: true, testId: 'issue-and-print', title: partyHint.value },
+        { key: 'issue', label: t(isDirtyNow.value ? 'invoicing.issueFlow.saveAndIssue' : 'invoicing.issueFlow.issue'), color: 'primary', variant: 'outlined', icon: 'mdi-send-check', handler: () => issueFromForm(null), loading: busy && !issuingWithPrint.value, disabled: busy && issuingWithPrint.value, title: partyHint.value },
         outlinedSave,
         // A quote not issued yet is rarely converted next: where the bar is narrow these show as their icons.
         ...converts.map((c) => ({ ...c, collapse: COLLAPSE.followUp })),
@@ -262,12 +266,13 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
    * that go with it and the columns. Nothing has happened yet: closing the dialog saves nothing, issues
    * nothing and prints nothing. Its confirmation is what issues the document (`onPrintDialogConfirm`).
    *
-   * A form that cannot be saved says so here, before it asks anything: an answer given to a dialog should not
-   * be thrown away over a missing date. (What only the server can refuse — a draft with no customer is saved,
-   * and not issued — is still said after the dialog, on the draft: `issueError`.)
+   * A form that cannot be saved, or issued, says so here, before it asks anything: an answer given to a dialog
+   * should not be thrown away over a missing date, nor a missing customer (#1263: `partyChosen`). What only the
+   * server can refuse is still said after the dialog, on the draft: `issueError`.
    */
   async function onIssueAndPrint() {
     if (issuing.value) return
+    if (!partyChosen()) return
     if (isDirtyNow.value && !(await validate())) return
     printDialogFor.value = 'issue'
     showExportDialog.value = true
@@ -303,10 +308,13 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
    * the transfer dialog when a warehouse is short, `/send`. With `print` (what the Print dialog
    * chose), the issued document is printed that way, with the documents ticked to go with it; a print
    * that worked is where the next one starts. Nothing prints unless it was issued: a document that
-   * could not be issued stays a draft, and the form says why.
+   * could not be issued stays a draft, and the form says why. Without its party nothing is saved or
+   * asked (#1263). Issued — and printed, when that was asked — with nothing left to answer on the form,
+   * it returns to the document's list (#1264); the print is handed to the browser before the page changes.
    */
   async function issueFromForm(print: PrintChoice | null) {
     if (issuing.value) return
+    if (!partyChosen()) return
     issuing.value = true
     issuingWithPrint.value = !!print
     issueError.value = ''
@@ -314,8 +322,10 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
       const id = await saveIfNeeded()
       if (!id) return
       const outcome = await issuer.issue({ _id: id, type: config.apiType }, async () => {
-        await loadDocument()
-        if (print) await onExportSingle(print)
+        const read = await loadDocument()
+        let printed = true
+        if (print) printed = await onExportSingle(print)
+        if (read && printed && !waitsOnForm()) await leaveToList()
       })
       // Refused: the draft as stored, with the reason on it. ('transfer': the dialog is open, and
       // confirming it issues — and prints — the document.)
@@ -325,6 +335,9 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
       issuingWithPrint.value = false
     }
   }
+
+  /** FR-23: what an issued document still asks of the person on its form: a receipt that failed or is in doubt, or one due. */
+  const waitsOnForm = () => !!receiptError.value || deliveryReceiptDue.value || !!receiptInDoubt.value
 
   /**
    * #1247: a credit note refused because nothing at the counter can give its money back (its invoice was not paid
@@ -373,7 +386,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // collections
     contacts, warehouses, invoices, loadingContacts, selectedContact,
     // refs
-    formRef, issueDateRef, loading, rules, ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText,
+    formRef, issueDateRef, partyRef, loading, rules, ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText,
     existingProductIds, columnPickerOpen, importDialogOpen, applyImportedDocument,
     // form
     form, notesModel,
@@ -411,8 +424,8 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     stockReceipts, stockReceiptLoading, stockReceiptDialog, onPrintStockReceipt, printStockReceipt, stockReceiptAction,
     // persistence
     buildPayload, onSave, submitCreate, isDirtyNow,
-    // FR-22.33: save and receive; and what a linker needs to reload the bill it changed
-    onSaveAndReceive, receiving, receiptOverlap, saveIfNeeded, loadDocument, markSaved,
+    // FR-22.33: save and receive; and what a linker needs to reload the bill it changed; #1264: the way back to the list
+    onSaveAndReceive, receiving, receiptOverlap, saveIfNeeded, loadDocument, markSaved, leaveToList,
     /** A linker that made this new document itself tells the view it is the same document (FR-22.16). */
     adoptCreated: (id: string) => opts.onCreated?.(id),
     // FR-22.17/.18: issue from the form, and the stock check in front of it

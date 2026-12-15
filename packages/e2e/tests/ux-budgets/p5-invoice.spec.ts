@@ -181,23 +181,32 @@ test('P5 invoice: create, issue, print and mark paid a card sale', async ({ page
   await walk.click(page.getByTestId('issue-payment-yes'), 'yes, issue with that payment method')
   const download = await downloadPromise
   await expect(page.locator('.v-snackbar').filter({ hasText: 'Експортът е генериран' })).toBeVisible()
-  // On the issued invoice: its own edit route, its number, paid.
-  await page.waitForURL(/\/invoicing\/invoices\/[0-9a-f]{24}\/edit/)
-  await expect(page.getByRole('heading', { name: 'Редактиране на фактура' })).toBeVisible()
+  // Printed, then the invoices list (#1264, owner 2026-12-15; it stayed on the issued invoice until then).
+  await page.waitForURL(/\/invoicing\/invoices(\?|$)/)
   await walk.shot('issued-paid-printed')
 
-  // What was stored (uncounted).
+  // What was stored, and the issued invoice as it opens again, in a second tab (uncounted).
   const draft = await findNewDoc(api, { type: 'invoice', contactId: customer._id, productId: products[LINES[0].sku]._id, since })
   const final = (await api.get(`/invoices/${draft._id}`)).invoice
   expect(download.suggestedFilename()).toBe(`${final.invoiceNumber}.pdf`)
-  expect(page.url()).toContain(`/invoices/${draft._id}/edit`)
-  await expect(page.locator('.doc-banner-meta .text-h6')).toHaveText(final.invoiceNumber)
-  await expect(page.locator('.doc-banner-meta .v-chip')).toContainText('Платена')
-  const paidShown = (await page.getByTestId('totals-amount-paid').innerText().catch(() => '')).replace(/\s+/g, ' ')
-  const smartButtonTexts = (await page.locator('.smart-buttons-row').allInnerTexts()).join(' ')
+  const { paidShown, smartButtonTexts } = await walk.offTheClock(async () => {
+    const tab = await page.context().newPage()
+    try {
+      await tab.goto(`/invoicing/invoices/${draft._id}/edit`)
+      await expect(tab.getByRole('heading', { name: 'Редактиране на фактура' })).toBeVisible()
+      await expect(tab.locator('.doc-banner-meta .text-h6')).toHaveText(final.invoiceNumber)
+      await expect(tab.locator('.doc-banner-meta .v-chip')).toContainText('Платена')
+      return {
+        paidShown: (await tab.getByTestId('totals-amount-paid').innerText().catch(() => '')).replace(/\s+/g, ' '),
+        smartButtonTexts: (await tab.locator('.smart-buttons-row').allInnerTexts()).join(' '),
+      }
+    } finally {
+      await tab.close()
+    }
+  })
   if (await page.locator('.v-snackbar').getByRole('button', { name: /^close$/i }).count()) english.push('every snackbar\'s „CLOSE" button')
 
-  walk.note(`„Издай и печатай" saved the draft (${final.draftNumber}), issued it as ${final.invoiceNumber}, settled it by card (${final.payments?.map((p: any) => `${p.amount} ${p.method}/${p.origin}`).join(', ')}) and printed ${download.suggestedFilename()} — the button, the Print dialog's confirmation and the payment-method question, still on the invoice.`)
+  walk.note(`„Издай и печатай" saved the draft (${final.draftNumber}), issued it as ${final.invoiceNumber}, settled it by card (${final.payments?.map((p: any) => `${p.amount} ${p.method}/${p.origin}`).join(', ')}) and printed ${download.suggestedFilename()} — the button, the Print dialog's confirmation and the payment-method question, then back on the invoices list (#1264).`)
   // FR-22.26 (uncounted): the next invoice this user starts — a new tab — opens on card.
   const nextPm = await walk.offTheClock(async () => {
     const next = await page.context().newPage()

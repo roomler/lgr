@@ -851,16 +851,15 @@ async function save(): Promise<string | null> {
   return stockMovement._id
 }
 
-/** After a create, the page becomes the movement's own: its route, its number, its status. */
-async function showSaved(id: string | null) {
-  if (!id) {
-    router.push({ name: 'inventory.movements' })
-    return
-  }
+/** After a create whose confirm was refused, the page becomes the movement's own: its route, its number, its status. */
+async function showSaved(id: string) {
   if (route.params.id !== id) await router.replace({ name: 'inventory.movements.view', params: { id } })
   // The same view instance stays mounted across that navigation, so load what it now shows.
   await fetchItem()
 }
+
+/** #1264 (owner, 2026-12-15): „Запази" and „Запази и потвърди" return to the movements list once they went through. */
+async function backToList() { await router.push({ name: 'inventory.movements' }) }
 
 async function handleSubmit() {
   const { valid } = await formRef.value.validate()
@@ -870,10 +869,10 @@ async function handleSubmit() {
   if (hasNoWarehouse() && !(await askNoWarehouse('save'))) return
   saving.value = true
   try {
-    const id = await save()
+    await save()
     succeeded()
     showSuccess(t('common.savedSuccessfully'))
-    await showSaved(id)
+    await backToList()
   } catch (e: any) {
     refused(stockRefusalMessage(e, t))
   } finally {
@@ -881,7 +880,7 @@ async function handleSubmit() {
   }
 }
 
-/** FR-22.29: save and book in one action. A refused confirm leaves the saved draft on screen. */
+/** FR-22.29: save and book in one action, then the list (#1264). A refused confirm leaves the saved draft on screen. */
 async function saveAndConfirm() {
   const { valid } = await formRef.value.validate()
   if (!valid) return
@@ -898,14 +897,12 @@ async function saveAndConfirm() {
     await confirmMovement(id, form.value.type === 'adjustment' ? { createCount: true } : {})
     succeeded()
     showSuccess(t('common.completedSuccessfully'))
+    await backToList()
   } catch (e: any) {
     refused(stockRefusalMessage(e, t))
+    if (id) await showSaved(id)
   } finally {
-    try {
-      if (id) await showSaved(id)
-    } finally {
-      saving.value = false
-    }
+    saving.value = false
   }
 }
 

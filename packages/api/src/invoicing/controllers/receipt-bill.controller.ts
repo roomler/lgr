@@ -53,7 +53,7 @@ export const receiptBillController = new Elysia({ prefix: '/org/:orgId/invoicing
   .get('/billable-receipts', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const contactId = String(query.contactId || '')
-    if (!contactId) return status(422, { code: 'contact_required', message: 'Choose the supplier first' })
+    if (!contactId) return status(422, { code: 'contact_required', party: 'supplier', message: 'Choose the supplier first' })
     return { receipts: await billableReceiptsOf(orgId, contactId) }
   }, { isSignIn: true })
   .post(

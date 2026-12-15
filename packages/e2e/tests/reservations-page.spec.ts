@@ -52,7 +52,7 @@ async function world(api: Api, stock = 0) {
 }
 
 test.describe('Reservations get a screen (FR-22.37)', () => {
-  test('made on the list from a supplier order, for a client-order line, and opened on its own page', async ({ page }) => {
+  test('made on the list from a supplier order, for a client-order line: the list shows it, its number opens its page', async ({ page }) => {
     const api = await session()
     const w = await world(api)
     const supplier = (await api.call('POST', '/invoicing/contact', { type: 'supplier', companyName: `E2E Доставчик РС ${w.ts}` })).contact
@@ -87,6 +87,13 @@ test.describe('Reservations get a screen (FR-22.37)', () => {
     await page.locator('.v-overlay--active .v-list-item').filter({ hasText: ordi.orderNumber }).click()
     await dialog.getByRole('button', { name: 'Reserve' }).click()
 
+    // #1264 (owner, 2026-12-15): made on the list, it stays there, read again, the new reservation in it. Its number
+    // opens its page (it opened that page at once, FR-22.35).
+    await expect(dialog).toBeHidden()
+    await expect(page).toHaveURL(/\/invoicing\/reservations(\?|$)/)
+    const row = page.locator('tbody tr').filter({ hasText: w.product.sku })
+    await expect(row).toHaveCount(1, { timeout: 15000 })
+    await row.getByRole('link').first().click()
     await page.waitForURL(/\/invoicing\/reservations\/[0-9a-f]{24}$/)
     await expect(page.getByRole('link', { name: sent.orderNumber })).toBeVisible()
     await expect(page.getByRole('link', { name: ordi.orderNumber })).toBeVisible()
