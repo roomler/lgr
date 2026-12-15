@@ -44,9 +44,7 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { WebSocketFiscalPrinter } from 'fiscal/ws-fiscal-printer'
-import { WsTremolFiscalPrinter } from 'fiscal/ws-tremol-printer'
-import { EltradeFiscalPrinter } from 'fiscal/eltrade'
+import { OFF_HOME, createBridgePrinter, markOnline, offHome, writeDevice, type BridgeRefusal } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
 import type { IFiscalPrinter, FiscalExchangeOptions } from 'fiscal/types'
@@ -482,6 +480,13 @@ function dropLocal(held: any, reason: string, message: string | null): void {
   closeSocket(held, reason)
 }
 
+/** #1222: take back a registration whose printer was routed, and tell its bridge why. A deliberate close: it tries again. */
+async function withdraw(ws: any, refusal: BridgeRefusal): Promise<void> {
+  refuse(ws, refusal.message, refusal.code)
+  dropLocal(ws, refusal.code, null)
+  await handleClose(ws)
+}
+
 /** The audit entry of a takeover, wherever the evicted bridge was (FR-24.48). */
 function auditTakeover(taker: UserPrincipal, device: any, fromLabel: string | null, holder: BridgePrincipal | null = null): void {
   createAuditEntry({
@@ -596,6 +601,14 @@ export async function handleMessage(ws: any, raw: any) {
         return
       }
 
+      // ── Only where the organisation is written (FR-20.4, #1222): before the lookup, the presence row and the routing ──
+      const away = await offHome(orgId, { deviceNumber: String(deviceNumber), kind: principal.kind })
+      if (away) {
+        refuse(ws, away.message, away.code)
+        closeSocket(ws, away.code)
+        return
+      }
+
       // ⚠ The device must be of a type THIS kind of bridge may serve. The filter is what keeps
       // the two bridges off one port: a browser never finds a `desktop` device here, and a
       // desktop never finds a `browser` one.
@@ -687,11 +700,9 @@ export async function handleMessage(ws: any, raw: any) {
       registerPrinter(deviceIdStr, printer)
       logger.info({ deviceId: deviceIdStr, manufacturer, printerType: printer.constructor.name }, 'Printer instance created')
 
-      // Update device status
-      await FiscalDevice.findByIdAndUpdate(device._id, {
-        status: 'online',
-        lastCommunicationAt: new Date(),
-      }).exec()
+      // #1222: the routing is set, so the bridge is answered whatever its device's status write does (`markOnline`); a
+      // home that left since `offHome` takes the routing back instead and says why, and the bridge tries again.
+      if (!(await markOnline(deviceIdStr, orgId, String(deviceNumber)))) return withdraw(ws, OFF_HOME)
 
       ws.send(JSON.stringify({ type: 'fiscal:bridge:registered', deviceNumber, manufacturer }))
       logger.info({ deviceNumber, deviceId: String(device._id) }, 'Fiscal bridge registered via WebSocket')
@@ -736,24 +747,8 @@ export async function handleMessage(ws: any, raw: any) {
   }
 }
 
-/**
- * Printer driver for a browser-bridged device. Datecs/Daisy keep the historical
- * WebSocketFiscalPrinter; Tremol and Eltrade have protocol-specific drivers.
- */
-export function createBridgePrinter(
-  manufacturer: string,
-  sendCommand: (frame: Buffer, opts?: FiscalExchangeOptions) => Promise<Buffer>,
-  deviceId: string,
-): IFiscalPrinter {
-  switch (manufacturer) {
-    case 'tremol':
-      return new WsTremolFiscalPrinter(sendCommand, deviceId)
-    case 'eltrade':
-      return new EltradeFiscalPrinter(sendCommand, deviceId)
-    default:
-      return new WebSocketFiscalPrinter(sendCommand, deviceId)
-  }
-}
+/** The driver a bridge's device is given: `fiscal-bridge-device.ts`, exported from here as it always was. */
+export { createBridgePrinter }
 
 /**
  * Read the device's identity and state once the bridge is up and tell the browser what it is
@@ -784,10 +779,7 @@ async function probeBridgeDevice(ws: any, device: any, printer: IFiscalPrinter):
       ws.send(JSON.stringify(info))
     }
     if (status.connected) {
-      await FiscalDevice.updateOne(
-        { _id: device._id },
-        { lastCommunicationAt: new Date(), ...(status.firmwareVersion ? { firmwareVersion: status.firmwareVersion } : {}) },
-      ).exec()
+      await writeDevice(String(device._id), String(device.orgId), { lastCommunicationAt: new Date(), ...(status.firmwareVersion ? { firmwareVersion: status.firmwareVersion } : {}) })
     }
     logger.info({ deviceNumber, ...info.device, responding: status.connected }, 'Fiscal bridge device probed')
   } catch (e: any) {
@@ -859,7 +851,7 @@ export async function handleClose(ws: any) {
         // Offline only when nobody holds it on any pod: it may already be reconnected elsewhere.
         // #869: and when the bridge went by itself, when, for a request on any pod to wait for it a few seconds.
         if (!(await livePresence({ orgId, deviceNumber: String(deviceNumber) }))) {
-          await FiscalDevice.findByIdAndUpdate(device._id, { status: 'offline', ...(lost ? { bridgeLostAt: new Date() } : {}) }).exec()
+          await writeDevice(String(device._id), orgId, { status: 'offline', ...(lost ? { bridgeLostAt: new Date() } : {}) })
         }
       }
     } catch (e: any) {
