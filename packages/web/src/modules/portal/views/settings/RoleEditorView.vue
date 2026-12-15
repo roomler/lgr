@@ -109,10 +109,11 @@
                     </v-tooltip>
                   </td>
                   <td>
+                    <!-- #1242: ticked by what the role HOLDS: the Administrator's `all` holds its extras without listing them. -->
                     <v-checkbox
                       v-for="c in extrasOf(f)"
                       :key="c"
-                      :model-value="selected.has(c)"
+                      :model-value="can(grant, c)"
                       :label="actionLabel(c)"
                       :disabled="locked"
                       density="compact"
@@ -166,7 +167,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
-  EDITOR_FEATURES, FEATURE_GROUPS, LEVELS, OWNER_GRANTED, beyondLevel, isOwnerGranted, levelOf, levelsOf, offersLevel, summarize,
+  EDITOR_FEATURES, FEATURE_GROUPS, LEVELS, OWNER_GRANTED, beyondLevel, can, isOwnerGranted, levelOf, levelsOf, offersLevel, summarize,
   type CapabilityId, type Grant, type Level,
 } from 'config/access'
 import { useAppStore } from '../../store/app.store'
