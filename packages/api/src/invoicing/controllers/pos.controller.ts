@@ -35,7 +35,7 @@ import { clientKeyIs, readIdempotencyKey, requestHash, isDuplicateKey, WAIT_MS }
 import { withVisibleTrails } from 'services/biz/access/price-trails'
 import { typedPriceRefusal } from 'services/biz/sales-lines'
 import {
-  assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, assertTillTender, findKeyedTillDocument, finishDeadSales, finishInterruptedDocuments, floatInItsOwnTurn, getFiscalContext, owesDeviceFloat, saleResponse, stornoDoor, tillContext, tillSettings, zReportOwingFloat,
+  assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, assertTillTender, findKeyedTillDocument, finishDeadSales, finishInterruptedDocuments, floatInItsOwnTurn, getFiscalContext, owesDeviceFloat, saleResponse, stornoDoor, tillContext, tillSettings, zIsTheDevices, zReportOwingFloat,
 } from '../lib/cash-register-till.js'
 
 // FR-21: the till's device, its receipts and the price a device is given live with the cash-register
@@ -559,6 +559,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
     const dead = unfinished.filter(doc => saleProgress(doc) === 'dead')
     const interrupted = await interruptedDocuments(orgId, { sessionId: id })
     const finishes = new Set([...dead, ...interrupted].map(doc => String(doc._id)))
+    const connected = !!device && (isDeviceConnected(device.id) || !!(await livePresence({ orgId, deviceNumber: String(device.deviceNumber) })))
 
     return {
       expected: expectedTotals(withWhatTheCloseBooks(session, [...dead, ...interrupted])),
@@ -569,9 +570,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       unfinishedReceipts: unfinishedRefusal(unfinished.filter(doc => !finishes.has(String(doc._id)))).receipts,
       deadSales: dead.map(doc => ({ id: String(doc._id), number: isPendingNumber(doc.invoiceNumber) ? null : doc.invoiceNumber, settles: saleInDoubt(doc) })),
       deadDocuments: unfinishedRefusal(interrupted).receipts,
-      fiscalDevice: device
-        ? { id: device.id, name: device.name, deviceNumber: device.deviceNumber, connected: isDeviceConnected(device.id) || !!(await livePresence({ orgId, deviceNumber: String(device.deviceNumber) })) }
-        : null,
+      fiscalDevice: device ? { id: device.id, name: device.name, deviceNumber: device.deviceNumber, connected } : null,
+      ...(await zIsTheDevices(orgId, device, connected) ? { zOnDevice: true } : {}), // #1266: the close runs no Z
     }
   }, { isSignIn: true, fiscalDevice: deviceFromSession })
 
@@ -822,6 +822,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       const expected = expectedTotals((await POSSession.findOne({ _id: id, orgId }).lean().exec()) ?? claimed)
 
       const device = await resolveFiscalDeviceForClose(orgId, String(session.warehouseId))
+      const zOnDevice = !b.closeWithoutFiscal && await zIsTheDevices(orgId, device, !!device && isDeviceConnected(device.id)) // #1266
 
       let fiscalStatus: 'closed' | 'skipped' = 'skipped'
       let zReportNumber: string | undefined
@@ -835,7 +836,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
           await release()
           return status(403, { message: 'Closing without a fiscal report requires a manager' })
         }
-      } else if (device) {
+      } else if (device && !zOnDevice) {
         try {
           // #473: with the float the session still owes, which goes first in the Z's own turn.
           const report = await zReportOwingFloat(device.id, device.deviceNumber, id)
@@ -951,16 +952,15 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       // receipts, so a till printing text receipts closed on a report of zeros. Kept on the
       // session for a reprint; a print that fails is recorded and never undoes the close.
       const report = buildSessionReport(updated, await loadPosRows({ orgId, sessionId: id, withReceipts: true }), { closing: breakdown, zReportNumber })
-      const reportError = device && !b.closeWithoutFiscal
-        ? await printSessionReport(orgId, device.id, report, user.operatorCode)
-        : undefined
-      const printed = !!device && !b.closeWithoutFiscal && !reportError
+      const printsReport = !!device && !b.closeWithoutFiscal && !zOnDevice // #1266: nothing holds it; kept for a reprint
+      const reportError = printsReport ? await printSessionReport(orgId, device.id, report, user.operatorCode) : undefined
+      const printed = printsReport && !reportError
       await POSSession.updateOne(
         { _id: id, orgId },
         { $set: { report, ...(printed ? { reportPrintedAt: new Date() } : {}), ...(reportError ? { reportError } : {}) } },
       ).exec()
 
-      return { session: updated, fiscalStatus, zReportNumber, report, ...(reportError ? { reportError } : {}) }
+      return { session: updated, fiscalStatus, zReportNumber, report, ...(reportError ? { reportError } : {}), ...(zOnDevice ? { zOnDevice: true } : {}) }
     },
     {
       isSignIn: true, fiscalDevice: deviceFromSession,

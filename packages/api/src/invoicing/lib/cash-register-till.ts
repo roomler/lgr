@@ -932,6 +932,19 @@ export async function tillSettings(orgId: string): Promise<{ baseCurrency?: stri
   }
 }
 
+/**
+ * #1266: a session's close runs no Z when the org sells with nothing connected to print on (the printer gate off) and
+ * nothing holds its device: that Z is the device's own, printed on the device by hand. The session closes, for its
+ * cashier too, and nothing is sent to the device. regal-sf keeps a device row and prints its Z on the device, which is
+ * not connected to LGR: every close of its cashiers answered „Няма връзка с фискалното устройство", and the session
+ * stayed open. With the gate on, or the device held, the close runs its Z as before. `connected`: the device is held,
+ * here or (the close preview) by another pod, to which the close itself is forwarded.
+ */
+export async function zIsTheDevices(orgId: string, device: unknown, connected: boolean): Promise<boolean> {
+  if (!device || connected) return false
+  return !(await tillSettings(orgId)).requireConnectedDevice
+}
+
 /** The way out of the printer gate. Every refusal of it says so: an org with no printer has no other. */
 export const PRINTER_GATE_SWITCH = 'An organization that prints nothing here turns "A sale needs a connected fiscal printer" off in Settings → Organization → Cash register.'
 

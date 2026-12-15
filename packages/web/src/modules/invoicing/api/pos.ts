@@ -141,6 +141,8 @@ export interface ClosePreview {
   deadSales: Array<{ id: string; number: string | null; settles: boolean }>
   deadDocuments: UnfinishedReceipt[]
   fiscalDevice: { id: string; name: string; deviceNumber: string; connected: boolean } | null
+  /** #1266: the close will run no Z: the org needs no connected printer and nothing holds its device, so its Z is printed on it. */
+  zOnDevice?: boolean
 }
 
 export async function getClosePreview(sessionId: string): Promise<ClosePreview> {
@@ -166,6 +168,8 @@ export interface PosSessionClosed {
   zReportNumber?: string
   report: SessionReport
   reportError?: string
+  /** #1266: closed with no Z, which is printed on the device itself. */
+  zOnDevice?: boolean
 }
 
 export async function closePosSession(sessionId: string, body: PosSessionCloseBody, headers: Headers): Promise<PosSessionClosed> {

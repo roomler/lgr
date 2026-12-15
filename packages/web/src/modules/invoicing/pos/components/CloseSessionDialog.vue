@@ -113,6 +113,19 @@
               {{ $t('pos.close.noFiscalDevice') }}
             </v-alert>
 
+            <!-- #1266: the org needs no connected printer and nothing holds its device: no Z from here, it is
+                 printed on the device itself (regal-sf). -->
+            <v-alert
+              v-if="preview?.zOnDevice"
+              type="info"
+              variant="tonal"
+              density="compact"
+              class="mb-3"
+              data-testid="close-z-on-device"
+            >
+              {{ $t('pos.close.zOnDevice') }}
+            </v-alert>
+
             <!-- Before the Z prints: it will leave out the session's text receipts, all of them on a unit not yet
                  fiscalized, and read 0.00 against a session that sold (2026-11-08). -->
             <v-alert
@@ -175,9 +188,10 @@
               hide-details
             />
 
-            <!-- Only a manager may bypass a device that exists; the server enforces it too. -->
+            <!-- Only a manager may bypass a device that exists; the server enforces it too. A close that runs no Z
+                 (#1266) has nothing to bypass. -->
             <v-checkbox
-              v-if="preview?.fiscalDevice && canSkipFiscal"
+              v-if="preview?.fiscalDevice && !preview.zOnDevice && canSkipFiscal"
               v-model="closeWithoutFiscal"
               :label="$t('pos.close.closeWithoutFiscal')"
               density="compact"
@@ -308,7 +322,7 @@ const deadDocuments = computed(() => (preview.value?.deadDocuments ?? []).map((r
 /** The Device reports menu's words (`GET …/device-report`): the device records only fiscal receipts. */
 const textNotOnDevice = computed(() => {
   const report = preview.value?.report
-  if (!preview.value?.fiscalDevice || !report?.counts?.text) return ''
+  if (!preview.value?.fiscalDevice || preview.value.zOnDevice || !report?.counts?.text) return ''
   const amount = report.amounts?.text
   return amount === undefined || amount === null
     ? t('pos.deviceReport.notOnDeviceCount', { receipts: report.counts.text })
@@ -364,7 +378,13 @@ async function submit() {
         reportError: data.reportError,
       }
     } else {
-      result.value = { kind: 'skipped', title: t('pos.close.fiscalSkipped'), report: data.report, reportError: data.reportError }
+      result.value = {
+        kind: 'skipped',
+        title: t('pos.close.fiscalSkipped'),
+        detail: data.zOnDevice ? t('pos.close.zOnDeviceDone') : undefined,
+        report: data.report,
+        reportError: data.reportError,
+      }
     }
   } catch (e: any) {
     // An unanswered attempt keeps its key: closing again returns that close, never a second Z-report.

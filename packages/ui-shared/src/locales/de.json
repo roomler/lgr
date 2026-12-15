@@ -1390,6 +1390,8 @@
       "fiscalSkipped": "Kasse abgeschlossen, ohne Fiskalbericht",
       "fiscalFailed": "Der Fiskaltag konnte NICHT abgeschlossen werden — die Sitzung bleibt offen",
       "noFiscalDevice": "Für dieses Lager ist kein Fiskalgerät konfiguriert; der Tag wird ohne Fiskalbericht abgeschlossen.",
+      "zOnDevice": "Das Fiskalgerät ist nicht mit LGR verbunden: Die Kasse wird ohne Z-Bericht aus LGR abgeschlossen. Drucken Sie den Z-Bericht direkt am Gerät.",
+      "zOnDeviceDone": "LGR hat keinen Z-Bericht gedruckt: Drucken Sie ihn direkt am Fiskalgerät.",
       "otherSessionsOpen": "{n} weitere Sitzung(en) sind auf diesem Lager offen. Ein Z-Bericht schließt den Fiskaltag des gesamten Geräts.",
       "notCounted": "Beim Kurier, wird nicht gezählt",
       "receiptOpenTitle": "Die Sitzung bleibt geöffnet",
