@@ -116,22 +116,26 @@ export async function holdForBridge(t: BridgeTarget, opts: { self?: string | nul
  * `held` is the printer the request was handed. It stays while the device's registry still holds it. A newer one (the
  * bridge dropped and came back while the document waited for the device's turn) takes its place at once: nothing of
  * this operation went through the old one. None at all, with the bridge lost HERE within `BRIDGE_LOST_RECENT_MS`: wait
- * for one, up to `BRIDGE_HOLD_MS`. Otherwise `held` stays, and its first command fails as it always did.
+ * for one, up to `BRIDGE_HOLD_MS`. Still none: nothing starts (`FiscalNotConnectedError`), before anything is sent.
+ *
+ * ⚠ Only on a printer the registry holds (#1222). One it no longer holds may still have its socket open: the hub takes
+ * a bridge whose organisation is not written here out of the routing, as no loss, and lets it go once its device's turn
+ * has ended, so a document queued for that turn printed through it after the freeze. Before, `held` stayed when the
+ * registry held none, and its first command failed on the closed socket: the same failure, before anything is sent.
  *
  * ⚠ Never mid-operation. Inside one, a command may already have gone through the old socket and reached the device, and
  * the device holds this document's receipt under the old driver's sequence numbers.
  */
 export async function printerForOperation(held: IFiscalPrinter, t: BridgeTarget, opts: { self?: string | null; holdMs?: number } = {}): Promise<IFiscalPrinter> {
-  if (isDeviceConnected(t.deviceId)) {
-    const current = getPrinter(t.deviceId)
-    if (current !== held) {
-      logger.info({ deviceId: t.deviceId, deviceNumber: t.deviceNumber }, 'Fiscal bridge came back while this document waited: it prints on the new one (#869)')
-    }
-    return current
+  if (!isDeviceConnected(t.deviceId) && justLost(lostHereAt(t.deviceId))) {
+    const started = Date.now()
+    const outcome = await awaitBridge(t, opts)
+    logger.info({ deviceId: t.deviceId, deviceNumber: t.deviceNumber, outcome, waitedMs: Date.now() - started }, 'Fiscal document waited for its bridge (#869)')
   }
-  if (!justLost(lostHereAt(t.deviceId))) return held
-  const started = Date.now()
-  const outcome = await awaitBridge(t, opts)
-  logger.info({ deviceId: t.deviceId, deviceNumber: t.deviceNumber, outcome, waitedMs: Date.now() - started }, 'Fiscal document waited for its bridge (#869)')
-  return outcome === 'here' && isDeviceConnected(t.deviceId) ? getPrinter(t.deviceId) : held
+  // `FiscalNotConnectedError` while the registry holds none.
+  const current = getPrinter(t.deviceId)
+  if (current !== held) {
+    logger.info({ deviceId: t.deviceId, deviceNumber: t.deviceNumber }, 'Fiscal bridge came back while this document waited: it prints on the new one (#869)')
+  }
+  return current
 }

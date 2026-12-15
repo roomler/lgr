@@ -160,6 +160,8 @@ function routeAgain(h: HeldBridge): boolean {
  * the routing at once, so nothing new reaches it, and let go on the first tick after that has ended. True when it
  * went. `registered`: the bridge was told so, and is routed again if its organisation is home here first.
  *
+ * ⚠ A bridge never told it is registered is never routed again. A tick during the registration's status write takes
+ * it as told; the registration's own let go, which comes after, clears what that tick kept.
  * ⚠ Never cut. A command handed to a socket may have reached the device, and is never sent again (#869), and between
  * two commands of a document none is out: its device's turn says so. The check and the withdrawal run with no await
  * between them. ⚠ A till closes its socket on any `fiscal:bridge:error`, so a busy bridge is told nothing until then.
@@ -169,6 +171,7 @@ function routeAgain(h: HeldBridge): boolean {
 export async function letGo(h: HeldBridge, hub: HubOfBridges, registered = true): Promise<boolean> {
   const said = { orgId: h.orgId, deviceNumber: h.deviceNumber }
   if (hub.holds(h) && (hub.commandOut(h) || (!!h.deviceId && deviceTurnTaken(h.deviceId)))) {
+    if (!registered && leaving.has(h.key)) leaving.set(h.key, null)
     if (leaving.has(h.key)) return false
     const printer = h.deviceId ? unregisterPrinter(h.deviceId) : undefined
     leaving.set(h.key, registered ? printer ?? null : null)
