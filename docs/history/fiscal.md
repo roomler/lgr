@@ -1156,6 +1156,11 @@ only a manager's „Приключване без фискален отчет" g
   - **A till that authenticates while its org is freezing is answered from the row just read**, not closed.
   - **Every socket handler catches:** the uplink's message and close and the tasks socket's message voided their
     promise, and the tasks socket rethrows what is not a session check; `unit/socket-handlers-catch.test.ts`.
+  - **Proved on the lab again:** a test build 0.1.17 with all of it, the moves group with the till (run `n6a`):
+    every check as in `n4ddry`, and `move-roundtrip` PASS with the same line. The master's API log: one process at
+    a time, each ended by its own stop and none by a crash; frozen 21:01:23, the bridge let go 21:01:28, refused at
+    each try, the org on the cloud 21:01:53, registered 21:03:03; the second round trip the same (frozen 21:03:53,
+    let go 21:03:58, registered 21:05:00).
 - `fiscal-bridge.ts` stays under its FR-32.26 ceiling (1 063 of 1 083 lines): the registration is a function of its
   own, and what the mends add lives in `fiscal-bridge-device.ts`, the device probe with it.
 - Tests: `integration/fiscal-bridge-home.flow.test.ts` (15: a registration refused while freezing and answered once
