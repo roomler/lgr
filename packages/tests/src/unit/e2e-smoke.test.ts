@@ -17,7 +17,8 @@ const SMOKE = [
   ['sign in', 'auth.spec.ts', 'should login by email and land in the only org'],
   ['open a list', 'invoicing.spec.ts', 'should navigate to sales invoices and verify data table renders'],
   ['open a document', 'document-form-actions.spec.ts', 'an issued sales invoice keeps Save under its title; the bars stay the same list'],
-  ['edit a form, save it, edit again and leave', 'order-forms.spec.ts', 'an edit after a save is unsaved again, and leaving asks (FR-22.16)'],
+  // A form that stays open after its save: the client order's returns to its list since #1264.
+  ['edit a form, save it, edit again and leave', 'unsaved-after-save.spec.ts', 'warehouse: edit, save, edit, leave'],
   ['find an article in a line', 'invoicing-product-autocomplete.spec.ts', 'a resolved price follows the quantity, a focus on the field changing nothing'],
 ] as const
 

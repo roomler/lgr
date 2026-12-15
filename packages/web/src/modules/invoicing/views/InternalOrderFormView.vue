@@ -426,7 +426,7 @@ const {
   isEdit, formRef, loading, saving, orderStatus, orderNumber, documentNumber, readonly, baseCurrency, localeCode, rules, orgUrl, fmtCurrency,
   reservations, linkedInvoices, linkedOrderNumbers: orderNumbers, clientOptions, supplierOptions, loadingContacts,
   contactNames, knownProducts, knownOf, onContactSearch, fetchContacts, adoptContact, refreshContact, warehouses, fetchWarehouses, warehouseName,
-  createAttempt, fetchPeekedNumber, deleteOrder, doAction, cascade, cascadeNow, cancelOrder, completeOrder, confirmCascade,
+  createAttempt, fetchPeekedNumber, deleteOrder, backToList, doAction, cascade, cascadeNow, cancelOrder, completeOrder, confirmCascade,
 } = useOrderFormBase({
   routes: customerOrderRoutes,
   listRoute: 'invoicing.internalOrders',
@@ -718,9 +718,13 @@ const { markSaved, markClean, tryRestore, isDirty, snapshot: snapshotPending } =
 })
 
 // ── persistence ──
-function onSave() { return save() }
+/** „Запази": the order as the form shows it, then the client orders list (#1264, owner 2026-12-15; FR-22.16 kept it open). */
+async function onSave() { if (await save()) await backToList() }
 
-/** True when the order is stored as the form shows it. `quiet`: no toast of its own (an action follows and says its own). */
+/**
+ * True when the order is stored as the form shows it. `quiet`: a step of an action that follows and says its own words
+ * (Confirm, Print, Convert): the form stays on what it saved. Otherwise it is „Запази", and the list follows.
+ */
 async function save(quiet = false): Promise<boolean> {
   const { valid } = (await formRef.value?.validate()) || { valid: true }
   if (!valid) return false
@@ -735,8 +739,9 @@ async function save(quiet = false): Promise<boolean> {
       succeeded()
       if (!quiet) showSuccess(t('common.savedSuccessfully'))
       markSaved()
+      if (!quiet) return true
       await loadOrder()
-      // It stays open on what it saved: an edit from here is unsaved again (FR-22.16, as the documents do).
+      // It stays open on what it saved for the action that follows: an edit from here is unsaved again.
       markClean()
     } else {
       const payload = customerOrderBody(form)
@@ -744,6 +749,7 @@ async function save(quiet = false): Promise<boolean> {
       succeeded()
       if (!quiet) showSuccess(t('common.savedSuccessfully'))
       markSaved()
+      if (!quiet) return true
       router.replace({ name: 'invoicing.internalOrders.edit', params: { id: internalOrder._id } })
       orderNumber.value = internalOrder.orderNumber
       orderStatus.value = internalOrder.status
@@ -779,8 +785,9 @@ async function saveIfNeeded(): Promise<boolean> {
   return save(true)
 }
 
+/** „Потвърди" confirms what the form shows (an unsaved edit is saved first), then the client orders list (#1264). */
 async function confirmOrder() {
-  if (await saveIfNeeded()) await doAction('confirm', 'invoicing.orderConfirmed')
+  if (await saveIfNeeded() && await doAction('confirm', 'invoicing.orderConfirmed')) await backToList()
 }
 
 // ── „Печат": the order's sheet ──

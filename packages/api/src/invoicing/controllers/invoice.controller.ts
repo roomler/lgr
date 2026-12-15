@@ -46,7 +46,7 @@ import { personNameOf } from 'services/biz/creator-name'
 import { answered, type Status } from 'services/biz/document/refused'
 import { ISSUE_IN_PROGRESS, draftTaken, rawOf, whoHolds } from 'services/biz/document/document-claims'
 import {
-  auditOverlapAcknowledged, orderLinkRefusal, receiptOverlapRefusal, round2, statusEntry, stockFailureAnswer,
+  auditOverlapAcknowledged, orderLinkRefusal, partyRefusal, receiptOverlapRefusal, round2, statusEntry, stockFailureAnswer,
 } from 'services/biz/document/document-checks'
 import { findListPage, listFilter, listRows, synthesizeStatusHistory, withLineArticles } from 'services/biz/document/document-list'
 import { createDocument } from 'services/biz/document/create-document.service'
@@ -641,6 +641,10 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     if (unbookable) return status(422, { ...unbookable })
     const overlap = await receiptsOverlapping(orgId, invoice)
     if (overlap && !body?.acknowledgeOverlap) return status(409, receiptOverlapRefusal(invoice, overlap))
+    // #1263: no bill is received without its supplier, as `/send` issues nothing without its party: after the
+    // question, whose link writes the supplier a bill lacks (FR-22.31a), so „receive anyway" ends here.
+    const noParty = partyRefusal(invoice)
+    if (noParty) return status(422, noParty)
 
     const draftNumber = (invoice as any).invoiceNumber
     /**

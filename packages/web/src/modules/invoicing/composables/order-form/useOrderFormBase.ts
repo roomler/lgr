@@ -99,6 +99,7 @@ export interface OrderFormBase extends FormFeedback {
   createAttempt: IdempotentAction
   fetchPeekedNumber: () => Promise<void>
   deleteOrder: () => Promise<void>
+  backToList: () => Promise<void>
   doAction: (path: string, successKey: string, opts?: { onError?: (message: string) => void }) => Promise<boolean>
   cascade: CascadeState
   cascadeNow: ComputedRef<CascadeSummary>
@@ -246,6 +247,14 @@ export function useOrderFormBase(spec: OrderFormSpec): OrderFormBase {
     }
   }
 
+  /**
+   * #1264 (owner, 2026-12-15; it reverses FR-22.16): „Запази", and Send or Confirm (which save first), return to the
+   * list once they went through. The list comes back as it was left (`list-query-memory`); the form was saved.
+   */
+  async function backToList() {
+    await router.push({ name: spec.listRoute })
+  }
+
   /** True when it went through; a refusal goes to `onError` (the cascade dialog) or the snackbar. */
   async function doAction(path: string, successKey: string, opts: { onError?: (message: string) => void } = {}): Promise<boolean> {
     loading.value = true
@@ -297,7 +306,7 @@ export function useOrderFormBase(spec: OrderFormSpec): OrderFormBase {
     reservations, activeReservations, linkedInvoices, linkedOrderNumbers, resStatusColor,
     clientOptions, supplierOptions, loadingContacts, contactNames, knownProducts, knownOf,
     onContactSearch, fetchContacts, withKnown, adoptContact, refreshContact, warehouses, fetchWarehouses, warehouseName,
-    createAttempt, fetchPeekedNumber, deleteOrder, doAction,
+    createAttempt, fetchPeekedNumber, deleteOrder, backToList, doAction,
     cascade, cascadeNow, cancelOrder, completeOrder, confirmCascade,
   }
 }

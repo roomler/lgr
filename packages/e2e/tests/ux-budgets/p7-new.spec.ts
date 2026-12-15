@@ -3,8 +3,8 @@ import { startWalk, uxApi } from '../helpers/ux-budget'
 
 /**
  * P7 — A new reservation, made on the Reservations list (FR-22.37). A client asks for 2 of an
- * article to be held for them: start on the list, end on the new reservation's own page with its
- * number in view.
+ * article to be held for them: start on the list, end on the list with the new reservation in it
+ * (#1264, owner 2026-12-15; it ended on the reservation's own page until then).
  *
  * Product used: PRD-0034 (this walk's share of the acme-corp seed). Customer: Stellar Components.
  */
@@ -73,24 +73,22 @@ test('P7 new: a reservation made on the Reservations list', async ({ page }, tes
   await settledShot(walk, 'dialog-filled')
   walk.note(`Sources offered for ${SKU}: free stock per warehouse (${sources.stock.map((s: any) => `${s.warehouseName} ${s.free}`).join(', ')})${sources.allocations.length ? ` and ${sources.allocations.length} supplier-order allocation(s)` : ''}; „${main.warehouseName}" comes chosen because it is the default and holds ${QTY}.`)
 
-  // ── 3. Reserve: the user lands on the new reservation ──
+  // ── 3. Reserve: the list again, read anew with the reservation in it ──
+  // #1264 (owner, 2026-12-15): made on the list, it stays there; it opened its own page until then.
   await walk.click(dialog.getByRole('button', { name: 'Резервирай' }), 'reserve')
-  await page.waitForURL(/\/invoicing\/reservations\/[0-9a-f]{24}$/)
-  // The page shows „—" until the reservation has loaded: wait for the number, then read it.
-  const numberEl = page.getByTestId('reservation-number')
-  await expect(numberEl).toHaveText(/^RES-/)
-  const number = (await numberEl.innerText()).trim()
-  await expect(page.getByRole('link', { name: CUSTOMER })).toBeVisible()
-  await expect(page.getByTestId('reservation-quantity')).toContainText(String(QTY))
-  await expect(page.getByTestId('reservation-history')).toContainText('Създадена')
-  await settledShot(walk, 'reservation-page')
-  walk.note(`${number} opens on its own page: client, article, ${QTY} reserved, the source warehouse, its history — every number a link.`)
-
-  // What the walk did (uncounted).
-  const id = page.url().match(/reservations\/([0-9a-f]{24})/)![1]
-  const made = (await api.get(`/invoicing/reservations/${id}`)).reservation
-  expect(made).toMatchObject({ reservationNumber: number, status: 'active', source: 'stock', quantity: QTY, contactName: CUSTOMER })
+  await expect(dialog).toBeHidden()
+  await expect(page).toHaveURL(/\/invoicing\/reservations(\?|$)/)
+  // What the walk did (uncounted): the one active reservation of the article, the earlier ones cancelled above.
+  const { reservations: active } = await walk.offTheClock(() => api.get(`/invoicing/reservations?productId=${product._id}&status=active&size=100`))
+  expect(active).toHaveLength(1)
+  const made = active[0]
+  expect(made).toMatchObject({ status: 'active', source: 'stock', quantity: QTY, contactName: CUSTOMER })
   expect(String(made.warehouseId)).toBe(main.warehouseId)
+  const row = page.locator('tbody tr').filter({ hasText: made.reservationNumber })
+  await expect(row).toBeVisible()
+  await expect(row).toContainText(CUSTOMER)
+  await settledShot(walk, 'reservation-in-list')
+  walk.note(`${made.reservationNumber} shows in the list it was made on, with its client; its number opens its own page.`)
 
   const result = walk.finish()
   // FR-22.37: a handful at most — the dialog, the client, the article, Reserve.

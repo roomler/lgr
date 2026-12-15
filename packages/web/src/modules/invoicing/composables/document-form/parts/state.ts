@@ -96,6 +96,11 @@ export function useFormState(config: DocumentTypeConfig) {
    * which specs and `.v-form` selectors would see.)
    */
   const issueDateRef = ref<{ validate: (silent?: boolean) => Promise<string[]> } | null>(null)
+  /**
+   * The party select itself (`ContactAutocompleteWithCreate`): its create and edit dialogs, and, #1263, the mark an
+   * issue without a party puts on it (`saving.ts#partyChosen`). A save still never asks it.
+   */
+  const partyRef = ref<{ openCreateDialog: () => void; openEditDialog: () => void; markRequired: () => Promise<void> } | null>(null)
   const loading = ref(false)
   const loadingContacts = ref(false)
   const contacts = ref<any[]>([])
@@ -347,7 +352,7 @@ export function useFormState(config: DocumentTypeConfig) {
   return {
     config, t, locale, route, router, appStore, showSuccess, showError, showSnackbar, feedback, formatCurrency,
     vatRates, defaultVatRate, baseCurrency, localeCode, isEdit,
-    formRef, issueDateRef, loading, loadingContacts, contacts, warehouses, invoices,
+    formRef, issueDateRef, partyRef, loading, loadingContacts, contacts, warehouses, invoices,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber,
     ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText, importDialogOpen,
     columnPickerOpen, selectedCols, availableLineColumns, activeLineColumns, lineColumnEntries,

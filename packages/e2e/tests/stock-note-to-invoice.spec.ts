@@ -181,7 +181,10 @@ test('an invoice typed for the same goods is asked first: linked, it keeps its p
   const invoice = await invoiceOf(w, typed.id)
   expect(invoice.lines.map((l: any) => [l.quantity, l.unitPrice])).toEqual([[3, 1.9]])
   expect(invoice.stockSource.marker).toBe(`dispatch:${w.noteId}`)
-  await expect(page.getByTestId('invoice-dispatches')).toContainText(w.noteNumber)
+  // Issued, the invoices list (#1264, owner 2026-12-15); opened again, it names its note.
+  await page.waitForURL(/\/invoicing\/invoices(\?|$)/)
+  await page.goto(`/invoicing/invoices/${typed.id}/edit`)
+  await expect(page.getByTestId('invoice-dispatches')).toContainText(w.noteNumber, { timeout: 15000 })
   expect((await noteOf(w)).sale).toMatchObject({ id: typed.id })
 })
 

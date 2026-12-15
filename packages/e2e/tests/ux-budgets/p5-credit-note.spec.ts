@@ -234,8 +234,8 @@ test('P5 credit note: one returned article from an issued invoice', async ({ pag
   const issuedMessage = page.locator('.v-snackbar').filter({ hasText: /(Фактурата е изпратена|Кредитното известие е издадено) успешно/ })
   await expect(issuedMessage).toBeVisible()
   const issuedMessageText = (await issuedMessage.locator('.v-snackbar__content').innerText()).trim()
-  await page.waitForURL(/\/invoicing\/invoices\/[0-9a-f]{24}\/edit/)
-  await expect(page.getByRole('heading', { name: 'Редактиране на кредитно известие' })).toBeVisible()
+  // #1264 (owner, 2026-12-15): issued, the sales documents list; the note stayed open on its own form until then.
+  await page.waitForURL(/\/invoicing\/invoices(\?|$)/)
   await walk.shot('credit-note-issued')
 
   // What was issued (uncounted).
@@ -259,7 +259,7 @@ test('P5 credit note: one returned article from an issued invoice', async ({ pag
   expect(relatedShown).toContain(source.invoiceNumber)
   expect(customerShown).toContain(CUSTOMER)
   expect(String(issued.contactId)).toBe(String(customer._id))
-  expect(page.url()).toContain(`/invoices/${issued._id}/edit`)
+  expect(page.url()).toMatch(/\/invoicing\/invoices(\?|$)/)
   expect(issued.lines).toHaveLength(1)
   expect(cl.quantity).toBe(1)
 

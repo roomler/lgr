@@ -85,10 +85,10 @@ test.describe('Invoicing', () => {
     // Save the invoice
     await page.getByRole('button', { name: /^save$/i }).first().click()
 
-    // FR-22.16: a saved invoice stays open, on its own edit route; the form stays new when
+    // #1264 (owner, 2026-12-15; FR-22.16 kept it open): a saved invoice returns to the list; the form stays new when
     // validation stops the save (a contact is required and the system may have none).
     await expect(
-      page.getByRole('heading', { name: 'Edit Invoice' }).or(page.getByRole('heading', { name: 'New Invoice' }))
+      page.getByRole('heading', { name: 'Sales Documents' }).or(page.getByRole('heading', { name: 'New Invoice' }))
     ).toBeVisible({ timeout: 10000 })
   })
 

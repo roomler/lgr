@@ -3490,6 +3490,12 @@
       "outgoing": "Ausgangsrechnung",
       "incoming": "Eingangsrechnung"
     },
+    "contactRequired": {
+      "customer": "Wählen Sie den Kunden: Ohne Kunden wird kein Beleg ausgestellt.",
+      "supplier": "Wählen Sie den Lieferanten: Ohne Lieferanten wird kein Beleg ausgestellt oder empfangen.",
+      "chooseCustomer": "Kunden wählen",
+      "chooseSupplier": "Lieferanten wählen"
+    },
     "issueFlow": {
       "issueAndPrint": "Ausstellen und drucken",
       "issue": "Ausstellen",

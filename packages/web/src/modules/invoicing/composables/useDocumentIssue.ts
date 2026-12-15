@@ -4,6 +4,7 @@ import { checkIssueStock, createIssueTransfers, prepareDocumentIssue, sendDocume
 import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import { contactRequiredKey, missingParty } from 'config/document-party'
 import {
   confirmsPaymentOnIssue,
   dispatchOverlapOf,
@@ -191,6 +192,13 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
     try {
       const { invoice, check, overlap } = await prepareDocumentIssue(doc._id, flags)
       const type = doc.type || invoice.type
+      // #1263: a document without its party is not issued (`/send` refuses it too): said before anything is asked.
+      const party = missingParty(invoice)
+      if (party) {
+        lastError.value = t(contactRequiredKey(party))
+        showError(lastError.value)
+        return 'failed'
+      }
       // FR-22.61b, before anything else is asked: its answer decides whether this invoice takes any stock at all.
       if (overlap) return ask(overlap, { _id: doc._id, type }, then)
       // Owner, 2026-11-12: an outgoing invoice is issued only once the person confirms the method it carries.

@@ -40,8 +40,12 @@ test.describe('Offers', () => {
 
     await page.getByRole('button', { name: /^issue$/i }).first().click()
 
-    await expect(page.locator(NUMBER)).toHaveText(/^OFR-\d{4}-\d{5}$/, { timeout: 15000 })
-    const issuedNumber = (await page.locator(NUMBER).textContent())!.trim()
+    // Issued, the offers list (#1264, owner 2026-12-15). Opened again, it carries its OFR number and converts.
+    await page.waitForURL(/\/invoicing\/offer(\?|$)/, { timeout: 15000 })
+    const issuedNumber = (await apiGet(await apiLogin(), `/invoices/${offer.id}`)).invoice.invoiceNumber as string
+    expect(issuedNumber).toMatch(/^OFR-\d{4}-\d{5}$/)
+    await page.goto(`/invoicing/offer/${offer.id}/edit`)
+    await expect(page.locator(NUMBER)).toHaveText(issuedNumber, { timeout: 15000 })
 
     await page.getByRole('button', { name: /convert to proforma/i }).first().click()
 

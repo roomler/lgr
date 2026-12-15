@@ -845,3 +845,19 @@ written, and only what is typed from now on is rounded at eight.
   `order-sheet-*`, `receipt-lines`, `supplier-order-tree`, `print-party-identity` (the certificate's quantity);
   `integration/movement-edit.flow`, `stock-level-crumbs.flow`, `sales-line-rules.flow`, `bulk-pricing.flow`,
   `invoice-export`; `e2e/fields-and-dialogs.spec.ts` loads a line of nine decimals and saves it untouched.
+
+## The movement form and a reservation return to their list (2026-12-15, #1264)
+
+The owner's ask for every document form (FR-22.16 reversed: „A document is issued only with its party; the save
+actions return to the list" in [`invoicing.md`](invoicing.md)) covers the stock movement („sm") and the reservation
+(„res") too.
+
+- **The movement form**: „Запази", „Запази и потвърди" and a booked movement's save go to `inventory.movements`
+  (`MovementFormView#backToList`). A refused save stays; a confirm refused after its save moves onto the saved draft
+  (`showSaved`) and stays, so pressing again confirms that draft. The view stays under its `code-ratchets` count
+  (1 225 of 1 228).
+- **A reservation made on the Reservations list stays on the list**, read again with the new one in it: it opened
+  its own page until now (FR-22.37, P7-new). Its quantity saved on its page (`ReservationQuantityDialog`) returns
+  to the list. Release, „Повтори" and the links are unchanged.
+- Tests: `e2e/issue-party-back-to-list.spec` (a movement's „Запази и потвърди", a reservation's quantity),
+  `e2e/reservations-page.spec` (made on the list, found in it, opened from its number).

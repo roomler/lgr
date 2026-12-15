@@ -31,18 +31,39 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 ## Issue, print and get paid on the document (2026-10-26, FR-22 slice 2a: FR-22.16–.22)
 
-- **Save stays on the document** (every invoicing document form but the cash sale, which FR-21
-  owns): a new one moves onto its own edit route. The views key `DocumentForm` on
-  `document-form/useDocumentRouteKey`: a different document remounts the form (Vue Router reuses the
-  view when only the id or query changes, so A's form used to stay up under B's address), and the
-  form's own create keeps it (`onCreated` → `adopt`) — it goes on issuing or printing what it made.
+- **A save that finishes returns to the list** (#1264, owner 2026-12-15; until then FR-22.16 kept the form open), on
+  every invoicing document form but the cash sale, which FR-21 owns. „Запази", „Издай", „Запази и издай", „Издай и
+  печатай" and a bill's „Запази и получи" go to `config.listRouteName` through `parts/saving.ts#leaveToList`, never
+  `router.back()`: `markSaved()` has taken the clean state, so the leave does not ask, and the list recalls its place
+  (`list-query-memory`). „Издай и печатай" leaves only once its print came (`onExportSingle` answers whether it
+  printed). The form stays while the person is still needed: a validation error, a refusal, the transfer dialog, the
+  payment-method question, an overlap question (the dispatch's „issue anyway" and the receipt's „receive anyway"
+  leave once answered, „link" stays), a fiscal receipt that failed or is in doubt, a delivery receipt still due
+  (`useDocumentForm#waitsOnForm`). A save made on the way to something else (`saveIfNeeded`: print, attach, a
+  conversion, an issue that is then refused) moves a new document onto its own edit route, as before. The views key
+  `DocumentForm` on `document-form/useDocumentRouteKey`: a different document remounts the form (Vue Router reuses the
+  view when only the id or query changes, so A's form used to stay up under B's address), and the form's own create
+  keeps it (`onCreated` → `adopt`) — it goes on issuing or printing what it made.
   ⚠ `usePendingChanges`' leave guard now FOLLOWS the route record: `onBeforeRouteLeave` binds to
   the record of the moment, and after new → edit in the same form it never ran again.
 
+- **A document is issued or received only with its party** (#1263, owner 2026-12-15). `config/document-party`
+  holds the rule (`missingParty`: a cash sale and an invoice made for one are exempt) and the code
+  `contact_required`. The form asks before anything happens (`parts/saving.ts#partyChosen`, first in
+  `onIssueAndPrint`, `issueFromForm` and `onSaveAndReceive`: no Print dialog, no save), says why on the refusal
+  line (FR-31.8), marks and focuses the picker (`ContactAutocompleteWithCreate#markRequired`), and drops what it
+  said once a party is chosen; `useDocumentIssue#issue` asks too, for a list row's issue. The server refuses on
+  every path, `/send` (`document-checks#partyRefusal`) and a bill's `/receive`, `422 { code: 'contact_required',
+  party }`, and the shell's refusal translator says it by its code. ⚠ The server asks it AFTER the overlap questions
+  and before the counter, the claim and the number: a question issues nothing, and its link writes the party the
+  document lacks (FR-22.31a, FR-22.61), so a bill's Receive on the list still asks who; „anyway" is what is refused.
+  A draft may still lack one: only issuing and receiving need it.
+
 - ⚠ **Saving never switches the guard off** (FR-31.1, 2026-11-16). `markSaved()` takes the clean state again and
-  keeps guarding: it used to raise a flag nothing lowered, and on the eight forms that stay open after a save
+  keeps guarding: it used to raise a flag nothing lowered, and on the eight forms that stayed open after a save
   (movement, count, price list, warehouse, category, POS device, timesheet, payroll run) an edit made afterwards
-  was dropped on leaving without a word.
+  was dropped on leaving without a word. The movement form returns to its list since #1264, and stays only when
+  its confirm was refused.
 
 - **`useDocumentForm` is built from parts** (FR-32.22): `document-form/parts/` (state, totals, lines, product-update,
   pricing, products, party, load, status, print, saving, issue), each at most 500 lines, a part reading only the
@@ -207,6 +228,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   the foot both share (`OrderFormFooter`: notes, terms, tags, the totals and Save) and each form's own cards and
   dialogs; `composables/order-form/` holds each form's body, its load and its tree's cells. `unit/order-form-size`
   holds each form to 900 lines (they were 1 544 and 1 564).
+- **Save, Send and Confirm return to the order's list** (#1264, owner 2026-12-15) through `useOrderFormBase#backToList`.
+  „Изпрати поръчката" and „Потвърди" save what was typed first (ORDO `save(true)`, ORDI `saveIfNeeded`): a send that
+  left unsaved edits behind would be asked about on the way out. A refused save or action stays on the order.
+  Complete, Cancel, Generate and Convert keep their own way.
 - ⚠ **A form's `usePendingChanges` stays in the view, after `useOrderFormBase` and before its `onMounted`.** The clean
   state is taken when the load resolves (FR-31.2, `snapshotPending()` at the end of `loadOrder`): a base that
   registered the guard or the mount itself would change the order the hooks run in.

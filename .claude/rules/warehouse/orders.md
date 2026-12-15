@@ -77,7 +77,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   allocation editor, grouped by allocation with „Резервирай за клиент" per group. Its status column
   reads "new" / "cancelled on save". A line holding live reservations opens that grid by itself.
   The open/closed state of both expanders survives the reload after a save (`wasOpen` in
-  `loadOrder`), and neither counts as an edit (`_expanded` / `_resExpanded` are kept out of the
+  `loadOrder`; since #1264 only the save „Изпрати поръчката" makes first reloads, a plain Save returns to the
+  list), and neither counts as an edit (`_expanded` / `_resExpanded` are kept out of the
   pending-changes snapshot). The P7-who walk reads the grid as the row right under the line. ⚠ After a save
   the staged changes go **in the same tick** the reloaded reservations arrive
   (`loadOrder(id, { clearStaged: true })`): clearing them before the request left the allocation
@@ -91,6 +92,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   cancelled reservation again as a NEW numbered one carrying `repeatOf`. ⚠ The unique partial
   index `{orgId, repeatOf}` is what makes that once-only: a second click answers the first copy
   with `created: false`.
+  On the screen (#1264, owner 2026-12-15): a reservation made on the Reservations list stays on the list, read again
+  (`ReservationsView#onCreated`; it opened its page until then), and a quantity saved on its page returns to the list
+  (`ReservationDetailView#backToList`).
 
 - **Where a product stands**: `GET /invoicing/product-supply/:productId`
   (`services/biz/product-supply.service.ts`; read rule: invoicing OR inventory read) → per warehouse

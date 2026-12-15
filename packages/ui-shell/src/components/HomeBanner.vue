@@ -20,6 +20,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient, setRefusalTranslator, UNEXPECTED_ERROR_CODE } from 'ui-shared/composables/useHttpClient'
 import { STOCK_REFUSAL_CODES } from 'ui-shared/composables/stock-refusals'
+import { CONTACT_REQUIRED, contactRequiredKey } from 'config/document-party'
 import { onHomeChanged } from 'ui-shared/composables/useHomeChanged'
 import { homeWaitText, type HomeWait } from './home-wait'
 
@@ -93,6 +94,8 @@ const stopTranslating = setRefusalTranslator((code, data) => {
   if (REFUSALS[code]) return t(REFUSALS[code])
   if (code === UNEXPECTED_ERROR_CODE) return t('common.unexpectedError')
   if ((STOCK_REFUSAL_CODES as readonly string[]).includes(code)) return t(`warehouse.refusals.${code}`, data ?? {})
+  // #1263: a document issued, or a bill received, without its customer or supplier: the party the refusal names.
+  if (code === CONTACT_REQUIRED) return t(contactRequiredKey(data?.party))
   // B37: an EU VAT check that could not run, in the words of its reason. This is the message a clerk meets first:
   // a 5xx is said here, and the form's own sentence queues behind it (the same words are said once).
   const why = code === 'lookup_unavailable' && typeof data?.reason === 'string' ? `invoicing.vatLookupUnavailable.${data.reason}` : ''

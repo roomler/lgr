@@ -106,10 +106,14 @@ test.describe('Invoicing Product Autocomplete', () => {
     await page.waitForLoadState('networkidle')
     await expect(row.getByTestId('price-combobox')).toContainText('123.4500')
 
+    // Saved, the form returns to the invoices (#1264): the draft is the one the save made.
+    const created = page.waitForResponse((r) => r.request().method() === 'POST' && /\/invoices$/.test(new URL(r.url()).pathname))
     await page.getByRole('button', { name: /^save$/i }).first().click()
-    await expect(page).toHaveURL(/\/invoicing\/invoices\/[^/]+\/edit/, { timeout: 15000 })
-    const id = new URL(page.url()).pathname.split('/').at(-2)
-    const { invoice } = await apiGet(await apiLogin(), `/invoices/${id}`)
+    const answer = await created
+    expect(answer.status()).toBeLessThan(300)
+    await page.waitForURL(/\/invoicing\/invoices(\?|$)/, { timeout: 15000 })
+    const saved = (await answer.json()).invoice
+    const { invoice } = await apiGet(await apiLogin(), `/invoices/${saved.id || saved._id}`)
     expect(invoice.lines[0].unitPrice).toBe(123.45)
   })
 

@@ -248,7 +248,7 @@
       v-model="editDialog"
       :reservation="res"
       :subtitle="res ? `${res.productName || ''} · ${res.contactName || ''}` : ''"
-      @saved="load"
+      @saved="backToList"
     />
     <ReservationReleaseDialog
       v-model="releaseDialog"
@@ -509,6 +509,11 @@ async function reserveAgain() {
   } finally {
     repeating.value = false
   }
+}
+
+/** „Промени количество" saved: the reservations list follows (#1264, owner 2026-12-15), as a document's „Запази" does. */
+function backToList() {
+  void router.push({ name: 'invoicing.reservations' })
 }
 
 function onRepeated(reservation: any, created: boolean) {

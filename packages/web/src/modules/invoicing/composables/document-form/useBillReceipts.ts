@@ -164,9 +164,10 @@ export function useBillReceipts(doc: DocForm) {
     showSuccess(t('invoicing.receiptOverlap.linked'))
   }
 
+  /** Received after all: „Запази и получи" has done its job, and the bills are where it returns (#1264). */
   async function onOverlapReceived() {
-    await doc.loadDocument()
     showSuccess(t('invoicing.invoiceReceived'))
+    await doc.leaveToList()
   }
 
   return {

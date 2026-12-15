@@ -577,7 +577,9 @@ describe('an imported document never prints (§2.2)', () => {
 
   it('a person issuing an imported draft prints nothing, wherever they are, and settles as today', async () => {
     const w = await tillWorld(app)
-    const draft = await persistInvoiceDraft(w.orgId, String(w.user._id), mapped(w, 'cash'))
+    // A person issues a document only with its customer (#1263, owner 2026-12-15): this import names one.
+    const customer = await createTestContact(w.oid, { companyName: 'Клиент ООД', type: 'customer' } as any)
+    const draft = await persistInvoiceDraft(w.orgId, String(w.user._id), { ...mapped(w, 'cash'), contactId: String(customer._id) })
     const r = await send(w, String(draft.id), undefined, w.clerkToken)
     expect(r.status).toBe(200)
     expect((await raw(String(draft.id))).payments[0]).toMatchObject({ origin: 'cash_on_issue' })

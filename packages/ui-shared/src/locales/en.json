@@ -2888,6 +2888,12 @@
       "outgoing": "Outgoing invoice",
       "incoming": "Incoming invoice"
     },
+    "contactRequired": {
+      "customer": "Choose the customer: a document is not issued without one.",
+      "supplier": "Choose the supplier: a document is not issued or received without one.",
+      "chooseCustomer": "Choose the customer",
+      "chooseSupplier": "Choose the supplier"
+    },
     "issueFlow": {
       "issueAndPrint": "Issue and print",
       "issue": "Issue",

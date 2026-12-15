@@ -492,6 +492,8 @@ prints: „One list of actions for a document's two bars" below.
   form's own create keeps it (`onCreated` → `adopt`) — it goes on issuing or printing what it made.
   ⚠ `usePendingChanges`' leave guard now FOLLOWS the route record: `onBeforeRouteLeave` binds to
   the record of the moment, and after new → edit in the same form it never ran again.
+  Reversed on 2026-12-15 (#1264): a save that finishes returns to the list, „A document is issued only with its
+  party; the save actions return to the list" at the end of this page.
   - ⚠ **Saving never switches the guard off** (FR-31.1, 2026-11-16). `markSaved()` takes the clean state again and
     keeps guarding: it used to raise a flag nothing lowered, and on the eight forms that stay open after a save
     (movement, count, price list, warehouse, category, POS device, timesheet, payroll run) an edit made afterwards
@@ -1053,3 +1055,53 @@ first step for a status on no step, as `overdue` did until 2026-12-10.
 - Save stays offered on a voided document, as on every status (`update-document.service.ts`: deliberate).
 - Tests: `unit/document-status-steps.test.ts` walks every status of the model on every form (only a draft reads
   as the draft, and what the line names has a word in all four languages).
+
+## A document is issued only with its party; the save actions return to the list (2026-12-15, #1263, #1264)
+
+The owner, the same day. A draft that carried no customer or supplier (made through the API, an import, a
+conversion) was issued from its form: an untouched draft skips the form's checks (`saveIfNeeded`), and the server
+issued it. „Издай и печатай" opened its Print dialog before anything was asked. And after „Запази", „Издай",
+„Издай и печатай" or a bill's „Запази и получи" the person went back to the list by hand: FR-22.16 had kept the form
+open since 2026-10-26. FR-22.16 is reversed on his word.
+
+- **The party first** (#1263). `config/document-party` holds the rule (`missingParty`: a cash sale and an invoice made
+  for one are exempt) and the code `contact_required`. The form asks before anything happens
+  (`parts/saving.ts#partyChosen`, first in `onIssueAndPrint`, `issueFromForm` and `onSaveAndReceive`): no Print
+  dialog, no save, no request. It says why on the refusal line (FR-31.8), marks and focuses the picker
+  (`ContactAutocompleteWithCreate#markRequired`), drops what it said once a party is chosen, and titles the three
+  buttons „Изберете клиент" / „Изберете доставчик" while none is. `useDocumentIssue#issue` asks too, for a list
+  row's issue.
+- **The server refuses it wherever a person issues or receives**: `/send` (`document-checks#partyRefusal`) and a
+  bill's `/receive`, with `422 { code: 'contact_required', party }`, before the counter, the claim and the number,
+  so a refused draft is the draft it was. It asks after the overlap questions: they issue nothing, and their link
+  writes the party a document lacks (FR-22.31a, FR-22.61), so the list's Receive of a bill with no supplier still
+  asks who; „receive anyway" or „issue anyway" is what is refused. The first cut asked before them and broke that
+  question. The shell's refusal translator says it by its code in the four languages; the two lookups that already
+  answered that code (`/invoiceable-dispatches`, `/billable-receipts`) name their party too, so it says the right
+  one. A draft is still saved without one, through the API; the form's own Save has always asked for the party
+  (`partyRequired`). An import's conversion is not asked (`convertDraftInvoice`: the bill import's and the
+  document import's convert, and the import's commit): it records a document issued elsewhere, under its own
+  number. Whether it should be is open for the owner (#1272).
+- **A save that finishes returns to the document's list** (#1264): `parts/saving.ts#leaveToList`, to
+  `config.listRouteName`, never `router.back()`. `persist(…, { leave: true })` for Save; the issue's `then` for
+  „Издай" and „Запази и издай"; „Издай и печатай" once its print came (`onExportSingle` now answers whether it
+  printed); „Запази и получи" after the receipt, and the receipt overlap's „receive anyway". The form stays while the
+  person is still needed (`useDocumentForm#waitsOnForm`): a refusal, the transfer dialog, the payment-method
+  question, a question still open, the link of an overlap, a fiscal receipt that failed or is in doubt, a delivery
+  receipt still due. Print, the conversions, credit and debit notes, payment, attach and import are unchanged.
+- **The order forms** (`useOrderFormBase#backToList`): Save, „Изпрати поръчката" and „Потвърди" return to their
+  list. Send now saves what was typed first, as Confirm did: leaving with the edits unsaved would have asked.
+- Tests: `integration/issue-needs-party.flow` (13: `/send` refused for the eight type and direction pairs, `/receive`
+  for the three bills, a draft saved without one, the issue with one), `integration/receipt-bill.flow` and
+  `integration/dispatch-invoice.flow` (one each: the question first, „anyway" refused),
+  `integration/cash-invoice-receipts.flow` (the imported draft a person issues names its customer now),
+  `unit/document-party` (7),
+  `unit/document-form-actions` (the print before the leave), `e2e/issue-party-back-to-list.spec` (7), and the
+  specs that expected the form to stay: `document-form-actions`, `order-forms`, `order-tree`, `orders-reservations`,
+  `reservations-page`, `invoicing`, `invoicing-crud`, `invoicing-product-autocomplete`, `seller-manual-price`,
+  `offer`, `stock-note-to-invoice`, `receipt-to-bill`, `line-product-codes`, `receipt-product-update`,
+  `movement-discharge-price`, `external-warehouse`, `translated-page`, `unsaved-after-save` (the smoke's „edit,
+  save, edit again, leave" is the warehouse form's now: `unit/e2e-smoke`). The walks: P6 15 → 16 clicks and
+  P7-chain 19 → 23 (the order or the proforma opened again from its list), P7-new ends on the list. P7-chain is
+  one over FR-22's 22: the client orders list puts the highest number first (owner, 2026-12-08), so a new draft
+  (DRF-ORDI-…) stands after every numbered order, and the walk finds it by its customer's name.

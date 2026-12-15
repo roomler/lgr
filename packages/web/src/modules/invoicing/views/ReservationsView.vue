@@ -265,7 +265,10 @@ function openCreate(productId: string | null = null) {
   createDialog.value = true
 }
 
-/** A new reservation is shown on its own page, its number and links in view (FR-22.35). */
+/**
+ * A new reservation is shown in the list it was made from, which reads again (#1264, owner 2026-12-15): its number
+ * links to its page. It used to open that page (FR-22.35).
+ */
 function onCreated(reservation: any, created: boolean) {
   const number = reservation?.reservationNumber
   if (repeatSource.value) {
@@ -276,7 +279,7 @@ function onCreated(reservation: any, created: boolean) {
     return
   }
   showSuccess(t('invoicing.reservations.created', { number }))
-  router.push({ name: 'invoicing.reservations.detail', params: { id: String(reservation._id) } })
+  fetchItems()
 }
 
 async function reserveAgain(item: any) {

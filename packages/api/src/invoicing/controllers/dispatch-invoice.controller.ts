@@ -77,7 +77,7 @@ export const dispatchInvoiceController = new Elysia({ prefix: '/org/:orgId/invoi
     if (!user) return status(401, { message: 'Unauthorized' })
     if (!readsKind(grantOf(user as any), 'sales')) return status(403, { code: 'capability_required', capabilities: ['sales-docs.view'], message: 'Sales documents are not part of your role.' })
     const contactId = String(query.contactId || '')
-    if (!contactId) return status(422, { code: 'contact_required', message: 'Choose the customer first' })
+    if (!contactId) return status(422, { code: 'contact_required', party: 'customer', message: 'Choose the customer first' })
     return { dispatches: await invoiceableDispatchesOf(orgId, contactId) }
   }, { isSignIn: true })
   .get('/:id/dispatch-overlap', async ({ params: { orgId, id }, user, status }) => {
