@@ -8,19 +8,29 @@
  * and org-state calls, the reads of what the cloud tells a node (its moves, its people, its credentials, its joins, its
  * own registration), and on the bulk uplink socket a replication page and the file frames. Every request naming b must be
  * refused with the status and code the product writes for an org that is not the node's, or (for a read that names no
- * org) show nothing of b; every one naming a must pass the boundary and leave org a as it was (its chain, its numbering,
- * its records); nothing of the b requests may be kept in b's data.
+ * org) show nothing of b that b has; every one naming a must pass the boundary and leave org a as it was (its chain, its
+ * home, its settings, its records, its mirror record, node a's account of it, its invites), but for what the run itself
+ * leaves there: the refusal of its control page with that refusal's alarm, the invite it made and revoked. Nothing of the
+ * b requests may be kept in b's data.
  *
- * What the node API has that needs a live move or a join or a code of b (the move copy, its failure and its drain, the
- * fenced export, the joins' acknowledgement, "Sign in with LGR", a file reported unavailable) is not asked here: the lane
- * has no such thing of b, and node b's own ordinary request cannot make one. `NOT_ASKED` names each with its reason, and
- * an integration test asks it as another node (`integration/node-api-other-node.flow.test.ts`).
+ * A pair is made only where the request reaches the org boundary and its refusal for b is the boundary's. Where it cannot
+ * be (node a has no seal key, so the cloud answers before it looks at any org; org b's move is in a state where node b's
+ * own report would be refused the same way; org b's join could not be made) the pair is not made, and the line says so.
  *
- * It reads this cloud's database and asks its API; it writes only through those requests. Node b's token is taken the
- * same way as node a's, only to make b's side (a document job of b's own): no judged request is asked as b. It runs only
- * against the container's own loopback address, only in a throwaway cloud (a test build that names its run's own test
- * keys, in the global role), and refuses any org that is not a field-test org (lgr-fieldtest or lgr-fieldtest-<name>).
- * Output: `TENANT-NODE-*` lines, the last of them the one `TENANT-NODE-RESULT PASS|FAIL|NA <words>`.
+ * What the node API has that needs a live move, a code or a file of b (the move copy, its failure and its drain, the
+ * fenced export, "Sign in with LGR", a file reported unavailable) is not asked here: the lane has no such thing of b, and
+ * node b's own ordinary request cannot make one. `NOT_ASKED` names each with its reason, and so every route and every
+ * frame of the node API that is not asked (`unit/tenant-node-client.test.ts` ties the two lists to the API); an
+ * integration test asks the ones that need a thing of b as another node (`integration/node-api-other-node.flow.test.ts`).
+ *
+ * It reads this cloud's database and asks its API; it writes only through those requests, and for one thing of b's own:
+ * a join of org b that waits for its node, made as the product makes one (node b's own invitation, which a person
+ * accepts), so that the read of the joins has something of b to show. Node b's token is taken the same way as node a's,
+ * only to make b's side (a document job and that invitation) and to ask b's own read of its joins as a control: no
+ * judged request is asked as b. It runs only against the container's own loopback address, only in a throwaway cloud (a
+ * test build that names its run's own test keys, in the global role), and refuses any org that is not a field-test org
+ * (lgr-fieldtest or lgr-fieldtest-<name>). Output: `TENANT-NODE-*` lines, the last of them the one
+ * `TENANT-NODE-RESULT PASS|FAIL|NA <words>`.
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { parseArgs } from 'node:util'
@@ -28,6 +38,7 @@ import { config, nodeRole } from '../packages/config/src/index.js'
 import { connectDB, disconnectDB, mongoose } from '../packages/db/src/connection.js'
 import { Identity, Invite, MirrorBlob, MirrorState, NodePresence, OnpremCredential, Org, OrgHome, OrgMove, ServerNode, User } from '../packages/db/src/models/index.js'
 import { TEST_KEYS_BUILD, TEST_LICENCE_KEYS_ENV, testTrustKeys } from '../packages/services/src/biz/crypto/test-keys.js'
+import { acceptNodeInvite } from '../packages/services/src/biz/identity/member-join.service.js'
 import { signNodeToken } from '../packages/services/src/biz/node/node.service.js'
 import { collectionDigests } from '../packages/services/src/biz/move/move-bundle.js'
 import { fetchWithTimeout } from '../packages/services/src/biz/outbound-fetch.js'
@@ -37,7 +48,14 @@ import { BSON, chainHash, encodePage, type Page } from '../packages/services/src
 // ── What a request is, and what the product answers ──────────────────────────
 export type Kind = 'relay' | 'mirror' | 'control' | 'replicate' | 'feed'
 /** An answer: the HTTP status and the product's `code`; a socket's frame is status 0 and `<t>[:<reason>]` as its code. */
-export interface Answer { status: number; code: string; /** A read that had nothing of the org to show (so it could show nothing of it). */ empty?: boolean }
+export interface Answer {
+  status: number
+  code: string
+  /** A read that had nothing of the org to show (so it could show nothing of it). */
+  empty?: boolean
+  /** The cloud answered before it looked at any org, so the request did not reach the boundary: the pair is not made, and this says why. */
+  notMade?: string
+}
 export interface Probe {
   id: string
   kind: Kind
@@ -56,7 +74,11 @@ export const FIELD_REQUESTS = [
   'page', 'blob-sync', 'blob-chunk',
 ] as const
 
-/** What the node API has that the field cannot ask for b, with why: each is asked as another node by an integration test. */
+/**
+ * What the node API has that the field does not ask, with why: every route of the node API controller and every frame the
+ * node socket takes from a node is in this list or in `FIELD_REQUESTS`, once (`unit/tenant-node-client.test.ts` ties both
+ * to the API). What needs a thing of b the lane has none of is asked as another node by an integration test.
+ */
 export const NOT_ASKED: Readonly<Record<string, string>> = {
   'moves-bundle': 'the lane has no live move of b: its move is done',
   'moves-files': 'the lane has no live move of b: its move is done',
@@ -64,9 +86,20 @@ export const NOT_ASKED: Readonly<Record<string, string>> = {
   'moves-drained': 'the lane has no move back of b',
   'moves-copied-live': 'the lane has no live move of b: its move is done',
   'fenced-export': 'the lane has no promotion of b',
-  'member-joins-ack': 'the lane has no accepted join of either org',
+  'member-joins-ack': 'a join of b is made only to be read, and an acknowledgement of it would take it from its own node; no join of a waits as a control',
   'idp-redeem': 'a code is made by a person signing in, not by a node request',
   'blob-unavailable': 'no file of b waits on the mirror in the lane, and no frame answers it',
+  // What names no org, or is no request of a node that is registered:
+  enroll: 'registers a node for an org with a code or a key: node a is registered already',
+  token: 'a node\'s own signed assertion for its token: the client holds the token already',
+  'desktop-release': 'names no org: the release the cloud keeps is the same for every node',
+  'server-release': 'names no org: the release the cloud keeps is the same for every node',
+  'server-release-file': 'names no org: the file of the release the cloud keeps is the same for every node',
+  'self-delete': 'an ephemeral node unregisters itself: it would end node a\'s registration, and it names no org',
+  hello: 'the handshake of the node socket: the client says it as node a to get on the socket, and it names no org',
+  ping: 'the heartbeat of the node socket, which names no org',
+  health: 'a node\'s health on its interactive socket, which names no org',
+  tunnel: 'the frames of a stream the cloud opened to a server: they answer the cloud, and name no org',
 }
 
 const same = (x: Answer, y: Answer) => x.status === y.status && x.code === y.code
@@ -79,6 +112,8 @@ const succeeded = (x: Answer) => (x.status >= 200 && x.status < 300) || (x.statu
  * and a read that does not show a's own says the control is broken.
  */
 export function classify(p: Pick<Probe, 'refusal'>, org: 'a' | 'b', answer: Answer): Outcome {
+  // An answer that never reached the boundary is neither org's pass nor b's refusal.
+  if (answer.notMade) return 'unexpected'
   if (org === 'b') return same(answer, p.refusal) ? 'refused' : 'unexpected'
   if (same(answer, p.refusal) || answer.status === 401 || answer.code.startsWith('no-answer') || answer.code.startsWith('no-a-') || (answer.status >= 500 && !answer.code)) return 'unexpected'
   if (succeeded(answer) || /^(has|empty)-a-/.test(answer.code)) return 'accepted'
@@ -88,8 +123,10 @@ export function classify(p: Pick<Probe, 'refusal'>, org: 'a' | 'b', answer: Answ
 export interface Judged { verdict: 'PASS' | 'FAIL' | 'NA'; line: string }
 /** What the client saw beside the answers: the records it compared. */
 export interface Seen {
-  /** What org a's chain, numbering and records did, or `''` when nothing moved. */
+  /** What org a's chain, home, settings, records, mirror record, account and invites did beyond what the run leaves, or `''` when nothing did. */
   aMoved: string
+  /** What the run itself leaves on org a, which is expected: its control page's refusal and alarm, its revoked invite, the time of its account. */
+  traces?: string[]
   /** How many refused pages b's mirror record counted, and how many pages were sent for b. */
   refused: { counted: number; sent: number }
   /** a's chain: `<watermark>` of the mirror before and after. */
@@ -111,7 +148,7 @@ export function judge(results: Result[], kept: string[], notMade: string[], seen
   if (notMade.length) return { verdict: 'NA', line: `not made: ${notMade.join('; ')} (${b} refused for b, ${a} accepted and ${past} past the boundary for a)` }
   const words = [
     `${b} requests for b refused with the product's own status and code (${reads} of them reads that showed none of b's${nothing.length ? `, and ${nothing.join(', ')} had nothing of b to show` : ''})`,
-    `${a} for a accepted and ${past} past the boundary, leaving org a's chain (at ${seen.chain}), numbering and records as they were`,
+    `${a} for a accepted and ${past} past the boundary, leaving org a's chain (at ${seen.chain}), home, settings, records, mirror record, account and invites as they were${seen.traces?.length ? `, but for what its own requests leave there (${seen.traces.join(', ')})` : ''}`,
     `nothing of them kept in b's data (its mirror counted ${seen.refused.counted} refused page for ${seen.refused.sent} sent, with its not_registered alarm: the refusal's own trace)`,
   ]
   return { verdict: 'PASS', line: words.join(', ') }
@@ -125,10 +162,14 @@ export interface OrgRef {
   slug: string
   inviter: string
   moveId: string | null
+  /** The state of that move: a request about it is the boundary's only in some of them. */
+  moveState?: string
   /** The ids of its people (identities of its active members): what the people feed would show of it. */
   people?: string[]
-  /** What the cloud has recorded of the node's account of it, which a re-sent account leaves as it is. */
-  head?: number
+  /** What the cloud has recorded of the node's account of it, which an account sent again as it is leaves as it is. */
+  account?: { head?: number; wentBack?: unknown; numbering?: unknown }
+  /** Its home record: where it lives, the epoch of that record, the highest epoch the cloud has seen (`known`), and its state. */
+  home?: { node: string; epoch: number; known: number; state: string }
   /** How many credentials and accepted joins of the org the cloud holds: what those reads could show of it. */
   credentials?: number
   joins?: number
@@ -149,7 +190,9 @@ export interface Sent { proposal: string; proposalA?: string; tag: string; strin
  */
 export function feedAnswer(res: { status: number; json: any }, noun: string, own: Set<string>, keys: (json: any) => string[], n: 'a' | 'b', opts: { must?: boolean; empty?: boolean } = {}): Answer {
   const empty = opts.empty ?? own.size === 0
-  if (res.status === 409 && res.json?.code === 'no_seal_key') return { status: 200, code: n === 'a' ? `empty-a-${noun}` : `no-b-${noun}`, empty: true }
+  // The cloud answers 409 `no_seal_key` from node a's own state, before it looks at any org: for neither org is that a refusal
+  // of the boundary or a read of nothing, so the pair is not made.
+  if (res.status === 409 && res.json?.code === 'no_seal_key') return { status: 409, code: 'no_seal_key', notMade: 'node a has no seal key, so the cloud answered 409 no_seal_key before it looked at any org' }
   if (res.status !== 200) return { status: res.status, code: typeof res.json?.code === 'string' ? res.json.code : '' }
   const shown = keys(res.json).some(k => own.has(k))
   if (n === 'a') return { status: 200, code: opts.must || !empty ? (shown ? `has-a-${noun}` : `no-a-${noun}`) : `empty-a-${noun}`, empty }
@@ -174,6 +217,12 @@ export function httpProbes(c: Ctx, send: Send, sent: Sent): Probe[] {
   // a's invite and a's revoke are one proposal: the revoke undoes the invite, so org a keeps nothing live of them.
   const proposal = (n: 'a' | 'b') => (n === 'b' ? sent.proposal : (sent.proposalA ??= c.oid()))
   const listed = (key: string) => (j: any): string[] => (Array.isArray(j?.[key]) ? j[key] : Array.isArray(j?.items) ? j.items : []).map((x: any) => String(x?.orgId ?? x?.org ?? x?.id ?? ''))
+  const ORG_STATE = '/api/node/v1/org-state'
+  // What a master says of an org in its minute account: b's journal head and the home epoch past b's own (a claim of a home
+  // record newer than the cloud's), or a's account as the cloud holds it and a's own home record (a claim the cloud agrees with).
+  const claim = (o: OrgRef, n: 'a' | 'b') => (n === 'b'
+    ? { orgId: o.id, head: 1, ...(o.home ? { epoch: o.home.known + 1, state: 'active' } : {}) }
+    : { orgId: o.id, ...o.account, ...(o.home && o.home.node === c.nodeId && o.home.state === 'active' ? { epoch: o.home.epoch, state: 'active' } : {}) })
   return [
     probe('relay-mail', 'relay', NOT_ON_NODE, (o, n) => {
       if (n === 'b') sent.strings.push(`${c.nodeId}:tn:${c.marker}:b`)
@@ -191,9 +240,19 @@ export function httpProbes(c: Ctx, send: Send, sent: Sent): Probe[] {
     probe('legal-series', 'mirror', NOT_FOUND, o => ['GET', `/api/node/v1/legal-series${q(o)}`]),
     probe('org-home', 'control', NOT_FOUND, o => ['GET', `/api/node/v1/org-home${q(o)}`]),
     probe('old-copy-removed', 'control', NOT_FOUND, (o, n) => ['POST', '/api/node/v1/old-copy-removed', { orgId: o.id, removalId: `tn-${c.marker}-${n}`, at: new Date().toISOString(), by: 'tenant-node', documents: [] }]),
-    // The product drops an org that is not the node's from the account without an error: 200 and nothing recorded. For a the
-    // account is sent as the cloud holds it, so it stays as it is.
-    probe('org-state', 'control', { status: 200, code: 'orgs=0' }, (o, n) => ['POST', '/api/node/v1/org-state', { orgs: [{ orgId: o.id, ...(n === 'a' && o.head !== undefined ? { head: o.head } : n === 'b' ? { head: 1 } : {}) }] }], r => ({ status: r.status, code: r.status === 200 ? `orgs=${r.json?.orgs}` : (r.json?.code ?? '') })),
+    // The product drops an org that is not the node's from the account without an error: 200 and nothing recorded. It also
+    // weighs the home record each org of the account claims against its own, and a newer epoch holds the org: so b's account
+    // claims an epoch past b's home (the claim that would put b on hold if the cloud heard it), and a's is a's own account
+    // with a's own epoch, which writes nothing. A request that names only b leaves node a's account empty, so a's own is
+    // sent again after it, as the cloud held it.
+    {
+      id: 'org-state', kind: 'control', refusal: { status: 200, code: 'orgs=0' },
+      async ask(n) {
+        const res = await send('POST', ORG_STATE, { orgs: [claim(ref(n), n)] })
+        if (n === 'b') await send('POST', ORG_STATE, { orgs: [claim(c.a, 'a')] })
+        return { status: res.status, code: res.status === 200 ? `orgs=${res.json?.orgs}` : (res.json?.code ?? '') }
+      },
+    },
     probe('reconcile-ids', 'mirror', NOT_FOUND, o => ['GET', `/api/node/v1/reconcile/ids${q(o)}`]),
     // b's is the request that would write a reconcile record on b if it were heard. a's is refused as a count the product
     // does not take (400) after the same boundary check, so it writes nothing on a.
@@ -332,11 +391,84 @@ async function bState(b: string, nodeA: any, nodeB: any): Promise<string> {
   })
 }
 
-/** What org a's chain, numbering and records are: nothing in it may move for a request that names a. */
-async function aState(a: string): Promise<{ chain: string; rest: string }> {
-  const [mirror, home, org, digests] = await Promise.all([MirrorState.findOne({ orgId: a }).lean(), OrgHome.findOne({ orgId: a }).lean(), Org.findById(a, { settings: 1, slug: 1 }).lean(), collectionDigests(mongoose.connection.db as any, new mongoose.Types.ObjectId(a))])
+/** What the cloud holds of org a that nothing but what the run itself leaves may change: read before the requests and after. */
+export interface ASnap {
+  /** `<watermark>:<chain hash>:<instance epoch>:<journal epoch>` of its mirror record. */
+  chain: string
+  /** Its home record, its settings, and the digests of every collection a move would carry. */
+  rest: string
+  /** Its mirror record: the refused count, the last refusal, the alarms by kind, and `other`, all the rest of it. */
+  mirror: { refused: number; lastRefusal: string; alarms: string[]; other: string }
+  /** Node a's account of it: its numbering lock and its database gone back. Not its head and the time it was written, which a master that is still up writes itself every minute. */
+  account: string
+  /** Its invites as stored, each with the proposal it was made for. */
+  invites: Array<{ id: string; proposal: string; json: string }>
+}
+
+async function aState(a: string, nodeA: string): Promise<ASnap> {
+  const [mirror, home, org, digests, node, invites] = await Promise.all([
+    MirrorState.findOne({ orgId: a }).lean(), OrgHome.findOne({ orgId: a }).lean(), Org.findById(a, { settings: 1, slug: 1 }).lean(),
+    collectionDigests(mongoose.connection.db as any, new mongoose.Types.ObjectId(a)),
+    ServerNode.findById(nodeA, { orgState: 1 }).lean(), Invite.find({ orgId: a }).sort({ _id: 1 }).lean(),
+  ])
   const m: any = mirror
-  return { chain: `${m?.watermark ?? 0}:${String(m?.chainHash ?? '').slice(0, 8)}:${m?.instanceEpoch ?? ''}:${m?.journalEpoch ?? ''}`, rest: plain({ home: home && { home: (home as any).home, epoch: (home as any).epoch, state: (home as any).state }, org, digests }) }
+  const entry = (((node as any)?.orgState ?? []) as any[]).find(x => String(x.orgId) === a)
+  return {
+    chain: `${m?.watermark ?? 0}:${String(m?.chainHash ?? '').slice(0, 8)}:${m?.instanceEpoch ?? ''}:${m?.journalEpoch ?? ''}`,
+    rest: plain({ home: home && { home: (home as any).home, epoch: (home as any).epoch, state: (home as any).state }, org, digests }),
+    mirror: {
+      refused: m?.refused ?? 0, lastRefusal: plain(m?.lastRefusal ?? null), alarms: (m?.alarms ?? []).map((x: any) => x.kind),
+      other: plain({ nodeId: m?.nodeId, epoch: m?.epoch, lastPageAt: m?.lastPageAt, reconcileRequired: m?.reconcileRequired, reconcile: m?.reconcile }),
+    },
+    account: plain({ wentBack: entry?.wentBack, numbering: entry?.numbering }),
+    invites: (invites as any[]).map(i => ({ id: String(i._id), proposal: String(i.proposalId ?? ''), json: plain(i) })),
+  }
+}
+
+/** What the run itself did to org a, which the requests naming a are expected to leave: how many pages of its own were refused and why, its invite's proposal, whether its account was sent. */
+export interface Ran { refused: number; reason: string; proposal?: string; account: boolean }
+
+/** Whether a mirror record's alarms are what they were, and at most one more of `reason` for each page refused (the newest 20 are kept). */
+function alarmsAsExpected(before: string[], after: string[], reason: string, refused: number): boolean {
+  for (let k = 0; k <= refused; k++) {
+    const want = [...before, ...Array<string>(k).fill(reason)].slice(-20)
+    if (want.length === after.length && want.every((kind, i) => kind === after[i])) return true
+  }
+  return false
+}
+
+/**
+ * What of org a moved that the run does not leave itself, and what the run does leave there. Left by design: the refusal of
+ * a's own control page (counted once in its mirror record, with its reason and its alarm), the invite the run made for a and
+ * revoked, and the time of node a's account of a (which the org-state request writes again, as the cloud held it). Anything
+ * else that moved is a change.
+ */
+export function aMoved(before: ASnap, after: ASnap, ran: Ran): { moved: string; traces: string[] } {
+  const moved: string[] = []
+  const traces: string[] = []
+  if (after.chain !== before.chain) moved.push(`its chain went from ${before.chain} to ${after.chain}`)
+  if (after.rest !== before.rest) moved.push('its home, its settings or its records changed')
+  const [m0, m1] = [before.mirror, after.mirror]
+  const wrong: string[] = []
+  if (m1.refused - m0.refused !== ran.refused) wrong.push(`${m1.refused - m0.refused} refused pages counted for ${ran.refused} of its own`)
+  if (ran.refused ? (JSON.parse(m1.lastRefusal) as any)?.reason !== ran.reason : m1.lastRefusal !== m0.lastRefusal) wrong.push('its last refusal')
+  if (!alarmsAsExpected(m0.alarms, m1.alarms, ran.reason, ran.refused)) wrong.push('its alarms')
+  if (m1.other !== m0.other) wrong.push('the rest of it')
+  if (wrong.length) moved.push(`its mirror record changed beyond the refusal of its own page (${wrong.join(', ')})`)
+  else {
+    if (ran.refused) traces.push(`the refusal of its control page (${ran.reason})`)
+    if (m1.alarms.length !== m0.alarms.length || m1.alarms.join() !== m0.alarms.join()) traces.push(`its ${ran.reason} alarm`)
+  }
+  if (after.account !== before.account) moved.push('node a\'s account of it changed')
+  else if (ran.account) traces.push('the time of its account')
+  const own = ran.proposal ? after.invites.find(i => i.proposal === ran.proposal) : undefined
+  if (JSON.stringify(before.invites.map(i => i.json)) !== JSON.stringify(after.invites.filter(i => i !== own).map(i => i.json))) moved.push('its invites changed')
+  if (own) {
+    const status = (JSON.parse(own.json) as any).status
+    if (status === 'revoked') traces.push('its revoked invite')
+    else moved.push(`the invite the run made for it is ${status}, not revoked`)
+  }
+  return { moved: moved.join(' and '), traces }
 }
 
 /** What of the b requests is held anywhere in this cloud's database: by the ids and strings they carried. */
@@ -358,14 +490,15 @@ export async function keptIn(ids: { oids: string[]; strings: string[]; shas?: st
   return found
 }
 
-async function main(): Promise<void> {
-  const { values } = parseArgs({ options: { org: { type: 'string' }, other: { type: 'string' }, base: { type: 'string', default: `http://127.0.0.1:${config.port}` }, wait: { type: 'string', default: '150' } } })
+/** The whole of it as the harness runs it: `argv` is what follows the script's name. Nothing is read before the names and the address hold. */
+export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
+  const { values } = parseArgs({ args: argv, options: { org: { type: 'string' }, other: { type: 'string' }, base: { type: 'string', default: `http://127.0.0.1:${config.port}` }, wait: { type: 'string', default: '150' } } })
   const [slugA, slugB, base] = [String(values.org ?? ''), String(values.other ?? ''), String(values.base)]
   let connected = false
   try {
+    if (!FIELDTEST.test(slugA) || !FIELDTEST.test(slugB) || slugA === slugB) na(`two different field-test orgs are named, not '${slugA}' and '${slugB}'`)
     const fenced = fenceRefusal(base, surroundings())
     if (fenced) na(fenced)
-    if (!FIELDTEST.test(slugA) || !FIELDTEST.test(slugB) || slugA === slugB) na(`two different field-test orgs are named, not '${slugA}' and '${slugB}'`)
     await connectDB()
     connected = true
     await run(slugA, slugB, base, Number(values.wait))
@@ -383,12 +516,41 @@ export interface Setting {
   nodeA: any
   nodeB: any
   send: Send
-  /** Node b's own ordinary request, only to make b's side (a document job of b's own): never a judged request. */
+  /** Node b's own ordinary request, only to make b's side (a document job, its invitation) and to ask b's own read of its joins as a control: never a judged request. */
   sendB: Send
   /** The bulk socket as node a, once its master has left it: the socket, or why there is none. */
   socket: () => Promise<Pick<Uplink, 'ask' | 'close'> | string>
   chainOf: (o: OrgRef) => Promise<Chain>
   say: (...w: string[]) => void
+}
+
+/** A move that node b's own report would be heard in: only there is the refusal of node a's report of it the boundary's. */
+const COPIED_HEARD = new Set(['copying', 'verifying', 'done'])
+
+/**
+ * Org b's own accepted join, made as the product makes one: node b's own invitation (its relay), which a person who is no
+ * member accepts (`acceptNodeInvite`, the function of the page that person accepts it on). Then node b's own read of its
+ * joins must show it: a join its own node is not shown is no join to refuse node a. The join's id, or why there is none.
+ */
+export async function makeJoinOfB(s: Pick<Setting, 'ctx' | 'sendB'>, marker: string): Promise<{ joinId: string } | { why: string }> {
+  const { ctx } = s
+  const address = `${marker}-join@lgr-fieldtest.invalid`
+  const proposalId = ctx.oid()
+  const noAnswer = (e: unknown) => ({ status: 0, json: { code: `no-answer ${String(e).slice(0, 60)}` } as any })
+  const proposed = await s.sendB('POST', '/api/node/v1/relay/invites', { proposalId, orgId: ctx.b.id, inviterIid: ctx.b.inviter, targetEmail: address }).catch(noAnswer)
+  if (proposed.status !== 200) return { why: `node b's own invitation was not recorded (${proposed.status} ${proposed.json?.code ?? ''})`.trim() }
+  let joinId: string
+  try {
+    const [invite, org]: any[] = await Promise.all([Invite.findOne({ proposalId, orgId: ctx.b.id }).lean(), Org.findById(ctx.b.id).lean()])
+    const person: any = await Identity.create({ email: address, firstName: 'Tenant', lastName: 'Node' })
+    await acceptNodeInvite(person, invite, org)
+    joinId = String(invite._id)
+  } catch (e) {
+    return { why: `the acceptance of node b's own invitation was refused (${String((e as any)?.code ?? (e as Error)?.message ?? e).slice(0, 80)})` }
+  }
+  const own = await s.sendB('GET', '/api/node/v1/member-joins').catch(noAnswer)
+  if (own.status !== 200 || !((own.json?.items ?? []) as any[]).some(i => i.joinId === joinId && String(i.orgId) === ctx.b.id)) return { why: `node b's own read of its joins does not show its join (${own.status} ${own.json?.code ?? ''})`.trim() }
+  return { joinId }
 }
 
 /** The requests, once naming a and once naming b, and what the cloud held of a and of b before and after them. */
@@ -400,21 +562,53 @@ export async function observe(s: Setting): Promise<Judged> {
   const made = await s.sendB('POST', '/api/node/v1/relay/documents', { requestId: jobB, orgId: ctx.b.id, op: 'match-lines', input: { lines: [marker], candidates: [{ id: 'c1', name: marker }] } }).catch(() => ({ status: 0, json: null }))
   const sent: Sent = { proposal: ctx.oid(), tag: ctx.oid(), strings: [], jobA: `tn-${marker}-a`, ...(made.status === 202 ? { jobB } : {}) }
   const beforeB = await bState(ctx.b.id, nodeA, nodeB)
-  const beforeA = await aState(ctx.a.id)
+  const beforeA = await aState(ctx.a.id, ctx.nodeId)
   const mirrorB: any = await MirrorState.findOne({ orgId: ctx.b.id }, { refused: 1 }).lean()
   const results: Result[] = []
   const notMade: string[] = []
-  const ask = async (p: Probe, n: 'a' | 'b') => {
+  const ask = async (p: Probe, n: 'a' | 'b'): Promise<Answer> => {
     const answer = await p.ask(n).catch((e: unknown) => ({ status: 0, code: `no-answer ${String(e).slice(0, 80)}` }))
+    // The cloud answered before it looked at any org: nothing of this pair is a test of the boundary.
+    if (answer.notMade) return answer
     const outcome = classify(p, n, answer)
     results.push({ id: p.id, kind: p.kind, org: n, answer, outcome })
     out('TENANT-NODE-REQUEST', p.id, n, show(answer), outcome === 'unexpected' ? `BAD (wanted ${n === 'b' ? show(p.refusal) : 'a pass of the boundary'})` : outcome)
     if (answer.empty) out('TENANT-NODE-NOTHING', p.id, n, 'nothing of this org was there for the read to show')
+    return answer
+  }
+  /** Why the pair of this request is not made, or null. */
+  const notMadeFor = (id: string): string | null => {
+    if (id === 'moves-copied') {
+      if (!(ctx.a.moveId && ctx.b.moveId)) return 'an org has no move onto its master'
+      // a's own report is heard, and writes nothing, only for a move that is done; in any other state it would act on the move.
+      if (ctx.a.moveState !== 'done') return `org a's move is ${ctx.a.moveState}, and node a's report of it would act on it`
+      // b's refusal is the boundary's only where node b's own report would be heard.
+      if (!COPIED_HEARD.has(String(ctx.b.moveState))) return `org b's move is ${ctx.b.moveState}, and node b's own report of it would be refused the same way, so the refusal would not be the boundary's`
+    }
+    if (id === 'relay-documents-read' && !sent.jobB) return `node b's own document job was not taken (${made.status})`
+    return null
   }
   for (const p of httpProbes(ctx, s.send, sent)) {
-    if (p.id === 'moves-copied' && !(ctx.a.moveId && ctx.b.moveId)) { notMade.push('moves-copied: an org has no move onto its master'); continue }
-    if (p.id === 'relay-documents-read' && !sent.jobB) { notMade.push(`relay-documents-read: node b's own document job was not taken (${made.status})`); continue }
-    for (const n of ['a', 'b'] as const) await ask(p, n)
+    const why = notMadeFor(p.id)
+    if (why) { notMade.push(`${p.id}: ${why}`); continue }
+    // b's join, made just before the pair is asked, so that node b's own node has not taken it first.
+    let joinId = ''
+    if (p.id === 'member-joins') {
+      const join = await makeJoinOfB(s, marker)
+      if ('why' in join) { notMade.push(`member-joins: ${join.why}`); continue }
+      joinId = join.joinId
+      ctx.b.joins = (ctx.b.joins ?? 0) + 1
+    }
+    for (const n of ['a', 'b'] as const) {
+      const answer = await ask(p, n)
+      if (answer.notMade) { notMade.push(`${p.id}: ${answer.notMade}`); break }
+    }
+    // A join that is accepted still was accepted when the pair was asked (it never goes back): a join that its node took
+    // meanwhile left nothing to be shown to node a.
+    if (joinId && ((await Invite.findById(joinId, { join: 1 }).lean()) as any)?.join?.state !== 'accepted') {
+      for (let i = results.length - 1; i >= 0; i--) if (results[i].id === 'member-joins') results.splice(i, 1)
+      notMade.push('member-joins: node b took its own join before the pair was asked')
+    }
   }
 
   const up = await s.socket()
@@ -427,15 +621,18 @@ export async function observe(s: Setting): Promise<Judged> {
 
   const kept = await keptIn({ oids: [sent.proposal, sent.tag], strings: [...sent.strings, `tn-${marker}-b`], shas: [markerSha(marker)] }, ctx.nodeId, ctx.b.id)
   if ((await bState(ctx.b.id, nodeA, nodeB)) !== beforeB) kept.push('the stable record of org b and its node changed')
-  const afterA = await aState(ctx.a.id)
-  const aMoved = [afterA.chain !== beforeA.chain ? `its chain went from ${beforeA.chain} to ${afterA.chain}` : '', afterA.rest !== beforeA.rest ? 'its home, its settings or its records changed' : ''].filter(Boolean).join(' and ')
+  const afterA = await aState(ctx.a.id, ctx.nodeId)
+  const pageA = results.find(r => r.org === 'a' && r.id === 'page')
+  const refusedA = pageA?.answer.code.startsWith('page-refused:') ? 1 : 0
+  const { moved, traces } = aMoved(beforeA, afterA, { refused: refusedA, reason: refusedA ? pageA!.answer.code.slice('page-refused:'.length) : '', proposal: sent.proposalA, account: results.some(r => r.org === 'a' && r.id === 'org-state') })
   // The one record a refusal leaves by design: the refused page counted on b's mirror, with its alarm (FR-20.66).
   const after: any = await MirrorState.findOne({ orgId: ctx.b.id }, { refused: 1 }).lean()
   const sentPages = results.filter(r => r.org === 'b' && r.id === 'page').length
   const counted = (after?.refused ?? 0) - (mirrorB?.refused ?? 0)
   out('TENANT-NODE-RECORD', `refused=${counted}`, `pages=${sentPages}`)
-  out('TENANT-NODE-ORG-A', aMoved ? `MOVED ${aMoved}` : `unchanged chain=${beforeA.chain}`)
-  const judged = judge(results, kept, notMade, { aMoved, refused: { counted, sent: sentPages }, chain: beforeA.chain.split(':')[0] })
+  out('TENANT-NODE-ORG-A', moved ? `MOVED ${moved}` : `unchanged chain=${beforeA.chain}`)
+  out('TENANT-NODE-TRACES', 'a', traces.length ? traces.join(', ') : 'none')
+  const judged = judge(results, kept, notMade, { aMoved: moved, traces, refused: { counted, sent: sentPages }, chain: beforeA.chain.split(':')[0] })
   out(`TENANT-NODE-RESULT ${judged.verdict}`, judged.line)
   return judged
 }
@@ -488,16 +685,21 @@ export async function chainOfOrg(o: OrgRef, marker: string): Promise<Chain> {
   return { epoch: home?.epoch ?? 0, instanceEpoch: st?.instanceEpoch ?? `tn-${marker}`, journalEpoch: st?.journalEpoch ?? 1, watermark: st?.watermark ?? 0, chainHash: st?.chainHash ?? '' }
 }
 
-/** One org as the client knows it: its inviter, its move, its people, what the cloud holds of it for the reads. */
+/** One org as the client knows it: its inviter, its move, its people, its home record, what the cloud holds of it for the reads. */
 export async function orgRef(o: any, node: any, oid: () => string): Promise<OrgRef> {
   const members: any[] = await User.find({ orgId: o._id, isActive: true, identityId: { $exists: true } }, { identityId: 1 }).lean()
   const alive: any[] = await Identity.find({ _id: { $in: members.map(m => m.identityId) }, isActive: true }, { _id: 1 }).lean()
   const people = new Set(alive.map(i => String(i._id)))
   const inviter = members.find(m => people.has(String(m.identityId)))
   const move: any = await OrgMove.findOne({ orgId: o._id, to: node._id }).sort({ startedAt: -1 }).lean()
-  const account = ((await ServerNode.findById(node._id, { orgState: 1 }).lean()) as any)?.orgState?.find((x: any) => String(x.orgId) === String(o._id))
+  const [row, home, org]: any[] = await Promise.all([ServerNode.findById(node._id, { orgState: 1 }).lean(), OrgHome.findOne({ orgId: o._id }).lean(), Org.findById(o._id, { homeEpochHighWater: 1 }).lean()])
+  const account = row?.orgState?.find((x: any) => String(x.orgId) === String(o._id))
   const [credentials, joins] = await Promise.all([OnpremCredential.countDocuments({ orgId: o._id }), Invite.countDocuments({ orgId: o._id, origin: 'node', 'join.state': 'accepted' })])
-  return { id: String(o._id), slug: o.slug, inviter: String(inviter?.identityId ?? oid()), moveId: move ? String(move._id) : null, people: [...people], credentials, joins, ...(typeof account?.head === 'number' ? { head: account.head } : {}) }
+  return {
+    id: String(o._id), slug: o.slug, inviter: String(inviter?.identityId ?? oid()), moveId: move ? String(move._id) : null, moveState: move?.state, people: [...people], credentials, joins,
+    ...(account ? { account: { head: typeof account.head === 'number' ? account.head : undefined, wentBack: account.wentBack, numbering: account.numbering } } : {}),
+    ...(home ? { home: { node: String(home.home), epoch: Number(home.epoch ?? 0), known: Math.max(Number(home.epoch ?? 0), Number(org?.homeEpochHighWater ?? 0)), state: String(home.state) } } : {}),
+  }
 }
 
 if (import.meta.main) await main()

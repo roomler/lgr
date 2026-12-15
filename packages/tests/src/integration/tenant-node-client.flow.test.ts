@@ -5,9 +5,10 @@ import { createTestOrg, createTestUser } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { createApiApp } from '../../../api/src/api.js'
-import { Identity, MirrorState, Org, OrgHome, OrgMove, ServerNode, Tag } from 'db/models'
+import { Identity, Invite, MirrorState, OnpremCredential, Org, OrgHome, OrgMove, ServerNode, Tag } from 'db/models'
 import { mongoose } from 'db/connection'
 import { forgetAllHomes } from 'db/home/home'
+import { generateSealKey } from 'services/biz/crypto/node-seal'
 import { applyPage } from 'services/biz/replication/apply'
 import { decodePage } from 'services/biz/replication/pages'
 import { acceptChunk, wantBlobs } from 'services/biz/replication/mirror-blobs'
@@ -19,7 +20,9 @@ import { FIELD_REQUESTS, Stop, chainOfOrg, observe, orgRef, pageFor, run, type A
  * The requests of the field test of FR-20 criterion 38 (roomler/lgr#1262), made through the product's own API against two
  * registered nodes of two orgs, as the lane's client makes them against its throwaway cloud: the whole check (`observe`)
  * with node a's requests naming b refused with the status and code the client expects, those naming a passing the
- * boundary and leaving org a as it was, nothing of the b requests held, and each way the check can fail failing it. Only
+ * boundary and leaving org a as it was but for what the run itself leaves there, nothing of the b requests held, each way the
+ * check can fail failing it, and each pair that would test no boundary (no seal key, a move in a state that refuses node b
+ * too, a join of b that cannot be made or was taken) not made. Only
  * the WebSocket is not the lane's: its frames go to the product's own handlers of them (`applyPage`, `wantBlobs`,
  * `acceptChunk`), which the lab runs over the real socket.
  */
@@ -40,6 +43,9 @@ async function aShop() {
   const { code } = await mintNodeEnrollmentCode(String(org._id), String(admin._id))
   await enrollNode({ ...nodeEnrollBody(stub, ENROLL, { linkLevel: 'full' }), code } as any, [ENROLL])
   const token = (await issueNodeToken(stub.assertion({ sub: stub.nodeId, audience: TOKEN }), [TOKEN])).token
+  // The node holds its seal key (without one the cloud answers 409 to the credential feed before it looks at any org), and the org a credential for the feed to show.
+  await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { sealKey: generateSealKey().publicKey } })
+  await OnpremCredential.create({ identityId: identity._id, orgId: org._id, kind: 'password', verifier: '$argon2id$v=19$m=1,t=1,p=1$x$y', tvAtSet: 0, setAt: new Date() })
   await OrgHome.updateOne({ orgId: org._id }, { $set: { home: stub.nodeId, epoch: 1, state: 'active', since: new Date(), changedBy: 'test' } }, { upsert: true })
   const move = await OrgMove.create({ orgId: org._id, kind: 'to_master', state: 'done', from: 'global', to: stub.nodeId, epochFrom: 0, epochTo: 1, startedBy: admin._id, startedAt: new Date(), endedAt: new Date() } as any)
   const node: any = await ServerNode.findById(stub.nodeId).lean()
@@ -86,6 +92,8 @@ async function setting(over: Partial<Setting> & { around?: (path: string) => Pro
 }
 
 const requestLines = (lines: string[]) => lines.filter(l => l.startsWith('TENANT-NODE-REQUEST ')).map(l => l.split(' ').slice(1, 3).join(' '))
+/** What the client printed of one request: for a and for b, each as `<org> <status> <code> <outcome>`. */
+const answersOf = (lines: string[], id: string) => lines.filter(l => l.startsWith(`TENANT-NODE-REQUEST ${id} `)).map(l => l.split(' ').slice(2).join(' '))
 
 describe('the lane\'s client against the product\'s own API', () => {
   it('asks every request of the field list for a and for b, each as it should be answered, and passes', async () => {
@@ -101,6 +109,20 @@ describe('the lane\'s client against the product\'s own API', () => {
     expect(lines).toContain('TENANT-NODE-REQUEST page a page-refused:not_home past')
     expect(lines.some(l => l.startsWith('TENANT-NODE-ORG-A unchanged'))).toBe(true)
     expect(await Tag.countDocuments({ orgId: b.org._id })).toBe(0)
+    // Each read that names no org shows a its own, which it must, and none of b's, which b has: a move, people, a credential, and a join of its own made for the read.
+    expect(answersOf(lines, 'moves-list')).toEqual(['a 200 has-a-move accepted', 'b 200 no-b-move refused'])
+    expect(answersOf(lines, 'self')).toEqual(['a 200 has-a-self accepted', 'b 200 no-b-self refused'])
+    expect(answersOf(lines, 'identity-changes')).toEqual(['a 200 has-a-people accepted', 'b 200 no-b-people refused'])
+    expect(answersOf(lines, 'credential-changes')).toEqual(['a 200 has-a-credentials accepted', 'b 200 no-b-credentials refused'])
+    expect(answersOf(lines, 'member-joins')).toEqual(['a 200 empty-a-joins accepted', 'b 200 no-b-joins refused'])
+    expect(await Invite.countDocuments({ orgId: b.org._id, origin: 'node', 'join.state': 'accepted' })).toBe(1)
+    // The only read of nothing is a's joins: a has none, and b's was made for the read.
+    expect(lines.filter(l => l.startsWith('TENANT-NODE-NOTHING'))).toEqual(['TENANT-NODE-NOTHING member-joins a nothing of this org was there for the read to show'])
+    expect(answersOf(lines, 'org-state')).toEqual(['a 200 orgs=1 accepted', 'b 200 orgs=0 refused'])
+    expect(answersOf(lines, 'moves-copied')).toEqual(['a 200 no code accepted', 'b 409 not_copying refused'])
+    // What the run leaves on org a is named, and it is all there is.
+    expect(lines).toContain('TENANT-NODE-TRACES a the refusal of its control page (not_home), its not_home alarm, the time of its account, its revoked invite')
+    expect(judged.line).toContain('but for what its own requests leave there (the refusal of its control page (not_home), its not_home alarm, the time of its account, its revoked invite)')
   })
 
   it('leaves org a as it was: its chain stays where it was, and its invite is the one its revoke revokes', async () => {
@@ -111,6 +133,23 @@ describe('the lane\'s client against the product\'s own API', () => {
     expect([at?.watermark ?? 0, at?.chainHash ?? '']).toEqual([0, ''])
     expect(lines.find(l => l.startsWith('TENANT-NODE-REQUEST relay-invite a '))).toMatch(/ (accepted|past)$/)
     expect(lines.find(l => l.startsWith('TENANT-NODE-REQUEST relay-invite-revoke a '))).toMatch(/ (accepted|past)$/)
+    // Its control page was refused once, and counted with its alarm; its invite is revoked; node a's account of it is as the cloud held it (it held none).
+    expect([at.refused, at.lastRefusal.reason, at.alarms.map((x: any) => x.kind)]).toEqual([1, 'not_home', ['not_home']])
+    expect(((await Invite.find({ orgId: a.org._id }).lean()) as any[]).map(i => i.status)).toEqual(['revoked'])
+    const account = ((await ServerNode.findById(a.nodeId).lean()) as any).orgState
+    expect(account.map((x: any) => [String(x.orgId), x.head, x.wentBack, x.numbering])).toEqual([[String(a.org._id), undefined, undefined, undefined]])
+  })
+
+  it('puts node a\'s account of org a back as the cloud held it: its numbering lock and its journal head stay', async () => {
+    const { s, a } = await setting()
+    const at = new Date(Date.now() - 3600_000)
+    await ServerNode.updateOne({ _id: a.nodeId }, { $set: { orgState: [{ orgId: a.org._id, at, head: 41, numbering: { since: at, reason: 'promoted', detail: 'a field test' }, wentBack: { at, reason: 'mirror_ahead' } }] } })
+    s.ctx.a = await orgRef(a.org, a.node, () => new mongoose.Types.ObjectId().toString())
+    const judged = await observe(s)
+    expect(judged.verdict).toBe('PASS')
+    const [kept] = ((await ServerNode.findById(a.nodeId).lean()) as any).orgState
+    expect([kept.head, kept.numbering.reason, kept.numbering.detail, kept.wentBack.reason]).toEqual([41, 'promoted', 'a field test', 'mirror_ahead'])
+    expect(new Date(kept.at).getTime()).toBeGreaterThan(at.getTime())
   })
 
   it('FAILs when something of b changes during the run, whatever the answers were', async () => {
@@ -132,6 +171,98 @@ describe('the lane\'s client against the product\'s own API', () => {
     expect(judged.verdict).toBe('FAIL')
     expect(judged.line).toContain('org a did not stay as it was: its chain went from 0::: to 99:ffffffff')
   })
+
+  /** The run is changed by what an outsider does to the cloud when it makes its first request whose path has `path`. */
+  const once = (path: string, change: () => Promise<unknown>) => { let done = false; return async (p: string) => { if (!done && p.includes(path)) { done = true; await change() } } }
+
+  it('FAILs when a record of org a changes without its chain moving: the digests of what a move carries are compared', async () => {
+    const { s } = await setting({ around: once('legal-series', () => Tag.collection.insertOne({ _id: new mongoose.Types.ObjectId(), orgId: new mongoose.Types.ObjectId(s.ctx.a.id), name: 'changed under the client' } as any)) })
+    const judged = await observe(s)
+    expect(judged.verdict).toBe('FAIL')
+    expect(judged.line).toContain('org a did not stay as it was: its home, its settings or its records changed')
+  })
+
+  it('FAILs when org a\'s mirror record changes beyond the refusal of its own page', async () => {
+    const { s } = await setting({ around: once('legal-series', () => MirrorState.updateOne({ orgId: s.ctx.a.id }, { $push: { alarms: { kind: 'clone_alarm', at: new Date() } }, $setOnInsert: { watermark: 0, chainHash: '' } }, { upsert: true })) })
+    const judged = await observe(s)
+    expect(judged.verdict).toBe('FAIL')
+    expect(judged.line).toContain('its mirror record changed beyond the refusal of its own page (its alarms)')
+  })
+
+  it('FAILs when node a\'s account of org a changes during the run', async () => {
+    const { s } = await setting({ around: once('reconcile/ids', () => ServerNode.updateOne({ _id: s.ctx.nodeId }, { $set: { orgState: [{ orgId: s.ctx.a.id, at: new Date(), numbering: { reason: 'promoted', since: new Date() } }] } })) })
+    const judged = await observe(s)
+    expect(judged.verdict).toBe('FAIL')
+    expect(judged.line).toContain('node a\'s account of it changed')
+  })
+
+  it('FAILs when an invite of org a that was there changes during the run, and when the one the run made is left unrevoked', async () => {
+    const invite = (a: any) => ({ code: 'kept-invite-0001', orgId: a.org._id, inviterId: a.admin._id, targetEmail: 'kept@shop.test', maxUses: 1, status: 'active', expiresAt: new Date(Date.now() + 86_400_000) })
+    const first = await setting({ around: once('reconcile/ids', () => Invite.updateOne({ code: 'kept-invite-0001' }, { $set: { status: 'expired' } })) })
+    await Invite.create(invite(first.a) as any)
+    const changed = await observe(first.s)
+    expect([changed.verdict, changed.line]).toEqual(['FAIL', 'org a did not stay as it was: its invites changed'])
+    // The revoke is refused as one of an invite that was accepted already: the invite the run made stays live.
+    const second = await setting({ around: once('relay/invites/revoke', () => Invite.updateMany({ orgId: second.s.ctx.a.id, origin: 'node' }, { $set: { useCount: 1 } })) })
+    const left = await observe(second.s)
+    expect([left.verdict, left.line]).toEqual(['FAIL', 'org a did not stay as it was: the invite the run made for it is active, not revoked'])
+  }, 60_000)
+
+  it('FAILs when org b is put on hold during the run, as the cloud would do for a claim of a newer home record that it heard from node a', async () => {
+    const { s } = await setting({ around: once('org-state', () => OrgHome.updateOne({ orgId: s.ctx.b.id }, { $set: { state: 'hold' } })) })
+    const judged = await observe(s)
+    expect(judged.verdict).toBe('FAIL')
+    expect(judged.line).toContain('the stable record of org b and its node changed')
+  })
+
+  it('says NA, never PASS, when node a has no seal key: the cloud answers the credential feed before it looks at any org', async () => {
+    const { s, a, lines } = await setting()
+    await ServerNode.updateOne({ _id: a.nodeId }, { $unset: { sealKey: 1 } })
+    const judged = await observe(s)
+    expect(judged.verdict).toBe('NA')
+    expect(judged.line).toContain('credential-changes: node a has no seal key, so the cloud answered 409 no_seal_key before it looked at any org')
+    expect(lines.filter(l => l.startsWith('TENANT-NODE-REQUEST credential-changes'))).toEqual([])
+  })
+
+  it('says NA for the move report when an org\'s move is in a state where the pair would test no boundary', async () => {
+    const aborted = await setting()
+    aborted.s.ctx.b.moveState = 'aborted'
+    const one = await observe(aborted.s)
+    expect(one.verdict).toBe('NA')
+    expect(one.line).toContain('moves-copied: org b\'s move is aborted, and node b\'s own report of it would be refused the same way')
+    expect(answersOf(aborted.lines, 'moves-copied')).toEqual([])
+    const verifying = await setting()
+    verifying.s.ctx.a.moveState = 'verifying'
+    const two = await observe(verifying.s)
+    expect(two.verdict).toBe('NA')
+    expect(two.line).toContain('moves-copied: org a\'s move is verifying, and node a\'s report of it would act on it')
+  }, 60_000)
+
+  for (const state of ['copying', 'verifying']) {
+    it(`asks the move report of org b while its move is ${state}, a state in which node b's own report would be heard`, async () => {
+      const { s, lines, b } = await setting()
+      await OrgMove.updateOne({ _id: b.move._id }, { $set: { state, bundle: { file: 'copy.bundle', sha256: 'f'.repeat(64), bytes: 1, documents: 0, people: 0, credentials: 0 } } })
+      s.ctx.b = await orgRef(b.org, b.node, s.ctx.oid)
+      expect(s.ctx.b.moveState).toBe(state)
+      const judged = await observe(s)
+      expect(judged.verdict).toBe('PASS')
+      expect(answersOf(lines, 'moves-copied')).toEqual(['a 200 no code accepted', 'b 409 not_copying refused'])
+      expect(((await OrgMove.findById(b.move._id).lean()) as any).state).toBe(state)
+    }, 60_000)
+  }
+
+  it('says NA when org b\'s own join cannot be made, and when node b takes it before the pair is asked', async () => {
+    const noInviter = await setting()
+    noInviter.s.ctx.b.inviter = '65f000000000000000000001'
+    const one = await observe(noInviter.s)
+    expect(one.verdict).toBe('NA')
+    expect(one.line).toContain('member-joins: node b\'s own invitation was not recorded (403 inviter_unknown)')
+    expect(answersOf(noInviter.lines, 'member-joins')).toEqual([])
+    const taken = await setting({ around: once('member-joins', () => Invite.updateMany({ orgId: taken.s.ctx.b.id, 'join.state': 'accepted' }, { $set: { 'join.state': 'joined' } })) })
+    const two = await observe(taken.s)
+    expect(two.verdict).toBe('NA')
+    expect(two.line).toContain('member-joins: node b took its own join before the pair was asked')
+  }, 60_000)
 
   it('FAILs a request naming b that the cloud does not refuse: node a serving b\'s org too', async () => {
     const { s, a, b } = await setting()

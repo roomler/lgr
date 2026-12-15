@@ -8,9 +8,10 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { createApiApp } from '../../../api/src/api.js'
-import { FencedExport, Identity, Invite, MirrorBlob, OrgHome, OrgMove, RelayJob, ServerNode } from 'db/models'
+import { FencedExport, Identity, Invite, MirrorBlob, OnpremCredential, OrgHome, OrgMove, RelayJob, ServerNode, User } from 'db/models'
 import { mongoose } from 'db/connection'
 import { forgetAllHomes } from 'db/home/home'
+import { generateSealKey } from 'services/biz/crypto/node-seal'
 import { authorize } from 'services/biz/idp/idp.service'
 import { blobUnavailable } from 'services/biz/replication/mirror-blobs'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
@@ -53,8 +54,21 @@ async function shop() {
   return { org, orgId: String(org._id), identity, admin, nodeId: stub.nodeId, token, call }
 }
 
-const move = (s: Awaited<ReturnType<typeof shop>>, over: Record<string, unknown>) => OrgMove.create({ orgId: s.org._id, from: 'global', epochFrom: 1, epochTo: 2, startedBy: s.admin._id, startedAt: new Date(), ...over } as any)
+type Shop = Awaited<ReturnType<typeof shop>>
+const move = (s: Shop, over: Record<string, unknown>) => OrgMove.create({ orgId: s.org._id, from: 'global', epochFrom: 1, epochTo: 2, startedBy: s.admin._id, startedAt: new Date(), ...over } as any)
 const code = (r: { status: number; json: any }) => `${r.status} ${r.json?.code ?? ''}`.trim()
+
+/** A join of the shop's org that waits for its server: a person accepted the server's invitation at `at` (a valid invite: it has its `code`). */
+async function aJoinOf(s: Shop, at = new Date(Date.now() - 30_000)) {
+  const newcomer: any = await Identity.create({ email: `n-${randomBytes(4).toString('hex')}@shop.test`, firstName: 'Nina', lastName: 'Newcomer' })
+  return (await Invite.create({
+    code: randomBytes(12).toString('hex'), orgId: s.org._id, origin: 'node', nodeId: s.nodeId, proposalId: new mongoose.Types.ObjectId(),
+    inviterId: s.admin._id, inviterIdentityId: s.identity._id, targetEmail: newcomer.email, maxUses: 1, useCount: 1, status: 'exhausted',
+    expiresAt: new Date(Date.now() + 86_400_000), join: { identityId: newcomer._id, acceptedAt: at, state: 'accepted' },
+  } as any)) as any
+}
+const joinState = async (join: any) => String(((await Invite.findById(join._id).lean()) as any).join.state)
+const listedJoins = async (s: Shop) => ((await s.call('GET', '/api/node/v1/member-joins')).json.items as any[]).map(i => `${i.joinId} ${i.orgId}`)
 
 describe('node a asks for what is org b\'s: its moves', () => {
   it('b\'s live copy is served to its own node and to no other; its failure, its report and its move back are heard from its own node only', async () => {
@@ -101,14 +115,32 @@ describe('node a asks for what is org b\'s: its moves', () => {
 })
 
 describe('node a asks for what is org b\'s: its joins, its jobs, its code, its people, its files', () => {
-  it('b\'s accepted join is neither listed to node a nor acknowledged by it', async () => {
+  it('b\'s accepted join is listed to its own node and to no other, and acknowledged by its own node and by no other', async () => {
     const [a, b] = [await shop(), await shop()]
-    const join = await Invite.create({ orgId: b.org._id, origin: 'node', proposalId: new mongoose.Types.ObjectId(), inviterId: b.admin._id, targetEmail: 'new@b.test', tokenHash: randomBytes(8).toString('hex'), status: 'accepted', expiresAt: new Date(Date.now() + 86_400_000), join: { state: 'accepted', identityId: b.identity._id, acceptedAt: new Date(Date.now() - 30_000) } } as any).catch(() => null)
-    if (!join) return
-    expect(((await a.call('GET', '/api/node/v1/member-joins')).json.items as any[]).map(i => i.orgId)).not.toContain(b.orgId)
-    const ack = await a.call('POST', '/api/node/v1/member-joins/ack', { items: [{ joinId: String(join._id), outcome: 'joined' }] })
-    expect(ack.json.results).toEqual([{ joinId: String(join._id), result: 'unknown' }])
-    expect(((await Invite.findById(join._id).lean()) as any).join.state).toBe('accepted')
+    const join = await aJoinOf(b)
+    const joinId = String(join._id)
+    expect(await listedJoins(b)).toEqual([`${joinId} ${b.orgId}`])
+    expect(await listedJoins(a)).toEqual([])
+    const ack = (s: Shop) => s.call('POST', '/api/node/v1/member-joins/ack', { items: [{ joinId, outcome: 'joined' }] })
+    // Node a's acknowledgement is answered as for a join that is not there: nothing moves, and no membership is made.
+    const refused = await ack(a)
+    expect([refused.status, refused.json.acked, refused.json.results]).toEqual([200, 0, [{ joinId, result: 'unknown' }]])
+    expect(await joinState(join)).toBe('accepted')
+    expect(await User.collection.countDocuments({ _id: join.proposalId })).toBe(0)
+    // As b's own node the same acknowledgement is heard: the join is taken, with its membership.
+    const own = await ack(b)
+    expect([own.status, own.json.acked, own.json.results]).toEqual([200, 1, [{ joinId, result: 'moved', state: 'joined' }]])
+    expect(await joinState(join)).toBe('joined')
+    expect(await User.collection.countDocuments({ _id: join.proposalId, orgId: b.org._id })).toBe(1)
+  })
+
+  it('b\'s accepted join that has waited its time is ended by a read of its own node, and by a read of no other', async () => {
+    const [a, b] = [await shop(), await shop()]
+    const old = await aJoinOf(b, new Date(Date.now() - 31 * 86_400_000))
+    expect(await listedJoins(a)).toEqual([])
+    expect(await joinState(old)).toBe('accepted')
+    expect(await listedJoins(b)).toEqual([])
+    expect(await joinState(old)).toBe('ended')
   })
 
   it('b\'s document job is read by its own node and is unknown to node a', async () => {
@@ -139,10 +171,13 @@ describe('node a asks for what is org b\'s: its joins, its jobs, its code, its p
     const people = ((await a.call('GET', '/api/node/v1/identity-changes?limit=500')).json.items as any[]).map(i => i.iid)
     expect(people).toContain(String(a.identity._id))
     expect(people).not.toContain(String(b.identity._id))
-    await ServerNode.updateOne({ _id: a.nodeId }, { $set: { sealKey: Buffer.alloc(32, 7).toString('base64') } })
+    // Node a holds a seal key (without one the cloud answers 409 before it looks at any org) and each org has a credential:
+    // the feed then answers, and what it lists is a's own.
+    await ServerNode.updateOne({ _id: a.nodeId }, { $set: { sealKey: generateSealKey().publicKey } })
+    for (const s of [a, b]) await OnpremCredential.create({ identityId: s.identity._id, orgId: s.org._id, kind: 'password', verifier: '$argon2id$v=19$m=1,t=1,p=1$x$y', tvAtSet: 0, setAt: new Date() })
     const creds = await a.call('GET', '/api/node/v1/credential-changes?limit=500')
-    expect([200, 409]).toContain(creds.status)
-    expect(JSON.stringify(creds.json?.items ?? [])).not.toContain(b.orgId)
+    expect(creds.status).toBe(200)
+    expect((creds.json.items as any[]).map(i => i.org)).toEqual([a.orgId])
   })
 
   it('a file of b that the mirror waits for is not touched by node a\'s word that it is unavailable', async () => {
