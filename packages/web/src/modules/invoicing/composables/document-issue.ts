@@ -29,6 +29,23 @@ export interface StockCheck {
   shortfalls: any[]
   proposals: any[]
   allResolvable: boolean
+  /** #1240: the org allows negative stock, so a shortfall stops no issue. Absent from a server before it: false. */
+  negativeAllowed?: boolean
+}
+
+/** #1240: whether another warehouse could give anything to a shortfall of this check. */
+export function offersTransfer(check: StockCheck): boolean {
+  return (check.proposals || []).some((p: any) => (p.sources || []).some((src: any) => Number(src.available) > 0))
+}
+
+/**
+ * Whether this check holds the issue at the transfer dialog: a warehouse is short and the org does not allow negative
+ * stock, or it does and another warehouse could give something, which the dialog offers with an issue without it.
+ * #1240: short where the org allows negative stock and nothing could be moved, the issue goes on below zero.
+ */
+export function holdsIssue(check: StockCheck): boolean {
+  if (check.sufficient) return false
+  return !check.negativeAllowed || offersTransfer(check)
 }
 
 /**
@@ -208,7 +225,8 @@ export async function checkStock(client: IssueClient, orgUrl: string, lines: Sto
 /**
  * What issuing document `id` starts from: the document as stored, and — when issuing it takes
  * stock and a warehouse is short — the availability answer to offer transfers from. `check` is
- * null when nothing needed asking or everything is there.
+ * null when nothing needed asking, everything is there, or the org allows negative stock and no
+ * warehouse could give anything (`holdsIssue`, #1240).
  *
  * `overlap` (FR-22.61b) comes before either: the stock notes this invoice may be for. With one, nothing about the
  * stock is asked yet, because the answer decides whether the invoice takes any. `acknowledgeOverlap` says the
@@ -234,7 +252,7 @@ export async function prepareIssue(
   const lines = stockCheckLines(invoice.lines)
   if (!lines.length || !checksStockOnIssue(invoice)) return { invoice, check: null, overlap: null }
   const check = await checkStock(client, orgUrl, lines)
-  return { invoice, check: check.sufficient ? null : check, overlap: null }
+  return { invoice, check: holdsIssue(check) ? check : null, overlap: null }
 }
 
 /** An article whose quantity on an invoice is not what its stock notes delivered (FR-22.62). */
