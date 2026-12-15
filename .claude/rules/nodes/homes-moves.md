@@ -263,8 +263,8 @@ mirror holds ALL of it. Global: `services/biz/move/move-back.service.ts`; the ma
   `take-over.service.ts`), and is refused otherwise; no administrator's removal of the copy exists yet.
   ⚠ The take-over replaces the copy while the org is frozen there (`replaceOldCopy`: `discardOrg`, then
   `importCopy`): for as long as the import, its desktops' rows are missing. A desktop socket or a fiscal bridge
-  that finds no row while the org is not written here is never told it is revoked (`goneWhileAway`, #1222): a
-  till deletes its key on that, and an admin must enrol it again.
+  that finds no row while the org is not written here, or finds it active again by the check, is never told it is
+  revoked (`goneWhileAway`, #1222): a till deletes its key on that, and an admin must enrol it again.
 
 - ⚠ B42, lgrai.app's half (`move/old-copy.service.ts`): a server's report that it removed its old
   copy of an org is dated by lgrai.app's OWN clock when it heard it (`heardAt`), never by the

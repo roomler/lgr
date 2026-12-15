@@ -294,8 +294,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A bridge is routed only where its organisation is written, and every bridge routed is answered** (#1222).
   The register handler asks `offHome` (`websocket/fiscal-bridge-device.ts`) before the device lookup, the presence
   row and the routing: while a master's org is freezing, frozen or homed elsewhere it refuses with
-  `org_home_elsewhere`, which a bridge tries again; so is a desktop whose row a move's import has not put back yet
-  (`goneWhileAway`), never `desktop_revoked`, final for a till: it deletes its key. The desktop socket asks the same
+  `org_home_elsewhere`, which a bridge tries again; so is a desktop whose row a move's import has not put back yet,
+  or put back by the check (`goneWhileAway` reads the row once, after the home: a row active now is tried again,
+  here or not), never `desktop_revoked`, final for a till: it deletes its key. The desktop socket asks the same
   (`websocket/desktop.ts`): its sign in is told `org_home_elsewhere`, its heartbeat acknowledged, never
   `desktop:revoked`; a row that says revoked revokes. Once the printer is routed nothing may escape before
   `fiscal:bridge:registered`: a write the home guard refuses lets the bridge go by the tick's rule (`letGo`), any
@@ -312,8 +313,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   (#869), and one may send before its status write is refused. One whose org is home again first is routed again
   with its printer, but never one that was not told `fiscal:bridge:registered`: the registration's own let go clears
   what a tick during its status write kept. What fails in the letting go is logged, and the heartbeat of every bridge
-  still runs. Until
-  #1222 a till's bridge held its master's hub through the org's whole stay on the cloud.
+  still runs. Until #1222 a till's bridge held its master's hub through the org's whole stay on the cloud.
+  ⚠ Open, roomler/lgr#1308: a document already queued for the device's turn prints through a bridge leaving
+  (`printerForOperation` hands it the printer it held); a sale is stopped by its own first write, which the guard
+  refuses.
 
 ## A sale waits for a bridge that has just dropped (#869, 2026-11-19)
 
