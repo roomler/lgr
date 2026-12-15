@@ -349,3 +349,97 @@ prints at 62.1 x 25.5 mm (82.9 x 34 mm doubled, 41.4 x 17 mm before).
   that step. Both logos it replaced were transparent, so it had never come up. Only the white that
   is background went: the white R and E stand on the orange block and stay opaque, so the logo still
   reads right on a dark Settings preview.
+
+## An invoice, a credit note and a debit note print as the ОРИГИНАЛ and a copy, in the PDF and the Excel (2026-12-15, #1251)
+
+The owner, 2026-12-15: "the print in pdf/excel needs to be consistent with other invoices with Original and Copy pages.
+This is missing. Also for debit note." Only an outgoing sales invoice printed twice, as the ОРИГИНАЛ and then an
+unmarked copy on a new page (the PDF's `isSalesInvoice`). A credit or debit note printed one ОРИГИНАЛ, and no Excel
+carried the mark or a copy.
+
+- **One rule for both formats**, `printsOriginalAndCopy` (`reporting/src/invoice-doc.i18n.ts`): an outgoing invoice,
+  credit note or debit note.
+- **PDF** (`pdf/invoice.pdf.ts`): those three print the ОРИГИНАЛ and the unmarked copy, as the sales invoice did. The
+  e-mail attachment is the same bytes.
+- **Excel** (`excel/invoicing-single.excel.ts`): the same two pages. ОРИГИНАЛ sits under the first title, and the rule
+  closes the two; the copy follows after a page break, with an empty mark row, so both pages lay out alike.
+- **Unchanged:** a draft prints once (ЧЕРНОВА in the PDF), and so do a received document and every other type
+  (proforma, offer, cash sale, …). A caller that names one `copyMark` still gets that single copy.
+- Tests: `unit/invoice-copies.test.ts` (new: the rule; the Excel of each of the three, read from the sheet's XML, holds
+  two titles, ОРИГИНАЛ under the first and one page break; a draft, a received note and a proforma print once, with no
+  mark and no break), `unit/invoice-pdf-form.test.ts` (both notes print twice, a received note once). The credit
+  note's golden form in `unit/print-party-identity` was re-taken, and `unit/print-line-separators` reads the line
+  table of both copies.
+- The code: PR #1252.
+
+## The print note, the terms and a note's reason print whenever they hold text (2026-12-15, #1253)
+
+The owner, 2026-12-15: "'Print note' and 'Terms' and 'Reason' are not being printed in pdf/excel … they should get
+printed if they have a text in it. on all doc types that have export to pdf/excel."
+
+- **A note's reason was never stored.** A credit or debit note's form binds its Reason box to `reason`
+  (`notesFieldModel: 'reason'`, both directions). Neither the bodies of `POST /invoices` and `PUT /invoices/:id` nor
+  the Invoice model named it, so every save dropped what was typed there, and „Словом", which an outgoing note's form
+  writes into the same field, with it. The model and both bodies hold it now.
+- **The PDF** (`pdf/invoice.pdf.ts`) never read `terms` or a note's `reason`. **The Excel** of one document
+  (`excel/invoicing-single.excel.ts`) printed none of the print note, the terms, the reason or the notes, and its route
+  ignored the print dialog's note. The supplier order's internal sheet printed no terms, in either format.
+- **One reading for both files**, `reporting/src/document-texts.ts` (`documentTexts`, `orderTexts`; `splitNotes` and
+  `HEADER_NOTE_MAX` moved there from the PDF). Each text is trimmed, and one of whitespace only prints nothing, not
+  even its label. „Словом" comes from the notes, or from a note's reason, without its tax-base tail.
+- **Where each prints**, on both copies (#1251):
+  - the print note: under the PDF's number block, the print's own or else the stored one; under the sheet's title, the
+    request's own or else the stored one. The PDF's route stores a new one; the sheet only prints it;
+  - a credit or debit note's reason: „Основание: …" in the PDF's number block, after „Към фактура"; „Основание" after
+    the sheet's fields;
+  - „Словом": beside the PDF's totals, as before; under the sheet's totals;
+  - the notes: under the PDF's totals, unlabelled, as before; under „Словом" on the sheet, unlabelled;
+  - the terms: „Условия" under the notes, in both.
+
+  Free text keeps its line breaks. A document with none of them prints byte for byte as before: the PDF adds their CSS
+  only when one prints.
+- **The sheet prints the notes again.** LGR-03 (2026-08-20) had taken the raw notes block off the single sheet,
+  because it restated the tax base the totals state. They now print as the PDF prints them, without that tail.
+- **Order sheets**: the internal sheet prints the terms too, as the supplier's does (`orderTexts`, PDF and Excel). The
+  customer order's PDF already printed its notes and terms. No other document has these fields: the print note is on
+  the invoicing documents only, the terms on invoices, proformas, offers and orders.
+- Tests: `unit/document-texts.test.ts` (new: the reading; each field in the PDF and the Excel, their order, both
+  copies, escaping; blank text gives the identical HTML, CSS and sheet; the order sheets on both variants),
+  `integration/note-related-invoice.flow.test.ts` (a credit and a debit note keep their reason through create, edit
+  and GET, and print it), `integration/invoice-export.test.ts` (the sheet's notes, without the tail and without a
+  label). The eight internal order-sheet fingerprints of `unit/order-sheet-codes` were re-taken: the old sheet is the
+  new one less its terms line.
+- The code: PR #1255.
+
+## The forms' page foot prints in the bottom margin, below the last line of every page (2026-12-15, #1256)
+
+The owner's `PRF-2026-00002.pdf`, a proforma of 43 lines: on page 1, line 33 printed through the page foot's rule and
+„Software product LGR https://lgrai.app". Page 2, where the document ends, was clean.
+
+- **Why.** The invoicing documents, the companion documents and the stock movements painted their foot (the issuer
+  line, the software credit, a rule over both) as a `position: fixed` box at the bottom of the page area. Chrome
+  repeats such a box on every page, but lays the lines out as if it were not there. Their CSS kept a 14 mm bottom
+  padding on the body for it, but a body's padding is laid out once, at the end of the document: every page but the
+  last ran its lines under the foot. The lists, the reports and the markdown documents were never affected: their
+  foot is Chrome's footer template, which prints in the bottom margin.
+- **The fix**: `reporting/src/pdf/page-foot.ts` (`formFootTemplate(text, locale)`) builds the forms' foot as a footer
+  template. Each builder returns it as `foot`, and each `generate*PDF` passes it as `footerHtml`. The `.page-foot`
+  box, its CSS and the body's bottom padding are gone, and so is the renderer's `defaultFooter` opt-out, which only
+  these forms used.
+- **Where Chrome draws the template**, measured on `chrome-headless-shell` 151.0.7922.77 (production's browser) under
+  8, 14 and 30 mm margins: its box is as tall as the bottom margin, but ends 19.5 px (5.2 mm) above the sheet's edge,
+  so its top reaches into the page area. A first try lifted the foot to the top of its box
+  (`align-self: flex-start`), and it printed over the lines again. At the foot of its box, where it stays, its rule is
+  at 1089 px of the 1122.5 px sheet: below the forms' page area, which their 14 mm margin ends at 1069.6 px, and
+  8.9 mm above the sheet's edge, where the lists' foot has always printed.
+- **On paper**: on every page the forms' foot prints about 9 mm lower than before, in the margin, as on the lists.
+  The page area is unchanged, so every page holds the lines it held.
+- Tests: `unit/pdf-page-foot.test.ts` (new) measures the PDF itself, page by page, with `helpers/pdf-page-geometry.ts`,
+  which reads Chrome's drawing commands: the body is clipped to the page area, so a foot that starts below the clip
+  meets no line. It covers a 45-line proforma, a 45-line sales invoice (its original and its copy), a 70-line
+  certificate, a 90-line stock movement, a 150-row list export and a 150-row markdown document. It asks the laid-out
+  page for fixed boxes, and only a draft's watermark may be one: with the old `invoice.pdf.ts` put back, that check
+  fails. One more test pins Chrome's box: a foot lifted to the top of its box overlaps on every page, and if Chrome
+  moves the box, that test fails and the warning in `page-foot.ts` needs another look. `invoice-pdf-form`,
+  `pdf-product-credit`, `stock-movement-document` and `stock-movement-prices` read the foot from the builder's `foot`.
+- The code: PR #1258.

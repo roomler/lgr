@@ -70,6 +70,17 @@ declared but never written), plus a per-currency reconciliation summary.
   margin and must keep `width:100%` (Chrome lays it out in a flex row, where it shrinks to its
   text). `unit/pdf-page-layout.test.ts` measures the grid and the band as Chrome prints them.
 
+- ⚠ **A form's page foot is a footer template, in the bottom margin, never a box in its body** (#1256,
+  `pdf/page-foot.ts`). The invoicing documents, the companion documents and the stock movements build it with
+  `formFootTemplate` (the issuer line, the credit, a rule over both), return it as `foot` and pass it as `footerHtml`.
+  They had painted it as a `position: fixed` box at the foot of the page area: Chrome repeats such a box on every page
+  but lays the lines out as if it were not there (a body's padding is laid out once, at the end), so every page but
+  the last ran its lines under it. The renderer's `defaultFooter` opt-out is gone. ⚠ Chrome's box for a footer
+  template is as tall as the bottom margin but ends 19.5 px (5.2 mm) above the sheet's edge, so its top reaches into
+  the page area: a foot lifted to the top of its box (`align-self: flex-start`) prints over the lines again. Keep it
+  at the foot of its box, and a page's bottom margin over 9 mm. `unit/pdf-page-foot.test.ts` measures every kind of
+  PDF on the file itself (`helpers/pdf-page-geometry.ts`), and fails on any fixed box but a draft's watermark.
+
 ## FR-06 P2 — the rest of the report catalog (2026-08-26)
 
 - ⚠ **`STATUS_OPTIONS` mirrors the Invoice enum exactly.** Offering `completed` (which some
@@ -378,3 +389,29 @@ sale (`cashSaleRef`), so the column read only the latter and stood empty.
   one-document `liveReceipts`) the planner scans every receipt of the org on `{ orgId, type, issueDate }`.
 - ⚠ `meta.forCashSales` (the money the cash register report counts already) reads the hidden `cashSaleNumber`, never
   the cell: a receipt-paid invoice is not issued for a cash sale.
+
+## An invoice, a credit note and a debit note print as the ОРИГИНАЛ and a copy, in the PDF and the Excel (2026-12-15, #1251)
+
+- ⚠ **One rule says which documents print twice, `printsOriginalAndCopy`** (`invoice-doc.i18n.ts`): an outgoing
+  invoice, credit note or debit note prints the ОРИГИНАЛ, then an unmarked copy on a page of its own, in the PDF
+  (`pdf/invoice.pdf.ts`) and in the Excel (`excel/invoicing-single.excel.ts`: the mark under the first title, a page
+  break, then the copy with an empty mark row, so both pages lay out alike). A draft prints once (ЧЕРНОВА on the PDF),
+  and so do a received document and every other type; a caller that names one `copyMark` gets that copy alone. Both
+  formats ask this one function: a type that should print twice goes in its `IN_TWO_COPIES`, never in one format.
+- ⚠ ExcelJS drops a sheet's page breaks when it loads a file: a test reads them from the sheet's XML
+  (`unit/invoice-copies.test.ts`).
+
+## The print note, the terms and a note's reason print whenever they hold text (2026-12-15, #1253)
+
+- ⚠ **A document's texts are read once, in `document-texts.ts`**, for its PDF and its sheet: `documentTexts` (the print
+  note, a credit or debit note's reason, „Словом", the notes, the terms) and `orderTexts` (an order's notes and terms,
+  on both its sheets). Each prints whenever it holds text, on every copy. One of whitespace only prints nothing, not
+  even its label, and a document with none of them prints byte for byte as before (the PDF adds their CSS only when
+  one prints). A new text a document prints is read there, never in one format alone.
+- ⚠ **„Словом" prints without its tax-base tail** (`splitNotes`), from the notes, where an invoice's form writes it, or
+  from a note's `reason`, where a note's form writes it: the reason then prints without it.
+- **The sheet of one document prints the notes** (#1253), unlabelled and without that tail, as the PDF does. LGR-03
+  (2026-08-20) had taken its notes block off, because the block restated the tax base the totals state: #1253
+  replaced that rule.
+- The print note is the print dialog's, else the stored `printNote`, cut at `HEADER_NOTE_MAX` (300). The PDF's route
+  stores a new one; the sheet only prints it.

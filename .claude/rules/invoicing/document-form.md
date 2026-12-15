@@ -141,6 +141,11 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `parts/party.ts`) takes its lines AND its payment method (#1247). Without the method it kept the form's default,
   cash, on an invoice paid by bank, and its issue was refused for a cash refund nobody had taken. A field copied
   from the invoice is copied on both paths, this one and `noteFromInvoice`.
+- ⚠ **A credit or debit note's Reason box is `reason`** (`notesFieldModel: 'reason'`, both directions), and an outgoing
+  note's form writes „Словом" there. Until #1253 neither the model nor the bodies of `POST /invoices` and
+  `PUT /invoices/:id` named it, so every save dropped it and answered 200 (a body schema is a whitelist:
+  `warehouse/products.md`). A field the form binds needs its place in the model and in both bodies. It prints in the
+  PDF and the Excel as „Основание" (`reporting.md`).
 
 ## One list of actions for a document's two bars; „Издай и печатай" asks how to print (2026-11-15)
 
