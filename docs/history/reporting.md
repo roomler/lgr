@@ -429,9 +429,10 @@ The owner's `PRF-2026-00002.pdf`, a proforma of 43 lines: on page 1, line 33 pri
 - **Where Chrome draws the template**, measured on `chrome-headless-shell` 151.0.7922.77 (production's browser) under
   8, 14 and 30 mm margins: its box is as tall as the bottom margin, but ends 19.5 px (5.2 mm) above the sheet's edge,
   so its top reaches into the page area. A first try lifted the foot to the top of its box
-  (`align-self: flex-start`), and it printed over the lines again. At the foot of its box, where it stays, its rule is
-  at 1089 px of the 1122.5 px sheet: below the forms' page area, which their 14 mm margin ends at 1069.6 px, and
-  8.9 mm above the sheet's edge, where the lists' foot has always printed.
+  (`align-self: flex-start`), and it printed over the lines again. At the foot of its box, where it stays, a form's
+  rule is at 1088 px of the 1122 px sheet: below the page area, which the forms' 14 mm margin ends at 1070.3 px, and
+  9 mm above the sheet's edge, where the lists' foot has always printed (theirs, in 7 pt, at 1089 px). Measured on the
+  PDF, on prod too: the owner's PRF-2026-00002 of regal-sf, 47 lines by then, prints clear on both its pages.
 - **On paper**: on every page the forms' foot prints about 9 mm lower than before, in the margin, as on the lists.
   The page area is unchanged, so every page holds the lines it held.
 - Tests: `unit/pdf-page-foot.test.ts` (new) measures the PDF itself, page by page, with `helpers/pdf-page-geometry.ts`,
@@ -442,4 +443,10 @@ The owner's `PRF-2026-00002.pdf`, a proforma of 43 lines: on page 1, line 33 pri
   fails. One more test pins Chrome's box: a foot lifted to the top of its box overlaps on every page, and if Chrome
   moves the box, that test fails and the warning in `page-foot.ts` needs another look. `invoice-pdf-form`,
   `pdf-product-credit`, `stock-movement-document` and `stock-movement-prices` read the foot from the builder's `foot`.
+- **The golden prints were re-taken**: the eight forms and the cash sale without a discount
+  (`unit/print-party-identity`), and the movement sheet the movement e-mail attaches, in every language
+  (`unit/stock-movement-sheet-pin`, which says that sheet must not change by one byte). Every string those hashes read
+  was written out on master and on the branch and diffed whole, 73 documents: each lost exactly its `.page-foot` div,
+  that CSS and the body's 14 mm bottom padding, and nothing else. The issuer line and the credit still print, in the
+  foot Chrome adds to every page. The companions' worksheets keep their hashes.
 - The code: PR #1258.
