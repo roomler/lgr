@@ -48,11 +48,11 @@
     <template #item.quantity="{ item }">
       <span
         :class="{
-          'text-error font-weight-bold': item.quantity <= (item.reorderLevel || 0),
-          'text-success': item.quantity > (item.reorderLevel || 0),
+          'text-error font-weight-bold': roundLevel(item.quantity) <= (item.reorderLevel || 0),
+          'text-success': roundLevel(item.quantity) > (item.reorderLevel || 0),
         }"
       >
-        {{ item.quantity }}
+        {{ roundLevel(item.quantity) }}
       </span>
     </template>
     <template #item.reorderLevel="{ item }">
@@ -75,6 +75,7 @@
 
 <script setup lang="ts">
 import { intlLocale } from 'ui-shared/format'
+import { roundLevel } from 'ui-shared/composables/price-precision'
 import { ref, computed, onMounted } from 'vue'
 import { useAccess } from 'ui-shared/access/useAccess'
 import { useI18n } from 'vue-i18n'

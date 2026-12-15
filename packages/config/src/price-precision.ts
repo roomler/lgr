@@ -15,6 +15,15 @@ export const PRICE_DECIMALS = 4
 /** Decimal places a line's quantity keeps, as typed into a line grid (FR-31.16): a kilogram to the gram. */
 export const QTY_DECIMALS = 3
 
+/**
+ * Decimal places a stock level keeps (#1245). The database works a level out in binary floating point, where a decimal
+ * quantity is not exact: 1040.74 less 1000 is 40.74000000000001, and an adjustment of −40.74 then leaves 7.1e-15 where
+ * the shop meant 0. So every write rounds the level to six places: finer than any quantity a line holds
+ * (`QTY_DECIMALS`), so a sum of lines loses nothing, and than the finest level an import left (five places); far coarser
+ * than a double's crumb (about 1e-10 at a million).
+ */
+export const LEVEL_DECIMALS = 6
+
 /** Decimal places of a margin over the purchase price. */
 export const PERCENT_DECIMALS = 3
 
@@ -45,6 +54,8 @@ export function roundTo(value: unknown, decimals: number): number {
 
 export const roundPrice = (value: unknown): number => roundTo(value, PRICE_DECIMALS)
 export const roundPercent = (value: unknown): number => roundTo(value, PERCENT_DECIMALS)
+/** A stock figure to {@link LEVEL_DECIMALS} places: what a level stores, and what a screen shows of one. Never -0. */
+export const roundLevel = (value: unknown): number => roundTo(value, LEVEL_DECIMALS)
 
 /** The figure with exactly `decimals` places, as a field shows it at rest. Empty for no figure at all. */
 export function formatFixed(value: unknown, decimals: number): string {

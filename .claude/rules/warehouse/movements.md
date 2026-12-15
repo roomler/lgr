@@ -40,6 +40,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `consumeCostLayers`, `restoreCostLayers` take it. A write without it commits at once, outside the
   booking. `movement-confirm-atomic.flow` reads the driver's own calls and fails on one.
 
+- ⚠ **A stock level is rounded at each write** (#1245): `moveLevel` rounds the quantity it works out, and the
+  available quantity, to `LEVEL_DECIMALS` (six) places in the database (`roundedLevel`: `$round`, then `$add` 0, so it
+  is never -0); a level's first write and the reservations' sums (`syncReservedQuantities`) through `roundLevel`.
+  Unrounded, binary floating point left crumbs: 1040.74 − 1000 is 40.74000000000001, and −40.74 more left 7.1e-15
+  where the shop meant 0. A new writer of a level rounds the same way, and a screen prints a level through
+  `roundLevel`.
+
 - ⚠ **Never two operations at once on a transaction's session** (`Promise.all`). Both try to start
   the transaction, and `withTransaction` runs the whole booking again.
 

@@ -277,7 +277,7 @@ const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/comp
 import MovementReversal from '../components/MovementReversal.vue'
 import MovementInvoicing from '../components/MovementInvoicing.vue'
 import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
-import { QTY_DECIMALS } from 'ui-shared/composables/price-precision'
+import { QTY_DECIMALS, roundLevel } from 'ui-shared/composables/price-precision'
 import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -960,7 +960,7 @@ async function fetchLineStock(idx: number, opts: { prefill?: boolean } = {}) {
     const { stockLevels } = await listStockLevels({ productId: line.productId, warehouseId, size: 1 })
     const sl = stockLevels[0]
     if (!sl) { line.stockQty = 0; return }
-    line.stockQty = sl.availableQuantity ?? sl.quantity ?? 0
+    line.stockQty = roundLevel(sl.availableQuantity ?? sl.quantity ?? 0)
     // ⚠ An adjustment's quantity is the CHANGE, never what is on hand: started from the stock, a correction would add
     // the whole stock again. Only its price is taken from the level.
     if (opts.prefill && adjustsInto.value) {
