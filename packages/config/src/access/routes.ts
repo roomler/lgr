@@ -306,6 +306,8 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   // FR-21.18, FR-23: the journal's storno and its settle. The route also requires a storno role.
   ['POST cash-register/documents/:id/storno', any('till.sell', 'sales-docs.edit')],
   ['POST cash-register/documents/:id/settle', any('till.sell', 'sales-docs.edit')],
+  // #1248: the receipt another system printed for an imported invoice, which a refund's storno cites. Its storno's right.
+  ['POST invoices/:id/foreign-receipt', any('cash-sales.storno')],
   ['POST trade/pos/session/:id/device-report', self('devices.report, as the device page (pos.controller)', ['devices.report'])],
   ['POST doc-import/extract', any('doc-import.extract')],
   ['POST doc-import/analyze', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],

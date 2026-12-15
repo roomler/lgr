@@ -312,6 +312,23 @@ export async function recordPayment(id: string, body: PaymentBody, headers: Head
   return data
 }
 
+/** #1248: what the customer's slip says of the receipt another system printed: its moment as `YYYY-MM-DDTHH:mm`. */
+export interface ForeignReceiptBody {
+  unp: string
+  receiptNumber: string
+  printedAt: string
+}
+
+/**
+ * #1248: the receipt another system printed for an imported invoice, brought off the customer's slip, so that a credit
+ * note's refund at the counter storno-es it (`foreign-receipt.controller.ts`); corrected the same way until a storno
+ * cites it. It reaches no device, so it takes no `Idempotency-Key`: a repeat writes the same.
+ */
+export async function bringForeignReceipt(invoiceId: string, body: ForeignReceiptBody): Promise<{ foreignReceipt: ForeignReceiptBody & { deviceNumber: string } }> {
+  const { data } = await httpClient.post(orgPath(`${BASE}/${invoiceId}/foreign-receipt`), body)
+  return data
+}
+
 /** The receipt of a cash-on-delivery invoice, when issuing it did not print one. Sent an empty body. */
 export async function printDeliveryReceipt(id: string, headers: Headers): Promise<ReceiptAnswer> {
   const { data } = await httpClient.post(orgPath(`${BASE}/${id}/receipt`), {}, { headers })

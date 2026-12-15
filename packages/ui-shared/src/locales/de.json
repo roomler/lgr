@@ -1712,7 +1712,7 @@
       "noReceiptOfKind": "Die Rechnung dieser Gutschrift hat einen Beleg, aber keinen, den ein Storno von hier aufheben kann: ein Textbeleg auf einem Fiskalgerät oder umgekehrt, einer per Nachnahme, einer, dessen Druck nichts beweist, oder einer ohne erfasste Nummer oder Gerät. Erstatten Sie per Überweisung.",
       "noReceiptUnpaid": "Rechnung {invoice} hat in LGR keine Zahlung, also gibt diese Gutschrift nichts bar oder per Karte zurück: Sie mindert, was auf die Rechnung geschuldet wird. Stellen Sie die Zahlungsart auf Banküberweisung.",
       "noReceiptByBank": "Rechnung {invoice} wurde nicht an der Kasse bar oder per Karte bezahlt, also geht auch das Geld dieser Gutschrift nicht an der Kasse zurück, sondern per Überweisung. Stellen Sie die Zahlungsart auf Banküberweisung.",
-      "noReceiptImported": "Rechnung {invoice} wurde aus einem anderen System importiert und dort bar oder per Karte bezahlt: Dieses System hat ihren Bon gedruckt, und LGR hat keinen zum Stornieren. Erstatten Sie per Überweisung.",
+      "noReceiptImported": "Rechnung {invoice} wurde aus einem anderen System importiert und dort bar oder per Karte bezahlt: Dieses System hat ihren Bon gedruckt, und LGR hat keinen eigenen zum Stornieren. Geben Sie diesen Bon vom Kassenzettel des Kunden ein, um an der Kasse zu erstatten, oder erstatten Sie per Überweisung.",
       "noReceiptNoInvoice": "Zu dieser Gutschrift gibt es in LGR keine Rechnung, also keinen Bon zum Stornieren. Erstatten Sie per Überweisung.",
       "issueByBank": "Per Überweisung ausstellen",
       "refundExceeds": "Diese Erstattung ist höher als das, was die Bons der Rechnung hier noch enthalten ({left}). Erstatten Sie so viel auf diesem Weg und den Rest per Überweisung.",
@@ -1792,7 +1792,9 @@
       "stornoLineUnknown": "Eine dieser Zeilen gehört nicht zu diesem Verkauf. Es wurde nichts storniert.",
       "stornoQuantityInvalid": "Eine Rückgabemenge ist größer als 0, mit höchstens drei Dezimalstellen. Es wurde nichts storniert.",
       "stornoNotSplittable": "Eine Zeile dieses Verkaufs hat einen negativen Betrag, daher kann er nicht zeilenweise zurückgegeben werden. Stornieren Sie ihn ganz. Es wurde nichts storniert.",
-      "stornoRefundNotPositive": "Jede Zeile einer Erstattung ist größer als 0. Es wurde nichts storniert."
+      "stornoRefundNotPositive": "Jede Zeile einer Erstattung ist größer als 0. Es wurde nichts storniert.",
+      "bringReceipt": "Bon eingeben",
+      "foreignReceiptChanged": "Der Bon, auf den sich diese Erstattung bezieht, wurde während ihrer Vorbereitung korrigiert, daher wurde nichts gedruckt. Drücken Sie erneut: Sie bezieht sich dann auf den Bon, wie er jetzt ist."
     },
     "origin": {
       "pos": "Kasse",
@@ -1847,7 +1849,29 @@
     "empty": "Noch keine Kassenverkäufe",
     "emptyHint": "Hier erscheinen die Verkäufe der Kasse, des Büros und der Importe.",
     "noTime": "importierter Tag, ohne Uhrzeit",
-    "view": "Öffnen"
+    "view": "Öffnen",
+    "foreignReceipt": {
+      "title": "Der Bon zu Rechnung {invoice}",
+      "intro": "Ein anderes System hat den Bon dieser Rechnung auf dem Fiskalgerät dieses Geschäfts gedruckt. Übernehmen Sie УНП, Nummer, Datum und Uhrzeit vom Kassenzettel des Kunden: Das Storno, das das Geld zurückgibt, nennt sie und wird auf dem Gerät gedruckt, das die УНП nennt.",
+      "unp": "УНП",
+      "unpHint": "Wie auf dem Kassenzettel gedruckt: ED123456-0001-0012345",
+      "receiptNumber": "Bonnummer",
+      "receiptNumberHint": "Die Ziffern auf dem Kassenzettel, wie gedruckt",
+      "date": "Datum auf dem Bon",
+      "time": "Uhrzeit auf dem Bon",
+      "saveAndIssue": "Speichern und ausstellen",
+      "saveAndRefund": "Speichern und erstatten",
+      "refused": {
+        "notImported": "Rechnung {invoice} wurde nicht aus einem anderen System importiert: Ihre Erstattung nennt den eigenen Bon von LGR.",
+        "notAtCounter": "Rechnung {invoice} wurde nicht vollständig bar oder per Karte bezahlt, daher hat kein Bon sie ganz gedruckt. Erstatten Sie per Überweisung.",
+        "unp": "Das ist keine УНП: Der Kassenzettel druckt die Nummer des Geräts, des Bedieners und des Verkaufs, etwa ED123456-0001-0012345.",
+        "number": "Die Bonnummer sind die Ziffern auf dem Kassenzettel.",
+        "date": "Datum und Uhrzeit sind die auf dem Bon gedruckten, und sie liegen nicht in der Zukunft.",
+        "device": "Die УНП nennt das Gerät {device}, das diese Organisation nicht hat. Ein Storno wird auf dem Gerät gedruckt, das den Bon gedruckt hat: Fügen Sie dieses Gerät zuerst unter seiner Nummer hinzu.",
+        "taken": "Rechnung {document} nennt diesen Bon bereits. Ein Bon wird einmal erstattet: Prüfen Sie den Kassenzettel, oder erstatten Sie per Überweisung.",
+        "cited": "Ein Storno nennt bereits den für Rechnung {invoice} eingegebenen Bon, daher bleibt er, wie er ist."
+      }
+    }
   },
   "settings": {
     "organization": "Organisation",
@@ -2101,6 +2125,7 @@
         "execute": "Ausgeführt",
         "export": "Exportiert",
         "file": "Eingereicht",
+        "foreign_receipt": "Bon eines anderen Systems erfasst",
         "generate": "Erzeugt",
         "generate_external": "Lieferantenbestellung erzeugt",
         "import": "Importiert",

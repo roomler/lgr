@@ -103,8 +103,11 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
   const lastReceiptTakesPayment = ref(false)
   /** FR-31.8: the articles the last refusal is about, so the form can mark their lines. Cleared by the next attempt. */
   const lastShortages = ref<LineShortage[]>([])
-  /** #1247: what the last refusal was, by its code and reason, for the way out the form offers. Cleared by the next attempt. */
-  const lastRefusal = ref<{ code?: string; reason?: string } | null>(null)
+  /**
+   * #1247: what the last refusal was, by its code and reason, for the way out the form offers, and the invoice it names
+   * (#1248: a receipt brought off the slip is that invoice's). Cleared by the next attempt.
+   */
+  const lastRefusal = ref<{ code?: string; reason?: string; invoice?: { id?: string; number?: string } } | null>(null)
 
   type Then = (invoice: any) => Promise<void> | void
   /** The document waiting on the transfer dialog, and what its caller does once it is issued. */
@@ -171,7 +174,7 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
     lastError.value = receiptRefusalMessage(t, e, t('common.operationFailed'))
     lastShortages.value = shortagesOfRefusal(e)
     const data = e?.response?.data
-    lastRefusal.value = data?.code ? { code: data.code, reason: data.reason } : null
+    lastRefusal.value = data?.code ? { code: data.code, reason: data.reason, ...(data.invoice?.id ? { invoice: data.invoice } : {}) } : null
     showError(lastError.value)
     return 'failed'
   }

@@ -53,6 +53,7 @@ import { booksImportController, booksLedgerController } from './accounting/contr
 // Invoicing controllers
 import { contactController } from './invoicing/controllers/contact.controller.js'
 import { invoiceController } from './invoicing/controllers/invoice.controller.js'
+import { foreignReceiptController } from './invoicing/controllers/foreign-receipt.controller.js'
 import { numberClashController } from './invoicing/controllers/number-clash.controller.js'
 import { orderController } from './invoicing/controllers/order.controller.js'
 import { internalOrderController } from './invoicing/controllers/internal-order.controller.js'
@@ -261,7 +262,9 @@ export function createApiApp() {
 
         // Invoicing
         .use(contactController)
-        .use(invoiceController)
+        // #1248: and the receipt another system printed for an imported invoice, for a refund's storno to cite. One
+        // `.use` for both: the chain is as long as the type checker follows.
+        .use(new Elysia().use(invoiceController).use(foreignReceiptController))
         .use(numberClashController)
         .use(orderController)
         .use(internalOrderController)

@@ -26,6 +26,49 @@ export function refundGoesByBank(data: { code?: string } | null | undefined): bo
   return data?.code === 'no_receipt_to_storno'
 }
 
+/**
+ * #1248: the refusal whose other way out is at the counter after all: the invoice was imported, and the receipt the
+ * system it came from printed for it is brought off the customer's slip (`BringReceiptDialog.vue`). A storno then cites
+ * that receipt. The bank stays the other way (`refundGoesByBank`).
+ */
+export function bringsForeignReceipt(data: { code?: string; reason?: string } | null | undefined): boolean {
+  return data?.code === 'no_receipt_to_storno' && data.reason === 'imported'
+}
+
+/** #1248: why the receipt a person brought for an imported invoice was refused, by the refusal's `reason`. */
+const FOREIGN_RECEIPT_KEYS: Record<string, string> = {
+  not_imported: 'cashRegister.foreignReceipt.refused.notImported',
+  not_at_counter: 'cashRegister.foreignReceipt.refused.notAtCounter',
+  unp: 'cashRegister.foreignReceipt.refused.unp',
+  number: 'cashRegister.foreignReceipt.refused.number',
+  date: 'cashRegister.foreignReceipt.refused.date',
+  device: 'cashRegister.foreignReceipt.refused.device',
+  taken: 'cashRegister.foreignReceipt.refused.taken',
+}
+
+/**
+ * #1248: the message key of a refused `POST /invoices/:id/foreign-receipt`, or null when it is none of its own (the
+ * server's text will do). Its parameters: `invoice` (the dialog's), `document` (the invoice that cites it already),
+ * `device` (the device the УНП names).
+ */
+export function foreignReceiptRefusalKey(data: { code?: string; reason?: string } | null | undefined): string | null {
+  if (data?.code === 'foreign_receipt_cited') return 'cashRegister.foreignReceipt.refused.cited'
+  if (data?.code !== 'foreign_receipt_refused') return null
+  return FOREIGN_RECEIPT_KEYS[String(data.reason)] ?? null
+}
+
+/** A УНП as Н-18 writes it, the server's `FOREIGN_UNP`: the device's 8 characters, the operator's 4 digits, the sale's 7. */
+export const UNP_FORMAT = /^[A-Z]{2}\d{6}-\d{4}-\d{7}$/
+
+/**
+ * #1248: the УНП an imported invoice's notes carry („УНП: ED338085-1111-0082884"), upper-cased, or '' when they carry
+ * none. Few do (7 of 916 of the shop's on 2026-12-15): the person then copies it off the slip.
+ */
+export function unpInNotes(notes: unknown): string {
+  const m = /УНП\s*:?\s*([A-Za-z]{2}\d{6}-\d{4}-\d{7})\b/.exec(typeof notes === 'string' ? notes : '')
+  return m ? m[1].toUpperCase() : ''
+}
+
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
 export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean } | null | undefined): string | null {
   switch (data?.code) {
@@ -64,6 +107,8 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     // FR-23 R2: a refund on a credit note. #1247: with no receipt in LGR, what the invoice says of its money.
     case 'no_receipt_to_storno':
       return NO_RECEIPT_KEYS[String(data.reason)] ?? 'cashRegister.receipt.noReceiptToStorno'
+    // #1248: the receipt brought for an imported invoice was corrected while its storno was being prepared.
+    case 'foreign_receipt_changed': return 'cashRegister.receipt.foreignReceiptChanged'
     case 'refund_exceeds_receipts': return data.atIssue ? 'cashRegister.receipt.refundExceedsAtIssue' : 'cashRegister.receipt.refundExceeds'
     case 'refund_exceeds_paid': return data.atIssue ? 'cashRegister.receipt.refundExceedsPaidAtIssue' : 'cashRegister.receipt.refundExceedsPaid'
     case 'receipt_on_other_device': return 'cashRegister.receipt.refundOtherDevice'

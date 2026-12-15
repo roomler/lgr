@@ -182,3 +182,11 @@ export function dayInZone(value: unknown, timeZone?: string): string {
   const p = partsOf(d, timeZone)
   return `${p.y}-${pad(p.mo)}-${pad(p.da)}`
 }
+
+/** The time of day of a moment in an IANA zone, as `HH:mm` (a machine's form: what a time input holds). */
+export function timeInZone(value: unknown, timeZone?: string): string {
+  const d = toDate(value)
+  if (!d) return ''
+  const p = partsOf(d, timeZone)
+  return `${pad(p.h)}:${pad(p.mi)}`
+}

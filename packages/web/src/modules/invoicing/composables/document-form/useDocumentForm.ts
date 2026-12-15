@@ -19,7 +19,8 @@
 import { ref, computed } from 'vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
-import { refundGoesByBank } from 'ui-shared/cash-register/receipt-refusal'
+import { bringsForeignReceipt, refundGoesByBank } from 'ui-shared/cash-register/receipt-refusal'
+import { useAccess } from 'ui-shared/access/useAccess'
 import { stockReceiptLevelsQuery } from 'config/stock-receipt-price'
 import type { PrintSettings } from '../print-settings'
 import type { DocumentTypeConfig, PrintChoice, UseDocumentFormOptions } from './types'
@@ -337,6 +338,19 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     await issueFromForm(null)
   }
 
+  /**
+   * #1248: a credit note on an IMPORTED invoice paid at the counter can give its money back there after all: the receipt
+   * the other system printed is brought off the customer's slip (`BringReceiptDialog.vue`), and the note is issued
+   * again, its storno citing that receipt. Offered to whoever may storno a sale, as the route's rule asks.
+   */
+  const bringReceiptOffered = computed(() => config.apiType === 'credit_note' && config.direction === 'outgoing'
+    && bringsForeignReceipt(issuer.lastRefusal.value) && !!issuer.lastRefusal.value?.invoice?.id && useAccess().can('cash-sales.storno'))
+  const bringReceiptInvoice = computed(() => issuer.lastRefusal.value?.invoice ?? null)
+  const showBringReceipt = ref(false)
+  async function issueWithBroughtReceipt() {
+    await issueFromForm(null)
+  }
+
   /** FR-22.21: a credit or debit note for this invoice — its form opens on the invoice's customer and lines. */
   function openNote(type: 'credit_note' | 'debit_note') {
     const id = route.params.id
@@ -403,6 +417,8 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     adoptCreated: (id: string) => opts.onCreated?.(id),
     // FR-22.17/.18: issue from the form, and the stock check in front of it
     issuable, isDraftDoc, issuing, issueFromForm, issueError, lineRefusalOf, issueByBankOffered, issueByBank,
+    // #1248: the receipt another system printed for an imported invoice, brought off the slip, and the issue again
+    bringReceiptOffered, bringReceiptInvoice, showBringReceipt, issueWithBroughtReceipt,
     // FR-31.6 / .8: what the shell says of a failed load (with Retry: `loadDocument`) and of a refused save.
     loadError: feedback.loadError,
     refusal: feedback.refusal,
