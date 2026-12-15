@@ -42,6 +42,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   one). A device that exists but fails is never silently skipped — only `closeWithoutFiscal`
   bypasses it, and only for admin/manager.
 
+- **The close reads the printer gate too** (#1266). With it off and nothing holding the warehouse's
+  device (`cash-register-till.ts#zIsTheDevices`), the close runs no Z: that Z is printed on the device
+  by hand (regal-sf). The session closes as `skipped`, for its cashier too. Nothing is sent to the
+  device, and the report is kept, not printed. The preview and the answer say `zOnDevice`, and the
+  dialog tells the person to print the Z on the device. A device that is held still runs its Z, and
+  with the gate on a device nobody holds is still the loud 503 above.
+
 - Model: `closingBreakdown[{method,expected,counted?,difference?}]`, `fiscalStatus`,
   `fiscalError`, `zReportNumber`, `fiscalClosedAt`, `fiscalDeviceId`, and **`totalOther`**
   (mobile/voucher were accepted per transaction but never summed, so the close screen had no
