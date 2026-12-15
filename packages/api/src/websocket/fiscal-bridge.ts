@@ -44,7 +44,7 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { OFF_HOME, createBridgePrinter, markOnline, offHome, writeDevice, type BridgeRefusal } from './fiscal-bridge-device.js'
+import { OFF_HOME, createBridgePrinter, letGoOffHome, markOnline, offHome, writeDevice, type BridgeRefusal, type HeldBridge } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
 import type { IFiscalPrinter, FiscalExchangeOptions } from 'fiscal/types'
@@ -884,18 +884,24 @@ export function handleOpen(ws: any): void {
 }
 
 /**
- * FR-24.45/24.48: heartbeat the rows this pod holds, and let go of every bridge whose row is no
- * longer its own: taken over on another pod, revoked there, or released. Runs every `HEARTBEAT_MS`
- * until `closeAllBridges` stops it. Exported for the tests.
+ * FR-24.45/24.48: heartbeat the rows this pod holds, and let go of every bridge whose row is no longer its own: taken
+ * over on another pod, revoked there, or released. #1222: before that, of every bridge whose organisation is not written
+ * here now (`letGoOffHome`). Runs every `HEARTBEAT_MS` until `closeAllBridges` stops it. Exported for the tests.
  */
 export async function presenceTick(): Promise<void> {
-  const held: Array<{ orgId: string; deviceNumber: string; connId: string; ws: any }> = []
+  const held: HeldBridge[] = []
   for (const ws of bridgeConnections.values()) {
     const entry = wsDeviceMap.get(socketKey(ws))
-    if (entry) held.push({ orgId: entry.orgId, deviceNumber: String(entry.deviceNumber), connId: connIdOf(ws), ws })
+    if (entry) held.push({ ...entry, deviceNumber: String(entry.deviceNumber), connId: connIdOf(ws), ws, key: socketKey(ws) })
   }
   if (!held.length) return
-  for (const lost of await heartbeatPresence(held)) {
+  // #1222: first, the bridges of an organisation not written here go, each once nothing of it is in flight.
+  const gone = await letGoOffHome(held, {
+    holds: h => sameSocket(bridgeConnections.get(bridgeKey(h.orgId, h.deviceNumber)), h.ws),
+    commandOut: h => [...pendingCommands.values()].some(p => sameSocket(p.ws, h.ws)),
+    withdraw: h => withdraw(h.ws, OFF_HOME),
+  })
+  for (const lost of await heartbeatPresence(held.filter(h => !gone.has(h)))) {
     const h = held.find(x => x.connId === lost.connId)
     if (!h) continue
     if (lost.reason === 'released') {

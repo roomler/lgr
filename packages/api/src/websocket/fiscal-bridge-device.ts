@@ -2,13 +2,16 @@ import { WebSocketFiscalPrinter } from 'fiscal/ws-fiscal-printer'
 import { WsTremolFiscalPrinter } from 'fiscal/ws-tremol-printer'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
 import type { IFiscalPrinter, FiscalExchangeOptions } from 'fiscal/types'
-import { HomeElsewhereError, homeOf, isHomeHere } from 'db/home/home'
+import { deviceTurnTaken } from 'fiscal/device-turn'
+import { unregisterPrinter } from 'fiscal/fiscal-device.service'
+import { HomeElsewhereError, anyOrgAwayFromHome, homeOf, isHomeHere } from 'db/home/home'
 import { getRepos } from 'services/context'
 import { logger } from 'services/logger'
 
 /**
  * What a fiscal bridge's registration does with its device, beside the socket itself (`fiscal-bridge.ts`): the driver
- * it builds, whether this server serves the device at all, and the device row's status.
+ * it builds, whether this server serves the device at all, and since when no longer (`letGoOffHome`), and the device
+ * row's status.
  */
 
 /**
@@ -59,6 +62,63 @@ export async function offHome(orgId: string, said: { deviceNumber: string; kind:
   const home = await homeOf(orgId)
   logger.warn({ ...said, orgId, home: home.home, state: home.state }, 'Fiscal bridge refused: its organisation is not written here now')
   return OFF_HOME
+}
+
+/** A bridge the hub holds, as its timer sees it (`presenceTick`). `key` is its socket's identity (`socketKey`). */
+export interface HeldBridge {
+  orgId: string
+  deviceNumber: string
+  deviceId?: string
+  connId: string
+  ws: any
+  key: object
+}
+
+/** What only the hub knows of a held bridge: whether it is still the registered one, has a command out, and how it goes. */
+export interface HubOfBridges {
+  holds(h: HeldBridge): boolean
+  commandOut(h: HeldBridge): boolean
+  withdraw(h: HeldBridge): Promise<void>
+}
+
+/** Sockets out of the routing already, waiting for what of theirs was in flight: they go once it ends, home or not. */
+const leaving = new WeakSet<object>()
+
+/**
+ * Let go of every held bridge whose organisation this server does not write now (FR-20.4, roomler/lgr#1222): a move
+ * froze it here, or it lives on another server. Each is refused with `org_home_elsewhere` and closed (`withdraw`), and
+ * tries again: refused, as a registration is (`offHome`), until the organisation is home here again. On the hub's
+ * timer, before the heartbeat. Returns the bridges let go, whose presence rows are released.
+ *
+ * ⚠ Never cut. A command handed to a socket may have reached the device, and is never sent again (#869), and between
+ * two commands of a document none is out. A bridge with a command out, or whose device's turn is taken, is taken out of
+ * the routing at once, so nothing new reaches it, and goes on the first tick after that has ended. Its check and its
+ * withdrawal run with no await between them.
+ * ⚠ In time: a move's freeze forgets the cached home, and the org leaves no sooner than `DRAIN_AFTER_MS` (20 s) after
+ * it, so by the first tick after the freeze (`HEARTBEAT_MS`, 5 s) nothing new reaches a bridge of the org.
+ */
+export async function letGoOffHome(held: HeldBridge[], hub: HubOfBridges): Promise<Set<HeldBridge>> {
+  const away = new Set<string>()
+  // On global, while no org has ever moved, none is away: no lookup per org.
+  if (await anyOrgAwayFromHome()) {
+    for (const orgId of new Set(held.map(h => h.orgId))) if (!(await isHomeHere(orgId))) away.add(orgId)
+  }
+  const gone = new Set<HeldBridge>()
+  for (const h of held) {
+    if ((!away.has(h.orgId) && !leaving.has(h.key)) || !hub.holds(h)) continue
+    const said = { orgId: h.orgId, deviceNumber: h.deviceNumber }
+    if (hub.commandOut(h) || (!!h.deviceId && deviceTurnTaken(h.deviceId))) {
+      if (leaving.has(h.key)) continue
+      leaving.add(h.key)
+      if (h.deviceId) unregisterPrinter(h.deviceId)
+      logger.warn(said, 'Fiscal bridge out of the routing: its organisation is not written here now. It goes once its command has ended')
+      continue
+    }
+    logger.warn(said, 'Fiscal bridge let go: its organisation is not written here now')
+    await hub.withdraw(h)
+    gone.add(h)
+  }
+  return gone
 }
 
 /**

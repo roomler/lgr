@@ -6,11 +6,12 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { Desktop, FiscalDevice, OrgHome } from 'db/models'
 import { HomeElsewhereError, forgetAllHomes, homeOf } from 'db/home/home'
-import { isDeviceConnected } from 'fiscal/fiscal-device.service'
+import { getPrinter, isDeviceConnected } from 'fiscal/fiscal-device.service'
+import { deviceTurn } from 'fiscal/device-turn'
 import { livePresence } from 'services/biz/fiscal-presence.service'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
 import { logger } from 'services/logger'
-import { bridgeHolder, handleClose, handleMessage } from '../../../api/src/websocket/fiscal-bridge'
+import { bridgeHolder, handleClose, handleMessage, presenceTick } from '../../../api/src/websocket/fiscal-bridge'
 
 /**
  * roomler/lgr#1222: a till's bridge is routed only where its organisation is written, and every bridge the hub routes
@@ -47,6 +48,9 @@ function fakeWs() {
  * org's home row on this master in `state`.
  */
 async function till(state: 'active' | 'freezing' | 'frozen') {
+  // A second till is seeded as the first was, while this server is not yet a master.
+  ;(config.node as any).role = saved.role
+  forgetAllHomes()
   const org = await createTestOrg()
   const wh = await createTestWarehouse(org._id)
   const device = await createTestFiscalDevice(org._id, wh._id, { connectionType: 'desktop', manufacturer: 'datecs' } as any)
@@ -64,10 +68,36 @@ async function till(state: 'active' | 'freezing' | 'frozen') {
   return { orgId, deviceId: String(device._id), deviceNumber, msg: { type: 'fiscal:bridge:register', deviceNumber, orgId, token } }
 }
 
-/** The org's home row in `state` now, as a move or its end writes it. */
-async function homeState(orgId: string, state: string) {
-  await OrgHome.collection.updateOne({ orgId: new mongoose.Types.ObjectId(orgId) }, { $set: { state } })
+/** The org's home row in `state` now, on `home`, as a move or its end writes it (and forgets the cached home). */
+async function homeState(orgId: string, state: string, home = NODE) {
+  await OrgHome.collection.updateOne({ orgId: new mongoose.Types.ObjectId(orgId) }, { $set: { state, home } })
   forgetAllHomes()
+}
+
+type Till = Awaited<ReturnType<typeof till>>
+
+/** The till's bridge on a new socket, told it is registered. */
+async function registered(t: Till) {
+  const ws = fakeWs()
+  await handleMessage(ws, t.msg)
+  expect(ws.last('fiscal:bridge:registered')?.deviceNumber).toBe(t.deviceNumber)
+  return ws
+}
+
+/** Let go: refused with the word a bridge tries again on, its socket closed, nothing routed, its presence row released. */
+async function expectLetGo(t: Till, ws: ReturnType<typeof fakeWs>) {
+  expect(ws.last('fiscal:bridge:error')?.code).toBe('org_home_elsewhere')
+  expect(ws.closed.map(c => c.reason)).toEqual(['org_home_elsewhere'])
+  expect(isDeviceConnected(t.deviceId)).toBe(false)
+  expect(bridgeHolder(t.orgId, t.deviceNumber)).toBeNull()
+  expect(await livePresence({ orgId: t.orgId, deviceNumber: t.deviceNumber })).toBeNull()
+}
+
+/** Still held: told nothing, its socket open, its presence row its own. */
+async function expectHeld(t: Till, ws: ReturnType<typeof fakeWs>) {
+  expect(ws.has('fiscal:bridge:error')).toBe(false)
+  expect(ws.closed).toEqual([])
+  expect(await livePresence({ orgId: t.orgId, deviceNumber: t.deviceNumber })).not.toBeNull()
 }
 
 /** A status write of the device that fails, whichever call makes it. */
@@ -161,6 +191,97 @@ describe('every bridge the hub routes is answered (#1222)', () => {
       expect(await livePresence({ orgId: t.orgId, deviceNumber: t.deviceNumber })).toBeNull()
     } finally {
       write.mockRestore()
+      await handleClose(ws)
+    }
+  })
+})
+
+/**
+ * The owner's ruling on #1222, "Hub lets go": when an organisation leaves its master, the hub drops its bridges with
+ * `org_home_elsewhere`. They try again and are refused until it is home again. On real machines the till's bridge held
+ * the master's hub through the whole stay on the cloud. One presence tick (`HEARTBEAT_MS`) after the home changes;
+ * a move freezes the org and forgets its cached home, as `homeState` does here.
+ */
+describe('the hub lets go of an organisation\'s bridges when it leaves (#1222)', () => {
+  it('within one tick of a freeze, and keeps the bridges of an organisation still written here', async () => {
+    const t = await till('active')
+    const other = await till('active')
+    const ws = await registered(t)
+    const kept = await registered(other)
+    try {
+      await presenceTick()
+      await expectHeld(t, ws)
+      await homeState(t.orgId, 'freezing')
+      await presenceTick()
+      await expectLetGo(t, ws)
+      await expectHeld(other, kept)
+      expect(isDeviceConnected(other.deviceId)).toBe(true)
+    } finally {
+      await handleClose(ws)
+      await handleClose(kept)
+    }
+  })
+
+  it('within one tick once it lives on the cloud; refused there, and told it is registered once it is home again', async () => {
+    const t = await till('active')
+    const ws = await registered(t)
+    const retry = fakeWs()
+    const back = fakeWs()
+    try {
+      await homeState(t.orgId, 'active', 'global')
+      await presenceTick()
+      await expectLetGo(t, ws)
+      // Its retry is refused: on a master whose organisation lives on the cloud, a desktop is told where it went.
+      await handleMessage(retry, t.msg)
+      expect(retry.last('fiscal:bridge:error')?.code).toBe('org_moved')
+      expect(retry.has('fiscal:bridge:registered')).toBe(false)
+
+      await homeState(t.orgId, 'active', NODE)
+      await handleMessage(back, t.msg)
+      expect(back.last('fiscal:bridge:registered')?.deviceNumber).toBe(t.deviceNumber)
+      expect(isDeviceConnected(t.deviceId)).toBe(true)
+    } finally {
+      for (const s of [ws, retry, back]) await handleClose(s)
+    }
+  })
+
+  it('a bridge with a command out goes only once the command has ended, and nothing new is routed to it meanwhile', async () => {
+    const t = await till('active')
+    const ws = await registered(t)
+    try {
+      const status = getPrinter(t.deviceId).getStatus()
+      const command = ws.last('fiscal:command')
+      expect(command?.commandId).toBeTruthy()
+      await homeState(t.orgId, 'freezing')
+      await presenceTick()
+      await expectHeld(t, ws)
+      expect(isDeviceConnected(t.deviceId)).toBe(false)
+
+      await handleMessage(ws, { type: 'fiscal:response:error', commandId: command.commandId, error: 'the printer answered' })
+      expect((await status).errors).toEqual(['the printer answered'])
+      await presenceTick()
+      await expectLetGo(t, ws)
+    } finally {
+      await handleClose(ws)
+    }
+  })
+
+  it('a bridge whose device prints a document goes only once the document has ended, not between its commands', async () => {
+    const t = await till('active')
+    const ws = await registered(t)
+    try {
+      let end!: () => void
+      const document = deviceTurn(t.deviceId, () => new Promise<void>(resolve => { end = resolve }))
+      await homeState(t.orgId, 'freezing')
+      await presenceTick()
+      await expectHeld(t, ws)
+      expect(isDeviceConnected(t.deviceId)).toBe(false)
+
+      end()
+      await document
+      await presenceTick()
+      await expectLetGo(t, ws)
+    } finally {
       await handleClose(ws)
     }
   })
