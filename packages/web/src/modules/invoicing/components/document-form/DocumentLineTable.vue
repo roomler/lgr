@@ -123,7 +123,7 @@
            side panel open — the row could not be read without scrolling sideways.
            `line-grid` (ui-shared/styles/line-grid.css): every field of a row is underlined on one line, with the
            linked article's chip hanging under it. -->
-      <v-table density="compact" class="line-table line-grid">
+      <v-table density="compact" class="line-table line-grid" hover>
       <thead>
         <tr>
           <th class="line-no">{{ $t('invoicing.lineNoShort') }}</th>

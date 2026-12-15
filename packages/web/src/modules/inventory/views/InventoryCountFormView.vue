@@ -353,7 +353,8 @@ const { entryNote, highlighted, addArticles } = useCountArticles({
 
 function rowProps({ item }: { item: CountLine }) {
   const id = String(item.productId)
-  return { 'data-testid': 'count-line', 'data-product': id, class: highlighted.value === id ? 'count-line--found' : '' }
+  // The found line is amber: it hovers in the primary colour (`row-warm`, #1265).
+  return { 'data-testid': 'count-line', 'data-product': id, class: highlighted.value === id ? 'count-line--found row-warm' : '' }
 }
 
 /**

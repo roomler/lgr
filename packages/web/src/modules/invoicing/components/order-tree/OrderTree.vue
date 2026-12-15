@@ -15,6 +15,7 @@
   <v-table
     ref="tableRef"
     density="compact"
+    hover
     class="order-tree line-grid"
     :style="{ '--tree-min-width': `${minWidth}px` }"
     data-testid="order-tree"
@@ -162,6 +163,8 @@ function rowClasses(node: TreeNode) {
       'order-tree__row--flagged': needsAttention(node.flags),
       'order-tree__row--editing': !!node.editing,
       'order-tree__row--hit': highlighted.value === node.id,
+      // Amber already: it hovers in the primary colour (`ui-shared/styles/row-hover.css`, #1265).
+      'row-warm': needsAttention(node.flags) || highlighted.value === node.id,
     },
     own,
   ]

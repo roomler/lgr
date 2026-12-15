@@ -122,7 +122,7 @@
            a new line past the last one), and fits a 1366 px laptop: the article column takes what
            the fixed columns leave instead of half the viewport. -->
       <div ref="lineTableRef" class="overflow-x-auto" @keydown.capture="onGridKeydown">
-        <v-table density="compact" class="line-table">
+        <v-table density="compact" class="line-table" hover>
           <thead>
             <tr>
               <th style="min-width:220px">{{ $t('warehouse.product') }}</th>

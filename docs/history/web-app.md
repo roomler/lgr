@@ -234,3 +234,22 @@ Debit Notes moved from Vendors group (outgoing-direction) to Outgoing Documents.
   `document-lists.spec` (5). Walks P5-invoice and P6 assert the remembered method, the place of
   deal and the 1366 fit; P7-chain issues through ⋮ → „Издай", one click more than the old row icon,
   until the client order links its invoice (FR-22.35).
+
+## A hovered grid row is orange (owner, 2026-12-15, #1265)
+
+The owner: "increase the contrast of hover over grid rows with orange color (or other with more contrast for particular
+case)". Vuetify marked a hovered row with black at 4 % (white at 4 % on the dark theme): on a list it was hardly seen,
+and the line grids did not hover at all.
+
+- One rule for every grid, `ui-shared/styles/row-hover.css` (loaded by `plugins/vuetify.ts`): a hovered row of a
+  `hover` table takes the theme's `row-hover` (orange) at `row-hover-opacity` over its cells, and a 3 px strip of it at
+  its start. Every data table hovers (the defaults); a line grid turns it on with `hover` (a document's lines, a
+  movement's lines, the order trees). A new grid of rows does the same, never a hover style of its own.
+- The colours: `#ef6c00` at 22 % on the light theme (the row reads about 13:1 with its ink), `#ffa726` at 28 % on the
+  dark one (about 7:1).
+- A row that is already amber or orange carries `row-warm` and hovers in the primary colour (an order tree's flagged or
+  found line, the count's found line): orange over amber does not stand out.
+- ⚠ **The selectors repeat `.v-table--hover`.** Vuetify's own rule has the same selector, and its CSS comes with each
+  view's chunk, after the shell's: without the extra class its 4 % grey wins wherever a view loads later.
+- Checked with Vuetify's whole stylesheet loaded after the rule (the worst order), on both themes: the plain row's
+  tint and strip are orange, a `row-warm` row's are the primary colour.
