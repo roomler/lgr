@@ -11,8 +11,9 @@ import { openSelect } from './helpers/vuetify'
  * system, text with its leading zeros) are empty until given; the Products list finds an article by its code.
  *
  * Pricing tab: the tiers table begins with the article's purchase price and selling price, the SAME figures as the
- * fields above it; a price keeps four decimals and a margin three (0.0472, 2000.555), shown in full; and every one of
- * those fields is wide enough for its figures, whichever filter columns the table shows.
+ * fields above it; a price keeps eight decimals and shows four at least, a margin keeps three (0.0472, 0.05302731,
+ * 2000.555) (#1254); and every one of those fields is wide enough for its figures, whichever filter columns the table
+ * shows.
  *
  * Geometry is read from the rendered boxes, because the layout IS the requirement.
  *
@@ -429,7 +430,7 @@ test('a new article with no category is told so on the field, and nothing is sen
   expect(posts).toEqual([])
 })
 
-test('a price keeps four decimals and a margin three, shown in full', async ({ page }) => {
+test('a price keeps eight decimals and shows four at least, a margin three, shown in full', async ({ page }) => {
   const product = await makeProduct({
     purchasePrice: 0.0472, sellingPrice: 0.059,
     priceTiers: [{ name: 'Цена 1', percent: 0, finalPrice: 0.0472, manualOverride: false }],
@@ -437,7 +438,7 @@ test('a price keeps four decimals and a margin three, shown in full', async ({ p
   await loginForApp(page)
   await openPricing(page, product)
 
-  // At rest: every decimal, the trailing zeros too.
+  // At rest: a price to four decimals at least, the trailing zeros too; a margin to its three.
   await expect(input(page, 'base-purchase-price')).toHaveValue('0.0472')
   await expect(input(page, 'base-selling-price')).toHaveValue('0.0590')
   await expect(input(page, 'base-selling-margin')).toHaveValue('25.000')
@@ -445,20 +446,21 @@ test('a price keeps four decimals and a margin three, shown in full', async ({ p
   await expect(priceOf(tierRow(page, 'Цена 1'))).toHaveValue('0.0472')
   await expect(percentOf(tierRow(page, 'Цена 1'))).toHaveValue('0.000')
 
-  // A margin typed with more is three decimals, and its price four (0.0472 × 1.12346 = 0.05302…; it was 0.05).
+  // A margin typed with more is three decimals, and its price eight (0.0472 × 1.12346 = 0.053027312; four until #1254).
   const percent1 = percentOf(tierRow(page, 'Цена 1'))
   await percent1.fill('12.3456')
   await expect(percent1).toHaveValue('12.3456') // while it is being typed, the text is the person's
-  await expect(priceOf(tierRow(page, 'Цена 1'))).toHaveValue('0.0530')
+  await expect(priceOf(tierRow(page, 'Цена 1'))).toHaveValue('0.05302731')
   await percent1.blur()
   await expect(percent1).toHaveValue('12.346')
 
-  // A price typed with more is four, a half going up; its margin three; and it is fixed by hand.
+  // A price typed with more is eight, a half going up; its margin three (0.00005001 / 0.0472 = 0.10595…%); and it is
+  // fixed by hand.
   const row2 = tierRow(page, 'Цена 2')
-  await priceOf(row2).fill('0.04725')
+  await priceOf(row2).fill('0.047250005')
   await priceOf(row2).blur()
-  await expect(priceOf(row2)).toHaveValue('0.0473')
-  await expect(percentOf(row2)).toHaveValue('0.212')
+  await expect(priceOf(row2)).toHaveValue('0.04725001')
+  await expect(percentOf(row2)).toHaveValue('0.106')
   await expect(row2.locator('.mdi-pencil-lock')).toBeVisible()
 
   // A margin of four digits and three decimals.
@@ -466,32 +468,34 @@ test('a price keeps four decimals and a margin three, shown in full', async ({ p
   await percentOf(row3).fill('2000.555')
   await percentOf(row3).blur()
   await expect(percentOf(row3)).toHaveValue('2000.555')
-  await expect(priceOf(row3)).toHaveValue('0.9915') // 0.0472 × 21.00555 = 0.99146…
+  await expect(priceOf(row3)).toHaveValue('0.99146196') // 0.0472 × 21.00555 = 0.99146196
 
-  // Saved by keyboard with the field still focused: no fifth decimal is stored (FR-22.52's Ctrl+S).
+  // Saved by keyboard with the field still focused: no ninth decimal is stored (FR-22.52's Ctrl+S).
   const selling = input(page, 'base-selling-price')
-  await selling.fill('2000.55555')
+  await selling.fill('2000.555555555')
   await page.keyboard.press('Control+s')
   await expect(page.getByText(/saved successfully/i).first()).toBeVisible({ timeout: 10000 })
 
   const after = await stored(product._id)
-  expect(after.sellingPrice).toBe(2000.5556)
+  expect(after.sellingPrice).toBe(2000.55555556)
   const tier = (name: string) => after.priceTiers.find((t: any) => t.name === name)
-  expect([tier('Цена 1').percent, tier('Цена 1').finalPrice, tier('Цена 1').manualOverride]).toEqual([12.346, 0.053, false])
-  expect([tier('Цена 2').percent, tier('Цена 2').finalPrice, tier('Цена 2').manualOverride]).toEqual([0.212, 0.0473, true])
-  expect([tier('Цена 3').percent, tier('Цена 3').finalPrice]).toEqual([2000.555, 0.9915])
+  expect([tier('Цена 1').percent, tier('Цена 1').finalPrice, tier('Цена 1').manualOverride]).toEqual([12.346, 0.05302731, false])
+  expect([tier('Цена 2').percent, tier('Цена 2').finalPrice, tier('Цена 2').manualOverride]).toEqual([0.106, 0.04725001, true])
+  expect([tier('Цена 3').percent, tier('Цена 3').finalPrice]).toEqual([2000.555, 0.99146196])
 })
 
 test('a figure nobody changed is saved as it was loaded, more decimals and all', async ({ page }) => {
-  // An import may have stored more than four decimals. The form shows four, and must not round what it only showed.
+  // An import may have stored more than eight decimals. The form shows eight, and must not round what it only showed;
+  // nor a margin of five, which it shows to three.
   const product = await makeProduct({
-    purchasePrice: 0.047231, sellingPrice: 0.059049,
-    priceTiers: [{ name: 'Цена 1', percent: 25.02117, finalPrice: 0.059049, manualOverride: true }],
+    purchasePrice: 0.0472312345, sellingPrice: 0.0590493219,
+    priceTiers: [{ name: 'Цена 1', percent: 25.02117, finalPrice: 0.0590493219, manualOverride: true }],
   })
   await loginForApp(page)
   await openPricing(page, product)
-  await expect(input(page, 'base-purchase-price')).toHaveValue('0.0472')
-  await expect(input(page, 'base-selling-price')).toHaveValue('0.0590')
+  await expect(input(page, 'base-purchase-price')).toHaveValue('0.04723123')
+  await expect(input(page, 'base-selling-price')).toHaveValue('0.05904932')
+  await expect(priceOf(tierRow(page, 'Цена 1'))).toHaveValue('0.05904932')
   await expect(percentOf(tierRow(page, 'Цена 1'))).toHaveValue('25.021')
 
   // A click into a field and out again changes nothing.
@@ -502,9 +506,9 @@ test('a figure nobody changed is saved as it was loaded, more decimals and all',
   await save(page)
 
   const after = await stored(product._id)
-  expect([after.purchasePrice, after.sellingPrice]).toEqual([0.047231, 0.059049])
+  expect([after.purchasePrice, after.sellingPrice]).toEqual([0.0472312345, 0.0590493219])
   const tier = after.priceTiers.find((t: any) => t.name === 'Цена 1')
-  expect([tier.percent, tier.finalPrice]).toEqual([25.02117, 0.059049])
+  expect([tier.percent, tier.finalPrice]).toEqual([25.02117, 0.0590493219])
 })
 
 // ── Widths ──
