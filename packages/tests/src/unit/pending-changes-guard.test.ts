@@ -25,9 +25,12 @@ interface Harness extends Mounted {
 /**
  * A form page at /items/:id (or /items/new), a list at /items. `load` is the form's load: called on mount for a
  * record, with the stored values; resolving it is the answer arriving. The page renders a child that reads what the
- * guard provides, as `EntityFormShell` does.
+ * guard provides, as `EntityFormShell` does. `reloadsOnIdChange` is the guard's own option, passed through.
  */
-async function openForm(path: string, opts: { load?: (id: string) => Promise<Record<string, any>> } = {}): Promise<Harness> {
+async function openForm(
+  path: string,
+  opts: { load?: (id: string) => Promise<Record<string, any>>; reloadsOnIdChange?: boolean } = {},
+): Promise<Harness> {
   let form!: Harness['form']
   let guard!: Harness['guard']
   let shellSees: { readonly value: boolean } | null = null
@@ -49,6 +52,7 @@ async function openForm(path: string, opts: { load?: (id: string) => Promise<Rec
         setFormData: (data) => { Object.assign(form, data) },
         isEdit: () => !!route.params.id,
         entityId: () => route.params.id as string | undefined,
+        reloadsOnIdChange: opts.reloadsOnIdChange,
       })
       Vue.onMounted(async () => {
         if (guard.tryRestore()) return
@@ -320,8 +324,8 @@ describe('a form takes no typing until it holds its record (#1260)', () => {
     h.unmount()
   })
 
-  it('another record on the same view waits again until it has loaded: the form still shows the one before', async () => {
-    const h = await openForm('/items/w1', { load: async () => ({ name: 'One', code: 'W1', lines: [] }) })
+  it('on a view that loads another record in place, that record waits again until it has loaded: the form still shows the one before', async () => {
+    const h = await openForm('/items/w1', { load: async () => ({ name: 'One', code: 'W1', lines: [] }), reloadsOnIdChange: true })
     await settle()
     expect(h.waiting()).toEqual({ guard: false, shell: false })
     await h.router.replace('/items/w2')
@@ -333,8 +337,20 @@ describe('a form takes no typing until it holds its record (#1260)', () => {
     h.unmount()
   })
 
-  it('a create moving onto its own edit route does not wait: the form holds what it saved', async () => {
-    const h = await openForm('/items/new')
+  it('on any other view, a move onto another record never waits: nothing would load it, and the form would stay locked', async () => {
+    // As a restore from the Pending Changes panel moves an article's form from one article onto another.
+    const h = await openForm('/items/w1', { load: async () => ({ name: 'One', code: 'W1', lines: [] }) })
+    await settle()
+    expect(h.waiting()).toEqual({ guard: false, shell: false })
+    await h.router.replace('/items/w2')
+    await settle()
+    expect(h.waiting()).toEqual({ guard: false, shell: false })
+    h.unmount()
+  })
+
+  it('a create moving onto its own edit route does not wait, on a view that loads another record in place too', async () => {
+    // The form holds what it saved.
+    const h = await openForm('/items/new', { reloadsOnIdChange: true })
     h.form.name = 'Main'
     h.guard.markSaved()
     await h.router.replace('/items/w1')

@@ -309,7 +309,10 @@ their next write or the backfill, whose config declares the parts, puts them bac
   ticks too (the Products import's fields, #1225, found by its e2e).
 - ⚠ **An edit form takes no input until it holds its record** (#1260): a figure typed while the record loaded ended as
   another (`0.12345678` stored as 0.12003457). `usePendingChanges#recordLoadPending` is true from setup on an edit
-  form, and again when the same view moves from one stored record onto another; it ends with `markLoaded`,
+  form, and again when the view moves from one stored record onto another, but only on a view that sets
+  `reloadsOnIdChange` (JournalEntryFormView and MovementFormView): no `<router-view>` is keyed, so the same view stays
+  across the move, and only those two load the new id in place. Set it on any other view and a move onto another
+  record (a restore from the Pending Changes panel does one) locks the form for good. It ends with `markLoaded`,
   `markClean`, the returned `snapshot`, `markSaved` or a restore, and only when they succeed. `EntityFormShell` reads
   it (`RECORD_LOAD_PENDING`): a progress line, the paper's fieldset `disabled` and `inert`, the actions disabled. So:
   a view's load must end in one of those or in `loadFailed` (the error card), and nothing it awaits before may throw

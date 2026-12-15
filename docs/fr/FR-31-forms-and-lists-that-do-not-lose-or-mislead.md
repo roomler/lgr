@@ -149,7 +149,7 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - A form that leaves right after its save is clean at that moment and is not asked. A form that stays open is guarded for the next edit.
 - **The clean state is taken when a load resolves**: the first load, and a reload after a save. The timer goes. A form without a load (a new record) is clean when it mounts.
 - An edit made before the load resolves is kept as an edit. The loaded values do not overwrite it silently: this is a requirement, with a test, because it is what the timer got wrong in the other direction. Since #1260 such an edit can be made only during a reload after a save, when the person has the real figures in front of them.
-- **A form takes no input until it holds its record** (#1260, 2026-12-15). A figure typed while the record loaded ended as another: the loaded value replaced the text under the cursor, `DecimalField` padded it („0.12" → „0.1200"), and the keys still to come were taken as more decimals, so `0.12345678` was stored as 0.12003457. Until an edit form holds its record (its first load, or the load of another record the same view moved onto), `EntityFormShell` shows a thin progress line at the top of the form, its fields take no typing, click or pick, and its actions are shown disabled. A load that fails says so instead (FR-31.6). A new record never waits, nor does a reload after a save. And `DecimalField` never pads the figure in a field that has the focus: it shows it plain, and pads it once the field is left.
+- **A form takes no input until it holds its record** (#1260, 2026-12-15). A figure typed while the record loaded ended as another: the loaded value replaced the text under the cursor, `DecimalField` padded it („0.12" → „0.1200"), and the keys still to come were taken as more decimals, so `0.12345678` was stored as 0.12003457. Until an edit form holds its record (its first load; on a journal entry or a movement, which open the one a link names in the same page, also the load of that one), `EntityFormShell` shows a thin progress line at the top of the form, its fields take no typing, click or pick, and its actions are shown disabled. A load that fails says so instead (FR-31.6). A new record never waits, nor does a reload after a save. And `DecimalField` never pads the figure in a field that has the focus: it shows it plain, and pads it once the field is left.
 - All fourteen forms are read once against the new rule, and the eight that stay open get a test each.
 
 ### 2.3 The latest question wins
@@ -244,7 +244,7 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 **FR-31.2 — The clean state is taken when the load resolves (MUST).**
 - No timer decides what counts as an edit.
 - A form whose load takes five seconds, left untouched, is left without a question.
-- An edit made while the load is still running is kept and counts as an edit. Since #1260 that is a reload after a save: until an edit form holds its record (its first load, or another record's on the same view) it takes no input, shows a progress line and runs none of its actions.
+- An edit made while the load is still running is kept and counts as an edit. Since #1260 that is a reload after a save: until an edit form holds its record (its first load, or on a journal entry or a movement another record's on the same page) it takes no input, shows a progress line and runs none of its actions.
 - A figure in a number field that has the focus is never padded under the cursor (#1260).
 - The two e2e specs that wait out the half second lose that wait and still pass.
 
@@ -624,8 +624,11 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
     the field the person was typing in („0.12" → „0.1200"), and the keys still to come were taken as more decimals:
     `0.12345678` typed into an article's price was stored as 0.12003457.
   - `ui-shared/composables/usePendingChanges.ts#recordLoadPending`: true from setup on an edit form, and again when the
-    same view moves from one stored record onto another (a link from one journal entry or movement to the next; until
-    the other has loaded, a Save would write the one shown into it). Never on a move from no record, or a new one's, to
+    view moves from one stored record onto another, only on a view that sets `reloadsOnIdChange`: JournalEntryFormView
+    and MovementFormView, which load the record a link names in place (until it has loaded, a Save would write the one
+    shown into it). Only those two: no `<router-view>` is keyed, so every other view stays across such a move and never
+    loads the other record, and would stay locked for good (a restore from the Pending Changes panel moves an
+    article's form onto another article that way). Never on a move from no record, or a new one's, to
     an id: that is a create's own save moving onto its edit route. It ends with `markLoaded`, `markClean`, the returned
     `snapshot` (the orders take their clean state there), `markSaved` and a restore, and only when they succeed: an
     `apply` that throws leaves it, and the form shows its load error. A reload after a save never sets it. It is
@@ -642,10 +645,11 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
     the record, and a refused chart left the load unstarted (now `Promise.allSettled`); `EmployeeFormView`, which draws
     no shell, does the same by hand (progress line, fieldset, Save disabled while it loads) and says a failed read with
     Back and Retry instead of an empty form.
-  - Tests: `unit/pending-changes-guard.test.ts` (+8: an edit form waits from setup and the shell is told; a new record
+  - Tests: `unit/pending-changes-guard.test.ts` (+9: an edit form waits from setup and the shell is told; a new record
     never waits; a reload after a save does not, and an edit made before it is kept; a restore, `snapshot()` and
-    `markClean()` end it; a failed `apply` leaves it; another record on the same view waits again; a create moving onto
-    its edit route does not), `unit/decimal-field-text.test.ts` (4). e2e `typing-during-load.spec.ts` (3): a bill held
+    `markClean()` end it; a failed `apply` leaves it; on a view that loads another record in place that record waits
+    again, and on any other view a move onto another record never waits; a create moving onto its edit route does
+    not), `unit/decimal-field-text.test.ts` (4). e2e `typing-during-load.spec.ts` (3): a bill held
     on its warehouses, an article held on its read, a movement opened from the one it reverts; each proves the line,
     the fieldset's two attributes, the disabled actions, that nothing typed lands and no menu opens, and afterwards
     that the fieldset carries neither attribute and a price typed is the price kept.

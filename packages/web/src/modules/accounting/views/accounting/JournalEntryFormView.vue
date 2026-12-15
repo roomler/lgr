@@ -278,6 +278,8 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  // A link to another entry loads it in this same view (the watch on the id below): the form waits for it (#1260).
+  reloadsOnIdChange: true,
 })
 
 const accountOptions = computed(() =>

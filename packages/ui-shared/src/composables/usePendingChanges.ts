@@ -16,6 +16,14 @@ export interface PendingChangesConfig {
   setFormData: (data: Record<string, any>) => void
   isEdit: () => boolean
   entityId?: () => string | undefined
+  /**
+   * The view loads another record itself when its route moves onto that record's id, and only then does the form wait
+   * again for its record (`recordLoadPending`, #1260). No `<router-view>` is keyed, so a move from one id to another
+   * keeps the same view, and a view that does not load the new id would never end that wait: its form would stay
+   * locked for good. Set by JournalEntryFormView and MovementFormView, which follow a link from one entry or movement
+   * to the next in place; a document form is mounted afresh for each document (`useDocumentRouteKey`).
+   */
+  reloadsOnIdChange?: boolean
 }
 
 /** An id a record is stored under: none, and a new record's, are not. */
@@ -70,11 +78,12 @@ export function usePendingChanges(config: PendingChangesConfig) {
    * to end as another: the loaded value replaced the text under the cursor, the edit was written back padded
    * („0.12" → „2.5000" → „0.1200"), and the keys still to come were appended to that (`0.12345678` → `0.12003457`).
    *
-   * It is set from setup on an edit form, and again when the same view moves from one stored record onto another (a
-   * link from one journal entry or movement to the next): until that one has loaded, the form still shows the one
-   * before, and a Save would write it into the other. A new record never waits, nor does one a create has just saved
-   * as it moves onto its own edit route, nor a reload after a save: the person has the real figures in front of them,
-   * and an edit made then is kept.
+   * It is set from setup on an edit form. On a view that loads another record in place (`reloadsOnIdChange`: the
+   * journal entries and the movements, which follow a link from one to the next) it is set again when the view moves
+   * from one stored record onto another: until that one has loaded, the form still shows the one before, and a Save
+   * would write it into the other. A new record never waits, nor does one a create has just saved as it moves onto its
+   * own edit route, nor a reload after a save: the person has the real figures in front of them, and an edit made then
+   * is kept.
    *
    * It ends when the form holds the record or the person's kept edits: `markLoaded()`, `markClean()`, `snapshot()`
    * (the orders take their clean state themselves), `markSaved()`, or a restore. A load that fails says so in the form
@@ -244,10 +253,12 @@ export function usePendingChanges(config: PendingChangesConfig) {
   onActivated(() => { active = true; guardRecord(shownUnder?.value) })
   onUnmounted(() => guardRecord(undefined))
 
-  // The same view moved from one stored record onto another (`recordLoadPending`): the form shows the one before
-  // until the other has loaded. Never from no record, or a new one's, to an id: that is a create's own save moving
-  // onto its edit route (FR-22.16), and the form holds what it saved.
-  if (config.entityId) {
+  // A view that loads another record in place moved from one stored record onto another (`recordLoadPending`): the
+  // form shows the one before until the other has loaded. Only such a view (`reloadsOnIdChange`): any other keeps
+  // showing the one before and never loads the other, so its form would wait for good. Never from no record, or a
+  // new one's, to an id: that is a create's own save moving onto its edit route (FR-22.16), and the form holds what
+  // it saved.
+  if (config.reloadsOnIdChange && config.entityId) {
     watch(config.entityId, (id, was) => {
       if (active && isStoredId(was) && isStoredId(id) && id !== was) recordLoadPending.value = true
     })
