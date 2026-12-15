@@ -19,6 +19,8 @@ import {
   generateExternalOrder,
 } from 'services/biz/reservation-ops.service'
 import { InternalOrder, Reservation, Invoice, Order, Contact, Warehouse, Product } from 'db/models'
+import { putsDraftsFirst } from 'config/list-sorts'
+import { leanReader, readListPage } from 'services/biz/drafts-first'
 import { sequenceDefFor, resolveSequencePrefix } from 'services/biz/sequence-registry'
 import { getNextOrderNumber, getNextInternalOrderNumber } from 'services/biz/order-numbering'
 import {
@@ -215,10 +217,8 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     const sortBy = query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string) || 'orderNumber'
     const sortOrder = (query.sortOrder as string) === 'asc' ? 1 : -1
 
-    const [items, total] = await Promise.all([
-      InternalOrder.find(filter as any).sort({ [sortBy]: sortOrder }).skip(page * size).limit(size || 10).lean().exec(),
-      InternalOrder.countDocuments(filter as any).exec(),
-    ])
+    // #1296 (owner, 2026-12-15): under the number, in either order, the drafts first (`config/list-sorts#DRAFTS_FIRST`).
+    const { items, total } = await readListPage(filter, page * size, size || 10, leanReader(InternalOrder, { [sortBy]: sortOrder }), putsDraftsFirst('internalOrders', sortBy))
 
     const contactIds = [...new Set(items.map((o: any) => String(o.contactId)))]
     const contacts = contactIds.length

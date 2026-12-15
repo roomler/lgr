@@ -2,7 +2,7 @@ import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
 import { movementQuantityRefusal, movementWarehouseRefusal } from 'config/movement-warehouses'
 import { sideIsExternal } from 'config/external-warehouse'
-import { chooseListSort } from 'config/list-sorts'
+import { chooseListSort, putsDraftsFirst } from 'config/list-sorts'
 import { listProjection } from 'config/list-rows'
 import { can, grantOf, type AccessCaller } from 'services/biz/access/evaluate'
 import { seesBills } from 'services/biz/access/partition'
@@ -24,6 +24,7 @@ import { buildSearchFilter } from 'services/biz/search.utils'
 import { listContactId, NO_CONTACT } from 'services/biz/list-contact-filter'
 import { buildProductListFilter, hasProductListFilter, productIdsMatching } from 'services/biz/product-list-filter'
 import { findPageSortedBy } from 'services/biz/sorted-page'
+import { findDraftsFirstPage } from 'services/biz/drafts-first'
 import { billingByMovement, receiptBillingFor } from 'services/biz/receipt-bill.service'
 import { dispatchInvoicingFor, invoicingByMovement } from 'services/biz/dispatch-invoice.service'
 import { movementExternalSides } from 'services/biz/external-warehouses'
@@ -200,9 +201,12 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     const byRef = MOVEMENT_SORT_BY_REF[sort.key]
     // FR-30.7: `fields=list` (the grid) reads a line's article and quantity only; the lines never leave the server.
     const select = listProjection('movements', query.fields)
+    // #1296 (owner, 2026-12-15): under the number, in either order, the drafts first (`config/list-sorts#DRAFTS_FIRST`).
     const result = byRef
       ? await findPageSortedBy(r.stockMovements, filter, byRef, sort.order, page, size, { date: -1 }, select)
-      : await r.stockMovements.findAll(filter, { page, size, sort: { [sort.field]: sort.order } }, { select })
+      : putsDraftsFirst('movements', sort.field)
+        ? await findDraftsFirstPage(r.stockMovements, filter, { [sort.field]: sort.order }, page, size, select)
+        : await r.stockMovements.findAll(filter, { page, size, sort: { [sort.field]: sort.order } }, { select })
 
     // Manual lookups to replace .populate()
     const fromWhIds = new Set<string>()

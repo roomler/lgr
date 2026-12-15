@@ -1,8 +1,9 @@
 import { partitionFilter } from 'config/access'
-import { tieBreakOf, type ChosenSort } from 'config/list-sorts'
+import { putsDraftsFirst, tieBreakOf, type ChosenSort } from 'config/list-sorts'
 import type { Projection } from 'dal'
 import { getRepos } from '../../context.js'
 import { findPageSortedBy, orderedIdsBy } from '../sorted-page.js'
+import { findDraftsFirstPage } from '../drafts-first.js'
 import { grantOf } from '../access/evaluate.js'
 import { billsWithStockReceipts, isSupplierBill } from '../bill-stock-receipt.service.js'
 import { invoicedCashSaleIds, invoicingByCashSale } from '../cash-sale-invoice.service.js'
@@ -202,11 +203,13 @@ const CONTACT_NAME_KEY: Record<string, unknown>[] = [
 /**
  * One page of `GET /invoices` in the sort `chooseListSort` chose. A key the database cannot sort by (the contact's
  * name) is ordered by an aggregation; every other key by the find, its ties broken by the id unless an index serves
- * it (`tieBreakOf`), so a page never repeats a row of another page.
+ * it (`tieBreakOf`), so a page never repeats a row of another page. Under the number, the drafts first (#1296), each
+ * part read off its own index (`drafts-first`).
  */
 export async function findListPage(filter: any, sort: ChosenSort, page: number, size: number, select?: Projection) {
   const r = getRepos()
   if (sort.key === 'contactName') return findPageSortedBy(r.invoices, filter, CONTACT_NAME_KEY, sort.order, page, size, {}, select)
+  if (putsDraftsFirst('invoices', sort.field)) return findDraftsFirstPage(r.invoices, filter, sortOf(sort), page, size, select)
   return r.invoices.findAll(filter, { page, size, sort: sortOf(sort) }, { select })
 }
 

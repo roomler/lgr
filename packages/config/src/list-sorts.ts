@@ -85,11 +85,12 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
     special: (key) => PRODUCT_SPECIAL_SORT.test(key),
   },
   // `GET /invoices`: Sales invoices, Bills, and every other list of documents (proforma, offers, cash sales).
-  // Owner, 2026-12-08: a list opens on the number, the highest first, and so do the grids. The number is text: a draft's
-  // `DRF-…` and another prefix of the series sort where their letters fall.
+  // Owner, 2026-12-08: a list opens on the number, the highest first, and so do the grids. The number is text: another
+  // prefix of the series sorts where its letters fall. Owner, 2026-12-15 (#1296): the drafts first (`DRAFTS_FIRST`).
   // ⚠ A list of one `type` and no direction (Proforma, Offers, the cash register's documents) is not ordered by the
-  // direction's index: its documents are read through `{ orgId, type, issueDate }` and sorted in memory, as they were
-  // by `createdAt` before. They are few beside the sales documents; `integration/list-plans.flow.test.ts` holds it.
+  // direction's index: each part of its page is read through an index that bounds it (its type, or the drafts) and
+  // sorted in memory, as it was by `createdAt` before. They are few beside the sales documents;
+  // `integration/list-plans.flow.test.ts` holds it.
   invoices: {
     defaultKey: 'invoiceNumber',
     defaultOrder: 'desc',
@@ -128,7 +129,8 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
       productName: { field: 'productName', served: { aggregate: 'the article\'s name: the articles by name off their own index, then their levels (stock-level-order)' } },
     },
   },
-  // `GET /warehouse/movement`. Owner, 2026-12-08: the list opens on the number, the highest first, and so does the grid.
+  // `GET /warehouse/movement`. Owner, 2026-12-08: the list opens on the number, the highest first, and so does the grid;
+  // the drafts first since 2026-12-15 (#1296, `DRAFTS_FIRST`).
   movements: {
     defaultKey: 'number',
     defaultOrder: 'desc',
@@ -146,6 +148,41 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
       contactName: { field: 'contactName', served: { aggregate: 'the contact\'s name, looked up' } },
     },
   },
+}
+
+/**
+ * #1296 (owner, 2026-12-15: "yes, drafts first on every list"). Under its number sort, the default or a chosen one, in
+ * either order, a list puts its drafts first, then the rest, each part ordered by the number in the order asked. The
+ * number is text, so a new draft (`DRF-…`) sorted where its letters fall: after every issued number on most lists, off
+ * the first page that „Запази" returns to (#1264). A sort on any other column is the person's alone: drafts get no
+ * place of their own there.
+ *
+ * A page is read in two parts (`services/biz/drafts-first`): the drafts (`status: 'draft'`) through `DRAFTS_INDEX`, a
+ * partial index of the drafts alone on `{ orgId, …, status, <number> }`, then the rest (`status: { $ne: 'draft' }`)
+ * through the number's own index. Each part is a page read off its index (`integration/list-plans.flow.test.ts`).
+ * Reservations and cash orders have no draft status: their lists are as they were.
+ */
+export const DRAFT_STATUS = 'draft'
+/** The partial index a list's drafts are read through, by name: the same name on each collection of `DRAFTS_FIRST`. */
+export const DRAFTS_INDEX = 'drafts_by_number'
+
+export type DraftsFirstListId = 'invoices' | 'movements' | 'orders' | 'internalOrders' | 'paymentOrders'
+
+/** Each list that puts its drafts first, and the stored number it does it under. */
+export const DRAFTS_FIRST: Record<DraftsFirstListId, { number: string }> = {
+  // `GET /invoices`: Sales, Bills, Proforma, Offers, and the Reports register's documents.
+  invoices: { number: 'invoiceNumber' },
+  // `GET /warehouse/movement`.
+  movements: { number: 'movementNumber' },
+  // Supplier orders (ORDO), client orders (ORDI), payment orders.
+  orders: { number: 'orderNumber' },
+  internalOrders: { number: 'orderNumber' },
+  paymentOrders: { number: 'orderNumber' },
+}
+
+/** Does a list sorted on the stored `field` put its drafts first: only under its number, in either order. */
+export function putsDraftsFirst(list: DraftsFirstListId, field: string): boolean {
+  return DRAFTS_FIRST[list].number === field
 }
 
 export interface ChosenSort {

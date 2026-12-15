@@ -172,6 +172,14 @@ export class MongoRepository<T extends BaseEntity> implements IBatchRepository<T
     return docs.map(d => toEntity<T>(d))
   }
 
+  async findRange(filter: Filter<T>, range: { sort: SortSpec; skip: number; limit: number }, opts?: Pick<ReadOptions, 'select' | 'session'>): Promise<T[]> {
+    // A limit of 0 is no limit to the driver: a part with no room on the page reads nothing.
+    if (range.limit <= 0) return []
+    const docs = await this.model.find(translateFilter(filter), toProjection(opts?.select), withSession(opts))
+      .sort(range.sort).skip(Math.max(0, range.skip)).limit(range.limit).lean().exec()
+    return docs.map(d => toEntity<T>(d))
+  }
+
   async create(data: Omit<T, 'id' | 'createdAt' | 'updatedAt'>, opts?: SessionOptions): Promise<T> {
     try {
       const mongoData = toDocument(data)

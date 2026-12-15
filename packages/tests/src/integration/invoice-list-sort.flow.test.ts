@@ -55,14 +55,19 @@ async function world() {
     }
   }
 
-  /** The numbers `GET /invoices` lists for a query, the sort it names or none; the first ten, unless it names a page. */
-  async function numbers(query: string): Promise<string[]> {
+  /** What `GET /invoices` answers for a query, the sort it names or none; the first ten, unless it names a page. */
+  async function answer(query: string): Promise<any> {
     const paged = /(^|&)page=/.test(query) ? query : `${query}&page=0&size=10`
     const res = await app.handle(new Request(`http://localhost/org/${orgId}/invoices?${paged}`, {
       headers: { authorization: `Bearer ${token}` },
     }))
     expect(res.status).toBe(200)
-    return ((await res.json()) as any).invoices.map((row: any) => row.number)
+    return res.json()
+  }
+
+  /** The numbers `GET /invoices` lists for a query. */
+  async function numbers(query: string): Promise<string[]> {
+    return (await answer(query)).invoices.map((row: any) => row.number)
   }
 
   /** The numbers `GET /invoices` lists, sorted by the grid's № column. */
@@ -76,7 +81,7 @@ async function world() {
     }))
   }
 
-  return { org, make, numbers, list, exportList }
+  return { org, make, answer, numbers, list, exportList }
 }
 
 const ascending = (prefix: string) => [1, 2, 3].map((n) => numbered(prefix, n))
@@ -123,14 +128,14 @@ describe('№ sorting on the document lists (FR-22.10)', () => {
   })
 })
 
-/** The document numbers of an exported workbook, in the order of its rows. */
-async function exportedNumbers(res: Response, prefix: string): Promise<string[]> {
+/** The document numbers of an exported workbook, in the order of its rows: those of a prefix, or those a pattern finds. */
+async function exportedNumbers(res: Response, prefix: string | RegExp): Promise<string[]> {
   const wb = new ExcelJS.Workbook()
   await wb.xlsx.load(await res.arrayBuffer())
   const found: string[] = []
   wb.eachSheet((ws) => ws.eachRow((r) => r.eachCell((c) => {
     const v = String(c.value ?? '')
-    if (v.startsWith(`${prefix}-`)) found.push(v)
+    if (typeof prefix === 'string' ? v.startsWith(`${prefix}-`) : prefix.test(v)) found.push(v)
   })))
   return found
 }
@@ -237,5 +242,106 @@ describe('every column sorts across the pages, its ties by the id (owner, 2026-1
       expect({ path, status: byCurrency.status }).toEqual({ path, status: 200 })
       expect(await exportedNumbers(byCurrency, 'INV')).toEqual(inv(4, 1, 5, 3, 2))
     }
+  })
+})
+
+/**
+ * #1296 (owner, 2026-12-15: "yes, drafts first on every list"). Under the number, the list's default or the № column's
+ * sort in either order, a list puts its drafts first, then the rest, each by the number. The number is text: a new
+ * draft (`DRF-…`) sorted where its letters fall, after every issued number on most lists, off the first page that
+ * „Запази" returns to (#1264). A sort on another column is the person's alone, and the list's export follows the list.
+ * Three issued documents and three drafts a list, each made out of the numbers' order.
+ */
+describe('the drafts first under the number (#1296)', () => {
+  const SALES = 'direction=outgoing&types=invoice,credit_note,debit_note'
+  const LISTS = [
+    { name: 'sales documents', prefix: 'INV', filter: SALES, doc: { type: 'invoice', direction: 'outgoing' }, issued: 'sent' },
+    { name: 'bills', prefix: 'BILL', filter: 'direction=incoming&types=invoice,credit_note,debit_note', doc: { type: 'invoice', direction: 'incoming' }, issued: 'received' },
+    { name: 'proformas', prefix: 'PRF', filter: 'type=proforma', doc: { type: 'proforma', direction: 'outgoing' }, issued: 'sent' },
+    { name: 'offers', prefix: 'OFR', filter: 'type=offer', doc: { type: 'offer', direction: 'outgoing' }, issued: 'sent' },
+  ]
+  /** Drafts first, then the issued: the numbers of each in the order asked. */
+  const draftsFirst = (prefix: string, order: 'asc' | 'desc') => order === 'asc'
+    ? [...ascending(`DRF-${prefix}`), ...ascending(prefix)]
+    : [...descending(`DRF-${prefix}`), ...descending(prefix)]
+
+  async function shop(l = LISTS[0]!, dated?: { issued: (n: number) => string; draft: (n: number) => string }) {
+    const w = await world()
+    await w.make(l.prefix, { ...l.doc, status: l.issued }, dated ? (n) => ({ issueDate: new Date(dated.issued(n)) }) : undefined)
+    await w.make(`DRF-${l.prefix}`, { ...l.doc, status: 'draft' }, dated ? (n) => ({ issueDate: new Date(dated.draft(n)) }) : undefined)
+    return w
+  }
+
+  for (const l of LISTS) {
+    it(`${l.name}: the drafts lead, highest number first and lowest first, and on a list that names no sort`, async () => {
+      const w = await shop(l)
+      expect(await w.list(l.filter, 'desc')).toEqual(draftsFirst(l.prefix, 'desc'))
+      expect(await w.list(l.filter, 'asc')).toEqual(draftsFirst(l.prefix, 'asc'))
+      expect(await w.numbers(l.filter)).toEqual(draftsFirst(l.prefix, 'desc'))
+      // The stored field's own name sorts the same way; a key the list does not declare is its default, the number.
+      expect(await w.numbers(`${l.filter}&sortBy=invoiceNumber&sortOrder=asc`)).toEqual(draftsFirst(l.prefix, 'asc'))
+      expect(await w.numbers(`${l.filter}&sortBy=contactEmail&sortOrder=asc`)).toEqual(draftsFirst(l.prefix, 'desc'))
+    })
+  }
+
+  it('page by page: before the last draft, on its page, exactly at it and past it; the total on every page', async () => {
+    const w = await shop()
+    const page = async (p: number, size: number, order: 'asc' | 'desc' = 'desc') => {
+      const res = await w.answer(`${SALES}&sortBy=number&sortOrder=${order}&page=${p}&size=${size}`)
+      expect({ p, size, order, total: res.total }).toEqual({ p, size, order, total: 6 })
+      return res.invoices.map((row: any) => row.number)
+    }
+    const all = draftsFirst('INV', 'desc')
+    // Two a page: the drafts alone, then the last draft with the first issued, then the issued alone.
+    expect([await page(0, 2), await page(1, 2), await page(2, 2)]).toEqual([all.slice(0, 2), all.slice(2, 4), all.slice(4, 6)])
+    // Three a page: the first ends exactly at the last draft, the second starts at the first issued.
+    expect([await page(0, 3), await page(1, 3)]).toEqual([all.slice(0, 3), all.slice(3, 6)])
+    // Four a page: the second page takes the issued from where the first left them.
+    expect(await page(1, 4)).toEqual(all.slice(4, 6))
+    expect(await page(2, 4)).toEqual([])
+    const asc = draftsFirst('INV', 'asc')
+    expect([await page(0, 2, 'asc'), await page(1, 2, 'asc'), await page(2, 2, 'asc')]).toEqual([asc.slice(0, 2), asc.slice(2, 4), asc.slice(4, 6)])
+    // "All" (size 0): every row, in the same order.
+    expect((await w.answer(`${SALES}&sortBy=number&sortOrder=desc&page=0&size=0`)).invoices.map((row: any) => row.number)).toEqual(all)
+  })
+
+  it('a status filter: without the draft no draft, with it the drafts first', async () => {
+    const w = await shop()
+    expect(await w.list(`${SALES}&status=sent`, 'desc')).toEqual(descending('INV'))
+    expect(await w.list(`${SALES}&status=sent,paid,overdue`, 'asc')).toEqual(ascending('INV'))
+    expect(await w.list(`${SALES}&status=draft`, 'desc')).toEqual(descending('DRF-INV'))
+    expect(await w.list(`${SALES}&status=sent,draft`, 'desc')).toEqual(draftsFirst('INV', 'desc'))
+    expect((await w.answer(`${SALES}&status=sent,draft&sortBy=number&sortOrder=asc&page=1&size=4`)).total).toBe(6)
+  })
+
+  it('a search: what it finds, the drafts first', async () => {
+    const w = await shop()
+    expect(await w.list(`${SALES}&search=00002`, 'desc')).toEqual(['DRF-INV-2026-00002', 'INV-2026-00002'])
+    expect(await w.list(`${SALES}&search=2026-0000`, 'asc')).toEqual(draftsFirst('INV', 'asc'))
+  })
+
+  it('a sort the person chose on another column leaves the drafts where it puts them', async () => {
+    // Each draft dated after the issued document of its number: by the date, they alternate.
+    const w = await shop(LISTS[0], { issued: (n) => `2026-0${n}-10`, draft: (n) => `2026-0${n}-20` })
+    expect(await w.numbers(`${SALES}&sortBy=issueDate&sortOrder=asc`))
+      .toEqual(['INV-2026-00001', 'DRF-INV-2026-00001', 'INV-2026-00002', 'DRF-INV-2026-00002', 'INV-2026-00003', 'DRF-INV-2026-00003'])
+    // Every document in EUR: their ties by the id, the order they were made in.
+    expect(await w.numbers(`${SALES}&sortBy=currency&sortOrder=asc`))
+      .toEqual([...OUT_OF_ORDER.map((n) => numbered('INV', n)), ...OUT_OF_ORDER.map((n) => numbered('DRF-INV', n))])
+  })
+
+  it('the list\'s export follows the list: the drafts first under the number, not under another sort', async () => {
+    const w = await shop(LISTS[0], { issued: (n) => `2026-0${n}-10`, draft: (n) => `2026-0${n}-20` })
+    const ofSales = /^(DRF-)?INV-2026-\d{5}$/
+    const scope = { docType: 'invoice', direction: 'outgoing', types: 'invoice,credit_note,debit_note' }
+    const unasked = await w.exportList('/list', { ...scope, sortBy: undefined, sortOrder: undefined })
+    expect(unasked.status).toBe(200)
+    expect(await exportedNumbers(unasked, ofSales)).toEqual(draftsFirst('INV', 'desc'))
+    const byNumber = await w.exportList('/kind/outgoing', { sortBy: 'number', sortOrder: 'asc' })
+    expect(byNumber.status).toBe(200)
+    expect(await exportedNumbers(byNumber, ofSales)).toEqual(draftsFirst('INV', 'asc'))
+    const byDate = await w.exportList('/list', { ...scope, sortBy: 'issueDate', sortOrder: 'asc' })
+    expect(await exportedNumbers(byDate, ofSales))
+      .toEqual(['INV-2026-00001', 'DRF-INV-2026-00001', 'INV-2026-00002', 'DRF-INV-2026-00002', 'INV-2026-00003', 'DRF-INV-2026-00003'])
   })
 })

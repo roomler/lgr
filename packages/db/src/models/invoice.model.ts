@@ -1,6 +1,7 @@
 import { Schema, model, type Document, type Types } from 'mongoose'
 import { tenantPlugin } from '../plugins/tenant.plugin.js'
 import { invoiceNumberPartsPlugin } from '../plugins/invoice-number-parts.js'
+import { DRAFT_STATUS, DRAFTS_INDEX } from 'config/list-sorts'
 import { replicate } from '../replication/declare.js'
 
 export interface IPriceStep {
@@ -811,6 +812,9 @@ invoiceSchema.index({ orgId: 1, direction: 1, createdAt: -1 })
 // FR-30.2: their № column inside a direction. The unique key `{ orgId, invoiceNumber, … }` orders the numbers too, but
 // across both directions: the Sales list sorted by number read every bill (`BILL-…` sorts before `INV-…`) first.
 invoiceSchema.index({ orgId: 1, direction: 1, invoiceNumber: 1 })
+// #1296: a direction's drafts by their number, the first part of a page under the number (`config/list-sorts#DRAFTS_FIRST`;
+// the rest is read off the index above). Partial, the drafts only: as small as they are few.
+invoiceSchema.index({ orgId: 1, direction: 1, status: 1, invoiceNumber: 1 }, { name: DRAFTS_INDEX, partialFilterExpression: { status: DRAFT_STATUS } })
 // FR-30.3: the cash sales an invoice was issued for, per customer (`sale-counting#cashSalesInvoicedAway`, read by
 // the contact ledger). Partial: only the invoices issued for a cash sale carry the field.
 invoiceSchema.index(
