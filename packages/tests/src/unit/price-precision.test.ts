@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   PERCENT_DECIMALS, PRICE_DECIMALS, cascadeTiers, followsPurchasePrice, formatFixed, marginOver, markFollowers, parseTyped, parseTypedPrice,
-  priceAtMargin, roundPercent, roundPrice, roundTo,
+  priceAtMargin, roundPercent, roundPrice, roundTo, roundLevel, LEVEL_DECIMALS, QTY_DECIMALS,
 } from 'ui-shared/composables/price-precision'
 import { cascadePurchasePrice, seedFromProduct } from 'ui-shared/composables/gr-product-update'
 
@@ -56,6 +56,26 @@ describe('roundTo: the figure as it is written', () => {
 
   it('reads a number handed over as text', () => {
     expect(roundTo('12.34567', 4)).toBe(12.3457)
+  })
+})
+
+describe('roundLevel: a stock level keeps six places (#1245)', () => {
+  it('the crumbs of a running sum go, and what a shop holds stays', () => {
+    // The level of the bolt on 2026-12-15: 1040.74 less a dispatch of 1000, then an adjustment of −40.74.
+    expect(1040.74 - 1000).not.toBe(40.74)
+    expect(roundLevel(1040.74 - 1000)).toBe(40.74)
+    expect(1040.74 - 1000 - 40.74).toBe(7.105427357601002e-15)
+    expect(roundLevel(1040.74 - 1000 - 40.74)).toBe(0)
+    expect(roundLevel(0.1 + 0.2)).toBe(0.3)
+    // A real level finer than a line's three places (an import of August): kept.
+    expect(roundLevel(2.38024)).toBe(2.38024)
+    expect(LEVEL_DECIMALS).toBeGreaterThan(QTY_DECIMALS)
+  })
+
+  it('a crumb below zero is 0, never -0, which a screen prints as "-0"', () => {
+    expect(Object.is(roundLevel(-7.105427357601002e-15), 0)).toBe(true)
+    expect(roundLevel(-40.74000000000001)).toBe(-40.74)
+    expect(roundLevel(undefined)).toBe(0)
   })
 })
 

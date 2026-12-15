@@ -334,6 +334,7 @@
 
 <script setup lang="ts">
 import { formatDate, formatPrice, intlLocale } from 'ui-shared/format'
+import { roundLevel } from 'ui-shared/composables/price-precision'
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -409,11 +410,13 @@ const stockRows = computed(() => {
     const id = String(l.warehouseId?._id || l.warehouseId || '')
     const s = byWh.get(id)
     byWh.delete(id)
+    // #1245: a figure to six places, never a floating-point crumb such as 7.1e-15.
     return {
       ...l,
-      reserved: s ? s.reserved : Number(l.reservedQuantity) || 0,
-      available: s ? s.available : (l.availableQuantity ?? l.quantity),
-      incoming: s?.incoming || 0,
+      quantity: roundLevel(l.quantity),
+      reserved: roundLevel(s ? s.reserved : Number(l.reservedQuantity) || 0),
+      available: roundLevel(s ? s.available : (l.availableQuantity ?? l.quantity)),
+      incoming: roundLevel(s?.incoming || 0),
       reservedIncoming: s?.reservedIncoming || 0,
       planned: s?.planned || 0,
       expectedDate: s?.expectedDate || null,

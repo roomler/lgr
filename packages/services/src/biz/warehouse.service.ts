@@ -3,6 +3,7 @@ import { DuplicateError } from 'dal'
 import type { IStockMovement } from 'dal/entities'
 import type { CostingMethod } from 'config'
 import type { MovementLinePrice } from 'config/movement-prices'
+import { LEVEL_DECIMALS, roundLevel } from 'config/price-precision'
 import type { ClientSession } from 'mongoose'
 import { StockLevel, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
@@ -334,6 +335,13 @@ export async function costsAt(orgId: string, warehouseId: string, productIds: un
 }
 
 /**
+ * `expr` to {@link LEVEL_DECIMALS} places, worked out by the database, and never -0, which a screen prints as "-0"
+ * (`$add` 0 makes it 0). #1245: unrounded, a level gathered crumbs (1040.74 − 1000 is 40.74000000000001, and −40.74
+ * more left 7.1e-15 where the shop meant 0).
+ */
+const roundedLevel = (expr: unknown) => ({ $add: [{ $round: [expr, LEVEL_DECIMALS] }, 0] })
+
+/**
  * Move a level by `quantity` and return it as it was, or null when the product has no level there.
  *
  * ⚠ One write, worked out by the server from the row as it stands. Reading the row and writing back
@@ -341,7 +349,7 @@ export async function costsAt(orgId: string, warehouseId: string, productIds: un
  * read 7, both write 8, and both movements still say `completed`.
  */
 function moveLevel(orgId: string, productId: string, warehouseId: string, quantity: number, unitCost: number, session?: ClientSession, restoreAverage = false) {
-  const newQuantity = { $add: ['$quantity', quantity] }
+  const newQuantity = roundedLevel({ $add: ['$quantity', quantity] })
   // A reversal's goods leave at what they came in at: what stays is worth what it was less that, which is the average
   // the level had before they came. With nothing left, or no value left (sold since below it), the average stays.
   const remaining = { $subtract: [{ $multiply: ['$quantity', '$avgCost'] }, Math.abs(quantity) * unitCost] }
@@ -359,7 +367,7 @@ function moveLevel(orgId: string, productId: string, warehouseId: string, quanti
       : '$avgCost'
   return StockLevel.findOneAndUpdate(
     { orgId, productId, warehouseId } as any,
-    [{ $set: { quantity: newQuantity, availableQuantity: { $subtract: [newQuantity, { $ifNull: ['$reservedQuantity', 0] }] }, avgCost } }],
+    [{ $set: { quantity: newQuantity, availableQuantity: roundedLevel({ $subtract: [newQuantity, { $ifNull: ['$reservedQuantity', 0] }] }), avgCost } }],
     { new: false, ...(session ? { session } : {}) },
   ).lean().exec() as Promise<{ avgCost: number } | null>
 }
@@ -398,9 +406,9 @@ export async function adjustStock(
         orgId,
         productId,
         warehouseId,
-        quantity,
+        quantity: roundLevel(quantity),
         reservedQuantity: 0,
-        availableQuantity: quantity,
+        availableQuantity: roundLevel(quantity),
         avgCost: unitCost,
       } as any, { session })
       return undefined

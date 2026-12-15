@@ -790,3 +790,28 @@ dies part way through a run that is then run again.
   cases: the same key twice, two at once, another body, a live lease, a run that died part way, a run that failed after
   its first batch of 1 000 and was asked again, entries that fail alone, a keyed dry run, a malformed key),
   `unit/product-price-update.test.ts` (the key's life), `e2e/tests/product-update-prices.spec.ts`.
+
+## A stock level keeps six places (2026-12-15, #1245)
+
+A shop's article read **7.105427357601002e-15** in the movement form where 0 was meant. The database worked a level
+out in binary floating point and never rounded it, where a decimal quantity is not exact: the level of 1040.74 less a
+dispatch of 1000 was stored as 40.74000000000001, the staff's adjustment of −40.74 then left 2⁻⁴⁷, and a zero
+adjustment after it changed nothing. Counted on prod that day: 26 levels of the two shops (and the same in their test
+copies) held such a crumb, in `quantity` and `availableQuantity`; none of the 81 032 movement lines held more than three
+places or a crumb, so they came only from the running sums. The one the shop saw was set to 0 by hand.
+
+- ⚠ **A stock level is rounded at each write** (#1245): `moveLevel` rounds the quantity it works out, and the
+  available quantity, to `LEVEL_DECIMALS` (six) places in the database (`roundedLevel`: `$round`, then `$add` 0, so it
+  is never -0); a level's first write and the reservations' sums (`syncReservedQuantities`) through `roundLevel`.
+  Unrounded, binary floating point left crumbs: 1040.74 − 1000 is 40.74000000000001, and −40.74 more left 7.1e-15
+  where the shop meant 0. A new writer of a level rounds the same way, and a screen prints a level through
+  `roundLevel`.
+- **`config/price-precision#LEVEL_DECIMALS` = 6**: finer than any quantity a line holds (`QTY_DECIMALS` = 3), so a sum of
+  lines loses nothing, and than the finest real level on prod (2.38024 kg, an import of August); far coarser than a
+  double's crumb (about 1e-10 at a million).
+- **The screens that printed a level as it came** print it through `roundLevel`: the movement form's stock chip per
+  line, Stock levels (its figure and the colour beside it), the product's stock table, the transfer dialog's sources.
+- **Migration `0030-stock-level-crumbs`** rounds the stored `quantity`, `availableQuantity` and `reservedQuantity` the same
+  way, in the node's orgs, conditional in itself, and writes 0, never -0.
+- Tests: `unit/price-precision` (`roundLevel`), `integration/stock-level-crumbs.flow` (the booking's write, a first write,
+  a crumb already stored, the reservations' sums), `stock-level-crumbs.migration`.

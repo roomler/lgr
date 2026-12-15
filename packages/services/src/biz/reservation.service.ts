@@ -1,5 +1,6 @@
 import { Order, Invoice, InternalOrder, Reservation, StockLevel, type IOrder, type IReservation } from 'db/models'
 import { logger } from '../logger/logger.js'
+import { roundLevel } from 'config/price-precision'
 
 /**
  * Reservation graph — derived-state engine.
@@ -264,14 +265,15 @@ export async function syncReservedQuantities(orgId: string, keys?: StockKey[]): 
   }
 
   for (const { productId, warehouseId } of pairs) {
-    const reserved = totals.get(`${productId}|${warehouseId}`) || 0
+    // #1245: rounded as a level is (`LEVEL_DECIMALS`): holds of 0.1 and 0.2 sum to 0.30000000000000004 unrounded.
+    const reserved = roundLevel(totals.get(`${productId}|${warehouseId}`) || 0)
     const level: any = await StockLevel.findOne({ orgId, productId, warehouseId } as any).exec()
     if (!level) {
       // Order-source holds only activate after a receipt, which creates the level;
       // stock-source creation requires an existing level — nothing to do.
       continue
     }
-    const available = (level.quantity || 0) - reserved
+    const available = roundLevel((level.quantity || 0) - reserved)
     if ((level.reservedQuantity || 0) === reserved && level.availableQuantity === available) continue
     level.reservedQuantity = reserved
     level.availableQuantity = available

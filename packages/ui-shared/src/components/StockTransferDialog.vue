@@ -31,7 +31,7 @@
             <tbody>
               <tr v-for="(src, si) in proposal.sources" :key="si">
                 <td>{{ src.fromWarehouseName }}</td>
-                <td class="text-end">{{ src.available }}</td>
+                <td class="text-end">{{ roundLevel(src.available) }}</td>
                 <td style="width:140px">
                   <v-text-field
                     v-model.number="src.transferQuantity"
@@ -85,6 +85,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { roundLevel } from '../composables/price-precision'
 
 const props = defineProps<{
   modelValue: boolean
