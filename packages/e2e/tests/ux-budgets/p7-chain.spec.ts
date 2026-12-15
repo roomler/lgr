@@ -133,6 +133,9 @@ async function settledShot(walk: Walk, name: string): Promise<void> {
 }
 
 test('P7 chain: client order → reserve → external order → send → invoice → issue', async ({ page }, testInfo) => {
+  // The longest walk, and since #1264 it opens the order from its list three times: ~23 s on a quiet machine, over
+  // the 30 s default on a loaded one. Its budget is clicks, not seconds.
+  test.setTimeout(60000)
   const api = await uxApi()
   const [p26, p27, p28] = await Promise.all(['PRD-0026', 'PRD-0027', 'PRD-0028'].map((s) => productBySku(api, s)))
   const supplier = await contactByName(api, SUPPLIER)
