@@ -162,6 +162,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   had it, the API takes an edit in every status, and `editSaveGate: 'draft-only'` (the sales invoice)
   now only keeps Import off an issued one. So Ctrl+S saves an issued invoice too.
 
+- **The status line names a status on no step as itself** (#1270, `configs.ts#statusLine`): voided, cancelled, and
+  converted where the type has no such step, with the list's word (`invoicing.status.<status>`), and no step current.
+  It fell to the first step until 2026-12-15, so a voided invoice read „Чернова" on its own form. A status added to
+  the model needs that word in the four languages: `unit/document-status-steps.test.ts` walks every status on every
+  form.
+
 - **One line where it fits** (`form-action-collapse.ts`, `COLLAPSE` in `form-actions.ts`): an action
   with a `collapse` rank gives up its label for its icon when the row would wrap, the rarest first
   (import → attach / a draft quote's converts → debit note → credit note → stock receipt → e-mail →

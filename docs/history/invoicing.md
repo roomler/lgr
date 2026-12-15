@@ -1038,3 +1038,18 @@ note". The import was never the cause; the money was.
 - On prod (2026-12-15, `v20261215-0aadd47117bd`): the door, asked read-only in `deploy/lgr-ops` of the staff's draft
   DRF-INV-2026-01969, answers `unpaid` and names INV-3000102125; of the newest imported cash invoice, `imported`. The
   bundle carries `issue-by-bank` and the four languages' words.
+
+## A voided document's form names it „Анулирана", not „Чернова" (2026-12-15, #1270)
+
+Found on prod while proving #1265: the demo org's INV-2026-00098 is `voided` (the list says „Анулирана"), and its form
+said „Чернова", in the banner beside its number and on the status line. `parts/status.ts#statusDef` fell back to the
+first step for a status on no step, as `overdue` did until 2026-12-10.
+
+- `configs.ts#statusLine` (pure, beside the pipelines): the step whose `match` holds the status, or else the status
+  named as itself (`invoicing.status.<status>`, the list's word) with no step current. `parts/status.ts` reads it.
+  The shell already marks no step when `current` is on none (`indexOf` is -1).
+- Voided, cancelled, and converted where the type has no such step, on every document form. The order forms
+  (`order-form/shared.ts#orderStatusDef`) already named their status as itself.
+- Save stays offered on a voided document, as on every status (`update-document.service.ts`: deliberate).
+- Tests: `unit/document-status-steps.test.ts` walks every status of the model on every form (only a draft reads
+  as the draft, and what the line names has a word in all four languages).

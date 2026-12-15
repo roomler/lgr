@@ -17,10 +17,10 @@ const takesDiscount = (apiType: string, direction: 'outgoing' | 'incoming'): boo
  */
 
 // ── status pipelines (i18n keys) ──
-// The form shows the step whose `match` holds the document's status, and the FIRST one (Draft) when none does
-// (`parts/status.ts`). `overdue` is an ISSUED document past its due date, and the server reads it as issued everywhere
-// (payable, owing, dispatched): it stays at its issued step. Until 2026-12-10 it matched none and read as a draft.
-// Today only seeded and imported documents carry it: `checkOverdueInvoices` would set it, but nothing calls it.
+// The form shows the step whose `match` holds the document's status (`statusLine` below). `overdue` is an ISSUED
+// document past its due date, and the server reads it as issued everywhere (payable, owing, dispatched): it stays at
+// its issued step. Until 2026-12-10 it matched none and read as a draft. Today only seeded and imported documents
+// carry it: `checkOverdueInvoices` would set it, but nothing calls it.
 const S = {
   draft: { i18n: 'invoicing.status.draft', match: ['draft'] },
   // sales: draft → sent → paid (legacy mapped 'received' → 'Sent' too).
@@ -31,6 +31,17 @@ const S = {
   sent: { i18n: 'invoicing.status.sent', match: ['sent', 'overdue'] },
   converted: { i18n: 'invoicing.status.converted', match: ['converted'] },
   completed: { i18n: 'invoicing.status.completed', match: ['completed', 'paid'] },
+}
+
+/**
+ * Where a document's status line stands (`parts/status.ts`): at the step whose `match` holds its status. A status on
+ * no step (voided, cancelled, and converted where the type has no such step) is named as itself, the list's word,
+ * and no step is current (#1270). Until 2026-12-15 it fell to the first step, so a voided invoice read as a draft.
+ */
+export function statusLine(config: Pick<DocumentTypeConfig, 'status'>, status: string): { steps: string[]; current: string } {
+  const steps = config.status.map((s) => s.i18n)
+  const at = config.status.findIndex((s) => s.match.includes(status))
+  return { steps, current: at >= 0 ? steps[at] : `invoicing.status.${status}` }
 }
 
 export const DOCUMENT_CONFIGS: Record<DocType, DocumentTypeConfig> = {
