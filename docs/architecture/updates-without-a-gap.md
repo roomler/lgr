@@ -1480,7 +1480,7 @@ its own change.
 | B48 | The way back from the shop's page and the cloud | 2.5 | The way back at the server | protects a shop on the switch as built |
 | B49 | The ingress waits | 2.5 | the probe of this page's numbers | builds the handover |
 | B50 | A till sells through the hold | 2.5 | The ingress waits; The server knows which till sells and Versions side by side, which change the sale page first in that order; The watch sees the API, which changes the API's stop first; The turn, which changes the printer check's file first | builds the handover |
-| B51 | An API that starts beside the one that runs | 3.5 | Settled, which changes `packages/db/src/indexes/verify.ts` first | builds the handover |
+| B51 | An API that starts beside the one that runs | 3.5 | Settled, which changes `packages/db/src/indexes/verify.ts` first; The way back at the server, which changes `packages/api/src/unified.ts` first | builds the handover |
 | B52 | The supervisor hands over | 5 | The ingress waits; An API that starts beside the one that runs; The check after an update, which changes the bridge's file first | builds the handover |
 | B53 | The helper switches by handover, and goes back by it | 5 | The supervisor hands over; The watch sees the API; The way back at the server; A till sells through the hold | builds the handover |
 | B54 | The restart that follows | 2 | The helper switches by handover, and goes back by it; The turn, whose holder both gates ask about | builds the handover |
@@ -1627,7 +1627,8 @@ begin to serve when told, and writes nothing meanwhile that the version before c
 | 2 | Standby: connected with no index built, no scheduler, lease, device or bridge. Its status, and its check of itself. | 1.5 |
 | 3 | "Serve" on the control socket. | 1 |
 
-Starts after "Settled", which changes `packages/db/src/indexes/verify.ts` first. Its lane, with two
+Starts after "Settled", which changes `packages/db/src/indexes/verify.ts` first, and after "The way
+back at the server", which changes `packages/api/src/unified.ts` first. Its lane, with two
 processes on one database: one serves, the other stands by and takes over; no scheduled job runs
 twice; a fiscal device is held by one API at a time.
 

@@ -1549,7 +1549,7 @@ export default [
     ],
     needs: [
       GATED, TURN,
-      "It raises the helper's own wait for a stop on Windows in `packages/server/src/pointer.rs`, which the ownership map gives to B47 and B53, both started after this block: this block needs that file among its paths before it is built.",
+      "It raises the helper's own wait for a stop on Windows in `packages/server/src/pointer.rs`, which the ownership map gives to this block and then to B47 and B53, both started after it.",
     ],
     refs: [GAP + " (The blocks that build it: The watch sees the API; Inside the watch)", FR + " (FR-20.20 server updates)", "`packages/server/src/helper.rs`, the supervisor's status, and the API's stop (`packages/api/src/front/graceful-stop.ts`)"],
   },
@@ -1646,7 +1646,7 @@ export default [
       GATED, TURN,
       "It changes the helper (`packages/server/src/helper.rs`) after B44 and B46, which change it first.",
       "Its lane runs B45's proof, that the version before reads what the new one wrote, through its way back: it starts after B45.",
-      "The gate's hold on the fifth line needs the API's answer to the gate, beside the till sessions it counts (`packages/api/src/unified.ts`), to name the oldest desktop app among the tills registered to the server and not revoked. The ownership map gives that file to B51 and B52, which are not ordered against this block: the map needs it among this block's paths, ordered with theirs, before this block is built.",
+      "The gate's hold on the fifth line needs the API's answer to the gate, beside the till sessions it counts (`packages/api/src/unified.ts`), to name the oldest desktop app among the tills registered to the server and not revoked. The ownership map gives that file to this block first, then to B51 and B52, which start after it.",
     ],
     refs: [GAP + " (The blocks that build it: The way back at the server; The way back is the handover in reverse)", FR + " (FR-20.20 server updates)", "`packages/server/src/{helper,install,pointer,updates}.rs`, and a release's signed `HOME.json`"],
   },
@@ -1735,7 +1735,7 @@ export default [
   {
     id: "B51",
     title: "An API that starts beside the one that runs",
-    phase: 5, area: "api", workflow: "block", klass: "B", mix: "critical", lanes: 2, person: 10, deps: ["B43"], after: ["B46"],
+    phase: 5, area: "api", workflow: "block", klass: "B", mix: "critical", lanes: 2, person: 10, deps: ["B43"], after: ["B46", "B47"],
     nodes: [["shop-host:lane", 2]],
     goal: "A version's API can stand by, prove itself and begin to serve when told, and writes nothing meanwhile that the version before cannot live with.",
     tasks: [
@@ -1784,7 +1784,7 @@ export default [
     ],
     needs: [
       GATED, TURN, "A guest with 4 GB among the shop host's lanes, for the memory at the peak.",
-      "A bridge that registers during the drain starts no probe of its device: this block builds that in `packages/api/src/websocket/fiscal-bridge.ts`, after B57, which changes that file first so that the hub probes a device after every registration for every driver. The ownership map gives that file to B57: this block needs it among its paths before it is built.",
+      "A bridge that registers during the drain starts no probe of its device: this block builds that in `packages/api/src/websocket/fiscal-bridge.ts`, after B57, which changes that file first so that the hub probes a device after every registration for every driver. The ownership map gives that file to B57 first and then to this block.",
     ],
     refs: [GAP + " (The blocks that build it: The supervisor hands over; The handover, step by step; What happens to what is under way; Memory and disk on the smallest machine)", FR + " (FR-20.20 server updates)", "`packages/server/src/{child,ingress,config}.rs`, and `packages/api/src/websocket/fiscal-bridge.ts` after B57"],
   },
@@ -1869,7 +1869,7 @@ export default [
     needs: [
       GATED,
       "The sale page (`packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue`) is changed here first: B50 and B62 change it after this block.",
-      "The word for a storno in hand comes from the storno's dialog (`packages/ui-shared/src/components/cash-register/StornoDialog.vue`), which no block of the ownership map holds: this block needs that file among its paths before it is built.",
+      "The word for a storno in hand comes from the storno's dialog (`packages/ui-shared/src/components/cash-register/StornoDialog.vue`), which the ownership map gives to this block.",
     ],
     refs: [GAP + " (The blocks that build it: The server knows which till sells; One till at a time)", FR + " (FR-20.56 desktop updates through the master)", "`packages/api/src/websocket/desktop.ts`, `packages/config/src/access/routes.ts`, and the sale page"],
   },
@@ -1900,7 +1900,7 @@ export default [
     needs: [
       GATED,
       "The word it reads in the supervisor's status, that the version that runs is still being watched, is added by B44, which this block starts after. It is about the first part of the watch, so the turn does not wait for the restart that follows.",
-      "This block builds the refusal of the page's row 67 itself, so that the first shop's tills take their turns with it: at the device's turn (`packages/fiscal/src/device-turn.ts`), which no block of the ownership map holds, and at the doors beside the printer check (`assertPrinterConnected`) and in the storno's door, in `packages/api/src/invoicing/lib/cash-register-till.ts`, which the map gives to B50, which changes it after this block. This block needs both files among its paths before it is built.",
+      "This block builds the refusal of the page's row 67 itself, so that the first shop's tills take their turns with it: at the device's turn (`packages/fiscal/src/device-turn.ts`), which the ownership map gives to this block, and at the doors beside the printer check (`assertPrinterConnected`) and in the storno's door, in `packages/api/src/invoicing/lib/cash-register-till.ts`, which the map gives to this block first and then to B50, which changes it after this block.",
     ],
     refs: [GAP + " (The blocks that build it: The turn; When a till installs; One till at a time)", FR + " (FR-20.56 desktop updates through the master), and FR-14.28 and FR-14.29 in `docs/architecture/desktop.md`", "`packages/desktop/src-tauri/src/update.rs`, `packages/api/src/controllers/{desktop-v1,desktop}.controller.ts`, `packages/api/src/websocket/desktop.ts`, `packages/config/src/access/routes.ts`, `packages/fiscal/src/device-turn.ts`, `packages/api/src/invoicing/lib/cash-register-till.ts`"],
   },

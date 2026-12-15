@@ -520,6 +520,7 @@ paths = [
   "lgr:packages/api/src/front/graceful-stop.ts",
   "lgr:packages/server/src/service.rs",
   "lgr:packages/server/src/config.rs",
+  "lgr:packages/server/src/pointer.rs",
 ]
 
 [blocks.B45]
@@ -547,6 +548,7 @@ paths = [
   "lgr:packages/server/src/pointer.rs",
   "lgr:packages/server/src/updates.rs",
   "lgr:packages/server/src/helper.rs",
+  "lgr:packages/api/src/unified.ts",
 ]
 
 [blocks.B48]
@@ -583,6 +585,7 @@ paths = [
   "lgr:packages/server/src/config.rs",
   "lgr:packages/api/src/unified.ts",
   "lgr:packages/services/src/scheduler/registry.ts",
+  "lgr:packages/api/src/websocket/fiscal-bridge.ts",
 ]
 
 [blocks.B53]
@@ -599,6 +602,7 @@ paths = [
   "lgr:packages/api/src/websocket/desktop.ts",
   "lgr:packages/config/src/access/routes.ts",
   "lgr:packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue",
+  "lgr:packages/ui-shared/src/components/cash-register/StornoDialog.vue",
 ]
 
 [blocks.B56]
@@ -609,6 +613,8 @@ paths = [
   "lgr:packages/api/src/websocket/desktop.ts",
   "lgr:packages/config/src/access/routes.ts",
   "lgr:packages/desktop/src-tauri/src/main.rs",
+  "lgr:packages/fiscal/src/device-turn.ts",
+  "lgr:packages/api/src/invoicing/lib/cash-register-till.ts",
 ]
 
 [blocks.B57]
