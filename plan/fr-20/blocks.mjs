@@ -57,6 +57,7 @@ export const DECIDED = [
   ["2026-12-07", "The lab's name is a label under a zone the person has, not a bought domain. This replaces the decision of 2026-12-06 to buy one.", "B05 waits for no purchase and no new zone, and its token stays a token of the lab's own."],
   ["2026-12-07", "The macOS package is signed with the installer certificate the publisher already holds.", "B27 waits for nothing from the person but the tick of its last line."],
   ["2026-12-07", "A Windows server ships the PDF tools the Linux package depends on and the cloud's reader runs: poppler's three programs and tesseract with its Bulgarian data, as separate programs with their licences beside them.", "B33's choice is made. It waits for nothing from the person but the tick of its last line."],
+  ["2026-12-15", "B43's design: its open questions 1 to 7, each as the design recommends. A shop open at night keeps the usual window, and an hour of the week for the restart with tills open becomes a setting once that restart's gap is measured and is short. The way back stays open seven days on which the version ran. The first shop waits for the blocks of its case. Its tills run the per-user Windows build. A second till with a printer waits until a printer has answered under the new version. A till that goes silent in its update holds the rollout until it speaks or a person rules. A till's way back stays open until the next update replaces the kept version. Question 8, whether the first shop closes at night and closes its till sessions each evening, is a fact he still gives.", "B46 waits for no ruling. B20 starts after B44 to B47 and B55 to B57, what a first shop that closes at night waits for; open at night, it waits for B48 to B54 and B62 as well, or is updated by a person until they are built. B59, B60 and B61 wait until a shop runs their build."],
 ];
 
 const FR = "FR-20 and its implementation plan live on branch `feat/fr-20-offline`: `git show origin/feat/fr-20-offline:docs/fr/FR-20-IMPLEMENTATION-PLAN.md`";
@@ -914,7 +915,7 @@ export default [
   {
     id: "B20",
     title: "The first shop runs on its own server",
-    phase: 3, area: "rollout", workflow: "rollout", klass: "C", mix: "accept", lanes: 1, person: 600, deps: ["B16", "B18", "B19", "B29", "B30", "B31", "B34", "B37", "B41", "B42", "B43"],
+    phase: 3, area: "rollout", workflow: "rollout", klass: "C", mix: "accept", lanes: 1, person: 600, deps: ["B16", "B18", "B19", "B29", "B30", "B31", "B34", "B37", "B41", "B42", "B43", "B44", "B45", "B46", "B47", "B55", "B56", "B57"],
     closes: ["P3-9"],
     nodes: [["first-shop:site", 12]],
     waitDays: 7,
@@ -950,7 +951,7 @@ export default [
       "Only the person provides: the date, the shop's readiness, the accountant's written confirmation, and the word to the tax authority.",
       "Only the person provides: the decision on the evening, and the close after the week.",
       "The open defect that bears on a shop at Full, #784 (the supervisor's memory), is closed or accepted by the person before the onboarding day. The server's version carries the two fixes of the slow trading day, which are in server-v0.1.13 and later.",
-      "B43's design of an update with no gap the shop sees is accepted by the person before the onboarding day. Whether the first shop also waits for the blocks it writes is the person's ruling.",
+      "B43's design of an update with no gap the shop sees is accepted by the person before the onboarding day. By his ruling of 2026-12-15 (the plan's list of decisions), a first shop that closes at night waits for B44, B45, B46 and B47, as far as the way back at the server, and for the tills' B55, B56 and B57: this block starts after them. A first shop open at night waits for B48 to B54 and B62 as well, or is updated by a person until they are built. Whether it closes at night, and closes its till sessions each evening, is the one fact of the design he still gives (its question 8).",
     ],
     open: [
       ["Which evening?", "A Saturday after closing, with Sunday free of trade."],
@@ -1511,10 +1512,9 @@ export default [
       ["unit", "The probe on doubles: a stretch with no answer, a failed request, and the steps' times read from the lane's log."],
       ["node", "The probe in the master's update, rollback and restart lanes, and in a till's update."],
     ],
-    needs: ["The update as built is what is measured (FR-20.20, FR-20.56, FR-14.28, FR-14.29). Nothing of it changes in this block."],
-    open: [
-      ["Is a gap of seconds at night enough, instead of none?", "The measured numbers answer it. Where the gate already places the gap when no one sells, a short gap may do. The handover is built only where the numbers, or a shop open at night, ask for it. The person rules."],
-      ["Does the first shop wait for the blocks this design writes?", "It waits for the design. Whether it also waits for the build is the person's ruling, on the table of failures."],
+    needs: [
+      "The update as built is what is measured (FR-20.20, FR-20.56, FR-14.28, FR-14.29). Nothing of it changes in this block.",
+      "The person ruled the design's open questions 1 to 7 on 2026-12-15, each as the design recommends (the plan's list of decisions): a shop open at night keeps the usual window, and a first shop that closes at night waits for no block of the handover. Its question 8, whether the first shop closes at night and closes its till sessions each evening, is a fact he still gives.",
     ],
     refs: [
       FR + " (FR-20.20 server updates, FR-20.56 desktop updates through the master)",
@@ -1583,7 +1583,7 @@ export default [
     title: "Settled: the way back stays open for days",
     phase: 5, area: "supervisor", workflow: "block", klass: "B", mix: "critical", lanes: 1, person: 10, deps: ["B43"], after: ["B26", "B44"],
     nodes: [["shop-host:lane", 3]],
-    goal: "A confirmed version can still be left for as many days as the owner rules.",
+    goal: "A confirmed version can still be left for seven days on which it ran, as the person ruled.",
     tasks: [
       [1, "The update state says since when a version is confirmed and whether it is settled. The helper settles it on the last day counted, and on `lgr-server update settle`."],
       [1, "`migration_hold` and `fcv` wait for settled, and so does a unique index that a release adds: it is declared as waiting for settled, and the API builds it only when it is told that the version is settled, as it runs the contract steps then. Their tests, and the real `mongod` test, follow, with a test that fails a new unique index that does not say whether it waits."],
@@ -1606,11 +1606,10 @@ export default [
       ["node", "The day before the last, the last day, and `update settle`."],
     ],
     needs: [
-      "The owner's ruling on how many days the way back stays open after the confirmation. The design says seven.",
+      "The person ruled seven days on 2026-12-15, counted as days on which the version ran (the plan's list of decisions). The block waits for no other ruling.",
       GATED, TURN,
       "It changes the helper (`packages/server/src/helper.rs`) and the update's status after B44, which changes them first: the two are never built side by side.",
     ],
-    open: [["How many days does the way back stay open after the confirmation?", "Seven, as the design says, until the owner rules. The block starts after that ruling."]],
     refs: [GAP + " (The blocks that build it: Settled: the way back stays open for days; After the confirmation)", FR + " (FR-20.20 server updates)", "`packages/server/src/{updates,install,migration_hold,fcv,uplink,helper}.rs`"],
   },
   {
@@ -1975,6 +1974,7 @@ export default [
     needs: [
       GATED,
       "It changes the shell's `update.rs` and `rollback.rs` after B58: the blocks that change the shell's updater are built one after the other.",
+      "The person ruled on 2026-12-15 that the first shop's tills run the per-user Windows build (the plan's list of decisions): this block waits until a shop runs the per-machine build.",
     ],
     refs: [GAP + " (The blocks that build it: The per-machine build goes back; The way back, build by build)", FR + " (FR-20.56 desktop updates through the master), and FR-14.28 and FR-14.29 in `docs/architecture/desktop.md`", "`packages/desktop/src-tauri/src/{rollback,update}.rs`, `packages/desktop/src-tauri/tauri.conf.json`, and the server's `packages/server/src/msi.rs` as the pattern"],
   },
@@ -2001,6 +2001,7 @@ export default [
       GATED,
       "Its lane needs a Mac, and the field harness has none among its hosts (B28): no node of the plan is booked for it.",
       "It changes the shell's `update.rs` and `rollback.rs` after B61, as the last of the blocks that change the shell's updater.",
+      "The person ruled on 2026-12-15 that the first shop's tills run the per-user Windows build (the plan's list of decisions): this block waits until a shop runs macOS tills.",
     ],
     refs: [GAP + " (The blocks that build it: macOS goes back; The way back, build by build)", FR + " (FR-20.56 desktop updates through the master), and FR-14.28 and FR-14.29 in `docs/architecture/desktop.md`", "`packages/desktop/src-tauri/src/{update,rollback}.rs`"],
   },
@@ -2027,6 +2028,7 @@ export default [
     needs: [
       GATED,
       "It changes the shell's `rollback.rs` after B59, and B60 changes it after this block.",
+      "The person ruled on 2026-12-15 that the first shop's tills run the per-user Windows build (the plan's list of decisions): this block waits until a shop runs Linux tills.",
     ],
     refs: [GAP + " (The blocks that build it: Linux goes back; The way back, build by build)", FR + " (FR-20.56 desktop updates through the master), and FR-14.28 and FR-14.29 in `docs/architecture/desktop.md`", "`packages/desktop/src-tauri/tauri.conf.json` and the packages' script, `packages/desktop/src-tauri/src/rollback.rs`"],
   },

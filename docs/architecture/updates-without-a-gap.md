@@ -427,8 +427,8 @@ After this design there are two gates:
 So the gate of a handover can ask only for no fiscal command in flight, beside the window and the
 settled network, and a shop open at night takes the new API in its window. The window stays,
 because a version with a fault shows it to whoever is selling: at night that is the fewest people,
-and the watch is over by morning. Which hours a shop open at night gives is the owner's question
-below.
+and the watch is over by morning. A shop open at night keeps the usual window, by the owner's
+ruling (question 1 below).
 
 FR-20.20 says an update installs "never while a POS session is open", and that a switch is "a
 pointer change and a service restart". A handover keeps both for the restart and changes both for
@@ -598,7 +598,7 @@ and settled. A till's turn reads it ([One till at a time](#one-till-at-a-time)).
 - a release must keep the shape rule (below) through seven days of trade, where five minutes do
   today.
 
-How many days is the owner's to rule (below).
+The seven days are the owner's ruling (question 2 below).
 
 ### Who asks for the way back, and where
 
@@ -1076,7 +1076,7 @@ moved, the service started, from disk and with no network.
 | 12 | The new API runs and does not serve for 3 minutes, or nothing is clean by 20. | The supervisor's watch. | Waits and errors for up to those minutes. | The handover in reverse. |
 | 13 | The new API serves, with a fault in the trade: a wrong total, a print that fails. Inside the watch. | A person. The count of 5xx answers is shown, and no rule acts on it. | The fault. | A person asks at one of the three doors: the handover in reverse, a hold of seconds. |
 | 14 | The same, found after the confirmation and before settled. | A person. | The fault. | The same. Nothing is restored and nothing written is lost. Refused, with the reason, when the release said the version before cannot read what it writes. |
-| 15 | The same, found after settled. | A person. | The fault. | Forwards only: the next release mends it, and installs at the next gate, or by hand from a file with the internet down (`update apply`). The version before cannot be gone back to: its contract steps have run. The backup is not restored: sales were written after it. How many days pass before settled is the owner's ruling (question 2). |
+| 15 | The same, found after settled. | A person. | The fault. | Forwards only: the next release mends it, and installs at the next gate, or by hand from a file with the internet down (`update apply`). The version before cannot be gone back to: its contract steps have run. The backup is not restored: sales were written after it. Settled comes after seven days on which the version ran, by the owner's ruling (question 2). |
 | 16 | The power goes, or the machine restarts, during a standby or a hold. | The service's next start, and the helper's `reconcile`. | The server is away for a start of the machine, as at any power cut. | Before the mark: the version before runs, and the update begins again. After the mark the pointers have not moved yet, so the version before runs too: the helper's next run finds it serving and takes its mark back (row 52), and the update begins again at the next gate. |
 | 17 | The supervisor that runs ends during a handover. | The service manager starts it again. | A gap of one start of the service. | As 16. |
 | 18 | The restart that follows fails: the new supervisor does not start, the service restarts 3 times in 10 minutes or is down for 3. | The helper's watch. As built. | It happens at the quiet gate, when no one sells. The server is away until it is back. | As built. |
@@ -1269,101 +1269,120 @@ The rules of an update, after this design:
 | The hub's minimum version of the shell is the one refusal (FR-14.29). | Holds. A till below it goes first in a rollout, and alone. |
 | The shop's server serves only the current desktop release. | Changes: it serves the release before as well, so a till's way back needs no internet. |
 
-## Open questions for the owner
+## The owner's rulings
+
+On 2026-12-15 the owner ruled questions 1 to 7 as this design recommended. Question 8 is still
+open: it is a fact only the owner has.
 
 **1. The window of a shop open at night.**
 
-| Option | What it costs |
-|---|---|
-| A. The usual window. The handover is taken in it with tills open. The restart that follows waits for a quiet gate, and where none comes for a person, with the alarm after seven windows. | Until the restart that follows the version is not confirmed, so no newer version installs. Such a shop takes one new version by a handover, and the next only after a person's restart, at a minute they choose, with the restart's gap; the master says each day that it waits. The supervisor's own mends reach it late. |
-| B. As A, and the shop names one hour of the week in which the restart is taken with tills open, when no fiscal command is in flight. | One gap for each update, at an hour the staff know. A customer at the till in that gap waits for the page. |
-| C. Nothing changes for such a shop: it is updated when a person does it. | As today: it falls behind, and the alarm comes each week. |
+Ruled on 2026-12-15: the usual window. The handover is taken in it with tills open. The restart
+that follows waits for a quiet gate, and where none comes for a person, with the alarm after seven
+windows. Such a shop takes one new version by a handover, and the next only after a person's
+restart, at a minute they choose; the master says each day that it waits, and the supervisor's own
+mends reach it late. Once the restart's gap is measured and is short, a setting lets the shop name
+one hour of the week in which that restart is taken with tills open, when no fiscal command is in
+flight. The handover reaches such a shop with no gap now, and an hour with a gap waits until that
+gap is known to be short.
 
-Recommended: A now. B as a setting once the restart's gap is measured and is short.
+Not taken: the hour of the week now, one gap for each update at an hour the staff know, and a
+customer at the till in that gap waits for the page; and no change, so that such a shop is updated
+only when a person does it, falls behind as today, and meets the alarm each week.
 
 **2. How long the way back stays open after the confirmation.**
 
-| Option | What it costs |
-|---|---|
-| Not at all, as today: five minutes. | A fault found in the morning has no way back. The next release mends it. |
-| 2 days | One morning and one evening of trade are covered. Weekly routines are not. A shop takes an update every 2 days at most. |
-| 7 days | Each weekday's routine has run once. A shop takes one update in 7 days unless a person settles it. What the contract steps remove stays 7 days, and a newer database release is used 7 days later. |
-| 30 days | A month's close is covered. One update a month, unless a person settles. Every release must write what the version of a month before reads. |
+Ruled on 2026-12-15: 7 days, counted as days on which the version ran, with the early word of a
+person at the server and on the cloud's page. Each weekday's routine has then run once, and a shop
+that was shut for a week has not used the days up. The price: a shop takes one update in 7 days
+unless a person settles it, what the contract steps remove stays 7 days, and a newer database
+release is used 7 days later.
 
-Recommended: 7 days, counted as days on which the version ran, with the early word of a person at
-the server and on the cloud's page.
+Not taken: no time beyond today's five minutes, which leaves a fault found in the morning with no
+way back but the next release; 2 days, which cover one morning and one evening of trade and no
+weekly routine, with an update every 2 days at most; and 30 days, which cover a month's close, at
+one update a month unless a person settles, and every release must write what the version of a
+month before reads.
 
 **3. Whether the first shop waits for the blocks that build this.**
 
-| Option | What it costs |
-|---|---|
-| It waits for none. | It trades on the update as built. Closed at night, it meets no gap. It has the three gaps the code shows at the top of this page: the 502, the twenty minutes, the five minutes. |
-| It waits for the first four blocks below, as far as the way back at the server: 8.5 units. | A few days of building before it trades. It then has a watch that sees the API, a way back for seven days, a command that takes it, and the proof that the version before reads the new one's documents. |
-| It waits for all the blocks of the master and of the handover, 31.5 units, and for "Versions side by side", 1.5, since "A till sells through the hold" starts after it: 33 units. | Weeks. It then has the handover, which a shop that closes at night does not need for itself. |
+Ruled on 2026-12-15: a first shop that closes at night waits for the first four blocks below, as
+far as the way back at the server, 8.5 units with "The watch sees the API" among them, and for the
+tills' first three blocks, 8.5: 17 units in all. That is a few days of building before it trades,
+and it then has a watch that sees the API, a way back for seven days, a command that takes it, and
+the proof that the version before reads the new one's documents. A first shop open at night waits
+for all the blocks of the master and of the handover, 31.5 units with "The watch sees the API"
+among them, the tills' first three, 8.5, and "Versions side by side", 1.5, since "A till sells
+through the hold" starts after it: 41.5 units in all, or is updated by a person until they are
+built.
 
-The tills' blocks come on top of each option: the first three before the first shop trades on its
-own server, "An install at the shell's start" after it, the way back of another build when a shop
-runs that build (question 4), and "Versions side by side" before the second server release reaches
-a shop. The first three are 8.5 units on top of the second and third options, which hold "The watch
-sees the API" already. On top of the first they are 10: "The turn" needs that block (1.5 units),
-so it is built with them.
+The tills' blocks come in this order: the first three before the first shop trades on its own
+server, "An install at the shell's start" after it, the way back of another build when a shop runs
+that build (question 4), and "Versions side by side" before the second server release reaches a
+shop.
 
-Recommended: the second, for a first shop that closes at night, with the tills' first three
-blocks: 17 units in all, the four blocks' 8.5 with "The watch sees the API" among them, and the
-tills' 8.5. A first shop open at night waits for all the blocks of the master and of the handover,
-31.5 units with "The watch sees the API" among them, the tills' first three, 8.5, and "Versions
-side by side", 1.5, since "A till sells through the hold" starts after it: 41.5 units in
-all, or is updated by a person until they are built.
+Not taken: waiting for none, so that the shop trades on the update as built and, closed at night,
+meets no gap, but has the three gaps the code shows at the top of this page: the 502, the twenty
+minutes, the five minutes; and, for a shop that closes at night, waiting for all the blocks of the
+master and of the handover: weeks, for a handover it does not need for itself.
 
-### The owner's further questions
+### The owner's further rulings
 
 **4. Which build the first shop's tills run.**
 
-| Option | What it costs |
-|---|---|
-| The per-user Windows build. | Its way back is built, and gains the check and a person. The blocks of the per-machine, macOS and Linux ways back (4.5 units) wait until a shop runs those builds. A till locked down against programs from its user's folders cannot run it. |
-| The per-machine Windows build. | "The per-machine build goes back" (2 units) comes before the first shop. It waits behind "An install at the shell's start" (1 unit), which changes the same file first, so the first shop waits for 1 + 2 = 3 units: "An install at the shell's start" is then built before the first shop, where question 3 places it after. Whoever manages the tills installs each update, in waves, and the hub does not order them. |
-| macOS or Linux. | "An install at the shell's start" and "The per-machine build goes back", as above, and the build's own block come first, and for macOS "Linux goes back" too, which changes the same file first: 5.5 units for macOS, 4 for Linux. |
+Ruled on 2026-12-15: the per-user Windows build. Its way back is built, and gains the check and a
+person, so the blocks of the per-machine, macOS and Linux ways back (4.5 units) wait until a shop
+runs those builds. A till locked down against programs from its user's folders cannot run it.
 
-Recommended: the per-user Windows build.
+Not taken: the per-machine Windows build, for which "An install at the shell's start" and
+"The per-machine build goes back" come before the first shop, 3 units, and whoever manages the
+tills installs each update, in waves, with no order from the hub; and macOS or Linux, for which
+those two and the build's own block come first, and for macOS "Linux goes back" too: 5.5 units for
+macOS, 4 for Linux.
 
 **5. Printers off at night: whether a second till with a printer waits for the morning.**
 
-| Option | What it costs |
-|---|---|
-| Yes: it waits until a printer has answered under the new version somewhere in the shop. | The tills with a printer take an update over the next day's free moments, one at a time, not all in one night. A version that silences printers reaches one till that prints. |
-| No: the turn passes on to a till with a printer as to one without. | Every till can update in one night. A version that silences printers is found at the morning's first sale, on every till that prints. |
+Ruled on 2026-12-15: yes. A second till with a printer waits until a printer has answered under
+the new version somewhere in the shop, so the tills with a printer take an update over the next
+day's free moments, one at a time, not all in one night. A printer that is off at night proves
+nothing, and a version that silences printers then reaches one till that prints.
 
-Recommended: yes.
+Not taken: the turn passing on to a till with a printer as to one without, so that every till can
+update in one night, and a version that silences printers is found at the morning's first sale, on
+every till that prints.
 
 **6. A till that goes silent during its update.**
 
-| Option | What it costs |
-|---|---|
-| The rollout holds, and after 15 minutes the Desktops page tells a person, with *Go on without it* and *Stop*. | Every other till sells on the version before until the till speaks or a person rules. A rollout begun at night may wait for the morning. |
-| The rollout goes on by itself after a time. | No person is needed. A version that kills a till in its update reaches the next till: the fault the order exists for. |
-| The rollout stops by itself. | Safe, and a till switched off at the wrong minute stops the shop's updates until a person releases them again. |
+Ruled on 2026-12-15: the rollout holds, and after 15 minutes the Desktops page tells a person, with
+*Go on without it* and *Stop*. Every other till sells on the version before until the till speaks
+or a person rules, and a rollout begun at night may wait for the morning. The hub cannot tell a
+till that died in its update from one that was switched off, and the first is the fault the order
+exists for.
 
-Recommended: the first, with "Go on without it" and "Stop".
+Not taken: the rollout going on by itself after a time, which needs no person but lets a version
+that kills a till in its update reach the next till; and the rollout stopping by itself, which is
+safe, but a till switched off at the wrong minute then stops the shop's updates until a person
+releases them again.
 
 **7. How long a till's way back stays open after it passed its check.**
 
-| Option | What it costs |
-|---|---|
-| Until the next update replaces the kept version. | One more installer kept on the till's disk until then. A fault that shows in the morning's trade can still be left, by a person at the till or by an admin. |
-| Until the check's verdict, as the trial today ends at `shell_ready`. | No more disk. A fault found after the check has no way back but a reinstall by hand. |
+Ruled on 2026-12-15: until the next update replaces the kept version. A fault that shows in the
+morning's trade can still be left, by a person at the till or by an admin, for one more installer
+kept on the till's disk until then.
 
-Recommended: until the next update replaces the kept version.
+Not taken: until the check's verdict, as the trial today ends at `shell_ready`, which costs no more
+disk and leaves a fault found after the check no way back but a reinstall by hand.
+
+### The question still open
 
 **8. Whether the first shop closes at night, and closes its till sessions each evening.**
 
-| Option | What it costs |
-|---|---|
-| It closes at night and closes its till sessions each evening. | Today's gate opens in its window, and the update as built meets no one. Question 3's second option is enough for it. |
-| It closes at night, and a till session is sometimes left open. | A session counts while it is `open` or `closing_control`, so one left open keeps today's gate shut: the master raises the alarm after seven windows and is updated by a person. The handover's gate does not ask for closed tills. |
-| It is open at night. | Question 1 applies. It waits for the blocks of the handover, or is updated by a person until they are built. |
+It is a fact only the owner has. What follows from each answer under the rulings above:
 
-No recommendation: it is a fact only the owner has. It weighs on questions 1 and 3.
+| Answer | What follows |
+|---|---|
+| It closes at night and closes its till sessions each evening. | Today's gate opens in its window, and the update as built meets no one. By question 3 it waits for the first four blocks below and the tills' first three: 17 units. |
+| It closes at night, and a till session is sometimes left open. | A session counts while it is `open` or `closing_control`, so one left open keeps today's gate shut: the master raises the alarm after seven windows and is updated by a person. The handover's gate does not ask for closed tills. By question 3, which names a shop that closes at night, it waits for the same 17 units. |
+| It is open at night. | Question 1's ruling applies: the usual window, with the handover taken in it with tills open. By question 3 it waits for the blocks of the master and of the handover, the tills' first three and "Versions side by side": 41.5 units. Or it is updated by a person until they are built. |
 
 ## The blocks that build it
 
@@ -1380,7 +1399,7 @@ its own change.
 |---|---|---|---|---|
 | B44 | The watch sees the API | 1.5 | nothing | protects a shop on the switch as built |
 | B45 | The proof that the version before reads what the new one wrote | 2 | nothing | protects a shop on the switch as built |
-| B46 | Settled: the way back stays open for days | 2.5 | the owner's ruling on the days; The watch sees the API, which changes the helper first | protects a shop on the switch as built |
+| B46 | Settled: the way back stays open for days | 2.5 | The watch sees the API, which changes the helper first | protects a shop on the switch as built |
 | B47 | The way back at the server | 2.5 | Settled | protects a shop on the switch as built |
 | B48 | The way back from the shop's page and the cloud | 2.5 | The way back at the server | protects a shop on the switch as built |
 | B49 | The ingress waits | 2.5 | the probe of this page's numbers | builds the handover |
@@ -1430,8 +1449,8 @@ gap probe beside it: the documents of the new version that the version before ca
 reprint or reverse after a way back, which must be none; and a sale booked through the version
 before after the way back, so that an index or a rule the new version left behind is met.
 
-**Settled: the way back stays open for days.** A confirmed version can still be left for as many
-days as the owner rules.
+**Settled: the way back stays open for days.** A confirmed version can still be left for seven
+days on which it ran, as the owner ruled (question 2).
 
 | # | Step | Size |
 |---|---|---|
@@ -1439,10 +1458,9 @@ days as the owner rules.
 | 2 | `migration_hold` and `fcv` wait for settled, and so does a unique index that a release adds: it is declared as waiting for settled, and the API builds it only when it is told that the version is settled, as it runs the contract steps then. Their tests, and the real `mongod` test, follow, with a test that fails a new unique index that does not say whether it waits. | 1 |
 | 3 | No newer version is switched to while the way back is open. The status and the frame to the cloud say until when. | 0.5 |
 
-Starts after the owner's ruling on the days, and after "The watch sees the API", which changes the
-helper first. Its lane: on the day before the last, the contract
-steps are still held and the version before starts on the data; on the last day they run;
-`update settle` ends it sooner.
+Starts after "The watch sees the API", which changes the helper first. Its lane: on the day before
+the last, the contract steps are still held and the version before starts on the data; on the last
+day they run; `update settle` ends it sooner.
 
 **The way back at the server.** A person in trouble goes back to the version before with one
 command at the server, and loses nothing written.

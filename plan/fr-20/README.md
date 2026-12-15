@@ -15,8 +15,9 @@ organisation's old copy from a server. B43 designs how a master and its tills ta
 go back from one, with no gap that anyone selling sees. Its page,
 [`updates-without-a-gap.md`](../../docs/architecture/updates-without-a-gap.md), ends in nineteen
 blocks, B44 to B62, which are a phase of their own, *Updates without a gap*: each starts after B43,
-each has a lane that measures the gap it closes, and no block of the first shop waits for them.
-`bun plan/fr-20/plan.mjs waves` prints them with the others.
+and each has a lane that measures the gap it closes. By the person's ruling of 2026-12-15 the first
+shop, B20, starts after seven of them, B44 to B47 and B55 to B57, and B20 says what more it waits
+for if the shop is open at night. `bun plan/fr-20/plan.mjs waves` prints them with the others.
 
 This folder holds that work as a plan in the terms of [Hive](https://github.com/roomler/hive):
 **34 blocks of work in five waves, and six parked options**. Every box is ticked by exactly one
