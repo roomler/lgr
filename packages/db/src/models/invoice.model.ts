@@ -110,7 +110,7 @@ export interface IInvoicePayment {
 
 /**
  * FR-21 (D-3) — the cash-register block, on `cash_sale`, `cash_storno`, `payment_receipt` and
- * `payment_storno` (FR-23) documents only: what a POS transaction carries and an invoice does not. A till sale copied from `postransactions` keeps
+ * `payment_storno` (FR-23) documents, and on an imported invoice its `foreignReceipt` alone (#1248): what a POS transaction carries and an invoice does not. A till sale copied from `postransactions` keeps
  * every field it had here, so the readers that still speak POS rows read it back unchanged
  * (`services/biz/cash-register/mapping.ts`).
  */
@@ -166,6 +166,13 @@ export interface IInvoiceRegister {
    * that it fits, and given back by a storno that did not print (`refund-budget.ts`).
    */
   refundClaims?: Array<{ stornoId: Types.ObjectId; rate: number; cents: number }>
+  /**
+   * #1248: on an imported `invoice` paid at the counter in full, the fiscal receipt the system it came from printed for
+   * it, as a person brought it off the slip (`cash-register/foreign-receipt.ts`). The invoice then stands as that receipt
+   * for a storno to cite, its budget in `refundClaims` here. The device is the УНП's first part. Corrected until a storno
+   * cites it. Readers that key on this block read their own fields of it, never whether it is there.
+   */
+  foreignReceipt?: { unp: string; receiptNumber: string; printedAt: Date; deviceId?: Types.ObjectId; broughtBy?: Types.ObjectId; broughtAt?: Date }
   /**
    * On a `cash_sale`: how much of each line its stornos took, in thousandths of a unit and in cents (R3, #363), each
    * claim with its own age. Written in the update that writes its `refundClaims`, and given back the same way
@@ -412,7 +419,10 @@ export interface IInvoice extends Document {
   companionNote?: string
   /** Append-only log of every number this document has carried, in allocation order. */
   numberHistory?: Array<{ number: string; allocatedAt: Date; status: string }>
-  /** FR-21: the cash-register block, on `cash_sale`, `cash_storno`, `payment_receipt` and `payment_storno` only. */
+  /**
+   * FR-21: the cash-register block, on `cash_sale`, `cash_storno`, `payment_receipt` and `payment_storno`; and on an
+   * imported invoice, only `foreignReceipt` and the `refundClaims` on it (#1248).
+   */
   register?: IInvoiceRegister
   createdBy: Types.ObjectId
   createdAt: Date
@@ -715,6 +725,21 @@ const invoiceSchema = new Schema<IInvoice>(
           stornoClaims: {
             type: [{ _id: false, stornoId: { type: Schema.Types.ObjectId, ref: 'Invoice', required: true }, lineId: { type: String, required: true }, milli: { type: Number, required: true }, cents: Number, at: { type: Date, required: true }, written: Boolean }],
             default: undefined,
+          },
+          /** #1248: the receipt another system printed for an imported invoice, brought off its slip (`foreign-receipt.ts`). */
+          foreignReceipt: {
+            type: new Schema(
+              {
+                unp: { type: String, required: true },
+                receiptNumber: { type: String, required: true },
+                printedAt: { type: Date, required: true },
+                deviceId: { type: Schema.Types.ObjectId, ref: 'FiscalDevice' },
+                broughtBy: { type: Schema.Types.ObjectId, ref: 'User' },
+                broughtAt: Date,
+              },
+              { _id: false },
+            ),
+            required: false,
           },
           storno: {
             originalId: { type: Schema.Types.ObjectId, ref: 'Invoice' },

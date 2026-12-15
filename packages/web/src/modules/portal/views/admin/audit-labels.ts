@@ -9,7 +9,7 @@
 export const AUDIT_ACTIONS = [
   'adopt', 'analyze', 'approve', 'auto_create', 'billed', 'bulk_price_adjust', 'calculate', 'cancel', 'close', 'close_interrupted',
   'commit', 'compare', 'complete', 'confirm', 'convert', 'correct_receipt_number', 'create', 'deactivate', 'delete', 'email', 'execute',
-  'export', 'file', 'generate', 'generate_external', 'import', 'in_use', 'invoiced', 'issue_overlap_acknowledged', 'login', 'logout',
+  'export', 'file', 'foreign_receipt', 'generate', 'generate_external', 'import', 'in_use', 'invoiced', 'issue_overlap_acknowledged', 'login', 'logout',
   'mismatch', 'note', 'ocr', 'overwrite', 'post', 'preempt', 'print_session_report', 'program_operator', 'program_payment_name',
   'receive', 'receive_overlap_acknowledged', 'reconcile', 'record_payment', 'release', 'release_reservation', 'retry', 'reveal',
   'revert', 'revoke', 'send', 'sent', 'service_cash_in', 'settle_receipt', 'storno', 'supersede', 'update', 'upload', 'view', 'void',

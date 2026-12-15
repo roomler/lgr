@@ -131,9 +131,13 @@
       @click:close="issueError = ''"
     >
       {{ $t('invoicing.issueFlow.notIssued', { reason: issueError }) }}
-      <!-- #1247: nothing at the counter can give this credit note's money back: issue it by bank transfer. -->
-      <template v-if="issueByBankOffered" #append>
-        <v-btn size="small" variant="outlined" :loading="issuing" data-testid="issue-by-bank" @click="issueByBank">{{ $t('cashRegister.receipt.issueByBank') }}</v-btn>
+      <!-- #1247: nothing at the counter can give this credit note's money back: issue it by bank transfer. #1248: an
+           imported invoice's can, once its receipt is brought off the customer's slip. -->
+      <template v-if="issueByBankOffered || bringReceiptOffered" #append>
+        <div class="d-flex flex-wrap ga-2">
+          <v-btn v-if="bringReceiptOffered" size="small" variant="outlined" :disabled="issuing" data-testid="bring-receipt" @click="showBringReceipt = true">{{ $t('cashRegister.receipt.bringReceipt') }}</v-btn>
+          <v-btn v-if="issueByBankOffered" size="small" variant="outlined" :loading="issuing" data-testid="issue-by-bank" @click="issueByBank">{{ $t('cashRegister.receipt.issueByBank') }}</v-btn>
+        </div>
       </template>
     </v-alert>
 
@@ -178,6 +182,7 @@
     </v-card>
 
     <RecordPaymentDialog v-model="paymentDialog" :document="payableDoc" @recorded="onPaymentRecorded" />
+    <BringReceiptDialog v-model="showBringReceipt" :invoice="bringReceiptInvoice" then="issue" @brought="issueWithBroughtReceipt" />
 
     <SendEmailDialog
       v-model="showEmailDialog"
@@ -554,6 +559,7 @@ import AttachToCashSaleDialog from '../AttachToCashSaleDialog.vue'
 import ReceiptOverlapDialog from '../ReceiptOverlapDialog.vue'
 import DispatchOverlapDialog from '../DispatchOverlapDialog.vue'
 import RecordPaymentDialog from '../RecordPaymentDialog.vue'
+import BringReceiptDialog from '../BringReceiptDialog.vue'
 import StockTransferDialog from 'ui-shared/components/StockTransferDialog.vue'
 import IssuePaymentConfirmDialog from '../IssuePaymentConfirmDialog.vue'
 import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
@@ -689,6 +695,10 @@ const {
   issueError,
   issueByBankOffered,
   issueByBank,
+  bringReceiptOffered,
+  bringReceiptInvoice,
+  showBringReceipt,
+  issueWithBroughtReceipt,
   issuing,
   loadError,
   refusal,

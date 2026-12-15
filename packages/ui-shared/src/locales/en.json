@@ -1525,6 +1525,7 @@
         "execute": "Executed",
         "export": "Exported",
         "file": "Filed",
+        "foreign_receipt": "Another system's receipt brought",
         "generate": "Generated",
         "generate_external": "Supplier order generated",
         "import": "Imported",
@@ -3408,7 +3409,7 @@
       "noReceiptOfKind": "This credit note's invoice has a receipt, but not one a storno from here can reverse: a text receipt on a fiscal device or the reverse, one on delivery, one nothing proves printed, or one with no number or device on record. Refund it by bank.",
       "noReceiptUnpaid": "Invoice {invoice} has no payment in LGR, so this credit note has nothing to give back in cash or by card: it lowers what is owed on the invoice. Change the payment method to Bank Transfer.",
       "noReceiptByBank": "Invoice {invoice} was not paid in cash or by card at the counter, so this credit note's money does not go back there either: it goes back by bank. Change the payment method to Bank Transfer.",
-      "noReceiptImported": "Invoice {invoice} was imported from another system and paid there in cash or by card: that system printed its receipt, and LGR has none to storno. Refund it by bank.",
+      "noReceiptImported": "Invoice {invoice} was imported from another system and paid there in cash or by card: that system printed its receipt, and LGR has none of its own to storno. Enter that receipt off the customer's slip to refund at the counter, or refund by bank.",
       "noReceiptNoInvoice": "This credit note has no invoice in LGR to refund against, so there is no receipt to storno. Refund it by bank.",
       "issueByBank": "Issue by bank transfer",
       "refundExceeds": "This refund is more than the invoice's receipts still hold here ({left}). Refund that much this way, and the rest by bank.",
@@ -3488,7 +3489,9 @@
       "stornoLineUnknown": "One of these lines is not a line of this sale. Nothing was reversed.",
       "stornoQuantityInvalid": "A quantity to return is above 0, in at most three decimals. Nothing was reversed.",
       "stornoNotSplittable": "A line of this sale carries a negative amount, so it cannot go back line by line. Reverse it whole. Nothing was reversed.",
-      "stornoRefundNotPositive": "Every row of a refund is above 0. Nothing was reversed."
+      "stornoRefundNotPositive": "Every row of a refund is above 0. Nothing was reversed.",
+      "bringReceipt": "Enter the receipt",
+      "foreignReceiptChanged": "The receipt this refund cites was corrected while the refund was being prepared, so nothing was printed. Press again: it cites the receipt as it stands now."
     },
     "origin": {
       "pos": "Till",
@@ -3543,7 +3546,29 @@
     "empty": "No cash register sales yet",
     "emptyHint": "Sales from the till, the back office and the imports appear here.",
     "noTime": "imported day, no time of day",
-    "view": "Open"
+    "view": "Open",
+    "foreignReceipt": {
+      "title": "The receipt of invoice {invoice}",
+      "intro": "Another system printed this invoice's receipt, on this shop's fiscal device. Copy its УНП, number, date and time off the customer's slip: the storno that gives the money back cites them, and prints on the device the УНП names.",
+      "unp": "УНП",
+      "unpHint": "As the slip prints it: ED123456-0001-0012345",
+      "receiptNumber": "Receipt number",
+      "receiptNumberHint": "The digits on the slip, as it prints them",
+      "date": "Date on the slip",
+      "time": "Time on the slip",
+      "saveAndIssue": "Save and issue",
+      "saveAndRefund": "Save and refund",
+      "refused": {
+        "notImported": "Invoice {invoice} was not imported from another system: its refund cites LGR's own receipt.",
+        "notAtCounter": "Invoice {invoice} was not paid in full in cash or by card, so no receipt printed it whole. Refund it by bank.",
+        "unp": "That is no УНП: the slip prints the device's number, the operator's and the sale's, like ED123456-0001-0012345.",
+        "number": "The receipt number is the digits on the slip.",
+        "date": "The date and time are the ones the receipt printed, and they are not in the future.",
+        "device": "The УНП names device {device}, which this organization does not have. A storno prints on the device that printed the receipt: add that device first, under its own number.",
+        "taken": "Invoice {document} already cites this receipt. A receipt is refunded once: check the slip, or refund by bank.",
+        "cited": "A storno already cites the receipt entered for invoice {invoice}, so it stands as it is."
+      }
+    }
   },
   "warehouse": {
     "sku": "SKU",

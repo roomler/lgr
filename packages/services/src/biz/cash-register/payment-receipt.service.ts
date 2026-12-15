@@ -70,6 +70,8 @@ import type { RegisterPrinter } from './printer.js'
 import { grossByRate, receiptedByRate, refundBody, splitByRate, type ReceiptBody } from './receipt-lines.js'
 import { receiptMode } from './receipt-mode.js'
 import { INVOICE_MONEY_FIELDS, invoiceMoney, whyNoReceipt, type InvoiceMoney, type NoCitation } from './no-citation.js'
+import { isImportedDocument } from './imported-document.js'
+import { broughtReceipt, citationMoved, foreignFreeze } from './foreign-receipt.js'
 import {
   RegisterRefusal, applySessionTotals, asFiscal, bookedOnItsSession, couldNotPrint, decideInterrupted, holdInDoubt, inTurn, isPendingNumber, numberPending, printSaleStep, rollBack,
   saleInDoubtRefusal, setRegister, type RegisterContext, type RegisterSession, type RegisterUser,
@@ -98,18 +100,8 @@ const COUNTER_METHODS = Object.keys(SETTLED_ON_ISSUE)
 /** What a session does not close over, nobody having finished it. */
 const HOLDS_THE_CLOSE = [...MONEY_DOCUMENT_TYPES, 'cash_storno']
 
-/**
- * A document §2.2 means by imported: written by the Files app, the conversion or the API import
- * skills, whose receipt another system printed. They all come through `persistInvoiceDraft`.
- *
- * ⚠ Only its first status entry says so. It is written once, by the import, and neither a copy nor a
- * person can give it to a document. The `ocr-import` tag does not do: "Копирай" carries it, and a
- * user can type it. Nor does `importedFrom`: that is LGR moving its own document between its nodes,
- * and such a document prints like any other.
- */
-export function isImportedDocument(doc: any): boolean {
-  return doc?.statusHistory?.[0]?.reason === 'ocr_import'
-}
+/** A document §2.2 means by imported: its first status entry says so, and only that (`imported-document.ts`). */
+export { isImportedDocument }
 
 /**
  * Whether taking `method` on this document prints a receipt (§2.2): an outgoing invoice or debit
@@ -230,7 +222,8 @@ export async function freezeRefusal(orgId: string, documentId: string): Promise<
   const live: any[] = await Invoice.find(liveReceipts(orgId, documentId), { type: 1, invoiceNumber: 1, 'register.fiscal.inDoubt': 1 }).sort({ _id: 1 }).lean().exec()
   const doubt = live.find(r => r.register?.fiscal?.inDoubt)
   if (doubt) return inDoubtRefusal(doubt)
-  if (!live.length) return null
+  // #1248: no receipt of LGR's, and the one another system printed may stand for it, cited by a storno.
+  if (!live.length) return foreignFreeze(orgId, documentId)
   return live.some(r => r.type === PAYMENT_STORNO) ? { ...FISCALLY_PAID_NOTE } : { ...FISCALLY_PAID }
 }
 
@@ -767,7 +760,10 @@ async function takeFromCited(doc: any): Promise<RegisterRefusal | null> {
     ])
     return exceedsReceipts(fittingAmount(note, stornos.filter((s: any) => String(s._id) !== String(doc._id)), now ? [now] : [], Number(doc.total) || 0))
   }
-  const claimed: any = await Invoice.findOne({ _id: cited._id, orgId: doc.orgId }, { 'register.fiscalReceiptNumber': 1 }).lean().exec()
+  const claimed: any = await Invoice.findOne({ _id: cited._id, orgId: doc.orgId }, { type: 1, 'register.fiscalReceiptNumber': 1, 'register.foreignReceipt': 1 }).lean().exec()
+  // #1248: a receipt a person brought is corrected until a claim stands; one corrected since the door read it never prints.
+  const moved = citationMoved(doc, claimed)
+  if (moved) { await giveBackCited(doc); return moved }
   const number = claimed?.register?.fiscalReceiptNumber
   if (number && number !== doc.register.storno.originalReceiptNumber) await setRegister(doc._id, { 'storno.originalReceiptNumber': number })
   return null
@@ -937,13 +933,15 @@ export async function refundBacking(orgId: string, note: any): Promise<RefundBac
     return { ...ofSale, cited: onSale, doubt: await claimantInDoubt(orgId, onSale) }
   }
   const live: any[] = await Invoice.find(liveReceipts(orgId, invoice._id)).sort({ _id: 1 }).lean().exec()
-  const cited = live.filter(r => r.completedAt && r.paymentMethod !== 'cash_on_delivery' && r.register?.fiscal?.state === 'printed')
+  const money = invoiceMoney(invoice, isImportedDocument(invoice))
+  // #1248: an imported invoice paid at the counter in full stands as the receipt a person brought for it.
+  const cited = [...live.filter(r => r.completedAt && r.paymentMethod !== 'cash_on_delivery' && r.register?.fiscal?.state === 'printed'), ...broughtReceipt(invoice, money)]
   return {
     cited,
     doubt: live.find(r => r.register?.fiscal?.inDoubt) ?? await claimantInDoubt(orgId, cited),
     printing: live.some(r => !r.completedAt && !r.register?.fiscal?.inDoubt),
     uncitable: live.filter(r => r.completedAt && !cited.includes(r)),
-    invoice: invoiceMoney(invoice, isImportedDocument(invoice)),
+    invoice: money,
   }
 }
 

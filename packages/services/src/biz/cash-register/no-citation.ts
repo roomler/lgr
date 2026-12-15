@@ -22,8 +22,11 @@ export interface InvoiceMoney extends NamedInvoice {
   imported: boolean
 }
 
-/** The fields of an invoice `invoiceMoney` reads. */
-export const INVOICE_MONEY_FIELDS = { 'cashSaleRef.cashSaleId': 1, invoiceNumber: 1, amountPaid: 1, payments: 1, statusHistory: 1 } as const
+/** The fields of an invoice `invoiceMoney` reads, and what a receipt brought for it stands on (`foreign-receipt.ts`, #1248). */
+export const INVOICE_MONEY_FIELDS = {
+  'cashSaleRef.cashSaleId': 1, invoiceNumber: 1, amountPaid: 1, payments: 1, statusHistory: 1,
+  orgId: 1, type: 1, direction: 1, status: 1, currency: 1, lines: 1, total: 1, issueDate: 1, 'register.foreignReceipt': 1, 'register.refundClaims': 1,
+} as const
 
 const AT_COUNTER = Object.keys(SETTLED_ON_ISSUE)
 

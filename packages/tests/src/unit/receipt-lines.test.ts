@@ -3,7 +3,9 @@ import { computePosTotals, roundCents, tillLineAmounts } from 'config/pos-totals
 import {
   apportion, deviceTaxTotal, deviceTotals, documentText, fiscalUnitPrice, grossByRate, lineShares, linesOnDevice, movesPrintedMoney, paymentText, printsExactly, receiptBody, receiptedByRate, refundText, splitByRate,
 } from 'services/biz/cash-register/receipt-lines'
-import { receiptRefusalKey, receiptRefusalMessage, receiptRefusalParams, isFailedPrint, refundGoesByBank } from 'ui-shared/cash-register/receipt-refusal'
+import {
+  receiptRefusalKey, receiptRefusalMessage, receiptRefusalParams, isFailedPrint, refundGoesByBank, bringsForeignReceipt, foreignReceiptRefusalKey, unpInNotes, UNP_FORMAT,
+} from 'ui-shared/cash-register/receipt-refusal'
 import { kindColor } from 'ui-shared/cash-register/journal-kind'
 import { issuedReceiptNotice, joinedSaleReceipt } from '../../../web/src/modules/invoicing/composables/document-issue'
 import { isImportedDocument, printsAtCounter } from 'services/biz/cash-register/payment-receipt.service'
@@ -735,6 +737,44 @@ describe('the refusal, in words', () => {
     expect(receiptRefusalParams({}).lines).toBe('')
     expect(receiptRefusalKey({ code: 'price_not_offered' })).toBe('invoicing.priceNotOffered')
     expect(receiptRefusalKey({ code: 'refund_exceeds_paid', atIssue: true })).toBe('cashRegister.receipt.refundExceedsPaidAtIssue')
+  })
+
+  it('#1248: an imported invoice\'s refusal offers its receipt, brought off the slip; that door\'s refusals read in four languages', () => {
+    // Only `imported` is a receipt another system printed; every other case's money goes back by bank alone.
+    expect(bringsForeignReceipt({ code: 'no_receipt_to_storno', reason: 'imported' })).toBe(true)
+    for (const reason of ['unpaid', 'bank', 'none', 'no_invoice', 'no_number', 'other_kind', undefined]) {
+      expect(bringsForeignReceipt({ code: 'no_receipt_to_storno', reason }), String(reason)).toBe(false)
+    }
+    expect(bringsForeignReceipt({ code: 'receipt_in_doubt', reason: 'imported' })).toBe(false)
+    expect(bringsForeignReceipt(null)).toBe(false)
+    expect(receiptRefusalKey({ code: 'foreign_receipt_changed' })).toBe('cashRegister.receipt.foreignReceiptChanged')
+
+    // The УНП an imported invoice's notes carry, as the real imports wrote it; most carry none.
+    expect(unpInNotes('УНП: ED338085-1111-0082884')).toBe('ED338085-1111-0082884')
+    expect(unpInNotes('Плащане в брой. УНП: ed338085-1111-0082884, каса 1')).toBe('ED338085-1111-0082884')
+    expect(unpInNotes('Словом : осем евро и шестдесет и два цента, Данъчна основа 7.18 €')).toBe('')
+    expect(unpInNotes(undefined)).toBe('')
+    expect(UNP_FORMAT.test('ED338085-1111-0082884')).toBe(true)
+    expect(UNP_FORMAT.test('ED338085-11A1-0082884')).toBe(false)
+
+    const locales = { en, bg, de, mk } as Record<string, any>
+    const keys = [
+      ...['not_imported', 'not_at_counter', 'unp', 'number', 'date', 'device', 'taken'].map(reason => foreignReceiptRefusalKey({ code: 'foreign_receipt_refused', reason })),
+      foreignReceiptRefusalKey({ code: 'foreign_receipt_cited' }),
+      'cashRegister.receipt.bringReceipt', 'cashRegister.receipt.foreignReceiptChanged',
+      ...['title', 'intro', 'unp', 'unpHint', 'receiptNumber', 'receiptNumberHint', 'date', 'time', 'saveAndIssue', 'saveAndRefund'].map(k => `cashRegister.foreignReceipt.${k}`),
+    ]
+    for (const key of keys) {
+      expect(key).toBeTruthy()
+      for (const [name, messages] of Object.entries(locales)) {
+        const text = key!.split('.').reduce((at: any, part) => at?.[part], messages)
+        expect(typeof text, `${name}: ${key}`).toBe('string')
+        expect(text.length, `${name}: ${key}`).toBeGreaterThan(0)
+      }
+    }
+    // A reason a newer server sends that this does not know: the server's own words.
+    expect(foreignReceiptRefusalKey({ code: 'foreign_receipt_refused', reason: 'a_reason_from_a_newer_server' })).toBeNull()
+    expect(foreignReceiptRefusalKey({ code: 'no_receipt_to_storno' })).toBeNull()
   })
 
   it('every refusal a door answers reads in all four languages: a missing key renders literally', () => {
