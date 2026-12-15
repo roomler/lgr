@@ -111,6 +111,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   издай" / „Издай и печатай" and the cash-sale form's pre-create check (`useStockTransfer`) use it.
   A proforma is never stock-checked, nor is a credit note: its return brings the goods in. Refused, or the transfer dialog closed: nothing prints, and the
   draft says why (`issueError`).
+- ⚠ **Two switches let stock go below zero, and neither reads the other** (#1240). The org's „Allow Negative Stock"
+  (`settings.inventory.allowNegativeStock`, default false) is read by the server in `createInvoiceStockMovement` and
+  `reverseInvoiceStockMovement` (`orgAllowsNegativeStock`), and the stock check answers it as `negativeAllowed`: the
+  issue is then held only where a transfer is on offer (`holdsIssue`), and the dialog's „Издай без прехвърляне" goes on
+  without one. The till's is `settings.cashRegister.allowNegativeStock` (unset = allowed, FR-21.16); the cash-sale
+  forms show the dialog without `negativeAllowed`. The imports pass `allowNegative` themselves.
 
 - **„Печат" prints in one click** with the user's last settings (`lgr:doc-print:<user>:<org>`:
   format, mode, columns — never the companion documents); „Печат с настройки…" beside it opens the

@@ -390,3 +390,12 @@ the rules); daily job: CronJob `lgr-org-sync` in lgr-deploy (04:30 Europe/Sofia)
 - **Source wins** on a document both orgs hold; a tester's edit of a copied document is overwritten at the next run,
   documents only the test org holds are never touched, a deletion in the real org is not propagated, numbering is
   `max(copy, real)`, and a unique-index clash is a counted `clash`, not a failure.
+
+## The role editor ticks what the Administrator holds (2026-12-15, #1242)
+
+The Administrator's page (`all: true`) showed every extra unticked: „Type a price by hand", the totals strip, Import,
+Export, the price levels. The role held them all (`all` is every capability but the owner-granted ones), and the forms
+and the server let an Administrator type a price: only the page was wrong, and the owner read it as a capability the
+role lacked. Each extra's box read `selected.has(c)`, the role's explicit `caps`, which on an `all` role hold only the
+owner-granted ones. It reads the grant now, `can(grant, c)`, as the level radios already did (`levelOf(f, grant)`). On
+any other role the grant is its `caps`, so nothing changed there, and the Administrator stays locked.

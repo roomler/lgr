@@ -984,3 +984,26 @@ made (`createdAt`), or a movement's day (`date`) on the API and the moment it wa
 - **Unchanged, on purpose**: the cash-register journal (`journal.service`, by date) and the ledgers (contact, product)
   are chronological by definition. The POS transactions and inventory counts were not part of the ask.
 - Tests: `unit/list-sorts`, `integration/list-plans.flow`, `invoice-list-sort.flow`, `order-list-sort.flow`.
+
+## Allow Negative Stock lets an invoice be issued below zero (2026-12-15, #1240)
+
+The org's „Allow Negative Stock" (`settings.inventory.allowNegativeStock`, on the Organization page) was stored and
+shown, and no code read it: a shop that had ticked it still could not issue an invoice for more than its warehouse
+held. The web's check before the issue held it at the transfer dialog, whose Confirm stays off until every shortfall is
+covered, and the server's `/send` refused it („Insufficient stock"). regal-sf's staff met it on their first morning on
+LGR, with articles already below zero from the stock they brought over.
+
+- **The server reads it**: `orgAllowsNegativeStock` (`invoicing.service`), in `createInvoiceStockMovement` (an issue's
+  dispatch) and `reverseInvoiceStockMovement` (a received bill's void, which takes its goods back out). The imports'
+  `allowNegative` is as it was.
+- **The stock check answers it** as `negativeAllowed` (`checkCrossWarehouseAvailability`). `prepareIssue` holds the issue
+  only where a transfer is on offer (`holdsIssue`: another warehouse holds some); with nothing to transfer it goes
+  straight on. The transfer dialog then says what goes below zero, offers „Издай без прехвърляне" beside the transfers,
+  and its Confirm takes any transfer, not only a full cover (`StockTransferDialog` `negativeAllowed`, wired in the form
+  and the sales list). The cash-sale forms show the dialog as before.
+- **The till's switch is its own** (`settings.cashRegister.allowNegativeStock`, unset = allowed, FR-21.16): neither reads
+  the other.
+- Tests: `integration/document-form-flow.flow.test.ts` („an org that allows negative stock issues past it", four cases:
+  nothing to transfer, a transfer offered and declined, the switch off, a received bill's void).
+- On prod (2026-12-15): a demo-org invoice for 3 of an article at 0 was issued through the web's own issue modules and
+  voided; the first shop issue below zero followed a minute after the deploy.
