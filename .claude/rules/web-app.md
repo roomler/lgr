@@ -278,6 +278,17 @@ their next write or the backfill, whose config declares the parts, puts them bac
   the menu closes on any click that reaches its content (`close-on-content-click`). The switch in the row is display
   only (`pointer-events: none`): a click on it is the row's, so the theme flips once.
 
+## A hovered grid row is orange (owner, 2026-12-15, #1265)
+
+- One rule for every grid, `ui-shared/styles/row-hover.css` (loaded by `plugins/vuetify.ts`): a hovered row of a
+  `hover` table takes the theme's `row-hover` (orange) at `row-hover-opacity` over its cells, and a 3 px strip of it at
+  its start. Every data table hovers (the defaults); a line grid turns it on with `hover` (a document's lines, a
+  movement's lines, the order trees). A new grid of rows does the same, never a hover style of its own.
+- A row that is already amber or orange carries `row-warm` and hovers in the primary colour (an order tree's flagged or
+  found line, the count's found line).
+- ⚠ **The selectors repeat `.v-table--hover`.** Vuetify's own rule has the same selector, and its CSS comes with each
+  view's chunk, after the shell's: without the extra class its 4 % grey wins wherever a view loads later.
+
 ## Frontend Conventions
 
 - **Plugin order is critical**: i18n → vuetify → pinia → router (vuetify locale adapter requires i18n)
