@@ -534,6 +534,8 @@ paths = [
   "lgr:packages/server/src/fcv.rs",
   "lgr:packages/server/src/uplink.rs",
   "lgr:packages/server/src/helper.rs",
+  "lgr:packages/db/src/indexes/verify.ts",
+  "lgr:packages/db/src/indexes/guard-indexes.ts",
 ]
 
 [blocks.B47]
