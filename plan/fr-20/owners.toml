@@ -517,6 +517,7 @@ paths = [
   "lgr:packages/server/src/helper.rs",
   "lgr:packages/server/src/updates.rs",
   "lgr:packages/server/src/supervisor.rs",
+  "lgr:packages/api/src/front/graceful-stop.ts",
 ]
 
 [blocks.B45]
@@ -560,6 +561,7 @@ paths = [
   "lgr:packages/web/src/modules/invoicing/api/pos.ts",
   "lgr:packages/api/src/front/graceful-stop.ts",
   "lgr:packages/api/src/invoicing/lib/cash-register-till.ts",
+  "lgr:packages/desktop/src-tauri/src/kept_sale.rs",
 ]
 
 [blocks.B51]
@@ -576,6 +578,8 @@ paths = [
   "lgr:packages/server/src/child.rs",
   "lgr:packages/server/src/ingress.rs",
   "lgr:packages/server/src/config.rs",
+  "lgr:packages/api/src/unified.ts",
+  "lgr:packages/services/src/scheduler/registry.ts",
 ]
 
 [blocks.B53]
@@ -601,6 +605,7 @@ paths = [
   "lgr:packages/api/src/controllers/desktop.controller.ts",
   "lgr:packages/api/src/websocket/desktop.ts",
   "lgr:packages/config/src/access/routes.ts",
+  "lgr:packages/desktop/src-tauri/src/main.rs",
 ]
 
 [blocks.B57]
