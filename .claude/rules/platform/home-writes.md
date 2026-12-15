@@ -75,8 +75,9 @@ which is every org today. `db/home/home.ts`: `homeOf` (5 s cache, `forgetHome`) 
   routes anything (`websocket/fiscal-bridge-device.ts`, `offHome`, code `org_home_elsewhere`). A rejection a socket
   handler lets go (`void handler()`) ends the API process, every socket with it: the desktop heartbeat's refused
   write did, at each move out, until #1222. So every `open`, `message` and `close` of the four socket endpoints
-  (desktop, fiscal bridge, uplink, tasks) catches what it calls, and `unit/socket-handlers-catch.test.ts` fails one
-  that voids a promise.
+  (desktop, fiscal bridge, uplink, tasks) catches what it calls, and `unit/socket-handlers-catch.test.ts`, which reads
+  each handler whole over every line it spans, fails one that voids a promise or calls a function returning one
+  without `.catch`.
 
 ## Data migrations (FR-20.19, plan step P0b-7)
 

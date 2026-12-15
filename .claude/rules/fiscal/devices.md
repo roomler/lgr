@@ -295,7 +295,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   The register handler asks `offHome` (`websocket/fiscal-bridge-device.ts`) before the device lookup, the presence
   row and the routing: while a master's org is freezing, frozen or homed elsewhere it refuses with
   `org_home_elsewhere`, which a bridge tries again; so is a desktop whose row a move's import has not put back yet
-  (`goneWhileAway`), never `desktop_revoked`, final for a till. Once the printer is routed nothing may escape before
+  (`goneWhileAway`), never `desktop_revoked`, final for a till: it deletes its key. The desktop socket asks the same
+  (`websocket/desktop.ts`): its sign in is told `org_home_elsewhere`, its heartbeat acknowledged, never
+  `desktop:revoked`; a row that says revoked revokes. Once the printer is routed nothing may escape before
   `fiscal:bridge:registered`: a write the home guard refuses lets the bridge go by the tick's rule (`letGo`), any
   other failure is logged (`markOnline`). Whatever else fails in a registration is answered `registration_failed`,
   which a bridge tries again, and its socket closed: none is left authenticated and unanswered. A device row is
@@ -308,7 +310,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   registration alike:** one with a command out, or whose device's turn is taken (`deviceTurnTaken`), leaves the
   routing at once and goes on the first tick after it ends. A registration wakes the prints waiting for its device
   (#869), and one may send before its status write is refused. One whose org is home again first is routed again
-  with its printer. What fails in the letting go is logged, and the heartbeat of every bridge still runs. Until
+  with its printer, but never one that was not told `fiscal:bridge:registered`: the registration's own let go clears
+  what a tick during its status write kept. What fails in the letting go is logged, and the heartbeat of every bridge
+  still runs. Until
   #1222 a till's bridge held its master's hub through the org's whole stay on the cloud.
 
 ## A sale waits for a bridge that has just dropped (#869, 2026-11-19)
@@ -316,7 +320,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A fiscal operation's printer is chosen only at its OUTERMOST start, never inside one.** A command already
   handed to a socket that then dropped may have reached the device, and is never sent again: a second fiscal
   receipt is the one failure this must not cause. A receipt whose bridge drops mid-print fails as it always did,
-  through the dead printer; the next sale, on the new bridge, voids what it left open.
+  through the dead printer; the next sale, on the new bridge, voids what it left open. ⚠ And only on a printer the
+  registry holds (`printerForOperation`): with none, after the wait, nothing starts (`FiscalNotConnectedError`). A
+  bridge the hub took out of the routing (#1222) keeps its socket open, and a document queued for its device's turn
+  printed through it after the freeze.
 - ⚠ **A deliberate close is no loss** (`deliberateCloses`, marked BEFORE the close): a revocation, a takeover, a row
   that is no longer this pod's, a socket replaced by its own principal. Nothing may wait for a till that is not
   coming back.
