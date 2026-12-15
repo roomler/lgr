@@ -1188,6 +1188,14 @@ only a manager's „Приключване без фискален отчет" g
     a function that returns a promise without `.catch` (`unit/socket-handlers-catch.test.ts`); it read one line at a
     time and looked only for `void`.
   - The desktop socket's sign in and close write its row in its org, now pinned by a test.
+  - **Proved on the lab again:** a test build 0.1.17 of this round, built before the print's half was taken back,
+    the moves group with the till (run `n7a`): every check as in `n6a`, and `move-roundtrip` PASS: "its printer
+    registered with its master's hub again (… 4 registrations and 12 losses of the hub, 3 and 6 before the move),
+    and it printed a sale without being paired again". The master's API log: six processes one at a time, each
+    ended by its own stop, none by a crash; frozen 22:46:51, the bridge let go 22:46:56, the org on the cloud
+    22:47:21, registered 22:48:31; the second round trip frozen 22:49:31, let go 22:49:36, registered 22:51:38. No
+    revocation in the shell's, the master's or the cloud's log. No heartbeat fell in an import's gap there: a lab
+    org imports in moments, so the tests are what pin the gap.
 - `fiscal-bridge.ts` stays under its FR-32.26 ceiling (1 063 of 1 083 lines): the registration is a function of its
   own, and what the mends add lives in `fiscal-bridge-device.ts`, the device probe with it.
 - Tests: `integration/fiscal-bridge-home.flow.test.ts` (18: a registration refused while freezing and answered once
