@@ -245,8 +245,8 @@ describe('printed invoice form', () => {
     // The second copy carries no marker, but keeps the line so both copies lay out alike.
     const marks = html.split('<div class="copy-mark">').slice(1).map(s => s.slice(0, s.indexOf('</div>')))
     expect(marks).toEqual(['ОРИГИНАЛ', '&nbsp;'])
-    // The page foot is page furniture, painted once for the whole document.
-    expect(html.split('page-foot').length - 1).toBe(1)
+    // The page foot is not in the body: Chrome prints it in the bottom margin of every page (#1256).
+    expect(html).not.toContain('page-foot')
   })
 
   it('renders a credit note and a debit note twice as well, as a sales invoice (#1251)', () => {

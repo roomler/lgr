@@ -3,7 +3,7 @@ import { markdownToPdf } from './base.pdf.js'
 import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_PX, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
-import { productCredit } from '../product-credit.js'
+import { formFootTemplate } from './page-foot.js'
 import { companionDocI18n, type CompanionDocKind } from '../companion-doc.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
 
@@ -79,7 +79,7 @@ function esc(s: unknown): string {
 const CSS = `
   ${LOGO_CSS}
   body { font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif; font-size: 9.5pt;
-    color: #000; max-width: none; padding: 0 0 14mm 0; margin: 0; }
+    color: #000; max-width: none; padding: 0; margin: 0; }
   table { border-collapse: collapse; border: 0; display: table; width: 100%; margin: 0; }
   table tr, table tbody tr, table tbody tr:nth-child(2n) { background: transparent; border: 0; }
   table td, table th { border: 0; }
@@ -135,11 +135,6 @@ const CSS = `
   table.signatures td.sig-mark { padding-top: 16px; padding-left: 26px; }
   .sig-name { text-align: center; margin-top: 2px; }
   .sig-rule { display: inline-block; min-width: 230px; border-bottom: 1px dotted #000; }
-  /* Chrome repeats fixed-position boxes on every printed page, giving the legacy forms'
-     page-foot rule + issuer line without a headerTemplate. body padding reserves its space. */
-  .page-foot { position: fixed; left: 0; right: 0; bottom: 0; border-top: 1px solid #000;
-    padding-top: 3px; font-size: 7.5pt; color: #000; display: flex; justify-content: space-between; gap: 8px; }
-  .page-foot .credit { white-space: nowrap; }
 `
 
 /**
@@ -160,7 +155,7 @@ function flattenHtml(html: string): string {
  * Build the page body. Exported so the layout can be asserted (and previewed) without
  * launching Chromium; `generateCompanionDocPDF` is the only production caller.
  */
-export function buildCompanionHtml(data: CompanionDocData): { html: string; css: string } {
+export function buildCompanionHtml(data: CompanionDocData): { html: string; css: string; foot: string } {
   const i18n = companionDocI18n(data.locale)
   const L = i18n.label
   const H = i18n.header
@@ -292,10 +287,10 @@ ${totalBox}
   <p>${esc(L.additionalInfo)} ${esc(data.additionalInfo || '')}</p>
 </div>
 ${signatures}
-<div class="page-foot"><span>${esc(data.footerText || '')}</span><span class="credit">${esc(productCredit(data.locale))}</span></div>
 `
 
-  return { html: flattenHtml(html), css: CSS }
+  // The page foot prints in the bottom margin, on every page (`page-foot.ts`).
+  return { html: flattenHtml(html), css: CSS, foot: formFootTemplate(data.footerText || '', data.locale) }
 }
 
 /** The companion documents' page: their own top and bottom, the shared sides (page-margins.ts). */
@@ -309,11 +304,10 @@ export const COMPANION_MARGIN = pageMargin('14mm', '14mm')
  * signature lines.
  */
 export async function generateCompanionDocPDF(data: CompanionDocData): Promise<Buffer<ArrayBuffer> | undefined> {
-  const { html, css } = buildCompanionHtml(data)
+  const { html, css, foot } = buildCompanionHtml(data)
   return markdownToPdf(html, {
     css,
     margin: COMPANION_MARGIN,
-    // The form paints its own `.page-foot` (issuer line + software credit).
-    defaultFooter: false,
+    footerHtml: foot,
   })
 }
