@@ -12,6 +12,8 @@ import { join } from 'node:path'
  * same file). A call of a function that returns a promise (declared `async`, or `: Promise<…>`) and does not end in
  * `.catch(` lets its rejection go as `void` does. A first version read one line at a time and looked only for `void`:
  * a handler over three lines, or a bare call, passed it.
+ * ⚠ Only a catch that logs counts: its argument is an arrow whose whole body is one `logger.error` or `logger.warn`.
+ * Any `.catch(` passed a second version, and a catch that rethrows lets the rejection go again.
  */
 
 const API = join(import.meta.dir, '../../../api/src')
@@ -76,14 +78,35 @@ function promiseFunctions(sources: string[]): Set<string> {
   return names
 }
 
-/** What lets a rejection go in one handler's body: a `void`, or a call of a promise's function that is not caught. */
+/**
+ * Whether a `.catch(`'s argument, the text between its brackets, logs what it catches and does nothing else: an arrow
+ * whose whole body is one call of `logger.error` or `logger.warn`. A catch that rethrows, or one that swallows the
+ * rejection silently, is no catch that logs.
+ */
+function logs(argument: string): boolean {
+  const head = /^\s*(?:\(\s*[A-Za-z_$][\w$]*(?:\s*:\s*[\w$]+)?\s*\)|[A-Za-z_$][\w$]*)\s*=>\s*logger\.(?:error|warn)\s*\(/.exec(argument)
+  if (!head) return false
+  const end = closing(argument, head[0].length - 1)
+  return end > 0 && argument.slice(end + 1).trim() === ''
+}
+
+/**
+ * What lets a rejection go in one handler's body: a `void`, a call of a promise's function that is not caught, or one
+ * caught by a `.catch` that does not log it (it rethrows, and the rejection is unhandled again, or it says nothing).
+ */
 function faults(body: string, promises: Set<string>): string[] {
   const found: string[] = []
   if (/\bvoid\s/.test(body)) found.push('voids a promise')
   for (const m of body.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g)) {
     if (KEYWORDS.has(m[1]) || !promises.has(m[1])) continue
     const end = closing(body, m.index! + m[0].length - 1)
-    if (end < 0 || !/^\s*\??\.catch\(/.test(body.slice(end + 1))) found.push(`calls ${m[1]}() without .catch`)
+    const caught = end < 0 ? null : /^\s*\??\.catch\(/.exec(body.slice(end + 1))
+    if (!caught) {
+      found.push(`calls ${m[1]}() without .catch`)
+      continue
+    }
+    const open = end + caught[0].length
+    if (!logs(body.slice(open + 1, closing(body, open)))) found.push(`calls ${m[1]}() with a .catch that does not log`)
   }
   return found
 }
@@ -123,10 +146,25 @@ describe('a socket handler never lets a rejection go (#1222)', () => {
     const voided = "app.ws('/ws/fiscal-bridge', {\r\n  message(ws: any, message: any) {\r\n    void handleMessage(ws, message)\r\n  },\r\n})\r\n"
     const bare = "app.ws(PATH, {\r\n    message(ws: any, message: any) { handleMessage(ws, message) },\r\n})\r\n"
     const named = "export const sockets = {\n  close(ws: any) { handleClose(ws) },\n}\napp.ws('/ws/desktop', sockets)\n"
-    const caught = "app.ws(PATH, {\n  open(ws: any) { handleOpen(ws) },\n  message(ws, message: any) {\n    handleMessage(ws, message).catch((err: unknown) => logger.error({ err }, 'a message failed'))\n  },\n  close(ws: any) { handleClose(ws)?.catch(() => {}) },\n})\n"
+    const caught = "app.ws(PATH, {\n  open(ws: any) { handleOpen(ws) },\n  message(ws, message: any) {\n    handleMessage(ws, message).catch((err: unknown) => logger.error({ err }, 'a message failed (it said \"no\")'))\n  },\n  close(ws: any) { handleClose(ws)?.catch(e => logger.warn({ error: e?.message }, 'a close failed')) },\n})\n"
     expect(socketHandlerFaults({ 'a.ts': declared + voided }).faults).toEqual(['a.ts: message: voids a promise', 'a.ts: message: calls handleMessage() without .catch'])
     expect(socketHandlerFaults({ 'a.ts': declared + bare }).faults).toEqual(['a.ts: message: calls handleMessage() without .catch'])
     expect(socketHandlerFaults({ 'a.ts': declared + named }).faults).toEqual(['a.ts: close: calls handleClose() without .catch'])
     expect(socketHandlerFaults({ 'a.ts': declared + caught })).toEqual({ faults: [], read: 3, endpoints: 1 })
+  })
+
+  it('finds a .catch that rethrows, or says nothing, or does more than log', () => {
+    const declared = 'export async function handleMessage(ws: any, raw: any) {}\r\n'
+    const handler = (c: string) => `app.ws(PATH, {\r\n  message(ws: any, message: any) { handleMessage(ws, message).catch(${c}) },\r\n})\r\n`
+    const fault = ['a.ts: message: calls handleMessage() with a .catch that does not log']
+    for (const c of [
+      '(err: unknown) => { throw err }',
+      '(err: unknown) => Promise.reject(err)',
+      '() => {}',
+      '(err: unknown) => { logger.error({ err }, "a message failed"); throw err }',
+      "(err: unknown) => logger.error({ err }, 'a message failed') || Promise.reject(err)",
+      'rethrow',
+    ]) expect(socketHandlerFaults({ 'a.ts': declared + handler(c) }).faults).toEqual(fault)
+    expect(socketHandlerFaults({ 'a.ts': declared + handler("(err: unknown) => logger.error({ err }, 'a message failed')") }).faults).toEqual([])
   })
 })
