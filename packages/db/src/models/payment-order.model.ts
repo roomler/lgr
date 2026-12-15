@@ -1,5 +1,6 @@
 import { Schema, model, type Document, type Types } from 'mongoose'
 import { tenantPlugin } from '../plugins/tenant.plugin.js'
+import { DRAFT_STATUS, DRAFTS_INDEX } from 'config/list-sorts'
 import { replicate } from '../replication/declare.js'
 
 export interface IPaymentOrder extends Document {
@@ -50,6 +51,9 @@ const paymentOrderSchema = new Schema<IPaymentOrder>(
 
 paymentOrderSchema.plugin(tenantPlugin)
 paymentOrderSchema.index({ orgId: 1, orderNumber: 1 }, { unique: true })
+// #1296: the drafts by their number, the first part of a page under the number (`config/list-sorts#DRAFTS_FIRST`; the
+// rest is read off the unique index above). Partial, the drafts only.
+paymentOrderSchema.index({ orgId: 1, status: 1, orderNumber: 1 }, { name: DRAFTS_INDEX, partialFilterExpression: { status: DRAFT_STATUS } })
 
 replicate(paymentOrderSchema, { class: 'R' })
 

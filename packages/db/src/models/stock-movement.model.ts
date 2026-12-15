@@ -1,5 +1,6 @@
 import { Schema, model, type Document, type Types } from 'mongoose'
 import { tenantPlugin } from '../plugins/tenant.plugin.js'
+import { DRAFT_STATUS, DRAFTS_INDEX } from 'config/list-sorts'
 import { replicate } from '../replication/declare.js'
 import { MOVEMENT_PRICES_FROM, type MovementLinePrice, type MovementPricesFrom } from 'config/movement-prices'
 
@@ -179,6 +180,9 @@ const stockMovementSchema = new Schema<IStockMovement>(
 
 stockMovementSchema.plugin(tenantPlugin)
 stockMovementSchema.index({ orgId: 1, movementNumber: 1 }, { unique: true })
+// #1296: the drafts by their number, the first part of a page under the number (`config/list-sorts#DRAFTS_FIRST`; the
+// rest is read off the unique index above). Partial, the drafts only.
+stockMovementSchema.index({ orgId: 1, status: 1, movementNumber: 1 }, { name: DRAFTS_INDEX, partialFilterExpression: { status: DRAFT_STATUS } })
 stockMovementSchema.index({ orgId: 1, type: 1, date: -1 })
 // FR-28.2: the receipts a supplier delivered (`product-suppliers.service.ts`). The reverse question, which
 // suppliers delivered an article, is served by the index below.

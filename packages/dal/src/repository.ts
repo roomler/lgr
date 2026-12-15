@@ -21,6 +21,12 @@ export interface IRepository<T extends BaseEntity> {
   /** Find all entities matching the filter (no pagination) */
   findMany(filter: Filter<T>, sort?: SortSpec, opts?: ReadOptions): Promise<T[]>
 
+  /**
+   * #1296: at most `limit` entities matching the filter, from `skip`, in `sort`, and nothing counted: one part of a page
+   * that is read in parts (`services/biz/drafts-first`). The planner chooses the index, as for `findAll` without one.
+   */
+  findRange(filter: Filter<T>, range: { sort: SortSpec; skip: number; limit: number }, opts?: Pick<ReadOptions, 'select' | 'session'>): Promise<T[]>
+
   /** Create a new entity (id, createdAt, updatedAt are auto-generated) */
   create(data: Omit<T, 'id' | 'createdAt' | 'updatedAt'>, opts?: SessionOptions): Promise<T>
 

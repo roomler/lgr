@@ -114,8 +114,17 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
   `{ orgId, movementNumber }` read backwards; ORDO, ORDI, RES and the payment and cash orders on their unique number
   index. Their grids ask for it (`usePaginatedTable({ defaultSortBy: 'number' })`), and a column the user sorts by
   wins. A list of one `type` and no direction (Proforma, Offers, the register's documents) is read through
-  `{ orgId, type, issueDate }` and sorted in memory, as before. The number is text: a `DRF-…` draft and a series'
-  other prefixes sort where their letters fall. The cash-register journal and the ledgers stay in time order.
+  `{ orgId, type, issueDate }` and sorted in memory, as before. The number is text: a series' other prefixes sort
+  where their letters fall, but not a draft (below). The cash-register journal and the ledgers stay in time order.
+
+- ⚠ **Under the number, in either order, a list puts its drafts first** (owner, 2026-12-15, #1296): the documents and
+  their list exports, ORDO, ORDI, the payment orders and the stock movements (`config/list-sorts#DRAFTS_FIRST`;
+  reservations and cash orders have no draft). A page is read in two parts (`services/biz/drafts-first`): the drafts
+  off the partial index `drafts_by_number` (`partialFilterExpression: { status: 'draft' }`, an equality: a partial
+  index takes no `$ne`), the rest (`status: { $ne: 'draft' }`) off the number's index. The drafts' count places the
+  page's window; the total is the filter's own count. A sort on another column places no draft. A new list with a
+  draft status and a number joins `DRAFTS_FIRST` and declares the index: `unit/list-sorts` and
+  `integration/list-plans.flow` hold both.
 
 - ⚠ **Products, stock levels and contacts open by name, A to Z** (owner, 2026-12-08), when the request or the grid
   names no sort: `{ orgId, name }` and `{ orgId, companyName }`, and a column the user sorts by wins. A stock level

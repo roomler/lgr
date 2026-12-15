@@ -156,7 +156,7 @@
     "lgr/no-as-any": 6
   },
   "packages/api/src/invoicing/controllers/internal-order.controller.ts": {
-    "lgr/no-as-any": 33
+    "lgr/no-as-any": 31
   },
   "packages/api/src/invoicing/controllers/invoice-export.controller.ts": {
     "lgr/no-as-any": 47
@@ -168,7 +168,7 @@
     "lgr/no-as-any": 1
   },
   "packages/api/src/invoicing/controllers/order.controller.ts": {
-    "lgr/no-as-any": 44
+    "lgr/no-as-any": 42
   },
   "packages/api/src/invoicing/controllers/payment-order.controller.ts": {
     "lgr/no-as-any": 20

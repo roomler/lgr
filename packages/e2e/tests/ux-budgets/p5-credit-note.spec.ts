@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { startWalk, uxApi, UxWalk } from '../helpers/ux-budget'
+import { fewDraftsAhead, startWalk, uxApi, UxWalk } from '../helpers/ux-budget'
 import { lineQuantity } from '../helpers/document-form'
 
 /**
@@ -167,6 +167,8 @@ test('P5 credit note: one returned article from an issued invoice', async ({ pag
   const sourceId = String(source._id || source.id)
   const sourceLine = source.lines.find((l: any) => String(l.productId) === products[RETURNED.sku]._id)
   const since = new Date(Date.now() - 1000)
+  // The invoice is the first issued row of the sales list, after its drafts (#1296): a few of them.
+  await fewDraftsAhead(api, 'sales')
 
   const walk = await startWalk(page, testInfo, {
     id: 'P5-credit',

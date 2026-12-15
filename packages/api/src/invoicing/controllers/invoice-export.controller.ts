@@ -20,8 +20,9 @@ import { personNameOf } from 'services/biz/creator-name'
 import { docTitleFor, exportI18n } from 'reporting/i18n'
 import { sourceDocLabel } from 'reporting/companion-doc.i18n'
 import { getNextCompanionNumber, companionNumberField, buildPaymentMethodFilter, type CompanionDocKind } from './invoice.controller.js'
-import { chooseListSort } from 'config/list-sorts'
+import { chooseListSort, putsDraftsFirst } from 'config/list-sorts'
 import { orderedListIds, sortOf } from 'services/biz/document/document-list'
+import { firstDraftsFirst } from 'services/biz/drafts-first'
 import { canExport, canWrite } from '../lib/export-access.js'
 import { emailRequestBlock, isValidRecipient, RESEND_WINDOW_MS } from '../lib/email-guards.js'
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
@@ -47,13 +48,14 @@ const ALLOWED_COLUMN_KEYS = new Set([
 
 /**
  * The documents of a list export, in the grid's sort as `GET /invoices` pages it (`config/list-sorts`): a key the list
- * does not declare is its default, the number, the highest first. Owner, 2026-12-12: the export follows the grid, and
- * a grid sorted by the contact, the currency or the tax answered 400 „Invalid sortBy" here.
+ * does not declare is its default, the number, the highest first; under the number the drafts first (#1296). Owner,
+ * 2026-12-12: the export follows the grid, and a grid sorted by the contact, the currency or the tax answered 400 here.
  */
 async function exportedInvoices(filter: Record<string, any>, sortBy: unknown, sortOrder: unknown): Promise<any[]> {
   const sort = chooseListSort('invoices', sortBy, sortOrder)
   const ids = await orderedListIds(filter, sort, MAX_ROWS)
-  if (!ids) return Invoice.find(filter).sort(sortOf(sort)).limit(MAX_ROWS).lean()
+  const read = (part: Record<string, any>, skip: number, limit: number) => Invoice.find(part).sort(sortOf(sort)).skip(skip).limit(limit).lean().exec()
+  if (!ids) return putsDraftsFirst('invoices', sort.field) ? firstDraftsFirst(filter, MAX_ROWS, read) : read(filter, 0, MAX_ROWS)
   const found = new Map((await Invoice.find({ _id: { $in: ids } }).lean()).map((d: any) => [String(d._id), d]))
   return ids.map((id) => found.get(id)).filter(Boolean)
 }

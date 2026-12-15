@@ -16,6 +16,10 @@ import { headerBar } from './helpers/form-action-bars'
  * #1264: "click on "Save and Issue" or "Save and Receive" or "Issue" or "Issue and Print" or "Save" or "Save and Confirm"
  * should navigate back on the document list page (inv, bill, credit/debit note, prf, ofr, ordi/ordo, res)". One test
  * per kind of form: a document, an order, a stock movement, a reservation. A refused action stays.
+ *
+ * #1296, the owner's "yes, drafts first on every list": the list a new draft's „Save" returns to opens on its drafts,
+ * the highest number first, so the draft just saved is its first row; a `DRF-…` number used to sort after every issued
+ * one, off the first page.
  */
 
 const NUMBER = '.doc-banner-meta .text-h6'
@@ -46,7 +50,7 @@ async function goods(session: Awaited<ReturnType<typeof apiLogin>>) {
   expect(res.status, 'a new article').toBeLessThan(300)
   const { product } = await res.json()
   const warehouses = (await apiGet(session, '/warehouse/warehouse?size=100')).warehouses
-  return { id: String(product.id || product._id), name: product.name as string, warehouse: warehouses.find((w: any) => w.isDefault) || warehouses[0] }
+  return { id: String(product.id || product._id), name: product.name as string, sku: product.sku as string, warehouse: warehouses.find((w: any) => w.isDefault) || warehouses[0] }
 }
 
 /**
@@ -241,5 +245,58 @@ test.describe('The save actions return to the list (#1264)', () => {
     await dialog.getByRole('button', { name: 'Save' }).click()
     await page.waitForURL(/\/invoicing\/reservations(\?|$)/, { timeout: 20000 })
     expect((await apiGet(session, `/invoicing/reservations/${reservation._id}`)).reservation.quantity).toBe(3)
+  })
+})
+
+test.describe('A new draft is the first row of the list „Save" returns to (#1296)', () => {
+  /** Puts `article` on the form's first line through its search. */
+  async function firstLine(page: Page, article: { sku: string }) {
+    const search = page.locator('tbody tr').filter({ has: page.getByPlaceholder(/search products/i) }).first().getByPlaceholder(/search products/i)
+    await search.click()
+    await page.keyboard.type(article.sku, { delay: 20 })
+    await page.locator('.pld-overlay .pld-item').filter({ hasText: article.sku }).first().click()
+  }
+
+  /** The POST that creates the document, and what it answered. */
+  const created = (page: Page, path: RegExp) => page.waitForResponse((r) => r.request().method() === 'POST' && path.test(new URL(r.url()).pathname))
+
+  test('a new sales invoice: „Save" lands on the sales invoices, the draft their first row', async ({ page }) => {
+    const session = await apiLogin()
+    const customer = await activeContact(session, 'customer')
+    const article = await goods(session)
+    await loginForApp(page)
+    await page.goto('/invoicing/invoices/new')
+    await expect(page.getByRole('heading', { name: /new invoice/i })).toBeVisible({ timeout: 15000 })
+    await page.locator('.v-autocomplete').first().locator('input').fill(customer.companyName)
+    await page.locator('.v-overlay--active .v-list-item').filter({ hasText: customer.companyName }).first().click()
+    await firstLine(page, article)
+
+    const saved = created(page, /\/invoices$/)
+    await headerBar(page).locator('[data-action="save"]').getByRole('button').click()
+    const { invoice } = await (await saved).json()
+    expect({ status: invoice.status, number: invoice.invoiceNumber }).toEqual({ status: 'draft', number: expect.stringMatching(/^DRF-/) })
+    await page.waitForURL(/\/invoicing\/invoices(\?|$)/, { timeout: 20000 })
+    await expect(page.locator('.v-main tbody tr').first().getByRole('link', { name: invoice.invoiceNumber, exact: true })).toBeVisible({ timeout: 15000 })
+  })
+
+  test('a new client order: „Save" lands on the client orders, the draft their first row', async ({ page }) => {
+    const session = await apiLogin()
+    const client = await activeContact(session, 'customer')
+    const article = await goods(session)
+    await loginForApp(page)
+    await page.goto('/invoicing/internal-orders/new')
+    const customer = page.getByRole('combobox', { name: /customer/i })
+    await expect(customer).toBeVisible({ timeout: 15000 })
+    await customer.fill(client.companyName)
+    await page.locator('.v-overlay--active .v-list-item').filter({ hasText: client.companyName }).first().click()
+    await page.getByLabel(/requested delivery/i).first().fill(today())
+    await firstLine(page, article)
+
+    const saved = created(page, /\/internal-orders$/)
+    await headerBar(page).getByRole('button', { name: /^save$/i }).click()
+    const { internalOrder } = await (await saved).json()
+    expect({ status: internalOrder.status, number: internalOrder.orderNumber }).toEqual({ status: 'draft', number: expect.stringMatching(/^DRF-/) })
+    await page.waitForURL(/\/invoicing\/internal-orders(\?|$)/, { timeout: 20000 })
+    await expect(page.locator('.v-main tbody tr').first().getByRole('link', { name: internalOrder.orderNumber, exact: true })).toBeVisible({ timeout: 15000 })
   })
 })

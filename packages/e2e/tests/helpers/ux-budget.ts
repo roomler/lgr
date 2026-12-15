@@ -282,3 +282,32 @@ export async function closeOpenTillSessions(api: Awaited<ReturnType<typeof uxApi
     await api.post(`/trade/pos/session/${id}/close`, { counted: preview.expected })
   }
 }
+
+/** The lists that put their drafts first (#1296) and a walk goes back to: how it reads their drafts and clears one. */
+const DRAFT_LISTS = {
+  sales: { read: '/invoices?direction=outgoing&types=invoice,credit_note,debit_note', key: 'invoices', clear: (id: string) => ['DELETE', `/invoices/${id}`] },
+  proformas: { read: '/invoices?type=proforma', key: 'invoices', clear: (id: string) => ['DELETE', `/invoices/${id}`] },
+  clientOrders: { read: '/invoicing/internal-orders?', key: 'internalOrders', clear: (id: string) => ['DELETE', `/invoicing/internal-orders/${id}`] },
+  // An external order has no delete: a cancelled draft leaves the drafts, and sorts after every sent number.
+  supplierOrders: { read: '/invoicing/orders?', key: 'orders', clear: (id: string) => ['POST', `/invoicing/orders/${id}/cancel`] },
+} as const
+
+/**
+ * #1296 (owner, 2026-12-15): under the number a list puts its drafts first, so what a walk issued, confirmed or sent
+ * stands after every draft the night's earlier specs left on that list, and past a page of them it is not on the page
+ * a person sees. A shop works through its drafts: before the walk (uncounted), the list keeps its `keep` newest drafts
+ * and the older ones go. Returns how many went, for the walk's note.
+ */
+export async function fewDraftsAhead(api: Awaited<ReturnType<typeof uxApi>>, list: keyof typeof DRAFT_LISTS, keep = 5): Promise<number> {
+  const { read, key, clear } = DRAFT_LISTS[list]
+  const sep = read.endsWith('?') ? '' : '&'
+  // No sort asked: each of these lists answers by the number, the highest first.
+  const answer = await api.get(`${read}${sep}status=draft&size=500`)
+  const older = ((answer[key] || []) as any[]).slice(keep)
+  for (const draft of older) {
+    const [method, path] = clear(String(draft._id || draft.id))
+    if (method === 'DELETE') await api.del(path)
+    else await api.post(path)
+  }
+  return older.length
+}

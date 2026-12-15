@@ -982,7 +982,7 @@ made (`createdAt`), or a movement's day (`date`) on the API and the moment it wa
 - The number is text. A draft's `DRF-…` and a series' older prefixes (the notes' `CRN-`/`DBN-` from before they joined
   the `INV` series, the till's `TXN-`) sort where their letters fall: on Bills the drafts lead (`DRF-BILL` sorts after
   `BILL`), on the other lists they follow the issued numbers. A continuous ten-digit series beside a yearly one sorts by
-  its digits. Accepted.
+  its digits. Accepted. Superseded for the drafts on 2026-12-15: they come first on every list (#1296, below).
 - **Unchanged, on purpose**: the cash-register journal (`journal.service`, by date) and the ledgers (contact, product)
   are chronological by definition. The POS transactions and inventory counts were not part of the ask.
 - Tests: `unit/list-sorts`, `integration/list-plans.flow`, `invoice-list-sort.flow`, `order-list-sort.flow`.
@@ -1105,3 +1105,39 @@ open since 2026-10-26. FR-22.16 is reversed on his word.
   P7-chain 19 → 23 (the order or the proforma opened again from its list), P7-new ends on the list. P7-chain is
   one over FR-22's 22: the client orders list puts the highest number first (owner, 2026-12-08), so a new draft
   (DRF-ORDI-…) stands after every numbered order, and the walk finds it by its customer's name.
+
+## Drafts first on every list under the number (2026-12-15, #1296)
+
+The owner, the same day: "yes, drafts first on every list". Since #1264 „Запази" returns to the document's list, and a
+new draft (`DRF-…`) sorted there after every issued number (the 12-08 note above, "Accepted"), often on a later page:
+the P7 walk found its client order by the customer's name. Under the number, the grid's default or the № column, in
+either order, a list now puts its drafts first, then the rest, each part by the number in the order asked. A sort on
+another column places no draft.
+
+- **The lists** (`config/list-sorts#DRAFTS_FIRST`, `putsDraftsFirst`): `GET /invoices` (Sales, Bills, Proforma, Offers,
+  the register's documents in Reports) and its list exports (`/invoicing/export/list`, `/kind/:kind`: the file follows
+  the list), the stock movements, ORDO, ORDI and the payment orders. Reservations (`active`, `fulfilled`, `cancelled`)
+  and cash orders (no status) have no draft: unchanged.
+- **A page in two parts** (`services/biz/drafts-first`): the drafts `{ …filter, status: 'draft' }` and the rest
+  `{ …filter, status: { $ne: 'draft' } }`. A status filter is split where the draft is; one without it reads one part,
+  as before. The drafts' count places the page's window (`draftsFirstWindow`: before, across or after the last draft),
+  the total stays the filter's own count, and the reads run side by side. `dal#findRange` reads a part's rows from a
+  skip with no count.
+- **Each part off its own index**: the drafts off a partial index, `drafts_by_number` on each collection (`{ orgId,
+  [direction,] status, <number> }`, `partialFilterExpression: { status: 'draft' }`: an equality, since a partial index
+  takes no `$ne`), the rest off the number's index as before. `status` is in its key so that the index check and the
+  plans tell it from the number's. A list of one type (Proforma, Offers, the register) reads its drafts through
+  `{ orgId, status }`, sorted in memory like its rest. No migration: autoIndex builds the indexes at the start, as it
+  built FR-30's; until it has, the drafts part is read off another index, the same rows.
+- **Why two parts.** A computed key (`$addFields` and a `$sort` in a pipeline) sorts every row of the filter in memory,
+  which FR-30 took out. A stored key (a `draftRank` field and its index) is written on every change of status, needs a
+  migration, and two indexes: the drafts first under the number descending is the mixed order `{ draftRank: 1,
+  number: -1 }`. Two reads of at most a page each keep the index-only pages, in either order.
+- **The walks** (FR-22): P7-chain 23 → 22 clicks, 9 → 8 typed: the saved client order is the first row of its list,
+  no search by its customer, FR-22's target of 22 again. P6 stays at 16. What a walk issued, confirmed or sent now
+  stands after the drafts the night's earlier specs left, so P5-credit, P6 and P7-chain keep five drafts on the lists
+  they go back to (`helpers/ux-budget#fewDraftsAhead`, uncounted), and open a number by its whole text: a draft's
+  `DRF-ORDI-2026-00003` holds `ORDI-2026-00003`, and stands first.
+- Tests: `unit/list-sorts`, `unit/drafts-first`, `integration/list-plans.flow` (each part's plan, the pages around the
+  last draft), `invoice-list-sort.flow`, `order-list-sort.flow`; e2e `issue-party-back-to-list.spec.ts` (a new draft
+  invoice's and client order's „Save" returns to a list whose first row is that draft).

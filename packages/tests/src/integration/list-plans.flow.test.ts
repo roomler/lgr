@@ -10,7 +10,7 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { Account, Contact, Employee, Invoice, Product, ProductCategory, StockLevel, StockMovement, User } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
-import { LIST_SORTS, type ListSortId } from 'config/list-sorts'
+import { DRAFTS_INDEX, LIST_SORTS, putsDraftsFirst, type ListSortId } from 'config/list-sorts'
 import { dropUnreadTextIndexes, TEXT_INDEX_COLLECTIONS } from 'migrations/migrations/0016-drop-unread-text-indexes'
 
 /**
@@ -21,6 +21,8 @@ import { dropUnreadTextIndexes, TEXT_INDEX_COLLECTIONS } from 'migrations/migrat
  * FR-30.2: every sort a list declares as index-served (`config/list-sorts`) passes the same test, in both orders; a
  * `sortBy` the list does not declare runs its default sort. FR-30.3: the contact ledger's cash-sale rule reads the
  * invoices of that contact only. FR-30.4: the text indexes are gone from the schemas, and the migration drops them.
+ * #1296: under the number a page is read in two parts, the drafts and then the rest, and each passes the same test off
+ * its own index: the drafts' partial one, and the number's.
  *
  * Measured as the audit measured it: the database's profiler, on the real routes. A plan does not depend on the
  * size, so the fixture is small (FR-30.28); what matters is that it is several pages deep, so a plan that reads the
@@ -33,6 +35,8 @@ const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
 const oid = () => new mongoose.Types.ObjectId()
 const PAGE = 10
 const READ_BUDGET = PAGE * 5
+/** The documents that are drafts: five sales invoices and a credit note, a bill (244), a proforma (498). */
+const DRAFTS_AT = [0, 61, 122, 183, 244, 305, 366, 498]
 
 let app: Elysia
 let orgId: string
@@ -65,13 +69,42 @@ async function profiled(collection: string, run: () => Promise<unknown>): Promis
   return (await db().collection('system.profile').find({ ns }).toArray()) as unknown as Profiled[]
 }
 
-/** The page's `find` of a list call: the one with a limit (the count and the lookups after the page have none). */
-async function pageFind(collection: string, path: string): Promise<Profiled & { status: number; collection: string }> {
+type PageOp = Profiled & { status: number; collection: string }
+
+/**
+ * The page's `find`s of a list call: the ones with a limit (the count and the lookups after the page have none). One,
+ * or under the number one for each part of the page it read (#1296: the drafts, then the rest). With the call's counts
+ * (`countDocuments` is an aggregate that matches and groups).
+ */
+async function pageOps(collection: string, path: string): Promise<{ finds: PageOp[]; counts: Profiled[] }> {
   let status = 0
   const ops = await profiled(collection, async () => { status = (await get(path)).status })
-  const finds = ops.filter((o) => o.command?.find === collection && o.command?.limit)
+  return {
+    finds: ops.filter((o) => o.command?.find === collection && o.command?.limit).map((o) => ({ ...o, status, collection })),
+    counts: ops.filter((o) => o.command?.aggregate === collection && o.command?.pipeline?.some((st: any) => st.$group)),
+  }
+}
+
+/** The page's one `find`, for a list read in one part. */
+async function pageFind(collection: string, path: string): Promise<PageOp> {
+  const { finds } = await pageOps(collection, path)
   expect({ path, finds: finds.length }).toEqual({ path, finds: 1 })
-  return { ...finds[0]!, status, collection }
+  return finds[0]!
+}
+
+/** The part of a page a `find` read (#1296): the drafts (its filter asks for them), or the rest. */
+const partOf = (op: Profiled): 'drafts' | 'rest' => (op.command?.filter?.status === 'draft' ? 'drafts' : 'rest')
+
+/**
+ * FR-30.1's test for a page read in parts (#1296): the parts named, and no other, each off its index with no in-memory
+ * sort, reading at most five pages past what it skips (a deep page costs what it skips, as every page always did).
+ */
+async function servedInParts(path: string, finds: PageOp[], indexes: Partial<Record<'drafts' | 'rest', string>>) {
+  expect({ path, parts: finds.map(partOf).sort() }).toEqual({ path, parts: Object.keys(indexes).sort() })
+  for (const op of finds) {
+    const part = partOf(op)
+    await servedFromIndex(`${path} [${part}]`, { ...op, docsExamined: (op.docsExamined ?? Infinity) - (op.command?.skip ?? 0) }, indexes[part]!)
+  }
 }
 
 /** The profiler names an index by its keys (`IXSCAN { orgId: 1, createdAt: -1 }`); the tables name it by its name. */
@@ -82,7 +115,7 @@ async function scanOf(collection: string, index: string): Promise<string> {
 }
 
 /** FR-30.1's test: no in-memory sort, at most five pages read, through the index named. */
-async function servedFromIndex(path: string, op: Profiled & { status: number; collection: string }, index: string) {
+async function servedFromIndex(path: string, op: PageOp, index: string) {
   expect({ path, status: op.status }).toEqual({ path, status: 200 })
   const scan = await scanOf(op.collection, index)
   expect({ path, sortInMemory: !!op.hasSortStage, plan: op.planSummary?.includes(scan) ? index : op.planSummary })
@@ -123,16 +156,18 @@ beforeAll(async () => {
   await StockLevel.collection.insertMany(levels as any[])
 
   // 500 documents in the shape of a shop-year: four in five outgoing (sales invoices with their notes, a cash sale
-  // and a proforma now and then), one in five a bill. Some invoices were issued for a cash sale of a contact.
+  // and a proforma now and then), one in five a bill. Some invoices were issued for a cash sale of a contact. A few are
+  // drafts, numbered as drafts are (#1296): six sales documents, a bill and a proforma.
   const OUT_TYPES = ['invoice', 'invoice', 'invoice', 'invoice', 'invoice', 'invoice', 'credit_note', 'cash_sale', 'proforma', 'invoice']
-  const STATUSES = ['draft', 'sent', 'paid', 'partially_paid', 'overdue']
+  const STATUSES = ['sent', 'paid', 'partially_paid', 'overdue']
   const invoices = Array.from({ length: 500 }, (_, i) => {
     const incoming = i % 5 === 4
     const type = incoming ? 'invoice' : OUT_TYPES[i % OUT_TYPES.length]
     const contactId = contacts[i % contacts.length]
+    const draft = DRAFTS_AT.includes(i)
     return {
-      _id: oid(), orgId: org._id, direction: incoming ? 'incoming' : 'outgoing', type, status: STATUSES[Math.floor(i / 5) % STATUSES.length],
-      invoiceNumber: `${incoming ? 'BILL' : 'INV'}-${String(i).padStart(6, '0')}`, contactId, currency: 'EUR',
+      _id: oid(), orgId: org._id, direction: incoming ? 'incoming' : 'outgoing', type, status: draft ? 'draft' : STATUSES[Math.floor(i / 5) % STATUSES.length],
+      invoiceNumber: `${draft ? 'DRF-' : ''}${incoming ? 'BILL' : 'INV'}-${String(i).padStart(6, '0')}`, contactId, currency: 'EUR',
       issueDate: at(i), dueDate: at(i + 720), subtotal: i, taxTotal: i / 5, total: i * 1.2, amountPaid: 0, amountDue: i * 1.2,
       lines: [], payments: [], tags: [],
       ...(!incoming && type === 'invoice' && i % 3 === 0 ? { cashSaleRef: { cashSaleId: oid(), contactId } } : {}),
@@ -144,7 +179,7 @@ beforeAll(async () => {
   // 300 movements, dated out of the order they were made in (an import brings old ones).
   const MOVE_TYPES = ['receipt', 'dispatch', 'transfer', 'adjustment']
   const movements = Array.from({ length: 300 }, (_, i) => ({
-    _id: oid(), orgId: org._id, movementNumber: `SM-2026-${String(i).padStart(5, '0')}`, type: MOVE_TYPES[i % 4], status: i % 6 ? 'confirmed' : 'draft',
+    _id: oid(), orgId: org._id, movementNumber: `SM-2026-${String(i).padStart(5, '0')}`, type: MOVE_TYPES[i % 4], status: i % 43 ? 'confirmed' : 'draft',
     date: at((i * 37) % 300), toWarehouseId: warehouseA, fromWarehouseId: i % 4 === 2 ? warehouseB : undefined, lines: [], totalAmount: i,
     createdAt: at(i), updatedAt: at(i),
   }))
@@ -156,49 +191,58 @@ afterAll(async () => {
   await teardownTestDB()
 })
 
-/** Each list's grid query today: what its view sends when it opens (`usePaginatedTable` / `useProductList`). */
-const DEFAULT_QUERIES: Array<{ list: string; collection: string; path: string; index: string }> = [
+/**
+ * Each list's grid query today: what its view sends when it opens (`usePaginatedTable` / `useProductList`). `drafts`:
+ * the page opens on the drafts (#1296), read off their partial index, and the rest off `index`.
+ */
+const DEFAULT_QUERIES: Array<{ list: string; collection: string; path: string; index: string; drafts?: true }> = [
   { list: 'Products', collection: 'products', path: `/warehouse/product?page=0&size=${PAGE}&sortBy=name&sortOrder=asc&isActive=true`, index: 'orgId_1_name_1' },
-  { list: 'Sales invoices', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=outgoing&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_invoiceNumber_1' },
-  { list: 'Bills', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=incoming&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_invoiceNumber_1' },
+  { list: 'Sales invoices', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=outgoing&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_invoiceNumber_1', drafts: true },
+  { list: 'Bills', collection: 'invoices', path: `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=incoming&types=invoice,credit_note,debit_note`, index: 'orgId_1_direction_1_invoiceNumber_1', drafts: true },
   // By the article's name: the page is a page of articles, read by name; their levels are read below.
   { list: 'Stock levels', collection: 'products', path: `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=productName&sortOrder=asc`, index: 'orgId_1_name_1' },
-  { list: 'Movements', collection: 'stockmovements', path: `/warehouse/movement?page=0&size=${PAGE}&sortBy=number&sortOrder=desc`, index: 'orgId_1_movementNumber_1' },
+  { list: 'Movements', collection: 'stockmovements', path: `/warehouse/movement?page=0&size=${PAGE}&sortBy=number&sortOrder=desc`, index: 'orgId_1_movementNumber_1', drafts: true },
 ]
+
+/** A list page's plans: its one `find` off `index`; or (`drafts`, #1296) the drafts off their partial index, the rest off `index`. */
+async function servedPage(collection: string, path: string, index: string, drafts?: boolean) {
+  if (!drafts) return servedFromIndex(path, await pageFind(collection, path), index)
+  await servedInParts(path, (await pageOps(collection, path)).finds, { drafts: DRAFTS_INDEX, rest: index })
+}
 
 describe('FR-30.1: a list opens on a page, not on the collection', () => {
   for (const q of DEFAULT_QUERIES) {
     it(`${q.list}: the grid's first page`, async () => {
-      await servedFromIndex(q.path, await pageFind(q.collection, q.path), q.index)
+      await servedPage(q.collection, q.path, q.index, q.drafts)
     })
   }
 
   it('and through the API with no sort named (each list\'s own default)', async () => {
-    const cases: Array<[string, string, string]> = [
+    const cases: Array<[string, string, string, boolean?]> = [
       ['products', `/warehouse/product?size=${PAGE}`, 'orgId_1_name_1'],
-      ['invoices', `/invoices?size=${PAGE}&direction=outgoing`, 'orgId_1_direction_1_invoiceNumber_1'],
+      ['invoices', `/invoices?size=${PAGE}&direction=outgoing`, 'orgId_1_direction_1_invoiceNumber_1', true],
       ['products', `/warehouse/stock-level?size=${PAGE}`, 'orgId_1_name_1'],
-      ['stockmovements', `/warehouse/movement?size=${PAGE}`, 'orgId_1_movementNumber_1'],
+      ['stockmovements', `/warehouse/movement?size=${PAGE}`, 'orgId_1_movementNumber_1', true],
     ]
-    for (const [collection, path, index] of cases) await servedFromIndex(path, await pageFind(collection, path), index)
+    for (const [collection, path, index, drafts] of cases) await servedPage(collection, path, index, drafts)
   })
 
   it('with the lists\' usual filters', async () => {
-    const cases: Array<[string, string, string]> = [
+    const cases: Array<[string, string, string, boolean?]> = [
       // A warehouse chosen on Stock levels.
       ['products', `/warehouse/stock-level?page=0&size=${PAGE}&sortBy=productName&sortOrder=asc&warehouseId=${warehouseA}`, 'orgId_1_name_1'],
-      // A type, and a status, chosen on Movements.
+      // A type, and a status, chosen on Movements: a status that is not the draft keeps no draft, one read as before.
       ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&status=confirmed`, 'orgId_1_movementNumber_1'],
-      ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&type=receipt`, 'orgId_1_movementNumber_1'],
-      // A type, with the list sorted by its day.
+      ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&type=receipt`, 'orgId_1_movementNumber_1', true],
+      // A type, with the list sorted by its day: no place for the drafts.
       ['stockmovements', `/warehouse/movement?page=0&size=${PAGE}&sortBy=date&sortOrder=desc&type=receipt`, 'orgId_1_type_1_date_-1'],
       // Open documents on Sales invoices (every status but the draft), and the plain invoices.
       ['invoices', `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=outgoing&types=invoice,credit_note,debit_note&status=sent,paid,partially_paid,overdue`, 'orgId_1_direction_1_invoiceNumber_1'],
-      ['invoices', `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=outgoing&types=invoice`, 'orgId_1_direction_1_invoiceNumber_1'],
+      ['invoices', `/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&direction=outgoing&types=invoice`, 'orgId_1_direction_1_invoiceNumber_1', true],
       // Deactivated articles included (the list's "All").
       ['products', `/warehouse/product?page=0&size=${PAGE}&sortBy=name&sortOrder=asc`, 'orgId_1_name_1'],
     ]
-    for (const [collection, path, index] of cases) await servedFromIndex(path, await pageFind(collection, path), index)
+    for (const [collection, path, index, drafts] of cases) await servedPage(collection, path, index, drafts)
   })
 
   it('a list of one type and no direction (Proforma, Offers, the register in Reports) is read through its type', async () => {
@@ -208,12 +252,26 @@ describe('FR-30.1: a list opens on a page, not on the collection', () => {
       [`/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&type=proforma`, { type: 'proforma' }],
       [`/invoices?page=0&size=${PAGE}&sortBy=number&sortOrder=desc&types=cash_sale,cash_storno`, { type: { $in: ['cash_sale', 'cash_storno'] } }],
     ]
+    // #1296: its drafts first, each part read through an index that bounds it and sorted in memory: the rest through
+    // the type, the drafts through an index of the drafts (theirs, or `{ orgId, status }`), the organization's few.
+    const orgDrafts = await Invoice.countDocuments({ orgId, status: 'draft' })
     for (const [path, filter] of cases) {
-      const op = await pageFind('invoices', path)
+      const { finds, counts } = await pageOps('invoices', path)
       const ofType = await Invoice.countDocuments({ orgId, ...filter })
-      expect({ path, status: op.status, plan: op.planSummary?.includes(scan) ? 'type' : op.planSummary, sortInMemory: !!op.hasSortStage, read: op.docsExamined })
-        .toEqual({ path, status: 200, plan: 'type', sortInMemory: true, read: ofType })
-      expect({ path, sort: op.command.sort }).toEqual({ path, sort: { invoiceNumber: -1 } })
+      const draftsOfType = await Invoice.countDocuments({ orgId, ...filter, status: 'draft' })
+      expect({ path, parts: finds.map(partOf).sort() }).toEqual({ path, parts: draftsOfType ? ['drafts', 'rest'] : ['rest'] })
+      for (const op of finds) {
+        expect({ path, status: op.status, sortInMemory: !!op.hasSortStage, sort: op.command.sort }).toEqual({ path, status: 200, sortInMemory: true, sort: { invoiceNumber: -1 } })
+        if (partOf(op) === 'rest') {
+          expect({ path, plan: op.planSummary?.includes(scan) ? 'type' : op.planSummary, read: op.docsExamined }).toEqual({ path, plan: 'type', read: ofType })
+        } else {
+          expect({ path, plan: /status: 1/.test(op.planSummary ?? '') ? 'drafts' : op.planSummary, read: op.docsExamined! <= orgDrafts }).toEqual({ path, plan: 'drafts', read: true })
+        }
+      }
+      // The drafts are counted for the page's window on every page: that count reads the drafts too, never the type.
+      const draftCount = counts.find((c) => c.command.pipeline?.[0]?.$match?.status === 'draft')
+      expect({ path, plan: /status: 1/.test(draftCount?.planSummary ?? '') ? 'drafts' : draftCount?.planSummary, read: (draftCount?.docsExamined ?? Infinity) <= orgDrafts })
+        .toEqual({ path, plan: 'drafts', read: true })
     }
   })
 })
@@ -235,10 +293,12 @@ describe('FR-30.2: a list sorts only as it declares', () => {
   for (const list of Object.keys(LIST_SORTS) as ListSortId[]) {
     it(`${list}: every index-served sort reads a page, in both orders`, async () => {
       const { collection, path, also } = LIST_PATHS[list]
-      for (const [key, { served }] of Object.entries(LIST_SORTS[list].keys)) {
+      for (const [key, { served, field }] of Object.entries(LIST_SORTS[list].keys)) {
         if (!('index' in served)) continue
+        // #1296: under the number, the drafts' part off their own index, the rest's off the key's.
+        const drafts = (list === 'invoices' || list === 'movements') && putsDraftsFirst(list, field)
         for (const order of ['asc', 'desc']) {
-          for (const p of [path(key, order), ...(also ? [also(key, order)] : [])]) await servedFromIndex(p, await pageFind(collection, p), served.index)
+          for (const p of [path(key, order), ...(also ? [also(key, order)] : [])]) await servedPage(collection, p, served.index, drafts)
         }
       }
     })
@@ -255,27 +315,38 @@ describe('FR-30.2: a list sorts only as it declares', () => {
     ]
     for (const [list, key, index] of cases) {
       const { collection, path } = LIST_PATHS[list]
-      const op = await pageFind(collection, path(key, 'asc'))
-      await servedFromIndex(path(key, 'asc'), op, index)
+      const { finds } = await pageOps(collection, path(key, 'asc'))
       const spec = LIST_SORTS[list]
-      expect({ list, key, sort: op.command.sort })
-        .toEqual({ list, key, sort: { [spec.keys[spec.defaultKey]!.field]: spec.defaultOrder === 'asc' ? 1 : -1 } })
+      const field = spec.keys[spec.defaultKey]!.field
+      // The default of the documents and the movements is their number: the drafts first (#1296).
+      const drafts = (list === 'invoices' || list === 'movements') && putsDraftsFirst(list, field)
+      if (drafts) await servedInParts(path(key, 'asc'), finds, { drafts: DRAFTS_INDEX, rest: index })
+      else await servedFromIndex(path(key, 'asc'), finds[0]!, index)
+      for (const op of finds) {
+        expect({ list, key, sort: op.command.sort }).toEqual({ list, key, sort: { [field]: spec.defaultOrder === 'asc' ? 1 : -1 } })
+      }
     }
   })
 
   it('a list asked for no sort answers by the number, the highest first; a sort the grid names wins', async () => {
-    // Owner, 2026-12-08. A sort the grid names, the old default among them, still comes as asked.
+    // Owner, 2026-12-08. A sort the grid names, the old default among them, still comes as asked. Owner, 2026-12-15
+    // (#1296): the drafts first, each part by the number.
     const sales = { orgId, direction: 'outgoing', type: { $in: ['invoice', 'credit_note', 'debit_note'] } }
     const numbers = (rows: any[]) => rows.map((d: any) => d.invoiceNumber ?? d.number)
+    const draftsFirst = async (model: any, filter: Record<string, unknown>, sort: Record<string, -1 | 1>) => [
+      ...await model.find({ ...filter, status: 'draft' }).sort(sort).lean(),
+      ...await model.find({ ...filter, status: { $ne: 'draft' } }).sort(sort).lean(),
+    ].slice(0, PAGE)
     const unasked = (await get(`/invoices?page=0&size=${PAGE}&direction=outgoing&types=invoice,credit_note,debit_note`)).json.invoices
-    expect(numbers(unasked)).toEqual(numbers(await Invoice.find(sales).sort({ invoiceNumber: -1 }).limit(PAGE).lean()))
+    expect(numbers(unasked)).toEqual(numbers(await draftsFirst(Invoice, sales, { invoiceNumber: -1 })))
+    expect(numbers(unasked).slice(0, 6).every((n: string) => n.startsWith('DRF-'))).toBe(true)
     const oldest = (await get(LIST_PATHS.invoices.path('createdAt', 'asc'))).json.invoices
     expect(numbers(oldest)).toEqual(numbers(await Invoice.find(sales).sort({ createdAt: 1 }).limit(PAGE).lean()))
     expect(numbers(oldest)).not.toEqual(numbers(unasked))
     // The movements are dated out of the order they were numbered in: the API's old default, the day, is another order.
     const moved = (rows: any[]) => rows.map((m: any) => m.number ?? m.movementNumber)
     const byNumber = (await get(`/warehouse/movement?page=0&size=${PAGE}`)).json.stockMovements
-    expect(moved(byNumber)).toEqual(moved(await StockMovement.find({ orgId }).sort({ movementNumber: -1 }).limit(PAGE).lean()))
+    expect(moved(byNumber)).toEqual(moved(await draftsFirst(StockMovement, { orgId }, { movementNumber: -1 })))
     const byDay = (await get(LIST_PATHS.movements.path('date', 'desc'))).json.stockMovements
     expect(moved(byDay)).toEqual(moved(await StockMovement.find({ orgId }).sort({ date: -1 }).limit(PAGE).lean()))
     expect(moved(byDay)).not.toEqual(moved(byNumber))
@@ -301,6 +372,55 @@ describe('FR-30.2: a list sorts only as it declares', () => {
       }
     }
   })
+})
+
+/**
+ * #1296 (owner, 2026-12-15): under the number the drafts come first, and a page is read in two parts. Wherever a page
+ * falls, each part it reads is a page off its own index: before the last draft the drafts' alone, on its page both, at
+ * a page that ends exactly there the drafts' and then the rest's from its first row, past it the rest's alone from
+ * where the drafts left it. The drafts are counted for the window off their index, never the list's.
+ */
+describe('#1296: the drafts first, each part of a page off its own index', () => {
+  const LISTS = [
+    {
+      list: 'Sales invoices', collection: 'invoices', index: 'orgId_1_direction_1_invoiceNumber_1', model: Invoice as any,
+      path: '/invoices?direction=outgoing&types=invoice,credit_note,debit_note',
+      filter: () => ({ orgId, direction: 'outgoing', type: { $in: ['invoice', 'credit_note', 'debit_note'] } }),
+    },
+    { list: 'Movements', collection: 'stockmovements', index: 'orgId_1_movementNumber_1', model: StockMovement as any, path: '/warehouse/movement?', filter: () => ({ orgId }) },
+  ]
+
+  for (const l of LISTS) {
+    it(`${l.list}: before, on, exactly at and past the last draft, in both orders`, async () => {
+      const drafts: number = await l.model.countDocuments({ ...l.filter(), status: 'draft' })
+      expect(drafts).toBeGreaterThan(2)
+      for (const order of ['desc', 'asc']) {
+        const at = (page: number, size: number) => `${l.path}&page=${page}&size=${size}&sortBy=number&sortOrder=${order}`
+        const parts = async (page: number, size: number, indexes: Partial<Record<'drafts' | 'rest', string>>) => {
+          const { finds } = await pageOps(l.collection, at(page, size))
+          await servedInParts(at(page, size), finds, indexes)
+          return finds
+        }
+        await parts(0, drafts - 1, { drafts: DRAFTS_INDEX })
+        await parts(1, drafts - 1, { drafts: DRAFTS_INDEX, rest: l.index })
+        await parts(0, drafts, { drafts: DRAFTS_INDEX })
+        const next = await parts(1, drafts, { rest: l.index })
+        expect({ order, skip: next[0]!.command.skip ?? 0 }).toEqual({ order, skip: 0 })
+        const past = await parts(3, PAGE, { rest: l.index })
+        expect({ order, skip: past[0]!.command.skip }).toEqual({ order, skip: 3 * PAGE - drafts })
+      }
+    })
+
+    it(`${l.list}: its drafts are counted off their index, the total as before`, async () => {
+      const { counts } = await pageOps(l.collection, `${l.path}&page=1&size=${PAGE}&sortBy=number&sortOrder=desc`)
+      const drafts = counts.find((c) => c.command.pipeline?.[0]?.$match?.status === 'draft')
+      const own: number = await l.model.countDocuments({ orgId, status: 'draft' })
+      expect({ plan: drafts?.planSummary?.includes(await scanOf(l.collection, DRAFTS_INDEX)) || drafts?.planSummary?.includes(`COUNT_SCAN`) ? 'drafts' : drafts?.planSummary, read: (drafts?.docsExamined ?? Infinity) <= own })
+        .toEqual({ plan: 'drafts', read: true })
+      // The total: the list's filter as it was counted before, the drafts and the rest together.
+      expect(counts.filter((c) => c.command.pipeline?.[0]?.$match?.status === undefined)).toHaveLength(1)
+    })
+  }
 })
 
 /**

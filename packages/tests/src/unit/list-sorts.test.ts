@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { LIST_SORTS, chooseListSort, isListSortKey, sortableHeaders, type ListSortId } from 'config/list-sorts'
+import { DRAFT_STATUS, DRAFTS_FIRST, DRAFTS_INDEX, LIST_SORTS, chooseListSort, isListSortKey, putsDraftsFirst, sortableHeaders, type DraftsFirstListId, type ListSortId } from 'config/list-sorts'
 import { LIST_CEILING } from 'config/list-rows'
 import { productColumnHeaders } from 'ui-shared/composables/product-list/useProductColumns'
-import { Invoice, Product, StockLevel, StockMovement } from 'db/models'
+import { InternalOrder, Invoice, Order, PaymentOrder, Product, StockLevel, StockMovement } from 'db/models'
 
 /**
  * FR-30.2 (#795): each large list declares what it sorts by (`config/list-sorts`). The server sorts on nothing else,
@@ -195,4 +195,51 @@ describe('the table names indexes the schemas declare', () => {
       expect(Object.hasOwn(LIST_SORTS[list].keys, LIST_SORTS[list].defaultKey)).toBe(true)
     })
   }
+})
+
+/**
+ * #1296 (owner, 2026-12-15): under its number sort, the default or a chosen one, in either order, a list puts its drafts
+ * first; under any other sort, drafts get no place of their own. Each list reads its drafts through a partial index of
+ * the drafts alone (`DRAFTS_INDEX`) that its schema declares, ordered by the number after the equalities.
+ */
+describe('drafts first under the number (#1296)', () => {
+  it('under the number the list opens on, and the № column\'s sort in either order', () => {
+    for (const list of ['invoices', 'movements'] as const) {
+      for (const [sortBy, sortOrder] of [[undefined, undefined], ['number', 'asc'], ['number', 'desc']] as const) {
+        const sort = chooseListSort(list, sortBy, sortOrder)
+        expect({ list, sortBy, sortOrder, drafts: putsDraftsFirst(list, sort.field) }).toEqual({ list, sortBy, sortOrder, drafts: true })
+      }
+    }
+    expect(putsDraftsFirst('invoices', chooseListSort('invoices', 'invoiceNumber', 'asc').field)).toBe(true)
+    // A sort the list does not declare is its default, the number: the drafts first there too.
+    expect(putsDraftsFirst('invoices', chooseListSort('invoices', 'contactEmail', 'asc').field)).toBe(true)
+    for (const list of ['orders', 'internalOrders', 'paymentOrders'] as const) expect(putsDraftsFirst(list, 'orderNumber')).toBe(true)
+  })
+
+  it('never under a sort the person chose on another column', () => {
+    for (const key of Object.keys(LIST_SORTS.invoices.keys).filter((k) => !['number', 'invoiceNumber'].includes(k))) {
+      expect({ key, drafts: putsDraftsFirst('invoices', chooseListSort('invoices', key, 'asc').field) }).toEqual({ key, drafts: false })
+    }
+    for (const key of Object.keys(LIST_SORTS.movements.keys).filter((k) => k !== 'number')) {
+      expect({ key, drafts: putsDraftsFirst('movements', chooseListSort('movements', key, 'desc').field) }).toEqual({ key, drafts: false })
+    }
+    for (const list of ['orders', 'internalOrders', 'paymentOrders'] as const) {
+      for (const field of ['issueDate', 'date', 'createdAt', 'status', 'total', '_id']) expect({ list, field, drafts: putsDraftsFirst(list, field) }).toEqual({ list, field, drafts: false })
+    }
+  })
+
+  it('each list\'s schema declares the drafts\' partial index, its number after the equalities', () => {
+    const MODEL: Record<DraftsFirstListId, { schema: { indexes(): Array<[Record<string, unknown>, Record<string, unknown>]> } }> = {
+      invoices: Invoice, movements: StockMovement, orders: Order, internalOrders: InternalOrder, paymentOrders: PaymentOrder,
+    }
+    for (const list of Object.keys(DRAFTS_FIRST) as DraftsFirstListId[]) {
+      const found = MODEL[list].schema.indexes().find(([, opts]) => opts?.name === DRAFTS_INDEX)
+      expect({ list, declared: !!found }).toEqual({ list, declared: true })
+      const [keys, opts] = found!
+      // Equality only: a partial filter takes no `$ne`, and the drafts' part asks for `status: 'draft'`.
+      expect({ list, partial: opts.partialFilterExpression }).toEqual({ list, partial: { status: DRAFT_STATUS } })
+      const fields = Object.keys(keys)
+      expect({ list, first: fields[0], last: fields.at(-1), status: fields.includes('status') }).toEqual({ list, first: 'orgId', last: DRAFTS_FIRST[list].number, status: true })
+    }
+  })
 })

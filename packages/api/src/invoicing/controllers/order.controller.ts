@@ -2,6 +2,8 @@ import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { grantOf } from 'services/biz/access/evaluate'
 import { seesCosts } from 'config/access'
+import { putsDraftsFirst } from 'config/list-sorts'
+import { leanReader, readListPage } from 'services/biz/drafts-first'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { buildSearchFilter } from 'services/biz/search.utils'
 import { productIdsForList } from 'services/biz/product-list-filter'
@@ -269,10 +271,8 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
     const sortBy = query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string) || 'orderNumber'
     const sortOrder = (query.sortOrder as string) === 'asc' ? 1 : -1
 
-    const [items, total] = await Promise.all([
-      Order.find(filter as any).sort({ [sortBy]: sortOrder }).skip(page * size).limit(size || 10).lean().exec(),
-      Order.countDocuments(filter as any).exec(),
-    ])
+    // #1296 (owner, 2026-12-15): under the number, in either order, the drafts first (`config/list-sorts#DRAFTS_FIRST`).
+    const { items, total } = await readListPage(filter, page * size, size || 10, leanReader(Order, { [sortBy]: sortOrder }), putsDraftsFirst('orders', sortBy))
 
     // Supplier names for the list chips
     const supplierIds = new Set<string>()

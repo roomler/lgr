@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { startWalk, uxApi } from '../helpers/ux-budget'
+import { fewDraftsAhead, startWalk, uxApi } from '../helpers/ux-budget'
 
 /**
  * P7 — Orders chain. One client order, end to end: an internal order (ORDI) for the client,
@@ -144,6 +144,10 @@ test('P7 chain: client order → reserve → external order → send → invoice
   await clearLeftovers(api, p28._id)
   await ensureSupplierHistory(api, p28, supplier._id)
   await topUp(api, p28, 20, 50)
+  // The confirmed client order and the sent external order are the first numbered rows of their lists, after the
+  // drafts (#1296).
+  await fewDraftsAhead(api, 'clientOrders')
+  await fewDraftsAhead(api, 'supplierOrders')
   const free28 = await freeStock(api, p28._id)
   expect(free28).toBeGreaterThan(0)
   const shortQty = free28 + SHORTAGE
@@ -198,14 +202,14 @@ test('P7 chain: client order → reserve → external order → send → invoice
 
   await walk.click(page.locator('.form-actions-bar').getByRole('button', { name: 'Запази' }), 'save')
   // #1264 (owner, 2026-12-15): Save returns to the client orders; the order opens again from its number there. The
-  // list puts the highest number first (owner, 2026-12-08), so a new draft (DRF-…) stands after every numbered order,
-  // often on a later page: the person finds it by the customer's name.
+  // list puts its drafts first, the highest number first (#1296, owner 2026-12-15): the new draft is its first row.
   await page.waitForURL(/\/internal-orders(\?|$)/)
   await expect(snackbar(walk, 'Успешно запазено')).toBeVisible()
   const ordiId = await walk.offTheClock(() => newClientOrder(api, p28._id))
   const draftNumber = await walk.offTheClock(() => orderNumberOf(api, ordiId))
-  await walk.type(page.getByRole('textbox', { name: 'Търсене' }).first(), CUSTOMER, 'find the client order by its customer')
-  await walk.click(page.getByRole('link', { name: draftNumber }).first(), 'open the saved client order from the list')
+  const firstRow = page.locator('.v-main tbody tr').first()
+  await expect(firstRow.getByRole('link', { name: draftNumber, exact: true })).toBeVisible()
+  await walk.click(firstRow.getByRole('link', { name: draftNumber, exact: true }), 'open the saved client order, the first row of the list')
   await page.waitForURL(new RegExp(`/internal-orders/${ordiId}/edit`))
   const confirmBtn = page.locator('.form-actions-bar').getByRole('button', { name: 'Потвърди' })
   await expect(confirmBtn).toBeVisible()
@@ -216,7 +220,8 @@ test('P7 chain: client order → reserve → external order → send → invoice
   await page.waitForURL(/\/internal-orders(\?|$)/)
   const ordiNumber = await walk.offTheClock(() => orderNumberOf(api, ordiId))
   expect(ordiNumber).toMatch(/^ORDI-/)
-  await walk.click(page.getByRole('link', { name: ordiNumber }).first(), 'open the confirmed client order from the list')
+  // By its whole number: a draft's DRF-ORDI-2026-00003 holds ORDI-2026-00003, and the drafts come first (#1296).
+  await walk.click(page.getByRole('link', { name: ordiNumber, exact: true }).first(), 'open the confirmed client order from the list')
   await page.waitForURL(new RegExp(`/internal-orders/${ordiId}/edit`))
   const reserveBtn = page.getByRole('button', { name: 'Резервирай от склад' })
   await expect(reserveBtn).toBeVisible()
@@ -268,7 +273,7 @@ test('P7 chain: client order → reserve → external order → send → invoice
   await page.waitForURL(/\/invoicing\/orders(\?|$)/)
   const ordoNumber = await walk.offTheClock(async () => (await api.get(`/invoicing/orders/${ordoId}`)).order.orderNumber as string)
   expect(ordoNumber).not.toBe(draftOrdo)
-  await walk.click(page.getByRole('link', { name: ordoNumber }).first(), 'open the sent external order from the list')
+  await walk.click(page.getByRole('link', { name: ordoNumber, exact: true }).first(), 'open the sent external order from the list')
   await page.waitForURL(new RegExp(`/orders/${ordoId}/edit`))
   await expect(page.locator('.form-paper-header .text-h6')).toHaveText(ordoNumber)
   await settledShot(walk, 'ordo-sent')
@@ -358,6 +363,7 @@ test('P7 chain: client order → reserve → external order → send → invoice
   // the sales list took a menu and a row action). FR-22's target is ≤ 22. Owner, 2026-11-12: issuing it confirms its
   // payment method first, one more click (Yes). Owner, 2026-12-15 (#1264): Save, Confirm and Send return to their list,
   // and the walk opens the order again from its number each time, the new draft found by its customer's name first
-  // (the list's highest number first puts a draft last): four clicks more, one over FR-22's target.
-  expect(result.clicks).toBeLessThanOrEqual(23)
+  // (the list's highest number first put a draft last): four clicks more, 23, one over FR-22's target. The same day
+  // (#1296) the list puts its drafts first: the saved draft is its first row, no search, 22, FR-22's target again.
+  expect(result.clicks).toBeLessThanOrEqual(22)
 })
