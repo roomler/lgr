@@ -760,10 +760,10 @@ Desktops page tells every connected till in one loop
   - the rollout of Y is not stopped;
   - this till does not sell (the part before);
   - the server is not itself on trial after its own update. The turn reads that from the status
-    the server gives of its supervisor. The turn's own first step adds the one word it needs
-    there, that the version that runs is still being watched. Once the blocks of the handover are
-    built, the same status also says which version's API serves and whether that version is
-    settled, and the turn reads those too. It waits for neither block;
+    the server gives of its supervisor. The block "The watch sees the API" adds the one word
+    the turn needs there, that the version that runs is still being watched. Once the blocks of
+    the handover are built, the same status also says which version's API serves and whether that
+    version is settled, and the turn reads those too. It waits for none of the handover's blocks;
   - the first till to take Y has its way back kept;
   - for a till with a fiscal device: no till with a device has taken Y yet, or a printer has
     answered under Y somewhere in the shop.
@@ -1172,7 +1172,7 @@ the server and on the cloud's page.
 |---|---|
 | It waits for none. | It trades on the update as built. Closed at night, it meets no gap. It has the three gaps the code shows at the top of this page: the 502, the twenty minutes, the five minutes. |
 | It waits for the first four blocks below, as far as the way back at the server: 8 units. | A few days of building before it trades. It then has a watch that sees the API, a way back for seven days, a command that takes it, and the proof that the version before reads the new one's documents. |
-| It waits for all the blocks of the master and of the handover: 30.75 units. | Weeks. It then has the handover, which a shop that closes at night does not need for itself. |
+| It waits for all the blocks of the master and of the handover: 31 units. | Weeks. It then has the handover, which a shop that closes at night does not need for itself. |
 
 The tills' blocks come on top of each option: the first three (8.5 units) before the first shop
 trades on its own server, "An install at the shell's start" after it, the way back of another build
@@ -1181,7 +1181,7 @@ release reaches a shop.
 
 Recommended: the second, for a first shop that closes at night, with the tills' first three
 blocks: 16.5 units in all. A first shop open at night waits for all the blocks of the master and of
-the handover, with the tills' first three, 39.25 units, or is updated by a person until they are
+the handover, with the tills' first three, 39.5 units, or is updated by a person until they are
 built.
 
 ### The owner's further questions
@@ -1236,34 +1236,34 @@ No recommendation: it is a fact only the owner has. It weighs on questions 1 and
 
 ## The blocks that build it
 
-Each is named by what it builds, and the plan gives it its number. Size 1 is one change of
+Each is named by what it builds, and the first column is its number in the plan. Size 1 is one change of
 reviewable size: about 350 added lines with its tests. Every block has a lane in the harness that
 measures the gap it closes, beside the gap probe, and the lane's numbers tick the block's checklist
 line. A block that changes the behaviour adds its requirement under the next free FR-20 number, in
 its own change.
 
-| Block | Size | Starts after | Group |
-|---|---|---|---|
-| The watch sees the API | 1 | nothing | protects a shop on the switch as built |
-| The proof that the version before reads what the new one wrote | 2 | nothing | protects a shop on the switch as built |
-| Settled: the way back stays open for days | 2.5 | the owner's ruling on the days | protects a shop on the switch as built |
-| The way back at the server | 2.5 | Settled | protects a shop on the switch as built |
-| The way back from the shop's page and the cloud | 2.5 | The way back at the server | protects a shop on the switch as built |
-| The ingress waits | 2.25 | the probe of this page's numbers | builds the handover |
-| A till sells through the hold | 2.5 | The ingress waits | builds the handover |
-| An API that starts beside the one that runs | 3.5 | nothing | builds the handover |
-| The supervisor hands over | 5 | The ingress waits; An API that starts beside the one that runs | builds the handover |
-| The helper switches by handover, and goes back by it | 5 | The supervisor hands over; The watch sees the API; The way back at the server; A till sells through the hold | builds the handover |
-| The restart that follows | 2 | The helper switches by handover, and goes back by it | builds the handover |
-| The server knows which till sells | 1.5 | nothing | the tills |
-| The turn | 3.5 | The server knows which till sells | the tills |
-| The check after an update, and the way back it starts | 3.5 | The turn | the tills |
-| An install at the shell's start | 1 | The turn | the tills |
-| The per-machine build goes back | 2 | nothing | the tills |
-| macOS goes back | 1.5 | The per-machine build goes back | the tills |
-| Linux goes back | 1 | The per-machine build goes back | the tills |
-| Versions side by side | 1.5 | nothing; its lanes after The helper switches by handover, and goes back by it | the tills |
-| **All nineteen** | **46.25** | | 10.5 protect a shop on the switch as built, 20.25 build the handover, 15.5 are the tills' |
+| Plan | Block | Size | Starts after | Group |
+|---|---|---|---|---|
+| B44 | The watch sees the API | 1 | nothing | protects a shop on the switch as built |
+| B45 | The proof that the version before reads what the new one wrote | 2 | nothing | protects a shop on the switch as built |
+| B46 | Settled: the way back stays open for days | 2.5 | the owner's ruling on the days; The watch sees the API, which changes the helper first | protects a shop on the switch as built |
+| B47 | The way back at the server | 2.5 | Settled | protects a shop on the switch as built |
+| B48 | The way back from the shop's page and the cloud | 2.5 | The way back at the server | protects a shop on the switch as built |
+| B49 | The ingress waits | 2.5 | the probe of this page's numbers | builds the handover |
+| B50 | A till sells through the hold | 2.5 | The ingress waits; The server knows which till sells, which changes the sale page first | builds the handover |
+| B51 | An API that starts beside the one that runs | 3.5 | nothing | builds the handover |
+| B52 | The supervisor hands over | 5 | The ingress waits; An API that starts beside the one that runs | builds the handover |
+| B53 | The helper switches by handover, and goes back by it | 5 | The supervisor hands over; The watch sees the API; The way back at the server; A till sells through the hold | builds the handover |
+| B54 | The restart that follows | 2 | The helper switches by handover, and goes back by it | builds the handover |
+| B55 | The server knows which till sells | 1.5 | nothing | the tills |
+| B56 | The turn | 3.5 | The server knows which till sells; The watch sees the API, whose word in the status it reads | the tills |
+| B57 | The check after an update, and the way back it starts | 3.5 | The turn | the tills |
+| B58 | An install at the shell's start | 1 | The check after an update, which changes the same files of the shell first | the tills |
+| B59 | The per-machine build goes back | 2 | An install at the shell's start: the blocks that change the shell's updater are built one after the other | the tills |
+| B61 | Linux goes back | 1 | The per-machine build goes back | the tills |
+| B60 | macOS goes back | 1.5 | The per-machine build goes back; Linux goes back, which changes the same file first | the tills |
+| B62 | Versions side by side | 1.5 | nothing; its lanes after The helper switches by handover, and goes back by it | the tills |
+| | **All nineteen** | **46.5** | | 10.5 protect a shop on the switch as built, 20.5 build the handover, 15.5 are the tills' |
 
 ### The blocks that protect a shop on the switch as built
 
@@ -1272,7 +1272,7 @@ gone back from in minutes, not at the twentieth.
 
 | # | Step | Size |
 |---|---|---|
-| 1 | The supervisor's status says how often the API exited since the switch and for how long it has not served. The helper's watch counts both by today's numbers. | 1 |
+| 1 | The supervisor's status says how often the API exited since the switch and for how long it has not served. The helper's watch counts both by today's numbers. The status also says that the version that runs is still being watched, a word the tills' turn reads. | 1 |
 
 Starts after nothing. Its lane: the API alone ended three times and the service left alone, and
 the time until the version before serves. It measures that first on the build as it is, where the
@@ -1286,7 +1286,9 @@ documents the version before cannot list, total, reprint and reverse.
 | 1 | A lane's script books one of each kind of document through the new version, and the version before's own checks read them after a way back. | 1.5 |
 | 2 | The lane runs for every release, reads the release's line in `HOME.json`, and holds the promotion while it is red. | 0.5 |
 
-Starts after nothing: it runs on the switch and the way back as built. Its lane is itself, with the
+Starts after nothing: it runs on the switch and the way back as built, and where a release has no
+line in `HOME.json` yet it takes the release before as the oldest reader. Its second step changes
+the gate in promotion after the block of the plan that builds that gate. Its lane is itself, with the
 gap probe beside it: the documents of the new version that the version before cannot list, total,
 reprint or reverse after a way back, which must be none.
 
@@ -1299,7 +1301,8 @@ days as the owner rules.
 | 2 | `migration_hold` and `fcv` wait for settled. Their tests, and the real `mongod` test, follow. | 1 |
 | 3 | No newer version is switched to while the way back is open. The status and the frame to the cloud say until when. | 0.5 |
 
-Starts after the owner's ruling on the days. Its lane: on the day before the last, the contract
+Starts after the owner's ruling on the days, and after "The watch sees the API", which changes the
+helper first. Its lane: on the day before the last, the contract
 steps are still held and the version before starts on the data; on the last day they run;
 `update settle` ends it sooner.
 
@@ -1336,7 +1339,7 @@ for it, where it is answered 502 today.
 |---|---|---|
 | 1 | The place the ingresses send to can change, and a hold has a budget, on all three ingresses. At its end, 503 with `Retry-After`. What is held has a cap. | 1 |
 | 2 | An upgrade to a WebSocket is held too, a body is not read while it is held, and the hold is used while the API restarts. | 0.5 |
-| 3 | A held request whose client has gone is dropped: the ingress forwards no held request whose connection the client has closed. | 0.25 |
+| 3 | A held request whose client has gone is dropped: the ingress forwards no held request whose connection the client has closed. | 0.5 |
 | 4 | The lane. | 0.5 |
 
 Starts after the probe of this page's numbers. Its lane: the gap probe through a restart of the API
@@ -1362,7 +1365,8 @@ answer and for another session); a bridge closed with 1012 and registered 2 seco
 a fake clock; the gate with a till below the minimum. Nothing changes in the client's timeout or
 the bridge's reconnect, and the opening, the close and the storno need nothing beyond step 1.
 
-Starts after "The ingress waits", whose 503 it names. Its release reaches a shop before the first
+Starts after "The ingress waits", whose 503 it names, and after "The server knows which till
+sells", which changes the sale page first. Its release reaches a shop before the first
 one a shop takes by a handover (decision 23). Its lane, behind a restart of the API alone: a sale
 held past the budget is booked once, with one receipt; a page reloaded while its sale is held, and
 pay pressed again: one sale, one receipt; the device away and back: the pay button usable within 2
@@ -1445,11 +1449,12 @@ whole rollout, and the installs on a till that sells are counted: 0.
 
 | # | Step | Size |
 |---|---|---|
-| 1 | The rollout's record on the shop's home, with what replicates declared. The turn's route: ask, confirm, the holder's steps, and the server's own trial, a word the supervisor's status gains (the version that runs is still being watched) and the turn reads. The manifest route orders a shell from before the turn. The turn taken back, the stop, the first till with its way back kept. | 1.5 |
+| 1 | The rollout's record on the shop's home, with what replicates declared. The turn's route: ask, confirm, the holder's steps, and the server's own trial, read from the word that "The watch sees the API" adds to the supervisor's status. The manifest route orders a shell from before the turn. The turn taken back, the stop, the first till with its way back kept. | 1.5 |
 | 2 | The shell: fetch once and keep; ask, the notice with *Not now*, ask again, install. "Waits for its turn" is neither a deferral nor a failure. A `desktop:update` from the hub starts the check now. | 1 |
 | 3 | The Desktops page: the shop's rollout, the first till named, *Go on without it*, *Stop*, *Release again*. "Update now" and "Update all" under the order. | 1 |
 
-Starts after "The server knows which till sells". Its lane, `till-turn.two-tills`: two tills and
+Starts after "The server knows which till sells", and after "The watch sees the API", whose word
+in the supervisor's status it reads. Its lane, `till-turn.two-tills`: two tills and
 one release, with the probe asking both tills' pages every 250 ms. The longest stretch with no till
 that sells: 0 seconds. Tills without a page at the same instant: never 2. It also writes down how
 long a till takes to fetch, and whether the cashier signs in again after the update.
@@ -1477,7 +1482,8 @@ next starts, before anyone sells on it.
 |---|---|---|
 | 1 | A fetched version installs at the start, before the till's window, with the turn asked in 2 seconds and the notice in the till's place. | 1 |
 
-Starts after "The turn". Its lane, `till-start.install`: a till kept busy for a whole lane and then
+Starts after "The check after an update, and the way back it starts", which changes the same files
+of the shell first. Its lane, `till-start.install`: a till kept busy for a whole lane and then
 restarted installs before its window opens. How much longer the start is, is written down. Installs
 on a till that sells: 0.
 
@@ -1489,7 +1495,8 @@ before by itself, with a standard user's rights.
 | 1 | Y's installer keeps X in `previous\` and does not run while the till sells, by an action of its own, as the server's installer has one (`packages/server/src/msi.rs`). | 1 |
 | 2 | The start guard starts the kept version: a third thing a start may do, beside running an installer again and reporting. | 1 |
 
-Starts after nothing: it needs only the crash loop as built. Its lane, `till-rollback.msi`: a
+Starts after "An install at the shell's start". It needs only the crash loop as built, and the
+blocks that change the shell's updater are built one after the other. Its lane, `till-rollback.msi`: a
 standard user, a rule against programs from the user's folders, and a build that ends at its start,
 installed by an administrator. X runs again after the third start, with no question on the screen,
 and the seconds it takes are written down.
@@ -1500,7 +1507,8 @@ and the seconds it takes are written down.
 |---|---|---|
 | 1 | The update archive is kept as the installer is on Windows. The swap back. The copy for a bundle the user cannot write. | 1.5 |
 
-Starts after "The per-machine build goes back", for the start guard's third way. Its lane,
+Starts after "The per-machine build goes back", for the start guard's third way, and after "Linux
+goes back", which changes the same file first. Its lane,
 `till-rollback.macos`: a build that ends at its start. X runs again, and the seconds it takes are
 written down.
 
@@ -1525,6 +1533,6 @@ Starts after nothing for its first step, and its lanes after "The helper switche
 goes back by it". Its lane, `skew.old-page-new-api`: a cart open across the server's update.
 Failed requests of the sale: 0. Documents booked twice: 0.
 
-All nineteen: 46.25 units. The five that protect a shop on the switch as built are 10.5, the six
-that build the handover 20.25, and the eight of the tills 15.5.
+All nineteen: 46.5 units. The five that protect a shop on the switch as built are 10.5, the six
+that build the handover 20.5, and the eight of the tills 15.5.
 

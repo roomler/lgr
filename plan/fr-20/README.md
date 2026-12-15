@@ -9,6 +9,15 @@ What the audit named and found closed before it ran needed no block: the tickets
 #976, #1005 and #785, and the merged changes #881, #927 and #973. Acceptance criterion 65 has no
 block either, because rows that do not name its number prove it.
 
+Three more blocks followed. B41 and B42 finish what a second move to the same server leaves: kept
+sales reach their server, so that a move back can finish, and an administrator removes an
+organisation's old copy from a server. B43 designs how a master and its tills take an update, and
+go back from one, with no gap that anyone selling sees. Its page,
+[`updates-without-a-gap.md`](../../docs/architecture/updates-without-a-gap.md), ends in nineteen
+blocks, B44 to B62, which are a phase of their own, *Updates without a gap*: each starts after B43,
+each has a lane that measures the gap it closes, and no block of the first shop waits for them.
+`bun plan/fr-20/plan.mjs waves` prints them with the others.
+
 This folder holds that work as a plan in the terms of [Hive](https://github.com/roomler/hive):
 **34 blocks of work in five waves, and six parked options**. Every box is ticked by exactly one
 block, and the twelve blocks of the audit tick none. One ownership map says which paths each block
