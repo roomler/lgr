@@ -249,8 +249,17 @@ describe('printed invoice form', () => {
     expect(html.split('page-foot').length - 1).toBe(1)
   })
 
+  it('renders a credit note and a debit note twice as well, as a sales invoice (#1251)', () => {
+    for (const type of ['credit_note', 'debit_note']) {
+      const html = build({ type })
+      expect(html.split('copy-break').length - 1, type).toBe(1)
+      const marks = html.split('<div class="copy-mark">').slice(1).map(s => s.slice(0, s.indexOf('</div>')))
+      expect(marks, type).toEqual(['ОРИГИНАЛ', '&nbsp;'])
+    }
+  })
+
   it('leaves every other document type as a single original', () => {
-    for (const invoice of [{ type: 'proforma' }, { type: 'offer' }, { type: 'credit_note' }, { type: 'cash_sale' }, { direction: 'incoming' }]) {
+    for (const invoice of [{ type: 'proforma' }, { type: 'offer' }, { type: 'cash_sale' }, { direction: 'incoming' }, { type: 'credit_note', direction: 'incoming' }, { type: 'debit_note', direction: 'incoming' }]) {
       const html = build(invoice)
       expect(html).toContain('ОРИГИНАЛ')
       expect(html).not.toContain('КОПИЕ')

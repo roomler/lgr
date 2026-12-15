@@ -470,4 +470,16 @@ export function invoiceDocTitle(type: string | undefined, direction: string | un
 }
 
 /** Matches the "Словом :" prefix written into notes by `config/amount-in-words`, in any locale. */
+/**
+ * The documents handed out in two copies: the ОРИГИНАЛ for the customer and an unmarked copy for the issuer, each on a
+ * page of its own. One rule for the PDF (`pdf/invoice.pdf.ts`) and the Excel (`excel/invoicing-single.excel.ts`), so the
+ * two never disagree; a draft is neither, and prints once as ЧЕРНОВА. #1251 (goran, 2026-12-15): a credit note and a
+ * debit note too, "consistent with other invoices"; until then only a sales invoice printed twice, and the Excel of none.
+ * A received document is the supplier's paper, printed once.
+ */
+const IN_TWO_COPIES = new Set(['invoice', 'credit_note', 'debit_note'])
+export function printsOriginalAndCopy(doc: { type?: string | null; direction?: string | null }): boolean {
+  return IN_TWO_COPIES.has(doc.type || 'invoice') && doc.direction !== 'incoming'
+}
+
 export const AMOUNT_IN_WORDS_RE = /^\s*(Словом|In words|In Worten|Со зборови)\s*:/i

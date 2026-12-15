@@ -1,7 +1,7 @@
 import type { IInvoice, IOrg, IContact } from 'db/models'
 import { placeOfIssueOf } from 'config/party-identity'
 import { markdownToPdf, escHtml as esc, fmtDate, currencyMark, flattenHtml } from './base.pdf.js'
-import { invoiceDocI18n, invoiceDocTitle, AMOUNT_IN_WORDS_RE } from '../invoice-doc.i18n.js'
+import { invoiceDocI18n, invoiceDocTitle, AMOUNT_IN_WORDS_RE, printsOriginalAndCopy } from '../invoice-doc.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
 import { productCredit } from '../product-credit.js'
 import { logoTitleRow, LOGO_CSS } from './logo.js'
@@ -187,8 +187,8 @@ export interface InvoicePdfOptions {
   locale?: string
   /**
    * Print marker under the title. When set, exactly one copy is rendered with that marker;
-   * when omitted, sales invoices render the ОРИГИНАЛ + КОПИЕ pair and every other document
-   * type renders a single ОРИГИНАЛ.
+   * when omitted, an outgoing invoice, credit note or debit note renders the ОРИГИНАЛ and an
+   * unmarked copy (`printsOriginalAndCopy`), and every other document type a single ОРИГИНАЛ.
    */
   copyMark?: 'original' | 'copy'
   /** Page-foot issuer line. */
@@ -463,15 +463,16 @@ ${signatures}
 <p class="stamp-note">${esc(i18n.notice.stamp)}</p>
 `
 
-  // A sales invoice is handed out in two copies — the ОРИГИНАЛ for the customer and an
-  // unmarked one for the issuer — so the PDF carries both, the second starting on a fresh
-  // page. Callers that ask for a specific marker (a reprint of one copy) get that single copy.
-  const isSalesInvoice = (inv.type || 'invoice') === 'invoice' && inv.direction !== 'incoming'
+  // An invoice, a credit note and a debit note are handed out in two copies — the ОРИГИНАЛ for the
+  // customer and an unmarked one for the issuer — so the PDF carries both, the second starting on a
+  // fresh page (`printsOriginalAndCopy`, #1251: the notes too). Callers that ask for a specific marker
+  // (a reprint of one copy) get that single copy.
+  const inTwoCopies = printsOriginalAndCopy(inv)
   const body = isDraft
     ? copy(i18n.copyMark.draft)
     : options?.copyMark
       ? copy(options.copyMark === 'copy' ? i18n.copyMark.copy : i18n.copyMark.original)
-      : isSalesInvoice
+      : inTwoCopies
         ? `${copy(i18n.copyMark.original)}\n<div class="copy-break"></div>\n${copy(null)}`
         : copy(i18n.copyMark.original)
 
