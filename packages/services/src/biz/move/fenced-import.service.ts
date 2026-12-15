@@ -18,9 +18,11 @@
  * - **Never overwritten, never deleted**: a document lgrai.app already has (changed on both sides), a
  *   deletion, a sale naming what lgrai.app does not hold, and every kind not listed here are left for a
  *   person, each with its reason.
- * - ⚠ **A legal number lgrai.app gave to another document** is not imported here: that collision is
- *   resolved by a credit note and a re-issue, never by an edit (FR-20.51). A draft's number is no legal
- *   number: a draft whose number is taken gets the next one, and keeps the site's in `importedFrom`.
+ * - ⚠ **A legal number lgrai.app gave to another document** is imported beside it, never renumbered:
+ *   both exist on paper, so both are in the books. The imported one is flagged `numberClash` with the
+ *   other, and the later of the two is annulled by a credit note and re-issued
+ *   (`number-clash.service.ts`), never edited here (FR-20.51). A draft's number is no legal number: a
+ *   draft whose number is taken gets the next one, and keeps the site's in `importedFrom`.
  * - **Numbering continues above** every number imported (`ensureSequenceAtLeast`), the УНП included.
  * - **Resumable**: one row per document (`fenced_import_items`), written when it is done, and every
  *   booking checks what it would create first: a crash, a restart or another pod repeats nothing.
