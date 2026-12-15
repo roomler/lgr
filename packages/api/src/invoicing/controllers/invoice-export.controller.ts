@@ -54,7 +54,7 @@ const ALLOWED_COLUMN_KEYS = new Set([
 async function exportedInvoices(filter: Record<string, any>, sortBy: unknown, sortOrder: unknown): Promise<any[]> {
   const sort = chooseListSort('invoices', sortBy, sortOrder)
   const ids = await orderedListIds(filter, sort, MAX_ROWS)
-  const read = (f: Record<string, any>, skip: number, limit: number) => Invoice.find(f).sort(sortOf(sort)).skip(skip).limit(limit).lean().exec()
+  const read = (part: Record<string, any>, skip: number, limit: number) => Invoice.find(part).sort(sortOf(sort)).skip(skip).limit(limit).lean().exec()
   if (!ids) return putsDraftsFirst('invoices', sort.field) ? firstDraftsFirst(filter, MAX_ROWS, read) : read(filter, 0, MAX_ROWS)
   const found = new Map((await Invoice.find({ _id: { $in: ids } }).lean()).map((d: any) => [String(d._id), d]))
   return ids.map((id) => found.get(id)).filter(Boolean)
