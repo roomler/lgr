@@ -1071,14 +1071,17 @@ open since 2026-10-26. FR-22.16 is reversed on his word.
   (`ContactAutocompleteWithCreate#markRequired`), drops what it said once a party is chosen, and titles the three
   buttons „Изберете клиент" / „Изберете доставчик" while none is. `useDocumentIssue#issue` asks too, for a list
   row's issue.
-- **The server refuses it on every path**: `/send` (`document-checks#partyRefusal`) and a bill's `/receive`, with
-  `422 { code: 'contact_required', party }`, before the counter, the claim and the number, so a refused draft is
-  the draft it was. It asks after the overlap questions: they issue nothing, and their link writes the party a
-  document lacks (FR-22.31a, FR-22.61), so the list's Receive of a bill with no supplier still asks who; „receive
-  anyway" or „issue anyway" is what is refused. The first cut asked before them and broke that question. The shell's refusal translator says it by its code in the four
-  languages; the two lookups that already answered that code (`/invoiceable-dispatches`, `/billable-receipts`) name
-  their party too, so it says the right one. A draft is still saved without one, through the API; the form's own
-  Save has always asked for the party (`partyRequired`).
+- **The server refuses it wherever a person issues or receives**: `/send` (`document-checks#partyRefusal`) and a
+  bill's `/receive`, with `422 { code: 'contact_required', party }`, before the counter, the claim and the number,
+  so a refused draft is the draft it was. It asks after the overlap questions: they issue nothing, and their link
+  writes the party a document lacks (FR-22.31a, FR-22.61), so the list's Receive of a bill with no supplier still
+  asks who; „receive anyway" or „issue anyway" is what is refused. The first cut asked before them and broke that
+  question. The shell's refusal translator says it by its code in the four languages; the two lookups that already
+  answered that code (`/invoiceable-dispatches`, `/billable-receipts`) name their party too, so it says the right
+  one. A draft is still saved without one, through the API; the form's own Save has always asked for the party
+  (`partyRequired`). An import's conversion is not asked (`convertDraftInvoice`: the bill import's and the
+  document import's convert, and the import's commit): it records a document issued elsewhere, under its own
+  number. Whether it should be is open for the owner (#1272).
 - **A save that finishes returns to the document's list** (#1264): `parts/saving.ts#leaveToList`, to
   `config.listRouteName`, never `router.back()`. `persist(…, { leave: true })` for Save; the issue's `then` for
   „Издай" and „Запази и издай"; „Издай и печатай" once its print came (`onExportSingle` now answers whether it
@@ -1090,7 +1093,9 @@ open since 2026-10-26. FR-22.16 is reversed on his word.
   list. Send now saves what was typed first, as Confirm did: leaving with the edits unsaved would have asked.
 - Tests: `integration/issue-needs-party.flow` (13: `/send` refused for the eight type and direction pairs, `/receive`
   for the three bills, a draft saved without one, the issue with one), `integration/receipt-bill.flow` and
-  `integration/dispatch-invoice.flow` (one each: the question first, „anyway" refused), `unit/document-party` (7),
+  `integration/dispatch-invoice.flow` (one each: the question first, „anyway" refused),
+  `integration/cash-invoice-receipts.flow` (the imported draft a person issues names its customer now),
+  `unit/document-party` (7),
   `unit/document-form-actions` (the print before the leave), `e2e/issue-party-back-to-list.spec` (7), and the
   specs that expected the form to stay: `document-form-actions`, `order-forms`, `order-tree`, `orders-reservations`,
   `reservations-page`, `invoicing`, `invoicing-crud`, `invoicing-product-autocomplete`, `seller-manual-price`,
