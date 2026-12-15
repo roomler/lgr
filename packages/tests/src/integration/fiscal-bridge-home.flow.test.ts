@@ -8,6 +8,7 @@ import { Desktop, FiscalDevice, FiscalPresence, OrgHome } from 'db/models'
 import { HomeElsewhereError, forgetAllHomes, homeOf } from 'db/home/home'
 import { getPrinter, isDeviceConnected, printerRegistered } from 'fiscal/fiscal-device.service'
 import { deviceTurn } from 'fiscal/device-turn'
+import { printerForOperation } from 'fiscal/bridge-hold'
 import { livePresence } from 'services/biz/fiscal-presence.service'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
 import { logger } from 'services/logger'
@@ -110,6 +111,48 @@ function failingStatusWrite(error: Error | (() => Promise<Error>), after?: Promi
 /** A command's answer from the till: the printer's own error, which ends the command. */
 async function answer(ws: ReturnType<typeof fakeWs>, command: { commandId: string }) {
   await handleMessage(ws, { type: 'fiscal:response:error', commandId: command.commandId, error: 'the printer answered' })
+}
+
+/**
+ * The till's bridge registers on `ws` while a print waits for its device (its bridge was lost here a moment ago), and
+ * the registration's status write is refused once the print it woke has its command out: the org froze in between.
+ * `during` runs inside that write, before its refusal. The print, and its command.
+ */
+async function refusedWithPrintOut(t: Till, ws: ReturnType<typeof fakeWs>, during: () => Promise<unknown> = async () => {}) {
+  await handleClose(await registered(t))
+  let commandSent!: () => void
+  const sent = new Promise<void>(resolve => { commandSent = resolve })
+  const write = failingStatusWrite(async () => {
+    await homeState(t.orgId, 'freezing')
+    await during()
+    return new HomeElsewhereError(t.orgId, await homeOf(t.orgId))
+  }, sent)
+  const print = printerRegistered(t.deviceId, 5_000).then(() => {
+    const status = getPrinter(t.deviceId).getStatus()
+    commandSent()
+    return status
+  })
+  try {
+    expect(await captureRejection(handleMessage(ws, t.msg))).toBeNull()
+  } finally {
+    write.mockRestore()
+  }
+  const command = ws.last('fiscal:command')
+  expect(command?.commandId).toBeTruthy()
+  return { print, command }
+}
+
+/** Home again before the print ends: a bridge never told it is registered is not routed, and goes once the print has. */
+async function expectNeverRoutedAgain(t: Till, ws: ReturnType<typeof fakeWs>, out: Awaited<ReturnType<typeof refusedWithPrintOut>>) {
+  expect(isDeviceConnected(t.deviceId)).toBe(false)
+  await homeState(t.orgId, 'active')
+  await presenceTick()
+  expect(isDeviceConnected(t.deviceId)).toBe(false)
+  expect(ws.has('fiscal:bridge:registered')).toBe(false)
+  await answer(ws, out.command)
+  expect((await out.print).errors).toEqual(['the printer answered'])
+  await presenceTick()
+  await expectLetGo(t, ws)
 }
 
 beforeAll(async () => {
@@ -372,6 +415,40 @@ describe('a refused write never cuts a command, and every bridge is answered (#1
     }
   })
 
+  it('a till whose desktop row is missing while its organisation IS written here is revoked, as before', async () => {
+    const t = await till('active')
+    await Desktop.collection.deleteMany({ orgId: new mongoose.Types.ObjectId(t.orgId) })
+    const ws = fakeWs()
+    try {
+      const thrown = await captureRejection(handleMessage(ws, t.msg))
+      expect(thrown).toBeNull()
+      expect(ws.last('fiscal:bridge:error')?.code).toBe('desktop_revoked')
+    } finally {
+      await handleClose(ws)
+    }
+  })
+
+  it('a bridge never told it is registered is not routed again when its organisation is home before the print ends', async () => {
+    const t = await till('active')
+    const ws = fakeWs()
+    try {
+      await expectNeverRoutedAgain(t, ws, await refusedWithPrintOut(t, ws))
+    } finally {
+      await handleClose(ws)
+    }
+  })
+
+  it("a tick during the registration's status write does not make it told: home again before the print ends, it is not routed", async () => {
+    const t = await till('active')
+    const ws = fakeWs()
+    try {
+      // The hub's tick finds the org away and the bridge busy, and keeps its printer for a bridge it takes as told.
+      await expectNeverRoutedAgain(t, ws, await refusedWithPrintOut(t, ws, () => presenceTick()))
+    } finally {
+      await handleClose(ws)
+    }
+  })
+
   it('a registration that fails once its socket is authenticated is answered with a code the bridge tries again on, and closed', async () => {
     const t = await till('active')
     const lookup = spyOn(FiscalDevice, 'findOne').mockImplementation((() => ({ exec: async () => { throw new Error('the database did not answer in time') } })) as any)
@@ -409,6 +486,8 @@ describe('the hub\'s tick through a move (#1222)', () => {
       const command = ws.last('fiscal:command')
       await homeState(t.orgId, 'freezing')
       await presenceTick()
+      // A second tick while it is away keeps what the first kept for it.
+      await presenceTick()
       expect(isDeviceConnected(t.deviceId)).toBe(false)
       // The move stops before the command has ended: the organisation is written here again.
       await homeState(t.orgId, 'active')
@@ -420,6 +499,43 @@ describe('the hub\'s tick through a move (#1222)', () => {
       await presenceTick()
       await expectHeld(t, ws)
       expect(isDeviceConnected(t.deviceId)).toBe(true)
+
+      // Routed again, it is as any bridge: at the next move away with a command out, out of the routing at once.
+      const next = getPrinter(t.deviceId).getStatus()
+      const second = ws.last('fiscal:command')
+      expect(second?.commandId).not.toBe(command.commandId)
+      await homeState(t.orgId, 'freezing')
+      await presenceTick()
+      await expectHeld(t, ws)
+      expect(isDeviceConnected(t.deviceId)).toBe(false)
+      await answer(ws, second)
+      expect((await next).errors).toEqual(['the printer answered'])
+      await presenceTick()
+      await expectLetGo(t, ws)
+    } finally {
+      await handleClose(ws)
+    }
+  })
+
+  it('a document whose turn comes after the freeze starts on no printer the hub took out of the routing', async () => {
+    const t = await till('active')
+    const ws = await registered(t)
+    try {
+      const held = getPrinter(t.deviceId)
+      let end!: () => void
+      const document = deviceTurn(t.deviceId, () => new Promise<void>(resolve => { end = resolve }))
+      // The next document waits for the device's turn; its outermost operation picks its printer first (`tillPrinter`).
+      const next = deviceTurn(t.deviceId, () => printerForOperation(held, { orgId: t.orgId, deviceId: t.deviceId, deviceNumber: t.deviceNumber }))
+      await homeState(t.orgId, 'freezing')
+      await presenceTick()
+      await expectHeld(t, ws)
+      expect(isDeviceConnected(t.deviceId)).toBe(false)
+      end()
+      await document
+      // Its bridge's socket is still open, so whatever started on the printer it held would print there.
+      expect((await captureRejection(next))?.name).toBe('FiscalNotConnectedError')
+      await presenceTick()
+      await expectLetGo(t, ws)
     } finally {
       await handleClose(ws)
     }
