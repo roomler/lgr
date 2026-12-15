@@ -93,6 +93,9 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
             // The doc-level tax-rate / warehouse controls show what the copied lines carry.
             syncDocLevelFromLines()
           }
+          // #1247: and its payment method, as a note opened from the invoice takes it (`noteFromInvoice`). A note
+          // started in cash kept cash for an invoice paid by bank, and its issue tried to give back cash nobody took.
+          if (invoice.paymentMethod) form.paymentMethod = invoice.paymentMethod
         } catch (e) { reportError(e) }
       },
     )

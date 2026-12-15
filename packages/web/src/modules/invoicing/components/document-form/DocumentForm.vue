@@ -131,6 +131,10 @@
       @click:close="issueError = ''"
     >
       {{ $t('invoicing.issueFlow.notIssued', { reason: issueError }) }}
+      <!-- #1247: nothing at the counter can give this credit note's money back: issue it by bank transfer. -->
+      <template v-if="issueByBankOffered" #append>
+        <v-btn size="small" variant="outlined" :loading="issuing" data-testid="issue-by-bank" @click="issueByBank">{{ $t('cashRegister.receipt.issueByBank') }}</v-btn>
+      </template>
     </v-alert>
 
     <!-- FR-23: issued, and its receipt did not print. The money is taken again; on delivery it is the
@@ -683,6 +687,9 @@ const {
   lastPrint,
   lineChoice,
   issueError,
+  issueByBankOffered,
+  issueByBank,
+  issuing,
   loadError,
   refusal,
   dismissRefusal,

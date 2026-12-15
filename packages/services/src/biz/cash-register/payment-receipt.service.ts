@@ -69,6 +69,7 @@ import { giveBackBudget, holdEnough, leftByRate, takeBudget, totalOf, wantedBy, 
 import type { RegisterPrinter } from './printer.js'
 import { grossByRate, receiptedByRate, refundBody, splitByRate, type ReceiptBody } from './receipt-lines.js'
 import { receiptMode } from './receipt-mode.js'
+import { INVOICE_MONEY_FIELDS, invoiceMoney, whyNoReceipt, type InvoiceMoney, type NoCitation } from './no-citation.js'
 import {
   RegisterRefusal, applySessionTotals, asFiscal, bookedOnItsSession, couldNotPrint, decideInterrupted, holdInDoubt, inTurn, isPendingNumber, numberPending, printSaleStep, rollBack,
   saleInDoubtRefusal, setRegister, type RegisterContext, type RegisterSession, type RegisterUser,
@@ -776,34 +777,12 @@ async function giveBackCited(doc: any): Promise<void> {
   if (doc.type === PAYMENT_STORNO) await giveBackBudget(doc.register.storno.originalId, doc.orgId, doc._id)
 }
 
-/**
- * Why nothing behind a refund can be cited, each in its own words. The bank is the way out of all of them, and
- * a number off the slip where one can still be brought.
- *  - `none`: no receipt in LGR, because it was paid by bank, imported or paid before LGR printed.
- *  - `no_number`: a fiscal receipt that stands printed and has no number from the device, so a storno has
- *    nothing to cite and a person can bring it.
- *  - `other_kind`: a receipt no storno from here can reverse: text on a fiscal device or the reverse, on
- *    delivery, one nothing proves printed, or one with no number or device on record.
- */
-export type NoCitation = { reason: 'none' } | { reason: 'no_number'; receipt: any } | { reason: 'other_kind' }
-
-/** A refund with no receipt behind it that a storno can cite: §2.5, the owner's decision. */
-export const noReceiptToStorno = (why: NoCitation = { reason: 'none' }) => new RegisterRefusal(409, {
-  code: 'no_receipt_to_storno',
-  reason: why.reason,
-  ...(why.reason === 'no_number' ? { receipt: { id: String(why.receipt._id), number: why.receipt.invoiceNumber } } : {}),
-  message: why.reason === 'no_number'
-    ? `Receipt ${why.receipt.invoiceNumber} has no number from the device on record, and a storno cites that number. Bring it off the slip on the receipt's page, or refund it by bank.`
-    : why.reason === 'other_kind'
-      ? 'This credit note\'s invoice has a receipt, but not one a storno from here can reverse: a text receipt on a fiscal device or the reverse, one on delivery, one nothing proves printed, or one with no number or device on record. Refund it by bank.'
-      : 'This credit note\'s invoice has no receipt in LGR to storno: it was paid by bank, imported, or paid before LGR printed. Refund it by bank.',
-})
-
 /** Why what stands behind this note has nothing to cite, here or on any other device. */
 export function whyNoCitation(backing: RefundBacking): NoCitation {
   const numberless = backing.cited.filter(r => r.type === PAYMENT_RECEIPT && !isTextReceipt(r) && !hasReceiptNumber(r))
   if (numberless.length) return { reason: 'no_number', receipt: numberless[numberless.length - 1] }
-  return backing.cited.length || backing.uncitable.length ? { reason: 'other_kind' } : { reason: 'none' }
+  if (backing.cited.length || backing.uncitable.length) return { reason: 'other_kind' }
+  return whyNoReceipt(backing.invoice)
 }
 
 /**
@@ -907,6 +886,8 @@ export interface RefundBacking {
    * its money booked, as one did before those were held for a person (the prod sweep's D3): that one has no way to a storno.
    */
   uncitable: any[]
+  /** What the invoice behind the note says of its money, for a refusal to name (#1247). Null when the note names none. */
+  invoice: InvoiceMoney | null
 }
 
 /** The stornos holding a claim on what these hold, of whichever note. */
@@ -938,21 +919,22 @@ const hasReceiptNumber = (d: any) => /^\d+$/.test(String(d?.register?.fiscalRece
  * nothing to give back. Such a refund goes by bank, as one on an invoice with no receipt does.
  */
 export async function refundBacking(orgId: string, note: any): Promise<RefundBacking> {
-  const none: RefundBacking = { cited: [], doubt: null, printing: false, uncitable: [] }
+  const none: RefundBacking = { cited: [], doubt: null, printing: false, uncitable: [], invoice: null }
   if (!note?.relatedInvoiceId) return none
-  const invoice: any = await Invoice.findOne({ _id: note.relatedInvoiceId, orgId: oid(orgId) }, { 'cashSaleRef.cashSaleId': 1 }).lean().exec()
+  const invoice: any = await Invoice.findOne({ _id: note.relatedInvoiceId, orgId: oid(orgId) }, INVOICE_MONEY_FIELDS).lean().exec()
   if (!invoice) return none
   if (invoice.cashSaleRef?.cashSaleId) {
     const sale: any = await Invoice.findOne({ _id: invoice.cashSaleRef.cashSaleId, orgId: oid(orgId), type: 'cash_sale', status: 'paid' }).lean().exec()
-    if (saleInDoubt(sale)) return { ...none, doubt: sale }
+    const ofSale = { ...none, invoice: invoiceMoney(invoice, isImportedDocument(invoice) || sale?.register?.origin === 'import') }
+    if (saleInDoubt(sale)) return { ...ofSale, doubt: sale }
     const state = sale?.register?.fiscal?.state
     // ⚠ Whatever it prints, fiscal or text. Nothing of it is booked yet, so a refund gives back money that never
     // landed (`stornoRefusal` says the same). One whose request died the door finishes first, so this is one
     // still running, or whose finish threw.
-    if (saleProgress(sale) || (sale?.register?.isFiscal && state === 'pending')) return { ...none, printing: true }
+    if (saleProgress(sale) || (sale?.register?.isFiscal && state === 'pending')) return { ...ofSale, printing: true }
     const printed = state ? state === 'printed' : hasReceiptNumber(sale)
     const onSale = sale && printed ? [sale] : []
-    return { ...none, cited: onSale, doubt: await claimantInDoubt(orgId, onSale) }
+    return { ...ofSale, cited: onSale, doubt: await claimantInDoubt(orgId, onSale) }
   }
   const live: any[] = await Invoice.find(liveReceipts(orgId, invoice._id)).sort({ _id: 1 }).lean().exec()
   const cited = live.filter(r => r.completedAt && r.paymentMethod !== 'cash_on_delivery' && r.register?.fiscal?.state === 'printed')
@@ -961,6 +943,7 @@ export async function refundBacking(orgId: string, note: any): Promise<RefundBac
     doubt: live.find(r => r.register?.fiscal?.inDoubt) ?? await claimantInDoubt(orgId, cited),
     printing: live.some(r => !r.completedAt && !r.register?.fiscal?.inDoubt),
     uncitable: live.filter(r => r.completedAt && !cited.includes(r)),
+    invoice: invoiceMoney(invoice, isImportedDocument(invoice)),
   }
 }
 

@@ -3,7 +3,7 @@ import { computePosTotals, roundCents, tillLineAmounts } from 'config/pos-totals
 import {
   apportion, deviceTaxTotal, deviceTotals, documentText, fiscalUnitPrice, grossByRate, lineShares, linesOnDevice, movesPrintedMoney, paymentText, printsExactly, receiptBody, receiptedByRate, refundText, splitByRate,
 } from 'services/biz/cash-register/receipt-lines'
-import { receiptRefusalKey, receiptRefusalMessage, receiptRefusalParams, isFailedPrint } from 'ui-shared/cash-register/receipt-refusal'
+import { receiptRefusalKey, receiptRefusalMessage, receiptRefusalParams, isFailedPrint, refundGoesByBank } from 'ui-shared/cash-register/receipt-refusal'
 import { kindColor } from 'ui-shared/cash-register/journal-kind'
 import { issuedReceiptNotice, joinedSaleReceipt } from '../../../web/src/modules/invoicing/composables/document-issue'
 import { isImportedDocument, printsAtCounter } from 'services/biz/cash-register/payment-receipt.service'
@@ -697,6 +697,18 @@ describe('the refusal, in words', () => {
     expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'none' })).toBe('cashRegister.receipt.noReceiptToStorno')
     expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'no_number' })).toBe('cashRegister.receipt.noReceiptNumber')
     expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'other_kind' })).toBe('cashRegister.receipt.noReceiptOfKind')
+    // #1247: with no receipt in LGR, what the invoice says of its money, and the invoice by its number.
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'unpaid' })).toBe('cashRegister.receipt.noReceiptUnpaid')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'bank' })).toBe('cashRegister.receipt.noReceiptByBank')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'imported' })).toBe('cashRegister.receipt.noReceiptImported')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'no_invoice' })).toBe('cashRegister.receipt.noReceiptNoInvoice')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'a_reason_from_a_newer_server' })).toBe('cashRegister.receipt.noReceiptToStorno')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno' })).toBe('cashRegister.receipt.noReceiptToStorno')
+    expect(receiptRefusalParams({ invoice: { number: 'INV-3000102125' } }).invoice).toBe('INV-3000102125')
+    expect(receiptRefusalParams({}).invoice).toBe('')
+    expect(refundGoesByBank({ code: 'no_receipt_to_storno' })).toBe(true)
+    expect(refundGoesByBank({ code: 'receipt_in_doubt' })).toBe(false)
+    expect(refundGoesByBank(null)).toBe(false)
     expect(receiptRefusalKey({ code: 'fiscally_paid', document: 'CN-1' })).toBe('cashRegister.receipt.fiscallyPaidUnderNote')
     expect(receiptRefusalParams({ code: 'fiscally_paid', document: 'CN-1' } as any).number).toBe('CN-1')
     // #724: the lines a price refusal names, as the form numbers them.
@@ -739,6 +751,8 @@ describe('the refusal, in words', () => {
       'cashRegister.receipt.fiscallyPaidUnderNote', 'cashRegister.receipt.noReceiptNumber', 'cashRegister.receipt.noReceiptOfKind',
       'cashRegister.receipt.bringNumber', 'cashRegister.receipt.bringNumberConfirm', 'cashRegister.receipt.refundExceedsAtIssue', 'cashRegister.receipt.fiscallyPaidNote',
       'cashRegister.receipt.listReceipts', 'cashRegister.receipt.listStornos',
+      'cashRegister.receipt.noReceiptUnpaid', 'cashRegister.receipt.noReceiptByBank', 'cashRegister.receipt.noReceiptImported',
+      'cashRegister.receipt.noReceiptNoInvoice', 'cashRegister.receipt.issueByBank',
     ]) {
       for (const [name, messages] of Object.entries(locales)) {
         const text = key.split('.').reduce((at: any, part) => at?.[part], messages)
