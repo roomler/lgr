@@ -216,6 +216,10 @@ registered desktop (`bridge.rs`).
 
 ### Updates (FR-14.28, FR-14.29)
 
+How the tills of a shop are to take an update one at a time, never on a till that sells, and go
+back on every build, is designed in [Updates without a gap](updates-without-a-gap.md#the-tills).
+This section says what is built.
+
 The shell asks the hub for a manifest (`GET /api/desktop/v1/update`). `update.rs` decides whether
 the offer is an upgrade and whether now is a safe moment. `install.rs` then installs it, but only
 after two checks against anchors compiled into the binary:

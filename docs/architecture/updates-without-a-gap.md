@@ -1,9 +1,10 @@
 # Updates without a gap
 
-How a shop's own server (a master) takes an update with no gap that anyone selling sees, and how
-it goes back. This page is a design: a sentence that names a file says what is built, and
-everything else is what the blocks at the end of the page build. The update as built is in
-[Server updates](nodes.md#server-updates-fr-2020).
+How a shop's own server (a master) and its tills take an update with no gap that anyone selling
+sees, and how they go back. This page is a design: a sentence that names a file says what is
+built, and everything else is what the blocks at the end of the page build. The update as built is
+in [Server updates](nodes.md#server-updates-fr-2020) for a master, and in
+[Updates](desktop.md#updates-fr-1428-fr-1429) for a till.
 
 ## What an update costs today
 
@@ -33,24 +34,25 @@ The numbers, each from a run on real machines:
 
 | Lane | Machine | Longest stretch with no answer | Requests that failed |
 |---|---|---|---|
-| update | Ubuntu | TBD (probe: update, Ubuntu, longest gap) | TBD (probe: update, Ubuntu, failed requests) |
-| update | Windows 11 | TBD (probe: update, Windows 11, longest gap) | TBD (probe: update, Windows 11, failed requests) |
-| way back | Ubuntu | TBD (probe: rollback, Ubuntu, longest gap) | TBD (probe: rollback, Ubuntu, failed requests) |
-| way back | Windows 11 | TBD (probe: rollback, Windows 11, longest gap) | TBD (probe: rollback, Windows 11, failed requests) |
-| restart | Ubuntu | TBD (probe: restart, Ubuntu, longest gap) | TBD (probe: restart, Ubuntu, failed requests) |
-| restart | Windows 11 | TBD (probe: restart, Windows 11, longest gap) | TBD (probe: restart, Windows 11, failed requests) |
+| update | Ubuntu | TBD (probe: master-ubuntu-update, longest stretch with no answer) | TBD (probe: master-ubuntu-update, failed requests by kind) |
+| update | Windows 11 | TBD (probe: master-win11-update, longest stretch with no answer) | TBD (probe: master-win11-update, failed requests by kind) |
+| way back | Ubuntu | TBD (probe: master-ubuntu-rollback, longest stretch with no answer) | TBD (probe: master-ubuntu-rollback, failed requests by kind) |
+| way back | Windows 11 | TBD (probe: master-win11-rollback, longest stretch with no answer) | TBD (probe: master-win11-rollback, failed requests by kind) |
+| restart | Ubuntu | TBD (probe: master-ubuntu-restarts, longest stretch with no answer) | TBD (probe: master-ubuntu-restarts, failed requests by kind) |
+| restart | Windows 11 | TBD (probe: master-win11-restarts, longest stretch with no answer) | TBD (probe: master-win11-restarts, failed requests by kind) |
 
 Where the time of an update goes, by the steps of the switch:
 
 | Step | Ubuntu | Windows 11 |
 |---|---|---|
-| the backup (before the gap) | TBD (probe: update, Ubuntu, the backup) | TBD (probe: update, Windows 11, the backup) |
-| the stop | TBD (probe: update, Ubuntu, the stop) | TBD (probe: update, Windows 11, the stop) |
-| the pointer | TBD (probe: update, Ubuntu, the pointer) | TBD (probe: update, Windows 11, the pointer) |
-| the start | TBD (probe: update, Ubuntu, the start) | TBD (probe: update, Windows 11, the start) |
-| `mongod` | TBD (probe: update, Ubuntu, mongod) | TBD (probe: update, Windows 11, mongod) |
-| the migrations | TBD (probe: update, Ubuntu, the migrations) | TBD (probe: update, Windows 11, the migrations) |
-| the confirmation | TBD (probe: update, Ubuntu, the confirmation) | TBD (probe: update, Windows 11, the confirmation) |
+| the backup (before the gap) | TBD (probe: master-ubuntu-update, the backup's end) | TBD (probe: master-win11-update, the backup's end) |
+| the stop | TBD (probe: master-ubuntu-update, the stop) | TBD (probe: master-win11-update, the stop) |
+| the pointer | TBD (probe: master-ubuntu-update, the pointer) | TBD (probe: master-win11-update, the pointer) |
+| the start | TBD (probe: master-ubuntu-update, the start) | TBD (probe: master-win11-update, the start) |
+| `mongod` | TBD (probe: master-ubuntu-update, mongod) | TBD (probe: master-win11-update, mongod) |
+| the migrations | TBD (probe: master-ubuntu-update, the migrations) | TBD (probe: master-win11-update, the migrations) |
+| the confirmation | TBD (probe: master-ubuntu-update, the confirmation) | TBD (probe: master-win11-update, the confirmation) |
+| the way back, in its own lane | TBD (probe: master-ubuntu-rollback, the way back) | TBD (probe: master-win11-rollback, the way back) |
 
 Three things the code says that the numbers above do not show:
 - **The ingress holds nothing.** While the API is away under a supervisor that runs, every request
@@ -58,11 +60,45 @@ Three things the code says that the numbers above do not show:
 - **The watch counts the service, never the API.** Its crash loop is three restarts of the service
   in ten minutes (`helper.rs`, `Watch::step`). An API that exits again and again under a supervisor
   that stays up is started again by the supervisor (`supervisor.rs#keep`) and moves no count. By the
-  code it is gone back from only when twenty minutes have passed with nothing clean:
-  TBD (probe: rollback, the API alone killed, time until back).
+  code it is gone back from only when twenty minutes have passed with nothing clean. The lane of
+  the block "The watch sees the API" measures it, first on the build as it is and again once it is
+  mended.
 - **The way back lasts five minutes.** The contract steps of the migrations run within seconds of
   the confirmation (`packages/server/src/migration_hold.rs`), and no command goes back after it: a
   version that is not newer is refused (`packages/server/src/install.rs#plan`).
+
+### The till's gap today
+
+A till is LGR Desktop, a shell that frames the web app its server serves; [The tills](#the-tills)
+has the words. Its own update, for the per-user Windows build, step by step
+(`packages/desktop/src-tauri/src/install.rs`, `packages/desktop/src-tauri/src/main.rs`,
+`packages/desktop/src-tauri/tauri.conf.json`):
+
+| # | Step | The cashier |
+|---|---|---|
+| 1 | The shell reads the till as free, or it is the eighth attempt. | works |
+| 2 | The manifest, the download, the checks of the bytes, the way back kept. Its time is no part of the gap, and the lane of the block "The turn" measures it. | works; a sale can begin |
+| 3 | The wait for a fiscal command in flight, at most 10 seconds. | works |
+| 4 | The installer starts and the shell ends. Both windows close, the cart in the page's memory is gone, the printer's port closes, the bridge and presence drop. | **the gap begins** |
+| 5 | The installer runs with a progress bar and no question, then starts the shell. | waits |
+| 6 | The shell starts: the start guard, the tray, then the till's window, by itself only where "open on launch" is set. Presence and the bridge come back: the assignment, the port, the registration. | waits, or opens the till by hand |
+| 7 | The till's page loads from the server. | **the gap ends** when the page is there and the bridge is registered |
+
+The numbers, from a till of the per-user build updated from the cloud:
+
+| Measured | Value |
+|---|---|
+| Window gone to window back | TBD (probe: desk-rollback-win11, the shell's last process gone to the window's port listening) |
+| Window gone to the till's page usable | TBD (probe: desk-rollback-win11, the shell's last process gone to the new page ready) |
+| Window gone to the bridge registered | Measured by the lane of the block "The check after an update, and the way back it starts". |
+| The cashier signs in again | Measured by the lane of the block "The turn". |
+
+**What a cashier can lose today:** those seconds, and the lines of a cart. The eighth attempt can
+land on a cart, and on a till with no fiscal device nothing sees a sale at all. Never a fiscal
+command in flight.
+
+**With the design:** the same seconds, on one till, at a moment when the shell, the hub and the
+page agree that nobody sells there, said 10 seconds before. Every other till sells on.
 
 ## The master's update with no gap
 
@@ -100,8 +136,8 @@ The words used below:
 | 12 | the helper | Moves the service's pointer to the new version with nothing stopped, and the watch begins. | the new version |
 
 The hold is steps 7 to 11. Its budget is ten seconds, and a request still held when the budget ends
-is answered 503 with `Retry-After`. What it takes on a real machine:
-TBD (lane: handover, Ubuntu, the hold), TBD (lane: handover, Windows 11, the hold).
+is answered 503 with `Retry-After`. What it takes on a real machine, on Ubuntu and on Windows 11,
+is measured by the lane of the block "The supervisor hands over".
 
 **What keeps the listening socket** is that its owner never ends. The supervisor binds the shop's
 port and speaks TLS on the master's own certificate (`ingress.rs#serve_tls`), and no step above
@@ -148,9 +184,11 @@ carries the handover: the supervisor that runs before it cannot make one.
 | What | What the till sees | Why nothing is booked twice |
 |---|---|---|
 | A request being served when the hold begins | Its answer, as on any day. | It ends on the API it began on. The drain waits until that API's own count of requests in flight is zero (`pendingRequests`, `packages/api/src/unified.ts`). If the request outlasts the drain, the handover is called off, never the request. |
-| A request that arrives during the hold | One slower answer, by the seconds of the hold. | It was never sent to the API that stops. It runs once, on the new one. |
-| A request still held when the hold's budget ends | 503 with `Retry-After`. The page asks again, or the person does. | It never ran. A write that is repeated carries the `Idempotency-Key` of its attempt. The key lives on the document the request makes, unique in its org, and the same key with the same body is answered with what the first one did (`packages/services/src/biz/hot-path-key.ts`, `packages/db/src/indexes/guard-indexes.ts`). |
-| A fiscal bridge, the WebSocket of a till's device | The device shows as away for the seconds of the hold. | The API that stops closes it with 1012 only once nothing fiscal is in flight, and frees the device's presence row first (`packages/api/src/websocket/fiscal-bridge.ts#closeAllBridges`). The till connects again through the ingress, and that lands on the new API. |
+| A request that arrives during the hold | One slower answer, by the seconds of the hold. The page waits for it: the web app's HTTP client sets no timeout of its own (`packages/ui-shared/src/composables/useHttpClient.ts`). A sale that reaches the new API before the till's device is back on it is refused: the printer is not connected. | It was never sent to the API that stops. It runs once, on the new one. A sale refused for its printer is refused before anything is written, so it draws no number and prints nothing (`assertPrinterConnected`, `packages/api/src/invoicing/lib/cash-register-till.ts`). |
+| A request still held when the hold's budget ends | 503 with `Retry-After`. The page does not ask again: its client sends nothing again by itself but a refused session, and reads no `Retry-After` (`useHttpClient.ts`). It shows its words for a server error, and the sale's basket stays, to be paid again. | It never ran. The till takes a 503 as a final answer, so the person's next press carries a new `Idempotency-Key` (`isOutcomeUnknown`, `packages/ui-shared/src/composables/idempotency.ts`). That is safe only because the held one never ran. The same key goes again only when the outcome is unknown: no answer, a 408, 502 or 504, a 409 that says the key is still being worked, or a 503 that says the device's holder did not answer. Then the key lives on the document the request made, unique in its org, and the same key with the same body is answered with what the first one did, before anything is drawn (`packages/services/src/biz/hot-path-key.ts`, `packages/api/src/invoicing/controllers/pos.controller.ts`, `packages/db/src/indexes/guard-indexes.ts`). |
+| A read the till's page makes by itself, such as the device's presence every 15 seconds | One slower answer. Held past the budget, the words for a server error, though nobody pressed anything (`useHttpClient.ts`). | It reads only. |
+| A person who leaves or reloads the till's page while a sale waits | The browser asks first, since the basket is not empty (`askBeforeUnload`, `packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue`). One who leaves anyway loses the basket and the sale's key: both live in the page's memory (`packages/ui-shared/src/composables/idempotency.ts`). | Not yet. If the held request is still forwarded and the basket is rung up again, it is booked twice, with two receipts. The design asks the ingress to drop a held request whose client has gone, and the till to keep an unanswered sale's key and basket until a final answer, in storage that outlives the page and its window. |
+| A fiscal bridge, the WebSocket of a till's device | Usually nothing. The desktop app connects again one second after the close, whatever its code (`packages/desktop/src-tauri/src/bridge.rs`). The sale page reads the device every 15 seconds: if a read falls in the seconds it is away, the page says the printer is not connected and greys the pay button until its next read, up to 15 seconds after the device is back. | The API that stops closes it with 1012 only once nothing fiscal is in flight, and frees the device's presence row first (`packages/api/src/websocket/fiscal-bridge.ts#closeAllBridges`). The till connects again through the ingress. Its first step is a request for its credential, which the hold holds like any other, so it lands on the new API. A sale that meets the device away is refused before anything is written. |
 | Any other WebSocket | It closes and connects again. | It is a pipe through the ingress to one API (`ingress.rs#forward`) and ends with that API. It books nothing. |
 | A fiscal command in flight | The receipt prints to its end. | The next paragraph. |
 | A till's open receipt | Nothing. | The paragraph after it. |
@@ -173,6 +211,89 @@ till's page or in the database, and in no API's memory. A till session is a docu
 (`POSSession`), and the sale and the close are requests that carry a key
 (`packages/web/src/modules/invoicing/api/pos.ts`). The handover's lane proves the rest: a receipt
 half entered before a handover is paid after it, once, with one fiscal receipt.
+
+### A till's page and its fiscal device across the hold
+
+What a till does today while the server makes it wait is mostly right already. The design asks a
+few things more, at the end of this part.
+
+**A request that waits is answered, not cut.** The web app's HTTP client sets no timeout of its own
+(`createHttpClient`, `packages/ui-shared/src/composables/useHttpClient.ts`), and the till's calls
+add none (`packages/web/src/modules/invoicing/api/pos.ts`). A request held for the 10 seconds of
+the budget gets its answer. The pay button turns while it waits, and the basket holds still until
+the answer is in (`completeSale` and `basketFrozen`,
+`packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue`).
+
+**A 503 or a 502 reaches the person.** The client sends a request again by itself only after a
+refused session, and only once. It reads no `Retry-After`. For an answer of 500 or more, or for
+none, it shows its words for a server error at the bottom of the screen. A read the page makes by
+itself does the same, though nobody pressed anything.
+
+**The key of a sale.** The key is made when the pay button is pressed, for the body that press
+sends, and kept until a final answer (`createIdempotentAction`,
+`packages/ui-shared/src/composables/idempotency.ts`). It goes again with the next press only when
+the outcome is unknown: no answer, a 408, 502 or 504, a 409 that says the same key is still being
+worked, or a 503 that says the device's holder did not answer (`isOutcomeUnknown`). The basket
+then stays frozen, so the body is the same, and the server answers with what the first did, before
+it draws a number or a receipt (`packages/api/src/invoicing/controllers/pos.controller.ts`,
+`packages/services/src/biz/hot-path-key.ts`). Any other answer ends the attempt. So after the
+hold's 503 the next press is a new key. That is safe only because a held request never ran.
+Opening and closing a till session and a storno follow the same rule. The till's page makes no
+cash movement of its own: the opening float travels with the opening.
+
+**Where a sale can be booked twice.** The key and the basket live in the page's memory. The
+browser asks before a page with a basket is left (`askBeforeUnload`, `PosTerminalView.vue`), and a
+new build is offered, never forced, while the tab holds a sale (`packages/web/src/stale.ts`). A
+person who leaves anyway, while the sale's request is held or running, loses its key. If that
+request is still served and the basket is rung up again, two sales are booked and two receipts
+print. The design closes it twice: the ingress drops a held request whose client has gone, and the
+till keeps an unanswered sale's key and basket until a final answer, in storage that outlives the
+page and its window, so a reload, a closed window and the desktop app's own restart all find it.
+
+**The bridge comes back by itself.** The desktop app reads every close the same, 1012 or any other
+code: it connects again one second later (`run` and `next_attempt`,
+`packages/desktop/src-tauri/src/bridge.rs`; `backoff_secs`, `presence.rs`). A try that fails is
+followed by others after 2, 4, 8, 16 and 32 seconds, then every 60, for ever. Only a refusal no
+retry can change stops it: a revoked or outdated desktop, a device taken from it, a credential
+refused. Each try asks for its credential first, with 20 seconds to answer, then opens the port,
+then upgrades with 15 seconds to answer, then registers. A try that meets the hold waits it out,
+and the new API serves it.
+
+**The sale page sees it late, or not at all.** When the desktop app holds the device, the page
+reads whether it is connected every 15 seconds, and at once after a sale refused for it
+(`refreshConnectedElsewhere`, `PosTerminalView.vue`). While it reads the device away, it says the
+printer is not connected and greys the pay button (`saleBlocked`). So the device shows as away only
+if a read falls in the seconds it was away, and then until the next read: up to 15 seconds after
+it is back.
+
+**A payment while the device is away is refused, never half done.** A new sale is refused before
+anything is written, so it draws no number and prints nothing (`assertPrinterConnected`,
+`packages/api/src/invoicing/lib/cash-register-till.ts`). The basket stays, and the next press is a
+new key. A retry with the key of a sale already made is answered from that sale, before the
+printer is asked. A sale is booked without its receipt only when a print fails after the device
+was found. Across the handover that needs a bridge closed with a command in flight, which the drain
+rules out.
+
+**What a person at the till sees.** Usually nothing. At worst a payment waits up to 10 seconds,
+the till then says for up to about 15 seconds that the printer is not connected, and then it sells
+again by itself. Nothing is sold or printed twice.
+
+**What the design asks.** The hold's 503 names itself, and the client sends such a request again
+by itself, with the same key. A held request whose client has gone is dropped. An unanswered sale
+outlives its page. A sale gives a device that has just left for a handover a few seconds to come
+back before it is refused, and the page reads the device every 2 seconds while it reads it away. An
+update whose desktop minimum is above the build a till runs waits until that till has updated. The
+page that runs during a handover is the version before's, so the page's part of this ships in a
+release before the first one a shop takes by a handover (decision 23). Nothing is asked of the
+desktop app: its bridge is back one second after any close, and it never gives up on a 503 or a
+timeout.
+
+**A page older than that release** may still be open on a till when a handover comes. It is safe
+across the hold all the same. It waits as any page does. The hold's 503 is a final answer for it,
+and the request that got it never ran. A request whose page left during the hold is dropped by the
+ingress, which is the supervisor's part and is there at every handover. What such a page lacks is
+the sending again by itself, so the person presses once more, and the kept sale, so leaving the
+page while a sale is being served can still cost a second sale, as it can today.
 
 ### The database across the handover
 
@@ -242,11 +363,11 @@ today. The same restart serves the night's restart for replaced libraries
 (`packages/server/src/night_restart.rs`).
 
 It is short because nothing else is in it: the version is on disk and proven, its marked steps have
-run, the backup is before it. What it costs is the restart's own number:
-TBD (probe: restart, Ubuntu, longest gap), TBD (probe: restart, Windows 11, longest gap). It is
-rare in the sense that counts: no one selling meets it. A shop that closes has it at night. A shop
-that never closes has the new API by the handover, and its new supervisor by a restart a person
-chooses; the master says each day that it waits, with the alarm after seven windows as built. Until
+run, the backup is before it. What it costs is the restart's own number, its longest stretch in
+the table at the top. It is rare in the sense that counts: no one selling meets it. A shop that
+closes has it at night. A shop that never closes has the new API by the handover, and its new
+supervisor by a restart a person chooses; the master says each day that it waits, with the alarm
+after seven windows as built. Until
 that restart the supervisor goes on handing over newer APIs, for as long as each says it runs under
 that supervisor.
 
@@ -288,7 +409,9 @@ below.
 
 FR-20.20 says an update installs "never while a POS session is open", and that a switch is "a
 pointer change and a service restart". A handover keeps both for the restart and changes both for
-the API. That is a new requirement beside FR-20.20, never a new text of it.
+the API. That is a new requirement beside FR-20.20, never a new text of it. Each block that
+changes the behaviour adds its requirement under the next free FR-20 number, in its own change,
+and nothing is renumbered.
 
 ### Memory and disk on the smallest machine
 
@@ -301,14 +424,13 @@ minutes. `mongod` and its cache stay one (half a gigabyte of cache on a machine 
   the quiet gate and restarts, and there are never two APIs at once. The status says so.
 - A standby that is not proven in three minutes, its marked steps aside, is stopped.
 - The API that stops is not kept in standby afterwards (see the way back).
-- What the second API costs on a machine with 4 GB:
-  TBD (lane: handover, 4 GB, Ubuntu, memory at the peak),
-  TBD (lane: handover, 4 GB, Windows 11, memory at the peak).
+- What the second API costs at the peak on a machine with 4 GB, on Ubuntu and on Windows 11, is
+  measured by the lane of the block "The supervisor hands over".
 
 **Disk.** The versions on disk are those kept today: the one that runs, the last known good, the
 one before it, and during a watch the attempt's two (`install.rs#keep`). The design adds none.
 Holding the contract steps for longer keeps what they would remove for those days. What one version
-takes on disk: TBD (lane: handover, a version on disk).
+takes on disk: TBD (by hand: a version's directory on disk).
 
 ## The master's way back
 
@@ -373,9 +495,9 @@ that machine is then still an update that failed, and is gone back from by itsel
 | When | What is wrong | Back is | The shop loses |
 |---|---|---|---|
 | before the handover | The standby does not start, fails its proof, or has a step that is not marked. | The standby is stopped. | nothing |
-| after the handover, the new API alive | The watch fails, or a person asks. | The handover in reverse: the version before's API in standby, its proof, the hold. | the hold: TBD (lane: way back, the hold) |
-| after the handover, the new API dead | It exited 3 times in 10 minutes. | The version before's API is started behind the hold. | three restarts of the API, then one start: TBD (lane: way back, the API dead) |
-| after the restart that follows | The service fails its watch. | As built: stop, pointers, start. | TBD (probe: rollback, Ubuntu, longest gap), TBD (probe: rollback, Windows 11, longest gap), at the quiet gate |
+| after the handover, the new API alive | The watch fails, or a person asks. | The handover in reverse: the version before's API in standby, its proof, the hold. | the hold, measured by the lane of the block "The helper switches by handover, and goes back by it" |
+| after the handover, the new API dead | It exited 3 times in 10 minutes. | The version before's API is started behind the hold. | three restarts of the API, then one start, measured by the lane of the same block |
+| after the restart that follows | The service fails its watch. | As built: stop, pointers, start. | the way back's longest stretch in the table at the top, at the quiet gate |
 
 ### After the confirmation
 
@@ -411,6 +533,9 @@ While the way back is open:
   the node. That is how an urgent fix reaches a shop inside its seven days: the node is settled,
   and the fix installs at the next gate;
 - never a newer offer by itself. And a clock that jumps adds one day at most.
+
+The supervisor's status says which version's API serves, and whether that version is confirmed
+and settled. A till's turn reads it ([One till at a time](#one-till-at-a-time)).
 
 **What seven days cost:**
 - a shop takes at most one update in seven days, unless a person settles it;
@@ -519,12 +644,321 @@ itself, and a failure there needs nothing restored.
 
 ## The tills
 
-TBD (the tills' design)
+A till is LGR Desktop: a shell that frames the web app its server serves, holds the fiscal
+printer's port, and updates itself. This section says how the tills of a shop take a new version of
+the shell while nobody sells on the till that changes, on one till at a time, and how a till goes
+back. A new shell never changes the till's page, which comes from the server. A new server does,
+and "Versions side by side" below covers that.
+
+**Words.** *X* is the version a till runs and has proven. *Y* is the version offered. *The hub* is
+the server a till is registered to: the shop's own server, or the cloud for a shop without one.
+*The shell's page* is the Overview. *The till's page* is the web app in the shell's second window.
+
+**What holds throughout.**
+- Every step works with the internet down: the bytes, the turn and the way back come from the
+  till's own disk or from the shop's server. A till registered to the cloud needs the cloud for the
+  bytes and the turn, as it does to sell.
+- The shell still carries the fiscal printer's bytes and reads none of them.
+- The shell never raises its rights, and no service with more rights is added.
+- A till goes back only to the version it has proven itself.
+
+### When a till installs
+
+**As built** (`packages/desktop/src-tauri/src/update.rs`, `packages/desktop/src-tauri/src/bridge.rs`,
+`packages/desktop/src-tauri/src/install.rs`):
+- The shell knows two things about selling: whether a fiscal command is being carried right now,
+  and when the last one finished. A command in flight always puts the install off. A command in the
+  last 10 minutes puts it off seven times, 10 minutes apart, and the eighth attempt installs.
+- The shell does not know that a receipt is open. The state has a name (`MidReceipt`), a rule
+  (never installed over, whatever the count) and tests, and nothing in production sets it: the
+  shell does not read the frames it carries.
+- The shell knows nothing of the till's page. The page has no channel to the shell, on purpose
+  (`packages/desktop/src-tauri/src/web.rs`). A cart with lines lives in the page's memory only
+  (`packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue`), so an install that closes
+  the window loses its lines.
+- A till with no fiscal device never has a command, so it always reads free.
+- Nothing installs at the shell's start: the first 5 minutes belong to the start.
+- Right before the installer runs, the shell waits up to 10 seconds for a command in flight. One
+  that still runs stops the install, and it is tried again.
+
+**The design.** A till installs when three parties agree that nobody sells on it.
+
+| Who | What it knows | How it is asked |
+|---|---|---|
+| The shell | A fiscal command in flight, and one in the last 10 minutes. | As built. |
+| The hub's fiscal drivers | A receipt that is open on a device this till carries. | The hub looks at its own count when the till asks for the turn. |
+| The till's page | A sale in hand: lines in the cart, a sale on its way, a sale whose answer was lost. | The page tells the hub, and the hub looks when the till asks for the turn. |
+
+- **The page tells the hub.** When the cart gets its first line the page says so. It says it again
+  every 30 seconds while the sale is in hand, and it says when the sale is done. The hub keeps the
+  word for 90 seconds at a time, so a page that dies stops holding its till after 90 seconds.
+- **The word names the till.** It names the fiscal device the sale will print on, and the hub knows
+  which till carries that device. Behind a shop's server the loopback proxy also stamps every
+  request of the page with the till's own token (`packages/desktop/src-tauri/src/proxy.rs`), which
+  covers a till without a printer.
+- **The shell asks the hub, and the hub answers for all it knows.** The question is the turn of the
+  next part. The shell reads no frame, and the printer's socket gets no new message: an open
+  receipt stays the drivers' knowledge.
+- **`MidReceipt` becomes real.** A turn refused because the till sells is that state. It puts the
+  install off, and no count ever forces it.
+
+**The steps of an install.**
+1. **Fetch.** The shell downloads Y, verifies it and keeps the way back, while the till works. It
+   fetches once: a later attempt verifies the kept bytes again and does not download again. Today
+   every attempt downloads again (`packages/desktop/src-tauri/src/install.rs`).
+2. **Ask.** When the shell reads the till as free, it asks the hub for the turn.
+3. **Say.** With the turn, the shell puts a notice over the till's window: "LGR Desktop updates in
+   10 seconds. The till is back in about N seconds." N is the time from the window gone to the
+   till's page usable, in [The till's gap today](#the-tills-gap-today). The notice has one button,
+   *Not now*, which puts the install off as a busy till does today.
+4. **Ask again.** After the 10 seconds the shell asks the hub to confirm. A sale that began in
+   those seconds is seen here, and the notice goes away with nothing installed.
+5. **Install.** The built wait for a command in flight, then the installer.
+
+No answer from the hub at step 2 or 4 means no install. A hub from before this design has no turn
+to give: the shell then installs under the rules as built.
+
+**At the shell's next start.** A version that is fetched and verified, on a till that did not get
+free, installs at the next start of the shell, before the till's window opens: nobody sells on a
+page that is not there yet. The shell asks for the turn with a deadline of 2 seconds, shows the
+notice where the till's page would be, and installs. With no answer in 2 seconds the shell starts
+as always. This changes one built rule: the 5 minutes after a start still hold for looking for
+something new, and no longer for installing what is already on the disk.
+
+**What the cashier sees while it waits.** Nothing in the till's page. The shell's page says, as it
+does today, that a version waits, and now also why: "waits for a free moment", "waits for its turn:
+another till is updating", or "held: the update failed its check on another till".
+
+**How long it may wait.** No count installs over a sale in hand, so a till never loses a sale to
+the waiting. A till that has waited a day for a free moment is marked on the Desktops page. After
+three days it is listed where a crash loop is listed today, with the advice to restart the shell at
+a quiet moment, which installs it.
+
+**What stays as built.** The deferral and its promise. The eighth attempt, which overrides "a
+command ran in the last 10 minutes" and nothing else: the force-through stays as built. The 10
+second wait before the installer. Every check of the bytes.
+
+### One till at a time
+
+**As built.** Nothing orders the tills. Each asks on its own clock, every 4 hours from its own
+start (`packages/desktop/src-tauri/src/update.rs`). The route that names what to install answers
+every till alike (`packages/api/src/controllers/desktop-v1.controller.ts`). "Update all" on the
+Desktops page tells every connected till in one loop
+(`packages/api/src/controllers/desktop.controller.ts`).
+
+**The design: the hub gives the turn.**
+
+- **The rollout.** For each shop and each version the hub keeps one record: who holds the turn and
+  since when, the step the holder is at, which tills passed, which failed and why, and whether a
+  printer has answered under Y. Only the shop's home writes it.
+- **The turn is no change of the offer.** The release, its signature and what is offered are
+  untouched. The turn says only when a till installs what it is offered.
+- **A till asks when it can install at once**: Y is fetched and verified, and the till is free. A
+  till that sells never holds the turn, so it is never in the others' way.
+- **The hub says yes when all of this holds:**
+  - no other till holds the turn;
+  - the rollout of Y is not stopped;
+  - this till does not sell (the part before);
+  - the server is not itself on trial after its own update. The turn reads that from the status
+    the server gives of its supervisor. The turn's own first step adds the one word it needs
+    there, that the version that runs is still being watched. Once the blocks of the handover are
+    built, the same status also says which version's API serves and whether that version is
+    settled, and the turn reads those too. It waits for neither block;
+  - the first till to take Y has its way back kept;
+  - for a till with a fiscal device: no till with a device has taken Y yet, or a printer has
+    answered under Y somewhere in the shop.
+- **The holder says where it is**: `installing`, `started`, then the verdict of its check. It says
+  so on the route a till already reports itself on (`PUT /api/desktop/v1/self`).
+- **The turn ends with the verdict.**
+  - Passed: the hub tells the next till in line at once, with the presence socket's
+    `desktop:update` (`packages/api/src/websocket/desktop.ts`), so no till waits for its 4 hour
+    clock.
+  - Failed, or the till went back: the rollout of Y stops in that shop. Every other till stays on
+    X. A newer version starts a new rollout, and an admin can release Y again.
+- **The order** is first free, first served. An admin can name the first till. A till below the
+  minimum version (FR-14.29) goes before the others, and still alone.
+
+**A till that is switched off.**
+
+| When | What the hub does |
+|---|---|
+| Before it asked | Nothing. It is not in line. It asks when it is on and free. |
+| With the turn, before `installing` | Takes the turn back after 2 minutes without a word, and gives it to the next. |
+| After `installing`, before its verdict | Waits. It cannot tell a till that died in its update from one that was switched off, and the first is the fault this order exists for. After 15 minutes of silence the Desktops page says so and offers *Go on without it* and *Stop*. Every other till sells on X meanwhile. The till finishes, or goes back, by itself at its next start. |
+
+**The buttons that exist.** "Update now" and "Update all" keep their place and come under the
+order. They start the rollout now instead of at the next check, and "all" no longer reaches every
+till at once.
+
+**A shell from before the turn** asks for the manifest and never for a turn. The hub knows such a
+shell by the version it names when it asks, and gives it the turn by that request when the turn is
+free. While another till holds it, the hub answers "nothing to install" (204), which that shell
+understands. The hub counts the till as passed when it reports Y and stays connected for 5
+minutes. On such a shell a pressed Install during another till's turn is withdrawn with
+`no_update_offered` (`docs/architecture/desktop.md`), and it is pressed again.
+
+**A till that somebody else installs** (the per-machine build) is not the hub's to order. The hub
+shows it in the rollout as it reports itself, and a failure it reports stops the turn for the
+others. Whoever manages such tills is told to install them in waves.
+
+### The check after an update
+
+**As built.** One gate: the shell's own page has rendered (`shell_ready`,
+`packages/desktop/src-tauri/src/main.rs`). Three starts in a row without it are a crash loop. With
+it, Y is proven: the trial ends, and Y's installer replaces X's as the kept way back. The gate says
+nothing of the till's page, the bridge or the printer. Apart from that, the hub can ask a fiscal
+device for its status without printing (`packages/fiscal/src/device-reach.ts`), and for one driver
+it does so after every registration of a bridge (`packages/api/src/websocket/fiscal-bridge.ts`).
+
+**The design: the trial has two steps.**
+1. **It starts**, as built.
+2. **It works.** From `shell_ready`, for a window of 3 minutes, the shell checks three things. The
+   window is set from the time the bridge takes to come back after an update, which the lane of
+   the block "The check after an update, and the way back it starts" measures. Each check gets one
+   of three answers: *passed*, *failed*, or *not made* with its reason.
+
+| Check | Passed | Not made, and why | Failed |
+|---|---|---|---|
+| The till's page is served | The shell's own request along the window's path (through the loopback proxy, for a shop's server) gets the app's page and the API's health. Where the till's window is open, its page has finished loading. | `server_away`: the server does not answer the shell's direct call either. `server_changed`: the server's build is not the one in the snapshot. | The server answers the direct call, and the page does not come through for the whole window. |
+| The bridge is registered | Every device that was registered under X is registered again. | `no_device`: none is assigned to this till. `no_port`: the device has no port. `held_elsewhere`: another holder has it. `not_before`: it was not registered under X either. `port_gone`: the machine no longer shows the port. | The port is there, the hub answers, and the bridge does not register for the whole window. |
+| The printer answers | The hub's status read after the registration is carried and answered. | The bridge check was not made. `silent_before`: the device was silent under X too. | The device answered under X in the last hour, its port is open, and it is silent under Y for the whole window. |
+
+- **The snapshot** is what tells a check that cannot be made from one that failed. Right before the
+  installer starts, the shell writes down what was true under X: the server's build, whether the
+  till's window was open, each device's link and when it last answered. *Failed* always means: it
+  worked under X minutes ago, and under Y it does not.
+- **The shell judges all three itself.** It still reads no frame: it sees that a command was
+  carried and that its answer came (`packages/desktop/src-tauri/src/bridge.rs`). The hub's part is
+  to ask every device for its status after every registration, for every driver.
+- **The verdicts.**
+  - *Proven*: every check passed, or was not made for a reason that will not change (`no_device`,
+    `no_port`). The trial ends, Y's installer becomes the way back, and the turn passes on.
+  - *Back*: a check failed. The till goes back (the next part), once for each version, Y is
+    refused on it as after a crash loop, and the shop's rollout stops.
+  - *Proven but for the printer*: the printer's check was not made because the printer is off or
+    unplugged. The till keeps X's installer. The turn passes on to tills without a fiscal device
+    only. The first command the printer answers under Y ends the trial. If instead its first three
+    commands fail with the port open, the till goes back.
+- **The verdict travels** as `updateCheck` on `PUT /api/desktop/v1/self`, kept until the hub has
+  acknowledged it, as `updateRecovery` is today. The Desktops page shows each check and its reason
+  for each till.
+- **The trial ends at the verdict, not at `shell_ready`.** This changes a built rule: X's installer
+  must outlive `shell_ready`, or a failed check has nothing to go back with. The count of starts
+  without the shell's page still ends at `shell_ready`.
+
+### The way back, build by build
+
+**Rules for every build.**
+- A till goes back to its own last proven version and to nothing else. A hub can ask a till to go
+  back. It cannot say to what.
+- What is put back is verified again, exactly as an update is.
+- Y is then refused on that till until a newer version appears, as built.
+- The way back never needs the internet: X is on the till's disk, and where it is not, the shop's
+  server has the release before.
+- **Who starts it:** the start guard after a crash loop (as built); the check after a failed
+  verdict; a person at the till, on the shell's page ("Go back to X"); an admin on the Desktops
+  page, with the admin capability and an entry in the audit log, whose ask the hub passes on the
+  presence socket. The last two exist while X is kept: until the next update replaces it. Nothing
+  starts a way back by itself once the verdict is *proven*.
+- A way back that starts while the shell runs waits for a free till as an install does, and shows
+  the same notice. It asks for no turn.
+- The shell's own files stay readable by the version before: a release adds fields and renames
+  none, the rule `update-state.json` follows today (`packages/desktop/src-tauri/src/update.rs`).
+
+| Build | Today | Where X is kept | The right it needs, and who gives it | The cashier loses |
+|---|---|---|---|---|
+| Windows, per user (NSIS) | Goes back after a crash loop: X's kept installer is verified and run silently, closes the shell, installs over Y and starts X (`packages/desktop/src-tauri/src/rollback.rs`). | X's installer and its signature, in the shell's own folder. | None: it is the user's own folder. | the seconds measured by the lane of the block "The check after an update, and the way back it starts" |
+| Windows, per machine (MSI) | Reports only. The shell cannot write the program folder, never asks to raise its rights on a till where nobody would answer, and no service does it in its place (`packages/desktop/src-tauri/src/update.rs`). | X's program files, in `previous\` inside the install folder. | None at the moment of going back. The right is given once, by whoever installs Y with an administrator's rights: Y's installer keeps X instead of removing it. | the seconds measured by the lane of the block "The per-machine build goes back": a program starts, no installer runs |
+| macOS, a bundle the user can write | Installs itself. A crash loop only reports, because there is no installer to run again (`packages/desktop/src-tauri/src/update.rs`). | X's update archive and its signature, in the shell's own folder, as on Windows. | Writing the bundle's folder. This user has it: it is what makes this the build that installs itself. | the seconds measured by the lane of the block "macOS goes back" |
+| macOS, a bundle the user cannot write | Reports only (`packages/desktop/src-tauri/src/update.rs`). | A copy of X's bundle, made by the shell in the user's own folder when X is proven. | None: the platform runs a signed and notarised app from a user's folder. | the seconds measured by the lane of the block "macOS goes back" |
+| Linux (`deb`, `rpm`) | Reports only. Root installs the package, and the hub offers no manifest (`docs/architecture/desktop.md`). | X's program, in `previous/` under the package's own folder. | None at the moment of going back. Root gives it once: Y's package keeps X in its script before the install. | the seconds measured by the lane of the block "Linux goes back" |
+
+**Windows, per user.** The way back as built gains two starters, the check and a person, and one
+source: the shop's server serves the files of the release before as well. Today it keeps them and
+serves only the current release (`packages/services/src/biz/desktop/release-cache.ts`,
+`packages/server/src/desktop_releases.rs`), so a till that was installed by hand cannot fetch its
+way back with the internet down.
+
+**Windows, per machine: two versions on the machine, as on the server.**
+- Y's installer, in the hands of whoever manages the machine, keeps X's program files in
+  `previous\` and installs Y beside them.
+- Going back is Y's start guard starting `previous\` and ending. The choice is one line in the
+  user's `update-state.json`, so every later start passes through Y's guard straight to X, until a
+  newer build is installed. No file under the program folder is written.
+- `previous\` is one version deep. It is used only when it is the version this till has proven and
+  its publisher's signature holds.
+- **The installer waits for a free till too.** The shell holds a named system object while a sale
+  is in hand or a command is in flight. Y's installer looks for it before it changes anything and
+  ends with "try later", and the manager's tool tries again. Nothing gives such a till that rule
+  today.
+- Why X is not kept in the user's folder: a locked-down till forbids programs from a folder its
+  user can write, and that is often why this build was chosen.
+
+**macOS.** Where the user can write the bundle, going back is the update in reverse: the kept
+archive is verified (the updater's signature, the platform's signature and its notarisation),
+unpacked beside the bundle and swapped in by two renames, and X starts. Where the user cannot, Y's
+start guard verifies the kept copy's signature and opens it.
+
+**Linux.** As the per-machine Windows build: Y's start guard starts the kept program and ends.
+
+### Versions side by side
+
+Three pairs can differ: the till's page and the API, the shell and the hub, the shell and the
+release its server holds.
+
+**The page of the build before, against the new API.** Both come from the server, so they differ
+only for a page that stayed open across the server's update.
+- **As built** (`packages/web/src/stale.ts`): the page carries its build's id, and the server sends
+  its own on every answer. When they differ, the next move to another page loads the new build. A
+  tab that holds work (a form with edits, a sale in hand) is not reloaded: the app offers the
+  reload and never forces it. A part of a page whose file a deploy took is loaded anew once per
+  build, only while the server answers and the tab holds no work.
+- So a cart stays on the screen through the server's update, and its sale is sent by the page of
+  the build before to the API of the new one.
+- **Asked of the API: a server release answers the page of the release before it.** What the page
+  sends and reads changes over two releases, as the database does: first both shapes are taken,
+  then the old one goes. One release back, and no further.
+- **Asked of the page: the till's page takes the new build by itself, between sales.** A till can
+  stay on the one sale page for days and never move to another, so the built rule never fires
+  there. When a newer build is served and no sale is in hand, the sale page reloads at the next
+  quiet moment: right after a sale is done, or after 2 minutes with an empty cart. Never under an
+  open receipt: it asks the same question the built reload asks (`registerUnsavedCheck`,
+  `packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue`).
+- The sale page keeps no cart across a page load. Only a sale whose pay was pressed and has no
+  final answer outlives its page, with its key and its basket: the master's part says so, in
+  [a till's page across the hold](#a-tills-page-and-its-fiscal-device-across-the-hold).
+- Together the two keep a sale within one release: a sale in hand lasts minutes, and the server
+  does not take two releases in that time.
+- A form left open across two releases is not promised. Its save can be refused, and the app has
+  offered the reload since the first.
+
+**The shell and the hub.**
+- **The protocol between them only grows.** A field the other side does not know is dropped or
+  ignored, as `updateRecovery` and the start path are today
+  (`packages/api/src/controllers/desktop-v1.controller.ts`).
+- A new shell on an older hub falls back. There is no turn to ask for, so it installs under the
+  rules as built. Nothing acknowledges its `updateCheck`, so it keeps it and goes on.
+- An older shell on a new hub is ordered through the manifest route (above).
+- The one refusal is the hub's minimum version of the shell (FR-14.29).
+
+**A server behind the cloud, while it is offline.**
+- **It offers the release it holds**: the newest whole one it fetched while it had the internet
+  (FR-20.56, `packages/server/src/desktop_releases.rs`), by turns.
+- When the uplink is back and a newer release arrives, the running rollout ends and the newer one
+  starts. A till that had not taken Y skips it.
+- **A till that is newer than its server stays as it is.** The server's offer is no upgrade for it,
+  and the shell never installs an older offer (`packages/desktop/src-tauri/src/update.rs`). In the
+  rollout it counts as ahead and takes no turn. It works because the protocol only grows.
+- The minimum version an offline server sends is the one it stored with the release it holds
+  (`packages/services/src/biz/desktop/release-cache.ts`), so it never asks for a version it cannot
+  serve.
 
 ## What can go wrong
 
-The master's rows. "As built" in the last column is `helper.rs#go_back`: the failure recorded, the
-service stopped, the pointers moved, the service started, from disk and with no network.
+Rows 1 to 25 are the master's, rows 26 to 34 a till's page and its device across the master's
+hold, and rows 35 to 50 a till's own update. "As built" in the last column of the master's rows is
+`helper.rs#go_back`: the failure recorded, the service stopped, the pointers moved, the service
+started, from disk and with no network.
 
 | # | Fault | Where it is caught | What the shop sees | How it goes back |
 |---|---|---|---|---|
@@ -536,23 +970,48 @@ service stopped, the pointers moved, the service started, from disk and with no 
 | 6 | The proof fails: the new API cannot read a collection, its health page answers an error, it says another version. | The supervisor's proof, on loopback. | Nothing. | As 5. |
 | 7 | A step waits that is not marked. | The new API says so in standby. | Nothing. | The standby is stopped. The update is a restart at the quiet gate. |
 | 8 | A request or a fiscal command outlasts the drain. | The supervisor, in the hold. | The held requests wait up to five seconds, then go to the version before. | The handover is called off and nothing was stopped. The helper takes its mark back. It is tried again in the same window. |
-| 9 | The API that stops does not end. | The supervisor: the grace it gives a child (`child.rs#stop`). | Held requests wait. Past the budget they are answered 503 and asked again. | The supervisor ends the process, as it does today, after that API said nothing fiscal was in flight. The new API then serves. |
+| 9 | The API that stops does not end. | The supervisor: the grace it gives a child (`child.rs#stop`). | Held requests wait. Past the budget they are answered 503, as in row 26. | The supervisor ends the process, as it does today, after that API said nothing fiscal was in flight. The new API then serves. |
 | 10 | The new API does not begin to serve when told. | The supervisor, in the hold. | Held requests wait. Past the budget, 503, for one start of the API. | The version before's API is started again and the ingress sends to it. The version is on the failed list. |
 | 11 | The new API exits 3 times in 10 minutes after the handover. | The supervisor's watch. | A wait, or a 503 past the budget, at each exit. | The version before's API is started behind the hold. The pointers go back. Nothing restarts. |
 | 12 | The new API runs and does not serve for 3 minutes, or nothing is clean by 20. | The supervisor's watch. | Waits and errors for up to those minutes. | The handover in reverse. |
 | 13 | The new API serves, with a fault in the trade: a wrong total, a print that fails. Inside the watch. | A person. The count of 5xx answers is shown, and no rule acts on it. | The fault. | A person asks at one of the three doors: the handover in reverse, a hold of seconds. |
 | 14 | The same, found after the confirmation and before settled. | A person. | The fault. | The same. Nothing is restored and nothing written is lost. Refused, with the reason, when the release said the version before cannot read what it writes. |
-| 15 | The same, found after settled. | A person. | The fault. | No way back. The next release mends it. The backup is not restored: sales were written after it. |
+| 15 | The same, found after settled. | A person. | The fault. | Forwards only: the next release mends it, and installs at the next gate, or by hand from a file with the internet down (`update apply`). The version before cannot be gone back to: its contract steps have run. The backup is not restored: sales were written after it. How many days pass before settled is the owner's ruling (question 2). |
 | 16 | The power goes, or the machine restarts, during a standby or a hold. | The service's next start, and the helper's `reconcile`. | The server is away for a start of the machine, as at any power cut. | Before the mark: the version before runs, and the update begins again. After the mark: the new version runs whole from that start, watched as built. |
 | 17 | The supervisor that runs ends during a handover. | The service manager starts it again. | A gap of one start of the service. | As 16. |
 | 18 | The restart that follows fails: the new supervisor does not start, the service restarts 3 times in 10 minutes or is down for 3. | The helper's watch. As built. | It happens at the quiet gate, when no one sells. The server is away until it is back. | As built. |
 | 19 | A new `mongod` does not run on the data. | A restart, never a handover: the helper's judgement before it, and the watch after it. As built. | As 18. | As built. The compatibility version was not raised, so the version before's `mongod` opens the data. |
-| 20 | The way back itself fails: the version before's API does not pass its proof. | The supervisor's proof. | Nothing more than the fault. The new version goes on serving. | It stays on the new version and says so loudly, as the helper does today when there is nothing further to go back to. A person decides. |
+| 20 | The way back itself fails: the version before's API does not pass its proof. | The supervisor's proof. | Nothing more than the fault. The new version goes on serving. | Inside the watch, the helper goes back as built: stop, pointers, start. On a person's request, it stays on the new version and says so loudly, as the helper does today when there is nothing further to go back to. A person decides. |
 | 21 | The helper is not running, or ends during the watch. | The service's start pulls it in, and the supervisor wakes it. As built. | Nothing. | The state still says what is attempted, and the next run takes the watch up again. |
 | 22 | A package is installed by hand during a handover. | The update lock. As built. | Nothing. | The package waits for the lock, which a handover holds for its decision and its seconds, never for a standby. |
 | 23 | The internet is down. | Nowhere: no step of a handover or of a way back asks the network. | Nothing. | A bundle not yet downloaded waits for the link, and `update apply` brings one by hand. The backup before a switch is the one as built, with its copies: nothing of it changes here. |
 | 24 | The machine's clock jumps. | The helper, where it counts the seven days by their dates. | Nothing. | A jump adds one day at most, forwards or backwards. |
 | 25 | A version served, and a document it wrote is in a shape the version before cannot read. | Before it ships: the line in `HOME.json`, the helper's judgement, the lane. | Nothing, where the three hold. | After the confirmation the way back is refused. Inside the watch it is made, and the status lists what may be misread. |
+| 26 | A sale is still held when the budget ends. | The till takes the 503 as a final answer: the basket stays and the key is dropped. | After about 10 seconds, the words for a server error, and the basket still there. | The person presses pay again: one sale, since the held one never ran. With the design's step the client asks again by itself first, with the same key. |
+| 27 | A held sale reaches the new API before the till's device does. | The printer check refuses it before anything is written. | After the wait, "the printer is not connected", and a grey pay button until the page's next read, up to 15 seconds. | By itself: the device registers again after the close, in the seconds the lane of the block "The supervisor hands over" measures, and the page's next read lets the person pay. With the design's step the sale waits for the device instead. |
+| 28 | A person leaves or reloads the till's page while a sale waits. | Today only the browser's question before leaving. With the design, the ingress, which drops a held request whose client has gone, and the page that loads next, which finds the unanswered sale in storage that outlived the page and its window. | Today possibly one basket sold twice, with two receipts. With the design, the frozen basket and the warning that the sale may have been made. | With the design nothing is booked twice: a dropped request never ran, and the next press sends the kept key, answered with the sale the first press made. Today a storno of the second sale. |
+| 29 | The bridge's first try after the close is answered 503 at the end of the budget. | The desktop app tries again after 2 seconds, then 4, then 8. | The printer away a few seconds longer. | By itself. |
+| 30 | The new version needs a newer desktop app than a till runs. | With the design, the gate, which holds such an update while a till runs below the minimum. Today only the till's credential, refused as outdated, and its bridge stops for good. | With the design, nothing: the update waits. Today the printer away, and no sale at that till, until the desktop app updates. | The desktop app's update, or the way back. |
+| 31 | The new API refuses a bridge credential issued by the one that stops. | Before it ships, the handover's lane, which proves that a credential issued before the handover registers after it. In a shop, the desktop app takes "unauthenticated" as final and stops the bridge. | The printer away until the desktop app restarts. | A restart of the desktop app. |
+| 32 | The device's presence row is still held for the API that stops. | The desktop app tries again with its backoff while the registration is refused as in use. | The printer away until the row is free. | When the row is freed. The API that stops frees it before it closes the bridge. |
+| 33 | A read the till's page makes by itself is held past the budget. | The client's error handler. | The words for a server error, though nobody pressed anything. | The next read. With the design's step the client asks again by itself. |
+| 34 | The API dies under a sale: a restart under a running supervisor, not a handover. | The till takes the 502, or no answer, as an unknown outcome: the basket stays frozen and the next press sends the same key. The server finds the sale by its key. | "The sale may have been made." A press in the first two minutes can be told the sale is still being worked, while the dead API's lease runs out (120 seconds). | The press after the lease ends is answered with the sale, its cut steps finished once. |
+| 35 | Y does not start on a till: it ends before the shell's page. | The start guard, at the third start in a row. | That till is dark for three starts. The Desktops page says "Rolled back from Y to X". No other till takes Y. | By itself, by its build's way back. |
+| 36 | Y starts, and the till's page does not come through it. | The check, "the till's page is served". | The till shows that the server cannot be reached, while the others sell. After the window, the notice. | By itself: the till is free. The rollout stops. |
+| 37 | Y starts, and the bridge does not register or the printer is silent. | The check, against the snapshot. | The till's page shows the printer as not connected. After the window, the notice. | By itself, when the till is free. The rollout stops. |
+| 38 | The printer is off, so its check cannot be made. | The check: *not made*, `silent_before` or `port_gone`. | The Desktops page says "proven but for the printer". The other tills with a printer wait. | Nothing to go back from yet. The first answered command ends the trial, and three failed ones send the till back. |
+| 39 | A sale begins in the seconds before the install. | The second question after the notice, and the shell's wait for a command in flight. | The notice for 10 seconds, with *Not now*. | Nothing was installed. |
+| 40 | The page's word "a sale is in hand" does not reach the hub: a frozen page, or a page from before this design. | The drivers' count of open receipts, the shell's command in flight, the notice. | At worst the lines of one cart on one till, as today. | The sale's request is served once or not at all. A page of this design finds its unanswered sale again after the install, since the kept sale outlives the window (row 28), and the next press sends the kept key. For a page from before this design, a sale that was served and whose lost cart is rung up again is a second sale, as today, and a storno takes it back. |
+| 41 | The till with the turn is switched off during its install. | The hub: no word after `installing`. | After 15 minutes the Desktops page says so, with *Go on without it* and *Stop*. The others sell on X. | The till finishes, or goes back, at its next start. |
+| 42 | The installer does not take: the shell that starts is still X. | The shell at its next start. Three in a row withdraw the install (`packages/desktop/src-tauri/src/update.rs`). | The shell's page says why. The turn passes on, and the till is listed. | Nothing changed: the till runs X. |
+| 43 | The server is away, or updating itself, when a till wants to install. | The turn: no answer, or no. | Nothing. | Nothing was installed. The till asks again. |
+| 44 | X's installer could not be kept, or fails its checks when it is needed. | When Y is fetched (`no_rollback_kept`), and at the way back (`kept_installer_invalid`). | The Desktops page says "No rollback kept for Y" before anything goes wrong. Such a till is never the first to take Y. | A person reinstalls X from the shop's server, which serves the release before with the internet down. |
+| 45 | The way back does not take: the refused build starts again. | The start guard, once (`rollback_failed`). | "Crash loop on Y: reinstall needed". | A person reinstalls X, as above. |
+| 46 | Tills that somebody else installs get Y all at once. | Each till's own start guard and check. Not the hub: it sees only what they report. | Several tills can fail together. | Each goes back by itself from `previous\`. Y's installer does not run on a till that sells. |
+| 47 | Two tills ask at the same instant. | The hub: the turn is one write that one till wins. | One waits. | Nothing changed: the other asks again when the turn is free. |
+| 48 | A hub asks tills to go back without a reason. | The hub asks only with the admin capability, and writes an entry in the audit log. The shell goes only to its own proven version, once per version, never below the minimum version. | Tills run the version of the day before. | They take the next version offered. |
+| 49 | A new shell meets a server from before the turn. | The shell: there is no turn to ask for. | Nothing. | It installs under the rules as built. |
+| 50 | The till's page is behind the API. | The sale page reloads between sales, so a sale is at most one release behind, and the API answers one release back. | A reload between two sales. | Nothing changed: the page takes the new build between two sales. |
 
 ## Decisions
 
@@ -563,8 +1022,9 @@ service stopped, the pointers moved, the service started, from disk and with no 
    The price: the first version that carries the handover is reached by a restart, and an API must
    run under an older supervisor.
 3. **The hold has a budget of ten seconds and ends in 503 with `Retry-After`.** A request that
-   waits for ever is worse than one that is asked again, and a write that is asked again has its
-   key.
+   waits for ever is worse than one that is asked again. A request answered so never ran, so the
+   press that sends it again books it once: with a new key today, and with the same key once the
+   page asks again by itself (decision 21).
 4. **A handover is called off, never forced.** A fiscal command is never cut and a request never
    lost. Trying again costs a minute.
 5. **A handover runs only the steps marked as safe beside the version before.** In trading hours
@@ -603,13 +1063,65 @@ service stopped, the pointers moved, the service started, from disk and with no 
     Each is rare, and the switch as built is the one that is proven for them.
 20. **The ingress's hold serves every restart of the API.** A wait where a 502 is today costs
     nothing more once the hold is there.
+21. **The hold's 503 names itself, and the page sends such a request again by itself, with the same
+    key.** After its `Retry-After`, at most 5 seconds, and at most twice. A 503 without the name
+    stays a final answer, so nothing else is sent twice.
+22. **A sale is never booked twice across a hold.** The ingress drops a held request whose client
+    has gone, and a sale whose pay was pressed keeps its key and its basket until a final answer,
+    in storage that outlives the page and its window: a reload, a closed window and the desktop
+    app's restart for its own update all find it. The sale page keeps no other cart across a page
+    load: a lost cart costs its lines, and only a lost key can cost a second sale.
+23. **What a till's page and the API that stops do across a hold ships before the first handover.**
+    Both are the version before's while a handover runs. So decisions 21, 22 and 24 are in a release
+    before the first one a shop takes by a handover. Nothing is asked of the desktop app: its bridge
+    comes back by itself after any close.
+24. **A sale gives a device that left for a handover a few seconds, and the page reads a device
+    that is away every 2 seconds.** The device is back about a second after its close, while the
+    page may show it away for up to 15 seconds.
+25. **An update waits while a till runs below the desktop minimum it needs.** Otherwise that till's
+    credential is refused as outdated, and its bridge stops for good.
+26. **The hub orders the tills of a shop. A till installs with the turn and not without it.** One at
+    a time needs one party that sees all the tills, and offline that is the shop's server. The turn
+    is no change of the offer: the release, its signature and what is offered are untouched.
+27. **A till asks for the turn only when it can install at once.** A till that sells never holds
+    the turn, so it is never in the others' way.
+28. **"Nobody sells" is three facts from three parties:** a command in flight (the shell), an open
+    receipt (the hub's drivers), a sale in hand (the page, through the hub). It makes `MidReceipt`
+    real, as its rule foresaw.
+29. **The deferral, its promise and the eighth attempt stay as built.** The force-through overrides
+    "a command ran in the last 10 minutes", and never a command in flight or a sale in hand.
+30. **A version already fetched may install at the shell's start, before the till's window opens.**
+    The 5 minutes after a start exist so that the start has the machine, and a start that shows the
+    notice in the till's place has it.
+31. **The trial ends at the check's verdict, not at `shell_ready`.** A check that asks for the page,
+    the bridge and the printer needs X's installer until it has answered.
+32. **A failed check sends the till back by itself, once for each version, and stops the shop's
+    rollout.** It is the crash loop's rule, for a second kind of failure.
+33. **Until a printer has answered under Y in the shop, one till with a fiscal device has taken Y
+    and no second one.** A printer that is off at night proves nothing, and a version that silences
+    printers then reaches one till that prints.
+34. **A till that goes silent during its update holds the rollout until it speaks or a person
+    rules.** The hub cannot tell a till that died in its update from one that was switched off, and
+    the first is the fault the order exists for.
+35. **A way back goes to the till's own proven version, verified again. The hub can ask for it and
+    never name the version.** It asks only with the admin capability, and writes an entry in the
+    audit log. "No downgrade" holds for every offer, and going back is the recovery the built rules
+    already name.
+36. **No raised rights and no service. A build that somebody else installs goes back to a second
+    version that their own install kept.** It keeps the settled decision.
+37. **A server release answers the page of the release before it, and the sale page reloads by
+    itself between sales.** Together they keep a sale within one release.
+38. **The protocol between shell and hub only grows. A till ahead of its server stays as it is.**
+    A server offline behind the cloud then never asks a till for a version it cannot serve.
+39. **The first till of a rollout has its way back kept.** The till that meets a broken version
+    first can always leave it.
 
 The rules of an update, after this design:
 
 | Rule as built | After this design |
 |---|---|
-| Never a downgrade. | Holds, as a rule of offers. The way back on request is no offer. |
-| Never a version that failed. | Holds. A version gone back from on request is one of them. |
+| Never a downgrade, for a master and for a till. | Holds, as a rule of offers. The way back on request is no offer, and a till goes back only to its own proven version. |
+| Never a version that failed. | Holds. A version gone back from on request is one of them. A till refuses the version it went back from until a newer one appears. |
 | Two versions kept. | Holds. It is why one update is taken while the way back is open. |
 | No backup, no switch. | Holds, for a handover and for the restart that follows. The backup is no step of a way back. |
 | The attempt is marked before it is made. | Holds. A handover that is called off takes its mark back, which is new. |
@@ -618,6 +1130,17 @@ The rules of an update, after this design:
 | The watch: 5 clean minutes, 3 in 10 minutes, 3 minutes down, 20 minutes. | The numbers hold. After a handover they count the API, and the confirmation waits for the restart that follows. |
 | A switch is a pointer change and a restart of the service (FR-20.20). | Changes for the API, by a new requirement beside it. Holds for the supervisor and for `mongod`. |
 | Never while a till session is open (FR-20.20). | Changes for a handover, by a new requirement beside it. Holds for every restart. |
+| An update of the master does not ask what desktop the tills run. | Changes: it waits while a till runs below the desktop minimum it needs. |
+| Each till decides alone when it installs, on its own clock, and "Update all" reaches every till at once. | Changes: the hub gives the turn, to one till of a shop at a time. The offer is untouched. |
+| A fiscal command in flight puts a till's install off. One in the last 10 minutes does so seven times, and the eighth attempt installs. | Holds, with its promise. No count installs over a sale in hand: `MidReceipt` becomes real. |
+| The 10 second wait for a command in flight right before the installer, and every check of the bytes. | Holds. |
+| Nothing installs in the first 5 minutes after the shell's start. | Changes: a version already fetched installs at the start, before the till's window opens. Looking for something new still waits the 5 minutes. |
+| A till's trial ends at `shell_ready`, and Y's installer then replaces X's. | Changes: it ends at the check's verdict. |
+| Three starts without the shell's page are a crash loop, and the per-user build goes back by itself. | Holds. A failed check is a second way to go back, once for each version, and it stops the shop's rollout. |
+| The per-machine, macOS and Linux builds only report. | Changes: each goes back to a version its own install kept, with no raised right. |
+| The shell never raises its rights, and no service does it in its place. | Holds. |
+| The hub's minimum version of the shell is the one refusal (FR-14.29). | Holds. A till below it goes first in a rollout, and alone. |
+| The shop's server serves only the current desktop release. | Changes: it serves the release before as well, so a till's way back needs no internet. |
 
 ## Open questions for the owner
 
@@ -648,17 +1171,101 @@ the server and on the cloud's page.
 | Option | What it costs |
 |---|---|
 | It waits for none. | It trades on the update as built. Closed at night, it meets no gap. It has the three gaps the code shows at the top of this page: the 502, the twenty minutes, the five minutes. |
-| It waits for the first four blocks below, as far as the way back at the server: 7.5 units. | A few days of building before it trades. It then has a watch that sees the API, a way back for seven days, a command that takes it, and the proof that the version before reads the new one's documents. |
-| It waits for all of them: 28 units. | Weeks. It then has the handover, which a shop that closes at night does not need for itself. |
+| It waits for the first four blocks below, as far as the way back at the server: 8 units. | A few days of building before it trades. It then has a watch that sees the API, a way back for seven days, a command that takes it, and the proof that the version before reads the new one's documents. |
+| It waits for all the blocks of the master and of the handover: 30.75 units. | Weeks. It then has the handover, which a shop that closes at night does not need for itself. |
 
-Recommended: the second, for a first shop that closes at night. A first shop open at night waits
-for all of them, or is updated by a person until they are built.
+The tills' blocks come on top of each option: the first three (8.5 units) before the first shop
+trades on its own server, "An install at the shell's start" after it, the way back of another build
+when a shop runs that build (question 4), and "Versions side by side" before the second server
+release reaches a shop.
+
+Recommended: the second, for a first shop that closes at night, with the tills' first three
+blocks: 16.5 units in all. A first shop open at night waits for all the blocks of the master and of
+the handover, with the tills' first three, 39.25 units, or is updated by a person until they are
+built.
+
+### The owner's further questions
+
+**4. Which build the first shop's tills run.**
+
+| Option | What it costs |
+|---|---|
+| The per-user Windows build. | Its way back is built, and gains the check and a person. The blocks of the per-machine, macOS and Linux ways back (4.5 units) wait until a shop runs those builds. A till locked down against programs from its user's folders cannot run it. |
+| The per-machine Windows build. | "The per-machine build goes back" (2 units) comes before the first shop. Whoever manages the tills installs each update, in waves, and the hub does not order them. |
+| macOS or Linux. | "The per-machine build goes back" and the build's own block come first: 3.5 units for macOS, 3 for Linux. |
+
+Recommended: the per-user Windows build.
+
+**5. Printers off at night: whether a second till with a printer waits for the morning.**
+
+| Option | What it costs |
+|---|---|
+| Yes: it waits until a printer has answered under the new version somewhere in the shop. | The tills with a printer take an update over the next day's free moments, one at a time, not all in one night. A version that silences printers reaches one till that prints. |
+| No: the turn passes on to a till with a printer as to one without. | Every till can update in one night. A version that silences printers is found at the morning's first sale, on every till that prints. |
+
+Recommended: yes.
+
+**6. A till that goes silent during its update.**
+
+| Option | What it costs |
+|---|---|
+| The rollout holds, and after 15 minutes the Desktops page tells a person, with *Go on without it* and *Stop*. | Every other till sells on the version before until the till speaks or a person rules. A rollout begun at night may wait for the morning. |
+| The rollout goes on by itself after a time. | No person is needed. A version that kills a till in its update reaches the next till: the fault the order exists for. |
+| The rollout stops by itself. | Safe, and a till switched off at the wrong minute stops the shop's updates until a person releases them again. |
+
+Recommended: the first, with "Go on without it" and "Stop".
+
+**7. How long a till's way back stays open after it passed its check.**
+
+| Option | What it costs |
+|---|---|
+| Until the next update replaces the kept version. | One more installer kept on the till's disk until then. A fault that shows in the morning's trade can still be left, by a person at the till or by an admin. |
+| Until the check's verdict, as the trial today ends at `shell_ready`. | No more disk. A fault found after the check has no way back but a reinstall by hand. |
+
+Recommended: until the next update replaces the kept version.
+
+**8. Whether the first shop closes at night, and closes its till sessions each evening.**
+
+| Option | What it costs |
+|---|---|
+| It closes at night and closes its till sessions each evening. | Today's gate opens in its window, and the update as built meets no one. Question 3's second option is enough for it. |
+| It closes at night, and a till session is sometimes left open. | A session counts while it is `open` or `closing_control`, so one left open keeps today's gate shut: the master raises the alarm after seven windows and is updated by a person. The handover's gate does not ask for closed tills. |
+| It is open at night. | Question 1 applies. It waits for the blocks of the handover, or is updated by a person until they are built. |
+
+No recommendation: it is a fact only the owner has. It weighs on questions 1 and 3.
 
 ## The blocks that build it
 
 Each is named by what it builds, and the plan gives it its number. Size 1 is one change of
-reviewable size. The first four protect a shop on the switch as built. The last five build the
-handover.
+reviewable size: about 350 added lines with its tests. Every block has a lane in the harness that
+measures the gap it closes, beside the gap probe, and the lane's numbers tick the block's checklist
+line. A block that changes the behaviour adds its requirement under the next free FR-20 number, in
+its own change.
+
+| Block | Size | Starts after | Group |
+|---|---|---|---|
+| The watch sees the API | 1 | nothing | protects a shop on the switch as built |
+| The proof that the version before reads what the new one wrote | 2 | nothing | protects a shop on the switch as built |
+| Settled: the way back stays open for days | 2.5 | the owner's ruling on the days | protects a shop on the switch as built |
+| The way back at the server | 2.5 | Settled | protects a shop on the switch as built |
+| The way back from the shop's page and the cloud | 2.5 | The way back at the server | protects a shop on the switch as built |
+| The ingress waits | 2.25 | the probe of this page's numbers | builds the handover |
+| A till sells through the hold | 2.5 | The ingress waits | builds the handover |
+| An API that starts beside the one that runs | 3.5 | nothing | builds the handover |
+| The supervisor hands over | 5 | The ingress waits; An API that starts beside the one that runs | builds the handover |
+| The helper switches by handover, and goes back by it | 5 | The supervisor hands over; The watch sees the API; The way back at the server; A till sells through the hold | builds the handover |
+| The restart that follows | 2 | The helper switches by handover, and goes back by it | builds the handover |
+| The server knows which till sells | 1.5 | nothing | the tills |
+| The turn | 3.5 | The server knows which till sells | the tills |
+| The check after an update, and the way back it starts | 3.5 | The turn | the tills |
+| An install at the shell's start | 1 | The turn | the tills |
+| The per-machine build goes back | 2 | nothing | the tills |
+| macOS goes back | 1.5 | The per-machine build goes back | the tills |
+| Linux goes back | 1 | The per-machine build goes back | the tills |
+| Versions side by side | 1.5 | nothing; its lanes after The helper switches by handover, and goes back by it | the tills |
+| **All nineteen** | **46.25** | | 10.5 protect a shop on the switch as built, 20.25 build the handover, 15.5 are the tills' |
+
+### The blocks that protect a shop on the switch as built
 
 **The watch sees the API.** A new API that exits again and again under a supervisor that runs is
 gone back from in minutes, not at the twentieth.
@@ -667,9 +1274,9 @@ gone back from in minutes, not at the twentieth.
 |---|---|---|
 | 1 | The supervisor's status says how often the API exited since the switch and for how long it has not served. The helper's watch counts both by today's numbers. | 1 |
 
-Starts after nothing. Its lane: the way back with the API alone ended three times and the service
-left alone, and the time until the version before serves, beside
-TBD (probe: rollback, the API alone killed, time until back).
+Starts after nothing. Its lane: the API alone ended three times and the service left alone, and
+the time until the version before serves. It measures that first on the build as it is, where the
+code says the twentieth minute, and again on this block's build, where it is minutes.
 
 **The proof that the version before reads what the new one wrote.** No release is promoted whose
 documents the version before cannot list, total, reprint and reverse.
@@ -680,7 +1287,8 @@ documents the version before cannot list, total, reprint and reverse.
 | 2 | The lane runs for every release, reads the release's line in `HOME.json`, and holds the promotion while it is red. | 0.5 |
 
 Starts after nothing: it runs on the switch and the way back as built. Its lane is itself, with the
-gap probe beside it.
+gap probe beside it: the documents of the new version that the version before cannot list, total,
+reprint or reverse after a way back, which must be none.
 
 **Settled: the way back stays open for days.** A confirmed version can still be left for as many
 days as the owner rules.
@@ -695,19 +1303,31 @@ Starts after the owner's ruling on the days. Its lane: on the day before the las
 steps are still held and the version before starts on the data; on the last day they run;
 `update settle` ends it sooner.
 
-**The way back on request.** A person in trouble goes back to the version before, at the server, in
-the shop or from the cloud, and loses nothing written.
+**The way back at the server.** A person in trouble goes back to the version before with one
+command at the server, and loses nothing written.
 
 | # | Step | Size |
 |---|---|---|
 | 1 | The helper's way back after the confirmation, by a restart as built: the state, the failed list, the pointers. `lgr-server update back`, and what it says before the yes. | 1 |
-| 2 | The line in `HOME.json`, the release file a person writes it in, the helper's judgement, the update's line before it installs, and the refusal. | 1 |
-| 3 | The server's status page: the button, the API's word in its status, the supervisor's wake, the audit entry. | 1 |
-| 4 | The cloud's page of the node, the message down the link, and the alarm. | 1.5 |
-| 5 | The restore of the backup counts what is newer and refuses when that is more than nothing. | 0.5 |
+| 2 | The four lines of a version's signed `HOME.json`, in one step merged outside a release being cut: its API knows standby, the oldest supervisor its API runs under, the oldest API its supervisor starts, the oldest version that reads what it writes. The release file a person writes the last one in, the release build that writes them, the helper's judgement, the update's line before it installs, and the refusal. | 1 |
+| 3 | The restore of the backup counts what is newer and refuses when that is more than nothing. | 0.5 |
 
-Starts after "Settled". Its lane: from the yes to the version before serving, with the gap probe,
-on Ubuntu and on Windows 11, and the proof above run through it.
+Starts after "Settled". Its lane: from the yes at the server to the version before serving, with
+the gap probe, on Ubuntu and on Windows 11, and the proof above run through it.
+
+**The way back from the shop's page and the cloud.** The person who meets the fault in the shop, or
+the org's admin from afar, takes the same way back with no shell.
+
+| # | Step | Size |
+|---|---|---|
+| 1 | The server's status page: the button, the API's word in its status, the supervisor's wake, the audit entry. | 1 |
+| 2 | The cloud's page of the node, the message down the link, and the alarm. | 1.5 |
+
+Starts after "The way back at the server". Its lane: from the yes on the server's status page, and
+from the yes on the cloud's page of the node, to the version before serving, with the gap probe;
+the audit entry and the cloud's alarm are read for each.
+
+### The blocks that build the handover
 
 **The ingress waits.** A request that arrives while the API restarts under its supervisor waits
 for it, where it is answered 502 today.
@@ -716,10 +1336,37 @@ for it, where it is answered 502 today.
 |---|---|---|
 | 1 | The place the ingresses send to can change, and a hold has a budget, on all three ingresses. At its end, 503 with `Retry-After`. What is held has a cap. | 1 |
 | 2 | An upgrade to a WebSocket is held too, a body is not read while it is held, and the hold is used while the API restarts. | 0.5 |
-| 3 | The lane. | 0.5 |
+| 3 | A held request whose client has gone is dropped: the ingress forwards no held request whose connection the client has closed. | 0.25 |
+| 4 | The lane. | 0.5 |
 
 Starts after the probe of this page's numbers. Its lane: the gap probe through a restart of the API
-alone, with no failed request and the longest wait under the budget.
+alone, with no failed request and the longest wait under the budget; and pay pressed in a hold,
+the page closed, the hold ended: no sale.
+
+**A till sells through the hold.** A sale pressed while the server makes it wait is booked once,
+with one receipt, and the till sells again by itself within seconds.
+
+| # | Step | Size |
+|---|---|---|
+| 1 | The hold's 503 names itself: a body with the code `server_updating` and a sentence, beside `Retry-After`. The web app's HTTP client sends a request answered so again after its `Retry-After`, at most 5 seconds, at most twice, with the same headers, so a write keeps its key. Only the last answer reaches the page, and the web app has words for the code. A 503 without it is never sent again. | 0.5 |
+| 2 | An unanswered sale outlives its page. From the press until a final answer, the till keeps the sale's attempt in storage that outlives the page and its window: its key, its body, its session, its basket and its method. A page that loads with one, after a reload, a closed window or the desktop app's restart, shows the frozen basket and the warning that the sale may have been made, and the next press sends the same key. | 1 |
+| 3 | A sale gives a device that left for a handover a few seconds. The API that stops writes on the device's presence row that it left for a handover, and when. A sale whose device left so less than 15 seconds ago waits up to 5 seconds for it to register on this API before the printer check refuses it. | 0.5 |
+| 4 | The page reads the device sooner while it is away: after a read that finds it away, or a sale refused for it, every 2 seconds for at most a minute, then every 15 again. | 0.25 |
+| 5 | The gate checks the desktops' minimum: an update whose desktop minimum is above the build a till runs waits until that till has updated. | 0.25 |
+
+Its tests: the client on a stub adapter (a 503 with the code and then a 200 give the 200, from two
+sends with one `Idempotency-Key`; three such 503 give the 503 and its words; a 503 without the code
+is sent once); the kept attempt (kept at the press and on an unknown outcome, dropped on a final
+answer and for another session); a bridge closed with 1012 and registered 2 seconds after a sale
+(one sale with its receipt) or 6 seconds after it (refused, nothing written); the page's reads on
+a fake clock; the gate with a till below the minimum. Nothing changes in the client's timeout or
+the bridge's reconnect, and the opening, the close and the storno need nothing beyond step 1.
+
+Starts after "The ingress waits", whose 503 it names. Its release reaches a shop before the first
+one a shop takes by a handover (decision 23). Its lane, behind a restart of the API alone: a sale
+held past the budget is booked once, with one receipt; a page reloaded while its sale is held, and
+pay pressed again: one sale, one receipt; the device away and back: the pay button usable within 2
+seconds of its return.
 
 **An API that starts beside the one that runs.** A version's API can stand by, prove itself and
 begin to serve when told, and writes nothing meanwhile that the version before cannot live with.
@@ -746,22 +1393,27 @@ seconds, or calls it off.
 Starts after "The ingress waits" and "An API that starts beside the one that runs". Its lane: the
 gap probe through a handover on Ubuntu, on Windows 11 and on a machine with 4 GB. No request fails,
 the longest wait is under the budget, a sale whose fiscal receipt is in flight is booked once, and
-the memory at the peak is written down.
+the hold and the memory at the peak are written down. A till's bridge is closed with 1012 and
+registers on the new API with the credential it had before: the seconds between are written down,
+and they must stay under a sale's wait for its device.
 
 **The helper switches by handover, and goes back by it.** An update whose bundle allows it reaches
 the shop with no gap, and a version that fails after it is left with no restart.
 
 | # | Step | Size |
 |---|---|---|
-| 1 | The lines in `HOME.json`, the release build that writes them, and the helper's choice between a handover and a restart. | 1 |
+| 1 | The helper's choice between a handover and a restart, from the lines in the bundle's `HOME.json` and from what the supervisor says of itself. | 1 |
 | 2 | The order: the standby with the update lock let go, the mark, the handover, the mark taken back when it is called off, the pointers moved with nothing stopped. | 1.5 |
 | 3 | The supervisor's watch of the API, the helper's handling of its verdict, the handover in reverse, and the way back as built when that fails. | 1.5 |
 | 4 | The lanes. | 1 |
 
-Starts after "The supervisor hands over" and "The watch sees the API". A change to what a release
-holds waits while a release is being cut. Its lanes, with the gap probe: an update with no failed
-request; a version whose standby fails, with no failed request; a version whose API exits after the
-handover, and the time until the version before serves.
+Starts after "The supervisor hands over", "The watch sees the API", "The way back at the server",
+which adds the lines it reads, and "A till sells through the hold". The page that runs during the
+first handover is the version before's, so the release of "A till sells through the hold" reaches
+a shop before the first one this block hands over to. Its lanes, with the gap probe: an update with
+no failed request; a version whose standby fails, with no failed request; a handover in reverse,
+and the hold it takes; a version whose API exits after the handover, and the time until the version
+before serves.
 
 **The restart that follows.** The new version's supervisor comes at a quiet gate, and the version
 is confirmed only then.
@@ -773,8 +1425,106 @@ is confirmed only then.
 | 3 | The lane. | 0.5 |
 
 Starts after "The helper switches by handover, and goes back by it". Its lane: an update by
-handover through to its confirmation, with the restart's gap measured beside
-TBD (probe: restart, Ubuntu, longest gap) and TBD (probe: restart, Windows 11, longest gap).
+handover through to its confirmation, with the restart's gap measured beside the restart's longest
+stretch in the table at the top.
 
-All nine: 28 units.
+### The blocks of the tills
+
+**The server knows which till sells.** The hub can answer, for one till, whether a receipt is open
+on its devices or a sale is in hand in its page.
+
+| # | Step | Size |
+|---|---|---|
+| 1 | The sale page says when a sale is in hand and when it is done. The hub keeps the word for 90 seconds, by fiscal device and by the till's token. The route has its access rule. | 1 |
+| 2 | One answer on the hub, "does this till sell": the page's word, and the drivers' count of open receipts on the devices the till carries. | 0.5 |
+
+Starts after nothing. Its lane, `till-turn.sale-in-hand`: a cart stays open on a till through a
+whole rollout, and the installs on a till that sells are counted: 0.
+
+**The turn.** The tills of a shop install one at a time, and never on a till that sells.
+
+| # | Step | Size |
+|---|---|---|
+| 1 | The rollout's record on the shop's home, with what replicates declared. The turn's route: ask, confirm, the holder's steps, and the server's own trial, a word the supervisor's status gains (the version that runs is still being watched) and the turn reads. The manifest route orders a shell from before the turn. The turn taken back, the stop, the first till with its way back kept. | 1.5 |
+| 2 | The shell: fetch once and keep; ask, the notice with *Not now*, ask again, install. "Waits for its turn" is neither a deferral nor a failure. A `desktop:update` from the hub starts the check now. | 1 |
+| 3 | The Desktops page: the shop's rollout, the first till named, *Go on without it*, *Stop*, *Release again*. "Update now" and "Update all" under the order. | 1 |
+
+Starts after "The server knows which till sells". Its lane, `till-turn.two-tills`: two tills and
+one release, with the probe asking both tills' pages every 250 ms. The longest stretch with no till
+that sells: 0 seconds. Tills without a page at the same instant: never 2. It also writes down how
+long a till takes to fetch, and whether the cashier signs in again after the update.
+
+**The check after an update, and the way back it starts.** A version that starts and does not work
+goes back on the first till and reaches no second one.
+
+| # | Step | Size |
+|---|---|---|
+| 1 | The snapshot before the installer. The three checks and their answers. The verdicts. The trial ends at the verdict, and X's installer is kept until then. | 1 |
+| 2 | The hub asks every device for its status after every registration, for every driver. `updateCheck` on the report route, acknowledged. The Desktops page shows it, and the verdict moves the rollout. | 1 |
+| 3 | A failed verdict sends the per-user Windows build back when the till is free. "Go back to X" on the shell's page, and from the Desktops page with the admin capability and an audit entry. | 1 |
+| 4 | The shop's server serves the files of the release before. | 0.5 |
+
+Starts after "The turn". Its lane, `till-check.broken-bridge`: a build whose bridge cannot
+register. The first till is back on X and the seconds it takes are written down, the second never
+takes the build, and the tills lost at once are 1. The seconds from the window gone to the bridge
+registered, on a good build, are written down too: they set the check's window. Its lane
+`till-check.printer-off`: the verdict is "proven but for the printer", and nothing goes back.
+
+**An install at the shell's start.** A till that is never free takes its update when its shell
+next starts, before anyone sells on it.
+
+| # | Step | Size |
+|---|---|---|
+| 1 | A fetched version installs at the start, before the till's window, with the turn asked in 2 seconds and the notice in the till's place. | 1 |
+
+Starts after "The turn". Its lane, `till-start.install`: a till kept busy for a whole lane and then
+restarted installs before its window opens. How much longer the start is, is written down. Installs
+on a till that sells: 0.
+
+**The per-machine build goes back.** A till that somebody else installs returns to the version
+before by itself, with a standard user's rights.
+
+| # | Step | Size |
+|---|---|---|
+| 1 | Y's installer keeps X in `previous\` and does not run while the till sells, by an action of its own, as the server's installer has one (`packages/server/src/msi.rs`). | 1 |
+| 2 | The start guard starts the kept version: a third thing a start may do, beside running an installer again and reporting. | 1 |
+
+Starts after nothing: it needs only the crash loop as built. Its lane, `till-rollback.msi`: a
+standard user, a rule against programs from the user's folders, and a build that ends at its start,
+installed by an administrator. X runs again after the third start, with no question on the screen,
+and the seconds it takes are written down.
+
+**macOS goes back.** A Mac till returns to the version before by itself.
+
+| # | Step | Size |
+|---|---|---|
+| 1 | The update archive is kept as the installer is on Windows. The swap back. The copy for a bundle the user cannot write. | 1.5 |
+
+Starts after "The per-machine build goes back", for the start guard's third way. Its lane,
+`till-rollback.macos`: a build that ends at its start. X runs again, and the seconds it takes are
+written down.
+
+**Linux goes back.** A Linux till returns to the version before by itself.
+
+| # | Step | Size |
+|---|---|---|
+| 1 | The packages keep the program before in their script, and the start guard starts it. | 1 |
+
+Starts after "The per-machine build goes back". Its lane, `till-rollback.linux`: a build that ends
+at its start. X runs again, and the seconds it takes are written down.
+
+**Versions side by side.** A sale that is open across the server's update is sent once and
+answered.
+
+| # | Step | Size |
+|---|---|---|
+| 1 | The sale page reloads by itself between sales when a newer build is served. | 0.5 |
+| 2 | Two lanes that hold the rules: the sale's calls of the release before against the new API; the newest shell against the oldest supported server, and the oldest allowed shell against the newest server. | 1 |
+
+Starts after nothing for its first step, and its lanes after "The helper switches by handover, and
+goes back by it". Its lane, `skew.old-page-new-api`: a cart open across the server's update.
+Failed requests of the sale: 0. Documents booked twice: 0.
+
+All nineteen: 46.25 units. The five that protect a shop on the switch as built are 10.5, the six
+that build the handover 20.25, and the eight of the tills 15.5.
 

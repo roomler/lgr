@@ -394,6 +394,10 @@ GitHub token never leaves global.
 
 ## Server updates (FR-20.20)
 
+How a master is to take an update with no gap that anyone selling sees, and keep its way back open
+for days after the confirmation, is designed in [Updates without a gap](updates-without-a-gap.md).
+This section says what is built.
+
 A master updates itself, with roomler's rules: versioned installs, two signatures, a maintenance
 window, rollback from disk. Global's side (plan step P1-8a):
 - **The release** (`server-release.yml`) publishes, beside the MSI, the .deb and the tarball, an
