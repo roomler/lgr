@@ -49,10 +49,14 @@ async function goods(session: Awaited<ReturnType<typeof apiLogin>>) {
   return { id: String(product.id || product._id), name: product.name as string, warehouse: warehouses.find((w: any) => w.isDefault) || warehouses[0] }
 }
 
-/** A movement of `quantity` units of `article` into its warehouse, as a draft; booked too when `confirm`. */
+/**
+ * A receipt of `quantity` units of `article` into its warehouse, as a draft; booked too when `confirm`. From a supplier:
+ * a receipt that names nobody is offered to every bill's „Свържи с доставка", and other specs count those.
+ */
 async function receipt(session: Awaited<ReturnType<typeof apiLogin>>, article: Awaited<ReturnType<typeof goods>>, quantity: number, confirm: boolean) {
+  const supplier = await activeContact(session, 'supplier')
   const res = await apiPost(session, '/warehouse/movement', {
-    type: 'receipt', date: new Date().toISOString(), toWarehouseId: article.warehouse._id,
+    type: 'receipt', date: new Date().toISOString(), toWarehouseId: article.warehouse._id, contactId: supplier._id,
     lines: [{ productId: article.id, quantity, unitCost: 1, totalCost: quantity }], totalAmount: quantity,
   })
   expect(res.status, 'a draft movement').toBeLessThan(300)
@@ -198,13 +202,20 @@ test.describe('The save actions return to the list (#1264)', () => {
   })
 
   test('a stock movement: „Save and confirm" books it and lands on the movements', async ({ page }) => {
+    test.setTimeout(60000)
     const session = await apiLogin()
     const id = await receipt(session, await goods(session), 1, false)
     await loginForApp(page)
+    // Loaded before it is pressed: a press on a form still loading validates an empty one and books nothing.
+    const loaded = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().includes(`/warehouse/movement/${id}`))
     await page.goto(`/inventory/movements/${id}`)
+    await loaded
+    await page.waitForLoadState('networkidle')
     const confirm = headerBar(page).getByRole('button', { name: /^save and confirm$/i })
     await expect(confirm).toBeVisible({ timeout: 15000 })
+    const confirmed = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes(`/movement/${id}/confirm`), { timeout: 30000 })
     await confirm.click()
+    expect((await confirmed).status()).toBe(200)
     await page.waitForURL(/\/inventory\/movements(\?|$)/, { timeout: 20000 })
     await expect(leaveDialog(page)).toHaveCount(0)
     expect((await apiGet(session, `/warehouse/movement/${id}`)).stockMovement.status).toBe('completed')

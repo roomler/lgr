@@ -711,7 +711,7 @@ the owner asks. Everything merged is on production.
 | 7: counter | FR-22.54, .55 (D-6) | merged: #256. P4-till 8 → 3, P4-backoffice 9 → 6 |
 | 7 | FR-22.60 cash sale → invoice (D-5) | merged: #249 (owned by another session) |
 | 7 | FR-22.56–.59 | FR-21 R5 requirements |
-| owner, 2026-12-15 | FR-22.16 reversed (#1264), the party before an issue (#1263) | the save actions of the document, order and movement forms and of a reservation return to their list; a document is issued or received only with its party |
+| owner, 2026-12-15 | FR-22.16 reversed (#1264), the party before an issue (#1263) | the save actions of the document, order and movement forms and of a reservation return to their list; a document is issued or received only with its party. P6 15 → 16 clicks and P7-chain 19 → 22 (the proforma or the order opened again from its list), on the owner's word |
 
 Found along the way and fixed on its own:
 - the fiscal-device address check (#257; S-30, GHSA-5qqr-5jf7-pq2q, published 2026-10-26);

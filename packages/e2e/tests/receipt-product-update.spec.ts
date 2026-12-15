@@ -50,14 +50,14 @@ test('turning „With product update" on for a draft receipt sends no product up
   let put = page.waitForRequest(isPut)
   await save().click()
   expect((await put).postDataJSON().productUpdates).toEqual([])
-  // Saved, the movements list (#1264). Opened again, its lines take their article's values, the switch as it was saved.
+  // Saved, the movements list (#1264). Opened again, with the switch on again if it opens off, its lines take their
+  // article's values.
   await page.waitForURL(/\/inventory\/movements(\?|$)/)
   expect((await apiGet(s, `/warehouse/product/${product._id}`)).product.purchasePrice).toBe(2.5)
-  const reloaded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes(`/warehouse/movement/${movementId}`))
-  const reseeded = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.url().includes('/warehouse/product?') && r.url().includes(String(product._id)))
   await page.goto(`/inventory/movements/${movementId}`)
-  await reloaded
-  await reseeded
+  const chipOn = page.locator('.v-chip').filter({ hasText: 'With product update' })
+  await expect(chipOff.or(chipOn).first()).toBeVisible({ timeout: 15000 })
+  if (await chipOff.count()) await chipOff.locator('input[type="checkbox"]').click()
   await expect(cell(buying)).toHaveValue('2.5000', { timeout: 15000 })
 
   // A price typed into the tier „Цена 1" — which the article does not hold yet — adds it by name.

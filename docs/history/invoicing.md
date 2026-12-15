@@ -1091,6 +1091,10 @@ open since 2026-10-26. FR-22.16 is reversed on his word.
 - Tests: `integration/issue-needs-party.flow` (13: `/send` refused for the eight type and direction pairs, `/receive`
   for the three bills, a draft saved without one, the issue with one), `integration/receipt-bill.flow` and
   `integration/dispatch-invoice.flow` (one each: the question first, „anyway" refused), `unit/document-party` (7),
-  `unit/document-form-actions` (the print before the leave), `e2e/issue-party-back-to-list.spec` (7), and the specs
-  that expected the form to stay (`document-form-actions`, `order-forms`, `reservations-page`, `invoicing`,
-  `invoicing-crud`).
+  `unit/document-form-actions` (the print before the leave), `e2e/issue-party-back-to-list.spec` (7), and the
+  specs that expected the form to stay: `document-form-actions`, `order-forms`, `order-tree`, `orders-reservations`,
+  `reservations-page`, `invoicing`, `invoicing-crud`, `invoicing-product-autocomplete`, `seller-manual-price`,
+  `offer`, `stock-note-to-invoice`, `receipt-to-bill`, `line-product-codes`, `receipt-product-update`,
+  `movement-discharge-price`, `external-warehouse`, `translated-page`, `unsaved-after-save` (the smoke's „edit,
+  save, edit again, leave" is the warehouse form's now: `unit/e2e-smoke`). The walks: P6 15 → 16 clicks and
+  P7-chain 19 → 22 (the order or the proforma opened again from its list), P7-new ends on the list.

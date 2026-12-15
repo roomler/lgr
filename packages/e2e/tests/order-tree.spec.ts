@@ -434,7 +434,7 @@ test.describe('A reservation on the tree', () => {
 })
 
 test.describe('Open and closed, across Save', () => {
-  test('expand all and collapse all work on one supplier, and a row the user closed is still closed after Save', async ({ page }) => {
+  test('expand all and collapse all work on one supplier, and a Save with a row closed returns to the list unasked', async ({ page }) => {
     const api = await session()
     const w = await world(api)
     const { order, group } = await sentOrder(api, w, [
@@ -452,14 +452,14 @@ test.describe('Open and closed, across Save', () => {
     await expect(warehouseRows(page, l1)).toHaveCount(2)
     await expect(rowsUnder(page, l1).filter({ hasText: 'No client reservations' })).toHaveCount(1)
 
-    // The user closes the second line; the reload that a save causes does not reopen it.
+    // The user closes the second line, which is no edit; Save returns to the supplier orders (#1264, owner 2026-12-15:
+    // until then its reload kept the line closed), and nothing asks on the way out.
     await lineRow(page, l2).getByTestId('tree-toggle').click()
     await expect(rowsUnder(page, l2)).toHaveCount(1)
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect(page.getByText('Saved successfully').first()).toBeVisible()
-    await expect(rowsUnder(page, l2)).toHaveCount(1)
-    await expect(lineRow(page, l2).getByTestId('tree-toggle')).toHaveAttribute('aria-expanded', 'false')
-    await expect(warehouseRows(page, l1)).toHaveCount(2)
+    await page.waitForURL(/\/invoicing\/orders(\?|$)/)
+    await expect(page.getByText('You have unsaved changes')).toHaveCount(0)
   })
 })
 
