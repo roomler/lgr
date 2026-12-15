@@ -548,6 +548,7 @@ paths = [
   "lgr:packages/server/src/pointer.rs",
   "lgr:packages/server/src/updates.rs",
   "lgr:packages/server/src/helper.rs",
+  "lgr:packages/server/src/migration_hold.rs",
   "lgr:packages/api/src/unified.ts",
 ]
 
@@ -642,6 +643,8 @@ paths = [
   "lgr:packages/desktop/src-tauri/src/rollback.rs",
   "lgr:packages/desktop/src-tauri/tauri.conf.json",
   "lgr:packages/desktop/src-tauri/src/update.rs",
+  "lgr:packages/desktop/src-tauri/src/presence.rs",
+  "lgr:packages/api/src/websocket/desktop.ts",
 ]
 
 [blocks.B60]
