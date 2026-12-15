@@ -50,6 +50,7 @@
           :color="action.color ?? 'primary'"
           :variant="action.variant || 'flat'"
           :size="size"
+          :disabled="action.disabled"
           min-width="0"
           class="rounded-s-0 form-action-more"
           :title="action.more.label"

@@ -235,7 +235,9 @@ async function loadBankAccount() {
 
 onMounted(async () => {
   if (isEdit.value) void loadAnalytics()
-  await store.fetchAccounts()
+  // The chart feeds the ledger account's picker, never a condition of reading the bank account: refused, it left the
+  // form waiting for a load that never started, and it takes no typing until its load has ended (#1260).
+  await Promise.allSettled([store.fetchAccounts()])
   if (tryRestore()) return
   if (isEdit.value) {
     await loadBankAccount()

@@ -278,6 +278,8 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  // A link to another entry loads it in this same view (the watch on the id below): the form waits for it (#1260).
+  reloadsOnIdChange: true,
 })
 
 const accountOptions = computed(() =>
@@ -448,7 +450,9 @@ async function loadEntry(id: string) {
 }
 
 onMounted(async () => {
-  await store.fetchAccounts()
+  // The chart feeds the lines' account pickers, never a condition of reading the entry: refused, it left the form
+  // waiting for a load that never started, and it takes no typing until its load has ended (#1260).
+  await Promise.allSettled([store.fetchAccounts()])
   if (tryRestore()) {
     loaded.value = true
     return

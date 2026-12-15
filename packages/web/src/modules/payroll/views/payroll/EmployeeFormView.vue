@@ -5,7 +5,24 @@
       <h1 class="text-h4 ml-2">{{ isNew ? $t('payroll.newEmployee') : $t('payroll.editEmployee') }}</h1>
     </div>
 
-    <v-card>
+    <!-- FR-31.6, as `EntityFormShell` says it: an employee that could not be read is said so, with Back and Retry. -->
+    <v-card v-if="loadError" data-testid="form-load-error" :data-failure="loadError">
+      <EmptyState
+        :icon="loadError === 'not_found' ? 'mdi-file-question-outline' : loadError === 'forbidden' ? 'mdi-lock-outline' : 'mdi-cloud-alert-outline'"
+        :title="$t(`common.loadFailure.${loadError}.title`)"
+        :description="$t(`common.loadFailure.${loadError}.text`)"
+      >
+        <template #actions>
+          <v-btn variant="text" data-testid="form-load-error-back" @click="$router.back()">{{ $t('common.back') }}</v-btn>
+          <v-btn color="primary" variant="flat" data-testid="form-load-error-retry" @click="loadEmployee">{{ $t('common.retry') }}</v-btn>
+        </template>
+      </EmptyState>
+    </v-card>
+    <v-card v-else>
+      <!-- #1260, as `EntityFormShell` does it: until the form holds the employee, no field takes typing and Save does
+           nothing. -->
+      <v-progress-linear v-if="recordLoadPending" indeterminate absolute location="top" color="primary" height="2" data-testid="form-record-load" />
+      <fieldset class="form-record-load" role="presentation" :disabled="recordLoadPending || undefined" :inert="recordLoadPending || undefined">
       <v-card-text>
         <v-tabs v-model="tab">
           <v-tab value="personal">{{ $t('payroll.personalInfo') }}</v-tab>
@@ -91,10 +108,11 @@
           </v-tabs-window-item>
         </v-tabs-window>
       </v-card-text>
+      </fieldset>
       <v-card-actions>
         <v-spacer />
         <v-btn @click="$router.back()">{{ $t('common.cancel') }}</v-btn>
-        <v-btn v-cap="'payroll-people.edit'" color="primary" :loading="saving" @click="save">{{ $t('common.save') }}</v-btn>
+        <v-btn v-cap="'payroll-people.edit'" color="primary" :loading="saving" :disabled="recordLoadPending" @click="save">{{ $t('common.save') }}</v-btn>
       </v-card-actions>
     </v-card>
   </v-container>
@@ -108,7 +126,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { usePayrollStore } from '../../store/payroll.store'
 import CurrencyInput from 'ui-shared/components/CurrencyInput'
+import EmptyState from 'ui-shared/components/EmptyState.vue'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 
 const { t } = useI18n()
@@ -143,7 +163,9 @@ const personal = useEmployeePersonal()
 
 const isEdit = computed(() => !!route.params.id)
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { loadError, loadStarted, loadFailed } = useFormFeedback()
+
+const { markSaved, markLoaded, tryRestore, recordLoadPending } = usePendingChanges({
   appId: 'payroll',
   entityType: 'employee',
   icon: 'mdi-account',
@@ -171,23 +193,46 @@ async function save() {
   }
 }
 
+/**
+ * Read the employee into the form. It ends with the form holding the employee or in the load error (Back and Retry): a
+ * read that failed used to leave an empty form to type over, and the form takes no typing until it holds it (#1260).
+ */
+async function loadEmployee() {
+  loadStarted()
+  try {
+    const employee = await store.fetchEmployee(route.params.id as string)
+    if (!employee) {
+      loadFailed(null)
+      return
+    }
+    const empty = emptyForm()
+    await markLoaded(() => {
+      Object.assign(form, {
+        ...empty,
+        ...employee,
+        salary: { ...empty.salary, ...employee.salary },
+        deductions: employee.deductions?.length ? employee.deductions.map((d: any) => ({ ...d })) : [],
+        benefits: employee.benefits?.length ? employee.benefits.map((b: any) => ({ ...b })) : [],
+      })
+    })
+    personal.reset(employee)
+  } catch (e) {
+    loadFailed(e)
+  }
+}
+
 onMounted(async () => {
   if (tryRestore()) return
-  if (route.params.id) {
-    const employee = await store.fetchEmployee(route.params.id as string)
-    if (employee) {
-      const empty = emptyForm()
-      await markLoaded(() => {
-        Object.assign(form, {
-          ...empty,
-          ...employee,
-          salary: { ...empty.salary, ...employee.salary },
-          deductions: employee.deductions?.length ? employee.deductions.map((d: any) => ({ ...d })) : [],
-          benefits: employee.benefits?.length ? employee.benefits.map((b: any) => ({ ...b })) : [],
-        })
-      })
-      personal.reset(employee)
-    }
-  }
+  if (isEdit.value) await loadEmployee()
 })
 </script>
+
+<style scoped>
+/* #1260: the fieldset that takes the form's input away while the employee loads draws nothing of its own. */
+.form-record-load {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+</style>

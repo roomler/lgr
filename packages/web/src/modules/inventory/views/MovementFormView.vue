@@ -622,7 +622,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
     form.value = { ...form.value, ...data, fromWarehouseId: data.fromWarehouseId || null, toWarehouseId: data.toWarehouseId || null }
   },
   isEdit: () => isEdit.value,
-  entityId: () => route.params.id as string,
+  entityId: () => route.params.id as string, reloadsOnIdChange: true,
 })
 
 const rules = { required: (v: string) => !!v || t('validation.required') }
