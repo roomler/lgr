@@ -16,15 +16,15 @@ export interface MarkdownToPdfOptions {
   margin?: PageMargin
   /** Landscape A4 — wide column sets (document lists) need it to stay readable. */
   landscape?: boolean
-  /** Rendered into the page footer of every page. Supports Puppeteer's pageNumber/totalPages spans. */
+  /**
+   * Rendered into the page footer of every page, in the bottom margin, in place of the default
+   * credit foot. Supports Puppeteer's pageNumber/totalPages spans. A document's own foot comes
+   * this way and never as a fixed box in its body, which Chrome lays its lines out under (#1256,
+   * `page-foot.ts`).
+   */
   footerHtml?: string
   /** Locale for the default software-credit foot. */
   locale?: string
-  /**
-   * Forms that paint their own fixed `.page-foot` (invoice, companion documents) carry the
-   * credit there and opt out of the Puppeteer footer so the line is not printed twice.
-   */
-  defaultFooter?: boolean
 }
 
 /** The plain markdown documents' page (order sheet, payslip, statements). */
@@ -64,8 +64,7 @@ export function looksLikePdf(buf: Buffer | undefined): boolean {
 
 /** The page setup of every printed document. */
 function pageOptions(options?: MarkdownToPdfOptions) {
-  const footerTemplate = options?.footerHtml
-    ?? (options?.defaultFooter === false ? undefined : creditFooter(options?.locale))
+  const footerTemplate = options?.footerHtml ?? creditFooter(options?.locale)
   return {
     format: 'A4' as const,
     landscape: options?.landscape ?? false,

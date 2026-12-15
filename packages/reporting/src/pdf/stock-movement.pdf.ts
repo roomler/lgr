@@ -3,8 +3,8 @@ import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_FIT_CLASS, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
 import { formatPriceText, formatQtyText } from 'config/price-precision'
+import { formFootTemplate } from './page-foot.js'
 import { tierLabel } from 'config/price-tiers'
-import { productCredit } from '../product-credit.js'
 import { stockMovementI18n, stockMovementTitleKind, type StockMovementDocumentKind, type StockMovementI18n } from '../stock-movement.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
 
@@ -203,7 +203,7 @@ export function priceListPage(levels: number): { landscape: boolean; typePt: num
 const CSS = `
   ${LOGO_CSS}
   body { font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif; font-size: 9.5pt;
-    color: #000; max-width: none; padding: 0 0 14mm 0; margin: 0; }
+    color: #000; max-width: none; padding: 0; margin: 0; }
   table { border-collapse: collapse; border: 0; display: table; width: 100%; margin: 0; }
   table tr, table tbody tr, table tbody tr:nth-child(2n) { background: transparent; border: 0; }
   table td, table th { border: 0; }
@@ -238,10 +238,6 @@ const CSS = `
   table.signatures td { width: 50%; vertical-align: top; padding: 2px 0 0 0; }
   table.signatures td.sig-line { padding-top: 16px; }
   .sig-rule { display: inline-block; min-width: 200px; border-bottom: 1px dotted #000; }
-  /* Chrome repeats fixed-position boxes on every printed page; body padding reserves the space. */
-  .page-foot { position: fixed; left: 0; right: 0; bottom: 0; border-top: 1px solid #000;
-    padding-top: 3px; font-size: 7.5pt; color: #000; display: flex; justify-content: space-between; gap: 8px; }
-  .page-foot .credit { white-space: nowrap; }
 `
 
 /**
@@ -408,14 +404,13 @@ function movementPage(data: StockMovementData): string {
  * so the layout can be asserted (and previewed) without launching Chromium; `generateStockMovementPDF`
  * is the only production caller.
  */
-export function buildStockMovementsHtml(sheets: StockMovementData[]): { html: string; css: string; landscape: boolean } {
+export function buildStockMovementsHtml(sheets: StockMovementData[]): { html: string; css: string; foot: string; landscape: boolean } {
   const first = sheets[0]
   if (!first) throw new Error('A stock movement document prints at least one movement')
   const { prices, list, page } = sheetPrices(first)
 
   const html = `
 ${sheets.map(movementPage).join('\n<div class="section-break"></div>\n')}
-<div class="page-foot"><span>${esc(first.footerText || '')}</span><span class="credit">${esc(productCredit(first.locale))}</span></div>
 `
   const css = [
     CSS,
@@ -423,11 +418,12 @@ ${sheets.map(movementPage).join('\n<div class="section-break"></div>\n')}
     list ? priceListCss(page.typePt) : '',
     sheets.length > 1 ? SECTION_CSS : '',
   ].join('')
-  return { html: flattenHtml(html), css, landscape: page.landscape }
+  // The page foot prints in the bottom margin, on every page (`page-foot.ts`).
+  return { html: flattenHtml(html), css, foot: formFootTemplate(first.footerText || '', first.locale), landscape: page.landscape }
 }
 
 /** One movement's document (`buildStockMovementsHtml`). */
-export function buildStockMovementHtml(data: StockMovementData): { html: string; css: string; landscape: boolean } {
+export function buildStockMovementHtml(data: StockMovementData): { html: string; css: string; foot: string; landscape: boolean } {
   return buildStockMovementsHtml([data])
 }
 
@@ -436,13 +432,12 @@ export const STOCK_MOVEMENT_MARGIN = pageMargin('14mm', '14mm')
 
 /** Render a movement, or several each on its own page (`buildStockMovementsHtml`), to an A4 PDF. */
 export async function generateStockMovementPDF(data: StockMovementData | StockMovementData[]): Promise<Buffer<ArrayBuffer> | undefined> {
-  const { html, css, landscape } = buildStockMovementsHtml(Array.isArray(data) ? data : [data])
+  const { html, css, foot, landscape } = buildStockMovementsHtml(Array.isArray(data) ? data : [data])
   return markdownToPdf(html, {
     css,
     margin: STOCK_MOVEMENT_MARGIN,
     // A price list of more levels than an upright page holds prints on the page turned on its side.
     ...(landscape ? { landscape } : {}),
-    // The form paints its own `.page-foot` (issuer line + software credit).
-    defaultFooter: false,
+    footerHtml: foot,
   })
 }

@@ -4,10 +4,10 @@ import { markdownToPdf, escHtml as esc, fmtDate, currencyMark, flattenHtml } fro
 import { invoiceDocI18n, invoiceDocTitle, printsOriginalAndCopy } from '../invoice-doc.i18n.js'
 import { documentTexts } from '../document-texts.js'
 import { unitLabel } from '../unit.i18n.js'
-import { productCredit } from '../product-credit.js'
 import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_PX, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
+import { formFootTemplate } from './page-foot.js'
 import { documentLineFigures } from 'config/line-amounts'
 import { money, price, trimQty } from './line-format.js'
 import { PRINT_LINE_CSS, bandableKeys, printLineTableHtml, type PrintLinePlan, type PrintLineSpec } from './print-line-table.js'
@@ -68,7 +68,7 @@ function pickAddress(entity: any, fallback?: any) {
 const CSS = `
   ${LOGO_CSS}
   body { font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif; font-size: 9pt;
-    color: #000; max-width: none; padding: 0 0 14mm 0; margin: 0; }
+    color: #000; max-width: none; padding: 0; margin: 0; }
   table { border-collapse: collapse; border: 0; display: table; width: 100%; margin: 0; }
   table tr, table tbody tr, table tbody tr:nth-child(2n) { background: transparent; border: 0; }
   table td, table th { border: 0; }
@@ -141,9 +141,6 @@ const CSS = `
   table.signatures td { width: 50%; padding: 2px 0 0 0; vertical-align: top; }
   table.signatures td.sig-line { padding: 12px 0 0 0; }
   p.stamp-note { margin: 18px 0 0 0; font-size: 8pt; }
-  .page-foot { position: fixed; left: 0; right: 0; bottom: 0; border-top: 1px solid #000;
-    padding-top: 3px; font-size: 7.5pt; display: flex; justify-content: space-between; gap: 8px; }
-  .page-foot .credit { white-space: nowrap; }
   /* A draft (FR-22.18): across every page, light enough to read the document through. */
   .draft-watermark { position: fixed; top: 38%; left: 0; right: 0; text-align: center;
     font-size: 88pt; font-weight: 700; letter-spacing: 0.08em; color: rgba(0, 0, 0, 0.09);
@@ -205,7 +202,7 @@ export function buildInvoiceHtml(
   contact: IContact,
   columns?: string[],
   options?: InvoicePdfOptions,
-): { html: string; css: string } {
+): { html: string; css: string; foot: string } {
   const locale = options?.locale
   const i18n = invoiceDocI18n(locale)
   const L = i18n.label
@@ -467,11 +464,12 @@ ${signatures}
   const html = `
 ${watermark}
 ${body}
-<div class="page-foot"><span>${esc(options?.footerText || '')}</span><span class="credit">${esc(productCredit(locale))}</span></div>
 `
 
   return {
     html: flattenHtml(html),
+    // The page foot prints in the bottom margin, on every page (`page-foot.ts`).
+    foot: formFootTemplate(options?.footerText || '', locale),
     css: `${CSS}\n  .a-left { text-align: left; }\n  .a-center { text-align: center; }\n  .a-right { text-align: right; }\n${options?.lineColumns ? PRINT_LINE_CSS : ''}`
       + (texts.reason || texts.terms ? DOC_TEXT_CSS : ''),
   }
@@ -496,12 +494,11 @@ export async function generateInvoicePDF(
     ? await fitPrintLinePlan((plan) => buildInvoiceHtml(invoice, org, contact, columns, { ...options, linePlan: plan }),
       bandableKeys(options.lineColumns, options.locale))
     : undefined
-  const { html, css } = buildInvoiceHtml(invoice, org, contact, columns, linePlan ? { ...options, linePlan } : options)
+  const { html, css, foot } = buildInvoiceHtml(invoice, org, contact, columns, linePlan ? { ...options, linePlan } : options)
   return markdownToPdf(html, {
     css,
     margin: INVOICE_MARGIN,
-    // The form paints its own `.page-foot` (issuer line + software credit).
-    defaultFooter: false,
+    footerHtml: foot,
     landscape: linePlan?.landscape,
   })
 }
