@@ -288,8 +288,16 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   registered LGR Desktop (Rust `serialport`) relays commands from the LGR server to a USB fiscal
   printer. Protocol: `fiscal:bridge:register` → `fiscal:command` / `fiscal:response`, with
   `fiscal:bridge:evicted` and `fiscal:bridge:error` codes (`bridge_in_use`, `device_not_assigned`,
-  `bridged_by_desktop`, `desktop_revoked`, `key_rotated`, `org_moved`). ⚠ An unauthenticated socket is closed
-  after 10 s.
+  `bridged_by_desktop`, `desktop_revoked`, `key_rotated`, `org_moved`, `org_home_elsewhere`). ⚠ An
+  unauthenticated socket is closed after 10 s.
+- ⚠ **A bridge is routed only where its organisation is written, and every bridge routed is answered** (#1222).
+  The register handler asks `offHome` (`websocket/fiscal-bridge-device.ts`) before the device lookup, the presence
+  row and the routing: while a master's org is freezing, frozen or homed elsewhere it refuses with
+  `org_home_elsewhere`, which a bridge tries again. Once the printer is routed nothing may escape before
+  `fiscal:bridge:registered`: a write the home guard refuses takes the routing back and says why (`withdraw`), any
+  other failure is logged (`markOnline`). A device row is written in its org (`writeDevice`, `updateInOrg`). Until
+  #1222 the refused status write escaped to the socket's catch-all: the till's bridge held a routed socket its hub
+  never answered, its sales printing, its link `opening` for ever.
 
 ## A sale waits for a bridge that has just dropped (#869, 2026-11-19)
 
