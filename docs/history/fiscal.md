@@ -1176,25 +1176,28 @@ only a manager's „Приключване без фискален отчет" g
     again before the woken print ended routed a bridge that never heard `fiscal:bridge:registered`, #1222's own
     symptom. The registration's let go now clears what the tick kept (`letGo`, one line): the printer kept for
     `routeAgain` stays the one record of a bridge told, with no second record to keep in step.
-  - **An outermost operation starts only on a printer the registry holds** (`fiscal/bridge-hold.ts`,
-    `printerForOperation`). The hub takes a busy bridge out of the routing as no loss, its socket still open, and a
-    document queued for the device's turn printed through it after the freeze. With no registered printer, after the
-    #869 wait, it now fails with `FiscalNotConnectedError` before anything is sent, which a closed socket's first
-    command did anyway (both are `not_connected`).
+  - **Still open, for a ticket of its own: a document already queued for the device's turn prints through the
+    bridge leaving.** The hub takes a busy bridge out of the routing as no loss, its socket still open, and
+    `printerForOperation` hands the queued document the printer it held. A sale is stopped by its own first write,
+    which the guard refuses; a document with no write before its print still goes out. Failing the operation before
+    anything is sent (`FiscalNotConnectedError` when the registry holds none) was tried and taken back: that error
+    comes before the operation's own function, outside its failure handling, and a takeover mid-queue on two pods
+    answered 500 instead of 503 (`two-node/two-pods-roll.test.ts`). A printer that fails its first command as
+    `not_connected` would keep it inside.
   - **The socket-handler test reads each handler whole**, over every line it spans, and fails a `void` or a call of
     a function that returns a promise without `.catch` (`unit/socket-handlers-catch.test.ts`); it read one line at a
     time and looked only for `void`.
   - The desktop socket's sign in and close write its row in its org, now pinned by a test.
 - `fiscal-bridge.ts` stays under its FR-32.26 ceiling (1 063 of 1 083 lines): the registration is a function of its
   own, and what the mends add lives in `fiscal-bridge-device.ts`, the device probe with it.
-- Tests: `integration/fiscal-bridge-home.flow.test.ts` (19: a registration refused while freezing and answered once
+- Tests: `integration/fiscal-bridge-home.flow.test.ts` (18: a registration refused while freezing and answered once
   home again, a status write that fails after the routing, a home that left before it; let go within one tick of a
   freeze and once on the cloud, a bridge with a command out and one printing a document let go only after it; a
   print the registration woke goes on whole through a refused write; a frozen org whose device row is missing, and
   one whose desktop row is, and a desktop row missing where the org is written; a registration that fails; a device
   row written only in its org; a bridge never told it is registered, with and without a tick during its status
   write, not routed again; routed again once home, through two ticks away, and out of the routing at the next move;
-  a document queued after the freeze; the tick through a failed read), `integration/desktop-ws-home.flow.test.ts`
+  the tick through a failed read), `integration/desktop-ws-home.flow.test.ts`
   (12: the heartbeat while the org moves, a revoked desktop, the heartbeat once home again, an authentication while
   freezing, the heartbeat's row in its org, the sign in's and the close's writes in its org, the message handler's
   catch; a row missing while frozen at the heartbeat and the sign in, one missing where the org is written, a

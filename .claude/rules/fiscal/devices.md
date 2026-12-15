@@ -320,10 +320,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A fiscal operation's printer is chosen only at its OUTERMOST start, never inside one.** A command already
   handed to a socket that then dropped may have reached the device, and is never sent again: a second fiscal
   receipt is the one failure this must not cause. A receipt whose bridge drops mid-print fails as it always did,
-  through the dead printer; the next sale, on the new bridge, voids what it left open. ⚠ And only on a printer the
-  registry holds (`printerForOperation`): with none, after the wait, nothing starts (`FiscalNotConnectedError`). A
-  bridge the hub took out of the routing (#1222) keeps its socket open, and a document queued for its device's turn
-  printed through it after the freeze.
+  through the dead printer; the next sale, on the new bridge, voids what it left open.
 - ⚠ **A deliberate close is no loss** (`deliberateCloses`, marked BEFORE the close): a revocation, a takeover, a row
   that is no longer this pod's, a socket replaced by its own principal. Nothing may wait for a till that is not
   coming back.
