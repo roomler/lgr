@@ -336,6 +336,12 @@ export interface IInvoice extends Document {
   emailedTo?: string[]
   lastEmailedAt?: Date
   terms?: string
+  /**
+   * A credit or debit note's „Основание", what its form shows as Reason (`notesFieldModel: 'reason'`), both directions.
+   * An outgoing note's form writes „Словом" into it, as an invoice's writes it into `notes`. Until #1253 the model
+   * had no such field, so what was typed there was dropped on save.
+   */
+  reason?: string
   footer?: string
   billingAddress: IInvoiceAddress
   shippingAddress?: IInvoiceAddress
@@ -571,6 +577,7 @@ const invoiceSchema = new Schema<IInvoice>(
     emailedTo: [String],
     lastEmailedAt: Date,
     terms: String,
+    reason: String,
     footer: String,
     billingAddress: { type: addressSchema, required: true },
     shippingAddress: { type: addressSchema, required: false },

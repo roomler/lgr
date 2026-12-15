@@ -138,24 +138,30 @@ async function workbookRows(buffer: Buffer): Promise<ExcelJS.Worksheet> {
  * dump reads the font: no value, number format or alignment moved. With the rule taken out, every workbook hashed to its
  * value before again: 47176cc0…, 32ed2556…, 0b44dfda…, 9f98fb7c…, fa853171…, 12d4f5b6…, b05229a5…, 0a03ac40…. The
  * markdown is the same: the PDF takes the rule in its stylesheet (`ORDER_SHEET_CSS`, `CUSTOMER_ORDER_CSS`).
+ *
+ * The eight internal ORDO sheets were re-taken on 2026-12-15, when the internal sheet began to print the order's terms
+ * as the supplier's does (owner, #1253: a text prints whenever it holds one). The fixture's „Плащане до 30 дни" is one
+ * line more under the notes, and nothing else moved: with that line taken out, the markdown hashed to its value before
+ * again, and the old workbook's dump was the new one's less its last cell, in all four languages. The old ones, in this
+ * table's order: 42194b47…, 8641122f…, 9d15789a…, 42c4eb31…, 4f059292…, 03a269de…, 753d2c8b…, f4962623….
  */
 const BEFORE: Record<string, string> = {
   'ordo-md:supplier:bg': '2e7dec6840fef5b62b66f8e4a104963a00ccffe9a83ceda80ab20f8b623dde41',
   'ordo-md:supplier:en': '8543f9dad440b01f84a7889a341a73e584bb171775540c7c436ee603df983ace',
   'ordo-md:supplier:de': '573757726ec832e02e63b678b620ed6fb042a5fb2f384b77e9f5f7cbd0074a6f',
   'ordo-md:supplier:mk': '341bce867658258139cf55fad6722a4c374831050360f0fbb18e3135be68fe09',
-  'ordo-md:internal:bg': '42194b47060bad4a8b19d8a2fd6627f9be4fdff9d557a7081d0ba81a945c46bd',
-  'ordo-md:internal:en': '8641122fe958f44665c0fc3c6c482c373dc7f3b5697820e9e1df39e2c98d5d1c',
-  'ordo-md:internal:de': '9d15789a01d974a7db36157c4c3dd598c7772f77aabaeb4e082bf8d572671885',
-  'ordo-md:internal:mk': '42c4eb31d83a643e11d1ea8467691ce248e4d30ce39cca915fd0cfef6f9574ec',
+  'ordo-md:internal:bg': '413eaa8347cb966d20470c7001259b9e57b395882383e8829cb742b8b1a8bb8f',
+  'ordo-md:internal:en': 'fc50a060fbc19fe81520831a9f47f5aaab05612cc2c94dbfa7f019ef3c788807',
+  'ordo-md:internal:de': '63c12493b82ba4e51537d6e4edc1564a049d984c4e4e6c76df67bfbeb3535280',
+  'ordo-md:internal:mk': '8a078ac4419fc133ed13e0fd249f26af728607d535cb7a348ea1fb764e9f40e0',
   'ordo-xlsx:supplier:bg': 'c04327d01a9a6566b76c8794d5a898f2ecff3cfc7bb47f30337991be636dcca5',
   'ordo-xlsx:supplier:en': '3219d0ba03da946d7dab52039366e50a5d3074a36b5a56d9ac15ea034d2e1483',
   'ordo-xlsx:supplier:de': '8b3ecb454bf0f6860c49e686df75b4490da7b388850911d1b2c00064892ea8bb',
   'ordo-xlsx:supplier:mk': '6be393498cb724e2d6744f8039b705859cec0cae1496243a95523c5b82abaed1',
-  'ordo-xlsx:internal:bg': '4f0592928eea4b65fbb545cdce2b299bf87c229e966c08a5af8ae0d3e75943d0',
-  'ordo-xlsx:internal:en': '03a269de067f7d6fd8c75385ad1d2f80c2389d439b814a98e00a02354064a6b9',
-  'ordo-xlsx:internal:de': '753d2c8bc95e5500c206c663d0b9ceeb1828e46f0906457506b1333d8a5ed071',
-  'ordo-xlsx:internal:mk': 'f49626231aa7a7bf7c86b89d57bffb8486ebdaa8d2e650c525021087819995ea',
+  'ordo-xlsx:internal:bg': 'b51942aaa6a741a0521257df0e6b0f02334a5ab0f444da8d9cf6461f4f0a5029',
+  'ordo-xlsx:internal:en': '4f8b9e3202ef401e4e124639f89c9b2816532dd03884f6e6a184a4c5c9e597d0',
+  'ordo-xlsx:internal:de': '9f6667469ab63481f5aa395cf39447137634567b9a4d285b299aec96f4001bf7',
+  'ordo-xlsx:internal:mk': '9094150e1fcb4acdce2af37d55f50bb8e0ffaa7fa286116ef28bd6ea09e7d268',
   'ordi-md:confirmed:bg': 'ca8fcef81cd2059c001b4c8a80efe47cf0f0037f1b270ebcb5c0c91a173192d4',
   'ordi-md:confirmed:en': '84d1915e8147b7f5fb8213bc1ba680361e7b72c6ce0cf0b19ffd6625c251cd52',
   'ordi-md:confirmed:de': '91f398f63f1ce73ae40b067c42e65cd16f414686637799db00379597273eb408',

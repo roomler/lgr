@@ -199,6 +199,8 @@ export async function toExportRows(invoices: any[], opts: { signStornos?: boolea
       amountDue: inv.amountDue,
       reference: inv.reference,
       notes: inv.notes,
+      terms: inv.terms,
+      reason: inv.reason,
       paymentsByMethod,
       // Methods actually used, in payment order; falls back to the header-level
       // `paymentMethod` for documents recorded without payment rows.
@@ -830,7 +832,10 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       if (format === 'xlsx') {
         const [row] = await toExportRows([invoice], { signStornos: false })
         const sheet = await sheetWithLines(orgId, invoice, row, lineColumns.keys, grantOf(user))
-        const buffer = await generateInvoicingSingleXLSX(sheet.row, mode, columns, locale, sheet.spec)
+        // #1253: the print note the PDF prints, this request's own when it brings one, else the stored one. The PDF's
+        // route keeps a writer's new note; the sheet only prints it.
+        const printNote = query.note === undefined ? invoice.printNote : String(query.note).trim().slice(0, HEADER_NOTE_MAX)
+        const buffer = await generateInvoicingSingleXLSX({ ...sheet.row, printNote }, mode, columns, locale, sheet.spec)
         set.headers['content-type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         set.headers['content-disposition'] = `attachment; filename="${filename}"`
         return new Response(buffer)

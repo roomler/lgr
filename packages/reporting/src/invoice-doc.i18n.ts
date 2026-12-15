@@ -45,6 +45,8 @@ export interface InvoiceDocI18n {
     /** The cash sale a storno reverses, and why. */
     stornoOf: string
     reason: string
+    /** A document's terms, printed under its notes (#1253). */
+    terms: string
     recipient: string
     supplier: string
     city: string
@@ -135,6 +137,7 @@ const bg: InvoiceDocI18n = {
     receiptNo: 'ФБ №',
     stornoOf: 'Сторно на',
     reason: 'Основание',
+    terms: 'Условия',
     recipient: 'ПОЛУЧАТЕЛ',
     supplier: 'ДОСТАВЧИК',
     city: 'Град',
@@ -223,6 +226,7 @@ const en: InvoiceDocI18n = {
     receiptNo: 'Receipt No.',
     stornoOf: 'Storno of',
     reason: 'Reason',
+    terms: 'Terms',
     recipient: 'RECIPIENT',
     supplier: 'SUPPLIER',
     city: 'City',
@@ -310,6 +314,7 @@ const de: InvoiceDocI18n = {
     receiptNo: 'Beleg-Nr.',
     stornoOf: 'Storno zu',
     reason: 'Grund',
+    terms: 'Bedingungen',
     recipient: 'EMPFÄNGER',
     supplier: 'LIEFERANT',
     city: 'Stadt',
@@ -397,6 +402,7 @@ const mk: InvoiceDocI18n = {
     receiptNo: 'Фиск. сметка бр.',
     stornoOf: 'Сторно на',
     reason: 'Основ',
+    terms: 'Услови',
     recipient: 'ПРИМАЧ',
     supplier: 'ДОСТАВУВАЧ',
     city: 'Град',

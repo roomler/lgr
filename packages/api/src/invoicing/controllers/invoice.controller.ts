@@ -423,6 +423,8 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
         companionNote: t.Optional(t.String()),
         tags: t.Optional(t.Array(t.String())),
         terms: t.Optional(t.String()),
+        // A credit or debit note's „Основание" (its form's Reason). Undeclared until #1253, so Elysia dropped it.
+        reason: t.Optional(t.String()),
         billingAddress: t.Optional(t.Object({
           street: t.Optional(t.String()),
           city: t.Optional(t.String()),
@@ -550,6 +552,7 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
         companionNote: t.Optional(t.String()),
         tags: t.Optional(t.Array(t.String())),
         terms: t.Optional(t.String()),
+        reason: t.Optional(t.String()),
         // Purchase bills only: inline product-master updates applied atomically with the edit.
         productUpdates: t.Optional(t.Array(AnObject)),
       }),

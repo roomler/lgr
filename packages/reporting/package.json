@@ -14,7 +14,8 @@
     "./print-line-columns": "./src/print-line-columns.ts",
     "./stock-movement.i18n": "./src/stock-movement.i18n.ts",
     "./unit.i18n": "./src/unit.i18n.ts",
-    "./product-credit": "./src/product-credit.ts"
+    "./product-credit": "./src/product-credit.ts",
+    "./document-texts": "./src/document-texts.ts"
   },
   "dependencies": {
     "config": "workspace:*",

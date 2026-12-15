@@ -1,7 +1,8 @@
 import type { IInvoice, IOrg, IContact } from 'db/models'
 import { placeOfIssueOf } from 'config/party-identity'
 import { markdownToPdf, escHtml as esc, fmtDate, currencyMark, flattenHtml } from './base.pdf.js'
-import { invoiceDocI18n, invoiceDocTitle, AMOUNT_IN_WORDS_RE, printsOriginalAndCopy } from '../invoice-doc.i18n.js'
+import { invoiceDocI18n, invoiceDocTitle, printsOriginalAndCopy } from '../invoice-doc.i18n.js'
+import { documentTexts } from '../document-texts.js'
 import { unitLabel } from '../unit.i18n.js'
 import { productCredit } from '../product-credit.js'
 import { logoTitleRow, LOGO_CSS } from './logo.js'
@@ -62,40 +63,6 @@ function pickAddress(entity: any, fallback?: any) {
     city: addr?.city || '',
     street: [addr?.street, addr?.street2].filter(Boolean).join(' '),
   }
-}
-
-/**
- * Split the notes into the amount-in-words line ("Словом : …") and everything else. The
- * printed form shows the words beside the totals and any remaining note underneath, and the
- * ", Данъчна основа X.XX €" tail is dropped because the totals block already states it.
- *
- * The tail is cut structurally — at the first comma after the label — rather than by matching
- * its wording: the line is written in whatever language the user's UI was in when the document
- * was saved, which need not be the language it is printed in, and the two vocabularies differ
- * anyway ("Tax base" when written vs "Taxable amount" on the form). Spelled amounts carry no
- * comma of their own in any supported language, so the first one always opens the tail.
- *
- * ⚠ A line with NO comma is PlusMinus's, imported verbatim before 2026-10-13: "Словом :
- * деветнадесет евро и 76 цента Данъчна основа 16.47 €". For that one only, the tail is found by
- * its label followed by a figure, or it prints beside the totals that already state it.
- */
-const TAX_BASE_TAIL = /\s+(Данъчна основа|Даночна основа|Tax base|Taxable amount|Steuerbasis)\s*:?\s*-?\d/i
-
-function splitNotes(notes: string | undefined): { words: string; rest: string } {
-  if (!notes) return { words: '', rest: '' }
-  const lines = String(notes).split('\n')
-  const idx = lines.findIndex(l => AMOUNT_IN_WORDS_RE.test(l))
-  if (idx === -1) return { words: '', rest: notes.trim() }
-  let words = lines[idx].trim()
-  const tail = words.indexOf(',')
-  // Only a tail that states a figure is the tax-base cross-check; anything else is prose.
-  if (tail !== -1 && /\d/.test(words.slice(tail))) words = words.slice(0, tail).trimEnd()
-  else {
-    const m = TAX_BASE_TAIL.exec(words)
-    if (m) words = words.slice(0, m.index).trimEnd()
-  }
-  const rest = lines.filter((_, i) => i !== idx).join('\n').trim()
-  return { words, rest }
 }
 
 const CSS = `
@@ -183,6 +150,17 @@ const CSS = `
     transform: rotate(-28deg); z-index: 0; pointer-events: none; }
 `
 
+/**
+ * A document's terms under its notes, and a note's reason in the number block (#1253). Appended only when one of them
+ * prints, so a document without either prints byte for byte as before. Both are free text: typed line breaks are kept,
+ * and a word too long for the line breaks rather than widen it (nothing on the title's line may be wider than the page:
+ * Chrome would print the page shrunk, `logo.ts`). The number block's other values stay whole.
+ */
+const DOC_TEXT_CSS = `
+  div.title-row table.meta td.v.doc-text, table.meta td.v.doc-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  p.doc-terms { margin: 6px 0 0 0; font-size: 8pt; white-space: pre-wrap; overflow-wrap: anywhere; }
+`
+
 export interface InvoicePdfOptions {
   locale?: string
   /**
@@ -194,9 +172,9 @@ export interface InvoicePdfOptions {
   /** Page-foot issuer line. */
   footerText?: string
   /**
-   * Free text for this print run, shown under the number/date block. Supplied per print
-   * rather than stored on the document, so an empty value simply prints nothing — the
-   * header closes up as if the field did not exist.
+   * The print note, shown under the number/date block: this print's own, which replaces the document's
+   * `printNote` (an empty one prints nothing, and the header closes up as if the field did not exist).
+   * Unset, the document's stored `printNote` prints (#1253).
    */
   headerNote?: string
   /**
@@ -209,7 +187,7 @@ export interface InvoicePdfOptions {
 }
 
 /** Longest header note the form will print; beyond this it would crowd the parties band. */
-export const HEADER_NOTE_MAX = 300
+export { HEADER_NOTE_MAX } from '../document-texts.js'
 
 /**
  * The invoicing document as the Bulgarian statutory invoice form: logo and centred title with
@@ -234,6 +212,8 @@ export function buildInvoiceHtml(
   const H = i18n.header
   const inv = invoice as any
   const cur = currencyMark(inv.currency)
+  // Its print note, reason, notes and terms, each only when it holds text (#1253), and „Словом" (`document-texts.ts`).
+  const texts = documentTexts(inv, options?.headerNote)
 
   /**
    * FR-22.18: a document printed before it is issued. Its DRF- number goes when it is issued, so
@@ -277,6 +257,11 @@ export function buildInvoiceHtml(
     inv.relatedInvoiceRef?.number
       ? `<tr><td class="k">${esc(L.forInvoice)}:</td><td class="v">${esc(inv.relatedInvoiceRef.number)} / ${fmtDate(inv.relatedInvoiceRef.issueDate)}</td></tr>`
       : '',
+    // …and why (#1253): its own reason, typed in its form's Reason box, as a storno's is printed below. Free text, so
+    // it wraps (`DOC_TEXT_CSS`).
+    texts.reason
+      ? `<tr><td class="k">${esc(L.reason)}:</td><td class="v doc-text">${esc(texts.reason)}</td></tr>`
+      : '',
     // A storno names the cash sale it reverses, the same way, and why (`stornoRef`, filled by the
     // export from FR-21's `register.storno`).
     (inv.type === 'cash_storno' || inv.type === 'payment_storno') && inv.stornoRef?.number
@@ -299,8 +284,7 @@ export function buildInvoiceHtml(
   ].join('')
 
   // Whitespace-only text is no text: it must not open an empty block under the meta rows.
-  const note = String(options?.headerNote ?? '').trim().slice(0, HEADER_NOTE_MAX)
-  const noteBlock = note ? `<div class="head-note">${esc(note)}</div>` : ''
+  const noteBlock = texts.printNote ? `<div class="head-note">${esc(texts.printNote)}</div>` : ''
 
   const logo = (org as any)?.logo
   const title = `<h1 class="doc-title">${esc(invoiceDocTitle(inv.type, inv.direction, locale))}</h1>`
@@ -386,8 +370,8 @@ export function buildInvoiceHtml(
       <tbody>${bodyRows}</tbody>
     </table>`
 
-  // ── Totals beside the amount in words ──
-  const { words, rest } = splitNotes(inv.notes)
+  // ── Totals beside the amount in words; the notes under them, and the terms under the notes (#1253) ──
+  const { words, notes: rest, terms } = texts
   // Named as on screen ("Tax Total (20%)"), and only when one rate covers the whole document.
   const vatRateLabel = (() => {
     const rates = [...new Set((inv.lines || []).map((l: any) => Number(l.taxRate || 0)))]
@@ -410,7 +394,8 @@ export function buildInvoiceHtml(
         </td>
       </tr>
     </table>
-    ${rest ? `<p class="note-rest">${esc(rest)}</p>` : ''}`
+    ${rest ? `<p class="note-rest">${esc(rest)}</p>` : ''}
+    ${terms ? `<p class="doc-terms">${esc(L.terms)}: ${esc(terms)}</p>` : ''}`
 
   // ── Tax event / place / payment ──
   const payMethod = (i18n.paymentMethod as Record<string, string>)[inv.paymentMethod || ''] || ''
@@ -487,7 +472,8 @@ ${body}
 
   return {
     html: flattenHtml(html),
-    css: `${CSS}\n  .a-left { text-align: left; }\n  .a-center { text-align: center; }\n  .a-right { text-align: right; }\n${options?.lineColumns ? PRINT_LINE_CSS : ''}`,
+    css: `${CSS}\n  .a-left { text-align: left; }\n  .a-center { text-align: center; }\n  .a-right { text-align: right; }\n${options?.lineColumns ? PRINT_LINE_CSS : ''}`
+      + (texts.reason || texts.terms ? DOC_TEXT_CSS : ''),
   }
 }
 
