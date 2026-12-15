@@ -19,6 +19,7 @@
 import { ref, computed } from 'vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
+import { refundGoesByBank } from 'ui-shared/cash-register/receipt-refusal'
 import { stockReceiptLevelsQuery } from 'config/stock-receipt-price'
 import type { PrintSettings } from '../print-settings'
 import type { DocumentTypeConfig, PrintChoice, UseDocumentFormOptions } from './types'
@@ -324,6 +325,18 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     }
   }
 
+  /**
+   * #1247: a credit note refused because nothing at the counter can give its money back (its invoice was not paid
+   * there, or its receipt is another system's) is issued by bank transfer in one press: the method changes, the
+   * draft is saved and issued, as the refusal says to do by hand.
+   */
+  const issueByBankOffered = computed(() => config.apiType === 'credit_note' && config.direction === 'outgoing'
+    && refundGoesByBank(issuer.lastRefusal.value) && form.paymentMethod !== 'bank_transfer')
+  async function issueByBank() {
+    form.paymentMethod = 'bank_transfer'
+    await issueFromForm(null)
+  }
+
   /** FR-22.21: a credit or debit note for this invoice — its form opens on the invoice's customer and lines. */
   function openNote(type: 'credit_note' | 'debit_note') {
     const id = route.params.id
@@ -389,7 +402,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     /** A linker that made this new document itself tells the view it is the same document (FR-22.16). */
     adoptCreated: (id: string) => opts.onCreated?.(id),
     // FR-22.17/.18: issue from the form, and the stock check in front of it
-    issuable, isDraftDoc, issuing, issueFromForm, issueError, lineRefusalOf,
+    issuable, isDraftDoc, issuing, issueFromForm, issueError, lineRefusalOf, issueByBankOffered, issueByBank,
     // FR-31.6 / .8: what the shell says of a failed load (with Retry: `loadDocument`) and of a refused save.
     loadError: feedback.loadError,
     refusal: feedback.refusal,

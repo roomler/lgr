@@ -1326,7 +1326,10 @@ describe('a refund recorded later (/payments, §2.5)', () => {
       await send(w, inv.id)
       await Invoice.updateOne({ _id: inv.id }, { $set: { paymentMethod: 'cash', status: 'paid', amountPaid: 24, amountDue: 0, payments: [{ date: new Date(), amount: 24, method: 'cash', origin: 'cash_on_issue' }] } })
       const note = await issuedNote(w, inv)
-      expect((await pay(w, note.id, 24)).json.code).toBe('no_receipt_to_storno')
+      const r = await pay(w, note.id, 24)
+      // #1247: paid at the counter before LGR printed, and it says that, of this invoice.
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'none', invoice: { id: inv.id, number: (await raw(inv.id)).invoiceNumber } })
+      expect(r.json.message).toContain('before LGR printed')
     })
 
     it('an imported invoice\'s credit note, written by a person: nothing to cite', async () => {
@@ -1334,7 +1337,10 @@ describe('a refund recorded later (/payments, §2.5)', () => {
       const contact = await draftOf(w, { method: 'bank_transfer' })
       const { invoiceId } = await importedInvoice(w, contact.contactId)
       const note = await issuedNote(w, { id: invoiceId, contactId: contact.contactId })
-      expect((await pay(w, note.id, 24)).json.code).toBe('no_receipt_to_storno')
+      const r = await pay(w, note.id, 24)
+      // #1247: the other system printed its receipt, and the refusal says so, of this invoice.
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'imported', invoice: { id: invoiceId } })
+      expect(r.json.message).toContain('imported from another system')
     })
 
     it('a receipt on delivery holds nothing to give back: its money is the courier\'s', async () => {
@@ -1998,10 +2004,67 @@ describe('what backs a refund, in doubt: a person settles it, and it holds what 
       const r = await pay(w, note.id, 24)
 
       expect(r.status).toBe(409)
-      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'none' })
-      expect(r.json.message).toContain('paid by bank')
+      // #1247: paid, never at the counter: the money goes back the way it came, and the invoice is named.
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'bank', invoice: { id: inv.id, number: (await raw(inv.id)).invoiceNumber } })
+      expect(r.json.message).toContain('not paid in cash or by card at the counter')
       expect((await shown(w, note.id)).refundable).toBe(0)
       expect((await pay(w, note.id, 24, 'bank_transfer')).status).toBe(200)
+    })
+
+    /**
+     * #1247, as production met it: a note started in cash for an invoice paid by bank and still unpaid. Its issue
+     * tried to give back cash nobody took, and the refusal named every cause at once, "imported" among them.
+     */
+    it('an invoice with nothing paid: nothing goes back at the counter, it says so of that invoice, and by bank the note issues', async () => {
+      const w = await tillWorld(app)
+      const inv = await draftOf(w, { method: 'bank_transfer' })
+      expect((await send(w, inv.id)).status).toBe(200)
+      const note = await noteOn(w, inv)
+      const before = await footprint(w)
+
+      const r = await send(w, note.id)
+
+      expect(r.status).toBe(409)
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'unpaid', invoice: { id: inv.id, number: (await raw(inv.id)).invoiceNumber } })
+      expect(r.json.message).toContain('has no payment recorded')
+      // Refused before the claim: still a draft, with no number, no stock and nothing printed.
+      expect(await footprint(w)).toEqual(before)
+      expect((await raw(note.id)).status).toBe('draft')
+
+      // The way out the form offers in one press: its method, then the issue.
+      expect((await w.call('PUT', `/invoices/${note.id}`, { paymentMethod: 'bank_transfer' })).status).toBe(200)
+      const issued = await send(w, note.id)
+      expect(issued.status).toBe(200)
+      expect(await raw(note.id)).toMatchObject({ status: 'sent', paymentMethod: 'bank_transfer', amountPaid: 0 })
+      expect(await stornosOf(note.id)).toHaveLength(0)
+    })
+
+    it('the same of an imported invoice paid by bank: the import is not the reason, the money is', async () => {
+      const w = await tillWorld(app)
+      const inv = await draftOf(w, { method: 'bank_transfer' })
+      expect((await send(w, inv.id)).status).toBe(200)
+      await Invoice.updateOne({ _id: inv.id }, { $set: { 'statusHistory.0.reason': 'ocr_import' } })
+      const note = await noteOn(w, inv, { method: 'card' })
+
+      const r = await send(w, note.id)
+
+      expect(r.status).toBe(409)
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'unpaid', invoice: { id: inv.id } })
+    })
+
+    it('a note whose invoice is not in LGR: nothing to cite, and it says that', async () => {
+      const w = await tillWorld(app)
+      const inv = await draftOf(w, { method: 'bank_transfer' })
+      expect((await send(w, inv.id)).status).toBe(200)
+      const note = await issuedNote(w, inv)
+      // A note is created only with its invoice: this is data older than that rule.
+      await Invoice.updateOne({ _id: note.id }, { $unset: { relatedInvoiceId: 1 } })
+
+      const r = await pay(w, note.id, 24)
+
+      expect(r.status).toBe(409)
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'no_invoice' })
+      expect(r.json.invoice).toBeUndefined()
     })
 
     it('settled printed with no number: the invoice is paid, the dialog no longer says the receipts hold it, and the door names it', async () => {

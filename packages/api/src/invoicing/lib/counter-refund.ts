@@ -19,9 +19,10 @@ import { outstandingOf } from 'services/biz/invoice-payment'
 import { saleProgress } from 'services/biz/cash-register/in-doubt'
 import { PAYMENT_STORNO } from 'services/biz/cash-register/pos-union'
 import {
-  PAYMENT_IN_PROGRESS, citeableElsewhere, citeableOn, claimantsOf, devicesThatCite, doubtRefusal, exceedsPaid, exceedsReceipts, fittingAmount, inDoubtRefusal, noReceiptToStorno, onOtherDevice, paymentStornoDocument,
+  PAYMENT_IN_PROGRESS, citeableElsewhere, citeableOn, claimantsOf, devicesThatCite, doubtRefusal, exceedsPaid, exceedsReceipts, fittingAmount, inDoubtRefusal, onOtherDevice, paymentStornoDocument,
   printsRefund, receiptInDoubt, receiptsOf, refundBacking, refundCap, refundNeed, runReceiptSteps, whyNoCitation, type ReceiptTender,
 } from 'services/biz/cash-register/payment-receipt.service'
+import { noReceiptToStorno } from 'services/biz/cash-register/no-citation'
 import { drawOn, holdEnough, wantedBy, type ByRate } from 'services/biz/cash-register/refund-budget'
 import { grossByRate } from 'services/biz/cash-register/receipt-lines'
 import { receiptMode, type ReceiptMode } from 'services/biz/cash-register/receipt-mode'

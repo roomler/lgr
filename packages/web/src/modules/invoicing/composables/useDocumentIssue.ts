@@ -103,6 +103,8 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
   const lastReceiptTakesPayment = ref(false)
   /** FR-31.8: the articles the last refusal is about, so the form can mark their lines. Cleared by the next attempt. */
   const lastShortages = ref<LineShortage[]>([])
+  /** #1247: what the last refusal was, by its code and reason, for the way out the form offers. Cleared by the next attempt. */
+  const lastRefusal = ref<{ code?: string; reason?: string } | null>(null)
 
   type Then = (invoice: any) => Promise<void> | void
   /** The document waiting on the transfer dialog, and what its caller does once it is issued. */
@@ -156,6 +158,7 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
     if (lastError.value) withdraw(lastError.value)
     lastError.value = ''
     lastShortages.value = []
+    lastRefusal.value = null
     const notice = issuedReceiptNotice(invoice)
     lastReceiptError.value = notice ? t(notice.key, { reason: invoice.receiptError, amount: (Number(invoice.refunded) || 0).toFixed(2) }) : ''
     lastReceiptTakesPayment.value = !!notice?.takesPayment
@@ -167,6 +170,8 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
   function failed(e: any): IssueOutcome {
     lastError.value = receiptRefusalMessage(t, e, t('common.operationFailed'))
     lastShortages.value = shortagesOfRefusal(e)
+    const data = e?.response?.data
+    lastRefusal.value = data?.code ? { code: data.code, reason: data.reason } : null
     showError(lastError.value)
     return 'failed'
   }
@@ -179,6 +184,7 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
     const loading = opts.loading
     if (loading) loading.value = true
     lastShortages.value = []
+    lastRefusal.value = null
     try {
       const { invoice, check, overlap } = await prepareDocumentIssue(doc._id, flags)
       const type = doc.type || invoice.type
@@ -285,7 +291,7 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
   }
 
   return {
-    transfer, issue, confirmTransfers, issueWithoutTransfers, lastError, lastShortages, lastReceiptError, lastReceiptTakesPayment, paymentConfirm, answerPayment,
+    transfer, issue, confirmTransfers, issueWithoutTransfers, lastError, lastShortages, lastRefusal, lastReceiptError, lastReceiptTakesPayment, paymentConfirm, answerPayment,
     dispatchOverlap, issueDespiteOverlap, overlapLinked,
   }
 }

@@ -5,6 +5,27 @@
  * Import-pure: the payment dialog, the issue flow and a unit test read it.
  */
 
+/**
+ * Why a credit note's refund has no receipt to storno, by the refusal's `reason`. `none` and a reason an older or newer
+ * server sends that this does not know read as the general message.
+ */
+const NO_RECEIPT_KEYS: Record<string, string> = {
+  no_number: 'cashRegister.receipt.noReceiptNumber',
+  other_kind: 'cashRegister.receipt.noReceiptOfKind',
+  unpaid: 'cashRegister.receipt.noReceiptUnpaid',
+  bank: 'cashRegister.receipt.noReceiptByBank',
+  imported: 'cashRegister.receipt.noReceiptImported',
+  no_invoice: 'cashRegister.receipt.noReceiptNoInvoice',
+}
+
+/**
+ * #1247: the refusals whose way out is the bank, so a draft credit note in cash or by card is issued by bank
+ * transfer in one press. Each says why nothing at the counter can give this money back.
+ */
+export function refundGoesByBank(data: { code?: string } | null | undefined): boolean {
+  return data?.code === 'no_receipt_to_storno'
+}
+
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
 export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean } | null | undefined): string | null {
   switch (data?.code) {
@@ -40,10 +61,9 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'delivery_receipt_owed': return 'cashRegister.receipt.deliveryOwed'
     case 'receipts_unfinished': return 'cashRegister.receipt.unfinished'
     case 'close_interrupted': return 'pos.close.interrupted'
-    // FR-23 R2: a refund on a credit note.
+    // FR-23 R2: a refund on a credit note. #1247: with no receipt in LGR, what the invoice says of its money.
     case 'no_receipt_to_storno':
-      if (data.reason === 'no_number') return 'cashRegister.receipt.noReceiptNumber'
-      return data.reason === 'other_kind' ? 'cashRegister.receipt.noReceiptOfKind' : 'cashRegister.receipt.noReceiptToStorno'
+      return NO_RECEIPT_KEYS[String(data.reason)] ?? 'cashRegister.receipt.noReceiptToStorno'
     case 'refund_exceeds_receipts': return data.atIssue ? 'cashRegister.receipt.refundExceedsAtIssue' : 'cashRegister.receipt.refundExceeds'
     case 'refund_exceeds_paid': return data.atIssue ? 'cashRegister.receipt.refundExceedsPaidAtIssue' : 'cashRegister.receipt.refundExceedsPaid'
     case 'receipt_on_other_device': return 'cashRegister.receipt.refundOtherDevice'
@@ -68,11 +88,14 @@ export function isFailedPrint(data: { code?: string } | null | undefined): boole
   return data?.code === 'fiscal_error'
 }
 
-/** The receipts a refusal names: the one in doubt, or the ones a session cannot close over; the lines a price refusal names. */
-export function receiptRefusalParams(data: { receipt?: { number?: string }; document?: string; receipts?: Array<{ id?: string; number?: string | null; invoice?: string }>; left?: number; deviceNumbers?: string[]; last?: number; lines?: Array<{ line?: number }> } | null | undefined): { number: string; numbers: string; left: string; devices: string; last: string; lines: string } {
+/**
+ * The receipts a refusal names: the one in doubt, or the ones a session cannot close over; the lines a price refusal
+ * names; the invoice a credit note's refund has no receipt of (#1247).
+ */
+export function receiptRefusalParams(data: { receipt?: { number?: string }; document?: string; receipts?: Array<{ id?: string; number?: string | null; invoice?: string }>; left?: number; deviceNumbers?: string[]; last?: number; lines?: Array<{ line?: number }>; invoice?: { number?: string } } | null | undefined): { number: string; numbers: string; left: string; devices: string; last: string; lines: string; invoice: string } {
   const numbers = (data?.receipts ?? []).map(r => r.number ?? r.invoice ?? r.id ?? '').filter(Boolean).join(', ')
   const lines = (Array.isArray(data?.lines) ? data!.lines : []).map(l => l?.line).filter(n => n !== undefined && n !== null).join(', ')
-  return { number: data?.receipt?.number ?? data?.document ?? '', numbers, left: (Number(data?.left) || 0).toFixed(2), devices: (data?.deviceNumbers ?? []).join(', '), last: data?.last === undefined ? '' : String(data.last), lines }
+  return { number: data?.receipt?.number ?? data?.document ?? '', numbers, left: (Number(data?.left) || 0).toFixed(2), devices: (data?.deviceNumbers ?? []).join(', '), last: data?.last === undefined ? '' : String(data.last), lines, invoice: data?.invoice?.number ?? '' }
 }
 
 /** The message for a refused request: the receipt's own, the server's, or `fallback`. */
