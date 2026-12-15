@@ -1007,3 +1007,34 @@ LGR, with articles already below zero from the stock they brought over.
   nothing to transfer, a transfer offered and declined, the switch off, a received bill's void).
 - On prod (2026-12-15): a demo-org invoice for 3 of an article at 0 was issued through the web's own issue modules and
   voided; the first shop issue below zero followed a minute after the deploy.
+
+## A credit note takes its invoice's payment method, and a refused refund names its case (2026-12-15, #1247)
+
+A regal-pz credit note on the imported INV-3000102125 (by bank transfer, nothing paid yet) would not issue. The draft
+was started with „+ Нов" and its invoice picked after, a path that copied the lines only, so the note kept the form's
+default method, cash. Its issue then tried to give back in cash money nobody had taken at the counter. The refusal
+named every cause at once, „внесена от друга система" among them, and read as "an imported invoice takes no credit
+note". The import was never the cause; the money was.
+
+- **The note takes its invoice's payment method** when its invoice is picked (`parts/party.ts`,
+  `relatedInvoiceAutofill`), as one opened from the invoice does (`noteFromInvoice`).
+- **The refusal says which case it is** (`services/biz/cash-register/no-citation.ts`). With no receipt in LGR,
+  `whyNoCitation` reads what the invoice says of its money. The 409 `no_receipt_to_storno` carries a `reason` and
+  `invoice: { id, number }`:
+  - `unpaid`: nothing paid on the invoice, so the note lowers what is owed;
+  - `bank`: paid, never in cash or by card;
+  - `imported`: paid at the counter in the system it came from;
+  - `none`: paid at the counter before FR-23;
+  - `no_invoice`: no invoice in LGR.
+
+  Each reason has its own words in the four languages (`receipt-refusal.ts`, `NO_RECEIPT_KEYS`).
+- **One press issues it by bank transfer.** On such a refusal the form's „Не е издаден" alert offers „Издай по банков
+  път" (`issue-by-bank`), which sets the method, saves and issues.
+- What prints and what is refused did not change. A cash refund on an imported invoice paid in cash is #1248: a storno
+  citing the receipt PlusMinus printed.
+- Tests: `integration/cash-invoice-refunds.flow.test.ts` covers the production case, an imported invoice paid by bank,
+  and a note with no invoice in LGR; the bank, pre-FR and imported cases assert their reason. `unit/receipt-lines.test.ts`
+  checks the keys in all four languages.
+- On prod (2026-12-15, `v20261215-0aadd47117bd`): the door, asked read-only in `deploy/lgr-ops` of the staff's draft
+  DRF-INV-2026-01969, answers `unpaid` and names INV-3000102125; of the newest imported cash invoice, `imported`. The
+  bundle carries `issue-by-bank` and the four languages' words.

@@ -128,6 +128,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   invoice (`noteFromInvoice`: customer, the invoice, currency and rate, payment method, lines as
   sold). ⚠ The customer is set without `onContactChange`: its price re-resolution would replace the
   prices the invoice charged.
+- ⚠ **A note whose invoice is picked in the form** („+ Нов", then the invoice: `relatedInvoiceAutofill`,
+  `parts/party.ts`) takes its lines AND its payment method (#1247). Without the method it kept the form's default,
+  cash, on an invoice paid by bank, and its issue was refused for a cash refund nobody had taken. A field copied
+  from the invoice is copied on both paths, this one and `noteFromInvoice`.
 
 ## One list of actions for a document's two bars; „Издай и печатай" asks how to print (2026-11-15)
 
