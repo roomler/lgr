@@ -2,6 +2,7 @@ import { markdownToPdf, mdText } from './base.pdf.js'
 import { SHEET_LINE_SEPARATOR_CSS } from './line-grid.js'
 import { orderSheetI18n, type OrderSheetCtx } from '../order-sheet.i18n.js'
 import { sheetCodeColumns } from '../print-line-columns.js'
+import { orderTexts } from '../document-texts.js'
 
 /** On top of the plain markdown page: the dotted rule between two lines (`line-grid.ts`). */
 export const ORDER_SHEET_CSS = SHEET_LINE_SEPARATOR_CSS
@@ -98,8 +99,11 @@ export function buildOrderSheetMarkdown(ctx: OrderSheetCtx, variant: 'supplier' 
     md += `\n`
   }
 
-  if (ctx.order.notes) md += `**${t.notes}:** ${esc(ctx.order.notes)}\n\n`
-  if (ctx.order.terms && variant === 'supplier') md += `**${t.terms}:** ${esc(ctx.order.terms)}\n\n`
+  // The order's notes and terms, on both sheets, whenever they hold text (#1253, owner 2026-12-15: until then the
+  // internal sheet printed no terms).
+  const { notes, terms } = orderTexts(ctx.order)
+  if (notes) md += `**${t.notes}:** ${esc(notes)}\n\n`
+  if (terms) md += `**${t.terms}:** ${esc(terms)}\n\n`
   md += `---\n\n*${t.generated}: ${new Date().toISOString().split('T')[0]}*\n`
 
   return md

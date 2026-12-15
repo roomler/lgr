@@ -2,6 +2,7 @@ import ExcelJS from 'exceljs'
 import { NUM_FMT, createWorkbook, finalizeWorkbook, lineBorder, type LineNeighbours } from './base.excel.js'
 import { orderSheetI18n, type OrderSheetCtx } from '../order-sheet.i18n.js'
 import { sheetCodeColumns } from '../print-line-columns.js'
+import { orderTexts } from '../document-texts.js'
 
 /**
  * Per-supplier-group Order sheets.
@@ -176,13 +177,15 @@ export async function generateOrderSheetXLSX(ctx: OrderSheetCtx, variant: 'suppl
     })
   }
 
-  if (ctx.order.notes) {
+  // The order's notes and terms, on both sheets, whenever they hold text (#1253; the PDF's `orderTexts`).
+  const { notes, terms } = orderTexts(ctx.order)
+  if (notes) {
     ws.addRow([]).commit()
-    const r = ws.addRow([`${t.notes}: ${ctx.order.notes}`])
+    const r = ws.addRow([`${t.notes}: ${notes}`])
     r.commit()
   }
-  if (ctx.order.terms && variant === 'supplier') {
-    const r = ws.addRow([`${t.terms}: ${ctx.order.terms}`])
+  if (terms) {
+    const r = ws.addRow([`${t.terms}: ${terms}`])
     r.commit()
   }
 

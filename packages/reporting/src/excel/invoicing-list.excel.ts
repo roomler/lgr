@@ -26,6 +26,11 @@ export interface InvoiceExportRow {
   amountDue?: number
   reference?: string
   notes?: string
+  /** The document's sheet prints these when they hold text (#1253); a list prints none of them. */
+  terms?: string
+  reason?: string
+  /** The print note: the request's own, when it brings one, else the document's (the export route sets it). */
+  printNote?: string
   /** Sum of applied payments grouped by method. Keys absent when no payment of that method. */
   paymentsByMethod?: Partial<Record<PaymentMethod, number>>
   /** Canonical method(s) used by this document, comma-joined when a document mixes methods. */

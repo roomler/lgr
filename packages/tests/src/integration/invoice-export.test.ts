@@ -205,20 +205,30 @@ describe('Invoice export generation', () => {
     expect(cells.at(-1)).toMatch(/^\d+\.\d\d$/)
   })
 
-  it('single-object XLSX: no notes block — the sheet is the document, not its commentary', async () => {
+  // LGR-03 (2026-08) took the raw notes block off this sheet: it restated the tax base the totals state. #1253 (owner,
+  // 2026-12-15: what the form holds prints when it holds text) brings the notes back as the PDF prints them: „Словом"
+  // without its tax-base tail, the rest under it, neither labelled.
+  it('single-object XLSX: the notes print as on the PDF, without the tax-base tail and without a label', async () => {
     const org = await createTestOrg()
     const contact = await createTestContact(org._id)
-    const inv = await createTestInvoice(org._id, contact._id, { invoiceNumber: 'INV-2026-NONOTES' })
-    const row = { ...mapInvoiceToRow(inv), notes: 'Словом : двадесет и едно евро' }
-    const buf = await generateInvoicingSingleXLSX(row as any, 'detailed', undefined, 'en')
+    const inv = await createTestInvoice(org._id, contact._id, { invoiceNumber: 'INV-2026-NOTES' })
+    const sheetText = async (notes: string) => {
+      const buf = await generateInvoicingSingleXLSX({ ...mapInvoiceToRow(inv), notes } as any, 'detailed', undefined, 'en')
+      const { default: ExcelJS } = await import('exceljs')
+      const wb = new ExcelJS.Workbook()
+      await wb.xlsx.load(buf as any)
+      let text = ''
+      wb.worksheets[0].eachRow(r => { text += (r.values as any[]).slice(1).join('|') + '\n' })
+      return text
+    }
 
-    const { default: ExcelJS } = await import('exceljs')
-    const wb = new ExcelJS.Workbook()
-    await wb.xlsx.load(buf as any)
-    let text = ''
-    wb.worksheets[0].eachRow(r => { text += (r.values as any[]).slice(1).join('|') + '\n' })
-    expect(text).not.toContain('Словом')
+    const text = await sheetText('Словом : двадесет и едно евро, Данъчна основа 18.00 €\nДоставка до склада.')
+    expect(text).toContain('Словом : двадесет и едно евро')
+    expect(text).not.toContain('Данъчна основа 18.00')
+    expect(text).toContain('Доставка до склада.')
     expect(text).not.toContain('Notes')
+    // Empty or blank notes print nothing: the sheet is the one without them.
+    expect(await sheetText('  \n ')).toBe(await sheetText(''))
   })
 
   it('printNote is stored on the document and reprints with it', async () => {

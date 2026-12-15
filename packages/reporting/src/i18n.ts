@@ -96,6 +96,8 @@ export interface ExportI18n {
     rows: string
     notes: string
   }
+  /** A document's own texts on its sheet (#1253), each before its text. The print note, „Словом" and the notes carry none, as on the PDF. */
+  text: { reason: string; terms: string }
   footer: {
     totalLabel: string
     totalsLabel: string
@@ -184,6 +186,7 @@ const en: ExportI18n = {
     rows: 'Documents',
     notes: 'Notes',
   },
+  text: { reason: 'Reason', terms: 'Terms' },
   footer: {
     totalLabel: 'Total:',
     totalsLabel: 'Totals:',
@@ -273,6 +276,7 @@ const bg: ExportI18n = {
     rows: 'Документи',
     notes: 'Забележки',
   },
+  text: { reason: 'Основание', terms: 'Условия' },
   footer: {
     totalLabel: 'Общо:',
     totalsLabel: 'Общи стойности:',
@@ -361,6 +365,7 @@ const de: ExportI18n = {
     rows: 'Dokumente',
     notes: 'Anmerkungen',
   },
+  text: { reason: 'Grund', terms: 'Bedingungen' },
   footer: {
     totalLabel: 'Gesamt:',
     totalsLabel: 'Summen:',
@@ -450,6 +455,7 @@ const mk: ExportI18n = {
     rows: 'Документи',
     notes: 'Забелешки',
   },
+  text: { reason: 'Основ', terms: 'Услови' },
   footer: {
     totalLabel: 'Вкупно:',
     totalsLabel: 'Вкупни суми:',

@@ -7,6 +7,7 @@ import { exportI18n, statusLabel, type ExportLocale } from '../i18n.js'
 import { invoiceDocI18n, invoiceDocTitle, printsOriginalAndCopy } from '../invoice-doc.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
 import { printLineColumns, type PrintLineSpec } from '../print-line-columns.js'
+import { documentTexts } from '../document-texts.js'
 
 type HeaderKey = keyof ReturnType<typeof exportI18n>['header']
 
@@ -103,6 +104,44 @@ export async function generateInvoicingSingleXLSX(
   }
   let rowNo = 0
 
+  // #1253 (owner, 2026-12-15): the document's texts print whenever they hold text, as on its PDF and read as it reads
+  // them (`document-texts.ts`): the print note under the title, a note's reason with the fields, „Словом", the notes
+  // and the terms under the totals.
+  const texts = documentTexts(row)
+  const widths = hasLineTable ? lineDefs.map(c => c.width) : FIELD_BLOCK_WIDTHS
+  /**
+   * One text, wrapped: with its label in the field block's style (a reason, the terms), or across the sheet without one,
+   * as the PDF prints it (the print note, „Словом", the notes). Excel never sizes a merged row to its text, so the
+   * row's height is worked out from the width the text has.
+   */
+  const textRow = (label: string | null, text: string) => {
+    const from = label && valueStart > 1 ? valueStart : 1
+    const value = label && from === 1 ? `${label}: ${text}` : text
+    const values: any[] = new Array(lastCol).fill(null)
+    if (from > 1) values[0] = `${label}:`
+    values[from - 1] = value
+    const r = worksheet.addRow(values)
+    rowNo++
+    if (from > 1) mergeRow(rowNo)
+    else if (lastCol > 1) worksheet.mergeCells(rowNo, 1, rowNo, lastCol)
+    const perLine = Math.max(1, Math.floor(widths.slice(from - 1, lastCol).reduce((s, w) => s + w, 0) * 0.9))
+    const lines = value.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / perLine)), 0)
+    r.height = Math.max(17, lines * 15 + 2)
+    r.getCell(from).alignment = { horizontal: 'left', vertical: 'top', wrapText: true, indent: 1 }
+    if (from > 1) {
+      const labelCell = r.getCell(1)
+      labelCell.font = { bold: true }
+      labelCell.alignment = { horizontal: labelEnd > 1 ? 'right' : 'left', vertical: 'top', indent: 1 }
+      labelCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA_FILL } }
+      for (let c = 1; c <= lastCol; c++) r.getCell(c).border = CARD_BORDER
+    }
+    r.commit()
+  }
+  const blankRow = () => {
+    worksheet.addRow([]).commit()
+    rowNo++
+  }
+
   /** One copy of the document: its title (with its mark), the field block, the line table and the totals. */
   const writeCopy = (mark: string | null) => {
     // ── Title: document kind + number, centred over the sheet and closed by a rule ──
@@ -132,6 +171,10 @@ export async function generateInvoicingSingleXLSX(
     closing.commit()
     worksheet.addRow([]).commit()
     rowNo++
+    if (texts.printNote) {
+      textRow(null, texts.printNote)
+      blankRow()
+    }
 
     // ── Document fields: shaded label, typed value beside it, boxed so the block reads as a
     //    card rather than as text floating on the grid. ──
@@ -166,6 +209,7 @@ export async function generateInvoicingSingleXLSX(
       for (let c = 1; c <= lastCol; c++) r.getCell(c).border = CARD_BORDER
       r.commit()
     }
+    if (texts.reason) textRow(i18n.text.reason, texts.reason)
     worksheet.addRow([]).commit()
     rowNo++
 
@@ -225,6 +269,13 @@ export async function generateInvoicingSingleXLSX(
       worksheet.addRow([]).commit()
       rowNo++
     }
+
+    // As on the PDF: „Словом" and the notes without a label (a purchase bill's form calls its notes „Основание", an
+    // invoice's „Бележки"), the terms with theirs.
+    const tail = ([[null, texts.words], [null, texts.notes], [i18n.text.terms, texts.terms]] as [string | null, string][])
+      .filter(([, text]) => text)
+    for (const [label, text] of tail) textRow(label, text)
+    if (tail.length) blankRow()
   }
 
   // #1251: an outgoing invoice, credit note or debit note is handed out as the ОРИГИНАЛ and an unmarked copy, each
