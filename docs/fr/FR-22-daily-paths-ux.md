@@ -712,6 +712,7 @@ the owner asks. Everything merged is on production.
 | 7 | FR-22.60 cash sale → invoice (D-5) | merged: #249 (owned by another session) |
 | 7 | FR-22.56–.59 | FR-21 R5 requirements |
 | owner, 2026-12-15 | FR-22.16 reversed (#1264), the party before an issue (#1263) | the save actions of the document, order and movement forms and of a reservation return to their list; a document is issued or received only with its party. P6 15 → 16 clicks and P7-chain 19 → 23 (the proforma or the order opened again from its list; a new draft order is found by its customer, the list putting the highest number first): what the return costs the walks, P7-chain one over its target of 22 |
+| owner, 2026-12-15 | drafts first on every list (#1296) | under the number a list puts its drafts first: a new draft is the first row of the list its „Запази" returns to. P7-chain 23 → 22 clicks, 9 → 8 typed (the saved order opens from the first row, no search by its customer): its target of 22 again. P6 stays at 16 |
 
 Found along the way and fixed on its own:
 - the fiscal-device address check (#257; S-30, GHSA-5qqr-5jf7-pq2q, published 2026-10-26);

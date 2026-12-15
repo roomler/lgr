@@ -44,6 +44,11 @@ Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps on
    chunks that are gone, and every page shows "LGR could not start" (`web/index.html`). Restart it after each build.
 10. **Chromium does not hand a spec the body of a multipart request that carries a file**: `postData()` and
     `postDataBuffer()` come back empty. Prove what such a request asked by what the server did (`products-import.spec.ts`).
+11. **On a list that puts its drafts first (#1296) a draft's number holds an issued one's**: `DRF-ORDI-2026-00003`
+    contains `ORDI-2026-00003`, and the draft stands first. Find a document on a list by its whole number
+    (`getByRole('link', { name, exact: true })`, `tests/helpers/row-actions.ts#rowOf`), never `hasText`. What a spec
+    issued stands after every draft the night left, past a page of them off page one: open the list with
+    `?q=<number>`, or, in a walk, keep a few drafts (`tests/helpers/ux-budget.ts#fewDraftsAhead`).
 
 ## Post-Implementation Testing
 

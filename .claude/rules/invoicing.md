@@ -83,8 +83,10 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
 ## The document lists open on the number, the highest first (2026-12-08)
 
 A list of documents that names no sort answers by its number, the highest first (`config/list-sorts`), and its grid
-asks for the same; a column the user sorts by wins. The default and the grids: `web-app.md`.
+asks for the same; a column the user sorts by wins. Under the number, in either order, the drafts come first
+(owner, 2026-12-15, #1296). The default, the drafts and the grids: `web-app.md`.
 
 - ⚠ A list of one `type` and no direction (Proforma, Offers, the register's documents in Reports) is not ordered by the
   direction's index: it is read through `{ orgId, type, issueDate }` and sorted in memory, as it was by `createdAt`.
-  `integration/list-plans.flow.test.ts` holds that, beside the direction lists' index-only pages.
+  `integration/list-plans.flow.test.ts` holds that, beside the direction lists' index-only pages. Its drafts, first
+  under the number (#1296), are read through `{ orgId, status }` and sorted in memory too.

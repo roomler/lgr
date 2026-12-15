@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { startWalk, uxApi } from '../helpers/ux-budget'
+import { fewDraftsAhead, startWalk, uxApi } from '../helpers/ux-budget'
 import { lineQuantity } from '../helpers/document-form'
 
 /**
@@ -79,6 +79,9 @@ test('P6 proforma: quote, convert to an invoice, issue and print it', async ({ p
   const customer = (contacts || []).find((c: any) => c.companyName === CUSTOMER)
   expect(customer, CUSTOMER).toBeTruthy()
   const since = new Date(Date.now() - 1000)
+  // The issued proforma and the issued invoice are the first issued rows of their lists, after the drafts (#1296).
+  await fewDraftsAhead(api, 'proformas')
+  await fewDraftsAhead(api, 'sales')
 
   const walk = await startWalk(page, testInfo, {
     id: 'P6',
@@ -140,7 +143,8 @@ test('P6 proforma: quote, convert to an invoice, issue and print it', async ({ p
   const savedValid = String(proforma.dueDate || '').split('T')[0]
 
   // ── 3. The customer accepts: the proforma opens from its number on the list, and converts on its own form ──
-  await walk.click(page.getByRole('link', { name: proforma.invoiceNumber }).first(), 'open the proforma from the list')
+  // By its whole number: a draft's DRF-PRF-2026-00004 holds PRF-2026-00004, and the drafts come first (#1296).
+  await walk.click(page.getByRole('link', { name: proforma.invoiceNumber, exact: true }).first(), 'open the proforma from the list')
   await page.waitForURL(new RegExp(`/invoicing/proforma/${proforma._id}/edit`))
   await expect(page.getByRole('heading', { name: 'Редактиране на проформа фактура' })).toBeVisible()
   const nextIssued: string = (await api.get('/invoices/peek-next?type=invoice&direction=outgoing')).next
@@ -184,7 +188,7 @@ test('P6 proforma: quote, convert to an invoice, issue and print it', async ({ p
   }, { timeout: 15000 }).toMatch(/^(sent|paid)$/)
   // Printed, then the invoices list (#1264), the issued invoice in it.
   await page.waitForURL(/\/invoicing\/invoices(\?|$)/)
-  await expect(page.locator('tbody tr').filter({ hasText: issued.invoiceNumber })).toBeVisible()
+  await expect(page.locator('tbody tr').filter({ has: page.getByRole('link', { name: issued.invoiceNumber, exact: true }) })).toBeVisible()
   await walk.shot('invoice-issued-printed')
 
   walk.note(`Numbers: proforma ${proforma.draftNumber} → ${proforma.invoiceNumber} (printed ${prfFile.suggestedFilename()}), converted draft ${convertedNumber}, issued ${issued.invoiceNumber} (printed ${invFile.suggestedFilename()}).`)

@@ -125,9 +125,9 @@ test.describe('companion documents (Bulgarian UI)', () => {
     const plain = await issuedInvoice(session)
 
     await signInForUx(page)
-    // The list opens on the number, the highest first, and the three just issued hold the highest: all three are on
-    // its first page.
-    await page.goto('/invoicing/invoices', { waitUntil: 'networkidle' })
+    // The list opens on the number, the highest first, and the three just issued hold the highest of the issued: all
+    // three are on its first page once the drafts, which come first (#1296), are filtered out.
+    await page.goto('/invoicing/invoices?status=sent', { waitUntil: 'networkidle' })
     const head = page.locator('.v-data-table thead')
     await expect(head).toContainText('Свързани документи')
     await expect(head).not.toContainText('Допълнителни документи')

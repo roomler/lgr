@@ -159,7 +159,8 @@ test('P3 bill: the supplier invoice for goods already received', async ({ page, 
   await expect(backLink).toHaveText(bill.invoiceNumber)
   const billHref = await backLink.getAttribute('href')
   const billingActions = (await page.locator('.form-actions-bar').getByRole('button').allInnerTexts()).map(s => s.trim())
-  await page.goto('/inventory/movements?type=receipt', { waitUntil: 'networkidle' })
+  // Searched by its number: the drafts come first (#1296), and a night leaves more than a page of them.
+  await page.goto(`/inventory/movements?type=receipt&q=${encodeURIComponent(receiptNo)}`, { waitUntil: 'networkidle' })
   const listRow = page.locator('tbody tr').filter({ hasText: receiptNo })
   await expect(listRow.getByTestId('movement-billed')).toBeVisible()
 
