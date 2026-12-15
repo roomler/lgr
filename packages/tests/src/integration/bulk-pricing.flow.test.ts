@@ -192,14 +192,14 @@ describe('the dry run', () => {
 })
 
 describe('the arithmetic: exactly the ticked prices, by exactly their percentages', () => {
-  it('rounds to four decimals, a half away from zero; a negative percentage lowers', async () => {
+  it('rounds to eight decimals (four until #1254), a half away from zero; a negative percentage lowers', async () => {
     const tag = 'rounding'
     const a = await product(tag, { purchasePrice: 0.0472, sellingPrice: 19.99 })
-    const b = await product(tag, { purchasePrice: 0.3333, sellingPrice: 0.00005 })
+    const b = await product(tag, { purchasePrice: 0.00012345, sellingPrice: 0.00005 })
     await update({ filter: { tags: tag }, prices: [{ key: 'purchasePrice', percent: 10 }, { key: 'sellingPrice', percent: -15 }] })
-    expect(await lean(a._id)).toMatchObject({ purchasePrice: 0.0519, sellingPrice: 16.9915 })
-    // 0.3333 × 1.1 = 0.36663; 0.00005 × 0.85 rounds to 0 at four decimals… which is 0.0000425: 0.
-    expect(await lean(b._id)).toMatchObject({ purchasePrice: 0.3666, sellingPrice: 0 })
+    expect(await lean(a._id)).toMatchObject({ purchasePrice: 0.05192, sellingPrice: 16.9915 })
+    // 0.00012345 × 1.1 = 0.000135795: a half at the ninth decimal, up. 0.00005 × 0.85 = 0.0000425, which four made 0.
+    expect(await lean(b._id)).toMatchObject({ purchasePrice: 0.0001358, sellingPrice: 0.0000425 })
   })
 
   it('a ticked slot takes its new price fixed by hand, with its margin over the purchase price; the rest of the article stays', async () => {

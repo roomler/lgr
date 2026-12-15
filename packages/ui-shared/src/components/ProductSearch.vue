@@ -54,7 +54,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatNumber, intlLocale } from '../format/format'
+import { formatQuantity, intlLocale } from '../format/format'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useFieldSearch } from '../composables/field-search'
 import { useAccess } from '../access/useAccess'
@@ -158,7 +158,7 @@ function showAllResults() {
 
 // ── FR-28.24: the hit's second line — SKU · unit · stock · price ──
 const resolvedLocale = computed(() => props.locale || intlLocale())
-const fmtQty = (n: number) => formatNumber(n || 0, { lang: resolvedLocale.value, maxDecimals: 3 })
+const fmtQty = (n: number) => formatQuantity(n || 0, { lang: resolvedLocale.value })
 // FR-27.11.D: a price the role does not see is no price to show: the purchase price needs the cost figures, the selling
 // price its level.
 const access = useAccess()

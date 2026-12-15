@@ -135,7 +135,7 @@
                   {{ l.quantity }} {{ l.unit || '' }}
                   <div v-if="l.returned" class="text-caption text-medium-emphasis" data-testid="journal-line-returned">{{ $t('pos.storno.returned', { quantity: l.returned }) }}</div>
                 </td>
-                <td class="text-end">{{ fmtCurrency(l.unitPrice, doc.row.currency, 4) }}</td>
+                <td class="text-end">{{ fmtPrice(l.unitPrice, doc.row.currency) }}</td>
                 <td class="text-end">{{ l.taxRate }}</td>
                 <td class="text-end">{{ fmtCurrency(l.taxAmount, doc.row.currency) }}</td>
                 <td class="text-end">{{ fmtCurrency(l.lineTotal, doc.row.currency) }}</td>
@@ -202,7 +202,7 @@
 </template>
 
 <script setup lang="ts">
-import { intlLocale } from '../../format/format'
+import { formatPrice, intlLocale } from '../../format/format'
 /**
  * FR-21.13 — one cash-register sale or storno in full (`GET /cash-register/documents/:id`), from
  * whichever store holds it: its lines (an imported free-text line included, which counts and moves
@@ -266,8 +266,12 @@ const documentLink = computed(() => (doc.value && props.documentRoute && doc.val
 const canStorno = computed(() => canStornoJournalRow(doc.value?.row, accessGrant()))
 
 const localeCode = computed(() => intlLocale(props.locale || 'en'))
-function fmtCurrency(amount: number, currency?: string, digits?: number) {
-  return formatCurrency(amount, currency || 'EUR', localeCode.value, digits)
+function fmtCurrency(amount: number, currency?: string) {
+  return formatCurrency(amount, currency || 'EUR', localeCode.value)
+}
+/** A unit price (FR-31 D-5): four decimals at least, up to the eight a price keeps (#1254). */
+function fmtPrice(amount: number, currency?: string) {
+  return formatPrice(amount, currency || 'EUR', { lang: localeCode.value })
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')

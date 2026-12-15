@@ -109,11 +109,23 @@ describe('rule 1 on a sales document: the Seller saves a price the form could ha
     expect(r.json.invoice.lines.map((l: any) => l.unitPrice)).toEqual([10, 8, 5])
   })
 
-  it('a price rounded on its way (under half the fourth decimal) is the same price; one beyond it is not', async () => {
+  // #1254: a price keeps eight decimals, so what rounding on its way may move is under half the eighth (the fourth until
+  // then, when 8.00004 was the same price as 8).
+  it('a price rounded on its way (under half the eighth decimal) is the same price; one beyond it is not', async () => {
     const contactId = await customer(shop)
-    expect((await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ productId: bolt, unitPrice: 8.00004 }]))).status).toBe(200)
-    const off = await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ productId: bolt, unitPrice: 8.0002 }]))
-    expect({ status: off.status, code: off.json?.code }).toEqual({ status: 403, code: 'price_not_offered' })
+    expect((await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ productId: bolt, unitPrice: 8.000000004 }]))).status).toBe(200)
+    for (const unitPrice of [8.00000002, 8.00004]) {
+      const off = await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ productId: bolt, unitPrice }]))
+      expect({ unitPrice, status: off.status, code: off.json?.code }).toEqual({ unitPrice, status: 403, code: 'price_not_offered' })
+    }
+  })
+
+  it('an offered price and a quantity of eight decimals are saved as they are (#1254)', async () => {
+    const contactId = await customer(shop)
+    const chip = String((await createTestProduct(shop._id, { name: 'Chip', sellingPrice: 0.00012345, unit: 'pcs', taxRate: 20 } as any))._id)
+    const r = await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ productId: chip, unitPrice: 0.00012345, quantity: 0.12345678 }]))
+    expect(r.status).toBe(200)
+    expect(r.json.invoice.lines.map((l: any) => [l.quantity, l.unitPrice])).toEqual([[0.12345678, 0.00012345]])
   })
 
   it('the Sales Consultant and the Administrator type what they like', async () => {

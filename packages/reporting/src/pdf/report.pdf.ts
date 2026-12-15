@@ -12,7 +12,7 @@
  * its own grey-grid style, which they were not.
  */
 
-import { PRICE_DECIMALS } from 'config/price-precision'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, formatQtyText } from 'config/price-precision'
 import { markdownToPdf, escHtml as esc, flattenHtml } from './base.pdf.js'
 import {
   HOUSE_CSS,
@@ -87,28 +87,26 @@ function localeTag(locale?: string): string {
   return NUMBER_LOCALE[(locale || 'en').toLowerCase().split('-')[0]] || 'en-US'
 }
 
-function money(n: unknown, locale?: string, decimals = 2): string {
+function money(n: unknown, locale?: string, decimals = 2, maxDecimals = decimals): string {
   if (n === null || n === undefined || n === '') return ''
   const v = Number(n)
   if (Number.isNaN(v)) return ''
   try {
-    return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(v)
+    return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: decimals, maximumFractionDigits: maxDecimals }).format(v)
   } catch {
     return v.toFixed(decimals)
   }
 }
 
-/** A unit price: as an amount, to four decimals („12.5000"). */
+/** A unit price: as an amount, to four decimals at least („12.5000") and eight at most („0.00012345"). */
 function price(n: unknown, locale?: string): string {
-  return money(n, locale, PRICE_DECIMALS)
+  return money(n, locale, PRICE_MIN_DECIMALS, PRICE_DECIMALS)
 }
 
-/** Quantities print without trailing zeros ("16", "2.5"), as on the printed forms. */
+/** Quantities print without trailing zeros ("16", "2.5"), as on the printed forms, up to eight decimals. */
 function qty(n: unknown): string {
   if (n === null || n === undefined || n === '') return ''
-  const v = Number(n)
-  if (Number.isNaN(v)) return ''
-  return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(3)))
+  return formatQtyText(n)
 }
 
 function day(v: unknown): string {

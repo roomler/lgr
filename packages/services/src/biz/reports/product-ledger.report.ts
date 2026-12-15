@@ -8,6 +8,7 @@
  * something to re-derive in a second place.
  */
 
+import { QTY_DECIMALS, roundPrice, roundTo } from 'config/price-precision'
 import { getProductLedger, withoutLedgerCosts } from '../product-ledger.service.js'
 import {
   rowCapFor,
@@ -59,10 +60,10 @@ export async function runProductLedger(ctx: ReportHandlerContext): Promise<Repor
   const rows = entries.map(e => ({
     ...e,
     // `runningQty` duplicates `endQty` (the service says so); only one goes on screen.
-    quantityChange: +(e.quantityChange || 0).toFixed(3),
-    startQty: +(e.startQty || 0).toFixed(3),
-    endQty: +(e.endQty || 0).toFixed(3),
-    ...(costs ? { unitCost: +(e.unitCost || 0).toFixed(4), lineTotalCost: +(e.lineTotalCost || 0).toFixed(2) } : {}),
+    quantityChange: roundTo((e.quantityChange || 0), QTY_DECIMALS),
+    startQty: roundTo((e.startQty || 0), QTY_DECIMALS),
+    endQty: roundTo((e.endQty || 0), QTY_DECIMALS),
+    ...(costs ? { unitCost: roundPrice(e.unitCost || 0), lineTotalCost: +(e.lineTotalCost || 0).toFixed(2) } : {}),
   }))
 
   return {

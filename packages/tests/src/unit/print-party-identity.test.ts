@@ -168,6 +168,11 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  *
  * The credit note was re-taken on 2026-12-15, when a credit or debit note began to print as the ОРИГИНАЛ and an
  * unmarked copy, as a sales invoice does (owner, #1251: `printsOriginalAndCopy`). It was 9f029458… before.
+ *
+ * The certificate was re-taken on 2026-12-15 (#1254), when a quantity began to print as many decimals as it holds, up
+ * to eight. The certificate printed it with none, so its 2.5 kg read 3 and its total of 12.5 read 13; it prints 2.5
+ * and 12.5 now, as its worksheet always did. With the old `toFixed(0)` put back, it hashed to 78e522be… again. The
+ * handover protocol prints three decimals at least, as before.
  */
 const BEFORE: Record<string, string> = {
   'invoice: sales invoice, with its place (bg)': '9a49156bfbd176c487a3fd7a8f89927017d561d9f467b861429baf685e1a8c5f',
@@ -176,7 +181,7 @@ const BEFORE: Record<string, string> = {
   'invoice: credit note (de)': '33e076130ffd98298303b207d45b9f8df7751c3e87fff5db632ef33594fc98c8',
   'invoice: draft proforma (mk)': 'dc360c6fbda27109e8474a3982576b58c1fffcb1cbbf8ad553ef53c117dfdd38',
   'invoice: cash sale (bg)': '0bf9ba839511e97a963ab02353e791de5e6af6ebe09bf0494c83e1e45c400eb0',
-  'companion: certificate (bg)': '78e522bef03317d26b5fc1adcdf39a8a6cef2648be8b2a5b5a8ca6e853d48491',
+  'companion: certificate (bg)': '510e6fcc180a2e728967ce845bdf29a0b0cc686fa7ab122d455c5436d5d780ba',
   'sheet: certificate (bg)': 'c507749cdbe5d1b5b91cb3a71b31c277823de598ae4accc0027a81310796211a',
   'companion: handover protocol (en)': '1c242a58648d0eef3b8522af043addfa4573bb0c23e1141d70e7d300384c6332',
   'sheet: handover protocol (en)': '8285b80e8e04574a40164a56b2880d9f74e8eb75fefa1a67674f426da190716e',

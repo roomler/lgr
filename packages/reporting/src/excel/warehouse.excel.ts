@@ -1,9 +1,9 @@
 import type { IProduct, IStockLevel, IWarehouse } from 'db/models'
-import { PRICE_DECIMALS, formatFixed } from 'config/price-precision'
+import { formatPriceText } from 'config/price-precision'
 import { createWorkbook, finalizeWorkbook, styleHeaderRow, formatCurrency } from './base.excel.js'
 
-/** A unit price or cost: four decimals, as every screen shows one (owner, 2026-12-07). A value stays `formatCurrency`. */
-const formatPrice = (value: number) => formatFixed(value, PRICE_DECIMALS)
+/** A unit price or cost: four decimals at least, eight at most, as every screen shows one. A value stays `formatCurrency`. */
+const formatPrice = (value: number) => formatPriceText(value)
 
 export async function generateProductCatalogXLSX(products: IProduct[]): Promise<Buffer> {
   const { workbook, tmpFile } = await createWorkbook()

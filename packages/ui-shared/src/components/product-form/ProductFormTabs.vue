@@ -76,6 +76,7 @@
             ref="purchaseRef"
             v-model="form.purchasePrice"
             :decimals="PRICE_DECIMALS"
+            :min-decimals="PRICE_MIN_DECIMALS"
             :label="$t('warehouse.purchasePrice')"
             data-testid="base-purchase-price"
             @update:model-value="onPurchasePriceChange"
@@ -89,6 +90,7 @@
               ref="sellingRef"
               v-model="form.sellingPrice"
               :decimals="PRICE_DECIMALS"
+              :min-decimals="PRICE_MIN_DECIMALS"
               :label="$t('warehouse.sellingPrice')"
               class="flex-grow-1 base-price"
               data-testid="base-selling-price"
@@ -171,6 +173,7 @@
               <DecimalField
                 v-model="form.purchasePrice"
                 :decimals="PRICE_DECIMALS"
+                :min-decimals="PRICE_MIN_DECIMALS"
                 density="compact"
                 hide-details
                 variant="plain"
@@ -201,6 +204,7 @@
               <DecimalField
                 v-model="form.sellingPrice"
                 :decimals="PRICE_DECIMALS"
+                :min-decimals="PRICE_MIN_DECIMALS"
                 density="compact"
                 hide-details
                 variant="plain"
@@ -252,6 +256,7 @@
               <DecimalField
                 v-model="tier.finalPrice"
                 :decimals="PRICE_DECIMALS"
+                :min-decimals="PRICE_MIN_DECIMALS"
                 density="compact"
                 hide-details
                 variant="plain"
@@ -318,8 +323,8 @@
           />
         </v-col>
         <v-col v-if="seesCosts && form.costingMethod === 'standard'" cols="12" md="4">
-          <!-- A price like the others: four decimals (`price-precision.ts`). -->
-          <DecimalField v-model="form.standardCost" :decimals="PRICE_DECIMALS" :label="$t('warehouse.standardCost')" data-testid="standard-cost" />
+          <!-- A price like the others: eight decimals, four at least shown (`price-precision.ts`). -->
+          <DecimalField v-model="form.standardCost" :decimals="PRICE_DECIMALS" :min-decimals="PRICE_MIN_DECIMALS" :label="$t('warehouse.standardCost')" data-testid="standard-cost" />
         </v-col>
       </v-row>
     </v-tabs-window-item>
@@ -332,7 +337,7 @@ import { PRODUCT_CODE_MAX, PRODUCT_TARIFF_CODE_MAX } from 'config/constants'
 import { hasTierLabel, tierLabel, tierNameOfLabel } from 'config/price-tiers'
 import { rowKey } from '../../composables/row-key'
 import { contactTitle } from '../../composables/useContactSearch'
-import { PERCENT_DECIMALS, PRICE_DECIMALS } from '../../composables/price-precision'
+import { PERCENT_DECIMALS, PRICE_DECIMALS, PRICE_MIN_DECIMALS } from '../../composables/price-precision'
 import { FILTER_KEYS, type ProductFormApi } from '../../composables/product-form/useProductForm'
 import type { ProductFormTab } from '../../composables/product-form/tabs'
 import TagInput from '../TagInput.vue'

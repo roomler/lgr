@@ -83,7 +83,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatNumber, intlLocale } from 'ui-shared/format'
+import { formatQuantity, intlLocale } from 'ui-shared/format'
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
@@ -232,7 +232,7 @@ function positionOverlay() {
   }
 }
 
-const fmtQty = (n: number) => formatNumber(n || 0, { lang: localeCode.value, maxDecimals: 3 })
+const fmtQty = (n: number) => formatQuantity(n || 0, { lang: localeCode.value })
 
 /** FR-28.24: the hit's second line — SKU · unit · stock · price. The stock fills in when its call has answered. */
 function hitLine(p: Product): string {

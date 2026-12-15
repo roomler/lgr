@@ -10,6 +10,7 @@
  * register, which is what `sales-documents` / `purchase-documents` are for.
  */
 
+import { QTY_DECIMALS, roundPrice, roundTo } from 'config/price-precision'
 import { getContactLedger, withoutLedgerCosts } from '../contact-ledger.service.js'
 import {
   rowCapFor,
@@ -64,10 +65,10 @@ export async function runContactLedger(ctx: ReportHandlerContext): Promise<Repor
     movementNumbers: movements.map(m => m.number).join(', '),
     // Each movement opens on its own page (the registry's `links`).
     movementRefs: movements.map(m => ({ id: m.id, number: m.number })),
-    quantity: +(e.quantity || 0).toFixed(3),
+    quantity: roundTo((e.quantity || 0), QTY_DECIMALS),
     // A stock movement's own row is valued at cost: a figure its row does not carry for a role without the costs,
     // and that stays absent here, never a 0.00.
-    ...(e.unitPrice === undefined ? {} : { unitPrice: +e.unitPrice.toFixed(4) }),
+    ...(e.unitPrice === undefined ? {} : { unitPrice: roundPrice(e.unitPrice) }),
     ...(e.lineTotal === undefined ? {} : { lineTotal: +e.lineTotal.toFixed(2) }),
   }))
 
@@ -75,7 +76,7 @@ export async function runContactLedger(ctx: ReportHandlerContext): Promise<Repor
     columns: COLUMNS,
     rows,
     totals: {
-      quantity: +rows.reduce((s, r) => s + (r.quantity || 0), 0).toFixed(3),
+      quantity: roundTo(rows.reduce((s, r) => s + (r.quantity || 0), 0), QTY_DECIMALS),
       lineTotal: +rows.reduce((s, r) => s + (r.lineTotal || 0), 0).toFixed(2),
     },
     meta: {

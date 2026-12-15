@@ -5,6 +5,7 @@ import { billFromReceipt, linkReceipts, listBillableReceipts, type BillableRecei
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { stockRefusalMessage } from 'ui-shared/composables/stock-refusals'
 import { appHref } from 'ui-shared/nav/navigate'
+import { roundPrice } from 'ui-shared/composables/price-precision'
 import { preselectedReceipts } from '../receipt-overlap'
 import type { useDocumentForm } from './useDocumentForm'
 
@@ -62,8 +63,9 @@ export function useBillReceipts(doc: DocForm) {
     if (!line?.productId) return null
     const r = received.value.get(String(line.productId))
     if (!r) return null
-    const diff = +(Number(line.unitPrice || 0) - r.cost).toFixed(4)
-    return Math.abs(diff) < 0.00005 ? null : { cost: r.cost, diff }
+    // To the decimals a price keeps (#1254): a line at the cost it was received at is no difference.
+    const diff = roundPrice(Number(line.unitPrice || 0) - r.cost)
+    return diff === 0 ? null : { cost: r.cost, diff }
   }
 
   // ── „Свържи с доставка" (FR-22.32) ──

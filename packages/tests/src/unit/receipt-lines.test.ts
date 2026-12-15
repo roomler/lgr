@@ -166,6 +166,25 @@ describe('what a device is given for a document (D2)', () => {
     }
   })
 
+  // #1254: a document's line keeps eight decimals of quantity, and a device prints three.
+  it('a quantity of more decimals than a device prints goes as one amount, and how it sold says the quantity as it is', () => {
+    // 0.12345678 kg at 10.00 net and 20 %: 1.48. Given 0.123 kg, the device would come to 1.48 as well, and print 0.123.
+    const doc = sold([{ description: 'Тел', quantity: 0.12345678, unitPrice: 10, taxRate: 20, lineTotal: 1.48 }], 1.48)
+    expect(printsExactly(doc, grossByRate(doc)!)).toBe(false)
+    expect(linesOnDevice(doc, 'Продажба № 1', { texts: true })).toEqual([
+      expect.objectContaining({ description: 'Тел', quantity: 1, taxRate: 20, lineTotal: 1.48, note: '0.12345678 x 12.00' }),
+    ])
+    // A device with no text inside a fiscal receipt: the quantity in front of the name.
+    expect(linesOnDevice(doc, 'Продажба № 1')[0]).toMatchObject({ description: '0.12345678x Тел', quantity: 1, lineTotal: 1.48 })
+  })
+
+  it('how it sold says a price to its eighth decimal; a crumb of arithmetic in a quantity is no decimal', () => {
+    const chip = sold([{ description: 'Чип', quantity: 10000, unitPrice: 0.00012345, taxRate: 20, lineTotal: 1.48 }], 1.48)
+    expect(linesOnDevice(chip, 'n', { texts: true })[0]).toMatchObject({ description: 'Чип', quantity: 1, lineTotal: 1.48, note: '10000 x 0.00014814' })
+    const crumb = [{ description: 'Болт', quantity: 0.1 + 0.2, unitPrice: 10, taxRate: 20, lineTotal: 3.6 }]
+    expect(linesOnDevice(sold(crumb, 3.6), 'x')).toEqual(crumb)
+  })
+
   it('two rates: each line under its own name, and one the device adds up right stays as it is', () => {
     const lines = [
       { description: 'Винт', quantity: 1000, unitPrice: 0.0533, taxRate: 20, lineTotal: 63.96 },

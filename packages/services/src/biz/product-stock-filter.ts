@@ -1,3 +1,4 @@
+import { QTY_DECIMALS, roundTo } from 'config/price-precision'
 import type { Filter, IBatchRepository, IProduct } from 'dal'
 import { columnFigures } from './product-stock-sort.js'
 
@@ -99,7 +100,7 @@ export async function productIdsPassingStockFilter(
   const passing = new Set<string>()
   for (const c of candidates) {
     const id = String(c._id)
-    const figure = +(figureOf(onHand, id) - figureOf(reserved, id) + figureOf(onOrder, id)).toFixed(3)
+    const figure = roundTo((figureOf(onHand, id) - figureOf(reserved, id) + figureOf(onOrder, id)), QTY_DECIMALS)
     if (passesStockFilter(figure, c, f)) passing.add(id)
   }
   return passing

@@ -1,3 +1,4 @@
+import { QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { mongoose } from 'db/connection'
 import { Contact, Invoice, Order, Org, Product, StockMovement } from 'db/models'
 import { can, type AccessCaller } from './access/evaluate.js'
@@ -268,7 +269,7 @@ async function collectFacts(orgId: string, productIds: string[]): Promise<Map<st
     }
   }
   for (const { productId, ...fact } of merged.values()) {
-    fact.quantity = +fact.quantity.toFixed(3)
+    fact.quantity = roundTo(fact.quantity, QTY_DECIMALS)
     out.get(productId)!.push(fact as SupplierFact)
   }
   for (const list of out.values()) list.sort(byRecency)
@@ -447,7 +448,7 @@ export async function getRecentSupplierDocuments(
   for (const b of bills) {
     rows.push({
       kind: 'bill', id: idStr(b._id), number: b.invoiceNumber || '', date: b.issueDate, supplierId: idStr(b.contactId),
-      quantity: +(b.lines || []).reduce((s: number, l: any) => s + num(l.quantity), 0).toFixed(3),
+      quantity: roundTo((b.lines || []).reduce((s: number, l: any) => s + num(l.quantity), 0), QTY_DECIMALS),
       unitPrice: b.lines?.[0]?.unitPrice == null ? undefined : num(b.lines[0].unitPrice), currency: b.currency || undefined,
     })
   }
@@ -462,7 +463,7 @@ export async function getRecentSupplierDocuments(
     for (const m of receipts) {
       rows.push({
         kind: 'receipt', id: idStr(m._id), number: m.movementNumber || '', date: m.date, supplierId: idStr(m.contactId),
-        quantity: +(m.lines || []).reduce((s: number, l: any) => s + num(l.quantity), 0).toFixed(3),
+        quantity: roundTo((m.lines || []).reduce((s: number, l: any) => s + num(l.quantity), 0), QTY_DECIMALS),
         unitPrice: m.lines?.[0]?.unitCost == null ? undefined : num(m.lines[0].unitCost), currency: baseCurrency,
       })
     }

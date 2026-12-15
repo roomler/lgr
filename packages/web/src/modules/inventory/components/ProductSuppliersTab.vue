@@ -187,7 +187,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate, formatNumber, intlLocale } from 'ui-shared/format'
+import { formatDate, formatQuantity, intlLocale } from 'ui-shared/format'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -270,7 +270,7 @@ const rows = computed<Row[]>(() => {
 })
 
 const fmtDate = (iso: string) => (iso ? formatDate(iso) : '')
-const fmtQty = (n: number) => formatNumber(n || 0, { lang: localeCode.value, maxDecimals: 3 })
+const fmtQty = (n: number) => formatQuantity(n || 0, { lang: localeCode.value })
 const fmtPrice = (amount: number, currency?: string) => formatUnitPrice(amount, currency || baseCurrency.value, localeCode.value)
 const kindLabel = (kind: 'bill' | 'receipt') => t(kind === 'bill' ? 'warehouse.supplierFacts.kindBill' : 'warehouse.supplierFacts.kindReceipt')
 const contactHref = (id: string) => appHref('invoicing', `/invoicing/contacts/${id}/edit`)

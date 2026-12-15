@@ -240,7 +240,7 @@ invoicing rule.
   `unit/stock-movement-sheet-pin.test.ts` pins hashes taken from the builder before the change (eight movements,
   every type, six locales). Every price row, column and CSS rule is appended only when a price prints: never let
   the zero-price sheet go through the price path.
-- **One level**: „Цена" (four decimals) and „Стойност" (quantity × price, two), the level named in the info table
+- **One level**: „Цена" (four decimals at least, up to eight) and „Стойност" (quantity × price, two), the level named in the info table
   with its currency („Цена: Цена на едро (€)"), and no total.
 - **Several levels print a price list**: one column per level, in the order asked, headed by the
   level's name, a dash where an article has no price at that level, and NO value column. A value per

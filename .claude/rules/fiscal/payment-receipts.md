@@ -254,6 +254,10 @@ invoice still due until the courier pays).
   1, with how it sold („1000 x 0.06396", VAT-inclusive, „-10%" for a discount) as fiscal text under it
   (`DeviceLine.note`, 36h); a driver with no text line carries the quantity in front of the name („1000x Болт"). A
   line worth nothing is left off.
+  ⚠ A device prints a quantity to three decimals (`FISCAL_QTY_DECIMALS`) and a document line keeps eight (#1254): a
+  line with more than three never goes as a quantity the device would round (`takes`, `deviceHolds`), but as its
+  ONE amount with how it sold in text („0.12345678 x 12.00"). The till and the cash sale keep three, so theirs print
+  as before.
   ⚠ The line per rate named after the document („Продажба № …", „Връщане по продажба № …") is the last resort only:
   a line below zero, or nothing to weigh. Never make it the rule again to keep the arithmetic simple.
   ⚠ A storno line is worth what its sale's receipt PRINTED for it. `register.printsArticles` marks a sale printed by

@@ -22,6 +22,7 @@
  * - **Versions.** Each edit raises `revision`. The page sends the revision it loaded and a revert claims the one it
  *   read, so neither acts on lines the other changed meanwhile (`movement_changed`).
  */
+import { QTY_DECIMALS, formatQtyText, roundPrice, roundTo } from 'config/price-precision'
 import type { RepositoryRegistry } from 'dal'
 import type { IStockMovement, IStockMovementLine } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
@@ -97,7 +98,7 @@ export interface BookedMovementEditOptions {
 const IMPORT_MARKER = /\b((?:stokrazp|sklrazp|sklisk|corr|storeOperations):[^\s()]+)/
 
 const round2 = (n: number) => Math.round(n * 100) / 100
-const fmtQty = (n: number) => String(+n.toFixed(4))
+const fmtQty = (n: number) => formatQtyText(n)
 const idText = (v: unknown) => (v == null || v === '' ? '' : String(v))
 
 function cleanLine(l: EditedLine | IStockMovementLine): IStockMovementLine {
@@ -115,12 +116,13 @@ function cleanLine(l: EditedLine | IStockMovementLine): IStockMovementLine {
 }
 
 /**
- * What a set of lines books, for comparing two of them: the article, its quantity, its cost and its batch. To 4 places,
- * as the form shows them: a figure it rounded is not a change. A false change is not harmless: booked again, a
- * transfer's goods would arrive at today's average where they left instead of what they cost then.
+ * What a set of lines books, for comparing two of them: the article, its quantity, its cost and its batch. To the
+ * places each keeps (`QTY_DECIMALS`, `PRICE_DECIMALS`: eight since #1254, four before), as the form holds them: a
+ * figure it rounded is not a change, and one changed in its eighth place is. A false change is not harmless: booked
+ * again, a transfer's goods would arrive at today's average where they left instead of what they cost then.
  */
-const r4 = (n: unknown) => Math.round((Number(n) || 0) * 1e4) / 1e4
-const lineKey = (lines: IStockMovementLine[]) => JSON.stringify(lines.map(l => [String(l.productId), r4(l.quantity), r4(l.unitCost), l.batchNumber ?? '', (l.serialNumbers ?? []).join(',')]))
+const lineKey = (lines: IStockMovementLine[]) =>
+  JSON.stringify(lines.map(l => [String(l.productId), roundTo(l.quantity, QTY_DECIMALS), roundPrice(l.unitCost), l.batchNumber ?? '', (l.serialNumbers ?? []).join(',')]))
 
 async function nameOfArticle(orgId: string, productId: string): Promise<{ product: string; sku: string }> {
   const p = await Product.findOne({ _id: productId, orgId }, { name: 1, sku: 1 }).lean().exec()

@@ -436,7 +436,7 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 | D-2 | What becomes of the eight Export controls? | Stock levels, Movements and Valuation link to their report. The other five are not shown until an export of that list exists |
 | D-3 | How is a date written? | `dd.MM.yyyy` in Bulgarian, German and Macedonian, without the „г." that Bulgarian formatting adds; `dd/MM/yyyy` in English |
 | D-4 | How is money written? | Each language's own convention, the same on every screen: in Bulgarian, German and Macedonian the amount and then the currency, in English the currency first |
-| D-5 | How many decimals does a unit price show? | Two, and more only when the stored price has more, up to five. **Superseded 2026-12-07 by the owner: four, always** ("All prices should always be displayed at 4 decimals on every screen"); `priceDecimals` is gone and `formatPrice` shows `PRICE_DECIMALS` |
+| D-5 | How many decimals does a unit price show? | Two, and more only when the stored price has more, up to five. **Superseded 2026-12-07 by the owner: four, always** ("All prices should always be displayed at 4 decimals on every screen"); `priceDecimals` is gone and `formatPrice` shows `PRICE_DECIMALS`. **Again 2026-12-15 (#1254): a price keeps eight and shows four at least** ("lets go with 8 decimal places"): `PRICE_DECIMALS` = 8, `PRICE_MIN_DECIMALS` = 4, and a line's quantity keeps eight (`QTY_DECIMALS`) |
 | D-6 | The room budgets at 1366x768 | Five line rows on a new invoice, nine articles on Products, eleven rows on Sales invoices. The owner sees a screenshot of each first |
 | D-7 | The shortcut of the number field | Ctrl+K, after checking it against the keys of the document line table |
 | D-8 | Date fields | The browser's own date field stays. It follows the operating system's format, not the app's language (§10) |
@@ -538,8 +538,8 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
     `12,5` is pasted as `12.5`: a number field dropped the comma, so „2,5" became 25), and `minDecimals`: at least that
     many at rest, more only when the figure has them. It stays a `type="number"` field, so the grids' e2e tests, which
     find their fields by that, pass unmodified.
-  - In the document line table the quantity (3 decimals, `config/price-precision#QTY_DECIMALS`), the typed price
-    (4, at least 2) and the discount (2); in the movement form the quantity and the unit cost; in the count form the
+  - In the document line table the quantity (3 decimals, `config/price-precision#QTY_DECIMALS`; 8 since #1254), the
+    typed price (4, at least 2; 8, at least 4 since #1254) and the discount (2); in the movement form the quantity and the unit cost; in the count form the
     counted quantity; in the till's cart the quantity. A loaded figure is shown to the field's decimals and never written
     back unless typed (`e2e/fields-and-dialogs.spec.ts` saves a 1.23456 / 0.04723 line untouched).
   - `ui-shared/composables/confirm.ts#askConfirm({ text, confirm, danger })` returns the answer;

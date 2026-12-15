@@ -62,7 +62,7 @@ import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { VCombobox, VSelect } from 'vuetify/components'
 import { fetchPriceOptions, formatPriceItem, priceOptionLabel, type PriceOption } from '../composables/usePriceOptions'
-import { PRICE_DECIMALS, parseTypedPrice } from '../composables/price-precision'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, parseTypedPrice, roundPrice } from '../composables/price-precision'
 import { latestOnly } from '../composables/latest-only'
 import { PRICE_LOOKUP_DELAY_MS, waitingPriceLookup } from '../composables/price-lookups'
 
@@ -126,12 +126,13 @@ const currentDisplay = computed(() => {
   return match || (props.modelValue != null ? String(props.modelValue) : '')
 })
 
-// Closed-state text: the price only, no name, to four decimals like every price (FR-31 D-5: `12.5000`).
+// Closed-state text: the price only, no name, like every price: four decimals at least, eight at most (FR-31 D-5:
+// `12.5000`, `0.00012345`).
 const displayNumber = computed(() => {
   if (props.modelValue == null || props.modelValue === ('' as any)) return ''
   const n = Number(props.modelValue)
   if (Number.isNaN(n)) return String(props.modelValue)
-  return formatNumber(n, { decimals: PRICE_DECIMALS, grouping: false })
+  return formatNumber(n, { minDecimals: PRICE_MIN_DECIMALS, maxDecimals: PRICE_DECIMALS, grouping: false })
 })
 
 function typeIcon(type?: string) {
@@ -270,7 +271,9 @@ function onValueChange(val: any) {
     // Free text is a price only for a role that may type one (FR-27 `sales-docs.manual-price`).
     if (!props.typed) return
     // Free-text entry — might be "10.00 — Selling price" or just "42.50". A comma is a decimal point: "12,5" is 12.5.
-    price = parseTypedPrice(val)
+    // Kept to the decimals a price keeps, as a `DecimalField` keeps what is typed into it.
+    const typed = parseTypedPrice(val)
+    price = typed === null ? null : roundPrice(typed)
   }
 
   if (price === null || Number.isNaN(price) || price < 0) return

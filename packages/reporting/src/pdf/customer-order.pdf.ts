@@ -1,3 +1,4 @@
+import { formatQtyText } from 'config/price-precision'
 import { markdownToPdf, mdText } from './base.pdf.js'
 import { SHEET_LINE_SEPARATOR_CSS } from './line-grid.js'
 import { customerOrderI18n, type CustomerOrderCtx, type CustomerOrderI18n, type CustomerOrderParty } from '../customer-order.i18n.js'
@@ -56,10 +57,9 @@ function day(value: unknown): string {
   return `${two(d.getUTCDate())}.${two(d.getUTCMonth() + 1)}.${d.getUTCFullYear()}`
 }
 
-/** Quantities print without trailing zeros ("16", "2.5"), as on the invoice form. */
+/** Quantities print without trailing zeros ("16", "2.5"), as on the invoice form, up to eight decimals. */
 function qty(value: unknown): string {
-  const n = Number(value) || 0
-  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3)))
+  return formatQtyText(Number(value) || 0)
 }
 
 /** The first `max` characters, and a mark that there was more. */

@@ -1,4 +1,5 @@
 import { apportion, deviceTaxTotal, deviceTotals, grossByRate, roundCents, vatOf, type RateShare } from 'config/pos-totals'
+import { FISCAL_QTY_DECIMALS, PRICE_DECIMALS, QTY_DECIMALS, formatQtyText, formatUpTo, roundTo } from 'config/price-precision'
 import { withLineAmounts } from '../document-amounts.js'
 
 // The share rules live with the totals (`config/pos-totals`), where the screens read them too (#554).
@@ -128,10 +129,18 @@ function deviceAmount(l: SourceLine): number {
 }
 
 /**
- * Whether a device takes this line as it is: it refuses a quantity or a price below zero, and a discount of
- * 100 %. A discount the drivers would not send as it is never prints as a line either (`sentDiscount`).
+ * Whether a device prints this quantity as it is: no more decimals than its three (`FISCAL_QTY_DECIMALS`), compared
+ * at the decimals a quantity keeps, so a crumb of arithmetic (0.30000000000000004) is no decimal.
  */
-const takes = (l: SourceLine) => num(l.quantity) > 0 && num(l.unitPrice) >= 0 && sentDiscount(num(l.discount)) !== null
+const deviceHolds = (quantity: number) => roundTo(quantity, FISCAL_QTY_DECIMALS) === roundTo(quantity, QTY_DECIMALS)
+
+/**
+ * Whether a device takes this line as it is: it refuses a quantity or a price below zero, and a discount of
+ * 100 %. A discount the drivers would not send as it is never prints as a line either (`sentDiscount`), nor does a
+ * quantity of more decimals than a device prints (`deviceHolds`): it would say 0.123 where 0.12345678 sold (#1254).
+ */
+const takes = (l: SourceLine) =>
+  num(l.quantity) > 0 && num(l.unitPrice) >= 0 && sentDiscount(num(l.discount)) !== null && deviceHolds(num(l.quantity))
 
 /** Whether the device, given these lines, comes to exactly the document's money, rate by rate, and will take them at all. */
 export function printsExactly(doc: ReceiptSource, gross: RateShare[]): boolean {
@@ -238,12 +247,13 @@ export interface DeviceLine extends SourceLine {
   note?: string
 }
 
-/** A price to as many decimals as it has, two at least: 0.03564, 3.996, 12.00. */
-const priceText = (n: number) => n.toFixed(6).replace(/0{1,4}$/, '')
+/** A price to as many decimals as it has, two at least and eight at most (`PRICE_DECIMALS`): 0.03564, 3.996, 12.00. */
+const priceText = (n: number) => formatUpTo(n, PRICE_DECIMALS, 2)
 
 /** How a line really sold: its quantity, and the VAT-inclusive price of one, less its discount. */
 function soldAs(l: SourceLine): { quantity: string; text: string } {
-  const quantity = String(Number(num(l.quantity).toFixed(3)))
+  // As it is, to the eight decimals a quantity keeps (#1254), where the device's own line would print three.
+  const quantity = formatQtyText(num(l.quantity))
   const off = Number(num(l.discount).toFixed(2))
   const text = `${quantity} x ${priceText(num(l.unitPrice) * (1 + num(l.taxRate) / 100))}`
   return { quantity, text: off ? `${text} ${off > 0 ? '-' : '+'}${Math.abs(off)}%` : text }

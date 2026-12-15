@@ -52,8 +52,9 @@ export function styleHeaderRow(worksheet: ExcelJS.Worksheet, columnCount: number
  * Cell kinds drive the number format and alignment, and keep amounts/dates real values
  * (not text) so a sheet stays sortable, filterable and summable in Excel.
  *
- * `price` is a unit price: four decimals (`12.5000`, `0.0472`), as every screen shows one (owner,
- * 2026-12-07). `money` is an amount (a line's value, VAT, a total): two. Only the format differs;
+ * `price` is a unit price: four decimals at least (`12.5000`, `0.0472`), as every screen shows one (owner,
+ * 2026-12-07), and up to the eight a price keeps (#1254: `0.00012345`). A `quantity` shows as many as it has,
+ * up to eight too. `money` is an amount (a line's value, VAT, a total): two. Only the format differs;
  * the cell holds the figure as stored either way.
  */
 export type CellType = 'text' | 'money' | 'price' | 'quantity' | 'percent' | 'int' | 'date'
@@ -61,8 +62,8 @@ export type CellType = 'text' | 'money' | 'price' | 'quantity' | 'percent' | 'in
 export const NUM_FMT = {
   text: undefined,
   money: '#,##0.00',
-  price: '#,##0.0000',
-  quantity: '#,##0.###',
+  price: '#,##0.0000####',
+  quantity: '#,##0.########',
   percent: '0.##"%"',
   int: '0',
   date: 'dd.mm.yyyy',

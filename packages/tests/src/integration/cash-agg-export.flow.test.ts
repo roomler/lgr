@@ -64,7 +64,7 @@ describe('Aggregated cash-register export (FR-03)', () => {
     expect(boltRow.netTotal).toBe(1.6)              // 1.00 + 0.60
     expect(boltRow.taxTotal).toBe(0.32)             // 0.20 + 0.12
     expect(boltRow.grossTotal).toBe(1.92)
-    expect(boltRow.avgUnitPrice).toBe(0.11)         // 1.60 / 15 → weighted
+    expect(boltRow.avgUnitPrice).toBe(0.10666667)   // 1.60 / 15 → weighted; a price, so to eight decimals (#1254), not the cent
 
     const legacy = rows.find(r => r.productName === 'Стара услуга')!
     expect(legacy.sku).toBe('')
@@ -115,7 +115,8 @@ describe('Aggregated cash-register export (FR-03)', () => {
     expect(html).toContain('BOLT-M8X25')
     expect(html).toContain('1,92') // bg money format
     expect(html).toContain('ПРОБА')
-    // The average unit price is a price: four decimals (owner, 2026-12-07); the totals beside it keep two.
+    // The average unit price is a price: four decimals at least (owner, 2026-12-07), up to eight (#1254); the totals
+    // beside it keep two.
     expect(html).toContain('>0,1100<')
     expect(html).not.toContain('>0,11<')
     expect(html).toContain('>1,60<')
@@ -127,7 +128,7 @@ describe('Aggregated cash-register export (FR-03)', () => {
       if (cell.value === 0.11) formats.avgUnitPrice = cell.numFmt
       if (cell.value === 1.92) formats.grossTotal ??= cell.numFmt
     }))
-    expect(formats).toEqual({ avgUnitPrice: '#,##0.0000', grossTotal: '#,##0.00' })
+    expect(formats).toEqual({ avgUnitPrice: '#,##0.0000####', grossTotal: '#,##0.00' })
 
     const empty = buildCashAggHtml({ title: 'x', sections: [], locale: 'en', orgName: 'Org' })
     expect(empty.html).toContain('(no lines)')

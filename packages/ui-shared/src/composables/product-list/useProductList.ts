@@ -1,4 +1,4 @@
-import { formatDate, formatNumber } from '../../format/format'
+import { formatDate, formatQuantity } from '../../format/format'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { hasNoReorderLevels, reorderPosition, toOrderQuantity } from 'config/reorder-quantity'
 import { accessGrant, useAccess } from '../../access/useAccess'
@@ -469,7 +469,7 @@ export function useProductList(opts: UseProductListOptions) {
   // ── what a cell says ──
   const fmtPrice = (amount: number, currency?: string) => formatUnitPrice(amount, currency || opts.baseCurrency() || 'EUR', opts.locale())
   const fmtDate = (iso?: string) => (iso ? formatDate(iso, { lang: opts.locale() }) : '')
-  const fmtQty = (n: number) => formatNumber(n || 0, { lang: opts.locale(), maxDecimals: 3 })
+  const fmtQty = (n: number) => formatQuantity(n || 0, { lang: opts.locale() })
   const stockFor = (id: string): StockBadge[] => (stockMap.value[id] || []).filter((s) => (s.quantity || 0) !== 0)
   const supplyFor = (id: string): SupplyTotals => supplyMap.value[id] || NO_SUPPLY
   const factsOf = (id: string): SupplierFact[] => supplierMap.value[id] || []

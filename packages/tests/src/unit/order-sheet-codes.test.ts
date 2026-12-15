@@ -144,6 +144,10 @@ async function workbookRows(buffer: Buffer): Promise<ExcelJS.Worksheet> {
  * line more under the notes, and nothing else moved: with that line taken out, the markdown hashed to its value before
  * again, and the old workbook's dump was the new one's less its last cell, in all four languages. The old ones, in this
  * table's order: 42194b47…, 8641122f…, 9d15789a…, 42c4eb31…, 4f059292…, 03a269de…, 753d2c8b…, f4962623….
+ * The four internal workbooks were re-taken again on 2026-12-15 (#1254), when a unit price's number format became four
+ * decimals at least and eight at most (`NUM_FMT.price`, `#,##0.0000####`): no value moved, and the supplier's sheet
+ * prints no price. With `#,##0.0000` put back, every one hashed to its value after #1253 again: b51942aa…, 4f8b9e32…,
+ * 9f666746…, 9094150e….
  */
 const BEFORE: Record<string, string> = {
   'ordo-md:supplier:bg': '2e7dec6840fef5b62b66f8e4a104963a00ccffe9a83ceda80ab20f8b623dde41',
@@ -158,10 +162,10 @@ const BEFORE: Record<string, string> = {
   'ordo-xlsx:supplier:en': '3219d0ba03da946d7dab52039366e50a5d3074a36b5a56d9ac15ea034d2e1483',
   'ordo-xlsx:supplier:de': '8b3ecb454bf0f6860c49e686df75b4490da7b388850911d1b2c00064892ea8bb',
   'ordo-xlsx:supplier:mk': '6be393498cb724e2d6744f8039b705859cec0cae1496243a95523c5b82abaed1',
-  'ordo-xlsx:internal:bg': 'b51942aaa6a741a0521257df0e6b0f02334a5ab0f444da8d9cf6461f4f0a5029',
-  'ordo-xlsx:internal:en': '4f8b9e3202ef401e4e124639f89c9b2816532dd03884f6e6a184a4c5c9e597d0',
-  'ordo-xlsx:internal:de': '9f6667469ab63481f5aa395cf39447137634567b9a4d285b299aec96f4001bf7',
-  'ordo-xlsx:internal:mk': '9094150e1fcb4acdce2af37d55f50bb8e0ffaa7fa286116ef28bd6ea09e7d268',
+  'ordo-xlsx:internal:bg': '15726fb87c07f3e839d64337fd55fcc266cd5f6c070bfd8ea50da414862d6e30',
+  'ordo-xlsx:internal:en': '8430c2011e5f4f3109bc49d99e00747b94771b2028a217bea7dc65217443eadc',
+  'ordo-xlsx:internal:de': '71c9959d5ba4ddd37e7b59955892c40bc70fb45410d39835408d3ff3b1f9d058',
+  'ordo-xlsx:internal:mk': '6df839cdd509f29e1cf842114814c208c32485e9e857c1212dcb17b337768a4e',
   'ordi-md:confirmed:bg': 'ca8fcef81cd2059c001b4c8a80efe47cf0f0037f1b270ebcb5c0c91a173192d4',
   'ordi-md:confirmed:en': '84d1915e8147b7f5fb8213bc1ba680361e7b72c6ce0cf0b19ffd6625c251cd52',
   'ordi-md:confirmed:de': '91f398f63f1ce73ae40b067c42e65cd16f414686637799db00379597273eb408',
@@ -269,7 +273,7 @@ describe('the supplier order\'s workbook with codes', () => {
       .toEqual(['№', 'Продукт', 'Код', 'Тарифен код', 'Код', 'Кол.', 'Мяр.', 'Очаквана цена', 'Склад'])
     const first = ws.getRow(10)
     expect([3, 4, 8].map((c) => first.getCell(c).value)).toEqual(['OLD-0001', '7318158100', 0.05])
-    expect(first.getCell(8).numFmt).toBe('#,##0.0000')
+    expect(first.getCell(8).numFmt).toBe('#,##0.0000####')
     // The rows that continue the line leave its codes blank; the remainder nobody was given sits under the warehouse.
     let remainder: ExcelJS.Row | undefined
     ws.eachRow((row) => { if (row.getCell(9).value === 'Неразпределено') remainder = row })

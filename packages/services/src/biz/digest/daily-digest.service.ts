@@ -15,6 +15,7 @@
  * trade-off FR-08 recorded rather than pretending to solve.
  */
 
+import { QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { personalDataStatus } from '../personal-data/personal-data.service.js'
 import { nodeRole } from 'config'
 import {
@@ -73,7 +74,8 @@ function oid(v: unknown) {
 function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
 function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
 const round2 = (n: number) => +(n || 0).toFixed(2)
-const round3 = (n: number) => +(n || 0).toFixed(3)
+/** A quantity, to the decimals one keeps (`QTY_DECIMALS`). */
+const roundQty = (n: number) => roundTo(n || 0, QTY_DECIMALS)
 
 /** Statuses that mean "this document exists as a document". Drafts are not yet documents. */
 const ISSUED_STATUSES = { $nin: ['draft', 'cancelled'] }
@@ -419,7 +421,7 @@ async function buildMaterials(orgId: string, date: string): Promise<DigestMateri
         sku: { $ifNull: ['$product.sku', ''] },
         name: { $ifNull: ['$product.name', ''] },
         unit: { $ifNull: ['$product.unit', ''] },
-        quantity: { $round: ['$quantity', 3] },
+        quantity: { $round: ['$quantity', QTY_DECIMALS] },
         value: { $round: ['$value', 2] },
       },
     },
@@ -473,7 +475,7 @@ async function buildStock(orgId: string): Promise<DigestStock> {
         sku: { $ifNull: ['$product.sku', ''] },
         name: { $ifNull: ['$product.name', ''] },
         warehouseName: { $ifNull: ['$warehouse.name', ''] },
-        quantity: { $round: ['$quantity', 3] },
+        quantity: { $round: ['$quantity', QTY_DECIMALS] },
       },
     },
   ]).exec()
@@ -521,7 +523,7 @@ async function buildCorrections(orgId: string, date: string): Promise<DigestCorr
       movementNumber: m.movementNumber,
       kind,
       lineCount: (m.lines || []).length,
-      quantity: round3(quantity),
+      quantity: roundQty(quantity),
       value: round2(value),
     }
   })

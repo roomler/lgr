@@ -160,8 +160,9 @@ describe('Invoice export generation', () => {
     expect(qty?.numFmt).toBe('#,##0')
   })
 
-  // Owner, 2026-12-07: "All prices should always be displayed at 4 decimals on every screen."
-  it('XLSX: a unit price cell shows four decimals and a line total two; both hold the figure as stored', async () => {
+  // Owner, 2026-12-07: "All prices should always be displayed at 4 decimals on every screen." Since 2026-12-15 (#1254)
+  // four at least and up to eight: `#,##0.0000####` shows 0.0472 as 0.0472 and 0.00012345 whole.
+  it('XLSX: a unit price cell shows four decimals at least, up to eight, and a line total two; both hold the figure as stored', async () => {
     const org = await createTestOrg()
     const contact = await createTestContact(org._id)
     const inv = await createTestInvoice(org._id, contact._id, {
@@ -190,7 +191,7 @@ describe('Invoice export generation', () => {
     }
     for (const [name, buf] of Object.entries(sheets)) {
       const cells = await under(buf, ['Unit Price', 'Line Total'])
-      expect({ name, ...cells['Unit Price'] }).toEqual({ name, value: 0.0472, numFmt: '#,##0.0000' })
+      expect({ name, ...cells['Unit Price'] }).toEqual({ name, value: 0.0472, numFmt: '#,##0.0000####' })
       expect({ name, numFmt: cells['Line Total']?.numFmt }).toEqual({ name, numFmt: '#,##0.00' })
       expect(typeof cells['Line Total']?.value).toBe('number')
     }
