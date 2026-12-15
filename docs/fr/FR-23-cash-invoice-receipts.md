@@ -104,6 +104,8 @@ The till's print-once machinery (#155) is reused unchanged: `register.fiscal.sta
 - **Which receipt:** the newest with enough left. A refund larger than any one receipt's remainder prints one storno per receipt it draws on.
 - **Partial:** a refund smaller than the receipt is a partial storno of it. Н-18 allows that, and the device needs no new command.
 - **Refused (409 `no_receipt_to_storno`):** a cash refund on a credit note whose invoice has no receipt in LGR to storno. That covers an invoice paid by bank, an imported invoice, and one paid before this FR. The message says to refund by bank.
+  - **Since #1247 it says which case it is** and names the invoice (`reason`, `invoice`): `unpaid` (nothing paid: the note lowers what is owed), `bank` (paid, never in cash or by card), `imported` (paid at the counter in the system it came from), `none` (paid before this FR), `no_invoice`. The document form issues such a note by bank transfer in one press.
+  - **A cash refund on an imported invoice paid at the counter** stays refused here. A storno citing the receipt the other system printed is #1248.
 - **Refused (422):** a refund larger than what the invoice's receipts still hold.
 - **Risk:** no credit note has ever been refunded in cash through `POST /invoices/:id/payment`. The `payment.recorded` handler must post a credit note's payment as money OUT (Dr receivable / Cr cash). R2's first test checks this.
 

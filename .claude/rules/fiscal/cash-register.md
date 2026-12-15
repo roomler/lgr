@@ -194,6 +194,13 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   (`takeFromCited`). ⚠ What a leftover's close did says nothing about this document, at the driver
   (`cancelFiscalReceipt`) and, for one with no cancel, at `opening` (`verdictOfFailedPrint`).
 
+- ⚠ **With nothing to cite, the 409 `no_receipt_to_storno` says which case it is** (`no-citation.ts`, #1247).
+  `whyNoCitation` returns the receipt's kind (`no_number`, `other_kind`) or, with no receipt in LGR, what the invoice
+  says of its money: `unpaid`, `bank`, `imported`, `none` (paid before FR-23) or `no_invoice`. The body names the
+  invoice (`invoice: { id, number }`). A new `reason` needs its key in `NO_RECEIPT_KEYS` (`receipt-refusal.ts`) and in
+  the four locales: without them the screens show the general words. On any of these the document form offers
+  „Издай по банков път" (`refundGoesByBank`, `issue-by-bank`), which sets the method, saves and issues.
+
 - ⚠ **A refund at issue is for what the issue decided** (`issue.tender`, `tenderMoved`). Its claim stands until
   the storno does, as a receipt's, and moved, nothing prints (`receiptCode: 'issue_tender_moved'`). Between two
   stornos nothing holds the note, and on a retry nothing holds it at all, so `refund` asks `refundMoved` before each
