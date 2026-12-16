@@ -32,29 +32,60 @@ nothing is forced. The way back is the same switch in reverse (`helper.rs#go_bac
 helper inside its watch. Once the new version has run cleanly for five minutes it is confirmed, and
 from then on nothing goes back.
 
-The numbers, each from a run on real machines:
+The numbers, each from a run on real machines: a master on a virtual machine of the lab, updated
+from release 0.1.13 to 0.1.14 by its own helper, while the gap probe of the field-test harness
+asked its LAN ingress (`/api/health` and `/`) every 250 ms (`vmtest/lib/gap-probe.sh` in
+lgr-deploy; runs of 2026-12-16). A stretch counts from the first failed request to the first
+answer after it, on both paths at once. Every check of the product passed in every run.
 
 | Lane | Machine | Longest stretch with no answer | Requests that failed |
 |---|---|---|---|
-| update | Ubuntu | TBD (probe: master-ubuntu-update, longest stretch with no answer) | TBD (probe: master-ubuntu-update, failed requests by kind) |
-| update | Windows 11 | TBD (probe: master-win11-update, longest stretch with no answer) | TBD (probe: master-win11-update, failed requests by kind) |
-| way back | Ubuntu | TBD (probe: master-ubuntu-rollback, longest stretch with no answer) | TBD (probe: master-ubuntu-rollback, failed requests by kind) |
-| way back | Windows 11 | TBD (probe: master-win11-rollback, longest stretch with no answer) | TBD (probe: master-win11-rollback, failed requests by kind) |
-| restart | Ubuntu | TBD (probe: master-ubuntu-restarts, longest stretch with no answer) | TBD (probe: master-ubuntu-restarts, failed requests by kind) |
-| restart | Windows 11 | TBD (probe: master-win11-restarts, longest stretch with no answer) | TBD (probe: master-win11-restarts, failed requests by kind) |
+| update | Ubuntu | 1.05 s, the switch's only stretch | 8 of 2568: 4 refused, 4 answered 502 |
+| update | Windows 11 | 9.04 s, the switch's only stretch | 60 of 2706, every one timed out |
+| way back | Ubuntu | 7.52 s, from the third crash to the version before answering. The switch took 1.52 s, the first two crashes 6.02 and 6.03 s each | 168 of 490: 148 refused, 20 answered 502 |
+| way back | Windows 11 | 67.0 s, from the third crash to the version before answering. The switch took 8.81 s, the first two crashes 12.0 and 31.5 s | 912 of 1368, every one timed out |
+| restart | Ubuntu | 1.52 s, the longest of three orderly restarts (1.52, 1.52 and 1.27 s). The switch before them took 1.01 s | 42 of 2912: 26 refused, 16 answered 502 |
+| restart | Windows 11 | 8.81 s, the longest of three orderly restarts (5.79, 8.81 and 3.06 s). The switch before them took 10.56 s | 180 of 3208, every one timed out |
 
-Where the time of an update goes, by the steps of the switch:
+The way back's lane makes the new version crash three times (it ends the new version's process
+once it has run 8 seconds), so the helper goes back at the third. Its numbers are the crashes' as
+much as the way back's own.
+
+Where the time of an update goes, by the steps of the switch. The steps are read from the guest's
+own logs, so the spans between them are exact to the millisecond. The first answer is the probe's,
+on the lab host's clock, so its span from the API's start carries the error of comparing the two
+clocks: 419 ms in the Ubuntu run and 678 ms in the Windows 11 run.
 
 | Step | Ubuntu | Windows 11 |
 |---|---|---|
-| the backup (before the gap) | TBD (probe: master-ubuntu-update, the backup's end) | TBD (probe: master-win11-update, the backup's end) |
-| the stop | TBD (probe: master-ubuntu-update, the stop) | TBD (probe: master-win11-update, the stop) |
-| the pointer | TBD (probe: master-ubuntu-update, the pointer) | TBD (probe: master-win11-update, the pointer) |
-| the start | TBD (probe: master-ubuntu-update, the start) | TBD (probe: master-win11-update, the start) |
-| `mongod` | TBD (probe: master-ubuntu-update, mongod) | TBD (probe: master-win11-update, mongod) |
-| the migrations | TBD (probe: master-ubuntu-update, the migrations) | TBD (probe: master-win11-update, the migrations) |
-| the confirmation | TBD (probe: master-ubuntu-update, the confirmation) | TBD (probe: master-win11-update, the confirmation) |
-| the way back, in its own lane | TBD (probe: master-ubuntu-rollback, the way back) | TBD (probe: master-win11-rollback, the way back) |
+| the backup (before the gap) | ends 18 ms before the stop begins | ends 4 ms before the stop begins |
+| the pointer | moved 17 ms before the stop begins: on Linux the helper moves the pointers and then restarts the service, whose stop is systemd's (`pointer.rs#stop_for_switch` does nothing there) | within the next row: the guest's System log held no event 7036 of the service's stop and start, so the stop, the pointer and the start are one span |
+| the stop | 178 ms | the stop, the pointer and the start: 4.15 s from the stop's beginning to `mongod` started. The helper looks whether the service has stopped every 500 ms (`pointer.rs#stop_and_wait`) |
+| the start | 9 ms after the stop's end | within the row above |
+| `mongod` | 60 ms after the start | within the row above |
+| the API | started 407 ms after `mongod` | started 1.95 s after `mongod` |
+| the first answer | 0.66 s after the API started, give or take the clocks' 0.42 s | 3.39 s after the API started, give or take the clocks' 0.68 s |
+| the confirmation | 300.9 s after the API started | 303.0 s after the API started |
+| the migrations | their contract steps 4.15 s after the confirmation | their contract steps 1.71 s after the confirmation |
+| the way back, in its own lane | 1.31 s from the helper's word to the version before's API started | 2.91 s from the helper's word to the version before's API started |
+
+What the numbers show that the code alone does not:
+- **On Windows 11 a request to a master that is down is never refused: it waits.** Every failed
+  request of the three Windows runs timed out, none was refused or answered 502. A till's request
+  in the gap then hangs for as long as its own timeout, where on Ubuntu it fails at once.
+- **A Windows master is down about nine times as long as an Ubuntu one for the same update.** Most
+  of it is the stop and the start through the service manager (4.15 s against 0.25 s), then a
+  slower start of the API (1.95 s against 0.41 s) and of its first answer (about 3.4 s against
+  0.7 s).
+- **A crash on Windows 11 leaves a shop without its server for up to a minute.** The service
+  manager starts the service again 5, 30 and then 60 seconds after a crash
+  (`packages/server/src/service.rs`, the recovery actions), so the third crash before a way back
+  costs 67 s. systemd starts it again 5 seconds after every crash (`RestartSec=5` in
+  `packages/server/packaging/linux/lgr-server.service`), so Ubuntu's costs 7.5 s.
+- **The probe's own limit on Windows 11.** Its comparison of the two clocks there carries the ssh
+  handshake, so in one of the three Windows runs its error was 1013 ms, above the 1000 ms its
+  check allows, and the run's check `gap` failed on that alone. The stretches above come from the
+  probe's own clock and do not depend on that comparison.
 
 Three things the code says that the numbers above do not show:
 - **The ingress holds nothing.** While the API is away under a supervisor that runs, every request
