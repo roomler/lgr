@@ -20,10 +20,10 @@
 
     <template v-else>
       <v-row>
-        <v-col cols="12" md="4">
+        <v-col cols="12" :md="noWarehouse ? 6 : 4">
           <v-text-field ref="searchField" v-model="list.search" prepend-inner-icon="mdi-magnify" :label="$t('common.search')" clearable hide-details density="compact" :autofocus="autofocusSearch" data-testid="filter-search" @keydown="$emit('search-keydown', $event)" />
         </v-col>
-        <v-col cols="12" md="2">
+        <v-col v-if="!noWarehouse" cols="12" md="2">
           <v-autocomplete
             v-model="list.warehouseFilter"
             :items="list.warehouseOptions"
@@ -141,6 +141,11 @@ defineProps<{
   variant?: 'products' | 'till'
   /** A dialog puts the cursor in the search box; the page does not. */
   autofocusSearch?: boolean
+  /**
+   * FR-34.20: no Warehouse filter, for a report that has a warehouse of its own: two Warehouse fields side by side, one
+   * scoping the figures and one the articles, read as one. The search takes its room.
+   */
+  noWarehouse?: boolean
 }>()
 
 defineEmits<{

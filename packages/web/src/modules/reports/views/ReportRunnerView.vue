@@ -1,9 +1,12 @@
 <template>
-  <v-container fluid>
-    <ReportPageHeader
-      :title="meta ? $t(meta.labelKey) : $t('reports.hub.title')"
-      :subtitle="meta ? $t(meta.descriptionKey) : undefined"
-    />
+  <!-- Mounted only once the catalog answered, so ReportRunner's setup already knows the
+       report's `params` and can bind them to the URL via useListQueryState. `key` forces a
+       fresh instance (and a fresh URL binding) when navigating between two reports. It draws
+       its own title, as a list does (FR-34.40). -->
+  <ReportRunner v-if="!loading && meta" :key="meta.id" :meta="meta" />
+
+  <v-container v-else fluid>
+    <ReportPageHeader :title="$t('reports.hub.title')" />
 
     <v-row v-if="loading">
       <v-col cols="12" class="d-flex justify-center py-8">
@@ -11,14 +14,9 @@
       </v-col>
     </v-row>
 
-    <v-alert v-else-if="!meta" type="warning" variant="tonal">
+    <v-alert v-else type="warning" variant="tonal">
       {{ $t('reports.runner.notFound') }}
     </v-alert>
-
-    <!-- Mounted only once the catalog answered, so ReportRunner's setup already knows the
-         report's `params` and can bind them to the URL via useListQueryState. `key` forces a
-         fresh instance (and a fresh URL binding) when navigating between two reports. -->
-    <ReportRunner v-else :key="meta.id" :meta="meta" />
   </v-container>
 </template>
 

@@ -2,67 +2,70 @@
   <!-- FR-34.21 (#1324): the Contacts list's filters (search, type, tags), contacts chosen one by one, and the sales with
        no client (include / only / exclude). Left unset, "no client" follows the filter: excluded once contacts are
        named, included when nothing is. -->
-  <v-row dense class="report-contact-filter" data-testid="report-contact-filter">
-    <v-col cols="12" md="3">
-      <v-text-field
-        v-model="search"
-        prepend-inner-icon="mdi-magnify"
-        :label="`${$t(def.labelKey)}: ${$t('common.search')}`"
-        clearable
-        hide-details
-        density="compact"
-        data-testid="report-contact-search"
-      />
-    </v-col>
-    <v-col cols="12" md="2">
-      <v-select
-        v-model="type"
-        :label="$t('common.type')"
-        :items="typeItems"
-        clearable
-        hide-details
-        density="compact"
-      />
-    </v-col>
-    <v-col cols="12" md="2">
-      <TagInput v-model="tags" type="contact" :org-url="appStore.orgUrl()" :label="$t('common.filterByTags')" />
-    </v-col>
-    <v-col cols="12" md="3">
-      <!-- What the server found for the text typed, plus the chosen ones so their chips keep a name (`useContactSearch`). -->
-      <v-autocomplete
-        v-model="ids"
-        v-model:search="pickerText"
-        :items="pickerItems"
-        item-title="title"
-        item-value="value"
-        :label="$t('reports.filters.contacts')"
-        prepend-inner-icon="mdi-account-multiple-outline"
-        multiple
-        chips
-        closable-chips
-        clearable
-        no-filter
-        hide-selected
-        hide-details
-        density="compact"
-        :loading="contacts.loading.value"
-        :no-data-text="$t('list.noMatches')"
-        data-testid="report-contact-ids"
-        @focus="ensureContacts"
-      />
-    </v-col>
-    <v-col cols="12" md="2">
-      <v-select
-        v-model="noClient"
-        :label="$t('reports.filters.noClient')"
-        :items="noClientItems"
-        clearable
-        hide-details
-        density="compact"
-        data-testid="report-no-client"
-      />
-    </v-col>
-  </v-row>
+  <div class="report-contact-filter" data-testid="report-contact-filter">
+    <div class="text-caption text-medium-emphasis mb-2">{{ $t(def.labelKey) }}</div>
+    <v-row dense>
+      <v-col cols="12" md="3">
+        <v-text-field
+          v-model="search"
+          prepend-inner-icon="mdi-magnify"
+          :label="$t('common.search')"
+          clearable
+          hide-details
+          density="compact"
+          data-testid="report-contact-search"
+        />
+      </v-col>
+      <v-col cols="12" md="2">
+        <v-select
+          v-model="type"
+          :label="$t('common.type')"
+          :items="typeItems"
+          clearable
+          hide-details
+          density="compact"
+        />
+      </v-col>
+      <v-col cols="12" md="2">
+        <TagInput v-model="tags" type="contact" :org-url="appStore.orgUrl()" :label="$t('common.filterByTags')" />
+      </v-col>
+      <v-col cols="12" md="3">
+        <!-- What the server found for the text typed, plus the chosen ones so their chips keep a name (`useContactSearch`). -->
+        <v-autocomplete
+          v-model="ids"
+          v-model:search="pickerText"
+          :items="pickerItems"
+          item-title="title"
+          item-value="value"
+          :label="$t('reports.filters.contacts')"
+          prepend-inner-icon="mdi-account-multiple-outline"
+          multiple
+          chips
+          closable-chips
+          clearable
+          no-filter
+          hide-selected
+          hide-details
+          density="compact"
+          :loading="contacts.loading.value"
+          :no-data-text="$t('list.noMatches')"
+          data-testid="report-contact-ids"
+          @focus="ensureContacts"
+        />
+      </v-col>
+      <v-col cols="12" md="2">
+        <v-select
+          v-model="noClient"
+          :label="$t('reports.filters.noClient')"
+          :items="noClientItems"
+          clearable
+          hide-details
+          density="compact"
+          data-testid="report-no-client"
+        />
+      </v-col>
+    </v-row>
+  </div>
 </template>
 
 <script setup lang="ts">

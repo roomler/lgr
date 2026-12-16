@@ -2,7 +2,8 @@
   <!-- FR-34.20 (#1324): the Products list's own filters (`ProductFilterBar`, on the list's engine), and articles chosen
        one by one in the Products list's dialog, ANDed. The value is the list's query plus `ids`. -->
   <div class="report-product-filter" data-testid="report-product-filter">
-    <ProductFilterBar :list="list" :org-url="appStore.orgUrl()" />
+    <div v-if="label" class="text-caption text-medium-emphasis mb-2">{{ label }}</div>
+    <ProductFilterBar :list="list" :org-url="appStore.orgUrl()" :no-warehouse="noWarehouse" />
     <div class="d-flex flex-wrap align-center ga-2 mt-3">
       <v-btn
         size="small"
@@ -55,7 +56,13 @@ import { intlLocale } from 'ui-shared/format'
 import { PRODUCT_FILTER_LIST_KEYS, type ProductFilterValue } from 'config/report-filters'
 import { useAppStore } from '../store/app.store'
 
-const props = defineProps<{ modelValue: ProductFilterValue | null | undefined }>()
+const props = defineProps<{
+  modelValue: ProductFilterValue | null | undefined
+  /** The block's caption: what it filters (the report's Products). */
+  label?: string
+  /** The report has a warehouse of its own: the list's Warehouse filter is left out (`ProductFilterBar`). */
+  noWarehouse?: boolean
+}>()
 const emit = defineEmits<{ 'update:modelValue': [value: ProductFilterValue | undefined] }>()
 
 const appStore = useAppStore()
