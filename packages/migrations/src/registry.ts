@@ -31,6 +31,7 @@ import { receiptPartyFollowsDocument } from './migrations/0027-receipt-party-fol
 import { productSearchWithoutCategory } from './migrations/0028-product-search-without-category.js'
 import { movementPriceSnapshot } from './migrations/0029-movement-price-snapshot.js'
 import { stockLevelCrumbs } from './migrations/0030-stock-level-crumbs.js'
+import { reportCapabilities } from './migrations/0031-report-capabilities.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -80,6 +81,7 @@ export const RELEASED: Migration[] = [
   productSearchWithoutCategory,
   movementPriceSnapshot,
   stockLevelCrumbs,
+  reportCapabilities,
 ]
 
 /**

@@ -6666,7 +6666,12 @@
       "stock-availability": "Stock availability",
       "doc-import": "Document import",
       "tags": "Tags",
-      "backup": "Backups"
+      "backup": "Backups",
+      "reports-sales": "Reports · Sales",
+      "reports-purchase": "Reports · Purchase",
+      "reports-receivables": "Reports · Receivables",
+      "reports-inventory": "Reports · Inventory",
+      "reports-accounting": "Reports · Accounting"
     },
     "action": {
       "view": "View",
@@ -6717,7 +6722,25 @@
       "price_9": "Цена 9",
       "price_10": "Цена 10",
       "price_other": "Other prices (own names, tag and customer prices)",
-      "restore": "Restore from a backup"
+      "restore": "Restore from a backup",
+      "sales_documents": "Sales Documents",
+      "sales_history": "Sales History",
+      "cash_register": "Cash Register",
+      "purchase_documents": "Purchase Documents",
+      "order_sheet": "Order Sheet",
+      "aging": "Aging Report",
+      "contact_ledger": "Contact Ledger",
+      "inventory_valuation": "Inventory Valuation",
+      "warehouse_operations": "Warehouse Operations",
+      "product_ledger": "Product Ledger",
+      "stock_levels": "Stock Levels",
+      "stock_movements": "Stock Movements",
+      "profitability": "Profitability",
+      "accounting_trial_balance": "Trial balance",
+      "accounting_analytic_balance": "Analytic trial balance",
+      "accounting_main_book": "General ledger",
+      "accounting_chronology": "Account chronology",
+      "accounting_documents": "Document journal"
     },
     "group": {
       "invoicing": "Invoicing",
@@ -6803,7 +6826,9 @@
       "ownerGranted": "Owner-granted",
       "ownerGrantedHint": "Only you, the organization's owner, give this or take it away, on any role, the Administrator's included. It applies at once.",
       "ownerGrantedOnlyOwner": "Only the organization's owner can change this.",
-      "ownerGrantedLocked": "This role is locked: nothing is added to it."
+      "ownerGrantedLocked": "This role is locked: nothing is added to it.",
+      "reportsOf": "{n} of {m} reports",
+      "reportNeeds": "Opens only with: {caps}"
     },
     "notAvailable": {
       "title": "Not available for your role",

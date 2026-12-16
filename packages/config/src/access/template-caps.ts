@@ -1,4 +1,5 @@
 import type { CapabilityId } from './catalogue'
+import { REPORT_CAPS } from './report-caps'
 
 /**
  * FR-27 Phase 3, P3-4 (#529) — what each built-in role grants, as data. Generated once on 2026-11-16 from what the
@@ -148,6 +149,8 @@ export const TEMPLATE_CAPS: Readonly<Record<string, '*' | readonly CapabilityId[
     'reconciliation.view',
     'reports.export',
     'reports.view',
+    // FR-34.34 (#1324): every report, as `reports.view` gave them all.
+    ...REPORT_CAPS,
     'sales-docs.create',
     'sales-docs.delete',
     'sales-docs.edit',
@@ -283,6 +286,8 @@ export const TEMPLATE_CAPS: Readonly<Record<string, '*' | readonly CapabilityId[
     'reconciliation.view',
     'reports.export',
     'reports.view',
+    // FR-34.34 (#1324): every report, as `reports.view` gave them all.
+    ...REPORT_CAPS,
     'sales-docs.create',
     'sales-docs.delete',
     'sales-docs.edit',
@@ -323,6 +328,8 @@ export const TEMPLATE_CAPS: Readonly<Record<string, '*' | readonly CapabilityId[
     'payroll-runs.view',
     'reports.export',
     'reports.view',
+    // FR-34.34 (#1324): every report, as `reports.view` gave them all.
+    ...REPORT_CAPS,
     'users.view',
   ],
   warehouse_manager: [
@@ -390,6 +397,8 @@ export const TEMPLATE_CAPS: Readonly<Record<string, '*' | readonly CapabilityId[
     'products.view',
     'reports.export',
     'reports.view',
+    // FR-34.34 (#1324): every report, as `reports.view` gave them all.
+    ...REPORT_CAPS,
     'stock-availability.check',
     'stock-levels.lookup',
     'stock-levels.view',
@@ -467,6 +476,8 @@ export const TEMPLATE_CAPS: Readonly<Record<string, '*' | readonly CapabilityId[
     'proforma.edit',
     'proforma.view',
     'reports.view',
+    // FR-34.34 (#1324): every report, as `reports.view` gave them all.
+    ...REPORT_CAPS,
     'sales-docs.create',
     'sales-docs.delete',
     'sales-docs.edit',
@@ -661,6 +672,8 @@ export const TEMPLATE_CAPS: Readonly<Record<string, '*' | readonly CapabilityId[
     'reconciliation.lookup',
     'reconciliation.view',
     'reports.view',
+    // FR-34.34 (#1324): every report, as `reports.view` gave them all.
+    ...REPORT_CAPS,
     'sales-docs.export',
     'sales-docs.totals',
     'sales-docs.view',
@@ -743,6 +756,8 @@ export const TEMPLATE_CAPS: Readonly<Record<string, '*' | readonly CapabilityId[
     'reconciliation.view',
     'reports.export',
     'reports.view',
+    // FR-34.34 (#1324): every report, as `reports.view` gave them all.
+    ...REPORT_CAPS,
     'sales-docs.export',
     'sales-docs.totals',
     'sales-docs.view',

@@ -22,8 +22,13 @@ const LEGACY = join(ROOT, 'packages', 'config', 'src', 'access', 'legacy.ts')
  * The file's SHA-256, its line ends as LF. Changing legacy.ts changes what migration 0015 does on its next run (a new
  * org, a restored bundle): do not. If a change is ever unavoidable, it is a new migration's, and this pin moves with
  * a reason in the commit.
+ *
+ * Moved once (FR-34.34, #1324): `reports.read` gives every per-report capability (`REPORT_CAPS`). The templates hold
+ * them, and 0015 and 0016 match a person's legacy access with a built-in role by `sameGrant(template, compileLegacy)`:
+ * without it an older master updating through 0015/0016 would leave its people without their built-in roles. What
+ * 0015 makes with it is what `0031-report-capabilities` gives every role holding `reports.view` right after.
  */
-const FROZEN_SHA256 = '0db40d6c1584db96cc6ae751b2a624493415796c0a0706752a4fdd3c7b339960'
+const FROZEN_SHA256 = '12b416432304a1e6f2d63ade1306b2544a349227c39460ac8e9e531634484094'
 
 /** Where the legacy model may still be named, and why. */
 const MAY_IMPORT: ReadonlyArray<readonly [RegExp, string]> = [

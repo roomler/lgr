@@ -994,10 +994,11 @@ describe('the books, read back', () => {
 
     it('each is in the catalog for who reads accounting, and only for them', () => {
       const ids = ['accounting-trial-balance', 'accounting-analytic-balance', 'accounting-main-book', 'accounting-chronology', 'accounting-documents']
-      // A role holding what each legacy permission gave (FR-27 P3-6: the grant decides).
+      // A role holding what each legacy permission gave (FR-27 P3-6: the grant decides), and Reports with every report
+      // (FR-34.31, #1324: a report needs its own capability too).
       const seen = (permissions: string[]) => listReportsFor({ access: capsOfPermissions(...permissions) } as any).map(r => r.id)
-      expect(seen(['accounting.read'])).toEqual(expect.arrayContaining(ids))
-      for (const id of ids) expect(seen(['invoicing.read'])).not.toContain(id)
+      expect(seen(['accounting.read', 'reports.read'])).toEqual(expect.arrayContaining(ids))
+      for (const id of ids) expect(seen(['invoicing.read', 'reports.read'])).not.toContain(id)
       for (const id of ids) expect(reportById(id)!.category).toBe('accounting')
       expect(REPORT_REGISTRY.filter(r => r.id.startsWith('accounting-'))).toHaveLength(5)
     })

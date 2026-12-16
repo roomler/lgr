@@ -24,7 +24,9 @@ describe('appsOpenedBy: the apps whose pages a role opens', () => {
   it('one page of an app is enough, whatever legacy permission the role holds only part of', () => {
     expect(appsOpenedBy(caps('products.view'))).toEqual(['inventory'])
     expect(appsOpenedBy(caps('sales-docs.view'))).toEqual(['invoicing'])
-    expect(appsOpenedBy(caps('reports.view'))).toEqual(['reports'])
+    // FR-34.31, .32 (#1324): a report opens Reports; the app alone, with no report it may run, opens no page of it.
+    expect(appsOpenedBy(caps('reports.view', 'reports-receivables.aging', 'sales-docs.view'))).toEqual(['invoicing', 'reports'])
+    expect(appsOpenedBy(caps('reports.view'))).toEqual([])
     expect(appsOpenedBy(caps('products.view', 'sales-docs.view'))).toEqual(['inventory', 'invoicing'])
   })
 
@@ -32,12 +34,15 @@ describe('appsOpenedBy: the apps whose pages a role opens', () => {
     expect(appsOpenedBy(caps('products.lookup', 'contacts.lookup'))).toEqual([])
   })
 
-  it("each built-in role's tiles are its legacy tiles, but the Warehouse Manager's, which opens Invoicing's orders, contacts and devices", () => {
+  it("each built-in role's tiles are its legacy tiles, but the Warehouse Manager's, which opens Invoicing's orders, contacts and devices, and the HR Manager's", () => {
     for (const role of ROLES) {
       const perms = (DEFAULT_ROLE_PERMISSIONS as Record<string, readonly string[]>)[role] ?? []
       const pages = appsOpenedBy(templateGrant(role))
       const legacy = legacyTiles(role, perms)
-      if (role === 'warehouse_manager') expect({ role, pages }).toEqual({ role, pages: [...new Set([...legacy, 'invoicing'])].sort((a, b) => APP_IDS.indexOf(a) - APP_IDS.indexOf(b)) })
+      // FR-34.31 (#1324): the HR Manager holds every report but reads the data of none (no sales, stock or books), so
+      // its Reports hub was empty; the menus now list only what opens, and its tile goes with the empty hub.
+      if (role === 'hr_manager') expect({ role, pages }).toEqual({ role, pages: legacy.filter(a => a !== 'reports') })
+      else if (role === 'warehouse_manager') expect({ role, pages }).toEqual({ role, pages: [...new Set([...legacy, 'invoicing'])].sort((a, b) => APP_IDS.indexOf(a) - APP_IDS.indexOf(b)) })
       else expect({ role, pages }).toEqual({ role, pages: legacy })
     }
   })
