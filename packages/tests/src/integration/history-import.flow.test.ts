@@ -179,11 +179,13 @@ describe('history import (#1321)', () => {
     const till = await createTestInvoice(oid, contact._id, { invoiceNumber: 'CSRH-2026-00001', type: 'cash_sale', status: 'paid', issueDate: new Date('2026-02-11T22:00:00Z'), subtotal: 5, lines: [line(5, 9, 5)] } as any)
     // Awkward figures: spread again from its own rounded costs, it must come out the same.
     await createTestInvoice(oid, contact._id, { invoiceNumber: 'INV-0000000043', status: 'sent', issueDate: new Date('2026-02-12T22:00:00Z'), subtotal: 19.81 / 0.6, lines: [line(1, 3.4295, 23.5), line(14000, 4.047, 6.2), line(12, 4.6258, 34.5)] } as any)
+    // A line of thousands of pieces at a few hundredths: spread again, the rounding moves the other lines beyond the last digit.
+    await createTestInvoice(oid, contact._id, { invoiceNumber: 'INV-0000000044', status: 'sent', issueDate: new Date('2026-02-13T22:00:00Z'), subtotal: 3.05 / 0.6, lines: [line(12, 0.6158, 1), line(14000, 0.0233, 1), line(1, 1.1521, 1)] } as any)
     const today = await createTestInvoice(oid, contact._id, { invoiceNumber: 'INV-0000000099', status: 'sent', issueDate: new Date('2026-08-01T21:00:00Z'), subtotal: 4, lines: [line(1, 7, 4)] } as any)
 
     const before = new Date('2026-07-21T00:00:00+03:00')
     const dry = await costHistoryFromBooks(orgId, before, { execute: false })
-    expect(dry.months['2026-02']).toMatchObject({ docs: 3, byOwnEntry: 1, byMonthRatio: 2 })
+    expect(dry.months['2026-02']).toMatchObject({ docs: 4, byOwnEntry: 1, byMonthRatio: 3 })
     const costs = async (id: unknown) => ((await Invoice.findById(id).select('+lines.unitCost').lean()) as any).lines.map((l: any) => l.unitCost)
     expect(await costs(inv._id)).toEqual([1, 1.5])   // a report writes nothing
 
