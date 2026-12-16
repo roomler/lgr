@@ -110,7 +110,13 @@ export type ApplyResult =
       resend: Array<{ coll: string; ids: unknown[] }>
       alarms: string[]
     }
-  | { ok: false; refused: Refusal; detail?: string; watermark: number; chainHash: string }
+  | ({ ok: false; refused: Refusal; detail?: string } & Position)
+
+/**
+ * Where the org's mirror stands, in a refusal: only to a sender proven registered and active for the org (#1262).
+ * A refusal before that check (`forged`, the sender's `not_home`, `not_registered`) carries neither field.
+ */
+type Position = { watermark: number; chainHash: string } | { watermark?: undefined; chainHash?: undefined }
 
 export interface ApplyContext {
   /** The node the transport authenticated: never the page's own word. */
@@ -339,7 +345,12 @@ async function where(db: Db, orgId: ObjectId): Promise<{ watermark: number; chai
   return { watermark: st?.watermark ?? 0, chainHash: st?.chainHash ?? '' }
 }
 
-async function refuse(db: Db, page: Page, r: Refused, now: Date): Promise<ApplyResult> {
+/**
+ * Records a refusal on the org's mirror (the cloud's own record, made for any sender) and answers it. `registered`: the
+ * sender was proven registered and active for the org, so the answer says where the mirror stands; before that it
+ * says nothing of it, or a node would learn another org's place in its chain (#1262).
+ */
+async function refuse(db: Db, page: Page, r: Refused, now: Date, registered: boolean): Promise<ApplyResult> {
   const alarm = ALARMING.has(r.reason)
   const update: Record<string, any> = {
     $inc: { refused: 1 },
@@ -351,7 +362,8 @@ async function refuse(db: Db, page: Page, r: Refused, now: Date): Promise<ApplyR
   const log = { orgId: String(page.orgId), nodeId: page.nodeId, reason: r.reason, detail: r.detail, fromSeq: page.fromSeq, toSeq: page.toSeq }
   if (alarm) logger.warn(log, 'Mirror: a page was refused')
   else logger.info(log, 'Mirror: a page was refused')
-  return { ok: false, refused: r.reason, ...(r.detail ? { detail: r.detail } : {}), ...(await where(db, page.orgId)) }
+  const said = { ok: false as const, refused: r.reason, ...(r.detail ? { detail: r.detail } : {}) }
+  return registered ? { ...said, ...(await where(db, page.orgId)) } : said
 }
 
 /** Server codes that say nothing about the document: the database's moment, tried again as a whole. */
@@ -378,6 +390,8 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
   const page = input instanceof Uint8Array ? decodePage(input) : input
   return serially(String(page.orgId), async () => {
     let prepared: Prepared[]
+    /** Proven registered and active for the page's org: only then does a refusal say where its mirror stands (#1262). */
+    let registered = false
     try {
       if (chainHash(page, page.rows) !== page.chainHash) throw new Refused('forged', 'the chain hash does not match the page')
       if (page.nodeId !== ctx.nodeId) throw new Refused('not_home', 'the page names another sender')
@@ -387,6 +401,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       if (!node || node.status !== 'active' || !(node.orgIds ?? []).some((id: unknown) => String(id) === String(page.orgId))) {
         throw new Refused('not_registered', node?.status === 'active' ? 'the node is not registered for this org' : 'the node is not registered')
       }
+      registered = true
       if (node.cloneAlarm) throw new Refused('clone_alarm', 'two live uplinks share this node id')
       // ⚠ Enforced here, not trusted to the master: at Control no business data leaves the building.
       if (node.linkLevel !== 'full') throw new Refused('not_full', `the master is linked at ${String(node.linkLevel ?? 'control')}: the mirror is Full only`)
@@ -396,7 +411,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       }
       prepared = prepare(page)
     } catch (e) {
-      if (e instanceof Refused) return refuse(db, page, e, now)
+      if (e instanceof Refused) return refuse(db, page, e, now, registered)
       throw e
     }
 
@@ -562,7 +577,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
           { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary' },
         )
       } catch (e: any) {
-        if (e instanceof Refused) return refuse(db, page, e, now)
+        if (e instanceof Refused) return refuse(db, page, e, now, true)
         if (e?.lgrSetAside) {
           // The database refuses this document, whatever the page: the rest of it goes on (P3-2c).
           putAside(e.lgrSetAside, 'write_error', `${e.codeName ?? e.code}: ${String(e.message ?? '').slice(0, 300)}`)

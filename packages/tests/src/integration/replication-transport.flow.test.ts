@@ -13,7 +13,8 @@ import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz
 import { enableOrgs } from 'services/biz/replication/capture'
 import { captureOn, forgetLink } from 'services/biz/replication/engine'
 import { pageFor, readPageAsk, readResendAsk, replicationStatus, resendFor } from 'services/biz/replication/control'
-import { BSON, buildPage, decodePage, rejournal } from 'services/biz/replication/pages'
+import { BSON, buildPage, chainHash, decodePage, encodePage, rejournal, type Page } from 'services/biz/replication/pages'
+import { applyPage } from 'services/biz/replication/apply'
 import { startControlSocket } from '../../../api/src/front/control-socket'
 import { handleUplinkClose, handleUplinkMessage, handleUplinkOpen } from '../../../api/src/websocket/uplink'
 
@@ -326,5 +327,57 @@ describe("global's bulk socket (P3-2b)", () => {
     expect(ws.last('page-ack')).toMatchObject({ applied: 1 })
     expect(await mongoose.connection.db!.collection('contacts').findOne({ _id: m.contactId })).toMatchObject({ companyName: 'Renamed Ltd' })
     await handleUplinkClose(ws)
+  }, 60_000)
+
+  it('a page refused before its sender is proven registered for the org tells it nothing of where that org\'s mirror stands; a later refusal does (#1262)', async () => {
+    const a = await linkedMaster()
+    const b = await linkedMaster()
+    // b's own master gives b's mirror a chain, and builds the page that continues it.
+    const bws = await socket(b.token)
+    const first = await pageOf(b)
+    await handleUplinkMessage(bws, first.bytes)
+    expect(bws.last('page-ack')).toMatchObject({ watermark: first.page.toSeq, chainHash: first.page.chainHash })
+    await master.collection('contacts').updateOne({ _id: b.contactId }, { $set: { companyName: 'Renamed Ltd' } })
+    await rejournal(mongoose.connection.getClient() as any, master, b.orgId, 'contacts', [b.contactId])
+    const next = await pageOf(b, first.page.toSeq, first.page.chainHash)
+    expect([next.page.fromSeq, next.page.prevHash]).toEqual([first.page.toSeq, first.page.chainHash])
+
+    // Node a is registered for its own org only. Each page names b's org and continues b's chain.
+    const ws = await socket(a.token)
+    const asA: Page = { ...next.page, nodeId: a.stub.nodeId }
+    const cases: Array<[string, Page, string, string]> = [
+      ['not registered', asA, 'not_registered', 'the node is not registered for this org'],
+      ['another sender', next.page, 'not_home', 'the page names another sender'],
+      ['forged', { ...asA, chainHash: 'f'.repeat(64) }, 'forged', 'the chain hash does not match the page'],
+    ]
+    for (const [name, page, reason, detail] of cases) {
+      await handleUplinkMessage(ws, encodePage(page))
+      const frame = ws.last('page-refused')
+      expect({ name, frame }).toMatchObject({ name, frame: { orgId: String(b.orgId), reason, detail } })
+      expect({ name, keys: Object.keys(frame).filter(k => k === 'watermark' || k === 'chainHash') }).toEqual({ name, keys: [] })
+      expect({ name, shows: JSON.stringify(frame).includes(first.page.chainHash) }).toEqual({ name, shows: false })
+      // The result the frame is made of says no more.
+      const r: any = await applyPage(mongoose.connection.getClient() as any, mongoose.connection.db as any, page, { nodeId: a.stub.nodeId })
+      expect({ name, r }).toMatchObject({ name, r: { ok: false, refused: reason, detail } })
+      expect({ name, keys: Object.keys(r).filter(k => k === 'watermark' || k === 'chainHash') }).toEqual({ name, keys: [] })
+    }
+    // b's mirror stands where b's own page left it.
+    expect(await mongoose.connection.db!.collection('mirror_state').findOne({ orgId: b.orgId })).toMatchObject({ watermark: first.page.toSeq, chainHash: first.page.chainHash })
+
+    // The home check comes after the registration check: a's own page at another epoch is told where a's mirror stands.
+    const own = (await pageOf(a)).page
+    const head = { ...own, epoch: own.epoch + 1 }
+    await handleUplinkMessage(ws, encodePage({ ...head, chainHash: chainHash(head, head.rows) }))
+    const home = ws.last('page-refused')
+    expect(home).toMatchObject({ orgId: String(a.orgId), reason: 'not_home', watermark: 0, chainHash: '' })
+    expect(home.detail).toStartWith('the org\'s home is ')
+    await handleUplinkClose(ws)
+
+    // So is a page from behind, on b's own socket: b's master starts again from there.
+    await handleUplinkMessage(bws, next.bytes)
+    expect(bws.last('page-ack')).toMatchObject({ watermark: next.page.toSeq, chainHash: next.page.chainHash })
+    await handleUplinkMessage(bws, first.bytes)
+    expect(bws.last('page-refused')).toMatchObject({ orgId: String(b.orgId), reason: 'behind', watermark: next.page.toSeq, chainHash: next.page.chainHash })
+    await handleUplinkClose(bws)
   }, 60_000)
 })

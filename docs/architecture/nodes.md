@@ -1142,7 +1142,8 @@ offline (Q2). Only the master writes the org, and the copy follows it one way:
     lists the org for that person on lgrai.app (FR-20.63).
 - **The transport** (P3-2b): the supervisor asks the master's API for each page over its control
   socket and sends it on the bulk socket, one page in flight per org, without reading it. Global
-  answers with where the mirror stands, and the bulk `welcome` says it on every connection
+  answers with where the mirror stands (a refusal says it only once the sender is found registered
+  for the org, #1262), and the bulk `welcome` says it on every connection
   (FR-20.67). A page from behind or ahead starts again from there; another history, an older epoch
   or a chain this master never built stops that org until a re-seed (P3-7). A newer journal epoch
   that continues the chain is taken, and lgrai.app's copy reconciled (below). Its state is in

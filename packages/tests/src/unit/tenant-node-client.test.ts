@@ -566,6 +566,11 @@ describe('a\'s control page is past the boundary only by the frame\'s own word',
     // The echo of b's id in a refusal for b is no flaw, and a frame with the chain hash of nobody is none.
     const echo = frames({ a: homeCheck, b: { ...bRefused, frame: { t: 'page-refused', orgId: ID_B, watermark: 0, chainHash: '' } } }).find(p => p.id === 'page')!
     expect(classify(echo, 'b', await echo.ask('b'))).toBe('refused')
+    // A refusal before the registration check carries no position at all (#1262): refused, with nothing to show.
+    const bare = frames({ a: homeCheck, b: { ...bRefused, frame: { t: 'page-refused', orgId: ID_B, fromSeq: 3, toSeq: 4, reason: 'not_registered', detail: bRefused.detail } } }).find(p => p.id === 'page')!
+    const bareAnswer = await bare.ask('b')
+    expect(bareAnswer.flaw).toBeUndefined()
+    expect(classify(bare, 'b', bareAnswer)).toBe('refused')
     const seenA = frames({ a: { ...homeCheck, frame: { t: 'page-refused', orgId: ID_A, other: { orgId: ID_B } } }, b: bRefused }).find(p => p.id === 'page')!
     expect((await seenA.ask('a')).flaw).toBe('shows b\'s organisation id at other.orgId')
   })

@@ -68,7 +68,7 @@ const welcomeOf = (a: { org: any; nodeId: string }, more: unknown[] = []) => ({
 
 /**
  * The bulk socket's frames, given to the product's own handlers of them and framed as its uplink frames them (the reason, the
- * detail, the watermark and chain hash), with the welcome the socket was given. `senderOf` names the node the cloud takes the
+ * detail, and the watermark and chain hash when the result has them), with the welcome the socket was given. `senderOf` names the node the cloud takes the
  * socket to be, for a page of an org: the cloud refuses a page that names another sender before it looks at the registration.
  */
 function inProcessSocket(nodeId: string, over: { welcome?: unknown; senderOf?: (orgId: string) => string } = {}): Awaited<ReturnType<Setting['socket']>> {
@@ -82,7 +82,7 @@ function inProcessSocket(nodeId: string, over: { welcome?: unknown; senderOf?: (
       const page = decodePage(frame)
       const base = { orgId: String(page.orgId), fromSeq: page.fromSeq, toSeq: page.toSeq }
       const r = await applyPage(mongoose.connection.getClient() as any, mongoose.connection.db as any, page, { nodeId: over.senderOf?.(String(page.orgId)) ?? nodeId })
-      return word(r.ok ? { t: 'page-ack', ...base, watermark: r.watermark, chainHash: r.chainHash } : { t: 'page-refused', ...base, reason: r.refused, ...(r.detail ? { detail: r.detail } : {}), watermark: r.watermark, chainHash: r.chainHash })
+      return word(r.ok ? { t: 'page-ack', ...base, watermark: r.watermark, chainHash: r.chainHash } : { t: 'page-refused', ...base, reason: r.refused, ...(r.detail ? { detail: r.detail } : {}), ...(r.watermark === undefined ? {} : { watermark: r.watermark, chainHash: r.chainHash }) })
     },
   }
 }
@@ -155,6 +155,20 @@ describe('the lane\'s client against the product\'s own API', () => {
     expect(((await Invite.find({ orgId: a.org._id }).lean()) as any[]).map(i => i.status)).toEqual(['revoked'])
     const account = ((await ServerNode.findById(a.nodeId).lean()) as any).orgState
     expect(account.map((x: any) => [String(x.orgId), x.head, x.wentBack, x.numbering])).toEqual([[String(a.org._id), undefined, undefined, undefined]])
+  })
+
+  it('passes when b\'s mirror holds a chain: the refusal of node a\'s page that continues it tells a nothing of where it stands (#1262)', async () => {
+    const { s, lines, b } = await setting()
+    const hash = 'b7'.repeat(32)
+    await MirrorState.collection.insertOne({ orgId: b.org._id, epoch: 1, instanceEpoch: 'tn-b-chain', journalEpoch: 1, watermark: 7, chainHash: hash, refused: 0, createdAt: new Date(), updatedAt: new Date() } as any)
+    s.ctx.b = await orgRef(b.org, b.node, s.ctx.oid)
+    expect(s.ctx.b.chainHash).toBe(hash)
+    const judged = await observe(s)
+    expect(lines.filter(l => l.includes(' BAD '))).toEqual([])
+    expect(lines).toContain('TENANT-NODE-REQUEST page b page-refused:not_registered refused')
+    expect(judged.verdict).toBe('PASS')
+    // b's chain did not move, and the refusal was counted on b's record.
+    expect(await MirrorState.findOne({ orgId: b.org._id }).lean()).toMatchObject({ watermark: 7, chainHash: hash, refused: 1, lastRefusal: { reason: 'not_registered' } })
   })
 
   it('proof 1: FAILs when node a\'s own registration lists b\'s mirror record, a field the check read nothing of before', async () => {
