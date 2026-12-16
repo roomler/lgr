@@ -595,6 +595,7 @@ paths = [
   "lgr:packages/api/src/unified.ts",
   "lgr:packages/services/src/scheduler/registry.ts",
   "lgr:packages/api/src/websocket/fiscal-bridge.ts",
+  "lgr:packages/server/src/migration_hold.rs",
 ]
 
 [blocks.B53]
@@ -609,6 +610,7 @@ paths = ["lgr:packages/server/src/helper.rs", "lgr:packages/server/src/night_res
 [blocks.B55]
 paths = [
   "lgr:packages/api/src/websocket/desktop.ts",
+  "lgr:packages/api/src/controllers/desktop-v1.controller.ts",
   "lgr:packages/config/src/access/routes.ts",
   "lgr:packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue",
   "lgr:packages/ui-shared/src/components/cash-register/StornoDialog.vue",
@@ -628,6 +630,10 @@ paths = [
   "lgr:packages/api/src/invoicing/lib/cash-register-till.ts",
   "lgr:packages/server/src/updates.rs",
   "lgr:packages/api/src/unified.ts",
+  "lgr:packages/desktop/src-tauri/src/bridge.rs",
+  "lgr:packages/desktop/src-tauri/src/install.rs",
+  "lgr:packages/desktop/src-tauri/src/enroll.rs",
+  "lgr:packages/desktop/src-tauri/src/presence.rs",
 ]
 
 [blocks.B57]
@@ -642,6 +648,7 @@ paths = [
   "lgr:packages/server/src/desktop_releases.rs",
   "lgr:packages/desktop/src-tauri/src/main.rs",
   "lgr:packages/desktop/src-tauri/src/rollback.rs",
+  "lgr:packages/desktop-ui/public/unreachable.html",
 ]
 
 [blocks.B58]
@@ -678,4 +685,5 @@ paths = [
   "lgr:packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue",
   "lgr:packages/fiscal/src/device-turn.ts",
   "lgr:packages/config/src/access/routes.ts",
+  "lgr:packages/ui-shared/src/composables/useFiscalBridge.ts",
 ]
