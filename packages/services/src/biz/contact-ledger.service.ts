@@ -561,7 +561,8 @@ export async function getContactLedger(
             // A cash-sale storno brings the goods back (FR-21.9).
             { $cond: [{ $eq: ['$type', 'cash_storno'] }, -1, 1] },
             '$lines.quantity',
-            { $ifNull: [{ $arrayElemAt: ['$_product.purchasePrice', 0] }, 0] },
+            // #1321: a line of the past carries what it cost on its day; any other the product's purchase price.
+            { $ifNull: ['$lines.unitCost', { $ifNull: [{ $arrayElemAt: ['$_product.purchasePrice', 0] }, 0] }] },
           ],
         },
       },

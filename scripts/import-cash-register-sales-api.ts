@@ -30,6 +30,11 @@
  *   --no-prepared-by leave "prepared by" empty instead of the signed-in account's name (use it
  *                    when the account is a throwaway, so its name does not land in the document)
  *   --place <text>   Място на сделката (default: гр.София for regal-sf, гр.Пазарджик for regal-pz)
+ *   --history --before <day>
+ *                    #1321: till days of the PAST, of the months before the org came to LGR. Each is numbered in
+ *                    the history series (CSRH-/CSH-<year>-n), never the till's live one, moves no stock, and its
+ *                    lines keep PlusMinus's average cost on the day (`unitCost`; a token of a role that sees
+ *                    costs). A day on or after <day> (the org's first day in LGR) is refused. Implies --no-stock.
  *
  * Credentials (env): LGR_TOKEN, or LGR_USERNAME + LGR_PASSWORD.
  */
@@ -63,12 +68,15 @@ const onlyDate = args.date as string | undefined
 const orgSlug = (args.org as string) || 'regal-sf'
 const api = ((args.api as string) || 'https://lgrai.app').replace(/\/$/, '')
 const warehouseCode = args.warehouse as string | undefined
-const noStock = !!args['no-stock']
+const history = !!args.history
+const before = typeof args.before === 'string' ? args.before : ''
+const noStock = !!args['no-stock'] || history
 const dryRun = !!args['dry-run']
 const noPreparedBy = !!args['no-prepared-by']
 const place = (args.place as string) || (orgSlug === 'regal-sf' ? 'гр.София' : orgSlug === 'regal-pz' ? 'гр.Пазарджик' : undefined)
 
 if (!dir) { console.error('Required: --dir <dir with storeOperations_*.json or posReceipts_*.json>. See header for options.'); process.exit(2) }
+if (history && !/^\d{4}-\d{2}-\d{2}$/.test(before)) { console.error('--history needs --before YYYY-MM-DD: the org\'s first day in LGR, which no till day of the past reaches.'); process.exit(2) }
 if (!place) { console.error(`--place is required for org "${orgSlug}" (no built-in default for it).`); process.exit(2) }
 
 let TOKEN = process.env.LGR_TOKEN || ''
@@ -104,6 +112,17 @@ async function login() {
   console.log(`auth: ${USER_NAME || '?'} → org ${orgSlug} (${ORG_ID})`)
 }
 
+/** A background job of the import, to its end. */
+async function pollTask(taskId: string): Promise<any> {
+  for (let i = 0; i < 600; i++) {
+    const t = await http('GET', org(`/doc-import/task/${taskId}`))
+    if (t.status === 'completed') return t.result
+    if (t.status === 'failed') throw new Error(`task ${taskId} failed: ${t.error}`)
+    await Bun.sleep(500)
+  }
+  throw new Error(`task ${taskId} did not finish in 5 minutes`)
+}
+
 const round2 = (v: number) => +v.toFixed(2)
 const round4 = (v: number) => +v.toFixed(4)
 
@@ -123,6 +142,7 @@ async function matchProduct(name: string): Promise<{ id: string; unit?: string }
 
 async function importDay(date: string, day: DayInput, wh: any) {
   console.log(`\n── ${date}: ${day.label} ──`)
+  if (history && date >= before) { console.log(`  ✗ ${date} is not before ${before}: no till day of the past — skipped`); return }
 
   const reference = `salesAnalysis:${date}`
   const existing = await http('GET', org(`/invoices?type=cash_sale&search=${encodeURIComponent(reference)}&page=0&size=5`))
@@ -154,6 +174,8 @@ async function importDay(date: string, day: DayInput, wh: any) {
       // xlsx-imported ones (and from every regal-pz day).
       taxRate: VAT_RATE, taxAmount, lineTotal: round2(r.value + taxAmount),
       warehouseId: m ? wh._id : undefined,
+      // A line of the past keeps what its goods cost on the day.
+      ...(history && r.cost !== undefined && r.qty !== 0 ? { unitCost: round4(r.cost / r.qty) } : {}),
     })
   }
   const unmatched = agg.rows.length - matched
@@ -168,6 +190,22 @@ async function importDay(date: string, day: DayInput, wh: any) {
   if (dryRun) {
     const qty = +lines.reduce((s, l) => s + l.quantity, 0).toFixed(3)
     console.log(`DRY RUN, nothing posted | ${date} | ${lines.length} lines | qty ${qty} | net ${subtotal} + VAT ${taxTotal} = ${total} EUR | stock: ${noStock ? 'skip' : 'dispatch'}`)
+    return
+  }
+
+  if (history) {
+    // Through the import's commit, which numbers a day of the past in its own series and moves nothing.
+    const mapped = {
+      type: 'cash_sale', direction: 'outgoing', issueDate: date, currency: 'EUR', exchangeRate: EXCHANGE_RATE_BGN, reference,
+      lines, subtotal, taxTotal, total, paymentMethod: 'cash',
+      preparedBy: noPreparedBy ? undefined : (USER_NAME || undefined),
+      placeOfTransaction: place, notes: `Дневни продажби каса — ${date}`, tags: ['cash-register-import', 'history-import'],
+    }
+    const job = await http('POST', org('/doc-import/commit'), { target: 'sales_invoice', items: [{ mapped, options: { history: true, adjustStock: false } }] })
+    const r = (await pollTask(job.taskId))?.results?.[0]
+    if (!r?.ok) { console.log(`  ✗ ${date}: ${r?.error || 'not committed'}`); process.exitCode = 1; return }
+    const costed = lines.filter(l => l.unitCost !== undefined).length
+    console.log(`✓ ${r.issuedNumber || r.number} | ${date} | ${lines.length} lines (cost on ${costed}) | net ${subtotal} + VAT ${taxTotal} = ${total} EUR | history, no stock`)
     return
   }
 

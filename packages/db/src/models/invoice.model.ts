@@ -38,6 +38,13 @@ export interface IInvoiceLine {
   taxRate: number
   taxAmount: number
   lineTotal: number
+  /**
+   * #1321: what one unit cost on the day it was sold, as the system the document came from states it (a history
+   * import: PlusMinus's average cost). A cost figure: the schema keeps it out of every read (`select: false`), and
+   * only a commit of a document of the past, by a role that sees costs, writes it. The contact ledger's profit
+   * reads it before the product's purchase price.
+   */
+  unitCost?: number
   accountId?: Types.ObjectId
   /** The books' analytic for the line (FR-25 §3.9). Filled when purchases post (R4). */
   analyticId?: Types.ObjectId
@@ -490,6 +497,7 @@ const invoiceSchema = new Schema<IInvoice>(
         taxRate: { type: Number, required: true },
         taxAmount: { type: Number, required: true },
         lineTotal: { type: Number, required: true },
+        unitCost: { type: Number, select: false },
         accountId: { type: Schema.Types.ObjectId, ref: 'Account' },
         analyticId: { type: Schema.Types.ObjectId, ref: 'AccountingAnalytic' },
         warehouseId: { type: Schema.Types.ObjectId, ref: 'Warehouse' },

@@ -54,6 +54,10 @@
  *   --include-hand-entered    also import a number that LGR already holds as `INV-<year>-<number>` (typed in
  *                             the app by hand). Skipped by default: importing it books the sale twice.
  *   --only <nums>             comma-separated invoice numbers to limit the run to
+ *   --history --before <day>  #1321: documents of the PAST, of the months before the org came to LGR. Each keeps its
+ *                             number and moves no stock and no counter; a line keeps PlusMinus's average cost on the
+ *                             day as its `unitCost` (a token of a role that sees costs). A document dated on or after
+ *                             <day> (the org's first day in LGR) is refused. Implies --no-stock; needs --convert to write.
  *
  * Credentials (env): LGR_TOKEN, or LGR_USERNAME + LGR_PASSWORD (login via /api/auth/login).
  */
@@ -61,6 +65,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { assertTokenOrg } from './lib/token-org.js'
 import { indexExistingInvoices } from './lib/invoice-index.js'
+import { plusminusLineCost } from '../packages/services/src/biz/doc-import/history.js'
 import {
   plusminusInvoiceToExtraction,
   plusminusStockSource,
@@ -89,12 +94,17 @@ const orgSlug = (args.org as string) || 'regal-pz'
 const api = ((args.api as string) || 'https://lgrai.app').replace(/\/$/, '')
 const warehouseCode = args.warehouse as string | undefined
 const doConvert = !!args.convert
-const noStock = !!args['no-stock']
+const history = !!args.history
+const before = typeof args.before === 'string' ? args.before : ''
+const noStock = !!args['no-stock'] || history
 const includeUncertain = !!args['include-uncertain']
 const includeHandEntered = !!args['include-hand-entered']
 const only = args.only ? new Set(String(args.only).split(',').map(s => s.trim())) : null
 
 if (!dir) { console.error('Required: --dir <dir with invoicem_*.json>. See header for options.'); process.exit(2) }
+if (history && !/^\d{4}-\d{2}-\d{2}$/.test(before)) { console.error('--history needs --before YYYY-MM-DD: the org\'s first day in LGR, which no document of the past reaches.'); process.exit(2) }
+/** A PlusMinus day (YYYYMMDD) as YYYY-MM-DD. */
+const dayOf = (v: unknown) => { const m = /^(\d{4})(\d{2})(\d{2})/.exec(String(v ?? '')); return m ? `${m[1]}-${m[2]}-${m[3]}` : '' }
 
 let TOKEN = process.env.LGR_TOKEN || ''
 let ORG_ID = ''
@@ -260,6 +270,10 @@ async function main() {
   const candidates: SrcFile[] = []
   for (const f of todo) {
     if (!f.doc?.header?.docNumber) { skipped.push({ num: f.num, reason: 'no header.docNumber' }); continue }
+    if (history) {
+      const day = dayOf(f.doc.header.docDate)
+      if (!day || day >= before) { skipped.push({ num: f.num, reason: `dated ${day || '?'}, not before ${before}: no document of the past` }); continue }
+    }
     candidates.push(f)
   }
   for (const s of skipped) console.log(`  ⚠ ${s.num}: ${s.reason} — skipped`)
@@ -329,6 +343,20 @@ async function main() {
     }
 
     if (newCustomer) warnings.push('new customer, created by --convert')
+    // A line of the past keeps what it cost on its day. The analysis maps the document's lines one for one.
+    if (history && doc.mapped?.lines) {
+      const src = f.doc.lines || []
+      if (src.length === doc.mapped.lines.length) {
+        let costed = 0
+        doc.mapped.lines = doc.mapped.lines.map((l: any, i: number) => {
+          const unitCost = plusminusLineCost(src[i])
+          if (unitCost === undefined) return l
+          costed++
+          return { ...l, unitCost }
+        })
+        if (costed < src.length) warnings.push(`cost on ${costed}/${src.length} line(s)`)
+      } else warnings.push(`${src.length} PlusMinus line(s) against ${doc.mapped.lines.length} mapped: no line cost`)
+    }
     rows.push({ num: f.num, ok: problems.length === 0, problems, warnings, mapped: doc.mapped, stockSource })
   }
 
@@ -355,13 +383,19 @@ async function main() {
     mapped: r.mapped,
     options: {
       convert: true,
+      ...(history ? { history: true } : {}),
       adjustStock: !noStock && !r.stockSource,
       ...(r.stockSource ? { stockSource: { marker: r.stockSource.marker, docNumber: r.stockSource.docNumber } } : {}),
     },
   }))
-  const res = await http('POST', org('/doc-import/commit'), { target: 'sales_invoice', items: commitItems })
-  const result = await pollTask(res.taskId)
-  const results: any[] = result?.results || []
+  // In batches: a history run commits months at once, and one job per hundred documents shows where it stands.
+  const results: any[] = []
+  for (let i = 0; i < commitItems.length; i += 100) {
+    const res = await http('POST', org('/doc-import/commit'), { target: 'sales_invoice', items: commitItems.slice(i, i + 100) })
+    const result = await pollTask(res.taskId)
+    results.push(...(result?.results || []))
+    if (commitItems.length > 100) console.log(`  committed ${Math.min(i + 100, commitItems.length)}/${commitItems.length}`)
+  }
   console.log('\n─── Commit + convert ───')
   // Converted means an issued number. The commit answers `ok` for a draft whose issue step it refused
   // (`created, but convert failed: …`, doc-import/commit.ts), so counting `ok` reported such a draft as
@@ -395,8 +429,8 @@ async function main() {
     } catch (e: any) { console.log(`  ✗ ${label} NOT attached to ${day.docNumber}: ${e?.message || e}`) }
   }
 
-  // sequence check: SALES_DOC must now be ≥ max imported number
-  try {
+  // sequence check: SALES_DOC must now be ≥ max imported number. A history run moves no counter.
+  if (!history) try {
     const seqs = (await http('GET', org('/invoicing/sequences'))).sequences || []
     const sales = seqs.find((s: any) => s.prefix === 'SALES_DOC')
     const maxNum = Math.max(...eligible.map(r => Number(r.num)))

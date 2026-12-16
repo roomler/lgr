@@ -30,6 +30,11 @@ export interface CommitItemOptions {
    * dispatch, and it stays that way: see `plusminusStockSource`.
    */
   stockSource?: { marker: string; docNumber: string }
+  /**
+   * #1321: a document of the past, brought by a history import. It moves no stock, no counter and no price: a
+   * sales document keeps its number, a till day and a bill take a history number (`persist.ts`).
+   */
+  history?: boolean
 }
 
 export interface CommitItem {
@@ -107,7 +112,7 @@ async function commitInvoice(
   // Cash sales skip the draft/convert dance entirely — they are issued and paid on
   // creation, so `convert` has nothing to do and `adjustStock` applies at creation time.
   if (mapped.type === 'cash_sale') {
-    const cs: any = await persistCashSale(orgId, userId, mapped, { adjustStock: item.options?.adjustStock !== false })
+    const cs: any = await persistCashSale(orgId, userId, mapped, { adjustStock: item.options?.adjustStock !== false, history: item.options?.history === true })
     const csId = String(cs.id || cs._id)
     await linkFile(item.fileId, 'invoice', csId)
     return { fileId: item.fileId, ok: true, id: csId, number: cs.invoiceNumber, issuedNumber: cs.invoiceNumber }
@@ -121,7 +126,7 @@ async function commitInvoice(
   // was converted from is very often committed in the SAME batch, moments earlier, so at
   // analysis time its movements did not exist yet.
   const named = item.options?.stockSource
-  const conversion = item.options?.adjustStock === false || named ? null : await findStockNoteConversion(orgId, mapped)
+  const conversion = item.options?.adjustStock === false || item.options?.history || named ? null : await findStockNoteConversion(orgId, mapped)
   if (conversion) await linkStockSource(orgId, id, conversion)
   if (named) await linkNamedStockSource(orgId, id, named)
 
@@ -130,7 +135,7 @@ async function commitInvoice(
   if (item.options?.convert) {
     // A conversion's goods left on the разписка — issuing must not dispatch them again.
     const adjustStock = item.options.adjustStock !== false && !conversion && !named
-    const conv = await convertDraftInvoice(orgId, id, userId, { adjustStock })
+    const conv = await convertDraftInvoice(orgId, id, userId, { adjustStock, history: item.options.history === true })
     if (conv.ok) result.issuedNumber = conv.invoiceNumber
     // A draft that failed to convert still exists and is still useful — report the reason
     // and let the user retry from the list rather than deleting their work.

@@ -25,6 +25,9 @@ import { toStored } from 'services/biz/files/stored-path'
 import { parseSpreadsheet } from 'services/biz/doc-import/xlsx'
 import { analyzeDocuments, type AnalyzeItem } from 'services/biz/doc-import/analyze'
 import { commitDocuments, type CommitItem } from 'services/biz/doc-import/commit'
+import { withLineCostsOf } from 'services/biz/doc-import/history'
+import { grantOf } from 'services/biz/access/evaluate'
+import { seesCosts } from 'config/access'
 import { convertDraftInvoice } from 'services/biz/doc-import/persist'
 import { confirmMovement } from 'services/biz/warehouse.service'
 import { getRepos } from 'services/context'
@@ -264,6 +267,8 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
       const refused = targetRefusal(user, target)
       if (refused) return status(403, refused)
 
+      // #1321: a line's cost comes in only with a document of the past, and only from a role that sees costs.
+      const items = withLineCostsOf(body.items as CommitItem[], seesCosts(grantOf(user)))
       const task = await startJob(orgId, user.id, 'doc-import-commit', { target, count: body.items.length })
       void (async () => {
         try {
@@ -271,7 +276,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             orgId,
             user.id,
             target,
-            body.items as CommitItem[],
+            items,
             (done, total, label) => updateProgress(task.id, total ? Math.round((done / total) * 100) : 100, label),
           )
           await completeJob(task.id, {
@@ -301,6 +306,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             createMissingProducts: t.Optional(t.Boolean()),
             allowDuplicate: t.Optional(t.Boolean()),
             stockSource: t.Optional(t.Object({ marker: t.String(), docNumber: t.String() })),
+            history: t.Optional(t.Boolean()),
           })),
         })),
       }),
