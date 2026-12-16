@@ -35,7 +35,8 @@
  * only to make b's side (a document job and that invitation) and to ask b's own read of its joins as a control: no
  * judged request is asked as b. It runs only against the container's own loopback address, only in a throwaway cloud (a
  * test build that names its run's own test keys, in the global role), and refuses any org that is not a field-test org
- * (lgr-fieldtest or lgr-fieldtest-<name>). Output: `TENANT-NODE-*` lines, the last of them the one
+ * (lgr-fieldtest or lgr-fieldtest-<name>), all before it opens the database; it opens it without building an index, and
+ * writes nothing unless the unique indexes the cloud's API builds are there. Output: `TENANT-NODE-*` lines, the last of them the one
  * `TENANT-NODE-RESULT PASS|FAIL|NA <words>`.
  */
 import { createHash, randomBytes } from 'node:crypto'
@@ -50,6 +51,7 @@ import { collectionDigests } from '../packages/services/src/biz/move/move-bundle
 import { fetchWithTimeout } from '../packages/services/src/biz/outbound-fetch.js'
 import { encodeBlobChunk } from '../packages/services/src/biz/replication/blob-frame.js'
 import { BSON, chainHash, encodePage, type Page } from '../packages/services/src/biz/replication/pages.js'
+import { requireUniqueIndexes } from './lib/require-indexes.js'
 
 // ── What a request is, and what the product answers ──────────────────────────
 export type Kind = 'relay' | 'mirror' | 'control' | 'replicate' | 'feed'
@@ -626,8 +628,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     if (!FIELDTEST.test(slugA) || !FIELDTEST.test(slugB) || slugA === slugB) na(`two different field-test orgs are named, not '${slugA}' and '${slugB}'`)
     const fenced = fenceRefusal(base, surroundings())
     if (fenced) na(fenced)
-    await connectDB()
+    // The cloud's API built the indexes when it started: the client builds none, and writes nothing without the unique ones.
+    await connectDB({ readOnly: true })
     connected = true
+    await requireUniqueIndexes([Identity, Invite]).catch((e: Error) => na(e.message))
     await run(slugA, slugB, base, Number(values.wait))
   } catch (e) {
     if (!(e instanceof Stop)) throw e

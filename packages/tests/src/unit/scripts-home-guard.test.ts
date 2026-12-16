@@ -9,7 +9,9 @@ import { join } from 'node:path'
  * database in-process (and so writes through models, raw collections or services) checks the home
  * first, through `scripts/lib/home-guard.ts` or `db/home/home` directly. A script that talks to the
  * API over HTTP is already behind the route gate and is not scanned. A script that only reads is
- * listed below with its reason.
+ * listed below with its reason. A field check that runs only inside a throwaway test cloud, and there
+ * writes for an org homed on its master only what the cloud itself writes for such an org, is listed
+ * with its reason and its fence: it must call the fence before it opens the database.
  */
 
 const SCRIPTS = join(import.meta.dir, '..', '..', '..', '..', 'scripts')
@@ -35,6 +37,37 @@ const READ_ONLY: Record<string, string> = {
   'index-usage.ts':'FR-30.5: reads `$indexStats` and the index sizes, counters only: writes nothing',
 }
 
+/**
+ * Runs only in a throwaway test cloud, which its fence (a call that refuses anywhere else) checks before the database is
+ * opened. A home check would stop it: the orgs it asks about are homed on their masters by design.
+ */
+const THROWAWAY_CLOUD_ONLY: Record<string, { fence: string; why: string }> = {
+  'tenant-node-client.ts': {
+    fence: 'fenceRefusal',
+    why: 'FR-20 criterion 38 (#1262): writes a person and the join on org b\'s own node invitation through acceptNodeInvite, as the cloud does for an org homed on its master, and no membership; refused unless a test build names its run\'s test keys in the global role, on its own loopback address',
+  },
+}
+
+/** Where the first call of `name` is (not its declaration, not a comment line), or -1. */
+function firstCall(src: string, name: string): number {
+  for (const m of src.matchAll(new RegExp(`\\b${name}\\(`, 'g'))) {
+    const line = src.slice(src.lastIndexOf('\n', m.index!) + 1, m.index!)
+    const trimmed = line.trimStart()
+    if (/\bfunction\s+$/.test(line) || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue
+    return m.index!
+  }
+  return -1
+}
+
+/** Why a throwaway-cloud script does not fence itself before it opens the database, or null. */
+function fenceProblem(src: string, fence: string): string | null {
+  const fenced = firstCall(src, fence)
+  const opened = firstCall(src, 'connectDB')
+  if (fenced < 0) return `never calls ${fence}`
+  if (opened >= 0 && opened < fenced) return `opens the database before it calls ${fence}`
+  return null
+}
+
 const sources = () =>
   readdirSync(SCRIPTS, { withFileTypes: true })
     .filter(e => e.isFile() && e.name.endsWith('.ts'))
@@ -48,9 +81,26 @@ describe('scripts check the home before they write', () => {
 
   it('every script that opens the database is guarded or listed as read-only', () => {
     const unguarded = sources()
-      .filter(s => OPENS_DB.test(s.src) && !GUARDED.test(s.src) && !READ_ONLY[s.name])
+      .filter(s => OPENS_DB.test(s.src) && !GUARDED.test(s.src) && !READ_ONLY[s.name] && !THROWAWAY_CLOUD_ONLY[s.name])
       .map(s => s.name)
     expect(unguarded).toEqual([])
+  })
+
+  it('a throwaway-cloud script exists, opens the database, and calls its fence before it does', () => {
+    const byName = new Map(sources().map(s => [s.name, s.src]))
+    for (const [name, { fence, why }] of Object.entries(THROWAWAY_CLOUD_ONLY)) {
+      expect({ name, exists: byName.has(name) }).toEqual({ name, exists: true })
+      const src = byName.get(name)!
+      expect({ name, opens: OPENS_DB.test(src), problem: fenceProblem(src, fence) }).toEqual({ name, opens: true, problem: null })
+      expect(why.length).toBeGreaterThan(40)
+    }
+  })
+
+  it('the fence check flags a script that opens the database first, or never fences (positive control)', () => {
+    const fence = 'export function fenceRefusal(base: string) { return null }\n'
+    expect(fenceProblem(`${fence}const f = fenceRefusal(base)\nif (f) stop(f)\nawait connectDB({ readOnly: true })`, 'fenceRefusal')).toBeNull()
+    expect(fenceProblem(`${fence}await connectDB({ readOnly: true })\nconst f = fenceRefusal(base)`, 'fenceRefusal')).toBe('opens the database before it calls fenceRefusal')
+    expect(fenceProblem(`${fence}// fenceRefusal(base) first\nawait connectDB({ readOnly: true })`, 'fenceRefusal')).toBe('never calls fenceRefusal')
   })
 
   it('a read-only exemption is still a script that exists and opens the database', () => {
