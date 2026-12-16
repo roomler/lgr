@@ -4,7 +4,8 @@
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestUser, createTestWarehouse, createTestProduct, createTestStockLevel } from '../helpers/factories'
+import { createTestOrg, createTestUser, createTestWarehouse, createTestProduct, createTestStockLevel, createTestAccount, createTestContact, createTestInvoice, createTestFiscalYear, createTestFiscalPeriod, createTestJournalEntry } from '../helpers/factories'
+import { costHistoryFromBooks, spreadCost } from 'services/biz/doc-import/history-books-cost'
 import { analyzeDocuments } from 'services/biz/doc-import/analyze'
 import { commitDocuments } from 'services/biz/doc-import/commit'
 import { withLineCostsOf, plusminusReceiptToBillExtraction, receiptNotAPurchase, OWN_STORES } from 'services/biz/doc-import/history'
@@ -12,6 +13,7 @@ import { getCurrentNumber, setContinuousSeries } from 'services/biz/sequence.ser
 import { getNextInvoiceNumber } from 'services/biz/invoice-numbering.service'
 import { getContactLedger } from 'services/biz/contact-ledger.service'
 import { Invoice, StockLevel, StockMovement, Product } from 'db/models'
+import { mongoose } from 'db/connection'
 import type { DraftResult } from 'services/biz/doc-import/types'
 
 beforeAll(async () => { await setupTestDB() }, 60_000)
@@ -148,5 +150,46 @@ describe('history import (#1321)', () => {
     const p: any = await Product.findById(product._id).lean()
     expect(p.purchasePrice).toBe(0.5)
     expect(await getCurrentNumber(orgId, 'BILL', new Date().getFullYear())).toBe(counterBefore)
+  })
+
+  it("the cost of the past is the books': an invoice by its own entry, a till day at the month's ratio, each line as PlusMinus weighed it", async () => {
+    // PlusMinus weighs two lines 1 : 3; the books say the invoice cost 2 in all.
+    expect(spreadCost([{ quantity: 1, unitCost: 1, net: 2 }, { quantity: 2, unitCost: 1.5, net: 2 }], 2)).toEqual([0.5, 0.75])
+    // A line PlusMinus gave no cost takes the document's average.
+    expect(spreadCost([{ quantity: 1, unitCost: 2, net: 4 }, { quantity: 1, net: 4 }], 2)).toEqual([1, 1])
+
+    const { orgId } = await world()
+    const oid = new mongoose.Types.ObjectId(orgId)
+    const a304 = await createTestAccount(oid, { code: '304' } as any)
+    const a702 = await createTestAccount(oid, { code: '702', type: 'revenue' } as any)
+    const a411 = await createTestAccount(oid, { code: '411' } as any)
+    const fy = await createTestFiscalYear(oid, { startDate: new Date('2026-01-01'), endDate: new Date('2026-12-31') } as any)
+    const fp = await createTestFiscalPeriod(oid, fy._id, { startDate: new Date('2026-02-01'), endDate: new Date('2026-02-28'), number: 2 } as any)
+    const L = (acc: any, debit: number, credit: number) => ({ accountId: acc._id, debit, credit, currency: 'EUR', exchangeRate: 1, baseDebit: debit, baseCredit: credit })
+    const entry = (reference: string, sales: number, cost: number) => createTestJournalEntry(oid, fp._id, oid, {
+      reference, date: new Date('2026-02-10T00:00:00Z'), status: 'posted', sourceModule: 'plusminus',
+      lines: [L(a411, sales, 0), L(a702, 0, sales), L(a702, cost, 0), L(a304, 0, cost)],
+    } as any)
+    await entry('-ФЕ 0000000042', 4, 2)   // the invoice: sold 4, cost 2
+    await entry('КП 7', 6, 4)              // the month's till: sold 6, cost 4 -> the month: cost 6 of sales 10
+
+    const contact = await createTestContact(oid)
+    const line = (quantity: number, unitCost: number, net: number) => ({ description: 'x', quantity, unit: 'pcs', unitPrice: net / quantity, discount: 0, taxRate: 20, taxAmount: net * 0.2, lineTotal: net * 1.2, unitCost })
+    const inv = await createTestInvoice(oid, contact._id, { invoiceNumber: 'INV-0000000042', status: 'sent', issueDate: new Date('2026-02-09T22:00:00Z'), subtotal: 4, lines: [line(1, 1, 2), line(2, 1.5, 2)] } as any)
+    const till = await createTestInvoice(oid, contact._id, { invoiceNumber: 'CSRH-2026-00001', type: 'cash_sale', status: 'paid', issueDate: new Date('2026-02-11T22:00:00Z'), subtotal: 5, lines: [line(5, 9, 5)] } as any)
+    const today = await createTestInvoice(oid, contact._id, { invoiceNumber: 'INV-0000000099', status: 'sent', issueDate: new Date('2026-08-01T21:00:00Z'), subtotal: 4, lines: [line(1, 7, 4)] } as any)
+
+    const before = new Date('2026-07-21T00:00:00+03:00')
+    const dry = await costHistoryFromBooks(orgId, before, { execute: false })
+    expect(dry.months['2026-02']).toMatchObject({ docs: 2, byOwnEntry: 1, byMonthRatio: 1 })
+    const costs = async (id: unknown) => ((await Invoice.findById(id).select('+lines.unitCost').lean()) as any).lines.map((l: any) => l.unitCost)
+    expect(await costs(inv._id)).toEqual([1, 1.5])   // a report writes nothing
+
+    await costHistoryFromBooks(orgId, before, { execute: true })
+    expect(await costs(inv._id)).toEqual([0.5, 0.75])   // 2 in all, 1 : 3
+    expect(await costs(till._id)).toEqual([0.6])         // net 5 at the month's 6/10, over 5 pieces
+    expect(await costs(today._id)).toEqual([7])          // a document of the present is not the history's
+    // Run again, it writes the same.
+    expect((await costHistoryFromBooks(orgId, before, { execute: true })).changedLines).toBe(0)
   })
 })
