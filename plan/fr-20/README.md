@@ -96,8 +96,8 @@ Agents can be added. A node cannot.
 
 | | |
 |---|---|
-| The build | 136.5 units, about 273 agent-hours (174 to 504). Side by side, with up to four workers to a coordinator since 2026-12-07, that is a week or two of sessions. More workers shorten the build, and not the nodes' hours |
-| Green runs on the shop host | 82 hours, one run at a time. A red cell adds a run, and every lane so far had some |
+| The build | 199 units, about 398 agent-hours (257 to 721). Side by side, with up to four workers to a coordinator since 2026-12-07, that is a week or two of sessions. More workers shorten the build, and not the nodes' hours |
+| Green runs on the shop host | 129 hours, one run at a time. A red cell adds a run, and every lane so far had some |
 | Faults the lanes find in the product | not in the blocks: each is a ticket and a change of its own. A quarter of the lanes' size is set aside |
 | Only the person | the lab's name under a zone he has, with a token of the lab's own, and the first shop's dates. He decided on 2026-12-06 what the plan had asked: the two-shops lanes run on the shop host with no window on the storage host, yes to the anchor, and the macOS server is built here. On 2026-12-07 he chose a zone he has over a bought domain, the installer certificate of the macOS package is in place, and he chose the PDF tools a Windows server ships |
 | The first shop | a rehearsal, a date that the shop sets, and a week of trading before the last box is ticked |

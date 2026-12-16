@@ -585,6 +585,7 @@ paths = [
   "lgr:packages/db/src/connection.ts",
   "lgr:packages/db/src/indexes/verify.ts",
   "lgr:packages/db/src/models/fiscal-device.model.ts",
+  "lgr:packages/db/src/replication/meta.generated.ts",
   "lgr:packages/api/src/controllers/fiscal-device.controller.ts",
   "lgr:packages/api/src/websocket/fiscal-server-holds.ts",
 ]
