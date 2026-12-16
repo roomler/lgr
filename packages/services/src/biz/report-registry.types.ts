@@ -237,8 +237,15 @@ export function resolvePeriod(value: PeriodValue | undefined, now = new Date()):
 
 // ── Row caps (FR-6.15) ──────────────────────────────────────────────────────
 
-/** One screen's worth; the runner grid pages client-side over what it got. */
-export const TABLE_ROW_CAP = 1000
+/**
+ * What the runner's table is sent; its footer pages over it on the client (FR-34.40). FR-34.44 (#1324), measured on a
+ * regal-sized org (23 000 articles, a month of 4 500 dispatches of 3 lines; in-memory Mongo, 2026-12-16): a month of
+ * warehouse operations per article is 3 000 rows, 1.1 MB, 1.8 s; per document and stock movements per line 13 500
+ * rows, 7.7 to 8.4 MB, 2.3 to 3 s; inventory valuation and stock levels of every article 23 000 rows, 7.5 and 10 MB.
+ * 5 000 (the PDF's cap, at most ~3 MB) holds a month per article, a week of lines and a category's stock without the
+ * "narrow it" alert; a whole catalogue is still over it, and the alert says so.
+ */
+export const TABLE_ROW_CAP = 5000
 export const XLSX_ROW_CAP = 50_000
 export const PDF_ROW_CAP = 5_000
 

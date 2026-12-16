@@ -4967,7 +4967,9 @@
       "notFound": "This report does not exist, or you have no access to it.",
       "truncated": "Showing the first {cap} rows. Narrow the period or filters to see the rest.",
       "noTimeFootnote": "{n} row(s) were imported as a whole-day aggregate and carry no time of day.",
-      "chooseRequired": "Choose {params} to run this report."
+      "chooseRequired": "Choose {params} to run this report.",
+      "searchResults": "Search the results",
+      "searchNoMatches": "No row of this run matches the search."
     },
     "categories": {
       "sales": "Sales",
