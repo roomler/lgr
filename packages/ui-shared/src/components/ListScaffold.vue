@@ -194,6 +194,12 @@ const props = withDefaults(defineProps<{
   sortBy?: { key: string; order?: 'asc' | 'desc' }[]
   /** `clientSide` only: the page size the table opens on. */
   defaultSize?: number
+  /**
+   * More of the table's own props and listeners, for a list whose rows are not one page of records: the profitability
+   * tree (FR-34.11, .12) holds its sort and its page itself (`sortBy`, `mustSort`, `onUpdate:page`) and marks its
+   * parent rows (`rowProps`). A list that does not set it is unchanged.
+   */
+  tableProps?: Record<string, unknown>
 }>(), {
   view: 'list',
   itemValue: '_id',
@@ -242,6 +248,7 @@ const tableBindings = computed(() => (props.clientSide
       itemsPerPage: props.pagination.size,
       'onUpdate:options': (o: any) => emit('update:options', o),
       'onUpdate:modelValue': onSelectedChange,
+      ...props.tableProps,
     }))
 
 /** FR-30.9: "All" only while the list's total is within the ceiling of an answer. */

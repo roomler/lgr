@@ -5083,6 +5083,36 @@
       "label": "Document Export",
       "description": "Sales, purchase and cash-register documents — XLSX or PDF."
     },
+    "profitTree": {
+      "title": "Profitability",
+      "groupBy": "Group by",
+      "groupByHint": "In order: the first is the top level",
+      "addDimension": "Add a level",
+      "moveEarlier": "Move earlier",
+      "moveLater": "Move later",
+      "remove": "Remove",
+      "dim": {
+        "product": "Product",
+        "productTag": "Product tag",
+        "client": "Client",
+        "clientTag": "Client tag",
+        "supplier": "Supplier",
+        "supplierTag": "Supplier tag"
+      },
+      "none": {
+        "tag": "(no tag)",
+        "client": "No client (cash register)",
+        "supplier": "(no supplier)"
+      },
+      "revenue": "Revenue",
+      "margin": "Margin %",
+      "expandAll": "Expand all",
+      "collapseAll": "Collapse all",
+      "search": "Search the groups",
+      "level": "Level",
+      "empty": "No sales in this period",
+      "emptyHint": "Change the period or the filters and run again."
+    },
     "aging": {
       "label": "Aging Report",
       "description": "Outstanding receivables and payables by age bucket."
