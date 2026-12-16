@@ -369,7 +369,9 @@ describe('isolation (FR-20.66)', () => {
       p.rows = [docRow(p.fromSeq + 1, 'contacts', { _id: new mongoose.Types.ObjectId(), orgId: other, companyName: 'Not Mine', type: 'customer' })]
       p.toSeq = p.fromSeq + 1
     }))).toBe('foreign')
-    expect(await refusal(await nextPage(orgId), { ...ctx, nodeId: 'master-impostor000000000' })).toBe('not_home')
+    // A sender that is not registered for the org: refused as that before any other check (the page names another
+    // sender too), and nothing of it is written on the org's mirror (#1262).
+    expect(await refusal(await nextPage(orgId), { ...ctx, nodeId: 'master-impostor000000000' })).toBe('not_registered')
     await mirror.collection('org_homes').updateOne({ orgId }, { $set: { epoch: 2 } })
     expect(await refusal(await nextPage(orgId))).toBe('not_home')
     await mirror.collection('org_homes').updateOne({ orgId }, { $set: { epoch: 1 } })
@@ -393,7 +395,9 @@ describe('isolation (FR-20.66)', () => {
     expect(await mirror.collection('contacts').countDocuments({})).toBe(contacts)
     expect(await mirror.collection('orgs').countDocuments({ _id: orgId })).toBe(1)
     const st: any = await mirror.collection('mirror_state').findOne({ orgId })
-    expect(st.alarms.map((a: any) => a.kind)).toEqual(['foreign', 'not_home', 'not_home', 'foreign', 'foreign', 'foreign', 'foreign'])
+    // The impostor's page left no alarm: only the org's own registered node's refusals are recorded on its mirror.
+    expect(st.alarms.map((a: any) => a.kind)).toEqual(['foreign', 'not_home', 'foreign', 'foreign', 'foreign', 'foreign'])
+    expect(await mirror.collection<any>('nodes').countDocuments({ _id: 'master-impostor000000000' })).toBe(0)
   }, 60_000)
 
   it('a master revoked for the org, under a clone alarm, or linked at Control writes nothing, whatever the home record says', async () => {
@@ -416,7 +420,9 @@ describe('isolation (FR-20.66)', () => {
 
     expect((await mirror.collection<any>('contacts').findOne({ _id: c._id }))!.companyName).not.toBe('After Revocation')
     const st: any = await mirror.collection('mirror_state').findOne({ orgId })
-    expect(st.alarms.map((a: any) => a.kind)).toEqual(['not_registered', 'clone_alarm', 'not_registered'])
+    // A node not registered for the org (taken off it, or revoked) has its refusals counted on its own row, not on the org's mirror (#1262).
+    expect(st.alarms.map((a: any) => a.kind)).toEqual(['clone_alarm'])
+    expect(((await mirror.collection<any>('nodes').findOne({ _id: NODE })) as any).pagesRefused).toEqual({ count: 2, last: { reason: 'not_registered', at: expect.any(Date), detail: 'the node is not registered' } })
   }, 60_000)
 
   it('a document id another org holds is never written over or deleted: that document is set aside (P3-2c)', async () => {

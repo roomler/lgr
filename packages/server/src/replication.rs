@@ -7,7 +7,8 @@
 //!   global said the mirror stands. The supervisor sends the bytes as one binary frame and never reads
 //!   them: nothing it says decides what a page holds.
 //! - **One page in flight per org.** Global answers `page-ack` (the new watermark and chain hash, and
-//!   documents to resend after a collision), `page-refused` (why, and where the mirror stands), or
+//!   documents to resend after a collision), `page-refused` (why, and where the mirror stands once
+//!   global has found this master registered for the org; before that, no position), or
 //!   `page-error`. An answer that never comes is given up after a minute and the page built again
 //!   from the last acknowledged point: global acknowledges what it already holds.
 //! - **Refusals by kind.** Behind or ahead of the mirror: again, from where global says. Another

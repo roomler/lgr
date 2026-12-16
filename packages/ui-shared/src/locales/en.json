@@ -5422,6 +5422,7 @@
     "backup": "Last backup",
     "alarms": "Alarms",
     "backupAgo": "{age} ago",
+    "pagesRefused": "Pages refused for orgs it is not registered for: {n}",
     "held": {
       "title": "Organizations on hold ({n})",
       "intro": "lgrai.app writes nothing of these organizations until their home record is settled. Look before you settle one: releasing keeps lgrai.app's record, adopting takes the server's.",

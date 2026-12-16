@@ -1136,7 +1136,18 @@ offline (Q2). Only the master writes the org, and the copy follows it one way:
 - **The apply** (P3-2a, on global): a page is refused whole, with an alarm, unless the sender is
   registered for the org (not revoked there, no clone alarm), linked at Full (FR-20.54: at Control no
   business data leaves the building), is its home at the page's epoch, and
-  every row is a replicated collection of that org with its file paths under it (FR-20.66). Then one
+  every row is a replicated collection of that org with its file paths under it (FR-20.66). A sender
+  not registered and active for the org is refused before its page waits in that org's queue and
+  before the page's hash is computed, and its file chunk before it waits in that file's queue, so that
+  no node can make another org's pages or files wait; the registry is read again in each queue, so a node
+  taken off the org or revoked while its page or chunk waits writes nothing. A refusal
+  is recorded on the org's mirror (`mirror_state`: the refused count, the last refusal, the alarm) only
+  when its sender is registered and active for the org; any other sender's is counted on its own
+  registry row (`nodes.pagesRefused`: the count and the last one, shown on the sys-admin Nodes page),
+  so that no node can overwrite another org's went-back reason, push out its alarms or make a row for
+  an org id it names (#1262). On the mirror a went-back reason (`diverged`, `instance_changed`,
+  `stale_journal`) stays the last refusal until a page of the org applies, whatever refusal of another
+  reason comes after it, and `org_missing` makes no row for the org it says is missing. Then one
   transaction: documents written by `{_id, orgId}` (`Org` by `_id`), split ones merged with
   global's own fields on the server, tombstones deleted, the watermark and the chain last. A
   Stripe webhook's write to `Org.subscription` survives every later page.
@@ -1146,7 +1157,8 @@ offline (Q2). Only the master writes the org, and the copy follows it one way:
     lists the org for that person on lgrai.app (FR-20.63).
 - **The transport** (P3-2b): the supervisor asks the master's API for each page over its control
   socket and sends it on the bulk socket, one page in flight per org, without reading it. Global
-  answers with where the mirror stands, and the bulk `welcome` says it on every connection
+  answers with where the mirror stands (a refusal says it only once the sender is found registered
+  for the org, #1262), and the bulk `welcome` says it on every connection
   (FR-20.67). A page from behind or ahead starts again from there; another history, an older epoch
   or a chain this master never built stops that org until a re-seed (P3-7). A newer journal epoch
   that continues the chain is taken, and lgrai.app's copy reconciled (below). Its state is in

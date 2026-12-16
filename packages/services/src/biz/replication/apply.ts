@@ -2,9 +2,10 @@
  * The mirror apply (FR-20.65, FR-20.66, plan step P3-2a, Part A.6.4): global writes a master's page
  * into its mirror of the org, in one transaction, or refuses all of it.
  *
- * - **Isolation first** (FR-20.66). The page's hash is recomputed from its bytes; the sender must be
- *   registered for the org, not revoked there and not under a clone alarm (P2-1, FR-20.51), linked at
- *   Full (FR-20.54), and the org's home at the page's epoch; every row must be of a replicated
+ * - **Isolation first** (FR-20.66). The sender must be registered for the org and not revoked there
+ *   (P2-1), checked before the page waits in the org's queue (#1262); then the page's hash is
+ *   recomputed from its bytes; the sender must not be under a clone alarm (FR-20.51), be linked at
+ *   Full (FR-20.54), and be the org's home at the page's epoch; every row must be of a replicated
  *   collection, the page's org
  *   (`Org` by its `_id`), and every file path in it a stored path under that org (FR-20.24). Any
  *   failure refuses the page and raises an alarm. A compromised master can damage only its own org's
@@ -95,6 +96,20 @@ export type Refusal =
 /** Refusals that need a person, not a resend. */
 const ALARMING: ReadonlySet<Refusal> = new Set(['forged', 'not_home', 'not_registered', 'clone_alarm', 'foreign', 'org_missing', 'instance_changed', 'stale_journal', 'diverged'])
 
+/** Refusals that mean the master's history went back (`series-lock.service#WENT_BACK_REFUSALS`). */
+const WENT_BACK: ReadonlySet<Refusal> = new Set(['instance_changed', 'stale_journal', 'diverged'])
+
+/**
+ * Whether a mirror row's last refusal is a went-back reason that no page of the org has applied since, as the re-seed's
+ * check and the server's own numbering lock read it (`reseed.service`, `nodeSelf`): an aggregation expression.
+ */
+const WENT_BACK_HELD = {
+  $and: [
+    { $in: [{ $ifNull: ['$lastRefusal.reason', null] }, [...WENT_BACK]] },
+    { $or: [{ $eq: [{ $ifNull: ['$lastPageAt', null] }, null] }, { $gt: ['$lastRefusal.at', '$lastPageAt'] }] },
+  ],
+}
+
 export type ApplyResult =
   | {
       ok: true
@@ -110,7 +125,15 @@ export type ApplyResult =
       resend: Array<{ coll: string; ids: unknown[] }>
       alarms: string[]
     }
-  | { ok: false; refused: Refusal; detail?: string; watermark: number; chainHash: string }
+  | ({ ok: false; refused: Refusal; detail?: string } & Position)
+
+/**
+ * Where the org's mirror stands, in a refusal: only to a sender proven registered and active for the org, once its page's
+ * chain hash and sender are checked (#1262). `not_registered` carries neither field (before the org's queue, or in it), nor
+ * does a registered sender's page whose chain hash does not match (`forged`) or that names another sender (`not_home`).
+ * Every refusal after those carries both, to a registered sender only: the `forged` and `foreign` ones of `prepare` too.
+ */
+type Position = { watermark: number; chainHash: string } | { watermark?: undefined; chainHash?: undefined }
 
 export interface ApplyContext {
   /** The node the transport authenticated: never the page's own word. */
@@ -339,19 +362,69 @@ async function where(db: Db, orgId: ObjectId): Promise<{ watermark: number; chai
   return { watermark: st?.watermark ?? 0, chainHash: st?.chainHash ?? '' }
 }
 
-async function refuse(db: Db, page: Page, r: Refused, now: Date): Promise<ApplyResult> {
+/** Whether a registry row is a node registered and active for the org. */
+function registeredFor(node: any, orgId: ObjectId): boolean {
+  return !!node && node.status === 'active' && (node.orgIds ?? []).some((id: unknown) => String(id) === String(orgId))
+}
+
+/** The sender's registry row, read fresh: what the apply checks a sender against. */
+const registryRow = (db: Db, nodeId: string) => db.collection<any>('nodes').findOne({ _id: nodeId }, { projection: { status: 1, orgIds: 1, cloneAlarm: 1, linkLevel: 1 } })
+
+const notRegistered = (node: any) => new Refused('not_registered', node?.status === 'active' ? 'the node is not registered for this org' : 'the node is not registered')
+
+/** Who sent a refused page, as the apply knows it (#1262). */
+interface Sender {
+  /** The node the transport authenticated: never the page's own word. */
+  nodeId: string
+  /** Registered and active for the page's org: only then is the refusal recorded on that org's mirror. */
+  proven: boolean
+  /** Past the registration check: only then does the answer say where the org's mirror stands. */
+  registered: boolean
+}
+
+/**
+ * Records a refusal and answers it (#1262). A sender registered and active for the page's org has it recorded on that
+ * org's mirror (the count, the last refusal, an alarm), and is told where the mirror stands once past the registration
+ * check; before that the answer says nothing of it, or a node would learn another org's place in its chain. Any other
+ * sender has it counted on its own registry row, the count and the last one only: nothing is written on the mirror of an
+ * org it is not registered for (it would overwrite that org's went-back reason and push out its alarms), and no row is
+ * made for an org id it names. No registry row, no record: the warning log is all.
+ *
+ * On the mirror, a went-back reason that no page has applied since stays the last refusal whatever comes after it but
+ * another went-back reason (`WENT_BACK_HELD`): the re-seed and the server's numbering lock read it, and a forged page would
+ * hide it. `org_missing` makes no row for the org it says is missing: with none there, its sender's row counts it.
+ */
+async function refuse(db: Db, page: Page, r: Refused, now: Date, sender: Sender): Promise<ApplyResult> {
   const alarm = ALARMING.has(r.reason)
-  const update: Record<string, any> = {
-    $inc: { refused: 1 },
-    $set: { lastRefusal: { reason: r.reason, at: now, ...(r.detail ? { detail: r.detail.slice(0, 500) } : {}) }, updatedAt: now },
-    $setOnInsert: { watermark: 0, chainHash: '' },
+  const detail = r.detail ? { detail: r.detail.slice(0, 500) } : {}
+  let recordedOn: 'mirror' | 'sender' | 'nowhere' = 'nowhere'
+  if (sender.proven) {
+    const last = { reason: r.reason, at: now, ...detail }
+    // One update pipeline: the went-back reason is read and kept in the same write.
+    const set: Record<string, unknown> = {
+      refused: { $add: [{ $ifNull: ['$refused', 0] }, 1] },
+      lastRefusal: WENT_BACK.has(r.reason) ? { $literal: last } : { $cond: [WENT_BACK_HELD, '$lastRefusal', { $literal: last }] },
+      updatedAt: now,
+      watermark: { $ifNull: ['$watermark', 0] },
+      chainHash: { $ifNull: ['$chainHash', ''] },
+    }
+    if (alarm) set.alarms = { $slice: [{ $concatArrays: [{ $ifNull: ['$alarms', []] }, [{ $literal: { kind: r.reason, at: now, ...detail } }]] }, -ALARMS_KEPT] }
+    const w = await db.collection<any>(MIRROR).updateOne({ orgId: page.orgId }, [{ $set: set }], { upsert: r.reason !== 'org_missing' })
+    if (w.matchedCount || w.upsertedCount) recordedOn = 'mirror'
   }
-  if (alarm) update.$push = { alarms: { $each: [{ kind: r.reason, at: now, ...(r.detail ? { detail: r.detail.slice(0, 500) } : {}) }], $slice: -ALARMS_KEPT } }
-  await db.collection<any>(MIRROR).updateOne({ orgId: page.orgId }, update, { upsert: true })
-  const log = { orgId: String(page.orgId), nodeId: page.nodeId, reason: r.reason, detail: r.detail, fromSeq: page.fromSeq, toSeq: page.toSeq }
+  if (recordedOn === 'nowhere') {
+    // Never upserted: a registry row is made by an enrolment, not by a page.
+    const w = await db.collection<any>('nodes').updateOne(
+      { _id: sender.nodeId },
+      { $inc: { 'pagesRefused.count': 1 }, $set: { 'pagesRefused.last': { reason: r.reason, at: now, ...(r.detail ? { detail: r.detail.slice(0, 200) } : {}) } } },
+    )
+    if (w.matchedCount) recordedOn = 'sender'
+  }
+  const log = { orgId: String(page.orgId), nodeId: page.nodeId, sender: sender.nodeId, recordedOn, reason: r.reason, detail: r.detail, fromSeq: page.fromSeq, toSeq: page.toSeq }
   if (alarm) logger.warn(log, 'Mirror: a page was refused')
   else logger.info(log, 'Mirror: a page was refused')
-  return { ok: false, refused: r.reason, ...(r.detail ? { detail: r.detail } : {}), ...(await where(db, page.orgId)) }
+  const said = { ok: false as const, refused: r.reason, ...(r.detail ? { detail: r.detail } : {}) }
+  return sender.registered ? { ...said, ...(await where(db, page.orgId)) } : said
 }
 
 /** Server codes that say nothing about the document: the database's moment, tried again as a whole. */
@@ -376,17 +449,26 @@ function collisionOf(e: any): { p: Prepared; keyPattern: Record<string, unknown>
 export async function applyPage(client: MongoClient, db: Db, input: Uint8Array | Page, ctx: ApplyContext): Promise<ApplyResult> {
   const now = ctx.now ?? new Date()
   const page = input instanceof Uint8Array ? decodePage(input) : input
+  // ⚠ A sender not registered and active for the page's org is refused here, before the page joins that org's queue and
+  // before its chain hash is computed: another org's node can neither make the org's own pages wait behind its pages nor
+  // make the mirror hash them (#1262). Counted on its own row; the answer says nothing of where the mirror stands.
+  const first = await registryRow(db, ctx.nodeId)
+  if (!registeredFor(first, page.orgId)) {
+    const stranger: Sender = { nodeId: ctx.nodeId, proven: false, registered: false }
+    return refuse(db, page, notRegistered(first), now, stranger)
+  }
   return serially(String(page.orgId), async () => {
     let prepared: Prepared[]
+    // Global's registry, read fresh again in the org's turn: a node revoked for this org while its page
+    // waited, or under a clone alarm, writes nothing, whatever the home record still says. Read first,
+    // so that a refusal of any check is recorded where its sender has a right to it (#1262).
+    const node = await registryRow(db, ctx.nodeId)
+    const sender: Sender = { nodeId: ctx.nodeId, proven: registeredFor(node, page.orgId), registered: false }
     try {
+      if (!sender.proven) throw notRegistered(node)
       if (chainHash(page, page.rows) !== page.chainHash) throw new Refused('forged', 'the chain hash does not match the page')
       if (page.nodeId !== ctx.nodeId) throw new Refused('not_home', 'the page names another sender')
-      // Global's registry, read fresh: a node revoked for this org, or under a clone alarm, writes
-      // nothing, whatever the home record still says.
-      const node = await db.collection<any>('nodes').findOne({ _id: ctx.nodeId }, { projection: { status: 1, orgIds: 1, cloneAlarm: 1, linkLevel: 1 } })
-      if (!node || node.status !== 'active' || !(node.orgIds ?? []).some((id: unknown) => String(id) === String(page.orgId))) {
-        throw new Refused('not_registered', node?.status === 'active' ? 'the node is not registered for this org' : 'the node is not registered')
-      }
+      sender.registered = true
       if (node.cloneAlarm) throw new Refused('clone_alarm', 'two live uplinks share this node id')
       // ⚠ Enforced here, not trusted to the master: at Control no business data leaves the building.
       if (node.linkLevel !== 'full') throw new Refused('not_full', `the master is linked at ${String(node.linkLevel ?? 'control')}: the mirror is Full only`)
@@ -396,7 +478,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       }
       prepared = prepare(page)
     } catch (e) {
-      if (e instanceof Refused) return refuse(db, page, e, now)
+      if (e instanceof Refused) return refuse(db, page, e, now, sender)
       throw e
     }
 
@@ -562,7 +644,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
           { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary' },
         )
       } catch (e: any) {
-        if (e instanceof Refused) return refuse(db, page, e, now)
+        if (e instanceof Refused) return refuse(db, page, e, now, sender)
         if (e?.lgrSetAside) {
           // The database refuses this document, whatever the page: the rest of it goes on (P3-2c).
           putAside(e.lgrSetAside, 'write_error', `${e.codeName ?? e.code}: ${String(e.message ?? '').slice(0, 300)}`)

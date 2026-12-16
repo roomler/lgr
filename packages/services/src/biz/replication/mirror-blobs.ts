@@ -314,9 +314,14 @@ const backoff = (failures: number) => Math.min(RETRY_MAX_MS, FAILED_RETRY_MS * 2
 export async function acceptChunk(nodeId: string, chunk: BlobChunk, now = new Date()): Promise<ChunkAnswer> {
   const { orgId, sha256 } = chunk
   const base = { orgId, sha256 }
+  // ⚠ The sender is checked before its chunk joins the file's queue, as a page's is before the org's (#1262): another org's
+  // node can never make the org's own chunks wait behind its own.
+  const refused = await senderRefusal(nodeId, orgId)
+  if (refused) return { t: 'blob-refused', ...base, ...refused }
   return serially(`${orgId}:${sha256}`, async (): Promise<ChunkAnswer> => {
-    const refused = await senderRefusal(nodeId, orgId)
-    if (refused) return { t: 'blob-refused', ...base, ...refused }
+    // And again in the file's turn: a node taken off the org, or revoked, while its chunk waited writes nothing.
+    const inTurn = await senderRefusal(nodeId, orgId)
+    if (inTurn) return { t: 'blob-refused', ...base, ...inTurn }
     if (!(await filesMirrored(orgId))) return { t: 'blob-refused', ...base, reason: 'metadata_only' }
     const r: any = await MirrorBlob.findOne({ orgId, sha256 }).lean()
     // Only what global asked for, which only its rows of this org name.

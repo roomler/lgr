@@ -279,8 +279,9 @@ function frameBytes(raw: any, bytes: Uint8Array | null): number {
 
 /**
  * One mirror page from an authenticated master, on its bulk socket (FR-20.64–20.66): applied, and
- * answered with where the mirror stands. ⚠ The node is the one the token proved at `hello`, never what
- * the page says; a socket under a clone alarm, or of a master global no longer talks to, sends none.
+ * answered with where the mirror stands (a refusal says it only to a master registered for the org, #1262).
+ * ⚠ The node is the one the token proved at `hello`, never what the page says; a socket under a clone
+ * alarm, or of a master global no longer talks to, sends none.
  */
 async function pageFrame(ws: any, conn: Conn, bytes: Uint8Array): Promise<void> {
   if (conn.ch !== 'bulk') {
@@ -310,7 +311,8 @@ async function pageFrame(ws: any, conn: Conn, bytes: Uint8Array): Promise<void> 
         resend: r.resend.map(x => ({ coll: x.coll, ids: BSON.EJSON.serialize(x.ids, { relaxed: false }) })),
       })
     } else {
-      send(ws, { t: 'page-refused', ...base, reason: r.refused, ...(r.detail ? { detail: r.detail } : {}), watermark: r.watermark, chainHash: r.chainHash })
+      // Where the mirror stands only when the result says it: never before the sender is proven registered for the org (#1262).
+      send(ws, { t: 'page-refused', ...base, reason: r.refused, ...(r.detail ? { detail: r.detail } : {}), ...(r.watermark === undefined ? {} : { watermark: r.watermark, chainHash: r.chainHash }) })
     }
   } catch (e) {
     logger.error({ nodeId: conn.nodeId, ...base, err: e instanceof Error ? e.message : String(e) }, 'Mirror: a page could not be applied')
