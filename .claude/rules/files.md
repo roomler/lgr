@@ -158,6 +158,13 @@ behind `/invoicing/configuration/sequences` AND every allocation path
    and names the test, and a red night's issue names its tests too (`e2e-nightly.yml`'s `report`
    job, fed by `e2e/scripts/night-findings.ts`).
 
+⚠ **A history import changes nothing of the present** (#1321, `doc-import/history.ts`). `options.history` on
+`/doc-import/commit`: no stock, no live counter (a sales document keeps its number, a till day is `<prefix>H-<year>-n`,
+a bill `<prefix>H-<receipt number>`), no reprice. Every `H` head is outside the series' head pattern, so never
+"tidy" one into the live series. A line's `unitCost` (the cost on the day) is kept only with `history` from a role
+that sees costs (`withLineCostsOf`), and the schema never reads it back (`select: false`): a reader that needs it
+asks for `+lines.unitCost` or aggregates. The scripts take `--history --before <first LGR day>`.
+
 ## Google Drive: one owned root folder (2026-09-09; split 2026-09-15)
 
 ⚠ The SECTION sits above the org. Backups and archives rotate on completely

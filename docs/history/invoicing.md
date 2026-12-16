@@ -1141,3 +1141,14 @@ another column places no draft.
 - Tests: `unit/list-sorts`, `unit/drafts-first`, `integration/list-plans.flow` (each part's plan, the pages around the
   last draft), `invoice-list-sort.flow`, `order-list-sort.flow`; e2e `issue-party-back-to-list.spec.ts` (a new draft
   invoice's and client order's „Save" returns to a list whose first row is that draft).
+
+## The months before an org came to LGR, brought without touching the present (2026-12-16, #1321)
+
+The owner wanted profitability for any period of 2026, and the stores' documents were in LGR only from their first
+day here. A history import brings the months before: sales invoices and credit notes (their own numbers), the till
+days (a history series, `CSRH-`/`CSH-<year>-n`, so January never takes a number after December's sales), and the
+purchases, each PlusMinus goods receipt as a received bill `BILLH-<receipt number>`. Nothing moves stock, a live
+counter or a price. A sales line keeps PlusMinus's average cost on the day as `unitCost`, which the contact ledger's
+profit reads before today's purchase price; it is a cost figure, written only with `history` by a role that sees
+costs and never read back. Scripts: `import-sales-invoices-api.ts` and `import-cash-register-sales-api.ts` with
+`--history --before <day>`, and the new `import-receipt-bills-api.ts`.

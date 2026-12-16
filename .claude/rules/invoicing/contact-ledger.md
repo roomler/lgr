@@ -61,6 +61,12 @@ key of their own, so `outgoingOnly` (FR-26.6) still decides what a session sees.
 - **The print** reads neither since 2026-12-12 (owner): a line's „Стойност" and „Общо" are the figures its
   page shows, from the line's own terms (`config/line-amounts#documentLineFigures`; the reporting rule).
 
+## A line of the past is costed by its own cost (2026-12-16, #1321)
+
+The profit reads a sales line's `unitCost` before the product's purchase price: a document a history import brought
+carries what its goods cost on the day, and today's purchase price says nothing of January. A line without one
+(every document LGR issued itself) is costed as before.
+
 ## The contact ledger shows the stock movements (2026-11-12)
 
 A movement is in the ledger one of two ways, never both (`services/biz/contact-ledger.service.ts`):

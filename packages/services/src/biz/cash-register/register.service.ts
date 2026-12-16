@@ -853,13 +853,13 @@ export function finishSale(c: RegisterContext, id: string): Promise<any> {
 export type InsertOutcome = { inserted: any } | { existing: any }
 
 /**
- * Insert a new cash-register document: under its key's placeholder when keyed, otherwise under
- * its number. A number the counter handed out twice is retried, as `POST /invoices` does.
+ * Insert a new cash-register document: under its key's placeholder when keyed, otherwise under its number; a till
+ * day of the past under its history series' (`opts.number`, drawn at each attempt: #1321). A number taken is retried.
  */
 export async function insertRegisterDocument(
   orgId: string,
   document: Record<string, any>,
-  keyed?: { key: string; hash: string },
+  keyed?: { key: string; hash: string }, opts: { number?: () => Promise<string> } = {},
 ): Promise<InsertOutcome> {
   // FR-20.81: refused before the insert, never at the number after it (a storno's caller gives its
   // claim back on any throw from here).
@@ -869,7 +869,7 @@ export async function insertRegisterDocument(
   for (let attempt = 0; attempt < 3; attempt++) {
     // A keyed document waits under its key; a sessionless cash sale under its own id (#279), and
     // `runSaleSteps` numbers it after its stock.
-    const number = keyed
+    const number = opts.number ? await opts.number() : keyed
       ? `${PENDING_NUMBER}${keyed.key}`
       : numbersLater(document) ? `${PENDING_NUMBER}doc:${String(document._id ?? (document._id = newDocumentId()))}` : await getNextInvoiceNumber(orgId, 'outgoing', document.type)
     const fields = {

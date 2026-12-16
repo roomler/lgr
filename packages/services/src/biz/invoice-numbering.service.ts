@@ -57,6 +57,30 @@ export async function issuableRefusal(orgId: string, direction: string, type?: s
   return since ? new SeriesFrozenError(String(orgId), since) : null
 }
 
+/**
+ * #1321: what a document of the past carries before its number when a history import brings it: the series'
+ * display prefix and `H` (`CSRH-2026-00001`, `BILLH-3000015104`). No series reads such a head as its own
+ * (`seriesHeadPattern` wants the prefix, then a dash or the end), so a history number never moves a live counter,
+ * and the live counter never hands out a history number.
+ */
+export const HISTORY_MARK = 'H'
+
+export async function historyPrefix(orgId: string, type: string, direction: string): Promise<string> {
+  return `${(await resolveDocPrefix(orgId, type, direction, 'issued')) || prefixFor(type, direction)}${HISTORY_MARK}`
+}
+
+/**
+ * The next number of a history series by the documents it holds: `<prefix>H-<year>-<n>`, one above the highest
+ * stored under that head. No counter row: the import runs one document at a time, and an insert that meets the
+ * number taken is retried by its caller.
+ */
+export async function nextHistoryNumber(orgId: string, type: string, direction: string, year: number): Promise<string> {
+  const numberHead = `${await historyPrefix(orgId, type, direction)}-${year}`
+  const oid = new mongoose.Types.ObjectId(String(orgId))
+  const top = await storedMax(oid, [numberHead])
+  return `${numberHead}-${String(top + 1).padStart(5, '0')}`
+}
+
 /** DEFAULT display prefix for a type. Prefer `resolveDocPrefix()` — it honours org overrides. */
 export function prefixFor(type: string, direction: string): string {
   return sequenceDefFor(sequenceGroupFor(type, direction), 'issued')?.defaultDisplay || 'INV'

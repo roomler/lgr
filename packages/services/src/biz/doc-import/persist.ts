@@ -17,10 +17,16 @@ import { RegisterRefusal, insertRegisterDocument, runSaleSteps } from '../cash-r
 import {
   getNextDraftInvoiceNumber,
   getNextInvoiceNumber,
+  historyPrefix,
   issuableRefusal,
+  nextHistoryNumber,
   resolveDocPrefix,
   sequenceKeyFor,
 } from '../invoice-numbering.service.js'
+import { orgLocalParts } from '../digest/digest-time.js'
+
+/** The year of a document's day in Sofia, which is the year its number carries. */
+const sofiaYear = (at: Date): number => Number(orgLocalParts(at, 'Europe/Sofia').date.slice(0, 4))
 import { clean } from './detect.js'
 import { findDuplicateInvoice } from './dedupe.js'
 import type { MappedInvoice } from './types.js'
@@ -156,7 +162,8 @@ export async function persistCashSale(
   orgId: string,
   userId: string,
   mapped: MappedInvoice,
-  opts: { adjustStock?: boolean } = {},
+  /** `history` (#1321): a till day of the past. Its own number series, and no stock. */
+  opts: { adjustStock?: boolean; history?: boolean } = {},
 ): Promise<any> {
   // A cash sale has no draft step, so it needs the same late match the draft path gets.
   await matchLinesCreatedSinceAnalysis(orgId, mapped)
@@ -197,13 +204,16 @@ export async function persistCashSale(
     register: { origin: 'import' },
   }
   try {
-    const outcome = await insertRegisterDocument(orgId, fields)
+    const history = opts.history === true
+    const outcome = await insertRegisterDocument(orgId, fields, undefined, history
+      ? { number: () => nextHistoryNumber(orgId, 'cash_sale', 'outgoing', sofiaYear(issueDate)) }
+      : {})
     if (!('inserted' in outcome)) throw new Error('A keyless insert cannot meet an existing document')
     return await runSaleSteps({
       orgId,
       user: { id: userId },
       allowNegative: true,
-      skipStock: opts.adjustStock === false,
+      skipStock: history || opts.adjustStock === false,
       audit: { module: 'invoicing', entityType: 'invoice' },
     }, String(outcome.inserted._id))
   } catch (e: any) {
@@ -255,8 +265,15 @@ export async function convertDraftInvoice(
   orgId: string,
   invoiceId: string,
   userId: string,
-  opts?: { adjustStock?: boolean },
+  /**
+   * `history` (#1321): a document of the past. It moves no stock and no counter: a sales document keeps its own
+   * number (`<prefix>-<number>`, below the series' current one), a bill takes the source's receipt number in the
+   * history series (`<prefix>H-<number>`), since a supplier's or a receipt's number is no number of ours.
+   */
+  opts?: { adjustStock?: boolean; history?: boolean },
 ): Promise<{ ok: boolean; invoiceNumber?: string; direction?: string; error?: string }> {
+  const history = opts?.history === true
+  if (history) opts = { ...opts, adjustStock: false }
   const r = getRepos()
   const invoice: any = await r.invoices.findOne({ id: invoiceId, orgId } as any)
   if (!invoice) return { ok: false, error: 'not found' }
@@ -301,10 +318,15 @@ export async function convertDraftInvoice(
 
   const orig = clean(invoice.reference)
   let issuedNumber: string
-  if (/^\d+$/.test(orig)) {
+  if (history && direction === 'incoming') {
+    if (!/^\d+$/.test(orig)) return { ok: false, error: `a bill of the past is numbered by its source's number, and "${orig}" is none` }
+    issuedNumber = `${await historyPrefix(orgId, type, direction)}-${orig}`
+  } else if (/^\d+$/.test(orig)) {
     const display = await resolveDocPrefix(orgId, type, direction, 'issued')
     issuedNumber = `${display}-${orig}`
-    await ensureSequenceAtLeast(orgId, sequenceKeyFor(type, direction), year, Number(orig))
+    if (!history) await ensureSequenceAtLeast(orgId, sequenceKeyFor(type, direction), year, Number(orig))
+  } else if (history) {
+    return { ok: false, error: `a document of the past keeps its own number, and "${orig}" is none` }
   } else {
     issuedNumber = await getNextInvoiceNumber(orgId, direction, type)
   }
