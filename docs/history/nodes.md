@@ -850,6 +850,12 @@ A master journals its own writes and sends them to lgrai.app's mirror of the org
   at Full: FR-20.54's Control sends no business data, and global enforces it) and its home at the
   page's epoch, and every row is a replicated collection of that org with stored file
   paths under it. Then ONE transaction of raw driver writes, the watermark and chain last.
+  - ⚠ A refusal is recorded on the org's mirror (its refused count, `lastRefusal`, an alarm) only for a
+    sender registered and active for that org; any other sender's is counted on its own registry row
+    (`nodes.pagesRefused`, the count and the last one), and the log line names both (#1262). Recorded
+    on the org's mirror, one page from another org's node overwrote the went-back reason that the
+    re-seed and the server's own lock read, twenty pushed out every alarm, and an org id that does not
+    exist got a row of its own.
   - ⚠ A split document is written with ONE `$replaceWith` pipeline (`mirrorPipeline`): the page's
     home parts plus the mirror's own parts as they are on the server. A `$set` of the home's fields
     would keep a field the home removed (`User.deactivatedAt` after a reactivation), and a

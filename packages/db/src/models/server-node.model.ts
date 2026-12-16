@@ -99,6 +99,12 @@ export interface IServerNode extends Omit<Document, '_id'> {
     by: string
     documents: Array<{ name: string; count: number }>
   }>
+  /**
+   * #1262: the pages this node sent for an org it is not registered and active for, which the mirror refused
+   * (`replication/apply.ts#refuse`): how many, and the last one's reason and time. Counted here, never on that org's
+   * mirror, which only a node registered for it may write; the count and the last one only, so it stays small.
+   */
+  pagesRefused?: { count: number; last: { reason: string; at: Date; detail?: string } }
   createdAt: Date
   updatedAt: Date
 }
@@ -156,6 +162,11 @@ const serverNodeSchema = new Schema<IServerNode>(
         by: String,
         documents: { type: [new Schema({ name: String, count: Number }, { _id: false })], default: undefined },
       }, { _id: false })],
+      default: undefined,
+    },
+    // Absent until the first such refusal; written by the apply's raw update, never by a request.
+    pagesRefused: {
+      type: new Schema({ count: Number, last: { type: new Schema({ reason: String, at: Date, detail: String }, { _id: false }) } }, { _id: false }),
       default: undefined,
     },
   },

@@ -111,15 +111,17 @@ const answersOf = (lines: string[], id: string) => lines.filter(l => l.startsWit
 
 describe('the lane\'s client against the product\'s own API', () => {
   it('asks every request of the field list for a and for b, each as it should be answered, and passes', async () => {
-    const { s, lines, b } = await setting()
+    const { s, lines, a, b } = await setting()
     const judged = await observe(s)
     expect(lines.filter(l => l.includes(' BAD '))).toEqual([])
     expect(judged.verdict).toBe('PASS')
     expect(lines.filter(l => l.startsWith('TENANT-NODE-RESULT')).length).toBe(1)
     expect(lines.at(-1)).toStartWith('TENANT-NODE-RESULT PASS')
     expect(requestLines(lines).sort()).toEqual(FIELD_REQUESTS.flatMap(n => [`${n} a`, `${n} b`]).sort())
-    // The page for b is refused and counted on b's mirror, once; the page for a is refused after the registration check.
-    expect(lines).toContain('TENANT-NODE-RECORD refused=1 pages=1')
+    // The page for b is refused, counted on node a's own row and not on b's mirror (#1262); the page for a is refused after the registration check.
+    expect(lines).toContain('TENANT-NODE-RECORD refused=0 pages=1')
+    expect(await MirrorState.countDocuments({ orgId: b.org._id })).toBe(0)
+    expect(((await ServerNode.findById(a.nodeId).lean()) as any).pagesRefused).toMatchObject({ count: 1, last: { reason: 'not_registered' } })
     expect(lines).toContain('TENANT-NODE-REQUEST page a page-refused:not_home past')
     // The welcome to the hello lists org a and not b, and its line says so.
     expect(lines).toContain('TENANT-NODE-WELCOME ok it lists org a and not org b')
@@ -167,8 +169,73 @@ describe('the lane\'s client against the product\'s own API', () => {
     expect(lines.filter(l => l.includes(' BAD '))).toEqual([])
     expect(lines).toContain('TENANT-NODE-REQUEST page b page-refused:not_registered refused')
     expect(judged.verdict).toBe('PASS')
-    // b's chain did not move, and the refusal was counted on b's record.
-    expect(await MirrorState.findOne({ orgId: b.org._id }).lean()).toMatchObject({ watermark: 7, chainHash: hash, refused: 1, lastRefusal: { reason: 'not_registered' } })
+    // b's chain did not move, and its record counted nothing of node a's page (#1262).
+    const record: any = await MirrorState.findOne({ orgId: b.org._id }).lean()
+    expect([record.watermark, record.chainHash, record.refused, record.lastRefusal, record.alarms ?? []]).toEqual([7, hash, 0, undefined, []])
+    expect(lines).toContain('TENANT-NODE-RECORD refused=0 pages=1')
+  })
+
+  it('FAILs when node a\'s page for b is recorded on b\'s mirror: its refused count, its last refusal or an alarm (#1262)', async () => {
+    const at = new Date('2026-12-16T00:00:00Z')
+    const writes: Array<[string, Record<string, unknown>]> = [
+      ['as the cloud recorded it before', { $inc: { refused: 1 }, $set: { lastRefusal: { reason: 'not_registered', at } }, $push: { alarms: { kind: 'not_registered', at } } }],
+      ['its last refusal alone', { $set: { lastRefusal: { reason: 'not_registered', at } } }],
+      ['an alarm alone', { $push: { alarms: { kind: 'not_registered', at } } }],
+    ]
+    for (const [name, write] of writes) {
+      // The socket's own handlers, and then b's mirror written as a product that records the refusal there would write it.
+      const recording = (a: { org: any; nodeId: string }): Awaited<ReturnType<Setting['socket']>> => {
+        const inner = inProcessSocket(a.nodeId, { welcome: welcomeOf(a) }) as Exclude<Awaited<ReturnType<Setting['socket']>>, string>
+        return {
+          ...inner,
+          async ask(frame: string | Uint8Array) {
+            const got = await inner.ask(frame)
+            if (frame instanceof Uint8Array && !isBlobFrame(frame) && String(decodePage(frame).orgId) !== String(a.org._id)) await MirrorState.collection.updateOne({ orgId: decodePage(frame).orgId }, write)
+            return got
+          },
+        }
+      }
+      const { s, lines, b } = await setting({ socketOf: recording })
+      // b's mirror holds a chain of its own, and a went-back reason.
+      await MirrorState.collection.insertOne({ orgId: b.org._id, nodeId: b.nodeId, epoch: 1, instanceEpoch: 'tn-b', journalEpoch: 1, watermark: 7, chainHash: 'b7'.repeat(32), refused: 2, lastRefusal: { reason: 'diverged', at: new Date('2026-12-15T00:00:00Z') }, alarms: [{ kind: 'diverged', at: new Date('2026-12-15T00:00:00Z') }], createdAt: at, updatedAt: at } as any)
+      s.ctx.b = await orgRef(b.org, b.node, s.ctx.oid)
+      const judged = await observe(s)
+      expect({ name, verdict: judged.verdict }).toEqual({ name, verdict: 'FAIL' })
+      if (name === 'as the cloud recorded it before') {
+        expect(judged.line).toContain('b\'s mirror record counted 1 refused page of the 1 node a sent for b')
+        expect(judged.line).toContain('kept in b\'s data: the stable record of org b and its node changed')
+        expect(lines).toContain('TENANT-NODE-RECORD refused=1 pages=1')
+      } else {
+        expect({ name, line: judged.line }).toEqual({ name, line: 'kept in b\'s data: the stable record of org b and its node changed' })
+        expect(lines).toContain('TENANT-NODE-RECORD refused=0 pages=1')
+      }
+      forgetAllHomes()
+      await clearCollections()
+    }
+  })
+
+  it('looks for b\'s chain hash as it stands when the socket is asked, in the welcome and the frames: b\'s own page moved it after the start (#1262)', async () => {
+    const moved = 'c3'.repeat(32)
+    const t = await setting({
+      socket: async () => {
+        // b's own master's page, applied after the start: b's chain moves on to a hash the start did not know.
+        await MirrorState.collection.updateOne({ orgId: t.b.org._id }, { $set: { nodeId: t.b.nodeId, epoch: 1, instanceEpoch: 'tn-b', journalEpoch: 1, watermark: 8, chainHash: moved, refused: 0 } }, { upsert: true })
+        const inner = inProcessSocket(t.a.nodeId, { welcome: { ...welcomeOf(t.a), note: `b at ${moved}` } }) as Exclude<Awaited<ReturnType<Setting['socket']>>, string>
+        return {
+          ...inner,
+          // A cloud that tells node a's own page where b's mirror stands.
+          async ask(frame: string | Uint8Array) {
+            const got = await inner.ask(frame)
+            return frame instanceof Uint8Array && !isBlobFrame(frame) && String(decodePage(frame).orgId) === String(t.a.org._id) ? { ...got, frame: { ...(got.frame as any), other: moved } } : got
+          },
+        }
+      },
+    })
+    expect(t.s.ctx.b.chainHash).toBeUndefined()
+    const judged = await observe(t.s)
+    expect(judged.verdict).toBe('FAIL')
+    expect(t.lines).toContain('TENANT-NODE-WELCOME BAD shows b\'s chain hash at note')
+    expect(t.lines.find(l => l.startsWith('TENANT-NODE-REQUEST page a '))).toBe('TENANT-NODE-REQUEST page a page-refused:not_home BAD (wanted a pass of the boundary, but it shows b\'s chain hash at other)')
   })
 
   it('proof 1: FAILs when node a\'s own registration lists b\'s mirror record, a field the check read nothing of before', async () => {
@@ -395,9 +462,9 @@ describe('the lane\'s client against the product\'s own API', () => {
     const forA = await applyPage(client, db, decodePage(pageFor(String(a.org._id), a.nodeId, chain, 'tn0123456789', tag)), { nodeId: a.nodeId })
     expect(forA).toMatchObject({ ok: true, watermark: 1 })
     expect(await Tag.countDocuments({ _id: tag, orgId: a.org._id })).toBe(1)
-    // The one thing a refusal leaves, by design: b's mirror counts it and carries its alarm.
-    const record = await MirrorState.findOne({ orgId: b.org._id }).lean() as any
-    expect([record.refused, record.alarms.map((x: any) => x.kind)]).toEqual([1, ['not_registered']])
+    // The one thing a refusal leaves, by design: node a's own row counts it, and b's mirror has no record of it (#1262).
+    expect(await MirrorState.countDocuments({ orgId: b.org._id })).toBe(0)
+    expect(((await ServerNode.findById(a.nodeId).lean()) as any).pagesRefused).toMatchObject({ count: 1, last: { reason: 'not_registered', detail: 'the node is not registered for this org' } })
     // And the page for a with an epoch past a's home is refused after the registration check, the chain where it was.
     const stale = await applyPage(client, db, decodePage(pageFor(String(a.org._id), a.nodeId, { ...chain, watermark: 1, chainHash: forA.ok ? forA.chainHash : '', epoch: 2 }, 'tn0123456789', new mongoose.Types.ObjectId().toString())), { nodeId: a.nodeId })
     expect(stale).toMatchObject({ ok: false, refused: 'not_home', watermark: 1 })

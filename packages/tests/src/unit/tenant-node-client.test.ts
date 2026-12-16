@@ -89,7 +89,7 @@ describe('a read that names no org is judged by what it shows', () => {
 })
 
 const result = (id: string, org: 'a' | 'b', answer: Answer, outcome: Result['outcome'], kind: Result['kind'] = 'relay'): Result => ({ id, kind, org, answer, outcome })
-const seen = (over: Partial<Seen> = {}): Seen => ({ aMoved: '', refused: { counted: 1, sent: 1 }, chain: '7', ...over })
+const seen = (over: Partial<Seen> = {}): Seen => ({ aMoved: '', refused: { counted: 0, sent: 1 }, chain: '7', ...over })
 
 describe('the verdict', () => {
   const ok = [result('x', 'b', refusal, 'refused'), result('x', 'a', { status: 200, code: '' }, 'accepted'), result('y', 'a', { status: 403, code: 'inviter_unknown' }, 'past'), result('moves-list', 'b', { status: 200, code: 'no-b-move', empty: true }, 'refused', 'feed')]
@@ -101,7 +101,7 @@ describe('the verdict', () => {
     expect(v.line).toContain('1 of them reads that showed none of b\'s, and moves-list had nothing of b to show')
     expect(v.line).toContain('1 for a accepted and 1 past the boundary, leaving org a\'s chain (at 7), home, settings, records, mirror record, account and invites as they were')
     expect(v.line).not.toContain('but for')
-    expect(v.line).toContain('its mirror counted 1 refused page for 1 sent')
+    expect(v.line).toContain('nothing of them kept in b\'s data (its mirror record counted none of the 1 page sent for b, and its last refusal and alarms are as they were)')
   })
 
   it('PASS names what the run itself leaves on org a, as that and nothing else', () => {
@@ -124,9 +124,10 @@ describe('the verdict', () => {
     expect(v.line).toContain('org a did not stay as it was: its chain went from 7:ab to 8:cd')
   })
 
-  it('FAIL when b\'s refused count did not rise by exactly the pages sent for b', () => {
-    expect(judge(ok, [], [], seen({ refused: { counted: 2, sent: 1 } })).line).toContain("b's mirror record counted 2 refused pages for 1 sent")
-    expect(judge(ok, [], [], seen({ refused: { counted: 0, sent: 1 } })).verdict).toBe('FAIL')
+  it('FAIL when b\'s mirror record counted any page node a sent for b: the cloud counts it on node a\'s own row (#1262)', () => {
+    expect(judge(ok, [], [], seen({ refused: { counted: 1, sent: 1 } }))).toEqual({ verdict: 'FAIL', line: "b's mirror record counted 1 refused page of the 1 node a sent for b" })
+    expect(judge(ok, [], [], seen({ refused: { counted: 2, sent: 1 } })).line).toContain("b's mirror record counted 2 refused pages of the 1 node a sent for b")
+    expect(judge(ok, [], [], seen({ refused: { counted: 0, sent: 1 } })).verdict).toBe('PASS')
     expect(judge(ok, [], [], seen({ refused: { counted: 0, sent: 0 } })).verdict).toBe('PASS')
   })
 
@@ -526,8 +527,9 @@ describe('an a line is never ruled a pass that its answer contradicts', () => {
 })
 
 describe('a\'s control page is past the boundary only by the frame\'s own word', () => {
-  const frames = (answers: { a: Answer; b: Answer }) => socketProbes(ctxB, { ask: async frame => ({ ...(frame instanceof Uint8Array && decodedFor(frame) === ID_A ? answers.a : answers.b) }) }, { a: chainOf(), b: chainOf() }, sentOf())
-  const chainOf = () => ({ epoch: 1, instanceEpoch: 'i', journalEpoch: 1, watermark: 0, chainHash: '' })
+  /** The probes over a socket that answers `answers`, with b's mirror standing at `bHash` as the socket is asked (by default the hash read at the start). */
+  const frames = (answers: { a: Answer; b: Answer }, bHash = HASH_B) => socketProbes(ctxB, { ask: async frame => ({ ...(frame instanceof Uint8Array && decodedFor(frame) === ID_A ? answers.a : answers.b) }) }, { a: chainOf(), b: chainOf(bHash) }, sentOf())
+  const chainOf = (chainHash = '') => ({ epoch: 1, instanceEpoch: 'i', journalEpoch: 1, watermark: chainHash ? 7 : 0, chainHash })
   const decodedFor = (frame: Uint8Array) => String(decodePage(frame).orgId)
   const homeCheck = { status: 0, code: 'page-refused:not_home', detail: 'the org\'s home is this node at epoch 1 (active)' }
   const bRefused = { status: 0, code: 'page-refused:not_registered', detail: 'the node is not registered for this org' }
@@ -563,8 +565,19 @@ describe('a\'s control page is past the boundary only by the frame\'s own word',
     expect(answer).toMatchObject({ code: 'page-refused:not_registered', flaw: 'shows b\'s chain hash at chainHash' })
     expect(answer.frame).toBeUndefined()
     expect(classify(page, 'b', answer)).toBe('unexpected')
-    // The echo of b's id in a refusal for b is no flaw, and a frame with the chain hash of nobody is none.
-    const echo = frames({ a: homeCheck, b: { ...bRefused, frame: { t: 'page-refused', orgId: ID_B, watermark: 0, chainHash: '' } } }).find(p => p.id === 'page')!
+    // A position in a refusal for b is a flaw whatever its value: the empty one of a mirror with no chain, a watermark alone (#1262).
+    const empty = frames({ a: homeCheck, b: { ...bRefused, frame: { t: 'page-refused', orgId: ID_B, watermark: 0, chainHash: '' } } }).find(p => p.id === 'page')!
+    const emptyAnswer = await empty.ask('b')
+    expect(emptyAnswer.flaw).toBe('says where a mirror stands, at watermark')
+    expect(classify(empty, 'b', emptyAnswer)).toBe('unexpected')
+    for (const [id, said] of [['page', { t: 'page-refused', orgId: ID_B, reason: 'not_registered', watermark: 7 }], ['page', { t: 'page-refused', orgId: ID_B, reason: 'not_registered', chainHash: 'ef'.repeat(32) }], ['blob-sync', { t: 'blob-refused', orgId: ID_B, reason: 'not_registered', mirror: { watermark: 7 } }]] as const) {
+      const probe = frames({ a: homeCheck, b: { status: 0, code: `${said.t}:not_registered`, frame: said } }).find(p => p.id === id)!
+      const got = await probe.ask('b')
+      expect({ id, flaw: got.flaw }).toEqual({ id, flaw: expect.stringMatching(/^says where a mirror stands, at /) })
+      expect(classify(probe, 'b', got)).toBe('unexpected')
+    }
+    // The echo of b's id in a refusal for b is no flaw.
+    const echo = frames({ a: homeCheck, b: { ...bRefused, frame: { t: 'page-refused', orgId: ID_B, reason: 'not_registered' } } }).find(p => p.id === 'page')!
     expect(classify(echo, 'b', await echo.ask('b'))).toBe('refused')
     // A refusal before the registration check carries no position at all (#1262): refused, with nothing to show.
     const bare = frames({ a: homeCheck, b: { ...bRefused, frame: { t: 'page-refused', orgId: ID_B, fromSeq: 3, toSeq: 4, reason: 'not_registered', detail: bRefused.detail } } }).find(p => p.id === 'page')!
@@ -573,6 +586,22 @@ describe('a\'s control page is past the boundary only by the frame\'s own word',
     expect(classify(bare, 'b', bareAnswer)).toBe('refused')
     const seenA = frames({ a: { ...homeCheck, frame: { t: 'page-refused', orgId: ID_A, other: { orgId: ID_B } } }, b: bRefused }).find(p => p.id === 'page')!
     expect((await seenA.ask('a')).flaw).toBe('shows b\'s organisation id at other.orgId')
+    // A position of a's own in a's frame is no flaw: a is told where its own mirror stands.
+    expect((await frames({ a: { ...homeCheck, frame: { t: 'page-refused', orgId: ID_A, reason: 'not_home', watermark: 0, chainHash: '' } }, b: bRefused }).find(p => p.id === 'page')!.ask('a')).flaw).toBeUndefined()
+  })
+
+  it('b\'s chain hash is looked for as it stands when the socket is asked, not as it stood at the start: b\'s own pages move it meanwhile (#1262)', async () => {
+    const moved = 'ef'.repeat(32)
+    expect(ctxB.b.chainHash).toBe(HASH_B)
+    // b's chain moved on from the hash read at the start: the frames are searched for the hash it has now.
+    const forA = frames({ a: { ...homeCheck, frame: { t: 'page-refused', orgId: ID_A, reason: 'not_home', note: `next to ${moved}` } }, b: bRefused }, moved).find(p => p.id === 'page')!
+    expect((await forA.ask('a')).flaw).toBe('shows b\'s chain hash at note')
+    // And in a file frame (this socket answers every frame that is not a's page with b's answer).
+    const blob = frames({ a: homeCheck, b: { ...bRefused, frame: { t: 'blob-refused', orgId: ID_A, words: moved } } }, moved).find(p => p.id === 'blob-sync')!
+    expect((await blob.ask('a')).flaw).toBe('shows b\'s chain hash at words')
+    // In a frame for b too, where b's id is an echo and its chain hash is not.
+    const forB = frames({ a: homeCheck, b: { ...bRefused, frame: { t: 'page-refused', orgId: ID_B, reason: 'not_registered', detail: `past ${moved}` } } }, moved).find(p => p.id === 'page')!
+    expect((await forB.ask('b')).flaw).toBe('shows b\'s chain hash at detail')
   })
 })
 

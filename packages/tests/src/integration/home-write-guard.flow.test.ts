@@ -196,8 +196,8 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
     why: 'global\'s node state (FR-20.65, P3-2c): the mirror\'s set-aside documents, recorded and resolved in the apply\'s transaction, and re-asked for',
   },
   'services/src/biz/replication/apply.ts': {
-    count: 3,
-    why: 'THE mirror applier on global (FR-20.65): writes a master-homed org\'s documents past the home guard by design, only after the isolation checks (FR-20.66); one is mirror_state (a refusal; P3-7f took out the reconcile_required write); two are bornMembership (FR-20.42, B29): global\'s copy of a membership the org\'s server acknowledged it made for a person who joined, $setOnInsert only from global\'s own rows, and the operator code that acknowledgement names, on that copy only while it has none',
+    count: 4,
+    why: 'THE mirror applier on global (FR-20.65): writes a master-homed org\'s documents past the home guard by design, only after the isolation checks (FR-20.66); one is mirror_state (a refusal from a sender registered for the org; P3-7f took out the reconcile_required write); one is the sender\'s own registry row (`nodes`, global\'s node state, no org\'s data), which counts a refusal from a sender that is not (#1262); two are bornMembership (FR-20.42, B29): global\'s copy of a membership the org\'s server acknowledged it made for a person who joined, $setOnInsert only from global\'s own rows, and the operator code that acknowledgement names, on that copy only while it has none',
   },
   'services/src/biz/cash-register/copy-org.ts': {
     count: 3,

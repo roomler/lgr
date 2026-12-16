@@ -59,6 +59,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ The chain hash proves a page whole, not who sent it: authorship is the node token, the
   registry and the home check. Never trust a page's own `nodeId`.
 
+- ⚠ A refusal is recorded on the org's mirror (its refused count, `lastRefusal`, an alarm) only for a
+  sender registered and active for that org; any other sender's is counted on its own registry row
+  (`nodes.pagesRefused`, the count and the last one), and the log line names both (#1262). Recorded
+  on the org's mirror, one page from another org's node overwrote the went-back reason that the
+  re-seed and the server's own lock read, twenty pushed out every alarm, and an org id that does not
+  exist got a row of its own.
+
 - ⚠ The supervisor never reads a page, and global takes the node from the token, never the page.
 
 - ⚠ A page is read at the snapshot (majority-committed) point, which can trail a `local` read by
