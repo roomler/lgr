@@ -16,6 +16,11 @@ import {
   type ProfitRunResult,
 } from '../../../web/src/modules/reports/views/profitability-view'
 import { manifest } from '../../../web/src/modules/reports/manifest'
+import { filterAddressDefs } from '../../../web/src/modules/reports/report-filter-address'
+import type { Ref } from 'vue'
+
+/** A plain holder stands in for the page's `values` ref: `vue` resolves from the web package, not from here. */
+const ref = <T>(value: T) => ({ value }) as Ref<T>
 
 /**
  * FR-34.10 to .16: the profitability page against a stubbed run answer (the handler's contract, FR-34.7): the grid's
@@ -156,11 +161,48 @@ describe('the export body', () => {
   })
 })
 
+describe('the address of the two filters (FR-34.20, .21, .43)', () => {
+  it('is a key per field of the filter, a list comma-joined, and an empty filter is gone', () => {
+    const values = ref<Record<string, any>>({})
+    const product = filterAddressDefs(values, 'productFilter', 'productFilter')
+    const contact = filterAddressDefs(values, 'contactFilter', 'contactFilter')
+    const at = (defs: typeof product, key: string) => defs.find(d => d.key === key)!
+    expect(at(product, 'productFilter.ids').codec).toBe('csv')
+    expect(at(product, 'productFilter.tags').codec).toBe('string')
+    expect(at(contact, 'contactFilter.tags').codec).toBe('csv')
+    expect(contact.map(d => d.key)).toContain('contactFilter.noClient')
+
+    at(product, 'productFilter.tags').ref.value = 'din'
+    at(contact, 'contactFilter.noClient').ref.value = 'exclude'
+    expect(values.value).toEqual({ productFilter: { tags: 'din' }, contactFilter: { noClient: 'exclude' } })
+    at(product, 'productFilter.tags').ref.value = ''
+    expect(values.value.productFilter).toBeUndefined()
+  })
+
+  it('reads an old link\'s single id into the filter and never writes it back', () => {
+    const values = ref<Record<string, any>>({ contactFilter: { ids: ['a'] } })
+    const contact = filterAddressDefs(values, 'contactFilter', 'contactFilter')
+    const old = contact.find(d => d.key === 'contactId')!
+    old.ref.value = 'b'
+    expect(values.value.contactFilter).toEqual({ ids: ['a', 'b'] })
+    expect(old.ref.value).toBeUndefined()
+  })
+})
+
 describe('the page is wired', () => {
   it('has its route before the runner\'s catch-all', () => {
     const paths = manifest.routes.map(r => r.path)
     expect(paths).toContain('profitability')
     expect(paths.indexOf('profitability')).toBeLessThan(paths.indexOf(':id'))
+  })
+
+  it('draws the articles\' and the clients\' filters with the runner\'s field, under the runner\'s address keys', () => {
+    const sfc = readFileSync(join(WEB, 'components/ProfitabilityReport.vue'), 'utf8')
+    const runner = readFileSync(join(WEB, 'components/ReportRunner.vue'), 'utf8')
+    expect(sfc).toMatch(/v-for="p in filterParams"[\s\S]*?<ReportParamField v-model="values\[p\.key\]"/)
+    expect(sfc).toContain('filterAddressDefs(values, p.key, p.type)')
+    expect(runner).toContain('filterAddressDefs(values, p.key, p.type)')
+    expect(sfc).not.toContain('TODO(#1324)')
   })
 
   it('every language has every word the page uses', () => {

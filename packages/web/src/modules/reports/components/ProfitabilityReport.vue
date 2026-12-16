@@ -64,12 +64,16 @@
 
             <!-- The registry's other plain parameters (the warehouse, the document types), drawn as the runner draws them. -->
             <v-col v-for="p in plainParams" :key="p.key" cols="12" sm="6" md="3">
-              <ReportParamField v-model="values[p.key]" :def="p" :siblings="values" />
+              <ReportParamField v-model="values[p.key]" :def="p" :siblings="values" :sibling-types="paramTypes" />
             </v-col>
 
-            <!-- TODO(#1324): FR-34.20 / .21, the article and contact filters. `ReportProductFilterField.vue` and
-                 `ReportContactFilterField.vue` (components/, built in slice B) go here, bound to
-                 `values.productFilter` / `values.contactFilter`, once they are on master. -->
+            <!-- FR-34.20 / .21, .22: the articles and the clients, with the Products list's and the Contacts list's own
+                 filters, drawn by the runner's field (`ReportProductFilterField` / `ReportContactFilterField`) and kept
+                 in the address under the runner's keys (`productFilter.tags=…`). The clients' "sales without a client"
+                 is the tree's "No client (cash register)" group. -->
+            <v-col v-for="p in filterParams" :key="p.key" cols="12" :data-testid="`profit-filter-${p.key}`">
+              <ReportParamField v-model="values[p.key]" :def="p" :siblings="values" :sibling-types="paramTypes" />
+            </v-col>
           </v-row>
 
           <!-- FR-34.4: the ordered dimensions. A chip per level, in order; the arrows move one, the cross removes it;
@@ -257,6 +261,7 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import { appHref } from 'ui-shared/nav/navigate'
 import { profitParentIds, type ProfitDimension, type ProfitFigures } from 'config/profitability-tree'
 import ReportParamField from './ReportParamField.vue'
+import { filterAddressDefs, isFilterParamType } from '../report-filter-address'
 import { useAppStore } from '../store/app.store'
 import { exportHeadingKey } from '../export-headings'
 import { PERIOD_PRESETS, type ParamDef, type PeriodValue, type ReportMeta } from '../types/report'
@@ -288,10 +293,14 @@ const GRID_ID = 'reports:profitability'
 const values = ref<Record<string, any>>({})
 const periodParam = computed(() => props.meta.params.find(p => p.type === 'period'))
 const groupByParam = computed(() => props.meta.params.find(p => p.key === 'groupBy'))
-/** Drawn by the runner's field; the period, the groupBy chips and the two filter fields are this page's own. */
+/** Drawn by the runner's field in a column each; the period and the groupBy chips are this page's own. */
 const plainParams = computed(() =>
-  props.meta.params.filter(p => p.type !== 'period' && p.key !== 'groupBy' && !['productFilter', 'contactFilter'].includes(p.key)),
+  props.meta.params.filter(p => p.type !== 'period' && p.key !== 'groupBy' && !isFilterParamType(p.type)),
 )
+/** The articles' and the clients' filters (FR-34.20, .21): the runner's field too, each on a row of its own. */
+const filterParams = computed(() => props.meta.params.filter(p => isFilterParamType(p.type)))
+/** The report's parameter types, so the product filter drops its own Warehouse beside the report's (as the runner). */
+const paramTypes = computed(() => props.meta.params.map(p => p.type))
 
 const offered = offeredDimensions(useAccess().can('bills.view'))
 const groupBy = ref<ProfitDimension[]>(cleanGroupBy(groupByParam.value?.default as string[] | undefined, offered))
@@ -316,7 +325,11 @@ const periodPresetItems = computed(() => PERIOD_PRESETS.map(p => ({ value: p, ti
   })
   const defs: QueryParamDef[] = []
   for (const p of props.meta.params as ParamDef[]) {
-    if (p.key === 'groupBy' || p.key === 'productFilter' || p.key === 'contactFilter') continue
+    if (p.key === 'groupBy') continue
+    if (isFilterParamType(p.type)) {
+      defs.push(...filterAddressDefs(values, p.key, p.type))
+      continue
+    }
     if (p.type === 'period') {
       const dflt = (p.default || {}) as PeriodValue
       values.value[p.key] = { preset: dflt.preset || 'this_month', from: dflt.from, to: dflt.to }

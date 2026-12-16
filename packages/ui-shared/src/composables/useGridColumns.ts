@@ -98,12 +98,12 @@ export function useGridColumns(opts: {
 
   const keyed = computed(() => (opts.headers.value || []).filter((h: any) => h && typeof h.key === 'string'))
 
-  /** Hidden: by the user, or by the view (`defaultHidden`) until the user shows it. */
   /** Never hidden: the table's own columns, and a column its view marks `locked` (the profitability tree's label). */
   function isLocked(key: string): boolean {
     return NEVER_HIDE.has(key) || !!keyed.value.find((x: { key: string; locked?: boolean }) => x.key === key)?.locked
   }
 
+  /** Hidden: by the user, or by the view (`defaultHidden`) until the user shows it. */
   function isHidden(key: string): boolean {
     if (isLocked(key)) return false
     if (pref.value.hidden.includes(key)) return true
