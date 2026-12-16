@@ -323,7 +323,8 @@ async function main() {
     if (!doc.mapped?.contactId && !(doConvert ? createdAtCommit : newCustomer)) problems.push('no customer: choose one in LGR')
 
     const source = plusminusStockSource(f.doc, TILL_DOC_TYPE[orgSlug])
-    if (source === 'mixed') problems.push('some lines are on БЕЗСКЛАД and some are not: LGR dispatches a document whole, so this one is for a person')
+    // A document of the past moves no stock, so how its lines left the store holds nothing up (#1321).
+    if (source === 'mixed' && !history) problems.push('some lines are on БЕЗСКЛАД and some are not: LGR dispatches a document whole, so this one is for a person')
     const stockSource = source && source !== 'mixed' ? source : null
 
     // A line with a quantity and no product makes the issue step refuse, and the invoice stays a draft:
