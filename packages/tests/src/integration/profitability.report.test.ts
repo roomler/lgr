@@ -8,7 +8,7 @@ import {
   createTestInvoice,
 } from '../helpers/factories'
 import { captureRejection, expectRejection } from '../helpers/capture-rejection'
-import { ProductSupplier, StockMovement } from 'db/models'
+import { ProductSupplier, StockLevel, StockMovement } from 'db/models'
 import { reportById, validateParams, ReportRefusal, ReportParamError, listReportsFor, XLSX_ROW_CAP } from 'services/biz/report-registry'
 import { ReportFilterRefusal } from 'services/biz/report-filters'
 import type { Types } from 'mongoose'
@@ -196,18 +196,38 @@ describe('profitability — the figures and the wire (FR-34.3, .7)', () => {
     expect((await ops(s.orgId, { warehouseId: other })).rows).toEqual([])
   })
 
-  it('a line with neither layers nor a resolved cost falls to the last resort, and the meta says so', async () => {
+  it('a line with neither layers nor a resolved cost is costed at its warehouse\'s average cost, and the meta says so', async () => {
     const s = await seed()
-    await movement(new mongoose.Types.ObjectId(s.orgId), {
+    const orgId = new mongoose.Types.ObjectId(s.orgId)
+    const tape = new mongoose.Types.ObjectId(s.p.tape)
+    const shop = (await createTestWarehouse(orgId))._id
+    const store = (await createTestWarehouse(orgId))._id
+    // The article's average differs per warehouse; the line reads its own side's.
+    await StockLevel.create({ orgId, productId: tape, warehouseId: shop, quantity: 10, availableQuantity: 10, avgCost: 1.5 } as any)
+    await StockLevel.create({ orgId, productId: tape, warehouseId: store, quantity: 10, availableQuantity: 10, avgCost: 9 } as any)
+    // A sale of 3 from the shop (3 × 1.5 = 4.5), one from a warehouse with no level (0), and a return of 1 into the
+    // shop (−1.5): the return's warehouse is its to-warehouse, the store is neither's.
+    await movement(orgId, {
+      type: 'dispatch', date: day('2026-05-14'), fromWarehouseId: shop, toWarehouseId: store,
+      lines: [{ productId: tape, quantity: 3, unitCost: 4, totalCost: 12 }],
+    })
+    await movement(orgId, {
       type: 'dispatch', date: day('2026-05-14'), fromWarehouseId: new mongoose.Types.ObjectId(),
-      lines: [{ productId: new mongoose.Types.ObjectId(s.p.tape), quantity: 1, unitCost: 4, totalCost: 4 }],
+      lines: [{ productId: tape, quantity: 1, unitCost: 4, totalCost: 4 }],
+    })
+    await movement(orgId, {
+      type: 'return', date: day('2026-05-16'), fromWarehouseId: store, toWarehouseId: shop,
+      lines: [{ productId: tape, quantity: 1, unitCost: 4, totalCost: 4 }],
     })
     const res = await run(s.orgId, {})
     expect(res.meta!.costBasis).toBe('product_avg')
-    expect(res.meta!.costBasisLines).toBe(1)
-    // As warehouse operations reads it (`$product.avgCost`, a field no article stores): nothing.
-    expect(byKey(res.rows, 'productId')[s.p.tape]).toEqual({ quantity: 2, revenue: 8, cost: 1 })
-    expect(byKey((await ops(s.orgId, {})).rows.map(r => ({ ...r, revenue: r.value })), 'productId')[s.p.tape]).toEqual({ quantity: 2, revenue: 8, cost: 1 })
+    expect(res.meta!.costBasisLines).toBe(3)
+    // The seeded sale (1 at 4, cost 1), then 3 − 1 + 1 more at 4: cost 1 + 4.5 + 0 − 1.5.
+    expect(byKey(res.rows, 'productId')[s.p.tape]).toEqual({ quantity: 4, revenue: 16, cost: 4 })
+    // Warehouse operations' sales read the same cost: the builder is one.
+    expect(byKey((await ops(s.orgId, {})).rows.map(r => ({ ...r, revenue: r.value })), 'productId')[s.p.tape]).toEqual({ quantity: 4, revenue: 16, cost: 4 })
+    // Only the lines with no cost of their own moved: every other article is as seeded.
+    expect(byKey(res.rows, 'productId')[s.p.bolt]).toEqual({ quantity: 16, revenue: 80, cost: 32 })
   })
 
   it('a credit note subtracts, and the document types narrow as in warehouse operations', async () => {

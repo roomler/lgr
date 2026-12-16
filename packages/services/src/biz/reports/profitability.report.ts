@@ -305,13 +305,6 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
     perDocument,
   })
 
-  // The cost basis's last resort, the article's current average cost (the builder's `$switch` default): counted, so
-  // `meta.costBasis` can say it was used.
-  pipeline.push({
-    $addFields: {
-      _fromAvg: { $and: [{ $lte: ['$allocCost', 0] }, { $lte: [{ $ifNull: ['$lines.resolvedUnitCost', 0] }, 0] }] },
-    },
-  })
   if (split) pipeline.push(...SHARE_STAGES)
   if (shareMatch) pipeline.push({ $match: shareMatch })
   const f = split ? '$_shares.f' : 1
@@ -325,7 +318,9 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
       quantity: { $sum: { $multiply: ['$signedQty', f] } },
       revenue: { $sum: { $multiply: ['$signedValue', f] } },
       cost: { $sum: { $multiply: ['$signedCost', f] } },
-      fromAvg: { $sum: { $cond: ['$_fromAvg', 1, 0] } },
+      // The cost basis's last resort, the article's current average cost in the line's warehouse (the builder's
+      // `_needsAvg`): counted, so `meta.costBasis` can say it was used.
+      fromAvg: { $sum: { $cond: ['$_needsAvg', 1, 0] } },
     },
   })
 
@@ -420,7 +415,8 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
     rowCount: rows.length,
     groupBy,
     dict,
-    // FR-34.3: present only when some line's cost is the article's current average cost (an approximation).
+    // FR-34.3: present only when some line's cost is the article's current average cost in its warehouse (its
+    // `StockLevel.avgCost`, an approximation).
     ...(fromAvg ? { costBasis: 'product_avg', costBasisLines: fromAvg } : {}),
   }
   if (ctx.output !== 'table') return printedTree(rows as ProfitBaseRow[], dict, groupBy, ctx, all, meta)

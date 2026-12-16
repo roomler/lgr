@@ -33,7 +33,7 @@
  */
 
 import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
-import { StockMovement } from 'db/models'
+import { StockLevel, StockMovement } from 'db/models'
 import { contactFilterParam, contactMatch, productFilterParam, resolveReportContactIds, resolveReportProductIds } from '../report-filters.js'
 import {
   rowCapFor,
@@ -296,7 +296,7 @@ export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
         localField: 'lines.productId',
         foreignField: '_id',
         as: 'product',
-        pipeline: [{ $project: { name: 1, sku: 1, unit: 1, category: 1, categoryId: 1, avgCost: 1 } }],
+        pipeline: [{ $project: { name: 1, sku: 1, unit: 1, category: 1, categoryId: 1 } }],
       },
     },
     { $unwind: { path: '$product', preserveNullAndEmptyArrays: true } },
@@ -305,7 +305,11 @@ export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
   /**
    * Cost basis (FR-7.6). NEVER `lines.unitCost` — on invoice-born movements that is the
    * sale price (trap 2). Preference: actual layer allocations → the resolved WAC/FIFO cost
-   * → the product's current average cost (an approximation, flagged in meta).
+   * → the article's current average cost in the line's warehouse (an approximation, flagged in meta).
+   * ⚠ That average is `StockLevel.avgCost`: an article stores none (it read `$product.avgCost` until FR-34, so such a
+   * line was costed at 0). The line's warehouse is its own side's: a sale's from-warehouse, a sale return's
+   * to-warehouse. Sales only: on the purchases side the last resort stays 0, as it always was (what a purchase cost is
+   * its own document's price, never measured against the stock's average).
    */
   // FR-22.61: a stock note an issued invoice claims is sold at that invoice's prices, not at what it cost.
   pipeline.push({ $addFields: { _soldAt: CLAIMED_SALE_UNIT_PRICE } })
@@ -314,6 +318,28 @@ export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
       signedQty: { $multiply: ['$lines.quantity', '$sign'] },
       signedValue: { $multiply: [LINE_DOCUMENT_VALUE, '$sign'] },
       allocCost: { $sum: { $ifNull: ['$lines.costAllocations.totalCost', []] } },
+    },
+  })
+  // `_needsAvg`: neither layers nor a resolved cost, so the last resort costs it (profitability counts these lines).
+  pipeline.push({
+    $addFields: {
+      _needsAvg: { $and: [{ $lte: ['$allocCost', 0] }, { $lte: [{ $ifNull: ['$lines.resolvedUnitCost', 0] }, 0] }] },
+    },
+  })
+  if (operation === 'sales') pipeline.push({
+    $lookup: {
+      from: StockLevel.collection.name,
+      // Only a line that needs it reads its level: any other probes the index with a key no level has.
+      let: {
+        p: { $cond: ['$_needsAvg', '$lines.productId', '-'] },
+        w: { $cond: [{ $eq: ['$type', 'return'] }, `$${op.returnSide}`, `$${op.sideField}`] },
+      },
+      pipeline: [
+        { $match: { $expr: { $and: [{ $eq: ['$orgId', orgObjectId] }, { $eq: ['$productId', '$$p'] }, { $eq: ['$warehouseId', '$$w'] }] } } },
+        { $project: { _id: 0, avgCost: 1 } },
+        { $limit: 1 },
+      ],
+      as: '_level',
     },
   })
   pipeline.push({
@@ -327,7 +353,7 @@ export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
               then: { $multiply: ['$lines.resolvedUnitCost', '$lines.quantity'] },
             },
           ],
-          default: { $multiply: [{ $ifNull: ['$product.avgCost', 0] }, '$lines.quantity'] },
+          default: { $multiply: [{ $ifNull: [{ $first: '$_level.avgCost' }, 0] }, '$lines.quantity'] },
         },
       },
     },
