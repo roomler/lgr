@@ -614,6 +614,8 @@ paths = [
   "lgr:packages/ui-shared/src/components/cash-register/StornoDialog.vue",
 ]
 
+# B56 builds the gate's question of a till that holds the turn, in the gate and in the API's answer
+# to it, after B44, B46 and B47, which change those files first. B51 changes `unified.ts` after it.
 [blocks.B56]
 paths = [
   "lgr:packages/desktop/src-tauri/src/update.rs",
@@ -624,6 +626,8 @@ paths = [
   "lgr:packages/desktop/src-tauri/src/main.rs",
   "lgr:packages/fiscal/src/device-turn.ts",
   "lgr:packages/api/src/invoicing/lib/cash-register-till.ts",
+  "lgr:packages/server/src/updates.rs",
+  "lgr:packages/api/src/unified.ts",
 ]
 
 [blocks.B57]
@@ -653,6 +657,7 @@ paths = [
   "lgr:packages/desktop/src-tauri/src/update.rs",
   "lgr:packages/desktop/src-tauri/src/presence.rs",
   "lgr:packages/api/src/websocket/desktop.ts",
+  "lgr:packages/api/src/controllers/desktop-v1.controller.ts",
 ]
 
 [blocks.B60]
