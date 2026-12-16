@@ -30,5 +30,6 @@
   "0027-receipt-party-follows-document": "4c85d76061e8fe8c06d2a8dc268f74259641d972a1b669f92fae07a978f5461e",
   "0028-product-search-without-category": "35debdf1ea817487c5816bdf6621fd90b31eacb33ad316747898e39400807718",
   "0029-movement-price-snapshot": "d818601827d06e5e9234d157950ebb067687165e7955d3d7e20ba558a3691bcf",
-  "0030-stock-level-crumbs": "9b7ee4254d6c5761887cad9aa1031dd5cced97f057cec6ff0618f86c40f624e5"
+  "0030-stock-level-crumbs": "9b7ee4254d6c5761887cad9aa1031dd5cced97f057cec6ff0618f86c40f624e5",
+  "0031-report-capabilities": "86d2ace5a7cf8681de092748c52460f88cf7880697e3e8d818cbafc12af80f4e"
 }

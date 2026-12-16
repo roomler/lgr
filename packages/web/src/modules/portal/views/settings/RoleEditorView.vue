@@ -91,7 +91,54 @@
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="f in group.features" :key="f.id" :data-feature="f.id">
+                <template v-for="f in group.features" :key="f.id">
+                <!--
+                  FR-34.33 (#1324): a report type is one tick for the whole type (ticked, unticked or partial) that opens to
+                  one tick per report; a report the role cannot use for want of its data names what it also needs.
+                -->
+                <tr v-if="isReportTypeFeature(f.id)" :data-feature="f.id" data-report-type>
+                  <td>
+                    <v-checkbox
+                      :model-value="typeState(f) === 'all'"
+                      :indeterminate="typeState(f) === 'some'"
+                      :label="$t(`access.feature.${f.id}`)"
+                      :disabled="locked"
+                      density="compact"
+                      hide-details
+                      :data-cap="`${f.id}:type`"
+                      @update:model-value="(on: any) => setType(f, !!on)"
+                    />
+                  </td>
+                  <td :colspan="LEVELS.length + 1">
+                    <v-btn
+                      size="small"
+                      variant="text"
+                      :append-icon="openTypes.has(f.id) ? 'mdi-chevron-up' : 'mdi-chevron-down'"
+                      :data-testid="`report-type-open-${f.id}`"
+                      @click="toggleType(f.id)"
+                    >
+                      {{ $t('access.ui.reportsOf', { n: levelsOf(f).view.filter(c => can(grant, c)).length, m: levelsOf(f).view.length }) }}
+                    </v-btn>
+                    <div v-if="openTypes.has(f.id)" class="ml-4">
+                      <div v-for="c in levelsOf(f).view" :key="c" class="d-flex align-center flex-wrap">
+                        <v-checkbox
+                          :model-value="can(grant, c)"
+                          :label="reportLabel(c)"
+                          :disabled="locked"
+                          density="compact"
+                          hide-details
+                          class="flex-grow-0"
+                          :data-cap="c"
+                          @update:model-value="(on: any) => toggle(c, !!on)"
+                        />
+                        <span v-if="can(grant, c) && missingFor(c).length" class="text-caption text-warning ml-3" :data-needs="c">
+                          {{ $t('access.ui.reportNeeds', { caps: missingFor(c).map(capLabel).join(', ') }) }}
+                        </span>
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+                <tr v-else :data-feature="f.id">
                   <td>{{ $t(`access.feature.${f.id}`) }}</td>
                   <td v-for="level in LEVELS" :key="level" class="text-center">
                     <v-tooltip :disabled="level === 'none'" :text="grants(f, level)">
@@ -128,6 +175,7 @@
                     </div>
                   </td>
                 </tr>
+                </template>
               </tbody>
             </v-table>
           </v-expansion-panel-text>
@@ -167,8 +215,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
-  EDITOR_FEATURES, FEATURE_GROUPS, LEVELS, OWNER_GRANTED, beyondLevel, can, isOwnerGranted, levelOf, levelsOf, offersLevel, summarize,
-  type CapabilityId, type Grant, type Level,
+  EDITOR_FEATURES, FEATURE_GROUPS, IMPLIED_ONLY, LEVELS, OWNER_GRANTED, REPORT_CAPS, beyondLevel, can, isOwnerGranted, isReportTypeFeature,
+  levelOf, levelsOf, offersLevel, reportNeeds, reportOfCap, summarize, type CapabilityId, type Grant, type Level,
 } from 'config/access'
 import { useAppStore } from '../../store/app.store'
 import { APP_NAV_META, PAGE_REGISTRY } from 'ui-shared/nav/page-registry'
@@ -192,7 +240,16 @@ const form = reactive({ name: '', description: '', landing: null as string | nul
 const selected = ref(new Set<CapabilityId>())
 const openGroups = ref<string[]>(['invoicing', 'inventory'])
 
-const grant = computed<Grant>(() => (role.value?.all ? { all: true, caps: selected.value } : { caps: selected.value }))
+/**
+ * FR-34.32 (#1324): what the editor never draws (`IMPLIED_ONLY`: the Reports app) is what the role's reports imply, as
+ * the server's `withImplied` stores it: held while a report or a SUPTO table is ticked, gone with the last of them.
+ */
+const chosen = computed(() => {
+  const caps = new Set([...selected.value].filter(c => !IMPLIED_ONLY.has(c)))
+  if ([...REPORT_CAPS, 'supto.view' as CapabilityId].some(c => caps.has(c))) caps.add('reports.view')
+  return caps
+})
+const grant = computed<Grant>(() => (role.value?.all ? { all: true, caps: selected.value } : { caps: chosen.value }))
 /** FR-13.26 P2: the owner-granted capabilities, each a switch of its own. */
 const OWNER_CAPS = [...OWNER_GRANTED].sort()
 /** Whether this person is the org's owner (`GET /roles/:id` says so): only they change an owner-granted switch. */
@@ -262,6 +319,40 @@ function setLevel(f: Feature, level: Level) {
   selected.value = next
 }
 
+/** FR-34.33: the report types opened to their reports. */
+const openTypes = ref(new Set<string>())
+function toggleType(id: string) {
+  const next = new Set(openTypes.value)
+  if (!next.delete(id)) next.add(id)
+  openTypes.value = next
+}
+
+/** A report type's tick: every report of it, some, or none. */
+function typeState(f: Feature): 'all' | 'some' | 'none' {
+  const reports = levelsOf(f).view
+  const held = reports.filter(c => can(grant.value, c)).length
+  return held === reports.length ? 'all' : held ? 'some' : 'none'
+}
+
+/** Ticking a type gives every report of it; unticking takes them all. */
+function setType(f: Feature, on: boolean) {
+  setLevel(f, on ? 'view' : 'none')
+}
+
+/** A report's tick, by the report's name (the hub's); the invoice export is the one whose action reads "Export". */
+function reportLabel(c: CapabilityId): string {
+  return reportOfCap(c) === 'export' ? t('reports.export.label') : actionLabel(c)
+}
+
+/** What a report needs besides its tick that the role does not hold: its data, and the costs for a costs report. */
+function missingFor(c: CapabilityId): CapabilityId[] {
+  const id = reportOfCap(c)
+  return id ? reportNeeds(id).filter(x => !can(grant.value, x)) : []
+}
+
+/** A capability by its feature and action, for the hint: „Sales documents · View". */
+const capLabel = (c: string) => `${t(`access.feature.${c.slice(0, c.indexOf('.'))}`)} · ${actionLabel(c)}`
+
 function toggle(c: CapabilityId, on: boolean) {
   const next = new Set(selected.value)
   if (on) next.add(c)
@@ -314,7 +405,7 @@ async function save() {
   try {
     // A landing the capabilities chosen no longer open is cleared rather than refused.
     const landing = form.landing && landingOptions.value.some(o => o.value === form.landing) ? form.landing : null
-    const { data } = await httpClient.put(`${appStore.orgUrl()}/roles/${role.value.id}`, { name: form.name.trim(), description: form.description, caps: [...selected.value], landing })
+    const { data } = await httpClient.put(`${appStore.orgUrl()}/roles/${role.value.id}`, { name: form.name.trim(), description: form.description, caps: [...chosen.value], landing })
     role.value = data.role
     form.landing = data.role.landing ?? null
     selected.value = new Set(data.role.caps as CapabilityId[])

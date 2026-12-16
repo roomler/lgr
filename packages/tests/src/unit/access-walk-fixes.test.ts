@@ -60,8 +60,8 @@ describe('the reports that read invoices open only where invoices are read', () 
     for (const id of pages) {
       expect(canOpen(id, { caps: new Set(['reports.view'] as CapabilityId[]) })).toBe(false)
     }
-    expect(canOpen('/reports/aging', { caps: new Set(['reports.view', 'sales-docs.view'] as CapabilityId[]) })).toBe(true)
-    expect(canOpen('/reports/export', { caps: new Set(['reports.view', 'sales-docs.export'] as CapabilityId[]) })).toBe(true)
+    expect(canOpen('/reports/aging', { caps: new Set(['reports.view', 'reports-receivables.aging', 'sales-docs.view'] as CapabilityId[]) })).toBe(true)
+    expect(canOpen('/reports/export', { caps: new Set(['reports.view', 'reports-sales.export', 'sales-docs.export'] as CapabilityId[]) })).toBe(true)
     // The invoices alone do not open a page of Reports either.
     expect(canOpen('/reports/aging', { caps: new Set(['sales-docs.view'] as CapabilityId[]) })).toBe(false)
     expect(canOpen('/reports/aging', { all: true })).toBe(true)

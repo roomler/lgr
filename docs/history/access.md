@@ -399,3 +399,20 @@ and the server let an Administrator type a price: only the page was wrong, and t
 role lacked. Each extra's box read `selected.has(c)`, the role's explicit `caps`, which on an `all` role hold only the
 owner-granted ones. It reads the grant now, `can(grant, c)`, as the level radios already did (`levelOf(f, grant)`). On
 any other role the grant is its `caps`, so nothing changed there, and the Administrator stays locked.
+
+## Access per report type and per report (2026-12-16, FR-34 slice D, #1324)
+
+The owner asked for Reports access "per report type and per report, e.g. Receivables → Aging Report". Each report
+type is a feature of the catalogue's `reports` group (`reports-sales`, `reports-purchase`, `reports-receivables`,
+`reports-inventory`, `reports-accounting`), and each of its actions is a report id (`config/access/report-ids.ts`).
+A report opens by one rule, `config/access/report-caps.ts#opensReport`: the app (`reports.view`), the report's own
+capability, the capability of its data (`REPORT_NEEDS`, the registry's `entry.cap`) and, for a costs report, the
+costs. The server's gate (`canAccessReport`) and the report pages (`PAGE_ACCESS`, `allOf`) both read it, so the menu
+lists exactly what the hub lists. The SUPTO tables keep `supto.view`. `reports.view` is no tick of the editor any more:
+every report capability and `supto.view` imply it (`withImplied`), and the editor drops it when nothing implies it.
+The editor draws a report type as one tick (ticked, unticked, partial) that opens to a tick per report, with a hint
+naming what a ticked report also needs. Nobody's access changed: the templates holding `reports.view` hold every report
+(`REPORT_CAPS`), migration `0031-report-capabilities` gave them to every stored role holding `reports.view`, and the
+frozen legacy compiler maps `reports.read` to them, so 0015 and 0016 still match a person with their built-in role
+(its pin moved once, with the reason). The HR Manager lost only its Reports tile: it reads the data of no report, and
+its hub was empty.

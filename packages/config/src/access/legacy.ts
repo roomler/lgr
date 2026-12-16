@@ -3,6 +3,7 @@ import type { CapabilityId, FeatureId } from './catalogue'
 import { ALL, type Grant } from './grant'
 // FR-27.11: every price level. Legacy grants them all with any product read, as it grants the costs.
 import { PRICE_LEVEL_CAPS } from './fields'
+import { REPORT_CAPS } from './report-caps'
 
 /**
  * ⚠ FROZEN (FR-27 P3-6, #529). Released migration 0015 imports this file, and a released migration is never edited
@@ -10,6 +11,9 @@ import { PRICE_LEVEL_CAPS } from './fields'
  * `unit/access-legacy-frozen.test.ts` pins this file's checksum and that only `packages/migrations/` (and the files
  * 0015 reads it through) import it; nothing else decides by the legacy model any more. FR-26's areas live here alone.
  * "Today" below is the legacy model's last day: the comments are as they were when it decided.
+ * Changed once since, on purpose (FR-34.34, #1324): `reports.read` gives every per-report capability (`REPORT_CAPS`),
+ * so 0015 and 0016 still find a person's built-in role (a template holds them), and a role they make holds what
+ * `0031-report-capabilities` gives every role holding `reports.view`.
  *
  * FR-27 §4 — today's grant, as capabilities: the Phase 0 oracle, and in Phase 1 the migration's engine.
  *
@@ -108,7 +112,9 @@ export const LEGACY_BRIDGE: Readonly<Record<Permission, readonly Cap[]>> = {
   'payroll.personal': ['payroll-people.view', 'payroll-people.reveal', ...BACK_OFFICE],
   'payroll.import': ['payroll-import.run', ...BACK_OFFICE],
 
-  'reports.read': ['reports.view', ...BACK_OFFICE],
+  // FR-34.34 (#1324): every report of every type, as `reports.view` alone opened them all. 0015 and 0016 match a
+  // person's legacy access with a built-in role by this, and the templates hold them (`template-caps.ts`).
+  'reports.read': ['reports.view', ...REPORT_CAPS, ...BACK_OFFICE],
   'reports.export': ['reports.export', ...BACK_OFFICE],
 
   // ⚠ Checked by nothing today (FR-27 §1.3).

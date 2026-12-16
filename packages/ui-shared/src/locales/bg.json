@@ -6666,7 +6666,12 @@
       "stock-availability": "Наличност",
       "doc-import": "Внос на документи",
       "tags": "Етикети",
-      "backup": "Архиви"
+      "backup": "Архиви",
+      "reports-sales": "Справки · Продажби",
+      "reports-purchase": "Справки · Покупки",
+      "reports-receivables": "Справки · Вземания",
+      "reports-inventory": "Справки · Склад",
+      "reports-accounting": "Справки · Счетоводство"
     },
     "action": {
       "view": "Преглед",
@@ -6717,7 +6722,25 @@
       "price_9": "Цена 9",
       "price_10": "Цена 10",
       "price_other": "Други цени (собствени имена, цени по етикет и клиент)",
-      "restore": "Възстановяване от архив"
+      "restore": "Възстановяване от архив",
+      "sales_documents": "Продажби — документи",
+      "sales_history": "История на продажбите",
+      "cash_register": "Каса",
+      "purchase_documents": "Покупки — документи",
+      "order_sheet": "Поръчки към доставчици",
+      "aging": "Справка за просроченост",
+      "contact_ledger": "Хронология на контрагент",
+      "inventory_valuation": "Оценка на склада",
+      "warehouse_operations": "Складови операции",
+      "product_ledger": "Складова хронология на артикул",
+      "stock_levels": "Наличности",
+      "stock_movements": "Складови движения",
+      "profitability": "Рентабилност",
+      "accounting_trial_balance": "Оборотна ведомост",
+      "accounting_analytic_balance": "Оборотна ведомост, аналитична",
+      "accounting_main_book": "Главна книга",
+      "accounting_chronology": "Хронологична ведомост",
+      "accounting_documents": "Журнал на документите"
     },
     "group": {
       "invoicing": "Фактуриране",
@@ -6803,7 +6826,9 @@
       "ownerGranted": "Дава се от собственика",
       "ownerGrantedHint": "Само вие, собственикът на организацията, давате или отнемате това, на всяка роля, включително на Администратора. Влиза в сила веднага.",
       "ownerGrantedOnlyOwner": "Само собственикът на организацията може да промени това.",
-      "ownerGrantedLocked": "Тази роля е заключена: към нея не се добавя нищо."
+      "ownerGrantedLocked": "Тази роля е заключена: към нея не се добавя нищо.",
+      "reportsOf": "{n} от {m} справки",
+      "reportNeeds": "Отваря се само с: {caps}"
     },
     "notAvailable": {
       "title": "Не е достъпно за вашата роля",

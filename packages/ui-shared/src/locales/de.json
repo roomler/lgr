@@ -6666,7 +6666,12 @@
       "stock-availability": "Verfügbarkeit",
       "doc-import": "Belegimport",
       "tags": "Tags",
-      "backup": "Sicherungen"
+      "backup": "Sicherungen",
+      "reports-sales": "Berichte · Vertrieb",
+      "reports-purchase": "Berichte · Einkauf",
+      "reports-receivables": "Berichte · Forderungen",
+      "reports-inventory": "Berichte · Lager",
+      "reports-accounting": "Berichte · Buchhaltung"
     },
     "action": {
       "view": "Ansehen",
@@ -6717,7 +6722,25 @@
       "price_9": "Цена 9",
       "price_10": "Цена 10",
       "price_other": "Andere Preise (eigene Namen, Etiketten- und Kundenpreise)",
-      "restore": "Aus einer Sicherung wiederherstellen"
+      "restore": "Aus einer Sicherung wiederherstellen",
+      "sales_documents": "Verkaufsbelege",
+      "sales_history": "Verkaufshistorie",
+      "cash_register": "Kasse",
+      "purchase_documents": "Einkaufsbelege",
+      "order_sheet": "Bestellübersicht",
+      "aging": "Fälligkeitsbericht",
+      "contact_ledger": "Kontokorrent",
+      "inventory_valuation": "Lagerbewertung",
+      "warehouse_operations": "Lagerbewegungen",
+      "product_ledger": "Artikelkonto",
+      "stock_levels": "Lagerbestände",
+      "stock_movements": "Lagerbewegungen",
+      "profitability": "Rentabilität",
+      "accounting_trial_balance": "Summen- und Saldenliste",
+      "accounting_analytic_balance": "Analytische Saldenliste",
+      "accounting_main_book": "Hauptbuch",
+      "accounting_chronology": "Kontochronik",
+      "accounting_documents": "Belegjournal"
     },
     "group": {
       "invoicing": "Fakturierung",
@@ -6803,7 +6826,9 @@
       "ownerGranted": "Vom Inhaber vergeben",
       "ownerGrantedHint": "Nur Sie, der Inhaber der Organisation, vergeben oder entziehen dies, bei jeder Rolle, auch beim Administrator. Es gilt sofort.",
       "ownerGrantedOnlyOwner": "Nur der Inhaber der Organisation kann dies ändern.",
-      "ownerGrantedLocked": "Diese Rolle ist gesperrt: Ihr wird nichts hinzugefügt."
+      "ownerGrantedLocked": "Diese Rolle ist gesperrt: Ihr wird nichts hinzugefügt.",
+      "reportsOf": "{n} von {m} Berichten",
+      "reportNeeds": "Öffnet sich nur mit: {caps}"
     },
     "notAvailable": {
       "title": "Für Ihre Rolle nicht verfügbar",

@@ -18,6 +18,7 @@
  *
  * Import-pure: the SPA bundles it.
  */
+import { REPORT_IDS } from './report-ids'
 
 export const FEATURE_GROUPS = ['invoicing', 'inventory', 'accounting', 'payroll', 'reports', 'files', 'settings', 'helpers'] as const
 export type FeatureGroup = (typeof FEATURE_GROUPS)[number]
@@ -81,7 +82,15 @@ export const CATALOGUE = [
   { id: 'payroll-import', group: 'payroll', actions: ['run'] },
 
   // ── Reports, Files ──
+  // `reports.view` opens the Reports app; since FR-34.32 (#1324) no editor row offers it: each report's own capability
+  // below implies it (`levels.ts#IMPLIES`), as `supto.view` does. `export` downloads a report the role may run.
   { id: 'reports', group: 'reports', actions: ['view', 'export'] },
+  // FR-34.30 (#1324): one feature per report type, one action per report of it (`report-ids.ts`, `report-caps.ts`).
+  { id: 'reports-sales', group: 'reports', actions: REPORT_IDS.sales },
+  { id: 'reports-purchase', group: 'reports', actions: REPORT_IDS.purchase },
+  { id: 'reports-receivables', group: 'reports', actions: REPORT_IDS.receivables },
+  { id: 'reports-inventory', group: 'reports', actions: REPORT_IDS.inventory },
+  { id: 'reports-accounting', group: 'reports', actions: REPORT_IDS.accounting },
   { id: 'supto', group: 'reports', actions: ['view', 'export'] },
   { id: 'files', group: 'files', actions: ['view', 'manage', 'archives'] },
 

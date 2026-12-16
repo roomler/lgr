@@ -1,5 +1,6 @@
 import type { CapabilityId } from './catalogue'
 import { can, type Grant } from './grant'
+import { REPORT_IDS, REPORT_NEEDS, REPORT_TYPES, reportCapOf } from './report-caps'
 
 /**
  * FR-27.2 — who opens each page: any one of these capabilities (#529).
@@ -17,6 +18,8 @@ export interface PageAccess {
    * acceptance 4: no page loads with a 403). The two invoicing pages that moved into Reports read invoices.
    */
   readonly alsoAnyOf?: readonly CapabilityId[]
+  /** And every one of these (FR-34.31: a report's page needs the Reports app, and a costs report the costs). */
+  readonly allOf?: readonly CapabilityId[]
   readonly till?: true
 }
 
@@ -25,12 +28,17 @@ const p = (...anyOf: Cap[]): PageAccess => ({ anyOf })
 const till = (...anyOf: Cap[]): PageAccess => ({ anyOf, till: true })
 
 const SUPTO_TABLES = ['18.1', '18.2', '18.3', '18.4', '18.5', '18.6', '18.7', '18.8', '18.9']
-const REPORT_PAGES = [
-  'export', 'aging', 'sales-documents', 'purchase-documents', 'cash-register', 'contact-ledger', 'inventory-valuation',
-  'stock-levels', 'stock-movements', 'product-ledger', 'warehouse-operations', 'sales-history', 'order-sheet',
-  'accounting-trial-balance', 'accounting-analytic-balance', 'accounting-main-book', 'accounting-chronology',
-  'accounting-documents', ...SUPTO_TABLES.map(t => `supto/${t}`),
-]
+
+/**
+ * FR-34.31 (#1324): a report's page opens by the server's own rule (`report-caps.ts#opensReport`): the report's
+ * capability, what it shows (one of `alsoAnyOf`), and the Reports app with, for a costs report, the costs (`allOf`).
+ * The aging and the export read invoices this way since FR-06; now every report does, so the menu lists what opens.
+ */
+function reportPage(id: string): PageAccess {
+  const needs = REPORT_NEEDS[id]!
+  return { anyOf: [reportCapOf(id)!], alsoAnyOf: [needs.cap], allOf: needs.costs ? ['reports.view', 'products.costs'] : ['reports.view'] }
+}
+const REPORT_PAGES = REPORT_TYPES.flatMap(type => [...REPORT_IDS[type]] as string[])
 
 export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   // ── Invoicing ──
@@ -92,11 +100,11 @@ export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   '/payroll/payslips': p('payroll-people.view'),
   '/payroll/timesheets': p('payroll-people.view'),
   // ── Reports ──
-  ...Object.fromEntries(REPORT_PAGES.map(r => [`/reports/${r}`, p('reports.view')])),
-  // FR-06 moved these two out of Invoicing: the aging reads `invoicing/reports/aging` (sales documents), the export
-  // lists the invoices and exports them (`canExport`). Reports alone opened them, and their data answered 403.
-  '/reports/aging': { anyOf: ['reports.view'], alsoAnyOf: ['sales-docs.view'] },
-  '/reports/export': { anyOf: ['reports.view'], alsoAnyOf: ['sales-docs.export'] },
+  // FR-06 moved the aging and the export out of Invoicing: the aging reads `invoicing/reports/aging` (sales documents),
+  // the export lists the invoices and exports them (`canExport`); `REPORT_NEEDS` says so for them as for the rest.
+  ...Object.fromEntries(REPORT_PAGES.map(r => [`/reports/${r}`, reportPage(r)])),
+  // The SUPTO tables keep their own feature (FR-34.30), and the menu lists them only to who reads them (FR-34.31).
+  ...Object.fromEntries(SUPTO_TABLES.map(t => [`/reports/supto/${t}`, { anyOf: ['supto.view'], allOf: ['reports.view'] } satisfies PageAccess])),
   // ── The portal's own pages ──
   '/dashboard': p('dashboard.view'),
   '/settings/organization': p('org-settings.view'),
@@ -119,5 +127,5 @@ export function canOpen(pageId: string, grant: Grant | null | undefined, amr?: r
   const page = PAGE_ACCESS[pageId]
   if (!page) return false
   if (amr?.includes('pin') && !page.till) return false
-  return can(grant, page.anyOf) && (!page.alsoAnyOf || can(grant, page.alsoAnyOf))
+  return can(grant, page.anyOf) && (!page.alsoAnyOf || can(grant, page.alsoAnyOf)) && (page.allOf ?? []).every(c => can(grant, c))
 }

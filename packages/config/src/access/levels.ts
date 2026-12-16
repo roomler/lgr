@@ -1,6 +1,7 @@
 import { CATALOGUE, isOwnerGranted, type CapabilityId, type FeatureId } from './catalogue'
 import type { Grant } from './grant'
 import { PRICE_LEVEL_CAPS } from './fields'
+import { REPORT_CAPS, isReportTypeFeature } from './report-caps'
 
 /**
  * FR-27 §2.1, §2.2 (#529) — what the role editor shows: per feature a level, None, View, Work or Full, and the
@@ -64,8 +65,20 @@ export interface FeatureLevels {
   extras: CapabilityId[]
 }
 
+/**
+ * FR-34.32 (#1324): what the editor never offers, because something else implies it: the Reports app, which every
+ * per-report capability (and `supto.view`) implies. The `reports` row keeps only its Export.
+ */
+export const IMPLIED_ONLY: ReadonlySet<string> = new Set(['reports.view'])
+
 export function levelsOf(feature: Feature): FeatureLevels {
-  const actions = feature.actions as readonly string[]
+  // FR-34.33 (#1324): a report type's actions are its reports, each a read: View is the whole type, and a role holding
+  // some of them is partial (`levelOf` none, the ones it holds `beyondLevel`). No Work, no Full, no extras.
+  if (isReportTypeFeature(feature.id)) {
+    const reports = (feature.actions as readonly string[]).map(a => cap(feature, a))
+    return { view: reports, work: [...reports], full: [...reports], extras: [] }
+  }
+  const actions = (feature.actions as readonly string[]).filter(a => !IMPLIED_ONLY.has(`${feature.id}.${a}`))
   const extras = actions.filter(a => (EXTRAS[feature.id] ?? []).includes(a))
   const full = actions.filter(a => !extras.includes(a))
   const view = full.filter(a => VIEW_ACTIONS.includes(a))
@@ -147,6 +160,9 @@ const IMPLIES: Partial<Record<CapabilityId, readonly CapabilityId[]>> = {
   'inventory-counts.create': ['products.lookup', 'stock-levels.lookup', 'warehouses.lookup', 'categories.lookup'],
   'inventory-counts.edit': ['products.lookup', 'stock-levels.lookup', 'warehouses.lookup', 'categories.lookup'],
   'till.view': ['pricing.read', 'contacts.lookup'],
+  // FR-34.32 (#1324): any report opens the Reports app, and a role given none does not see it.
+  'supto.view': ['reports.view'],
+  ...Object.fromEntries(REPORT_CAPS.map(c => [c, ['reports.view'] as const])),
 }
 
 export function withImplied(caps: Iterable<CapabilityId>): CapabilityId[] {
@@ -165,6 +181,8 @@ export function summarize(grant: Grant): { canCreate: FeatureId[]; readOnly: Fea
   const notVisible: FeatureId[] = []
   for (const f of EDITOR_FEATURES) {
     const l = levelsOf(f)
+    // FR-34.32: a row of extras alone (Reports: Export) is no feature the role sees or not; its report types are.
+    if (!l.full.length) continue
     const sees = grant.all || l.view.some(c => grant.caps.has(c))
     const works = grant.all || [...l.work, ...l.extras].some(c => !l.view.includes(c) && !reads(c.slice(c.indexOf('.') + 1)) && grant.caps.has(c))
     if (works) canCreate.push(f.id)

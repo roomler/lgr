@@ -204,6 +204,13 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   A report that is nothing but costs (`inventory-valuation`) carries `fieldGroup: 'costs'` itself: not listed, and
   404 to run, for a role without them (`canAccessReport`).
 
+- **A report is the role's per report** (FR-34.30 to .37, #1324): its own capability (`reports-<category>.<id>`,
+  `config/access/report-ids.ts`), the app, its data and its costs, by one rule (`report-caps.ts#opensReport`) that the
+  server's gate and the report pages read. ⚠ A new report needs its id in `report-ids.ts` and its line in
+  `REPORT_NEEDS` (`unit/access-report-types.test.ts` fails otherwise), and a NEW migration giving its capability to
+  every role holding `reports.view`, as `0031-report-capabilities` did (the templates get it from `REPORT_CAPS`).
+  ⚠ `reports.view` is no tick of the editor: a report or `supto.view` implies it (`withImplied`).
+
 - ⚠ Legacy grants every level with any product read (`PRICE_LEVEL_CAPS`, `LEGACY_CANNOT_WITHHOLD`): enforced only
   on `roles`, and a role hiding one is `needsRelease`. What sells implies the selling price; what writes prices
   (price lists, bulk pricing, opening stock, `movements.create`) implies them all; `products.edit` none.

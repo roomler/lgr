@@ -6666,7 +6666,12 @@
       "stock-availability": "Достапност",
       "doc-import": "Увоз на документи",
       "tags": "Ознаки",
-      "backup": "Резервни копии"
+      "backup": "Резервни копии",
+      "reports-sales": "Извештаи · Продажби",
+      "reports-purchase": "Извештаи · Набавки",
+      "reports-receivables": "Извештаи · Побарувања",
+      "reports-inventory": "Извештаи · Магацин",
+      "reports-accounting": "Извештаи · Сметководство"
     },
     "action": {
       "view": "Преглед",
@@ -6717,7 +6722,25 @@
       "price_9": "Цена 9",
       "price_10": "Цена 10",
       "price_other": "Други цени (сопствени имиња, цени по ознака и клиент)",
-      "restore": "Враќање од резервна копија"
+      "restore": "Враќање од резервна копија",
+      "sales_documents": "Продажни документи",
+      "sales_history": "Историја на продажби",
+      "cash_register": "Каса",
+      "purchase_documents": "Набавни документи",
+      "order_sheet": "Нарачки кон добавувачи",
+      "aging": "Извештај за застареност",
+      "contact_ledger": "Картица на партнер",
+      "inventory_valuation": "Вреднување на залиха",
+      "warehouse_operations": "Магацински операции",
+      "product_ledger": "Картица на артикл",
+      "stock_levels": "Залихи",
+      "stock_movements": "Складишни движења",
+      "profitability": "Профитабилност",
+      "accounting_trial_balance": "Бруто биланс",
+      "accounting_analytic_balance": "Аналитички бруто биланс",
+      "accounting_main_book": "Главна книга",
+      "accounting_chronology": "Хронолошка евиденција",
+      "accounting_documents": "Дневник на документи"
     },
     "group": {
       "invoicing": "Фактурирање",
@@ -6803,7 +6826,9 @@
       "ownerGranted": "Го дава сопственикот",
       "ownerGrantedHint": "Само вие, сопственикот на организацијата, го давате или одземате ова, на секоја улога, вклучително и на Администраторот. Важи веднаш.",
       "ownerGrantedOnlyOwner": "Само сопственикот на организацијата може да го промени ова.",
-      "ownerGrantedLocked": "Оваа улога е заклучена: на неа не се додава ништо."
+      "ownerGrantedLocked": "Оваа улога е заклучена: на неа не се додава ништо.",
+      "reportsOf": "{n} од {m} извештаи",
+      "reportNeeds": "Се отвора само со: {caps}"
     },
     "notAvailable": {
       "title": "Не е достапно за вашата улога",

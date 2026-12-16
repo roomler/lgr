@@ -13,7 +13,7 @@
  * `GET /org/:orgId/reports/catalog`, which returns `ReportMeta[]` — this file's shape,
  * mirrored (deliberately, not imported) in `web/src/modules/reports/types/report.ts`.
  */
-import { NOTHING, can as grantCan, seesCosts, type CapabilityId, type Grant } from 'config/access'
+import { NOTHING, can as grantCan, opensReport, reportCapOf, seesCosts, type CapabilityId, type Grant } from 'config/access'
 import {
   cleanContactFilter,
   cleanProductFilter,
@@ -424,6 +424,9 @@ export function canAccessReport(entry: ReportEntry, user: ReportCaller | null | 
   if (!user) return false
   // FR-27.5, P3-5 (#529): what the report shows is the role's to read, or not; never the token's legacy role.
   const grant = callerGrant(user)
+  // FR-34.31 (#1324): a report of a type needs its own capability too, by the rule the pages read (`opensReport`:
+  // the app, the report, its data and, for a costs report, the costs). The SUPTO tables keep `supto.view`.
+  if (reportCapOf(entry.id)) return opensReport(entry.id, grant) && grantCan(grant, entry.cap) && (entry.fieldGroup !== 'costs' || seesCosts(grant))
   if (!grantCan(grant, entry.cap)) return false
   if (entry.fieldGroup === 'costs' && !seesCosts(grant)) return false
   return true
