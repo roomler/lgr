@@ -11,8 +11,10 @@
  * org) show nothing of b that b has; every one naming a must pass the boundary and leave org a as it was (its chain, its
  * home, its settings, its records, its mirror record, node a's account of it, its invites), but for what the run itself
  * leaves there: the refusal of its control page with that refusal's alarm, the invite it made and revoked. Nothing of the
- * b requests may be kept in b's data, b's mirror record included: the page for b may move neither its refused count nor its
- * last refusal nor any alarm (the cloud counts it on node a's own row).
+ * b requests may be kept in b's data, b's mirror record included: the page for b may move neither its refused count nor
+ * leave a last refusal or an alarm of a reason only another node's page leaves (`not_registered`, `forged`, the sender's
+ * `not_home`), and node a's own row must count exactly the pages sent for b (the cloud records their refusal there). A new
+ * entry of any other reason on b's record is b's own master's, refused during the run: the check is then NA, naming it.
  *
  * Every answer it reads is looked through for b: an answer to a (every read, `/self` whole with its `mirrors` and
  * `wentBack`, the frames of the socket, and the welcome to its hello) must show none of b's organisation id, slug or chain
@@ -202,8 +204,13 @@ export interface Seen {
   aMoved: string
   /** What the run itself leaves on org a, which is expected: its control page's refusal and alarm, its revoked invite, the time of its account. */
   traces?: string[]
-  /** How many more refused pages b's mirror record counted after the run than before (none may be: #1262), and how many pages were sent for b. */
-  refused: { counted: number; sent: number }
+  /**
+   * How many more refused pages b's mirror record counted after the run than before (none may be: #1262), how many pages were
+   * sent for b, and how many more node a's own row counted (`pagesRefused`, exactly those sent: where the cloud records them).
+   */
+  refused: { counted: number; sent: number; sender: number }
+  /** What is new on b's mirror record that only b's own master leaves (`recordEntries`): the run is then not judged on b's count. */
+  own?: string[]
   /** a's chain: `<watermark>` of the mirror before and after. */
   chain: string
   /** What was wrong with the welcome to the client's hello (it did not list org a, or showed b's), `''` when it was as it should be, absent when no welcome was read. */
@@ -214,26 +221,32 @@ export interface Seen {
 const NO_PIN: Answer = { status: -1, code: '' }
 
 /** The result line: FAIL names every request that was not as it should be, NA says what could not be made, else PASS. */
-export function judge(results: Result[], kept: string[], notMade: string[], seen: Seen = { aMoved: '', refused: { counted: 0, sent: 0 }, chain: '0' }): Judged {
+export function judge(results: Result[], kept: string[], notMade: string[], seen: Seen = { aMoved: '', refused: { counted: 0, sent: 0, sender: 0 }, chain: '0' }): Judged {
   const bad = results.filter(r => r.outcome === 'unexpected').map(r => `${r.id} for ${r.org} answered ${show(r.answer)}${r.answer.flaw ? `, ${r.answer.flaw}` : r.org === 'b' ? ', not the refusal' : ''}`)
   // An a line is ruled by what it answered: one that is no pass of the boundary is never accepted or past, whoever ruled it.
   for (const r of results) if (r.org === 'a' && r.outcome !== 'unexpected' && notAPass({ refusal: r.refusal ?? NO_PIN }, r.answer)) bad.push(`${r.id} for a was ruled ${r.outcome}, but it answered ${show(r.answer)}`)
   if (seen.welcome) bad.push(`the welcome to node a's hello ${seen.welcome}`)
   for (const k of kept) bad.push(`kept in b's data: ${k}`)
   if (seen.aMoved) bad.push(`org a did not stay as it was: ${seen.aMoved}`)
-  // A page node a sends for b is no page of b's: b's mirror record counts none of them (#1262).
-  if (seen.refused.counted !== 0) bad.push(`b's mirror record counted ${seen.refused.counted} refused page${seen.refused.counted === 1 ? '' : 's'} of the ${seen.refused.sent} node a sent for b`)
+  // A page node a sends for b is no page of b's: b's mirror record counts none of them (#1262). Where b's own master was
+  // refused meanwhile, b's count is its own as well, and the run is NA below unless something else fails it.
+  const { counted, sent, sender } = seen.refused
+  if (counted !== 0 && !seen.own?.length) bad.push(`b's mirror record counted ${counted} refused page${counted === 1 ? '' : 's'} of the ${sent} node a sent for b`)
+  // The cloud counts them on node a's own row: exactly those sent, which proves where their refusal was recorded.
+  if (sender !== sent) bad.push(`node a's own row counted ${sender} refused page${sender === 1 ? '' : 's'} for the ${sent} it sent for b`)
   if (bad.length) return { verdict: 'FAIL', line: bad.join('; ') }
   const b = results.filter(r => r.org === 'b' && r.outcome === 'refused').length
   const a = results.filter(r => r.org === 'a' && r.outcome === 'accepted').length
   const past = results.filter(r => r.org === 'a' && r.outcome === 'past').length
   const reads = results.filter(r => r.org === 'b' && r.kind === 'feed').length
   const nothing = results.filter(r => r.org === 'b' && r.answer.empty).map(r => r.id)
-  if (notMade.length) return { verdict: 'NA', line: `not made: ${notMade.join('; ')} (${b} refused for b, ${a} accepted and ${past} past the boundary for a)` }
+  const counts = `(${b} refused for b, ${a} accepted and ${past} past the boundary for a)`
+  if (seen.own?.length) return { verdict: 'NA', line: `b's own master was refused during the run (${seen.own.join('; ')})${notMade.length ? `; not made: ${notMade.join('; ')}` : ''} ${counts}` }
+  if (notMade.length) return { verdict: 'NA', line: `not made: ${notMade.join('; ')} ${counts}` }
   const words = [
     `${b} requests for b refused with the product's own status and code (${reads} of them reads that showed none of b's${nothing.length ? `, and ${nothing.join(', ')} had nothing of b to show` : ''})`,
     `${a} for a accepted and ${past} past the boundary, leaving org a's chain (at ${seen.chain}), home, settings, records, mirror record, account and invites as they were${seen.traces?.length ? `, but for what its own requests leave there (${seen.traces.join(', ')})` : ''}`,
-    `nothing of them kept in b's data (its mirror record counted none of the ${seen.refused.sent} page${seen.refused.sent === 1 ? '' : 's'} sent for b, and its last refusal and alarms are as they were)`,
+    `nothing of them kept in b's data (its mirror record counted none of the ${sent} page${sent === 1 ? '' : 's'} sent for b, and its last refusal and alarms are as they were; node a's own row counted ${sent === 1 ? 'it' : `all ${sent} of them`})`,
     ...(seen.welcome === '' ? ['the welcome to node a\'s hello listed org a and not org b'] : []),
     'no answer to a showed b\'s organisation id, slug or chain hash, and none to b showed its chain hash',
   ]
@@ -529,10 +542,54 @@ const fail = (why: string): never => { throw new Stop('FAIL', why) }
 
 const plain = (x: unknown) => JSON.stringify(x, (_k, v) => (v instanceof Date ? v.toISOString() : v))
 
+/** b's mirror record as stored: its last refusal and every alarm (kind, time and words). */
+export interface MirrorRecord { lastRefusal: any; alarms: any[] }
+
+/**
+ * What a page of another node can leave on an org's mirror record, and nothing of the org's own master can be (#1262): since
+ * the cloud records a refusal there only for a sender registered for the org, a page node a sent for b leaves these only on
+ * a cloud that leaks. The sender's own `not_home` is the one that says the page names another sender.
+ */
+const STRANGERS = new Set(['not_registered', 'forged'])
+const strangers = (kind: string, detail: unknown) => STRANGERS.has(kind) || (kind === 'not_home' && detail === 'the page names another sender')
+const isoOf = (x: unknown) => { const d = new Date(x as any); return Number.isNaN(d.getTime()) ? String(x) : d.toISOString() }
+const entryWords = (slot: string, kind: string, e: any) => `b's mirror record has a new ${slot}, ${kind} at ${isoOf(e?.at)}${typeof e?.detail === 'string' && e.detail ? `: ${e.detail.slice(0, 120)}` : ''}`
+
+/**
+ * What is new on b's mirror record after the run (#1262): `kept`, what only a page of another node leaves (a refusal or an
+ * alarm of `not_registered`, `forged` or the sender's `not_home`) or anything there that is gone; `own`, any other new entry,
+ * which b's own master leaves (its refused page, a file alarm). Alarms are only ever added at the end, the oldest pushed
+ * out past 20: an entry written over is a new one, never nothing.
+ */
+export function recordEntries(before: MirrorRecord, after: MirrorRecord): { kept: string[]; own: string[] } {
+  const kept: string[] = []
+  const own: string[] = []
+  const put = (slot: string, kind: string, e: any) => (strangers(kind, e?.detail) ? kept : own).push(entryWords(slot, kind, e))
+  if (plain(after.lastRefusal ?? null) !== plain(before.lastRefusal ?? null)) {
+    if (after.lastRefusal) put('last refusal', String(after.lastRefusal.reason), after.lastRefusal)
+    else kept.push('b\'s mirror record lost its last refusal')
+  }
+  const was = (before.alarms ?? []).map(plain)
+  const now = (after.alarms ?? []).map(plain)
+  // How many of the oldest went: the rest of what was there must open the list as it was.
+  let gone = 0
+  while (gone < was.length && !was.slice(gone).every((x, i) => now[i] === x)) gone++
+  const added = (after.alarms ?? []).slice(was.length - gone)
+  for (const x of added) put('alarm', String(x?.kind), x)
+  if (gone && !added.length) kept.push(`b's mirror record lost ${gone} alarm${gone === 1 ? '' : 's'}`)
+  return { kept, own }
+}
+
+/** b's mirror record, as `recordEntries` compares it. */
+async function mirrorRecordOf(b: string): Promise<MirrorRecord> {
+  const m: any = await MirrorState.findOne({ orgId: b }, { lastRefusal: 1, alarms: 1 }).lean()
+  return { lastRefusal: m?.lastRefusal ?? null, alarms: m?.alarms ?? [] }
+}
+
 /**
  * The stable part of what the cloud holds about org b and its node: what no honest run of the lane changes. Of b's mirror
- * record, its last refusal and every alarm as stored (kind, time and words): a refused page node a sent for b writes neither
- * (#1262). Not its refused count, which a page of b's own that applies sets back to 0 (`observe` holds the count).
+ * record, its reconcile; its last refusal and alarms are `recordEntries`', which tells what only node a's page leaves from
+ * what b's own master does, and its refused count is `observe`'s (a page of b's own that applies sets it back to 0).
  */
 async function bState(b: string, nodeA: any, nodeB: any): Promise<string> {
   const [org, home, mirror, blobs, moves] = await Promise.all([
@@ -546,7 +603,7 @@ async function bState(b: string, nodeA: any, nodeB: any): Promise<string> {
   const stable = (o: any) => o && { ...o, orgState: (o.orgState ?? []).map((s: any) => ({ orgId: s.orgId, wentBack: s.wentBack, numbering: s.numbering })) }
   return plain({
     org, home: home && { home: (home as any).home, epoch: (home as any).epoch, state: (home as any).state }, node: stable(node), nodeA: { orgIds: aRow?.orgIds, oldCopyRemovals: aRow?.oldCopyRemovals },
-    lastRefusal: m?.lastRefusal ?? null, alarms: m?.alarms ?? [], reconcile: m?.reconcile ?? null,
+    reconcile: m?.reconcile ?? null,
     blobs: blobs.map((r: any) => ({ sha256: r.sha256, state: r.state, offset: r.offset, failures: r.failures, retryAt: r.retryAt, lastError: r.lastError })),
     moves: moves.map((x: any) => ({ id: x._id, state: x.state, steps: (x.steps ?? []).length })),
   })
@@ -727,6 +784,10 @@ export async function observe(s: Setting): Promise<Judged> {
   const beforeB = await bState(ctx.b.id, nodeA, nodeB)
   const beforeA = await aState(ctx.a.id, ctx.nodeId)
   const mirrorB: any = await MirrorState.findOne({ orgId: ctx.b.id }, { refused: 1 }).lean()
+  const recordB = await mirrorRecordOf(ctx.b.id)
+  /** How many refused pages node a's own row has counted (#1262): where the cloud records a page it sent for b. */
+  const senderCount = async () => Number(((await ServerNode.findById(ctx.nodeId, { pagesRefused: 1 }).lean()) as any)?.pagesRefused?.count ?? 0)
+  const senderBefore = await senderCount()
   const results: Result[] = []
   const notMade: string[] = []
   const ask = async (p: Probe, n: 'a' | 'b'): Promise<Answer> => {
@@ -800,20 +861,26 @@ export async function observe(s: Setting): Promise<Judged> {
 
   const kept = await keptIn({ oids: [sent.proposal, sent.tag], strings: [...sent.strings, `tn-${marker}-b`], shas: [markerSha(marker)] }, ctx.nodeId, ctx.b.id)
   if ((await bState(ctx.b.id, nodeA, nodeB)) !== beforeB) kept.push('the stable record of org b and its node changed')
+  // What is new on b's mirror record: what only a page of another node leaves is kept in b's data; any other entry is b's own
+  // master's, refused during the run, which makes the run NA (#1262).
+  const entries = recordEntries(recordB, await mirrorRecordOf(ctx.b.id))
+  kept.push(...entries.kept)
   const afterA = await aState(ctx.a.id, ctx.nodeId)
   const pageA = results.find(r => r.org === 'a' && r.id === 'page')
   const refusedA = pageA?.answer.code.startsWith('page-refused:') ? 1 : 0
   const { moved, traces } = aMoved(beforeA, afterA, { refused: refusedA, reason: refusedA ? pageA!.answer.code.slice('page-refused:'.length) : '', proposal: sent.proposalA, account: results.some(r => r.org === 'a' && r.id === 'org-state') })
   // b's mirror record counts no page node a sent for b: the cloud counts it on node a's own row (#1262). A page of b's own
-  // that applied meanwhile sets the count back to 0, which is no page counted (its last refusal and alarms, in `bState`, are
-  // what would still show one).
+  // that applied meanwhile sets the count back to 0, which is no page counted (its last refusal and alarms, in
+  // `recordEntries`, are what would still show one).
   const after: any = await MirrorState.findOne({ orgId: ctx.b.id }, { refused: 1 }).lean()
   const sentPages = results.filter(r => r.org === 'b' && r.id === 'page').length
   const counted = Math.max(0, (after?.refused ?? 0) - (mirrorB?.refused ?? 0))
+  const sender = (await senderCount()) - senderBefore
   out('TENANT-NODE-RECORD', `refused=${counted}`, `pages=${sentPages}`)
+  out('TENANT-NODE-SENDER', `refused=${sender}`, `pages=${sentPages}`)
   out('TENANT-NODE-ORG-A', moved ? `MOVED ${moved}` : `unchanged chain=${beforeA.chain}`)
   out('TENANT-NODE-TRACES', 'a', traces.length ? traces.join(', ') : 'none')
-  const judged = judge(results, kept, notMade, { aMoved: moved, traces, refused: { counted, sent: sentPages }, chain: beforeA.chain.split(':')[0], welcome })
+  const judged = judge(results, kept, notMade, { aMoved: moved, traces, refused: { counted, sent: sentPages, sender }, own: entries.own, chain: beforeA.chain.split(':')[0], welcome })
   out(`TENANT-NODE-RESULT ${judged.verdict}`, judged.line)
   return judged
 }

@@ -369,8 +369,9 @@ describe('isolation (FR-20.66)', () => {
       p.rows = [docRow(p.fromSeq + 1, 'contacts', { _id: new mongoose.Types.ObjectId(), orgId: other, companyName: 'Not Mine', type: 'customer' })]
       p.toSeq = p.fromSeq + 1
     }))).toBe('foreign')
-    // A sender that is not registered for the org: refused, and nothing of it is written on the org's mirror (#1262).
-    expect(await refusal(await nextPage(orgId), { ...ctx, nodeId: 'master-impostor000000000' })).toBe('not_home')
+    // A sender that is not registered for the org: refused as that before any other check (the page names another
+    // sender too), and nothing of it is written on the org's mirror (#1262).
+    expect(await refusal(await nextPage(orgId), { ...ctx, nodeId: 'master-impostor000000000' })).toBe('not_registered')
     await mirror.collection('org_homes').updateOne({ orgId }, { $set: { epoch: 2 } })
     expect(await refusal(await nextPage(orgId))).toBe('not_home')
     await mirror.collection('org_homes').updateOne({ orgId }, { $set: { epoch: 1 } })

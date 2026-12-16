@@ -61,10 +61,14 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 - ⚠ A refusal is recorded on the org's mirror (its refused count, `lastRefusal`, an alarm) only for a
   sender registered and active for that org; any other sender's is counted on its own registry row
-  (`nodes.pagesRefused`, the count and the last one), and the log line names both (#1262). Recorded
-  on the org's mirror, one page from another org's node overwrote the went-back reason that the
-  re-seed and the server's own lock read, twenty pushed out every alarm, and an org id that does not
-  exist got a row of its own.
+  (`nodes.pagesRefused`, the count and the last one, shown on the Nodes page), and the log line names
+  both (#1262). Recorded on the org's mirror, one page from another org's node overwrote the went-back
+  reason that the re-seed and the server's own lock read, twenty pushed out every alarm, and an org id
+  that does not exist got a row of its own. Such a sender is refused before its page joins the org's
+  queue and before the page's hash is computed, or it could make the org's own pages wait behind its
+  own. On the mirror a went-back reason stays the last refusal until a page of the org applies, whatever
+  refusal of another reason comes after it (a forged page of the org's own node would hide it), and
+  `org_missing` makes no row for the org it says is missing (its sender's row counts it).
 
 - ⚠ The supervisor never reads a page, and global takes the node from the token, never the page.
 

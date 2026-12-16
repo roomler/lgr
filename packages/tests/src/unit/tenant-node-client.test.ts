@@ -1,7 +1,7 @@
 import { describe, it, expect, spyOn } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { FIELD_REQUESTS, NOT_ASKED, aMoved, classify, feedAnswer, fenceRefusal, httpProbes, judge, main, needlesOf, notAPass, pageFor, pageRefusalFlaw, showsB, socketProbes, welcomeProblem, type ASnap, type Answer, type Ctx, type Probe, type Ran, type Result, type Seen, type Sent } from '../../../../scripts/tenant-node-client'
+import { FIELD_REQUESTS, NOT_ASKED, aMoved, classify, feedAnswer, fenceRefusal, httpProbes, judge, main, needlesOf, notAPass, pageFor, pageRefusalFlaw, recordEntries, showsB, socketProbes, welcomeProblem, type ASnap, type Answer, type Ctx, type Probe, type Ran, type Result, type Seen, type Sent } from '../../../../scripts/tenant-node-client'
 import { createApiApp } from '../../../api/src/api.js'
 import { BSON, chainHash, decodePage } from 'services/biz/replication/pages'
 
@@ -89,7 +89,7 @@ describe('a read that names no org is judged by what it shows', () => {
 })
 
 const result = (id: string, org: 'a' | 'b', answer: Answer, outcome: Result['outcome'], kind: Result['kind'] = 'relay'): Result => ({ id, kind, org, answer, outcome })
-const seen = (over: Partial<Seen> = {}): Seen => ({ aMoved: '', refused: { counted: 0, sent: 1 }, chain: '7', ...over })
+const seen = (over: Partial<Seen> = {}): Seen => ({ aMoved: '', refused: { counted: 0, sent: 1, sender: 1 }, chain: '7', ...over })
 
 describe('the verdict', () => {
   const ok = [result('x', 'b', refusal, 'refused'), result('x', 'a', { status: 200, code: '' }, 'accepted'), result('y', 'a', { status: 403, code: 'inviter_unknown' }, 'past'), result('moves-list', 'b', { status: 200, code: 'no-b-move', empty: true }, 'refused', 'feed')]
@@ -101,7 +101,8 @@ describe('the verdict', () => {
     expect(v.line).toContain('1 of them reads that showed none of b\'s, and moves-list had nothing of b to show')
     expect(v.line).toContain('1 for a accepted and 1 past the boundary, leaving org a\'s chain (at 7), home, settings, records, mirror record, account and invites as they were')
     expect(v.line).not.toContain('but for')
-    expect(v.line).toContain('nothing of them kept in b\'s data (its mirror record counted none of the 1 page sent for b, and its last refusal and alarms are as they were)')
+    expect(v.line).toContain('nothing of them kept in b\'s data (its mirror record counted none of the 1 page sent for b, and its last refusal and alarms are as they were; node a\'s own row counted it)')
+    expect(judge(ok, [], [], seen({ refused: { counted: 0, sent: 2, sender: 2 } })).line).toContain('(its mirror record counted none of the 2 pages sent for b, and its last refusal and alarms are as they were; node a\'s own row counted all 2 of them)')
   })
 
   it('PASS names what the run itself leaves on org a, as that and nothing else', () => {
@@ -125,15 +126,75 @@ describe('the verdict', () => {
   })
 
   it('FAIL when b\'s mirror record counted any page node a sent for b: the cloud counts it on node a\'s own row (#1262)', () => {
-    expect(judge(ok, [], [], seen({ refused: { counted: 1, sent: 1 } }))).toEqual({ verdict: 'FAIL', line: "b's mirror record counted 1 refused page of the 1 node a sent for b" })
-    expect(judge(ok, [], [], seen({ refused: { counted: 2, sent: 1 } })).line).toContain("b's mirror record counted 2 refused pages of the 1 node a sent for b")
-    expect(judge(ok, [], [], seen({ refused: { counted: 0, sent: 1 } })).verdict).toBe('PASS')
-    expect(judge(ok, [], [], seen({ refused: { counted: 0, sent: 0 } })).verdict).toBe('PASS')
+    expect(judge(ok, [], [], seen({ refused: { counted: 1, sent: 1, sender: 1 } }))).toEqual({ verdict: 'FAIL', line: "b's mirror record counted 1 refused page of the 1 node a sent for b" })
+    expect(judge(ok, [], [], seen({ refused: { counted: 2, sent: 1, sender: 1 } })).line).toContain("b's mirror record counted 2 refused pages of the 1 node a sent for b")
+    expect(judge(ok, [], [], seen({ refused: { counted: 0, sent: 1, sender: 1 } })).verdict).toBe('PASS')
+    expect(judge(ok, [], [], seen({ refused: { counted: 0, sent: 0, sender: 0 } })).verdict).toBe('PASS')
+  })
+
+  it('FAIL when node a\'s own row did not count exactly the pages it sent for b: that is where the cloud records their refusal (#1262)', () => {
+    expect(judge(ok, [], [], seen({ refused: { counted: 0, sent: 1, sender: 0 } }))).toEqual({ verdict: 'FAIL', line: "node a's own row counted 0 refused pages for the 1 it sent for b" })
+    expect(judge(ok, [], [], seen({ refused: { counted: 0, sent: 1, sender: 2 } }))).toEqual({ verdict: 'FAIL', line: "node a's own row counted 2 refused pages for the 1 it sent for b" })
+    expect(judge(ok, [], [], seen({ refused: { counted: 0, sent: 2, sender: 1 } })).line).toBe("node a's own row counted 1 refused page for the 2 it sent for b")
+    // And beside a count on b's record: both are said.
+    expect(judge(ok, [], [], seen({ refused: { counted: 1, sent: 1, sender: 0 } })).line).toBe("b's mirror record counted 1 refused page of the 1 node a sent for b; node a's own row counted 0 refused pages for the 1 it sent for b")
+  })
+
+  it('NA when b\'s own master was refused during the run, naming the entry: b\'s count is then no count of node a\'s pages; a failure outranks it (#1262)', () => {
+    const own = ["b's mirror record has a new last refusal, gap at 2026-12-16T00:00:00.000Z: the mirror is at 7"]
+    expect(judge(ok, [], [], seen({ own, refused: { counted: 1, sent: 1, sender: 1 } }))).toEqual({
+      verdict: 'NA',
+      line: "b's own master was refused during the run (b's mirror record has a new last refusal, gap at 2026-12-16T00:00:00.000Z: the mirror is at 7) (2 refused for b, 1 accepted and 1 past the boundary for a)",
+    })
+    expect(judge(ok, [], ['page: no socket'], seen({ own })).line).toBe("b's own master was refused during the run (b's mirror record has a new last refusal, gap at 2026-12-16T00:00:00.000Z: the mirror is at 7); not made: page: no socket (2 refused for b, 1 accepted and 1 past the boundary for a)")
+    // What only a page of another node leaves, a count of node a's row that is not the pages sent, a request that was not refused: FAIL.
+    expect(judge(ok, ["b's mirror record has a new alarm, not_registered at 2026-12-16T00:00:00.000Z"], [], seen({ own })).verdict).toBe('FAIL')
+    expect(judge(ok, [], [], seen({ own, refused: { counted: 1, sent: 1, sender: 0 } })).line).toBe("node a's own row counted 0 refused pages for the 1 it sent for b")
+    expect(judge([...ok, result('z', 'b', { status: 200, code: '' }, 'unexpected')], [], [], seen({ own })).verdict).toBe('FAIL')
   })
 
   it('NA says what could not be made, and a failure outranks it', () => {
     expect(judge(ok, [], ['page: master a still holds its bulk socket'], seen())).toEqual({ verdict: 'NA', line: expect.stringContaining('master a still holds') })
     expect(judge([...ok, result('z', 'b', { status: 200, code: '' }, 'unexpected')], [], ['page: no socket'], seen()).verdict).toBe('FAIL')
+  })
+})
+
+describe('what is new on b\'s mirror record, and whose it can be (#1262)', () => {
+  const at = new Date('2026-12-16T00:00:00Z')
+  const was = { lastRefusal: { reason: 'diverged', at: new Date('2026-12-15T00:00:00Z'), detail: 'b went back' }, alarms: [{ kind: 'diverged', at: new Date('2026-12-15T00:00:00Z') }] }
+  const refusal = (reason: string, detail?: string) => ({ ...was, lastRefusal: { reason, at, ...(detail ? { detail } : {}) } })
+  const alarm = (kind: string, detail?: string) => ({ ...was, alarms: [...was.alarms, { kind, at, ...(detail ? { detail } : {}) }] })
+
+  it('nothing new is nothing', () => {
+    expect(recordEntries(was, structuredClone(was))).toEqual({ kept: [], own: [] })
+    expect(recordEntries({ lastRefusal: null, alarms: [] }, { lastRefusal: null, alarms: [] })).toEqual({ kept: [], own: [] })
+  })
+
+  it('a new entry of a reason only a page of another node leaves is kept in b\'s data: not registered, forged, or naming another sender', () => {
+    expect(recordEntries(was, refusal('not_registered', 'the node is not registered for this org'))).toEqual({ kept: ["b's mirror record has a new last refusal, not_registered at 2026-12-16T00:00:00.000Z: the node is not registered for this org"], own: [] })
+    expect(recordEntries(was, alarm('forged'))).toEqual({ kept: ["b's mirror record has a new alarm, forged at 2026-12-16T00:00:00.000Z"], own: [] })
+    expect(recordEntries(was, refusal('not_home', 'the page names another sender')).kept).toEqual(["b's mirror record has a new last refusal, not_home at 2026-12-16T00:00:00.000Z: the page names another sender"])
+  })
+
+  it('a new entry of any other reason is b\'s own master\'s: its home check, a gap, a file alarm', () => {
+    expect(recordEntries(was, refusal('not_home', 'the org\'s home is another node at epoch 2 (active)'))).toEqual({ kept: [], own: ["b's mirror record has a new last refusal, not_home at 2026-12-16T00:00:00.000Z: the org's home is another node at epoch 2 (active)"] })
+    expect(recordEntries(was, refusal('gap', 'the mirror is at 7')).own).toEqual(["b's mirror record has a new last refusal, gap at 2026-12-16T00:00:00.000Z: the mirror is at 7"])
+    expect(recordEntries(was, alarm('files_quota')).own).toEqual(["b's mirror record has a new alarm, files_quota at 2026-12-16T00:00:00.000Z"])
+    // Both at once: each where it belongs.
+    const both = { ...refusal('gap'), alarms: [...was.alarms, { kind: 'not_registered', at }] }
+    expect(recordEntries(was, both)).toEqual({ kept: ["b's mirror record has a new alarm, not_registered at 2026-12-16T00:00:00.000Z"], own: ["b's mirror record has a new last refusal, gap at 2026-12-16T00:00:00.000Z"] })
+  })
+
+  it('a full list of alarms keeps its newest 20: the one pushed out is no change, the one added is the entry', () => {
+    const full = { lastRefusal: null, alarms: Array.from({ length: 20 }, (_, i) => ({ kind: 'dead_letter', at: new Date(Date.UTC(2026, 11, 1, 0, i)) })) }
+    expect(recordEntries(full, { ...full, alarms: [...full.alarms.slice(1), { kind: 'not_registered', at }] })).toEqual({ kept: ["b's mirror record has a new alarm, not_registered at 2026-12-16T00:00:00.000Z"], own: [] })
+  })
+
+  it('what was there and is gone, or was written over, is never nothing', () => {
+    expect(recordEntries(was, { ...was, lastRefusal: null }).kept).toEqual(["b's mirror record lost its last refusal"])
+    expect(recordEntries(was, { ...was, alarms: [] }).kept).toEqual(["b's mirror record lost 1 alarm"])
+    const over = recordEntries(was, { ...was, alarms: [{ kind: 'diverged', at, detail: 'written over' }] })
+    expect(over.kept.length + over.own.length).toBe(1)
   })
 })
 

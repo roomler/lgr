@@ -99,6 +99,8 @@
       <template #item.alarms="{ item }">
         <div class="d-flex flex-wrap ga-1" data-test="node-alarms">
           <v-chip v-for="a in item.alarms ?? []" :key="a.kind + (a.orgId ?? '')" size="x-small" color="warning" variant="tonal">{{ alarmText(a) }}</v-chip>
+          <!-- #1262: pages it sent for an org it is not registered for, counted on its own row; the last one's reason and time on hover. -->
+          <v-chip v-if="item.pagesRefused" size="x-small" color="error" variant="tonal" data-test="node-pages-refused" :title="item.pagesRefused.last ? `${item.pagesRefused.last.reason} · ${formatDateTime(item.pagesRefused.last.at)}` : undefined">{{ t('adminNodes.pagesRefused', { n: item.pagesRefused.count }) }}</v-chip>
         </div>
       </template>
       <template #item.lastSeenAt="{ item }">{{ item.lastSeenAt ? formatDateTime(item.lastSeenAt) : '—' }}</template>

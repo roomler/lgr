@@ -725,6 +725,13 @@ describe('control (P2-3a)', () => {
       const alarmed = (await call(await sign(orgAdmin, a.orgId))).body.nodes.find((n: any) => n.id === b.stub.nodeId)
       expect(alarmed.alarms.map((x: any) => x.kind).sort()).toEqual(['disk_low', 'fenced'])
       expect(alarmed.health.diskTotalBytes).toBe(100)
+      // #1262: the pages a master sent for an org it is not registered for, counted on its own row, with the last one.
+      expect(ok.body.nodes.every((n: any) => n.pagesRefused === null)).toBe(true)
+      const at = new Date('2026-12-16T00:00:00Z')
+      await ServerNode.updateOne({ _id: a.stub.nodeId }, { $set: { pagesRefused: { count: 3, last: { reason: 'not_registered', at, detail: 'the node is not registered for this org' } } } })
+      const refused = (await call(await sign(orgAdmin, a.orgId))).body.nodes
+      expect(refused.find((n: any) => n.id === a.stub.nodeId).pagesRefused).toEqual({ count: 3, last: { reason: 'not_registered', at: at.toISOString(), detail: 'the node is not registered for this org' } })
+      expect(refused.find((n: any) => n.id === b.stub.nodeId).pagesRefused).toBeNull()
       ;(config.node as any).role = 'master'
       expect((await call(await sign(orgAdmin, a.orgId))).status).toBe(404)
     } finally {

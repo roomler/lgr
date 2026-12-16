@@ -8,7 +8,7 @@ import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { OrgHome, ReplJournal, ServerNode } from 'db/models'
-import { forgetAllHomes, homeNewOrg } from 'db/home/home'
+import { forgetAllHomes, homeNewOrg, homeOf } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, nodeSelf } from 'services/biz/node/node.service'
 import { preflightReseed } from 'services/biz/move/reseed.service'
 import { enableOrgs } from 'services/biz/replication/capture'
@@ -330,7 +330,7 @@ describe("global's bulk socket (P3-2b)", () => {
     await handleUplinkClose(ws)
   }, 60_000)
 
-  it('a page refused before its sender is proven registered for the org tells it nothing of where that org\'s mirror stands; a later refusal does (#1262)', async () => {
+  it('a page from a node not registered for the org is refused before any other check, and tells it nothing of where that org\'s mirror stands; a later refusal does (#1262)', async () => {
     const a = await linkedMaster()
     const b = await linkedMaster()
     // b's own master gives b's mirror a chain, and builds the page that continues it.
@@ -343,15 +343,18 @@ describe("global's bulk socket (P3-2b)", () => {
     const next = await pageOf(b, first.page.toSeq, first.page.chainHash)
     expect([next.page.fromSeq, next.page.prevHash]).toEqual([first.page.toSeq, first.page.chainHash])
 
-    // Node a is registered for its own org only. Each page names b's org and continues b's chain.
+    // Node a is registered for its own org only. Each page names b's org and continues b's chain. Whatever else is wrong
+    // with it (it names another sender, its hash is forged), the registration is checked first: before b's queue and
+    // before the page's hash is computed.
     const ws = await socket(a.token)
     const asA: Page = { ...next.page, nodeId: a.stub.nodeId }
-    const cases: Array<[string, Page, string, string]> = [
-      ['not registered', asA, 'not_registered', 'the node is not registered for this org'],
-      ['another sender', next.page, 'not_home', 'the page names another sender'],
-      ['forged', { ...asA, chainHash: 'f'.repeat(64) }, 'forged', 'the chain hash does not match the page'],
+    const [reason, detail] = ['not_registered', 'the node is not registered for this org']
+    const cases: Array<[string, Page]> = [
+      ['not registered', asA],
+      ['another sender', next.page],
+      ['forged', { ...asA, chainHash: 'f'.repeat(64) }],
     ]
-    for (const [name, page, reason, detail] of cases) {
+    for (const [name, page] of cases) {
       await handleUplinkMessage(ws, encodePage(page))
       const frame = ws.last('page-refused')
       expect({ name, frame }).toMatchObject({ name, frame: { orgId: String(b.orgId), reason, detail } })
@@ -402,10 +405,11 @@ describe("global's bulk socket (P3-2b)", () => {
     const nowhere = new mongoose.Types.ObjectId()
     const asA: Page = { ...first.page, nodeId: a.stub.nodeId }
     const elsewhere = { ...asA, orgId: nowhere as any }
+    // Each is refused as not registered, the check that comes first, whatever else is wrong with it.
     const cases: Array<[Page, string]> = [
       [asA, 'not_registered'],
-      [{ ...asA, chainHash: 'f'.repeat(64) }, 'forged'],
-      [first.page, 'not_home'], // names b's node as its sender
+      [{ ...asA, chainHash: 'f'.repeat(64) }, 'not_registered'],
+      [first.page, 'not_registered'], // names b's node as its sender
       [{ ...elsewhere, chainHash: chainHash(elsewhere, elsewhere.rows) }, 'not_registered'],
     ]
     const ws = await socket(a.token)
@@ -441,6 +445,99 @@ describe("global's bulk socket (P3-2b)", () => {
     expect(ws.last('page-refused')).toMatchObject({ orgId: String(a.orgId), reason: 'forged' })
     expect(((await db.collection('mirror_state').findOne({ orgId: a.orgId })) as any).alarms.map((x: any) => x.kind)).toEqual(['not_home', 'forged'])
     expect(((await ServerNode.findById(a.stub.nodeId).lean()) as any).pagesRefused.count).toBe(24)
+    await handleUplinkClose(ws)
+  }, 60_000)
+
+  it('a page from a node not registered for the org waits in no queue of that org: it is refused while a page of the org\'s own is being applied (#1262)', async () => {
+    const a = await linkedMaster()
+    const b = await linkedMaster()
+    const client = mongoose.connection.getClient() as any
+    const db = mongoose.connection.db as any
+    const own = (await pageOf(b)).page
+    // b's own page holds b's queue: its home check waits until the test lets it go.
+    let release!: () => void
+    const held = new Promise<void>(r => { release = r })
+    let reached!: () => void
+    const inQueue = new Promise<void>(r => { reached = r })
+    const applying = applyPage(client, db, own, { nodeId: b.stub.nodeId, home: async id => { reached(); await held; return homeOf(id, { fresh: true }) } })
+    await inQueue
+    // Node a's page for b, sent while b's own is being applied: answered at once, not after it.
+    const stranger = applyPage(client, db, { ...own, nodeId: a.stub.nodeId }, { nodeId: a.stub.nodeId })
+    const first = await Promise.race([stranger.then(r => ({ r })), Bun.sleep(3000).then(() => 'it waited behind b\'s own page')])
+    release()
+    await stranger
+    expect(first).toMatchObject({ r: { ok: false, refused: 'not_registered', detail: 'the node is not registered for this org' } })
+    // b's own page is applied as if nothing had come, and the stranger's is counted on its own row only.
+    expect(await applying).toMatchObject({ ok: true, watermark: own.toSeq, chainHash: own.chainHash })
+    const st: any = await db.collection('mirror_state').findOne({ orgId: b.orgId })
+    expect([st.watermark, st.chainHash, st.refused, st.lastRefusal, st.alarms]).toEqual([own.toSeq, own.chainHash, 0, undefined, undefined])
+    expect(((await ServerNode.findById(a.stub.nodeId).lean()) as any).pagesRefused).toMatchObject({ count: 1, last: { reason: 'not_registered' } })
+  }, 60_000)
+
+  it('a went-back reason on the mirror stays until a page of the org applies: a refusal of another reason, a forged page of the org\'s own node among them, is counted beside it (#1262)', async () => {
+    const b = await linkedMaster()
+    const db = mongoose.connection.db!
+    const bws = await socket(b.token)
+    const first = await pageOf(b)
+    await handleUplinkMessage(bws, first.bytes)
+    await master.collection('contacts').updateOne({ _id: b.contactId }, { $set: { companyName: 'Renamed Ltd' } })
+    await rejournal(mongoose.connection.getClient() as any, master, b.orgId, 'contacts', [b.contactId])
+    const next = await pageOf(b, first.page.toSeq, first.page.chainHash)
+    /** What the mirror answered a page of b's own node: `applied`, or the reason it was refused. */
+    const sent = async (page: Page) => {
+      await handleUplinkMessage(bws, encodePage(page))
+      const said = bws.sent.at(-1)
+      return said.t === 'page-ack' ? 'applied' : said.reason
+    }
+    const rehash = (page: Page): Page => ({ ...page, chainHash: chainHash(page, page.rows) })
+    /** The page moved past the mirror's watermark: pages are missing. */
+    const ahead = (page: Page): Page => {
+      const fromSeq = page.fromSeq + 100
+      const rows = page.rows.map((r, i) => ({ ...r, seq: fromSeq + i + 1 }))
+      return rehash({ ...page, fromSeq, rows, toSeq: rows[rows.length - 1].seq })
+    }
+    const record = async () => (await db.collection('mirror_state').findOne({ orgId: b.orgId })) as any
+    /** What the re-seed and b's own server read as gone back. */
+    const wentBack = async () => [(await preflightReseed(String(b.orgId))).wentBack?.reason ?? null, (await nodeSelf((await ServerNode.findById(b.stub.nodeId).lean()) as any)).wentBack.map((w: any) => w.reason)]
+
+    // b's server went back: its next page continues another chain.
+    expect(await sent(rehash({ ...next.page, prevHash: 'a'.repeat(64) }))).toBe('diverged')
+    const diverged = (await record()).lastRefusal
+    expect(diverged.reason).toBe('diverged')
+    // A forged page of b's own node, and one past a gap, are counted and alarmed as before; the went-back reason stays.
+    expect(await sent({ ...next.page, chainHash: 'f'.repeat(64) })).toBe('forged')
+    expect(await sent(ahead(next.page))).toBe('gap')
+    let st = await record()
+    expect([st.refused, st.lastRefusal, st.alarms.map((x: any) => x.kind)]).toEqual([3, diverged, ['diverged', 'forged']])
+    expect(await wentBack()).toEqual(['diverged', ['diverged']])
+    // Another went-back reason takes its place: a journal older than the mirror's.
+    expect(await sent(rehash({ ...next.page, journalEpoch: next.page.journalEpoch - 1 }))).toBe('stale_journal')
+    expect((await record()).lastRefusal.reason).toBe('stale_journal')
+    expect(await wentBack()).toEqual(['stale_journal', ['stale_journal']])
+
+    // A page of the org that applies ends it: the next refusal of another reason is the last one, and nothing went back.
+    expect(await sent(next.page)).toBe('applied')
+    expect(await sent(first.page)).toBe('behind')
+    st = await record()
+    expect([st.refused, st.lastRefusal.reason]).toEqual([1, 'behind'])
+    expect(await wentBack()).toEqual([null, []])
+    await handleUplinkClose(bws)
+  }, 60_000)
+
+  it('a page refused because the mirror has no such org makes no mirror row for that org: its sender\'s own row counts it (#1262)', async () => {
+    const b = await linkedMaster()
+    const db = mongoose.connection.db!
+    const ws = await socket(b.token)
+    const rows = await db.collection('mirror_state').countDocuments({})
+    // Global's copy has lost the org's own document: the page that brings it has nothing to write it on.
+    await db.collection('orgs').deleteOne({ _id: b.orgId })
+    const first = await pageOf(b)
+    expect(first.page.rows.some(r => r.coll === 'orgs')).toBe(true)
+    await handleUplinkMessage(ws, first.bytes)
+    expect(ws.last('page-refused')).toMatchObject({ orgId: String(b.orgId), reason: 'org_missing', detail: 'the mirror has no such org' })
+    expect(await db.collection('mirror_state').countDocuments({ orgId: b.orgId })).toBe(0)
+    expect(await db.collection('mirror_state').countDocuments({})).toBe(rows)
+    expect(((await ServerNode.findById(b.stub.nodeId).lean()) as any).pagesRefused).toEqual({ count: 1, last: { reason: 'org_missing', at: expect.any(Date), detail: 'the mirror has no such org' } })
     await handleUplinkClose(ws)
   }, 60_000)
 })

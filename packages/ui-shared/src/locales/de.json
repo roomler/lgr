@@ -5414,6 +5414,7 @@
     "backup": "Letzte Sicherung",
     "alarms": "Alarme",
     "backupAgo": "{age} her",
+    "pagesRefused": "Abgelehnte Seiten für Organisationen, für die er nicht registriert ist: {n}",
     "held": {
       "title": "Angehaltene Organisationen ({n})",
       "intro": "lgrai.app schreibt nichts dieser Organisationen, bis ihr Heimat-Eintrag geklärt ist. Prüfen Sie zuerst: Freigeben behält den Eintrag von lgrai.app, Übernehmen den des Servers.",

@@ -732,6 +732,10 @@ export function nodeToWire(n: any) {
     revokedAt: n.revokedAt,
     revokeReason: n.revokeReason,
     cloneAlarm: !!n.cloneAlarm?.at,
+    // #1262: the pages it sent for an org it is not registered for, counted on its own row, with the last one. No org is named.
+    pagesRefused: n.pagesRefused?.count
+      ? { count: n.pagesRefused.count, last: n.pagesRefused.last ? { reason: n.pagesRefused.last.reason, at: n.pagesRefused.last.at, ...(n.pagesRefused.last.detail ? { detail: n.pagesRefused.last.detail } : {}) } : null }
+      : null,
     health: n.health
       ? {
           at: n.health.at,
