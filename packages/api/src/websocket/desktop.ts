@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Desktop, Org } from 'db/models'
+import { HomeElsewhereError } from 'db/home/home'
 import {
   clockSkewMs,
   loadActiveDesktop,
@@ -7,6 +8,7 @@ import {
 } from 'services/biz/desktop/desktop.service'
 import { movedFor, type Moved } from 'services/biz/desktop/repoint.service'
 import { logger } from 'services/logger'
+import { goneWhileAway } from './fiscal-bridge-device.js'
 
 /**
  * `/ws/desktop` — presence, update requests and revocation notices (FR-14.21).
@@ -30,6 +32,16 @@ import { logger } from 'services/logger'
  * and at the flip itself (`repointOrgDesktops`), and then closed. Nothing of it is written here: the
  * org's rows on global are the mirror now, which only the home writes. A shell older than P3-6b
  * ignores the new types and takes the `org_moved` error that follows, as any refusal.
+ *
+ * ⚠ A move back never revokes a till (#1222). Its import replaces the org's copy on its master, the desktops' rows
+ * with it, while the org is frozen there: a till that comes in between finds no row. While the org is not written
+ * here a missing row is no revocation, nor anywhere a row active again by the check (`goneWhileAway`): the heartbeat
+ * is acknowledged, and the sign in is told `org_home_elsewhere`. A row that says revoked revokes, here or not.
+ * What the shell does with each (`presence.rs`, `main.rs`, `enroll.rs`, `bridge.rs`): `desktop:revoked` stops its
+ * bridge and deletes its key, and an admin must enrol it again; the token mint's 401 `desktop_revoked` does the same.
+ * A `desktop:error` at the sign in, whatever its code, `desktop_revoked` too, is a refusal: the shell says "Signed
+ * out", keeps its key and tries again in 60 s. On the bridge's socket `desktop_revoked` is final, the bridge stops and
+ * never tries again, while `org_home_elsewhere` it tries again.
  *
  * ⚠ Several pods (FR-24): a desktop's socket is on ONE of them, and an admin's request lands on
  * any. So what an admin does reaches the socket through the row, at its next heartbeat (#565): a
@@ -146,6 +158,35 @@ function deliverPendingUpdate(ws: any, requestedAt: Date | string | undefined, n
   if (now - at <= UPDATE_REQUEST_TTL_MS) send(ws, { type: 'desktop:update' })
 }
 
+/**
+ * A heartbeat's row, ACTIVE only, written in its organisation. #1222: while a master's organisation is freezing or
+ * frozen for a move it is still served here, read-only (`movedFor`), so the home guard's refusal of the write is
+ * answered by a read of the row, and the socket is still acknowledged. ⚠ That refusal once escaped the handler, and
+ * the socket's `void` made it an unhandled rejection that ended the API process: every socket of the master reset in
+ * the middle of the move, and the till's bridge came back while the organisation was still freezing.
+ */
+async function heartbeatRow(st: SocketState, clientTime: unknown): Promise<any> {
+  const where = { _id: st.desktopId, orgId: st.orgId, status: 'active' }
+  try {
+    return await Desktop.findOneAndUpdate(
+      where,
+      {
+        $set: {
+          lastSeenAt: new Date(),
+          // Recorded, never used to correct anything server-side: a wrong clock on a till is worth
+          // SHOWING an admin, because it breaks fiscal device time sync.
+          'lastPresence.clockSkewMs': clockSkewMs(clientTime),
+          'lastPresence.connId': st.connId,
+        },
+      },
+      { projection: { updateRequestedAt: 1 } },
+    ).lean()
+  } catch (e) {
+    if (!(e instanceof HomeElsewhereError)) throw e
+    return Desktop.findOne(where, { updateRequestedAt: 1 }).lean()
+  }
+}
+
 export function handleDesktopOpen(ws: any): void {
   const timer = setTimeout(() => {
     if (state.get(socketKey(ws))?.desktopId) return
@@ -193,14 +234,18 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
       state.set(socketKey(ws), { timer: null, desktopId: id, orgId, connId })
       if (!sockets.has(id)) sockets.set(id, new Set())
       sockets.get(id)!.add(ws)
-      await Desktop.updateOne({ _id: desktop._id }, { $set: { lastSeenAt: new Date(), 'lastPresence.connId': connId } })
+      // #1222: while its organisation is freezing or frozen here the write is refused, and the read above answers.
+      await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, { $set: { lastSeenAt: new Date(), 'lastPresence.connId': connId } }).exec()
+        .catch((e: unknown) => { if (!(e instanceof HomeElsewhereError)) throw e })
       send(ws, { type: 'desktop:authenticated', desktopId: id, serverTime: new Date().toISOString() })
       // A request made while it was reconnecting, on whichever pod.
       deliverPendingUpdate(ws, desktop.updateRequestedAt)
       logger.info({ desktopId: id, orgId: String(desktop.orgId) }, 'Desktop socket authenticated')
     } catch (e: any) {
-      send(ws, { type: 'desktop:error', code: e?.code ?? 'unauthenticated', message: e?.message ?? 'Refused.' })
-      closeSocket(ws, e?.code ?? 'unauthenticated')
+      // #1222: a row a move's import has not put back yet is no revocation (`goneWhileAway`): it tries again.
+      const { code, message } = (await goneWhileAway(claims, e)) ?? { code: e?.code ?? 'unauthenticated', message: e?.message ?? 'Refused.' }
+      send(ws, { type: 'desktop:error', code, message })
+      closeSocket(ws, code)
     }
     return
   }
@@ -221,26 +266,15 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
     }
     // ⚠ Only an ACTIVE row. A revoke the other pod served reaches this socket here, within one
     // heartbeat (#565): no row matched means revoked, or an ephemeral row deleted. An error is not
-    // that, and is never read as it.
-    const row: any = await Desktop.findOneAndUpdate(
-      { _id: st.desktopId, status: 'active' },
-      {
-        $set: {
-          lastSeenAt: new Date(),
-          // Recorded, never used to correct anything server-side: a wrong clock on a till is worth
-          // SHOWING an admin, because it breaks fiscal device time sync.
-          'lastPresence.clockSkewMs': clockSkewMs(msg.clientTime),
-          'lastPresence.connId': st.connId,
-        },
-      },
-      { projection: { updateRequestedAt: 1 } },
-    ).lean()
-    if (!row) {
+    // that, and is never read as it. #1222: nor is a row missing while the org is not written here
+    // (`goneWhileAway`, asked as `loadActiveDesktop` refuses): acknowledged, and asked again next time.
+    const row: any = await heartbeatRow(st, msg.clientTime)
+    if (!row && !(await goneWhileAway({ desktopId: st.desktopId, orgId: String(st.orgId) }, { code: 'desktop_revoked' }))) {
       sendRevoked(ws, await orgName(st.orgId))
       return
     }
     send(ws, { type: 'desktop:heartbeat:ack', serverTime: new Date().toISOString() })
-    deliverPendingUpdate(ws, row.updateRequestedAt)
+    deliverPendingUpdate(ws, row?.updateRequestedAt)
     return
   }
 
@@ -263,7 +297,7 @@ export function handleDesktopClose(ws: any): Promise<unknown> | undefined {
   // ⚠ Never for a desktop told its org moved: its rows here are the mirror, which only the home writes.
   if (st.retired || !st.connId) return
   return Desktop.updateOne(
-    { _id: st.desktopId, 'lastPresence.connId': st.connId },
+    { _id: st.desktopId, orgId: st.orgId, 'lastPresence.connId': st.connId },
     { $unset: { 'lastPresence.connId': 1 } },
   ).catch((e: any) => logger.warn({ desktopId: st.desktopId, error: e?.message }, 'Could not clear a closed desktop socket'))
 }
@@ -287,12 +321,16 @@ export function tickDesktops(): number {
 
 let ticker: ReturnType<typeof setInterval> | null = null
 
+/** The socket's handlers, as `setupDesktopWS` wires them. Exported for the tests. */
+export const desktopSocketHandlers = {
+  open(ws: any) { handleDesktopOpen(ws) },
+  // ⚠ Caught: a rejection let go here ends the API process, every socket with it (#1222).
+  message(ws: any, message: any) { handleDesktopMessage(ws, message).catch((err: unknown) => logger.error({ err }, 'desktop socket: a message failed')) },
+  close(ws: any) { handleDesktopClose(ws)?.catch((err: unknown) => logger.error({ err }, 'desktop socket: a close failed')) },
+}
+
 export function setupDesktopWS(app: any): void {
-  app.ws('/ws/desktop', {
-    open(ws: any) { handleDesktopOpen(ws) },
-    message(ws: any, message: any) { void handleDesktopMessage(ws, message) },
-    close(ws: any) { handleDesktopClose(ws)?.catch((err: unknown) => logger.error({ err }, 'desktop socket: a close failed')) },
-  })
+  app.ws('/ws/desktop', desktopSocketHandlers)
   if (!ticker) {
     ticker = setInterval(tickDesktops, DESKTOP_TICK_MS)
     // It must never be what keeps a process alive (a test run, a graceful stop).

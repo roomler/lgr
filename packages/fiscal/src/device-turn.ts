@@ -61,6 +61,14 @@ export function inDeviceTurn(deviceId: string): boolean {
   return !!holding.getStore()?.has(deviceId)
 }
 
+/**
+ * Whether anything in this process holds the device's turn or waits for it: a document is printing on it, or is about
+ * to. Between two commands of a document none is out, and this still says so (#1222: a bridge is let go only after).
+ */
+export function deviceTurnTaken(deviceId: string): boolean {
+  return tails.has(deviceId)
+}
+
 /** Run `run` in the device's turn: when every turn asked for before it has ended, and nothing else meanwhile. */
 export async function deviceTurn<T>(deviceId: string, run: () => Promise<T>, opts: { waitMs?: number } = {}): Promise<T> {
   if (inDeviceTurn(deviceId)) return run()

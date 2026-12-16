@@ -1103,3 +1103,123 @@ only a manager's „Приключване без фискален отчет" g
   regal-pz's two Eltrade A3 keep theirs (gate on).
 - Tests: `integration/pos-close.flow.test.ts` gets three new cases (the cashier's close with the gate off and the
   device away, the same close with the gate on, a held device with the gate off). The code: PR #1267.
+
+## A till's bridge through its organisation's move to the cloud and back (#1222, 2026-12-15)
+
+- **Seen** on the lab's linked shop at Full (`move-roundtrip`, with the paired till): after the organisation moved
+  from its master to the cloud and back, the till's bridge printed through the master's hub but was never told
+  `fiscal:bridge:registered`. Its link stayed `opening`, its last line the move's failed credential.
+- **Three mends, merged together once a lab run passed:**
+  1. **The hub routes a bridge only where its organisation is written, and answers every bridge it routes.** The
+     bridge had registered while the organisation was freezing for its move out: the hub routed its printer and
+     claimed its presence row, the home guard then refused the device's status write, nothing caught it, and the
+     bridge was never answered. A registration now asks `offHome` (`websocket/fiscal-bridge-device.ts`) before the
+     device lookup, the presence row and the routing, and is refused with `org_home_elsewhere`, which a bridge tries
+     again. Once routed, `markOnline` answers it whatever the status write does: a home that left in between takes
+     the routing back (`withdraw`), any other failure is logged. A device row is written in its org (`writeDevice`).
+  2. **A desktop's heartbeat while its organisation moves is answered from a read** (`websocket/desktop.ts`,
+     `heartbeatRow`). The first heartbeat after the freeze wrote the desktop's row by its id, the home guard refused
+     it, and the socket handler let the rejection go: the API process ended at every move out, every socket with
+     it. The handler now catches what fails, and the desktop row's writes name its org.
+  3. **The hub lets go when an organisation leaves** (the owner's ruling, "Hub lets go"). With the first two nothing
+     crashed, but the bridge held the master's hub through the organisation's whole stay on the cloud. Each presence
+     tick (5 s) first runs `letGoOffHome`: every held bridge of an org not written here, frozen for a move or living
+     on another server, is refused with `org_home_elsewhere` and closed, its presence row released, and is refused
+     on each try until the org is home again; then it registers and is told so. Never cut: a bridge with a command
+     out, or whose device's turn is taken (`fiscal/device-turn.ts#deviceTurnTaken`, a document between two of its
+     commands), leaves the routing at once and goes on the first tick after it ends. In time: the freeze forgets
+     the cached home, and the org leaves no sooner than `DRAIN_AFTER_MS` (20 s) after it, so nothing new reaches a
+     bridge of the org once it lives elsewhere.
+- **Proved on the lab:** a test build 0.1.17 of the three mends, the moves group with the till (run `n4ddry`): every
+  check as in the run before the third mend, and `move-roundtrip` PASS: "its printer registered with its master's
+  hub again (… 5 registrations and 13 losses of the hub, 4 and 7 before the move), and it printed a sale without
+  being paired again". The master's API log, one process at a time and no crash: frozen 19:22:27, the bridge let go
+  19:22:32, refused at each try, the org on the cloud 19:22:57, home again 19:23:47, registered 19:24:07; the second
+  round trip the same (frozen 19:25:07, let go 19:25:12).
+- **Before the merge, no refused write cuts a command, and each rule is pinned by a test:**
+  - **A registration follows the tick's rule.** A registration wakes the prints waiting for its device (#869), and
+    one could send its first command before the status write was refused; the refusal then closed the bridge at
+    once, under the command, which could leave a receipt open on the device or printed with no record. Now the
+    registration lets the bridge go by `letGo`, the tick's own rule: out of the routing at once, told nothing while
+    its command is out (a till closes its socket on any `fiscal:bridge:error`), let go on the first tick after. The
+    order stays route, then write: a status written first would leave a socket that closed during the write routed.
+  - **A bridge out of the routing whose org is home again first is routed again** with its printer
+    (`unregisterPrinter` returns the printer it took out), instead of staying out until the till registered again.
+  - **The tick survives:** what fails in the letting go (a home that cannot be read) is logged, and the heartbeat of
+    every bridge still runs; one failed read skipped them all.
+  - **No socket is left authenticated and unanswered:** whatever fails in a registration is answered
+    `registration_failed`, which a bridge tries again, and the socket closed (`registrationFailed`).
+  - **A desktop row a move's import has not put back yet is no revocation.** A take-over replaces the org's copy on
+    the master, its desktops' rows with it (`replaceOldCopy`: `discardOrg`, then `importCopy`), and a till's retry
+    in between was told `desktop_revoked`, final for its bridge. While the org is not written here and the row is
+    missing, the bridge is told `org_home_elsewhere` (`goneWhileAway`); a row that says revoked is still revoked.
+  - **A till that authenticates while its org is freezing is answered from the row just read**, not closed.
+  - **Every socket handler catches:** the uplink's message and close and the tasks socket's message voided their
+    promise, and the tasks socket rethrows what is not a session check; `unit/socket-handlers-catch.test.ts`.
+  - **Proved on the lab again:** a test build 0.1.17 with all of it, the moves group with the till (run `n6a`):
+    every check as in `n4ddry`, and `move-roundtrip` PASS with the same line. The master's API log: one process at
+    a time, each ended by its own stop and none by a crash; frozen 21:01:23, the bridge let go 21:01:28, refused at
+    each try, the org on the cloud 21:01:53, registered 21:03:03; the second round trip the same (frozen 21:03:53,
+    let go 21:03:58, registered 21:05:00).
+- **A move back never revokes a till, and the bridge's last races are closed** (a second reading of the mends):
+  - **The desktop socket follows `goneWhileAway` too.** In the gap of a move back's import (`discardOrg`, then
+    `importCopy`, the org frozen on the master) a till's heartbeat found no desktop row and was answered
+    `desktop:revoked`: the shell stops its bridge and deletes its key, and an admin must enrol the till again, with a
+    new code. The gap is as long as the import and the heartbeat comes every 30 s, so for a real shop it is likely.
+    While the org is not written here and the row is missing, the heartbeat is now acknowledged: nothing is written,
+    the link stays up, and the next heartbeat asks again; `desktop:error` would have shown "Signed out" and waited a
+    minute, as the shell takes every `desktop:error` as a refused credential. The sign in, which has no row to answer
+    from, is told `org_home_elsewhere`, which the shell tries again with its key kept, never `desktop_revoked`. A row
+    that says revoked revokes, and a row missing where the org is written is gone, as before.
+  - **A bridge never told it is registered is never routed again.** A tick during the registration's status write
+    took the bridge as told and kept its printer; the registration's own let go returned early, and an org home
+    again before the woken print ended routed a bridge that never heard `fiscal:bridge:registered`, #1222's own
+    symptom. The registration's let go now clears what the tick kept (`letGo`, one line): the printer kept for
+    `routeAgain` stays the one record of a bridge told, with no second record to keep in step.
+  - **Still open, roomler/lgr#1308: a document already queued for the device's turn prints through the bridge
+    leaving.** The hub takes a busy bridge out of the routing as no loss, its socket still open, and
+    `printerForOperation` hands the queued document the printer it held. A sale is stopped by its own first write,
+    which the guard refuses; a document with no write before its print still goes out. Failing the operation before
+    anything is sent (`FiscalNotConnectedError` when the registry holds none) was tried and taken back: that error
+    comes before the operation's own function, outside its failure handling, and a takeover mid-queue on two pods
+    answered 500 instead of 503 (`two-node/two-pods-roll.test.ts`). A printer that fails its first command as
+    `not_connected` would keep it inside.
+  - **The socket-handler test reads each handler whole**, over every line it spans, and fails a `void` or a call of
+    a function that returns a promise without `.catch` (`unit/socket-handlers-catch.test.ts`); it read one line at a
+    time and looked only for `void`.
+  - The desktop socket's sign in and close write its row in its org, now pinned by a test.
+  - **Proved on the lab again:** a test build 0.1.17 of this round, built before the print's half was taken back,
+    the moves group with the till (run `n7a`): every check as in `n6a`, and `move-roundtrip` PASS: "its printer
+    registered with its master's hub again (… 4 registrations and 12 losses of the hub, 3 and 6 before the move),
+    and it printed a sale without being paired again". The master's API log: six processes one at a time, each
+    ended by its own stop, none by a crash; frozen 22:46:51, the bridge let go 22:46:56, the org on the cloud
+    22:47:21, registered 22:48:31; the second round trip frozen 22:49:31, let go 22:49:36, registered 22:51:38. No
+    revocation in the shell's, the master's or the cloud's log. No heartbeat fell in an import's gap there: a lab
+    org imports in moments, so the tests are what pin the gap.
+- **No race with the import revokes a till** (a third reading of the mends):
+  - **`goneWhileAway` reads the row once, after the home, and a row active now is tried again**, here or not. The
+    import could put the row back between the caller's read and the check: a heartbeat that had found no row, its
+    org frozen, then found the row and was answered `desktop:revoked`; the bridge was told `desktop_revoked`, final
+    for it; an org home again by then did the same. Only a row that says revoked, or a row missing where the org is
+    written, revokes. Pinned by a first read stubbed to find nothing, for the heartbeat and the bridge.
+  - **The socket-handler test counts only a catch that logs**: an arrow whose whole body is one `logger.error` or
+    `logger.warn`. Any `.catch(` passed, a rethrowing one too, which lets the rejection go again; one rule binds
+    every socket endpoint, a new one with it, where driving each handler would pin only those written today.
+  - Pinned too: `letGo` never takes the printer of the bridge that replaced its socket (`hub.holds`), and the row's
+    check reads the row in the token's org only.
+- `fiscal-bridge.ts` stays under its FR-32.26 ceiling (1 063 of 1 083 lines): the registration is a function of its
+  own, and what the mends add lives in `fiscal-bridge-device.ts`, the device probe with it.
+- Tests: `integration/fiscal-bridge-home.flow.test.ts` (21: a registration refused while freezing and answered once
+  home again, a status write that fails after the routing, a home that left before it; let go within one tick of a
+  freeze and once on the cloud, a bridge with a command out and one printing a document let go only after it; a
+  print the registration woke goes on whole through a refused write; a frozen org whose device row is missing, and
+  one whose desktop row is, and a desktop row missing where the org is written; a registration that fails; a device
+  row written only in its org; a desktop row found again by the check, frozen and home, tried again; a let go of a
+  replaced socket that keeps the new bridge's printer; a bridge never told it is registered, with and without a tick
+  during its status write, not routed again; routed again once home, through two ticks away, and out of the routing at the next move;
+  the tick through a failed read), `integration/desktop-ws-home.flow.test.ts`
+  (15: the heartbeat while the org moves, a revoked desktop, the heartbeat once home again, an authentication while
+  freezing, the heartbeat's row in its org, the sign in's and the close's writes in its org, the message handler's
+  catch; a row missing while frozen at the heartbeat and the sign in, one missing where the org is written, a
+  revoked row at the sign in; a row found again by the check, frozen and home, acknowledged; a token whose org is not
+  its row's revoked), `unit/socket-handlers-catch.test.ts` (3: a catch that does not log is found).

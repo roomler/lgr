@@ -69,6 +69,15 @@ which is every org today. `db/home/home.ts`: `homeOf` (5 s cache, `forgetHome`) 
   `tenantHomeScope()` for a collection sweep, `assertAllOrgsHome()` for the identity migration. A script run
   from a pod path checks `db/home/home` directly. `unit/scripts-home-guard.test.ts` fails any `scripts/*.ts`
   that opens the database without one (read-only ones are listed there with a reason).
+- ⚠ **A socket's handler catches what it awaits** (#1222). On a master an org freezing or frozen for a move is
+  still served, read-only (`movedFor`), and every write to it is refused. A socket then answers from a read
+  (`websocket/desktop.ts`: a heartbeat's `heartbeatRow`, and an authentication's status write), or refuses before it
+  routes anything (`websocket/fiscal-bridge-device.ts`, `offHome`, code `org_home_elsewhere`). A rejection a socket
+  handler lets go (`void handler()`) ends the API process, every socket with it: the desktop heartbeat's refused
+  write did, at each move out, until #1222. So every `open`, `message` and `close` of the four socket endpoints
+  (desktop, fiscal bridge, uplink, tasks) catches what it calls, and `unit/socket-handlers-catch.test.ts`, which reads
+  each handler whole over every line it spans, fails one that voids a promise or calls a function returning one
+  without `.catch`.
 
 ## Data migrations (FR-20.19, plan step P0b-7)
 

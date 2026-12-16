@@ -798,8 +798,9 @@ export function isTrusted(ws: any): boolean {
 export function setupUplinkWS(app: any): void {
   app.ws(UPLINK_PATH, {
     open(ws: any) { handleUplinkOpen(ws, ws.data?.query?.ch) },
-    message(ws: any, message: any) { void handleUplinkMessage(ws, message) },
-    close(ws: any) { void handleUplinkClose(ws) },
+    // ⚠ Caught: a rejection let go here ends the API process, every socket with it (#1222).
+    message(ws: any, message: any) { handleUplinkMessage(ws, message).catch((err: unknown) => logger.error({ err }, 'uplink socket: a message failed')) },
+    close(ws: any) { handleUplinkClose(ws).catch((err: unknown) => logger.error({ err }, 'uplink socket: a close failed')) },
   })
   logger.info(`Uplink WebSocket endpoint registered at ${UPLINK_PATH}`)
 }
