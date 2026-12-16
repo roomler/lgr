@@ -71,7 +71,7 @@ export function headerIsNoMoney(doc: { type?: string; paymentMethod?: string }, 
 }
 
 /** Statuses of an invoice that is not (or no longer) a document. */
-const NOT_A_DOCUMENT = ['draft', 'voided', 'cancelled']
+export const NOT_A_DOCUMENT = ['draft', 'voided', 'cancelled']
 
 /** True for an invoice issued for a cash sale. */
 export function isInvoiceForCashSale(doc: { type?: string; cashSaleRef?: { cashSaleId?: unknown } | null } | null | undefined): boolean {

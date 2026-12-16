@@ -5037,6 +5037,8 @@
       "avgPrice": "Avg. price",
       "cost": "Cost",
       "profit": "Profit",
+      "revenue": "Revenue",
+      "margin": "Margin %",
       "date": "Date",
       "document": "Document",
       "docType": "Doc. type",
@@ -5093,6 +5095,21 @@
     "warehouseOps": {
       "label": "Warehouse Operations",
       "description": "Purchases and sales of goods for a period, per article."
+    },
+    "profitability": {
+      "label": "Profitability",
+      "description": "What the sales of a period earned: revenue, cost and profit, grouped by article, customer and supplier and their tags.",
+      "dims": {
+        "product": "Article",
+        "productTag": "Article tag",
+        "client": "Customer",
+        "clientTag": "Customer tag",
+        "supplier": "Supplier",
+        "supplierTag": "Supplier tag"
+      },
+      "noClient": "No client (cash register)",
+      "noSupplier": "(no supplier)",
+      "noTag": "(no tag)"
     },
     "salesHistory": {
       "label": "Sales History",

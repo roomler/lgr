@@ -130,7 +130,7 @@ export function billEvidenceFilter(orgId: string): Record<string, unknown> {
  * The draft bills made from goods receipts. Each holds its receipts with a claim (`invoiceId` on the
  * movement) while it is a draft, and a draft is not evidence, so what it holds is evidence itself.
  */
-async function draftClaimBillIds(orgId: string): Promise<ObjectId[]> {
+export async function draftClaimBillIds(orgId: string): Promise<ObjectId[]> {
   const rows = await Invoice.find(
     { orgId: oid(orgId), direction: 'incoming', type: 'invoice', status: 'draft', 'stockSource.movementIds.0': { $exists: true } } as any,
     { _id: 1 },

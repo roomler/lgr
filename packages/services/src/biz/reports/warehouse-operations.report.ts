@@ -162,15 +162,40 @@ const DOCUMENT_COLUMNS: ReportColumn[] = [
   { key: 'value', labelKey: 'reports.columns.value', type: 'money', align: 'end' },
 ]
 
-export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise<ReportResult> {
-  const cap = rowCapFor(ctx.output)
-  const operation: OperationKey = ctx.params.operation === 'purchases' ? 'purchases' : 'sales'
-  const op = OPERATIONS[operation]
-  const groupByDocument = ctx.params.groupBy === 'document'
-  const withBatches = ctx.params.withBatches === true
+/** `shown`, or for a caller who does not read bills and a movement a bill holds, `hidden` (FR-26.6, below). */
+function unlessBillHiddenFor(sees: ReportHandlerContext['sees']) {
+  const billHidden: any = sees && !sees.bills ? { $eq: ['$invoice.direction', 'incoming'] } : false
+  return (shown: any, hidden: any) => (billHidden ? { $cond: [billHidden, hidden, shown] } : shown)
+}
 
-  const period = (ctx.params.period || {}) as { from?: string; to?: string }
-  const orgObjectId = oid(ctx.orgId)
+/** What `buildOperationLinesPipeline` reads: the operation and the filters that narrow its lines. */
+export interface OperationLinesOptions {
+  orgId: string
+  operation: OperationKey
+  period?: { from?: string; to?: string }
+  warehouseId?: string
+  /** The document types kept (the row's `docType`, as the caller is shown it); absent or empty: all. */
+  docTypes?: string[]
+  /** A match on the document's counterparty (`contactMatch('effectiveContactId', …)`); absent or null: all. */
+  contactMatch?: Record<string, any> | null
+  /** The articles kept; absent or null: all, empty: none. */
+  productIds?: string[] | null
+  sees?: ReportHandlerContext['sees']
+  /** Stages run per document, after its invoice is read and before its lines are unwound. */
+  perDocument?: any[]
+}
+
+/**
+ * FR-07 and FR-34.2: the lines of the operation, one per `$unwind`ed movement line, each with its business date
+ * (`effectiveDate`), its document (`docType`, `documentNumber`, `effectiveContactId`, `currency`), its article
+ * (`product`) and its signed figures (`signedQty`, `signedValue`, `signedCost`). Warehouse operations groups them per
+ * article or lists them per document; profitability groups them by its dimensions. One builder, so the two reconcile.
+ */
+export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
+  const operation = o.operation
+  const op = OPERATIONS[operation]
+  const period = o.period || {}
+  const orgObjectId = oid(o.orgId)
 
   // ── Stage 1: what could possibly qualify ──────────────────────────────────
   // A `return` belongs to this operation only when its own side carries a warehouse.
@@ -187,9 +212,9 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
     recordOnly: { $ne: true },
   }
 
-  if (ctx.params.warehouseId) {
+  if (o.warehouseId) {
     // The warehouse must be on the operation's own side; a return uses the opposite one.
-    const wh = oid(ctx.params.warehouseId)
+    const wh = oid(o.warehouseId)
     match.$and = [{ $or: [{ [op.sideField]: wh }, { [op.returnSide]: wh }] }]
   }
 
@@ -207,20 +232,14 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
     match.date = dateClause
   }
 
-  // FR-34.42: the articles of the Products list's filters and the ones chosen (an old link's article or product group
-  // among them, FR-34.43); the contacts of the Contacts list's filters, and the sales with no customer.
-  const productIds = await resolveReportProductIds(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
   const productMatch: Record<string, any> = {}
-  if (productIds) {
-    productMatch['lines.productId'] = { $in: productIds.map(oid) }
+  if (o.productIds) {
+    productMatch['lines.productId'] = o.productIds.length === 1 ? oid(o.productIds[0]) : { $in: o.productIds.map(oid) }
     // A movement with none of them has nothing to list: dropped before the lookups.
-    match['lines.productId'] = { $in: productIds.map(oid) }
+    match['lines.productId'] = productMatch['lines.productId']
   }
-  const contacts = contactMatch('effectiveContactId', await resolveReportContactIds(ctx.orgId, contactFilterParam(ctx.params)))
 
-  const docTypes: string[] | undefined = Array.isArray(ctx.params.docTypes) && ctx.params.docTypes.length
-    ? ctx.params.docTypes
-    : undefined
+  const docTypes: string[] | undefined = Array.isArray(o.docTypes) && o.docTypes.length ? o.docTypes : undefined
 
   /**
    * FR-26.6 `purchases` (#493): for a caller without the area a movement names no bill, here as on the movement's own
@@ -228,8 +247,7 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
    * stays the business date below. Decided where the row's type and number are, so a filter by document type reads
    * what the caller is shown.
    */
-  const billHidden: any = ctx.sees && !ctx.sees.bills ? { $eq: ['$invoice.direction', 'incoming'] } : false
-  const unlessBillHidden = (shown: any, hidden: any) => (billHidden ? { $cond: [billHidden, hidden, shown] } : shown)
+  const unlessBillHidden = unlessBillHiddenFor(o.sees)
 
   const pipeline: any[] = [
     { $match: match },
@@ -264,7 +282,8 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
   if (Object.keys(effective).length) pipeline.push({ $match: { effectiveDate: effective } })
 
   if (docTypes) pipeline.push({ $match: { docType: { $in: docTypes } } })
-  if (contacts) pipeline.push({ $match: contacts })
+  if (o.contactMatch) pipeline.push({ $match: o.contactMatch })
+  if (o.perDocument?.length) pipeline.push(...o.perDocument)
 
   pipeline.push({ $unwind: '$lines' })
   if (Object.keys(productMatch).length) pipeline.push({ $match: productMatch })
@@ -314,6 +333,29 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
     },
   })
   pipeline.push({ $addFields: { signedCost: { $multiply: ['$costBasis', '$sign'] } } })
+  return pipeline
+}
+
+export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise<ReportResult> {
+  const cap = rowCapFor(ctx.output)
+  const operation: OperationKey = ctx.params.operation === 'purchases' ? 'purchases' : 'sales'
+  const op = OPERATIONS[operation]
+  const groupByDocument = ctx.params.groupBy === 'document'
+  const withBatches = ctx.params.withBatches === true
+
+  const pipeline = buildOperationLinesPipeline({
+    orgId: ctx.orgId,
+    operation,
+    period: ctx.params.period,
+    warehouseId: ctx.params.warehouseId,
+    docTypes: ctx.params.docTypes,
+    // FR-34.42: the articles of the Products list's filters and the ones chosen (an old link's article or product group
+    // among them, FR-34.43); the contacts of the Contacts list's filters, and the sales with no customer.
+    productIds: await resolveReportProductIds(ctx.orgId, productFilterParam(ctx.params), ctx.caller),
+    contactMatch: contactMatch('effectiveContactId', await resolveReportContactIds(ctx.orgId, contactFilterParam(ctx.params))),
+    sees: ctx.sees,
+  })
+  const unlessBillHidden = unlessBillHiddenFor(ctx.sees)
 
   if (groupByDocument) {
     pipeline.push(

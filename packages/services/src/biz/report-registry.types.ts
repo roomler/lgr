@@ -61,6 +61,11 @@ export const LOOKUP_PARAM_TYPES = ['contact', 'warehouse', 'product', 'category'
 export interface ParamOption {
   value: string
   labelKey: string
+  /**
+   * An option that reads a partition of its own (FR-34.6, `bills`: who we buy from is incoming-document data): the
+   * catalog leaves it out for a caller without it (`offeredTo`), and the handler refuses a run that asks for it.
+   */
+  needs?: 'bills'
 }
 
 export interface ParamDef {
@@ -331,6 +336,17 @@ export class ReportParamError extends Error {
 }
 
 /**
+ * A run a handler refuses for what it asks, not for the report (FR-34.6: a supplier dimension for a caller without
+ * `bills.view`). The run and export routes answer it as it is: its status and its body.
+ */
+export class ReportRefusal extends Error {
+  constructor(readonly refusal: { statusCode: 403; body: { code: string; message: string; [k: string]: unknown } }) {
+    super(refusal.body.message)
+    this.name = 'ReportRefusal'
+  }
+}
+
+/**
  * Coerce + validate the caller's raw params against the entry's `ParamDef[]`.
  * Unknown keys are DROPPED rather than passed through — a handler only ever sees what its
  * own definition declares, so no report can be steered by an injected filter.
@@ -457,6 +473,20 @@ export function canExportReport(entry: ReportEntry, user: ReportCaller | null | 
   // FR-27: the capability, on the caller's grant. On the legacy model it is exactly the old rule (the admin role, or
   // the `reports.export` permission); in an org on `roles` the role's, not its projection's.
   return grantCan(callerGrant(user!), 'reports.export')
+}
+
+/**
+ * The catalog's projection for this caller: the options it may pick (`ParamOption.needs`), the rest left out. A
+ * caller's run is still checked by the handler: the catalog only does not offer.
+ */
+export function offeredTo(meta: ReportMeta, user: ReportCaller | null | undefined): ReportMeta {
+  if (!meta.params.some(p => p.options?.some(o => o.needs))) return meta
+  const grant = user ? callerGrant(user) : NOTHING
+  const has = (needs: ParamOption['needs']) => !needs || (needs === 'bills' && grantCan(grant, 'bills.view'))
+  return {
+    ...meta,
+    params: meta.params.map(p => (p.options ? { ...p, options: p.options.filter(o => has(o.needs)) } : p)),
+  }
 }
 
 /** The serialisable projection — `permission`/`roles`/`handler` never cross the wire. */
