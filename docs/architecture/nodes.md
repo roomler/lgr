@@ -1134,7 +1134,9 @@ offline (Q2). Only the master writes the org, and the copy follows it one way:
   business data leaves the building), is its home at the page's epoch, and
   every row is a replicated collection of that org with its file paths under it (FR-20.66). A sender
   not registered and active for the org is refused before its page waits in that org's queue and
-  before the page's hash is computed, so that no node can make another org's pages wait. A refusal
+  before the page's hash is computed, and its file chunk before it waits in that file's queue, so that
+  no node can make another org's pages or files wait; the registry is read again in each queue, so a node
+  taken off the org or revoked while its page or chunk waits writes nothing. A refusal
   is recorded on the org's mirror (`mirror_state`: the refused count, the last refusal, the alarm) only
   when its sender is registered and active for the org; any other sender's is counted on its own
   registry row (`nodes.pagesRefused`: the count and the last one, shown on the sys-admin Nodes page),

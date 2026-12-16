@@ -856,8 +856,9 @@ A master journals its own writes and sends them to lgrai.app's mirror of the org
     both (#1262). Recorded on the org's mirror, one page from another org's node overwrote the went-back
     reason that the re-seed and the server's own lock read, twenty pushed out every alarm, and an org id
     that does not exist got a row of its own. Such a sender is refused before its page joins the org's
-    queue and before the page's hash is computed, or it could make the org's own pages wait behind its
-    own. On the mirror a went-back reason stays the last refusal until a page of the org applies, whatever
+    queue and before the page's hash is computed, and its file chunk before it joins the file's queue,
+    or it could make the org's own pages and files wait behind its own; each is checked again in its turn,
+    so a node taken off the org or revoked while its page or chunk waits writes nothing. On the mirror a went-back reason stays the last refusal until a page of the org applies, whatever
     refusal of another reason comes after it (a forged page of the org's own node would hide it), and
     `org_missing` makes no row for the org it says is missing (its sender's row counts it).
   - ⚠ A split document is written with ONE `$replaceWith` pipeline (`mirrorPipeline`): the page's

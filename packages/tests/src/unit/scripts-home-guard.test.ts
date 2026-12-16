@@ -39,12 +39,15 @@ const READ_ONLY: Record<string, string> = {
 
 /**
  * Runs only in a throwaway test cloud, which its fence (a call that refuses anywhere else) checks before the database is
- * opened: the fence's answer is kept, and a refusal stops the script there (`stop`, a call that throws or exits, or a
- * `throw` or `return` of its own). A home check would stop it: the orgs it asks about are homed on their masters by design.
+ * opened: the fence is given what it must judge (`call`, the call's whole text), its answer is kept, and a refusal stops
+ * the script there (`stop`, a call that throws or exits, or a `throw` or `return` of its own). A home check would stop it:
+ * the orgs it asks about are homed on their masters by design.
  */
-const THROWAWAY_CLOUD_ONLY: Record<string, { fence: string; stop: string; why: string }> = {
+const THROWAWAY_CLOUD_ONLY: Record<string, { fence: string; call: string; stop: string; why: string }> = {
   'tenant-node-client.ts': {
     fence: 'fenceRefusal',
+    // The server's own surroundings, read as they are: a role or a build given in their place passes any server.
+    call: 'fenceRefusal(base, surroundings())',
     stop: 'na',
     why: 'FR-20 criterion 38 (#1262): writes a person and the join on org b\'s own node invitation through acceptNodeInvite, as the cloud does for an org homed on its master, and no membership; refused unless a test build names its run\'s test keys in the global role, on its own loopback address',
   },
@@ -72,15 +75,17 @@ function stopsTheScript(src: string, stop: string): boolean {
 }
 
 /**
- * Why a throwaway-cloud script does not fence itself before it opens the database, or null. The call must come first, its
- * answer must be kept, and a refusal must stop the script before the database is opened: a fence called and its answer
- * ignored (`if (false) na(fenced)`) let the script run against any address, role or build, and its order alone passed.
+ * Why a throwaway-cloud script does not fence itself before it opens the database, or null. The call must come first, be
+ * `call` when one is named, its answer must be kept, and a refusal must stop the script before the database is opened: a
+ * fence called and its answer ignored (`if (false) na(fenced)`) let the script run against any address, role or build, and
+ * its order alone passed; so did a fence given a role of the script's own (`{ ...surroundings(), role: 'global' }`).
  */
-function fenceProblem(src: string, fence: string, stop: string): string | null {
+function fenceProblem(src: string, fence: string, stop: string, call?: string): string | null {
   const fenced = firstCall(src, fence)
   const opened = firstCall(src, 'connectDB')
   if (fenced < 0) return `never calls ${fence}`
   if (opened >= 0 && opened < fenced) return `opens the database before it calls ${fence}`
+  if (call && !src.startsWith(call, fenced)) return `gives ${fence} another input than ${call}`
   const kept = /(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?$/.exec(src.slice(src.lastIndexOf('\n', fenced) + 1, fenced))
   if (!kept) return `does not keep the answer of ${fence}`
   const stops = new RegExp(`\\bif\\s*\\(\\s*${kept[1].replace(/\$/g, '\\$')}\\s*\\)\\s*\\{?\\s*(?:(${stop})\\(|throw\\b|return\\b|process\\.exit\\()`)
@@ -110,10 +115,10 @@ describe('scripts check the home before they write', () => {
 
   it('a throwaway-cloud script exists, opens the database, and stops on its fence\'s answer before it does', () => {
     const byName = new Map(sources().map(s => [s.name, s.src]))
-    for (const [name, { fence, stop, why }] of Object.entries(THROWAWAY_CLOUD_ONLY)) {
+    for (const [name, { fence, call, stop, why }] of Object.entries(THROWAWAY_CLOUD_ONLY)) {
       expect({ name, exists: byName.has(name) }).toEqual({ name, exists: true })
       const src = byName.get(name)!
-      expect({ name, opens: OPENS_DB.test(src), problem: fenceProblem(src, fence, stop) }).toEqual({ name, opens: true, problem: null })
+      expect({ name, opens: OPENS_DB.test(src), problem: fenceProblem(src, fence, stop, call) }).toEqual({ name, opens: true, problem: null })
       expect(why.length).toBeGreaterThan(40)
     }
   })
@@ -121,7 +126,7 @@ describe('scripts check the home before they write', () => {
   it('the fence check flags a script that opens the database first, never fences, or goes on past its fence\'s refusal (positive control)', () => {
     const fence = 'export function fenceRefusal(base: string) { return null }\n'
     const stop = 'const stop = (why: string): never => { throw new Error(why) }\n'
-    const check = (body: string, head = `${fence}${stop}`) => fenceProblem(`${head}${body}`, 'fenceRefusal', 'stop')
+    const check = (body: string, head = `${fence}${stop}`, call?: string) => fenceProblem(`${head}${body}`, 'fenceRefusal', 'stop', call)
     expect(check('const f = fenceRefusal(base)\nif (f) stop(f)\nawait connectDB({ readOnly: true })')).toBeNull()
     expect(check('const f = fenceRefusal(base)\nif (f) throw new Error(f)\nawait connectDB({ readOnly: true })')).toBeNull()
     expect(check('await connectDB({ readOnly: true })\nconst f = fenceRefusal(base)')).toBe('opens the database before it calls fenceRefusal')
@@ -131,6 +136,11 @@ describe('scripts check the home before they write', () => {
     expect(check('fenceRefusal(base)\nawait connectDB({ readOnly: true })')).toBe('does not keep the answer of fenceRefusal')
     expect(check('const f = fenceRefusal(base)\nawait connectDB({ readOnly: true })\nif (f) stop(f)')).toBe('does not stop on the answer of fenceRefusal before it opens the database')
     expect(check('const f = fenceRefusal(base)\n// if (f) stop(f)\nawait connectDB({ readOnly: true })')).toBe('does not stop on the answer of fenceRefusal before it opens the database')
+    // The fence given what it must judge, and given something else in its place.
+    const call = 'fenceRefusal(base, surroundings())'
+    expect(check('const f = fenceRefusal(base, surroundings())\nif (f) stop(f)\nawait connectDB({ readOnly: true })', undefined, call)).toBeNull()
+    expect(check('const f = fenceRefusal(base, { ...surroundings(), role: \'global\' })\nif (f) stop(f)\nawait connectDB({ readOnly: true })', undefined, call)).toBe(`gives fenceRefusal another input than ${call}`)
+    expect(check('const f = fenceRefusal(base, surroundings(fakeEnv))\nif (f) stop(f)\nawait connectDB({ readOnly: true })', undefined, call)).toBe(`gives fenceRefusal another input than ${call}`)
     // A stop that only says so is no stop.
     expect(check('const f = fenceRefusal(base)\nif (f) stop(f)\nawait connectDB({ readOnly: true })', `${fence}const stop = (why: string) => { console.log(why) }\n`)).toBe('stop does not throw or exit')
   })

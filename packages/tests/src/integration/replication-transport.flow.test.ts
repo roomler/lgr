@@ -9,7 +9,7 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { OrgHome, ReplJournal, ServerNode } from 'db/models'
 import { forgetAllHomes, homeNewOrg, homeOf } from 'db/home/home'
-import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, nodeSelf } from 'services/biz/node/node.service'
+import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, nodeSelf, revokeNodeForOrg } from 'services/biz/node/node.service'
 import { preflightReseed } from 'services/biz/move/reseed.service'
 import { enableOrgs } from 'services/biz/replication/capture'
 import { captureOn, forgetLink } from 'services/biz/replication/engine'
@@ -257,6 +257,33 @@ describe("global's bulk socket (P3-2b)", () => {
     return built
   }
 
+  /** `p`, or a failure that names what did not come within `ms`: a test that waits on it never hangs (a timeout costs the file its database). */
+  const within = <T,>(p: Promise<T>, ms: number, what: string): Promise<T> =>
+    Promise.race([p, Bun.sleep(ms).then((): never => { throw new Error(`${what} did not come within ${ms} ms`) })])
+
+  /** `db`, calling `read` each time an apply reads a node's registry row through it: a page's sender once before the org's queue, once in it. */
+  const watchingRegistry = (db: any, read: () => void) => new Proxy(db, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop, target)
+      if (prop !== 'collection') return typeof v === 'function' ? v.bind(target) : v
+      return (name: string, ...rest: unknown[]) => {
+        const coll = target.collection(name, ...rest)
+        if (name !== 'nodes') return coll
+        return new Proxy(coll, {
+          get(c, p) {
+            const f = Reflect.get(c, p, c)
+            if (p !== 'findOne') return typeof f === 'function' ? f.bind(c) : f
+            return async (...args: unknown[]) => {
+              const row = await f.apply(c, args)
+              read()
+              return row
+            }
+          },
+        })
+      }
+    },
+  })
+
   it('the bulk welcome says where the mirror stands; a page is applied and acknowledged, and the next socket told', async () => {
     const m = await linkedMaster()
     const ws = await socket(m.token)
@@ -472,6 +499,57 @@ describe("global's bulk socket (P3-2b)", () => {
     const st: any = await db.collection('mirror_state').findOne({ orgId: b.orgId })
     expect([st.watermark, st.chainHash, st.refused, st.lastRefusal, st.alarms]).toEqual([own.toSeq, own.chainHash, 0, undefined, undefined])
     expect(((await ServerNode.findById(a.stub.nodeId).lean()) as any).pagesRefused).toMatchObject({ count: 1, last: { reason: 'not_registered' } })
+  }, 60_000)
+
+  it('a page that waits in the org\'s queue while its node is taken off the org, or revoked, is refused in its turn: nothing of it applies, it is told nothing of where the mirror stands, and its sender\'s own row counts it (#1262)', async () => {
+    const client = mongoose.connection.getClient() as any
+    const db = mongoose.connection.db as any
+    const cases = [
+      { name: 'taken off the org', outcome: 'removed', detail: 'the node is not registered for this org' },
+      { name: 'revoked', outcome: 'revoked', detail: 'the node is not registered' },
+    ]
+    for (const { name, outcome, detail } of cases) {
+      const b = await linkedMaster()
+      // Taken off one of its two orgs, the node stays active for the other; taken off its only one, it is revoked.
+      if (outcome === 'removed') await ServerNode.updateOne({ _id: b.stub.nodeId }, { $addToSet: { orgIds: (await createTestOrg({ slug: `bulk-${++n}` } as any))._id } })
+      const first = (await pageOf(b)).page
+      await master.collection('contacts').updateOne({ _id: b.contactId }, { $set: { companyName: 'Renamed Ltd' } })
+      await rejournal(client, master, b.orgId, 'contacts', [b.contactId])
+      const next = (await pageOf(b, first.toSeq, first.chainHash)).page
+      // b's first page holds b's queue: its home check waits until the test lets it go.
+      let release!: () => void
+      const held = new Promise<void>(r => { release = r })
+      let reached!: () => void
+      const inQueue = new Promise<void>(r => { reached = r })
+      const applying = applyPage(client, db, first, { nodeId: b.stub.nodeId, home: async id => { reached(); await held; return homeOf(id, { fresh: true }) } })
+      // The page that continues it passes the check before the queue, and waits there behind it.
+      let reads = 0
+      let checked!: () => void
+      const passed = new Promise<void>(r => { checked = r })
+      let waiting!: Promise<any>
+      try {
+        await within(inQueue, 10_000, 'b\'s first page in b\'s queue')
+        waiting = applyPage(client, watchingRegistry(db, () => { if (++reads === 1) checked() }), next, { nodeId: b.stub.nodeId })
+        await within(passed, 10_000, 'a read of the next page\'s sender before b\'s queue')
+        const taken = await revokeNodeForOrg(String(b.orgId), b.stub.nodeId, String(new mongoose.Types.ObjectId()))
+        expect({ name, outcome: taken.outcome }).toEqual({ name, outcome })
+        expect({ name, answered: await Promise.race([waiting.then(() => true), Bun.sleep(100).then(() => false)]) }).toEqual({ name, answered: false })
+      } finally {
+        release()
+      }
+      // b's first page had passed its registry check before the change: it applies.
+      expect({ name, r: await applying }).toMatchObject({ name, r: { ok: true, watermark: first.toSeq, chainHash: first.chainHash } })
+      // The waiting one is refused when its turn comes, and its answer has no position.
+      const r: any = await waiting
+      expect({ name, reads, r }).toMatchObject({ name, reads: 2, r: { ok: false, refused: 'not_registered', detail } })
+      expect({ name, keys: Object.keys(r).filter(k => k === 'watermark' || k === 'chainHash') }).toEqual({ name, keys: [] })
+      // Nothing of it reached b's mirror, which records no refusal of it: its sender's own row counts it.
+      const st: any = await db.collection('mirror_state').findOne({ orgId: b.orgId })
+      expect({ name, st: [st.watermark, st.chainHash, st.refused, st.lastRefusal, st.alarms] }).toEqual({ name, st: [first.toSeq, first.chainHash, 0, undefined, undefined] })
+      expect({ name, contact: (await db.collection('contacts').findOne({ _id: b.contactId }))?.companyName }).toEqual({ name, contact: 'Mirrored Ltd' })
+      const sender: any = await ServerNode.findById(b.stub.nodeId).lean()
+      expect({ name, refused: sender.pagesRefused }).toEqual({ name, refused: { count: 1, last: { reason: 'not_registered', at: expect.any(Date), detail } } })
+    }
   }, 60_000)
 
   it('a went-back reason on the mirror stays until a page of the org applies: a refusal of another reason, a forged page of the org\'s own node among them, is counted beside it (#1262)', async () => {

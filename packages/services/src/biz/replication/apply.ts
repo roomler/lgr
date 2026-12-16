@@ -128,9 +128,10 @@ export type ApplyResult =
   | ({ ok: false; refused: Refusal; detail?: string } & Position)
 
 /**
- * Where the org's mirror stands, in a refusal: only to a sender proven registered and active for the org (#1262).
- * `not_registered`, and the registered sender's `forged` page or one that names another sender (`not_home`), carry
- * neither field.
+ * Where the org's mirror stands, in a refusal: only to a sender proven registered and active for the org, once its page's
+ * chain hash and sender are checked (#1262). `not_registered` carries neither field (before the org's queue, or in it), nor
+ * does a registered sender's page whose chain hash does not match (`forged`) or that names another sender (`not_home`).
+ * Every refusal after those carries both, to a registered sender only: the `forged` and `foreign` ones of `prepare` too.
  */
 type Position = { watermark: number; chainHash: string } | { watermark?: undefined; chainHash?: undefined }
 
