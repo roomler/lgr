@@ -108,7 +108,9 @@ async function wipe(orgId: mongoose.Types.ObjectId): Promise<void> {
   const db = mongoose.connection.db!
   // Read before the users go: a person who is a member of nothing else goes with the org.
   const identityIds = (await User.find({ orgId }).select({ identityId: 1 }).lean()).map((u: any) => u.identityId).filter(Boolean)
-  for (const c of await db.listCollections().toArray()) {
+  // Never the database's own `system.*` (the profiler's, once a profiler ran: a write there is refused).
+  for (const c of await db.listCollections({ type: 'collection' }).toArray()) {
+    if (c.name.startsWith('system.')) continue
     const res = await db.collection(c.name).deleteMany({ orgId })
     if (res.deletedCount) console.log(`  removed ${res.deletedCount} from ${c.name}`)
   }
