@@ -164,6 +164,12 @@ a bill `<prefix>H-<receipt number>`), no reprice. Every `H` head is outside the 
 "tidy" one into the live series. A line's `unitCost` (the cost on the day) is kept only with `history` from a role
 that sees costs (`withLineCostsOf`), and the schema never reads it back (`select: false`): a reader that needs it
 asks for `+lines.unitCost` or aggregates. The scripts take `--history --before <first LGR day>`.
+⚠ **PlusMinus's own cost is NOT the cost** (2026-12-16): a store's `averagePrice` and its goods receipts value goods
+its own way, 0.65–4× the accountant's cost of goods invoice by invoice, and a store's months read as losses where the
+books read 40–52 %. So after a history import run `scripts/cost-history-from-books.ts --org <slug> --before <day>`
+in the scripts pod (`doc-import/history-books-cost.ts`): an invoice takes its own books entry's cost (`-ФЕ <number>`,
+Cr 304), a till day or an invoice the books lack its net × the month's books ratio; the imported cost only weighs the
+lines. For the same reason the receipts are NOT imported as bills: the books' supplier invoices are the purchases.
 
 ## Google Drive: one owned root folder (2026-09-09; split 2026-09-15)
 
