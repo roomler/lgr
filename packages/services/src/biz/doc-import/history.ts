@@ -71,13 +71,35 @@ export function receiptNotAPurchase(doc: PlusMinusDocument, internal: RegExp): s
 /** The partners that are a Regal store or warehouse of its own. */
 export const OWN_STORES = /РЕГАЛ|^СКЛАД\b/i
 
+/** An entry of PlusMinus's partner directory (`partners.json`, keyed by the partner as a document names it). */
+export interface PartnerEntry { БУЛСТАТ?: string; ИНДДС?: string; АДРЕС?: string; ГРАД?: string }
+
+/** A Bulgarian ЕИК is 9 or 13 digits (an ЕГН 10); a foreign partner's ИНДДС is no ЕИК and stays its VAT number. */
+function partnerIds(p: PartnerEntry | undefined): { company_id?: string; vat_id?: string; address?: string; city?: string } {
+  if (!p) return {}
+  const eik = String(p.БУЛСТАТ ?? '').replace(/\s/g, '')
+  const vat = String(p.ИНДДС ?? '').replace(/\s/g, '')
+  const clean = (v?: string) => v?.replace(/\s+/g, ' ').trim() || undefined
+  return {
+    company_id: /^(\d{9}|\d{10}|\d{13})$/.test(eik) ? eik : undefined,
+    vat_id: vat || undefined,
+    address: clean(p.АДРЕС),
+    city: clean(p.ГРАД),
+  }
+}
+
 /**
  * A PlusMinus goods receipt (`СТ`) as a supplier's bill: the supplier is the partner, the buyer the org, a line is
  * the article, its quantity and its price (the cost, without VAT). A returned line stays on the bill with its
  * minus, so the bill's net is the receipt's. The receipt states no VAT (its header's is 0): the bill charges
  * `vatRate`, the rate every purchase of these stores carries.
+ *
+ * The receipt names its partner only. `partner` is that partner's entry of PlusMinus's directory (`partners.json`):
+ * with its ЕИК the supplier is matched by number, where a name two contacts share is matched by none.
  */
-export function plusminusReceiptToBillExtraction(doc: PlusMinusDocument, buyer: OrgIdentity, vatRate = 20): DocumentExtraction {
+export function plusminusReceiptToBillExtraction(
+  doc: PlusMinusDocument, buyer: OrgIdentity, vatRate = 20, partner?: PartnerEntry,
+): DocumentExtraction {
   const h = doc.header || {}
   const line_items: ExtractedLineItem[] = (doc.lines || [])
     .filter(l => (num(l.quantity) ?? 0) !== 0)
@@ -100,7 +122,7 @@ export function plusminusReceiptToBillExtraction(doc: PlusMinusDocument, buyer: 
     issue_date: pmDate(h.docDate),
     currency: 'EUR',
     exchange_rate: 1,
-    supplier: { name: stripPartnerPrefix(h.partner) },
+    supplier: { name: stripPartnerPrefix(h.partner), ...partnerIds(partner) },
     customer: { name: buyer.name, company_id: buyer.eik, vat_id: buyer.vatNumber, address: buyer.address, city: buyer.city },
     line_items,
     vat_total: vat,

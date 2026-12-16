@@ -10,8 +10,9 @@
  *   - a receipt that is no purchase stays out and is listed: a correction (`КОРЕКЦИЯ`), a move between the org's own
  *     stores (`--own-stores`), one with no partner, one that only restates prices, one with returns only.
  *
- * A supplier LGR does not know is created by the commit, by name (run `import-contacts-api.ts` on the folder first,
- * so it is created with its ЕИК). A line's article is matched by its exact name; one that matches none stays a line
+ * The supplier is matched by the ЕИК of its entry in PlusMinus's directory (`partners.json` in the folder, or
+ * `--partners`): by name alone, a name two contacts share matches none. A supplier LGR does not know is created by the
+ * commit (run `import-contacts-api.ts` on the folder first, so it is created with all it holds). A line's article is matched by its exact name; one that matches none stays a line
  * of text. A receipt states no VAT: the bill charges 20 %.
  *
  * Usage:
@@ -25,14 +26,15 @@
  *   --api <url>          API base (default: https://lgrai.app)
  *   --own-stores <re>    partners that are the org's own stores (default: РЕГАЛ, or a name starting СКЛАД)
  *   --only <nums>        comma-separated receipt numbers
+ *   --partners <file>    PlusMinus's partner directory (default: <dir>/partners.json; without one, by name only)
  *   --execute            commit (the default only analyses)
  *
  * Credentials (env): LGR_TOKEN, or LGR_USERNAME + LGR_PASSWORD.
  */
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { assertTokenOrg } from './lib/token-org.js'
-import { OWN_STORES, plusminusReceiptToBillExtraction, receiptNotAPurchase } from '../packages/services/src/biz/doc-import/history.js'
+import { OWN_STORES, plusminusReceiptToBillExtraction, receiptNotAPurchase, type PartnerEntry } from '../packages/services/src/biz/doc-import/history.js'
 import type { PlusMinusDocument } from '../packages/services/src/biz/doc-import/map-plusminus-invoice.js'
 
 function parseArgs(argv: string[]) {
@@ -53,6 +55,7 @@ const api = ((args.api as string) || 'https://lgrai.app').replace(/\/$/, '')
 const ownStores = typeof args['own-stores'] === 'string' ? new RegExp(args['own-stores'] as string, 'i') : OWN_STORES
 const only = args.only ? new Set(String(args.only).split(',').map(s => s.trim())) : null
 const execute = !!args.execute
+const partnersFile = typeof args.partners === 'string' ? args.partners : join(dir || '.', 'partners.json')
 
 if (!dir || !orgSlug) { console.error('Required: --dir <dir with stokrazp_*.json> --org <slug>. See the header.'); process.exit(2) }
 if (!/^\d{4}-\d{2}-\d{2}$/.test(before)) { console.error("Required: --before YYYY-MM-DD, the org's first day in LGR."); process.exit(2) }
@@ -121,13 +124,16 @@ async function main() {
   }
   if (!buyer.eik) { console.error("The org's own ЕИК is not in /auth/me: the direction cannot resolve to incoming."); process.exit(1) }
 
+  const directory: Record<string, PartnerEntry> = existsSync(partnersFile) ? JSON.parse(readFileSync(partnersFile, 'utf8')) : {}
+  console.log(`Partner directory: ${Object.keys(directory).length ? `${Object.keys(directory).length} entries` : 'none: suppliers are matched by name only'}`)
+
   const left: Record<string, string[]> = {}
   const rows: Array<{ num: string; mapped: any; net: number; supplier: string; problems: string[]; warnings: string[] }> = []
   for (const f of files) {
     const day = dayOf(f.doc.header?.docDate)
     const why = !day || day >= before ? `dated ${day || '?'}, not before ${before}` : receiptNotAPurchase(f.doc, ownStores)
     if (why) { (left[why] ??= []).push(f.num); continue }
-    const extraction = plusminusReceiptToBillExtraction(f.doc, buyer)
+    const extraction = plusminusReceiptToBillExtraction(f.doc, buyer, 20, directory[String(f.doc.header?.partner ?? '')])
     let doc: any
     try {
       const job = await http('POST', org('/doc-import/analyze'), {

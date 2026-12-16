@@ -124,6 +124,12 @@ describe('history import (#1321)', () => {
     expect(receiptNotAPurchase({ ...receipt, header: { ...receipt.header, partner: 'ПАРТНЬОРИ:2000 КОРЕКЦИЯ' } } as any, OWN_STORES)).toBe('a correction')
     expect(receiptNotAPurchase({ ...receipt, header: { ...receipt.header, partner: 'ПАРТНЬОРИ:МАГАЗИН- РЕГАЛ - СОФИЯ' } } as any, OWN_STORES)).toBe('a move between own stores')
 
+    // With the partner's directory entry, the supplier carries its numbers; a foreign VAT number is no ЕИК.
+    const entry = { БУЛСТАТ: '030241231', ИНДДС: 'BG030241231', АДРЕС: 'УЛ.   ПЪРВА   1', ГРАД: 'ПЛОВДИВ' }
+    expect(plusminusReceiptToBillExtraction(receipt as any, { name: ME.name, eik: ORG_EIK }, 20, entry).supplier)
+      .toEqual({ name: 'ДОСТАВЧИК ЕООД', company_id: '030241231', vat_id: 'BG030241231', address: 'УЛ. ПЪРВА 1', city: 'ПЛОВДИВ' })
+    expect(plusminusReceiptToBillExtraction(receipt as any, { name: ME.name, eik: ORG_EIK }, 20, { ИНДДС: 'DE811234567' }).supplier.company_id).toBeUndefined()
+
     const extraction = plusminusReceiptToBillExtraction(receipt as any, { name: ME.name, eik: ORG_EIK })
     expect(extraction.gross_total).toBe(11.52)
     const [doc] = await analyzeDocuments(orgId, 'bill', [{ fileId: 'r1', text: '', draft: { extraction, validation: { status: 'valid', checks: [] }, model: 'direct', engine: 'test' } }],
