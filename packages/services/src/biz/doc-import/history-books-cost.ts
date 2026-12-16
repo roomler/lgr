@@ -46,6 +46,9 @@ interface EntryRow { date: Date; reference?: string; lines?: EntryLine[] }
 interface DocLine { quantity?: number; unitCost?: number | null; lineTotal?: number; taxAmount?: number }
 interface DocRow { _id: unknown; invoiceNumber?: string; type: string; issueDate: Date; subtotal?: number; lines?: DocLine[] }
 
+/** Equal to the last digits a cost is rounded to (6 decimals), relative for a large one. */
+const sameCost = (a: number, b: number | null | undefined): boolean => b != null && Math.abs(a - b) <= 2e-6 * Math.max(1, Math.abs(b))
+
 const docNet = (d: DocRow): number => Number(d.subtotal ?? 0)
 const lineNet = (l: DocLine): number => Number(l.lineTotal ?? 0) - Number(l.taxAmount ?? 0)
 
@@ -110,7 +113,9 @@ export async function costHistoryFromBooks(orgId: string, before: Date, opts: { 
     const unit = spreadCost(lines, total)
     row.costAfter += (d.type === 'credit_note' ? -1 : 1) * lines.reduce((s, l, i) => s + (unit[i] !== undefined ? l.quantity * (unit[i] as number) : 0), 0)
     const set: Record<string, number> = {}
-    unit.forEach((u, i) => { if (u !== undefined && u !== lines[i].unitCost) set[`lines.${i}.unitCost`] = u })
+    // A cost already written is spread again from its own rounded figures: a change in the last digit is that rounding,
+    // and a second run writes nothing (on the first store, 4 513 lines were rewritten by it, 2026-12-17).
+    unit.forEach((u, i) => { if (u !== undefined && !sameCost(u, lines[i].unitCost)) set[`lines.${i}.unitCost`] = u })
     if (Object.keys(set).length) {
       result.changedDocs++
       result.changedLines += Object.keys(set).length
