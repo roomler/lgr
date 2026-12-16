@@ -23,12 +23,22 @@
  */
 
 import { QTY_DECIMALS, roundTo } from 'config/price-precision'
+import {
+  PROFIT_DEFAULT_SORT,
+  PROFIT_FIGURE_COLUMNS,
+  buildProfitTree,
+  flattenProfitTree,
+  profitTotals,
+  sortProfitTree,
+  type ProfitTreeLabels,
+} from 'config/profitability-tree'
 import { Contact, Invoice, Product, ProductSupplier, StockMovement } from 'db/models'
 import {
   ReportParamError,
   ReportRefusal,
   XLSX_ROW_CAP,
   type ReportColumn,
+  type ReportFileRequest,
   type ReportHandlerContext,
   type ReportResult,
 } from '../report-registry.types.js'
@@ -63,6 +73,17 @@ const COLUMNS: ReportColumn[] = [
   { key: 'profit', labelKey: 'reports.columns.profit', type: 'money', align: 'end', fieldGroup: 'costs' },
   { key: 'margin', labelKey: 'reports.columns.margin', type: 'percent', align: 'end', fieldGroup: 'costs' },
 ]
+
+/** FR-34.8: the file's headings and the "none" groups' words when the export request sends none (English). */
+const FILE_HEADINGS: Record<string, string> = {
+  level: 'Level', quantity: 'Quantity', revenue: 'Revenue', cost: 'Cost', profit: 'Profit', margin: 'Margin %',
+}
+const DIMENSION_HEADINGS: Record<ProfitDimension, string> = {
+  product: 'Article', productTag: 'Article tag', client: 'Customer', clientTag: 'Customer tag', supplier: 'Supplier', supplierTag: 'Supplier tag',
+}
+const TREE_LABELS: ProfitTreeLabels = { noTag: '(no tag)', noClient: 'No client (cash register)', noSupplier: '(no supplier)' }
+/** One level of the tree, in the label's cell: no-break spaces, which neither the sheet nor the PDF's HTML collapse. */
+const INDENT = '\u00A0'.repeat(4)
 
 const oid = (v: unknown) => new StockMovement.base.Types.ObjectId(String(v))
 const idStr = (v: unknown) => (v == null ? null : String(v))
@@ -374,12 +395,6 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
     quantity: roundTo(r.quantity, QTY_DECIMALS),
     revenue: +r.revenue.toFixed(2),
     cost: +r.cost.toFixed(2),
-    // TODO(#1324): a file prints the tree (FR-34.8) once `buildProfitTree` is on master; until then the base rows,
-    // with the two figures the table run leaves to the tree.
-    ...(ctx.output === 'table' ? {} : {
-      profit: +(r.revenue - r.cost).toFixed(2),
-      margin: r.revenue ? +(((r.revenue - r.cost) / r.revenue) * 100).toFixed(2) : null,
-    }),
   }))
 
   // ── The names and tags the tree labels its nodes with ──
@@ -399,18 +414,69 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
   }
   for (const c of contacts) dict.contacts[String(c._id)] = { name: contactName(c), tags: c.tags || [] }
 
+  const meta = {
+    truncated,
+    cap,
+    rowCount: rows.length,
+    groupBy,
+    dict,
+    // FR-34.3: present only when some line's cost is the article's current average cost (an approximation).
+    ...(fromAvg ? { costBasis: 'product_avg', costBasisLines: fromAvg } : {}),
+  }
+  if (ctx.output !== 'table') return printedTree(rows as ProfitBaseRow[], dict, groupBy, ctx, all, meta)
+  return { columns: COLUMNS, rows, totals, meta }
+}
+
+/** A request's word, if it is one: trimmed, at most 120 characters. */
+function word(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() ? v.trim().slice(0, 120) : undefined
+}
+
+/**
+ * FR-34.8: the file prints the tree, built by the view's own functions (`config/profitability-tree`), every node open
+ * and its siblings in the grid's sort (the request's `sortBy`, else profit descending): a Level column (1 at the top),
+ * the node's label indented by its level, the figures, and the grand total (the distinct lines', FR-34.5) last. The
+ * "none" groups and the headings are in the request's words (`treeLabels`, `labels`), else English.
+ */
+function printedTree(
+  rows: ProfitBaseRow[],
+  dict: ProfitDict,
+  groupBy: ProfitDimension[],
+  ctx: ReportHandlerContext,
+  all: ProfitBaseRow[],
+  meta: Record<string, any>,
+): ReportResult {
+  const asked: ReportFileRequest = ctx.file || {}
+  const labels: ProfitTreeLabels = {
+    noTag: word(asked.treeLabels?.noTag) ?? TREE_LABELS.noTag,
+    noClient: word(asked.treeLabels?.noClient) ?? TREE_LABELS.noClient,
+    noSupplier: word(asked.treeLabels?.noSupplier) ?? TREE_LABELS.noSupplier,
+  }
+  const sort = Array.isArray(asked.sortBy) ? asked.sortBy[0] : undefined
+  const key = sort && (sort.key === 'label' || PROFIT_FIGURE_COLUMNS.some(c => c.key === sort.key)) ? sort.key : PROFIT_DEFAULT_SORT.key
+  const order = sort?.order === 'asc' || sort?.order === 'desc' ? sort.order : PROFIT_DEFAULT_SORT.order
+  const tree = sortProfitTree(buildProfitTree(rows, dict, groupBy, labels), key, order, { locale: ctx.locale })
+  const printed = flattenProfitTree(tree).map(n => ({
+    level: n.depth + 1,
+    label: `${INDENT.repeat(n.depth)}${n.label}`,
+    quantity: n.quantity,
+    revenue: n.revenue,
+    cost: n.cost,
+    profit: n.profit,
+    margin: n.margin,
+  }))
+  const columns: ReportColumn[] = [
+    // Printed only in a file, under the request's word or `heading`: no catalogue key of its own.
+    { key: 'level', labelKey: 'reports.profitability.level', type: 'int', align: 'end', heading: FILE_HEADINGS.level, always: true },
+    { key: 'label', labelKey: `reports.profitability.dims.${groupBy[0]}`, heading: groupBy.map(d => DIMENSION_HEADINGS[d]).join(' / ') },
+    ...COLUMNS.map(c => ({ ...c, heading: FILE_HEADINGS[c.key] })),
+  ]
+  // The grand total of every line, the ones past the cap too, as the table run's totals.
+  const total = profitTotals(all)
   return {
-    columns: COLUMNS,
-    rows,
-    totals,
-    meta: {
-      truncated,
-      cap,
-      rowCount: rows.length,
-      groupBy,
-      dict,
-      // FR-34.3: present only when some line's cost is the article's current average cost (an approximation).
-      ...(fromAvg ? { costBasis: 'product_avg', costBasisLines: fromAvg } : {}),
-    },
+    columns,
+    rows: printed,
+    totals: { ...total, margin: total.margin ?? undefined } as Record<string, number>,
+    meta: { ...meta, ordered: true, nodeCount: printed.length },
   }
 }

@@ -3,19 +3,21 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 
 import { setupTestDB, teardownTestDB } from '../setup'
-import { createTestOrg, createTestUser } from '../helpers/factories'
+import { createTestOrg, createTestUser, createTestProduct, createTestContact, createTestInvoice, createTestWarehouse } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { Org, User, type IUser } from 'db/models'
+import { Org, StockMovement, User, type IUser } from 'db/models'
+import { readFirstSheet } from 'reporting/excel/read-sheet.excel'
 import { tokenize } from 'services/biz/auth.service'
 import { rolesFromSets } from 'migrations/migrations/0015-roles-from-sets'
 
 /**
  * FR-34 (#1324) — the profitability report through the reports routes: the cost figures decide whether it is offered
  * (FR-34.3), bills whether its supplier dimensions are (FR-34.6, 403 `capability_required` on run and export), the
- * handler's own parameter check answers 422, and the base rows are capped at the workbook's cap (FR-34.7).
+ * handler's own parameter check answers 422, the base rows are capped at the workbook's cap (FR-34.7), and the file
+ * prints the tree (FR-34.8).
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -112,5 +114,88 @@ describe('profitability — who is offered what', () => {
     const ran = await call('POST', '/reports/profitability/run', tokens.admin, { params: { period: MAY, groupBy: ['client', 'client'] } })
     expect(ran.status).toBe(422)
     expect((await call('POST', '/reports/profitability/run', tokens.admin, { params: { period: MAY, groupBy: ['warehouse'] } })).status).toBe(422)
+  })
+})
+
+describe('profitability — the file prints the tree (FR-34.8)', () => {
+  const JUNE = { preset: 'custom', from: '2026-06-01', to: '2026-06-30' }
+  const NBSP4 = '\u00A0'.repeat(4)
+
+  /**
+   * June: an invoice to Alpha (bolt 10 at 50, cost 20; nut 4 at 10, cost 4) and a cash sale with no customer (bolt 2
+   * at 10, cost 4). Bolt is tagged metal and small, nut metal.
+   */
+  beforeAll(async () => {
+    const org = new mongoose.Types.ObjectId(orgId)
+    const wh = (await createTestWarehouse(org))._id
+    const alpha = await createTestContact(org, { companyName: 'Alpha Ltd' } as any)
+    const bolt = await createTestProduct(org, { sku: 'BOLT', name: 'Bolt', tags: ['metal', 'small'] } as any)
+    const nut = await createTestProduct(org, { sku: 'NUT', name: 'Nut', tags: ['metal'] } as any)
+    const at = new Date('2026-06-10T10:00:00')
+    const inv = await createTestInvoice(org, alpha._id as any, { type: 'invoice', status: 'sent', issueDate: at } as any)
+    await StockMovement.create({
+      orgId: org, movementNumber: 'SM-F1', status: 'completed', createdBy: org, type: 'dispatch', date: at, fromWarehouseId: wh, invoiceId: inv._id,
+      lines: [
+        { productId: bolt._id, quantity: 10, unitCost: 5, totalCost: 50, costAllocations: [{ totalCost: 20 }] },
+        { productId: nut._id, quantity: 4, unitCost: 2.5, totalCost: 10, resolvedUnitCost: 1 },
+      ],
+    } as any)
+    const cash = await createTestInvoice(org, undefined as any, { type: 'cash_sale', status: 'paid', contactId: undefined, issueDate: at } as any)
+    await StockMovement.create({
+      orgId: org, movementNumber: 'SM-F2', status: 'completed', createdBy: org, type: 'dispatch', date: at, fromWarehouseId: wh, invoiceId: cash._id,
+      lines: [{ productId: bolt._id, quantity: 2, unitCost: 5, totalCost: 10, resolvedUnitCost: 2 }],
+    } as any)
+  }, 60_000)
+
+  async function sheet(body: Record<string, unknown>) {
+    const res = await app.handle(new Request(`http://localhost/api/org/${orgId}/reports/profitability/export`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tokens.admin}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ format: 'xlsx', ...body }),
+    }))
+    expect(res.status).toBe(200)
+    const read = await readFirstSheet(new Uint8Array(await res.arrayBuffer()), { maxRows: 100 })
+    return read.rows.map(r => r.cells)
+  }
+  /** The rows from the heading on: the title block above it is the other reports'. */
+  const table = (rows: unknown[][], heading: string) => rows.slice(rows.findIndex(r => r[0] === heading))
+
+  it('in the request\'s words and sort: a Level column, the label indented by level, the figures, the total last', async () => {
+    const rows = await sheet({
+      params: { period: JUNE, groupBy: ['client', 'productTag'] },
+      columns: ['label', 'revenue', 'profit'],
+      sortBy: [{ key: 'label', order: 'asc' }],
+      labels: { label: 'Клиент / Етикет', level: 'Ниво', revenue: 'Приход', profit: 'Печалба' },
+      treeLabels: { noClient: 'Без клиент (касова продажба)', noTag: '(без етикет)', noSupplier: '(без доставчик)' },
+      totalsLabel: 'Общо',
+      title: 'Рентабилност',
+      locale: 'bg',
+    })
+    expect(table(rows, 'Ниво')).toEqual([
+      ['Ниво', 'Клиент / Етикет', 'Приход', 'Печалба'],
+      // By name in the reader's language: Bulgarian sorts Cyrillic before Latin.
+      [1, 'Без клиент (касова продажба)', 10, 6],
+      [2, `${NBSP4}metal`, 10, 6],
+      [2, `${NBSP4}small`, 10, 6],
+      [1, 'Alpha Ltd', 60, 36],
+      // A line under two tags counts in both (FR-34.5): the tags add up to more than their customer.
+      [2, `${NBSP4}metal`, 60, 36],
+      [2, `${NBSP4}small`, 50, 30],
+      // The grand total: the distinct lines', never the nodes' sum.
+      ['Общо', '', 70, 42],
+    ])
+  })
+
+  it('with no words sent: English headings and groups, every figure, profit descending', async () => {
+    const rows = await sheet({ params: { period: JUNE, groupBy: ['client', 'product'] } })
+    expect(table(rows, 'Level')).toEqual([
+      ['Level', 'Customer / Article', 'Quantity', 'Revenue', 'Cost', 'Profit', 'Margin %'],
+      [1, 'Alpha Ltd', 14, 60, 24, 36, 60],
+      [2, `${NBSP4}Bolt`, 10, 50, 20, 30, 60],
+      [2, `${NBSP4}Nut`, 4, 10, 4, 6, 60],
+      [1, 'No client (cash register)', 2, 10, 4, 6, 60],
+      [2, `${NBSP4}Bolt`, 2, 10, 4, 6, 60],
+      ['Total', '', 16, 70, 28, 42, 60],
+    ])
   })
 })

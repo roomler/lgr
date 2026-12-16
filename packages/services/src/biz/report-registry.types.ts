@@ -119,6 +119,13 @@ export interface ReportColumn {
    * the row has one, then its document number.
    */
   sortWith?: string[]
+  /**
+   * The heading a file prints when the export request sends no word for the column: English, for a column only a
+   * handler's own file has (FR-34.8's tree). Absent: the `labelKey`, as before.
+   */
+  heading?: string
+  /** Printed in a file whatever columns the request picked, before them (the tree's Level, FR-34.8). */
+  always?: boolean
 }
 
 /** One of several pages a cell opens: the cell lists them, each under its own label. */
@@ -140,6 +147,8 @@ export interface ReportResult {
     truncated?: boolean
     cap?: number
     rowCount?: number
+    /** The rows are in the order the file prints them (a tree, FR-34.8): the export does not sort them again. */
+    ordered?: boolean
     [k: string]: any
   }
 }
@@ -282,6 +291,17 @@ export interface ReportHandlerContext {
    * no caller (a test, the digest), which reads everything.
    */
   caller?: AccessCaller | null
+  /**
+   * FR-34.8: what an export request says of a file the handler lays out itself: the grid's sort and the words of the
+   * tree's "none" groups, in the reader's language. Absent on a run, and on an export that sends neither.
+   */
+  file?: ReportFileRequest
+}
+
+/** The parts of an export request a handler reads (`ReportHandlerContext.file`). Each is the request's, unchecked. */
+export interface ReportFileRequest {
+  sortBy?: { key: string; order?: 'asc' | 'desc' }[]
+  treeLabels?: { noTag?: string; noClient?: string; noSupplier?: string }
 }
 
 export interface ReportEntry extends ReportMeta {

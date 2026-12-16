@@ -87,13 +87,17 @@ function pickColumns(
   labels: Record<string, string> | undefined,
 ) {
   const defs = new Map(result.columns.map(c => [c.key, c]))
-  const ordered = keys?.length
+  const picked = keys?.length
     ? keys.map(k => defs.get(k)).filter((c): c is NonNullable<typeof c> => !!c)
     : result.columns
+  // A column the file always prints (the tree's Level, FR-34.8) goes before the picked ones, unless picked itself.
+  const ordered = keys?.length && picked.length
+    ? [...result.columns.filter(c => c.always && !picked.includes(c)), ...picked]
+    : picked
   const cols = ordered.length ? ordered : result.columns
   return cols.map(c => ({
     key: c.key,
-    header: (labels?.[c.key] || c.labelKey).slice(0, MAX_LABEL_LEN),
+    header: (labels?.[c.key] || c.heading || c.labelKey).slice(0, MAX_LABEL_LEN),
     type: c.type,
     // A document number prints on one line in the PDF, as on screen.
     ...(c.nowrap ? { nowrap: true } : {}),
@@ -137,7 +141,8 @@ export function exportTable(
 ) {
   const columns = pickColumns(result, b.columns, b.labels)
   const words = b.valueLabels && typeof b.valueLabels === 'object' ? b.valueLabels as Record<string, Record<string, unknown>> : {}
-  const sorted = sortReportRows(result.rows, b.sortBy, result.columns, {
+  // A tree is laid out by its handler, its siblings already in the grid's sort (FR-34.8): sorted again, it falls apart.
+  const sorted = result.meta?.ordered ? [...result.rows] : sortReportRows(result.rows, b.sortBy, result.columns, {
     word: (key, value) => {
       const word = words[key]?.[String(value)]
       return typeof word === 'string' ? word : undefined
@@ -335,6 +340,7 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
       locale: b.locale,
       sees: sightOf(user),
       caller: user,
+      file: { sortBy: b.sortBy, treeLabels: b.treeLabels },
     })
     if ('refused' in ran) return status(ran.refused.status, ran.refused.body)
     const result = withoutFieldGroups(ran.result, seesGroup(user))
@@ -402,6 +408,12 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
       }), { maxItems: 8 })),
       /** Column key → localized header, resolved by the UI from the registry's labelKeys. */
       labels: t.Optional(t.Record(t.String(), t.String())),
+      /** FR-34.8: the words of the profitability tree's "none" groups, in the reader's language. */
+      treeLabels: t.Optional(t.Object({
+        noTag: t.Optional(t.String({ maxLength: 120 })),
+        noClient: t.Optional(t.String({ maxLength: 120 })),
+        noSupplier: t.Optional(t.String({ maxLength: 120 })),
+      })),
       // Per `status` column: value → the word the UI prints for it.
       valueLabels: t.Optional(t.Record(t.String(), t.Record(t.String(), t.String()))),
       title: t.Optional(t.String()),
