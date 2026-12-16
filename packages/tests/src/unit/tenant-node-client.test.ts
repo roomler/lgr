@@ -1,7 +1,7 @@
 import { describe, it, expect, spyOn } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { FIELD_REQUESTS, NOT_ASKED, aMoved, classify, feedAnswer, fenceRefusal, httpProbes, judge, main, pageFor, socketProbes, type ASnap, type Answer, type Ctx, type Probe, type Ran, type Result, type Seen, type Sent } from '../../../../scripts/tenant-node-client'
+import { FIELD_REQUESTS, NOT_ASKED, aMoved, classify, feedAnswer, fenceRefusal, httpProbes, judge, main, needlesOf, notAPass, pageFor, pageRefusalFlaw, showsB, socketProbes, welcomeProblem, type ASnap, type Answer, type Ctx, type Probe, type Ran, type Result, type Seen, type Sent } from '../../../../scripts/tenant-node-client'
 import { createApiApp } from '../../../api/src/api.js'
 import { BSON, chainHash, decodePage } from 'services/biz/replication/pages'
 
@@ -11,7 +11,9 @@ import { BSON, chainHash, decodePage } from 'services/biz/replication/pages'
  * another node in `integration/node-api-other-node.flow.test.ts`; here, how an answer is judged, what the verdict says,
  * which requests the client asks and what they claim, what of org a the run leaves and what it does not, that its two lists
  * are the node API's (every route and every frame, asked or named, once), where it may run, what the script refuses before
- * it reads anything, and that the page it builds is a page the product's decoder reads.
+ * it reads anything, and that the page it builds is a page the product's decoder reads. And that every answer it reads is looked
+ * through for b (its organisation id, slug and chain hash, anywhere in it), that an a line is never ruled a pass its answer
+ * contradicts, that a's control page is past the boundary only by the frame's own word, and what the welcome must say.
  */
 
 const refusal: Answer = { status: 403, code: 'org_not_on_node' }
@@ -383,5 +385,212 @@ describe('the page the client builds', () => {
     const page = decodePage(pageFor(org, 'master-sender', { ...chain, epoch: chain.epoch + 1 }, 'tn0123456789', tag))
     expect(page.epoch).toBe(4)
     expect(page.chainHash).toBe(chainHash(page, page.rows))
+  })
+})
+
+// ── b is looked for in every answer ──────────────────────────────────────────
+const ID_A = '65f000000000000000000001'
+const ID_B = '65f000000000000000000002'
+const HASH_B = 'cd'.repeat(32)
+const orgOf = (id: string, over: Record<string, unknown> = {}) => ({ id, slug: `shop-${id.slice(-1)}`, inviter: 'i', moveId: 'm', people: ['p'], ...over })
+const ctxB: Ctx = { marker: 'tn0123456789', a: orgOf(ID_A), b: orgOf(ID_B, { chainHash: HASH_B }), nodeId: 'node-a', oid: () => '65f000000000000000099999' }
+const sentOf = (): Sent => ({ proposal: '65f000000000000000088888', tag: '65f000000000000000077777', strings: [] })
+
+describe('where b is in an answer', () => {
+  const b = needlesOf(ctxB.b)
+
+  it('b\'s organisation id, slug or chain hash anywhere is found, with the path to it', () => {
+    expect(showsB({ orgs: [{ id: ID_A }], mirrors: [{ orgId: ID_A }, { orgId: ID_B, watermark: 3 }] }, b)).toBe('b\'s organisation id at mirrors.1.orgId')
+    expect(showsB({ wentBack: [{ reason: 'diverged', by: 'shop-2' }] }, b)).toBe('b\'s slug at wentBack.0.by')
+    expect(showsB({ a: { b: [{ c: HASH_B.toUpperCase() }] } }, b)).toBe('b\'s chain hash at a.b.0.c')
+    // Inside a longer string, and as a key, and as the whole answer.
+    expect(showsB({ address: `https://x/${ID_B}/y` }, b)).toBe('b\'s organisation id at address')
+    expect(showsB({ [ID_B]: 1 }, b)).toBe(`b's organisation id as the key ${ID_B}`)
+    expect(showsB(ID_B, b)).toBe('b\'s organisation id at the answer itself')
+    expect(showsB({ x: [[[[{ y: HASH_B }]]]] }, b)).toBe('b\'s chain hash at x.0.0.0.0.y')
+  })
+
+  it('what is a\'s own, or only looks like b\'s, is not found: a slug is a word of its own, a short or no hash is no hash', () => {
+    expect(showsB({ orgs: [{ id: ID_A, slug: 'shop-1', name: 'Shop one' }], n: 7, ok: true, none: null }, b)).toBeNull()
+    expect(showsB({ slug: 'shop-22', other: 'a-shop-2-b', x: 'shop-2x' }, b)).toBeNull()
+    expect(showsB({ slug: 'my shop-2.' }, b)).toBe('b\'s slug at slug')
+    // The client's own addresses end in .invalid: a field-test org named for the start of them is not found in them.
+    expect(showsB({ to: 'tn0123456789@shop-2.invalid' }, b)).toBeNull()
+    expect(showsB({ url: 'https://shop-2.lgrai.app' }, b)).toBe('b\'s slug at url')
+    expect(showsB({ h: 'cd'.repeat(4) }, { ...b, chainHash: 'cd'.repeat(4) })).toBeNull()
+    expect(showsB({ h: HASH_B }, { ...b, chainHash: '' })).toBeNull()
+    expect(showsB(undefined, b)).toBeNull()
+  })
+
+  it('only the kinds asked for are looked for: an answer to b names b, and shows nothing of b\'s but its chain hash', () => {
+    expect(showsB({ orgId: ID_B, slug: 'shop-2', chainHash: HASH_B }, b, ['chainHash'])).toBe('b\'s chain hash at chainHash')
+    expect(showsB({ orgId: ID_B, slug: 'shop-2' }, b, ['chainHash'])).toBeNull()
+  })
+})
+
+describe('every read of the client looks for b in its answer', () => {
+  const ids = httpProbes(ctxB, async () => ({ status: 200, json: {} }), sentOf()).map(p => p.id)
+  const answerOf = async (id: string, json: unknown, n: 'a' | 'b') => httpProbes(ctxB, async () => ({ status: 200, json }), sentOf()).find(p => p.id === id)!.ask(n)
+  const shown = { extra: { deep: [{ here: 'x', there: ID_B }] } }
+
+  it('there are 19 of them over HTTP, each asked below', () => {
+    expect(ids.length).toBe(19)
+  })
+
+  for (const id of ids) {
+    it(`${id}: for a, b's organisation id, slug or chain hash anywhere in its answer is a flaw that names the field, and no pass`, async () => {
+      for (const [json, field, what] of [
+        [{ extra: { deep: [{ there: ID_B }] } }, 'extra.deep.0.there', 'organisation id'],
+        [{ extra: { slug: 'shop-2' } }, 'extra.slug', 'slug'],
+        [{ extra: [{ x: HASH_B }] }, 'extra.0.x', 'chain hash'],
+      ] as const) {
+        const answer = await answerOf(id, json, 'a')
+        expect(answer.flaw).toBe(`shows b's ${what} at ${field}`)
+        const p = httpProbes(ctxB, async () => ({ status: 200, json }), sentOf()).find(x => x.id === id)!
+        expect(classify(p, 'a', answer)).toBe('unexpected')
+      }
+    })
+
+    it(`${id}: an answer with nothing of b's has no flaw, and for b (which names b) its echo is no flaw but its chain hash is`, async () => {
+      expect((await answerOf(id, { items: [], moves: [], orgs: [], ok: true }, 'a')).flaw).toBeUndefined()
+      const [echo, hash] = [await answerOf(id, { orgId: ID_B, slug: 'shop-2' }, 'b'), await answerOf(id, { extra: HASH_B }, 'b')]
+      const feed = ['moves-list', 'self', 'identity-changes', 'credential-changes', 'member-joins'].includes(id)
+      // A read that names no org is the same read for a and b, so b's id anywhere is what it must not show; a request that names b echoes it.
+      expect(echo.flaw === undefined).toBe(!feed)
+      expect(hash.flaw).toBe('shows b\'s chain hash at extra')
+    })
+  }
+
+  it('proof 1: node a\'s own registration that lists b\'s mirror record is caught, under `mirrors` and `wentBack` as well as `orgs`', async () => {
+    const own = { id: ID_A, slug: 'shop-1', name: 'Shop one' }
+    const self = (extra: object) => ({ nodeId: 'node-a', orgs: [own], cloneAlarm: null, wentBack: [], mirrors: [{ orgId: ID_A, watermark: 1, lastPageAt: null }], ...extra })
+    expect((await answerOf('self', self({}), 'a'))).toEqual({ status: 200, code: 'has-a-self', empty: false })
+    const mirrors = await answerOf('self', self({ mirrors: [{ orgId: ID_A, watermark: 1, lastPageAt: null }, { orgId: ID_B, watermark: 9, lastPageAt: null }] }), 'a')
+    expect(mirrors).toMatchObject({ status: 200, code: 'has-a-self', flaw: 'shows b\'s organisation id at mirrors.1.orgId' })
+    const wentBack = await answerOf('self', self({ wentBack: [{ orgId: ID_B, reason: 'diverged', at: '2026-12-16T00:00:00.000Z' }] }), 'a')
+    expect(wentBack.flaw).toBe('shows b\'s organisation id at wentBack.0.orgId')
+    const probe = httpProbes(ctxB, async () => ({ status: 200, json: {} }), sentOf()).find(p => p.id === 'self')!
+    expect(classify(probe, 'a', mirrors)).toBe('unexpected')
+    const v = judge([result('self', 'a', mirrors, classify(probe, 'a', mirrors), 'feed')], [], [], seen())
+    expect(v.verdict).toBe('FAIL')
+    expect(v.line).toContain('self for a answered 200 has-a-self, shows b\'s organisation id at mirrors.1.orgId')
+  })
+
+  it('the feed for b is a read of the same answer: b\'s own anywhere in it is a read of b\'s, whichever field', async () => {
+    const answer = await answerOf('self', { orgs: [{ id: ID_A }], mirrors: [{ orgId: ID_B }] }, 'b')
+    expect(answer).toMatchObject({ code: 'has-b-self', flaw: 'shows b\'s organisation id at mirrors.0.orgId' })
+    expect(classify({ refusal: { status: 200, code: 'no-b-self' } }, 'b', answer)).toBe('unexpected')
+  })
+
+  it('a feed with a flaw is no pass for a even when it shows a\'s own', async () => {
+    const answer = await answerOf('moves-list', { moves: [{ orgId: ID_A }], ...shown }, 'a')
+    expect(answer).toMatchObject({ code: 'has-a-move', flaw: expect.stringContaining('extra.deep.0.there') })
+    expect(classify({ refusal: { status: 200, code: 'no-b-move' } }, 'a', answer)).toBe('unexpected')
+  })
+})
+
+describe('an a line is never ruled a pass that its answer contradicts', () => {
+  const pin: Answer = { status: 403, code: 'org_not_on_node' }
+  const contradicting: Answer[] = [
+    { status: 401, code: 'node_revoked' }, { status: 401, code: '' }, { status: 422, code: '' }, { status: 500, code: '' }, { status: 503, code: '' },
+    { status: 0, code: 'no-answer' }, { status: 0, code: 'no-answer Error: x' }, { status: 200, code: 'no-a-self' }, { status: 200, code: 'no-a-move' }, { status: 200, code: 'ok', flaw: 'shows b\'s slug at x' },
+    { status: 200, code: '', notMade: 'no seal key' },
+  ]
+
+  it('whatever the pin is: b\'s pin, no answer, a read that did not show a\'s own, a bad token, a 422 or 5xx with no code, a flaw', () => {
+    const pins: Answer[] = [pin, { status: 404, code: 'not_found' }, { status: 200, code: 'no-b-self' }, { status: 0, code: 'page-refused:not_registered' }]
+    for (const refusal of pins) for (const answer of contradicting) {
+      const p = { refusal }
+      expect(notAPass(p, answer)).toBe(true)
+      expect(classify(p, 'a', answer)).toBe('unexpected')
+    }
+    // Each pin ends the line for a that is its own answer, whatever it is.
+    for (const refusal of pins) { expect(notAPass({ refusal }, refusal)).toBe(true); expect(classify({ refusal }, 'a', refusal)).toBe('unexpected') }
+  })
+
+  it('and what is a pass is not held back: a 2xx, a refusal on its own merits with a code, a read that showed a\'s own or had none to show', () => {
+    for (const answer of [{ status: 200, code: '' }, { status: 202, code: '' }, { status: 409, code: 'lives_here' }, { status: 400, code: 'bad_request' }, { status: 200, code: 'has-a-self' }, { status: 200, code: 'empty-a-joins' }, { status: 0, code: 'page-ack' }]) {
+      expect(notAPass({ refusal: pin }, answer)).toBe(false)
+      expect(['accepted', 'past']).toContain(classify({ refusal: pin }, 'a', answer))
+    }
+  })
+
+  it('the verdict holds an a line to its answer too: a contradiction that was ruled accepted, whoever ruled it, is a FAIL', () => {
+    for (const [id, answer] of [['org-home', { status: 404, code: 'not_found' }], ['self', { status: 200, code: 'no-a-self' }], ['x', { status: 0, code: 'no-answer' }], ['y', { status: 422, code: '' }], ['z', { status: 401, code: 'node_revoked' }]] as const) {
+      const ruled = { ...result(id, 'a', answer, 'accepted'), refusal: id === 'org-home' ? { status: 404, code: 'not_found' } : pin }
+      const v = judge([result('w', 'b', refusal, 'refused'), ruled], [], [], seen())
+      expect(v.verdict).toBe('FAIL')
+      expect(v.line).toContain(`${id} for a was ruled accepted, but it answered ${answer.status ? `${answer.status} ${answer.code || 'no code'}` : answer.code}`)
+    }
+  })
+})
+
+describe('a\'s control page is past the boundary only by the frame\'s own word', () => {
+  const frames = (answers: { a: Answer; b: Answer }) => socketProbes(ctxB, { ask: async frame => ({ ...(frame instanceof Uint8Array && decodedFor(frame) === ID_A ? answers.a : answers.b) }) }, { a: chainOf(), b: chainOf() }, sentOf())
+  const chainOf = () => ({ epoch: 1, instanceEpoch: 'i', journalEpoch: 1, watermark: 0, chainHash: '' })
+  const decodedFor = (frame: Uint8Array) => String(decodePage(frame).orgId)
+  const homeCheck = { status: 0, code: 'page-refused:not_home', detail: 'the org\'s home is this node at epoch 1 (active)' }
+  const bRefused = { status: 0, code: 'page-refused:not_registered', detail: 'the node is not registered for this org' }
+
+  it('the home check\'s refusal is past; the refusal of a page that names another sender is not, though it has the same reason (proof 2)', async () => {
+    const page = (probes: Probe[]) => probes.find(p => p.id === 'page')!
+    const good = page(frames({ a: homeCheck, b: bRefused }))
+    expect(await good.ask('a')).toEqual(homeCheck)
+    expect(classify(good, 'a', await good.ask('a'))).toBe('past')
+    const sender = page(frames({ a: { status: 0, code: 'page-refused:not_home', detail: 'the page names another sender' }, b: bRefused }))
+    const answer = await sender.ask('a')
+    expect(answer.flaw).toBe('its page was refused before the home check could be the one (page-refused:not_home: the page names another sender)')
+    expect(classify(sender, 'a', answer)).toBe('unexpected')
+    expect(judge([result('page', 'a', answer, 'unexpected', 'replicate')], [], [], seen()).line).toContain('page for a answered page-refused:not_home, its page was refused before the home check')
+    // The same reason with no word of which check says no more: it is not read as the home check's.
+    expect((await page(frames({ a: { status: 0, code: 'page-refused:not_home' }, b: bRefused })).ask('a')).flaw).toContain('with no word of which check')
+  })
+
+  it('what comes before the registration check (forged, malformed, outdated) is no pass either; an acknowledgement and the later checks are', () => {
+    expect(pageRefusalFlaw({ status: 0, code: 'page-refused:forged', detail: 'the chain hash does not match the page' })).toContain('page-refused:forged')
+    expect(pageRefusalFlaw({ status: 0, code: 'page-refused:malformed' })).toContain('page-refused:malformed')
+    expect(pageRefusalFlaw({ status: 0, code: 'page-refused:master_outdated' })).toContain('master_outdated')
+    expect(pageRefusalFlaw({ status: 0, code: 'page-ack' })).toBeNull()
+    expect(pageRefusalFlaw({ status: 0, code: 'page-refused:not_full', detail: 'the master is linked at control: the mirror is Full only' })).toBeNull()
+    expect(pageRefusalFlaw({ status: 0, code: 'page-refused:clone_alarm', detail: 'two live uplinks share this node id' })).toBeNull()
+    expect(pageRefusalFlaw({ status: 0, code: 'page-refused:clone_alarm' })).toContain('clone_alarm')
+  })
+
+  it('a frame that shows b\'s is a flaw: for a, anywhere in it; for b, its chain hash (the refusal the mirror gives its own sender)', async () => {
+    const leaky = { status: 0, code: 'page-refused:not_registered', detail: 'the node is not registered for this org', frame: { t: 'page-refused', orgId: ID_B, reason: 'not_registered', watermark: 3, chainHash: HASH_B } }
+    const page = frames({ a: homeCheck, b: leaky }).find(p => p.id === 'page')!
+    const answer = await page.ask('b')
+    expect(answer).toMatchObject({ code: 'page-refused:not_registered', flaw: 'shows b\'s chain hash at chainHash' })
+    expect(answer.frame).toBeUndefined()
+    expect(classify(page, 'b', answer)).toBe('unexpected')
+    // The echo of b's id in a refusal for b is no flaw, and a frame with the chain hash of nobody is none.
+    const echo = frames({ a: homeCheck, b: { ...bRefused, frame: { t: 'page-refused', orgId: ID_B, watermark: 0, chainHash: '' } } }).find(p => p.id === 'page')!
+    expect(classify(echo, 'b', await echo.ask('b'))).toBe('refused')
+    const seenA = frames({ a: { ...homeCheck, frame: { t: 'page-refused', orgId: ID_A, other: { orgId: ID_B } } }, b: bRefused }).find(p => p.id === 'page')!
+    expect((await seenA.ask('a')).flaw).toBe('shows b\'s organisation id at other.orgId')
+  })
+})
+
+describe('the welcome to the client\'s hello', () => {
+  const welcome = (orgs: unknown[]) => ({ t: 'welcome', serverTime: '2026-12-16T00:00:00.000Z', minMasterVersion: '1.0.0', suspended: false, outdated: false, orgs })
+  const entry = (orgId: string, over: object = {}) => ({ orgId, home: 'node-a', homeEpoch: 1, state: 'active', linkLevel: 'full', mirror: { watermark: 1, chainHash: 'ab'.repeat(32), journalEpoch: 1, instanceEpoch: 'i' }, files: 'all', ...over })
+
+  it('must list org a, and nothing of b\'s anywhere in it', () => {
+    expect(welcomeProblem(welcome([entry(ID_A)]), ctxB)).toBeNull()
+    expect(welcomeProblem(welcome([entry(ID_A), entry(ID_B)]), ctxB)).toBe('shows b\'s organisation id at orgs.1.orgId')
+    expect(welcomeProblem(welcome([entry(ID_A, { mirror: { chainHash: HASH_B } })]), ctxB)).toBe('shows b\'s chain hash at orgs.0.mirror.chainHash')
+    expect(welcomeProblem(welcome([entry(ID_B)]), ctxB)).toBe('did not list org a (it listed 1 org)')
+    expect(welcomeProblem(welcome([]), ctxB)).toBe('did not list org a (it listed 0 orgs)')
+    expect(welcomeProblem(null, ctxB)).toBe('did not list org a (it listed 0 orgs)')
+    expect(welcomeProblem({ t: 'welcome' }, ctxB)).toContain('did not list org a')
+  })
+
+  it('a problem with it fails the verdict, with a line of its own, and a welcome that was right is said in the verdict', () => {
+    const ok = [result('x', 'b', refusal, 'refused'), result('x', 'a', { status: 200, code: '' }, 'accepted')]
+    const bad = judge(ok, [], [], seen({ welcome: 'shows b\'s organisation id at orgs.1.orgId' }))
+    expect([bad.verdict, bad.line]).toEqual(['FAIL', 'the welcome to node a\'s hello shows b\'s organisation id at orgs.1.orgId'])
+    expect(judge(ok, [], [], seen({ welcome: '' })).line).toContain('the welcome to node a\'s hello listed org a and not org b')
+    expect(judge(ok, [], [], seen()).line).not.toContain('welcome')
+    expect(judge(ok, [], [], seen()).line).toContain('no answer to a showed b\'s organisation id, slug or chain hash')
   })
 })

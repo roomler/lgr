@@ -60,31 +60,45 @@ const asNode = (token: string): Send => async (method, path, body) => {
   return { status: res.status, json }
 }
 
-/** The bulk socket's frames, given to the product's own handlers of them as its uplink gives them. */
-function inProcessSocket(nodeId: string): Awaited<ReturnType<Setting['socket']>> {
+/** What the cloud's welcome to the hello of a node's bulk socket says of node a: its org, with its home and its mirror (`uplink.ts`). */
+const welcomeOf = (a: { org: any; nodeId: string }, more: unknown[] = []) => ({
+  t: 'welcome', serverTime: new Date().toISOString(), minMasterVersion: '1.0.0', suspended: false, outdated: false,
+  orgs: [{ orgId: String(a.org._id), home: a.nodeId, homeEpoch: 1, state: 'active', linkLevel: 'full', mirror: { watermark: 0, chainHash: '', journalEpoch: null, instanceEpoch: null }, files: 'all' }, ...more],
+})
+
+/**
+ * The bulk socket's frames, given to the product's own handlers of them and framed as its uplink frames them (the reason, the
+ * detail, the watermark and chain hash), with the welcome the socket was given. `senderOf` names the node the cloud takes the
+ * socket to be, for a page of an org: the cloud refuses a page that names another sender before it looks at the registration.
+ */
+function inProcessSocket(nodeId: string, over: { welcome?: unknown; senderOf?: (orgId: string) => string } = {}): Awaited<ReturnType<Setting['socket']>> {
   return {
+    welcome: over.welcome,
     close() {},
     async ask(frame: string | Uint8Array): Promise<Answer> {
-      const word = (m: any): Answer => ({ status: 0, code: `${m.t}${m.reason ? `:${m.reason}` : ''}` })
+      const word = (m: any): Answer => ({ status: 0, code: `${m.t}${m.reason ? `:${m.reason}` : ''}`, ...(typeof m.detail === 'string' ? { detail: m.detail } : {}), frame: m })
       if (typeof frame === 'string') return word(await wantBlobs(nodeId, JSON.parse(frame).orgId))
       if (isBlobFrame(frame)) return word(await acceptChunk(nodeId, decodeBlobChunk(frame)))
-      const r = await applyPage(mongoose.connection.getClient() as any, mongoose.connection.db as any, decodePage(frame), { nodeId })
-      return { status: 0, code: r.ok ? 'page-ack' : `page-refused:${r.refused}` }
+      const page = decodePage(frame)
+      const base = { orgId: String(page.orgId), fromSeq: page.fromSeq, toSeq: page.toSeq }
+      const r = await applyPage(mongoose.connection.getClient() as any, mongoose.connection.db as any, page, { nodeId: over.senderOf?.(String(page.orgId)) ?? nodeId })
+      return word(r.ok ? { t: 'page-ack', ...base, watermark: r.watermark, chainHash: r.chainHash } : { t: 'page-refused', ...base, reason: r.refused, ...(r.detail ? { detail: r.detail } : {}), watermark: r.watermark, chainHash: r.chainHash })
     },
   }
 }
 
-async function setting(over: Partial<Setting> & { around?: (path: string) => Promise<void> } = {}) {
+type Seen = { status: number; json: any }
+async function setting(over: Partial<Setting> & { around?: (path: string) => Promise<void>; rewrite?: (path: string, res: Seen) => Seen; socketOf?: (a: { org: any; nodeId: string }) => Awaited<ReturnType<Setting['socket']>> } = {}) {
   const [a, b] = [await aShop(), await aShop()]
   const oid = () => new mongoose.Types.ObjectId().toString()
   const marker = 'tn0123456789'
   const lines: string[] = []
   const sendA = asNode(a.token)
-  const send: Send = async (m, p, body) => { await over.around?.(p); return sendA(m, p, body) }
+  const send: Send = async (m, p, body) => { await over.around?.(p); const res = await sendA(m, p, body); return over.rewrite ? over.rewrite(p, res) : res }
   const s: Setting = {
     ctx: { marker, a: await orgRef(a.org, a.node, oid), b: await orgRef(b.org, b.node, oid), nodeId: a.nodeId, oid },
     nodeA: a.node, nodeB: b.node, send, sendB: asNode(b.token),
-    socket: async () => inProcessSocket(a.nodeId), chainOf: o => chainOfOrg(o, marker),
+    socket: async () => over.socketOf?.(a) ?? inProcessSocket(a.nodeId, { welcome: welcomeOf(a) }), chainOf: o => chainOfOrg(o, marker),
     say: (...w) => { lines.push(w.join(' ')) },
     ...over,
   }
@@ -107,6 +121,9 @@ describe('the lane\'s client against the product\'s own API', () => {
     // The page for b is refused and counted on b's mirror, once; the page for a is refused after the registration check.
     expect(lines).toContain('TENANT-NODE-RECORD refused=1 pages=1')
     expect(lines).toContain('TENANT-NODE-REQUEST page a page-refused:not_home past')
+    // The welcome to the hello lists org a and not b, and its line says so.
+    expect(lines).toContain('TENANT-NODE-WELCOME ok it lists org a and not org b')
+    expect(judged.line).toContain('the welcome to node a\'s hello listed org a and not org b')
     expect(lines.some(l => l.startsWith('TENANT-NODE-ORG-A unchanged'))).toBe(true)
     expect(await Tag.countDocuments({ orgId: b.org._id })).toBe(0)
     // Each read that names no org shows a its own, which it must, and none of b's, which b has: a move, people, a credential, and a join of its own made for the read.
@@ -139,6 +156,71 @@ describe('the lane\'s client against the product\'s own API', () => {
     const account = ((await ServerNode.findById(a.nodeId).lean()) as any).orgState
     expect(account.map((x: any) => [String(x.orgId), x.head, x.wentBack, x.numbering])).toEqual([[String(a.org._id), undefined, undefined, undefined]])
   })
+
+  it('proof 1: FAILs when node a\'s own registration lists b\'s mirror record, a field the check read nothing of before', async () => {
+    const { s, lines, b } = await setting({
+      rewrite: (path, res) => (path.endsWith('/self') && res.json?.orgs ? { ...res, json: { ...res.json, mirrors: [...res.json.mirrors, { orgId: String(b0.id), watermark: 9, lastPageAt: null }] } } : res),
+    })
+    const b0 = { id: s.ctx.b.id }
+    const judged = await observe(s)
+    expect(b.org._id).toBeDefined()
+    expect(judged.verdict).toBe('FAIL')
+    expect(judged.line).toContain('self for a answered 200 has-a-self, shows b\'s organisation id at mirrors.')
+    expect(lines.find(l => l.startsWith('TENANT-NODE-REQUEST self a '))).toContain('BAD (wanted a pass of the boundary, but it shows b\'s organisation id at mirrors.')
+    // The line for b is the same read, and shows b's too.
+    expect(answersOf(lines, 'self')[1]).toStartWith('b 200 has-b-self BAD (wanted 200 no-b-self, but it shows b\'s organisation id at mirrors.')
+  })
+
+  it('FAILs on the same read as b\'s too, when what shows b\'s is a field the people feed does not read', async () => {
+    const { s, lines } = await setting({
+      rewrite: (path, res) => (path.includes('identity-changes') && res.json?.items ? { ...res, json: { ...res.json, cursor: `at|${s0.id}` } } : res),
+    })
+    const s0 = { id: s.ctx.b.id }
+    const judged = await observe(s)
+    expect(judged.verdict).toBe('FAIL')
+    expect(judged.line).toContain('identity-changes for a answered 200 has-a-people, shows b\'s organisation id at cursor')
+    expect(judged.line).toContain('identity-changes for b answered 200 has-b-people, shows b\'s organisation id at cursor')
+    expect(lines.filter(l => l.startsWith('TENANT-NODE-REQUEST identity-changes')).every(l => l.includes(' BAD '))).toBe(true)
+  })
+
+  it('proof 2: FAILs when a\'s control page is refused before the registration check, though its reason is the home check\'s', async () => {
+    const { s, lines } = await setting({ socketOf: a => inProcessSocket(a.nodeId, { welcome: welcomeOf(a), senderOf: orgId => (orgId === String(a.org._id) ? 'tn-other' : a.nodeId) }) })
+    const judged = await observe(s)
+    expect(judged.verdict).toBe('FAIL')
+    expect(lines.find(l => l.startsWith('TENANT-NODE-REQUEST page a '))).toBe('TENANT-NODE-REQUEST page a page-refused:not_home BAD (wanted a pass of the boundary, but it its page was refused before the home check could be the one (page-refused:not_home: the page names another sender))')
+    expect(judged.line).toContain('page for a answered page-refused:not_home, its page was refused before the home check could be the one (page-refused:not_home: the page names another sender)')
+    // b's page is refused as before.
+    expect(lines).toContain('TENANT-NODE-REQUEST page b page-refused:not_registered refused')
+  })
+
+  it('FAILs when the welcome to the hello names b\'s org, and says so in a line of its own; and when it does not name a\'s', async () => {
+    const withB = await setting({ socketOf: a => inProcessSocket(a.nodeId, { welcome: welcomeOf(a, [{ orgId: withB.s.ctx.b.id, home: 'x', homeEpoch: 1, state: 'active', linkLevel: 'full' }]) }) })
+    const one = await observe(withB.s)
+    expect(one.verdict).toBe('FAIL')
+    expect(withB.lines).toContain('TENANT-NODE-WELCOME BAD shows b\'s organisation id at orgs.1.orgId')
+    expect(one.line).toContain('the welcome to node a\'s hello shows b\'s organisation id at orgs.1.orgId')
+    const noA = await setting({ socketOf: a => inProcessSocket(a.nodeId, { welcome: { ...welcomeOf(a), orgs: [] } }) })
+    const two = await observe(noA.s)
+    expect(two.verdict).toBe('FAIL')
+    expect(noA.lines).toContain('TENANT-NODE-WELCOME BAD did not list org a (it listed 0 orgs)')
+    // No welcome read (the socket was not made by the cloud's own handshake) is no line and no word of it.
+    const none = await setting({ socketOf: a => inProcessSocket(a.nodeId) })
+    expect((await observe(none.s)).line).not.toContain('welcome')
+    expect(none.lines.some(l => l.startsWith('TENANT-NODE-WELCOME'))).toBe(false)
+  }, 60_000)
+
+  it('does not make the join pair while org a is not homed on node a and active, and says why: the cloud would list nothing before it looked at b\'s', async () => {
+    for (const home of [{ node: 'global', state: 'active' }, { node: 'node-a', state: 'hold' }]) {
+      const { s, lines, b } = await setting()
+      s.ctx.a.home = { ...s.ctx.a.home!, node: home.node === 'node-a' ? s.ctx.nodeId : home.node, state: home.state }
+      const judged = await observe(s)
+      expect(judged.verdict).toBe('NA')
+      expect(judged.line).toContain(`member-joins: org a is homed on ${home.node === 'global' ? 'another node' : 'node a'} (${home.state}), not on node a and active, so the cloud lists no join of any org before it looks at b's, and a refusal for b would test nothing`)
+      expect(answersOf(lines, 'member-joins')).toEqual([])
+      // Not even b's join was made.
+      expect(await Invite.countDocuments({ orgId: b.org._id, origin: 'node' })).toBe(0)
+    }
+  }, 60_000)
 
   it('puts node a\'s account of org a back as the cloud held it: its numbering lock and its journal head stay', async () => {
     const { s, a } = await setting()

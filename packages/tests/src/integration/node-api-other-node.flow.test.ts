@@ -8,13 +8,14 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { createApiApp } from '../../../api/src/api.js'
-import { FencedExport, Identity, Invite, MirrorBlob, OnpremCredential, OrgHome, OrgMove, RelayJob, ServerNode, User } from 'db/models'
+import { FencedExport, Identity, Invite, MirrorBlob, MirrorState, OnpremCredential, OrgHome, OrgMove, RelayJob, ServerNode, User } from 'db/models'
 import { mongoose } from 'db/connection'
 import { forgetAllHomes } from 'db/home/home'
 import { generateSealKey } from 'services/biz/crypto/node-seal'
 import { authorize } from 'services/biz/idp/idp.service'
 import { blobUnavailable } from 'services/biz/replication/mirror-blobs'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
+import { showsB } from '../../../../scripts/tenant-node-client'
 
 /**
  * What the node API does for ANOTHER node (FR-20 criterion 38, roomler/lgr#1262), asked as node a about the things of org b
@@ -168,6 +169,17 @@ describe('node a asks for what is org b\'s: its joins, its jobs, its code, its p
   it('node a sees none of b\'s in what the cloud tells it: its registration, its people, its credentials', async () => {
     const [a, b] = [await shop(), await shop()]
     expect(((await a.call('GET', '/api/node/v1/self')).json.orgs as any[]).map(o => o.id)).toEqual([a.orgId])
+    // Each org has a mirror record with a chain, and a refusal that says its history went back: the registration says that of a's, in
+    // `mirrors` and `wentBack`, and not a word of b's, in any field of it (the client looks for b's id, slug and chain hash in all of it).
+    const refusedAt = new Date(Date.now() - 60_000)
+    const chains = { a: 'ab'.repeat(32), b: 'cd'.repeat(32) }
+    for (const [s, hash] of [[a, chains.a], [b, chains.b]] as const) {
+      await MirrorState.create({ orgId: s.org._id, nodeId: s.nodeId, watermark: 7, chainHash: hash, instanceEpoch: 'inst', journalEpoch: 1, lastPageAt: new Date(refusedAt.getTime() - 60_000), lastRefusal: { reason: 'diverged', at: refusedAt } } as any)
+    }
+    const self = await a.call('GET', '/api/node/v1/self')
+    expect([(self.json.mirrors as any[]).map(m => m.orgId), (self.json.wentBack as any[]).map(m => m.orgId)]).toEqual([[a.orgId], [a.orgId]])
+    expect(showsB(self.json, { id: b.orgId, slug: String(b.org.slug), chainHash: chains.b })).toBeNull()
+    expect(showsB(self.json, { id: a.orgId, slug: String(a.org.slug), chainHash: chains.a })).not.toBeNull()
     const people = ((await a.call('GET', '/api/node/v1/identity-changes?limit=500')).json.items as any[]).map(i => i.iid)
     expect(people).toContain(String(a.identity._id))
     expect(people).not.toContain(String(b.identity._id))

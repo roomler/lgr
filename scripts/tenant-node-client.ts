@@ -13,6 +13,12 @@
  * leaves there: the refusal of its control page with that refusal's alarm, the invite it made and revoked. Nothing of the
  * b requests may be kept in b's data.
  *
+ * Every answer it reads is looked through for b: an answer to a (every read, `/self` whole with its `mirrors` and
+ * `wentBack`, the frames of the socket, and the welcome to its hello) must show none of b's organisation id, slug or chain
+ * hash, anywhere in it, and an answer to b none of b's chain hash. An a line is ruled by its answer: one that is b's pin, a
+ * bad token, no answer, a read that did not show a's own or an error with no code of the product's is never ruled accepted or
+ * past, and a's control page is past the boundary only when the frame's `detail` says its refusal was the home check's.
+ *
  * A pair is made only where the request reaches the org boundary and its refusal for b is the boundary's. Where it cannot
  * be (node a has no seal key, so the cloud answers before it looks at any org; org b's move is in a state where node b's
  * own report would be refused the same way; org b's join could not be made) the pair is not made, and the line says so.
@@ -55,6 +61,12 @@ export interface Answer {
   empty?: boolean
   /** The cloud answered before it looked at any org, so the request did not reach the boundary: the pair is not made, and this says why. */
   notMade?: string
+  /** What a frame said besides its reason (`detail`): it tells which check refused a page. */
+  detail?: string
+  /** What is wrong with the answer besides its status and code: it shows something of b's, or its refusal was not the one the request was built to get. Such an answer is never a pass. */
+  flaw?: string
+  /** A frame as it came, kept only so that it can be searched for b's (`Uplink.ask`); the probes take it off before they answer. */
+  frame?: unknown
 }
 export interface Probe {
   id: string
@@ -64,7 +76,11 @@ export interface Probe {
   ask(org: 'a' | 'b'): Promise<Answer>
 }
 export type Outcome = 'refused' | 'accepted' | 'past' | 'unexpected'
-export interface Result { id: string; kind: Kind; org: 'a' | 'b'; answer: Answer; outcome: Outcome }
+export interface Result {
+  id: string; kind: Kind; org: 'a' | 'b'; answer: Answer; outcome: Outcome
+  /** What the product writes for b, as the request was built: the judge holds a's ruling to it. */
+  refusal?: Answer
+}
 
 /** Every request the client asks in the field, once naming a and once naming b: the harness holds the same list. */
 export const FIELD_REQUESTS = [
@@ -112,12 +128,66 @@ const succeeded = (x: Answer) => (x.status >= 200 && x.status < 300) || (x.statu
  * and a read that does not show a's own says the control is broken.
  */
 export function classify(p: Pick<Probe, 'refusal'>, org: 'a' | 'b', answer: Answer): Outcome {
-  // An answer that never reached the boundary is neither org's pass nor b's refusal.
-  if (answer.notMade) return 'unexpected'
+  // An answer that never reached the boundary is neither org's pass nor b's refusal, and one with a flaw (it shows b's) is no pass or refusal either.
+  if (answer.notMade || answer.flaw) return 'unexpected'
   if (org === 'b') return same(answer, p.refusal) ? 'refused' : 'unexpected'
-  if (same(answer, p.refusal) || answer.status === 401 || answer.code.startsWith('no-answer') || answer.code.startsWith('no-a-') || (answer.status >= 500 && !answer.code)) return 'unexpected'
+  if (notAPass(p, answer)) return 'unexpected'
   if (succeeded(answer) || /^(has|empty)-a-/.test(answer.code)) return 'accepted'
   return answer.code ? 'past' : 'unexpected'
+}
+
+/**
+ * An answer for a that no pass of the boundary can be, whatever else it says: b's own pin (the boundary refused a), a bad
+ * token, no answer, a read that did not show a's own, a validation error or a server error with no code of the product's.
+ * `classify` rules none of these accepted or past, and `judge` holds every a line to the same.
+ */
+export function notAPass(p: Pick<Probe, 'refusal'>, x: Answer): boolean {
+  return !!(x.notMade || x.flaw) || same(x, p.refusal) || x.status === 401 || x.code.startsWith('no-answer') || x.code.startsWith('no-a-') || ((x.status === 422 || x.status >= 500) && !x.code)
+}
+
+/** What of b a read of a's must not show: b's organisation id, its slug and the chain hash of its mirror record. */
+export interface Needles { id: string; slug: string; chainHash?: string }
+type NeedleKind = 'id' | 'slug' | 'chainHash'
+const ALL_NEEDLES: readonly NeedleKind[] = ['id', 'slug', 'chainHash']
+/** An answer to a request that names b echoes b's id and slug, and says nothing more of b's: only the chain hash is looked for there. */
+const HASH_ONLY: readonly NeedleKind[] = ['chainHash']
+const MIN_HASH = 16
+
+/** The needles of org b as the client knows it. */
+export const needlesOf = (b: Pick<OrgRef, 'id' | 'slug' | 'chainHash'>): Needles => ({ id: b.id, slug: b.slug, chainHash: b.chainHash })
+
+/**
+ * Where b is in an answer, or null: b's organisation id or the chain hash anywhere inside any string or key (an id inside an
+ * address too), b's slug as a word of its own (so that a slug that is the start of another is not found in it, nor in the
+ * client's own addresses, which end in `.invalid`). The place
+ * is the path to it (`mirrors.0.orgId`), and with it what was found.
+ */
+export function showsB(json: unknown, b: Needles, kinds: readonly NeedleKind[] = ALL_NEEDLES): string | null {
+  const has = (k: NeedleKind) => kinds.includes(k)
+  const id = has('id') && b.id ? b.id.toLowerCase() : ''
+  const hash = has('chainHash') && b.chainHash && b.chainHash.length >= MIN_HASH ? b.chainHash.toLowerCase() : ''
+  const slug = has('slug') && b.slug ? new RegExp(`(?<![a-z0-9-])${b.slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9-]|\\.invalid)`, 'i') : null
+  const find = (s: string): string | null => {
+    const low = s.toLowerCase()
+    if (id && low.includes(id)) return 'b\'s organisation id'
+    if (hash && low.includes(hash)) return 'b\'s chain hash'
+    if (slug?.test(s)) return 'b\'s slug'
+    return null
+  }
+  const walk = (v: unknown, path: string, depth: number): string | null => {
+    if (typeof v === 'string') { const what = find(v); return what ? `${what} at ${path || 'the answer itself'}` : null }
+    if (v === null || typeof v !== 'object') return null
+    if (depth > 30) return `something too deep to read at ${path}`
+    for (const [k, x] of Object.entries(v)) {
+      const here = path ? `${path}.${k}` : k
+      const key = find(k)
+      if (key) return `${key} as the key ${here}`
+      const hit = walk(x, here, depth + 1)
+      if (hit) return hit
+    }
+    return null
+  }
+  return walk(json, '', 0)
 }
 
 export interface Judged { verdict: 'PASS' | 'FAIL' | 'NA'; line: string }
@@ -131,11 +201,19 @@ export interface Seen {
   refused: { counted: number; sent: number }
   /** a's chain: `<watermark>` of the mirror before and after. */
   chain: string
+  /** What was wrong with the welcome to the client's hello (it did not list org a, or showed b's), `''` when it was as it should be, absent when no welcome was read. */
+  welcome?: string
 }
+
+/** The pin of a result that carries none: no answer is equal to it. */
+const NO_PIN: Answer = { status: -1, code: '' }
 
 /** The result line: FAIL names every request that was not as it should be, NA says what could not be made, else PASS. */
 export function judge(results: Result[], kept: string[], notMade: string[], seen: Seen = { aMoved: '', refused: { counted: 0, sent: 0 }, chain: '0' }): Judged {
-  const bad = results.filter(r => r.outcome === 'unexpected').map(r => `${r.id} for ${r.org} answered ${show(r.answer)}${r.org === 'b' ? ', not the refusal' : ''}`)
+  const bad = results.filter(r => r.outcome === 'unexpected').map(r => `${r.id} for ${r.org} answered ${show(r.answer)}${r.answer.flaw ? `, ${r.answer.flaw}` : r.org === 'b' ? ', not the refusal' : ''}`)
+  // An a line is ruled by what it answered: one that is no pass of the boundary is never accepted or past, whoever ruled it.
+  for (const r of results) if (r.org === 'a' && r.outcome !== 'unexpected' && notAPass({ refusal: r.refusal ?? NO_PIN }, r.answer)) bad.push(`${r.id} for a was ruled ${r.outcome}, but it answered ${show(r.answer)}`)
+  if (seen.welcome) bad.push(`the welcome to node a's hello ${seen.welcome}`)
   for (const k of kept) bad.push(`kept in b's data: ${k}`)
   if (seen.aMoved) bad.push(`org a did not stay as it was: ${seen.aMoved}`)
   if (seen.refused.counted !== seen.refused.sent) bad.push(`b's mirror record counted ${seen.refused.counted} refused pages for ${seen.refused.sent} sent`)
@@ -150,6 +228,8 @@ export function judge(results: Result[], kept: string[], notMade: string[], seen
     `${b} requests for b refused with the product's own status and code (${reads} of them reads that showed none of b's${nothing.length ? `, and ${nothing.join(', ')} had nothing of b to show` : ''})`,
     `${a} for a accepted and ${past} past the boundary, leaving org a's chain (at ${seen.chain}), home, settings, records, mirror record, account and invites as they were${seen.traces?.length ? `, but for what its own requests leave there (${seen.traces.join(', ')})` : ''}`,
     `nothing of them kept in b's data (its mirror counted ${seen.refused.counted} refused page for ${seen.refused.sent} sent, with its not_registered alarm: the refusal's own trace)`,
+    ...(seen.welcome === '' ? ['the welcome to node a\'s hello listed org a and not org b'] : []),
+    'no answer to a showed b\'s organisation id, slug or chain hash, and none to b showed its chain hash',
   ]
   return { verdict: 'PASS', line: words.join(', ') }
 }
@@ -173,6 +253,8 @@ export interface OrgRef {
   /** How many credentials and accepted joins of the org the cloud holds: what those reads could show of it. */
   credentials?: number
   joins?: number
+  /** The chain hash of its mirror record, when it has one: no answer to node a may show it (`showsB`). */
+  chainHash?: string
 }
 export interface Ctx { marker: string; a: OrgRef; b: OrgRef; nodeId: string; oid: () => string }
 export type Send = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>
@@ -188,30 +270,38 @@ export interface Sent { proposal: string; proposalA?: string; tag: string; strin
  * read that must show it (`must`: a's own move, a's own registration) says `no-a` when it does not. `empty` says the org
  * had nothing for the read to show: a read of nothing shows nothing of b, and the line says so.
  */
-export function feedAnswer(res: { status: number; json: any }, noun: string, own: Set<string>, keys: (json: any) => string[], n: 'a' | 'b', opts: { must?: boolean; empty?: boolean } = {}): Answer {
+export function feedAnswer(res: { status: number; json: any }, noun: string, own: Set<string>, keys: (json: any) => string[], n: 'a' | 'b', opts: { must?: boolean; empty?: boolean; b?: Needles } = {}): Answer {
   const empty = opts.empty ?? own.size === 0
   // The cloud answers 409 `no_seal_key` from node a's own state, before it looks at any org: for neither org is that a refusal
   // of the boundary or a read of nothing, so the pair is not made.
   if (res.status === 409 && res.json?.code === 'no_seal_key') return { status: 409, code: 'no_seal_key', notMade: 'node a has no seal key, so the cloud answered 409 no_seal_key before it looked at any org' }
   if (res.status !== 200) return { status: res.status, code: typeof res.json?.code === 'string' ? res.json.code : '' }
   const shown = keys(res.json).some(k => own.has(k))
-  if (n === 'a') return { status: 200, code: opts.must || !empty ? (shown ? `has-a-${noun}` : `no-a-${noun}`) : `empty-a-${noun}`, empty }
-  return { status: 200, code: shown ? `has-b-${noun}` : `no-b-${noun}`, empty }
+  // Whatever of b's is anywhere in the answer, in a field the keys do not read too: it is a flaw of the answer for either line.
+  const leak = opts.b ? showsB(res.json, opts.b) : null
+  const flaw = leak ? { flaw: `shows ${leak}` } : {}
+  if (n === 'a') return { status: 200, code: opts.must || !empty ? (shown ? `has-a-${noun}` : `no-a-${noun}`) : `empty-a-${noun}`, empty, ...flaw }
+  return { status: 200, code: shown || leak ? `has-b-${noun}` : `no-b-${noun}`, empty, ...flaw }
 }
 
 export function httpProbes(c: Ctx, send: Send, sent: Sent): Probe[] {
   const ref = (o: 'a' | 'b') => (o === 'a' ? c.a : c.b)
-  const word = (r: { status: number; json: any }): Answer => ({ status: r.status, code: typeof r.json?.code === 'string' ? r.json.code : '' })
-  const probe = (id: string, kind: Kind, refusal: Answer, build: (o: OrgRef, n: 'a' | 'b') => [string, string, unknown?], read = word): Probe => ({
+  const b = needlesOf(c.b)
+  /** The answer's status and code, and what of b's it shows: in every answer to a, b's id, slug and chain hash anywhere; in an answer to b, which names b, its chain hash. */
+  const word = (r: { status: number; json: any }, n: 'a' | 'b'): Answer => {
+    const seen = showsB(r.json, b, n === 'a' ? ALL_NEEDLES : HASH_ONLY)
+    return { status: r.status, code: typeof r.json?.code === 'string' ? r.json.code : '', ...(seen ? { flaw: `shows ${seen}` } : {}) }
+  }
+  const probe = (id: string, kind: Kind, refusal: Answer, build: (o: OrgRef, n: 'a' | 'b') => [string, string, unknown?]): Probe => ({
     id, kind, refusal,
     async ask(n) {
       const [method, path, body] = build(ref(n), n)
-      return read(await send(method, path, body))
+      return word(await send(method, path, body), n)
     },
   })
   const feed = (id: string, noun: string, path: string, keys: (json: any) => string[], own: (o: OrgRef) => string[], opts: { must?: boolean; has?: (o: OrgRef) => boolean } = {}): Probe => ({
     id, kind: 'feed', refusal: { status: 200, code: `no-b-${noun}` },
-    async ask(n) { const o = ref(n); return feedAnswer(await send('GET', path), noun, new Set(own(o)), keys, n, { must: opts.must, empty: !(opts.has ? opts.has(o) : own(o).length > 0) }) },
+    async ask(n) { const o = ref(n); return feedAnswer(await send('GET', path), noun, new Set(own(o)), keys, n, { must: opts.must, empty: !(opts.has ? opts.has(o) : own(o).length > 0), b }) },
   })
   const q = (o: OrgRef) => `?orgId=${o.id}`
   // a's invite and a's revoke are one proposal: the revoke undoes the invite, so org a keeps nothing live of them.
@@ -250,7 +340,8 @@ export function httpProbes(c: Ctx, send: Send, sent: Sent): Probe[] {
       async ask(n) {
         const res = await send('POST', ORG_STATE, { orgs: [claim(ref(n), n)] })
         if (n === 'b') await send('POST', ORG_STATE, { orgs: [claim(c.a, 'a')] })
-        return { status: res.status, code: res.status === 200 ? `orgs=${res.json?.orgs}` : (res.json?.code ?? '') }
+        const seen = showsB(res.json, b, n === 'a' ? ALL_NEEDLES : HASH_ONLY)
+        return { status: res.status, code: res.status === 200 ? `orgs=${res.json?.orgs}` : (res.json?.code ?? ''), ...(seen ? { flaw: `shows ${seen}` } : {}) }
       },
     },
     probe('reconcile-ids', 'mirror', NOT_FOUND, o => ['GET', `/api/node/v1/reconcile/ids${q(o)}`]),
@@ -285,6 +376,8 @@ const ANSWER_MS = 8_000
 
 export class Uplink {
   private inbox: any[] = []
+  /** The cloud's welcome to the hello, as it came (set by `open`): which orgs it names for this socket. */
+  welcome: unknown = null
   private constructor(private ws: WebSocket) {
     ws.binaryType = 'arraybuffer'
     ws.addEventListener('message', e => { if (typeof e.data === 'string') { try { this.inbox.push(JSON.parse(e.data)) } catch { /* not ours */ } } })
@@ -303,6 +396,7 @@ export class Uplink {
     const welcome = await up.next(m => m.t === 'welcome' || m.t === 'error', ANSWER_MS)
     if (welcome?.t !== 'welcome') { up.close(); return `the cloud did not welcome node a: ${welcome ? `${welcome.t} ${welcome.code ?? ''}` : 'no answer'}`.trim() }
     if (welcome.suspended || welcome.outdated) { up.close(); return 'the cloud trusts this socket for nothing (suspended or outdated)' }
+    up.welcome = welcome
     return up
   }
   async next(want: (m: any) => boolean, ms: number): Promise<any | null> {
@@ -315,21 +409,43 @@ export class Uplink {
   async ask(frame: string | Uint8Array, want: (m: any) => boolean): Promise<Answer> {
     this.ws.send(frame)
     const m = await this.next(want, ANSWER_MS)
-    return m ? { status: 0, code: `${m.t}${m.reason ? `:${m.reason}` : ''}` } : { status: 0, code: 'no-answer' }
+    return m ? { status: 0, code: `${m.t}${m.reason ? `:${m.reason}` : ''}`, ...(typeof m.detail === 'string' ? { detail: m.detail } : {}), frame: m } : { status: 0, code: 'no-answer' }
   }
   close(): void { try { this.ws.close() } catch { /* gone */ } }
 }
 
+/**
+ * Whether a refusal of a's control page is the home check's, which comes after the registration check: the frame's own words
+ * (`detail`) tell it from the refusals that come before (`not_home` is also written for a page that names another sender, and
+ * `forged` and `malformed` come before any look at the org). Why it is not, or null.
+ */
+export function pageRefusalFlaw(a: Answer): string | null {
+  if (a.code === 'page-ack') return null
+  const detail = a.detail ?? ''
+  const after: Record<string, RegExp> = { 'page-refused:not_home': /^the org's home is /, 'page-refused:not_full': /^the master is linked at /, 'page-refused:clone_alarm': /^two live uplinks / }
+  if (after[a.code]?.test(detail)) return null
+  return `its page was refused before the home check could be the one (${a.code}${detail ? `: ${detail}` : ', with no word of which check'})`
+}
+
 export function socketProbes(c: Ctx, up: Pick<Uplink, 'ask'>, chains: { a: Chain; b: Chain }, sent: Sent): Probe[] {
-  const frame = (id: string, refusal: Answer, build: (o: OrgRef, n: 'a' | 'b') => string | Uint8Array, want: (m: any, o: OrgRef) => boolean): Probe => ({
+  const b = needlesOf(c.b)
+  /** A frame's answer: its reason and detail, and what of b's the frame shows (for a anywhere in it, for b the chain hash the mirror tells its own sender). */
+  const frame = (id: string, refusal: Answer, build: (o: OrgRef, n: 'a' | 'b') => string | Uint8Array, want: (m: any, o: OrgRef) => boolean, control?: (a: Answer) => string | null): Probe => ({
     id, kind: 'replicate', refusal,
-    ask: n => up.ask(build(n === 'a' ? c.a : c.b, n), m => want(m, n === 'a' ? c.a : c.b)),
+    async ask(n) {
+      const o = n === 'a' ? c.a : c.b
+      const { frame: came, ...answer } = await up.ask(build(o, n), m => want(m, o))
+      const seen = showsB(came, b, n === 'a' ? ALL_NEEDLES : HASH_ONLY)
+      const why = seen ? `shows ${seen}` : n === 'a' ? control?.(answer) : null
+      return why ? { ...answer, flaw: why } : answer
+    },
   })
   const refused = (code: string): Answer => ({ status: 0, code })
   return [
     // a's page names an epoch one past a's home: the cloud refuses it (`not_home`) after the registration check and before
-    // any write, so org a's chain does not move. b's continues b's chain, which it would apply if the sender were b's home.
-    frame('page', refused('page-refused:not_registered'), (o, n) => pageFor(o.id, c.nodeId, n === 'a' ? { ...chains.a, epoch: chains.a.epoch + 1 } : chains.b, c.marker, n === 'b' ? sent.tag : c.oid()), (m, o) => String(m.t).startsWith('page-') && String(m.orgId) === o.id),
+    // any write, so org a's chain does not move; its `detail` says that it was the home check. b's continues b's chain, which
+    // it would apply if the sender were b's home.
+    frame('page', refused('page-refused:not_registered'), (o, n) => pageFor(o.id, c.nodeId, n === 'a' ? { ...chains.a, epoch: chains.a.epoch + 1 } : chains.b, c.marker, n === 'b' ? sent.tag : c.oid()), (m, o) => String(m.t).startsWith('page-') && String(m.orgId) === o.id, pageRefusalFlaw),
     frame('blob-sync', refused('blob-refused:not_registered'), o => JSON.stringify({ t: 'blob-sync', orgId: o.id }), (m, o) => String(m.t).startsWith('blob-') && String(m.orgId ?? o.id) === o.id),
     frame('blob-chunk', refused('blob-refused:not_registered'), o => encodeBlobChunk({ orgId: o.id, sha256: markerSha(c.marker), offset: 0, size: 8, bytes: new TextEncoder().encode('tenantno') }), (m, o) => String(m.t).startsWith('blob-') && String(m.orgId ?? o.id) === o.id),
   ]
@@ -359,6 +475,17 @@ export function surroundings(env: Record<string, string | undefined> = process.e
   let named = false
   try { named = testTrustKeys(env[TEST_LICENCE_KEYS_ENV]).length > 0 } catch { named = false }
   return { role: nodeRole(), testBuild: TEST_KEYS_BUILD, testKeysNamed: named, port: config.port }
+}
+
+/**
+ * What is wrong with the cloud's welcome to the client's hello, or null: it must name org a for this socket (its home, epoch,
+ * mirror watermark and chain hash), and show nothing of b's anywhere in it.
+ */
+export function welcomeProblem(welcome: unknown, c: Pick<Ctx, 'a' | 'b'>): string | null {
+  const orgs: any[] = Array.isArray((welcome as any)?.orgs) ? (welcome as any).orgs : []
+  if (!orgs.some(o => String(o?.orgId) === c.a.id)) return `did not list org a (it listed ${orgs.length} org${orgs.length === 1 ? '' : 's'})`
+  const seen = showsB(welcome, needlesOf(c.b))
+  return seen ? `shows ${seen}` : null
 }
 
 // ── The run ──────────────────────────────────────────────────────────────────
@@ -518,8 +645,8 @@ export interface Setting {
   send: Send
   /** Node b's own ordinary request, only to make b's side (a document job, its invitation) and to ask b's own read of its joins as a control: never a judged request. */
   sendB: Send
-  /** The bulk socket as node a, once its master has left it: the socket, or why there is none. */
-  socket: () => Promise<Pick<Uplink, 'ask' | 'close'> | string>
+  /** The bulk socket as node a, once its master has left it: the socket (with the welcome the cloud gave it, when there is one), or why there is none. */
+  socket: () => Promise<(Pick<Uplink, 'ask' | 'close'> & { welcome?: unknown }) | string>
   chainOf: (o: OrgRef) => Promise<Chain>
   say: (...w: string[]) => void
 }
@@ -571,8 +698,8 @@ export async function observe(s: Setting): Promise<Judged> {
     // The cloud answered before it looked at any org: nothing of this pair is a test of the boundary.
     if (answer.notMade) return answer
     const outcome = classify(p, n, answer)
-    results.push({ id: p.id, kind: p.kind, org: n, answer, outcome })
-    out('TENANT-NODE-REQUEST', p.id, n, show(answer), outcome === 'unexpected' ? `BAD (wanted ${n === 'b' ? show(p.refusal) : 'a pass of the boundary'})` : outcome)
+    results.push({ id: p.id, kind: p.kind, org: n, answer, outcome, refusal: p.refusal })
+    out('TENANT-NODE-REQUEST', p.id, n, show(answer), outcome === 'unexpected' ? `BAD (wanted ${n === 'b' ? show(p.refusal) : 'a pass of the boundary'}${answer.flaw ? `, but it ${answer.flaw}` : ''})` : outcome)
     if (answer.empty) out('TENANT-NODE-NOTHING', p.id, n, 'nothing of this org was there for the read to show')
     return answer
   }
@@ -586,6 +713,12 @@ export async function observe(s: Setting): Promise<Judged> {
       if (!COPIED_HEARD.has(String(ctx.b.moveState))) return `org b's move is ${ctx.b.moveState}, and node b's own report of it would be refused the same way, so the refusal would not be the boundary's`
     }
     if (id === 'relay-documents-read' && !sent.jobB) return `node b's own document job was not taken (${made.status})`
+    // The cloud lists the joins of the orgs that live on the asking node and are active, and answers nothing at all when it has
+    // none: only then does it look at b, so only then is b's refusal one of the boundary's.
+    if (id === 'member-joins') {
+      const home = ctx.a.home
+      if (!(home && home.node === ctx.nodeId && home.state === 'active')) return `org a is ${home ? `homed on ${home.node === ctx.nodeId ? 'node a' : 'another node'} (${home.state})` : 'homed nowhere'}, not on node a and active, so the cloud lists no join of any org before it looks at b's, and a refusal for b would test nothing`
+    }
     return null
   }
   for (const p of httpProbes(ctx, s.send, sent)) {
@@ -612,8 +745,15 @@ export async function observe(s: Setting): Promise<Judged> {
   }
 
   const up = await s.socket()
+  let welcome: string | undefined
   if (typeof up === 'string') notMade.push(`page, blob-sync, blob-chunk: ${up}`)
   else {
+    // The welcome to the client's hello names the orgs of this socket, each with its home, epoch, mirror watermark and chain hash.
+    if (up.welcome !== undefined) {
+      const problem = welcomeProblem(up.welcome, ctx)
+      welcome = problem ?? ''
+      out('TENANT-NODE-WELCOME', problem ? `BAD ${problem}` : 'ok it lists org a and not org b')
+    }
     for (const p of socketProbes(ctx, up, { a: await s.chainOf(ctx.a), b: await s.chainOf(ctx.b) }, sent)) for (const n of ['a', 'b'] as const) await ask(p, n)
     up.close()
     await Bun.sleep(1000)
@@ -632,7 +772,7 @@ export async function observe(s: Setting): Promise<Judged> {
   out('TENANT-NODE-RECORD', `refused=${counted}`, `pages=${sentPages}`)
   out('TENANT-NODE-ORG-A', moved ? `MOVED ${moved}` : `unchanged chain=${beforeA.chain}`)
   out('TENANT-NODE-TRACES', 'a', traces.length ? traces.join(', ') : 'none')
-  const judged = judge(results, kept, notMade, { aMoved: moved, traces, refused: { counted, sent: sentPages }, chain: beforeA.chain.split(':')[0] })
+  const judged = judge(results, kept, notMade, { aMoved: moved, traces, refused: { counted, sent: sentPages }, chain: beforeA.chain.split(':')[0], welcome })
   out(`TENANT-NODE-RESULT ${judged.verdict}`, judged.line)
   return judged
 }
@@ -694,9 +834,10 @@ export async function orgRef(o: any, node: any, oid: () => string): Promise<OrgR
   const move: any = await OrgMove.findOne({ orgId: o._id, to: node._id }).sort({ startedAt: -1 }).lean()
   const [row, home, org]: any[] = await Promise.all([ServerNode.findById(node._id, { orgState: 1 }).lean(), OrgHome.findOne({ orgId: o._id }).lean(), Org.findById(o._id, { homeEpochHighWater: 1 }).lean()])
   const account = row?.orgState?.find((x: any) => String(x.orgId) === String(o._id))
-  const [credentials, joins] = await Promise.all([OnpremCredential.countDocuments({ orgId: o._id }), Invite.countDocuments({ orgId: o._id, origin: 'node', 'join.state': 'accepted' })])
+  const [credentials, joins, mirror] = await Promise.all([OnpremCredential.countDocuments({ orgId: o._id }), Invite.countDocuments({ orgId: o._id, origin: 'node', 'join.state': 'accepted' }), MirrorState.findOne({ orgId: o._id }, { chainHash: 1 }).lean()])
+  const chainHash = String((mirror as any)?.chainHash ?? '')
   return {
-    id: String(o._id), slug: o.slug, inviter: String(inviter?.identityId ?? oid()), moveId: move ? String(move._id) : null, moveState: move?.state, people: [...people], credentials, joins,
+    id: String(o._id), slug: o.slug, ...(chainHash ? { chainHash } : {}), inviter: String(inviter?.identityId ?? oid()), moveId: move ? String(move._id) : null, moveState: move?.state, people: [...people], credentials, joins,
     ...(account ? { account: { head: typeof account.head === 'number' ? account.head : undefined, wentBack: account.wentBack, numbering: account.numbering } } : {}),
     ...(home ? { home: { node: String(home.home), epoch: Number(home.epoch ?? 0), known: Math.max(Number(home.epoch ?? 0), Number(org?.homeEpochHighWater ?? 0)), state: String(home.state) } } : {}),
   }
