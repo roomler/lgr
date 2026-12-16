@@ -49,11 +49,8 @@ export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   '/inventory/products': p('products.view'),
   '/inventory/categories': p('categories.view'),
   '/inventory/warehouses': p('warehouses.view'),
-  '/inventory/stock-levels': p('stock-levels.view'),
   '/inventory/movements': p('movements.view'),
   '/inventory/inventory-counts': p('inventory-counts.view'),
-  '/inventory/inventory-valuation': p('valuation.view'),
-  '/inventory/opening-stock': p('opening-stock.view'),
   // ── New documents ──
   '/invoicing/invoices/new': p('sales-docs.create'),
   '/invoicing/invoices/new?type=credit_note': p('sales-docs.create'),

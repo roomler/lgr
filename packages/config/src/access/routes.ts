@@ -114,12 +114,10 @@ export const READ_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
   ['warehouse/operation-types', reads('warehouses')],
   // A contact's stock movements, opened from the invoicing app.
   ['warehouse/movement', reads('movements', 'sales-docs.view')],
-  // The product page and the transfer form read the levels too: only the page is stock control's.
+  // The product page and the transfer form read the levels; the stock levels report is stock control's (FR-34.50).
   ['warehouse/stock-level', any('stock-levels.lookup')],
-  ['warehouse/cost-layer/valuation', reads('valuation')],
   ['warehouse/cost-layer', reads('products')],
   ['warehouse/inventory-count', reads('inventory-counts')],
-  ['warehouse/opening-stock', reads('opening-stock')],
   ['warehouse/price-list', reads('price-lists')],
   ['warehouse', reads('products')],
 
@@ -226,7 +224,6 @@ export const WRITE_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
   ['warehouse/lots', writes('warehouses')],
   ['warehouse/operation-types', writes('warehouses')],
   ['warehouse/inventory-count', writes('inventory-counts')],
-  ['warehouse/opening-stock', writes('opening-stock')],
   ['warehouse/price-list', writes('price-lists')],
   ['warehouse/bulk-pricing', writes('bulk-pricing')],
   ['warehouse', writes('products')],

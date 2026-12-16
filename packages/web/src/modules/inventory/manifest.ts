@@ -1,4 +1,21 @@
+import type { LocationQuery, LocationQueryRaw } from 'vue-router'
 import { withPageRules, type ModuleManifest } from 'ui-shell/module'
+
+/**
+ * FR-34.51: the old Stock levels list's address as the stock levels report's parameters: its warehouse, its product
+ * group and its "low stock only" (`warehouse`, `category`, `low`, as its `useListQueryState` wrote them).
+ */
+export function stockLevelsQuery(query: LocationQuery): LocationQueryRaw {
+  const one = (key: string) => {
+    const v = query[key]
+    return (Array.isArray(v) ? v[0] : v) || ''
+  }
+  const out: LocationQueryRaw = {}
+  if (one('warehouse')) out.warehouseId = one('warehouse')
+  if (one('category')) out.categoryId = one('category')
+  if (one('low') === 'true' || one('low') === '1') out.belowMin = 'true'
+  return out
+}
 
 /**
  * FR-24.3: the inventory module as data. Paths are relative to the module (`/inventory`), never to a
@@ -24,14 +41,13 @@ export const manifest: ModuleManifest = {
     icon: 'mdi-warehouse',
     children: [
       { labelKey: 'nav.warehouses', icon: 'mdi-warehouse', to: '/warehouses' },
-      { labelKey: 'nav.stockLevels', icon: 'mdi-chart-box', to: '/stock-levels' },
       { labelKey: 'nav.stockMovements', icon: 'mdi-swap-horizontal', to: '/movements' },
       { labelKey: 'nav.inventoryCount', icon: 'mdi-clipboard-check', to: '/inventory-counts' },
-      { labelKey: 'nav.inventoryValuation', icon: 'mdi-chart-areaspline', to: '/inventory-valuation' },
-      { labelKey: 'nav.openingStock', icon: 'mdi-database-import-outline', to: '/opening-stock' },
     ],
   },
   // The owner, 2026-12-14 (#1223): the Price Lists group is gone, with its two pages.
+  // FR-34.50 (#1324): so are Stock levels, Inventory valuation and Opening stock: the reports of the same names hold
+  // the first two.
 ]),
   routes: [
       { path: '', redirect: { name: 'inventory.products' } },
@@ -45,7 +61,6 @@ export const manifest: ModuleManifest = {
       { path: 'products/:id/:tab(edit|pricing|settings)', name: 'inventory.products.edit', component: () => import('./views/ProductFormView.vue') },
       // FR-28.7: `suppliers` joins the flat tab route — who the article was bought from.
       { path: 'products/:id/:tab(stock|ledger|movements|levels|suppliers)', name: 'inventory.products.stock', component: () => import('./views/ProductStockView.vue') },
-      { path: 'opening-stock', name: 'inventory.opening-stock', component: () => import('./views/OpeningStockImportView.vue') },
       { path: 'categories', name: 'inventory.categories', component: () => import('./views/CategoriesView.vue') },
       { path: 'categories/new', name: 'inventory.categories.new', component: () => import('./views/CategoryFormView.vue') },
       { path: 'categories/:id/edit', name: 'inventory.categories.edit', component: () => import('./views/CategoryFormView.vue') },
@@ -59,11 +74,17 @@ export const manifest: ModuleManifest = {
       { path: 'movements', name: 'inventory.movements', component: () => import('./views/MovementsView.vue') },
       { path: 'movements/new', name: 'inventory.movements.new', component: () => import('./views/MovementFormView.vue') },
       { path: 'movements/:id', name: 'inventory.movements.view', component: () => import('./views/MovementFormView.vue') },
-      { path: 'stock-levels', name: 'inventory.stock-levels', component: () => import('./views/StockLevelsView.vue') },
       { path: 'inventory-counts', name: 'inventory.inventory-counts', component: () => import('./views/InventoryCountView.vue') },
       { path: 'inventory-counts/new', name: 'inventory.inventory-counts.new', component: () => import('./views/InventoryCountFormView.vue') },
       { path: 'inventory-counts/:id/edit', name: 'inventory.inventory-counts.edit', component: () => import('./views/InventoryCountFormView.vue') },
-      { path: 'inventory-valuation', name: 'inventory.valuation', component: () => import('./views/InventoryValuationView.vue') },
+
+      // ── Stock levels, Inventory valuation, Opening stock: the owner took their pages away (FR-34.50, #1324) ──
+      // Named redirects (FR-34.51), so a bookmark, a ★ and a push by name land on a page: the first two on their
+      // reports, opening stock on the movements, where stock is entered. Stock levels carries its list's warehouse,
+      // product group and "low stock only" over as the report's parameters; the rest of an old query means nothing there.
+      { path: 'stock-levels', name: 'inventory.stock-levels', redirect: (to) => ({ name: 'reports.runner', params: { id: 'stock-levels' }, query: stockLevelsQuery(to.query) }) },
+      { path: 'inventory-valuation', name: 'inventory.valuation', redirect: { name: 'reports.runner', params: { id: 'inventory-valuation' }, query: {} } },
+      { path: 'opening-stock', name: 'inventory.opening-stock', redirect: { name: 'inventory.movements', query: {} } },
 
       // ── Pricing: the owner took its pages away (2026-12-14, #1223) ──
       // Named redirects to the Products list, as the credit notes' are in Invoicing: a bookmark, a ★ and a

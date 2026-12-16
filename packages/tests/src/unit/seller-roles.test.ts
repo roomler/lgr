@@ -114,8 +114,9 @@ describe('★ and the page search', () => {
   it('a Seller opens no page of Accounting, Payroll, Reports or Files, and none of the parts FR-26 carved out', () => {
     const opened = PAGE_REGISTRY.filter(p => canOpenPage(p, seller))
     expect(opened.filter(p => ['accounting', 'payroll', 'reports', 'files'].includes(p.appId))).toEqual([])
-    // The payment and cash orders, the price lists and the bulk pricing were carved out too, until their pages went (#1223).
-    const carved = ['/invoicing/orders', '/invoicing/internal-orders', '/invoicing/reservations', '/invoicing/bills', '/inventory/stock-levels', '/inventory/inventory-counts', '/inventory/inventory-valuation', '/inventory/opening-stock']
+    // The payment and cash orders, the price lists and the bulk pricing were carved out too, until their pages went (#1223),
+    // and so were the stock levels, the inventory valuation and the opening stock, until theirs went (FR-34.50).
+    const carved = ['/invoicing/orders', '/invoicing/internal-orders', '/invoicing/reservations', '/invoicing/bills', '/inventory/inventory-counts']
     expect(opened.map(p => p.id).filter(id => carved.some(c => id === c || id.startsWith(`${c}/`)))).toEqual([])
   })
 

@@ -1,6 +1,6 @@
 ---
 paths:
-  - "packages/api/src/warehouse/controllers/{movement,movement-email,warehouse,opening-stock,stock-level,cost-layer,inventory-count}.controller.ts"
+  - "packages/api/src/warehouse/controllers/{movement,movement-email,warehouse,stock-level,cost-layer,inventory-count}.controller.ts"
   - "packages/api/src/warehouse/lib/**"
   - "packages/services/src/biz/*movement*"
   - "packages/services/src/biz/*stock*"

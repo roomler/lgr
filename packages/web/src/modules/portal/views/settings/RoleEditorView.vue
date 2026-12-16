@@ -171,7 +171,7 @@ import {
   type CapabilityId, type Grant, type Level,
 } from 'config/access'
 import { useAppStore } from '../../store/app.store'
-import { APP_NAV_META, PAGE_REGISTRY } from 'ui-shared/nav/page-registry'
+import { APP_NAV_META, PAGE_REGISTRY, currentPageId } from 'ui-shared/nav/page-registry'
 import { canOpen, pagesOpenedBy } from 'config/access'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
@@ -277,7 +277,8 @@ async function load() {
     people.value = data.people ?? []
     form.name = data.role.name
     form.description = data.role.description ?? ''
-    form.landing = data.role.landing ?? null
+    // A landing on a page that moved or went (FR-34.51) shows, and is saved, as the page it redirects to.
+    form.landing = data.role.landing ? currentPageId(data.role.landing) : null
     selected.value = new Set(data.role.caps as CapabilityId[])
     isOwner.value = !!data.isOwner
   } catch (e: any) {

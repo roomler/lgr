@@ -81,7 +81,6 @@ import { productSupplierController, productSupplierRecordController } from './wa
 import { warehouseController } from './warehouse/controllers/warehouse.controller.js'
 import { movementController } from './warehouse/controllers/movement.controller.js'
 import { movementEmailController } from './warehouse/controllers/movement-email.controller.js'
-import { openingStockController } from './warehouse/controllers/opening-stock.controller.js'
 import { stockLevelController } from './warehouse/controllers/stock-level.controller.js'
 import { inventoryCountController } from './warehouse/controllers/inventory-count.controller.js'
 import { priceListController } from './warehouse/controllers/price-list.controller.js'
@@ -296,7 +295,6 @@ export function createApiApp() {
         .use(movementController)
         // The list's ticked movements by e-mail, each as its printed sheet.
         .use(movementEmailController)
-        .use(openingStockController)
         .use(stockLevelController)
         .use(inventoryCountController)
         .use(priceListController)

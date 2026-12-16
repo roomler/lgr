@@ -1,13 +1,13 @@
 import { test, expect } from '@playwright/test'
 import { loginForApp } from './helpers/login'
 import { apiGet, apiLogin, apiPost } from './helpers/api'
-import { openSelect } from './helpers/vuetify'
 
 /**
  * FR-31.11 (#796): an Export that is offered exports.
  *
- * Eight inventory lists offered an Export whose handler only wrote a line to the browser's console. Now Stock levels,
- * Movements and Valuation open their report in Reports on the list's filters, and the report's own Excel works; four
+ * Eight inventory lists offered an Export whose handler only wrote a line to the browser's console. Now Movements
+ * opens its report in Reports on the list's filters, and the report's own Excel works (Stock levels and Valuation did
+ * too, until the owner took their pages away: FR-34.50, #1324); four
  * others offer no Export (three since the owner took the price lists' page away, #1223). Products has had an export of its own since 2026-12-10 (the catalogue's: the ticked, the
  * filtered or every active article, `products-export.spec.ts`), and no report link.
  */
@@ -62,24 +62,6 @@ test.describe('a list’s Export opens its report (FR-31.11)', () => {
       page.locator('.v-overlay--active').getByRole('button', { name: /^export$/i }).click(),
     ])
     expect(download.suggestedFilename()).toMatch(/stock-movements-\d{4}-\d{2}-\d{2}\.xlsx$/i)
-  })
-
-  test('Stock levels and Valuation: the report arrives with the warehouse', async ({ page }) => {
-    const wh = await mainWarehouse()
-    await loginForApp(page)
-    for (const [list, report] of [['stock-levels', 'stock-levels'], ['inventory-valuation', 'inventory-valuation']] as const) {
-      await page.goto(`/inventory/${list}`)
-      await expect(exportLink(page)).toBeVisible({ timeout: 15000 })
-      await openSelect(page, /^warehouse$/i)
-      await page.getByRole('option').filter({ hasText: wh.name }).first().click()
-      // The menu is gone before the link is clicked: a click on its closing overlay goes nowhere.
-      await expect(page.getByRole('option')).toHaveCount(0)
-      await expect(exportLink(page)).toHaveAttribute('href', new RegExp(`warehouseId=${wh.id}`))
-      await exportLink(page).click()
-      await page.waitForURL(new RegExp(`/reports/${report}\\?`), { timeout: 15000 })
-      expect(new URL(page.url()).searchParams.get('warehouseId')).toBe(wh.id)
-      await expect(page.locator('.v-data-table').first()).toBeVisible({ timeout: 20000 })
-    }
   })
 
   test('the three lists without an export of their own offer none', async ({ page }) => {

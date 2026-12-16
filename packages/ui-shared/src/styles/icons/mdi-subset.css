@@ -442,10 +442,6 @@
   content: "\F095D";
 }
 
-.mdi-database-import-outline::before {
-  content: "\F162D";
-}
-
 .mdi-database-sync::before {
   content: "\F0CFF";
 }

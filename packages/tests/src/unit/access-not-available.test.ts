@@ -162,6 +162,19 @@ describe("FR-27.4: the role's landing page", () => {
     expect(startPage(sessionViewer())).toBe('/dashboard')
   })
 
+  // FR-34.51 (#1324): a role stored with its landing on a page the owner took away lands where that page redirects.
+  it('a landing on Stock levels or Opening stock starts on the report and on the movements', () => {
+    rolesSession()
+    setLiveAccess(live(['movements.view', 'dashboard.view'], '/inventory/opening-stock'))
+    expect(startPage(sessionViewer())).toBe('/inventory/movements')
+    // A report's page opens with the Reports app (`reports.view`): without it, the Dashboard, as for any landing the
+    // role does not open.
+    setLiveAccess(live(['stock-levels.view', 'reports.view', 'dashboard.view'], '/inventory/stock-levels'))
+    expect(startPage(sessionViewer())).toBe('/reports/stock-levels')
+    setLiveAccess(live(['stock-levels.view', 'dashboard.view'], '/inventory/stock-levels'))
+    expect(startPage(sessionViewer())).toBe('/dashboard')
+  })
+
   it("a session sent out of the portal never lands on one of the portal's pages", () => {
     rolesSession({ areas: [] })
     setLiveAccess(live(['sales-docs.view', 'roles.edit'], '/settings/roles'))

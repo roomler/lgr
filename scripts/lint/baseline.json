@@ -255,9 +255,6 @@
   "packages/api/src/warehouse/controllers/movement.controller.ts": {
     "lgr/no-as-any": 45
   },
-  "packages/api/src/warehouse/controllers/opening-stock.controller.ts": {
-    "lgr/no-as-any": 1
-  },
   "packages/api/src/warehouse/controllers/operation-type.controller.ts": {
     "lgr/no-as-any": 8
   },
