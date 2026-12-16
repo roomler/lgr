@@ -15,8 +15,10 @@ import {
   rowLinks,
   withoutFieldGroups,
   type ReportEntry,
+  type ReportHandlerContext,
   type ReportResult,
 } from 'services/biz/report-registry'
+import { ReportFilterRefusal } from 'services/biz/report-filters'
 import { sortReportRows } from 'config/report-sort'
 import { generateReportExcel } from 'reporting/excel/report.excel'
 import { generateReportPdf } from 'reporting/pdf/report.pdf'
@@ -47,6 +49,22 @@ const seesGroup = (user: any) => (group: 'costs') => (group === 'costs' ? seesCo
  * ledger's own route does, for the purchases side and for the cost figures that are no column of it.
  */
 const sightOf = (user: any) => ({ bills: seesBills(user), costs: seesCosts(grantOf(user)) })
+
+/**
+ * Run a report's handler. FR-34.20: a filter the caller's role may not use (a supplier filter without `bills.view`) is
+ * refused with the Products list's own answer, 403 `capability_required`, never a 500.
+ */
+async function runHandler(
+  entry: ReportEntry,
+  ctx: ReportHandlerContext,
+): Promise<{ result: ReportResult } | { refusal: ReportFilterRefusal }> {
+  try {
+    return { result: await entry.handler!(ctx) }
+  } catch (e) {
+    if (e instanceof ReportFilterRefusal) return { refusal: e }
+    throw e
+  }
+}
 
 /** Column headers arrive translated from the UI — see reporting/excel/report.excel.ts. */
 const MAX_LABEL_LEN = 120
@@ -241,13 +259,16 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
     const resolved = resolve(id, (body as any)?.params, user)
     if ('error' in resolved) return status(resolved.error.status, { message: resolved.error.message })
 
-    const result = withoutFieldGroups(await resolved.entry.handler!({
+    const ran = await runHandler(resolved.entry, {
       orgId,
       params: resolved.params,
       output: 'table',
       locale: (body as any)?.locale,
       sees: sightOf(user),
-    }), seesGroup(user))
+      caller: user,
+    })
+    if ('refusal' in ran) return status(ran.refusal.statusCode, ran.refusal.body)
+    const result = withoutFieldGroups(ran.result, seesGroup(user))
 
     // FR-6.10: the drill-down is the registry's rule, resolved here per row, so the runner keeps
     // no second copy of it — that copy opened every document as an invoice, a cash sale and a
@@ -302,13 +323,16 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
       return status(422, { message: `Report ${id} does not offer ${format}` })
     }
 
-    const result = withoutFieldGroups(await resolved.entry.handler!({
+    const ran = await runHandler(resolved.entry, {
       orgId,
       params: resolved.params,
       output: format,
       locale: b.locale,
       sees: sightOf(user),
-    }), seesGroup(user))
+      caller: user,
+    })
+    if ('refusal' in ran) return status(ran.refusal.statusCode, ran.refusal.body)
+    const result = withoutFieldGroups(ran.result, seesGroup(user))
 
     const org = await Org.findById(orgId).lean()
     const orgName = (org as any)?.name || 'Organization'

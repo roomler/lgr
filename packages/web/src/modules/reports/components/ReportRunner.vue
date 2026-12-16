@@ -41,7 +41,8 @@
               </template>
             </template>
 
-            <v-col v-else cols="12" md="3">
+            <!-- A filter of a list (FR-34.20 / .21) takes the row: it is that list's whole filter bar. -->
+            <v-col v-else cols="12" :md="isFilterParam(p) ? 12 : 3">
               <ReportParamField v-model="values[p.key]" :def="p" :siblings="values" />
             </v-col>
           </template>
@@ -315,6 +316,14 @@ import { useAppStore } from '../store/app.store'
 import { exportHeadingKey } from '../export-headings'
 import { compareReportRows, type ReportSortContext } from 'config/report-sort'
 import {
+  CONTACT_FILTER_KEYS,
+  LEGACY_CONTACT_KEYS,
+  LEGACY_PRODUCT_KEYS,
+  PRODUCT_FILTER_KEYS,
+  type ContactFilterValue,
+  type ProductFilterValue,
+} from 'config/report-filters'
+import {
   PERIOD_PRESETS,
   type ReportMeta,
   type ReportRunResult,
@@ -461,11 +470,42 @@ const activeFilterMeta = computed(() => {
       if (v === true) out.push({ label: t(p.labelKey), value: t('common.yes') })
     } else if (p.type === 'text' || p.type === 'date') {
       out.push({ label: t(p.labelKey), value: String(v) })
+    } else if (p.type === 'productFilter' || p.type === 'contactFilter') {
+      const words = filterSummary(p.type, v)
+      if (words) out.push({ label: t(p.labelKey), value: words })
     }
     // Entity ids are deliberately omitted — "Warehouse: 6a8d…bbcd" helps nobody.
   }
   return out
 })
+
+const isFilterParam = (p: { type: string }) => p.type === 'productFilter' || p.type === 'contactFilter'
+
+/**
+ * A filter of a list in words, for the PDF's header block: what was typed and chosen (the search, a category, the
+ * tags), and how many articles or contacts were picked. Ids alone help nobody on paper.
+ */
+function filterSummary(type: 'productFilter' | 'contactFilter', v: ProductFilterValue | ContactFilterValue): string {
+  const parts: string[] = []
+  if (v.search) parts.push(`„${v.search}"`)
+  if (type === 'productFilter') {
+    const f = v as ProductFilterValue
+    if (f.category) parts.push(f.category)
+    if (f.type) parts.push(f.type)
+    if (f.tags) parts.push(f.tags)
+    if (f.priceTags) parts.push(f.priceTags)
+  } else {
+    const f = v as ContactFilterValue
+    if (f.type) parts.push(t(`invoicing.${f.type}`))
+    if (f.tags?.length) parts.push(f.tags.join(', '))
+    if (f.noClient) parts.push(`${t('reports.filters.noClient')}: ${t(`reports.filters.noClient${f.noClient[0].toUpperCase()}${f.noClient.slice(1)}`)}`)
+  }
+  const ids = (v as { ids?: string[] }).ids
+  if (ids?.length) {
+    parts.push(t(type === 'productFilter' ? 'reports.filters.summaryArticles' : 'reports.filters.summaryContacts', { n: ids.length }))
+  }
+  return parts.join('; ')
+}
 
 function money(value: number, currency: string): string {
   return formatMoney(value || 0, currency, { lang: appStore.locale })
@@ -496,6 +536,17 @@ function setPeriodField(key: string, field: keyof PeriodValue, value: any) {
         { key: `${p.key}From`, ref: periodField(p.key, 'from'), codec: 'date' },
         { key: `${p.key}To`, ref: periodField(p.key, 'to'), codec: 'date' },
       )
+    } else if (p.type === 'productFilter' || p.type === 'contactFilter') {
+      // FR-34.20 / .21: a filter is an object; each of its keys is a key of the address of its own
+      // (`productFilter.tags=din`), a list as a comma-joined one. FR-34.43: an old link's `productId` /
+      // `categoryId` / `contactId` is read into it, and the address is written in the new form.
+      const keys: readonly string[] = p.type === 'productFilter' ? PRODUCT_FILTER_KEYS : CONTACT_FILTER_KEYS
+      const lists = p.type === 'productFilter' ? ['ids'] : ['ids', 'tags']
+      for (const sub of keys) {
+        defs.push({ key: `${p.key}.${sub}`, ref: filterField(p.key, sub), codec: lists.includes(sub) ? 'csv' : 'string' })
+      }
+      const legacy = p.type === 'productFilter' ? LEGACY_PRODUCT_KEYS : LEGACY_CONTACT_KEYS
+      for (const [old, into] of Object.entries(legacy)) defs.push({ key: old, ref: legacyField(p.key, into) })
     } else {
       if (p.default !== undefined) values.value[p.key] = p.default
       defs.push({
@@ -517,6 +568,32 @@ function scalarField(key: string) {
   return computed({
     get: () => values.value[key],
     set: (v: any) => { values.value[key] = v },
+  })
+}
+/** One key of a filter param's object; the param is gone once its object is empty. */
+function filterField(key: string, sub: string) {
+  return computed({
+    get: () => (values.value[key] as Record<string, unknown> | undefined)?.[sub],
+    set: (v: any) => {
+      const next: Record<string, unknown> = { ...(values.value[key] || {}) }
+      const empty = v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)
+      if (empty) delete next[sub]
+      else next[sub] = v
+      values.value[key] = Object.keys(next).length ? next : undefined
+    },
+  })
+}
+/** FR-34.43: an old link's single id, read into the filter (an id into `ids`); never written back. */
+function legacyField(key: string, into: string) {
+  return computed({
+    get: () => undefined,
+    set: (v: any) => {
+      if (typeof v !== 'string' || !v) return
+      const cur: Record<string, unknown> = { ...(values.value[key] || {}) }
+      if (into === 'ids') cur.ids = [...new Set([...((cur.ids as string[] | undefined) ?? []), v])]
+      else cur[into] = v
+      values.value[key] = cur
+    },
   })
 }
 function periodField(key: string, field: keyof PeriodValue) {

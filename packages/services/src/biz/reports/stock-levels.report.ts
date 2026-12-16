@@ -13,6 +13,7 @@
 
 import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockLevel } from 'db/models'
+import { productFilterParam, resolveReportProductIds } from '../report-filters.js'
 import {
   rowCapFor,
   type ReportColumn,
@@ -24,21 +25,6 @@ function oid(v: unknown) {
   return new StockLevel.base.Types.ObjectId(String(v))
 }
 
-/** Category filter includes descendants — same rule as the warehouse-operations report. */
-async function categoryWithDescendants(orgId: string, categoryId: string): Promise<any[]> {
-  const { ProductCategory } = await import('db/models')
-  const ids = [oid(categoryId)]
-  let frontier = [oid(categoryId)]
-  for (let depth = 0; depth < 10 && frontier.length; depth++) {
-    const children: any[] = await ProductCategory.find(
-      { orgId: oid(orgId), parentId: { $in: frontier } },
-      { _id: 1 },
-    ).lean().exec()
-    frontier = children.map(c => c._id)
-    ids.push(...frontier)
-  }
-  return ids
-}
 
 const COLUMNS: ReportColumn[] = [
   { key: 'sku',           labelKey: 'reports.columns.sku', nowrap: true },
@@ -63,17 +49,10 @@ export async function runStockLevels(ctx: ReportHandlerContext): Promise<ReportR
 
   const match: Record<string, any> = { orgId: oid(ctx.orgId) }
   if (ctx.params.warehouseId) match.warehouseId = oid(ctx.params.warehouseId)
-  // FR-30.14: an article or a category narrows the levels themselves, before anything is joined: a category is resolved
-  // to its articles' ids first. They were matched on the joined article, after every level had been joined.
-  if (ctx.params.productId) match.productId = oid(ctx.params.productId)
-  if (ctx.params.categoryId) {
-    const { Product } = await import('db/models')
-    const categories = await categoryWithDescendants(ctx.orgId, String(ctx.params.categoryId))
-    const articles: any[] = await Product.find({ orgId: oid(ctx.orgId), categoryId: { $in: categories } }, { _id: 1 }).lean().exec()
-    match.productId = ctx.params.productId
-      ? (articles.some((a) => String(a._id) === String(ctx.params.productId)) ? oid(ctx.params.productId) : { $in: [] })
-      : { $in: articles.map((a) => a._id) }
-  }
+  // FR-30.14: the articles narrow the levels themselves, before anything is joined. FR-34.42: they are the Products
+  // list's filters and the ones chosen (an old link's article or product group among them, FR-34.43), resolved to ids.
+  const productIds = await resolveReportProductIds(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
+  if (productIds) match.productId = { $in: productIds.map(oid) }
 
   const pipeline: any[] = [{ $match: match }]
 

@@ -33,7 +33,8 @@
  */
 
 import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
-import { StockMovement, ProductCategory } from 'db/models'
+import { StockMovement } from 'db/models'
+import { contactFilterParam, contactMatch, productFilterParam, resolveReportContactIds, resolveReportProductIds } from '../report-filters.js'
 import {
   rowCapFor,
   type ReportHandlerContext,
@@ -135,25 +136,6 @@ function oid(v: unknown) {
 function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
 function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
 
-/**
- * A category filter includes its descendants (FR-7.2): picking „Крепежни елементи" must not
- * exclude products filed under a child category.
- */
-async function categoryWithDescendants(orgId: string, categoryId: string): Promise<any[]> {
-  const ids = [oid(categoryId)]
-  let frontier = [oid(categoryId)]
-  // Depth-guarded: the fastener tree is 2 levels, but a cycle would otherwise hang the report.
-  for (let depth = 0; depth < 6 && frontier.length; depth++) {
-    const children = await ProductCategory.find(
-      { orgId: oid(orgId), parentId: { $in: frontier } },
-      { _id: 1 },
-    ).lean()
-    frontier = children.map((c: any) => c._id)
-    ids.push(...frontier)
-  }
-  return ids
-}
-
 const PRODUCT_COLUMNS: ReportColumn[] = [
   { key: 'sku', labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'name', labelKey: 'reports.columns.product' },
@@ -225,11 +207,16 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
     match.date = dateClause
   }
 
+  // FR-34.42: the articles of the Products list's filters and the ones chosen (an old link's article or product group
+  // among them, FR-34.43); the contacts of the Contacts list's filters, and the sales with no customer.
+  const productIds = await resolveReportProductIds(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
   const productMatch: Record<string, any> = {}
-  if (ctx.params.productId) productMatch['lines.productId'] = oid(ctx.params.productId)
-
-  let categoryIds: any[] | null = null
-  if (ctx.params.categoryId) categoryIds = await categoryWithDescendants(ctx.orgId, ctx.params.categoryId)
+  if (productIds) {
+    productMatch['lines.productId'] = { $in: productIds.map(oid) }
+    // A movement with none of them has nothing to list: dropped before the lookups.
+    match['lines.productId'] = { $in: productIds.map(oid) }
+  }
+  const contacts = contactMatch('effectiveContactId', await resolveReportContactIds(ctx.orgId, contactFilterParam(ctx.params)))
 
   const docTypes: string[] | undefined = Array.isArray(ctx.params.docTypes) && ctx.params.docTypes.length
     ? ctx.params.docTypes
@@ -277,7 +264,7 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
   if (Object.keys(effective).length) pipeline.push({ $match: { effectiveDate: effective } })
 
   if (docTypes) pipeline.push({ $match: { docType: { $in: docTypes } } })
-  if (ctx.params.contactId) pipeline.push({ $match: { effectiveContactId: oid(ctx.params.contactId) } })
+  if (contacts) pipeline.push({ $match: contacts })
 
   pipeline.push({ $unwind: '$lines' })
   if (Object.keys(productMatch).length) pipeline.push({ $match: productMatch })
@@ -295,7 +282,6 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
     },
     { $unwind: { path: '$product', preserveNullAndEmptyArrays: true } },
   )
-  if (categoryIds) pipeline.push({ $match: { 'product.categoryId': { $in: categoryIds } } })
 
   /**
    * Cost basis (FR-7.6). NEVER `lines.unitCost` — on invoice-born movements that is the

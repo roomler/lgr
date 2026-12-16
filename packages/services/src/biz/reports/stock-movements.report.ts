@@ -13,6 +13,7 @@
 
 import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockMovement } from 'db/models'
+import { productFilterParam, resolveReportProductIds } from '../report-filters.js'
 import {
   rowCapFor,
   type ReportColumn,
@@ -87,17 +88,16 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
 
   const pipeline: any[] = [{ $match: match }]
 
-  // Product filter has to bite on the LINE, so it runs both before the unwind (to skip whole
-  // documents cheaply) and after it (to keep only that product's lines).
-  if (ctx.params.productId) {
-    pipeline.push({ $match: { 'lines.productId': oid(ctx.params.productId) } })
-  }
+  // FR-34.42: the articles of the Products list's filters and the ones chosen (an old link's article among them,
+  // FR-34.43). The filter has to bite on the LINE, so it runs both before the unwind (to skip whole documents cheaply)
+  // and after it (to keep only those articles' lines).
+  const productIds = await resolveReportProductIds(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
+  const byProduct = productIds ? { 'lines.productId': { $in: productIds.map(oid) } } : null
+  if (byProduct) pipeline.push({ $match: byProduct })
 
   pipeline.push({ $unwind: '$lines' })
 
-  if (ctx.params.productId) {
-    pipeline.push({ $match: { 'lines.productId': oid(ctx.params.productId) } })
-  }
+  if (byProduct) pipeline.push({ $match: byProduct })
 
   pipeline.push(
     {

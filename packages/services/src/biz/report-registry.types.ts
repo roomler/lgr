@@ -14,6 +14,13 @@
  * mirrored (deliberately, not imported) in `web/src/modules/reports/types/report.ts`.
  */
 import { NOTHING, can as grantCan, seesCosts, type CapabilityId, type Grant } from 'config/access'
+import {
+  cleanContactFilter,
+  cleanProductFilter,
+  withLegacyContactKeys,
+  withLegacyProductKeys,
+} from 'config/report-filters'
+import type { AccessCaller } from './access/evaluate.js'
 
 export const REPORT_CATEGORIES = ['sales', 'purchase', 'receivables', 'inventory', 'accounting', 'fiscal'] as const
 export type ReportCategory = (typeof REPORT_CATEGORIES)[number]
@@ -37,6 +44,16 @@ export type ParamType =
   | 'multiselect'
   | 'bool'
   | 'text'
+  /**
+   * FR-34.20: the Products list's filters (its query, `productListParams`) plus a multi-selection of articles (`ids`),
+   * an object (`config/report-filters#ProductFilterValue`). A handler resolves it with `resolveReportProductIds`.
+   */
+  | 'productFilter'
+  /**
+   * FR-34.21: the Contacts list's filters (search, type, tags) plus a multi-selection (`ids`) and "no client"
+   * (`config/report-filters#ContactFilterValue`). A handler resolves it with `resolveReportContactIds`.
+   */
+  | 'contactFilter'
 
 /** Entity-reference params: the runner renders a server-searched autocomplete for each. */
 export const LOOKUP_PARAM_TYPES = ['contact', 'warehouse', 'product', 'category', 'user'] as const
@@ -247,6 +264,12 @@ export interface ReportHandlerContext {
    * A handler run with no caller (absent) reads everything.
    */
   sees?: { bills: boolean; costs: boolean }
+  /**
+   * FR-34.20: who runs it, for a filter whose resolution depends on the caller's role: a `productFilter` by supplier
+   * is refused without `bills.view`, as the Products list refuses it (`resolveReportProductIds`). Absent: a run with
+   * no caller (a test, the digest), which reads everything.
+   */
+  caller?: AccessCaller | null
 }
 
 export interface ReportEntry extends ReportMeta {
@@ -310,6 +333,16 @@ export function validateParams(entry: ReportEntry, raw: Record<string, any> | un
   const out: Record<string, any> = {}
 
   for (const def of entry.params) {
+    // FR-34.22: a filter is an object of known keys only; FR-34.43: an old link's single `productId` / `categoryId` /
+    // `contactId` is folded into it. A filter that is empty once cleaned is no filter.
+    if (def.type === 'productFilter' || def.type === 'contactFilter') {
+      const given = def.type === 'productFilter'
+        ? cleanProductFilter(withLegacyProductKeys(input[def.key], input))
+        : cleanContactFilter(withLegacyContactKeys(input[def.key], input))
+      if (given) out[def.key] = given
+      else if (def.required) throw new ReportParamError(`Missing required parameter: ${def.key}`, def.key)
+      continue
+    }
     const has = input[def.key] !== undefined && input[def.key] !== null && input[def.key] !== ''
     const value = has ? input[def.key] : def.default
 

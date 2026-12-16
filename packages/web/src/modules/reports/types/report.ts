@@ -19,6 +19,8 @@ export type ReportOutput = 'table' | 'xlsx' | 'pdf'
 export type ParamType =
   | 'period' | 'date' | 'contact' | 'warehouse' | 'product' | 'category' | 'user'
   | 'select' | 'multiselect' | 'bool' | 'text'
+  /** FR-34.20 / .21: an object, `config/report-filters`' `ProductFilterValue` / `ContactFilterValue`. */
+  | 'productFilter' | 'contactFilter'
 
 export interface ParamDef {
   key: string

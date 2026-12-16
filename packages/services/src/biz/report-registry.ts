@@ -22,6 +22,7 @@
 import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockLevel } from 'db/models'
 import { runWarehouseOperations } from './reports/warehouse-operations.report.js'
+import { productFilterParam, resolveReportProductIds } from './report-filters.js'
 import { runSalesHistory } from './reports/sales-history.report.js'
 import { makeDocumentsReport, DOCUMENT_STATUS_OPTIONS } from './reports/documents.report.js'
 import { runContactLedger } from './reports/contact-ledger.report.js'
@@ -81,6 +82,10 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
   if (ctx.params.warehouseId) {
     match.warehouseId = new StockLevel.base.Types.ObjectId(String(ctx.params.warehouseId))
   }
+
+  // FR-34.42: the articles of the Products list's filters, and the ones chosen.
+  const productIds = await resolveReportProductIds(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
+  if (productIds) match.productId = { $in: productIds.map(id => new StockLevel.base.Types.ObjectId(id)) }
 
   const includeZero = ctx.params.includeZero === true
 
@@ -238,6 +243,8 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     cap: 'valuation.view',
     params: [
       { key: 'warehouseId', type: 'warehouse', labelKey: 'reports.params.warehouse' },
+      // FR-34.42: the Products list's filters and a multi-selection of articles.
+      { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
       { key: 'includeZero', type: 'bool', labelKey: 'reports.params.includeZeroStock', default: false },
     ],
     outputs: ['table', 'xlsx', 'pdf'],
@@ -279,10 +286,11 @@ export const REPORT_REGISTRY: ReportEntry[] = [
           { value: 'dispatch_note', labelKey: 'reports.docTypes.dispatch_note' },
         ],
       },
-      { key: 'productId', type: 'product', labelKey: 'reports.params.product' },
-      { key: 'categoryId', type: 'category', labelKey: 'reports.params.productGroup' },
+      // FR-34.42: the Products list's filters and articles; the Contacts list's filters and contacts. An old link's
+      // `productId` / `categoryId` / `contactId` still opens on its filter (FR-34.43).
+      { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
       {
-        key: 'contactId', type: 'contact', labelKey: 'reports.params.contact',
+        key: 'contactFilter', type: 'contactFilter', labelKey: 'reports.params.contacts',
         // Sales list customers, purchases list suppliers — the docx's rule.
         contactSideFrom: { param: 'operation', map: { sales: 'customer', purchases: 'supplier' } },
       },
@@ -495,8 +503,8 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     cap: 'stock-levels.view',
     params: [
       { key: 'warehouseId', type: 'warehouse', labelKey: 'reports.params.warehouse' },
-      { key: 'productId', type: 'product', labelKey: 'reports.params.product' },
-      { key: 'categoryId', type: 'category', labelKey: 'reports.params.productGroup' },
+      // FR-34.42 / .43: as warehouse operations.
+      { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
       {
         key: 'groupBy', type: 'select', labelKey: 'reports.params.groupBy', default: 'warehouse',
         options: [
@@ -533,7 +541,8 @@ export const REPORT_REGISTRY: ReportEntry[] = [
         options: MOVEMENT_STATUS_OPTIONS.map(s => ({ value: s, labelKey: `invoicing.status.${s}` })),
       },
       { key: 'warehouseId', type: 'warehouse', labelKey: 'reports.params.warehouse' },
-      { key: 'productId', type: 'product', labelKey: 'reports.params.product' },
+      // FR-34.42 / .43: as warehouse operations. Its contact stays one contact (FR-34.42 names warehouse operations').
+      { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
       { key: 'contactId', type: 'contact', labelKey: 'reports.params.contact' },
       {
         key: 'groupBy', type: 'select', labelKey: 'reports.params.groupBy', default: 'line',

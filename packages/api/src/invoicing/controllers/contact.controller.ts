@@ -6,7 +6,7 @@ import { lookupCompany, takesEuCheck } from 'services/biz/company-lookup.service
 import { VAT_LOOKUP_UNAVAILABLE, checksVatThroughCloud, lookupThroughCloud } from 'services/biz/relay/vat-relay.service'
 import { moneySign } from 'services/biz/money-sign'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
-import { buildSearchFilter } from 'services/biz/search.utils'
+import { buildContactListFilter } from 'services/biz/contact-list-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { pickerContacts } from 'services/biz/contact-picker.service'
 import { contactUsage } from 'services/biz/contact-usage.service'
@@ -98,37 +98,8 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()
 
-    const filter: Record<string, any> = { orgId }
-    // Whether a text was searched: the document party picker then orders by name, not by recent use (owner, 2026-12-08).
-    let searched = false
-    if (query.search) {
-      // `aliases`: a contact is found by its other names too („Also known as"), in the list and in every picker.
-      // `representative`: and by its МОЛ (FR-25a), through its mirror (`scripts/backfill-contact-representative-lower.ts`).
-      const searchFilter = buildSearchFilter(query.search as string, ['companyName', 'aliases', 'firstName', 'lastName', 'email', 'phone', 'taxId', 'vatNumber', 'representative'], {
-        lowered: {
-          companyName: 'companyNameLower',
-          aliases: 'aliasesLower',
-          representative: 'representativeLower',
-          firstName: 'firstNameLower',
-          lastName: 'lastNameLower',
-          email: 'emailLower',
-          taxId: 'taxIdLower',
-          vatNumber: 'vatNumberLower',
-        },
-      })
-      Object.assign(filter, searchFilter)
-      searched = Object.keys(searchFilter).length > 0
-    }
-    if (query.type) {
-      // 'both' contacts act as customer AND supplier — include them in either filter
-      filter.type = query.type === 'customer' || query.type === 'supplier'
-        ? { $in: [query.type, 'both'] }
-        : query.type
-    }
-    if (query.tags) {
-      const tagList = Array.isArray(query.tags) ? query.tags : (query.tags as string).split(',')
-      filter.tags = { $in: tagList }
-    }
+    // The list's search, type and tags (FR-34.21: one builder, which a report's contact filter shares).
+    const { filter, searched } = buildContactListFilter(orgId, query)
 
     const page = Math.max(0, Number(query.page) || 0)
     const size = query.size !== undefined ? Number(query.size) : 10
