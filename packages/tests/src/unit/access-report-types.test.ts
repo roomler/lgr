@@ -19,12 +19,6 @@ const caps = (...c: string[]): Grant => ({ caps: new Set(c as CapabilityId[]) })
 const feature = (id: string) => CATALOGUE.find(f => f.id === id)!
 const typed = REPORT_REGISTRY.filter(e => e.category !== 'fiscal')
 
-/**
- * TODO(#1324): `profitability` is slice A's report (FR-34.1), built on its own branch. The catalogue lists it ahead of
- * the registry; once slice A lands the registry has it, and this list goes (the test then holds every id both ways).
- */
-const PENDING_IN_REGISTRY = ['profitability']
-
 describe('FR-34.30: one capability per report, the catalogue and the registry equal both ways', () => {
   it('every report of the registry but the fiscal tables has its capability, under its category', () => {
     const missing = typed.filter(e => reportCapOf(e.id) !== `reports-${e.category}.${e.id}`).map(e => `${e.category}/${e.id}`)
@@ -35,7 +29,7 @@ describe('FR-34.30: one capability per report, the catalogue and the registry eq
   it('every report capability names a report of the registry', () => {
     const ids = new Set(REPORT_REGISTRY.map(e => e.id))
     const orphans = REPORT_TYPES.flatMap(type => (REPORT_IDS[type] as readonly string[]).filter(id => !ids.has(id)))
-    expect(orphans).toEqual(PENDING_IN_REGISTRY)
+    expect(orphans).toEqual([])
   })
 
   it('one feature per type, in the reports group, whose actions are its reports; the fiscal tables keep supto', () => {
@@ -55,7 +49,7 @@ describe('FR-34.30: one capability per report, the catalogue and the registry eq
       expect({ id: e.id, cap: REPORT_NEEDS[e.id]?.cap, costs: !!REPORT_NEEDS[e.id]?.costs })
         .toEqual({ id: e.id, cap: e.cap, costs: e.fieldGroup === 'costs' })
     }
-    expect(Object.keys(REPORT_NEEDS).sort()).toEqual([...typed.map(e => e.id), ...PENDING_IN_REGISTRY].sort())
+    expect(Object.keys(REPORT_NEEDS).sort()).toEqual(typed.map(e => e.id).sort())
   })
 })
 

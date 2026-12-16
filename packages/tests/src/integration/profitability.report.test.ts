@@ -426,7 +426,8 @@ describe('profitability — parameters and access (FR-34.4, .6)', () => {
 
   it('the catalog offers the supplier dimensions only with bills, and the report only with the cost figures', () => {
     const groupByOf = (user: any) => listReportsFor(user).find(r => r.id === 'profitability')?.params.find(p => p.key === 'groupBy')?.options?.map(o => o.value)
-    const grant = (...caps: string[]) => ({ id: 'u', role: 'member', access: { all: false, caps: new Set(caps) } })
+    // FR-34.31: the Reports app and the report's own capability, on top of what it shows.
+    const grant = (...caps: string[]) => ({ id: 'u', role: 'member', access: { all: false, caps: new Set(['reports.view', 'reports-inventory.profitability', ...caps]) } })
     expect(groupByOf(grant('movements.view', 'products.costs', 'bills.view'))).toEqual(['product', 'productTag', 'client', 'clientTag', 'supplier', 'supplierTag'])
     expect(groupByOf(grant('movements.view', 'products.costs'))).toEqual(['product', 'productTag', 'client', 'clientTag'])
     expect(groupByOf(grant('movements.view'))).toBeUndefined()

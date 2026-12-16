@@ -57,11 +57,11 @@ beforeAll(async () => {
   for (const key of Object.keys(people)) await sign(key)
   // Reads the movements and their costs, exports, and reads no bill.
   const counter = await call('POST', '/roles', tokens.admin, {
-    name: 'Counter', caps: ['reports.view', 'reports.export', 'movements.view', 'products.view', 'products.costs'],
+    name: 'Counter', caps: ['reports.view', 'reports-inventory.profitability', 'reports.export', 'movements.view', 'products.view', 'products.costs'],
   })
   expect(counter.json.role.caps).not.toContain('bills.view')
   // The same without the cost figures.
-  const shelf = await call('POST', '/roles', tokens.admin, { name: 'Shelf', caps: ['reports.view', 'movements.view', 'products.view'] })
+  const shelf = await call('POST', '/roles', tokens.admin, { name: 'Shelf', caps: ['reports.view', 'reports-inventory.profitability', 'movements.view', 'products.view'] })
   expect(shelf.json.role.caps).not.toContain('products.costs')
   expect((await call('PUT', `/user/${people.counter._id}`, tokens.admin, { roleId: counter.json.role.id })).status).toBe(200)
   expect((await call('PUT', `/user/${people.shelf._id}`, tokens.admin, { roleId: shelf.json.role.id })).status).toBe(200)
