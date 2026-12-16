@@ -356,8 +356,11 @@ export const REPORT_REGISTRY: ReportEntry[] = [
           ...(d === 'supplier' || d === 'supplierTag' ? { needs: 'bills' as const } : {}),
         })),
       },
+      // FR-34.20, .21: the Products list's filters and articles (its supplier filter refused without bills, as the
+      // list refuses it); the Contacts list's filters and customers, matched on the sale's EFFECTIVE customer.
+      { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
+      { key: 'contactFilter', type: 'contactFilter', labelKey: 'reports.params.contacts', contactSide: 'customer' },
     ],
-    // TODO(#1324): the `productFilter` and `contactFilter` params (FR-34.20, .21) once their param types land.
     outputs: ['table', 'xlsx', 'pdf'],
     // Its own page (the tree, FR-34.10), driven by the run and export routes.
     view: 'custom',

@@ -10,6 +10,7 @@ import {
 import { captureRejection, expectRejection } from '../helpers/capture-rejection'
 import { ProductSupplier, StockMovement } from 'db/models'
 import { reportById, validateParams, ReportRefusal, ReportParamError, listReportsFor, XLSX_ROW_CAP } from 'services/biz/report-registry'
+import { ReportFilterRefusal } from 'services/biz/report-filters'
 import type { Types } from 'mongoose'
 import { mongoose } from 'db/connection'
 
@@ -309,6 +310,74 @@ describe('profitability — tags (FR-34.5)', () => {
     expect(res.meta!.dict.products[s.p.nut].tags).toEqual(['metal'])
     expect(res.meta!.dict.products[s.p.glue].tags).toEqual([])
     expect(res.totals!.revenue).toBe(119.5)
+  })
+})
+
+describe('profitability — the filters (FR-34.20, .21)', () => {
+  it('productFilter: the articles chosen and the Products list\'s filters narrow every dimension', async () => {
+    const s = await seed()
+    const chosen = await run(s.orgId, { groupBy: ['client'], productFilter: { ids: [s.p.bolt, s.p.tape] } })
+    // Bolt: A 10 at 50 / 20, B 4 of the cash sale's 6, the till 2; tape: the till.
+    expect(byKey(chosen.rows, 'clientId')).toEqual({
+      [s.c.A]: { quantity: 10, revenue: 50, cost: 20 },
+      [s.c.B]: { quantity: 4, revenue: 20, cost: 8 },
+      null: { quantity: 3, revenue: 14, cost: 5 },
+    })
+    expect(chosen.totals).toEqual({ quantity: 17, revenue: 84, cost: 33, profit: 51 })
+    // The list's own search, ANDed with the articles chosen.
+    const searched = await run(s.orgId, { productFilter: { search: 'BOLT', ids: [s.p.bolt, s.p.nut] } })
+    expect(byKey(searched.rows, 'productId')).toEqual({ [s.p.bolt]: { quantity: 16, revenue: 80, cost: 32 } })
+    // A supplier filter reads FR-28's suppliers: B was bought nuts and bolts from.
+    const bySupplier = await run(s.orgId, { productFilter: { supplierId: s.c.supB } })
+    expect(Object.keys(byKey(bySupplier.rows, 'productId')).sort()).toEqual([s.p.bolt, s.p.nut].sort())
+  })
+
+  it('productFilter: a supplier filter is refused to a caller who does not read bills (capability_required)', async () => {
+    const s = await seed()
+    const caller = { id: 'u', role: 'member', access: { all: false, caps: new Set(['movements.view', 'products.view', 'products.costs']) } }
+    for (const productFilter of [{ supplierId: s.c.supB }, { noSupplier: 'true' }]) {
+      const err = await captureRejection(run(s.orgId, { productFilter }, { caller, sees: { bills: false, costs: true } }))
+      expectRejection(err, ReportFilterRefusal)
+      expect(err).toMatchObject({ statusCode: 403, body: { code: 'capability_required', capabilities: ['bills.view'] } })
+    }
+    // The articles chosen are no incoming-document data.
+    const ok = await run(s.orgId, { productFilter: { ids: [s.p.nut] } }, { caller, sees: { bills: false, costs: true } })
+    expect(ok.totals!.quantity).toBe(5)
+  })
+
+  it('contactFilter: the EFFECTIVE customer, so an invoiced-away cash sale counts for the invoice\'s customer', async () => {
+    const s = await seed()
+    // B: the note of 27.05 (2 nuts at 4) and 4 of the 6 bolts the cash sale of 20.05 sold, invoiced to B afterwards.
+    const onlyB = await run(s.orgId, { groupBy: ['product'], contactFilter: { ids: [s.c.B] } })
+    expect(byKey(onlyB.rows, 'productId')).toEqual({
+      [s.p.bolt]: { quantity: 4, revenue: 20, cost: 8 },
+      [s.p.nut]: { quantity: 2, revenue: 8, cost: 2 },
+    })
+    expect(onlyB.totals).toEqual({ quantity: 6, revenue: 28, cost: 10, profit: 18 })
+    // Grouped by client too: the same lines, all under B.
+    expect(byKey((await run(s.orgId, { groupBy: ['client'], contactFilter: { ids: [s.c.B] } })).rows, 'clientId'))
+      .toEqual({ [s.c.B]: { quantity: 6, revenue: 28, cost: 10 } })
+    // The Contacts list's own search.
+    expect((await run(s.orgId, { groupBy: ['client'], contactFilter: { search: 'Alpha' } })).totals)
+      .toEqual({ quantity: 13, revenue: 57.5, cost: 23, profit: 34.5 })
+  })
+
+  it('contactFilter: noClient decides the lines with no customer (include / only / exclude)', async () => {
+    const s = await seed()
+    // No customer: what the till kept, the cash sale of 12.05 and the 2 bolts of 20.05 nobody invoiced.
+    const only = await run(s.orgId, { groupBy: ['product'], contactFilter: { noClient: 'only' } })
+    expect(only.totals).toEqual({ quantity: 5, revenue: 34, cost: 11, profit: 23 })
+    expect(byKey(only.rows, 'productId')[s.p.bolt]).toEqual({ quantity: 2, revenue: 10, cost: 4 })
+    const exclude = await run(s.orgId, { groupBy: ['client'], contactFilter: { noClient: 'exclude' } })
+    expect(Object.keys(byKey(exclude.rows, 'clientId')).sort()).toEqual([s.c.A, s.c.B].sort())
+    expect(exclude.totals).toEqual({ quantity: 19, revenue: 85.5, cost: 33, profit: 52.5 })
+    const withTill = await run(s.orgId, { groupBy: ['client'], contactFilter: { ids: [s.c.B], noClient: 'include' } })
+    expect(byKey(withTill.rows, 'clientId')).toEqual({
+      [s.c.B]: { quantity: 6, revenue: 28, cost: 10 },
+      null: { quantity: 5, revenue: 34, cost: 11 },
+    })
+    // An empty filter is everybody, the till included.
+    expect((await run(s.orgId, { contactFilter: {} })).totals!.revenue).toBe(119.5)
   })
 })
 

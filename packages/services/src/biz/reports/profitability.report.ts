@@ -36,6 +36,7 @@ import { buildOperationLinesPipeline } from './warehouse-operations.report.js'
 import { NOT_A_DOCUMENT } from '../sale-counting.js'
 import { billEvidenceFilter, draftClaimBillIds, receiptEvidenceFilter } from '../product-suppliers.service.js'
 import { SUPPLIER_FILTER_REFUSAL } from '../product-list-query.js'
+import { contactFilterParam, contactMatch, productFilterParam, resolveReportContactIds, resolveReportProductIds } from '../report-filters.js'
 
 export const PROFIT_DIMENSIONS = ['product', 'productTag', 'client', 'clientTag', 'supplier', 'supplierTag'] as const
 export type ProfitDimension = (typeof PROFIT_DIMENSIONS)[number]
@@ -257,15 +258,30 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
   // FR-34.6: who we buy from is incoming-document data. A run with no caller (`sees` absent) reads everything.
   if (needs.supplier && ctx.sees && !ctx.sees.bills) throw new ReportRefusal(SUPPLIER_FILTER_REFUSAL)
 
+  // FR-34.20: the articles of the Products list's filters and the ones chosen (a supplier filter without bills is
+  // refused, `ReportFilterRefusal`). FR-34.21: the customers of the Contacts list's filters and the ones chosen, and
+  // what becomes of the sales with no customer (`noClient`), matched on the sale's EFFECTIVE customer: a cash sale
+  // invoiced away is the invoice's customer's, so the match runs on the shares, after the cash sale is split.
+  const chosenProducts = await resolveReportProductIds(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
+  const chosenContacts = await resolveReportContactIds(ctx.orgId, contactFilterParam(ctx.params))
+  const shareMatch = contactMatch('_shares.c', chosenContacts)
+  const split = needs.client || shareMatch !== null
+
+  const perDocument = split ? cashSaleClaimStages(ctx.orgId) : []
+  // A document whose own customer the filter leaves out still counts for what its invoices took (a cash sale with no
+  // customer, invoiced to one the filter names); any other is dropped before its lines are unwound.
+  const ownMatch = contactMatch('effectiveContactId', chosenContacts)
+  if (ownMatch) perDocument.push({ $match: { $or: [ownMatch, { '_csClaims.0': { $exists: true } }] } })
+
   const pipeline = buildOperationLinesPipeline({
     orgId: ctx.orgId,
     operation: 'sales',
     period: ctx.params.period,
     warehouseId: ctx.params.warehouseId,
     docTypes: ctx.params.docTypes,
+    productIds: chosenProducts,
     sees: ctx.sees,
-    // TODO(#1324): `productIds` from the `productFilter` param (FR-34.20).
-    perDocument: needs.client ? cashSaleClaimStages(ctx.orgId) : undefined,
+    perDocument,
   })
 
   // The cost basis's last resort, the article's current average cost (the builder's `$switch` default): counted, so
@@ -275,8 +291,9 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
       _fromAvg: { $and: [{ $lte: ['$allocCost', 0] }, { $lte: [{ $ifNull: ['$lines.resolvedUnitCost', 0] }, 0] }] },
     },
   })
-  if (needs.client) pipeline.push(...SHARE_STAGES)
-  const f = needs.client ? '$_shares.f' : 1
+  if (split) pipeline.push(...SHARE_STAGES)
+  if (shareMatch) pipeline.push({ $match: shareMatch })
+  const f = split ? '$_shares.f' : 1
   pipeline.push({
     $group: {
       _id: {

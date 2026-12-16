@@ -90,6 +90,16 @@ describe('profitability — who is offered what', () => {
     const file = await call('POST', '/reports/profitability/export', tokens.counter, { format: 'xlsx', params: { period: MAY, groupBy: ['supplier'] } })
     expect(file.status).toBe(403)
     expect(file.json.code).toBe('capability_required')
+    // FR-34.20: the Products list's supplier filter, as the list refuses it.
+    const supplierId = String(new mongoose.Types.ObjectId())
+    for (const productFilter of [{ supplierId }, { noSupplier: 'true' }]) {
+      const filtered = await call('POST', '/reports/profitability/run', tokens.counter, { params: { period: MAY, productFilter } })
+      expect(filtered.status).toBe(403)
+      expect(filtered.json).toMatchObject({ code: 'capability_required', capabilities: ['bills.view'] })
+    }
+    const filteredFile = await call('POST', '/reports/profitability/export', tokens.counter, { format: 'xlsx', params: { period: MAY, productFilter: { supplierId } } })
+    expect(filteredFile.status).toBe(403)
+    expect((await call('POST', '/reports/profitability/run', tokens.admin, { params: { period: MAY, productFilter: { supplierId } } })).status).toBe(200)
     expect((await call('POST', '/reports/profitability/run', tokens.counter, { params: { period: MAY, groupBy: ['client', 'productTag'] } })).status).toBe(200)
   })
 
