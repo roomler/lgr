@@ -230,6 +230,18 @@ describe('the till, inside the invoicing app', () => {
     expect(currentPageId('/invoicing/pos/devices')).toBe('/invoicing/configuration/devices')
   })
 
+  // FR-34.51 (#1324): a ★ on a page the owner took away follows its redirect, never to a 404.
+  it('a favourite on Stock levels, Inventory valuation or Opening stock moves to where the old page redirects', () => {
+    const moved: Record<string, string> = {
+      '/inventory/stock-levels': '/reports/stock-levels',
+      '/inventory/inventory-valuation': '/reports/inventory-valuation',
+      '/inventory/opening-stock': '/inventory/movements',
+    }
+    for (const [from, to] of Object.entries(moved)) {
+      expect({ from, id: currentPageId(from), page: pageById(from)?.id ?? null }).toEqual({ from, id: to, page: null })
+    }
+  })
+
   // `currentPageId` is one hop: an id that led to another old id would keep a dead star.
   it('every remapped id lands on a page in one hop', () => {
     for (const to of Object.values(LEGACY_PAGE_IDS)) expect(pageById(to), to).not.toBeNull()

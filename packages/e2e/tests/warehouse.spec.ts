@@ -62,13 +62,19 @@ test.describe('Warehouse', () => {
     await expect(page.locator('.v-data-table')).toBeVisible()
   })
 
-  test('should navigate to stock levels page and render table', async ({ page }) => {
+  // FR-34.51 (#1324): the three pages the owner took away land on their reports and on the movements, never a 404.
+  test('the old Stock levels, Inventory valuation and Opening stock addresses redirect', async ({ page }) => {
     await loginForApp(page)
-    await page.goto('/inventory/stock-levels')
-
-    // StockLevelsView uses <h1 class="text-h5"> with i18n key nav.stockLevels
-    await expect(page.getByRole('heading', { name: /stock levels/i })).toBeVisible()
-    await expect(page.locator('.v-data-table')).toBeVisible()
+    // The query an old Stock levels address carries over is `unit/module-manifests`'s.
+    for (const [from, to] of [
+      ['/inventory/stock-levels', '/reports/stock-levels'],
+      ['/inventory/inventory-valuation', '/reports/inventory-valuation'],
+      ['/inventory/opening-stock', '/inventory/movements'],
+    ] as const) {
+      await page.goto(from)
+      await page.waitForURL((url) => url.pathname === to, { timeout: 15000 })
+      await expect(page.locator('.v-data-table').first()).toBeVisible({ timeout: 20000 })
+    }
   })
 
   test('should navigate to movements page and render list', async ({ page }) => {

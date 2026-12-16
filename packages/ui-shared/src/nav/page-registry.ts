@@ -74,11 +74,10 @@ export const PAGE_REGISTRY: PageDef[] = [
   page('inventory', '/products', 'nav.products', 'mdi-package-variant'),
   page('inventory', '/categories', 'nav.categories', 'mdi-shape'),
   page('inventory', '/warehouses', 'nav.warehouses', 'mdi-warehouse'),
-  page('inventory', '/stock-levels', 'nav.stockLevels', 'mdi-chart-box'),
   page('inventory', '/movements', 'nav.stockMovements', 'mdi-swap-horizontal'),
   page('inventory', '/inventory-counts', 'nav.inventoryCount', 'mdi-clipboard-check'),
-  page('inventory', '/inventory-valuation', 'nav.inventoryValuation', 'mdi-chart-areaspline'),
-  page('inventory', '/opening-stock', 'nav.openingStock', 'mdi-database-import-outline'),
+  // Stock levels, Inventory valuation and Opening stock are gone (FR-34.50): their old paths redirect, and a ★
+  // pinned to one is remapped on load (LEGACY_PAGE_IDS).
   // ── New documents (FR-22.49, FR-22.51) ──
   // The daily forms, blank: ★ can pin one, and „+ Нов" lists them (NEW_DOCUMENT_MENU below).
   // `matchPage` prefers these over their lists, so a pin made on /invoicing/invoices/new pins
@@ -168,6 +167,10 @@ export const LEGACY_PAGE_IDS: Record<string, string> = {
   '/invoicing/pos/orders': '/invoicing/cash-sales',
   '/invoicing/pos/sessions': '/invoicing/cash-register/sessions',
   '/invoicing/pos/devices': '/invoicing/configuration/devices',
+  // FR-34.51 (#1324): the Inventory pages the owner took away, onto where their old paths redirect.
+  '/inventory/stock-levels': '/reports/stock-levels',
+  '/inventory/inventory-valuation': '/reports/inventory-valuation',
+  '/inventory/opening-stock': '/inventory/movements',
 }
 
 /** Map a stored page id onto its current one. Unknown ids pass through untouched. */
@@ -415,7 +418,8 @@ export function landingWithoutPortal(who: PageViewer | null | undefined): string
 
 /** FR-27.4: the role's landing page, where this session opens it, else null. */
 function ownLanding(who: PageViewer | null | undefined): string | null {
-  const id = who?.landing
+  // A role's stored landing may name a page that moved or went (FR-34.51): it lands where that page redirects.
+  const id = who?.landing ? currentPageId(who.landing) : null
   if (!id) return null
   const page = pageById(id) ?? PORTAL_PAGES.find(p => p.id === id) ?? null
   return page && canOpenPage(page, who) ? page.path : null

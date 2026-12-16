@@ -1,6 +1,6 @@
 ---
 paths:
-  - "packages/api/src/warehouse/controllers/{movement,movement-email,warehouse,opening-stock,stock-level,cost-layer,inventory-count}.controller.ts"
+  - "packages/api/src/warehouse/controllers/{movement,movement-email,warehouse,stock-level,cost-layer,inventory-count}.controller.ts"
   - "packages/api/src/warehouse/lib/**"
   - "packages/services/src/biz/*movement*"
   - "packages/services/src/biz/*stock*"
@@ -82,8 +82,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `movement.controller` POST `/`, POST `/with-update`, PUT `/:id`, POST `/:id/confirm`;
   `/doc-import/convert`; `doc-import/commit.ts`; the movement form, before it sends anything. The
   flag is read at the door and never remembered on a draft, so a draft whose warehouse became
-  external since is judged at `/confirm`. Opening stock writes levels past the engine, so it refuses
-  one at its own door (422 `external_warehouse`). A transfer-only session (FR-26.7) writes both
+  external since is judged at `/confirm`. `lib/opening-stock` writes levels past the engine: its route,
+  which refused one at the door (422 `external_warehouse`), went with its page (FR-34.52), so a new caller
+  checks `externalWarehouseIds` first. A transfer-only session (FR-26.7) writes both
   directions: an external warehouse counts as a named side.
 
 - ⚠ **Completed, `fromWarehouseId` / `toWarehouseId` name only warehouses whose stock the movement

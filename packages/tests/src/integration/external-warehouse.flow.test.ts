@@ -602,17 +602,7 @@ describe('no other movement names one', () => {
     expect([await w.stock(), await w.levelsAtSite()]).toEqual([10, 0])
   }, 60_000)
 
-  it('opening stock is not loaded into one', async () => {
-    const w = await world()
-    const form = new FormData()
-    form.append('file', new File([new Uint8Array([1, 2, 3])], 'storeAvailability.xlsx'))
-    form.append('warehouseId', w.ids.site)
-    const res = await app.handle(new Request(`http://localhost/api/org/${w.orgId}/warehouse/opening-stock`, {
-      method: 'POST', headers: { authorization: `Bearer ${w.admin.token}` }, body: form,
-    }))
-    expect([res.status, (await res.json() as any).code]).toEqual([422, 'external_warehouse'])
-    expect(await w.levelsAtSite()).toBe(0)
-  }, 60_000)
+  // The opening-stock import refused one here too, until its page and its route went (FR-34.52).
 })
 
 describe('the engine books nothing on one, whatever reaches it', () => {

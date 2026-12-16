@@ -113,17 +113,13 @@ describe('FR-31.18: a list keeps its place in the address', () => {
   }
 })
 
-describe('FR-31.19: Movements, Stock levels and Inventory counts on the shared list shell', () => {
+// The Stock levels list was the third, until the owner took it away (FR-34.50): its route redirects to its report.
+describe('FR-31.19: Movements and Inventory counts on the shared list shell', () => {
   const MOVED: Array<{ rel: string; route: string; keys: string[] }> = [
     {
       rel: 'web/src/modules/inventory/views/MovementsView.vue',
       route: "{ path: 'movements', name: 'inventory.movements', component: () => import('./views/MovementsView.vue') }",
       keys: ['q', 'type', 'status', 'warehouse', 'from', 'to', 'view', 'pq', 'pcategory', 'ptype', 'ptags', 'pstatus'],
-    },
-    {
-      rel: 'web/src/modules/inventory/views/StockLevelsView.vue',
-      route: "{ path: 'stock-levels', name: 'inventory.stock-levels', component: () => import('./views/StockLevelsView.vue') }",
-      keys: ['q', 'warehouse', 'category', 'tags', 'low'],
     },
     {
       rel: 'web/src/modules/inventory/views/InventoryCountView.vue',

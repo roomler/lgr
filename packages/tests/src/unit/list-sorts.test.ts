@@ -164,7 +164,6 @@ describe('the grids offer only the sorts their list declares', () => {
     ['web/src/modules/invoicing/views/PurchaseInvoicesView.vue', 'invoices'],
     // The Export page's three tabs (owner, 2026-12-12: every column sorts across the pages).
     ['web/src/modules/reports/components/ReportingTabGrid.vue', 'invoices'],
-    ['web/src/modules/inventory/views/StockLevelsView.vue', 'stockLevels'],
     ['web/src/modules/inventory/views/MovementsView.vue', 'movements'],
   ]
   for (const [file, list] of VIEWS) {

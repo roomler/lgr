@@ -182,7 +182,7 @@ their next write or the backfill, whose config declares the parts, puts them bac
 
 ## Generic grid column picker + price-select + Словом + perf (2026-07-26)
 
-- **Per-user grid columns** (visibility + reorder) on EVERY `ListScaffold` grid: `ui-shared/composables/useGridColumns.ts` (localStorage `lgr:grid-cols:<userId>:<orgId>:<gridId>`, gridId = route name) + `GridColumnPickerDialog.vue`; a cog in the results header opens it. userId read from the JWT in localStorage (no app-store coupling). Grids NOT on ListScaffold (e.g. `StockLevelsView`) don't get it yet. ⚠ A saved order exists only after a MOVE and then wins, so a new default order reaches only users who never reordered; a column the saved order has never seen goes right after its catalog predecessor (`orderColumnKeys`, FR-22.46).
+- **Per-user grid columns** (visibility + reorder) on EVERY `ListScaffold` grid: `ui-shared/composables/useGridColumns.ts` (localStorage `lgr:grid-cols:<userId>:<orgId>:<gridId>`, gridId = route name) + `GridColumnPickerDialog.vue`; a cog in the results header opens it. userId read from the JWT in localStorage (no app-store coupling). Grids NOT on ListScaffold don't get it yet. ⚠ A saved order exists only after a MOVE and then wins, so a new default order reaches only users who never reordered; a column the saved order has never seen goes right after its catalog predecessor (`orderColumnKeys`, FR-22.46).
 
 - **Price-select icon** (`ui-shared/PriceSelectButton.vue`) left of every invoice-line Unit Price: lists selling + all named tiers via `GET /pricing/options?...&all=true` (new `all` mode in `listPriceOptions` offers filterless Цена slots too); `onLinePriceSelected` sets price + base→chosen explanation.
   The same icon stands before every line's price on the **customer order** (`InternalOrderFormView`, new and saved;
@@ -256,8 +256,8 @@ their next write or the backfill, whose config declares the parts, puts them bac
   function it imports from a `src/api/` module whose body sends one of those. The write functions are
   read from the modules, so a new module needs no list; but a write function must send its request in
   its own body (a module function that only calls another helper that writes is not seen). Such a view
-  must consult access (`v-cap`, a form action's `cap`, …) like any other: the opening-stock import
-  passes by its `v-cap`. ⚠ `web/src/modules/invoicing/api/issue.ts` hands the
+  must consult access (`v-cap`, a form action's `cap`, …) like any other: a `v-cap` on the control that
+  writes passes it. ⚠ `web/src/modules/invoicing/api/issue.ts` hands the
   client to `composables/document-issue.ts` (whose functions the integration tests drive with
   theirs): its functions are not seen as writes. A view issues through `useDocumentIssue`, never by
   importing them.

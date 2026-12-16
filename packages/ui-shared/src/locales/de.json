@@ -153,10 +153,8 @@
     "warehouse": "Lager",
     "products": "Produkte",
     "warehouses": "Lagerhäuser",
-    "stockLevels": "Lagerbestände",
     "stockMovements": "Lagerbewegungsbelege",
     "inventoryCount": "Inventur",
-    "inventoryValuation": "Bestandsbewertung",
     "cashSales": "Barverkäufe",
     "debitNotes": "Lastschriften",
     "customers": "Kunden",
@@ -198,7 +196,6 @@
     "journalAnalysis": "Buchungsanalyse",
     "agingReport": "Fälligkeitsbericht",
     "sequences": "Nummerierung",
-    "openingStock": "Import Anfangsbestand",
     "backup": "Sicherung & Wiederherstellung",
     "fiscalYears": "Geschäftsjahre"
   },
@@ -320,8 +317,6 @@
       "reservationsHint": "Reservierungen verknüpfen Kundenbedarf mit Lagerbestand oder mit Ware, die aus Lieferantenbestellungen erwartet wird.",
       "movements": "Noch keine Lagerbewegungen",
       "movementsHint": "Erfassen Sie einen Wareneingang, eine Auslieferung oder eine Umlagerung, um zu beginnen.",
-      "stockLevels": "Noch kein Bestand",
-      "stockLevelsHint": "Der Bestand erscheint hier, sobald ein Wareneingang bestätigt ist.",
       "inventoryCounts": "Noch keine Inventuren",
       "inventoryCountsHint": "Beginnen Sie eine Inventur, um die Regale mit den Büchern zu vergleichen."
     }
@@ -3641,7 +3636,6 @@
     "costingWAC": "Gewogener Durchschnitt (WAC)",
     "costingStandard": "Standardkosten",
     "standardCost": "Standardkosten",
-    "reorderLevel": "Nachbestellgrenze",
     "reorderQuantity": "Nachbestellmenge",
     "maxStock": "Maximaler Bestand",
     "minQuantity": "Mindestmenge",
@@ -3685,12 +3679,8 @@
     "warehouse": "Lager",
     "quantity": "Menge",
     "value": "Wert",
-    "inventoryValuation": "Bestandsbewertung",
-    "totalValue": "Gesamtwert",
-    "totalProducts": "Produkte",
     "totalUnits": "Gesamteinheiten",
     "avgCost": "Durchschnittspreis",
-    "lowStockOnly": "Nur niedriger Bestand",
     "activeFilter": {
       "active": "Aktive",
       "inactive": "Deaktivierte"
@@ -3705,9 +3695,6 @@
       "status": "Produktstatus",
       "pick": "Produkte auswählen…"
     },
-    "outOfStock": "Nicht vorrätig",
-    "lowStock": "Niedriger Bestand",
-    "inStock": "Auf Lager",
     "fromWarehouse": "Von Lager",
     "toWarehouse": "Zu Lager",
     "adjustmentSign": {
@@ -3820,9 +3807,7 @@
     "categoryInUse": "Kann nicht gelöscht werden: Kategorie wird von Produkten verwendet",
     "sortOrder": "Sortierreihenfolge",
     "byCategory": "Nach Kategorie",
-    "unitOfMeasure": "Maßeinheit",
     "uomCategory": "Kategorie",
-    "unitBreakdown": "Einheiten nach Maßeinheit",
     "uomShort": {
       "pcs": "Stk",
       "pair": "Paar",
@@ -4078,7 +4063,6 @@
       "reserve": "Reservieren",
       "inactive": "Der Artikel ist deaktiviert – aktivieren Sie ihn, um ihn zu verkaufen oder zu reservieren."
     },
-    "valuationNeedsCosts": "Die Lagerbewertung besteht aus Kostenzahlen, die nicht zu Ihrer Rolle gehören.",
     "invoiced": "Fakturiert",
     "invoicedBy": "Fakturiert mit der Ausgangsrechnung",
     "salesInvoice": "Ausgangsrechnung",
@@ -4710,19 +4694,6 @@
     "productSku": "Artikelnummern",
     "empty": "Noch keine Nummernkreise",
     "emptyHint": "Nummernkreise erscheinen hier, sobald Sie Ihr erstes Dokument erstellen."
-  },
-  "openingStock": {
-    "title": "Import Anfangsbestand",
-    "intro": "Legen Sie die Anfangsbestände eines Lagers aus einem Bestandsexport fest (Име / Количество / Доставна цена). Produkte werden über Name/SKU zugeordnet; jeder Bestand wird auf die Menge aus der Datei gesetzt.",
-    "warehouse": "Lager",
-    "selectFile": ".xlsx-Datei auswählen",
-    "import": "Anfangsbestand importieren",
-    "uploading": "Wird hochgeladen…",
-    "processing": "Bestand für {rows} Zeilen wird gesetzt…",
-    "done": "Anfangsbestand importiert",
-    "summary": "{rows} Zeilen · {matched} zugeordnet · {adjusted} angepasst · {unmatched} nicht zugeordnet",
-    "movement": "Korrekturbewegung",
-    "unmatchedSamples": "Nicht zugeordnet (Auszug)"
   },
   "docImport": {
     "importBtn": "Importieren",

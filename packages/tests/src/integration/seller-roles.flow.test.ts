@@ -224,7 +224,7 @@ describe('transfers only (FR-26.7)', () => {
 
 describe('prices, stock control, the portal, payments', () => {
   it('are refused to the Seller and open to an admin', async () => {
-    for (const rest of ['/warehouse/price-list', '/warehouse/inventory-count', '/warehouse/cost-layer/valuation', '/invoicing/payment-order', '/invoicing/cash-order', '/dashboard/summary']) {
+    for (const rest of ['/warehouse/price-list', '/warehouse/inventory-count', '/invoicing/payment-order', '/invoicing/cash-order', '/dashboard/summary']) {
       const r = await request('GET', rest, tokens.seller)
       expect({ rest, status: r.status }).toEqual({ rest, status: 403 })
     }

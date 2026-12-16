@@ -3,6 +3,10 @@
  * export (Име / Количество / Доставна цена). Matches products by Cyrillic name/SKU
  * and SETS each level (delta via adjustStock), recording one adjustment movement.
  * Idempotent: re-running with the same file is a no-op (deltas become 0).
+ *
+ * FR-34.52 (#1324): its page and its route are gone; the integration tests still lay stock down with it. ⚠ It writes
+ * levels itself, past `confirmMovement`'s guard: its route refused an external warehouse at the door, so a new
+ * caller checks `externalWarehouseIds` first.
  */
 import ExcelJS from 'exceljs'
 import { buildSearchFilter } from 'services/biz/search.utils'

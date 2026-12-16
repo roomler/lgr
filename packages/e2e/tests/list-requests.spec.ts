@@ -38,7 +38,6 @@ const LISTS: { name: string; path: string; endpoint: RegExp }[] = [
   { name: 'Offers', path: '/invoicing/offer', endpoint: /\/invoices$/ },
   { name: 'Contacts', path: '/invoicing/contacts', endpoint: /\/invoicing\/contact$/ },
   { name: 'Products', path: '/inventory/products', endpoint: /\/warehouse\/product$/ },
-  { name: 'Stock levels', path: '/inventory/stock-levels', endpoint: /\/warehouse\/stock-level$/ },
   { name: 'Movements', path: '/inventory/movements', endpoint: /\/warehouse\/movement$/ },
   { name: 'Warehouses', path: '/inventory/warehouses', endpoint: /\/warehouse\/warehouse$/ },
   { name: 'Inventory counts', path: '/inventory/inventory-counts', endpoint: /\/warehouse\/inventory-count$/ },

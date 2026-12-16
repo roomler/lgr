@@ -686,6 +686,55 @@ describe('the pages the owner took away (2026-12-14, #1223)', () => {
   })
 })
 
+describe('the Inventory pages FR-34 took away (FR-34.50, FR-34.51, #1324)', () => {
+  // Each old address, and where it lands now: the first two on their reports, opening stock on the movements.
+  const GONE: Array<[string, string]> = [
+    ['/inventory/stock-levels', '/reports/stock-levels'],
+    ['/inventory/inventory-valuation', '/reports/inventory-valuation'],
+    ['/inventory/opening-stock', '/inventory/movements'],
+  ]
+  const NAMES = ['inventory.stock-levels', 'inventory.valuation', 'inventory.opening-stock']
+
+  it('no menu holds them, and neither do ★ and the page search', () => {
+    const old = GONE.map(([from]) => from)
+    expect(menuPaths(inventory.menu).filter(p => old.includes(`/inventory${p}`))).toEqual([])
+    expect(old.map(o => [o, matchPage(o)?.id ?? null])).toEqual(old.map(o => [o, null]))
+    // Where they land is a page of the registry, which ★ pins and the page search finds.
+    expect(GONE.map(([, to]) => [to, matchPage(to)?.id ?? null])).toEqual(GONE.map(([, to]) => [to, to]))
+  })
+
+  it('their old addresses land on the reports and on the movements, never a 404', async () => {
+    for (const [from, to] of GONE) expect({ from, landed: await landing(from) }).toEqual({ from, landed: to })
+    // Valuation and opening stock read nothing from their address the target would understand.
+    expect(await landing('/inventory/inventory-valuation?q=x&page=2')).toBe('/reports/inventory-valuation')
+    expect(await landing('/inventory/opening-stock?restore=e1')).toBe('/inventory/movements')
+  })
+
+  it('an old Stock levels address keeps its warehouse, its group and "low stock only" as the report\'s parameters', async () => {
+    expect(await landing('/inventory/stock-levels?q=bolt&warehouse=w1&category=c2&tags=a,b&low=true&page=3'))
+      .toBe('/reports/stock-levels?warehouseId=w1&categoryId=c2&belowMin=true')
+    expect(await landing('/inventory/stock-levels?warehouse=w1')).toBe('/reports/stock-levels?warehouseId=w1')
+    expect(await landing('/inventory/stock-levels?low=false')).toBe('/reports/stock-levels')
+  })
+
+  it('keep their route names, as redirects with no view to load', async () => {
+    const router = oneRouter()
+    expect(NAMES.filter(n => !router.hasRoute(n))).toEqual([])
+    const routes = leaves(inventory.routes)
+    for (const name of NAMES) {
+      const r = routes.find(x => x.name === name)
+      expect({ name, redirect: !!r?.redirect, view: !!r?.component }).toEqual({ name, redirect: true, view: false })
+    }
+    let landed = ''
+    router.beforeEach((to) => {
+      landed = to.fullPath
+      return false
+    })
+    await router.push({ name: 'inventory.valuation' })
+    expect(landed).toBe('/reports/inventory-valuation')
+  })
+})
+
 describe('the invoicing menu, as each person sees it', () => {
   const role = (r: Role): PageViewer => ({ grant: templateGrant(r) })
   const entries = (who: PageViewer | null) => visibleMenu(invoicing.menu!, who).flatMap(g => g.children!.filter(c => c.to).map(c => c.to))

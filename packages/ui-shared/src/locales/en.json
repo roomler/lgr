@@ -153,10 +153,8 @@
     "warehouse": "Warehouse",
     "products": "Products",
     "warehouses": "Warehouses",
-    "stockLevels": "Stock Levels",
     "stockMovements": "Stock Movement Documents",
     "inventoryCount": "Inventory Count",
-    "inventoryValuation": "Inventory Valuation",
     "cashSales": "Cash Sales",
     "debitNotes": "Debit Notes",
     "customers": "Customers",
@@ -198,7 +196,6 @@
     "journalAnalysis": "Journal Analysis",
     "agingReport": "Aging Report",
     "sequences": "Sequences",
-    "openingStock": "Opening Stock Import",
     "backup": "Backup & restore",
     "fiscalYears": "Fiscal Years"
   },
@@ -320,8 +317,6 @@
       "reservationsHint": "Reservations link client demand to stock on hand or to goods expected on supplier orders.",
       "movements": "No stock movements yet",
       "movementsHint": "Record a goods receipt, a dispatch or a transfer to get started.",
-      "stockLevels": "No stock yet",
-      "stockLevelsHint": "Stock appears here once a goods receipt is confirmed.",
       "inventoryCounts": "No inventory counts yet",
       "inventoryCountsHint": "Start a count to compare the shelves with the books."
     }
@@ -3641,7 +3636,6 @@
     "costingWAC": "Weighted Average Cost",
     "costingStandard": "Standard Cost",
     "standardCost": "Standard Cost",
-    "reorderLevel": "Reorder Level",
     "reorderQuantity": "Reorder Quantity",
     "maxStock": "Max Stock",
     "minQuantity": "Min Quantity",
@@ -3685,12 +3679,8 @@
     "warehouse": "Warehouse",
     "quantity": "Quantity",
     "value": "Value",
-    "inventoryValuation": "Inventory Valuation",
-    "totalValue": "Total Value",
-    "totalProducts": "Products",
     "totalUnits": "Total Units",
     "avgCost": "Avg Cost",
-    "lowStockOnly": "Low Stock Only",
     "activeFilter": {
       "active": "Active",
       "inactive": "Deactivated"
@@ -3705,9 +3695,6 @@
       "status": "Product status",
       "pick": "Pick products…"
     },
-    "outOfStock": "Out of Stock",
-    "lowStock": "Low Stock",
-    "inStock": "In Stock",
     "fromWarehouse": "From Warehouse",
     "toWarehouse": "To Warehouse",
     "adjustmentSign": {
@@ -3820,9 +3807,7 @@
     "categoryInUse": "Cannot delete: category is assigned to products",
     "sortOrder": "Sort Order",
     "byCategory": "By Category",
-    "unitOfMeasure": "Unit of Measure",
     "uomCategory": "Category",
-    "unitBreakdown": "Units by UoM",
     "uomShort": {
       "pcs": "pcs",
       "pair": "pr",
@@ -4078,7 +4063,6 @@
       "reserve": "Reserve",
       "inactive": "The product is deactivated — activate it to sell or reserve it."
     },
-    "valuationNeedsCosts": "The inventory valuation is cost figures, which are not part of your role.",
     "invoiced": "Invoiced",
     "invoicedBy": "Invoiced by the sales invoice",
     "salesInvoice": "Sales invoice",
@@ -4710,19 +4694,6 @@
     "productSku": "Product SKUs",
     "empty": "No sequences yet",
     "emptyHint": "Number sequences appear here once you create your first document."
-  },
-  "openingStock": {
-    "title": "Opening Stock Import",
-    "intro": "Set a warehouse’s opening balances from a store-availability export (Име / Количество / Доставна цена). Products are matched by name/SKU; each level is set to the file quantity.",
-    "warehouse": "Warehouse",
-    "selectFile": "Select .xlsx file",
-    "import": "Import opening stock",
-    "uploading": "Uploading…",
-    "processing": "Setting stock for {rows} rows…",
-    "done": "Opening stock imported",
-    "summary": "{rows} rows · {matched} matched · {adjusted} adjusted · {unmatched} unmatched",
-    "movement": "Adjustment movement",
-    "unmatchedSamples": "Unmatched (sample)"
   },
   "docImport": {
     "importBtn": "Import",

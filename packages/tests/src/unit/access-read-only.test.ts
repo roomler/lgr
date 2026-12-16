@@ -243,11 +243,8 @@ describe('FR-27.7: every view that writes consults access (the ratchet)', () => 
     expect(warehouses?.has('listWarehouses')).toBe(false)
     const planted = ['export async function a() { return httpClient.get(u) }', 'export const b = async (x: X) => httpClient.put(u, x)'].join('\n')
     expect(writeFunctionsOf(planted)).toEqual(['b'])
-    // The inventory screen whose only write goes through a module is seen writing, and passes by its `v-cap`.
-    for (const file of ['web/src/modules/inventory/views/OpeningStockImportView.vue']) {
-      const view = VIEWS.find(v => v.file === file)!
-      expect({ file, writes: writes(view), offends: offends(view) }).toEqual({ file, writes: true, offends: false })
-    }
+    // The real screen whose only write went through a module, the opening-stock import, is gone (FR-34.50): the
+    // planted view below stands for it, gated and ungated.
   })
 
   it('a planted view that writes through a module and consults nothing offends (a positive control)', () => {

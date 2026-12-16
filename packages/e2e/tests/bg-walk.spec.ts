@@ -20,7 +20,7 @@ const SCREENS = [
   '/inventory/products',
   '/inventory/movements',
   '/inventory/movements/new',
-  '/inventory/stock-levels',
+  // The Stock levels list was the last, until it went (FR-34.50).
 ]
 
 const CHROME = 'h1, h2, h3, th, label, .v-label, button, .v-tab, .v-messages__message, .v-card-title, .v-alert, .v-chip__content'

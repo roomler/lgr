@@ -172,9 +172,10 @@ test.describe('FR-31.19: Movements on the shared list shell', () => {
     await expect(typeHeader).toHaveCount(1)
   })
 
-  test('Stock levels and Inventory counts have the column picker too, and keep their address', async ({ page }) => {
+  // Stock levels was the other, until it went (FR-34.50).
+  test('Inventory counts has the column picker too, and keeps its address', async ({ page }) => {
     await loginForApp(page)
-    for (const path of ['/inventory/stock-levels?low=true', '/inventory/inventory-counts?q=IC-']) {
+    for (const path of ['/inventory/inventory-counts?q=IC-']) {
       await page.goto(path)
       await expect(page.locator('.v-data-table')).toBeVisible({ timeout: 10000 })
       await page.waitForLoadState('networkidle')
