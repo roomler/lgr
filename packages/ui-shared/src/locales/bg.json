@@ -5046,7 +5046,9 @@
       "groupByWarehouse": "По склад",
       "groupByLine": "По ред",
       "analyticRoot": "Аналитичност",
-      "accountCode": "Сметка"
+      "accountCode": "Сметка",
+      "products": "Продукти",
+      "contacts": "Контрагенти"
     },
     "columns": {
       "sku": "Код",
@@ -5295,6 +5297,19 @@
         "personnel": "Персонал",
         "fixedAssets": "Дълготрайни активи"
       }
+    },
+    "filters": {
+      "chooseArticles": "Избери продукти…",
+      "articles": "Избрани продукти",
+      "productGroup": "Група продукти: {name}",
+      "contacts": "Избрани контрагенти",
+      "noClient": "Продажби без клиент",
+      "noClientInclude": "Включи",
+      "noClientOnly": "Само тях",
+      "noClientExclude": "Изключи",
+      "clear": "Изчисти филтрите",
+      "summaryArticles": "{n} избрани",
+      "summaryContacts": "{n} избрани"
     }
   },
   "backup": {

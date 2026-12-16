@@ -5046,7 +5046,9 @@
       "groupByWarehouse": "Per warehouse",
       "groupByLine": "Per line",
       "analyticRoot": "Analytics",
-      "accountCode": "Account"
+      "accountCode": "Account",
+      "products": "Products",
+      "contacts": "Counterparties"
     },
     "columns": {
       "sku": "SKU",
@@ -5295,6 +5297,19 @@
         "personnel": "Personnel",
         "fixedAssets": "Fixed assets"
       }
+    },
+    "filters": {
+      "chooseArticles": "Choose products…",
+      "articles": "Products chosen",
+      "productGroup": "Product group: {name}",
+      "contacts": "Counterparties chosen",
+      "noClient": "Sales without a client",
+      "noClientInclude": "Include",
+      "noClientOnly": "Only these",
+      "noClientExclude": "Exclude",
+      "clear": "Clear filters",
+      "summaryArticles": "{n} chosen",
+      "summaryContacts": "{n} chosen"
     }
   },
   "backup": {

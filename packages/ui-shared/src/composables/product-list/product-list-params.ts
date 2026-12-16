@@ -71,6 +71,31 @@ export function productListParams(f: ProductFilterState, opts: { seesSuppliers: 
 }
 
 /**
+ * FR-34.20 (#1324): the filters a query of `productListParams` was made from, so a report's product filter (that query,
+ * kept in the report's address) opens its filter bar as it was. A query with no `isActive` is every article (`all`):
+ * a report's empty filter narrows nothing.
+ */
+export function productFilterStateFromParams(p: Readonly<Record<string, unknown>>): ProductFilterState {
+  const str = (v: unknown) => (typeof v === 'string' ? v : '')
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : str(v).split(',')).map((s) => s.trim()).filter(Boolean)
+  return {
+    search: str(p.search),
+    category: str(p.category) || null,
+    type: str(p.type) || null,
+    tags: list(p.tags),
+    priceTags: list(p.priceTags),
+    warehouse: str(p.warehouseId) || null,
+    status: p.isActive === 'true' ? 'active' : p.isActive === 'false' ? 'inactive' : 'all',
+    supplierIds: list(p.supplierId),
+    noSupplier: p.noSupplier === 'true',
+    stockMin: str(p.stockMin),
+    stockMax: str(p.stockMax),
+    belowMin: p.belowMin === 'true',
+    projected: p.basis === 'projected',
+  }
+}
+
+/**
  * The till's catalog (`GET /trade/pos/catalog`) has fewer filters: active articles only, the session
  * warehouse's stock, and the grid's own search, category, type and tags.
  */

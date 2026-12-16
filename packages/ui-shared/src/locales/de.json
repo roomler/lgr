@@ -5046,7 +5046,9 @@
       "groupByWarehouse": "Pro Lager",
       "groupByLine": "Pro Position",
       "analyticRoot": "Analytik",
-      "accountCode": "Konto"
+      "accountCode": "Konto",
+      "products": "Produkte",
+      "contacts": "Geschäftspartner"
     },
     "columns": {
       "sku": "Art.-Nr.",
@@ -5295,6 +5297,19 @@
         "personnel": "Personal",
         "fixedAssets": "Anlagevermögen"
       }
+    },
+    "filters": {
+      "chooseArticles": "Produkte auswählen…",
+      "articles": "Ausgewählte Produkte",
+      "productGroup": "Produktgruppe: {name}",
+      "contacts": "Ausgewählte Geschäftspartner",
+      "noClient": "Verkäufe ohne Kunde",
+      "noClientInclude": "Einschließen",
+      "noClientOnly": "Nur diese",
+      "noClientExclude": "Ausschließen",
+      "clear": "Filter zurücksetzen",
+      "summaryArticles": "{n} ausgewählt",
+      "summaryContacts": "{n} ausgewählt"
     }
   },
   "backup": {
