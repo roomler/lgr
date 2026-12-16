@@ -557,8 +557,13 @@ paths = [
 [blocks.B48]
 paths = ["lgr:packages/server/src/uplink.rs"]
 
+# B49 holds every request on its way to the API: in `ingress.rs#forward`, and in the tunnel's two
+# streams, which dial the API's port themselves. B52 changes both files after it.
 [blocks.B49]
-paths = ["lgr:packages/server/src/ingress.rs"]
+paths = [
+  "lgr:packages/server/src/ingress.rs",
+  "lgr:packages/server/src/tunnel.rs",
+]
 
 [blocks.B50]
 paths = [
@@ -585,6 +590,7 @@ paths = [
 paths = [
   "lgr:packages/server/src/child.rs",
   "lgr:packages/server/src/ingress.rs",
+  "lgr:packages/server/src/tunnel.rs",
   "lgr:packages/server/src/config.rs",
   "lgr:packages/api/src/unified.ts",
   "lgr:packages/services/src/scheduler/registry.ts",
