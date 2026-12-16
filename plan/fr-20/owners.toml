@@ -584,6 +584,9 @@ paths = [
   "lgr:packages/api/src/unified.ts",
   "lgr:packages/db/src/connection.ts",
   "lgr:packages/db/src/indexes/verify.ts",
+  "lgr:packages/db/src/models/fiscal-device.model.ts",
+  "lgr:packages/api/src/controllers/fiscal-device.controller.ts",
+  "lgr:packages/api/src/websocket/fiscal-server-holds.ts",
 ]
 
 [blocks.B52]
@@ -598,10 +601,12 @@ paths = [
   "lgr:packages/server/src/migration_hold.rs",
 ]
 
+# B53 builds the two gates, the handover's and the restart's, in `updates.rs`, after B56.
 [blocks.B53]
 paths = [
   "lgr:packages/server/src/helper.rs",
   "lgr:packages/server/src/pointer.rs",
+  "lgr:packages/server/src/updates.rs",
 ]
 
 [blocks.B54]
@@ -617,7 +622,8 @@ paths = [
 ]
 
 # B56 builds the gate's question of a till that holds the turn, in the gate and in the API's answer
-# to it, after B44, B46 and B47, which change those files first. B51 changes `unified.ts` after it.
+# to it, after B44, B46 and B47, which change those files first. B51 changes `unified.ts` after it,
+# and B53 `updates.rs`.
 [blocks.B56]
 paths = [
   "lgr:packages/desktop/src-tauri/src/update.rs",
