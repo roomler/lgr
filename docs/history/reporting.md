@@ -505,6 +505,9 @@ dialog („Document fields", „Line items"), and the contact's Name, EIK and VA
   line on the sheet. An unknown key is 422 `unknown_line_column`; without it the lines print as before. The lines'
   articles and warehouses are read once for the whole list (`lib/print-line-columns#listLineSpec`), and a `gr:` column
   prints only when every document is incoming, trimmed to the role (FR-27), as on one document.
+- A list's rows are `lib/export-rows.ts#toExportRows` (moved out of the controller, which had reached the 1 000-line
+  ratchet; the controller re-exports it). It reads the contacts within their documents' orgs (S-35), and the VAT
+  number with the name and the EIK.
 - The PDF's line table weighs its columns from `printLineColumns` (the description the most, a code or a name capped, a
   figure its own width) and turns landscape above eight line columns.
 - The file's headings: en „EIK" for the tax id (it said „Tax ID"), de „Steuernummer" (it said „USt-IdNr.", now the
