@@ -334,9 +334,11 @@ export function buildListHtml(opts: ListOptions): { html: string; css: string; l
     landscape = !!opts.lineSpec && lineDefs.length > UPRIGHT_LINE_COLUMNS
 
     body = opts.rows.map(r => {
+      // A field the document leaves empty (a contact with no EIK or VAT number) is left out, never printed as a bare label.
       const meta = headDefs
-        .map(d => `${esc(i18n.header[d.headerKey])}: ${d.cell(r, undefined, undefined, locale)}`)
-        .filter(Boolean)
+        .map(d => ({ label: esc(i18n.header[d.headerKey]), value: d.cell(r, undefined, undefined, locale) }))
+        .filter(f => f.value.trim() !== '')
+        .map(f => `${f.label}: ${f.value}`)
         .join(' &nbsp;·&nbsp; ')
       const head = `
         <table class="doc-head">

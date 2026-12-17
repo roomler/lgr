@@ -195,3 +195,20 @@ describe('Export row ordering', () => {
     void a; void b; void c
   })
 })
+
+describe('the detailed PDF\'s heading band (#1348)', () => {
+  it('prints the fields a document holds and leaves out the empty ones, never a bare label', async () => {
+    const { buildListHtml } = await import('reporting/pdf/invoicing-list.pdf')
+    const { html } = buildListHtml({
+      title: 'Invoices',
+      orgName: 'Acme',
+      mode: 'detailed',
+      rows: [{ ...baseRow('INV-2026-BAND-1'), contactTaxId: '', contactVatNumber: 'BG201234567' }],
+      columns: ['number', 'contactName', 'contactTaxId', 'contactVatNumber'],
+      locale: 'en',
+    })
+    expect(html).toContain('Contact: Acme')
+    expect(html).toContain('VAT number: BG201234567')
+    expect(html).not.toContain('EIK:')
+  })
+})
