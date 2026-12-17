@@ -172,12 +172,22 @@ pub mod platform {
 
     pub fn uninstall() -> Result<()> {
         let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-        let service = match manager.open_service(NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE) {
+        let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE | ServiceAccess::CHANGE_CONFIG;
+        let service = match manager.open_service(NAME, access) {
             Ok(s) => s,
             // ERROR_SERVICE_DOES_NOT_EXIST: nothing to do.
             Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(1060) => return Ok(()),
             Err(e) => return Err(e.into()),
         };
+        // No restart while it goes: a stop that ends in an error is a failure to the service manager,
+        // which would start it again 5 s later (`failure_actions`), inside the uninstall, with the
+        // versions' files open as they are removed. Best effort: the delete below is what matters.
+        let _ = service.update_failure_actions(ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 3600)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(vec![]),
+        });
         if service.query_status()?.current_state != ServiceState::Stopped {
             let _ = service.stop();
             for _ in 0..60 {
