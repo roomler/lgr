@@ -55,7 +55,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     printNote, companionNote, companionNumbers, isDirtyNow,
   } = state
   const totals = useFormTotals(state)
-  const { subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtPrice } = totals
+  const { subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtAmount, fmtPrice } = totals
   const lines = useFormLines(state)
   const {
     uniformTaxRate, onDocTaxRateChange, onDocWarehouseChange, showPlaceOfDeal, isPinnedDefaultWarehouse,
@@ -404,7 +404,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     subtotal, discountTotal, taxBase, taxTotal, documentTotal, computeLineTotal, computeLineSubtotal, uniformTaxRate,
     // doc-level single-value controls
     docTaxRate, docWarehouseId, onDocTaxRateChange, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
-    fmtCurrency, fmtPrice, baseCurrency, localeCode,
+    fmtCurrency, fmtAmount, fmtPrice, baseCurrency, localeCode,
     // actions / line ops
     formActions, smartButtons, addLine, removeLine, onAddLedgerLines, onProductSelected, onProductCleared,
     openProductPicker, onProductPicked, onProductsPicked, resolvePriceForLine, onLinePriceChange, onLinePriceManualChange,

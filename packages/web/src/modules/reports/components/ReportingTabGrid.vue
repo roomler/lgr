@@ -71,11 +71,11 @@
         <template #item.status="{ item }">
           <StatusChip :status="item.status" />
         </template>
-        <!-- A storno is stored positive and gives its sale back, so it reads negative, as in the
-             export; a voided document is listed but counts nothing. -->
+        <!-- A storno and a credit note are stored positive and give money back, so they read negative, as in the
+             export (`config/money-sign`, #1340); a voided document is listed but counts nothing. -->
         <template #item.total="{ item }">
           <span :class="{ 'text-decoration-line-through text-disabled': item.status === 'voided' }">
-            {{ formatCurrency((item.type === 'cash_storno' ? -1 : 1) * (item.total || 0), item.currency || baseCurrency) }}
+            {{ formatCurrency(shownAmount(item.type, item.total || 0), item.currency || baseCurrency) }}
           </span>
         </template>
         <template #no-data>
@@ -114,6 +114,7 @@ import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useListQueryState, allOptionsParam } from 'ui-shared/composables/useListQueryState'
 import { appHref } from 'ui-shared/nav/navigate'
 import { sortableHeaders } from 'config/list-sorts'
+import { shownAmount } from 'config/money-sign'
 import { usePaymentMethods } from 'ui-shared/composables/usePaymentMethods'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
 import EntityLink from 'ui-shared/components/EntityLink'

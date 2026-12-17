@@ -321,7 +321,8 @@ Owner, 2026-12-12: every figure a print shows for a line is the one the document
   `roundCents` gives 2.21, as the cash-sale page (`computePosTotals`) shows it.
 - Where: the legacy columns (`pdf/invoice.pdf.ts`), the grid's (`print-line-columns.ts`, PDF and sheet, the document
   passed in as `spec.document`), the legacy sheet and the list exports (`toExportRows` puts the gross in a row's line).
-  The totals box, „Словом" and SUPTO's workbooks print what is stored.
+  The totals box, „Словом" and SUPTO's workbooks print what is stored (a credit note's totals, and its line
+  figures, with its minus since #1340: `config/money-sign#shownAmount`).
 - Tests: `unit/line-amounts` (the rule, every form, the cash-sale page over 20 000 lines),
   `integration/print-line-figures.flow` (three such lines through the routes), `unit/print-party-identity` (re-taken).
 

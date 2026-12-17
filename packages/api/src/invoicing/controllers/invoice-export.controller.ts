@@ -152,8 +152,8 @@ function negatedRow(inv: any): any {
 /**
  * `signStornos` (on by default) turns a storno and a credit note negative, for a list that sums them
  * against the sales (`moneySign`, #447): the totals and the footer's methods used to add a note as a
- * sale and its cash refund as cash taken. A document exported on its own keeps its own amounts, as its
- * PDF and its receipt print them.
+ * sale and its cash refund as cash taken. A document exported on its own goes as stored: its sheet and its
+ * PDF put a credit note's minus on where they print an amount (#1340), so a row signed here would be signed twice.
  */
 export async function toExportRows(invoices: any[], opts: { signStornos?: boolean } = {}): Promise<InvoiceExportRow[]> {
   const signStornos = opts.signStornos ?? true

@@ -3,6 +3,8 @@
  * sales invoices converted from it and the supplier invoices booked against it. Pure, unit-tested.
  */
 
+import { shownAmount } from 'config/money-sign'
+
 export interface OrderInvoiceInfo {
   invoiceNumber?: string
   type?: string
@@ -49,7 +51,8 @@ export function orderInvoiceRows(invoices: Record<string, OrderInvoiceInfo> | nu
       number: i.invoiceNumber || '…',
       typeKey: typeKey(i),
       status: i.status || 'draft',
-      total: Number(i.total) || 0,
+      // As the document shows it: a credit note's with a minus (#1340).
+      total: shownAmount(i.type, Number(i.total) || 0),
       currency: i.currency || '',
       issueDate: i.issueDate,
       contactId: i.contactId,

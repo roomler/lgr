@@ -102,8 +102,8 @@
     <template #item.status="{ item }">
       <StatusChip :status="item.status" :history="item.statusHistory" :color-fn="statusColor" />
     </template>
-    <template #item.taxTotal="{ item }">{{ fmtCurrency(item.taxTotal, item.currency) }}</template>
-    <template #item.total="{ item }">{{ fmtCurrency(item.total, item.currency) }}</template>
+    <template #item.taxTotal="{ item }">{{ fmtAmount(item, item.taxTotal) }}</template>
+    <template #item.total="{ item }">{{ fmtAmount(item, item.total) }}</template>
     <template #item.actions="{ item }">
       <!-- FR-22.23/.24: every action of the row in one menu, offered exactly when the API takes it. -->
       <RowActionsMenu :actions="rowActions(item)" />
@@ -126,7 +126,7 @@
               >
                 {{ inv.number }}
               </router-link>
-              <span class="text-body-2 font-weight-medium">{{ fmtCurrency(inv.total, inv.currency) }}</span>
+              <span class="text-body-2 font-weight-medium">{{ fmtAmount(inv, inv.total) }}</span>
             </div>
             <span class="text-body-2 text-medium-emphasis">{{ inv.contactName }}</span>
             <div class="d-flex align-center ga-1 mt-1">
@@ -230,6 +230,7 @@ import DispatchOverlapDialog from '../components/DispatchOverlapDialog.vue'
 import EntityLink from 'ui-shared/components/EntityLink'
 import ViewSwitcher from 'ui-shared/components/ViewSwitcher.vue'
 import KanbanBoard from 'ui-shared/components/KanbanBoard.vue'
+import { shownAmount } from 'config/money-sign'
 import StatusChip from 'ui-shared/components/StatusChip'
 import ExportDialog from 'ui-shared/components/ExportDialog'
 import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
@@ -517,6 +518,11 @@ function isOverdue(inv: Invoice): boolean {
 
 function fmtCurrency(amount: number, currency?: string) {
   return formatCurrency(amount, currency || baseCurrency.value, localeCode.value)
+}
+
+/** One of a row's amounts in its currency, as the document shows it: a credit note's with a minus (#1340, `config/money-sign`). */
+function fmtAmount(row: { type?: string; currency?: string }, amount: number) {
+  return fmtCurrency(shownAmount(row.type, amount), row.currency)
 }
 
 function statusColor(s: string) {

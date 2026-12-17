@@ -260,7 +260,7 @@
           </td>
           <td v-else-if="col.key === 'lineSubtotal'" :class="lineCellAlign(col)" style="white-space: nowrap;">
             <PriceExplainButton v-if="!isColActive('lineTotal') && line.priceExplanation?.length" :steps="line.priceExplanation" :currency="form.currency" />
-            <span>{{ fmtCurrency(computeLineSubtotal(line)) }}</span>
+            <span>{{ fmtAmount(computeLineSubtotal(line)) }}</span>
           </td>
           <td v-else-if="col.key === 'taxRate'" :class="lineCellAlign(col)">
             <TaxRateCombobox v-model="line.taxRate" :rates="vatRates" :default-rate="defaultVatRate" :org-url="appStore.orgUrl()" />
@@ -270,7 +270,7 @@
           </td>
           <td v-else-if="col.key === 'lineTotal'" :class="lineCellAlign(col)" style="white-space: nowrap;">
             <PriceExplainButton v-if="line.priceExplanation?.length" :steps="line.priceExplanation" :currency="form.currency" />
-            <span>{{ fmtCurrency(computeLineTotal(line)) }}</span>
+            <span>{{ fmtAmount(computeLineTotal(line)) }}</span>
           </td>
           <!-- A product column (a bill with „With product update" on): what the line writes to its article. -->
           <td v-else-if="col.gr" :class="lineCellAlign(col)">
@@ -346,7 +346,8 @@ const {
   defaultVatRate,
   appStore,
   orgUrl,
-  fmtCurrency,
+  // A line's amounts as the document shows them: a credit note's with a minus (#1340).
+  fmtAmount,
   fmtPrice,
   computeLineTotal,
   computeLineSubtotal,

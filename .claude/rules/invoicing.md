@@ -90,3 +90,14 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
   direction's index: it is read through `{ orgId, type, issueDate }` and sorted in memory, as it was by `createdAt`.
   `integration/list-plans.flow.test.ts` holds that, beside the direction lists' index-only pages. Its drafts, first
   under the number (#1296), are read through `{ orgId, status }` and sorted in memory too.
+
+## A credit note shows its minus wherever it is shown (2026-12-17, #1340)
+
+- ⚠ **Storage does not change, and a figure is signed once.** A note is stored positive; the form's payload, its totals
+  and the „Словом" it writes are built from the positive figures, as before (`buildPayload` is untouched). The sign is
+  put on only where an amount is SHOWN (`shownAmount`). The readers that sign for a sum already (the list export's rows,
+  `toExportRows`; the contact ledger's lines; the contact's open-balance rows; the reports) are never signed again: the
+  single-document sheet is handed the document as stored (`signStornos: false`) and signs it itself, and
+  `PrintLineSpec.document` must be the document's own lines.
+- The rule is `config/money-sign` (`moneySign`, `shownAmount`; `services/biz/money-sign` re-exports it): a credit note
+  shows a minus on both sides, a debit note none, like an invoice. A new screen or print of a document's amounts asks it.
