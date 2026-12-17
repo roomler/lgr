@@ -479,7 +479,7 @@ describe('a list\'s export: POST invoicing/export/list { lineColumns } (#1348)',
     }))
     expect(res.status).toBe(200)
     const { headings, rows } = await listSheet(res)
-    expect(headings).toEqual(['Number', 'Contact', 'EIK', 'VAT number', 'No', 'Description', 'Tariff code', 'Qty', 'Code', 'Warehouse', 'Amount', 'Total'])
+    expect(headings).toEqual(['Number', 'Contact', 'EIK', 'VAT number', 'No', 'Description', 'Tariff code', 'Qty', 'Code', 'Warehouse', 'Subtotal', 'Total'])
     expect(rows.slice(0, 2)).toEqual([
       ['INV-00001', 'Buyer One', '201234567', 'BG201234567', 1, 'Bolt M8, zinc', '73181568', 2, 'BLT-08', 'Main store', 100, 120],
       ['INV-00001', 'Buyer One', '201234567', 'BG201234567', 2, 'Delivery', '', 1, '', '', 10, 12],

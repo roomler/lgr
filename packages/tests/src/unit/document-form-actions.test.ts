@@ -306,11 +306,23 @@ describe('the Print dialog of a document keeps its columns folded', () => {
     for (const d of prints) expect({ file: d.file, grid: d.tag.includes(':line-choice="lineChoice"') }).toEqual({ file: d.file, grid: true })
   })
 
-  it('a list\'s export dialog shows its columns as it always did', () => {
+  it('a list\'s export dialog shows its columns unfolded; the four document lists group them as the Print dialog does', () => {
     const lists = dialogs.filter((d) => !isPrint(d.tag))
     expect(lists.length).toBeGreaterThanOrEqual(5)
     for (const d of lists) expect({ file: d.file, folded: d.tag.includes('collapsible-columns') }).toEqual({ file: d.file, folded: false })
-    for (const d of lists) expect({ file: d.file, grid: d.tag.includes('line-choice') }).toEqual({ file: d.file, grid: false })
+    // Owner, 2026-12-17 (#1348): the invoices, proformas, offers and bills lists choose their columns as a document's
+    // Print dialog does (the document's fields, the contact's, the line grid's), the others as they always did.
+    const grouped = lists.filter((d) => /\n?\s*list-export\b/.test(d.tag)).map((d) => d.file).sort()
+    expect(grouped).toEqual([
+      'web/src/modules/invoicing/views/OffersView.vue',
+      'web/src/modules/invoicing/views/ProformaInvoicesView.vue',
+      'web/src/modules/invoicing/views/PurchaseInvoicesView.vue',
+      'web/src/modules/invoicing/views/SalesInvoicesView.vue',
+    ])
+    for (const d of lists) {
+      const grid = d.tag.includes(':line-choice="exportLineChoice"')
+      expect({ file: d.file, grid }).toEqual({ file: d.file, grid: grouped.includes(d.file) })
+    }
   })
 
   it('folded on every open, with the count of chosen columns in its header', () => {
@@ -331,8 +343,10 @@ describe('the Print dialog of a document keeps its columns folded', () => {
   it('beside the grid\'s columns it shows the document fields the Excel file prints above its lines, as before', () => {
     const dialog = read('ui-shared/src/components/ExportDialog.vue')
     const template = templateOf(dialog)
-    // Their own section, above the grid's list: the catalog's fields of the mode that are not the line table's.
-    expect(dialog).toContain('const headerColumns = computed(() => (gridColumns.value ? availableColumns.value.filter(c => !c.line) : []))')
+    // Their own section, above the grid's list: the catalog's fields of the mode that are not the line table's. A list's
+    // export (#1348) shows its sections in both modes, the contact's fields as a section of their own.
+    expect(dialog).toContain('const sectioned = computed(() => gridColumns.value || (!!props.listExport && !aggregated.value))')
+    expect(dialog).toContain('availableColumns.value.filter(c => !c.line && !(props.listExport && c.contact))')
     const section = template.indexOf('v-for="col in headerColumns"')
     expect(section).toBeGreaterThan(-1)
     expect(section).toBeLessThan(template.indexOf('<LineColumnList'))
