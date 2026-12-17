@@ -2,8 +2,8 @@
 //! `uninstall`, and `run` (what the OS starts).
 //!
 //! - **Windows:** the service `LGRServer`, as the virtual account `NT SERVICE\LGRServer`, automatic,
-//!   with recovery 5 s / 30 s / 60 s and a 24 h reset (roomler `win_service/mod.rs`), on crashes and
-//!   on non-crash failures. The data directory is readable by the service, SYSTEM and the
+//!   started again 5 s after every crash and every non-crash failure, as systemd does (the owner's
+//!   ruling of 2026-12-17: 5 s / 30 s / 60 s cost a way back on Windows 65 s against Ubuntu's 7.5 s). The data directory is readable by the service, SYSTEM and the
 //!   administrators alone (FR-20.14), and the service may modify it.
 //! - **Linux:** `lgr-server.service`, `User=lgr`, `Restart=always`, and `RestartPreventExitStatus=7 8`:
 //!   a configuration error or a deliberate refusal is not retried by systemd either.
@@ -148,16 +148,7 @@ pub mod platform {
             Err(e) => return Err(anyhow::Error::from(e).context("creating the service")),
         };
         service.set_description(DESCRIPTION)?;
-        service.update_failure_actions(ServiceFailureActions {
-            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 3600)),
-            reboot_msg: None,
-            command: None,
-            actions: Some(vec![
-                ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(5) },
-                ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(30) },
-                ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(60) },
-            ]),
-        })?;
+        service.update_failure_actions(failure_actions())?;
         service.set_failure_actions_on_non_crash_failures(true)?;
 
         // FR-20.14: readable only by the service account and administrators. ProgramData's own ACL
@@ -181,12 +172,22 @@ pub mod platform {
 
     pub fn uninstall() -> Result<()> {
         let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-        let service = match manager.open_service(NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE) {
+        let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE | ServiceAccess::CHANGE_CONFIG;
+        let service = match manager.open_service(NAME, access) {
             Ok(s) => s,
             // ERROR_SERVICE_DOES_NOT_EXIST: nothing to do.
             Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(1060) => return Ok(()),
             Err(e) => return Err(e.into()),
         };
+        // No restart while it goes: a stop that ends in an error is a failure to the service manager,
+        // which would start it again 5 s later (`failure_actions`), inside the uninstall, with the
+        // versions' files open as they are removed. Best effort: the delete below is what matters.
+        let _ = service.update_failure_actions(ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 3600)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(vec![]),
+        });
         if service.query_status()?.current_state != ServiceState::Stopped {
             let _ = service.stop();
             for _ in 0..60 {
@@ -215,6 +216,38 @@ pub mod platform {
             // "The group or resource is not in the correct state to perform the requested operation."
             crate::backoff::EXIT_REFUSED => ServiceExitCode::Win32(ERROR_INVALID_STATE),
             _ => ServiceExitCode::ServiceSpecific(code),
+        }
+    }
+
+    /// How long after a crash the service manager starts the service again: 5 s every time, as
+    /// systemd's `RestartSec=5` with `Restart=always`. The manager repeats the last action for every
+    /// failure after the third, and counts afresh after a day without one.
+    ///
+    /// The owner's ruling of 2026-12-17. Until then the ladder was 5, 30 and 60 s, and a new
+    /// version that exits again and again left a Windows shop without its server for 65 s before its
+    /// way back, against 7.5 s on Ubuntu (`docs/architecture/updates-without-a-gap.md`). A switch
+    /// writes these again (`install_at`), so a master takes them with its next version.
+    /// ⚠ Unlike `RestartPreventExitStatus=7 8`, a refusal (7, 8) is started again too, every 5 s now.
+    fn failure_actions() -> ServiceFailureActions {
+        let restart = ServiceAction { action_type: ServiceActionType::Restart, delay: RESTART_AFTER };
+        ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 3600)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(vec![restart.clone(), restart.clone(), restart]),
+        }
+    }
+
+    const RESTART_AFTER: Duration = Duration::from_secs(5);
+
+    #[cfg(test)]
+    #[test]
+    fn a_crash_is_started_again_after_5_seconds_every_time() {
+        let actions = failure_actions().actions.unwrap();
+        assert_eq!(actions.len(), 3);
+        for a in &actions {
+            assert_eq!(a.action_type, ServiceActionType::Restart);
+            assert_eq!(a.delay, Duration::from_secs(5));
         }
     }
 
