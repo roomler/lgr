@@ -194,6 +194,24 @@ pub fn process_api_watch() -> Arc<Mutex<ApiWatch>> {
     WATCH.get_or_init(|| Arc::new(Mutex::new(ApiWatch::new()))).clone()
 }
 
+/// `lgr-server status`'s line for [`ApiWatch`], in step with `--json`: nothing from a supervisor that
+/// does not count (one from before it, or one with no control socket to ask).
+pub fn api_watch_line(status: &serde_json::Value) -> Option<String> {
+    let api = &status["apiWatch"];
+    let exits = api["exits"].as_u64()?;
+    let serving = match (api["notServingSecs"].as_u64(), api["served"].as_bool()) {
+        (Some(secs), _) => format!("not serving for {secs} s"),
+        (None, Some(true)) => "serving".to_string(),
+        _ => "not served yet".to_string(),
+    };
+    let watched = match crate::helper::under_watch(status) {
+        Some(true) => format!("; under watch until it serves {} s with no exit", api["cleanSecs"].as_u64().unwrap_or(300)),
+        Some(false) => String::new(),
+        None => "; under watch: unknown".to_string(),
+    };
+    Some(format!("  api      {serving}, {exits} exits since the start{watched}"))
+}
+
 /// Whether the API's status says it serves: its own `ok`, which a stopping API says `false`.
 fn says_it_serves(answer: &anyhow::Result<(u16, String)>) -> bool {
     match answer {
@@ -1009,6 +1027,23 @@ mod tests {
         let j = w.json(600);
         assert_eq!((j["exits"].as_u64(), j["exitSecsAgo"].as_array().map(|a| a.len())), (Some(43), Some(32)));
         assert_eq!(j["exitSecsAgo"][31], 61);
+    }
+
+    /// B44: `lgr-server status` says the same as `--json`, and nothing where the status says nothing.
+    #[test]
+    fn the_status_line_says_what_the_json_says() {
+        let mut w = ApiWatch::new();
+        let line = |w: &ApiWatch, now| api_watch_line(&serde_json::json!({ "apiWatch": w.json(now) }));
+        assert_eq!(line(&w, 0).as_deref(), Some("  api      not served yet, 0 exits since the start; under watch until it serves 300 s with no exit"));
+        w.looked(10, true);
+        w.exited(20);
+        assert_eq!(line(&w, 50).as_deref(), Some("  api      not serving for 30 s, 1 exits since the start; under watch until it serves 300 s with no exit"));
+        w.looked(60, true);
+        w.looked(360, true);
+        assert_eq!(line(&w, 360).as_deref(), Some("  api      serving, 1 exits since the start"));
+        assert_eq!(api_watch_line(&serde_json::json!({ "apiWatch": { "exits": 0 } })).as_deref(), Some("  api      not served yet, 0 exits since the start; under watch: unknown"));
+        assert_eq!(api_watch_line(&serde_json::json!({ "apiWatch": null })), None);
+        assert_eq!(api_watch_line(&serde_json::json!({})), None);
     }
 
     /// B44: the word the tills' turn reads. Under watch until the API has served its clean time with

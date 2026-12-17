@@ -921,21 +921,9 @@ fn real_main(cli: Cli) -> Result<i32> {
                 if let Some(next) = status["waitsForRestart"].as_str() {
                     println!("  update   {next} is installed and waits for a restart: this is {}, and the update helper watches {next} from the service's next start", status["homeVersion"].as_str().unwrap_or("?"));
                 }
-                // B44: the API's exits and time not served since the switch, and whether it is still
-                // under watch (`supervisor.rs#ApiWatch`). Unknown from a supervisor from before it.
-                let api = &status["apiWatch"];
-                if let Some(exits) = api["exits"].as_u64() {
-                    let serving = match (api["notServingSecs"].as_u64(), api["served"].as_bool()) {
-                        (Some(secs), _) => format!("not serving for {secs} s"),
-                        (None, Some(true)) => "serving".to_string(),
-                        _ => "not served yet".to_string(),
-                    };
-                    let watched = match helper::under_watch(&status) {
-                        Some(true) => format!("; under watch until it serves {} s with no exit", api["cleanSecs"].as_u64().unwrap_or(300)),
-                        Some(false) => String::new(),
-                        None => "; under watch: unknown".to_string(),
-                    };
-                    println!("  api      {serving}, {exits} exits since the start{watched}");
+                // B44: the API's exits and time not served since the switch, and whether it is still under watch.
+                if let Some(line) = supervisor::api_watch_line(&status) {
+                    println!("{line}");
                 }
                 // #370: a library the server runs on was replaced, and the restart that runs the new one.
                 let night = &status["nightRestart"];
