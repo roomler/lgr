@@ -196,4 +196,33 @@ describe('history import (#1321)', () => {
     // Run again, it writes the same.
     expect((await costHistoryFromBooks(orgId, before, { execute: true })).changedLines).toBe(0)
   })
+
+  it('a document rewritten is rewritten whole, so a second run writes nothing (#1345)', async () => {
+    const { orgId } = await world()
+    const oid = new mongoose.Types.ObjectId(orgId)
+    const a304 = await createTestAccount(oid, { code: '304' } as any)
+    const a702 = await createTestAccount(oid, { code: '702', type: 'revenue' } as any)
+    const a411 = await createTestAccount(oid, { code: '411' } as any)
+    const fy = await createTestFiscalYear(oid, { startDate: new Date('2026-01-01'), endDate: new Date('2026-12-31') } as any)
+    const fp = await createTestFiscalPeriod(oid, fy._id, { startDate: new Date('2026-06-01'), endDate: new Date('2026-06-30'), number: 6 } as any)
+    const L = (acc: any, debit: number, credit: number) => ({ accountId: acc._id, debit, credit, currency: 'EUR', exchangeRate: 1, baseDebit: debit, baseCredit: credit })
+    await createTestJournalEntry(oid, fp._id, oid, {
+      reference: '-ФЕ 0000000077', date: new Date('2026-06-10T00:00:00Z'), status: 'posted', sourceModule: 'plusminus',
+      lines: [L(a411, 20.48, 0), L(a702, 0, 20.48), L(a702, 13.04, 0), L(a304, 0, 13.04)],
+    } as any)
+    const contact = await createTestContact(oid)
+    const line = (quantity: number, unitCost: number, net: number) => ({ description: 'x', quantity, unit: 'pcs', unitPrice: net / quantity, discount: 0, taxRate: 20, taxAmount: net * 0.2, lineTotal: net * 1.2, unitCost })
+    // Three lines of hundreds of pieces at a few hundredths, each within the last digit of its spread, and one line that is
+    // not: together they miss the books' 13.04 by more than the rounding of 337 pieces allows.
+    const inv = await createTestInvoice(oid, contact._id, { invoiceNumber: 'INV-0000000077', status: 'sent', issueDate: new Date('2026-06-09T21:00:00Z'), subtotal: 20.48,
+      lines: [line(60, 0.045707, 4.85), line(60, 0.00828, 0.77), line(207, 0.02659, 8.47), line(10, 0.429706, 6.39)] } as any)
+
+    const before = new Date('2026-07-21T00:00:00+03:00')
+    const first = await costHistoryFromBooks(orgId, before, { execute: true })
+    expect(first.changedDocs).toBe(1)
+    const costs: number[] = ((await Invoice.findById(inv._id).select('+lines.unitCost').lean()) as any).lines.map((l: any) => l.unitCost)
+    const sum = [60, 60, 207, 10].reduce((s, q, i) => s + q * costs[i], 0)
+    expect(Math.abs(sum - 13.04)).toBeLessThanOrEqual(0.5e-6 * 337 + 1e-9)
+    expect((await costHistoryFromBooks(orgId, before, { execute: true })).changedLines).toBe(0)
+  })
 })

@@ -120,7 +120,12 @@ export async function costHistoryFromBooks(orgId: string, before: Date, opts: { 
     const pieces = lines.reduce((s, l) => s + (l.quantity > 0 ? l.quantity : 0), 0)
     const written = lines.reduce((s, l) => s + (l.quantity > 0 ? l.quantity * (l.unitCost ?? 0) : 0), 0)
     if (lines.every(l => !(l.quantity > 0) || l.unitCost != null) && Math.abs(written - total) <= 1e-6 * pieces + 1e-9) continue
-    unit.forEach((u, i) => { if (u !== undefined && !sameCost(u, lines[i].unitCost)) set[`lines.${i}.unitCost`] = u })
+    // A document that is rewritten is rewritten whole (#1345). Lines kept because they differ only by the last digit leave
+    // its sum off the books' total by that digit times their pieces, beyond the check above on a few lines of hundreds of
+    // pieces at a few hundredths: every run then found it uncosted and rewrote the one other line again.
+    if (unit.some((u, i) => u !== undefined && !sameCost(u, lines[i].unitCost))) {
+      unit.forEach((u, i) => { if (u !== undefined && u !== lines[i].unitCost) set[`lines.${i}.unitCost`] = u })
+    }
     if (Object.keys(set).length) {
       result.changedDocs++
       result.changedLines += Object.keys(set).length
