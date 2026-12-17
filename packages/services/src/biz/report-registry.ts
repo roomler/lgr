@@ -23,6 +23,7 @@ import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockLevel } from 'db/models'
 import { runWarehouseOperations } from './reports/warehouse-operations.report.js'
 import { productFilterParam, resolveReportProductIds } from './report-filters.js'
+import { runProfitability, PROFIT_DIMENSIONS } from './reports/profitability.report.js'
 import { runSalesHistory } from './reports/sales-history.report.js'
 import { makeDocumentsReport, DOCUMENT_STATUS_OPTIONS } from './reports/documents.report.js'
 import { runContactLedger } from './reports/contact-ledger.report.js'
@@ -63,6 +64,7 @@ import {
   type ReportHandlerContext,
   type ReportResult,
   canAccessReport,
+  offeredTo,
   toReportMeta,
 } from './report-registry.types.js'
 
@@ -317,6 +319,53 @@ export const REPORT_REGISTRY: ReportEntry[] = [
       sku: (row) => productHref(row.productId),
       name: (row) => productHref(row.productId),
     },
+  },
+
+  // ── FR-34 (#1324) — „Рентабилност" ──
+  {
+    id: 'profitability',
+    category: 'inventory',
+    // FR-34.3 / FR-27.11.C.1: cost figures through and through.
+    fieldGroup: 'costs',
+    labelKey: 'reports.profitability.label',
+    descriptionKey: 'reports.profitability.description',
+    icon: 'mdi-finance',
+    permission: 'inventory.read',
+    // The sales side of warehouse operations, read by the same pipeline: the same capability.
+    cap: 'movements.view',
+    params: [
+      { key: 'period', type: 'period', labelKey: 'reports.params.period', default: { preset: 'this_month' } },
+      { key: 'warehouseId', type: 'warehouse', labelKey: 'reports.params.warehouse' },
+      {
+        key: 'docTypes', type: 'multiselect', labelKey: 'reports.params.docTypes',
+        options: [
+          { value: 'invoice', labelKey: 'reports.docTypes.invoice' },
+          { value: 'cash_sale', labelKey: 'reports.docTypes.cash_sale' },
+          { value: 'credit_note', labelKey: 'reports.docTypes.credit_note' },
+          { value: 'debit_note', labelKey: 'reports.docTypes.debit_note' },
+          { value: 'dispatch_note', labelKey: 'reports.docTypes.dispatch_note' },
+        ],
+      },
+      {
+        // FR-34.4: an ORDERED list of one to six dimensions; the handler refuses a repeat and, for a caller without
+        // bills, a supplier dimension (FR-34.6).
+        key: 'groupBy', type: 'multiselect', labelKey: 'reports.params.groupBy', default: ['product'],
+        options: PROFIT_DIMENSIONS.map(d => ({
+          value: d,
+          labelKey: `reports.profitability.dims.${d}`,
+          ...(d === 'supplier' || d === 'supplierTag' ? { needs: 'bills' as const } : {}),
+        })),
+      },
+      // FR-34.20, .21: the Products list's filters and articles (its supplier filter refused without bills, as the
+      // list refuses it); the Contacts list's filters and customers, matched on the sale's EFFECTIVE customer.
+      { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
+      { key: 'contactFilter', type: 'contactFilter', labelKey: 'reports.params.contacts', contactSide: 'customer' },
+    ],
+    outputs: ['table', 'xlsx', 'pdf'],
+    // Its own page (the tree, FR-34.10), driven by the run and export routes.
+    view: 'custom',
+    route: '/profitability',
+    handler: runProfitability,
   },
 
   // ── FR-08 (#17) — „История на продажбите" ──
@@ -711,5 +760,5 @@ export function reportById(id: string): ReportEntry | undefined {
 
 /** The catalog (FR-6.7): the entries this caller may see, in registry order. */
 export function listReportsFor(user: ReportCaller | null | undefined): ReportMeta[] {
-  return REPORT_REGISTRY.filter(e => canAccessReport(e, user)).map(toReportMeta)
+  return REPORT_REGISTRY.filter(e => canAccessReport(e, user)).map(e => offeredTo(toReportMeta(e), user))
 }

@@ -11,6 +11,7 @@ import {
   canExportReport,
   validateParams,
   ReportParamError,
+  ReportRefusal,
   rowCapFor,
   rowLinks,
   withoutFieldGroups,
@@ -50,22 +51,6 @@ const seesGroup = (user: any) => (group: 'costs') => (group === 'costs' ? seesCo
  */
 const sightOf = (user: any) => ({ bills: seesBills(user), costs: seesCosts(grantOf(user)) })
 
-/**
- * Run a report's handler. FR-34.20: a filter the caller's role may not use (a supplier filter without `bills.view`) is
- * refused with the Products list's own answer, 403 `capability_required`, never a 500.
- */
-async function runHandler(
-  entry: ReportEntry,
-  ctx: ReportHandlerContext,
-): Promise<{ result: ReportResult } | { refusal: ReportFilterRefusal }> {
-  try {
-    return { result: await entry.handler!(ctx) }
-  } catch (e) {
-    if (e instanceof ReportFilterRefusal) return { refusal: e }
-    throw e
-  }
-}
-
 /** Column headers arrive translated from the UI — see reporting/excel/report.excel.ts. */
 const MAX_LABEL_LEN = 120
 
@@ -102,13 +87,17 @@ function pickColumns(
   labels: Record<string, string> | undefined,
 ) {
   const defs = new Map(result.columns.map(c => [c.key, c]))
-  const ordered = keys?.length
+  const picked = keys?.length
     ? keys.map(k => defs.get(k)).filter((c): c is NonNullable<typeof c> => !!c)
     : result.columns
+  // A column the file always prints (the tree's Level, FR-34.8) goes before the picked ones, unless picked itself.
+  const ordered = keys?.length && picked.length
+    ? [...result.columns.filter(c => c.always && !picked.includes(c)), ...picked]
+    : picked
   const cols = ordered.length ? ordered : result.columns
   return cols.map(c => ({
     key: c.key,
-    header: (labels?.[c.key] || c.labelKey).slice(0, MAX_LABEL_LEN),
+    header: (labels?.[c.key] || c.heading || c.labelKey).slice(0, MAX_LABEL_LEN),
     type: c.type,
     // A document number prints on one line in the PDF, as on screen.
     ...(c.nowrap ? { nowrap: true } : {}),
@@ -152,7 +141,8 @@ export function exportTable(
 ) {
   const columns = pickColumns(result, b.columns, b.labels)
   const words = b.valueLabels && typeof b.valueLabels === 'object' ? b.valueLabels as Record<string, Record<string, unknown>> : {}
-  const sorted = sortReportRows(result.rows, b.sortBy, result.columns, {
+  // A tree is laid out by its handler, its siblings already in the grid's sort (FR-34.8): sorted again, it falls apart.
+  const sorted = result.meta?.ordered ? [...result.rows] : sortReportRows(result.rows, b.sortBy, result.columns, {
     word: (key, value) => {
       const word = words[key]?.[String(value)]
       return typeof word === 'string' ? word : undefined
@@ -214,6 +204,26 @@ function totalsBoxFor(result: ReportResult, b: any) {
   }
 }
 
+/**
+ * The handler's answer, or what it refused: a parameter it judged itself (`ReportParamError`, 422, e.g. FR-34.4's
+ * ordered `groupBy`) or a run it may not answer for this caller (`ReportRefusal`, its own status and body, FR-34.6).
+ * FR-34.20: a filter the caller's role may not use (a supplier filter without `bills.view`) is refused with the
+ * Products list's own answer (`ReportFilterRefusal`, 403 `capability_required`), never a 500.
+ */
+async function runHandler(
+  entry: ReportEntry,
+  ctx: Parameters<NonNullable<ReportEntry['handler']>>[0],
+): Promise<{ result: ReportResult } | { refused: { status: 403 | 422; body: Record<string, unknown> } }> {
+  try {
+    return { result: await entry.handler!(ctx) }
+  } catch (e) {
+    if (e instanceof ReportParamError) return { refused: { status: 422, body: { message: e.message } } }
+    if (e instanceof ReportRefusal) return { refused: { status: e.refusal.statusCode, body: e.refusal.body } }
+    if (e instanceof ReportFilterRefusal) return { refused: { status: e.statusCode as 403, body: e.body } }
+    throw e
+  }
+}
+
 function filenameFor(id: string, format: string): string {
   const stamp = new Date().toISOString().slice(0, 10)
   return `${id}-${stamp}.${format}`
@@ -267,7 +277,7 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
       sees: sightOf(user),
       caller: user,
     })
-    if ('refusal' in ran) return status(ran.refusal.statusCode, ran.refusal.body)
+    if ('refused' in ran) return status(ran.refused.status, ran.refused.body)
     const result = withoutFieldGroups(ran.result, seesGroup(user))
 
     // FR-6.10: the drill-down is the registry's rule, resolved here per row, so the runner keeps
@@ -330,8 +340,9 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
       locale: b.locale,
       sees: sightOf(user),
       caller: user,
+      file: { sortBy: b.sortBy, treeLabels: b.treeLabels },
     })
-    if ('refusal' in ran) return status(ran.refusal.statusCode, ran.refusal.body)
+    if ('refused' in ran) return status(ran.refused.status, ran.refused.body)
     const result = withoutFieldGroups(ran.result, seesGroup(user))
 
     const org = await Org.findById(orgId).lean()
@@ -397,6 +408,12 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
       }), { maxItems: 8 })),
       /** Column key → localized header, resolved by the UI from the registry's labelKeys. */
       labels: t.Optional(t.Record(t.String(), t.String())),
+      /** FR-34.8: the words of the profitability tree's "none" groups, in the reader's language. */
+      treeLabels: t.Optional(t.Object({
+        noTag: t.Optional(t.String({ maxLength: 120 })),
+        noClient: t.Optional(t.String({ maxLength: 120 })),
+        noSupplier: t.Optional(t.String({ maxLength: 120 })),
+      })),
       // Per `status` column: value → the word the UI prints for it.
       valueLabels: t.Optional(t.Record(t.String(), t.Record(t.String(), t.String()))),
       title: t.Optional(t.String()),

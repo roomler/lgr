@@ -5037,6 +5037,8 @@
       "avgPrice": "Ø Preis",
       "cost": "Kosten",
       "profit": "Gewinn",
+      "revenue": "Umsatz",
+      "margin": "Marge %",
       "date": "Datum",
       "document": "Beleg",
       "docType": "Belegart",
@@ -5093,6 +5095,21 @@
     "warehouseOps": {
       "label": "Lagerbewegungen",
       "description": "Einkäufe und Verkäufe von Waren für einen Zeitraum, je Artikel."
+    },
+    "profitability": {
+      "label": "Rentabilität",
+      "description": "Was die Verkäufe eines Zeitraums eingebracht haben: Umsatz, Kosten und Gewinn, nach Artikel, Kunde und Lieferant und ihren Tags.",
+      "dims": {
+        "product": "Artikel",
+        "productTag": "Artikel-Tag",
+        "client": "Kunde",
+        "clientTag": "Kunden-Tag",
+        "supplier": "Lieferant",
+        "supplierTag": "Lieferanten-Tag"
+      },
+      "noClient": "Ohne Kunde (Kasse)",
+      "noSupplier": "(kein Lieferant)",
+      "noTag": "(kein Tag)"
     },
     "salesHistory": {
       "label": "Verkaufshistorie",

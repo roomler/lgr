@@ -12,7 +12,6 @@ export const REPORT_IDS = {
   sales: ['export', 'sales-documents', 'sales-history', 'cash-register'],
   purchase: ['purchase-documents', 'order-sheet'],
   receivables: ['aging', 'contact-ledger'],
-  // TODO(#1324): `profitability` is slice A's report (FR-34.1), on its own branch; listed here ahead of it.
   inventory: ['inventory-valuation', 'warehouse-operations', 'product-ledger', 'stock-levels', 'stock-movements', 'profitability'],
   accounting: ['accounting-trial-balance', 'accounting-analytic-balance', 'accounting-main-book', 'accounting-chronology', 'accounting-documents'],
 } as const

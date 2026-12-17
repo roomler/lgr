@@ -72,7 +72,7 @@ export const REPORT_NEEDS: Readonly<Record<string, { readonly cap: CapabilityId;
   'product-ledger': { cap: 'products.view' },
   'stock-levels': { cap: 'stock-levels.view' },
   'stock-movements': { cap: 'movements.view' },
-  // TODO(#1324): slice A's entry decides; warehouse operations' data, and cost figures through and through (FR-34.3).
+  // Warehouse operations' data, and cost figures through and through (FR-34.3): the registry entry's cap and fieldGroup.
   profitability: { cap: 'movements.view', costs: true },
   'accounting-trial-balance': { cap: 'ledgers.view' },
   'accounting-analytic-balance': { cap: 'ledgers.view' },
