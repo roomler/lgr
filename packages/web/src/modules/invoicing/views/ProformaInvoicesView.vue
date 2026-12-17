@@ -110,7 +110,7 @@
     </template>
 
     <!-- Dialogs -->
-    <ExportDialog v-model="showExportDialog" :loading="exportLoading" doc-type="proforma" @confirm="onExport" />
+    <ExportDialog v-model="showExportDialog" :loading="exportLoading" doc-type="proforma" list-export :line-choice="exportLineChoice" @confirm="onExport" />
 
     <v-dialog v-model="deleteDialog" max-width="400">
       <v-card>
@@ -179,6 +179,7 @@ import ProductCategoryFilterField from 'ui-shared/components/ProductCategoryFilt
 import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
+import { useListExportLines } from '../composables/list-export-lines'
 import { useRowEmail } from '../composables/useRowEmail'
 import { useDocEmailAccess } from '../composables/doc-email-access'
 import { useDocumentIssue } from '../composables/useDocumentIssue'
@@ -369,6 +370,8 @@ async function doDelete() {
 }
 const showExportDialog = ref(false)
 const { loading: exportLoading, exportList } = useInvoicingExport(() => appStore.orgUrl())
+// #1348: the Export chooses its line columns as a document's Print dialog does: the line grid's own choice.
+const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('proforma')
 
 async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[] }) {
   try {
@@ -378,7 +381,7 @@ async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detai
     }, {
       sortBy: pagination.value.sortBy,
       sortOrder: pagination.value.sortOrder,
-      columns: opts.columns,
+      ...exportColumns(opts),
       locale: appStore.locale,
     })
     showExportDialog.value = false

@@ -121,12 +121,13 @@
         <!-- A document's lines in detailed mode: the line grid's own columns, the same list and the same choice as the
              grid's column dialog (owner, 2026-12-10) — a column ticked or moved here is ticked or moved in the grid.
              Above them the document's fields, which the Excel file prints above its lines: the print's own choice, kept
-             with the last print as before. -->
-        <v-expand-transition v-if="gridColumns">
+             with the last print as before. A list's export (`listExport`, #1348) groups its columns the same way, with
+             the contact's fields (name, EIK, VAT number) as a group of their own, in both modes. -->
+        <v-expand-transition v-if="sectioned">
           <div v-show="columnsOpen" :id="columnsId" data-testid="export-columns">
             <template v-if="headerColumns.length">
               <strong class="d-block px-2">{{ $t ? $t('export.documentFields') : 'Document fields' }}</strong>
-              <div class="text-caption text-medium-emphasis px-2">{{ $t ? $t('export.documentFieldsHint') : '' }}</div>
+              <div v-if="!listExport" class="text-caption text-medium-emphasis px-2">{{ $t ? $t('export.documentFieldsHint') : '' }}</div>
               <v-row dense class="px-2 mb-1" data-testid="export-header-columns">
                 <v-col v-for="col in headerColumns" :key="col.key" cols="12" sm="6">
                   <v-checkbox
@@ -139,15 +140,32 @@
                   />
                 </v-col>
               </v-row>
-              <strong class="d-block px-2 mt-2">{{ $t ? $t('invoicing.lineItems') : 'Line items' }}</strong>
             </template>
-            <p class="text-body-2 text-medium-emphasis px-2 mb-2">{{ $t ? $t('invoicing.linePicker.hint') : '' }}</p>
-            <LineColumnList
-              :entries="lineChoice!.entries"
-              @toggle="lineChoice!.toggle($event)"
-              @reorder="lineChoice!.reorder($event)"
-              @move="(key, dir) => lineChoice!.move(key, dir)"
-            />
+            <template v-if="contactColumns.length">
+              <strong class="d-block px-2 mt-2">{{ $t ? $t('export.contactFields') : 'Contact fields' }}</strong>
+              <v-row dense class="px-2 mb-1" data-testid="export-contact-columns">
+                <v-col v-for="col in contactColumns" :key="col.key" cols="12" sm="6">
+                  <v-checkbox
+                    :model-value="selectedSet.has(col.key)"
+                    :label="labelFor(col)"
+                    density="compact"
+                    hide-details
+                    :data-testid="`export-contact-column-${col.key}`"
+                    @update:model-value="toggle(col.key, $event)"
+                  />
+                </v-col>
+              </v-row>
+            </template>
+            <template v-if="gridColumns">
+              <strong v-if="headerColumns.length || contactColumns.length" class="d-block px-2 mt-2">{{ $t ? $t('invoicing.lineItems') : 'Line items' }}</strong>
+              <p class="text-body-2 text-medium-emphasis px-2 mb-2">{{ $t ? $t('invoicing.linePicker.hint') : '' }}</p>
+              <LineColumnList
+                :entries="lineChoice!.entries"
+                @toggle="lineChoice!.toggle($event)"
+                @reorder="lineChoice!.reorder($event)"
+                @move="(key, dir) => lineChoice!.move(key, dir)"
+              />
+            </template>
           </div>
         </v-expand-transition>
         <v-expand-transition v-else>
@@ -243,6 +261,12 @@ const props = defineProps<{
    * list. The print sends the choice as `lineColumns`.
    */
   lineChoice?: LineColumnControls
+  /**
+   * A list's export, not a document's print (#1348): it offers the list's own columns (the contact's EIK and VAT
+   * number, `ExportColumn.listModes`) and shows the columns in groups, as the Print dialog does: the document's fields,
+   * the contact's, and in detailed mode the line grid's (`lineChoice`).
+   */
+  listExport?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -272,14 +296,21 @@ const columnsOpen = ref(!props.collapsibleColumns)
 const columnsId = `export-columns-${useId()}`
 
 const docType = computed<DocType>(() => props.docType || 'invoice')
+const scope = computed(() => ({ list: !!props.listExport }))
 const availableColumns = computed<ExportColumn[]>(() =>
-  aggregated.value ? CASH_AGG_COLUMNS : filterColumns(mode.value, docType.value),
+  aggregated.value ? CASH_AGG_COLUMNS : filterColumns(mode.value, docType.value, scope.value),
 )
 
 /** The columns shown are the document's line grid's (`lineChoice`, detailed mode). */
 const gridColumns = computed(() => !!props.lineChoice && !aggregated.value && mode.value === 'detailed')
-/** Beside the grid's columns, the document's fields the Excel file prints above its lines, ticked as before. */
-const headerColumns = computed(() => (gridColumns.value ? availableColumns.value.filter(c => !c.line) : []))
+/** The columns shown in groups: beside the grid's columns, or in any mode of a list's export. */
+const sectioned = computed(() => gridColumns.value || (!!props.listExport && !aggregated.value))
+/** The contact's fields, a group of their own in a list's export. */
+const contactColumns = computed(() => (props.listExport && sectioned.value ? availableColumns.value.filter(c => c.contact) : []))
+/** The document's fields (the Excel file prints them above its lines), ticked as before. */
+const headerColumns = computed(() => (sectioned.value
+  ? availableColumns.value.filter(c => !c.line && !(props.listExport && c.contact))
+  : []))
 /** What the folded header counts: everything ticked in it — the document's fields and the grid's shown columns. */
 const shownCount = computed(() => gridColumns.value
   ? documentColumns(selectedColumns.value).length + props.lineChoice!.entries.filter(e => e.visible).length
@@ -290,7 +321,7 @@ const shownCount = computed(() => gridColumns.value
 function resetSelection() {
   selectedColumns.value = aggregated.value
     ? CASH_AGG_COLUMNS.filter(c => c.defaultOn).map(c => c.key)
-    : defaultSelection(mode.value, docType.value)
+    : defaultSelection(mode.value, docType.value, scope.value)
 }
 
 watch(() => props.modelValue, (open) => {

@@ -4,6 +4,7 @@ import {
 } from './base.excel.js'
 import { exportI18n, statusLabel, paymentMethodLabel, docTypeLabel, type ExportLocale } from '../i18n.js'
 import { invoiceDocI18n } from '../invoice-doc.i18n.js'
+import { printLineColumns, type PrintLineSpec } from '../print-line-columns.js'
 
 export type ExportMode = 'compact' | 'detailed'
 
@@ -18,6 +19,7 @@ export interface InvoiceExportRow {
   dueDate: Date | string
   contactName?: string
   contactTaxId?: string
+  contactVatNumber?: string
   currency: string
   subtotal?: number
   taxTotal?: number
@@ -54,6 +56,11 @@ interface ListOptions {
   columns?: string[]
   /** Locale for headers, status, and footer labels. Defaults to 'en'. */
   locale?: ExportLocale | string
+  /**
+   * Detailed mode's line table with the line grid's columns (`lineColumns`, #1348), as a document's print takes them
+   * (`print-line-columns.ts`). The rows then carry their documents' whole lines. Left out, the legacy line columns.
+   */
+  lineSpec?: PrintLineSpec
 }
 
 /**
@@ -73,6 +80,8 @@ type RowCellCtx = { row: InvoiceExportRow; line?: InvoiceExportRow['lines'] exte
 interface ColumnDef {
   /** Header lookup key into ExportI18n.header */
   headerKey: keyof ReturnType<typeof exportI18n>['header']
+  /** The heading itself, for a column the export dictionary does not head (a line grid's column). */
+  header?: string
   key: string
   width: number
   modes: ExportMode[]
@@ -86,7 +95,8 @@ const COLUMN_DEFS: Record<string, ColumnDef> = {
   issueDate:    { headerKey: 'issueDate',    key: 'issueDate',     width: 13, modes: ['compact','detailed'], type: 'date',     value: ({ row }) => toExcelDate(row.issueDate) },
   dueDate:      { headerKey: 'dueDate',      key: 'dueDate',       width: 13, modes: ['compact'],            type: 'date',     value: ({ row }) => toExcelDate(row.dueDate) },
   contactName:  { headerKey: 'contactName',  key: 'contactName',   width: 34, modes: ['compact','detailed'], value: ({ row }) => row.contactName || '' },
-  contactTaxId: { headerKey: 'contactTaxId', key: 'contactTaxId',  width: 16, modes: ['compact'],            value: ({ row }) => row.contactTaxId || '' },
+  contactTaxId: { headerKey: 'contactTaxId', key: 'contactTaxId',  width: 16, modes: ['compact','detailed'], value: ({ row }) => row.contactTaxId || '' },
+  contactVatNumber: { headerKey: 'contactVatNumber', key: 'contactVatNumber', width: 16, modes: ['compact','detailed'], value: ({ row }) => row.contactVatNumber || '' },
   status:       { headerKey: 'status',       key: 'status',        width: 16, modes: ['compact','detailed'], value: ({ row, locale }) => statusLabel(row.status, locale) },
   currency:     { headerKey: 'currency',     key: 'currency',      width: 9,  modes: ['compact','detailed'], value: ({ row }) => row.currency },
   subtotal:     { headerKey: 'subtotal',     key: 'subtotal',      width: 14, modes: ['compact'],            type: 'money',    value: ({ row }) => numOrBlank(row.subtotal) },
@@ -117,6 +127,33 @@ function pickColumns(mode: ExportMode, requested?: string[]): string[] {
   const all = requested?.length ? requested : DEFAULT_COLUMNS[mode]
   // Keep only columns that are defined AND applicable to this mode.
   return all.filter(k => COLUMN_DEFS[k] && COLUMN_DEFS[k].modes.includes(mode))
+}
+
+/** The legacy catalog's line columns: with a `lineSpec` the line grid's columns print in their place. */
+const LEGACY_LINE_KEYS = new Set(['lineNo', 'description', 'quantity', 'unit', 'unitPrice', 'discount', 'taxRate', 'lineTotal'])
+
+/**
+ * Detailed mode's columns with the line grid's (#1348): the document's and the contact's fields, then the line table as
+ * a document's print lays it out (`printLineColumns`), then the document's money columns, which close each line as
+ * the legacy sheet's Total did.
+ */
+function detailedWithLineSpec(requested: string[] | undefined, spec: PrintLineSpec, locale?: string): ColumnDef[] {
+  const docKeys = pickColumns('detailed', requested).filter(k => !LEGACY_LINE_KEYS.has(k))
+  const money = new Set<string>(MONEY_COLUMN_KEYS)
+  const lineDefs: ColumnDef[] = printLineColumns(spec, locale).map(col => ({
+    headerKey: 'description',
+    header: col.heading,
+    key: `line:${col.key}`,
+    width: col.width,
+    modes: ['detailed'],
+    type: col.type,
+    value: ({ line, lineNo }) => (line ? col.value(line, (lineNo ?? 1) - 1) : null),
+  }))
+  return [
+    ...docKeys.filter(k => !money.has(k)).map(k => COLUMN_DEFS[k]),
+    ...lineDefs,
+    ...docKeys.filter(k => money.has(k)).map(k => COLUMN_DEFS[k]),
+  ]
 }
 
 /**
@@ -290,8 +327,9 @@ export async function generateInvoicingListXLSX(opts: ListOptions): Promise<Buff
   const { workbook, tmpFile } = await createWorkbook()
 
   const i18n = exportI18n(opts.locale)
-  const selected = pickColumns(opts.mode, opts.columns)
-  const defs = selected.map(k => COLUMN_DEFS[k])
+  const defs = opts.mode === 'detailed' && opts.lineSpec
+    ? detailedWithLineSpec(opts.columns, opts.lineSpec, opts.locale)
+    : pickColumns(opts.mode, opts.columns).map(k => COLUMN_DEFS[k])
 
   // Header stays on row 1 (no title banner) so the sheet can be filtered and re-imported.
   const worksheet = workbook.addWorksheet(opts.title.substring(0, 30), {
@@ -301,7 +339,7 @@ export async function generateInvoicingListXLSX(opts: ListOptions): Promise<Buff
   worksheet.autoFilter = `A1:${colLetter(defs.length - 1)}1`
 
   worksheet.columns = defs.map(d => ({
-    header: i18n.header[d.headerKey],
+    header: d.header ?? i18n.header[d.headerKey],
     key: d.key,
     width: d.width,
     style: {

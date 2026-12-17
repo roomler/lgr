@@ -487,3 +487,27 @@ the cost (the stores' stored averages sit far above what they paid, FR-34 §9), 
   `integration/profitability-access.flow` (the cost, the file's search, the price and article tags),
   `integration/report-links-sort.flow` (the runner's file follows the search); `e2e/profitability.spec` (the tag
   dialog, the cost choice, an old link rewritten).
+
+## A list's Export chooses its columns as a document's Print does, with the contact's fields (2026-12-17, #1348)
+
+Owner: the Export of the invoices, proformas, offers and bills lists should offer the columns of a document's Print
+dialog („Document fields", „Line items"), and the contact's Name, EIK and VAT number, which that dialog does not have.
+
+- **The dialog** (`ExportDialog`'s `listExport`): the columns in groups, the document's fields, the contact's
+  (`ExportColumn.contact`: name, `contactTaxId` headed EIK, the new `contactVatNumber`), and in detailed mode the line
+  grid's own choice for the list's document type (`useListExportLines`, the same choice the form's grid and its Print
+  dialog edit: a column ticked or moved in one is ticked or moved in the others). A bill list's grid leaves out the
+  product columns (`gr:`). A column only a list offers names its modes in `listModes`: the Print dialog does not offer
+  the EIK or the VAT number.
+- **The route** `POST /invoicing/export/list` takes `lineColumns` (the grid's keys, `config/print-line-columns`), read
+  in detailed mode only: the sheet's line columns and the PDF's line table are then `printLineColumns`'s, as on a
+  document's print, after the document's and the contact's fields, with the document's money columns closing each
+  line on the sheet. An unknown key is 422 `unknown_line_column`; without it the lines print as before. The lines'
+  articles and warehouses are read once for the whole list (`lib/print-line-columns#listLineSpec`), and a `gr:` column
+  prints only when every document is incoming, trimmed to the role (FR-27), as on one document.
+- The PDF's line table weighs its columns from `printLineColumns` (the description the most, a code or a name capped, a
+  figure its own width) and turns landscape above eight line columns.
+- The file's headings: en „EIK" for the tax id (it said „Tax ID"), de „Steuernummer" (it said „USt-IdNr.", now the
+  VAT number's), and a „VAT number" heading in every language.
+- Tests: `integration/print-line-columns.flow` (a list's export: the sheet's columns and cells, a bill list's `gr:`,
+  the 422, compact mode, the legacy lines, the PDF), `unit/export-columns` (the list's columns).

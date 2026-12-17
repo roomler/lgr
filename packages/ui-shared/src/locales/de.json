@@ -493,6 +493,9 @@
     "companionNotIssued": "Noch keine Nummer: der erste Druck vergibt eine",
     "documentFields": "Dokumentfelder",
     "documentFieldsHint": "In der Excel-Datei, über den Positionen.",
+    "contactFields": "Kontaktfelder",
+    "contactTaxId": "Steuernummer",
+    "contactVatNumber": "USt-IdNr.",
     "heading": {
       "unit": "ME",
       "quantity": "Mge.",

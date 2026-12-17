@@ -106,6 +106,11 @@ export function lineColumnsParam(keys: readonly string[] | undefined): Record<st
 
 export interface ExportListOpts {
   columns?: string[]
+  /**
+   * Detailed mode's line table: the line grid's keys in its order (`lineColumns`, #1348), as a document's print sends
+   * them. Left out, the lines print as they always did.
+   */
+  lineColumns?: string[]
   sortBy?: string
   sortOrder?: 'asc' | 'desc'
   locale?: string
@@ -125,6 +130,7 @@ export function useInvoicingExport(orgUrl: () => string) {
     try {
       const body: Record<string, any> = { docType, format, mode, ...extraFilters }
       if (opts.columns?.length) body.columns = opts.columns
+      if (mode === 'detailed' && opts.lineColumns?.length) body.lineColumns = opts.lineColumns
       if (opts.sortBy) body.sortBy = opts.sortBy
       if (opts.sortOrder) body.sortOrder = opts.sortOrder
       if (opts.locale) body.locale = opts.locale
