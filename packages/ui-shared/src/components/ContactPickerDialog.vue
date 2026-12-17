@@ -44,6 +44,8 @@
         </v-row>
 
         <v-data-table-server
+          v-model="selectedIds"
+          :show-select="multiple"
           :headers="headers"
           :items="items"
           :items-length="pagination.total"
@@ -73,6 +75,18 @@
           </template>
         </v-data-table-server>
       </v-card-text>
+
+      <!-- #1341: several contacts at once (a report's filter): a click ticks a row, Add hands the ticked ones back. -->
+      <v-card-actions v-if="multiple" class="px-4 pb-3">
+        <span class="text-body-2 text-medium-emphasis" data-testid="contact-picker-selected">
+          {{ selectedIds.length ? $t('invoicing.productDialog.selected', { n: selectedIds.length }) : $t('invoicing.contactDialog.tickHint') }}
+        </span>
+        <v-spacer />
+        <v-btn variant="text" data-testid="contact-picker-cancel" @click="emit('update:modelValue', false)">{{ $t('common.cancel') }}</v-btn>
+        <v-btn color="primary" variant="flat" :disabled="!selectedIds.length" data-testid="contact-picker-add" @click="confirm">
+          {{ $t('invoicing.contactDialog.add', selectedIds.length) }}
+        </v-btn>
+      </v-card-actions>
     </v-card>
   </v-dialog>
 </template>
@@ -111,11 +125,14 @@ const props = defineProps<{
    * Every other deactivated contact is listed in its own colour and cannot be chosen.
    */
   keepIds?: ReadonlyArray<string | null | undefined>
+  /** #1341: tick several and add them at once (`select-many`); a click ticks a row instead of picking it. */
+  multiple?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   'select': [contact: PickerContact]
+  'select-many': [contacts: PickerContact[]]
 }>()
 
 const { t } = useI18n()
@@ -167,7 +184,24 @@ function rowProps({ item }: { item: PickerContact }) {
   return { class: ['picker-row--inactive', { 'picker-row--blocked': blocked }], 'data-inactive': 'true' }
 }
 
+/** The ticked contacts, and every row seen while ticking, so a tick on another page still hands back its contact. */
+const selectedIds = ref<string[]>([])
+const seen = new Map<string, PickerContact>()
+watch(items, (rows: PickerContact[]) => { for (const r of rows) seen.set(r._id, r) }, { immediate: true })
+
+function confirm() {
+  const rows = selectedIds.value.map(id => seen.get(id)).filter((c): c is PickerContact => !!c)
+  if (!rows.length) return
+  emit('select-many', rows)
+  emit('update:modelValue', false)
+}
+
 function onRowClick(_e: Event, row: { item: PickerContact }) {
+  if (props.multiple) {
+    const id = row.item._id
+    selectedIds.value = selectedIds.value.includes(id) ? selectedIds.value.filter(x => x !== id) : [...selectedIds.value, id]
+    return
+  }
   if (!canChooseContact(row.item, props.keepIds ?? [])) {
     // The sentence the server refuses such a save with: the picker stays open for another choice.
     const name = row.item.companyName || [row.item.firstName, row.item.lastName].filter(Boolean).join(' ')
@@ -180,7 +214,9 @@ function onRowClick(_e: Event, row: { item: PickerContact }) {
 
 // Lazy-fetch on first open
 watch(() => props.modelValue, (open) => {
-  if (open) fetchItems()
+  if (!open) return
+  selectedIds.value = []
+  fetchItems()
 })
 </script>
 

@@ -302,6 +302,8 @@ export interface ReportHandlerContext {
 export interface ReportFileRequest {
   sortBy?: { key: string; order?: 'asc' | 'desc' }[]
   treeLabels?: { noTag?: string; noClient?: string; noSupplier?: string }
+  /** #1341: the results search the screen had; a handler that lays out its own file (`meta.ordered`) applies it. */
+  search?: string
 }
 
 export interface ReportEntry extends ReportMeta {

@@ -183,6 +183,12 @@ export interface OperationLinesOptions {
   sees?: ReportHandlerContext['sees']
   /** Stages run per document, after its invoice is read and before its lines are unwound. */
   perDocument?: any[]
+  /**
+   * #1341: what a line costs. `stock` (the default): the cost basis below. `purchase`: the article's purchase price
+   * on its card (`Product.purchasePrice`) times the quantity, for every line; `_noPurchasePrice` marks a line whose
+   * article has none (costed at 0).
+   */
+  costBasis?: 'stock' | 'purchase'
 }
 
 /**
@@ -296,7 +302,7 @@ export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
         localField: 'lines.productId',
         foreignField: '_id',
         as: 'product',
-        pipeline: [{ $project: { name: 1, sku: 1, unit: 1, category: 1, categoryId: 1 } }],
+        pipeline: [{ $project: { name: 1, sku: 1, unit: 1, category: 1, categoryId: 1, ...(o.costBasis === 'purchase' ? { purchasePrice: 1 } : {}) } }],
       },
     },
     { $unwind: { path: '$product', preserveNullAndEmptyArrays: true } },
@@ -320,44 +326,55 @@ export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
       allocCost: { $sum: { $ifNull: ['$lines.costAllocations.totalCost', []] } },
     },
   })
-  // `_needsAvg`: neither layers nor a resolved cost, so the last resort costs it (profitability counts these lines).
-  pipeline.push({
-    $addFields: {
-      _needsAvg: { $and: [{ $lte: ['$allocCost', 0] }, { $lte: [{ $ifNull: ['$lines.resolvedUnitCost', 0] }, 0] }] },
-    },
-  })
-  if (operation === 'sales') pipeline.push({
-    $lookup: {
-      from: StockLevel.collection.name,
-      // Only a line that needs it reads its level: any other probes the index with a key no level has.
-      let: {
-        p: { $cond: ['$_needsAvg', '$lines.productId', '-'] },
-        w: { $cond: [{ $eq: ['$type', 'return'] }, `$${op.returnSide}`, `$${op.sideField}`] },
+  if (o.costBasis === 'purchase') {
+    // #1341: the purchase price on the article's card, whatever the stock's layers say.
+    pipeline.push({
+      $addFields: {
+        _needsAvg: false,
+        _noPurchasePrice: { $lte: [{ $ifNull: ['$product.purchasePrice', 0] }, 0] },
+        costBasis: { $multiply: [{ $ifNull: ['$product.purchasePrice', 0] }, '$lines.quantity'] },
       },
-      pipeline: [
-        { $match: { $expr: { $and: [{ $eq: ['$orgId', orgObjectId] }, { $eq: ['$productId', '$$p'] }, { $eq: ['$warehouseId', '$$w'] }] } } },
-        { $project: { _id: 0, avgCost: 1 } },
-        { $limit: 1 },
-      ],
-      as: '_level',
-    },
-  })
-  pipeline.push({
-    $addFields: {
-      costBasis: {
-        $switch: {
-          branches: [
-            { case: { $gt: ['$allocCost', 0] }, then: '$allocCost' },
-            {
-              case: { $gt: [{ $ifNull: ['$lines.resolvedUnitCost', 0] }, 0] },
-              then: { $multiply: ['$lines.resolvedUnitCost', '$lines.quantity'] },
-            },
-          ],
-          default: { $multiply: [{ $ifNull: [{ $first: '$_level.avgCost' }, 0] }, '$lines.quantity'] },
+    })
+  } else {
+    // `_needsAvg`: neither layers nor a resolved cost, so the last resort costs it (profitability counts these lines).
+    pipeline.push({
+      $addFields: {
+        _needsAvg: { $and: [{ $lte: ['$allocCost', 0] }, { $lte: [{ $ifNull: ['$lines.resolvedUnitCost', 0] }, 0] }] },
+      },
+    })
+    if (operation === 'sales') pipeline.push({
+      $lookup: {
+        from: StockLevel.collection.name,
+        // Only a line that needs it reads its level: any other probes the index with a key no level has.
+        let: {
+          p: { $cond: ['$_needsAvg', '$lines.productId', '-'] },
+          w: { $cond: [{ $eq: ['$type', 'return'] }, `$${op.returnSide}`, `$${op.sideField}`] },
+        },
+        pipeline: [
+          { $match: { $expr: { $and: [{ $eq: ['$orgId', orgObjectId] }, { $eq: ['$productId', '$$p'] }, { $eq: ['$warehouseId', '$$w'] }] } } },
+          { $project: { _id: 0, avgCost: 1 } },
+          { $limit: 1 },
+        ],
+        as: '_level',
+      },
+    })
+    pipeline.push({
+      $addFields: {
+        costBasis: {
+          $switch: {
+            branches: [
+              { case: { $gt: ['$allocCost', 0] }, then: '$allocCost' },
+              {
+                case: { $gt: [{ $ifNull: ['$lines.resolvedUnitCost', 0] }, 0] },
+                then: { $multiply: ['$lines.resolvedUnitCost', '$lines.quantity'] },
+              },
+            ],
+            default: { $multiply: [{ $ifNull: [{ $first: '$_level.avgCost' }, 0] }, '$lines.quantity'] },
+          },
         },
       },
-    },
-  })
+    })
+  }
   pipeline.push({ $addFields: { signedCost: { $multiply: ['$costBasis', '$sign'] } } })
   return pipeline
 }

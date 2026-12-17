@@ -2969,6 +2969,10 @@
       "notCovered": "Some products are not fully covered. Adjust transfer quantities to proceed.",
       "issueWithout": "Issue without transfer",
       "goesNegative": "What the transfers do not cover goes below zero: the organization allows negative stock."
+    },
+    "contactDialog": {
+      "tickHint": "Tick the contacts to add",
+      "add": "Add {n} contact | Add {n} contacts"
     }
   },
   "pos": {
@@ -5021,7 +5025,8 @@
       "analyticRoot": "Analytics",
       "accountCode": "Account",
       "products": "Products",
-      "contacts": "Counterparties"
+      "contacts": "Counterparties",
+      "costBasis": "Cost"
     },
     "columns": {
       "sku": "SKU",
@@ -5111,7 +5116,8 @@
       "search": "Search the groups",
       "level": "Level",
       "empty": "No sales in this period",
-      "emptyHint": "Change the period or the filters and run again."
+      "emptyHint": "Change the period or the filters and run again.",
+      "noPurchasePrice": "{n} sale lines have a product with no purchase price: they are costed at 0."
     },
     "aging": {
       "label": "Aging Report",
@@ -5329,7 +5335,22 @@
       "noClientExclude": "Exclude",
       "clear": "Clear filters",
       "summaryArticles": "{n} chosen",
-      "summaryContacts": "{n} chosen"
+      "summaryContacts": "{n} chosen",
+      "products": "Products",
+      "productTags": "Product tags",
+      "priceTags": "Price tags",
+      "counterparties": "Counterparties",
+      "counterpartyTags": "Counterparty tags",
+      "searchArticles": "Search products",
+      "allTags": "All tags",
+      "tickAllShown": "Tick all shown",
+      "tagsTicked": "{n} ticked",
+      "typeToSearch": "Type to search",
+      "untickAll": "Untick all"
+    },
+    "costBases": {
+      "stock": "Stock cost",
+      "purchase": "Purchase price"
     }
   },
   "backup": {

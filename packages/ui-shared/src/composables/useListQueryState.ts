@@ -48,6 +48,11 @@ export interface QueryParamDef {
   mirror?: Ref<any>
   /** Post-parse validation; return undefined to reject the URL value (default kept). */
   sanitize?: (v: any) => any
+  /**
+   * #1341: an old form of the address, read into the state and never written (its ref reads undefined). When the
+   * address the list opens on holds it, the address is rewritten at once in the new form, not at the next change.
+   */
+  rewrite?: boolean
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -181,6 +186,7 @@ export function useListQueryState(defs: QueryParamDef[], opts: { debounceMs?: nu
     applyFromQuery(route.query as Record<string, any>)
     rememberListQuery(store, memoryKey, route.query)
   }
+  const oldForm = !recalled && defs.some(d => d.rewrite && route.query[d.key] !== undefined && route.query[d.key] !== null)
 
   // ── state → URL (debounced replace, merge-preserving foreign params) ──
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -210,6 +216,9 @@ export function useListQueryState(defs: QueryParamDef[], opts: { debounceMs?: nu
     },
     { deep: true },
   )
+  // An old link's address is written in the new form as soon as the list is open (the old keys are owned, so a write
+  // drops them and writes what they were read into).
+  if (oldForm) timer = setTimeout(write, 0)
 
   // ── URL → state (Back/Forward between filter states of the SAME route) ──
   watch(

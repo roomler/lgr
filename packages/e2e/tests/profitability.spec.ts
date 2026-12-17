@@ -8,7 +8,7 @@ import { figureValue, profitabilityUrl, runProfitability, seedProfitability } fr
 /**
  * FR-34 §2 and §8 (#1324): the profitability page against the real handler. The fixture is the spec's own
  * (`helpers/profitability.ts`: two tagged articles and twelve untagged, a tagged customer's invoice, a cash sale with
- * no customer, a supplier's delivery), found by its SKU prefix in the page's product filter.
+ * no customer, a supplier's delivery), found by its articles' ids in the page's product filter.
  *
  * Grouped by article tag, then client: the totals row is the run's (the distinct lines', FR-34.5), less than the
  * top level's sum because article B is under two tags; a node opens to its clients; a heading sorts the siblings and
@@ -148,9 +148,22 @@ test.describe('Profitability (FR-34)', () => {
     const last = body[body.length - 1]
     expect(last.join(' ')).toMatch(/Total/)
     expect(figureValue(last[revenueAt])).toBeCloseTo(158, 2)
+
+    // #1341: the article tags' dialog: tag A ticked, the run keeps A and B (B is under tag B too).
+    await page.getByTestId('profit-filter-product-tags-dialog').click()
+    const dialog = page.getByTestId('profit-filter-product-tags-dialog-card')
+    await dialog.getByTestId('profit-filter-product-tags-dialog-search').locator('input').fill(f.tagA)
+    await expect(dialog.getByTestId('profit-filter-product-tags-dialog-tag')).toHaveCount(1)
+    await dialog.getByTestId('profit-filter-product-tags-dialog-tag').click()
+    await dialog.getByTestId('profit-filter-product-tags-dialog-apply').click()
+    await expect(page).toHaveURL(new RegExp(`productFilter\\.tags=${f.tagA}`))
+    await page.getByTestId('profit-run').click()
+    await expect(page.locator(TOP)).toHaveCount(2)
+    expect((await labels(page, TOP)).sort()).toEqual([f.tagA, f.tagB].sort())
   })
 
-  test('grouped by article: the top level is paged, ten and then four', async ({ page }) => {
+  // #1341: in the pull request smoke (owner, 2026-12-17): a report's page, its run, its grid and its filter by article.
+  test('grouped by article: the top level is paged, ten and then four', { tag: '@smoke' }, async ({ page }) => {
     const f = await seedProfitability()
     await loginForApp(page)
     await page.goto(profitabilityUrl(f, ['product']))
@@ -167,5 +180,28 @@ test.describe('Profitability (FR-34)', () => {
     const table = page.locator('.v-data-table').first()
     const index = (await headerTitles(table)).indexOf('Revenue')
     expect(figureValue(await page.getByTestId('profit-totals').locator(`td:nth-child(${index + 1})`).textContent() ?? '')).toBeCloseTo(158, 2)
+
+    // #1341: the purchase price as the cost. The P articles have none (their lines cost 0), and the page says so; the
+    // totals are the run's.
+    const bought = await runProfitability(f, ['product'], { costBasis: 'purchase' })
+    expect(bought.meta.noPurchasePriceLines).toBeGreaterThanOrEqual(12)
+    await page.getByTestId('profit-filters').getByRole('combobox').filter({ hasText: 'Stock cost' }).click()
+    await page.getByRole('option', { name: 'Purchase price' }).click()
+    await page.getByTestId('profit-run').click()
+    await expect(page.getByTestId('profit-no-purchase-price')).toBeVisible()
+    const costAt = (await headerTitles(table)).indexOf('Cost')
+    expect(figureValue(await page.getByTestId('profit-totals').locator(`td:nth-child(${costAt + 1})`).textContent() ?? '')).toBeCloseTo(Number(bought.totals.cost), 2)
+    await expect(page).toHaveURL(/costBasis=purchase/)
+  })
+
+  test('an old link\'s ?productId= is applied and the address is rewritten in the new form at once (#1341)', async ({ page }) => {
+    const f = await seedProfitability()
+    const article = f.productIds[0]
+    await loginForApp(page)
+    await page.goto(`/reports/profitability?groupBy=product&productId=${article}`)
+    await expect(page).toHaveURL(new RegExp(`productFilter\\.ids=${article}`), { timeout: 10000 })
+    expect(new URL(page.url()).searchParams.has('productId')).toBe(false)
+    await expect(page.locator(TOP)).toHaveCount(1, { timeout: 20000 })
+    await expect(page.getByTestId(`multi-product-chip-${article}`)).toContainText(`E2E Profit ${f.prefix}-A`)
   })
 })

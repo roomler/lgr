@@ -21,6 +21,8 @@ import {
 } from 'services/biz/report-registry'
 import { ReportFilterRefusal } from 'services/biz/report-filters'
 import { sortReportRows } from 'config/report-sort'
+import { reportRowSearchText } from 'config/report-row-search'
+import { searchTextMatcher } from 'config/search-text'
 import { generateReportExcel } from 'reporting/excel/report.excel'
 import { generateReportPdf } from 'reporting/pdf/report.pdf'
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
@@ -128,6 +130,42 @@ export function withValueLabels(
     }
     return out
   })
+}
+
+/** A request's results search, if it holds one: trimmed, at most 200 characters. */
+function searchOf(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() ? v.trim().slice(0, 200) : undefined
+}
+
+/**
+ * #1341: the run narrowed by the results search the screen had (FR-34.41), read by the screen's rule
+ * (`config/report-row-search`) over the columns the file prints: the rows it keeps, and the totals summed over them as
+ * the runner sums what it shows. A tree its handler lays out (`meta.ordered`) was searched by the handler.
+ */
+export function searchedResult(
+  entry: Pick<ReportEntry, 'links'>,
+  result: ReportResult,
+  b: { search?: unknown; columns?: string[]; labels?: Record<string, string>; valueLabels?: unknown },
+): ReportResult {
+  const matches = searchTextMatcher(searchOf(b.search))
+  if (!matches || result.meta?.ordered) return result
+  const columns = pickColumns(result, b.columns, b.labels)
+  const words = b.valueLabels && typeof b.valueLabels === 'object' ? b.valueLabels as Record<string, Record<string, unknown>> : {}
+  const word = (key: string, value: unknown) => {
+    const w = words[key]?.[String(value)]
+    return typeof w === 'string' ? w : undefined
+  }
+  const hasLinks = !!entry.links && Object.keys(entry.links).length > 0
+  const rows = result.rows.filter(row =>
+    matches(reportRowSearchText(hasLinks ? { ...row, _links: rowLinks(entry, row) } : row, columns, { word })))
+  if (rows.length === result.rows.length) return result
+  let totals = result.totals
+  if (totals) {
+    const sums: Record<string, number> = {}
+    for (const key of Object.keys(totals)) sums[key] = +rows.reduce((sum, r) => sum + (Number(r[key]) || 0), 0).toFixed(4)
+    totals = sums
+  }
+  return { ...result, rows, totals }
 }
 
 /**
@@ -340,10 +378,10 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
       locale: b.locale,
       sees: sightOf(user),
       caller: user,
-      file: { sortBy: b.sortBy, treeLabels: b.treeLabels },
+      file: { sortBy: b.sortBy, treeLabels: b.treeLabels, search: searchOf(b.search) },
     })
     if ('refused' in ran) return status(ran.refused.status, ran.refused.body)
-    const result = withoutFieldGroups(ran.result, seesGroup(user))
+    const result = searchedResult(resolved.entry, withoutFieldGroups(ran.result, seesGroup(user)), b)
 
     const org = await Org.findById(orgId).lean()
     const orgName = (org as any)?.name || 'Organization'
@@ -408,6 +446,8 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
       }), { maxItems: 8 })),
       /** Column key → localized header, resolved by the UI from the registry's labelKeys. */
       labels: t.Optional(t.Record(t.String(), t.String())),
+      /** #1341: the results search on screen; the file prints the rows it leaves (`searchedResult`). */
+      search: t.Optional(t.String({ maxLength: 500 })),
       /** FR-34.8: the words of the profitability tree's "none" groups, in the reader's language. */
       treeLabels: t.Optional(t.Object({
         noTag: t.Optional(t.String({ maxLength: 120 })),

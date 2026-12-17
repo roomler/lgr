@@ -203,8 +203,9 @@ export function profitGrandTotal(result: ProfitRunResult | null | undefined): Pr
 
 /**
  * The body of the registry's export (FR-34.8) for what is on screen: the columns shown, in their order (the label
- * column first), the sort, the words of the headings and of the none groups, and the run's parameters. The server
- * builds the same tree from the same parameters with every node open.
+ * column first), the sort, the words of the headings and of the none groups, the run's parameters and the results
+ * search (#1341). The server builds the same tree from the same parameters with every node open, narrowed by the
+ * search as the screen is.
  */
 export function profitExportBody(input: {
   format: 'xlsx' | 'pdf'
@@ -217,6 +218,10 @@ export function profitExportBody(input: {
   exportHeading: (labelKey: string) => string
   locale: string
   title: string
+  /** #1341: the results search on screen; the file keeps the nodes it keeps. */
+  search?: string
+  /** #1341: the cost chosen, in the reader's words, printed among the heading's parameters. */
+  costLabel?: string
 }): Record<string, unknown> {
   const { t } = input
   const shown = ['label', ...input.columns.filter(k => k !== 'label')]
@@ -242,7 +247,12 @@ export function profitExportBody(input: {
       noRows: t('list.noMatches'),
       mixedCurrency: t('reports.pdf.mixedCurrency'),
     },
-    meta: [{ label: t('reports.profitTree.groupBy'), value: profitHeading(input.groupBy, t) }],
+    meta: [
+      { label: t('reports.profitTree.groupBy'), value: profitHeading(input.groupBy, t) },
+      ...(input.costLabel ? [{ label: t('reports.params.costBasis'), value: input.costLabel }] : []),
+      ...(input.search?.trim() ? [{ label: t('reports.profitTree.search'), value: input.search.trim() }] : []),
+    ],
+    ...(input.search?.trim() ? { search: input.search.trim() } : {}),
     locale: input.locale,
   }
 }

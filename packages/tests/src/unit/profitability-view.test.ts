@@ -196,13 +196,35 @@ describe('the page is wired', () => {
     expect(paths.indexOf('profitability')).toBeLessThan(paths.indexOf(':id'))
   })
 
-  it('draws the articles\' and the clients\' filters with the runner\'s field, under the runner\'s address keys', () => {
+  it('draws the simplified filters (#1341): articles, their tags and price tags, counterparties, their tags, no client', () => {
     const sfc = readFileSync(join(WEB, 'components/ProfitabilityReport.vue'), 'utf8')
     const runner = readFileSync(join(WEB, 'components/ReportRunner.vue'), 'utf8')
-    expect(sfc).toMatch(/v-for="p in filterParams"[\s\S]*?<ReportParamField v-model="values\[p\.key\]"/)
-    expect(sfc).toContain('filterAddressDefs(values, p.key, p.type)')
+    expect(sfc).toContain('<MultiProductField')
+    expect(sfc).toContain('<MultiContactField')
+    expect(sfc).toMatch(/<TagPickerField[\s\S]*?type="product"/)
+    expect(sfc).toMatch(/<TagPickerField[\s\S]*?type="price"/)
+    expect(sfc).toMatch(/<TagPickerField[\s\S]*?type="contact"/)
+    expect(sfc).toContain('data-testid="report-no-client"')
+    // Only the keys it offers are in the address, under the runner's names; the runner keeps every key.
+    expect(sfc).toContain('filterAddressDefs(values, p.key, p.type, OFFERED_KEYS[p.type])')
     expect(runner).toContain('filterAddressDefs(values, p.key, p.type)')
     expect(sfc).not.toContain('TODO(#1324)')
+  })
+
+  it('every word of the filters is in every language (#1341)', () => {
+    const files = ['components/ProfitabilityReport.vue'].map(f => readFileSync(join(WEB, f), 'utf8'))
+    for (const f of ['TagPickerField.vue', 'MultiProductField.vue', 'MultiContactField.vue']) {
+      files.push(readFileSync(join(WEB, '../../../../ui-shared/src/components', f), 'utf8'))
+    }
+    const keys = ['reports.params.costBasis', 'reports.costBases.stock', 'reports.costBases.purchase']
+    for (const sfc of files) for (const m of sfc.matchAll(/\$?t\('(reports\.filters\.[a-zA-Z.]+)'/g)) keys.push(m[1])
+    for (const lang of ['bg', 'de', 'en', 'mk']) {
+      const json = JSON.parse(readFileSync(join(LOCALES, `${lang}.json`), 'utf8'))
+      for (const key of keys) {
+        const v = key.split('.').reduce<any>((o, k) => (o && typeof o === 'object' ? o[k] : undefined), json)
+        expect(typeof v === 'string' ? `${lang}:${key}` : `${lang}:${key} missing`).toBe(`${lang}:${key}`)
+      }
+    }
   })
 
   it('every language has every word the page uses', () => {

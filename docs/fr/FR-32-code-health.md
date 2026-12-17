@@ -367,7 +367,7 @@ Most of this FR is proven by CI, not in production.
 | | Question | Default |
 |---|---|---|
 | D-1 | Which linter? | The fastest one that has the three rules; the rule about floating promises needs type information, so it may run inside the type-check job |
-| D-2 | The budget of the smoke | Five minutes, five tests, only for pull requests that touch a UI package or the e2e package |
+| D-2 | The budget of the smoke | Five minutes, five tests, only for pull requests that touch a UI package or the e2e package. A sixth since 2026-12-17 (owner, #1341): the profitability report's page, run, grid and filter |
 | D-3 | A formatter? | No, until the owner asks. One reformatting commit makes every open branch conflict |
 | D-4 | Breadcrumb metadata and `sendNotification` | Deleted. The alternative for breadcrumbs is to mount the component, which costs a row of height on every screen ([FR-31](FR-31-forms-and-lists-that-do-not-lose-or-mislead.md).20) |
 | D-5 | Payroll's overtime, bonuses and allowances | The legacy run's form and payslip say they are not computed. Computing them is a payroll decision of its own (FR-25) |

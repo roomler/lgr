@@ -248,6 +248,26 @@ describe('the file is the table on screen', () => {
     ])
   })
 
+  it('#1341: the results search narrows the file as it narrows the screen: a name, a status by its word, a date', async () => {
+    const s = await seed()
+    const file = async (search: string, columns = ['number', 'contactName', 'status', 'total']) => {
+      const res = await call(`/org/${s.orgId}/reports/sales-documents/export`, s.token, {
+        format: 'xlsx', params: PERIOD, columns, labels: LABELS, valueLabels: WORDS, totalsLabel: 'Total',
+        sortBy: [{ key: 'number', order: 'asc' }], search,
+      })
+      expect(res.status).toBe(200)
+      return sheetTable(res.buffer!, 'Document')
+    }
+    expect((await file('beta')).body.map(l => l[0])).toEqual(['INV-10', 'INV-999'])
+    // A status reads as the word the screen prints for it.
+    expect((await file('изпратена')).body.map(l => l[0])).toEqual(['INV-9', 'INV-1000'])
+    // A date in the reader's form, of a column on screen; a column not on screen is not searched.
+    expect((await file('03.11.2026', ['number', 'date'])).body.map(l => l[0])).toEqual(['INV-999', 'INV-1000', 'INV-1001', 'INV-1002'])
+    expect((await file('03.11.2026')).body).toEqual([])
+    // No search: every row.
+    expect((await file('')).body).toHaveLength(6)
+  })
+
   it('pdf: the same columns in the same order, the same rows in the same order', async () => {
     const s = await seed()
     const entry = reportById('sales-history')!

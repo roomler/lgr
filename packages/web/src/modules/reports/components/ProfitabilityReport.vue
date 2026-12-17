@@ -62,17 +62,75 @@
               </template>
             </template>
 
-            <!-- The registry's other plain parameters (the warehouse, the document types), drawn as the runner draws them. -->
+            <!-- The registry's other plain parameters (the warehouse, the document types, the cost: the stock's or
+                 the purchase price, #1341), drawn as the runner draws them. -->
             <v-col v-for="p in plainParams" :key="p.key" cols="12" sm="6" md="3">
               <ReportParamField v-model="values[p.key]" :def="p" :siblings="values" :sibling-types="paramTypes" />
             </v-col>
+          </v-row>
 
-            <!-- FR-34.20 / .21, .22: the articles and the clients, with the Products list's and the Contacts list's own
-                 filters, drawn by the runner's field (`ReportProductFilterField` / `ReportContactFilterField`) and kept
-                 in the address under the runner's keys (`productFilter.tags=…`). The clients' "sales without a client"
-                 is the tree's "No client (cash register)" group. -->
-            <v-col v-for="p in filterParams" :key="p.key" cols="12" :data-testid="`profit-filter-${p.key}`">
-              <ReportParamField v-model="values[p.key]" :def="p" :siblings="values" :sibling-types="paramTypes" />
+          <!-- #1341: the filters, simplified: articles, their tags and price tags; counterparties, their tags, and the
+               sales without a client. Each list picks several, typed or in its search dialog. They are the keys of the
+               report's `productFilter` / `contactFilter` it offers, kept in the address under the runner's keys
+               (`productFilter.tags=…`); the "sales without a client" are the tree's "No client (cash register)". -->
+          <v-row dense align="center" class="mt-1">
+            <v-col v-if="productParam" cols="12" md="4" data-testid="profit-filter-products">
+              <MultiProductField
+                v-model="productIds"
+                :org-url="appStore.orgUrl()"
+                :label="$t('reports.filters.products')"
+                :base-currency="appStore.currentOrg?.baseCurrency || 'EUR'"
+                :locale="intlLocale(appStore.locale)"
+              />
+            </v-col>
+            <v-col v-if="productParam" cols="12" sm="6" md="4">
+              <TagPickerField
+                v-model="productTags"
+                type="product"
+                :org-url="appStore.orgUrl()"
+                :label="$t('reports.filters.productTags')"
+                icon="mdi-tag-multiple-outline"
+                test-id="profit-filter-product-tags"
+              />
+            </v-col>
+            <v-col v-if="productParam" cols="12" sm="6" md="4">
+              <TagPickerField
+                v-model="priceTags"
+                type="price"
+                :org-url="appStore.orgUrl()"
+                :label="$t('reports.filters.priceTags')"
+                icon="mdi-tag-outline"
+                test-id="profit-filter-price-tags"
+              />
+            </v-col>
+            <v-col v-if="contactParam" cols="12" md="4" data-testid="profit-filter-contacts">
+              <MultiContactField
+                v-model="contactIds"
+                :org-url="appStore.orgUrl()"
+                :label="$t('reports.filters.counterparties')"
+                :type="contactParam.contactSide"
+              />
+            </v-col>
+            <v-col v-if="contactParam" cols="12" sm="6" md="4">
+              <TagPickerField
+                v-model="contactTags"
+                type="contact"
+                :org-url="appStore.orgUrl()"
+                :label="$t('reports.filters.counterpartyTags')"
+                icon="mdi-tag-multiple-outline"
+                test-id="profit-filter-contact-tags"
+              />
+            </v-col>
+            <v-col v-if="contactParam" cols="12" sm="6" md="4">
+              <v-select
+                v-model="noClient"
+                :label="$t('reports.filters.noClient')"
+                :items="noClientItems"
+                clearable
+                hide-details
+                density="compact"
+                data-testid="report-no-client"
+              />
             </v-col>
           </v-row>
 
@@ -148,6 +206,10 @@
         </v-card-text>
       </v-card>
 
+      <!-- #1341: with the purchase price as the cost, the lines whose article has none are costed at 0. -->
+      <v-alert v-if="result?.meta?.noPurchasePriceLines" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="profit-no-purchase-price">
+        {{ $t('reports.profitTree.noPurchasePrice', { n: result.meta.noPurchasePriceLines }) }}
+      </v-alert>
       <!-- FR-6.15: a run cut at its cap says so. -->
       <v-alert v-if="result?.meta?.truncated" type="info" variant="tonal" density="compact" class="mb-3">
         {{ $t('reports.runner.truncated', { cap: result.meta.cap }) }}
@@ -261,6 +323,11 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import { appHref } from 'ui-shared/nav/navigate'
 import { profitParentIds, type ProfitDimension, type ProfitFigures } from 'config/profitability-tree'
 import ReportParamField from './ReportParamField.vue'
+import MultiProductField from 'ui-shared/components/MultiProductField.vue'
+import MultiContactField from 'ui-shared/components/MultiContactField.vue'
+import TagPickerField from 'ui-shared/components/TagPickerField.vue'
+import { intlLocale } from 'ui-shared/format'
+import { NO_CLIENT_MODES, type NoClientMode } from 'config/report-filters'
 import { filterAddressDefs, isFilterParamType } from '../report-filter-address'
 import { useAppStore } from '../store/app.store'
 import { exportHeadingKey } from '../export-headings'
@@ -297,8 +364,54 @@ const groupByParam = computed(() => props.meta.params.find(p => p.key === 'group
 const plainParams = computed(() =>
   props.meta.params.filter(p => p.type !== 'period' && p.key !== 'groupBy' && !isFilterParamType(p.type)),
 )
-/** The articles' and the clients' filters (FR-34.20, .21): the runner's field too, each on a row of its own. */
-const filterParams = computed(() => props.meta.params.filter(p => isFilterParamType(p.type)))
+/** The articles' and the clients' filter parameters (FR-34.20, .21), of which this page offers a few keys (#1341). */
+const productParam = computed(() => props.meta.params.find(p => p.type === 'productFilter'))
+const contactParam = computed(() => props.meta.params.find(p => p.type === 'contactFilter'))
+/** #1341: the keys of each filter the page offers; an address's other keys are neither read nor sent. */
+const OFFERED_KEYS: Record<'productFilter' | 'contactFilter', readonly string[]> = {
+  productFilter: ['ids', 'tags', 'priceTags'],
+  contactFilter: ['ids', 'tags', 'noClient'],
+}
+
+/** One key of a filter parameter's object; the parameter is gone once its object is empty. */
+function filterKey<T>(param: () => ParamDef | undefined, sub: string, read: (v: unknown) => T, write: (v: T) => unknown) {
+  return computed<T>({
+    get: () => {
+      const key = param()?.key
+      return read(key ? (values.value[key] as Record<string, unknown> | undefined)?.[sub] : undefined)
+    },
+    set: (v: T) => {
+      const key = param()?.key
+      if (!key) return
+      const next: Record<string, unknown> = { ...(values.value[key] || {}) }
+      const w = write(v)
+      if (w === undefined || w === null || w === '' || (Array.isArray(w) && !w.length)) delete next[sub]
+      else next[sub] = w
+      values.value[key] = Object.keys(next).length ? next : undefined
+    },
+  })
+}
+const asList = (v: unknown): string[] =>
+  Array.isArray(v) ? v.map(String) : typeof v === 'string' && v ? v.split(',').map(s => s.trim()).filter(Boolean) : []
+const sameList = (v: string[]) => v
+/** The Products list's query carries a tag list comma-joined (`productFilter.tags=a,b`). */
+const joined = (v: string[]) => v.join(',')
+
+const productIds = filterKey(() => productParam.value, 'ids', asList, sameList)
+const productTags = filterKey(() => productParam.value, 'tags', asList, joined)
+const priceTags = filterKey(() => productParam.value, 'priceTags', asList, joined)
+const contactIds = filterKey(() => contactParam.value, 'ids', asList, sameList)
+const contactTags = filterKey(() => contactParam.value, 'tags', asList, sameList)
+const noClient = filterKey<NoClientMode | null>(
+  () => contactParam.value,
+  'noClient',
+  v => (NO_CLIENT_MODES as readonly unknown[]).includes(v) ? v as NoClientMode : null,
+  v => v ?? undefined,
+)
+const noClientItems = computed(() => NO_CLIENT_MODES.map(value => ({
+  title: t(`reports.filters.noClient${value[0].toUpperCase()}${value.slice(1)}`),
+  value,
+})))
 /** The report's parameter types, so the product filter drops its own Warehouse beside the report's (as the runner). */
 const paramTypes = computed(() => props.meta.params.map(p => p.type))
 
@@ -327,7 +440,7 @@ const periodPresetItems = computed(() => PERIOD_PRESETS.map(p => ({ value: p, ti
   for (const p of props.meta.params as ParamDef[]) {
     if (p.key === 'groupBy') continue
     if (isFilterParamType(p.type)) {
-      defs.push(...filterAddressDefs(values, p.key, p.type))
+      defs.push(...filterAddressDefs(values, p.key, p.type, OFFERED_KEYS[p.type]))
       continue
     }
     if (p.type === 'period') {
@@ -473,6 +586,13 @@ async function run() {
   }
 }
 
+/** #1341: the cost the run was asked for, in the reader's words (the cost parameter's option). */
+const costLabel = computed(() => {
+  const def = props.meta.params.find(p => p.key === 'costBasis')
+  const opt = def?.options?.find(o => o.value === values.value.costBasis)
+  return opt ? t(opt.labelKey) : undefined
+})
+
 // ── The export (the registry's, `reports.export`) ──
 const exportDialog = ref(false)
 const exportLoading = ref(false)
@@ -514,6 +634,8 @@ async function doExport() {
       exportHeading: exportHeadingKey,
       locale: appStore.locale,
       title: t(props.meta.labelKey),
+      search: search.value || undefined,
+      costLabel: costLabel.value,
     })
     const res = await httpClient.post(`${appStore.orgUrl()}/reports/${props.meta.id}/export`, body, { responseType: 'blob' })
     const blob = new Blob([res.data], { type: res.headers['content-type'] as string | undefined })

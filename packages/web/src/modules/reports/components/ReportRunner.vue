@@ -314,6 +314,7 @@ import EntityLink from 'ui-shared/components/EntityLink'
 import ListScaffold from 'ui-shared/components/ListScaffold.vue'
 import ReportParamField from './ReportParamField.vue'
 import { searchTextMatcher } from 'config/search-text'
+import { reportRowSearchText } from 'config/report-row-search'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
 import { appHref } from 'ui-shared/nav/navigate'
 import { useAppStore } from '../store/app.store'
@@ -418,12 +419,16 @@ const visibleColumns = computed(() => {
 // ── FR-34.41: a search over the results ──
 // Debounced: a run holds up to TABLE_ROW_CAP rows, each read whole on every keystroke otherwise.
 const { search: resultSearchInput, debouncedSearch: resultSearch } = useSearchDebounce(250)
-/** A row as it reads on screen: every visible column's text, a link by its label. */
+/**
+ * A row as it reads on screen: every visible column's text, a link by its label; and as the export reads it
+ * (`config/report-row-search`, #1341), so whatever the file keeps, the screen keeps too.
+ */
 function rowText(row: Record<string, any>): string {
-  return visibleColumns.value.map((col) => {
+  const shown = visibleColumns.value.map((col) => {
     const links = cellLinks(row, col)
     return links ? links.map(l => l.label).join(' ') : formatCell(row[col.key], col.type)
   }).join(' ')
+  return `${shown} ${reportRowSearchText(row, visibleColumns.value, { word: (_key, v) => statusLabel(String(v)) })}`
 }
 const shownRows = computed(() => {
   const matches = searchTextMatcher(resultSearch.value)
@@ -703,6 +708,8 @@ async function doExport() {
         sortBy: sortBy.value,
         labels,
         valueLabels,
+        // #1341: the results search: the file prints the rows the screen shows (`config/report-row-search`).
+        ...(resultSearch.value?.trim() ? { search: resultSearch.value.trim() } : {}),
         title: t(props.meta.labelKey),
         totalsLabel: t('common.total'),
         // The PDF's header block is localized here for the same reason the column headers
@@ -722,7 +729,9 @@ async function doExport() {
           otherPayments: t('reports.summary.otherPayments'),
           unpaid: t('reports.summary.unpaid'),
         },
-        meta: activeFilterMeta.value,
+        meta: resultSearch.value?.trim()
+          ? [...(activeFilterMeta.value || []), { label: t('reports.runner.searchResults'), value: resultSearch.value.trim() }]
+          : activeFilterMeta.value,
         locale: appStore.locale,
       },
       { responseType: 'blob' },

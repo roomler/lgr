@@ -5,9 +5,9 @@ name: e2e smoke
 # save switches off, a search answer that arrives late) used to be seen the morning after it was on
 # master.
 #
-# The smoke is the tests tagged `@smoke` in packages/e2e/tests, five of them (D-2), on the night's own
+# The smoke is the tests tagged `@smoke` in packages/e2e/tests, six of them (D-2; the sixth, #1341), on the night's own
 # rig (`packages/e2e/scripts/nightly.ts`): sign in; open a list; open a document; edit a form, save
-# it, edit again and leave; find an article in a line. `unit/e2e-smoke.test.ts` holds the list.
+# it, edit again and leave; find an article in a line; run a report (profitability, owner 2026-12-17). `unit/e2e-smoke.test.ts` holds the list.
 # - ⚠ No retries. A smoke test that needs one is a failure of the smoke, not a pass: a test that is
 #   flaky here is a test nobody can trust to say "red" on a pull request.
 # - Its budget is five minutes (D-2), as the step's limit: Playwright and the server it tests.
@@ -121,7 +121,7 @@ jobs:
         working-directory: packages/e2e
         run: bunx playwright install --with-deps chromium --only-shell
 
-      # The budget (D-2): seed, server and the five tests.
+      # The budget (D-2): seed, server and the six tests.
       - name: Run the smoke
         if: steps.ui.outputs.touched == 'true'
         timeout-minutes: 5

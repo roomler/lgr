@@ -3571,6 +3571,10 @@
       "notCovered": "Einige Artikel sind nicht vollständig gedeckt. Passen Sie die Umbuchungsmengen an, um fortzufahren.",
       "issueWithout": "Ohne Umbuchung ausstellen",
       "goesNegative": "Was die Umbuchungen nicht decken, geht unter null: die Organisation erlaubt Negativbestand."
+    },
+    "contactDialog": {
+      "tickHint": "Geschäftspartner zum Hinzufügen ankreuzen",
+      "add": "{n} Geschäftspartner hinzufügen | {n} Geschäftspartner hinzufügen"
     }
   },
   "warehouse": {
@@ -5021,7 +5025,8 @@
       "analyticRoot": "Analytik",
       "accountCode": "Konto",
       "products": "Produkte",
-      "contacts": "Geschäftspartner"
+      "contacts": "Geschäftspartner",
+      "costBasis": "Kosten"
     },
     "columns": {
       "sku": "Art.-Nr.",
@@ -5111,7 +5116,8 @@
       "search": "Gruppen durchsuchen",
       "level": "Ebene",
       "empty": "Keine Verkäufe im Zeitraum",
-      "emptyHint": "Zeitraum oder Filter ändern und erneut ausführen."
+      "emptyHint": "Zeitraum oder Filter ändern und erneut ausführen.",
+      "noPurchasePrice": "{n} Verkaufszeilen haben ein Produkt ohne Einkaufspreis: ihre Kosten sind 0."
     },
     "aging": {
       "label": "Fälligkeitsbericht",
@@ -5329,7 +5335,22 @@
       "noClientExclude": "Ausschließen",
       "clear": "Filter zurücksetzen",
       "summaryArticles": "{n} ausgewählt",
-      "summaryContacts": "{n} ausgewählt"
+      "summaryContacts": "{n} ausgewählt",
+      "products": "Produkte",
+      "productTags": "Produkt-Tags",
+      "priceTags": "Preis-Tags",
+      "counterparties": "Geschäftspartner",
+      "counterpartyTags": "Geschäftspartner-Tags",
+      "searchArticles": "Produkte suchen",
+      "allTags": "Alle Tags",
+      "tickAllShown": "Alle angezeigten wählen",
+      "tagsTicked": "{n} gewählt",
+      "typeToSearch": "Zum Suchen tippen",
+      "untickAll": "Alle abwählen"
+    },
+    "costBases": {
+      "stock": "Lagerkosten",
+      "purchase": "Einkaufspreis"
     }
   },
   "backup": {

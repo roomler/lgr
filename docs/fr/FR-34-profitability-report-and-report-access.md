@@ -110,6 +110,11 @@ show theirs; the column cog picks and orders the figure columns as the Products 
 
 ## 3. The filters
 
+> **Since #1341 (owner, 2026-12-17)** the profitability page draws fewer filters: articles, article tags, price tags,
+> counterparties, counterparty tags (each several, typed or in a search dialog) and „Sales without a client", plus the
+> cost (`costBasis`: the stock's or the purchase price). They are keys of the same two parameters below; the report
+> runner keeps the lists' whole filters. See §10.
+
 **FR-34.20 The products** are chosen with the Products list's own filters (`ProductFilterBar`: search, category, type,
 tags, price tags, supplier, no supplier, status, warehouse, stock bounds), sent as the list's query
 (`productListParams`) in a `productFilter` parameter and resolved on the server by the list's own builder
@@ -233,3 +238,23 @@ gates the inventory valuation report).
   (391 233 of cost against 250 839 of revenue). Many articles' stored average cost (`StockLevel.avgCost`, which the sale
   lines take as `resolvedUnitCost`) is far above their purchase price: ГАЙКА М8 DIN 934 0.0241 bought, 12.96 average; БОЛТ
   М20Х60 0.3475 bought, 1.0481 on its sale lines. Correcting those averages is a data decision of its own.
+
+## 10. Simpler filters, the purchase price, the export's search (2026-12-17, #1341)
+
+**FR-34.60** The profitability page's filters are six fields, each picking several: articles (`productFilter.ids`),
+article tags (`productFilter.tags`), price tags (`productFilter.priceTags`), counterparties (`contactFilter.ids`, the
+customers), counterparty tags (`contactFilter.tags`) and „Sales without a client" (`contactFilter.noClient`). An
+article or a counterparty is typed into an autocomplete or ticked in the search dialog a document opens; a tag is
+picked in an autocomplete or ticked in a dialog that lists every tag of its kind with how many carry it. The page reads
+and writes only these keys of the address.
+
+**FR-34.61** `costBasis`: `stock` (the default, FR-34.3) or `purchase`, the article's purchase price on its card times
+the quantity, for every line. `meta.noPurchasePriceLines` counts the lines whose article has none (costed at 0); the
+page says so. The file prints the cost chosen among its parameters.
+
+**FR-34.62** The export keeps what the results search keeps: the tree's matches, their subtrees and their ancestors
+(FR-34.13), the grand total the run's. The runner's export does the same for its rows (`config/report-row-search`).
+
+**FR-34.63** An old link's `?productId=` / `?contactId=` is applied and the address is rewritten in the new form at
+once. The page's short e2e test is in the pull request smoke.
+
