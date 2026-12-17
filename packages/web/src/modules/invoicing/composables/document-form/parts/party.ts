@@ -10,7 +10,7 @@ import { getContact, listContacts } from '../../../api/contacts'
 import { getProduct } from '../../../api/products'
 import { listWarehouses } from '../../../api/warehouses'
 import { reportError } from 'ui-shared/composables/report-error'
-import { linesFromRelatedInvoice, copyOfDocument, noteFromInvoice } from '../document-payload'
+import { copyOfDocument, noteFromInvoice } from '../document-payload'
 import type { FormState, Line } from './state'
 import type { FormLines } from './lines'
 import type { FormPricing } from './pricing'
@@ -88,14 +88,28 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
         }
         try {
           const { invoice } = await getDocument(newId)
-          if (invoice.lines?.length) {
-            form.lines = linesFromRelatedInvoice(invoice.lines)
+          // The user may have picked another invoice while this one loaded.
+          if (form.relatedInvoiceId !== newId) return
+          const note = noteFromInvoice(invoice)
+          if (note.lines.length) {
+            form.lines = note.lines as Line[]
             // The doc-level tax-rate / warehouse controls show what the copied lines carry.
             syncDocLevelFromLines()
           }
-          // #1247: and its payment method, as a note opened from the invoice takes it (`noteFromInvoice`). A note
-          // started in cash kept cash for an invoice paid by bank, and its issue tried to give back cash nobody took.
-          if (invoice.paymentMethod) form.paymentMethod = invoice.paymentMethod
+          // #1339: and the invoice's customer, currency and rate, as a note opened from the invoice takes them. Picked
+          // first, the invoice left the customer empty, and picking it then (`onContactChange`) re-priced the copied
+          // lines at today's selling price. Set without `onContactChange`, as `prefillFromInvoice` does; the API
+          // refuses a note for another customer than its invoice's anyway.
+          if (note.contactId && note.contactId !== form.contactId) {
+            form.contactId = note.contactId
+            await ensureSelectedContactLoaded(invoice.contactId)
+            void fetchInvoices() // the related-invoice candidates narrow to this customer
+          }
+          if (note.currency) form.currency = note.currency
+          form.exchangeRate = note.exchangeRate
+          // #1247: and its payment method. A note started in cash kept cash for an invoice paid by bank, and its issue
+          // tried to give back cash nobody took.
+          if (note.paymentMethod) form.paymentMethod = note.paymentMethod
         } catch (e) { reportError(e) }
       },
     )
@@ -152,7 +166,9 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       form.tags = copy.tags
       if (copy.placeOfTransaction) form.placeOfTransaction = copy.placeOfTransaction
       if (config.captureBillingAddress && copy.billingAddress) form.billingAddress = { ...copy.billingAddress } as any
-      form.lines = [...(copy.lines as Line[]), emptyLine()]
+      // #1339: a copied note's lines keep the prices they credit or charge, as its source's did.
+      const copied = (copy.lines as Line[]).map((l) => (config.relatedInvoiceAutofill ? { ...l, chargedPrice: l.unitPrice } : l))
+      form.lines = [...copied, emptyLine()]
       if (config.showRelatedInvoice && copy.relatedInvoiceId) {
         prefilledFrom = copy.relatedInvoiceId
         form.relatedInvoiceId = copy.relatedInvoiceId

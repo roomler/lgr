@@ -168,7 +168,14 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A note whose invoice is picked in the form** („+ Нов", then the invoice: `relatedInvoiceAutofill`,
   `parts/party.ts`) takes its lines AND its payment method (#1247). Without the method it kept the form's default,
   cash, on an invoice paid by bank, and its issue was refused for a cash refund nobody had taken. A field copied
-  from the invoice is copied on both paths, this one and `noteFromInvoice`.
+  from the invoice is copied on both paths, this one and `noteFromInvoice`. Since #1339 both are `noteFromInvoice`,
+  customer, currency and rate included.
+- ⚠ **A note's line copied from its invoice keeps the price the invoice charged** (#1339): `chargedPrice` on the line
+  (`linesFromRelatedInvoice`, a copied note's lines, a saved note's lines). `reResolveLinePrices` (a pick of the
+  customer) skips it and „Automatic" for all lines puts it back on that price; only another article on the line
+  (`onProductSelected` drops it) or a price the user chooses replaces it. The invoice picked first and the customer
+  after re-priced every copied line at today's selling price (demo: sold at 1.00, the note said 20.00). A new bulk
+  re-pricing of the lines must skip `chargedPrice` too. Never sent: `buildPayloadLines` names its fields.
 - ⚠ **A credit or debit note's Reason box is `reason`** (`notesFieldModel: 'reason'`, both directions), and an outgoing
   note's form writes „Словом" there. Until #1253 neither the model nor the bodies of `POST /invoices` and
   `PUT /invoices/:id` named it, so every save dropped it and answered 200 (a body schema is a whitelist:

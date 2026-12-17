@@ -226,10 +226,13 @@ export function buildPayloadLines(
  * undiscounted price and every line became „бр." (B-6).
  *
  * Each line is marked `loaded`: the price is the invoice's, and a price editor must not swap it
- * for whatever the article resolves to today. Order and reservation references stay behind —
- * only a sales invoice may consume a reservation (the API refuses them on a note).
+ * for whatever the article resolves to today. And `chargedPrice` (#1339): nothing that re-prices the
+ * lines in bulk touches it either, neither a pick of the customer (`reResolveLinePrices`, which
+ * re-priced a hand-picked invoice's lines at today's selling price) nor „Automatic" for all lines.
+ * Only another article on the line, or a price the user chooses, replaces it. Order and reservation
+ * references stay behind — only a sales invoice may consume a reservation (the API refuses them on a note).
  */
-export function linesFromRelatedInvoice(lines: any[] | undefined): Array<LineInput & { loaded: true }> {
+export function linesFromRelatedInvoice(lines: any[] | undefined): Array<LineInput & { loaded: true; chargedPrice: number }> {
   return (lines || []).map((l: any) => ({
     productId: l.productId ? String(l.productId) : undefined,
     description: l.description || '',
@@ -241,6 +244,7 @@ export function linesFromRelatedInvoice(lines: any[] | undefined): Array<LineInp
     warehouseId: l.warehouseId ? String(l.warehouseId) : undefined,
     resolvedPrice: num(l.unitPrice),
     loaded: true as const,
+    chargedPrice: num(l.unitPrice),
   }))
 }
 

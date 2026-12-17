@@ -117,6 +117,8 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       // Marks the line as loaded from a persisted document — the price combobox must
       // not overwrite its historical price with the currently-resolved one.
       loaded: true,
+      // #1339: a saved note's line credits or charges what its invoice did; no bulk re-pricing replaces it.
+      ...(config.relatedInvoiceAutofill && l.productId ? { chargedPrice: l.unitPrice || 0 } : {}),
     }
   }
 
