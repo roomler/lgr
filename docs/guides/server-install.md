@@ -85,7 +85,7 @@ The MSI:
 - installs the version it carries into `C:\Program Files\LGR Server\versions\<v>\` (see
   [Versions](#versions-and-updates));
 - registers the service **LGR Server** (`LGRServer`), automatic, as `NT SERVICE\LGRServer`, with
-  restarts after 5, 30 and 60 seconds, and starts it;
+  restarts 5 seconds after every crash, and starts it;
 - registers **LGR Server Update** (`LGRServerUpdate`), the update helper, as LocalSystem;
 - opens the firewall for the version's `lgr-server.exe` on the Domain, Private and Public
   profiles, from the local subnet only (Windows marks a new network Public);

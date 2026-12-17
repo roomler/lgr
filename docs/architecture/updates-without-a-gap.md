@@ -81,11 +81,14 @@ What the numbers show that the code alone does not:
   of it is the stop and the start through the service manager (4.15 s against 0.25 s), then a
   slower start of the API (1.95 s against 0.41 s) and of its first answer (about 3.4 s against
   0.7 s).
-- **A crash on Windows 11 leaves a shop without its server for up to a minute.** The service
-  manager starts the service again 5, 30 and then 60 seconds after a crash
+- **A crash on Windows 11 left a shop without its server for up to a minute.** The service
+  manager started the service again 5, 30 and then 60 seconds after a crash
   (`packages/server/src/service.rs`, the recovery actions), so the third crash before a way back
-  costs 67 s. systemd starts it again 5 seconds after every crash (`RestartSec=5` in
-  `packages/server/packaging/linux/lgr-server.service`), so Ubuntu's costs 7.5 s.
+  cost 67 s. systemd starts it again 5 seconds after every crash (`RestartSec=5` in
+  `packages/server/packaging/linux/lgr-server.service`), so Ubuntu's costs 7.5 s. By the owner's
+  ruling of 2026-12-17 the service manager now starts it again 5 seconds after every crash too
+  (`service.rs#failure_actions`), from the version a master switches to next; a way back on
+  Windows is not yet measured with it.
 - **The probe's own limit on Windows 11.** Its comparison of the two clocks there carries the ssh
   handshake, so in one of the three Windows runs its error was 1013 ms, above the 1000 ms its
   check allows, and the run's check `gap` failed on that alone. The stretches above come from the
@@ -1913,8 +1916,8 @@ The rules of an update, after this design:
 
 ## The owner's rulings
 
-On 2026-12-15 the owner ruled questions 1 to 7 as this design recommended. Question 8 is still
-open: it is a fact only the owner has.
+On 2026-12-15 the owner ruled questions 1 to 7 as this design recommended, and on 2026-12-17
+answered question 8, a fact only the owner has.
 
 **1. The window of a shop open at night.**
 
@@ -2014,11 +2017,17 @@ kept on the till's disk until then.
 Not taken: until the check's verdict, as the trial today ends at `shell_ready`, which costs no more
 disk and leaves a fault found after the check no way back but a reinstall by hand.
 
-### The question still open
+### The question answered
 
 **8. Whether the first shop closes at night, and closes its till sessions each evening.**
 
-It is a fact only the owner has. What follows from each answer under the rulings above:
+Answered on 2026-12-17: it closes at night, as a rule, and its till sessions are to be closed each
+evening, by a person, and by themselves when a person forgets (roomler/lgr#1349). So the first row
+below holds once that automatic close is built; until then a session forgotten open is the second
+row's, for that night: today's gate stays shut, and after seven such windows the master raises
+its alarm. Either way the first shop waits for the same 18 units.
+
+What follows from each answer under the rulings above:
 
 | Answer | What follows |
 |---|---|
