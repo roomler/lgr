@@ -47,6 +47,10 @@ answer after it, on both paths at once. Every check of the product passed in eve
 | restart | Ubuntu | 1.52 s, the longest of three orderly restarts (1.52, 1.52 and 1.27 s). The switch before them took 1.01 s | 42 of 2912: 26 refused, 16 answered 502 |
 | restart | Windows 11 | 8.81 s, the longest of three orderly restarts (5.79, 8.81 and 3.06 s). The switch before them took 10.56 s | 180 of 3208, every one timed out |
 
+The runs of 2026-12-17 compared the clocks over a standing session (an error of 14 to 15 ms on
+Windows 11 and 6 ms on Ubuntu, against the 419 and 678 ms below) and gave the same picture: on
+Windows 11 an update's longest stretch was 10.5 s, a way back's 65.0 s and a restart's 8.3 s.
+
 The way back's lane makes the new version crash three times (it ends the new version's process
 once it has run 8 seconds), so the helper goes back at the third. Its numbers are the crashes' as
 much as the way back's own.
@@ -118,12 +122,18 @@ has the words. Its own update, for the per-user Windows build, step by step
 | 6 | The shell starts: the start guard, the tray, then the till's window, by itself only where "open on launch" is set. Presence and the bridge come back: the assignment, the port, the registration. | waits, or opens the till by hand |
 | 7 | The till's page loads from the server. | **the gap ends** when the page is there and the bridge is registered |
 
-The numbers, from a till of the per-user build updated from the cloud:
+The numbers, from a till of the per-user build updated from the cloud: a Windows 11 virtual machine
+of the lab, enrolled with a cloud of its own, from release 0.1.16 to 0.1.17 by one press of Install
+(the field-test harness's lane `desk-rollback-win11` with only the good update, three runs of
+2026-12-17). Both spans are on the till's own clock. Each moment is looked for every 50 ms, and
+each errs long, never short: the window span by up to the two looks' lengths (each run states
+them, 68 to 131 ms), the page span by up to one look, a millisecond, and the grain of the guest's
+wall clock (about 16 ms):
 
 | Measured | Value |
 |---|---|
-| Window gone to window back | TBD (probe: desk-rollback-win11, the shell's last process gone to the window's port listening) |
-| Window gone to the till's page usable | TBD (probe: desk-rollback-win11, the shell's last process gone to the new page ready) |
+| Window gone to window back | 2.33 to 2.59 s (2.54, 2.33 and 2.59 s), from the old shell's last process gone to the new shell's main window |
+| Window gone to the till's page usable | 2.73 to 3.01 s (2.96, 2.73 and 3.01 s), from the same moment to the new shell's `ui ready` line, whose time is its own to the millisecond |
 | Window gone to the bridge registered | Measured by the lane of the block "The check after an update, and the way back it starts". |
 | The cashier signs in again | Measured by the lane of the block "The turn". |
 
