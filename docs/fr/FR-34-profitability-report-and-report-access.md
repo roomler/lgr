@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Specified 2026-12-16. Slices A to E open (§7). |
+| **Status** | Specified 2026-12-16. Built 2026-12-17: A in #1330, B in #1329 and #1334, C in #1326 and #1331, D in #1333 (migration 0031), E in #1335, and #1337. Live on lgrai.app since `v20261217-c6ce6a329269`; checked there (§9). |
 | **Builds on** | FR-06 (the report registry and its runner), FR-07 (warehouse operations: the sales side, its effective date and cost basis), FR-27 (one access model: the catalogue, the role editor, the templates), FR-28 (the Products list's filters and the order tree), FR-23 (an invoice issued for a cash sale, `cashSaleRef`) |
 | **Touches** | `services/biz/reports` (a new handler, the sales-side pipeline shared with warehouse operations), `services/biz/report-registry*`, `config/access` (catalogue, levels, pages, templates, legacy), `packages/migrations`, `web/src/modules/reports`, `web/src/modules/portal/views/settings/RoleEditorView.vue`, `web/src/modules/inventory` (three pages go), `ui-shared` (nav registry, locales) |
 | **Tracking** | [roomler/lgr#1324](https://github.com/roomler/lgr/issues/1324) |
@@ -217,3 +217,19 @@ gates the inventory valuation report).
   leaves one report and the hub that shows only it; the three old URLs redirect.
 - Production, after the deploy: the report on the test copy of a shop (`test-regal-pz`) for this quarter, grouped by
   product, against warehouse operations' sales for the same period (revenue, cost and profit equal).
+
+## 9. Checked on production (2026-12-17)
+
+- Migration `0031-report-capabilities` ran by hand before the roll: 626 of 626 roles holding `reports.view` given every
+  report's capability, nothing pending after it.
+- Every role of regal-pz, regal-sf, test-regal-pz and test-regal-sf (46) opens the same reports as before (the old rule:
+  `reports.view`, the data capability, the costs), 0 changed; a role that opens warehouse operations and sees costs
+  also opens profitability.
+- 2026-10-01 to 2026-12-31, grouped by product, against warehouse operations' sales by product (the same rows): equal to
+  the rounding of each report's rows (regal-pz revenue 360 400.17 against 360 400.28, cost 488 447.56 against
+  488 447.53); 1.5 to 2.5 s a run; grouped by product tag, client and supplier: 6 377 base rows, the same totals.
+- ⚠ What the figures say about the data, not the report: regal-pz's profit for the quarter reads −128 047, regal-sf's
+  −29 297, in both reports. 1 418 of regal-pz's 8 249 sales lines carry a resolved average cost above their sale price
+  (391 233 of cost against 250 839 of revenue). Many articles' stored average cost (`StockLevel.avgCost`, which the sale
+  lines take as `resolvedUnitCost`) is far above their purchase price: ГАЙКА М8 DIN 934 0.0241 bought, 12.96 average; БОЛТ
+  М20Х60 0.3475 bought, 1.0481 on its sale lines. Correcting those averages is a data decision of its own.
