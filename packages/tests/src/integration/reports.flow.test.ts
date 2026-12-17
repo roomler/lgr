@@ -52,8 +52,10 @@ describe('Report registry — shape', () => {
   })
 
   it('pairs `runner` entries with a handler and `custom` entries without one', () => {
+    // FR-34.1: profitability draws its own page (the tree) from the run and export routes, so it has both.
+    const customWithHandler = ['profitability']
     for (const e of REPORT_REGISTRY) {
-      if (e.view === 'runner') expect(typeof e.handler, `${e.id}`).toBe('function')
+      if (e.view === 'runner' || customWithHandler.includes(e.id)) expect(typeof e.handler, `${e.id}`).toBe('function')
       else expect(e.handler, `${e.id}`).toBeUndefined()
     }
   })

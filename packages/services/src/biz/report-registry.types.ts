@@ -61,6 +61,11 @@ export const LOOKUP_PARAM_TYPES = ['contact', 'warehouse', 'product', 'category'
 export interface ParamOption {
   value: string
   labelKey: string
+  /**
+   * An option that reads a partition of its own (FR-34.6, `bills`: who we buy from is incoming-document data): the
+   * catalog leaves it out for a caller without it (`offeredTo`), and the handler refuses a run that asks for it.
+   */
+  needs?: 'bills'
 }
 
 export interface ParamDef {
@@ -114,6 +119,13 @@ export interface ReportColumn {
    * the row has one, then its document number.
    */
   sortWith?: string[]
+  /**
+   * The heading a file prints when the export request sends no word for the column: English, for a column only a
+   * handler's own file has (FR-34.8's tree). Absent: the `labelKey`, as before.
+   */
+  heading?: string
+  /** Printed in a file whatever columns the request picked, before them (the tree's Level, FR-34.8). */
+  always?: boolean
 }
 
 /** One of several pages a cell opens: the cell lists them, each under its own label. */
@@ -135,6 +147,8 @@ export interface ReportResult {
     truncated?: boolean
     cap?: number
     rowCount?: number
+    /** The rows are in the order the file prints them (a tree, FR-34.8): the export does not sort them again. */
+    ordered?: boolean
     [k: string]: any
   }
 }
@@ -237,8 +251,15 @@ export function resolvePeriod(value: PeriodValue | undefined, now = new Date()):
 
 // ── Row caps (FR-6.15) ──────────────────────────────────────────────────────
 
-/** One screen's worth; the runner grid pages client-side over what it got. */
-export const TABLE_ROW_CAP = 1000
+/**
+ * What the runner's table is sent; its footer pages over it on the client (FR-34.40). FR-34.44 (#1324), measured on a
+ * regal-sized org (23 000 articles, a month of 4 500 dispatches of 3 lines; in-memory Mongo, 2026-12-16): a month of
+ * warehouse operations per article is 3 000 rows, 1.1 MB, 1.8 s; per document and stock movements per line 13 500
+ * rows, 7.7 to 8.4 MB, 2.3 to 3 s; inventory valuation and stock levels of every article 23 000 rows, 7.5 and 10 MB.
+ * 5 000 (the PDF's cap, at most ~3 MB) holds a month per article, a week of lines and a category's stock without the
+ * "narrow it" alert; a whole catalogue is still over it, and the alert says so.
+ */
+export const TABLE_ROW_CAP = 5000
 export const XLSX_ROW_CAP = 50_000
 export const PDF_ROW_CAP = 5_000
 
@@ -270,6 +291,17 @@ export interface ReportHandlerContext {
    * no caller (a test, the digest), which reads everything.
    */
   caller?: AccessCaller | null
+  /**
+   * FR-34.8: what an export request says of a file the handler lays out itself: the grid's sort and the words of the
+   * tree's "none" groups, in the reader's language. Absent on a run, and on an export that sends neither.
+   */
+  file?: ReportFileRequest
+}
+
+/** The parts of an export request a handler reads (`ReportHandlerContext.file`). Each is the request's, unchecked. */
+export interface ReportFileRequest {
+  sortBy?: { key: string; order?: 'asc' | 'desc' }[]
+  treeLabels?: { noTag?: string; noClient?: string; noSupplier?: string }
 }
 
 export interface ReportEntry extends ReportMeta {
@@ -320,6 +352,17 @@ export class ReportParamError extends Error {
   constructor(message: string, readonly param?: string) {
     super(message)
     this.name = 'ReportParamError'
+  }
+}
+
+/**
+ * A run a handler refuses for what it asks, not for the report (FR-34.6: a supplier dimension for a caller without
+ * `bills.view`). The run and export routes answer it as it is: its status and its body.
+ */
+export class ReportRefusal extends Error {
+  constructor(readonly refusal: { statusCode: 403; body: { code: string; message: string; [k: string]: unknown } }) {
+    super(refusal.body.message)
+    this.name = 'ReportRefusal'
   }
 }
 
@@ -450,6 +493,20 @@ export function canExportReport(entry: ReportEntry, user: ReportCaller | null | 
   // FR-27: the capability, on the caller's grant. On the legacy model it is exactly the old rule (the admin role, or
   // the `reports.export` permission); in an org on `roles` the role's, not its projection's.
   return grantCan(callerGrant(user!), 'reports.export')
+}
+
+/**
+ * The catalog's projection for this caller: the options it may pick (`ParamOption.needs`), the rest left out. A
+ * caller's run is still checked by the handler: the catalog only does not offer.
+ */
+export function offeredTo(meta: ReportMeta, user: ReportCaller | null | undefined): ReportMeta {
+  if (!meta.params.some(p => p.options?.some(o => o.needs))) return meta
+  const grant = user ? callerGrant(user) : NOTHING
+  const has = (needs: ParamOption['needs']) => !needs || (needs === 'bills' && grantCan(grant, 'bills.view'))
+  return {
+    ...meta,
+    params: meta.params.map(p => (p.options ? { ...p, options: p.options.filter(o => has(o.needs)) } : p)),
+  }
 }
 
 /** The serialisable projection — `permission`/`roles`/`handler` never cross the wire. */

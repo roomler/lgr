@@ -167,10 +167,12 @@ describe("FR-27.4: the role's landing page", () => {
     rolesSession()
     setLiveAccess(live(['movements.view', 'dashboard.view'], '/inventory/opening-stock'))
     expect(startPage(sessionViewer())).toBe('/inventory/movements')
-    // A report's page opens with the Reports app (`reports.view`): without it, the Dashboard, as for any landing the
-    // role does not open.
-    setLiveAccess(live(['stock-levels.view', 'reports.view', 'dashboard.view'], '/inventory/stock-levels'))
+    // A report's page opens with the Reports app and the report's own capability (FR-34.31): without them, the
+    // Dashboard, as for any landing the role does not open.
+    setLiveAccess(live(['stock-levels.view', 'reports.view', 'reports-inventory.stock-levels', 'dashboard.view'], '/inventory/stock-levels'))
     expect(startPage(sessionViewer())).toBe('/reports/stock-levels')
+    setLiveAccess(live(['stock-levels.view', 'reports.view', 'dashboard.view'], '/inventory/stock-levels'))
+    expect(startPage(sessionViewer())).toBe('/dashboard')
     setLiveAccess(live(['stock-levels.view', 'dashboard.view'], '/inventory/stock-levels'))
     expect(startPage(sessionViewer())).toBe('/dashboard')
   })

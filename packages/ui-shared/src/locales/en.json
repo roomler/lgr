@@ -4967,7 +4967,9 @@
       "notFound": "This report does not exist, or you have no access to it.",
       "truncated": "Showing the first {cap} rows. Narrow the period or filters to see the rest.",
       "noTimeFootnote": "{n} row(s) were imported as a whole-day aggregate and carry no time of day.",
-      "chooseRequired": "Choose {params} to run this report."
+      "chooseRequired": "Choose {params} to run this report.",
+      "searchResults": "Search the results",
+      "searchNoMatches": "No row of this run matches the search."
     },
     "categories": {
       "sales": "Sales",
@@ -5035,6 +5037,8 @@
       "avgPrice": "Avg. price",
       "cost": "Cost",
       "profit": "Profit",
+      "revenue": "Revenue",
+      "margin": "Margin %",
       "date": "Date",
       "document": "Document",
       "docType": "Doc. type",
@@ -5079,6 +5083,36 @@
       "label": "Document Export",
       "description": "Sales, purchase and cash-register documents — XLSX or PDF."
     },
+    "profitTree": {
+      "title": "Profitability",
+      "groupBy": "Group by",
+      "groupByHint": "In order: the first is the top level",
+      "addDimension": "Add a level",
+      "moveEarlier": "Move earlier",
+      "moveLater": "Move later",
+      "remove": "Remove",
+      "dim": {
+        "product": "Product",
+        "productTag": "Product tag",
+        "client": "Client",
+        "clientTag": "Client tag",
+        "supplier": "Supplier",
+        "supplierTag": "Supplier tag"
+      },
+      "none": {
+        "tag": "(no tag)",
+        "client": "No client (cash register)",
+        "supplier": "(no supplier)"
+      },
+      "revenue": "Revenue",
+      "margin": "Margin %",
+      "expandAll": "Expand all",
+      "collapseAll": "Collapse all",
+      "search": "Search the groups",
+      "level": "Level",
+      "empty": "No sales in this period",
+      "emptyHint": "Change the period or the filters and run again."
+    },
     "aging": {
       "label": "Aging Report",
       "description": "Outstanding receivables and payables by age bucket."
@@ -5091,6 +5125,21 @@
     "warehouseOps": {
       "label": "Warehouse Operations",
       "description": "Purchases and sales of goods for a period, per article."
+    },
+    "profitability": {
+      "label": "Profitability",
+      "description": "What the sales of a period earned: revenue, cost and profit, grouped by article, customer and supplier and their tags.",
+      "dims": {
+        "product": "Article",
+        "productTag": "Article tag",
+        "client": "Customer",
+        "clientTag": "Customer tag",
+        "supplier": "Supplier",
+        "supplierTag": "Supplier tag"
+      },
+      "noClient": "No client (cash register)",
+      "noSupplier": "(no supplier)",
+      "noTag": "(no tag)"
     },
     "salesHistory": {
       "label": "Sales History",

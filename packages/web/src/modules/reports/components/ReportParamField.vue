@@ -48,6 +48,8 @@
   <!-- FR-34.20 / .21: the Products list's and the Contacts list's filters, with a multi-selection each -->
   <ReportProductFilterField
     v-else-if="def.type === 'productFilter'"
+    :label="$t(def.labelKey)"
+    :no-warehouse="!!siblingTypes?.includes('warehouse')"
     :model-value="modelValue"
     @update:model-value="emit('update:modelValue', $event)"
   />
@@ -115,6 +117,8 @@ const props = defineProps<{
   modelValue: any
   /** Current values of the sibling params — drives `contactSideFrom`. */
   siblings?: Record<string, any>
+  /** The types of the report's params: a report with a warehouse of its own takes no second one in its product filter. */
+  siblingTypes?: string[]
 }>()
 
 const emit = defineEmits<{ 'update:modelValue': [value: any] }>()

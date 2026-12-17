@@ -133,6 +133,7 @@ export const PAGE_REGISTRY: PageDef[] = [
   page('reports', '/stock-movements', 'reports.stockMovements.label', 'mdi-transfer'),
   page('reports', '/product-ledger', 'reports.productLedger.label', 'mdi-book-open-variant'),
   page('reports', '/warehouse-operations', 'reports.warehouseOps.label', 'mdi-swap-horizontal'),
+  page('reports', '/profitability', 'reports.profitability.label', 'mdi-finance'),
   page('reports', '/sales-history', 'reports.salesHistory.label', 'mdi-cash-clock'),
   page('reports', '/order-sheet', 'reports.orderSheet.label', 'mdi-clipboard-list-outline'),
   page('reports', '/accounting-trial-balance', 'reports.accountingTrialBalance.label', 'mdi-scale-balance'),

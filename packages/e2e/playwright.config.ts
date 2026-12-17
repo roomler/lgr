@@ -39,6 +39,8 @@ export default defineConfig({
         // FR-06 (#14): grouped with portal because it exercises the App Hub tile and the
         // cross-SPA redirects out of invoicing, not the invoicing grids themselves.
         'reports.spec.ts',
+        // FR-34 (#1324): the profitability page against the real handler, with a fixture of its own.
+        'profitability.spec.ts',
         // Multi-org sign-in: the org menu, the picker and per-tab orgs.
         'org-switcher.spec.ts',
         // The left navigation's header beside the app bar: collapsed, and on a phone.

@@ -646,6 +646,10 @@
   content: "\F0235";
 }
 
+.mdi-finance::before {
+  content: "\F081F";
+}
+
 .mdi-folder-multiple::before {
   content: "\F0253";
 }
