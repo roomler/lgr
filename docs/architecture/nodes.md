@@ -532,6 +532,49 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
     - Until that restart the version before still answers for the server: `lgr-server status`
       cannot say the new version waits, and its supervisor still wakes the older helper for a newer
       offer, which an automatic update can install over the waiting version.
+- **One start of the helper does all of an update** (#1072). On Linux the helper is a `Type=oneshot`
+  unit, and `TimeoutStartSec=10h` is sized for the longest start the code allows.
+  - That start is a switch of the helper's own whose restart systemd refused and whose late restart
+    then fails, every step at its own limit. It comes to just under 8 hours with the default
+    tuning, which leaves room for the unpack and the checks of the bundle:
+    - the download (2 hours at most) and the backup before the switch (2 hours and a minute);
+    - a second backup before the late restart (`restart_lost`, #1062; 2 hours and a minute more);
+    - three watches of about 20 minutes each: the switch's, the late restart's, and going back;
+    - up to ten waits for the update lock (5 minutes each), four questions to the supervisor's
+      gate (70 seconds each), and the first look for the offer (90 seconds).
+  - The download, the backups and the watches stop at their own limits, and the unit's limit stops a
+    helper stuck past them. The unpack, the hashing and `systemctl` have no limit of their own.
+    They are bounded by the disk and by D-Bus.
+  - Until #1072 the limit was 45 minutes, sized for the watch alone. systemd stopped any start whose
+    steps together ran past it, and the supervisor woke the helper again an hour later in the
+    window, to the same end.
+    - A start stopped in the download or the backup had written no last attempt, and in the window
+      the status said only `installing`, which also holds the night restart.
+    - A start stopped in a watch had marked its attempt, and the next start resumed it.
+    - Only the journal shows systemd's timeout.
+  - ⚠ **A unit reaches a machine only with its package** (`apt install`). An automatic update
+    unpacks a version and moves the `current` and `lkg` links, and runs no package script. A master
+    that has only updated itself keeps the 45 minutes its package installed until its next package
+    install. Bringing the limit to those masters is #1072's next step.
+  - The limit applies to whichever helper runs, which is the last known good version's binary. A
+    switch after a long backup is decided by the gate asked again after the backup (#1069), so a
+    backup that ends past the window ends in no switch.
+  - ⚠ A helper of 0.1.15 or older asks the gate only before its backup, and takes the lock after
+    it. It runs under the new limit wherever the package that brought the limit did not become the
+    last known good version: its version was refused, or gone back from. Its switch, and the
+    restart with it, can then come up to about 2 hours after the last open gate it saw: past the
+    window, possibly with a till open. The 45 minutes had cut such a start short, by accident. It
+    needs all three: that package, an offer of a newer version, and a backup that runs past the
+    window.
+  - Nothing that serves waits for the helper's start. `lgr-server.service` only `Wants=` it, with no
+    ordering, the path unit only triggers it, and the helper's own start
+    (`pointer::start_helper`) is `--no-block`. Two things do see a long run:
+    - at boot, `systemctl is-system-running` says `starting` until a helper pulled in at boot ends;
+    - a package's install waits for the update lock, 10 minutes at most. The helper holds the lock
+      around its decisions and an unpack, never through the download or the backup (#1069), and
+      neither did a released one (0.1.15 and older). Only master builds between #1059 and #1069
+      held it through the backup.
+  - The Windows helper is a service of its own and has no such limit.
 - **What the version gone back to meets** (#980, `migration_hold.rs`, `migrations/start.ts`). The
   supervisor reads the helper's state when it builds the API's environment, and tells the API
   (`LGR_MIGRATIONS_CONTRACT`, `LGR_MIGRATIONS_FAILED_VERSIONS`, `LGR_SERVER_VERSION`):
