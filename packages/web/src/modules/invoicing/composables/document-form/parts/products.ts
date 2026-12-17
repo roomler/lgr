@@ -38,8 +38,10 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
     if (!line) return
     // Its codes come with it: the code columns show them without reading the article again.
     rememberCodes(product)
-    // A price chosen for the previous product means nothing for this one…
+    // A price chosen for the previous product means nothing for this one, nor the price the corrected
+    // document charged for it (#1339)…
     line.pricePinned = false
+    line.chargedPrice = undefined
     // …nor does what was staged for its product: the line is seeded again, for this one.
     line.productUpdate = {}
     line.priceTiers = []

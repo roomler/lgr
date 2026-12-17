@@ -1152,3 +1152,24 @@ counter or a price. A sales line keeps PlusMinus's average cost on the day as `u
 profit reads before today's purchase price; it is a cost figure, written only with `history` by a role that sees
 costs and never read back. Scripts: `import-sales-invoices-api.ts` and `import-cash-register-sales-api.ts` with
 `--history --before <day>`, and the new `import-receipt-bills-api.ts`.
+
+## A note keeps the price its invoice charged, whichever way the invoice is picked (2026-12-17, #1339)
+
+The owner: a credit or debit note referencing an invoice or bill "loads the line items and their default prices, not
+the one that was set during issue". Reproduced on prod's demo org (nothing saved): INV-2026-00017 sold an article at
+1.00 whose selling price is now 20.00. Opened from the invoice („Кредитно известие"), and on „+ Нов" with the customer
+picked before the invoice, the note said 1.00. With the invoice picked FIRST and the customer after, it said 20.00:
+the pick of the invoice copied its lines but not its customer, and the pick of the customer (`onContactChange`,
+`reResolveOnChange: true` on all four note forms) re-priced every line through the pricing chain. The notes on prod
+were all imported or opened from the invoice, so none was saved wrong (checked 2026-12-17, the 40 newest).
+
+- **The invoice picked in the form fills the note as the button does** (`parts/party.ts`, `noteFromInvoice`): its
+  customer, currency and rate, payment method and lines, the customer set without `onContactChange`.
+- ⚠ **A note's line copied from its invoice keeps the price the invoice charged** (#1339): `chargedPrice` on the line
+  (`linesFromRelatedInvoice`, a copied note's lines, a saved note's lines). `reResolveLinePrices` (a pick of the
+  customer) skips it and „Automatic" for all lines puts it back on that price; only another article on the line
+  (`onProductSelected` drops it) or a price the user chooses replaces it. The invoice picked first and the customer
+  after re-priced every copied line at today's selling price (demo: sold at 1.00, the note said 20.00). A new bulk
+  re-pricing of the lines must skip `chargedPrice` too. Never sent: `buildPayloadLines` names its fields.
+- Tests: `unit/note-keeps-charged-price.test.ts` runs `parts/pricing.ts` and `parts/party.ts` on a fake adapter
+  (invoice first then customer, „Automatic", the payload without the field); it fails on the code before the fix.

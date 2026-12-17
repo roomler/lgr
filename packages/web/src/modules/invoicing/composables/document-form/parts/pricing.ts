@@ -159,6 +159,13 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     if (!docPriceKey.value) {
       // Back to automatic: every line resolves its own price again, as on a contact change.
       form.lines.forEach((l, i) => {
+        // #1339: a note's line copied from the document it corrects goes back to the price that document charged.
+        if (l.chargedPrice !== undefined) {
+          l.unitPrice = l.chargedPrice
+          l.priceExplanation = undefined
+          l.pricePinned = false
+          return
+        }
         l.pricePinned = false
         if (l.productId) void resolvePriceForLine(i) // it keeps the line's price on a failure
       })
@@ -269,7 +276,8 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
    */
   async function reResolveLinePrices() {
     await Promise.all(form.lines.map((l, i) => {
-      if (!l?.productId) return undefined
+      // #1339: a note's line copied from the document it corrects keeps that document's price.
+      if (!l?.productId || l.chargedPrice !== undefined) return undefined
       l.pricePinned = false
       return resolvePriceForLine(i)
     }))
