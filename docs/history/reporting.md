@@ -513,4 +513,6 @@ dialog („Document fields", „Line items"), and the contact's Name, EIK and VA
 - The file's headings: en „EIK" for the tax id (it said „Tax ID"), de „Steuernummer" (it said „USt-IdNr.", now the
   VAT number's), and a „VAT number" heading in every language.
 - Tests: `integration/print-line-columns.flow` (a list's export: the sheet's columns and cells, a bill list's `gr:`,
-  the 422, compact mode, the legacy lines, the PDF), `unit/export-columns` (the list's columns).
+  the 422, compact mode, the legacy lines, the PDF), `unit/export-columns` (the list's columns),
+  `e2e/invoicing-export.spec` (the four lists' groups, the request, and the column ticked there shown in a new
+  invoice's grid).
