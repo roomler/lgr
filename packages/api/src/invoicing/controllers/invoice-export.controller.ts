@@ -1,7 +1,6 @@
 import { Elysia, t } from 'elysia'
 import { grantOf } from 'services/biz/access/evaluate'
 import { kindOfDocument, readsKind } from 'config/access'
-import { documentLineFigures } from 'config/line-amounts'
 import { QTY_DECIMALS, roundPrice, roundTo } from 'config/price-precision'
 import { documentSigners } from 'config/document-signers'
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
@@ -26,9 +25,9 @@ import { firstDraftsFirst } from 'services/biz/drafts-first'
 import { canExport, canWrite } from '../lib/export-access.js'
 import { emailRequestBlock, isValidRecipient, RESEND_WINDOW_MS } from '../lib/email-guards.js'
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
-import { moneySign } from 'services/biz/money-sign'
 import { orgFooterLine, renderInvoicePdf } from '../lib/invoice-pdf.js'
-import { lineColumnsAsked, mailLineColumnsAsked, sheetWithLines } from '../lib/print-line-columns.js'
+import { lineColumnsAsked, listLineSpec, mailLineColumnsAsked, sheetWithLines } from '../lib/print-line-columns.js'
+import { toExportRows } from '../lib/export-rows.js'
 import { sendEmail } from 'services/biz/email.service'
 import { buildEmailHtml } from 'services/biz/doc-email/body'
 import { createAuditEntry } from 'services/biz/audit-log.service'
@@ -41,7 +40,7 @@ const MAX_ROWS = 1000
 // Columns allowed in the export request. Kept in sync with useExportColumns.ts.
 // Unknown keys are rejected with 400 to catch drift early.
 const ALLOWED_COLUMN_KEYS = new Set([
-  'number', 'type', 'issueDate', 'dueDate', 'contactName', 'contactTaxId', 'status', 'currency',
+  'number', 'type', 'issueDate', 'dueDate', 'contactName', 'contactTaxId', 'contactVatNumber', 'status', 'currency',
   'subtotal', 'taxTotal', 'total', 'amountPaid', 'amountDue', 'reference', 'paymentMethod',
   'lineNo', 'description', 'quantity', 'unit', 'unitPrice', 'discount', 'taxRate', 'lineTotal',
 ])
@@ -134,93 +133,8 @@ function buildFilter(orgId: string, q: Record<string, any>): Record<string, any>
   return f
 }
 
-/** A storno's or a credit note's amounts with its sign: what it takes back, as a negative row. */
-function negatedRow(inv: any): any {
-  const neg = (n: unknown) => (Number(n) ? -Number(n) : 0)
-  return {
-    ...inv,
-    subtotal: neg(inv.subtotal),
-    taxTotal: neg(inv.taxTotal),
-    total: neg(inv.total),
-    amountPaid: neg(inv.amountPaid),
-    amountDue: neg(inv.amountDue),
-    payments: (inv.payments || []).map((p: any) => ({ ...p, amount: neg(p.amount) })),
-    lines: (inv.lines || []).map((l: any) => ({ ...l, quantity: neg(l.quantity), lineTotal: neg(l.lineTotal) })),
-  }
-}
-
-/**
- * `signStornos` (on by default) turns a storno and a credit note negative, for a list that sums them
- * against the sales (`moneySign`, #447): the totals and the footer's methods used to add a note as a
- * sale and its cash refund as cash taken. A document exported on its own goes as stored: its sheet and its
- * PDF put a credit note's minus on where they print an amount (#1340), so a row signed here would be signed twice.
- */
-export async function toExportRows(invoices: any[], opts: { signStornos?: boolean } = {}): Promise<InvoiceExportRow[]> {
-  const signStornos = opts.signStornos ?? true
-  // Batch-load contacts
-  const contactIds = new Set<string>()
-  for (const inv of invoices) if (inv.contactId) contactIds.add(String(inv.contactId))
-  const contacts = contactIds.size
-    ? await Contact.find({ _id: { $in: [...contactIds] } }).lean()
-    : []
-  const cmap = new Map(contacts.map((c: any) => [String(c._id), c]))
-
-  return invoices.map((raw: any) => {
-    // A cash-sale storno is stored positive and gives its sale back: it exports negative (FR-21.9).
-    // So does a credit note in a list (#447).
-    const inv = signStornos && moneySign(raw.type) < 0 ? negatedRow(raw) : raw
-    const c = inv.contactId ? cmap.get(String(inv.contactId)) : null
-    const contactName = c
-      ? ((c as any).companyName || [(c as any).firstName, (c as any).lastName].filter(Boolean).join(' '))
-      : ''
-
-    // Collapse payments[] by method for the aggregate footer. Cash sales that never recorded a
-    // payment still count as cash (method inferred from `status === 'paid'` + no payment rows).
-    const paymentsByMethod: Record<string, number> = {}
-    for (const p of (inv.payments || [])) {
-      const m = (p as any).method || 'other'
-      paymentsByMethod[m] = (paymentsByMethod[m] || 0) + Number((p as any).amount || 0)
-    }
-    if (inv.type === 'cash_sale' && !Object.keys(paymentsByMethod).length && (inv.amountPaid || 0) > 0) {
-      paymentsByMethod.cash = (paymentsByMethod.cash || 0) + (inv.amountPaid || 0)
-    }
-
-    return {
-      invoiceNumber: inv.invoiceNumber,
-      type: inv.type,
-      direction: inv.direction,
-      status: inv.status,
-      issueDate: inv.issueDate,
-      dueDate: inv.dueDate,
-      contactName,
-      contactTaxId: (c as any)?.taxId || '',
-      currency: inv.currency,
-      subtotal: inv.subtotal,
-      taxTotal: inv.taxTotal,
-      total: inv.total,
-      amountPaid: inv.amountPaid,
-      amountDue: inv.amountDue,
-      reference: inv.reference,
-      notes: inv.notes,
-      terms: inv.terms,
-      reason: inv.reason,
-      paymentsByMethod,
-      // Methods actually used, in payment order; falls back to the header-level
-      // `paymentMethod` for documents recorded without payment rows.
-      paymentMethod: Object.keys(paymentsByMethod).join(',') || inv.paymentMethod || '',
-      // A line's gross is the figure its document's page shows (owner, 2026-12-12), signed as the row is.
-      lines: (inv.lines || []).map((l: any) => ({
-        description: l.description,
-        quantity: l.quantity,
-        unit: l.unit,
-        unitPrice: l.unitPrice,
-        discount: l.discount,
-        taxRate: l.taxRate,
-        lineTotal: documentLineFigures(l, inv).gross,
-      })),
-    }
-  })
-}
+// The rows of a list export: `lib/export-rows.ts`, re-exported here for the routes' and the tests' callers.
+export { toExportRows }
 
 // ── FR-03 (#10): aggregated cash-register export — one row per product ──
 
@@ -525,7 +439,6 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       const invoices = await exportedInvoices(filter, (body as any).sortBy, (body as any).sortOrder)
       if (invoices.length === 0) return status(404, { message: 'No documents match the filter' })
 
-      const rows = await toExportRows(invoices)
       const docType = (body as any).docType || 'invoice'
       const direction = (body as any).direction
       const locale = ((body as any).locale as string) || 'en'
@@ -538,10 +451,16 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       } catch (e: any) {
         return status(400, { message: e.message })
       }
+      // #1348: detailed mode's line table with the line grid's columns, as a document's print takes them. Only the
+      // detailed mode prints lines; a compact export ignores it.
+      const lineColumns = lineColumnsAsked(body.lineColumns)
+      if (lineColumns.refused) return status(422, lineColumns.refused)
+      const lineSpec = mode === 'detailed' ? await listLineSpec(orgId, invoices, lineColumns.keys, grantOf(user)) : undefined
+      const rows = await toExportRows(invoices, { wholeLines: !!lineSpec })
       const filename = `${docType}-${mode}-${new Date().toISOString().split('T')[0]}.${format}`
 
       if (format === 'xlsx') {
-        const buffer = await generateInvoicingListXLSX({ title, mode, rows, columns, locale })
+        const buffer = await generateInvoicingListXLSX({ title, mode, rows, columns, locale, lineSpec })
         set.headers['content-type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         set.headers['content-disposition'] = `attachment; filename="${filename}"`
         return new Response(buffer)
@@ -555,6 +474,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
             rows,
             columns,
             locale,
+            lineSpec,
             period: { from: (body as any).startDate, to: (body as any).endDate },
             footerText: orgFooterLine(org),
             logo: (await getOrgLogoDataUri(orgId)) ?? (org as any)?.logo,
@@ -596,6 +516,8 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         sortBy: t.Optional(t.String()),
         sortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
         columns: t.Optional(t.Array(t.String())),
+        // #1348: detailed mode's line table, the line grid's keys in its order (`config/print-line-columns`).
+        lineColumns: t.Optional(t.Array(t.String())),
         locale: t.Optional(t.String()),
         // FR-03: pivot to one row per product (cash_sale docType only).
         aggregated: t.Optional(t.Boolean()),

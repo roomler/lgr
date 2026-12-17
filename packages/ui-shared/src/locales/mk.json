@@ -493,6 +493,9 @@
     "companionNotIssued": "Сè уште нема број: се доделува при првото печатење",
     "documentFields": "Полиња на документот",
     "documentFieldsHint": "Во Excel датотеката, над ставките.",
+    "contactFields": "Полиња на контактот",
+    "contactTaxId": "ЕДБ",
+    "contactVatNumber": "ДДВ број",
     "heading": {
       "unit": "Мер.",
       "quantity": "Кол.",

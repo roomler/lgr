@@ -294,3 +294,63 @@ test.describe('Status chip — history popup', () => {
     expect(await items.count()).toBeGreaterThan(0)
   })
 })
+
+/**
+ * #1348 (owner, 2026-12-17): the Export of the invoices, proformas, offers and bills lists chooses its columns as a
+ * document's Print dialog does, „Document fields" and „Line items", plus „Contact fields" (name, EIK, VAT number),
+ * which that dialog does not have. The line items are the line grid's own choice for the list's document type: a
+ * column ticked here is ticked in the form's grid. The request is asserted, not the file (the server's own tests read
+ * the file: `integration/print-line-columns.flow`); it is answered here, so an empty list's 404 does not matter.
+ */
+const GROUPED_LISTS = [
+  { name: 'sales invoices', path: '/invoicing/invoices', form: '/invoicing/invoices/new' },
+  { name: 'proformas', path: '/invoicing/proforma' },
+  { name: 'offers', path: '/invoicing/offer' },
+  { name: 'bills', path: '/invoicing/bills' },
+]
+
+test.describe('Export — the Print dialog\'s columns, and the contact\'s (#1348)', () => {
+  for (const { name, path, form } of GROUPED_LISTS) {
+    test(`${name}: document, contact and line groups; detailed sends the grid's columns`, async ({ page }) => {
+      await loginForApp(page)
+      await page.goto(path)
+      await expect(page.locator('.v-data-table').first()).toBeVisible({ timeout: 15000 })
+      await page.route('**/invoicing/export/list', (route) => route.fulfill({
+        status: 200, contentType: 'application/pdf', headers: { 'content-disposition': 'attachment; filename="x.pdf"' }, body: '%PDF-1.4\n',
+      }))
+
+      await openExportDialog(page)
+      const dialog = page.locator('.v-overlay--active')
+      // Compact: the document's fields and the contact's, no line items.
+      await expect(dialog.getByTestId('export-header-columns')).toBeVisible()
+      const contact = dialog.getByTestId('export-contact-columns')
+      await expect(contact).toBeVisible()
+      for (const key of ['contactName', 'contactTaxId', 'contactVatNumber']) {
+        await expect(contact.getByTestId(`export-contact-column-${key}`)).toBeVisible()
+      }
+      await expect(dialog.getByTestId('line-column-qty')).toHaveCount(0)
+
+      // Detailed: the line grid's columns too.
+      await dialog.getByRole('radio', { name: /detailed/i }).click()
+      await expect(dialog.getByTestId('line-column-qty')).toBeVisible()
+      await dialog.getByTestId('line-column-tariffCode').getByRole('checkbox').check()
+      await contact.getByTestId('export-contact-column-contactVatNumber').getByRole('checkbox').check()
+
+      const asked = page.waitForRequest((r) => r.url().includes('/invoicing/export/list') && r.method() === 'POST')
+      await dialog.getByRole('button', { name: /^download$/i }).click()
+      const body = (await asked).postDataJSON()
+      expect(body.mode).toBe('detailed')
+      expect(body.lineColumns[0]).toBe('description')
+      expect(body.lineColumns).toContain('tariffCode')
+      expect(body.columns).toContain('contactVatNumber')
+      // The legacy catalogue's line keys are not sent: the grid's decide the lines.
+      for (const legacy of ['lineNo', 'quantity', 'lineTotal']) expect(body.columns).not.toContain(legacy)
+
+      if (form) {
+        // The same choice as the form's grid: the column ticked in the Export is in the grid of a new document.
+        await page.goto(form)
+        await expect(page.getByRole('columnheader', { name: 'Tariff Code', exact: true })).toHaveCount(1, { timeout: 15000 })
+      }
+    })
+  }
+})

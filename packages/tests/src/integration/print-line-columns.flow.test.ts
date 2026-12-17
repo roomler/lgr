@@ -3,7 +3,7 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
-import { EmailLog, InternalOrder, Order, Org, Role, User } from 'db/models'
+import { Contact, EmailLog, InternalOrder, Order, Org, Role, User } from 'db/models'
 import { withImplied, type CapabilityId } from 'config/access'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import { tierLabel } from 'config/price-tiers'
@@ -29,6 +29,7 @@ import {
  *   POST invoicing/export/:id/email   { lineColumns }  the single mail
  *   POST invoicing/export/email       { lineColumns, items: [{ id, lineColumns? }] }   the mail of ticked documents
  *   GET  invoicing/orders/:id/export, invoicing/internal-orders/:id/export   the order sheets (code, tariffCode)
+ *   POST invoicing/export/list       { lineColumns }  a list's export, detailed mode (#1348)
  *
  * The sheet is read cell by cell; a PDF is compared whole with another print of the same document (a mail's
  * attachment is the download's file), and the mail of ticked documents prints through `docEmailRenderers`, so a test
@@ -454,6 +455,86 @@ describe('the order sheets: lineColumns ⊆ code, tariffCode', () => {
     const w = await world()
     const customerOrder = await w.customerOrder()
     const res = await w.raw('GET', `/invoicing/internal-orders/${customerOrder}/export?locale=en&lineColumns=code,tariffCode`)
+    expect(res.status).toBe(200)
+    expect((await pdfBytes(res)).startsWith('%PDF')).toBe(true)
+  }, 180_000)
+})
+
+describe('a list\'s export: POST invoicing/export/list { lineColumns } (#1348)', () => {
+  /** The list's detailed sheet: every row under the heading row, each as wide as the headings. */
+  async function listSheet(res: Response) {
+    const rows = await sheetRows(res)
+    const headings = rows[0]!
+    return { headings, rows: rows.slice(1).map((r) => [...r, ...Array(Math.max(0, headings.length - r.length)).fill('')]) }
+  }
+  const body = (extra: Record<string, unknown>) => ({ docType: 'invoice', direction: 'outgoing', format: 'xlsx', mode: 'detailed', locale: 'en', ...extra })
+
+  it('the sheet prints the document\'s and the contact\'s fields, then the grid\'s columns in the order given', async () => {
+    const w = await world()
+    await w.invoice()
+    await Contact.updateOne({ orgId: w.orgId, companyName: 'Buyer One' }, { $set: { taxId: '201234567', vatNumber: 'BG201234567' } }).exec()
+    const res = await w.raw('POST', '/invoicing/export/list', body({
+      columns: ['number', 'contactName', 'contactTaxId', 'contactVatNumber'],
+      lineColumns: ['tariffCode', 'qty', 'code', 'warehouse', 'lineSubtotal', 'lineTotal'],
+    }))
+    expect(res.status).toBe(200)
+    const { headings, rows } = await listSheet(res)
+    expect(headings).toEqual(['Number', 'Contact', 'EIK', 'VAT number', 'No', 'Description', 'Tariff code', 'Qty', 'Code', 'Warehouse', 'Subtotal', 'Total'])
+    expect(rows.slice(0, 2)).toEqual([
+      ['INV-00001', 'Buyer One', '201234567', 'BG201234567', 1, 'Bolt M8, zinc', '73181568', 2, 'BLT-08', 'Main store', 100, 120],
+      ['INV-00001', 'Buyer One', '201234567', 'BG201234567', 2, 'Delivery', '', 1, '', '', 10, 12],
+    ])
+  }, 60_000)
+
+  it('the document\'s money columns close each line, after the grid\'s', async () => {
+    const w = await world()
+    await w.invoice()
+    const res = await w.raw('POST', '/invoicing/export/list', body({ columns: ['total', 'number'], lineColumns: ['qty'] }))
+    expect(res.status).toBe(200)
+    const { headings, rows } = await listSheet(res)
+    expect(headings).toEqual(['Number', 'No', 'Description', 'Qty', 'Total'])
+    expect(rows[0]).toEqual(['INV-00001', 1, 'Bolt M8, zinc', 2, 132])
+  }, 60_000)
+
+  it('a list of bills prints a `gr:` column, a list of sales documents does not', async () => {
+    const w = await world()
+    await w.invoice()
+    await w.bill()
+    const lineColumns = ['gr:purchasePrice', 'code']
+    const sales = await listSheet(await w.raw('POST', '/invoicing/export/list', body({ columns: ['number'], lineColumns })))
+    expect(sales.headings).toEqual(['Number', 'No', 'Description', 'Code'])
+    const bills = await listSheet(await w.raw('POST', '/invoicing/export/list', body({ docType: 'bill', direction: 'incoming', columns: ['number'], lineColumns })))
+    expect(bills.headings).toEqual(['Number', 'No', 'Description', 'Buying price', 'Code'])
+    expect(bills.rows[0]).toEqual(['BILL-00002', 1, 'Bolt M8, zinc', 5, 'BLT-08'])
+  }, 60_000)
+
+  it('an unknown key is 422, naming every one; a compact export prints no lines and ignores it', async () => {
+    const w = await world()
+    await w.invoice()
+    const refused = await w.call('POST', '/invoicing/export/list', body({ lineColumns: ['qty', 'nope', 'quantity'] }))
+    expect(refused.status).toBe(422)
+    expect(refused.json).toMatchObject({ code: 'unknown_line_column', unknown: ['nope', 'quantity'] })
+
+    await Contact.updateOne({ orgId: w.orgId, companyName: 'Buyer One' }, { $set: { vatNumber: 'BG201234567' } }).exec()
+    const compact = await listSheet(await w.raw('POST', '/invoicing/export/list', body({ mode: 'compact', columns: ['number', 'contactVatNumber'], lineColumns: ['qty'] })))
+    expect(compact.headings).toEqual(['Number', 'VAT number'])
+    expect(compact.rows[0]).toEqual(['INV-00001', 'BG201234567'])
+  }, 60_000)
+
+  it('without `lineColumns` the detailed sheet keeps the legacy line columns', async () => {
+    const w = await world()
+    await w.invoice()
+    const { headings } = await listSheet(await w.raw('POST', '/invoicing/export/list', body({ columns: ['number', 'description', 'quantity', 'lineTotal'] })))
+    expect(headings).toEqual(['Number', 'Description', 'Qty', 'Line Total'])
+  }, 60_000)
+
+  it('the PDF prints with the grid\'s columns', async () => {
+    const w = await world()
+    await w.invoice()
+    const res = await w.raw('POST', '/invoicing/export/list', body({
+      format: 'pdf', columns: ['number', 'contactName', 'contactTaxId', 'contactVatNumber'],
+      lineColumns: ['code', 'tariffCode', 'qty', 'unit', 'unitPrice', 'discount', 'taxRate', 'warehouse', 'lineSubtotal', 'lineTotal'],
+    }))
     expect(res.status).toBe(200)
     expect((await pdfBytes(res)).startsWith('%PDF')).toBe(true)
   }, 180_000)

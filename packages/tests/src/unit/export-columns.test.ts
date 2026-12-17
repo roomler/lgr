@@ -58,3 +58,32 @@ describe('export column defaults (FR-02)', () => {
     }
   })
 })
+
+// #1348: a list's export offers the contact's fields as a group, the EIK and the VAT number in both modes; a document's
+// Print dialog does not offer the EIK or the VAT number in detailed mode, nor the VAT number at all.
+describe('the list\'s columns (#1348)', () => {
+  const keys = (cols: { key: string }[]) => cols.map(c => c.key)
+
+  it('a list offers the contact\'s name, EIK and VAT number in both modes, flagged as the contact\'s', () => {
+    for (const mode of ['compact', 'detailed'] as const) {
+      for (const doc of ['invoice', 'proforma', 'offer', 'bill'] as const) {
+        const contact = filterColumns(mode, doc, { list: true }).filter(c => c.contact)
+        expect(keys(contact)).toEqual(['contactName', 'contactTaxId', 'contactVatNumber'])
+      }
+    }
+  })
+
+  it('a document\'s Print dialog offers what it offered before', () => {
+    expect(keys(filterColumns('detailed', 'invoice')).filter(k => k.startsWith('contact'))).toEqual(['contactName'])
+    expect(keys(filterColumns('compact', 'invoice')).filter(k => k.startsWith('contact'))).toEqual(['contactName', 'contactTaxId'])
+  })
+
+  it('the EIK and the VAT number start unticked, and the list\'s defaults are otherwise the Print dialog\'s', () => {
+    for (const mode of ['compact', 'detailed'] as const) {
+      const list = defaultSelection(mode, 'invoice', { list: true })
+      expect(list).not.toContain('contactTaxId')
+      expect(list).not.toContain('contactVatNumber')
+      expect(list).toEqual(defaultSelection(mode, 'invoice'))
+    }
+  })
+})

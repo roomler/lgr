@@ -46,6 +46,7 @@ export interface ExportI18n {
     dueDate: string
     contactName: string
     contactTaxId: string
+    contactVatNumber: string
     status: string
     currency: string
     subtotal: string
@@ -135,7 +136,8 @@ const en: ExportI18n = {
     issueDate: 'Issue Date',
     dueDate: 'Due Date',
     contactName: 'Contact',
-    contactTaxId: 'Tax ID',
+    contactTaxId: 'EIK',
+    contactVatNumber: 'VAT number',
     status: 'Status',
     currency: 'Currency',
     subtotal: 'Subtotal',
@@ -225,6 +227,7 @@ const bg: ExportI18n = {
     dueDate: 'Падеж',
     contactName: 'Контрагент',
     contactTaxId: 'ЕИК / БУЛСТАТ',
+    contactVatNumber: 'ДДС номер',
     status: 'Статус',
     currency: 'Валута',
     subtotal: 'Междинна сума',
@@ -314,7 +317,8 @@ const de: ExportI18n = {
     issueDate: 'Ausstellungsdatum',
     dueDate: 'Fälligkeit',
     contactName: 'Kontakt',
-    contactTaxId: 'USt-IdNr.',
+    contactTaxId: 'Steuernummer',
+    contactVatNumber: 'USt-IdNr.',
     status: 'Status',
     currency: 'Währung',
     subtotal: 'Zwischensumme',
@@ -404,6 +408,7 @@ const mk: ExportI18n = {
     dueDate: 'Рок',
     contactName: 'Контакт',
     contactTaxId: 'ЕДБ',
+    contactVatNumber: 'ДДВ број',
     status: 'Статус',
     currency: 'Валута',
     subtotal: 'Меѓузбир',

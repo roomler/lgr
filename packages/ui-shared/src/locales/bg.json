@@ -493,6 +493,9 @@
     "companionNotIssued": "Още няма номер: дава се при първия печат",
     "documentFields": "Полета на документа",
     "documentFieldsHint": "В Excel файла, над позициите.",
+    "contactFields": "Полета на контрагента",
+    "contactTaxId": "ЕИК",
+    "contactVatNumber": "ДДС номер",
     "heading": {
       "unit": "Мяр.",
       "quantity": "Кол.",

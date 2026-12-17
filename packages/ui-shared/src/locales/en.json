@@ -493,6 +493,9 @@
     "companionNotIssued": "No number yet: the first print issues one",
     "documentFields": "Document fields",
     "documentFieldsHint": "In the Excel file, above the line items.",
+    "contactFields": "Contact fields",
+    "contactTaxId": "EIK",
+    "contactVatNumber": "VAT number",
     "heading": {
       "unit": "UoM",
       "quantity": "Qty",

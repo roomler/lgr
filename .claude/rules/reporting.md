@@ -303,6 +303,11 @@ document (the PDF and the Excel sheet), on the order sheets, and on every mail t
   → landscape 8.5pt (the description 35–52 mm); a bill with all 31 columns → landscape 6pt in 3 bands.
 - Compare two PDFs by their content streams, never their whole bytes: the creation time and Chrome's node ids
   change between two renders of the same page.
+- **A list's export takes `lineColumns` too** (#1348, `POST /invoicing/export/list`, detailed mode only): the line grid's
+  keys of the list's document type, sent by the Export of the invoices, proformas, offers and bills lists
+  (`useListExportLines`), checked and trimmed as a document's print does; the lines' articles are read once for the
+  whole list (`listLineSpec`). Its dialog (`ExportDialog`'s `listExport`) groups the document's fields, the contact's
+  (name, EIK, VAT number) and the grid's line columns; a column only a list offers names its modes in `listModes`.
 - Tests: `unit/print-line-columns`, `unit/print-line-table`, `unit/print-line-layout` (Chrome),
   `unit/order-sheet-codes`, `integration/print-line-columns.flow`.
 

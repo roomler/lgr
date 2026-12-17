@@ -131,7 +131,7 @@
     </template>
 
     <!-- Dialogs -->
-    <ExportDialog v-model="showExportDialog" :loading="exportLoading" doc-type="bill" default-format="pdf" @confirm="onExport" />
+    <ExportDialog v-model="showExportDialog" :loading="exportLoading" doc-type="bill" list-export :line-choice="exportLineChoice" default-format="pdf" @confirm="onExport" />
 
     <DocImportDialog
       v-model="showImportDialog"
@@ -219,6 +219,7 @@ import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import type { StatCardDef } from 'ui-shared/components/StatCard.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
+import { useListExportLines } from '../composables/list-export-lines'
 import RecordPaymentDialog from '../components/RecordPaymentDialog.vue'
 import ReceiptOverlapDialog from '../components/ReceiptOverlapDialog.vue'
 import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
@@ -605,6 +606,8 @@ function onImported(results: any[]) {
   fetchItems()
 }
 const { loading: exportLoading, exportList } = useInvoicingExport(() => appStore.orgUrl())
+// #1348: the Export chooses its line columns as a document's Print dialog does: the line grid's own choice.
+const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('purchase_invoice')
 
 async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[] }) {
   try {
@@ -617,7 +620,7 @@ async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detai
     }, {
       sortBy: pagination.value.sortBy,
       sortOrder: pagination.value.sortOrder,
-      columns: opts.columns,
+      ...exportColumns(opts),
       locale: appStore.locale,
     })
     showExportDialog.value = false
