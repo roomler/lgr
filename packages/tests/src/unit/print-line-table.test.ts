@@ -62,9 +62,10 @@ describe('which columns, in what order', () => {
     expect(heads).toEqual(['No', 'Име', 'Код', 'Тарифен код', 'Кол.', 'Мяр.', 'Цена', 'ТО', 'ДДС %', 'Склад', 'Стойност', 'Общо'])
   })
 
-  test('in every print language', () => {
-    for (const [locale, words] of [['en', ['Tariff code', 'Amount', 'Total']], ['de', ['Zolltarifnummer', 'Betrag', 'Gesamt']],
-      ['mk', ['Тарифен код', 'Вредност', 'Вкупно']]] as const) {
+  // #1351: the NET column takes the word the column dialog ticks; „Amount" read as the total.
+  test('in every print language: NET as the column dialog names it', () => {
+    for (const [locale, words] of [['en', ['Tariff code', 'Subtotal', 'Total']], ['de', ['Zolltarifnummer', 'Zwischensumme', 'Gesamt']],
+      ['mk', ['Тарифен код', 'Меѓузбир', 'Вкупно']]] as const) {
       const heads = printLineColumns(spec(['tariffCode', 'lineSubtotal', 'lineTotal']), locale).map((c) => c.heading)
       expect(heads.slice(2)).toEqual([...words])
     }

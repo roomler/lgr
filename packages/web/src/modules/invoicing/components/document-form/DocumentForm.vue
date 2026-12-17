@@ -250,26 +250,8 @@
             </router-link>
             <div class="text-caption mt-1">{{ $t('invoicing.cashSaleInvoice.linesFromSale') }}</div>
           </v-alert>
-          <v-table density="compact" class="mb-2">
-            <thead>
-              <tr>
-                <th>{{ $t('common.description') }}</th>
-                <th class="text-end">{{ $t('invoicing.qty') }}</th>
-                <th class="text-end">{{ $t('invoicing.unitPrice') }}</th>
-                <th class="text-end">{{ $t('invoicing.taxRate') }}</th>
-                <th class="text-end">{{ $t('common.total') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(line, i) in form.lines.filter((l: any) => l.productId || l.description)" :key="i">
-                <td>{{ line.description }}</td>
-                <td class="text-end text-no-wrap">{{ line.quantity }} {{ line.unit }}</td>
-                <td class="text-end">{{ doc.fmtPrice(line.unitPrice) }}</td>
-                <td class="text-end">{{ line.taxRate }}%</td>
-                <td class="text-end">{{ doc.fmtCurrency(line.lineTotal) }}</td>
-              </tr>
-            </tbody>
-          </v-table>
+          <!-- #1351: in the invoice grid's columns (Subtotal by default), with its column dialog, still read only. -->
+          <CashSaleInvoiceLines :doc="doc" />
         </template>
         <template v-else>
           <!-- FR-22.31: a bill made from goods receipts. They booked the goods, so it moves none. -->
@@ -571,6 +553,7 @@ import DateField from 'ui-shared/components/DateField.vue'
 import DocumentBanner from './DocumentBanner.vue'
 import DocumentUpperSection from './DocumentUpperSection.vue'
 import DocumentLineTable from './DocumentLineTable.vue'
+import CashSaleInvoiceLines from './CashSaleInvoiceLines.vue'
 import DocumentTotalsCard from './DocumentTotalsCard.vue'
 import { useDocumentForm, type UseDocumentFormOptions } from '../../composables/document-form/useDocumentForm'
 import { useBillReceipts } from '../../composables/document-form/useBillReceipts'

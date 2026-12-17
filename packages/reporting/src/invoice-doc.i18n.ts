@@ -79,7 +79,12 @@ export interface InvoiceDocI18n {
     code: string
     tariffCode: string
     warehouse: string
-    /** The line's GROSS value, the grid's „Общо". `lineTotal` above heads the NET one, the grid's `lineSubtotal`. */
+    /**
+     * The line's NET value as the grid's `lineSubtotal` prints (#1351): the word its column dialog ticks, „Subtotal".
+     * Bulgarian keeps „Стойност", the invoice's own word for it. `lineTotal` above heads the legacy table's NET column.
+     */
+    subtotal: string
+    /** The line's GROSS value, the grid's „Общо". */
     grossTotal: string
   }
   /**
@@ -170,6 +175,7 @@ const bg: InvoiceDocI18n = {
     code: 'Код',
     tariffCode: 'Тарифен код',
     warehouse: 'Склад',
+    subtotal: 'Стойност',
     grossTotal: 'Общо',
   },
   article: {
@@ -258,6 +264,7 @@ const en: InvoiceDocI18n = {
     code: 'Code',
     tariffCode: 'Tariff code',
     warehouse: 'Warehouse',
+    subtotal: 'Subtotal',
     grossTotal: 'Total',
   },
   article: {
@@ -346,6 +353,7 @@ const de: InvoiceDocI18n = {
     code: 'Code',
     tariffCode: 'Zolltarifnummer',
     warehouse: 'Lager',
+    subtotal: 'Zwischensumme',
     grossTotal: 'Gesamt',
   },
   article: {
@@ -435,6 +443,7 @@ const mk: InvoiceDocI18n = {
     code: 'Код',
     tariffCode: 'Тарифен код',
     warehouse: 'Магацин',
+    subtotal: 'Меѓузбир',
     grossTotal: 'Вкупно',
   },
   article: {

@@ -14,9 +14,10 @@ import { money, price, trimQty } from './pdf/line-format.js'
  * other key in the order the request gave. The keys are the grid's (`config/print-line-columns`), checked and trimmed
  * for the role by the route; a key this list does not know prints nothing.
  *
- * The grid's meanings, not the legacy export's: `qty` is the quantity, `lineSubtotal` the NET value (headed „Стойност",
- * as the legacy form heads its net column) and `lineTotal` the GROSS one, each the figure the grid shows for the line
- * (`config/line-amounts#documentLineFigures`).
+ * The grid's meanings, not the legacy export's: `qty` is the quantity, `lineSubtotal` the NET value and `lineTotal` the
+ * GROSS one, each the figure the grid shows for the line (`config/line-amounts#documentLineFigures`). The NET column is
+ * headed with the word the column dialog ticks (`header.subtotal`, #1351: „Subtotal", where it printed „Amount" and
+ * read as the total); in Bulgarian „Стойност", the invoice's own word for it.
  */
 
 /** The article's current fields a print reads, loaded by the route (one query per document). */
@@ -103,7 +104,7 @@ export function printLineColumns(spec: PrintLineSpec, locale?: string): PrintLin
     taxRate: figure(H.taxRate, 'percent', 9, (l) => l.taxRate, percent),
     warehouse: text(H.warehouse, 'capped', 18, (l) => (l.warehouseId ? spec.warehouses?.get(String(l.warehouseId)) ?? '' : '')),
     // NET and GROSS: the figures the document's page shows for the line, to the cent (owner, 2026-12-12).
-    lineSubtotal: figure(H.lineTotal, 'money', 15, (l) => shown(figures(l).net), money),
+    lineSubtotal: figure(H.subtotal, 'money', 15, (l) => shown(figures(l).net), money),
     lineTotal: figure(H.grossTotal, 'money', 15, (l) => shown(figures(l).gross), money),
     [`${PRODUCT_COLUMN_PREFIX}type`]: text(A.type, 'capped', 14, (l) => {
       const type = trimmed(articleOf(l)?.type)
