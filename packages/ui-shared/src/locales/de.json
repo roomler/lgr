@@ -5083,6 +5083,36 @@
       "label": "Belegexport",
       "description": "Verkaufs-, Einkaufs- und Kassenbelege — XLSX oder PDF."
     },
+    "profitTree": {
+      "title": "Rentabilität",
+      "groupBy": "Gruppieren nach",
+      "groupByHint": "In Reihenfolge: die erste ist die oberste Ebene",
+      "addDimension": "Ebene hinzufügen",
+      "moveEarlier": "Nach vorne",
+      "moveLater": "Nach hinten",
+      "remove": "Entfernen",
+      "dim": {
+        "product": "Artikel",
+        "productTag": "Artikel-Tag",
+        "client": "Kunde",
+        "clientTag": "Kunden-Tag",
+        "supplier": "Lieferant",
+        "supplierTag": "Lieferanten-Tag"
+      },
+      "none": {
+        "tag": "(kein Tag)",
+        "client": "Kein Kunde (Kasse)",
+        "supplier": "(kein Lieferant)"
+      },
+      "revenue": "Umsatz",
+      "margin": "Marge %",
+      "expandAll": "Alle aufklappen",
+      "collapseAll": "Alle zuklappen",
+      "search": "Gruppen durchsuchen",
+      "level": "Ebene",
+      "empty": "Keine Verkäufe im Zeitraum",
+      "emptyHint": "Zeitraum oder Filter ändern und erneut ausführen."
+    },
     "aging": {
       "label": "Fälligkeitsbericht",
       "description": "Offene Forderungen und Verbindlichkeiten nach Altersklassen."

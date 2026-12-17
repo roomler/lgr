@@ -17,6 +17,9 @@ export const manifest: ModuleManifest = {
       { path: 'export', name: 'reports.export', component: () => import('./views/ReportingExportView.vue') },
       { path: 'aging', name: 'reports.aging', component: () => import('./views/InvoiceAgingView.vue') },
 
+      // ── FR-34: the profitability report, a tree of its own (`view: 'custom'`, the registry's run and export) ──
+      { path: 'profitability', name: 'reports.profitability', component: () => import('./views/ProfitabilityView.vue') },
+
       // ── SUPTO / НАП tables 18.1–18.9 (FR-06 P2) ──
       // One view, nine catalog cards. It drives the existing `/supto/export/:tableId`
       // endpoint because those workbooks are legally prescribed — see supto.report.ts.
