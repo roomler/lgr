@@ -113,8 +113,13 @@ export async function costHistoryFromBooks(orgId: string, before: Date, opts: { 
     const unit = spreadCost(lines, total)
     row.costAfter += (d.type === 'credit_note' ? -1 : 1) * lines.reduce((s, l, i) => s + (unit[i] !== undefined ? l.quantity * (unit[i] as number) : 0), 0)
     const set: Record<string, number> = {}
-    // A cost already written is spread again from its own rounded figures: a change in the last digit is that rounding,
-    // and a second run writes nothing (on the first store, 4 513 lines were rewritten by it, 2026-12-17).
+    // A cost already written is spread again from its own rounded figures, and the rounding moves it: by the last digit
+    // (`sameCost`), and on a line of thousands of pieces at a few ten-thousandths the others by more. So a document whose
+    // every line has a cost and whose lines add up to the books' total, within that rounding, is costed already: a second
+    // run writes nothing (on the first store it would have rewritten 4 513 lines, then 293, 2026-12-17).
+    const pieces = lines.reduce((s, l) => s + (l.quantity > 0 ? l.quantity : 0), 0)
+    const written = lines.reduce((s, l) => s + (l.quantity > 0 ? l.quantity * (l.unitCost ?? 0) : 0), 0)
+    if (lines.every(l => !(l.quantity > 0) || l.unitCost != null) && Math.abs(written - total) <= 1e-6 * pieces + 1e-9) continue
     unit.forEach((u, i) => { if (u !== undefined && !sameCost(u, lines[i].unitCost)) set[`lines.${i}.unitCost`] = u })
     if (Object.keys(set).length) {
       result.changedDocs++
