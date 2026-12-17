@@ -27,6 +27,7 @@ import {
   PROFIT_DEFAULT_SORT,
   PROFIT_FIGURE_COLUMNS,
   buildProfitTree,
+  filterProfitTree,
   flattenProfitTree,
   profitTotals,
   sortProfitTree,
@@ -89,6 +90,18 @@ const oid = (v: unknown) => new StockMovement.base.Types.ObjectId(String(v))
 const idStr = (v: unknown) => (v == null ? null : String(v))
 
 /** The validated `groupBy`: one to six known dimensions, in the caller's order, none twice. */
+/**
+ * #1341: what a sale line costs. `stock` (the default): its layers, else its resolved cost, else its warehouse's
+ * average (FR-34.3). `purchase`: the article's purchase price on its card times the quantity, the cost the contact
+ * ledger reads, offered because the stores' averages can sit far from what they paid.
+ */
+export const PROFIT_COST_BASES = ['stock', 'purchase'] as const
+export type ProfitCostBasis = (typeof PROFIT_COST_BASES)[number]
+
+export function parseCostBasis(value: unknown): ProfitCostBasis {
+  return value === 'purchase' ? 'purchase' : 'stock'
+}
+
 export function parseGroupBy(value: unknown): ProfitDimension[] {
   const list = Array.isArray(value) && value.length ? value.map(String) : ['product']
   const bad = list.filter(d => !(PROFIT_DIMENSIONS as readonly string[]).includes(d))
@@ -271,6 +284,7 @@ function contactName(c: NamedContact): string {
 
 export async function runProfitability(ctx: ReportHandlerContext): Promise<ReportResult> {
   const groupBy = parseGroupBy(ctx.params.groupBy)
+  const costBasis = parseCostBasis(ctx.params.costBasis)
   const needs = {
     product: groupBy.includes('product') || groupBy.includes('productTag'),
     client: groupBy.includes('client') || groupBy.includes('clientTag'),
@@ -303,6 +317,7 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
     productIds: chosenProducts,
     sees: ctx.sees,
     perDocument,
+    costBasis,
   })
 
   if (split) pipeline.push(...SHARE_STAGES)
@@ -321,6 +336,8 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
       // The cost basis's last resort, the article's current average cost in the line's warehouse (the builder's
       // `_needsAvg`): counted, so `meta.costBasis` can say it was used.
       fromAvg: { $sum: { $cond: ['$_needsAvg', 1, 0] } },
+      // #1341: with the purchase price as the cost, the lines whose article has none (costed at 0).
+      noPurchasePrice: { $sum: { $cond: [{ $ifNull: ['$_noPurchasePrice', false] }, 1, 0] } },
     },
   })
 
@@ -355,8 +372,10 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
   // ── The base groups ──
   const base = new Map<string, ProfitBaseRow>()
   let fromAvg = 0
+  let noPurchasePrice = 0
   for (const g of groups) {
     fromAvg += g.fromAvg || 0
+    noPurchasePrice += g.noPurchasePrice || 0
     const p = idStr(g._id.p)
     const row: ProfitBaseRow = { quantity: 0, revenue: 0, cost: 0 }
     if (needs.product) row.productId = p ?? undefined
@@ -418,6 +437,9 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
     // FR-34.3: present only when some line's cost is the article's current average cost in its warehouse (its
     // `StockLevel.avgCost`, an approximation).
     ...(fromAvg ? { costBasis: 'product_avg', costBasisLines: fromAvg } : {}),
+    // #1341: the cost chosen, and with the purchase price, how many lines had none.
+    cost: costBasis,
+    ...(costBasis === 'purchase' && noPurchasePrice ? { noPurchasePriceLines: noPurchasePrice } : {}),
   }
   if (ctx.output !== 'table') return printedTree(rows as ProfitBaseRow[], dict, groupBy, ctx, all, meta)
   return { columns: COLUMNS, rows, totals, meta }
@@ -432,7 +454,8 @@ function word(v: unknown): string | undefined {
  * FR-34.8: the file prints the tree, built by the view's own functions (`config/profitability-tree`), every node open
  * and its siblings in the grid's sort (the request's `sortBy`, else profit descending): a Level column (1 at the top),
  * the node's label indented by its level, the figures, and the grand total (the distinct lines', FR-34.5) last. The
- * "none" groups and the headings are in the request's words (`treeLabels`, `labels`), else English.
+ * "none" groups and the headings are in the request's words (`treeLabels`, `labels`), else English. The request's
+ * results search (`search`) keeps the nodes the screen keeps.
  */
 function printedTree(
   rows: ProfitBaseRow[],
@@ -451,7 +474,10 @@ function printedTree(
   const sort = Array.isArray(asked.sortBy) ? asked.sortBy[0] : undefined
   const key = sort && (sort.key === 'label' || PROFIT_FIGURE_COLUMNS.some(c => c.key === sort.key)) ? sort.key : PROFIT_DEFAULT_SORT.key
   const order = sort?.order === 'asc' || sort?.order === 'desc' ? sort.order : PROFIT_DEFAULT_SORT.order
-  const tree = sortProfitTree(buildProfitTree(rows, dict, groupBy, labels), key, order, { locale: ctx.locale })
+  const sorted = sortProfitTree(buildProfitTree(rows, dict, groupBy, labels), key, order, { locale: ctx.locale })
+  // #1341: the results search narrows the file as it narrows the screen (FR-34.13): a match, its subtree and its
+  // ancestors. The grand total stays the run's, as on screen: the search narrows what is shown, not what is counted.
+  const tree = filterProfitTree(sorted, asked.search).nodes
   const printed = flattenProfitTree(tree).map(n => ({
     level: n.depth + 1,
     label: `${INDENT.repeat(n.depth)}${n.label}`,

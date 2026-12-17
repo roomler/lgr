@@ -23,7 +23,7 @@ import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockLevel } from 'db/models'
 import { runWarehouseOperations } from './reports/warehouse-operations.report.js'
 import { productFilterParam, resolveReportProductIds } from './report-filters.js'
-import { runProfitability, PROFIT_DIMENSIONS } from './reports/profitability.report.js'
+import { runProfitability, PROFIT_COST_BASES, PROFIT_DIMENSIONS } from './reports/profitability.report.js'
 import { runSalesHistory } from './reports/sales-history.report.js'
 import { makeDocumentsReport, DOCUMENT_STATUS_OPTIONS } from './reports/documents.report.js'
 import { runContactLedger } from './reports/contact-ledger.report.js'
@@ -360,6 +360,11 @@ export const REPORT_REGISTRY: ReportEntry[] = [
       // list refuses it); the Contacts list's filters and customers, matched on the sale's EFFECTIVE customer.
       { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
       { key: 'contactFilter', type: 'contactFilter', labelKey: 'reports.params.contacts', contactSide: 'customer' },
+      {
+        // #1341: the cost of a line: the stock's (FR-34.3), or the article's purchase price on its card.
+        key: 'costBasis', type: 'select', labelKey: 'reports.params.costBasis', default: 'stock',
+        options: PROFIT_COST_BASES.map(b => ({ value: b, labelKey: `reports.costBases.${b}` })),
+      },
     ],
     outputs: ['table', 'xlsx', 'pdf'],
     // Its own page (the tree, FR-34.10), driven by the run and export routes.

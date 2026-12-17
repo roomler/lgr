@@ -24,8 +24,11 @@ export function filterAddressDefs(
   values: Ref<Record<string, any>>,
   key: string,
   type: FilterParamType,
+  /** #1341: the keys of the filter a page offers (profitability's few); the others are neither read nor written. */
+  only?: readonly string[],
 ): QueryParamDef[] {
-  const keys: readonly string[] = type === 'productFilter' ? PRODUCT_FILTER_KEYS : CONTACT_FILTER_KEYS
+  const all: readonly string[] = type === 'productFilter' ? PRODUCT_FILTER_KEYS : CONTACT_FILTER_KEYS
+  const keys = only ? all.filter(k => only.includes(k)) : all
   const lists = type === 'productFilter' ? ['ids'] : ['ids', 'tags']
   const defs: QueryParamDef[] = keys.map(sub => ({
     key: `${key}.${sub}`,
@@ -33,7 +36,11 @@ export function filterAddressDefs(
     codec: lists.includes(sub) ? 'csv' : 'string',
   }))
   const legacy = type === 'productFilter' ? LEGACY_PRODUCT_KEYS : LEGACY_CONTACT_KEYS
-  for (const [old, into] of Object.entries(legacy)) defs.push({ key: old, ref: legacyField(values, key, into) })
+  for (const [old, into] of Object.entries(legacy)) {
+    if (only && !only.includes(into)) continue
+    // #1341: read, then the address is rewritten in the new form at once.
+    defs.push({ key: old, ref: legacyField(values, key, into), rewrite: true })
+  }
   return defs
 }
 

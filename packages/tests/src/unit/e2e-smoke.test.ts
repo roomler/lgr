@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path'
 /**
  * FR-32.6 (#797): the browser smoke a pull request that touches the UI runs
  * (`.github/workflows/e2e-smoke.yml`). It is the tests tagged `@smoke`: five (D-2), one for each
- * thing §2.4 names, with no retry, within five minutes, and only for the paths that are the UI's.
+ * thing §2.4 names, and a sixth the owner added (2026-12-17, #1341: a report runs), with no retry,
+ * within five minutes, and only for the paths that are the UI's.
  */
 
 const ROOT = resolve(import.meta.dir, '../../../..')
@@ -20,6 +21,8 @@ const SMOKE = [
   // A form that stays open after its save: the client order's returns to its list since #1264.
   ['edit a form, save it, edit again and leave', 'unsaved-after-save.spec.ts', 'warehouse: edit, save, edit, leave'],
   ['find an article in a line', 'invoicing-product-autocomplete.spec.ts', 'a resolved price follows the quantity, a focus on the field changing nothing'],
+  // #1341 (owner, 2026-12-17): a report's page, its run, its grid, its filter by article and its cost choice.
+  ['run a report', 'profitability.spec.ts', 'grouped by article: the top level is paged, ten and then four'],
 ] as const
 
 function specs(dir: string, out: string[] = []): string[] {
@@ -31,7 +34,7 @@ function specs(dir: string, out: string[] = []): string[] {
   return out
 }
 
-describe('the smoke is five tagged tests (FR-32.6, D-2)', () => {
+describe('the smoke is six tagged tests (FR-32.6, D-2, #1341)', () => {
   const tagged: string[] = []
   for (const file of specs(TESTS)) {
     for (const m of readFileSync(file, 'utf8').matchAll(/test\(\s*(['"`])(.+?)\1\s*,\s*\{\s*tag:\s*['"]@smoke['"]/g)) {
@@ -39,11 +42,11 @@ describe('the smoke is five tagged tests (FR-32.6, D-2)', () => {
     }
   }
 
-  it('exactly the five §2.4 names, one each', () => {
+  it('exactly the six names, one each', () => {
     expect(tagged.sort()).toEqual(SMOKE.map(([, file, title]) => `${file} :: ${title}`).sort())
   })
 
-  it('no other way of tagging slips a sixth in', () => {
+  it('no other way of tagging slips another in', () => {
     const elsewhere = specs(TESTS).filter(f => /@smoke/.test(readFileSync(f, 'utf8').replace(/\{\s*tag:\s*['"]@smoke['"]\s*\}/g, '')))
     expect(elsewhere).toEqual([])
   })

@@ -419,3 +419,13 @@ sale (`cashSaleRef`), so the column read only the latter and stood empty.
   replaced that rule.
 - The print note is the print dialog's, else the stored `printNote`, cut at `HEADER_NOTE_MAX` (300). The PDF's route
   stores a new one; the sheet only prints it.
+
+## Profitability: simpler filters, the purchase price as the cost, the export follows the search (2026-12-17, #1341)
+
+- ⚠ **An article's tags never enter the tag vocabulary** (`Tag`): only a contact's do, on save (`upsertTags`). A picker
+  that lists the vocabulary misses them: `GET /tags?type=product&counts=true` lists the tags the articles carry, joined
+  with the vocabulary (`services/biz/tag-list.service.ts#usedTagsOf`). The price tags have no vocabulary at all:
+  `type=price` reads them from the articles' price slots and tag prices (`priceTagsOf`).
+- ⚠ **The runner's screen search reads a row as it is formatted AND by `reportRowSearchText`**, the export's rule, so
+  whatever the file keeps, the screen keeps too. A new column type needs its words in `reportCellWords`, or a search
+  for what the screen prints finds it on screen and not in the file.

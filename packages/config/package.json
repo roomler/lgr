@@ -38,6 +38,7 @@
     "./list-sorts": "./src/list-sorts.ts",
     "./list-rows": "./src/list-rows.ts",
     "./report-sort": "./src/report-sort.ts",
+    "./report-row-search": "./src/report-row-search.ts",
     "./profitability-tree": "./src/profitability-tree.ts",
     "./report-filters": "./src/report-filters.ts",
     "./document-lookup": "./src/document-lookup.ts",

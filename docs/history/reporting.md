@@ -450,3 +450,40 @@ The owner's `PRF-2026-00002.pdf`, a proforma of 43 lines: on page 1, line 33 pri
   that CSS and the body's 14 mm bottom padding, and nothing else. The issuer line and the credit still print, in the
   foot Chrome adds to every page. The companions' worksheets keep their hashes.
 - The code: PR #1258.
+
+## Profitability: simpler filters, the purchase price as the cost, the export follows the search (2026-12-17, #1341)
+
+The owner's ask after FR-34 went live: fewer, plainer filters on the profitability page, the purchase price offered as
+the cost (the stores' stored averages sit far above what they paid, FR-34 §9), and the small things FR-34 left.
+
+- **The filters.** The Products list's whole bar and the Contacts list's filters give way to six fields, each picking
+  several: articles and counterparties (an autocomplete, and the search dialog a document's line or party opens, now
+  with ticks: `MultiProductField`, `MultiContactField`, `ContactPickerDialog`'s `multiple`), article tags, price tags
+  and counterparty tags (an autocomplete, and a dialog listing every tag with how many carry it, a tick each and one
+  for all those shown: `TagPickerField`), and „Sales without a client". They are keys of the same `productFilter` /
+  `contactFilter` (`ids`, `tags`, `priceTags`; `ids`, `tags`, `noClient`), so the server is unchanged; the page reads
+  and writes only those keys (`filterAddressDefs(…, only)`). The report runner keeps the lists' whole filters.
+- ⚠ **An article's tags never enter the tag vocabulary** (`Tag`): only a contact's do, on save (`upsertTags`). A picker
+  that lists the vocabulary misses them: `GET /tags?type=product&counts=true` lists the tags the articles carry, joined
+  with the vocabulary (`services/biz/tag-list.service.ts#usedTagsOf`). The price tags have no vocabulary at all:
+  `type=price` reads them from the articles' price slots and tag prices (`priceTagsOf`).
+- **The cost** (`costBasis`): `stock`, as before (layers, else the resolved cost, else the warehouse's average), or
+  `purchase`, the article's purchase price on its card times the quantity, the cost the contact ledger reads
+  (`buildOperationLinesPipeline`'s `costBasis`). `meta.noPurchasePriceLines` counts the lines whose article has none
+  (costed at 0), and the page says so.
+- **The export follows the results search.** The profitability file keeps the nodes the screen keeps
+  (`filterProfitTree`, the request's `search`); the runner's file keeps the rows the screen keeps, read by one rule,
+  `config/report-row-search` (a cell's words: its text, a status's word, a link's label, a number's digits as stored
+  and as rounded, a date in every language's form), with the totals summed over them as the screen sums them.
+- ⚠ **The runner's screen search reads a row as it is formatted AND by `reportRowSearchText`**, the export's rule, so
+  whatever the file keeps, the screen keeps too. A new column type needs its words in `reportCellWords`, or a search
+  for what the screen prints finds it on screen and not in the file.
+- **An old link is rewritten at once**: `?productId=` / `?contactId=` was read into the filter, but the address kept it
+  until a filter changed. A `QueryParamDef` with `rewrite` is read and never written, and an address that holds one is
+  written in the new form when the list opens (`useListQueryState`).
+- **The smoke**: the profitability page's short test (a run, the grid paged, the cost choice) is the smoke's sixth
+  (owner; FR-32 D-2 said five).
+- Tests: `unit/report-row-search` (new), `unit/profitability-view`, `unit/e2e-smoke`;
+  `integration/profitability-access.flow` (the cost, the file's search, the price and article tags),
+  `integration/report-links-sort.flow` (the runner's file follows the search); `e2e/profitability.spec` (the tag
+  dialog, the cost choice, an old link rewritten).

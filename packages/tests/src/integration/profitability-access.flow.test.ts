@@ -199,3 +199,81 @@ describe('profitability — the file prints the tree (FR-34.8)', () => {
     ])
   })
 })
+
+describe('profitability — #1341: the cost chosen, the search in the file, the price tags', () => {
+  const JULY = { preset: 'custom', from: '2026-07-01', to: '2026-07-31' }
+  const NBSP4 = '\u00A0'.repeat(4)
+
+  /**
+   * July: an invoice to Gamma (washer 10 at 3, layers 8; screw 5 at 2, resolved cost 1). The washer's purchase price
+   * is 0.5, the screw has none. The washer's prices carry the tags „едро" (a slot) and „vip" (a tag price).
+   */
+  beforeAll(async () => {
+    const org = new mongoose.Types.ObjectId(orgId)
+    const wh = (await createTestWarehouse(org))._id
+    const gamma = await createTestContact(org, { companyName: 'Gamma Ltd', tags: ['north'] } as any)
+    const washer = await createTestProduct(org, {
+      sku: 'WSH', name: 'Washer', tags: ['metal'], purchasePrice: 0.5,
+      priceTiers: [{ name: 'Цена 2', finalPrice: 2.5, tags: ['едро'] }],
+      tagPrices: [{ name: 'VIP', tag: 'vip', price: 2 }],
+    } as any)
+    const screw = await createTestProduct(org, { sku: 'SCR', name: 'Screw', tags: ['metal'], purchasePrice: 0 } as any)
+    const at = new Date('2026-07-10T10:00:00')
+    const inv = await createTestInvoice(org, gamma._id as any, { type: 'invoice', status: 'sent', issueDate: at } as any)
+    await StockMovement.create({
+      orgId: org, movementNumber: 'SM-J1', status: 'completed', createdBy: org, type: 'dispatch', date: at, fromWarehouseId: wh, invoiceId: inv._id,
+      lines: [
+        { productId: washer._id, quantity: 10, unitCost: 3, totalCost: 30, costAllocations: [{ totalCost: 8 }] },
+        { productId: screw._id, quantity: 5, unitCost: 2, totalCost: 10, resolvedUnitCost: 1 },
+      ],
+    } as any)
+  }, 60_000)
+
+  it('the cost is the stock\'s by default, the purchase price on the card when asked, and says which lines had none', async () => {
+    const stock = await call('POST', '/reports/profitability/run', tokens.admin, { params: { period: JULY } })
+    expect(stock.status).toBe(200)
+    expect(stock.json.totals).toMatchObject({ revenue: 40, cost: 13, profit: 27 })
+    expect(stock.json.meta.cost).toBe('stock')
+    expect(stock.json.meta.noPurchasePriceLines).toBeUndefined()
+
+    const bought = await call('POST', '/reports/profitability/run', tokens.admin, { params: { period: JULY, costBasis: 'purchase' } })
+    expect(bought.status).toBe(200)
+    // Washer 10 × 0.5, screw 5 × 0 (no purchase price).
+    expect(bought.json.totals).toMatchObject({ revenue: 40, cost: 5, profit: 35 })
+    expect(bought.json.meta).toMatchObject({ cost: 'purchase', noPurchasePriceLines: 1 })
+    expect(bought.json.meta.costBasis).toBeUndefined()
+
+    const bad = await call('POST', '/reports/profitability/run', tokens.admin, { params: { period: JULY, costBasis: 'guess' } })
+    expect(bad.status).toBe(422)
+  })
+
+  it('the file keeps what the results search keeps: a match, its subtree, its ancestors; the total stays the run\'s', async () => {
+    const res = await app.handle(new Request(`http://localhost/api/org/${orgId}/reports/profitability/export`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tokens.admin}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ format: 'xlsx', params: { period: JULY, groupBy: ['client', 'product'] }, columns: ['label', 'revenue'], search: 'scr' }),
+    }))
+    expect(res.status).toBe(200)
+    const read = await readFirstSheet(new Uint8Array(await res.arrayBuffer()), { maxRows: 100 })
+    const rows = read.rows.map(r => r.cells)
+    expect(rows.slice(rows.findIndex(r => r[0] === 'Level'))).toEqual([
+      ['Level', 'Customer / Article', 'Revenue'],
+      [1, 'Gamma Ltd', 40],
+      [2, `${NBSP4}Screw`, 10],
+      ['Total', '', 40],
+    ])
+  })
+
+  it('GET /tags?type=price lists the price tags of the articles\' prices, with how many articles carry each', async () => {
+    const res = await call('GET', '/tags?type=price', tokens.admin)
+    expect(res.status).toBe(200)
+    expect(res.json.tags).toEqual(expect.arrayContaining([{ value: 'vip', count: 1 }, { value: 'едро', count: 1 }]))
+    const narrowed = await call('GET', `/tags?type=price&search=${encodeURIComponent('ед')}`, tokens.admin)
+    expect(narrowed.json.tags.map((t: any) => t.value)).toEqual(['едро'])
+    // An article's tags are listed though they never entered the vocabulary, with how many articles carry each.
+    const articleTags = await call('GET', '/tags?type=product&counts=true', tokens.admin)
+    expect(articleTags.json.tags).toEqual(expect.arrayContaining([{ value: 'metal', count: 4 }]))
+    // A search is a word, never a pattern.
+    expect((await call('GET', `/tags?type=product&search=${encodeURIComponent('(')}`, tokens.admin)).status).toBe(200)
+  })
+})

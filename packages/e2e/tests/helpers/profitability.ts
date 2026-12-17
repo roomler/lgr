@@ -4,7 +4,7 @@ import { okJson } from './bills'
 /**
  * FR-34 (#1324): a profitability fixture of its own, for `profitability.spec.ts`. The seed has sales of its own but
  * no cash sale, no tagged customer and no delivery from a supplier, so the spec makes them through the API, all
- * named by one stamp and found by it (`productFilter.search` = the SKU prefix):
+ * named by one stamp and found by their ids (`productFilter.ids`, the page's „Products" filter, #1341):
  *
  * - article A, tag `tagA`; article B, tags `tagB` AND `tagA` (a line under two tags counts in both, FR-34.5);
  *   articles P01..P12, no tag, so the report has 14 articles (paged at 10: 4 on page 2);
@@ -17,8 +17,10 @@ import { okJson } from './bills'
 export interface ProfitFixture {
   session: ApiSession
   stamp: string
-  /** The SKU prefix every article of the fixture has: the report's product filter. */
+  /** The SKU prefix every article of the fixture has. */
   prefix: string
+  /** The fixture's fourteen articles: the report's product filter (`productFilter.ids`). */
+  productIds: string[]
   tagA: string
   tagB: string
   clientTag: string
@@ -88,20 +90,21 @@ export async function seedProfitability(): Promise<ProfitFixture> {
     allowNegativeStock: true,
   }))
 
-  return { session, stamp, prefix, tagA, tagB, clientTag, customerName, supplierName }
+  const productIds = [a, b, ...others].map(id)
+  return { session, stamp, prefix, productIds, tagA, tagB, clientTag, customerName, supplierName }
 }
 
 /** The run the page makes, through the API: the base rows and the totals the page must show. */
-export async function runProfitability(f: ProfitFixture, groupBy: string[]): Promise<any> {
+export async function runProfitability(f: ProfitFixture, groupBy: string[], extra: Record<string, unknown> = {}): Promise<any> {
   return okJson(await apiPost(f.session, '/reports/profitability/run', {
-    params: { period: { preset: 'this_month' }, groupBy, productFilter: { search: f.prefix } },
+    params: { period: { preset: 'this_month' }, groupBy, productFilter: { ids: f.productIds }, ...extra },
     locale: 'en',
   }))
 }
 
 /** The page's address for the fixture's articles, grouped by `groupBy`. */
 export function profitabilityUrl(f: ProfitFixture, groupBy: string[]): string {
-  return `/reports/profitability?groupBy=${groupBy.join(',')}&productFilter.search=${encodeURIComponent(f.prefix)}`
+  return `/reports/profitability?groupBy=${groupBy.join(',')}&productFilter.ids=${f.productIds.join(',')}`
 }
 
 /** A figure as the grid prints it (`1,234.50`, `12.5%`), as a number. */
