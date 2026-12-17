@@ -144,6 +144,15 @@ everything at once let `mongod` go first, under the API's last writes.
   behind a migration lock, alive and serving nothing. A version whose API never answers is now
   never confirmed: it reaches the 20-minute deadline instead.
 
+- **The watch sees the API** (B44): it also reads the supervisor's `apiWatch` (`supervisor.rs#ApiWatch`)
+  and fails a version on 3 exits of the API in 10 minutes or 3 minutes with no API that serves,
+  under a supervisor that runs. `underWatch` there is the word the tills' turn reads (B56).
+  - ⚠ `notServingSecs` counts only after the API first served in this process: its first start
+    runs the migrations of every release skipped, and only the 20-minute deadline judges those.
+  - ⚠ No `apiWatch` (a supervisor from before B44) is unknown, never clean: read it with
+    `helper::under_watch`, and never count an exit twice (the helper keeps the count it has seen
+    per supervisor PID).
+
 - ⚠ A switch back to a version from before FR-20.15 gives up the oplog's thirty days: that version
   starts mongod without `--oplogMinRetentionHours`, and its first writes cut the oplog back to its
   2 GB (the oplog entry below).

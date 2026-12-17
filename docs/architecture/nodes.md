@@ -452,6 +452,26 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
   in 10 minutes, on 3 minutes down, or with nothing clean by 20 minutes. It runs after every switch
   (the MSI starts it; the Linux unit pulls it in at every start) and at boot, and `reconcile` makes the
   pointers agree with the state after a crash.
+- **The watch sees the API** (B44). The supervisor counts its API since its process started, which is
+  since the switch, and its status says it as `apiWatch` (`supervisor.rs#ApiWatch`; `null` with no
+  control socket to ask):
+  - `exits`, each exit of the API the supervisor did not ask for and each start that failed (a
+    restart or a stop it was asked for is none), and `exitSecsAgo`, how long ago the latest 32 were;
+  - `served`, and `notServingSecs`: how long since the API last said it serves (its `ok`, asked
+    each second on its control socket while it is under watch, every five after), `null` while it
+    serves. ⚠ Never before it first served in this process: that start runs the migrations of every
+    release skipped, and only the 20 minutes may judge how long those take;
+  - `underWatch`, the word the tills' turn reads (B56): the version that runs is still under watch,
+    its API has not yet served `cleanSecs` (the helper's 5 clean minutes, as `update/helper.json`
+    tunes them) with no exit. Then it is `false` for the rest of the process. A status without it, a
+    supervisor from before B44, is unknown, never clean (`helper::under_watch`).
+
+  The helper's watch reads both at every look and fails a version by its own numbers: 3 exits in 10
+  minutes (`its API exited 3 times within 10 minutes`), or 3 minutes with no API that serves. Each
+  exit counts once, an exit before the watch began counts by its age, and a new supervisor process
+  counts from its own. A supervisor of another version, or one that says nothing of it, is watched as
+  before. `lgr-server status` prints `api      serving, 0 exits since the start; under watch until it
+  serves 300 s with no exit`.
 - **Only the version watched confirms itself** (#1062). The supervisor's status carries
   `homeVersion`, the version its home's `HOME.json` says it is. That is never `version`, the
   binary's: a bundle is one binary, and its home says which version it is. The watch counts the
