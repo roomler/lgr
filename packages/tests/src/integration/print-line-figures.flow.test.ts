@@ -117,7 +117,7 @@ describe('the sheet holds the same figures, as numbers', () => {
     const res = await w.get(`/invoicing/export/${await w.invoice()}?format=xlsx&locale=en&lineColumns=lineSubtotal,lineTotal`)
     expect(res.status).toBe(200)
     const rows = await sheetRows(res)
-    expect(column(rows, 'Amount', 3)).toEqual(NET)
+    expect(column(rows, 'Subtotal', 3)).toEqual(NET)
     expect(column(rows, 'Total', 3)).toEqual(GROSS)
   }, 60_000)
 
