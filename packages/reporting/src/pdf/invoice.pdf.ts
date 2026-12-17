@@ -9,6 +9,7 @@ import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_P
 import { pageMargin } from './page-margins.js'
 import { formFootTemplate } from './page-foot.js'
 import { documentLineFigures } from 'config/line-amounts'
+import { shownAmount } from 'config/money-sign'
 import { money, price, trimQty } from './line-format.js'
 import { PRINT_LINE_CSS, bandableKeys, printLineTableHtml, type PrintLinePlan, type PrintLineSpec } from './print-line-table.js'
 import { fitPrintLinePlan } from './print-line-fit.js'
@@ -41,8 +42,9 @@ const LINE_COLS: LineCol[] = [
   { key: 'taxRate', align: 'right', cell: (l) => (l.taxRate == null ? '' : `${l.taxRate}%`) },
   // „Стойност" is the line's NET value: quantity × the (net) unit price, less the discount where the document's form
   // takes one, to the cent: the figure the document's page shows for the line (owner, 2026-12-12). Never the stored
-  // gross `lineTotal` less the stored VAT, each rounded on its own: that sat a cent off the page's figure.
-  { key: 'lineTotal', align: 'right', cell: (l, _i, _locale, doc) => money(documentLineFigures(l, doc).net) },
+  // gross `lineTotal` less the stored VAT, each rounded on its own: that sat a cent off the page's figure. A credit
+  // note's with its minus, as its page shows it (#1340); the quantity and the price stay as typed.
+  { key: 'lineTotal', align: 'right', cell: (l, _i, _locale, doc) => money(shownAmount(doc?.type, documentLineFigures(l, doc).net)) },
 ]
 
 /** The description is the one column that wraps; every other one is fitted to its contents. */
@@ -374,6 +376,9 @@ export function buildInvoiceHtml(
     const rates = [...new Set((inv.lines || []).map((l: any) => Number(l.taxRate || 0)))]
     return rates.length === 1 ? `${L.taxTotal} (${rates[0]}%)` : L.taxTotal
   })()
+  // A credit note's totals with their minus, as its page shows them (#1340, `config/money-sign`). „Словом" beside them
+  // stays the words its form wrote: the amount, under the note's own title.
+  const shown = (n: unknown) => money(shownAmount(inv.type, Number(n) || 0))
   const totals = `
     <table class="totals">
       <tr>
@@ -382,10 +387,10 @@ export function buildInvoiceHtml(
           <div class="totals-box">
             <table class="tbox">
               <tr>
-                <td class="tk">${esc(L.subtotal)}</td><td class="tv">${money(inv.subtotal)} ${esc(cur)}</td>
+                <td class="tk">${esc(L.subtotal)}</td><td class="tv">${shown(inv.subtotal)} ${esc(cur)}</td>
               </tr>
-              <tr><td class="tk">${esc(vatRateLabel)}</td><td class="tv">${money(inv.taxTotal)} ${esc(cur)}</td></tr>
-              <tr class="grand"><td class="tk">${esc(L.total)}</td><td class="tv">${money(inv.total)} ${esc(cur)}</td></tr>
+              <tr><td class="tk">${esc(vatRateLabel)}</td><td class="tv">${shown(inv.taxTotal)} ${esc(cur)}</td></tr>
+              <tr class="grand"><td class="tk">${esc(L.total)}</td><td class="tv">${shown(inv.total)} ${esc(cur)}</td></tr>
             </table>
           </div>
         </td>

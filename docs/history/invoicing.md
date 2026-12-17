@@ -1152,3 +1152,33 @@ counter or a price. A sales line keeps PlusMinus's average cost on the day as `u
 profit reads before today's purchase price; it is a cost figure, written only with `history` by a role that sees
 costs and never read back. Scripts: `import-sales-invoices-api.ts` and `import-cash-register-sales-api.ts` with
 `--history --before <day>`, and the new `import-receipt-bills-api.ts`.
+
+## A credit note shows its minus wherever it is shown (2026-12-17, #1340)
+
+Owner: "financially looking, credit note on an inv is cash outflow, so it should have a sign minus. Similarly debit note
+on an inv should have plus sign. Credit note on a bill should also be with minus and debit note with plus sign." Asked
+where: everywhere a note is shown, the printed PDF and the Excel exports included.
+
+- **One rule, `config/money-sign`** (`NEGATIVE_MONEY_TYPES`, `moneySign`, `shownAmount`, `signedAmount`): it moved from
+  `services/biz/money-sign.ts` (#447), which re-exports it, so the web app and the prints read the same table every sum
+  reads. A debit note is shown as an invoice is, with no sign: a „+" on it alone, beside invoices that carry none, would
+  have made the one column read two ways.
+- **Where the minus is put on**: the Sales and Purchases lists (Tax and Total, and the kanban cards), the Reports tab's
+  documents (it signed only a till storno), an order's documents card, the note's form (its line amounts and every
+  figure of its totals card, the paid and the due too), its PDF (the legacy „Стойност" column, the grid's NET and
+  GROSS columns, the totals box) and its sheet (the fields, the line amounts, the totals). The quantity and the unit
+  price stay as typed: the form takes positive figures, and the print shows what the page shows.
+- ⚠ **Storage does not change, and a figure is signed once.** A note is stored positive; the form's payload, its totals
+  and the „Словом" it writes are built from the positive figures, as before (`buildPayload` is untouched). The sign is
+  put on only where an amount is SHOWN (`shownAmount`). The readers that sign for a sum already (the list export's rows,
+  `toExportRows`; the contact ledger's lines; the contact's open-balance rows; the reports) are never signed again: the
+  single-document sheet is handed the document as stored (`signStornos: false`) and signs it itself, and
+  `PrintLineSpec.document` must be the document's own lines.
+- **„Словом" is unchanged**: the words the form wrote, the amount under the note's own title. They are stored text
+  (the note's reason), written by `upsertAmountInWords` from the positive total; a „минус" there would differ between
+  notes saved before and after, and the title already says what the amount is.
+- A till storno prints through the same PDF and sheet, and `moneySign` has always counted it negative: its print now
+  shows the minus too. Its own screens (the cash sales list, the till) are untouched.
+- Tests: `unit/note-signs` (the rule; the PDF, the grid's columns and the sheet of a credit and a debit note, both
+  directions; the payload; the screens), and `unit/print-party-identity`'s credit note, re-taken: its ten figures carry
+  the minus, and with it taken out it hashes as before.

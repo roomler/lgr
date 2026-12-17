@@ -3,6 +3,7 @@ import { tierFinalPrice, tierLabel } from 'config/price-tiers'
 import { invoiceDocI18n } from './invoice-doc.i18n.js'
 import { unitLabel } from './unit.i18n.js'
 import { documentLineFigures } from 'config/line-amounts'
+import { shownAmount } from 'config/money-sign'
 import { money, price, trimQty } from './pdf/line-format.js'
 
 /**
@@ -40,8 +41,10 @@ export interface PrintLineSpec {
   /** The lines' warehouses, by id: their names. */
   warehouses?: ReadonlyMap<string, string>
   /**
-   * The document the lines are of: its kind decides how a line's NET and GROSS are figured (`documentLineFigures`).
-   * The PDF and the sheet set it from the document they print. None: a sales invoice's.
+   * The document the lines are of: its kind decides how a line's NET and GROSS are figured (`documentLineFigures`), and
+   * the sign they print with (a credit note's minus, `config/money-sign#shownAmount`, #1340): so its lines must be
+   * the document's own, stored positive, never a row a list export has signed already. The PDF and the sheet set it
+   * from the document they print. None: a sales invoice's.
    */
   document?: { type?: string | null; direction?: string | null }
 }
@@ -80,6 +83,8 @@ export function printLineColumns(spec: PrintLineSpec, locale?: string): PrintLin
   const A = i18n.article
   const articleOf = (l: any): PrintArticle | undefined => (l?.productId ? spec.articles?.get(String(l.productId)) : undefined)
   const figures = (l: any) => documentLineFigures(l, spec.document ?? {})
+  // A line's amounts as its page shows them: a credit note's with a minus (#1340); the quantity and the price as typed.
+  const shown = (n: number) => shownAmount(spec.document?.type, n)
   const text = (heading: string, size: Def['size'], width: number, read: (l: any) => string): Def =>
     ({ heading, align: 'left', type: 'text', size, width, text: read })
   const figure = (heading: string, type: PrintCellType, width: number, read: (l: any) => unknown, show: (v: unknown) => string): Def =>
@@ -98,8 +103,8 @@ export function printLineColumns(spec: PrintLineSpec, locale?: string): PrintLin
     taxRate: figure(H.taxRate, 'percent', 9, (l) => l.taxRate, percent),
     warehouse: text(H.warehouse, 'capped', 18, (l) => (l.warehouseId ? spec.warehouses?.get(String(l.warehouseId)) ?? '' : '')),
     // NET and GROSS: the figures the document's page shows for the line, to the cent (owner, 2026-12-12).
-    lineSubtotal: figure(H.lineTotal, 'money', 15, (l) => figures(l).net, money),
-    lineTotal: figure(H.grossTotal, 'money', 15, (l) => figures(l).gross, money),
+    lineSubtotal: figure(H.lineTotal, 'money', 15, (l) => shown(figures(l).net), money),
+    lineTotal: figure(H.grossTotal, 'money', 15, (l) => shown(figures(l).gross), money),
     [`${PRODUCT_COLUMN_PREFIX}type`]: text(A.type, 'capped', 14, (l) => {
       const type = trimmed(articleOf(l)?.type)
       return (A.types as Record<string, string>)[type] ?? type

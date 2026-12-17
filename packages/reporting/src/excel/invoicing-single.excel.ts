@@ -8,8 +8,18 @@ import { invoiceDocI18n, invoiceDocTitle, printsOriginalAndCopy } from '../invoi
 import { unitLabel } from '../unit.i18n.js'
 import { printLineColumns, type PrintLineSpec } from '../print-line-columns.js'
 import { documentTexts } from '../document-texts.js'
+import { shownAmount } from 'config/money-sign'
 
 type HeaderKey = keyof ReturnType<typeof exportI18n>['header']
+
+/**
+ * One of the document's amounts as the document shows it (#1340, `config/money-sign`): a credit note's with a minus, a
+ * blank left blank. The row is the document's own, stored positive (the route asks `toExportRows` not to sign it).
+ */
+const shown = (r: { type?: string }, v: unknown): number | null => {
+  const n = numOrBlank(v)
+  return n === null ? null : shownAmount(r.type, n)
+}
 
 /**
  * Document-level fields, rendered as a label/value block (the sheet reads like the document
@@ -24,14 +34,14 @@ const SINGLE_HEADER_COLUMNS: { key: string; headerKey: HeaderKey; type?: CellTyp
   { key: 'status',       headerKey: 'status',       value: (r, locale) => statusLabel(r.status, locale) },
   { key: 'currency',     headerKey: 'currency',     value: (r) => r.currency },
   { key: 'reference',    headerKey: 'reference',    value: (r) => r.reference || '' },
-  { key: 'subtotal',     headerKey: 'subtotal',     type: 'money', value: (r) => numOrBlank(r.subtotal) },
-  { key: 'taxTotal',     headerKey: 'taxTotal',     type: 'money', value: (r) => numOrBlank(r.taxTotal) },
-  { key: 'total',        headerKey: 'total',        type: 'money', value: (r) => numOrBlank(r.total) },
-  { key: 'amountPaid',   headerKey: 'amountPaid',   type: 'money', value: (r) => numOrBlank(r.amountPaid) },
-  { key: 'amountDue',    headerKey: 'amountDue',    type: 'money', value: (r) => numOrBlank(r.amountDue) },
+  { key: 'subtotal',     headerKey: 'subtotal',     type: 'money', value: (r) => shown(r, r.subtotal) },
+  { key: 'taxTotal',     headerKey: 'taxTotal',     type: 'money', value: (r) => shown(r, r.taxTotal) },
+  { key: 'total',        headerKey: 'total',        type: 'money', value: (r) => shown(r, r.total) },
+  { key: 'amountPaid',   headerKey: 'amountPaid',   type: 'money', value: (r) => shown(r, r.amountPaid) },
+  { key: 'amountDue',    headerKey: 'amountDue',    type: 'money', value: (r) => shown(r, r.amountDue) },
 ]
 
-const SINGLE_LINE_COLUMNS: { key: string; headerKey: HeaderKey; width: number; type?: CellType; value: (l: any, i: number, locale?: string) => any }[] = [
+const SINGLE_LINE_COLUMNS: { key: string; headerKey: HeaderKey; width: number; type?: CellType; value: (l: any, i: number, locale?: string, r?: InvoiceExportRow) => any }[] = [
   { key: 'lineNo',      headerKey: 'lineNo',      width: 7,  type: 'int',      value: (_l, i) => i + 1 },
   { key: 'description', headerKey: 'description', width: 46,                   value: (l) => l.description },
   { key: 'quantity',    headerKey: 'quantity',    width: 11, type: 'quantity', value: (l) => numOrBlank(l.quantity) },
@@ -40,7 +50,8 @@ const SINGLE_LINE_COLUMNS: { key: string; headerKey: HeaderKey; width: number; t
   { key: 'unitPrice',   headerKey: 'unitPrice',   width: 13, type: 'price',    value: (l) => numOrBlank(l.unitPrice) },
   { key: 'discount',    headerKey: 'discount',    width: 11, type: 'percent',  value: (l) => numOrBlank(l.discount) },
   { key: 'taxRate',     headerKey: 'taxRate',     width: 10, type: 'percent',  value: (l) => numOrBlank(l.taxRate) },
-  { key: 'lineTotal',   headerKey: 'lineTotal',   width: 15, type: 'money',    value: (l) => numOrBlank(l.lineTotal) },
+  // The quantity and the price as typed; the line's amount with its document's sign (#1340).
+  { key: 'lineTotal',   headerKey: 'lineTotal',   width: 15, type: 'money',    value: (l, _i, _locale, r) => shown(r ?? {}, l.lineTotal) },
 ]
 
 /** Two-column layout used when the sheet carries no line table (compact mode). */
@@ -81,7 +92,7 @@ export async function generateInvoicingSingleXLSX(
   const lineDefs: { heading: string; width: number; type?: CellType; value: (l: any, i: number) => any }[] = !hasLineTable ? []
     : lineColumns ? printLineColumns({ ...lineColumns, document: row }, locale)
     : SINGLE_LINE_COLUMNS.filter(c => !allow || allow.has(c.key))
-      .map(c => ({ heading: i18n.header[c.headerKey], width: c.width, type: c.type, value: (l: any, i: number) => c.value(l, i, locale) }))
+      .map(c => ({ heading: i18n.header[c.headerKey], width: c.width, type: c.type, value: (l: any, i: number) => c.value(l, i, locale, row) }))
 
   const worksheet = workbook.addWorksheet(invoiceDocTitle(row.type, row.direction, locale).substring(0, 30), {
     // The sheet's own gridlines stay on, so the cells around and below the document keep
@@ -234,11 +245,11 @@ export async function generateInvoicingSingleXLSX(
       const labelStart = totalCol > 2 ? 2 : 1
       const labelEndT = Math.max(labelStart, totalCol - 1)
       const totals: [string, number | null | undefined, boolean][] = [
-        [i18n.header.subtotal,   numOrBlank(row.subtotal),   false],
-        [i18n.header.taxTotal,   numOrBlank(row.taxTotal),   false],
-        [i18n.header.total,      numOrBlank(row.total),      true],
-        [i18n.header.amountPaid, numOrBlank(row.amountPaid), false],
-        [i18n.header.amountDue,  numOrBlank(row.amountDue),  false],
+        [i18n.header.subtotal,   shown(row, row.subtotal),   false],
+        [i18n.header.taxTotal,   shown(row, row.taxTotal),   false],
+        [i18n.header.total,      shown(row, row.total),      true],
+        [i18n.header.amountPaid, shown(row, row.amountPaid), false],
+        [i18n.header.amountDue,  shown(row, row.amountDue),  false],
       ]
       totals.forEach(([label, amount, grand]) => {
         if (amount === null || amount === undefined) return

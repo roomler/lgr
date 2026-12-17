@@ -180,12 +180,16 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  * of it, and the body's `padding-bottom: 14mm` that reserved its room, and nothing else: every string these hashes
  * read, before and after, was diffed whole. They were 9a49156b…, 4840bb02…, 4d76d011…, 33e07613…, dc360c6f…,
  * 0bf9ba83…, 510e6fcc…, 1c242a58…, and the cash sale without a discount 0c26df57…. The worksheets keep theirs.
+ *
+ * The credit note was re-taken on 2026-12-17 (#1340), when a credit note began to print its amounts with a minus
+ * (owner: a credit note is money out). Its ten figures (two line values, the tax base, the VAT and the total, on each
+ * copy) carry the minus and nothing else changed: with the minus taken out of them, it hashes to 3aa2db7b… again.
  */
 const BEFORE: Record<string, string> = {
   'invoice: sales invoice, with its place (bg)': '78b6b1da7d180e0c0587d048ed2d108323ff3aa5f2456fc21fe41977dda1a8c1',
   'invoice: sales invoice, no place (en)': '1f0618ca347f31e4e277ccb702af8b21cb62ed919be91830ae37041d54e63ecb',
   'invoice: bill (bg)': '833273a7cb03dcd6cffba6e944a14c8c3a97b1dfb2e1e2d09841cf27a368c7a2',
-  'invoice: credit note (de)': '3aa2db7bf51a0066574e36c5c5496ad9b5ea2906b263c5ec72f1ca1257982254',
+  'invoice: credit note (de)': '47aa3a03feec094c6d962624daa6943fa6a68b42fb10035203561e8c99ea529a',
   'invoice: draft proforma (mk)': '3ee0b60a0c3ce1be881c6edb1a2f13b6f6a3e015246257af75efe7f1b82c0aa2',
   'invoice: cash sale (bg)': 'a7ff426804daa2666d05a3b743b17ce8fc3ecdb4530d176bdf1a88ff1f12a994',
   'companion: certificate (bg)': 'b42cb8e3d353cf8c88835558ec286c6af037eba1d2ef38944036c3572185a3b4',

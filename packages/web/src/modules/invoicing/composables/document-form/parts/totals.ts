@@ -5,6 +5,7 @@
 import { computed } from 'vue'
 import { formatPrice } from 'ui-shared/format'
 import { lineFigures } from 'config/line-amounts'
+import { shownAmount } from 'config/money-sign'
 import { computeTotals, round2 } from '../document-payload'
 import type { FormState, Line } from './state'
 
@@ -37,12 +38,20 @@ export function useFormTotals(s: FormState) {
   function fmtCurrency(amount: number): string {
     return formatCurrency(amount, form.currency || baseCurrency.value, localeCode.value)
   }
+  /**
+   * One of the document's amounts as it is shown (owner, 2026-12-17, #1340): a credit note's with a minus, on the sales
+   * side and the purchase side alike (`config/money-sign`). Display only: the lines keep the positive quantities and
+   * prices the person types, and the totals the payload and „Словом" are built from stay as they are.
+   */
+  function fmtAmount(amount: number): string {
+    return fmtCurrency(shownAmount(config.apiType, amount))
+  }
   /** A unit price (a line's, the cost a line was received at): four decimals, where an amount has two (FR-31 D-5). */
   function fmtPrice(price: number): string {
     return formatPrice(price, form.currency || baseCurrency.value, { lang: localeCode.value })
   }
 
-  return { totals, subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtPrice }
+  return { totals, subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtAmount, fmtPrice }
 }
 
 export type FormTotals = ReturnType<typeof useFormTotals>
