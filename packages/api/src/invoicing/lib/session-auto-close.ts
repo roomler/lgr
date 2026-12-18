@@ -20,6 +20,10 @@
  *  - **Never over a failed close that does not say its Z never ran.** An open session with `fiscalStatus: 'failed'` is
  *    left alone unless its `zNotRun` names the very error it carries (a clear refusal this release recorded): a failure
  *    an older release left (a timeout, a bridge that dropped, a Z that printed and was not recorded) is a person's.
+ *  - **A Z is owed only on a device that is not online** (the owner's ruling): one that answers and refuses the Z
+ *    (locked, not fiscalized) leaves the session open, a person's, marked `autoCloseLeft` (`device_refused`) for POS
+ *    Sessions, and the till keeps selling (#1349, fourth review); so does a Z that never ran on an online device the
+ *    device did not refuse (`z_not_run`: `bad_input`, `unsupported`, a Tremol NAK; fifth review).
  *  - A session being closed (`closing_control`) is not touched: a live close is somebody's, and a person's dead one goes
  *    back to `open` only when a person presses (`reopenDeadClose`). The automatic close's own dead close (its process
  *    died in the Z) is put back by the pass, past the same lease, marked `zInDoubtAt`: a person's from then on, and the
@@ -31,12 +35,9 @@
 import { Org, POSSession, User } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { logger } from 'services/logger'
-import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
 import { BULGARIAN_TIME_ZONE, knownTimeZone, localDayOf, localInstant } from 'services/biz/local-day'
-import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { deviceTurnTaken } from 'fiscal/device-turn'
-import { fiscalSelf } from 'fiscal/fiscal-route'
-import { DEVICE_AMBIGUOUS, autoClosable, autoCloseDevice, awayTooRecently, closeIsDead, closeSession, reopenDeadClose } from './session-close.js'
+import { DEVICE_AMBIGUOUS, autoClosable, autoCloseDevice, awayTooRecently, closeIsDead, closeSession, deviceHeldNow, reopenDeadClose } from './session-close.js'
 
 export { RECENTLY_LOST_MS } from './session-close.js'
 
@@ -78,10 +79,10 @@ export type AutoCloseOutcome =
 /** Why the session's device keeps it open this pass, or null when the close may go ahead here. */
 async function deviceWait(orgId: string, device: { id: string; deviceNumber?: string }): Promise<string | null> {
   if (deviceTurnTaken(device.id)) return 'device_busy'
-  if (isDeviceConnected(device.id)) return null
-  // Held by another process: its turn is there, and so is its close.
-  const row: any = await livePresence({ orgId, deviceNumber: String(device.deviceNumber) })
-  if (row && row.podId !== POD_ID && !(fiscalSelf() && row.podAddr === fiscalSelf())) return 'held_elsewhere'
+  // Held by another process: its turn is there, and so is its close. (The close asks again right before it owes a Z.)
+  const held = await deviceHeldNow(orgId, device)
+  if (held === 'held_here') return null
+  if (held) return held
   // Nothing holds it: owed, unless its bridge only just dropped or this process only just started (the close asks again).
   return awayTooRecently(device.id)
 }

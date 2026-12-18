@@ -1311,3 +1311,46 @@ refused for no paper was read as never run; and a counter that did not move was 
 - **Only a sale can spend a CS number** (it draws it before its turn); a keyless storno now waits under a placeholder
   and draws in its turn. No УНП is ever spent.
 - **A paper or printer state in a Z's refusal, or a counter that did not move, is `unknown`**, for a manager.
+
+The fourth fresh review (2026-12-18) held at the merge (#1360, `f42468193`), the automatic close off in every org; its
+follow-ups landed before any org turned it on: an owed Z on D1 refused the sales, refunds and stornos of the till on D2;
+a device that answered and refused the Z (locked, not fiscalized) owed it, where the owner's ruling covered only a
+device not online; the presence read before the claim was not read again before owing; the owed session's stored report
+had no Z number; a close whose lease another press took answered "already being closed" over an open session; and the
+write after an automatic close's Z got no answer could land on a session a person held.
+
+- ⚠ **Only the owed Z of the device the document prints on refuses it** (its
+  `printer.deviceId`): asked of every device of the warehouse, a Z owed (or `unknown`) on D1 stopped the till on D2.
+- ⚠ **A Z is owed only on a device that is not online** (the owner's ruling, fourth review): nothing holds it, or it went
+  before the Z was sent (`not_connected`), or it gave no answer (may have printed). A device that answers and refuses the
+  Z (locked, not fiscalized, a Tremol NAK; not busy, not `zRefusedMidPrint`) leaves the session open as a person's close
+  does: `fiscalStatus: 'failed'` with no `zNotRun` (no pass tries it again), `autoCloseLeft` (`device_refused`) for POS
+  Sessions, `auto_close_left` on the trail, and the till keeps selling.
+- ⚠ **The device's presence is read again before a close owes a Z it has not yet tried** (`!zOwed.attemptedAt`;
+  `deviceHeldNow`, every pod's rows): a bridge that registered on another pod since the pass looked holds the device, and
+  the session waits for the next pass; a read that fails is a wait too (`presence_unread`, fifth review). This narrows
+  the window between pods; it does not close it: a bridge registering between that read and the commit is still owed a
+  Z, which then prints first in its next turn.
+- ⚠ **A close that lost its hold says so** (`close_taken_over`, en/bg/de/mk): its lease lapsed while it waited for the
+  device, and another press put the session back or took it. Never "already being closed" over an open session. What a
+  close writes after it lost its hold is only a Z's answer that printed (`Z_NOT_RECORDED`), whoever holds it now; an
+  automatic close's Z that got no answer marks the session only while that close still holds it (`holdsIt`, with its
+  `autoCloseClaimedAt`).
+- ⚠ **`judgeLostZ` reads what a person on the keypad can change** (fourth review, no guard): registers refilled by hand
+  (a service-in) after a Z that printed read "not printed", and the owed Z prints a second, empty Z, which the session
+  keeps as its own; after a card-only day (registers at 0) a receipt printed by hand on the keypad moves the counter, and
+  a Z that did not print reads "printed", so the day's totals land in the next Z. While a session's Z is owed nobody
+  prints on its device by hand. A manager who sees either compares the device's last Z (its number and time, the
+  journal) with the session: two Zs need nothing more; a day with no Z of its own gets one printed now from the device
+  page, before the next sale.
+
+The fifth fresh review (2026-12-18, #1377) found nothing that blocks, and these were mended before any org turned the
+close on: a close that only waited (the presence re-read, a busy device, a bridge just lost, an owed Z) released the
+session without the `zNotRun` its claim found, so a session a person's refused close had left to the pass was skipped
+by every later pass, with no chip; an owed Z that printed between the close's commit and its report's write left the
+report without its number; a device id that is no ObjectId threw a cast error at a door (a 500); a failed presence
+re-read left the session `closing_control`, to be reopened in doubt with no Z sent; and `bad_input`, `unsupported`
+and a Tremol NAK were said as "the device refused" (now `z_not_run`, still a person's).
+
+- ⚠ **A close that only waits puts the session back as its claim found it** (`release()` with no failure): `zNotRun`
+  and the failure it names stay.

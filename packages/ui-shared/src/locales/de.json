@@ -1401,6 +1401,8 @@
       "closedAutomaticallyTitle": "Automatisch geschlossen",
       "closingAutomaticallyTitle": "Wird automatisch geschlossen",
       "closingAutomatically": "Diese Sitzung wird gerade zur Abschlusszeit der Organisation automatisch geschlossen. Sehen Sie gleich noch einmal nach: Sie wird geschlossen, oder, falls etwas sie aufhält, bleibt sie geöffnet und Sie können sie schließen.",
+      "takenOverTitle": "Ein anderer Abschluss hat übernommen",
+      "takenOver": "Dieser Abschluss hat zu lange auf das Fiskalgerät gewartet, und inzwischen hat ein anderer Abschluss der Sitzung übernommen. Für diesen wurde nichts gedruckt. Sehen Sie sich die Sitzung an: Ist sie noch geöffnet, schließen Sie sie erneut.",
       "closedAutomatically": "Diese Sitzung wurde zur Abschlusszeit der Organisation automatisch geschlossen. Es gibt nichts mehr abzuschließen: Öffnen Sie eine neue Sitzung, um weiter zu verkaufen.",
       "interrupted": "Der Z-Bericht wurde möglicherweise gedruckt, und die Sitzung ist wieder offen. Prüfen Sie das Gerät. Wurde der Z-Bericht gedruckt, schließen Sie ohne Fiskalbericht ab (das kann ein Manager). Wenn nicht, schließen Sie erneut ab.",
       "closeAgain": "Diese Sitzung erneut abschließen",
@@ -1660,6 +1662,9 @@
       "autoClosedTitle": "Niemand hat sie geschlossen, daher schloss sie sich um {at} von selbst. Niemand hat die Kasse gezählt.",
       "zOwed": "Z-Bericht ausstehend",
       "zOwedTitle": "Das Fiskalgerät hat beim Schließen nicht geantwortet. Der Z-Bericht wird zuerst gedruckt, sobald das Gerät wieder da ist. Letzter Fehler: {error}",
+      "autoCloseLeft": "Für eine Person offen gelassen",
+      "autoCloseLeftTitle": "Der automatische Abschluss hat diese Sitzung nicht geschlossen: Das Fiskalgerät hat geantwortet und den Z-Bericht abgelehnt (gesperrt, nicht fiskalisiert). Die Kasse verkauft weiter. Bringen Sie das Gerät in Ordnung und schließen Sie dann die Sitzung. Gerätefehler: {error}",
+      "autoCloseLeftNotRunTitle": "Der automatische Abschluss hat diese Sitzung nicht geschlossen: Der Z-Bericht wurde auf dem Fiskalgerät, das online ist, nicht ausgeführt (der Treiber kann ihn nicht ausführen, oder das Gerät hat den Befehl nicht angenommen). Die Kasse verkauft weiter. Prüfen Sie das Gerät und schließen Sie dann die Sitzung. Fehler: {error}",
       "zOwedUnknownTitle": "Ein Versuch, den Z-Bericht zu drucken, wurde vielleicht gedruckt, und das Gerät kann es nicht sagen. Ein Manager prüft das Gerät.",
       "printOwedZ": "Ausstehenden Z-Bericht drucken",
       "owedZPrinted": "Der ausstehende Z-Bericht wurde gedruckt",
@@ -2200,7 +2205,8 @@
         "z_owed": "Z-Bericht ausstehend",
         "z_report_found": "Z-Bericht als gedruckt erkannt",
         "z_owed_not_printed": "Geschuldeter Z-Bericht: nicht gedruckt",
-        "z_owed_settled": "Geschuldeter Z-Bericht als von Hand gedruckt erfasst"
+        "z_owed_settled": "Geschuldeter Z-Bericht als von Hand gedruckt erfasst",
+        "auto_close_left": "Vom automatischen Abschluss offen gelassen"
       },
       "module": {
         "accounting": "Buchhaltung",
@@ -2818,6 +2824,7 @@
         "zInDoubtAt": "Z-Bericht unklar seit",
         "autoCloseClaimedAt": "Automatischer Abschluss hält sie seit",
         "closeInterruptedUntold": "Unterbrochener Abschluss noch nicht gemeldet",
+        "autoCloseLeft": "Vom automatischen Abschluss offen gelassen",
         "zNotRun": "Z-Bericht nachweislich nicht gelaufen",
         "zOwed": "Ausstehender Z-Bericht"
       }

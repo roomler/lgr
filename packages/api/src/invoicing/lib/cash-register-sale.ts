@@ -124,7 +124,7 @@ async function createCashSale(sale: CashSaleRequest) {
       assertJoinedSaleTender(body.paymentMethod || 'cash', context.printer)
       // FR-20.49 — Прил. 29 т. 8, as at the till: no receipt opens on a device not reached in two hours. A NEW
       // sale only: a keyed retry was settled above, and refusing it now would strand its receipt.
-      await assertSaleMayOpen(orgId, createCtx.joined.warehouseId)
+      await assertSaleMayOpen(orgId, createCtx.joined.warehouseId, context.printer)
     }
   } catch (e: any) {
     if (e instanceof RegisterRefusal) {

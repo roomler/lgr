@@ -413,6 +413,12 @@ async function submit() {
       }
       return
     }
+    // #1349 (fourth review): another close took this one's hold on the session while it waited for the device. Nothing
+    // printed for this one, and the session may be open or closed by now: under its own title, never "still open".
+    if (refused?.code === 'close_taken_over') {
+      result.value = { kind: 'unknown', title: t('pos.close.takenOverTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
+      return
+    }
     result.value = refused?.code === 'receipt_open'
       // Not a failure: a sale is printing on the device, and closing again after it works.
       ? { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: t('pos.close.receiptOpen') }

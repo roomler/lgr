@@ -38,7 +38,7 @@ import { mapTaxRateToVatGroup } from 'fiscal/vat-groups'
 import { fiscalOperation } from 'fiscal/in-flight'
 import { deviceTurn, inDeviceTurn } from 'fiscal/device-turn'
 // FR-9.12: a Z a session's close owes its device goes first in each turn on it (installed on import).
-import { printOwedZOfWarehouse, readZEvidence, type ZEvidence } from './owed-z.js'
+import { printOwedZOfDevice, readZEvidence, type ZEvidence } from './owed-z.js'
 import { printerForOperation } from 'fiscal/bridge-hold'
 import { fiscalSelf } from 'fiscal/fiscal-route'
 import { stagedPrint } from 'fiscal/print-stage'
@@ -478,10 +478,11 @@ function assertStornoTender(refund: { method: string; amount: number }[] | undef
  * FR-20.49 — Прил. 29 т. 8: no fiscal receipt opens on a device not reached in two hours (SUPTO
  * production mode only). For a NEW document only: a retry of one that already opened must finish.
  */
-export async function assertSaleMayOpen(orgId: string, warehouseId: unknown): Promise<void> {
-  // FR-9.12: a Z a session closed by itself owes a device held here prints first. One that does not print refuses the
-  // sale before anything of it is written, in the words of why.
-  const owed = await printOwedZOfWarehouse(orgId, warehouseId)
+export async function assertSaleMayOpen(orgId: string, warehouseId: unknown, printer: { deviceId: string } | null | undefined): Promise<void> {
+  // FR-9.12: a Z a session closed by itself owes on the device this document prints on (`printer`) prints first. One that
+  // does not print refuses the document before anything of it is written, in the words of why. Another device's owed Z
+  // refuses nothing here (#1349, fourth review).
+  const owed = await printOwedZOfDevice(orgId, printer?.deviceId)
   if (owed) throw new RegisterRefusal(409, owed)
   const verdict = await maySaleOpen(orgId, warehouseId as any)
   if (verdict.ok) return
@@ -809,8 +810,9 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
     // #467: a sale that printed a slip is reversed by one, on its device, as a refund's storno is. With the device
     // away nothing prints, as before: a slip has no legal weight, and nothing on the device holds the sale.
     const printsSlip = !printsReceipt && !!c.printer?.printsText && printedAsText(original)
-    // FR-9.12: a Z the device owes prints first, or the storno is refused before its claim, with nothing written or drawn.
-    const owed = (printsReceipt || printsSlip) && session ? await printOwedZOfWarehouse(orgId, session.warehouseId) : undefined
+    // FR-9.12: a Z the storno's device owes prints first, or the storno is refused before its claim, with nothing written or
+    // drawn. Only its own device's (#1349, fourth review).
+    const owed = (printsReceipt || printsSlip) && session ? await printOwedZOfDevice(orgId, c.printer?.deviceId) : undefined
     if (owed) throw new RegisterRefusal(409, owed)
 
     /**

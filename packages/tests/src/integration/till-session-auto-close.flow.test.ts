@@ -5,11 +5,12 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { forgetDevices, reconnect, tillApp, tillWorld, type TillWorld } from '../helpers/till-world'
 import { draftOf, gate, pay, send, until } from '../helpers/receipt-world'
 import { createTestAccount, createTestContact, createTestFiscalDevice } from '../helpers/factories'
-import { autoCloseTick, closeMomentInWindow, lastCloseMoment } from 'api/src/invoicing/lib/session-auto-close'
+import { AUTO_CLOSE_TURN_WAIT_MS, autoCloseTick, closeMomentInWindow, lastCloseMoment } from 'api/src/invoicing/lib/session-auto-close'
 import { closeSession, CLOSE_INTERRUPTED_ERROR, CLOSE_LEASE_MS, OWED_Z_LEASE_MS } from 'api/src/invoicing/lib/session-close'
-import { judgeLostZ, printOwedZ, zMayHavePrinted } from 'api/src/invoicing/lib/owed-z'
+import { EltradeSimulator } from '../helpers/eltrade-simulator'
+import { RECONNECT_DELAY_MS, judgeLostZ, printOwedZ, printOwedZOfDevice, zMayHavePrinted } from 'api/src/invoicing/lib/owed-z'
 import { fiscalDeviceController } from 'api/src/controllers/fiscal-device.controller'
-import { EltradeError } from 'fiscal/eltrade'
+import { EltradeError, EltradeFiscalPrinter } from 'fiscal/eltrade'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { deviceTurn } from 'fiscal/device-turn'
 import { drainPostings } from 'services/biz/postings/posting.service'
@@ -283,10 +284,11 @@ describe('a session left open past the org\'s time closes by itself (FR-9.11)', 
     expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'owed' }])
   })
 
-  it('a Z the older drivers clearly refused is owed plainly, not left for a manager to judge', async () => {
+  it('a Z the older drivers clearly never sent is owed plainly; one their device did not take (a Tremol NAK) is a person\'s (z_not_run)', async () => {
+    // The command refused before it was written: the device is not online, and the Z is owed plainly, never `unknown`.
     const w = await world()
     unregisterPrinter(w.deviceId)
-    registerPrinter(w.deviceId, noReadsDriver(async () => { throw new Error('Tremol NAK: command rejected') }))
+    registerPrinter(w.deviceId, noReadsDriver(async () => { throw new Error('Failed to send fiscal command: socket closed') }))
     try {
       expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'owed' }])
       const s = await sessionOf(w.sessionId)
@@ -294,6 +296,21 @@ describe('a session left open past the org\'s time closes by itself (FR-9.11)', 
       expect(s.zOwed.attemptedAt).toBeUndefined()
     } finally {
       unregisterPrinter(w.deviceId)
+    }
+    // A NAK: the frame was not taken, and the Z never ran. Not owed: left open for a person (#1349, fourth review), under
+    // its own reason: the device did not refuse the Z (fifth review).
+    const v = await world()
+    unregisterPrinter(v.deviceId)
+    registerPrinter(v.deviceId, noReadsDriver(async () => { throw new Error('Tremol NAK: command rejected') }))
+    try {
+      expect((await autoCloseTick(AFTER_TIME)).outcomes.filter(o => o.sessionId === v.sessionId))
+        .toEqual([{ sessionId: v.sessionId, closed: false, reason: 'z_not_run' }])
+      const s = await sessionOf(v.sessionId)
+      expect(s.status).toBe('open')
+      expect(s.zOwed).toBeUndefined()
+      expect(s.autoCloseLeft.reason).toBe('z_not_run')
+    } finally {
+      unregisterPrinter(v.deviceId)
     }
   })
 
@@ -428,15 +445,34 @@ describe('a session left open past the org\'s time closes by itself (FR-9.11)', 
     expect(s.zOwed).toBeUndefined()
   })
 
-  it('a device that refuses the Z: the session closes and the Z is owed, not printed', async () => {
+  it('a device that answers and refuses the Z: the session stays open, a person\'s, and the till keeps selling (fourth review)', async () => {
     const w = await world()
+    expect((await w.sell(2)).status).toBe(200)
+    // The device is online and refuses the Z clearly (not allowed now: no paper or printer state).
     w.sim!.refuseZ = true
     const { outcomes } = await autoCloseTick(AFTER_TIME)
-    expect(outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'owed' }])
+    expect(outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'device_refused' }])
     const s = await sessionOf(w.sessionId)
-    expect(s.zOwed.state).toBe('owed')
-    expect(s.zOwed.attemptedAt).toBeUndefined()
-    expect(s.zOwed.error).toBeTruthy()
+    expect(s.status).toBe('open')
+    expect(s.zOwed).toBeUndefined()
+    expect(s.autoClosedAt).toBeUndefined()
+    expect(s.fiscalStatus).toBe('failed')
+    expect(s.zNotRun).toBeUndefined()
+    expect(s.autoCloseLeft).toMatchObject({ reason: 'device_refused' })
+    expect(s.autoCloseLeft.error).toBeTruthy()
+    // The device is not flipped to `error` by an automatic refusal: the till keeps selling on it (fifth review).
+    expect(((await FiscalDevice.findById(w.deviceId).lean().exec()) as any).status).not.toBe('error')
+    await until(async () => (await audits(w, 'auto_close_left')) === 1, 'the trail says it was left for a person')
+    // A person's from now on: no pass tries it again, even with the device put right.
+    w.sim!.refuseZ = false
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([])
+    expect(zs(w)).toBe(0)
+    // The till keeps selling, and a person closes it with its Z; the mark goes with the close.
+    expect((await w.sell(1)).status).toBe(200)
+    const closed = await w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 136 } })
+    expect(closed.status).toBe(200)
+    expect(zs(w)).toBe(1)
+    expect((await sessionOf(w.sessionId)).autoCloseLeft).toBeUndefined()
   })
 })
 
@@ -995,10 +1031,13 @@ describe('the owed Z by hand (FR-9.12, second review)', () => {
     await until(() => reached, 'the owed Z reached the device')
     expect((await w.call('POST', `/trade/pos/session/${w.sessionId}/owed-z`, { printed: true })).status).toBe(200)
     held.open()
-    await until(async () => !!(await sessionOf(w.sessionId)).zReportNumber, 'the Z\'s answer kept')
+    // The Z's answer, then its number in the stored report, written right after it.
+    await until(async () => !!(await sessionOf(w.sessionId)).report?.zReportNumber, 'the Z\'s answer kept')
     const s = await sessionOf(w.sessionId)
     expect(s.zOwed.state).toBe('settled')
     expect(s.zReport?.raw).toBeTruthy()
+    // Its stored report names the Z too (fourth review).
+    expect(s.report?.zReportNumber).toBe(s.zReportNumber)
     expect(zs(w)).toBe(1)
   })
 })
@@ -1129,6 +1168,9 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
     w.sim!.refuseZ = true
     reconnect(w)
     await until(async () => !!(await sessionOf(w.sessionId)).zOwed?.error, 'the reconnect tried and was refused')
+    // Every look a registration started has run, refused: the world's own registration starts one too, and on a fast
+    // machine it can be the look that was refused, leaving the reconnect's to print the Z before the page's.
+    await new Promise(r => setTimeout(r, RECONNECT_DELAY_MS + 500))
     w.sim!.refuseZ = false
     const r = await w.call('POST', `/fiscal/device/${w.deviceId}/z-report`, { confirmed: true })
     expect(r.status).toBe(200)
@@ -1276,6 +1318,518 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
     await new Promise(r => setTimeout(r, 300))
     expect(zs(w)).toBe(1)
   })
+})
+
+describe('the automatic close after the fourth review (FR-9.11, FR-9.12)', () => {
+  /** A second device in the warehouse, played by a simulator of its own, held here. Unregistered by the caller. */
+  async function secondDevice(w: TillWorld, deviceNumber = 'ED654321') {
+    const d = await createTestFiscalDevice(w.org._id, w.warehouse._id, {
+      name: 'Eltrade B', deviceNumber, manufacturer: 'eltrade', connectionType: 'browser', status: 'online', isActive: true,
+    } as any)
+    const id = String(d._id)
+    const sim = new EltradeSimulator()
+    registerPrinter(id, new EltradeFiscalPrinter(sim.exchange, id))
+    return { id, sim }
+  }
+
+  it('an owed Z refuses only its own device: D1 owes a Z nobody can judge, and a sale on D2 prints', async () => {
+    const w = await world({ openingBalance: 0 })
+    expect((await w.sell(2)).status).toBe(200)
+    away(w)
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'owed' }])
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { 'zOwed.state': 'unknown', 'zOwed.attemptedAt': new Date() } }).exec()
+    const d2 = await secondDevice(w)
+    try {
+      reconnect(w) // D1 is back, and its owed Z waits for a manager
+      const opened = await w.call('POST', '/trade/pos/session', { warehouseId: String(w.warehouse._id), openingBalance: 0, currency: 'EUR' })
+      expect(opened.status).toBe(200)
+      const next = String(opened.json.session.id ?? opened.json.session._id)
+      const sold = await w.call('POST', `/trade/pos/session/${next}/transaction`, w.saleBody(1))
+      expect({ status: sold.status, body: sold.status === 200 ? null : sold.json }).toEqual({ status: 200, body: null })
+      const sale: any = await Invoice.findById(sold.json.transaction.id).lean().exec()
+      expect(sale.register.fiscalDeviceNumber).toBe('ED654321')
+      expect(sale.register.unp).toMatch(/^ED654321-/)
+      expect(d2.sim.executed.length).toBeGreaterThan(0)
+      // D1 itself still refuses, and prints nothing until a manager says.
+      expect((await printOwedZ(w.deviceId)).refusal).toMatchObject({ code: 'z_owed', reason: 'unknown' })
+      expect(zs(w)).toBe(0)
+    } finally {
+      unregisterPrinter(d2.id)
+    }
+  })
+
+  it('the device\'s presence is read again right before the close owes: a bridge another pod took meanwhile, no Z owed', async () => {
+    const w = await world()
+    away(w)
+    // The pass looked (nothing held the device) and claimed; then the bridge registers on another pod.
+    const distinct = Invoice.distinct.bind(Invoice)
+    let looks = 0
+    const spy = spyOn(Invoice, 'distinct').mockImplementation(((...args: any[]) => {
+      looks++
+      if (looks === 2) {
+        return { exec: async () => {
+          await FiscalPresence.create({
+            orgId: w.org._id, deviceNumber: 'ED123456', deviceId: w.deviceId, kind: 'user', label: 'another till', podId: 'another-pod',
+            connId: 'c1', connectedAt: new Date(), heartbeatAt: new Date(),
+          } as any)
+          return (distinct as any)(...args).exec()
+        } }
+      }
+      return (distinct as any)(...args)
+    }) as any)
+    let pass: Awaited<ReturnType<typeof autoCloseTick>>
+    try {
+      pass = await autoCloseTick(AFTER_TIME)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(looks).toBeGreaterThanOrEqual(2)
+    expect(pass.outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'held_elsewhere' }])
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.zOwed).toBeUndefined()
+    expect(s.fiscalStatus).toBeUndefined()
+    expect(s.autoCloseClaimedAt).toBeUndefined()
+  })
+
+  it('the owed Z\'s session keeps its Z number in its stored report, for a reprint and the report\'s page', async () => {
+    const w = await world()
+    expect((await w.sell(2)).status).toBe(200)
+    away(w)
+    await autoCloseTick(AFTER_TIME)
+    expect((await sessionOf(w.sessionId)).report?.zReportNumber).toBeUndefined()
+    reconnect(w)
+    // The session closed on it, then its stored report given the Z's number, right after.
+    await until(async () => !!(await sessionOf(w.sessionId)).report?.zReportNumber, 'the owed Z printed on reconnect, its number in the report')
+    const s = await sessionOf(w.sessionId)
+    expect(s.fiscalStatus).toBe('closed')
+    expect(s.zReportNumber).toBeTruthy()
+    expect(s.report.zReportNumber).toBe(s.zReportNumber)
+    const page = await w.call('GET', `/trade/pos/session/${w.sessionId}/report`)
+    expect(page.status).toBe(200)
+    expect(page.json.report.zReportNumber).toBe(s.zReportNumber)
+  })
+
+  it('a person\'s close whose hold another press took while it waited for the device says so, in four languages', async () => {
+    const w = await world()
+    const held = gate()
+    const holder = deviceTurn(w.deviceId, () => held.closed)
+    const pressed = w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 } })
+    await until(async () => (await sessionOf(w.sessionId)).status === 'closing_control', 'the close holds the session and waits for its turn')
+    // Its lease lapsed, and another press put the session back (`reopenDeadClose`).
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { status: 'open' }, $unset: { closeLeaseUntil: 1 } }).exec()
+    held.open()
+    await holder
+    const r = await pressed
+    expect(r.status).toBe(400)
+    expect(r.json.code).toBe('close_taken_over')
+    const key = receiptRefusalKey(r.json)
+    expect(key).toBe('pos.close.takenOver')
+    for (const loc of LOCALES) {
+      expect(typeof textOf(catalogue(loc), key!)).toBe('string')
+      expect(typeof textOf(catalogue(loc), 'pos.close.takenOverTitle')).toBe('string')
+    }
+    expect((await sessionOf(w.sessionId)).status).toBe('open')
+    expect(zs(w)).toBe(0)
+  })
+
+  it('a Z that lost its answer, then a close that could not be recorded: nothing is written over a person who holds the session now', async () => {
+    const w = await world()
+    await postingOn(w)
+    w.sim!.dropAfter = Z
+    // The record fails; by the time the close puts the session back, a person's close holds it.
+    const dies = spyOn(PostingJob, 'updateOne').mockImplementation((() => { throw new Error('the database went away') }) as any)
+    const write = POSSession.updateOne.bind(POSSession)
+    let tookOver = false
+    const person = spyOn(POSSession, 'updateOne').mockImplementation(((filter: any, update: any, ...rest: any[]) => {
+      if (tookOver || filter?.status !== 'closing_control' || update?.$set?.fiscalError !== CLOSE_INTERRUPTED_ERROR) return (write as any)(filter, update, ...rest)
+      tookOver = true
+      return {
+        exec: async () => {
+          await (write as any)({ _id: w.sessionId }, { $set: { status: 'closing_control', closeLeaseUntil: new Date(Date.now() + 60_000) }, $unset: { autoCloseClaimedAt: 1 } }).exec()
+          return (write as any)(filter, update, ...rest).exec()
+        },
+      }
+    }) as any)
+    try {
+      expect((await autoCloseTick(AFTER_TIME)).outcomes[0]).toMatchObject({ sessionId: w.sessionId, closed: false })
+    } finally {
+      person.mockRestore()
+      dies.mockRestore()
+    }
+    expect(tookOver).toBe(true)
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('closing_control')
+    expect(s.closeInterruptedUntold).toBeUndefined()
+    expect(s.zInDoubtAt).toBeUndefined()
+    expect(s.fiscalDeviceId).toBeUndefined()
+    expect(zs(w)).toBe(1)
+  })
+
+  it('two devices and nothing printed: a person\'s (device_ambiguous)', async () => {
+    const w = await world({ openingBalance: 0 })
+    expect((await sessionOf(w.sessionId)).deviceFloat?.deviceNumber).toBeUndefined()
+    await createTestFiscalDevice(w.org._id, w.warehouse._id, { deviceNumber: 'ED654321', manufacturer: 'eltrade', isActive: true } as any)
+    away(w)
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'device_ambiguous' }])
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.zOwed).toBeUndefined()
+  })
+
+  it('documents on a device deactivated since (replaced by another): a person\'s (device_ambiguous)', async () => {
+    const w = await world()
+    expect((await w.sell(2)).status).toBe(200)
+    await createTestFiscalDevice(w.org._id, w.warehouse._id, { deviceNumber: 'ED654321', manufacturer: 'eltrade', isActive: true } as any)
+    await FiscalDevice.updateOne({ _id: w.deviceId }, { $set: { isActive: false } }).exec()
+    away(w)
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'device_ambiguous' }])
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.zOwed).toBeUndefined()
+  })
+
+  it('the look before the close touches anything: a session no longer the automatic close\'s is not even read for its documents', async () => {
+    const w = await world()
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { zInDoubtAt: new Date() } }).exec()
+    const s: any = await POSSession.findById(w.sessionId).lean().exec()
+    const reads = spyOn(Invoice, 'find')
+    let answer: any
+    try {
+      answer = await closeSession({
+        orgId: w.orgId, id: w.sessionId, session: s, user: { id: String(w.user._id) }, body: {}, isManager: false,
+        status: (code: number, body: any) => ({ refused: code, body }), auto: { waitMs: AUTO_CLOSE_TURN_WAIT_MS },
+      })
+      expect(reads.mock.calls.length).toBe(0)
+    } finally {
+      reads.mockRestore()
+    }
+    expect(answer).toMatchObject({ refused: 400 })
+    expect((await sessionOf(w.sessionId)).status).toBe('open')
+  })
+
+  it('the turn wait inside the close is AUTO_CLOSE_TURN_WAIT_MS: a turn taken after the pass looked keeps the session open', async () => {
+    const w = await world()
+    const held = gate()
+    let holder: Promise<unknown> | undefined
+    // The pass looked (the turn was free) and claimed; then a sale takes the turn, and keeps it.
+    const distinct = Invoice.distinct.bind(Invoice)
+    let looks = 0
+    const spy = spyOn(Invoice, 'distinct').mockImplementation(((...args: any[]) => {
+      if (++looks === 2) holder = deviceTurn(w.deviceId, () => held.closed)
+      return (distinct as any)(...args)
+    }) as any)
+    // A close that waited for the default turn wait (minutes) gets the turn after this, and prints its Z: the test fails.
+    // Far past the 5 s, so a slow machine between the look and the close's own request for the turn changes nothing.
+    const LATE_MS = AUTO_CLOSE_TURN_WAIT_MS + 25_000
+    const late = setTimeout(() => held.open(), LATE_MS)
+    const started = Date.now()
+    let pass: Awaited<ReturnType<typeof autoCloseTick>>
+    try {
+      pass = await autoCloseTick(AFTER_TIME)
+    } finally {
+      spy.mockRestore()
+    }
+    const waited = Date.now() - started
+    held.open()
+    clearTimeout(late)
+    await holder
+    expect(pass.outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'receipt_open' }])
+    expect(waited).toBeLessThan(LATE_MS)
+    expect((await sessionOf(w.sessionId)).status).toBe('open')
+    expect(zs(w)).toBe(0)
+  })
+
+  it('a dying automatic close in an org homed elsewhere is not put back here', async () => {
+    const w = await world()
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { status: 'closing_control', autoCloseClaimedAt: new Date(), closeLeaseUntil: new Date(Date.now() - 60_000) } }).exec()
+    await OrgHome.create({ orgId: w.org._id, home: 'node-shop-1', epoch: 1, state: 'active' } as any)
+    forgetAllHomes()
+    // Not even tried: the write guard would refuse it too, but the pass's own read leaves it out (`homeScope`).
+    const tries = spyOn(POSSession, 'findOneAndUpdate')
+    try {
+      await autoCloseTick(AFTER_TIME)
+      expect(tries.mock.calls.filter(([filter]: any[]) => String(filter?._id) === w.sessionId)).toEqual([])
+      const s = await sessionOf(w.sessionId)
+      expect(s.status).toBe('closing_control')
+      expect(s.zInDoubtAt).toBeUndefined()
+    } finally {
+      tries.mockRestore()
+      forgetAllHomes()
+    }
+  })
+})
+
+describe('the automatic close after the fifth review (FR-9.11, FR-9.12)', () => {
+  /** A second device in the warehouse, played by a simulator of its own, held here. Unregistered by the caller. */
+  async function secondDevice(w: TillWorld, deviceNumber = 'ED654321') {
+    const d = await createTestFiscalDevice(w.org._id, w.warehouse._id, {
+      name: 'Eltrade B', deviceNumber, manufacturer: 'eltrade', connectionType: 'browser', status: 'online', isActive: true,
+    } as any)
+    const id = String(d._id)
+    const sim = new EltradeSimulator()
+    sim.serial = deviceNumber // its УНП starts with its own number
+    registerPrinter(id, new EltradeFiscalPrinter(sim.exchange, id))
+    return { id, sim }
+  }
+  /** A person's close the device clearly refused: the session left to the automatic close (`zNotRun` names its error). */
+  async function leftByAPersonsRefusal(w: TillWorld) {
+    const error = 'The fiscal device refused: not allowed now'
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { fiscalStatus: 'failed', fiscalError: error, zNotRun: { at: new Date(), error } } }).exec()
+    return error
+  }
+  /** Runs `act` at the close's own look at the session's documents (the second of the pass), after its claim. */
+  function atTheClosesLook(act: () => unknown) {
+    const distinct = Invoice.distinct.bind(Invoice)
+    let looks = 0
+    return spyOn(Invoice, 'distinct').mockImplementation(((...args: any[]) => {
+      if (++looks === 2) act()
+      return (distinct as any)(...args)
+    }) as any)
+  }
+
+  it('a session left to the pass and put back by the presence re-read keeps its zNotRun: the next pass closes it', async () => {
+    const w = await world()
+    const error = await leftByAPersonsRefusal(w)
+    away(w)
+    // The pass looked (nothing held the device) and claimed; then the bridge registers on another pod.
+    let row: Promise<unknown> | undefined
+    const spy = atTheClosesLook(() => {
+      row = FiscalPresence.create({
+        orgId: w.org._id, deviceNumber: 'ED123456', deviceId: w.deviceId, kind: 'user', label: 'another till', podId: 'another-pod',
+        connId: 'c1', connectedAt: new Date(), heartbeatAt: new Date(),
+      } as any)
+    })
+    let pass: Awaited<ReturnType<typeof autoCloseTick>>
+    try {
+      pass = await autoCloseTick(AFTER_TIME)
+    } finally {
+      spy.mockRestore()
+    }
+    await row
+    expect(pass.outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'held_elsewhere' }])
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.fiscalStatus).toBe('failed')
+    expect(s.zNotRun?.error).toBe(error)
+    // The other pod's bridge goes: the next pass closes it, owing the Z.
+    await FiscalPresence.deleteMany({ orgId: w.org._id }).exec()
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'owed' }])
+  })
+
+  it('a session left to the pass and put back for a bridge just lost keeps its zNotRun: the next pass closes it with its Z', async () => {
+    const w = await world()
+    const error = await leftByAPersonsRefusal(w)
+    unregisterPrinter(w.deviceId, { lost: true })
+    const s: any = await POSSession.findById(w.sessionId).lean().exec()
+    const answer = await closeSession({
+      orgId: w.orgId, id: w.sessionId, session: s, user: { id: String(w.user._id) }, body: {}, isManager: false,
+      status: (code: number, body: any) => ({ refused: code, body }), auto: { waitMs: 5_000 },
+    })
+    expect(answer).toMatchObject({ refused: 409, body: { code: 'bridge_just_lost' } })
+    expect((await sessionOf(w.sessionId)).zNotRun?.error).toBe(error)
+    reconnect(w)
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'closed' }])
+    expect(zs(w)).toBe(1)
+  })
+
+  it('an owed Z that prints between the close\'s commit and its report\'s write: the stored report gets its number', async () => {
+    const w = await world()
+    expect((await w.sell(2)).status).toBe(200)
+    away(w)
+    const write = POSSession.updateOne.bind(POSSession)
+    let between = false
+    const spy = spyOn(POSSession, 'updateOne').mockImplementation(((filter: any, update: any, ...rest: any[]) => {
+      if (between || !update?.$set?.report) return (write as any)(filter, update, ...rest)
+      between = true
+      return {
+        exec: async () => {
+          reconnect(w)
+          await until(async () => !!(await sessionOf(w.sessionId)).zReportNumber, 'the owed Z printed on reconnect, before the report is written')
+          return (write as any)(filter, update, ...rest).exec()
+        },
+      }
+    }) as any)
+    let pass: Awaited<ReturnType<typeof autoCloseTick>>
+    try {
+      pass = await autoCloseTick(AFTER_TIME)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(between).toBe(true)
+    expect(pass.outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'owed' }])
+    const s = await sessionOf(w.sessionId)
+    expect(s.fiscalStatus).toBe('closed')
+    expect(s.zReportNumber).toBeTruthy()
+    expect(s.report.zReportNumber).toBe(s.zReportNumber)
+  })
+
+  it('a door asked about a device id that is no ObjectId: nothing is owed on it, never a cast error', async () => {
+    const w = await world()
+    registerPrinter('not-a-device', noReadsDriver(async () => ({ reportNumber: '1' })))
+    try {
+      let thrown: unknown
+      let owed: unknown = 'not asked'
+      try {
+        owed = await printOwedZOfDevice(w.orgId, 'not-a-device')
+      } catch (e) {
+        thrown = e
+      }
+      expect(thrown).toBeUndefined()
+      expect(owed).toBeUndefined()
+    } finally {
+      unregisterPrinter('not-a-device')
+    }
+  })
+
+  it('a presence re-read that fails puts the session back, a wait: never left closing to be reopened in doubt', async () => {
+    const w = await world()
+    away(w)
+    let armed = false
+    const findOne = FiscalPresence.findOne.bind(FiscalPresence)
+    const presence = spyOn(FiscalPresence, 'findOne').mockImplementation(((...args: any[]) => armed
+      ? { lean: () => ({ exec: async () => { throw new Error('the database went away') } }) }
+      : (findOne as any)(...args)) as any)
+    const spy = atTheClosesLook(() => { armed = true })
+    let pass: Awaited<ReturnType<typeof autoCloseTick>>
+    try {
+      pass = await autoCloseTick(AFTER_TIME)
+    } finally {
+      spy.mockRestore()
+      presence.mockRestore()
+    }
+    expect(armed).toBe(true)
+    expect(pass.outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'presence_unread' }])
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.autoCloseClaimedAt).toBeUndefined()
+    expect(s.closeLeaseUntil).toBeUndefined()
+    expect(s.zOwed).toBeUndefined()
+    expect(s.zInDoubtAt).toBeUndefined()
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'owed' }])
+  })
+
+  it('a Z that never ran on an online device the device did not refuse is a person\'s under its own reason, z_not_run', async () => {
+    const failures: [string, Error][] = [
+      ['unsupported', Object.assign(new Error('This driver cannot print a Z-report'), { name: 'FiscalUnsupportedError' })],
+      ['bad_input', Object.assign(new Error('Operator code is not valid'), { name: 'EltradeError', kind: 'input' })],
+      ['an unmatched error (a Tremol NAK)', new Error('Tremol NAK: command rejected')],
+    ]
+    for (const [what, failure] of failures) {
+      const v = await world()
+      unregisterPrinter(v.deviceId)
+      registerPrinter(v.deviceId, noReadsDriver(async () => { throw failure }))
+      try {
+        const outcomes = (await autoCloseTick(AFTER_TIME)).outcomes.filter(o => o.sessionId === v.sessionId)
+        expect({ what, outcomes }).toEqual({ what, outcomes: [{ sessionId: v.sessionId, closed: false, reason: 'z_not_run' }] })
+        const s = await sessionOf(v.sessionId)
+        expect(s.status).toBe('open')
+        expect(s.zOwed).toBeUndefined()
+        expect(s.zNotRun).toBeUndefined()
+        expect(s.autoCloseLeft).toMatchObject({ reason: 'z_not_run', error: failure.message })
+      } finally {
+        unregisterPrinter(v.deviceId)
+      }
+    }
+    // POS Sessions says it in the org's language.
+    for (const loc of LOCALES) expect(typeof textOf(catalogue(loc), 'pos.sessions.autoCloseLeftNotRunTitle')).toBe('string')
+  })
+
+  it('a device nothing held when the close began, held here by its re-read: put back, and the next pass closes with the Z', async () => {
+    const w = await world()
+    away(w)
+    let looked = false
+    const settings = Org.findById.bind(Org)
+    // After the close read who holds the device (nobody), and before it owes: the bridge registers here.
+    const org = spyOn(Org, 'findById').mockImplementation(((...args: any[]) => {
+      if (looked && args[1]?.['settings.cashRegister']) { looked = false; reconnect(w) }
+      return (settings as any)(...args)
+    }) as any)
+    const spy = atTheClosesLook(() => { looked = true })
+    let pass: Awaited<ReturnType<typeof autoCloseTick>>
+    try {
+      pass = await autoCloseTick(AFTER_TIME)
+    } finally {
+      spy.mockRestore()
+      org.mockRestore()
+    }
+    expect(pass.outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'held_here' }])
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.zOwed).toBeUndefined()
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'closed' }])
+    expect(zs(w)).toBe(1)
+  })
+
+  it('a takeover that keeps the lease but not the automatic close\'s mark: the automatic close commits nothing over it', async () => {
+    const w = await world()
+    let took = false
+    w.sim!.beforeCommand = async cmd => {
+      if (cmd !== Z || took) return
+      took = true
+      // Another close holds the session now, under the same lease; the automatic close's mark is gone.
+      await POSSession.updateOne({ _id: w.sessionId }, { $unset: { autoCloseClaimedAt: 1 } }).exec()
+    }
+    const pass = await autoCloseTick(AFTER_TIME)
+    expect(took).toBe(true)
+    expect(pass.outcomes[0]).toMatchObject({ sessionId: w.sessionId, closed: false })
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('closing_control')
+    expect(s.autoClosedAt).toBeUndefined()
+    expect(zs(w)).toBe(1)
+  })
+
+  /** D1 owes a Z nobody can judge and is held here again; D2 sells in a new session of the warehouse. */
+  async function d1UnknownD2Sells() {
+    const w = await world({ openingBalance: 0 })
+    expect((await w.sell(2)).status).toBe(200)
+    away(w)
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'owed' }])
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { 'zOwed.state': 'unknown', 'zOwed.attemptedAt': new Date() } }).exec()
+    const d2 = await secondDevice(w)
+    reconnect(w)
+    const opened = await w.call('POST', '/trade/pos/session', { warehouseId: String(w.warehouse._id), openingBalance: 0, currency: 'EUR' })
+    expect(opened.status).toBe(200)
+    const next = String(opened.json.session.id ?? opened.json.session._id)
+    return { w, d2, next }
+  }
+
+  it('only its own device at the storno door: D1 owes a Z nobody can judge, and a storno on D2 prints', async () => {
+    const { w, d2, next } = await d1UnknownD2Sells()
+    try {
+      const sold = await w.call('POST', `/trade/pos/session/${next}/transaction`, w.saleBody(1))
+      expect(sold.status).toBe(200)
+      const saleId = String(sold.json.transaction.id)
+      expect(((await Invoice.findById(saleId).lean().exec()) as any).register.fiscalDeviceNumber).toBe('ED654321')
+      const r = await w.call('POST', `/trade/pos/session/${next}/storno`, { originalTransactionId: saleId, reason: 'customer_return' }, 'd2-storno')
+      expect({ status: r.status, body: r.status === 200 ? null : r.json }).toEqual({ status: 200, body: null })
+      const storno: any = await Invoice.findOne({ orgId: w.org._id, type: 'cash_storno' }).lean().exec()
+      expect(storno.register.unp).toMatch(/^ED654321-/)
+      expect(zs(w)).toBe(0)
+    } finally {
+      unregisterPrinter(d2.id)
+    }
+  }, 300_000)
+
+  it('only its own device at the counter refund door: D1 owes a Z nobody can judge, and a refund on D2 prints', async () => {
+    const { w, d2 } = await d1UnknownD2Sells()
+    try {
+      const inv = await draftOf(w)
+      const sent = await send(w, inv.id)
+      expect({ status: sent.status, body: sent.status === 200 ? null : sent.json }).toEqual({ status: 200, body: null })
+      const receipt: any = await Invoice.findOne({ orgId: w.org._id, type: 'payment_receipt' }).lean().exec()
+      expect(receipt.register.fiscalDeviceNumber).toBe('ED654321')
+      await until(async () => Number((await Invoice.findById(inv.id).lean().exec() as any)?.amountPaid) > 0, 'the invoice paid at the counter', 60_000)
+      const note = (await draftOf(w, { type: 'credit_note', extra: { relatedInvoiceId: inv.id, contactId: inv.contactId } })).id
+      const refunded = await send(w, note)
+      expect({ status: refunded.status, body: refunded.status === 200 ? null : refunded.json }).toEqual({ status: 200, body: null })
+      const storno: any = await Invoice.findOne({ orgId: w.org._id, type: 'payment_storno' }).lean().exec()
+      expect(storno.register.unp).toMatch(/^ED654321-/)
+      expect(zs(w)).toBe(0)
+    } finally {
+      unregisterPrinter(d2.id)
+    }
+  }, 300_000)
 })
 
 describe('what says a Z cannot have printed (FR-9.11)', () => {

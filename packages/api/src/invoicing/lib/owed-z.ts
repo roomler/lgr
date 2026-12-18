@@ -201,13 +201,16 @@ function away(owing: any[]): ZOwedError {
   )
 }
 
+/** What a device's id is when it is one: an ObjectId's 24 hex digits. */
+const OBJECT_ID = /^[0-9a-f]{24}$/i
+
 /** The sessions owing a Z on the device, oldest first. An id that is no device's (a test's name) owes nothing. */
-const owingOn = (deviceId: string): Promise<any[]> => !/^[0-9a-f]{24}$/i.test(deviceId) ? Promise.resolve([]) :
+const owingOn = (deviceId: string): Promise<any[]> => !OBJECT_ID.test(deviceId) ? Promise.resolve([]) :
   POSSession.find({ 'zOwed.deviceId': deviceId, fiscalStatus: 'owed' }).sort({ closedAt: 1, _id: 1 }).lean().exec() as Promise<any[]>
 
 /** Whether the device owes a session's Z: its next turn prints it first. */
 export async function deviceOwesZ(deviceId: string): Promise<boolean> {
-  return /^[0-9a-f]{24}$/i.test(deviceId) && !!(await POSSession.exists({ 'zOwed.deviceId': deviceId, fiscalStatus: 'owed' }).exec())
+  return OBJECT_ID.test(deviceId) && !!(await POSSession.exists({ 'zOwed.deviceId': deviceId, fiscalStatus: 'owed' }).exec())
 }
 
 function audit(s: any, action: string, actor: OwedZActor, entityName?: string) {
@@ -236,6 +239,7 @@ async function printedWith(owing: any[], z: ZReportResult | null, actor: OwedZAc
       },
     ).exec()
     if (done) {
+      await reportHasZ(s._id, num)
       audit(s, z ? 'z_report' : 'z_report_found', actor, num ?? s.sessionNumber)
       continue
     }
@@ -246,9 +250,26 @@ async function printedWith(owing: any[], z: ZReportResult | null, actor: OwedZAc
         { _id: s._id, fiscalStatus: 'closed', 'zOwed.state': 'settled', zReport: { $exists: false }, zReportNumber: { $exists: false } },
         { $set: { ...(num ? { zReportNumber: num } : {}), ...(answer ? { zReport: answer } : {}) } },
       ).exec()
-      if (kept) audit(s, 'z_report', actor, num ?? s.sessionNumber)
+      if (kept) {
+        await reportHasZ(s._id, num)
+        audit(s, 'z_report', actor, num ?? s.sessionNumber)
+      }
     }
   }
+}
+
+/**
+ * The session's stored report (`report`, kept by its close for a reprint and `GET .../session/:id/report`) gets the
+ * number of the owed Z that closed its day (#1349, fourth review): its close stored it before the Z printed, with none.
+ * Only a report that is there and names no Z yet. The close asks again once it has written the report (#1349, fifth
+ * review): a Z that printed between the close's commit and its report's write found no report to give its number to.
+ */
+export async function reportHasZ(id: unknown, num: string | undefined): Promise<void> {
+  if (!num) return
+  await POSSession.updateOne(
+    { _id: id, report: { $type: 'object' }, 'report.zReportNumber': { $exists: false } },
+    { $set: { 'report.zReportNumber': num } },
+  ).exec()
 }
 
 /**
@@ -344,7 +365,7 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
 
 /** The owed Z of a device this process holds, in a turn of its own. False when nothing was owed or it did not print. */
 export async function printOwedZ(deviceId: string, actor: OwedZActor = null): Promise<{ printed: boolean; error?: string; refusal?: Record<string, unknown> }> {
-  if (!(await POSSession.exists({ 'zOwed.deviceId': deviceId, fiscalStatus: 'owed' }).exec())) return { printed: false }
+  if (!(await deviceOwesZ(deviceId))) return { printed: false }
   try {
     // The turn's own work, so a manager's press names them as who settled it.
     await fiscalOperation(() => deviceTurn(deviceId, () => settleOwedZInTurn(deviceId, actor), { noOpener: true }))
@@ -356,20 +377,23 @@ export async function printOwedZ(deviceId: string, actor: OwedZActor = null): Pr
 }
 
 /**
- * Before a sale, a receipt or a refund at a warehouse's device: the Z it owes, printed now on a device held here. What it
- * answers is the refusal when it did not print (409 `z_owed`, its `reason` and `sessions`, which the till says in the
- * org's language); undefined when nothing is owed or it printed.
+ * Before a sale, a receipt or a refund: the Z owed on the device the document will print on (`deviceId`), printed now
+ * when that device is held here. What it answers is the refusal when it did not print (409 `z_owed`, its `reason` and
+ * `sessions`, which the till says in the org's language); undefined when nothing is owed there, it printed, or the
+ * document prints on no device.
+ *
+ * ⚠ Only that device (#1349, fourth review): one Z closes one device's day, and another device's owed Z (refused, or
+ * `unknown` for a manager) says nothing about this one. Asked of every device of the warehouse, a Z owed on D1 stopped
+ * the sales, the refunds and the stornos of the till on D2.
  */
-export async function printOwedZOfWarehouse(orgId: string, warehouseId: unknown): Promise<Record<string, unknown> | undefined> {
-  if (!warehouseId) return undefined
-  const devices = await FiscalDevice.find({ orgId, warehouseId, isActive: true }, { _id: 1 }).lean().exec()
-  for (const d of devices) {
-    const deviceId = String(d._id)
-    if (!isDeviceConnected(deviceId)) continue
-    const done = await printOwedZ(deviceId)
-    if (done.refusal) return done.refusal
-  }
-  return undefined
+export async function printOwedZOfDevice(orgId: string, deviceId: string | undefined | null): Promise<Record<string, unknown> | undefined> {
+  if (!deviceId || !isDeviceConnected(deviceId)) return undefined
+  // ⚠ An id that is no ObjectId is no device of this org, and owes nothing: asked as it is, the query's cast threw, and
+  // the door answered 500 (#1349, fifth review).
+  if (!OBJECT_ID.test(deviceId)) return undefined
+  if (!(await FiscalDevice.exists({ _id: deviceId, orgId }).exec())) return undefined
+  const done = await printOwedZ(deviceId)
+  return done.refusal
 }
 
 /**

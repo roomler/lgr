@@ -73,7 +73,7 @@
           <template #item.status="{ item }">
             <StatusPipeline :steps="[$t('pos.sessions.states.open'), $t('pos.sessions.states.closed')]" :current="$t(`pos.sessions.states.${item.status}`)" />
             <!-- FR-9.11/9.12 (#1349): what a manager sees the next morning: closed by itself, nobody counted, and a Z still owed. -->
-            <div v-if="item.autoClosedAt || item.fiscalStatus === 'owed'" class="d-flex flex-wrap ga-1 mt-1">
+            <div v-if="item.autoClosedAt || item.fiscalStatus === 'owed' || (item.status === 'open' && item.autoCloseLeft)" class="d-flex flex-wrap ga-1 mt-1">
               <v-chip
                 v-if="item.autoClosedAt"
                 size="x-small"
@@ -95,6 +95,18 @@
                 data-testid="session-z-owed"
               >
                 {{ $t('pos.sessions.zOwed') }}
+              </v-chip>
+              <!-- #1349 (fourth, fifth review): the automatic close left it open for a person: the device refused its Z (device_refused), or it never ran on a device that is online (z_not_run). -->
+              <v-chip
+                v-if="item.status === 'open' && item.autoCloseLeft"
+                size="x-small"
+                color="warning"
+                variant="tonal"
+                prepend-icon="mdi-printer-alert"
+                :title="$t(item.autoCloseLeft.reason === 'z_not_run' ? 'pos.sessions.autoCloseLeftNotRunTitle' : 'pos.sessions.autoCloseLeftTitle', { error: item.autoCloseLeft.error || '-' })"
+                data-testid="session-auto-close-left"
+              >
+                {{ $t('pos.sessions.autoCloseLeft') }}
               </v-chip>
             </div>
           </template>
