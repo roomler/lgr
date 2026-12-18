@@ -1911,9 +1911,33 @@ until both are none; an API that gives no answer within 5 s is read as nothing i
 gate reads it as busy). The helper's own way back after a version failed its watch records the way back
 in the update state first, then waits five minutes at most, and goes on. The night's restart stays shut
 while a background task runs, leaving out a task that has run since before the last window opened. The
-watch counts nothing while the service is stopping, for 30 minutes of each stop at most. An asked stop
+watch counts nothing while the service is stopping, up to the helper's bound for a stop (FR-20.122). An asked stop
 and start of the API child counts no time not served, for the child's longest stop and the down rule's
 three minutes at most; after that it is counted from the ask.
+
+**FR-20.121 — A stop never cuts a fiscal operation.** The API's stop waits for each fiscal operation in flight
+until it ends, up to 1710 s from the stop's start, a cap equal to the till close's lease: a Z owing its float
+fits under it, a longer operation is cut at it, and an operation older than it is no longer counted in flight.
+A request that is not fiscal is waited for up to the stop's 25 s after the last fiscal operation seen, and
+each step after the wait is bounded at 2 s. The supervisor keeps a grace of 1725 s only while the API says
+fiscal work is in flight, asked each second on its control socket from a count kept in memory; a slow answer
+after one that said fiscal work counts as fiscal work, and a socket that is gone counts as no answer.
+Otherwise each of its waits is 40 s from its start or from the last fiscal answer. An asked stop of the API
+pauses its time not served for the stop's real length and then the down rule's start time; a second ask pauses
+for its own stop, and a look begun before the latest stop is dropped. The update helper's watch stands still
+for that pause as for a service stop. (B44)
+
+**FR-20.122 — No outer limit cuts a whole stop.** The service manager's limit for a whole stop and the
+helper's own wait for a stop it asked clear the whole stop the supervisor makes with its long grace, in this
+order. On Linux: the whole stop (3520 s) is below the unit's TimeoutStopSec (3600 s), which the helper also
+writes at each of its starts in a drop-in beside the unit and has systemd read again when it says otherwise,
+which is below the helper's bound for a stop (3660 s). On Windows: the whole stop under the service manager
+(1765 s) is below the limit the stopping service reports while it stops, with a new checkpoint every 5 s and
+the time left as its wait hint (1800 s), which is below the helper's own stop wait (1860 s) and its bound. The
+watch stands still for a stop the service manager reports only within that wait hint, so a stop that hangs
+fails its version within the stop's own limit and the down rule. A run of the helper ended after it marked a
+way back and before it made it is followed by a run that makes the way back and watches the version gone back
+to. The first update into a version with these limits is governed by the helper of the version before. (B44)
 
 ---
 
