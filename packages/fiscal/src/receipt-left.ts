@@ -23,6 +23,10 @@
  * - a device whose holder moved to another process since: the new holder knows only from its own commands on.
  * In both, the sale page that sent the document lost its answer, and holds its till by its own word (`answerLost`,
  * `cash-register/till-word.ts#saleHold`) until it is settled.
+ *
+ * ⚠ "Unknown" and "open" have no timeout: they hold the till until a document ends cleanly or a read says no receipt
+ * is open, which is the safe direction. Reading the device before a till's turn, to settle a left-over unknown, is
+ * B56's ("One till at a time"), not this block's.
  */
 
 export type ReceiptLeft = 'open' | 'unknown' | 'closed'

@@ -39,11 +39,19 @@ import { nodeRole } from 'config'
  *   home guard's own test, `isHomeHere`): its tills' heartbeats cannot write, so their windows would read as closed
  *   after 90 s, and a page's word is refused (409, never "heard"). Its tills read as holding (`home_frozen`) for as
  *   long as it is so, and for 90 s after it writes here again (`home_thawed`, from its home record's `since`), until
- *   their page's first word since: their windows read as closed until their shells' next beats.
+ *   their page's first word since: their windows read as closed until their shells' next beats. Meanwhile, until
+ *   its shell's first beat since, the reload list reads its window as it stood at its last beat written.
  * - **The hub's start** (rows 5, 40 and 76): a page counts as heard only by a word since the hub's first answer since
  *   its start, as well as since its window opened. A version from before may have served the till's page in between
  *   (a way back and forward again) while its shell's presence never reached it, so that nothing on the row says so;
- *   every page of this version speaks within 60 s, so only a page that does not speak holds for it.
+ *   every page of this version speaks within 60 s, so only a page that does not speak holds for it. A forward step of
+ *   the server's clock is a start as well (`noteHubAnswering`).
+ * - **A till that carries a device, after the hub's start or a thaw** (this tightens row 40 for such a till): it holds
+ *   the full 90 s, and its own page's first word since does not end it early. Another page may have a sale or a storno
+ *   in hand on its device (a till that rings up on it, a back-office browser), whose word, kept on that page's own
+ *   row, ran out while the hub was away or the org frozen, and is said again only at that page's next beat, up to
+ *   ~10 s later. The till's own idle page knows nothing of it, so its word cannot free the device. A till with no
+ *   device keeps row 40's rule: no other page's word can hold it.
  * - **A key rotated** (`keyRotatedAt`): the shell's proxy keeps its token up to 10 minutes and forgets it only on a
  *   `desktop_*` refusal, so every request of its window, the page's words among them, is refused `key_rotated` until
  *   then. A till whose page has not spoken since the rotation, its window open, holds (`key_rotated`) until it does.
@@ -97,7 +105,10 @@ export type TillSellsReason =
   | 'storno_in_hand'
   /** Its window is open and its page has said no word since it opened: a page from before this version, or one cut off. */
   | 'page_unheard'
-  /** Within 90 s of the hub's first answer since its start, and its page has not spoken since. */
+  /**
+   * Within 90 s of the hub's first answer since its start, or of a forward step of its clock, and its page has not
+   * spoken since; a till that carries a device, the full 90 s.
+   */
   | 'hub_started'
   /** Within 90 s of its shell's reconnect, and its page has not spoken since. */
   | 'shell_reconnected'
@@ -108,7 +119,10 @@ export type TillSellsReason =
    * presence cannot be kept.
    */
   | 'home_frozen'
-  /** Within 90 s of its org becoming writable here again, and its page has not spoken since (`home_frozen` before). */
+  /**
+   * Within 90 s of its org becoming writable here again, and its page has not spoken since (`home_frozen` before); a
+   * till that carries a device, the full 90 s.
+   */
   | 'home_thawed'
   /** Its key was rotated since its page last spoke, its window open: its page cannot be heard until its proxy renews. */
   | 'key_rotated'
@@ -142,13 +156,38 @@ export type ReceiptOpen = (orgId: string, deviceId: string) => Promise<boolean |
 // ── The hub's first answer since its start ─────────────────────────────────────────────────────
 
 let hubAnsweringSince: number | null = null
+/** When the server's clock last stepped forward between two answers (`noteHubAnswering`), or null. */
+let clockSteppedAt: number | null = null
+/** The wall clock and the monotonic one at the last answer: a step is the wall's advance beyond the monotonic's. */
+let lastWall: number | null = null
+let lastMono: number | null = null
+let monotonic: () => number = () => performance.now()
+
+/**
+ * A forward step of the server's clock beyond this, between two answers, counts as the hub's start. A word lives 90 s
+ * and is said again every 30 s, a beat every 30 s: a step of more than about 30 s may run a live one out. 10 s is
+ * far above what a clock slewed by NTP drifts between answers, and far below that.
+ */
+export const CLOCK_STEP_MS = 10_000
 
 /**
  * The hub's first answer since its start (row 40): not the process's start, since the API runs its migrations
  * before it listens. Called on every request (cheap), and by `tillSells` itself.
+ *
+ * ⚠ A forward step of the server's clock (NTP right after boot, a host resumed) ages every word, window and beat at
+ * once by the step: a step of more than 90 s expires them all, a till with a cart among them. Such a step, the wall
+ * clock advancing more than the monotonic one (`performance.now()`) between two answers, is taken as the hub's start
+ * (`clockSteppedAt`): every till holds for 90 s as after one, whether its window reads open or not (its beats look
+ * old until the next). A step back only makes words live longer: it holds, and needs nothing.
  */
-export function noteHubAnswering(now = Date.now()): void {
+export function noteHubAnswering(now = Date.now(), mono = monotonic()): void {
   if (hubAnsweringSince === null) hubAnsweringSince = now
+  else if (lastWall !== null && lastMono !== null && (now - lastWall) - (mono - lastMono) > CLOCK_STEP_MS) {
+    hubAnsweringSince = now
+    clockSteppedAt = now
+  }
+  lastWall = now
+  lastMono = mono
 }
 
 /** The hub's first answer since its start, or null before any (tests, and logs). */
@@ -156,9 +195,27 @@ export function hubAnswering(): number | null {
   return hubAnsweringSince
 }
 
-/** Tests only: the hub as just started (`at`), or as never having answered (null). */
+/** When the server's clock last stepped forward between two answers, or null (tests, and logs). */
+export function clockStepped(): number | null {
+  return clockSteppedAt
+}
+
+/** Tests only: the hub as just started (`at`), or as never having answered (null); no step of its clock seen. */
 export function setHubAnsweringSince(at: number | null): void {
   hubAnsweringSince = at
+  clockSteppedAt = null
+  lastWall = null
+  lastMono = null
+}
+
+/**
+ * Tests only: the monotonic clock a step of the wall clock is measured against (null: `performance.now()`). A test
+ * that moves the wall clock by hand (`setSystemTime`) gives the same clock here, or every move reads as a step.
+ */
+export function setMonotonicClock(clock: (() => number) | null): void {
+  monotonic = clock ?? (() => performance.now())
+  lastWall = null
+  lastMono = null
 }
 
 // ── Row 93: the latest word of each kind ───────────────────────────────────────────────────────
@@ -547,7 +604,7 @@ export async function tillSells(
   const frozen = await isHomeHere(orgId).then(here => !here, () => true)
   // Since when it writes here: its home record's last change (a move, a thaw), or the release of a hold.
   const writableSince = frozen ? null : await homeOf(orgId).then(h => h.since ?? null, () => null)
-  return decideTillSells(row, others, receipts, { now, cloud: opts.cloud ?? nodeRole() === 'global', servedBuild: opts.servedBuild ?? null, hubSince: hubAnsweringSince, frozen, writableSince })
+  return decideTillSells(row, others, receipts, { now, cloud: opts.cloud ?? nodeRole() === 'global', servedBuild: opts.servedBuild ?? null, hubSince: hubAnsweringSince, clockSteppedAt, frozen, writableSince })
 }
 
 /** The answer from what was read (exported for the tests). */
@@ -555,20 +612,28 @@ export function decideTillSells(
   row: any,
   others: any[],
   receipts: Array<boolean | null>,
-  ctx: { now: number; cloud: boolean; servedBuild: string | null; hubSince: number | null; frozen?: boolean; writableSince?: number | null },
+  ctx: {
+    now: number; cloud: boolean; servedBuild: string | null; hubSince: number | null; clockSteppedAt?: number | null
+    frozen?: boolean; writableSince?: number | null
+  },
 ): TillSells {
   const { now } = ctx
   const why: TillSellsReason[] = []
   const spokeAt = ms(row.lastPresence?.page?.at)
+  const devices = new Set<string>((row.fiscalDeviceIds ?? []).map(String))
   /** Within 90 s of `t`, and its page has not spoken since (row 40's rule). */
   const unheardSince = (t: number | null | undefined) => t != null && now - t < WORD_LIFE_MS && !(spokeAt !== undefined && spokeAt >= t)
+  /**
+   * After the hub's start or a thaw: a till that carries a device holds the full 90 s, its own page's word or not
+   * (see the header); one with none, until its page's first word since.
+   */
+  const heldAfter = (t: number | null | undefined) => devices.size > 0 ? t != null && now - t < WORD_LIFE_MS : unheardSince(t)
   if (ctx.frozen) why.push('home_frozen')
   // Its org writes here again: its window reads as closed until its shell's next beat, and its page's words were
   // refused meanwhile. Window open or not, it holds until its page's first word since, 90 s at most.
-  else if (unheardSince(ctx.writableSince)) why.push('home_thawed')
+  else if (heldAfter(ctx.writableSince)) why.push('home_thawed')
   if (receipts.some(r => r === true)) why.push('receipt_open')
   if (receipts.some(r => r === null)) why.push('receipt_unknown')
-  const devices = new Set<string>((row.fiscalDeviceIds ?? []).map(String))
   const held = wordsHolding(row, others, devices, now)
   if (held.some(w => w.state === 'sale')) why.push('sale_in_hand')
   if (held.some(w => w.state === 'storno')) why.push('storno_in_hand')
@@ -577,11 +642,14 @@ export function decideTillSells(
   const page = row.lastPresence?.page
   const spoke = spokeSinceWindow(row, win, ctx.hubSince)
   let waitingForReload: TillSells['waitingForReload'] = null
+  // A step of the server's clock is the hub's start for every till, its window read open or not: the step aged its
+  // beats too, and its window reads closed until its shell's next one.
+  if (!win.open && heldAfter(ctx.clockSteppedAt)) why.push('hub_started')
   if (win.open) {
     if (ctx.cloud) why.push('cloud_window_open')
     else {
       if (!spoke) why.push('page_unheard')
-      if (unheardSince(ctx.hubSince)) why.push('hub_started')
+      if (heldAfter(ctx.hubSince)) why.push('hub_started')
       if (unheardSince(ms(row.lastPresence?.connectedAt) ?? null)) why.push('shell_reconnected')
       // Its page last spoke before its key was rotated: every request of its window is refused until its shell's proxy
       // renews its token, and what it holds cannot be said. It adds no listing of its own (a reload is refused the
@@ -590,15 +658,25 @@ export function decideTillSells(
       // The same moment holds too: which came first cannot be told.
       if (spoke && rotated !== undefined && spokeAt !== undefined && spokeAt <= rotated) why.push('key_rotated')
     }
-    // What the Desktops page lists. Never a till registered to the cloud: its page's word names no till, so the hub
-    // knows nothing of its page, and its till takes its turn only at its shell's start, before its window opens.
-    if (!ctx.cloud) {
-      // Unheard, listed once one idle period of its page's word has passed since its window opened and since the
-      // hub's start: a word that landed just before either is said again within it (the till holds meanwhile).
-      const listFrom = Math.max(win.firstAt ?? now, ctx.hubSince ?? 0)
-      if (!spoke) waitingForReload = now - listFrom >= UNHEARD_LISTED_AFTER_MS ? 'unheard' : null
-      else if (ctx.servedBuild && page?.build !== ctx.servedBuild) waitingForReload = 'other_build'
-    }
+  }
+  // What the Desktops page lists. Never a till registered to the cloud: its page's word names no till, so the hub
+  // knows nothing of its page, and its till takes its turn only at its shell's start, before its window opens.
+  // ⚠ While its org writes nothing here, and after it does again until its shell's first beat since (90 s at most),
+  // the window listed is the one as it stood at its last beat written (`lastSeenAt`): the beats refused meanwhile would
+  // close it, and drop from the list a till that is there. A hub's start after that beat is not counted against its
+  // page either: its words were refused since.
+  const lastBeat = ms(row.lastSeenAt)
+  const beatsRefused = lastBeat !== undefined
+    && (!!ctx.frozen || (ctx.writableSince != null && now - ctx.writableSince < WORD_LIFE_MS && lastBeat < ctx.writableSince))
+  const listWin = beatsRefused ? windowOf(row, lastBeat) : win
+  const listHubSince = beatsRefused && ctx.hubSince !== null && ctx.hubSince > lastBeat ? null : ctx.hubSince
+  const listSpoke = beatsRefused ? spokeSinceWindow(row, listWin, listHubSince) : spoke
+  if (listWin.open && !ctx.cloud) {
+    // Unheard, listed once one idle period of its page's word has passed since its window opened and since the
+    // hub's start: a word that landed just before either is said again within it (the till holds meanwhile).
+    const listFrom = Math.max(listWin.firstAt ?? now, listHubSince ?? 0)
+    if (!listSpoke) waitingForReload = now - listFrom >= UNHEARD_LISTED_AFTER_MS ? 'unheard' : null
+    else if (ctx.servedBuild && page?.build !== ctx.servedBuild) waitingForReload = 'other_build'
   }
   return {
     desktopId: String(row._id),

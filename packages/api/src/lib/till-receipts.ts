@@ -17,7 +17,8 @@ import { noteHubAnswering, tillSells, type TillSells } from 'services/biz/deskto
  * - and after a document that did not end cleanly (a command failed, aborted, its link cut, its answer lost), until a
  *   later document ends cleanly or a read that already happens says no receipt is open (`fiscal/receipt-left.ts`, by
  *   what the driver's commands said; no command is sent for this).
- * A holder that cannot be asked answers null, and the till counts as selling.
+ * A holder that cannot be asked answers null, and the till counts as selling; so does an answer from a process that
+ * says it does not hold the device (`here: false`).
  */
 
 /** What the process that holds the device knows of a receipt open on it: its turn, and what its last document left. */
@@ -45,6 +46,9 @@ export async function receiptOpenOn(orgId: string, deviceId: string): Promise<bo
   const answer = await forwarding.forward(row.podAddr, question, null).catch(() => /* the holder did not answer: unknown, so the till sells */ null)
   if (!answer?.ok) return null
   const body: any = await answer.json().catch(() => /* not the holder's answer: unknown, as above */ null)
+  // ⚠ A process that no longer holds the device (its bridge dropped, or moved since the presence row was read) knows
+  // only its own commands: its "none open" is not the holder's. Unknown, so the till sells.
+  if (body?.here === false) return null
   return typeof body?.open === 'boolean' ? body.open : null
 }
 
