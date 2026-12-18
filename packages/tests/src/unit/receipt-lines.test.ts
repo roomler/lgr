@@ -258,13 +258,38 @@ describe('what a device is given for a document (D2)', () => {
 
 describe('what each line is worth on its receipt', () => {
   type Cart = { name?: string; quantity: number; unitPrice: number; taxRate: number; discount?: number }[]
-  /** A till sale as it is stored: each line the terminal's net and rounded VAT, summed and rounded (`fromPosTransaction`); its total `computePosTotals`'. */
+  /**
+   * A till sale as it was stored before #1368: each line the terminal's net and its VAT rounded to the cent, summed and
+   * rounded; its total `computePosTotals`'. Those sales keep that cent, so the share rule still has to carry it.
+   */
   const tillSale = (cart: Cart) => ({
     type: 'cash_sale', invoiceNumber: 'CS-2026-00001', total: computePosTotals(cart).total, discountTotal: 0,
     lines: cart.map((c, i) => {
-      const { taxAmount, lineTotal } = tillLineAmounts(c)
+      const { lineTotal } = tillLineAmounts(c)
+      const taxAmount = Math.round(lineTotal * (c.taxRate / 100) * 100) / 100
       return { description: c.name ?? `Артикул ${i + 1}`, quantity: c.quantity, unitPrice: c.unitPrice, discount: c.discount ?? 0, taxRate: c.taxRate, taxAmount, lineTotal: Math.round((lineTotal + taxAmount) * 100) / 100 }
     }),
+  })
+  /** A till sale as it is stored since #1368: each line at full precision (`tillLineAmounts`, `fromPosTransaction`). */
+  const tillSaleNow = (cart: Cart) => ({
+    ...tillSale(cart),
+    lines: cart.map((c, i) => {
+      const { taxAmount, lineTotal } = tillLineAmounts(c)
+      return { description: c.name ?? `Артикул ${i + 1}`, quantity: c.quantity, unitPrice: c.unitPrice, discount: c.discount ?? 0, taxRate: c.taxRate, taxAmount, lineTotal: lineTotal + taxAmount }
+    }),
+  })
+
+  it('a line keeps its precision (#1368): 1 × 20.513 at 20 % is worth 24.62 on its receipt, as the sale\'s total is', () => {
+    // regal-sf CS-2026-00140: stored before as 20.513 + 4.10 = 24.61 under a total of 24.62.
+    const before = tillSale([{ quantity: 1, unitPrice: 20.513, taxRate: 20 }])
+    expect([before.lines[0].lineTotal, before.total]).toEqual([24.61, 24.62])
+    const now = tillSaleNow([{ quantity: 1, unitPrice: 20.513, taxRate: 20 }])
+    expect(now.lines[0].lineTotal).toBeCloseTo(24.6156, 10)
+    expect(roundCents(now.lines[0].lineTotal)).toBe(now.total)
+    expect(lineShares(now)).toEqual([2462])
+    // The washers: 5 × 0.0072 at 20 % is 0.0432, four cents, as the sale is; before, the line said five.
+    const washers = tillSaleNow([{ quantity: 5, unitPrice: 0.0072, taxRate: 20 }])
+    expect([roundCents(washers.lines[0].lineTotal), washers.total]).toEqual([0.04, 0.04])
   })
   const cents = (n: number | undefined) => Math.round((n || 0) * 100)
   const perRate = (lines: { taxRate?: number }[], worth: (i: number) => number) => {
@@ -348,34 +373,37 @@ describe('what each line is worth on its receipt', () => {
         unitPrice: +(0.002 + rnd() * (rnd() < 0.5 ? 0.3 : 40)).toFixed(rnd() < 0.6 ? 4 : 2),
         taxRate: [20, 20, 20, 9, 0][Math.floor(rnd() * 5)],
       }))
-      const sale = tillSale(cart)
-      const gross = grossByRate(sale)
-      const shares = lineShares(sale)
-      // A sale under half a cent a line has nothing to weigh its rates by, and one that comes to nothing no money.
-      if (!gross?.some(g => g.gross > 0)) continue
-      expect(shares, JSON.stringify(cart)).not.toBeNull()
-      expect(shares!.every(c => c >= 0)).toBe(true)
-      expect(perRate(sale.lines, k => shares![k])).toEqual(gross.map(g => [g.rate, cents(g.gross)]))
+      // A sale stored before #1368 (each line rounded) and one stored since (full precision).
+      for (const sale of [tillSale(cart), tillSaleNow(cart)]) {
+        const gross = grossByRate(sale)
+        const shares = lineShares(sale)
+        // A sale under half a cent a line has nothing to weigh its rates by, and one that comes to nothing no money.
+        if (!gross?.some(g => g.gross > 0)) continue
+        expect(shares, JSON.stringify(cart)).not.toBeNull()
+        expect(shares!.every(c => c >= 0)).toBe(true)
+        expect(perRate(sale.lines, k => shares![k])).toEqual(gross.map(g => [g.rate, cents(g.gross)]))
 
-      const out = linesOnDevice(sale, 'Продажба № 1', { texts: true })
-      const exact = printsExactly(sale, gross)
-      // Every line worth money prints, in the sale's order and under its article's name.
-      expect(out.map(l => l.description)).toEqual(exact ? sale.lines.map(l => l.description) : sale.lines.filter((_, k) => shares![k] > 0).map(l => l.description))
-      // What the device makes of each: its rounded price times the quantity. Per rate, the sale's money.
-      const device = perRate(out, k => Math.round(fiscalUnitPrice(out[k].unitPrice!, out[k].taxRate) * out[k].quantity! * 100))
-      expect(device.filter(([, c]) => c > 0)).toEqual(gross.filter(g => g.gross > 0).map(g => [g.rate, cents(g.gross)]))
-      for (const l of out) {
-        if (!l.note) continue
-        asAmounts++
-        expect(l.quantity).toBe(1)
-        expect(l.note).toMatch(/^\d+(\.\d{1,3})? x \d+\.\d{2,6}$/)
+        const out = linesOnDevice(sale, 'Продажба № 1', { texts: true })
+        const exact = printsExactly(sale, gross)
+        // Every line worth money prints, in the sale's order and under its article's name.
+        expect(out.map(l => l.description)).toEqual(exact ? sale.lines.map(l => l.description) : sale.lines.filter((_, k) => shares![k] > 0).map(l => l.description))
+        // What the device makes of each: its rounded price times the quantity. Per rate, the sale's money.
+        const device = perRate(out, k => Math.round(fiscalUnitPrice(out[k].unitPrice!, out[k].taxRate) * out[k].quantity! * 100))
+        expect(device.filter(([, c]) => c > 0)).toEqual(gross.filter(g => g.gross > 0).map(g => [g.rate, cents(g.gross)]))
+        for (const l of out) {
+          if (!l.note) continue
+          asAmounts++
+          expect(l.quantity).toBe(1)
+          expect(l.note).toMatch(/^\d+(\.\d{1,3})? x \d+\.\d{2,6}$/)
+        }
+        if (!exact && sale.lines.some((l, k) => cents(l.lineTotal) !== shares![k])) moved++
       }
-      if (!exact && sale.lines.some((l, k) => cents(l.lineTotal) !== shares![k])) moved++
     }
     // Both cases turn up in the sample, or the loop proves nothing.
     expect(asAmounts).toBeGreaterThan(100)
     expect(moved).toBeGreaterThan(10)
-  })
+    // Six thousand sales, the two stored forms of three thousand carts: over bun's five seconds on a loaded runner.
+  }, 60_000)
 })
 
 describe('a receipt\'s body', () => {

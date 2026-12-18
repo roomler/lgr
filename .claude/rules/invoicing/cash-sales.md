@@ -96,6 +96,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   (`document-payload.ts#savedLineAmounts`): the discount-aware sum only where a line HAS a discount. The discount-aware
   sum rounds a half cent the other way on about 1 undiscounted line in 1,300 (27 × 50.0625 at 20 %: 1622.03, not
   1622.02), so a line without one keeps the amounts every earlier sale stored.
+- Since #1368 (2026-12-18) those amounts are at full precision (`fullPrecision`), never to the cent, so both sums are
+  1622.025 and the half cent no longer splits them: a display rounds it (`invoicing.md`, "A line keeps its full precision").
 - The server needs nothing new: it already stored a line's discount, totalled with `computePosTotals` and printed the
   line with the device's own percent (`receipt-lines.ts`, `sentDiscount`), as the till does. A new sale is rung up on
   the till (`PosTerminalView`, `/cash-sales/new`), which takes the same discount through the same column choice

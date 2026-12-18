@@ -7,8 +7,10 @@ import { movesPrintedMoney } from 'services/biz/cash-register/receipt-lines'
 const l = (quantity: number, unitPrice: number, extra: Record<string, unknown> = {}) => ({ quantity, unitPrice, taxRate: 20, ...extra })
 
 describe('withLineAmounts', () => {
-  it('rounds to the cent, as the form does: no binary noise is stored', () => {
+  it('keeps full precision, as the form does, and no binary noise is stored (#1368)', () => {
     expect(withLineAmounts(l(3, 0.1))).toMatchObject({ taxAmount: 0.06, lineTotal: 0.36 })
+    // 1 × 20.513 at 20 %: never 24.61 (the VAT to the cent first) nor 24.62, but what it is.
+    expect(withLineAmounts(l(1, 20.513))).toMatchObject({ taxAmount: 4.1026, lineTotal: 24.6156 })
   })
 
   it('takes the discount off before the VAT', () => {

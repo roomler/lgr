@@ -223,6 +223,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `tillLineAmounts`, the back office (POST and PUT) the cash-sale form's rule, `config/line-amounts#cashSaleLineAmounts`
   (the forms re-export its `lineAmounts`). They were stored as sent, so an old tab, an API client or a test helper
   moved the per-rate split, on the receipt and in the books. An imported day keeps its file's.
+  Since #1368 (2026-12-18) those line amounts are stored at full precision (`invoicing.md`, "A line keeps its full
+  precision"), so a new sale's lines no longer miss its rate's money by a cent each rounded on its own.
 
 - Web Serial gives a COM port to ONE tab. A second tab's CONNECT fails with Chrome's NetworkError "Failed to
   open serial port". `useFiscalBridge` maps that to `errorCode: 'port_in_use'`, never status `error`: an

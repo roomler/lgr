@@ -17,6 +17,7 @@ import { loadNewParty } from './inactive-contact.js'
 import { invoiceTotalsOf } from './document-amounts.js'
 import { localDayEnd, localDayOf, localDayStart } from './local-day.js'
 import { upsertAmountInWords } from 'config/amount-in-words'
+import { fullPrecision, roundMoney } from 'config/pos-totals'
 
 const { Types } = mongoose
 
@@ -88,10 +89,8 @@ function num(v: unknown): number {
   const n = Number(v)
   return Number.isFinite(n) ? n : 0
 }
-/** The `+(x).toFixed(2)` rounding the document forms use (`document-payload.ts`). */
-function round2(v: number): number {
-  return +num(v).toFixed(2)
-}
+/** Money to the cent, half away from zero, as the document forms round it (`config/pos-totals#roundMoney`). */
+const round2 = (v: number): number => roundMoney(num(v))
 function idOf(v: any): string {
   return v === undefined || v === null ? '' : String(v._id ?? v)
 }
@@ -140,8 +139,8 @@ export function invoiceLineFrom(src: SourceLine, quantity: number): Record<strin
     unitPrice,
     discount,
     taxRate,
-    taxAmount: round2(taxAmount),
-    lineTotal: round2(taxable + taxAmount),
+    taxAmount: fullPrecision(taxAmount), // #1368: a line keeps its precision, and only a display rounds it.
+    lineTotal: fullPrecision(taxable + taxAmount),
     warehouseId: src.warehouseId || undefined,
     priceExplanation: Array.isArray(src.priceExplanation) && src.priceExplanation.length ? src.priceExplanation : undefined,
     sourceText: src.sourceText || undefined,
