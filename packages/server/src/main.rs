@@ -921,6 +921,10 @@ fn real_main(cli: Cli) -> Result<i32> {
                 if let Some(next) = status["waitsForRestart"].as_str() {
                     println!("  update   {next} is installed and waits for a restart: this is {}, and the update helper watches {next} from the service's next start", status["homeVersion"].as_str().unwrap_or("?"));
                 }
+                // B44: the API's exits and time not served since the switch, and whether it is still under watch.
+                if let Some(line) = supervisor::api_watch_line(&status) {
+                    println!("{line}");
+                }
                 // #370: a library the server runs on was replaced, and the restart that runs the new one.
                 let night = &status["nightRestart"];
                 if night["pending"].as_bool() == Some(true) {
