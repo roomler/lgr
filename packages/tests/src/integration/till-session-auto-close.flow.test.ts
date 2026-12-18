@@ -652,6 +652,16 @@ describe('every door that prints gives way to an owed Z, with nothing written or
       counters: (await Sequence.find({ orgId: w.org._id }).lean().exec() as any[]).map(s => `${s.prefix}:${s.year}:${s.lastNumber}`).sort(),
     }
   }
+  /** What `run` writes as a document, refused or not: a door that refuses writes none. */
+  async function written<T>(run: () => Promise<T>): Promise<[T, number]> {
+    const create = spyOn(Invoice, 'create')
+    try {
+      const r = await run()
+      return [r, create.mock.calls.length]
+    } finally {
+      create.mockRestore()
+    }
+  }
   /** The door's own look finds nothing owed (the device came back between the door and the turn): the turn meets it. */
   function doorSeesNothing() {
     const exists = POSSession.exists.bind(POSSession)
@@ -699,7 +709,8 @@ describe('every door that prints gives way to an owed Z, with nothing written or
   it('a till storno: refused at its door as z_owed, then the Z first and the storno with the next number and УНП', async () => {
     const { w, saleId, next } = await refusing()
     const body = { originalTransactionId: saleId, reason: 'customer_return' }
-    const r = await w.call('POST', `/trade/pos/session/${next}/storno`, body, 'storno-door')
+    const [r, writes] = await written(() => w.call('POST', `/trade/pos/session/${next}/storno`, body, 'storno-door'))
+    expect(writes).toBe(0)
     expect(r.status).toBe(409)
     expect(r.json).toMatchObject({ code: 'z_owed', reason: 'failed' })
     expect(receiptRefusalKey(r.json)).toBe('cashRegister.receipt.zOwedFailed')
@@ -710,7 +721,8 @@ describe('every door that prints gives way to an owed Z, with nothing written or
 
   it('a journal storno: refused at its door as z_owed', async () => {
     const { w, saleId, next } = await refusing()
-    const r = await w.call('POST', `/cash-register/documents/${saleId}/storno`, { reason: 'customer_return', sessionId: next }, 'journal-door')
+    const [r, writes] = await written(() => w.call('POST', `/cash-register/documents/${saleId}/storno`, { reason: 'customer_return', sessionId: next }, 'journal-door'))
+    expect(writes).toBe(0)
     expect(r.status).toBe(409)
     expect(r.json.code).toBe('z_owed')
     await noStorno(w, saleId)
@@ -750,7 +762,8 @@ describe('every door that prints gives way to an owed Z, with nothing written or
   it('the back-office sale and the counter receipt are refused at their doors as z_owed, nothing written', async () => {
     const { w } = await refusing()
     const sales = await Invoice.countDocuments({ orgId: w.org._id }).exec()
-    const r = await w.cashierBackOfficeSale(1)
+    const [r, writes] = await written(() => w.cashierBackOfficeSale(1))
+    expect(writes).toBe(0)
     expect(r.status).toBe(409)
     expect(r.json.code).toBe('z_owed')
     expect(zAsked(w)).toBe(1) // the door asked for the Z; nothing of the sale had a turn
@@ -764,8 +777,11 @@ describe('every door that prints gives way to an owed Z, with nothing written or
     })
     expect(draft.status).toBe(200)
     const id = String(draft.json.invoice.id)
-    const sent = await w.call('POST', `/invoices/${id}/send`, {})
-    const paid = sent.status === 409 ? sent : await w.call('POST', `/invoices/${id}/payments`, { date: new Date().toISOString().slice(0, 10), amount: 12, method: 'cash' })
+    const [paid, receiptWrites] = await written(async () => {
+      const sent = await w.call('POST', `/invoices/${id}/send`, {})
+      return sent.status === 409 ? sent : w.call('POST', `/invoices/${id}/payments`, { date: new Date().toISOString().slice(0, 10), amount: 12, method: 'cash' })
+    })
+    expect(receiptWrites).toBe(0)
     expect(paid.status).toBe(409)
     expect(paid.json.code).toBe('z_owed')
     expect(zAsked(w)).toBe(2)
@@ -781,7 +797,8 @@ describe('every door that prints gives way to an owed Z, with nothing written or
       note = (await draftOf(w, { type: 'credit_note', extra: { relatedInvoiceId: inv.id, contactId: inv.contactId } })).id
     })
     const before = await footprint(w)
-    const r = await send(w, note)
+    const [r, writes] = await written(() => send(w, note))
+    expect(writes).toBe(0)
     expect(r.status).toBe(409)
     expect(r.json).toMatchObject({ code: 'z_owed', reason: 'failed' })
     expect(await Invoice.countDocuments({ orgId: w.org._id, type: 'payment_storno' }).exec()).toBe(0)
