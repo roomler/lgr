@@ -15,8 +15,8 @@
  *   (`device_busy`) touched nothing and changes nothing.
  * - Every command settles: a bridge's command (`api/websocket/fiscal-bridge.ts#createSendCommand`) fails at once on a
  *   socket already gone, on its timeout, or when its socket closes (`handleClose` fails every command still waiting on
- *   it, "Fiscal bridge disconnected"), and such a failure is **unknown**, as any other. While a command is on its way,
- *   the document holds the device's turn, which holds the till by itself (`api/lib/till-receipts.ts`).
+ *   it, "Fiscal bridge disconnected"), and such a failure is **unknown**, like every other. While a command is on its
+ *   way, the document holds the device's turn, which holds the till by itself (`api/lib/till-receipts.ts`).
  *
  * ⚠ Two gaps, and what holds the till in them:
  * - a process that ended in the middle of a document: the one that starts knows nothing of it;
