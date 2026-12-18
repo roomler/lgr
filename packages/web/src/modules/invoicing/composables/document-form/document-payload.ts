@@ -7,7 +7,7 @@
  *
  * Parity contract: for each of the six document types, `buildPayload` reproduces the
  * exact object the legacy *FormView.vue `handleSubmit`/`buildPayload` produced — same
- * keys, same `+(x).toFixed(2)` rounding, same `dueDate || issueDate` fallback, and the
+ * keys, same `dueDate || issueDate` fallback, and the
  * same omit-when-empty behaviour (empty optional fields become `undefined`, which axios
  * drops on JSON serialisation; the spread-style forms instead keep empty strings).
  *
@@ -18,7 +18,7 @@
 
 import type { DocumentTypeConfig } from './types'
 import { MAX_PRICE_TIERS } from 'config/constants'
-import { computePosTotals, deviceTotals } from 'config/pos-totals'
+import { computePosTotals, deviceTotals, fullPrecision, roundMoney } from 'config/pos-totals'
 import { cashSaleLineAmounts, lineAmounts } from 'config/line-amounts'
 import { buildProductUpdates as buildGRProductUpdates, type GRBase, type GRTier } from 'ui-shared/composables/gr-product-update'
 
@@ -120,9 +120,12 @@ export function num(v: unknown): number {
   return isNaN(n) ? 0 : n
 }
 
-/** The `+(x).toFixed(2)` rounding the legacy forms use everywhere. */
+/**
+ * Money to the cent, half away from zero (`config/pos-totals#roundMoney`): a document's totals. It was
+ * `+(x).toFixed(2)`, which rounds 24.615 down to 24.61. A line's own amounts are never rounded (#1368).
+ */
 export function round2(v: number): number {
-  return +num(v).toFixed(2)
+  return roundMoney(num(v))
 }
 
 /**
@@ -178,14 +181,14 @@ export function computeTotals(
 }
 
 /**
- * A line's VAT and gross as the document stores them, each rounded on its own. A cash sale's are the server's own
- * (`cashSaleLineAmounts`, #573), so the form shows and sends what is stored: its discount comes off where a line has
- * one, and a line without keeps the amounts it always had (owner, 2026-12-13).
+ * A line's VAT and gross as the document stores them: at full precision (owner, 2026-12-18, #1368: a line keeps its
+ * precision, and only a display rounds it). A cash sale's are the server's own (`cashSaleLineAmounts`, #573), so the
+ * form shows and sends what is stored: its discount comes off where a line has one (owner, 2026-12-13).
  */
 function savedLineAmounts(l: LineInput, config: DocumentTypeConfig): { taxAmount: number; lineTotal: number } {
   if (config.docType === 'cash_sale') return cashSaleLineAmounts(l)
   const a = lineAmounts(l, config.line.hasDiscount)
-  return { taxAmount: round2(a.taxAmount), lineTotal: round2(a.total) }
+  return { taxAmount: fullPrecision(a.taxAmount), lineTotal: fullPrecision(a.total) }
 }
 
 /** The persisted line objects (one per filled line), with config-gated keys. */

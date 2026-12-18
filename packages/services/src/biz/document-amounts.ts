@@ -11,6 +11,8 @@
  * Import-pure: the freeze (`receipt-lines.ts`) reads a line's total from here too.
  */
 
+import { fullPrecision, roundMoney } from 'config/pos-totals'
+
 export interface AmountLine {
   quantity?: number
   unitPrice?: number
@@ -38,8 +40,8 @@ const num = (v: unknown) => {
   const n = Number(v)
   return Number.isFinite(n) ? n : 0
 }
-/** The `+(x).toFixed(2)` rounding the document forms use (`document-payload.ts`). */
-const round2 = (v: number) => +num(v).toFixed(2)
+/** Money to the cent, half away from zero, as the document forms round it (`config/pos-totals#roundMoney`). */
+const round2 = (v: number) => roundMoney(num(v))
 const toCents = (v: unknown) => Math.round(num(v) * 100)
 
 /** What a line's numbers make it, unrounded. */
@@ -51,7 +53,8 @@ function reckon(l: AmountLine): { net: number; discount: number; tax: number } {
 
 /**
  * A line as the model wants it stored. `lineTotal` is gross, as a form's is (FR-21.5), and as an imported
- * line's is since #598 (migration 0023). What the client sent stands.
+ * line's is since #598 (migration 0023). What the client sent stands. What it left out is what the line's terms make
+ * it, at full precision: a line keeps its precision, and only a display rounds it (owner, 2026-12-18, #1368).
  */
 export function withLineAmounts<L extends AmountLine>(l: L): L & { unit: string; description: string; taxAmount: number; lineTotal: number } {
   const { net, discount, tax } = reckon(l)
@@ -59,8 +62,8 @@ export function withLineAmounts<L extends AmountLine>(l: L): L & { unit: string;
     ...l,
     unit: l.unit || 'pcs',
     description: l.description || '',
-    taxAmount: l.taxAmount ?? round2(tax),
-    lineTotal: l.lineTotal ?? round2(net - discount + tax),
+    taxAmount: l.taxAmount ?? fullPrecision(tax),
+    lineTotal: l.lineTotal ?? fullPrecision(net - discount + tax),
   }
 }
 

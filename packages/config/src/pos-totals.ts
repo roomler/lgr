@@ -147,19 +147,23 @@ export function deviceTotals(doc: GrossSource): { taxTotal: number; subtotal: nu
 }
 
 /**
- * A till line's VAT and net. The till stores their sum, rounded, as the line's gross (FR-21.5, `fromPosTransaction`),
- * which is what `grossByRate` shares the sale's total by. So the server computes them from the line's terms, whatever
- * the request says (#573); the terminal sends the same.
+ * A till line's VAT and net. The till stores their sum as the line's gross (FR-21.5, `fromPosTransaction`), which is
+ * what `grossByRate` shares the sale's total by. So the server computes them from the line's terms, whatever the
+ * request says (#573); the terminal sends the same.
  *
- * A line without a discount has the amounts it always had. A discount (the terminal's since 2026-12-13, typed while
- * its Discount column is on) comes off the net, as `computePosTotals` takes it off the total.
+ * Both at full precision (owner, 2026-12-18, #1368): a line keeps its precision, and only a display rounds it. The VAT
+ * was rounded to the cent first and the gross was the net plus that, so 1 × 20.513 at 20 % stored 20.513 + 4.10 =
+ * 24.61 for a line worth 24.6156, under a total of 24.62 (regal-sf CS-2026-00140).
+ *
+ * A discount (the terminal's since 2026-12-13, typed while its Discount column is on) comes off the net, as
+ * `computePosTotals` takes it off the total.
  */
 export function tillLineAmounts(line: PosTotalsLine): { taxAmount: number; lineTotal: number } {
   const base = line.quantity * line.unitPrice
   const net = base - base * ((line.discount || 0) / 100)
   return {
-    taxAmount: Math.round(net * ((line.taxRate || 0) / 100) * 100) / 100,
-    lineTotal: net,
+    taxAmount: fullPrecision(net * ((line.taxRate || 0) / 100)),
+    lineTotal: fullPrecision(net),
   }
 }
 
@@ -168,7 +172,7 @@ export function tillTotals(cart: PosTotalsLine[]): PosTotals {
   const t = computePosTotals(cart)
   const lines = cart.map((l) => {
     const a = tillLineAmounts(l)
-    return { taxRate: l.taxRate || 0, lineTotal: Math.round((a.lineTotal + a.taxAmount) * 100) / 100 }
+    return { taxRate: l.taxRate || 0, lineTotal: fullPrecision(a.lineTotal + a.taxAmount) }
   })
   return { ...t, ...deviceTotals({ total: t.total, discountTotal: t.discountTotal, lines }) }
 }
@@ -185,6 +189,19 @@ export function partOfLine(value: number, sold: number, returned: number, taken:
   if (!(sold > 0)) return 0
   return Math.max(0, Math.round((value * (returned + milli)) / sold) - taken)
 }
+
+/**
+ * Money to the cent where it becomes a figure: a document's total, a rate's VAT, what a display shows. Never a line's
+ * own amounts, which keep their precision (#1368). The one rule: `+(x).toFixed(2)` rounds 24.615 down to 24.61.
+ */
+export const roundMoney = (n: number): number => roundCents(n) || 0
+
+/**
+ * A line's amount at full precision (#1368): fifteen significant digits, every digit a double holds for certain, so
+ * the arithmetic's binary noise is never stored (3 × 0.1 × 1.2 is 0.36, not 0.36000000000000004) and the decimal value
+ * stands (27 × 50.0625 × 1.2 is 1622.025, not 1622.0249999999999). Never to the cent: a display rounds it.
+ */
+export const fullPrecision = (n: number): number => (Number.isFinite(n) ? Number(n.toPrecision(15)) || 0 : 0)
 
 /**
  * Half away from zero, to the cent. The relative epsilon is what keeps 8.575 from becoming

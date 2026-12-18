@@ -1248,3 +1248,37 @@ PlusMinus each day.
   failure after the write is logged (`document-stock:`), and the next save of the lines puts it right. A document
   edited before this is followed by `scripts/follow-document-stock.ts` (dry run first).
 - Tests: `integration/document-edit-stock.flow.test.ts`.
+
+## A line keeps its full precision; only a display rounds it (2026-12-18, #1368)
+
+Owner, on regal-sf's CS-2026-00140: "on line item level total=€24.61 and on aggregated sum of all line items shows:
+Total: €24.62 .. correct is €24.62 and on line item level it should keep the full precision, and do the rounding on the
+display level. this rule is for line items and their sum on all documents". The sale's one line is 1 × 20.513 at 20 %,
+worth 24.6156. The till stored its VAT to the cent (4.10) and its gross as the net plus that, rounded again: 24.61. The
+cash register's page printed the stored figure under the sale's total, 24.62.
+
+- ⚠ **A line's `taxAmount` and `lineTotal` are stored at full precision, never to the cent.** Every place LGR computes
+  them passes them through `config/pos-totals#fullPrecision` (fifteen significant digits, so no binary noise), never
+  `round2` or `toFixed`: the till (`tillLineAmounts`, `fromPosTransaction`), the cash sale (`cashSaleLineAmounts`), the
+  forms (`document-payload.ts#savedLineAmounts`), the server's fill-in (`withLineAmounts`), a cash sale's invoice
+  (`invoiceLineFrom`), a receipt's bill, an order's invoice (`reservation-convert`) and a storno part's VAT. A sum of
+  lines is summed at full precision and rounded once, where it becomes a figure: a document's totals, a rate's money
+  (`roundMoney`, `toCents`). An imported line keeps the figure its file gave.
+- ⚠ **A page shows a line from its terms (`config/line-amounts#documentLineAmounts`, `documentLineFigures`) and rounds it
+  only as it shows it.** A document stored before keeps its rounded `lineTotal`, and a page that reads that figure
+  shows its cent: the till rounded the VAT first, so 1 × 20.513 at 20 % stored 24.61 under a total of 24.62 (regal-sf
+  CS-2026-00140). Never `+(x).toFixed(2)` for money, which rounds 24.615 down: `roundMoney` rounds half away from
+  zero, as the formatter (`ui-shared/format`, Intl on the decimal value) does.
+- **What moves.** A till sale's stored VAT is its device's out of the gross per rate (#554), and the gross per rate is
+  now its lines summed at full precision: lines rounded one by one could move a cent between two rates (4.2233 at 20 %
+  and 5.5555 at 9 %: 5.06 + 6.07, VAT 1.34), and now share as each rate's own rounding does (5.07 + 6.06, VAT 1.35). A
+  receipt prints the same lines; where a line's own figure is wanted (`lineShares`), it is its full value to the cent.
+  The cash-sale line's 1622.02 against 1622.03 (`fiscal/cash-register.md`) no longer arises: both are 1622.025.
+- **Header rounding** (`computeTotals`, `invoiceTotalsOf`, the cash-sale invoice) is `roundMoney`, where it was
+  `+(x).toFixed(2)`: the same figures except on a binary half (24.615 now 24.62).
+- **Nothing stored is rewritten.** A document's page and every print read a line from its terms already (owner,
+  2026-12-12); the cash register's page now does too (`journal.service#getJournalDocument`), so CS-2026-00140 shows
+  24.62 on its line. A sum of stored `lineTotal` across documents still reads an old line's cent.
+- Tests: `unit/line-amounts` (the sale, the noise, `roundMoney`), `unit/receipt-lines` (the share rule on a sale stored
+  either way, three thousand random carts each), `unit/pos-totals`, `unit/document-payload`, `unit/document-amounts`,
+  `unit/cash-sale-invoice`.

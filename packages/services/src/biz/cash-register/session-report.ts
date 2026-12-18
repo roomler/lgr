@@ -82,15 +82,17 @@ const sum = (ns: number[]) => ns.reduce((s, n) => s + n, 0)
  * negative line), the lines' own figures stand, as before.
  */
 function rowByRate(row: any): ByRate {
-  const lines: ByRate = new Map()
+  // A rate's lines summed at full precision, then to the cent (#1368): never each line rounded first.
+  const raw = new Map<number, { gross: number; vat: number }>()
   for (const l of row.lines || []) {
     const rate = Number(l.taxRate) || 0
-    const acc = lines.get(rate) || { gross: 0, vat: 0 }
+    const acc = raw.get(rate) || { gross: 0, vat: 0 }
     // A till row's line total is net; its tax is beside it.
-    acc.gross += toCents(l.lineTotal) + toCents(l.taxAmount)
-    acc.vat += toCents(l.taxAmount)
-    lines.set(rate, acc)
+    acc.gross += (Number(l.lineTotal) || 0) + (Number(l.taxAmount) || 0)
+    acc.vat += Number(l.taxAmount) || 0
+    raw.set(rate, acc)
   }
+  const lines: ByRate = new Map([...raw].map(([rate, a]) => [rate, { gross: toCents(a.gross), vat: toCents(a.vat) }]))
   const rates = [...lines.keys()]
   if (!rates.length) return lines
   const total = toCents(row.total)

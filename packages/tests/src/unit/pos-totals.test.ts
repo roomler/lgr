@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { computePosTotals, roundCents, tillLineAmounts, tillTotals } from 'config/pos-totals'
+import { computePosTotals, fullPrecision, roundCents, tillLineAmounts, tillTotals } from 'config/pos-totals'
 
 /**
  * The shared POS totals: the terminal screen, the server's validation and the receipt all
@@ -57,9 +57,10 @@ describe('tillTotals (#554)', () => {
   it('what the till shows is what it stores: the VAT its device takes out of the shares its lines give it', () => {
     const cart = [{ quantity: 1, unitPrice: 4.2233, taxRate: 20 }, { quantity: 1, unitPrice: 5.5555, taxRate: 9 }]
     expect(computePosTotals(cart)).toMatchObject({ total: 11.13, taxTotal: 1.35, subtotal: 9.78 })
-    // Lines of 5.06 and 6.06 share out 11.13 as 5.06 and 6.07: VAT 0.84 + 0.50.
-    expect(tillTotals(cart)).toEqual({ total: 11.13, discountTotal: 0, taxTotal: 1.34, subtotal: 9.79 })
-    expect(cart.map(tillLineAmounts)).toEqual([{ taxAmount: 0.84, lineTotal: 4.2233 }, { taxAmount: 0.5, lineTotal: 5.5555 }])
+    // Lines rounded one by one (4.2233 + 0.84 = 5.06, and 6.06) once shared out 11.13 as 5.06 and 6.07: VAT 0.84 +
+    // 0.50. At full precision (#1368) they are 5.06796 and 6.055495, so 5.07 and 6.06: VAT 0.85 + 0.50.
+    expect(tillTotals(cart)).toEqual({ total: 11.13, discountTotal: 0, taxTotal: 1.35, subtotal: 9.78 })
+    expect(cart.map(tillLineAmounts)).toEqual([{ taxAmount: 0.84466, lineTotal: 4.2233 }, { taxAmount: 0.499995, lineTotal: 5.5555 }])
   })
 
   it('one rate, or lines that print exactly: computePosTotals\' own figures', () => {
@@ -72,12 +73,13 @@ describe('tillTotals (#554)', () => {
 })
 
 describe('tillLineAmounts (#573)', () => {
-  it('for the terminal, which gives no discount, the amounts are what they always were, to the bit', () => {
-    // The expressions as they stood before the server computed them, verbatim.
+  it('for the terminal, which gives no discount, the amounts are the line\'s terms at full precision (#1368)', () => {
+    // Never to the cent: the VAT was rounded before, and the line's gross with it (1 × 20.513: 24.61, not 24.6156).
     const before = (l: { quantity: number; unitPrice: number; taxRate: number }) => ({
-      taxAmount: Math.round(l.quantity * l.unitPrice * ((l.taxRate || 0) / 100) * 100) / 100,
-      lineTotal: l.quantity * l.unitPrice,
+      taxAmount: fullPrecision(l.quantity * l.unitPrice * ((l.taxRate || 0) / 100)),
+      lineTotal: fullPrecision(l.quantity * l.unitPrice),
     })
+    expect(tillLineAmounts({ quantity: 1, unitPrice: 20.513, taxRate: 20 })).toEqual({ taxAmount: 4.1026, lineTotal: 20.513 })
     let seed = 11
     const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647
     for (let i = 0; i < 5000; i++) {

@@ -6,7 +6,7 @@
  *
  * Import-pure: the forms and the server both read it.
  */
-import { roundCents } from './pos-totals'
+import { fullPrecision, roundCents } from './pos-totals'
 
 /** What a line is sold on. Anything a form field can hold: blank or not a number counts as 0. */
 export interface LineTerms {
@@ -30,8 +30,6 @@ const num = (v: unknown): number => {
   return isNaN(n) ? 0 : n
 }
 
-/** The `+(x).toFixed(2)` rounding the forms use. */
-const round2 = (v: number): number => +num(v).toFixed(2)
 
 /**
  * Per-line raw (unrounded) amounts.
@@ -87,6 +85,33 @@ export function lineFigures(l: LineTerms, hasDiscount: boolean): LineFigures {
   return { net: cents(a.taxable), gross: cents(a.total) }
 }
 
+/** A line's net, VAT and gross at full precision: what a page rounds only as it shows them (#1368). */
+export interface LineMoney {
+  net: number
+  tax: number
+  gross: number
+}
+
+/**
+ * A stored document's line at full precision (owner, 2026-12-18, #1368: a line keeps its precision, and only a display
+ * rounds it): its terms by its form's rule (`lineHasDiscount`), so a line stored rounded before shows what it is worth
+ * (1 × 20.513 at 20 % stored 24.61, and is 24.6156). A kind no form computes has what it stores, its gross
+ * `lineTotal` and its VAT.
+ */
+export function documentLineAmounts(
+  l: LineTerms & { lineTotal?: unknown; taxAmount?: unknown },
+  doc: { type?: string | null; direction?: string | null },
+): LineMoney {
+  const hasDiscount = lineHasDiscount(doc.type, doc.direction)
+  if (hasDiscount !== null) {
+    const a = lineAmounts(l, hasDiscount)
+    return { net: fullPrecision(a.taxable), tax: fullPrecision(a.taxAmount), gross: fullPrecision(a.total) }
+  }
+  const gross = num(l.lineTotal)
+  const tax = num(l.taxAmount)
+  return { net: fullPrecision(gross - tax), tax, gross }
+}
+
 /**
  * A stored document's line as every print shows it: `lineFigures` by its form's rule (`lineHasDiscount`). A kind no form
  * computes shows what it stores, its gross `lineTotal` and that less its VAT, as its page does.
@@ -95,18 +120,17 @@ export function documentLineFigures(
   l: LineTerms & { lineTotal?: unknown; taxAmount?: unknown },
   doc: { type?: string | null; direction?: string | null },
 ): LineFigures {
-  const hasDiscount = lineHasDiscount(doc.type, doc.direction)
-  if (hasDiscount !== null) return lineFigures(l, hasDiscount)
-  return { net: cents(num(l.lineTotal) - num(l.taxAmount)), gross: cents(num(l.lineTotal)) }
+  const a = documentLineAmounts(l, doc)
+  return { net: cents(a.net), gross: cents(a.gross) }
 }
 
 /**
- * #573 — a back-office cash sale's line as the server stores it: its VAT and its gross `lineTotal`, each rounded on
- * its own. The cash-sale form sends these very amounts (`document-payload.ts`). A line's discount (the form's since
- * 2026-12-13) comes off the way the discount-aware forms take it, so the line's gross is the money its terms ask for;
- * a line without one keeps the amounts it always had (the discount-aware sum can round a half cent the other way).
+ * #573 — a back-office cash sale's line as the server stores it: its VAT and its gross `lineTotal`, at full precision
+ * (owner, 2026-12-18, #1368: a line keeps its precision, and only a display rounds it). The cash-sale form sends these
+ * very amounts (`document-payload.ts`). A line's discount (the form's since 2026-12-13) comes off the way the
+ * discount-aware forms take it, so the line's gross is the money its terms ask for.
  */
 export function cashSaleLineAmounts(l: LineTerms): { taxAmount: number; lineTotal: number } {
   const a = lineAmounts(l, num(l.discount) !== 0)
-  return { taxAmount: round2(a.taxAmount), lineTotal: round2(a.total) }
+  return { taxAmount: fullPrecision(a.taxAmount), lineTotal: fullPrecision(a.total) }
 }

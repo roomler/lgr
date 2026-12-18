@@ -17,8 +17,9 @@ describe('a cash-sale line on an invoice', () => {
     const src = { _id: 'L1', productId: 'P1', description: 'Болт М8', quantity: 3, unit: 'бр', unitPrice: 1.3333, taxRate: 20, sourceText: 'БОЛТ М8' }
     const line = invoiceLineFrom(src as any, 3)
     expect(line).toMatchObject({ productId: 'P1', quantity: 3, unitPrice: 1.3333, taxRate: 20, discount: 0, cashSaleLineId: 'L1', sourceText: 'БОЛТ М8' })
-    expect(line.taxAmount).toBe(0.8)
-    expect(line.lineTotal).toBe(4.8)
+    // At full precision (#1368): 3 × 1.3333 is 3.9999, a display rounds it.
+    expect(line.taxAmount).toBe(0.79998)
+    expect(line.lineTotal).toBe(4.79988)
   })
 
   it('never carries an order reference over', () => {

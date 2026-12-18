@@ -101,3 +101,18 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
   `PrintLineSpec.document` must be the document's own lines.
 - The rule is `config/money-sign` (`moneySign`, `shownAmount`; `services/biz/money-sign` re-exports it): a credit note
   shows a minus on both sides, a debit note none, like an invoice. A new screen or print of a document's amounts asks it.
+
+## A line keeps its full precision; only a display rounds it (2026-12-18, #1368)
+
+- ⚠ **A line's `taxAmount` and `lineTotal` are stored at full precision, never to the cent.** Every place LGR computes
+  them passes them through `config/pos-totals#fullPrecision` (fifteen significant digits, so no binary noise), never
+  `round2` or `toFixed`: the till (`tillLineAmounts`, `fromPosTransaction`), the cash sale (`cashSaleLineAmounts`), the
+  forms (`document-payload.ts#savedLineAmounts`), the server's fill-in (`withLineAmounts`), a cash sale's invoice
+  (`invoiceLineFrom`), a receipt's bill, an order's invoice (`reservation-convert`) and a storno part's VAT. A sum of
+  lines is summed at full precision and rounded once, where it becomes a figure: a document's totals, a rate's money
+  (`roundMoney`, `toCents`). An imported line keeps the figure its file gave.
+- ⚠ **A page shows a line from its terms (`config/line-amounts#documentLineAmounts`, `documentLineFigures`) and rounds it
+  only as it shows it.** A document stored before keeps its rounded `lineTotal`, and a page that reads that figure
+  shows its cent: the till rounded the VAT first, so 1 × 20.513 at 20 % stored 24.61 under a total of 24.62 (regal-sf
+  CS-2026-00140). Never `+(x).toFixed(2)` for money, which rounds 24.615 down: `roundMoney` rounds half away from
+  zero, as the formatter (`ui-shared/format`, Intl on the decimal value) does.

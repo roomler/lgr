@@ -8,6 +8,7 @@ import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber } from './invoice-numbering.service.js'
 import { unclaimedDraft } from './invoice-payment.js'
+import { fullPrecision } from 'config/pos-totals'
 
 /**
  * The supplier's bill for goods already received (FR-22.31 / #168, FR-22 D-2).
@@ -354,8 +355,9 @@ export function billLinesFrom(movements: any[], products: Map<string, ProductInf
         unitPrice,
         discount: 0,
         taxRate,
-        taxAmount: round2(net * taxRate / 100),
-        lineTotal: round2(net * (1 + taxRate / 100)),
+        // Full precision (#1368): a line keeps its precision, and only a display rounds it.
+        taxAmount: fullPrecision(net * taxRate / 100),
+        lineTotal: fullPrecision(net * (1 + taxRate / 100)),
         warehouseId: m.toWarehouseId || undefined,
       })
     }

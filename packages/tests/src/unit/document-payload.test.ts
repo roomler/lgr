@@ -505,14 +505,15 @@ describe('buildPayload — cash sale', () => {
 
   // #554: the server stores the VAT the device takes out of the gross per rate these lines give it. The form shows
   // that, and its „Словом" note's tax base is that net, so the saved document, its view and its print agree.
-  it('shows the VAT and net the server stores: the device\'s, a cent from each rate\'s own rounding here', () => {
+  it('shows the VAT and net the server stores: the device\'s, out of lines at full precision (#1368)', () => {
     const line = (productId: string, quantity: number, unitPrice: number, taxRate: number) => ({ productId, description: productId, quantity, unit: 'pcs', unitPrice, taxRate, warehouseId: 'w4' })
     const lines = [line('strainer', 1, 4.2233, 20), line('washer', 2, 0.1234, 20), line('pipe', 1, 5.5555, 9)]
     const t = computeTotals(lines, DOCUMENT_CONFIGS.cash_sale)
-    // Each rate's own rounding says 1.39 and 10.03; the device is given 5.37 and 6.05 and takes 0.90 + 0.50 out.
-    expect(t).toEqual({ subtotal: 10.02, discountTotal: 0, taxTotal: 1.4, total: 11.42 })
+    // Lines rounded one by one (5.07 + 0.30 = 5.37 and 6.06) once gave the device 5.37 and 6.05, VAT 0.90 + 0.50.
+    // At full precision they come to 5.36412 and 6.055495: the device is given 5.36 and 6.06, VAT 0.89 + 0.50.
+    expect(t).toEqual({ subtotal: 10.03, discountTotal: 0, taxTotal: 1.39, total: 11.42 })
     // The payload carries the lines the server shares the total by.
-    expect(wire(buildPayload({ ...state, lines }, DOCUMENT_CONFIGS.cash_sale)).lines.map((l: any) => l.lineTotal)).toEqual([5.07, 0.3, 6.06])
+    expect(wire(buildPayload({ ...state, lines }, DOCUMENT_CONFIGS.cash_sale)).lines.map((l: any) => l.lineTotal)).toEqual([5.06796, 0.29616, 6.055495])
   })
 })
 

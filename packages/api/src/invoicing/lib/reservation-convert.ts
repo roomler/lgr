@@ -6,6 +6,7 @@ import { loadAllocationSupply } from 'services/biz/reservation.service'
 import { orgToday } from 'services/biz/org-day'
 import { InternalOrder, Org, defaultVatRateOf } from 'db/models'
 import { pinnedPriceOf } from 'config/order-line-price'
+import { fullPrecision } from 'config/pos-totals'
 import { getNextDraftInvoiceNumber } from '../controllers/invoice.controller.js'
 
 /**
@@ -206,8 +207,9 @@ export async function buildConversionInvoice(
       unitPrice,
       discount: 0,
       taxRate,
-      taxAmount: round2(taxAmount),
-      lineTotal: round2(net + taxAmount),
+      // Full precision (#1368): a line keeps its precision, and only a display rounds it.
+      taxAmount: fullPrecision(taxAmount),
+      lineTotal: fullPrecision(net + taxAmount),
       warehouseId: item.warehouseId,
       priceExplanation,
       orderRef: item.orderRef,

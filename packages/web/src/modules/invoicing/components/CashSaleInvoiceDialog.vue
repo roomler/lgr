@@ -150,6 +150,7 @@
 
 <script setup lang="ts">
 import { formatPrice, intlLocale } from 'ui-shared/format'
+import { fullPrecision, roundMoney } from 'config/pos-totals'
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getCashSaleInvoicing, invoiceCashSale, type CashSaleInvoiceBody, type CashSaleInvoicing, type InvoiceDocument } from '../api/documents'
@@ -208,11 +209,13 @@ function fmt(v: number) {
   return formatCurrency(v, state.value?.cashSale.currency || 'EUR', localeCode.value)
 }
 
-const round2 = (v: number) => +(Number(v) || 0).toFixed(2)
+/** The server's rounding of a document's totals (`invoiceTotalsOf`): half away from zero. */
+const round2 = (v: number) => roundMoney(Number(v) || 0)
+/** At full precision: `fmt` rounds it as it shows it (#1368). */
 function lineTotal(r: Row): number {
   const net = (Number(r.take) || 0) * r.unitPrice
   const taxable = net - net * (r.discount / 100)
-  return round2(taxable * (1 + r.taxRate / 100))
+  return fullPrecision(taxable * (1 + r.taxRate / 100))
 }
 /** The same arithmetic the server uses for a partial invoice (`invoiceTotalsOf`). */
 const totals = computed(() => {

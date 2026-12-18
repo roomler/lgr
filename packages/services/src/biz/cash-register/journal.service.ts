@@ -19,6 +19,7 @@ import { LEASE_MS } from '../hot-path-key.js'
 import { saleInDoubt } from './in-doubt.js'
 import { saleLines } from './storno-lines.js'
 import { PAYMENT_RECEIPT, PAYMENT_STORNO, TILL_DOCUMENT_TYPES } from './pos-union.js'
+import { documentLineAmounts } from 'config/line-amounts'
 import { invoicedCashSaleIds, invoicingByCashSale } from '../cash-sale-invoice.service.js'
 import { productIdsForList } from '../product-list-filter.js'
 
@@ -414,10 +415,12 @@ export async function getJournalDocument(orgId: string, id: string): Promise<Jou
   const budget = doc.type === 'cash_sale' ? new Map(saleLines(doc).map(l => [l.index, l])) : null
   const lines: JournalLine[] = (doc.lines || []).map((l: any, i: number) => {
     const b = budget?.get(i)
+    // At full precision: the page rounds them as it shows them (#1368), as every print does.
+    const money = documentLineAmounts(l, doc)
     return {
       ...(l.productId ? { productId: String(l.productId) } : {}),
       description: l.description, quantity: l.quantity, unit: l.unit, unitPrice: l.unitPrice,
-      discount: l.discount || 0, taxRate: l.taxRate || 0, taxAmount: round2(l.taxAmount), lineTotal: round2(l.lineTotal),
+      discount: l.discount || 0, taxRate: l.taxRate || 0, taxAmount: money.tax, lineTotal: money.gross,
       ...(l.warehouseId ? { warehouseId: String(l.warehouseId) } : {}),
       unmatched: !l.productId,
       ...(b ? { lineId: b.key, returned: b.returned / 1000, left: b.left / 1000, value: b.value, taken: b.taken } : {}),

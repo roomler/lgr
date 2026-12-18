@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'bun:test'
-import { cashSaleLineAmounts, documentLineFigures, lineAmounts, lineFigures, lineHasDiscount } from 'config/line-amounts'
-import { computePosTotals } from 'config/pos-totals'
+import { cashSaleLineAmounts, documentLineAmounts, documentLineFigures, lineAmounts, lineFigures, lineHasDiscount } from 'config/line-amounts'
+import { computePosTotals, fullPrecision, roundMoney } from 'config/pos-totals'
 import { buildPayloadLines, lineAmounts as formLineAmounts } from '../../../web/src/modules/invoicing/composables/document-form/document-payload'
 import { DOCUMENT_CONFIGS } from '../../../web/src/modules/invoicing/composables/document-form/configs'
 
@@ -33,13 +33,13 @@ describe('cashSaleLineAmounts (#573)', () => {
     expect(sent.filter((s) => s.discount > 0)).toHaveLength(1250)
   })
 
-  it('a line without a discount keeps the amounts it always had', () => {
-    // 27 × 50.0625 at 20 %: the discount-aware sum (1622.025) rounds up where the plain product (1622.0249…) rounds
-    // down. A cash sale's undiscounted line keeps the plain product's, as every cash sale before 2026-12-13 stored.
+  it('a line keeps its full precision, with a discount of 0 or none (#1368)', () => {
+    // 27 × 50.0625 at 20 %: the discount-aware sum's float says 1622.025 and the plain product's 1622.0249…, and one
+    // rounded to the cent up and the other down. At full precision both are 1622.025, and only a display rounds it.
     const line = { quantity: 27, unitPrice: 50.0625, taxRate: 20 }
-    expect(cashSaleLineAmounts(line)).toEqual({ taxAmount: 270.34, lineTotal: 1622.02 })
-    expect(cashSaleLineAmounts({ ...line, discount: 0 })).toEqual({ taxAmount: 270.34, lineTotal: 1622.02 })
-    expect(buildPayloadLines([{ productId: 'p', ...line }], DOCUMENT_CONFIGS.cash_sale)[0]).toMatchObject({ taxAmount: 270.34, lineTotal: 1622.02 })
+    expect(cashSaleLineAmounts(line)).toEqual({ taxAmount: 270.3375, lineTotal: 1622.025 })
+    expect(cashSaleLineAmounts({ ...line, discount: 0 })).toEqual({ taxAmount: 270.3375, lineTotal: 1622.025 })
+    expect(buildPayloadLines([{ productId: 'p', ...line }], DOCUMENT_CONFIGS.cash_sale)[0]).toMatchObject({ taxAmount: 270.3375, lineTotal: 1622.025 })
   })
 
   it('a discount, which only an API client sends, comes off the way the discount-aware forms take it', () => {
@@ -123,5 +123,35 @@ describe('a line\'s figures on its page and on every print (owner, 2026-12-12)',
     expect(documentLineFigures({ quantity: 5, unitPrice: 0.7158, taxRate: 20, taxAmount: 0.72, lineTotal: 4.3 }, { type: 'cash_storno' }))
       .toEqual({ net: 3.58, gross: 4.3 })
     expect(documentLineFigures({ lineTotal: 12 }, { type: 'payment_receipt' })).toEqual({ net: 12, gross: 12 })
+  })
+})
+
+describe('a line keeps its full precision, and only a display rounds it (owner, 2026-12-18, #1368)', () => {
+  // regal-sf CS-2026-00140: 1 × 20.513 at 20 %, stored by the till as 20.513 + 4.10 = 24.61 under a total of 24.62.
+  const stored = { quantity: 1, unitPrice: 20.513, taxRate: 20, discount: 0, taxAmount: 4.1, lineTotal: 24.61 }
+
+  it('a sale stored rounded before reads at what its terms are worth, so its page shows 24.62 as its total does', () => {
+    expect(documentLineAmounts(stored, { type: 'cash_sale' })).toEqual({ net: 20.513, tax: 4.1026, gross: 24.6156 })
+    expect(documentLineFigures(stored, { type: 'cash_sale' })).toEqual({ net: 20.51, gross: 24.62 })
+    expect(computePosTotals([stored]).total).toBe(24.62)
+  })
+
+  it('a kind no form computes keeps what it stores, unrounded', () => {
+    expect(documentLineAmounts({ quantity: 1, taxRate: 20, taxAmount: 0.71666, lineTotal: 4.3 }, { type: 'cash_storno' })).toEqual({ net: 3.58334, tax: 0.71666, gross: 4.3 })
+  })
+
+  it('no binary noise: the decimal value stands', () => {
+    expect(fullPrecision(3 * 0.1 * 1.2)).toBe(0.36)
+    expect(fullPrecision(27 * 50.0625 * 1.2)).toBe(1622.025)
+    expect(fullPrecision(-0.1 - 0.2)).toBe(-0.3)
+    expect(fullPrecision(NaN)).toBe(0)
+  })
+
+  it('money to the cent is half away from zero, where toFixed rounded a binary half down', () => {
+    expect(+(24.615).toFixed(2)).toBe(24.61)
+    expect(roundMoney(24.615)).toBe(24.62)
+    expect(roundMoney(-24.615)).toBe(-24.62)
+    expect(roundMoney(1.005)).toBe(1.01)
+    expect(Object.is(roundMoney(-0.001), 0)).toBe(true)
   })
 })
