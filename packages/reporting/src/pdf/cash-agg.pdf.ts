@@ -1,3 +1,4 @@
+import { fullPrecision } from 'config/pos-totals'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, formatQtyText } from 'config/price-precision'
 import { markdownToPdf, escHtml as esc, fmtDate, flattenHtml } from './base.pdf.js'
 import { exportI18n } from '../i18n.js'
@@ -36,7 +37,7 @@ function money(n: number | undefined | null, locale?: string, decimals = 2, maxD
   if (Number.isNaN(value)) return ''
   const tag = NUMBER_LOCALE[(locale || 'en').toLowerCase().split('-')[0]] || 'en-US'
   try {
-    return new Intl.NumberFormat(tag, { minimumFractionDigits: decimals, maximumFractionDigits: maxDecimals }).format(value)
+    return new Intl.NumberFormat(tag, { minimumFractionDigits: decimals, maximumFractionDigits: maxDecimals }).format(fullPrecision(value)) // #1373: the decimal value, not its float noise
   } catch {
     return value.toFixed(decimals)
   }
