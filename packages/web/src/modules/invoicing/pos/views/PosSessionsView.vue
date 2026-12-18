@@ -102,7 +102,7 @@
                 size="x-small"
                 color="warning"
                 variant="tonal"
-                prepend-icon="mdi-account-alert"
+                prepend-icon="mdi-printer-alert"
                 :title="$t('pos.sessions.autoCloseLeftTitle', { error: item.autoCloseLeft.error || '-' })"
                 data-testid="session-auto-close-left"
               >

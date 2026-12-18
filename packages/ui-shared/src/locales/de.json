@@ -2823,6 +2823,7 @@
         "zInDoubtAt": "Z-Bericht unklar seit",
         "autoCloseClaimedAt": "Automatischer Abschluss hält sie seit",
         "closeInterruptedUntold": "Unterbrochener Abschluss noch nicht gemeldet",
+        "autoCloseLeft": "Vom automatischen Abschluss offen gelassen",
         "zNotRun": "Z-Bericht nachweislich nicht gelaufen",
         "zOwed": "Ausstehender Z-Bericht"
       }

@@ -8,7 +8,7 @@ import { createTestAccount, createTestContact, createTestFiscalDevice } from '..
 import { AUTO_CLOSE_TURN_WAIT_MS, autoCloseTick, closeMomentInWindow, lastCloseMoment } from 'api/src/invoicing/lib/session-auto-close'
 import { closeSession, CLOSE_INTERRUPTED_ERROR, CLOSE_LEASE_MS, OWED_Z_LEASE_MS } from 'api/src/invoicing/lib/session-close'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
-import { judgeLostZ, printOwedZ, zMayHavePrinted } from 'api/src/invoicing/lib/owed-z'
+import { RECONNECT_DELAY_MS, judgeLostZ, printOwedZ, zMayHavePrinted } from 'api/src/invoicing/lib/owed-z'
 import { fiscalDeviceController } from 'api/src/controllers/fiscal-device.controller'
 import { EltradeError, EltradeFiscalPrinter } from 'fiscal/eltrade'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
@@ -1165,6 +1165,9 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
     w.sim!.refuseZ = true
     reconnect(w)
     await until(async () => !!(await sessionOf(w.sessionId)).zOwed?.error, 'the reconnect tried and was refused')
+    // Every look a registration started has run, refused: the world's own registration starts one too, and on a fast
+    // machine it can be the look that was refused, leaving the reconnect's to print the Z before the page's.
+    await new Promise(r => setTimeout(r, RECONNECT_DELAY_MS + 500))
     w.sim!.refuseZ = false
     const r = await w.call('POST', `/fiscal/device/${w.deviceId}/z-report`, { confirmed: true })
     expect(r.status).toBe(200)
