@@ -1319,11 +1319,26 @@ device not online; the presence read before the claim was not read again before 
 had no Z number; a close whose lease another press took answered "already being closed" over an open session; and the
 write after an automatic close's Z got no answer could land on a session a person held.
 
-- ⚠ **Only the owed Z of the device the document prints on refuses it** (`printOwedZOfDevice`).
-- ⚠ **A Z is owed only on a device that is not online**; one that answers and refuses it leaves the session a person's
-  (`autoCloseLeft`, `device_refused`), and the till keeps selling.
-- ⚠ **The device's presence is read again right before a close owes its Z** (`deviceHeldNow`): it narrows the window
-  between pods, and does not close it.
-- ⚠ **A close that lost its hold says so** (`close_taken_over`), and writes over whoever holds the session only a Z's
-  answer that printed.
-- ⚠ **`judgeLostZ` reads what a person on the keypad can change**: documented, with what a manager does; no guard.
+- ⚠ **Only the owed Z of the device the document prints on refuses it** (its
+  `printer.deviceId`): asked of every device of the warehouse, a Z owed (or `unknown`) on D1 stopped the till on D2.
+- ⚠ **A Z is owed only on a device that is not online** (the owner's ruling, fourth review): nothing holds it, or it went
+  before the Z was sent (`not_connected`), or it gave no answer (may have printed). A device that answers and refuses the
+  Z (locked, not fiscalized, a Tremol NAK; not busy, not `zRefusedMidPrint`) leaves the session open as a person's close
+  does: `fiscalStatus: 'failed'` with no `zNotRun` (no pass tries it again), `autoCloseLeft` (`device_refused`) for POS
+  Sessions, `auto_close_left` on the trail, and the till keeps selling.
+- ⚠ **The device's presence is read again right before a close owes its Z** (`deviceHeldNow`, every pod's rows): a bridge
+  that registered on another pod since the pass looked holds the device, and the session waits for the next pass. This
+  narrows the window between pods; it does not close it: a bridge registering between that read and the commit is still
+  owed a Z, which then prints first in its next turn.
+- ⚠ **A close that lost its hold says so** (`close_taken_over`, en/bg/de/mk): its lease lapsed while it waited for the
+  device, and another press put the session back or took it. Never "already being closed" over an open session. What a
+  close writes after it lost its hold is only a Z's answer that printed (`Z_NOT_RECORDED`), whoever holds it now; an
+  automatic close's Z that got no answer marks the session only while that close still holds it (`holdsIt`, with its
+  `autoCloseClaimedAt`).
+- ⚠ **`judgeLostZ` reads what a person on the keypad can change** (fourth review, no guard): registers refilled by hand
+  (a service-in) after a Z that printed read "not printed", and the owed Z prints a second, empty Z, which the session
+  keeps as its own; after a card-only day (registers at 0) a receipt printed by hand on the keypad moves the counter, and
+  a Z that did not print reads "printed", so the day's totals land in the next Z. While a session's Z is owed nobody
+  prints on its device by hand. A manager who sees either compares the device's last Z (its number and time, the
+  journal) with the session: two Zs need nothing more; a day with no Z of its own gets one printed now from the device
+  page, before the next sale.

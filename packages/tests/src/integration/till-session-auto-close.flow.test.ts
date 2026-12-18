@@ -1028,7 +1028,8 @@ describe('the owed Z by hand (FR-9.12, second review)', () => {
     await until(() => reached, 'the owed Z reached the device')
     expect((await w.call('POST', `/trade/pos/session/${w.sessionId}/owed-z`, { printed: true })).status).toBe(200)
     held.open()
-    await until(async () => !!(await sessionOf(w.sessionId)).zReportNumber, 'the Z\'s answer kept')
+    // The Z's answer, then its number in the stored report, written right after it.
+    await until(async () => !!(await sessionOf(w.sessionId)).report?.zReportNumber, 'the Z\'s answer kept')
     const s = await sessionOf(w.sessionId)
     expect(s.zOwed.state).toBe('settled')
     expect(s.zReport?.raw).toBeTruthy()
@@ -1392,8 +1393,10 @@ describe('the automatic close after the fourth review (FR-9.11, FR-9.12)', () =>
     await autoCloseTick(AFTER_TIME)
     expect((await sessionOf(w.sessionId)).report?.zReportNumber).toBeUndefined()
     reconnect(w)
-    await until(async () => (await sessionOf(w.sessionId)).fiscalStatus === 'closed', 'the owed Z printed on reconnect')
+    // The session closed on it, then its stored report given the Z's number, right after.
+    await until(async () => !!(await sessionOf(w.sessionId)).report?.zReportNumber, 'the owed Z printed on reconnect, its number in the report')
     const s = await sessionOf(w.sessionId)
+    expect(s.fiscalStatus).toBe('closed')
     expect(s.zReportNumber).toBeTruthy()
     expect(s.report.zReportNumber).toBe(s.zReportNumber)
     const page = await w.call('GET', `/trade/pos/session/${w.sessionId}/report`)
@@ -1510,8 +1513,10 @@ describe('the automatic close after the fourth review (FR-9.11, FR-9.12)', () =>
       if (++looks === 2) holder = deviceTurn(w.deviceId, () => held.closed)
       return (distinct as any)(...args)
     }) as any)
-    // A close that waited for the default turn wait gets the turn after this, and prints its Z: the test fails.
-    const late = setTimeout(() => held.open(), AUTO_CLOSE_TURN_WAIT_MS + 3_000)
+    // A close that waited for the default turn wait (minutes) gets the turn after this, and prints its Z: the test fails.
+    // Far past the 5 s, so a slow machine between the look and the close's own request for the turn changes nothing.
+    const LATE_MS = AUTO_CLOSE_TURN_WAIT_MS + 25_000
+    const late = setTimeout(() => held.open(), LATE_MS)
     const started = Date.now()
     let pass: Awaited<ReturnType<typeof autoCloseTick>>
     try {
@@ -1524,7 +1529,7 @@ describe('the automatic close after the fourth review (FR-9.11, FR-9.12)', () =>
     clearTimeout(late)
     await holder
     expect(pass.outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'receipt_open' }])
-    expect(waited).toBeLessThan(AUTO_CLOSE_TURN_WAIT_MS + 3_000)
+    expect(waited).toBeLessThan(LATE_MS)
     expect((await sessionOf(w.sessionId)).status).toBe('open')
     expect(zs(w)).toBe(0)
   })
