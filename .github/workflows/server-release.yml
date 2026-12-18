@@ -503,7 +503,13 @@ jobs:
           $b3 = Bundle $v3 { param($d) Set-Content -Encoding ascii "$d\package\app\server.js" "throw new Error('a broken release, on purpose')" }
           & $exe update install-bundle $b3 --start
           if ($LASTEXITCODE) { Fail "installing $v3 failed" }
-          Until "$v3 rolled back" 600 { $s = State; $s.current -eq $v2 -and -not $s.attempting -and ($s.failed | Where-Object { $_.version -eq $v3 }) }
+          # B44: the way back is marked in the state BEFORE it is made (`helper.rs#go_back`), so the state
+          # says it seconds before the service runs the version gone back to and the rule names it.
+          Until "$v3 rolled back" 600 {
+            $s = State
+            $rule = (Get-NetFirewallRule -DisplayName 'LGR Server (LAN)' -ErrorAction SilentlyContinue | Get-NetFirewallApplicationFilter).Program
+            $s.current -eq $v2 -and -not $s.attempting -and ($s.failed | Where-Object { $_.version -eq $v3 }) -and (Image LGRServer) -like "*\versions\$v2\*" -and $rule -like "*\versions\$v2\lgr-server.exe"
+          }
           if ((Image LGRServer) -notlike "*\versions\$v2\*") { Fail "after the rollback the service runs $(Image LGRServer)" }
           if ((RuleProgram) -notlike "*\versions\$v2\lgr-server.exe") { Fail "after the rollback the firewall rule names $(RuleProgram)" }
           Until 'the API back up' 300 { ApiUp 3 }
@@ -871,7 +877,8 @@ jobs:
 
           b3=$(bundle "$v3" broken)
           sudo $root/installer/lgr-server update install-bundle "$b3" --start
-          until_ "$v3 rolled back" 600 sh -c "sudo cat $root/update/state.json | jq -e '.current == \"$v2\" and .attempting == null and any(.failed[]; .version == \"$v3\")' >/dev/null"
+          # B44: the way back is marked in the state before it is made (helper.rs#go_back): wait for the pointer too.
+          until_ "$v3 rolled back" 600 sh -c "sudo cat $root/update/state.json | jq -e '.current == \"$v2\" and .attempting == null and any(.failed[]; .version == \"$v3\")' >/dev/null && test \"\$(readlink $root/current)\" = versions/$v2"
           test "$(readlink $root/current)" = "versions/$v2" || fail "after the rollback current is $(readlink $root/current)"
           until_ "the API back up" 300 api_up 3
           sudo $root/installer/lgr-server update install-bundle "$b3"
