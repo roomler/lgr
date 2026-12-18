@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TURN_WAIT_MS } from 'fiscal/device-turn'
 import { REPORT_MAX_MS, SERVICE_CASH_MAX_MS } from 'fiscal/eltrade'
-import { FISCAL_STOP_WAIT_MS, fiscalAnswer, gracefulStop, isStopping, resetGracefulStopForTests, waitForWork } from '../../../api/src/front/graceful-stop'
+import { FISCAL_STOP_WAIT_MS, fiscalAnswer, fiscalStopWaitMs, gracefulStop, isStopping, resetGracefulStopForTests, waitForWork } from '../../../api/src/front/graceful-stop'
 
 afterEach(() => {
   resetGracefulStopForTests()
@@ -138,6 +138,8 @@ describe('the stop waits for each fiscal operation (B44)', () => {
     waitMs: 25 * S,
     fiscal: () => (clock.t < fiscalUntil ? 1 : 0),
     clock,
+    // B44 W6: the long fiscal wait is a master's (its supervisor keeps the grace for it).
+    role: 'master' as const,
   })
 
   test('the cap is the turn wait and the Z of a close owing its float, the close\'s lease, and the long grace of the supervisor is built on it', () => {
@@ -219,6 +221,21 @@ describe('the stop\'s start and the fiscal answer (B44 W6)', () => {
     })
     expect(exited).toBe(0)
     expect(clock.t).toBe(25 * S)
+  })
+
+  /**
+   * B44 W6: off a master (global's pods: `terminationGracePeriodSeconds` 200, `LGR_STOP_WAIT_MS` 180 s, a 5 s preStop)
+   * a fiscal operation in flight is waited for `waitMs` at most, as before B44: a 1710 s wait would be SIGKILLed
+   * before the bridges close with 1012.
+   */
+  test('off a master, a fiscal operation in flight is waited for at most waitMs', async () => {
+    const clock = { t: 0, now: () => clock.t, sleep: async (ms: number) => { clock.t += ms } }
+    const left = await waitForWork({ server: { stop: () => {}, pendingRequests: 1 }, waitMs: 180 * S, fiscal: () => 1, clock, role: 'global' })
+    expect(left).toEqual({ fiscal: 1, requests: 1 })
+    expect(clock.t).toBe(180 * S)
+    expect(fiscalStopWaitMs('global', 180 * S)).toBe(180 * S)
+    expect(fiscalStopWaitMs('master', 25 * S)).toBe(FISCAL_STOP_WAIT_MS)
+    expect(fiscalStopWaitMs('master', 2000 * S)).toBe(2000 * S)
   })
 
   test('GET /fiscal answers the count in flight, and unified.ts serves it', async () => {

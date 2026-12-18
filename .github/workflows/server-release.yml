@@ -508,7 +508,8 @@ jobs:
           # so the state says it while the service still runs the broken version. Wait (no failure here, up to
           # 300 s) for the service and the firewall rule to name the version gone back to: the checks below judge.
           for ($i = 0; $i -lt 60; $i++) {
-            $rule = (Get-NetFirewallRule -DisplayName 'LGR Server (LAN)' -ErrorAction SilentlyContinue | Get-NetFirewallApplicationFilter).Program
+            # The helper replaces the rule as it points the service: a rule gone between the two reads is no answer.
+            $rule = (Get-NetFirewallRule -DisplayName 'LGR Server (LAN)' -ErrorAction SilentlyContinue | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue).Program
             if ((Image LGRServer) -like "*\versions\$v2\*" -and $rule -like "*\versions\$v2\lgr-server.exe") { break }
             Start-Sleep 5
           }

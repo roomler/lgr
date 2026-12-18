@@ -9,8 +9,8 @@
  * 2. The schedulers stop ticking, and give back the leases of their `one` jobs that are not mid-tick (FR-29.27): the
  *    next process takes each at its first tick.
  * 3. Wait until no fiscal operation and no request is in flight. A request that is not fiscal is waited for up to
- *    `LGR_STOP_WAIT_MS` (25 s); a fiscal operation until it ends, up to {@link FISCAL_STOP_WAIT_MS} (B44, a cap), and
- *    the requests then keep their `LGR_STOP_WAIT_MS` after the last one ended, within that cap. Both counted from the
+ *    `LGR_STOP_WAIT_MS` (25 s); a fiscal operation until it ends, up to {@link FISCAL_STOP_WAIT_MS} (B44, a cap) on a
+ *    master, and `LGR_STOP_WAIT_MS` off one ({@link fiscalStopWaitMs}: a pod's grace is shorter), and the requests then keep their `LGR_STOP_WAIT_MS` after the last one ended, within that cap. Both counted from the
  *    stop's start, step 1, as the supervisor counts its grace from the stop it asked. Then a master's capture stops and
  *    gives its lease back (FR-20.61), and so does a tick that was still running at step 2.
  * 4. Close the fiscal bridges with 1012, releasing their presence rows (FR-24.44): the tills
@@ -30,7 +30,7 @@
  */
 import { disconnectAll } from 'fiscal/fiscal-device.service'
 import { FISCAL_OPERATION_MAX_MS, fiscalInFlight } from 'fiscal/in-flight'
-import { nodeRole } from 'config'
+import { nodeRole, type NodeRole } from 'config'
 import { haltSchedulers, releaseSchedulerLeases } from 'services/scheduler/registry'
 import { logger } from 'services/logger'
 
@@ -50,6 +50,17 @@ import { logger } from 'services/logger'
  */
 export const FISCAL_STOP_WAIT_MS = FISCAL_OPERATION_MAX_MS
 
+/**
+ * B44 W6: the fiscal wait of a node of `role` whose requests wait `waitMs`. {@link FISCAL_STOP_WAIT_MS} only on a
+ * master, whose supervisor keeps the API the long grace for it (`config.rs#api_fiscal_grace`) and whose outer limits
+ * clear it. Off a master (global's pods) it is `waitMs`, as before B44: the pod's grace
+ * (`terminationGracePeriodSeconds` 200, `LGR_STOP_WAIT_MS` 180 s, a 5 s preStop) would SIGKILL a 1710 s wait before
+ * the bridges close with 1012.
+ */
+export function fiscalStopWaitMs(role: NodeRole, waitMs: number): number {
+  return role === 'master' ? Math.max(waitMs, FISCAL_STOP_WAIT_MS) : waitMs
+}
+
 /** B44: each step of the stop after its wait for work, at most (the head of this file: 10 s of the supervisor's 15). */
 export const STEP_MS = 2000
 
@@ -58,8 +69,13 @@ export interface StopDeps {
   server?: { stop: (closeActiveConnections?: boolean) => unknown; pendingRequests?: number } | null
   /** How long a request that is not fiscal is waited for (`LGR_STOP_WAIT_MS`, 25 s). */
   waitMs: number
-  /** How long a fiscal operation in flight is waited for, from the stop's start: {@link FISCAL_STOP_WAIT_MS} unless a test says otherwise. */
+  /**
+   * How long a fiscal operation in flight is waited for, from the stop's start, unless a test says otherwise:
+   * {@link fiscalStopWaitMs} of the node's role.
+   */
   fiscalWaitMs?: number
+  /** The node's role: `nodeRole()` unless a test says otherwise. */
+  role?: NodeRole
   /** How many fiscal operations are in flight: `fiscalInFlight` unless a test says otherwise. */
   fiscal?: () => number
   /** The clock the wait runs on: the real one unless a test says otherwise. */
@@ -162,7 +178,7 @@ export async function waitForWork(deps: StopDeps, started?: number): Promise<{ f
   const clock = deps.clock ?? { now: Date.now, sleep }
   const fiscal = deps.fiscal ?? fiscalInFlight
   started ??= clock.now()
-  const fiscalLimit = started + Math.max(deps.waitMs, deps.fiscalWaitMs ?? FISCAL_STOP_WAIT_MS)
+  const fiscalLimit = started + Math.max(deps.waitMs, deps.fiscalWaitMs ?? fiscalStopWaitMs(deps.role ?? nodeRole(), deps.waitMs))
   let lastFiscal: number | undefined
   for (;;) {
     const now = clock.now()
