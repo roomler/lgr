@@ -113,7 +113,7 @@ export { FiscalDevice, type IFiscalDevice } from './fiscal-device.model.js'
 export { Workstation, type IWorkstation } from './workstation.model.js'
 
 // Desktop clients (FR-14). Desktop, never Device: "device" means fiscal device everywhere else.
-export { Desktop, type IDesktop, type IDesktopUpdateRecovery } from './desktop.model.js'
+export { Desktop, type IDesktop, type IDesktopUpdateRecovery, type ITillWord } from './desktop.model.js'
 export { LocalCredential, type ILocalCredential, type LocalCredentialKind } from './local-credential.model.js'
 export { OnpremCredential, type IOnpremCredential, type OnpremCredentialKind } from './onprem-credential.model.js'
 export {

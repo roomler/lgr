@@ -16,6 +16,7 @@ import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
 import { endDesktopFamilies } from '../identity/refresh-scope.js'
 import { isUpgrade, meetsMinimum, parseVersion } from './version.js'
+import { takeReport } from './till-sells.service.js'
 import { fingerprintWords } from './fingerprint-words.js'
 import {
   generateEnrollmentCode,
@@ -651,25 +652,32 @@ export async function reportSelf(
     capabilities?: { fiscalBridge?: boolean; serialPorts?: string[] }
     hostname?: string
     clientTime?: string
+    /** The number the shell counts its reports with ("The turn"); an older shell sends none. */
+    seq?: number
     ip?: string
     updateRecovery?: UpdateRecoveryInput
   },
-): Promise<{ recoveryReceived: boolean }> {
+): Promise<{ recoveryReceived: boolean; older: boolean }> {
   const set: Record<string, unknown> = { lastSeenAt: new Date() }
   const unset: Record<string, ''> = {}
-  if (input.appVersion) set.appVersion = input.appVersion
-  if (input.hostname) set.hostname = input.hostname
-  if (input.os) set.os = { platform: input.os.platform ?? '', version: input.os.version ?? '', arch: input.os.arch ?? '' }
-  if (input.capabilities) set.capabilities = input.capabilities
+  const versionSet: Record<string, unknown> = {}
+  if (input.appVersion) versionSet.appVersion = input.appVersion
+  if (input.hostname) versionSet.hostname = input.hostname
+  if (input.os) versionSet.os = { platform: input.os.platform ?? '', version: input.os.version ?? '', arch: input.os.arch ?? '' }
+  if (input.capabilities) versionSet.capabilities = input.capabilities
+  // #1286, row 93: only the latest report names the till's version, written in one step with the mark of the report
+  // kept. An older one, delayed on its way, is acknowledged and not acted on: as the till's version it would name
+  // one the till has left, which the token exchange reads against the hub's minimum.
+  const newer = await takeReport(desktop, { seq: input.seq, clientTime: input.clientTime }, versionSet)
   // ⚠ Field by field, never `lastPresence` whole: that would drop `connId`, which the socket's pod
   // owns, and the desktop would read `stale` everywhere else until its next heartbeat (#565).
   if (input.ip !== undefined) set['lastPresence.ip'] = input.ip
-  const skew = clockSkewMs(input.clientTime)
+  const skew = newer ? clockSkewMs(input.clientTime) : undefined
   if (skew !== undefined) set['lastPresence.clockSkewMs'] = skew
 
   // lgr#999 — sent once by the desktop and kept until the hub says it has it. A report the version
   // it arrives with has already made moot is taken (so the desktop forgets it) and not shown.
-  const running = input.appVersion ?? desktop.appVersion
+  const running = (newer ? input.appVersion : undefined) ?? desktop.appVersion
   const report = normalizeUpdateRecovery(input.updateRecovery)
   if (report) {
     const current = updateRecoveryIsCurrent(report, running)
@@ -684,7 +692,7 @@ export async function reportSelf(
   }
 
   await Desktop.updateOne({ _id: desktop._id }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set })
-  return { recoveryReceived: !!report }
+  return { recoveryReceived: !!report, older: !newer }
 }
 
 /**

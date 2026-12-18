@@ -134,7 +134,7 @@ import { intlLocale } from '../../format/format'
  * (`config/pos-totals#partOfLine`), and the refund goes by the method the operator picks, or as the sale was paid.
  * The journal and a sale's page both open this dialog, on the till's sale and on a back-office one.
  */
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { partOfLine } from 'config/pos-totals'
 import { httpClient } from '../../composables/useHttpClient'
@@ -143,6 +143,7 @@ import { useCurrency } from '../../composables/useCurrency'
 import { receiptRefusalMessage } from '../../cash-register/receipt-refusal'
 import { canPickPart } from '../../cash-register/storno'
 import { paymentMethodKey } from '../../composables/usePaymentMethods'
+import { tillWordHold } from '../../cash-register/till-word'
 
 export interface StornoTarget {
   id: string
@@ -273,6 +274,24 @@ watch(() => (props.modelValue ? props.sale?.id : null), (id) => {
     void loadLines(id)
   }
 }, { immediate: true })
+
+/**
+ * #1286: a storno in hand holds its till, from the dialog's opening until it closes, its request on its way and an
+ * answer that was lost among it (the dialog stays open on either): the hub then gives no update the turn on the till
+ * whose device would print it (`cash-register/till-word.ts`).
+ */
+const tillHold = tillWordHold()
+watch(
+  // A back-office sale's storno prints nothing (`needsSession`), so it holds no till.
+  () => ((props.modelValue || submitting.value) && props.sale && needsSession.value ?`${props.sale.id}|${targetSession.value?.id ?? targetSession.value?._id ?? props.sale.sessionId ?? ''}` : null),
+  (held) => {
+    if (held === null) return tillHold.set(null)
+    const [documentId, sessionId] = held.split('|')
+    tillHold.set({ state: 'storno', documentId, ...(sessionId ? { sessionId } : {}) })
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => tillHold.release())
 
 // #155: one Idempotency-Key per storno attempt (see ui-shared/composables/idempotency).
 const attempt = createIdempotentAction()

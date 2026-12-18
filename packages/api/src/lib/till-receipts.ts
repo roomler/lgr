@@ -1,0 +1,65 @@
+import { Elysia } from 'elysia'
+import { Desktop, FiscalDevice } from 'db/models'
+import { deviceTurnTaken } from 'fiscal/device-turn'
+import { isDeviceConnected } from 'fiscal/fiscal-device.service'
+import { fiscalForwarding } from 'fiscal/fiscal-route'
+import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { noteHubAnswering, tillSells, type TillSells } from 'services/biz/desktop/till-sells.service'
+
+/**
+ * #1286: "does this till sell", with the drivers' word on each device the till carries, asked of the process that
+ * holds the device, as a request that names a device is sent there (FR-24.50). The cloud runs two; a master one.
+ *
+ * A receipt is open on a device while its turn is taken in the process that holds it (`device-turn.ts`): from the
+ * read of its counter to the close of the receipt, and while a document waits for it. A holder that cannot be asked
+ * answers null, and the till counts as selling.
+ */
+
+/** How long a holder is given to answer. */
+const ASK_MS = 3_000
+export const RECEIPT_OPEN_PATH = '/api/fiscal-hop/receipt-open'
+
+/** Whether a receipt is open on the device, by the count of the process that holds it; null when it was not answered. */
+export async function receiptOpenOn(orgId: string, deviceId: string): Promise<boolean | null> {
+  if (isDeviceConnected(deviceId)) return deviceTurnTaken(deviceId)
+  const device: any = await FiscalDevice.findOne({ _id: deviceId, orgId }, { deviceNumber: 1 }).lean()
+  if (!device) return deviceTurnTaken(deviceId)
+  const row = await livePresence({ orgId, deviceNumber: String(device.deviceNumber) })
+  const forwarding = fiscalForwarding()
+  const self = forwarding?.self?.() ?? null
+  // Held here, by an earlier run of this process at this address, or by nobody: this process's own count, which
+  // also sees a document waiting here for a bridge that has just dropped.
+  if (!row || row.podId === POD_ID || (!!self && row.podAddr === self)) return deviceTurnTaken(deviceId)
+  if (!forwarding || !row.podAddr) return null
+  const question = new Request(`${row.podAddr}${RECEIPT_OPEN_PATH}/${encodeURIComponent(deviceId)}`, { signal: AbortSignal.timeout(ASK_MS) })
+  const answer = await forwarding.forward(row.podAddr, question, null).catch(() => null)
+  if (!answer?.ok) return null
+  const body: any = await answer.json().catch(() => null)
+  return typeof body?.open === 'boolean' ? body.open : null
+}
+
+/** The hub's answer for one till: the contract the turn reads (`TillSells`). Null when it is not an active till of the org. */
+export function tillSellsHere(orgId: string, desktopId: string, opts: { servedBuild?: string | null; now?: number; cloud?: boolean } = {}): Promise<TillSells | null> {
+  return tillSells(orgId, desktopId, { ...opts, receiptOpen: receiptOpenOn })
+}
+
+/** The answer for every active till of the org: what the Desktops page shows beside each row. */
+export async function tillSellsInOrg(orgId: string, opts: { servedBuild?: string | null } = {}): Promise<TillSells[]> {
+  const rows: Array<{ _id: unknown }> = await Desktop.find({ orgId, status: 'active' }, { _id: 1 }).lean()
+  const tills = await Promise.all(rows.map(r => tillSellsHere(orgId, String(r._id), opts)))
+  return tills.filter((t): t is TillSells => !!t)
+}
+
+/**
+ * The holder's side of the question. ⚠ It answers only a fiscal hop (`tunnel/hop.ts`, signed with a key every pod
+ * derives from the app's secret and nothing outside them holds), and 404 to anything else: a public route in
+ * `public-routes.ts` for that reason, authenticated by the hop. It says only whether a receipt is open.
+ *
+ * Its `onRequest` marks the hub's first answer since its start (row 40); a request hook is global to the app.
+ */
+export const fiscalHopController = new Elysia({ prefix: '/fiscal-hop' })
+  .onRequest(() => { noteHubAnswering() })
+  .get('/receipt-open/:deviceId', ({ params, request, status }) => {
+    if (!fiscalForwarding()?.isHop(request)) return status(404, { message: 'Not found' })
+    return { open: deviceTurnTaken(params.deviceId), here: isDeviceConnected(params.deviceId) }
+  })

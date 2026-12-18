@@ -7,6 +7,7 @@ import {
   verifyDesktopToken,
 } from 'services/biz/desktop/desktop.service'
 import { movedFor, type Moved } from 'services/biz/desktop/repoint.service'
+import { takeWindowWord } from 'services/biz/desktop/till-sells.service'
 import { logger } from 'services/logger'
 import { goneWhileAway } from './fiscal-bridge-device.js'
 
@@ -16,7 +17,9 @@ import { goneWhileAway } from './fiscal-bridge-device.js'
  * Protocol:
  *   Desktop → Server:
  *     { type: 'desktop:auth', token }              first message, within 10 s
- *     { type: 'desktop:heartbeat', clientTime }    every 30 s
+ *     { type: 'desktop:heartbeat', clientTime, window? }   every 30 s; `window: { open, since }` is
+ *                                                  whether the till's window is open (#1286), which
+ *                                                  a shell from before "The turn" does not say
  *   Server → Desktop:
  *     { type: 'desktop:authenticated', desktopId, serverTime }
  *     { type: 'desktop:error', code, message }
@@ -235,7 +238,10 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
       if (!sockets.has(id)) sockets.set(id, new Set())
       sockets.get(id)!.add(ws)
       // #1222: while its organisation is freezing or frozen here the write is refused, and the read above answers.
-      await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, { $set: { lastSeenAt: new Date(), 'lastPresence.connId': connId } }).exec()
+      // #1286, row 40: `connectedAt` is the shell's reconnect, from which its till counts as selling until its
+      // page's first word since, and the window of a shell that says nothing of it.
+      const now = new Date()
+      await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, { $set: { lastSeenAt: now, 'lastPresence.connId': connId, 'lastPresence.connectedAt': now } }).exec()
         .catch((e: unknown) => { if (!(e instanceof HomeElsewhereError)) throw e })
       send(ws, { type: 'desktop:authenticated', desktopId: id, serverTime: new Date().toISOString() })
       // A request made while it was reconnecting, on whichever pod.
@@ -273,6 +279,8 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
       sendRevoked(ws, await orgName(st.orgId))
       return
     }
+    // #1286: the till's window as the shell says it ("The turn" makes it say), kept by its own moment (row 93).
+    if (row && msg.window) await takeWindowWord(String(st.orgId), st.desktopId, msg.window)
     send(ws, { type: 'desktop:heartbeat:ack', serverTime: new Date().toISOString() })
     deliverPendingUpdate(ws, row?.updateRequestedAt)
     return

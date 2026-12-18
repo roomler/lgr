@@ -72,6 +72,21 @@
         <v-chip :color="item.status === 'active' ? 'success' : 'error'" size="small" variant="tonal">
           {{ item.status === 'active' ? $t('common.active') : $t('desktops.revoked') }}
         </v-chip>
+        <!-- #1286: whether the till sells now, and whether its page waits for a reload. -->
+        <template v-if="tillStates[item.id]">
+          <v-tooltip v-if="tillStates[item.id].sells" location="top" max-width="360">
+            <template #activator="{ props }">
+              <v-chip v-bind="props" color="warning" size="x-small" variant="tonal" class="mt-1">{{ $t('desktops.till.sells') }}</v-chip>
+            </template>
+            <div v-for="why in tillStates[item.id].why" :key="why">{{ $t(`desktops.till.why.${why}`) }}</div>
+          </v-tooltip>
+          <v-tooltip v-if="tillStates[item.id].waitingForReload" location="top" max-width="360">
+            <template #activator="{ props }">
+              <v-chip v-bind="props" color="info" size="x-small" variant="tonal" class="mt-1">{{ $t('desktops.till.waitingForReload') }}</v-chip>
+            </template>
+            {{ tillStates[item.id].waitingForReload === 'unheard' ? $t('desktops.till.unheard') : $t('desktops.till.otherBuild') }}
+          </v-tooltip>
+        </template>
       </template>
 
       <!--
@@ -393,6 +408,17 @@ const headers = computed(() => [
   { title: t('desktops.lastSeen'), key: 'lastSeenAt' },
   { title: t('desktops.clock'), key: 'clock', sortable: false },
 ])
+
+// ── #1286: whether each till sells, and whether its page waits for a reload ───────────────────
+interface TillState { desktopId: string; sells: boolean; why: string[]; waitingForReload: null | 'unheard' | 'other_build' }
+const tillStates = ref<Record<string, TillState>>({})
+async function loadTillStates() {
+  try {
+    const { data } = await httpClient.get(`${appStore.orgUrl()}/desktops/till-states`)
+    tillStates.value = Object.fromEntries((data?.tills ?? []).map((s: TillState) => [s.desktopId, s]))
+  } catch { /* the rows stand without it; the next refresh asks again */ }
+}
+watch(items, () => { void loadTillStates() })
 
 // ── Presence ────────────────────────────────────────────────────────────────────────────────
 function presenceColor(p: string) {
