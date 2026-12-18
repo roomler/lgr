@@ -177,9 +177,16 @@ everything at once let `mongod` go first, under the API's last writes.
     (`ApiWatch::stop_ended`), the down rule's time after that end (`stopAskedLimitSecs`); then it
     counts from the ask. A look whose ask began before the latest stop asked or ended is dropped, and
     an ok while the stop runs clears nothing (`ApiWatch::looked_since`, B44 W4).
-  - B44 W4: the API's stop waits for each fiscal operation in flight, up to 1710 s from its start, on a
-    master only (`graceful-stop.ts#fiscalStopWaitMs`, B44 W6): off one, `LGR_STOP_WAIT_MS` as before,
-    since global's pod is SIGKILLed at its 200 s grace (`FISCAL_STOP_WAIT_MS` =
+  - B44 W4: the API's stop waits for each fiscal operation in flight, up to 1710 s from its start, only
+    on a master whose supervisor systemd or the Windows SCM runs (`config.rs#service_manager_runs_this`:
+    `pointer::has_systemd`, as the helper and `updates.rs#Elsewhere` test; on Windows the service's own
+    start): the supervisor then gives the API `LGR_FISCAL_STOP_WAIT_MS` (1710 s, never the operator's)
+    and keeps its long grace (`api_fiscal_grace`), and the API takes it on a master only
+    (`graceful-stop.ts#fiscalStopWaitMs`, B44 W6, W6m). Everywhere else both are the stop's own wait,
+    `LGR_STOP_WAIT_MS`, as before B44: global's pods (no supervisor; SIGKILLed at their 200 s grace),
+    the server image (its runtime SIGKILLs the container at its 30 s, `compose.yaml`, `k8s.yaml`), a
+    Linux with no systemd, a console's `run`. ⚠ `unified.ts` sets neither `role` nor `fiscalWaitMs` in
+    the stop's deps: the defaults decide (`unit/graceful-stop.test.ts` holds both) (`FISCAL_STOP_WAIT_MS` =
     `config.rs#API_FISCAL_WAIT` = `CLOSE_LEASE_MS` = `in-flight.ts#FISCAL_OPERATION_MAX_MS`, a unit
     test holds them equal). ⚠ A CAP, not the longest a
     turn can hold: a Z over a fiscal bridge can take 1980 s, a void left open 540 s more; those are
@@ -204,10 +211,13 @@ everything at once let `mongod` go first, under the API's last writes.
     `/etc/systemd/system/lgr-server.service.d/stop-limit.conf` and runs `daemon-reload` when the file
     says otherwise (`service::keep_stop_limit`, from `helper::begin`). It sorts after an operator's
     `override.conf` and so wins over it: a master has no operator, and the limit protects a fiscal
-    operation. The service runs as `lgr` and cannot write it: at its start on Linux it wakes the
-    helper (`stop_limit::run`), up to 10 times a minute apart, while the file says otherwise and its
-    version is the known good one, so the drop-in is there from the confirmation of the first W5
-    version, not from its helper's next run (B44 W6). `service uninstall` and the package's `postrm`
+    operation. The service runs as `lgr` and cannot write it: at its start on Linux under systemd
+    (`stop_limit::wanted`: none in the image) it wakes the helper (`stop_limit::run`) while the file
+    says otherwise and its version is the known good one, so the drop-in is there from the
+    confirmation of the first W5 version, not from its helper's next run (B44 W6). ⚠ Only while the
+    helper's unit is idle, and never again after a run it woke ended without the drop-in (another
+    `InvocationID`): each run also looks for an update, which #952 keeps to one an hour; a wake that
+    started no run is made again, a minute apart, 10 at most (B44 W6m). `service uninstall` and the package's `postrm`
     take it away (an operator's drop-ins stay). ⚠ The operator's `LGR_STOP_WAIT_MS` is counted up to
     1710 s at most (`config.rs#api_stop_wait`), and the API is given that counted value, never the
     raw one (`config::api_spec`): the limits are fixed. ⚠ The first update INTO a W5 version is

@@ -410,6 +410,7 @@ export const config = {
      * its own grace on top of whatever this is.
      */
     waitMs: Number(process.env.LGR_STOP_WAIT_MS) || 25_000,
+    fiscalWaitMs: ((ms: number) => (ms > 0 ? ms : undefined))(Number(process.env.LGR_FISCAL_STOP_WAIT_MS)), // B44 W6m: the supervisor's, under systemd or the SCM only (`graceful-stop.ts#fiscalStopWaitMs`)
   },
   mongodb: {
     uri: process.env.MONGODB_URI || 'mongodb://localhost:27018/lgr',

@@ -424,6 +424,9 @@ pub mod platform {
         // B44 W5: set once STOPPED is said; no STOP_PENDING is reported after it.
         let stopped = std::sync::Arc::new(std::sync::Mutex::new(false));
         let reporter_stopped = stopped.clone();
+        // B44 W6m (F1): the SCM runs this supervisor, whose wait hint clears the long stop: the API is
+        // given its long fiscal wait (`config::service_manager_runs_this`).
+        crate::config::started_by_scm();
         let code = crate::run_supervisor_blocking(async move {
             let _ = stop_rx.await;
             // lgr#556: the stop is under way, said before the children stop. It went unsaid, so the
@@ -653,8 +656,14 @@ mod tests {
         let uninstall = &uninstall[..uninstall.find("\n    }\n").unwrap()];
         assert!(uninstall.contains("super::remove_stop_limit(Path::new(STOP_LIMIT_DROPIN));"), "{uninstall}");
         let postrm = include_str!("../packaging/linux/postrm").replace("\r\n", "\n");
-        let removal = postrm.find(&format!("rm -f {STOP_LIMIT_DROPIN}\n")).expect("postrm removes the drop-in");
-        assert!(postrm.contains(&format!("rmdir {} 2>/dev/null", Path::new(STOP_LIMIT_DROPIN).parent().unwrap().display())));
+        // B44 W6m (F5): on a removal only (`remove`/`purge`, rpm's 0), never on an upgrade, whose
+        // helper keeps the drop-in: the gate and the two lines are one block.
+        let block = format!(
+            "if [ \"$1\" = remove ] || [ \"$1\" = purge ] || [ \"$1\" = 0 ]; then\n  rm -f {STOP_LIMIT_DROPIN}\n  rmdir {} 2>/dev/null || true\nfi\n",
+            Path::new(STOP_LIMIT_DROPIN).parent().unwrap().display()
+        );
+        let removal = postrm.find(&block).unwrap_or_else(|| panic!("postrm removes the drop-in on a removal only:\n{block}\nin\n{postrm}"));
+        assert_eq!(postrm.matches(&format!("rm -f {STOP_LIMIT_DROPIN}")).count(), 1, "nowhere else");
         assert!(removal < postrm.find("systemctl daemon-reload").unwrap(), "before the reload");
     }
 

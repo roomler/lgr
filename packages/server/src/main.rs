@@ -504,9 +504,10 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                 Err(e) => tracing::error!(error = %format!("{e:#}"), "no night restart: its settings are wrong"),
             }
             // B44 W6: the unit's stop limit from the first start of a version that writes it, not
-            // from its helper's first run: the helper is woken for it once this version is the known good.
+            // from its helper's first run: the helper is woken for it once this version is the known
+            // good. W6m: only under systemd (no unit and no helper in the image, `stop_limit::wanted`).
             #[cfg(target_os = "linux")]
-            if let Some(root) = install::Root::here() {
+            if let Some(root) = stop_limit::wanted(pointer::has_systemd(), install::Root::here()) {
                 sup.add_service(tokio::spawn(stop_limit::run(root, updates::running_version(&paths), paths.data.clone())));
             }
             // #356 (RFC 5227): another machine claiming this server's LAN address, on Linux. With the
