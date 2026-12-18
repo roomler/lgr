@@ -325,6 +325,8 @@ async function upsertDesktop(credential: Credential, input: EnrollInput): Promis
   }).sort({ createdAt: -1 })
 
   const ephemeral = credential.kind === 'key'
+  // #1286: seen with `heardAt` the same moment (`seenNow`), as every write of this version that says a till was seen.
+  const seen = new Date()
   const common = {
     machineId: input.machineId,
     os: {
@@ -344,11 +346,15 @@ async function upsertDesktop(credential: Credential, input: EnrollInput): Promis
     revokedAt: undefined,
     revokedBy: undefined,
     revokeReason: undefined,
-    lastSeenAt: new Date(),
+    lastSeenAt: seen,
   }
 
   if (existing) {
+    // #1286, rows 5 and 76: a version that keeps none of the till's marks wrote the row since this one last did; this
+    // write would hide it, so what its page and window said before goes with it, and its page must speak again.
+    for (const path of Object.keys(marksOfAnotherVersion(existing.toObject()) ?? {})) existing.set(path, undefined)
     Object.assign(existing, common)
+    existing.set('lastPresence.heardAt', seen)
     // A rotation, because the machine generated a fresh keypair to re-enroll.
     existing.keyEpoch = (existing.keyEpoch ?? 1) + 1
     existing.keyRotatedAt = new Date()
@@ -366,6 +372,7 @@ async function upsertDesktop(credential: Credential, input: EnrollInput): Promis
     name: input.name,
     installationId: input.installationId,
     ...common,
+    lastPresence: { heardAt: seen },
   })
   logger.info(
     { orgId: String(credential.orgId), desktopId: String(created._id), ephemeral },
@@ -696,7 +703,7 @@ export async function reportSelf(
     unset.updateRecovery = ''
   }
 
-  await Desktop.updateOne({ _id: desktop._id }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set })
+  await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set })
   return { recoveryReceived: !!report, older: !newer }
 }
 

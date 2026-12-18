@@ -1,5 +1,5 @@
 import { Desktop, type ITillWord } from 'db/models'
-import { HomeElsewhereError, homeOf } from 'db/home/home'
+import { HomeElsewhereError, homeOf, isHomeHere } from 'db/home/home'
 import { nodeRole } from 'config'
 
 /**
@@ -21,7 +21,8 @@ import { nodeRole } from 'config'
  *   nothing through it. A word placed by the till's clock is kept by that moment, but one that arrives more than 30 s
  *   after the one kept is taken whatever it says: no report is on its way that long, so that clock was set back
  *   (row 93). A report counted by the shell (`seq`) is kept by its count, with an escape for a count set back: one
- *   placed more than 30 s after the one kept, or the first on a connection newer than the one kept.
+ *   placed more than 30 s after the one kept, or on a connection newer than the one kept when it is placed no earlier
+ *   than it or the one kept was taken more than 30 s before.
  * - **The answer** (`tillSells`): a receipt open on a device the till carries, asked of the process that holds it;
  *   a sale or a storno in hand in a page whose word names this till or a device it carries; and, while its window
  *   is open, a page that has said nothing since that window opened, the 90 s after the hub's first answer since its
@@ -34,9 +35,15 @@ import { nodeRole } from 'config'
  *   before writes `lastSeenAt` alone. A row whose two differ had such a version in between: its till's page may have
  *   gone back to a build that says nothing, so its page counts as unheard, its run of connections does not go on, and
  *   the next write of this version clears those marks (`marksOfAnotherVersion`): the page must speak again.
- * - **An org that writes nothing here** (freezing or frozen for a move, fenced, on hold): its tills' heartbeats
- *   cannot write, so their windows would read as closed after 90 s, and a page's word is refused (409, never "heard").
- *   Its tills read as holding (`home_frozen`) for as long as it is so.
+ * - **An org that writes nothing here** (freezing or frozen for a move, fenced, on hold, or homed on another node: the
+ *   home guard's own test, `isHomeHere`): its tills' heartbeats cannot write, so their windows would read as closed
+ *   after 90 s, and a page's word is refused (409, never "heard"). Its tills read as holding (`home_frozen`) for as
+ *   long as it is so, and for 90 s after it writes here again (`home_thawed`, from its home record's `since`), until
+ *   their page's first word since: their windows read as closed until their shells' next beats.
+ * - **The hub's start** (rows 5, 40 and 76): a page counts as heard only by a word since the hub's first answer since
+ *   its start, as well as since its window opened. A version from before may have served the till's page in between
+ *   (a way back and forward again) while its shell's presence never reached it, so that nothing on the row says so;
+ *   every page of this version speaks within 60 s, so only a page that does not speak holds for it.
  * - **A key rotated** (`keyRotatedAt`): the shell's proxy keeps its token up to 10 minutes and forgets it only on a
  *   `desktop_*` refusal, so every request of its window, the page's words among them, is refused `key_rotated` until
  *   then. A till whose page has not spoken since the rotation, its window open, holds (`key_rotated`) until it does.
@@ -45,6 +52,10 @@ import { nodeRole } from 'config'
  *   holds every device they named until the last of them expires: a bound that can only hold the till.
  *   Since every page of this version speaks at its load, one that has not is a page from before this version, or
  *   one that has not reached this server since its window opened (frozen, or its link away).
+ * - **The reload list** (`waitingForReload: 'unheard'`) names a till whose page has not spoken only once one idle
+ *   period of the page's word (`UNHEARD_LISTED_AFTER_MS`) has passed since its window opened and since the hub's start:
+ *   a page's word that landed just before its shell's reconnect, or before the hub's start, is said again within it.
+ *   The till holds all along (`page_unheard`).
  *
  * ⚠ Everything here is node state on the till's row (`lastPresence`, replicated `node`): what a till's page and
  * shell say is the knowledge of the node they talk to, as its presence is.
@@ -56,6 +67,11 @@ export const WORD_LIFE_MS = 90_000
 export const CLOCK_SET_BACK_MS = 30_000
 /** A page loaded up to this long before its window's `since` by the same clock is still that window's page. */
 const SAME_CLOCK_SLACK_MS = 2_000
+/**
+ * A page that has not spoken is listed as waiting for a reload only this long after its window opened and after the
+ * hub's start: an idle page says its word again every 60 s, on a 5 s beat, and its answer may take 10 s.
+ */
+export const UNHEARD_LISTED_AFTER_MS = 75_000
 /** The words a till's row keeps, the live words in hand among them, when the idle ones fill it. */
 export const MAX_WORDS = 8
 /** Live words in hand kept one by one; beyond them the oldest are folded (`boundWords`), never dropped. */
@@ -87,10 +103,24 @@ export type TillSellsReason =
   | 'shell_reconnected'
   /** Registered to the cloud, whose page's word names no till: selling whenever its window is open. */
   | 'cloud_window_open'
-  /** Its org writes nothing here now (freezing or frozen for a move, fenced, on hold): its presence cannot be kept. */
+  /**
+   * Its org writes nothing here now (freezing or frozen for a move, fenced, on hold, or homed on another node): its
+   * presence cannot be kept.
+   */
   | 'home_frozen'
+  /** Within 90 s of its org becoming writable here again, and its page has not spoken since (`home_frozen` before). */
+  | 'home_thawed'
   /** Its key was rotated since its page last spoke, its window open: its page cannot be heard until its proxy renews. */
   | 'key_rotated'
+
+/**
+ * Every reason, at run time: what the Desktops page needs a sentence for in every language
+ * (`unit/till-sells-reasons.test.ts`). `satisfies` keeps it the type's own list, no more and no less.
+ */
+export const TILL_SELLS_REASONS = Object.keys({
+  receipt_open: true, receipt_unknown: true, sale_in_hand: true, storno_in_hand: true, page_unheard: true, hub_started: true,
+  shell_reconnected: true, cloud_window_open: true, home_frozen: true, home_thawed: true, key_rotated: true,
+} satisfies Record<TillSellsReason, true>) as TillSellsReason[]
 
 /** The answer. `sells` is true when any reason holds. */
 export interface TillSells {
@@ -157,9 +187,10 @@ export function clockWordIsNewer(kept: { placed?: number; takenAt?: number } | n
  * after it for good. A report counted lower than the one kept is still taken when it is placed more than 30 s after
  * it by the till's clock, or when it comes on a connection newer than the one kept (`connectedAt`, the shell's last
  * connection to the presence socket, later than the moment the kept one was taken: the shell has restarted or
- * reconnected since) AND is placed no earlier than the kept one by the till's clock. ⚠ Not by the connection alone: a
- * report of the old connection still on its way when the shell reconnected would be taken, and name a version older
- * than the one kept.
+ * reconnected since) AND either is placed no earlier than the kept one by the till's clock, or the kept one was taken
+ * more than 30 s ago. ⚠ Not by the connection alone: a report of the old connection still on its way when the shell
+ * reconnected would be taken, and name a version older than the one kept; none is on its way 30 s, so a shell whose
+ * counter and clock were both set back is taken on its new connection once the kept report is that old.
  */
 export function reportIsNewer(
   kept: { seq?: number; clientTime?: Date | string; takenAt?: Date | string } | null | undefined,
@@ -176,7 +207,9 @@ export function reportIsNewer(
     const connected = ms(connectedAt)
     const keptTaken = ms(kept.takenAt)
     const newConnection = connected !== undefined && keptTaken !== undefined && keptTaken < connected
-    return newConnection && placed !== undefined && keptPlaced !== undefined && placed >= keptPlaced
+    if (!newConnection) return false
+    if (now - keptTaken! > CLOCK_SET_BACK_MS) return true
+    return placed !== undefined && keptPlaced !== undefined && placed >= keptPlaced
   }
   if (placed === undefined) return true
   return clockWordIsNewer({ placed: ms(kept.clientTime), takenAt: ms(kept.takenAt) }, placed, now)
@@ -469,13 +502,15 @@ export function windowOf(row: any, now: number): Window {
 
 /**
  * Whether its own page has spoken since its window opened: by the hub's clock, or by the till's own clock. Never by
- * marks a version without them may have outlived (`marksTrusted`).
+ * marks a version without them may have outlived (`marksTrusted`), and never by a word from before the hub's start
+ * (`hubSince`): a version from before may have served its page in between, its shell's presence never reaching it.
  */
-function spokeSinceWindow(row: any, win: Window): boolean {
+function spokeSinceWindow(row: any, win: Window, hubSince: number | null): boolean {
   if (!marksTrusted(row)) return false
   const page = row?.lastPresence?.page
   const at = ms(page?.at)
   if (at === undefined) return false
+  if (hubSince !== null && at < hubSince) return false
   if (win.firstAt !== null && at >= win.firstAt) return true
   const loadedAt = ms(page?.loadedAt)
   return win.from === 'shell' && win.since !== null && loadedAt !== undefined && loadedAt >= win.since - SAME_CLOCK_SLACK_MS
@@ -507,9 +542,12 @@ export async function tillSells(
     ? await Desktop.find({ orgId, _id: { $ne: row._id }, 'lastPresence.words.deviceIds': { $in: [...devices] } }, { 'lastPresence.words': 1 }).lean()
     : []
   const receipts = await Promise.all([...devices].map(d => opts.receiptOpen(orgId, d).catch(() => /* unknown, which `receipt_unknown` counts as selling */ null)))
-  // Its org writes nothing here now: a heartbeat is refused, a word too. A home that cannot be read holds as well.
-  const frozen = await homeOf(orgId).then(h => h.state !== 'active', () => true)
-  return decideTillSells(row, others, receipts, { now, cloud: opts.cloud ?? nodeRole() === 'global', servedBuild: opts.servedBuild ?? null, hubSince: hubAnsweringSince, frozen })
+  // Its org writes nothing here now, by the home guard's own test (homed on another node too): a heartbeat is refused,
+  // a word too. A home that cannot be read holds as well.
+  const frozen = await isHomeHere(orgId).then(here => !here, () => true)
+  // Since when it writes here: its home record's last change (a move, a thaw), or the release of a hold.
+  const writableSince = frozen ? null : await homeOf(orgId).then(h => h.since ?? null, () => null)
+  return decideTillSells(row, others, receipts, { now, cloud: opts.cloud ?? nodeRole() === 'global', servedBuild: opts.servedBuild ?? null, hubSince: hubAnsweringSince, frozen, writableSince })
 }
 
 /** The answer from what was read (exported for the tests). */
@@ -517,11 +555,17 @@ export function decideTillSells(
   row: any,
   others: any[],
   receipts: Array<boolean | null>,
-  ctx: { now: number; cloud: boolean; servedBuild: string | null; hubSince: number | null; frozen?: boolean },
+  ctx: { now: number; cloud: boolean; servedBuild: string | null; hubSince: number | null; frozen?: boolean; writableSince?: number | null },
 ): TillSells {
   const { now } = ctx
   const why: TillSellsReason[] = []
+  const spokeAt = ms(row.lastPresence?.page?.at)
+  /** Within 90 s of `t`, and its page has not spoken since (row 40's rule). */
+  const unheardSince = (t: number | null | undefined) => t != null && now - t < WORD_LIFE_MS && !(spokeAt !== undefined && spokeAt >= t)
   if (ctx.frozen) why.push('home_frozen')
+  // Its org writes here again: its window reads as closed until its shell's next beat, and its page's words were
+  // refused meanwhile. Window open or not, it holds until its page's first word since, 90 s at most.
+  else if (unheardSince(ctx.writableSince)) why.push('home_thawed')
   if (receipts.some(r => r === true)) why.push('receipt_open')
   if (receipts.some(r => r === null)) why.push('receipt_unknown')
   const devices = new Set<string>((row.fiscalDeviceIds ?? []).map(String))
@@ -531,18 +575,17 @@ export function decideTillSells(
 
   const win = windowOf(row, now)
   const page = row.lastPresence?.page
-  const spokeAt = ms(page?.at)
-  const spoke = spokeSinceWindow(row, win)
+  const spoke = spokeSinceWindow(row, win, ctx.hubSince)
   let waitingForReload: TillSells['waitingForReload'] = null
   if (win.open) {
     if (ctx.cloud) why.push('cloud_window_open')
     else {
       if (!spoke) why.push('page_unheard')
-      const unheardSince = (t: number | null) => t !== null && now - t < WORD_LIFE_MS && !(spokeAt !== undefined && spokeAt >= t)
       if (unheardSince(ctx.hubSince)) why.push('hub_started')
       if (unheardSince(ms(row.lastPresence?.connectedAt) ?? null)) why.push('shell_reconnected')
       // Its page last spoke before its key was rotated: every request of its window is refused until its shell's proxy
-      // renews its token, and what it holds cannot be said. Never listed for a reload: a reload is refused the same.
+      // renews its token, and what it holds cannot be said. It adds no listing of its own (a reload is refused the
+      // same): a page of another build than the one served is still listed `other_build`, as it was before.
       const rotated = ms(row.keyRotatedAt)
       // The same moment holds too: which came first cannot be told.
       if (spoke && rotated !== undefined && spokeAt !== undefined && spokeAt <= rotated) why.push('key_rotated')
@@ -550,7 +593,10 @@ export function decideTillSells(
     // What the Desktops page lists. Never a till registered to the cloud: its page's word names no till, so the hub
     // knows nothing of its page, and its till takes its turn only at its shell's start, before its window opens.
     if (!ctx.cloud) {
-      if (!spoke) waitingForReload = 'unheard'
+      // Unheard, listed once one idle period of its page's word has passed since its window opened and since the
+      // hub's start: a word that landed just before either is said again within it (the till holds meanwhile).
+      const listFrom = Math.max(win.firstAt ?? now, ctx.hubSince ?? 0)
+      if (!spoke) waitingForReload = now - listFrom >= UNHEARD_LISTED_AFTER_MS ? 'unheard' : null
       else if (ctx.servedBuild && page?.build !== ctx.servedBuild) waitingForReload = 'other_build'
     }
   }

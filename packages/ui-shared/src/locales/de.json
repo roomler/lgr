@@ -6234,7 +6234,10 @@
         "page_unheard": "Seine Seite hat sich seit dem Öffnen des Fensters nicht gemeldet",
         "hub_started": "Der Server ist gerade gestartet, und seine Seite hat sich seitdem nicht gemeldet",
         "shell_reconnected": "Die Kasse hat sich gerade neu verbunden, und ihre Seite hat sich seitdem nicht gemeldet",
-        "cloud_window_open": "Sein Fenster ist offen (eine in der Cloud registrierte Kasse)"
+        "cloud_window_open": "Sein Fenster ist offen (eine in der Cloud registrierte Kasse)",
+        "home_frozen": "Seine Organisation wird gerade nicht auf diesem Server geschrieben (sie wird verschoben oder liegt auf einem anderen Server)",
+        "home_thawed": "Seine Organisation wird gerade wieder auf diesem Server geschrieben, und seine Seite hat sich seitdem nicht gemeldet",
+        "key_rotated": "Sein Schlüssel wurde erneuert, seit sich seine Seite zuletzt gemeldet hat: sie wird wieder gehört, sobald die App ihren Zugang erneuert"
       }
     }
   },

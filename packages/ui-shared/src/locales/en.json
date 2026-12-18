@@ -6234,7 +6234,10 @@
         "page_unheard": "Its page has said nothing since its window opened",
         "hub_started": "The server has just started, and its page has said nothing since",
         "shell_reconnected": "It has just reconnected, and its page has said nothing since",
-        "cloud_window_open": "Its window is open (a till registered to the cloud)"
+        "cloud_window_open": "Its window is open (a till registered to the cloud)",
+        "home_frozen": "Its organization is not written on this server just now (being moved, or homed on another server)",
+        "home_thawed": "Its organization has just become writable on this server again, and its page has said nothing since",
+        "key_rotated": "Its key was renewed since its page last spoke: its page is heard again once its app renews its access"
       }
     }
   },

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   IDLE_MS, IN_HAND_MS, RETRY_MS, TICK_MS, TILL_BACKOFF_IN_HAND_MS, TILL_BACKOFF_MAX_MS, createTillWord, pageEnv,
-  saleHold, saleHoldOfPage, startTillWord, stornoHold, stornoHoldOfDialog,
+  cashSaleHoldOfForm, saleHold, saleHoldOfPage, startTillWord, stornoHold, stornoHoldOfDialog,
   type TillHold, type TillWordEnv,
 } from 'ui-shared/cash-register/till-word'
 import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
@@ -414,6 +414,49 @@ describe('the holds of the sale page and the storno\'s dialog', () => {
     }
     expect(dialog).toContain('submitting.value = true')
     expect(dialog).toContain("const needsSession = computed(() => props.sale?.origin !== 'backoffice')")
+  })
+
+  it('the back office\'s cash-sale form holds its till as the sale page does: a new sale\'s cart with lines, or its save under way', () => {
+    const session = { _id: 's-7' }
+    const line = (productId?: string) => ({ productId })
+    // A new sale with no product on its lines (the form's empty line): nothing in hand.
+    expect(cashSaleHoldOfForm({ readonly: false, lines: [line()], loading: false, openSession: session })).toBeNull()
+    expect(cashSaleHoldOfForm({ readonly: false, lines: [line('p-1'), line()], loading: false, openSession: session })).toEqual({ state: 'sale', sessionId: 's-7' })
+    expect(cashSaleHoldOfForm({ readonly: false, lines: [], loading: true, openSession: session })).toEqual({ state: 'sale', sessionId: 's-7' })
+    // No open session: still held, naming no device (its till's own route names the till).
+    expect(cashSaleHoldOfForm({ readonly: false, lines: [line('p-1')], loading: false, openSession: null })).toEqual({ state: 'sale' })
+    // A saved sale is read-only, and holds nothing.
+    expect(cashSaleHoldOfForm({ readonly: true, lines: [line('p-1')], loading: true, openSession: session })).toBeNull()
+  })
+
+  it('the cash-sale form feeds its hold its own refs, through the same wiring', async () => {
+    const root = join(import.meta.dir, '..', '..', '..')
+    const form = readFileSync(join(root, 'web/src/modules/invoicing/components/document-form/CashSaleTerminal.vue'), 'utf8')
+    expect(form).toContain('useTillWordHold(() => cashSaleHoldOfForm({ readonly: readonly.value, lines: form.lines, loading: loading.value, openSession: openSession.value }))')
+    expect(form).toContain('const readonly = computed(() => isEdit.value)')
+    expect(form).toContain('const openSession = ref<{ _id: string; sessionNumber: string } | null>(null)')
+
+    const calls: Array<TillHold | null | 'release'> = []
+    const fake = { set: (h: TillHold | null) => { calls.push(h) }, release: () => { calls.push('release') } }
+    const { result, unmount } = await withSetup(() => {
+      const lines = Vue.reactive([{ productId: undefined as string | undefined }])
+      const loading = Vue.ref(false)
+      useTillWordHold(() => cashSaleHoldOfForm({ readonly: false, lines, loading: loading.value, openSession: { _id: 's-7' } }), fake)
+      return { lines, loading }
+    })
+    expect(calls).toEqual([null])
+    result.lines[0].productId = 'p-1'
+    await settle()
+    expect(calls).toEqual([null, { state: 'sale', sessionId: 's-7' }])
+    result.lines.splice(0)
+    result.loading.value = true
+    await settle()
+    expect(calls).toHaveLength(2)
+    result.loading.value = false
+    await settle()
+    expect(calls.at(-1)).toBeNull()
+    unmount()
+    expect(calls.at(-1)).toBe('release')
   })
 
   it('their one wiring (`useTillWordHold`): each change is said at once, a same hold is no change, and the hold goes with the part', async () => {

@@ -7,14 +7,22 @@
  * - A receipt is **open** from its open's answer until its close's.
  * - Any command of a document that did not answer (failed, aborted, its link cut, its answer lost) leaves it
  *   **unknown**: the receipt may be open.
- * - A later document that ended cleanly (its close, a storno's or a service receipt's answer, a clearing of leftovers),
- *   or a read that says no receipt is open, makes it **closed**. A read that says one is open makes it open.
+ * - A later document that ended cleanly (its close, a storno's or a service receipt's answer, a clearing of leftovers,
+ *   a daily Z or X report: a device prints none while a receipt is open), or a read that says no receipt is open,
+ *   makes it **closed**. A read that says one is open makes it open. A report that failed says nothing of a receipt
+ *   (it opens none) and changes nothing.
  * - A command the driver refused before sending (`printStage: 'refused'`) or that never got the device's turn
  *   (`device_busy`) touched nothing and changes nothing.
+ * - Every command settles: a bridge's command (`api/websocket/fiscal-bridge.ts#createSendCommand`) fails at once on a
+ *   socket already gone, on its timeout, or when its socket closes (`handleClose` fails every command still waiting on
+ *   it, "Fiscal bridge disconnected"), and such a failure is **unknown**, as any other. While a command is on its way,
+ *   the document holds the device's turn, which holds the till by itself (`api/lib/till-receipts.ts`).
  *
- * ⚠ Not covered: a process that ended in the middle of a document (it starts knowing nothing; the page that lost its
- * answer holds its till by its own word, `answerLost`), and a device whose holder moved to another process since (the
- * new holder knows only from its own commands on).
+ * ⚠ Two gaps, and what holds the till in them:
+ * - a process that ended in the middle of a document: the one that starts knows nothing of it;
+ * - a device whose holder moved to another process since: the new holder knows only from its own commands on.
+ * In both, the sale page that sent the document lost its answer, and holds its till by its own word (`answerLost`,
+ * `cash-register/till-word.ts#saleHold`) until it is settled.
  */
 
 export type ReceiptLeft = 'open' | 'unknown' | 'closed'
@@ -25,6 +33,8 @@ const OPENS = new Set(['openFiscalReceipt', 'openNonFiscalReceipt'])
 const WITHIN = new Set(['printSaleLine', 'printSubtotal', 'printFiscalText', 'printPayment', 'printNonFiscalText', 'cancelFiscalReceipt'])
 /** Commands whose answer means nothing is left open: a close, a whole document of its own, a clearing. */
 const ENDS = new Set(['closeFiscalReceipt', 'closeNonFiscalReceipt', 'clearLeftovers', 'printStornoReceipt', 'moveServiceCash'])
+/** Reports a device prints only while no receipt is open: their answer proves none is; their failure says nothing. */
+const REPORTS = new Set(['printDailyZReport', 'printDailyXReport'])
 
 const left = new Map<string, ReceiptLeft>()
 
@@ -35,6 +45,7 @@ const left = new Map<string, ReceiptLeft>()
  */
 export function receiptAfter(prev: ReceiptLeft, method: string, ok: boolean, result?: unknown, error?: any): ReceiptLeft {
   if (method === 'isReceiptOpen') return ok && typeof result === 'boolean' ? (result ? 'open' : 'closed') : prev
+  if (REPORTS.has(method)) return ok ? 'closed' : prev
   if (!OPENS.has(method) && !WITHIN.has(method) && !ENDS.has(method)) return prev
   if (!ok) return error?.printStage === 'refused' || error?.code === 'device_busy' ? prev : 'unknown'
   if (OPENS.has(method)) return 'open'

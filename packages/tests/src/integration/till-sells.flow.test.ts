@@ -13,7 +13,8 @@ import { fiscalHopController, receiptOpenOn } from '../../../api/src/lib/till-re
 import { handleDesktopClose, handleDesktopMessage, handleDesktopOpen } from '../../../api/src/websocket/desktop.js'
 import { enrollDesktop, issueDesktopToken, mintEnrollmentCode, rotateDesktopKey, signDesktopToken } from 'services/biz/desktop/desktop.service'
 import {
-  CLOCK_SET_BACK_MS, FOLDED_LOAD, MAX_IN_HAND, MAX_WORDS, WORD_LIFE_MS, boundWords, hubAnswering, setHubAnsweringSince, tillSells,
+  CLOCK_SET_BACK_MS, FOLDED_LOAD, MAX_IN_HAND, MAX_WORDS, UNHEARD_LISTED_AFTER_MS, WORD_LIFE_MS, boundWords, hubAnswering, setHubAnsweringSince,
+  tillSells,
 } from 'services/biz/desktop/till-sells.service'
 import { getPrinter, registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { noteReceiptCommand, receiptAfter, receiptLeft } from 'fiscal/receipt-left'
@@ -168,6 +169,24 @@ async function sayWindowWord(body: Record<string, unknown>, tillToken?: string) 
     body: JSON.stringify(body),
   }))
   return { status: res.status, body: (await res.json().catch(() => null)) as any, retryAfter: res.headers.get('retry-after') }
+}
+
+/**
+ * This process as a master that is the org's home, written here long since: the org's tills hold by nothing of their
+ * home. Returns the way back.
+ */
+async function homedOnThisMaster(orgId: unknown): Promise<() => Promise<void>> {
+  const saved = { role: config.node.role, id: config.node.id }
+  config.node.role = 'master'
+  config.node.id = 'node-this-master'
+  await OrgHome.collection.insertOne({ orgId, home: 'node-this-master', epoch: 1, state: 'active', since: new Date(clock - 60 * 60_000) } as any)
+  forgetAllHomes()
+  return async () => {
+    config.node.role = saved.role
+    config.node.id = saved.id
+    await OrgHome.collection.deleteMany({ orgId })
+    forgetAllHomes()
+  }
 }
 
 const answer = (orgId: string, desktopId: string) => tillSells(orgId, desktopId, { receiptOpen: receiptOpenOn, servedBuild: SERVED, cloud: false })
@@ -417,7 +436,7 @@ describe('the answer from the drivers\' open receipts, asked of the process that
 })
 
 describe('row 40: the hub\'s start and a shell\'s reconnect', () => {
-  it('from the hub\'s first answer after its start, a till whose window is open sells until its page\'s first word since, 90 s at most', async () => {
+  it('from the hub\'s first answer after its start, a till whose window is open sells until its page\'s first word since: `hub_started` for 90 s, its page unheard after them', async () => {
     const w = await world()
     const shell = await connect(w.tillA.token)
     await at(WORD_LIFE_MS + 1_000)
@@ -425,23 +444,25 @@ describe('row 40: the hub\'s start and a shell\'s reconnect', () => {
     await sayWord(w.orgId, w.sellerToken, page().word('idle'), w.tillA.token)
     expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
 
-    // The hub comes back from an absence: every word ran out, no receipt is open.
+    // The hub comes back from an absence: every word ran out, no receipt is open. Its page has not spoken since the
+    // hub's start either (a version from before may have served it meanwhile, its shell's presence never reaching it).
     await at(10 * 60_000)
     setHubAnsweringSince(null)
     await shell.heartbeat()
-    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['hub_started'])
+    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['page_unheard', 'hub_started'])
     // The page's first word since then frees it.
     await sayWord(w.orgId, w.sellerToken, page().word('idle'), w.tillA.token)
     expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
 
-    // A page that says nothing holds it for 90 s at most.
+    // A page that says nothing: `hub_started` for 90 s, and its page unheard since the hub's start after them, listed
+    // once one idle period of its word has passed.
     await at(20 * 60_000)
     setHubAnsweringSince(clock)
     await shell.heartbeat()
-    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['hub_started'])
+    expect((await answer(w.orgId, w.tillA.desktopId))!).toMatchObject({ why: ['page_unheard', 'hub_started'], waitingForReload: null })
     await at(20 * 60_000 + WORD_LIFE_MS)
     await shell.heartbeat()
-    expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+    expect((await answer(w.orgId, w.tillA.desktopId))!).toMatchObject({ sells: true, why: ['page_unheard'], waitingForReload: 'unheard' })
   })
 
   it('the hub\'s start is its first answer, not the process\'s start', async () => {
@@ -495,13 +516,17 @@ describe('row 40: the hub\'s start and a shell\'s reconnect', () => {
     // Its page's next word frees it.
     await sayWindowWord(p.word('idle'), w.tillA.token)
     expect((await answer(w.orgId, w.tillA.desktopId))!).toMatchObject({ sells: false, waitingForReload: null })
-    // Away longer than 90 s: a new window as far as the hub can tell, unheard until its page speaks.
+    // Away longer than 90 s: a new window as far as the hub can tell, unheard until its page speaks, and listed once
+    // one idle period of its word has passed without it.
     await shell.close()
     await at(WORD_LIFE_MS + 10_000 + 2 * WORD_LIFE_MS)
     shell = await connect(w.tillA.token)
     a = (await answer(w.orgId, w.tillA.desktopId))!
     expect(a.why).toEqual(['page_unheard', 'shell_reconnected'])
-    expect(a.waitingForReload).toBe('unheard')
+    expect(a.waitingForReload).toBeNull()
+    await at(WORD_LIFE_MS + 10_000 + 2 * WORD_LIFE_MS + UNHEARD_LISTED_AFTER_MS)
+    await shell.heartbeat()
+    expect((await answer(w.orgId, w.tillA.desktopId))!).toMatchObject({ sells: true, waitingForReload: 'unheard' })
   })
 })
 
@@ -544,8 +569,7 @@ describe('a page from before this block, a page of another build, and the window
     await shell.heartbeat()
     await sayWindowWord(page('build-old').word('idle'), w.tillA.token)
     await sayWindowWord(page(SERVED).word('idle'), w.tillB.token)
-    const saved = config.node.role
-    config.node.role = 'master'
+    const restore = await homedOnThisMaster(w.org._id)
     try {
       const res = await app.handle(new Request(`http://localhost/api/org/${w.orgId}/desktops/till-states`, { headers: { authorization: `Bearer ${w.adminToken}` } }))
       expect(res.status).toBe(200)
@@ -554,7 +578,7 @@ describe('a page from before this block, a page of another build, and the window
       // Till B's window is not open (its shell never connected): nothing to reload.
       expect(tills.find((t: any) => t.desktopId === w.tillB.desktopId)).toMatchObject({ waitingForReload: null, window: { open: false } })
     } finally {
-      config.node.role = saved
+      await restore()
     }
   })
 
@@ -644,7 +668,8 @@ describe('the third review: marks a version did not keep, a receipt left open, a
       // window the same.
       await at(WORD_LIFE_MS + 5 * 60_000 + 20_000)
       shell = await connect(w.tillA.token)
-      for (const t of [30_000, 60_000, 90_000, 100_000]) {
+      // Listed once one idle period has passed since the window was taken again (its marks cleared at the reconnect).
+      for (const t of [30_000, 60_000, 90_000, 120_000]) {
         await at(WORD_LIFE_MS + 5 * 60_000 + 20_000 + t)
         await beat(shell)
       }
@@ -732,7 +757,13 @@ describe('the third review: marks a version did not keep, a receipt left open, a
     expect(receiptAfter('closed', 'printStornoReceipt', false, undefined, new Error('lost'))).toBe('unknown')
     expect(receiptAfter('unknown', 'printStornoReceipt', true, {})).toBe('closed')
     expect(receiptAfter('unknown', 'isReceiptOpen', false)).toBe('unknown')
-    expect(receiptAfter('unknown', 'printDailyXReport', true, {})).toBe('unknown')
+    // A daily Z or X report prints only while no receipt is open: its answer proves none is; its failure says nothing.
+    for (const report of ['printDailyZReport', 'printDailyXReport']) {
+      expect(receiptAfter('unknown', report, true, {})).toBe('closed')
+      expect(receiptAfter('open', report, true, {})).toBe('closed')
+      expect(receiptAfter('unknown', report, false, undefined, new Error('No paper'))).toBe('unknown')
+      expect(receiptAfter('closed', report, false, undefined, new Error('No paper'))).toBe('closed')
+    }
   })
 
   it('a frozen org: a word is refused 409, never answered as heard, and its tills read as holding', async () => {
@@ -1037,5 +1068,272 @@ describe('row 93: the latest word of each kind', () => {
     await at(CLOCK_SET_BACK_MS + 1_000)
     await shell.heartbeat({ window: { open: false, since: since(-60_000) } })
     expect((await answer(w.orgId, w.tillA.desktopId))!.window.open).toBe(false)
+  })
+})
+
+describe('the fourth review: a thaw, a home elsewhere, the reload list, the hub\'s start after a way back', () => {
+  /** Freeze the org here (a move), as the move writes it; `thaw` makes it writable here again. */
+  const freeze = async (orgId: unknown, more: Record<string, unknown> = {}) => {
+    await OrgHome.collection.insertOne({ orgId, home: 'global', epoch: 1, state: 'frozen', since: new Date(clock), ...more } as any)
+    forgetAllHomes()
+  }
+  const thaw = async (orgId: unknown) => {
+    await OrgHome.collection.updateOne({ orgId }, { $set: { state: 'active', since: new Date(clock) } })
+    forgetAllHomes()
+  }
+  const unhome = async (orgId: unknown) => {
+    await OrgHome.collection.deleteMany({ orgId })
+    forgetAllHomes()
+  }
+
+  it('an org frozen longer than 90 s and writable again: its tills hold until their page\'s first word since, 90 s at most', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    const p = page()
+    await sayWindowWord(p.word('sale'), w.tillA.token)
+    await at(WORD_LIFE_MS + 2_000)
+    await freeze(w.org._id)
+    try {
+      // Frozen 5 minutes: its beats and its page's words are refused, the sale's word runs out.
+      for (let t = 30_000; t <= 5 * 60_000; t += 30_000) {
+        await at(WORD_LIFE_MS + 2_000 + t)
+        await shell.heartbeat()
+        expect((await sayWindowWord(p.word('sale'), w.tillA.token)).status).toBe(409)
+      }
+      expect((await answer(w.orgId, w.tillA.desktopId))!.why).toContain('home_frozen')
+      // Writable again: its window reads as closed until its shell's next beat, and its page has not been heard since.
+      await at(WORD_LIFE_MS + 2_000 + 5 * 60_000 + 1_000)
+      const thawedAt = clock
+      await thaw(w.org._id)
+      let a = (await answer(w.orgId, w.tillA.desktopId))!
+      expect(a.window.open).toBe(false)
+      expect(a).toMatchObject({ sells: true, why: ['home_thawed'] })
+      // Its shell's next beat opens its window: still held, its page unheard since.
+      await at(thawedAt - T0 + 15_000)
+      await shell.heartbeat()
+      a = (await answer(w.orgId, w.tillA.desktopId))!
+      expect(a.window.open).toBe(true)
+      expect(a.why).toContain('home_thawed')
+      // Its page's word (it says it again every 10 s while not heard): the sale it holds, then its "done".
+      await sayWindowWord(p.word('sale'), w.tillA.token)
+      expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['sale_in_hand'])
+      await sayWindowWord(p.word('idle'), w.tillA.token)
+      expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+    } finally {
+      await unhome(w.org._id)
+    }
+  })
+
+  it('after a thaw, a page that says nothing holds its till 90 s at most; a till with no window holds too', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    await sayWindowWord(page().word('idle'), w.tillA.token)
+    await freeze(w.org._id)
+    try {
+      await at(WORD_LIFE_MS + 1_000 + 3 * 60_000)
+      await thaw(w.org._id)
+      // Till B's shell never connected: its window is not open, and it holds all the same.
+      expect((await answer(w.orgId, w.tillB.desktopId))!).toMatchObject({ sells: true, why: ['home_thawed'], window: { open: false } })
+      await at(WORD_LIFE_MS + 1_000 + 3 * 60_000 + WORD_LIFE_MS)
+      await shell.heartbeat()
+      for (const id of [w.tillA.desktopId, w.tillB.desktopId]) expect((await answer(w.orgId, id))!.sells).toBe(false)
+    } finally {
+      await unhome(w.org._id)
+    }
+  })
+
+  it('a hold released counts as a thaw from its release', async () => {
+    const w = await world()
+    await freeze(w.org._id, { state: 'hold' })
+    try {
+      await at(10 * 60_000)
+      expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['home_frozen'])
+      await OrgHome.collection.updateOne({ orgId: w.org._id }, { $set: { state: 'active', released: { at: new Date(clock), by: 'test', how: 'released', reason: 'test' } } })
+      forgetAllHomes()
+      expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['home_thawed'])
+    } finally {
+      await unhome(w.org._id)
+    }
+  })
+
+  it('an org homed on another node is not written here: its tills hold, by the home guard\'s own test', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    await sayWindowWord(page().word('idle'), w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+    // Active, and another node's: every write of it here is refused, as a frozen one's is.
+    await OrgHome.collection.insertOne({ orgId: w.org._id, home: 'node-elsewhere', epoch: 2, state: 'active', since: new Date(clock - 60 * 60_000) } as any)
+    forgetAllHomes()
+    try {
+      expect((await sayWindowWord(page().word('sale'), w.tillA.token)).status).toBe(409)
+      for (const id of [w.tillA.desktopId, w.tillB.desktopId]) expect((await answer(w.orgId, id))!.why).toContain('home_frozen')
+    } finally {
+      await unhome(w.org._id)
+    }
+  })
+
+  it('after the hub was away more than 90 s, a page whose word landed before its shell\'s reconnect is held, never listed', async () => {
+    const w = await world()
+    let shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    const p = page()
+    await sayWindowWord(p.word('idle'), w.tillA.token)
+    // The hub is away 5 minutes. Back, its first answer is the page's word, said again every 10 s while unheard;
+    // the shell's presence reconnects 8 s later, on its own back-off.
+    await shell.close()
+    await at(WORD_LIFE_MS + 1_000 + 5 * 60_000)
+    setHubAnsweringSince(null)
+    const said = await new Promise<{ status: number }>(resolve => setTimeout(() => resolve(sayWindowWord(p.word('idle'), w.tillA.token)), 0))
+    expect(said.status).toBe(200)
+    const back = clock
+    await at(back - T0 + 8_000)
+    shell = await connect(w.tillA.token)
+    let a = (await answer(w.orgId, w.tillA.desktopId))!
+    expect(a.sells).toBe(true)
+    expect(a.why).toContain('page_unheard')
+    expect(a.waitingForReload).toBeNull()
+    // Within one idle period of its word, never listed; held all along.
+    for (const t of [30_000, 60_000]) {
+      await at(back - T0 + 8_000 + t)
+      await shell.heartbeat()
+      a = (await answer(w.orgId, w.tillA.desktopId))!
+      expect(a).toMatchObject({ sells: true, waitingForReload: null })
+    }
+    // Its next idle word, 60 s after the last: free, and not listed.
+    await sayWindowWord(p.word('idle'), w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!).toMatchObject({ sells: false, why: [], waitingForReload: null })
+  })
+
+  it('a page that does not speak after its window opens is listed once one idle period has passed, and held from the start', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    const opened = clock
+    await at(UNHEARD_LISTED_AFTER_MS - 1_000)
+    await shell.heartbeat()
+    let a = (await answer(w.orgId, w.tillA.desktopId))!
+    expect(a).toMatchObject({ sells: true, waitingForReload: null })
+    expect(a.why).toContain('page_unheard')
+    await at(opened - T0 + UNHEARD_LISTED_AFTER_MS)
+    await shell.heartbeat()
+    a = (await answer(w.orgId, w.tillA.desktopId))!
+    expect(a).toMatchObject({ sells: true, waitingForReload: 'unheard' })
+    expect(a.why).toContain('page_unheard')
+  })
+
+  it('back to a version from before and forward again, the shell\'s presence never reaching it: the page must speak after the hub\'s start', async () => {
+    const w = await world()
+    let shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    await sayWindowWord(page().word('idle'), w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+    // Rows 76 and 5 within 90 s: the old version serves the till's page (it reloads into the old build, which says
+    // nothing, and takes a cart), its shell's presence sleeping out its back-off the whole time, so nothing writes the
+    // row; this version starts again and the shell reconnects within 90 s of its last beat, its run going on.
+    await at(WORD_LIFE_MS + 20_000)
+    await shell.close()
+    await at(WORD_LIFE_MS + 80_000)
+    setHubAnsweringSince(null)
+    shell = await connect(w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toContain('hub_started')
+    for (let t = 30_000; t <= 120_000; t += 30_000) {
+      await at(WORD_LIFE_MS + 80_000 + t)
+      await shell.heartbeat()
+    }
+    // Past the hub's start's 90 s: still held, and listed, since its page has said nothing since the hub's start.
+    const a = (await answer(w.orgId, w.tillA.desktopId))!
+    expect(a).toMatchObject({ sells: true, why: ['page_unheard'], waitingForReload: 'unheard' })
+    // Its page reloads into this build and speaks: free.
+    await sayWindowWord(page().word('idle'), w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!).toMatchObject({ sells: false, waitingForReload: null })
+  })
+
+  it('a page that spoke at the very moment its key was rotated holds as one that spoke before it: which came first cannot be told', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    await sayWindowWord(page().word('idle'), w.tillA.token)
+    await rotateDesktopKey(w.orgId, w.tillA.desktopId)
+    const row: any = await Desktop.findById(w.tillA.desktopId).lean()
+    expect(new Date(row.keyRotatedAt).getTime()).toBe(new Date(row.lastPresence.page.at).getTime())
+    expect((await answer(w.orgId, w.tillA.desktopId))!).toMatchObject({ sells: true, why: ['key_rotated'] })
+    // One moment later, by the renewed token: heard after it, free.
+    await at(WORD_LIFE_MS + 1_001)
+    const { token } = signDesktopToken({ desktopId: w.tillA.desktopId, orgId: w.orgId, keyEpoch: 2 })
+    await sayWindowWord(page().word('idle'), token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+  })
+
+  it('a key rotated adds no listing of its own: a page of another build is still listed `other_build`', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    await sayWindowWord(page('build-old').word('idle'), w.tillA.token)
+    await at(WORD_LIFE_MS + 2_000)
+    await rotateDesktopKey(w.orgId, w.tillA.desktopId)
+    expect((await answer(w.orgId, w.tillA.desktopId))!).toMatchObject({ sells: true, why: ['key_rotated'], waitingForReload: 'other_build' })
+  })
+
+  it('the Desktops page asked of a hub whose answers name no build (`x-lgr-build` unset): no till is listed as of another build', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    await sayWindowWord(page('build-old').word('idle'), w.tillA.token)
+    const bare = new Elysia().use(createApiApp())
+    const restore = await homedOnThisMaster(w.org._id)
+    try {
+      const res = await bare.handle(new Request(`http://localhost/api/org/${w.orgId}/desktops/till-states`, { headers: { authorization: `Bearer ${w.adminToken}` } }))
+      expect(res.status).toBe(200)
+      expect(res.headers.get('x-lgr-build')).toBeNull()
+      const tills = ((await res.json()) as any).tills
+      expect(tills.find((t: any) => t.desktopId === w.tillA.desktopId)).toMatchObject({ sells: false, why: [], waitingForReload: null, page: { build: 'build-old' } })
+    } finally {
+      await restore()
+    }
+  })
+
+  it('an enrolment writes `heardAt` with `lastSeenAt`: the marks of a new till are trusted from its first moment', async () => {
+    const w = await world()
+    for (const id of [w.tillA.desktopId, w.tillB.desktopId]) {
+      const row: any = await Desktop.findById(id).lean()
+      expect(row.lastSeenAt).toBeDefined()
+      expect(new Date(row.lastPresence?.heardAt ?? 0).getTime()).toBe(new Date(row.lastSeenAt).getTime())
+    }
+  })
+
+  it('a report counter AND clock set back: on a new connection it is taken once the kept report is more than 30 s old', async () => {
+    const w = await world()
+    const put = (body: Record<string, unknown>) => app.handle(new Request('http://localhost/api/desktop/v1/self', {
+      method: 'PUT', headers: { authorization: `Bearer ${w.tillA.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })).then((r: Response) => r.json() as any)
+    const version = async () => ((await Desktop.findById(w.tillA.desktopId).lean()) as any).appVersion
+    let shell = await connect(w.tillA.token)
+    await at(1_000)
+    await put({ seq: 50, appVersion: '0.3.0', clientTime: new Date(clock).toISOString() })
+    // The shell restarts with its counter and its clock both set back (a day behind), within 30 s of the kept report:
+    // as a report of the old connection still on its way would be, it is refused.
+    await at(10_000)
+    await shell.close()
+    shell = await connect(w.tillA.token)
+    await at(11_000)
+    const dayBack = (ms: number) => new Date(T0 + ms - 24 * 60 * 60_000).toISOString()
+    expect((await put({ seq: 1, appVersion: '0.3.1', clientTime: dayBack(11_000) })).older).toBe(true)
+    expect(await version()).toBe('0.3.0')
+    // The kept report is more than 30 s old: no report is on its way that long, so this one is taken.
+    await at(1_000 + CLOCK_SET_BACK_MS + 1_000)
+    expect((await put({ seq: 2, appVersion: '0.3.1', clientTime: dayBack(clock - T0) })).older).toBeUndefined()
+    expect(await version()).toBe('0.3.1')
+    // On the same connection, its counter goes on from there.
+    expect((await put({ seq: 1, appVersion: '0.3.0', clientTime: dayBack(clock - T0) })).older).toBe(true)
   })
 })

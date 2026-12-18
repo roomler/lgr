@@ -11,12 +11,12 @@ import { freshToken } from '../session/refresh'
  *   the shell's loopback proxy, `http://127.0.0.1:<port>` (`desktop/src-tauri/src/proxy.rs`), which adds the till's
  *   own credential to every request: the word goes to `POST /api/till-word`, which needs no signed-in person and
  *   holds the credential's own till only. Its answer confirms the window is a till's (`till: true`).
- * - **A sale or a storno in hand** (`tillWordHold`), from the sale page and the storno's dialog: said at once, again
- *   every 30 s while it is, and "done" when it ends. With the person's session (`POST /org/:orgId/trade/pos/till-word`),
- *   which names the device it prints on; and in a till's window ALSO on the till's own route, by its credential, so
- *   that a person who may not say it (a 403), a session that has lapsed or a person's route that fails for good never
- *   leaves the till free while something is in hand. Outside a till's window (a browser, a desktop registered to the
- *   cloud) only these words are said, on the person's route alone.
+ * - **A sale or a storno in hand** (`tillWordHold`), from the sale page, the back office's cash-sale form and the
+ *   storno's dialog: said at once, again every 30 s while it is, and "done" when it ends. With the person's session
+ *   (`POST /org/:orgId/trade/pos/till-word`), which names the device it prints on; and in a till's window ALSO on the
+ *   till's own route, by its credential, so that a person who may not say it (a 403), a session that has lapsed or a
+ *   person's route that fails for good never leaves the till free while something is in hand. Outside a till's
+ *   window (a browser, a desktop registered to the cloud) only these words are said, on the person's route alone.
  * - **The person** is read at every word: a refusal (403) silences the person's route for that person only, and a
  *   new person (a PIN sign-in, which changes the person without a reload) is asked again at once.
  * - Every word not answered is said again every 10 s, so the page says it as soon as it reaches the hub after the
@@ -89,6 +89,22 @@ export function stornoHold(p: { open: boolean; submitting: boolean; saleId?: str
  */
 export function saleHoldOfPage(page: { cart: readonly unknown[]; selling: boolean; answerLost: boolean; activeSession: { _id: string } | null }): TillHold | null {
   return saleHold({ lines: page.cart.length, selling: page.selling, answerLost: page.answerLost, sessionId: page.activeSession?._id })
+}
+
+/**
+ * The back office's cash-sale form's hold, from its own state as `CashSaleTerminal.vue` names it: a new sale (not
+ * `readonly`, a saved one is) whose cart has lines (`form.lines` with a product), or its save under way (`loading`),
+ * rung into the author's open session (`openSession`), on whose device it prints. A save whose answer was lost keeps
+ * its lines on the form, and so its hold.
+ */
+export function cashSaleHoldOfForm(form: {
+  readonly: boolean
+  lines: ReadonlyArray<{ productId?: unknown }>
+  loading: boolean
+  openSession: { _id: string } | null
+}): TillHold | null {
+  if (form.readonly) return null
+  return saleHold({ lines: form.lines.filter(l => !!l?.productId).length, selling: form.loading, answerLost: false, sessionId: form.openSession?._id })
 }
 
 /**
