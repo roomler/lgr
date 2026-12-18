@@ -2,6 +2,7 @@ import { Contact } from 'db/models'
 import { documentLineFigures } from 'config/line-amounts'
 import type { InvoiceExportRow } from 'reporting/excel/invoicing-list.excel'
 import { moneySign } from 'services/biz/money-sign'
+import { splitTotal } from 'services/biz/reports/documents.report'
 
 /**
  * The rows of an invoicing export: one per document, its contact's name, EIK and VAT number read once for all
@@ -38,7 +39,28 @@ interface ExportContact {
   vatNumber?: string
 }
 
-export async function toExportRows(invoices: any[], opts: { signStornos?: boolean; wholeLines?: boolean } = {}): Promise<InvoiceExportRow[]> {
+/**
+ * `salesSplit` (#1357, the list export): a sales document's TOTAL is split across the methods as the sales register
+ * splits it (`documents.report.ts#splitTotal`, the operator's rule of 2026-10-15): its payments, then what is still open
+ * by its own payment method, and anything not cash, card or cash on delivery is Bank. So an unpaid bank invoice counts
+ * under Bank and the summary's method lines add up to its Total; they counted only payments, and Bank read 0 under a
+ * month of bank invoices. `prints` is the org's (`printsHere`). A cash sale and its storno, and every bill, keep the
+ * split of what was paid.
+ */
+export interface ExportRowOptions {
+  signStornos?: boolean
+  wholeLines?: boolean
+  salesSplit?: { prints: boolean }
+}
+
+/** The register's columns, onto the summary's method keys. */
+const SPLIT_METHOD = { paidCash: 'cash', paidCard: 'card', paidCashOnDelivery: 'cash_on_delivery', bank: 'bank_transfer' } as const
+
+function splitsTotal(inv: { direction?: string; type?: string }): boolean {
+  return inv.direction === 'outgoing' && inv.type !== 'cash_sale' && inv.type !== 'cash_storno'
+}
+
+export async function toExportRows(invoices: any[], opts: ExportRowOptions = {}): Promise<InvoiceExportRow[]> {
   const signStornos = opts.signStornos ?? true
   // Batch-load contacts, each of its document's org (S-35: a stored id is resolved within the org).
   const contactIds = new Set<string>()
@@ -66,6 +88,17 @@ export async function toExportRows(invoices: any[], opts: { signStornos?: boolea
     if (inv.type === 'cash_sale' && !Object.keys(paymentsByMethod).length && (inv.amountPaid || 0) > 0) {
       paymentsByMethod.cash = (paymentsByMethod.cash || 0) + (inv.amountPaid || 0)
     }
+    // What the summary counts: the whole total, by method, for a sales document of a list (see `ExportRowOptions`).
+    let summaryByMethod: Record<string, number> = paymentsByMethod
+    if (opts.salesSplit && splitsTotal(inv)) {
+      const split = splitTotal({ docType: inv.type, paymentMethod: inv.paymentMethod, amountPaid: inv.amountPaid, payments: inv.payments },
+        Number(inv.total) || 0, opts.salesSplit.prints)
+      summaryByMethod = {}
+      for (const [col, method] of Object.entries(SPLIT_METHOD)) {
+        const amount = split[col as keyof typeof SPLIT_METHOD]
+        if (amount) summaryByMethod[method] = amount
+      }
+    }
 
     return {
       invoiceNumber: inv.invoiceNumber,
@@ -87,7 +120,7 @@ export async function toExportRows(invoices: any[], opts: { signStornos?: boolea
       notes: inv.notes,
       terms: inv.terms,
       reason: inv.reason,
-      paymentsByMethod,
+      paymentsByMethod: summaryByMethod,
       // Methods actually used, in payment order; falls back to the header-level
       // `paymentMethod` for documents recorded without payment rows.
       paymentMethod: Object.keys(paymentsByMethod).join(',') || inv.paymentMethod || '',

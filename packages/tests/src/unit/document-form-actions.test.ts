@@ -306,14 +306,16 @@ describe('the Print dialog of a document keeps its columns folded', () => {
     for (const d of prints) expect({ file: d.file, grid: d.tag.includes(':line-choice="lineChoice"') }).toEqual({ file: d.file, grid: true })
   })
 
-  it('a list\'s export dialog shows its columns unfolded; the four document lists group them as the Print dialog does', () => {
+  it('a list\'s export dialog shows its columns unfolded; the document lists group them as the Print dialog does', () => {
     const lists = dialogs.filter((d) => !isPrint(d.tag))
     expect(lists.length).toBeGreaterThanOrEqual(5)
     for (const d of lists) expect({ file: d.file, folded: d.tag.includes('collapsible-columns') }).toEqual({ file: d.file, folded: false })
     // Owner, 2026-12-17 (#1348): the invoices, proformas, offers and bills lists choose their columns as a document's
     // Print dialog does (the document's fields, the contact's, the line grid's), the others as they always did.
+    // Owner, 2026-12-18 (#1357): the cash sales too (the Sales and Bills lists hold the credit and debit notes).
     const grouped = lists.filter((d) => /\n?\s*list-export\b/.test(d.tag)).map((d) => d.file).sort()
     expect(grouped).toEqual([
+      'web/src/modules/invoicing/views/CashSalesView.vue',
       'web/src/modules/invoicing/views/OffersView.vue',
       'web/src/modules/invoicing/views/ProformaInvoicesView.vue',
       'web/src/modules/invoicing/views/PurchaseInvoicesView.vue',

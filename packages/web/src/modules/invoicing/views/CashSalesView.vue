@@ -74,6 +74,8 @@
       default-format="pdf"
       show-aggregate
       default-aggregate
+      list-export
+      :line-choice="exportLineChoice"
       @confirm="onExport"
     />
 
@@ -117,6 +119,7 @@ import { documentLineColumns, journalRowDoc, lineColumnsContext } from '../compo
 import CashSaleInvoiceDialog from '../components/CashSaleInvoiceDialog.vue'
 import type { InvoiceDocument } from '../api/documents'
 import { journalRoute } from '../pos/till-rules'
+import { useListExportLines } from '../composables/list-export-lines'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -164,6 +167,8 @@ function onImported(results: any[]) {
 const showExportDialog = ref(false)
 const exportFilters = ref<Record<string, any>>({})
 const { loading: exportLoading, exportList, exportOne } = useInvoicingExport(() => appStore.orgUrl())
+// #1357: the columns as the invoice lists choose them, the line items the cash sale grid's (not for the per-product pivot).
+const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('cash_sale')
 
 /** The row's Печат: the document's PDF, in the user's language; a sale's lines in the cash sale grid's columns. */
 const printingId = ref('')
@@ -197,7 +202,7 @@ async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detai
     }, {
       sortBy: 'issueDate',
       sortOrder: 'desc',
-      columns: opts.columns,
+      ...(opts.aggregated ? { columns: opts.columns } : exportColumns(opts)),
       locale: appStore.locale,
     })
     showExportDialog.value = false

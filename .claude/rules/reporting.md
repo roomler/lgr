@@ -308,6 +308,15 @@ document (the PDF and the Excel sheet), on the order sheets, and on every mail t
   (`useListExportLines`), checked and trimmed as a document's print does; the lines' articles are read once for the
   whole list (`listLineSpec`). Its dialog (`ExportDialog`'s `listExport`) groups the document's fields, the contact's
   (name, EIK, VAT number) and the grid's line columns; a column only a list offers names its modes in `listModes`.
+  Since #1357 the cash sales too (not the per-product pivot), and ⚠ on the Sales and Bills lists the line items follow
+  the type filter: filtered to one note type, that type's grid (`credit_note`, `purchase_debit_note`, …), else the
+  invoice's (the bill's) (`listExportDocType`). Each type's choice is made in the view's setup, never in a `computed`:
+  it watches its storage key, and a watch made there would outlive the view.
+- ⚠ **The list export's summary splits a SALES document's whole total by method** (#1357, `toExportRows`'s
+  `salesSplit`, the `/list` route only): `documents.report.ts#splitTotal`, the sales register's rule, so Bank is the
+  catch-all of everything not cash, card or cash on delivery, an unpaid bank invoice included, and the method lines
+  add up to the Total. Bills and cash sales keep the split of what was PAID. `POST /invoicing/export/kind/:kind` passes
+  no option and stays byte-compatible (FR-06).
 - Tests: `unit/print-line-columns`, `unit/print-line-table`, `unit/print-line-layout` (Chrome),
   `unit/order-sheet-codes`, `integration/print-line-columns.flow`.
 

@@ -516,3 +516,26 @@ dialog („Document fields", „Line items"), and the contact's Name, EIK and VA
   the 422, compact mode, the legacy lines, the PDF), `unit/export-columns` (the list's columns),
   `e2e/invoicing-export.spec` (the four lists' groups, the request, and the column ticked there shown in a new
   invoice's grid).
+
+## The cash sales and the notes export so too; a Subtotal column on every document list; Bank counts the bank invoices (2026-12-18, #1357)
+
+Owner, after #1348: the cash sales („CRS") and the credit and debit notes take the same Export columns; every document
+list offers the net amount as a column, hidden by default; and the list export's summary read „Bank 0.00 EUR" over
+regal-sf's sales, though most of its invoices are paid by bank.
+
+- **Cash sales**: the journal's Export (`CashSalesView`) groups its columns as the other lists do once the per-product
+  pivot is off, its line items the cash sale grid's.
+- **The notes** are rows of the Sales list (and the Bills list): asked, the owner chose that the Export's line items
+  follow the type filter. Filtered to credit notes only (debit notes only), they are that note type's grid choice, a
+  bill list's the purchase notes'; a list of several types takes the invoice's (the bill's)
+  (`list-export-lines.ts#listExportDocType`).
+- **Subtotal** (`subtotal`, a sort key already) on the cog of the sales, bills, proformas and offers lists, hidden by
+  default, signed as the row's other amounts. The cash sales journal had one.
+- **Bank**: the summary's Cash / Card / Bank lines summed the recorded payments, and a bank invoice stays unpaid until
+  the transfer arrives (only a cash invoice is settled on issue), so Bank read 0, the same mistake #127 made in the
+  sales register. A sales document's whole total is now split as that register splits it (`splitTotal`, exported for
+  it): its payments, then what is open by its own method, anything else Bank, so the lines add up to the Total. Bills
+  and cash sales keep the paid split, and the frozen `export/kind` route is unchanged.
+- Tests: `integration/invoice-export-aggregates` (the split, a credit note against it, a voided one out, bills and cash
+  sales paid-only, the route without the option), `unit/document-form-actions` (the five lists), and
+  `e2e/invoicing-export.spec` (cash sales' groups, the credit note filter's grid, the Subtotal on four lists' cogs).

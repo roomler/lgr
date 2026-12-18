@@ -137,8 +137,10 @@ function salesColumn(method: unknown): SalesMethodKey {
  *
  * Tender beyond the total — the payment endpoint does not refuse an overpayment — is not part
  * of the document, so it is left out rather than pushed into a column as a negative.
+ *
+ * The invoicing list export's summary splits a sales document the same way (#1357, `export-rows.ts`).
  */
-function splitTotal(
+export function splitTotal(
   doc: { docType?: string; paymentMethod?: string; amountPaid?: number; payments?: { method?: string; amount?: number }[] },
   total: number,
   prints: boolean,
