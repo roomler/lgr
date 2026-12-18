@@ -432,8 +432,8 @@ describe('both doors, one rule', () => {
 
     expect(r.status).toBe(200)
     const doc = await raw(String(r.json.invoice.id))
-    // VAT 0.198: the line stores 0.20, and the header the rounded sum of what the numbers make.
-    expect(doc.lines[0]).toMatchObject({ taxAmount: 0.2, lineTotal: 1.19 })
+    // VAT 0.198: the line keeps it at full precision (#1368), and the header is the rounded sum of what the numbers make.
+    expect(doc.lines[0]).toMatchObject({ taxAmount: 0.198, lineTotal: 1.188 })
     expect(doc).toMatchObject({ taxTotal: 0.2, totalBase: 2.38, amountDue: 1.19 })
   })
 })

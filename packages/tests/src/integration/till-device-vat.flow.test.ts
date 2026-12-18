@@ -57,7 +57,7 @@ async function articles(w: TillWorld, specs: Omit<Article, 'id'>[]): Promise<Art
 }
 
 /**
- * The till's request, as `PosTerminalView` sends it: net prices, each line's net and its rounded VAT
+ * The till's request, as `PosTerminalView` sends it: net prices, each line's net and its VAT at full precision
  * (`tillLineAmounts`). `screen` is what the terminal shows before the sale (`tillTotals`).
  */
 function tillSale(items: [Article, number][]) {
@@ -78,7 +78,10 @@ function tillSale(items: [Article, number][]) {
   }
 }
 
-/** A document's lines as the forms send them (`document-payload.ts`): each line's VAT and gross, rounded on its own. */
+/**
+ * A document's lines as a client that rounds each one sends them: each line's VAT and gross to the cent on its own, as the
+ * forms did until #1368 (they send them at full precision since). What a client sends for an invoice's line stands.
+ */
 function formLines(w: TillWorld, items: [Article, number][]) {
   return items.map(([a, quantity]) => {
     const net = quantity * a.price
@@ -94,30 +97,33 @@ const stored = (id: string) => Invoice.findById(id).lean().exec() as Promise<any
 describe('#554 — a sale stores the VAT its device took out', () => {
   it('at the till: a two-rate sale whose lines do not print exactly, its storno, and its session report', async () => {
     const w = await tillWorld(app)
-    const [strainer, pipe] = await articles(w, [{ name: 'Цедка', price: 4.2233, rate: 20 }, { name: 'Тръба', price: 5.5555, rate: 9 }])
-    const { t, screen, body } = tillSale([[strainer, 1], [pipe, 1]])
-    // Each rate's own gross: 5.07 + 6.06, VAT 0.85 + 0.50. The screen already says what the sale will store.
-    expect(t).toMatchObject({ total: 11.13, taxTotal: 1.35 })
-    expect(screen).toMatchObject({ total: 11.13, taxTotal: 1.34, subtotal: 9.79 })
+    const [strainer, washer, pipe] = await articles(w, [
+      { name: 'Цедка', price: 4.2233, rate: 20 }, { name: 'Шайба', price: 0.1234, rate: 20 }, { name: 'Тръба', price: 5.5555, rate: 9 },
+    ])
+    const { t, screen, body } = tillSale([[strainer, 1], [washer, 2], [pipe, 1]])
+    // Each rate's own gross: 5.36 + 6.06, VAT 0.89 + 0.50. Its lines at full precision (#1368) weigh the rates the same,
+    // so the screen, and the sale, say that too. Rounded one by one they weighed 5.37 and 6.05, and moved a cent.
+    expect(t).toMatchObject({ total: 11.42, taxTotal: 1.39 })
+    expect(screen).toMatchObject({ total: 11.42, taxTotal: 1.39, subtotal: 10.03 })
 
     const res = await w.call('POST', `/trade/pos/session/${w.sessionId}/transaction`, body)
     expect(res.status).toBe(200)
     expect(res.json.receiptError).toBeUndefined()
     const receipt = w.sim!.receipts.at(-1)!
     expect(receipt.kind).toBe('fiscal')
-    // The lines say 5.06 and 6.06 against a total of 11.13: each article at its rate's share of the total, in their proportions.
-    expect(receipt.sales.map(s => [s.group, s.amount])).toEqual([['Б', 5.06], ['Г', 6.07]])
-    expect(vatOnDevice(receipt)).toBe(1.34)
+    // The device would make 5.37 of the first rate's lines: the cent comes off the washers (0.29616), each article under its name.
+    expect(receipt.sales.map(s => [s.group, s.amount])).toEqual([['Б', 5.07], ['Б', 0.29], ['Г', 6.06]])
+    expect(vatOnDevice(receipt)).toBe(1.39)
 
     const id = String(res.json.transaction.id ?? res.json.transaction._id)
-    expect(await stored(id)).toMatchObject({ total: 11.13, taxTotal: 1.34, subtotal: 9.79 })
-    expect(res.json.transaction).toMatchObject({ total: 11.13, taxTotal: 1.34, subtotal: 9.79 })
+    expect(await stored(id)).toMatchObject({ total: 11.42, taxTotal: 1.39, subtotal: 10.03 })
+    expect(res.json.transaction).toMatchObject({ total: 11.42, taxTotal: 1.39, subtotal: 10.03 })
 
     // Each rate's VAT on the session report is the device's, and they add up to what the sale stores.
     const report = (await w.call('GET', `/trade/pos/session/${w.sessionId}/report`)).json.report
     expect(report.vat).toEqual([
-      { rate: 20, net: 4.22, vat: 0.84, gross: 5.06 },
-      { rate: 9, net: 5.57, vat: 0.5, gross: 6.07 },
+      { rate: 20, net: 4.47, vat: 0.89, gross: 5.36 },
+      { rate: 9, net: 5.56, vat: 0.5, gross: 6.06 },
     ])
 
     // Its storno carries the sale's own figures, which are now what the device takes out of it again.
@@ -125,9 +131,9 @@ describe('#554 — a sale stores the VAT its device took out', () => {
     expect(storno.status).toBe(200)
     const back = w.sim!.receipts.at(-1)!
     expect(back.kind).toBe('storno')
-    expect(vatOnDevice(back)).toBe(1.34)
+    expect(vatOnDevice(back)).toBe(1.39)
     const stornoId = String(storno.json.transaction?.id ?? storno.json.transaction?._id ?? storno.json.storno?.id)
-    expect(await stored(stornoId)).toMatchObject({ total: 11.13, taxTotal: 1.34, subtotal: 9.79 })
+    expect(await stored(stornoId)).toMatchObject({ total: 11.42, taxTotal: 1.39, subtotal: 10.03 })
   }, 60_000)
 
   it('at the back office: a cash sale that joins the session and prints on its device', async () => {
@@ -141,14 +147,15 @@ describe('#554 — a sale stores the VAT its device took out', () => {
     // What the cash-sale form shows, and writes into its „Словом" note, is what the server will store.
     const lines = formLines(w, items)
     const form = computeTotals(lines as any, DOCUMENT_CONFIGS.cash_sale)
-    expect(form).toMatchObject({ total: 11.42, taxTotal: 1.4, subtotal: 10.02 })
+    // The server stores a cash sale's line amounts from their terms (#573), at full precision (#1368): 5.36 and 6.06.
+    expect(form).toMatchObject({ total: 11.42, taxTotal: 1.39, subtotal: 10.03 })
 
     const res = await w.cashierBackOfficeSale(1, { lines, subtotal: form.subtotal, taxTotal: form.taxTotal, total: form.total })
     expect(res.status).toBe(200)
     const doc = await stored(res.json.invoice.id)
     expect(doc.register.fiscal.state).toBe('printed')
-    expect(vatOnDevice(w.sim!.receipts.at(-1)!)).toBe(1.4)
-    expect(doc).toMatchObject({ total: 11.42, taxTotal: 1.4, subtotal: 10.02 })
+    expect(vatOnDevice(w.sim!.receipts.at(-1)!)).toBe(1.39)
+    expect(doc).toMatchObject({ total: 11.42, taxTotal: 1.39, subtotal: 10.03 })
   }, 60_000)
 
   it('a sale that prints its lines exactly keeps the VAT it always had', async () => {
