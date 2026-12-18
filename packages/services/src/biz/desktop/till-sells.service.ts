@@ -344,9 +344,11 @@ export function decideTillSells(
       const unheardSince = (t: number | null) => t !== null && now - t < WORD_LIFE_MS && !(spokeAt !== undefined && spokeAt >= t)
       if (unheardSince(ctx.hubSince)) why.push('hub_started')
       if (unheardSince(ms(row.lastPresence?.connectedAt) ?? null)) why.push('shell_reconnected')
-      if (!spoke) waitingForReload = 'unheard'
-      else if (ctx.servedBuild && page?.build !== ctx.servedBuild) waitingForReload = 'other_build'
     }
+    // What the Desktops page lists, on every hub: a cloud till sells while its window is open, and still waits for a
+    // reload of its page all the same.
+    if (!spoke) waitingForReload = 'unheard'
+    else if (ctx.servedBuild && page?.build !== ctx.servedBuild) waitingForReload = 'other_build'
   }
   return {
     desktopId: String(row._id),

@@ -36,14 +36,16 @@ let app: any
 let T0 = Date.now()
 let clock = T0
 /**
- * Move the fake clock. ⚠ The driver watches its connection by the clock too, and a jump makes it look again: until it
- * has, `readyState` is not 1, and the live role lookup (`access/live.ts`) reads no role. So each move waits for that.
+ * Move the fake clock. ⚠ mongoose 8 calls its connection down once `Date.now()` is two heartbeats past its last one
+ * (`Connection#readyState`), and the live role lookup (`access/live.ts`) then reads no role: so a move stamps that
+ * heartbeat at the new moment, as the driver's next one would.
  */
 async function at(ms: number) {
   clock = T0 + ms
   setSystemTime(new Date(clock))
-  await mongoose.connection.db!.command({ ping: 1 })
-  for (let i = 0; i < 200 && mongoose.connection.readyState !== 1; i++) await new Promise(r => setTimeout(r, 10))
+  ;(mongoose.connection as any)._lastHeartbeatAt = clock
+  // The printer's bridge beats on, as a live one does: a device is routed to only while its presence is live.
+  await FiscalPresence.updateMany({}, { $set: { heartbeatAt: new Date(clock) } })
 }
 const SERVED = 'build-new'
 
