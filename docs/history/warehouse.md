@@ -861,3 +861,16 @@ actions return to the list" in [`invoicing.md`](invoicing.md)) covers the stock 
   to the list. Release, „Повтори" and the links are unchanged.
 - Tests: `e2e/issue-party-back-to-list.spec` (a movement's „Запази и потвърди", a reservation's quantity),
   `e2e/reservations-page.spec` (made on the list, found in it, opened from its number).
+
+## A return goes the way its warehouses say (2026-12-18, #1378)
+
+Found by the FR-20 B45 lane: the revert of a confirmed goods receipt books a `return` naming only the warehouse the
+goods leave, and the stock engine took them out, but the product ledger read every `return` as goods in. Its row said
++10 at no warehouse and the ledger's current quantity 20 where the shelf held 0.
+
+- **A `return` naming From alone is goods out** (`config/movement-warehouses#returnLeavesWarehouse`): the revert of a
+  receipt and a return to a supplier. The product ledger signs and places it by its From warehouse, SUPTO 18.8 counts
+  it with the dispatches, and its valuation entry credits the stock account (it debited it). A customer's return, into
+  To, stays goods in everywhere. The digest and the warehouse operations report already filed a return by its side;
+  the contact ledger negates a return's value whichever way it went, as a credit note's line.
+- Tests: `integration/return-direction.flow.test.ts` (the ledger and SUPTO 18.8), `unit/biz/movement-valuation.test.ts`.

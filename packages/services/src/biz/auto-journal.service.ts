@@ -11,6 +11,7 @@ import { ensureFiscalPeriod } from './accounting.service.js'
 import { getNextNumber } from './sequence.service.js'
 import { keptByMethod, posRowSign, type MethodTotals } from './cash-register/counting.js'
 import { logger } from '../logger/logger.js'
+import { returnLeavesWarehouse } from 'config/movement-warehouses'
 import type { RepositoryRegistry } from 'dal'
 import type { IJournalEntry } from 'dal/entities'
 
@@ -380,9 +381,16 @@ export async function createMovementValuationEntry(
     return null
   }
 
+  // Goods sent back to a supplier leave the stock (#1378): the receipt's entry the other way round, at what we paid.
+  // A `return` is goods in only when it enters a warehouse (`returnLeavesWarehouse`), as the stock engine books it.
   const jeLines: JELine[] = isDispatch
     ? [
         buildLine(cogsAccountId, `COGS: ${movement.movementNumber}`, totalCost, 0, 'EUR', 1),
+        buildLine(inventoryAccountId, `Inventory out: ${movement.movementNumber}`, 0, totalCost, 'EUR', 1),
+      ]
+    : returnLeavesWarehouse(movement)
+    ? [
+        buildLine(cogsAccountId, `Purchase return: ${movement.movementNumber}`, totalCost, 0, 'EUR', 1),
         buildLine(inventoryAccountId, `Inventory out: ${movement.movementNumber}`, 0, totalCost, 'EUR', 1),
       ]
     : [

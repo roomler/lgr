@@ -7,6 +7,7 @@
 
 import { createWorkbook, finalizeWorkbook, styleHeaderRow, formatCurrency, formatDate } from './base.excel.js'
 import { paymentMethodLabel } from '../i18n.js'
+import { returnLeavesWarehouse } from 'config/movement-warehouses'
 
 // ── 18.1 Summarized Sales ──
 
@@ -333,15 +334,17 @@ export async function generateTable188(
   const periodCredits = new Map<string, { qty: number; value: number }>()
 
   for (const m of movements) {
+    // A return naming From alone (to a supplier, the revert of a receipt) takes goods out: a dispatch here (#1378).
+    const leaves = returnLeavesWarehouse(m)
     for (const line of m.lines || []) {
       const pid = line.productId
-      if (['receipt', 'return', 'production_in'].includes(m.type)) {
+      if (['receipt', 'return', 'production_in'].includes(m.type) && !leaves) {
         const cur = periodDebits.get(pid) || { qty: 0, value: 0 }
         cur.qty += line.quantity
         cur.value += line.totalCost || line.quantity * (line.unitCost || 0)
         periodDebits.set(pid, cur)
       }
-      if (['dispatch', 'production_out'].includes(m.type)) {
+      if (['dispatch', 'production_out'].includes(m.type) || leaves) {
         const cur = periodCredits.get(pid) || { qty: 0, value: 0 }
         cur.qty += line.quantity
         cur.value += line.totalCost || line.quantity * (line.unitCost || 0)

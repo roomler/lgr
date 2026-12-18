@@ -195,9 +195,15 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `{ status: 'completed', reversedBy: { $exists: false } }` inside the booking's transaction. A read-then-write lets
   two clicks book two mirrors.
 - ⚠ **A mirror's journal entry is the original's, swapped** (`post-entries#postMovementReversal`), never a valuation
-  of the mirror itself: `createMovementValuationEntry` counts every `return` as a receipt (`isReceipt`), so the
-  valued mirror of a receipt (a return to the supplier) would add to the stock account instead of clearing it. A
-  movement already reverted is never posted again (`reversedBy` → null).
+  of the mirror itself: a valuation prices the goods as it finds them (the mirror of a dispatch, a customer's return,
+  at the level's average now), and only the swapped entry takes back exactly what the original posted. A movement
+  already reverted is never posted again (`reversedBy` → null).
+- ⚠ **A `return` goes the way its warehouses say** (#1378): naming From alone (goods sent back to a supplier, and the
+  mirror of a receipt) it takes goods OUT; else they come in. The stock engine reads only the sides; every reader that
+  signs a movement by its type asks `config/movement-warehouses#returnLeavesWarehouse`: the product ledger, SUPTO
+  18.8 and the valuation entry. Read as a receipt, the revert of a receipt showed +qty at no warehouse and the
+  ledger's current quantity at twice the shelf. The digest and the warehouse operations report file a return by its
+  side already.
 - ⚠ **`movements.revert` is an extra, in no level and no built-in template** (`config/access` `EXTRAS`). In a level
   it would hand every manager-like role the power to undo booked stock.
 - A mirror carries no contact and no bill or invoice is ever made from it (`receipt_is_reversal`,

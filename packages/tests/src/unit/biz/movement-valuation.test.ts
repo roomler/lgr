@@ -269,3 +269,24 @@ describe('goods coming in', () => {
     expect(entryValue(je)).toBe(2 * 11)
   })
 })
+
+describe('a return goes the way its warehouses say (#1378)', () => {
+  /** Each account's [debit, credit] on the entry. */
+  const sides = (je: any) => Object.fromEntries(je.lines.map((l: any) => [String(l.accountId), [l.baseDebit, l.baseCredit]]))
+
+  it('goods sent back to a supplier (From alone) leave the stock account, at what we paid', async () => {
+    const w = await world()
+
+    const je = await valueStored(w, 'return', { fromWarehouseId: w.warehouse._id }, { unitCost: 11, resolvedUnitCost: 0 })
+
+    expect(sides(je)).toEqual({ [String(w.inventory._id)]: [0, 22], [String(w.cogs._id)]: [22, 0] })
+  })
+
+  it('a customer\'s return (To) still comes into it', async () => {
+    const w = await world()
+
+    const je = await valueStored(w, 'return', { toWarehouseId: w.warehouse._id }, { resolvedUnitCost: 7 })
+
+    expect(sides(je)).toEqual({ [String(w.inventory._id)]: [14, 0], [String(w.cogs._id)]: [0, 14] })
+  })
+})
