@@ -549,7 +549,8 @@ mod tests {
     }
 
     /// A child for the stop tests, not a test: this binary, re-run, exits 0 after
-    /// `LGR_SERVER_TEST_EXIT_AFTER_MS`, and on Unix ignores SIGTERM.
+    /// `LGR_SERVER_TEST_EXIT_AFTER_MS`, and on Unix ignores SIGTERM, then says it is ready by
+    /// writing `LGR_SERVER_TEST_READY`.
     #[test]
     #[ignore = "a child process for the stop tests, not a test"]
     fn child_exits_after_a_while() {
@@ -558,7 +559,25 @@ mod tests {
         unsafe {
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
         }
+        if let Some(ready) = std::env::var_os("LGR_SERVER_TEST_READY") {
+            std::fs::write(ready, b"ready").unwrap();
+        }
         std::thread::sleep(Duration::from_millis(ms));
+    }
+
+    /// Started, and once it is ready (its SIGTERM ignored: a stop asked before that would kill it).
+    async fn ready(spec: &ChildSpec, dir: &std::path::Path) -> Running {
+        let mut spec = spec.clone();
+        let file = dir.join("ready");
+        spec.env.insert("LGR_SERVER_TEST_READY".into(), file.display().to_string());
+        let running = spawn(&spec).unwrap();
+        for _ in 0..200 {
+            if file.exists() {
+                return running;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the child never said it was ready");
     }
 
     fn exits_after(ms: u64, stop: Stop, grace: Duration) -> ChildSpec {
@@ -615,8 +634,9 @@ mod tests {
         let asked = fake_api(&socket, 202);
         let stop = Stop::Control { socket, secret: "secret".into(), fiscal_grace: secs(30) };
         let spec = exits_after(5000, stop.clone(), secs(2));
+        let running = ready(&spec, dir.path()).await;
         let started = std::time::Instant::now();
-        let code = spawn(&spec).unwrap().stop(&stop, spec.grace).await;
+        let code = running.stop(&stop, spec.grace).await;
         let asked = asked.lock().unwrap().clone();
         assert_eq!(code, Some(0), "ended, not waited for: {asked:?}");
         assert!(started.elapsed() >= Duration::from_millis(4500), "{:?}", started.elapsed());
@@ -635,7 +655,7 @@ mod tests {
         let asked = fake_api(&socket, 503);
         let stop = Stop::Control { socket, secret: "secret".into(), fiscal_grace: secs(30) };
         let spec = exits_after(5000, stop.clone(), secs(2));
-        let code = spawn(&spec).unwrap().stop(&stop, spec.grace).await;
+        let code = ready(&spec, dir.path()).await.stop(&stop, spec.grace).await;
         let asked = asked.lock().unwrap().clone();
         assert_eq!(code, Some(0), "killed, not waited for: {asked:?}");
         assert_eq!(asked.first().map(String::as_str), Some("POST /stop"), "{asked:?}");
