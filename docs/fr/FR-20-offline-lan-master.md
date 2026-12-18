@@ -1904,6 +1904,17 @@ manager starts the server's service again 5 seconds after every failure, as syst
 (`RestartSec=5`), where it waited 5, 30 and then 60 seconds; an uninstall takes those actions away
 before it stops the service. The owner's ruling of 2026-12-17.
 
+**FR-20.120 — A way back by a restart waits for fiscal work and background tasks, and the watch waits for
+a stop.** Before a way back that restarts the service, the update helper asks the API, through the
+supervisor, every second whether fiscal work is in flight and how many background tasks run, and waits
+until both are none; an API that gives no answer within 5 s is read as nothing in flight (the update's
+gate reads it as busy). The helper's own way back after a version failed its watch records the way back
+in the update state first, then waits five minutes at most, and goes on. The night's restart stays shut
+while a background task runs, leaving out a task that has run since before the last window opened. The
+watch counts nothing while the service is stopping, for 30 minutes of each stop at most. An asked stop
+and start of the API child counts no time not served, for the child's longest stop and the down rule's
+three minutes at most; after that it is counted from the ask.
+
 ---
 
 ## 6. Edge cases and traps
