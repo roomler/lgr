@@ -2807,6 +2807,7 @@
         "zReport": "Z-Bericht",
         "zReportNumber": "Z-Bericht Nr.",
         "autoClosedAt": "Automatisch geschlossen um",
+        "zInDoubtAt": "Z-Bericht unklar seit",
         "zOwed": "Ausstehender Z-Bericht"
       }
     }

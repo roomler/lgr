@@ -2188,6 +2188,7 @@
         "zReport": "Z-report",
         "zReportNumber": "Z-report No.",
         "autoClosedAt": "Closed by itself at",
+        "zInDoubtAt": "Z-report in doubt since",
         "zOwed": "Z-report owed"
       }
     }

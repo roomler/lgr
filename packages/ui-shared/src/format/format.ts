@@ -183,6 +183,20 @@ export function dayInZone(value: unknown, timeZone?: string): string {
   return `${p.y}-${pad(p.mo)}-${pad(p.da)}`
 }
 
+/**
+ * `zone` when the browser knows an IANA zone by that name, else null: the server's own test
+ * (`services/biz/local-day#knownTimeZone`), so a screen names the zone the server will count in.
+ */
+export function knownTimeZone(zone: unknown): string | null {
+  if (typeof zone !== 'string' || !zone || zone.length > 64) return null
+  try {
+    partsOf(new Date(0), zone)
+    return zone
+  } catch {
+    return null
+  }
+}
+
 /** The time of day of a moment in an IANA zone, as `HH:mm` (a machine's form: what a time input holds). */
 export function timeInZone(value: unknown, timeZone?: string): string {
   const d = toDate(value)
