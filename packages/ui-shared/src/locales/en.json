@@ -6222,8 +6222,10 @@
     "till": {
       "sells": "Selling",
       "waitingForReload": "Waits for a reload of its page",
-      "unheard": "Its page has said nothing since its window opened: a page from before this version. The till gets no update until its page is reloaded.",
+      "unheard": "Its page has said nothing since its window opened: a page from before this version, or one that has not reached this server since. The till gets no update until its page is reloaded or speaks.",
       "otherBuild": "Its page is of another version than the one this server serves. Reload it between two sales.",
+      "cloudWindow": "Window open",
+      "cloudWindowHint": "A till registered to the cloud counts as selling while its window is open: its page cannot name its till. It takes an update at its start, before its window opens.",
       "why": {
         "receipt_open": "A receipt is open on its fiscal device",
         "receipt_unknown": "The server process that holds its fiscal device did not answer",

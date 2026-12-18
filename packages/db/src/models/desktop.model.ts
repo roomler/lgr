@@ -138,6 +138,11 @@ export interface IDesktop extends Document {
     /** When its presence socket last authenticated, by the hub's clock: a shell's reconnect (#1286, row 40). */
     connectedAt?: Date
     /**
+     * Since when its shell has been connected without a break longer than 90 s (#1286, row 40): the window of a shell
+     * that says nothing of it, across a short reconnect (`till-sells.service.ts#connectionSince`).
+     */
+    connectedSince?: Date
+    /**
      * Whether the till's window is open and since when, as its shell says it in its report and its heartbeat
      * (#1286). `since` is the till's clock, `firstAt` when the hub first took this `since`, `takenAt` when it last
      * took the word. A shell that says nothing leaves it unset: its window is then its connection.
@@ -145,8 +150,12 @@ export interface IDesktop extends Document {
     window?: { open?: boolean; since?: Date; firstAt?: Date; takenAt?: Date }
     /** The report the hub keeps (row 93): the shell's counter, or its `clientTime` for a shell that counts none. */
     report?: { seq?: number; clientTime?: Date; takenAt?: Date }
-    /** This till's own page, from its last word that carried the till's token: its build and load, and when it spoke. */
-    page?: { load?: string; build?: string; loadedAt?: Date; at?: Date }
+    /**
+     * This till's own page, from its last word that carried the till's credential: its build and load, when the hub took
+     * that load (`takenAt`, row 93), when it last spoke, whichever load spoke (`at`), and the loads it replaced (`left`),
+     * whose late words never take it back.
+     */
+    page?: { load?: string; build?: string; loadedAt?: Date | null; takenAt?: Date; at?: Date; left?: string[] }
     /** The page words kept on this till, the latest of each load (`till-sells.service.ts`). */
     words?: ITillWord[]
     /** Counts every write of `words`, so two processes never write over each other's. */
@@ -215,9 +224,10 @@ const desktopSchema = new Schema<IDesktop>(
       clockSkewMs: Number,
       connId: String,
       connectedAt: Date,
+      connectedSince: Date,
       window: { open: Boolean, since: Date, firstAt: Date, takenAt: Date },
       report: { seq: Number, clientTime: Date, takenAt: Date },
-      page: { load: String, build: String, loadedAt: Date, at: Date },
+      page: { load: String, build: String, loadedAt: Date, takenAt: Date, at: Date, left: { type: [String], default: undefined } },
       words: { type: [tillWordSchema], default: undefined },
       wordsRev: Number,
     },

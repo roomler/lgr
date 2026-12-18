@@ -6,21 +6,26 @@ import { nodeRole } from 'config'
  * #1286, "The server knows which till sells" (`docs/architecture/updates-without-a-gap.md`): the hub's one answer
  * to "does this till sell", which the turn of the tills' updates reads, and what it is made of.
  *
- * - **The page's word.** The sale page says what it holds (`idle`, a `sale`, a `storno`) at its load, again every
- *   30 s while something is in hand, and when it is done. Each word names the page's build and its load, and
- *   counts on within that load. The hub keeps it for 90 s on the till's row, in the database, where every process
- *   reads it: on the row of the till whose token it carried (the loopback proxy stamps it behind a shop's server),
- *   or, with none, of the till that carries the device it names. The latest of each load is kept, and an older one,
- *   delayed on its way, is acknowledged and not acted on (row 93).
+ * - **The page's word.** Every page of the web app in a till's window says it is idle at its load, whatever it
+ *   shows (the PIN pad, the journal, a `startPath`), signed in or not, and again every 60 s; the sale page and the
+ *   storno's dialog say when a `sale` or a `storno` is in hand, again every 30 s while it is, and when it is done.
+ *   Each word names the page's build and its load, and counts on within that load. The hub keeps it for 90 s on the
+ *   till's row, in the database, where every process reads it: on the row of the till whose credential it carried
+ *   (the loopback proxy adds it behind a shop's server), or, with none, of the till that carries the device it
+ *   names. The latest of each load is kept, and an older one, delayed on its way, is acknowledged and not acted on
+ *   (row 93). An idle word needs no signed-in person, only the till's credential (`POST /api/till-word`).
  * - **The till's window.** Whether it is open, and since when, as the shell says it in its report and heartbeat. A
  *   shell that says nothing has its window open from its connection to the presence socket, for as long as it stays
- *   connected. A word placed by the till's clock is kept by that moment, but one that arrives more than 30 s after
- *   the one kept is taken whatever it says: no report is on its way that long, so that clock was set back (row 93).
+ *   connected, across a reconnect within 90 s (`connectionSince`). A word placed by the till's clock is kept by that
+ *   moment, but one that arrives more than 30 s after the one kept is taken whatever it says: no report is on its way
+ *   that long, so that clock was set back (row 93).
  * - **The answer** (`tillSells`): a receipt open on a device the till carries, asked of the process that holds it;
  *   a sale or a storno in hand in a page whose word names this till or a device it carries; and, while its window
- *   is open, a page that has said nothing since that window opened (a page from before this block), the 90 s after
- *   the hub's first answer since its start and after its shell's reconnect until its page's first word since
- *   (row 40), and a till registered to the cloud, whose page's word can name no till.
+ *   is open, a page that has said nothing since that window opened, the 90 s after the hub's first answer since its
+ *   start and after its shell's reconnect until its page's first word since (row 40), and a till registered to the
+ *   cloud, whose page's word can name no till (`cloud_window_open`, never listed as waiting for a reload).
+ *   Since every page of this version speaks at its load, one that has not is a page from before this version, or
+ *   one that has not reached this server since its window opened (frozen, or its link away).
  *
  * ⚠ Everything here is node state on the till's row (`lastPresence`, replicated `node`): what a till's page and
  * shell say is the knowledge of the node they talk to, as its presence is.
@@ -51,7 +56,7 @@ export type TillSellsReason =
   | 'receipt_unknown'
   | 'sale_in_hand'
   | 'storno_in_hand'
-  /** Its window is open and its page has said no word since it opened: a page from before this block. */
+  /** Its window is open and its page has said no word since it opened: a page from before this version, or one cut off. */
   | 'page_unheard'
   /** Within 90 s of the hub's first answer since its start, and its page has not spoken since. */
   | 'hub_started'
@@ -67,7 +72,10 @@ export interface TillSells {
   why: TillSellsReason[]
   window: { open: boolean; since: string | null; from: 'shell' | 'connection' }
   page: { build: string | null; spokeAt: string | null }
-  /** The Desktops page lists such a till as waiting for a reload of its page, while its window is open. */
+  /**
+   * The Desktops page lists such a till as waiting for a reload of its page, while its window is open. Never a till
+   * registered to the cloud: its page's word names no till, so the hub cannot know its page (`cloud_window_open`).
+   */
   waitingForReload: null | 'unheard' | 'other_build'
 }
 
@@ -202,21 +210,49 @@ export interface PageWordInput {
 }
 
 /**
- * Keep a page's word on its till's row: the row of the till whose token it carried (`desktopId`), else the row of
- * the till that carries one of the devices it names. `taken` is false for an older word of its load, acknowledged
- * and not acted on, and for a word that names no till. `till` says the word was tied to its till by the token.
+ * What became of a page's word. `taken` is false for an older word of its load, acknowledged and not acted on, and
+ * for a word that names no till. `till` says the word was tied to its till by the till's credential. `lost`: the
+ * row's compare-and-set lost to other processes every time, so nothing was kept and the page must say it again
+ * (the routes answer 503, never "taken: false", which the page would count as heard).
+ */
+export interface PageWordTaken { taken: boolean; till: boolean; lost?: true }
+
+/**
+ * Keep a page's word on its till's row: the row of the till whose credential it carried (`desktopId`), else the row
+ * of the till that carries one of the devices it names, else, for a page's "done" that names neither, the row that
+ * keeps a word of its load. ⚠ A row the home guard refuses (an org frozen for a move) takes nothing, as the heartbeat's
+ * own write does (#1222).
  */
 export async function takePageWord(
   orgId: string,
   input: PageWordInput,
   who: { desktopId?: string; deviceIds: string[] },
   now = Date.now(),
-): Promise<{ taken: boolean; till: boolean }> {
+): Promise<PageWordTaken> {
+  try {
+    return await takePageWordOnce(orgId, input, who, now)
+  } catch (e) {
+    if (e instanceof HomeElsewhereError) return { taken: false, till: !!who.desktopId }
+    throw e
+  }
+}
+
+async function takePageWordOnce(
+  orgId: string,
+  input: PageWordInput,
+  who: { desktopId?: string; deviceIds: string[] },
+  now: number,
+): Promise<PageWordTaken> {
   const byToken = !!who.desktopId
+  // An idle word with neither a credential nor a device is a page's "done" in a browser: it ends that page's own
+  // word, on whichever till's row the hub keeps it, and names nothing else. The load is the page's own, never sent
+  // anywhere but here.
   const where: Record<string, unknown> = byToken
     ? { _id: who.desktopId, orgId, status: 'active' }
-    : { orgId, status: 'active', fiscalDeviceIds: { $in: who.deviceIds } }
-  if (!byToken && !who.deviceIds.length) return { taken: false, till: false }
+    : who.deviceIds.length
+      ? { orgId, status: 'active', fiscalDeviceIds: { $in: who.deviceIds } }
+      : { orgId, status: 'active', 'lastPresence.words.load': input.load }
+  if (!byToken && !who.deviceIds.length && input.state !== 'idle') return { taken: false, till: false }
 
   for (let i = 0; i < TRIES; i++) {
     const row: any = await Desktop.findOne(where, { 'lastPresence.words': 1, 'lastPresence.wordsRev': 1, 'lastPresence.page': 1 }).lean()
@@ -244,18 +280,57 @@ export async function takePageWord(
     if (byToken) {
       // The till's own page: the build of its newest load, and when it last spoke, whichever load spoke.
       const page = row.lastPresence?.page
-      const newerLoad = !page?.load || page.load === input.load || (loadedAt ?? 0) >= (ms(page.loadedAt) ?? 0)
       set['lastPresence.page.at'] = new Date(now)
-      if (newerLoad) {
+      if (pageLoadIsNewer(page, input.load, loadedAt, now)) {
         set['lastPresence.page.load'] = input.load
         set['lastPresence.page.build'] = input.build ?? ''
-        if (loadedAt !== undefined) set['lastPresence.page.loadedAt'] = new Date(loadedAt)
+        set['lastPresence.page.loadedAt'] = loadedAt !== undefined ? new Date(loadedAt) : null
+        if (page?.load && page.load !== input.load) {
+          set['lastPresence.page.takenAt'] = new Date(now)
+          set['lastPresence.page.left'] = [page.load, ...(page.left ?? []).filter((l: string) => l !== input.load)].slice(0, MAX_WORDS)
+        } else if (!page?.load) set['lastPresence.page.takenAt'] = new Date(now)
       }
     }
     const res = await Desktop.updateOne({ _id: row._id, orgId, 'lastPresence.wordsRev': row.lastPresence?.wordsRev ?? null }, { $set: set })
     if (res.matchedCount) return { taken: true, till: byToken }
   }
-  return { taken: false, till: byToken }
+  return { taken: false, till: byToken, lost: true }
+}
+
+/**
+ * Whether a word's load is the till's page now, over the load kept (row 93): the same load; a load that names no
+ * moment of its own (taken by its arrival); a later load by the till's clock; or, by that clock an earlier one,
+ * once 30 s have passed since the hub took the load kept, since no word is on its way that long and the till's
+ * clock was set back. A load the page has left (replaced by a later one) never comes back: its word was late.
+ * ⚠ Never by the load's moment alone: a page loaded after the till's clock was set back names an earlier moment
+ * than the page it replaced, and its build would never be read, nor its till listed as waiting for a reload of it.
+ */
+export function pageLoadIsNewer(
+  page: { load?: string; loadedAt?: Date | string | null; takenAt?: Date | string | null; at?: Date | string | null; left?: string[] } | null | undefined,
+  load: string,
+  loadedAt: number | undefined,
+  now: number,
+): boolean {
+  if (!page?.load || page.load === load) return true
+  if (page.left?.includes(load)) return false
+  if (loadedAt === undefined) return true
+  // A row from before `takenAt` was kept: the last word's arrival stands for it.
+  return clockWordIsNewer({ placed: ms(page.loadedAt), takenAt: ms(page.takenAt) ?? ms(page.at) }, loadedAt, now)
+}
+
+/**
+ * Since when a shell has been connected without a break (row 40), for a shell that says nothing of its window: at a
+ * new connection, the run it continues when its till was seen within the last 90 s (a reconnect after a short
+ * break, whose page goes on), else the new connection. The window of such a shell is that run; its reconnect is
+ * still `connectedAt`, which holds its till until its page's first word since.
+ */
+export function connectionSince(
+  row: { lastSeenAt?: Date | string | null; lastPresence?: { connectedAt?: Date | string | null; connectedSince?: Date | string | null } | null } | null | undefined,
+  now: number,
+): Date {
+  const seen = ms(row?.lastSeenAt)
+  const run = ms(row?.lastPresence?.connectedSince) ?? ms(row?.lastPresence?.connectedAt)
+  return run !== undefined && seen !== undefined && now - seen <= CONNECTED_SEEN_MS ? new Date(run) : new Date(now)
 }
 
 // ── The answer ─────────────────────────────────────────────────────────────────────────────────
@@ -264,7 +339,9 @@ interface Window { open: boolean; since: number | null; firstAt: number | null; 
 
 /**
  * The till's window: as its shell said it since its present connection, else its connection itself (a shell from
- * before "The turn" says nothing, and its window counts as open for as long as it stays connected).
+ * before "The turn" says nothing, and its window counts as open for as long as it stays connected): the run of its
+ * connections across a reconnect within 90 s (`connectionSince`), so that a page that spoke before a short break of
+ * its shell's link is not taken for one that never spoke. Its reconnect still holds it (`shell_reconnected`).
  */
 export function windowOf(row: any, now: number): Window {
   const lp = row?.lastPresence ?? {}
@@ -274,7 +351,10 @@ export function windowOf(row: any, now: number): Window {
     return { open: !!w.open, since: ms(w.since) ?? null, firstAt: ms(w.firstAt) ?? ms(w.takenAt) ?? null, from: 'shell' }
   }
   const connected = !!lp.connId && now - (ms(row?.lastSeenAt) ?? 0) <= CONNECTED_SEEN_MS
-  return { open: connected, since: connected ? connectedAt : null, firstAt: connected ? connectedAt : null, from: 'connection' }
+  const run = ms(lp.connectedSince) ?? connectedAt
+  // A run kept from an earlier connection never starts after this one.
+  const since = run !== null && connectedAt !== null ? Math.min(run, connectedAt) : run ?? connectedAt
+  return { open: connected, since: connected ? since : null, firstAt: connected ? since : null, from: 'connection' }
 }
 
 /** Whether its own page has spoken since its window opened: by the hub's clock, or by the till's own clock. */
@@ -345,10 +425,12 @@ export function decideTillSells(
       if (unheardSince(ctx.hubSince)) why.push('hub_started')
       if (unheardSince(ms(row.lastPresence?.connectedAt) ?? null)) why.push('shell_reconnected')
     }
-    // What the Desktops page lists, on every hub: a cloud till sells while its window is open, and still waits for a
-    // reload of its page all the same.
-    if (!spoke) waitingForReload = 'unheard'
-    else if (ctx.servedBuild && page?.build !== ctx.servedBuild) waitingForReload = 'other_build'
+    // What the Desktops page lists. Never a till registered to the cloud: its page's word names no till, so the hub
+    // knows nothing of its page, and its till takes its turn only at its shell's start, before its window opens.
+    if (!ctx.cloud) {
+      if (!spoke) waitingForReload = 'unheard'
+      else if (ctx.servedBuild && page?.build !== ctx.servedBuild) waitingForReload = 'other_build'
+    }
   }
   return {
     desktopId: String(row._id),

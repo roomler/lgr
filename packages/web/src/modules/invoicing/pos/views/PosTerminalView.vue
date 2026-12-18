@@ -244,7 +244,7 @@ import RegisterTerminal from 'ui-shared/components/cash-register/RegisterTermina
 import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared/composables/usePriceOptions'
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
-import { startTillWord, tillWordHold } from 'ui-shared/cash-register/till-word'
+import { saleHold, tillWordHold } from 'ui-shared/cash-register/till-word'
 
 // FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
 const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
@@ -744,19 +744,19 @@ let unregisterSwitchGuard: (() => void) | null = null
 let unregisterUnsaved: (() => void) | null = null
 
 /**
- * #1286: the hub knows whether this till sells. The page says so at its load with nothing in hand, and holds its
- * till while a cart has lines, a payment is under way or its answer was lost (`ui-shared/cash-register/till-word.ts`):
- * an update installed over it would close the window and lose the lines.
+ * #1286: the hub knows whether this till sells. The app says at its load that the page holds nothing (`main.ts`),
+ * and this page holds its till while a cart has lines, a payment is under way or its answer was lost
+ * (`ui-shared/cash-register/till-word.ts#saleHold`): an update installed over it would close the window and lose
+ * the lines.
  */
 const tillHold = tillWordHold()
 watch(
-  () => (cart.value.length > 0 || selling.value || answerLost.value ? activeSession.value?._id ?? '' : null),
-  (sessionId) => tillHold.set(sessionId === null ? null : { state: 'sale', ...(sessionId ? { sessionId } : {}) }),
+  () => JSON.stringify(saleHold({ lines: cart.value.length, selling: selling.value, answerLost: answerLost.value, sessionId: activeSession.value?._id })),
+  held => tillHold.set(JSON.parse(held)),
   { immediate: true },
 )
 
 onMounted(async () => {
-  startTillWord()
   // A sale in progress would be lost (or, mid-completion, half-done) if the org menu reloaded
   // this tab into another org.
   unregisterSwitchGuard = registerSwitchGuard(() => (saleInHand() ? 'orgSwitcher.blockedSale' : null))

@@ -143,7 +143,7 @@ import { useCurrency } from '../../composables/useCurrency'
 import { receiptRefusalMessage } from '../../cash-register/receipt-refusal'
 import { canPickPart } from '../../cash-register/storno'
 import { paymentMethodKey } from '../../composables/usePaymentMethods'
-import { tillWordHold } from '../../cash-register/till-word'
+import { stornoHold, tillWordHold } from '../../cash-register/till-word'
 
 export interface StornoTarget {
   id: string
@@ -278,17 +278,19 @@ watch(() => (props.modelValue ? props.sale?.id : null), (id) => {
 /**
  * #1286: a storno in hand holds its till, from the dialog's opening until it closes, its request on its way and an
  * answer that was lost among it (the dialog stays open on either): the hub then gives no update the turn on the till
- * whose device would print it (`cash-register/till-word.ts`).
+ * whose device would print it (`cash-register/till-word.ts#stornoHold`). A back-office sale's storno prints nothing
+ * (`needsSession`), so it holds no till.
  */
 const tillHold = tillWordHold()
 watch(
-  // A back-office sale's storno prints nothing (`needsSession`), so it holds no till.
-  () => ((props.modelValue || submitting.value) && props.sale && needsSession.value ?`${props.sale.id}|${targetSession.value?.id ?? targetSession.value?._id ?? props.sale.sessionId ?? ''}` : null),
-  (held) => {
-    if (held === null) return tillHold.set(null)
-    const [documentId, sessionId] = held.split('|')
-    tillHold.set({ state: 'storno', documentId, ...(sessionId ? { sessionId } : {}) })
-  },
+  () => JSON.stringify(stornoHold({
+    open: !!props.modelValue,
+    submitting: submitting.value,
+    saleId: props.sale?.id,
+    printsOnTill: needsSession.value,
+    sessionId: targetSession.value?.id ?? targetSession.value?._id ?? props.sale?.sessionId,
+  })),
+  held => tillHold.set(JSON.parse(held)),
   { immediate: true },
 )
 onBeforeUnmount(() => tillHold.release())

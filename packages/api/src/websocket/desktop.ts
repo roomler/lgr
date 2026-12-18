@@ -7,7 +7,7 @@ import {
   verifyDesktopToken,
 } from 'services/biz/desktop/desktop.service'
 import { movedFor, type Moved } from 'services/biz/desktop/repoint.service'
-import { takeWindowWord } from 'services/biz/desktop/till-sells.service'
+import { connectionSince, takeWindowWord } from 'services/biz/desktop/till-sells.service'
 import { logger } from 'services/logger'
 import { goneWhileAway } from './fiscal-bridge-device.js'
 
@@ -239,9 +239,11 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
       sockets.get(id)!.add(ws)
       // #1222: while its organisation is freezing or frozen here the write is refused, and the read above answers.
       // #1286, row 40: `connectedAt` is the shell's reconnect, from which its till counts as selling until its
-      // page's first word since, and the window of a shell that says nothing of it.
+      // page's first word since; `connectedSince` the run of connections it continues, the window of a shell that says
+      // nothing of it (a reconnect within 90 s goes on with the page that spoke before it).
       const now = new Date()
-      await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, { $set: { lastSeenAt: now, 'lastPresence.connId': connId, 'lastPresence.connectedAt': now } }).exec()
+      const since = connectionSince(desktop, now.getTime())
+      await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, { $set: { lastSeenAt: now, 'lastPresence.connId': connId, 'lastPresence.connectedAt': now, 'lastPresence.connectedSince': since } }).exec()
         .catch((e: unknown) => { if (!(e instanceof HomeElsewhereError)) throw e })
       send(ws, { type: 'desktop:authenticated', desktopId: id, serverTime: new Date().toISOString() })
       // A request made while it was reconnecting, on whichever pod.

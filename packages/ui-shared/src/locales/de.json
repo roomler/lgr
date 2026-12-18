@@ -6222,8 +6222,10 @@
     "till": {
       "sells": "Verkauft",
       "waitingForReload": "Wartet auf das Neuladen seiner Seite",
-      "unheard": "Seine Seite hat nichts gemeldet, seit sein Fenster geöffnet wurde: eine Seite aus einer früheren Version. Die Kasse erhält kein Update, bis ihre Seite neu geladen wird.",
+      "unheard": "Seine Seite hat nichts gemeldet, seit sein Fenster geöffnet wurde: eine Seite aus einer früheren Version oder eine, die diesen Server seitdem nicht erreicht hat. Die Kasse erhält kein Update, bis ihre Seite neu geladen wird oder sich meldet.",
       "otherBuild": "Seine Seite stammt aus einer anderen Version als der, die dieser Server ausliefert. Laden Sie sie zwischen zwei Verkäufen neu.",
+      "cloudWindow": "Fenster offen",
+      "cloudWindowHint": "Eine in der Cloud registrierte Kasse gilt als verkaufend, solange ihr Fenster offen ist: ihre Seite kann ihre Kasse nicht nennen. Sie wird beim Start aktualisiert, bevor sich ihr Fenster öffnet.",
       "why": {
         "receipt_open": "Ein Beleg ist auf seinem Fiskalgerät offen",
         "receipt_unknown": "Der Serverprozess, der sein Fiskalgerät hält, hat nicht geantwortet",

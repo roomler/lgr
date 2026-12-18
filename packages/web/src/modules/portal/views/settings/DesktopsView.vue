@@ -72,13 +72,22 @@
         <v-chip :color="item.status === 'active' ? 'success' : 'error'" size="small" variant="tonal">
           {{ item.status === 'active' ? $t('common.active') : $t('desktops.revoked') }}
         </v-chip>
-        <!-- #1286: whether the till sells now, and whether its page waits for a reload. -->
+        <!--
+          #1286: whether the till sells now, and whether its page waits for a reload. A till registered to the cloud
+          counts as selling while its window is open, its page naming no till: its own chip, never "waits for a reload".
+        -->
         <template v-if="tillStates[item.id]">
-          <v-tooltip v-if="tillStates[item.id].sells" location="top" max-width="360">
+          <v-tooltip v-if="sellingWhy(tillStates[item.id]).length" location="top" max-width="360">
             <template #activator="{ props }">
               <v-chip v-bind="props" color="warning" size="x-small" variant="tonal" class="mt-1">{{ $t('desktops.till.sells') }}</v-chip>
             </template>
-            <div v-for="why in tillStates[item.id].why" :key="why">{{ $t(`desktops.till.why.${why}`) }}</div>
+            <div v-for="why in sellingWhy(tillStates[item.id])" :key="why">{{ $t(`desktops.till.why.${why}`) }}</div>
+          </v-tooltip>
+          <v-tooltip v-if="tillStates[item.id].why.includes('cloud_window_open')" location="top" max-width="360">
+            <template #activator="{ props }">
+              <v-chip v-bind="props" color="info" size="x-small" variant="tonal" class="mt-1">{{ $t('desktops.till.cloudWindow') }}</v-chip>
+            </template>
+            {{ $t('desktops.till.cloudWindowHint') }}
           </v-tooltip>
           <v-tooltip v-if="tillStates[item.id].waitingForReload" location="top" max-width="360">
             <template #activator="{ props }">
@@ -412,6 +421,8 @@ const headers = computed(() => [
 // ── #1286: whether each till sells, and whether its page waits for a reload ───────────────────
 interface TillState { desktopId: string; sells: boolean; why: string[]; waitingForReload: null | 'unheard' | 'other_build' }
 const tillStates = ref<Record<string, TillState>>({})
+/** The reasons it sells, but a cloud till's open window, which has a chip of its own. */
+const sellingWhy = (s: TillState) => s.why.filter(w => w !== 'cloud_window_open')
 async function loadTillStates() {
   try {
     const { data } = await httpClient.get(`${appStore.orgUrl()}/desktops/till-states`)

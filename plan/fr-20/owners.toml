@@ -626,6 +626,7 @@ paths = [
   "lgr:packages/api/src/controllers/desktop-tills.controller.ts",
   "lgr:packages/ui-shared/src/cash-register/till-word.ts",
   "lgr:packages/tests/src/integration/till-sells.flow.test.ts",
+  "lgr:packages/tests/src/unit/till-word.test.ts",
 ]
 
 # B56 builds the gate's question of a till that holds the turn, in the gate and in the API's answer
