@@ -15,20 +15,58 @@
  *   last, the error path's void included.
  */
 
-let inFlight = 0
+import { TURN_WAIT_MS } from './device-turn.js'
+import { REPORT_MAX_MS, SERVICE_CASH_MAX_MS } from './eltrade.js'
+import { logger } from 'services/logger'
 
-/** How many fiscal operations and commands are running now. */
+/**
+ * B44: how long an operation or a command is counted at most, from its start: the longest a stop waits for one
+ * (`graceful-stop.ts#FISCAL_STOP_WAIT_MS`) and the close's lease (`pos.controller.ts#CLOSE_LEASE_MS`), 1710 s, which
+ * `unit/graceful-stop.test.ts` holds equal. Its wait for the device's turn, then a close's Z with the float it owes
+ * looked at twice. ⚠ Not every step inside is bounded: a database read or write inside a turn (the bridge's presence
+ * read in `printerForOperation`, a device's or a session's row written around a receipt) has no deadline of its own,
+ * and a promise that never settles would otherwise be counted for ever, holding every stop to its cap and every update
+ * and move off. Past this it is no longer counted, and says so once.
+ */
+export const FISCAL_OPERATION_MAX_MS = TURN_WAIT_MS + 2 * SERVICE_CASH_MAX_MS + REPORT_MAX_MS
+
+/** What is in flight, by when it began on a clock that never moves back. */
+const running = new Map<number, number>()
+let nextId = 0
+const clockMs = () => performance.now()
+
+function begin(): number {
+  const id = ++nextId
+  running.set(id, clockMs())
+  return id
+}
+
+/** How many fiscal operations and commands are running now, each for {@link FISCAL_OPERATION_MAX_MS} from its start at most. */
 export function fiscalInFlight(): number {
-  return inFlight
+  return fiscalInFlightAt(clockMs())
+}
+
+/** {@link fiscalInFlight} at `now` (`performance.now()`'s clock): the tests' clock. */
+export function fiscalInFlightAt(now: number): number {
+  let n = 0
+  for (const [id, started] of running) {
+    if (now - started < FISCAL_OPERATION_MAX_MS) {
+      n++
+    } else {
+      running.delete(id)
+      logger.warn({ runningMs: Math.round(now - started) }, 'A fiscal operation has run past the longest one can take: no longer counted in flight')
+    }
+  }
+  return n
 }
 
 /** Run `run` as one fiscal operation: counted from its start until it settles, either way. */
 export async function fiscalOperation<T>(run: () => Promise<T>): Promise<T> {
-  inFlight++
+  const id = begin()
   try {
     return await run()
   } finally {
-    inFlight--
+    running.delete(id)
   }
 }
 
@@ -58,8 +96,8 @@ export function tracked<P extends object>(
           const run = () => value.apply(target, args)
           const result = around ? around(String(prop), run) : run()
           if (!result || typeof (result as any).then !== 'function') return result
-          inFlight++
-          const settled = Promise.resolve(result).finally(() => { inFlight-- })
+          const id = begin()
+          const settled = Promise.resolve(result).finally(() => { running.delete(id) })
           if (!onAnswered) return settled
           return settled.then(answer => {
             // ⚠ Never allowed to turn a printed receipt into an error.
@@ -86,7 +124,7 @@ export function tracked<P extends object>(
  */
 export async function whenFiscalIdle(timeoutMs: number, pollMs = 100): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
-  while (inFlight > 0) {
+  while (fiscalInFlight() > 0) {
     if (Date.now() >= deadline) return false
     await new Promise(r => setTimeout(r, pollMs))
   }

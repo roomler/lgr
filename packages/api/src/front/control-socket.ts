@@ -24,6 +24,12 @@ import { FRONT_HEADER, secretMatches } from './front-guard.js'
 
 export interface ControlHandlers {
   status: () => Promise<Record<string, unknown>> | Record<string, unknown>
+  /**
+   * B44: how many fiscal operations are in flight, `{ fiscalInFlight }`, read from memory only, no database: the
+   * supervisor asks it each second while the API stops (`packages/server/src/child.rs#FISCAL_ASK`) and keeps its long
+   * grace while it says one is, so it must answer in time on a loaded shop PC where `/status` may not.
+   */
+  fiscal?: () => Record<string, unknown>
   /** Begin the graceful stop. Called after the answer has gone out. */
   stop: (reason: string) => void
   /**
@@ -76,6 +82,7 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
   const answer = async (request: Request): Promise<Response> => {
     if (!secretMatches(request.headers.get(FRONT_HEADER), secret)) return json(403, { code: 'front_required' })
     const { pathname } = new URL(request.url)
+    if (request.method === 'GET' && pathname === '/fiscal' && handlers.fiscal) return json(200, handlers.fiscal())
     if (request.method === 'GET' && pathname === '/status') return json(200, await handlers.status())
     if (request.method === 'GET' && pathname === '/setup' && handlers.setup) return json(200, await handlers.setup())
     if (request.method === 'POST' && pathname === '/migrations/release' && handlers.migrations) return json(200, await handlers.migrations.release())

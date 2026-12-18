@@ -176,10 +176,19 @@ everything at once let `mongod` go first, under the API's last writes.
     counts from the ask. A look whose ask began before the latest stop asked or ended is dropped, and
     an ok while the stop runs clears nothing (`ApiWatch::looked_since`, B44 W4).
   - B44 W4: the API's stop waits for each fiscal operation in flight, up to 1710 s from its start
-    (`graceful-stop.ts#FISCAL_STOP_WAIT_MS` = `config.rs#API_FISCAL_WAIT`, a unit test holds them
-    equal). The supervisor keeps its long grace for it (`api_fiscal_grace`, 1725 s) only while the
-    status says `fiscalInFlight` (`child::StopGrace`, asked each second): else today's grace, counted
-    from the wait's start or the last answer that said fiscal work, whichever is later.
+    (`graceful-stop.ts#FISCAL_STOP_WAIT_MS` = `config.rs#API_FISCAL_WAIT` = `CLOSE_LEASE_MS` =
+    `in-flight.ts#FISCAL_OPERATION_MAX_MS`, a unit test holds them equal). ⚠ A CAP, not the longest a
+    turn can hold: a Z over a fiscal bridge can take 1980 s, a void left open 540 s more; those are
+    cut at it, and an operation older than it is no longer counted in flight. The supervisor keeps
+    its long grace (`api_fiscal_grace`, 1725 s) only while the API says fiscal work is in flight on
+    `GET /fiscal` (the count in memory, never `/status`, which reads the database; `child::StopGrace`,
+    asked each second, each ask cut at 2 s and at the wait's deadline): else today's grace, counted
+    from the wait's start or the last answer that said fiscal work, whichever is later. A slow answer
+    after one that said fiscal work counts as fiscal work; a socket gone is no answer.
+  - A second asked stop while the first's pause runs keeps the first ask's time and pauses for its own
+    stop (`ApiWatch::asked_to_stop`). The update helper's watch stands still for an asked stop of the
+    API alone as for a service's stop, while `stopAskedSecs` < `stopAskedLimitSecs`, up to
+    `LONGEST_STOP_SECS` (`helper.rs#Watch::step`, the fresh review of #1370, F8).
 
 - ⚠ A switch back to a version from before FR-20.15 gives up the oplog's thirty days: that version
   starts mongod without `--oplogMinRetentionHours`, and its first writes cut the oplog back to its

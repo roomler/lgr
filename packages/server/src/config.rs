@@ -435,11 +435,18 @@ pub const fn api_grace(wait: std::time::Duration) -> std::time::Duration {
 }
 
 /// B44: how long the API's stop waits for a fiscal operation in flight, from the stop's start
-/// (`graceful-stop.ts#FISCAL_STOP_WAIT_MS`, which `unit/graceful-stop.test.ts` holds equal to this):
-/// the operation's wait for the device's turn (`device-turn.ts#TURN_WAIT_MS`, 330 s), then the
-/// longest operation a driver gives a turn, a close's Z on the Eltrade with the float it owes looked
-/// at twice (2 x 195 s and 990 s, `eltrade.ts#REPORT_MAX_MS`, `SERVICE_CASH_MAX_MS`). Not tuned
-/// by the operator: it is the API's own bound, never `LGR_STOP_WAIT_MS`.
+/// (`graceful-stop.ts#FISCAL_STOP_WAIT_MS`, which `unit/graceful-stop.test.ts` holds equal to this
+/// and to the close's lease, `pos.controller.ts#CLOSE_LEASE_MS`): a CAP, not the longest a turn can
+/// hold. Under it fits a close's Z on an Eltrade on USB or the LAN with the float it owes looked at
+/// twice: the device's turn (`device-turn.ts#TURN_WAIT_MS`, 330 s), 2 x 195 s and 990 s
+/// (`eltrade.ts#SERVICE_CASH_MAX_MS`, `REPORT_MAX_MS`). Past it can go: the same over a fiscal
+/// bridge, whose 15 s margin per attempt (`fiscal-bridge.ts#COMMAND_TIMEOUT_MARGIN_MS`) makes it
+/// 1980 s; a report's priming read (up to 90 s) and the void of a receipt left open
+/// (`clearOpenReceipt`, up to 540 s); a long sale, each line a command of up to 3 x 60 s; Datecs
+/// and Tremol over a bridge, 60 s a command (`COMMAND_TIMEOUT_MS`). Those are cut at the cap, as the
+/// close's lease already judges a close that old dead, and the API no longer counts an operation
+/// older than it (`fiscal/in-flight.ts`). Not tuned by the operator: it is the API's own bound,
+/// never `LGR_STOP_WAIT_MS`.
 pub const API_FISCAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1710);
 
 /// B44: the supervisor's long grace for an API whose requests wait `wait`: its wait for a fiscal

@@ -33,6 +33,7 @@ import { frontRefusal } from './front/front-guard.js'
 import { tunnelRouter } from './tunnel/router.js'
 import { startControlSocket } from './front/control-socket.js'
 import { gracefulStop, isStopping } from './front/graceful-stop.js'
+import { fiscalInFlight as fiscalCountNow } from 'fiscal/in-flight'
 
 // --- Connect to MongoDB once ---
 await connectDB()
@@ -239,6 +240,8 @@ if (config.front.controlSocket && config.front.secret) {
         ...((await (await import('services/biz/node/master-health')).masterHealth().catch(() => null)) ?? {}),
       }
     },
+    // B44: the supervisor's ask each second while the API stops: the count in memory, nothing else.
+    fiscal: () => ({ fiscalInFlight: fiscalCountNow() }),
     stop: stopNow,
     // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
     replication: {

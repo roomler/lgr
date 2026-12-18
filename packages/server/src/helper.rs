@@ -108,6 +108,10 @@ pub struct ApiCounts {
     pub exit_secs_ago: Vec<u64>,
     /// How long since it last served; `None` while it serves, and before it first served.
     pub not_serving_secs: Option<u64>,
+    /// B44 (the fresh review of #1370, F8): a stop of the API the supervisor asked for and pauses
+    /// its count for: how long ago it was asked, and how long the pause may last
+    /// (`stopAskedSecs`, `stopAskedLimitSecs`). `None` with none.
+    pub stop_asked: Option<(u64, u64)>,
 }
 
 /// B44: whether the status says the version that runs is still under watch (`apiWatch.underWatch`),
@@ -248,8 +252,22 @@ impl Watch {
     /// when the stop has ended. A stop that waits for a receipt (for each fiscal operation in flight
     /// since W4, up to 1710 s) is not a version that does not run. On Windows the helper waits for its own stop before the start; on Ubuntu its restart is
     /// one job it does not wait for, and the stop is seen here.
+    ///
+    /// The same while the supervisor of the version watched says it asked the API alone to stop
+    /// (`restart api`, a reload) and pauses its count for it (`stopAskedSecs` under
+    /// `stopAskedLimitSecs`, the fresh review of #1370, F8): that stop waits for each fiscal operation
+    /// too, and a Z of 25 minutes must not run the 20 minutes' deadline out. Bounded as a service's
+    /// stop is ([`LONGEST_STOP_SECS`]), and by the supervisor's own pause: a start that never serves
+    /// after it, or a stop that hangs, still fails the version.
     pub fn step(&mut self, now: u64, observed: pointer::Observed, health: Option<Health>, t: &Tuning) -> Verdict {
-        let (now, stopping) = self.clock(now, observed.stopping);
+        let api_stop_asked = observed.running
+            && health
+                .as_ref()
+                .filter(|h| h.version.as_deref() == Some(self.expected.as_str()))
+                .and_then(|h| h.api.as_ref())
+                .and_then(|a| a.stop_asked)
+                .is_some_and(|(secs, limit)| secs < limit);
+        let (now, stopping) = self.clock(now, observed.stopping || api_stop_asked);
         if stopping {
             // Whatever answers next is another process (#1062).
             self.elsewhere = None;
@@ -406,6 +424,7 @@ fn health_from(s: &serde_json::Value) -> Option<Health> {
         exits: u32::try_from(exits).unwrap_or(u32::MAX),
         exit_secs_ago: w["exitSecsAgo"].as_array().into_iter().flatten().filter_map(|a| a.as_u64()).collect(),
         not_serving_secs: w["notServingSecs"].as_u64(),
+        stop_asked: w["stopAskedSecs"].as_u64().zip(w["stopAskedLimitSecs"].as_u64()),
     });
     Some(Health { uptime_secs: s["uptimeSecs"].as_u64()?, api_serving_secs: serving, version: s["homeVersion"].as_str().map(str::to_string), api: counts })
 }
@@ -2258,8 +2277,89 @@ mod tests {
             uptime_secs: at,
             api_serving_secs: serving,
             version: Some(V.into()),
-            api: Some(ApiCounts { exits: exits_at.len() as u32, exit_secs_ago: exits_at.iter().map(|e| at - e).collect(), not_serving_secs: not_serving }),
+            api: Some(ApiCounts { exits: exits_at.len() as u32, exit_secs_ago: exits_at.iter().map(|e| at - e).collect(), not_serving_secs: not_serving, stop_asked: None }),
         })
+    }
+
+    /// B44: a supervisor whose API it asked to stop `asked_at`, with that pause's limit, the API not
+    /// serving meanwhile.
+    fn stop_asked(at: u64, asked_at: u64, limit: u64) -> Option<Health> {
+        let mut h = counted(at, None, &[], None);
+        if let Some(a) = h.as_mut().and_then(|h| h.api.as_mut()) {
+            a.stop_asked = Some((at - asked_at, limit));
+        }
+        h
+    }
+
+    /// B44 (the fresh review of #1370, F8): an asked stop of the API alone that waits 25 minutes for
+    /// a fiscal operation, under a supervisor that pauses for it, then a start that serves: the
+    /// watch's deadline stands still for it as for a service's stop, and the version is confirmed.
+    #[test]
+    fn an_asked_api_stop_of_25_minutes_fails_no_version() {
+        let mut w = Watch::new(V);
+        for at in (0..60).step_by(10) {
+            assert_eq!(w.step(at, up(7), counted(at, Some(at + 1), &[], None), &T), Verdict::Wait, "at {at}");
+        }
+        // Asked at 60; while it runs, the limit is the child's longest stop and the start's time.
+        for at in (60..1560).step_by(10) {
+            assert_eq!(w.step(at, up(7), stop_asked(at, 60, 5 + 1725 + 1725 + 180), &T), Verdict::Wait, "the stop at {at}");
+        }
+        // It ended at 1560: the limit is its real time and the start's; it serves at 1580.
+        assert_eq!(w.step(1570, up(7), stop_asked(1570, 60, 1500 + 180), &T), Verdict::Wait);
+        let mut at = 1580;
+        loop {
+            match w.step(at, up(7), counted(at, Some(at - 1580), &[], None), &T) {
+                Verdict::Wait if at < 1580 + 300 => at += 10,
+                v => {
+                    assert_eq!((v, at), (Verdict::Confirmed, 1580 + 300), "five clean minutes after the start");
+                    break;
+                }
+            }
+        }
+        // As the supervisor says it.
+        let s = serde_json::json!({ "uptimeSecs": 99, "api": { "ok": false }, "apiWatch": { "exits": 0, "stopAskedSecs": 12, "stopAskedLimitSecs": 3635 } });
+        assert_eq!(health_from(&s).and_then(|h| h.api).and_then(|a| a.stop_asked), Some((12, 3635)));
+    }
+
+    /// B44 (the fresh review of #1370, F8): the pause for an asked stop of the API is bounded. A start
+    /// that never serves fails once the supervisor's pause ran out; a stop that hangs, past
+    /// [`LONGEST_STOP_SECS`], fails at the deadline counted from there; and another version's
+    /// supervisor stands nothing still.
+    #[test]
+    fn a_hung_asked_api_stop_still_fails_the_version() {
+        // The stop ended at 100 (limit 40 + 180 s), and the start never serves: the supervisor's pause
+        // runs out at 280 and the time not served counts from the ask.
+        let mut w = Watch::new(V);
+        assert_eq!(w.step(0, up(7), counted(0, Some(1), &[], None), &T), Verdict::Wait);
+        for at in (60..280).step_by(10) {
+            assert_eq!(w.step(at, up(7), stop_asked(at, 60, 220), &T), Verdict::Wait, "at {at}");
+        }
+        assert!(matches!(w.step(280, up(7), counted(280, None, &[], Some(220)), &T), Verdict::Failed(r) if r == "its API has not served for 220 seconds"));
+
+        // A stop that never ends: the watch stands still for LONGEST_STOP_SECS of it, then counts on,
+        // and the deadline (20 minutes of the watch's own time) fails it.
+        let mut w = Watch::new(V);
+        assert_eq!(w.step(0, up(7), counted(0, Some(1), &[], None), &T), Verdict::Wait);
+        let fails = 60 + LONGEST_STOP_SECS + (T.deadline_secs - 60);
+        let mut at = 60;
+        let verdict = loop {
+            match w.step(at, up(7), stop_asked(at, 60, 5 + 1725 + 1725 + 180), &T) {
+                Verdict::Wait if at < 10 * 3600 => at += 10,
+                v => break v,
+            }
+        };
+        assert!(matches!(&verdict, Verdict::Failed(r) if r.starts_with("it did not run cleanly")), "{verdict:?}");
+        assert_eq!(at, fails, "{LONGEST_STOP_SECS} s stood still, then the deadline");
+
+        // Another version's supervisor stands nothing still: it is judged as one (#1062).
+        let mut w = Watch::new(V);
+        let other = |at: u64| {
+            let mut h = stop_asked(at, 50, 3635);
+            h.as_mut().unwrap().version = Some("9.9.9".into());
+            h
+        };
+        assert_eq!(w.step(60, up(7), other(60), &T), Verdict::Wait);
+        assert!(matches!(w.step(100, up(7), other(100), &T), Verdict::AwaitsRestart { .. }));
     }
 
     /// B44: the API exits three times within ten minutes under a supervisor that runs, whose process
@@ -2296,9 +2396,9 @@ mod tests {
     #[test]
     fn exits_before_the_watch_count_by_their_age_and_a_new_supervisor_starts_its_own() {
         let mut w = Watch::new(V);
-        let h = Some(Health { uptime_secs: 900, api_serving_secs: Some(5), version: Some(V.into()), api: Some(ApiCounts { exits: 4, exit_secs_ago: vec![800, 700, 300, 20], not_serving_secs: None }) });
+        let h = Some(Health { uptime_secs: 900, api_serving_secs: Some(5), version: Some(V.into()), api: Some(ApiCounts { exits: 4, exit_secs_ago: vec![800, 700, 300, 20], not_serving_secs: None, stop_asked: None }) });
         assert_eq!(w.step(0, up(7), h, &T), Verdict::Wait, "800 and 700 s ago are out of the window: two in it");
-        let h = Some(Health { uptime_secs: 910, api_serving_secs: Some(1), version: Some(V.into()), api: Some(ApiCounts { exits: 5, exit_secs_ago: vec![810, 710, 310, 30, 3], not_serving_secs: None }) });
+        let h = Some(Health { uptime_secs: 910, api_serving_secs: Some(1), version: Some(V.into()), api: Some(ApiCounts { exits: 5, exit_secs_ago: vec![810, 710, 310, 30, 3], not_serving_secs: None, stop_asked: None }) });
         assert!(matches!(w.step(10, up(7), h, &T), Verdict::Failed(r) if r.contains("exited 3 times")), "the next exit makes three within the window");
 
         // Another PID: the service restarted, a new supervisor whose count starts at 0. Its two exits
@@ -2354,7 +2454,7 @@ mod tests {
     #[test]
     fn the_counts_of_another_version_or_none_change_nothing() {
         let mut w = Watch::new(V);
-        let other = Some(Health { uptime_secs: 900, api_serving_secs: None, version: Some("1.0.0".into()), api: Some(ApiCounts { exits: 9, exit_secs_ago: vec![1, 2, 3], not_serving_secs: Some(900) }) });
+        let other = Some(Health { uptime_secs: 900, api_serving_secs: None, version: Some("1.0.0".into()), api: Some(ApiCounts { exits: 9, exit_secs_ago: vec![1, 2, 3], not_serving_secs: Some(900), stop_asked: None }) });
         assert_eq!(w.step(0, up(7), other, &T), Verdict::Wait);
         let mut w = Watch::new(V);
         assert_eq!(w.step(0, up(7), healthy(1), &T), Verdict::Wait);
@@ -2369,7 +2469,7 @@ mod tests {
             "uptimeSecs": 400, "homeVersion": V, "api": { "ok": true, "uptimeSecs": 100 },
             "apiWatch": { "exits": 2, "exitSecsAgo": [300, 120], "served": true, "notServingSecs": null, "underWatch": true, "cleanSecs": 300 },
         });
-        assert_eq!(health_from(&s).and_then(|h| h.api), Some(ApiCounts { exits: 2, exit_secs_ago: vec![300, 120], not_serving_secs: None }));
+        assert_eq!(health_from(&s).and_then(|h| h.api), Some(ApiCounts { exits: 2, exit_secs_ago: vec![300, 120], not_serving_secs: None, stop_asked: None }));
         assert_eq!(under_watch(&s), Some(true));
         let clean = serde_json::json!({ "apiWatch": { "exits": 0, "exitSecsAgo": [], "notServingSecs": 4, "underWatch": false } });
         assert_eq!(health_from(&serde_json::json!({ "uptimeSecs": 1, "apiWatch": clean["apiWatch"] })).and_then(|h| h.api).and_then(|a| a.not_serving_secs), Some(4));

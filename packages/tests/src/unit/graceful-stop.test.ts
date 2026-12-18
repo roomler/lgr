@@ -2,7 +2,8 @@
  * FR-20.23 (plan step P1-3) — the API's graceful stop: what it waits for, and in what order.
  */
 import { afterEach, describe, expect, test } from 'bun:test'
-import { fiscalOperation } from 'fiscal/in-flight'
+import { FISCAL_OPERATION_MAX_MS, fiscalOperation } from 'fiscal/in-flight'
+import { CLOSE_LEASE_MS } from 'api/src/invoicing/controllers/pos.controller'
 import { newSchedulerHealth, runTick, stopSchedulers, useLeaseReleaser, useLeaseTaker, type SchedulerDef } from 'services/scheduler/registry'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -98,6 +99,18 @@ describe('gracefulStop', () => {
     expect(h.code()).toBe(0)
   })
 
+  /** B44 (the fresh review of #1370, F7): what comes after the wait for work stays inside the supervisor's 15 s. */
+  test('bridges and devices that do not answer hold the stop up two seconds each at most', async () => {
+    const h = harness()
+    h.deps.closeBridges = () => new Promise(() => {})
+    h.deps.disconnectDevices = () => new Promise(() => {})
+    const started = Date.now()
+    await gracefulStop('test', h.deps)
+    // 2 s each, and slack for a loaded runner; without the bound it never ends.
+    expect(Date.now() - started).toBeLessThan(6000)
+    expect(h.events.slice(-3)).toEqual(['control closed', 'database closed', 'exit 0'])
+  }, 15_000)
+
   test('a second stop while stopping is the same stop', async () => {
     const h = harness()
     const first = gracefulStop('control socket', h.deps)
@@ -127,9 +140,12 @@ describe('the stop waits for each fiscal operation (B44)', () => {
     clock,
   })
 
-  test('the longest operation is the turn wait and the Z of a close owing its float, and the long grace of the supervisor is built on it', () => {
+  test('the cap is the turn wait and the Z of a close owing its float, the close\'s lease, and the long grace of the supervisor is built on it', () => {
     expect(FISCAL_STOP_WAIT_MS).toBe(TURN_WAIT_MS + 2 * SERVICE_CASH_MAX_MS + REPORT_MAX_MS)
     expect(FISCAL_STOP_WAIT_MS).toBe(1710 * S)
+    // The fresh review of #1370, F3: the same cap as the close's lease, and as long as an operation is counted.
+    expect(FISCAL_STOP_WAIT_MS).toBe(CLOSE_LEASE_MS)
+    expect(FISCAL_STOP_WAIT_MS).toBe(FISCAL_OPERATION_MAX_MS)
     // The supervisor's long grace is this and 15 s: its constant must say the same number.
     const rs = readFileSync(join(import.meta.dir, '../../../server/src/config.rs'), 'utf8')
     const secs = rs.match(/pub const API_FISCAL_WAIT: std::time::Duration = std::time::Duration::from_secs\((\d+)\);/)
@@ -157,6 +173,18 @@ describe('the stop waits for each fiscal operation (B44)', () => {
     expect(left).toEqual({ fiscal: 0, requests: 1 })
     // From the last look that saw it, 100 ms before it ended.
     expect(clock.t).toBe(300 * S - 100 + 25 * S)
+  })
+
+  /** The fresh review of #1370, F7: the leases given back before the wait are inside it, not added to it. */
+  test('the wait is counted from the stop\'s start, not from its own', async () => {
+    const clock = fakeClock()
+    clock.t = 2 * S
+    expect(await waitForWork(deps(clock, Number.POSITIVE_INFINITY), 0)).toEqual({ fiscal: 1, requests: 0 })
+    expect(clock.t).toBe(FISCAL_STOP_WAIT_MS)
+    const plain = fakeClock()
+    plain.t = 2 * S
+    expect(await waitForWork(deps(plain, 0, 1), 0)).toEqual({ fiscal: 0, requests: 1 })
+    expect(plain.t).toBe(25 * S)
   })
 
   test('an operation that never ends is given up at the longest an operation can take', async () => {

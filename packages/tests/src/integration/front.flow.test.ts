@@ -230,6 +230,11 @@ describe('the control socket (FR-20.16, FR-20.23)', () => {
     // B44: the background tasks this process runs, which a way back by a restart waits for.
     expect(s).toMatchObject({ backgroundTasks: 0, backgroundTaskSecs: [] })
     expect(Array.isArray(s.schedulers)).toBe(true)
+    // B44: what the supervisor asks each second while the API stops: the count in memory, and nothing else.
+    expect((await control('/fiscal', { secret: null })).status).toBe(403)
+    const f = await control('/fiscal')
+    expect(f.status).toBe(200)
+    expect(await f.json()).toEqual({ fiscalInFlight: 0 })
   })
 
   test('is not on the front port: no ingress can reach status or stop', async () => {

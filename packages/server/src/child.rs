@@ -97,38 +97,67 @@ pub const fn longest_stop(grace: Duration) -> Duration {
     STOP_ASK.saturating_add(grace).saturating_add(grace)
 }
 
-/// B44: how often the supervisor asks the API's status while it waits for the API to stop.
+/// B44: how often the supervisor asks the API's fiscal count while it waits for the API to stop.
 const STOP_LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// B44: how long one ask of the API's status may take while it stops. No answer within it is no
-/// answer, read as nothing fiscal in flight.
+/// B44: how long one ask of the API's fiscal count may take while it stops, the ask's own deadline
+/// with it: past it the ask is [`Said::Slow`].
 const STOP_LOOK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// B44: what the supervisor asks the API each second while it stops: `GET /fiscal` on its control
+/// socket, which reads only the count in memory (`unified.ts`, no database), so a loaded shop PC
+/// still answers it in time, where `/status` counts the open tills and the owed postings first.
+pub const FISCAL_ASK: &str = "/fiscal";
+
+/// B44: what one ask of the API's fiscal count said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    /// Fiscal work is in flight.
+    Fiscal,
+    /// None is.
+    Idle,
+    /// No answer within [`STOP_LOOK_TIMEOUT`] from a socket that is there: an API slow to answer,
+    /// whose fiscal work does not end because its answer was slow.
+    Slow,
+    /// No answer that says: the socket is gone (the stop closes it after its fiscal wait, before the
+    /// database), refused, or answered something else.
+    NoAnswer,
+}
 
 /// B44: when one of the supervisor's waits for a stopping API ends, from the wait's start: today's
 /// grace (`short`, `config::api_grace`: the API's `LGR_STOP_WAIT_MS` and 15 s), counted from the
-/// wait's start or from the last answer of the API's status that said fiscal work was in flight,
-/// whichever is later, and never past the long grace (`long`, the API's own wait for a fiscal
-/// operation and 15 s). The long grace is so kept only while the status says fiscal work is in
-/// flight: with none, or no answer (a stop that hangs, a socket the stop has closed), the wait is
-/// today's grace, and the API keeps that grace after the last fiscal operation it saw for the
-/// request that carried it and its own close (`graceful-stop.ts#waitForWork`).
+/// wait's start or from the last ask that said fiscal work was in flight, whichever is later, and
+/// never past the long grace (`long`, the API's own wait for a fiscal operation and 15 s). The long
+/// grace is so kept only while the API says fiscal work is in flight: with none, or no answer (a
+/// stop that hangs, a socket the stop has closed), the wait is today's grace, and the API keeps that
+/// grace after the last fiscal operation it saw for the request that carried it and its own close
+/// (`graceful-stop.ts#waitForWork`). A slow answer ([`Said::Slow`]) while the last answer said
+/// fiscal work counts as fiscal work at that ask: an operation does not end because the API was
+/// slow to say so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopGrace {
     short: Duration,
     long: Duration,
     fiscal_seen: Option<Duration>,
+    /// The last answer said fiscal work (a slow ask since says nothing new).
+    last_fiscal: bool,
 }
 
 impl StopGrace {
     pub fn new(short: Duration, long: Duration) -> Self {
-        Self { short, long: long.max(short), fiscal_seen: None }
+        Self { short, long: long.max(short), fiscal_seen: None, last_fiscal: false }
     }
 
-    /// What an ask of the status `at` (since the wait's start) said: `Some(true)` fiscal work in
-    /// flight, `Some(false)` none, `None` no answer.
-    pub fn saw(&mut self, at: Duration, fiscal: Option<bool>) {
-        if fiscal == Some(true) {
-            self.fiscal_seen = Some(at);
+    /// What an ask of the API `at` (since the wait's start) said.
+    pub fn saw(&mut self, at: Duration, said: Said) {
+        match said {
+            Said::Fiscal => {
+                self.fiscal_seen = Some(at);
+                self.last_fiscal = true;
+            }
+            Said::Slow if self.last_fiscal => self.fiscal_seen = Some(at),
+            Said::Slow => {}
+            Said::Idle | Said::NoAnswer => self.last_fiscal = false,
         }
     }
 
@@ -138,22 +167,37 @@ impl StopGrace {
     }
 }
 
-/// Whether the API's status says fiscal work is in flight: its `fiscalInFlight`. `None` when it
-/// gave no answer that says.
-fn says_fiscal(answer: &anyhow::Result<(u16, String)>) -> Option<bool> {
+/// What the API's answer to [`FISCAL_ASK`] says: its `fiscalInFlight`. A socket that is not there
+/// or refuses is [`Said::NoAnswer`]; any other failure (a timeout, a connection cut mid-answer) is
+/// [`Said::Slow`].
+fn said(answer: &anyhow::Result<(u16, String)>) -> Said {
     match answer {
-        Ok((200, body)) => serde_json::from_str::<serde_json::Value>(body).ok()?["fiscalInFlight"].as_u64().map(|n| n > 0),
-        _ => None,
+        Ok((200, body)) => match serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| v["fiscalInFlight"].as_u64()) {
+            Some(n) if n > 0 => Said::Fiscal,
+            Some(_) => Said::Idle,
+            None => Said::NoAnswer,
+        },
+        Ok(_) => Said::NoAnswer,
+        Err(e) => {
+            let gone = e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| matches!(io.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused));
+            if gone {
+                Said::NoAnswer
+            } else {
+                Said::Slow
+            }
+        }
     }
 }
 
 /// B44: wait for `exit` by [`StopGrace`]: `Some` of its output, `None` once the grace ran out.
-/// With `ask` (the API's status, each [`STOP_LOOK_EVERY`]) the grace follows what it says; with
-/// none it is `short`, as it always was.
+/// With `ask` (the API's fiscal count, each [`STOP_LOOK_EVERY`]) the grace follows what it says;
+/// with none it is `short`, as it always was. ⚠ Never past its deadline (the fresh review of #1370,
+/// F6): the nap ends at it, and an ask is cut at it or at [`STOP_LOOK_TIMEOUT`] (a cut ask is
+/// [`Said::Slow`]), so each wait ends within the grace it states.
 pub(crate) async fn wait_graced<T, F, Fut>(exit: impl std::future::Future<Output = T>, short: Duration, long: Duration, mut ask: Option<F>) -> Option<T>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Option<bool>>,
+    Fut: std::future::Future<Output = Said>,
 {
     let start = tokio::time::Instant::now();
     let mut grace = StopGrace::new(short, long);
@@ -169,9 +213,13 @@ where
             _ = tokio::time::sleep(nap) => {}
         }
         if let Some(ask) = ask.as_mut() {
+            let left = grace.deadline().saturating_sub(start.elapsed());
+            if left.is_zero() {
+                continue;
+            }
             let said = tokio::select! {
                 out = &mut exit => return Some(out),
-                said = ask() => said,
+                said = tokio::time::timeout(left.min(STOP_LOOK_TIMEOUT), ask()) => said.unwrap_or(Said::Slow),
             };
             grace.saw(start.elapsed(), said);
         }
@@ -244,7 +292,9 @@ impl Running {
             tracing::warn!(?asked, "mongod did not stop on its shutdown command: signalling it");
         }
         if let Stop::Control { socket, secret, .. } = how {
-            match crate::control::call(socket, secret, "POST", "/stop", STOP_ASK).await {
+            // Within STOP_ASK, the call's own extra second cut (F6): `longest_stop` counts STOP_ASK.
+            let asked = tokio::time::timeout(STOP_ASK, crate::control::call(socket, secret, "POST", "/stop", STOP_ASK)).await.unwrap_or_else(|_| Err(anyhow::anyhow!("the API's control socket did not take the stop within {STOP_ASK:?}")));
+            match asked {
                 Ok((202, _)) => {
                     if let Some(Ok(status)) = self.wait_for_exit(how, grace).await {
                         self.kill_group(pid);
@@ -283,14 +333,14 @@ impl Running {
     }
 
     /// B44: wait up to `grace` for the child to exit; for the API ([`Stop::Control`]) by
-    /// [`StopGrace`], up to its `fiscal_grace` while its status says fiscal work is in flight.
+    /// [`StopGrace`], up to its `fiscal_grace` while it says fiscal work is in flight ([`FISCAL_ASK`]).
     async fn wait_for_exit(&mut self, how: &Stop, grace: Duration) -> Option<std::io::Result<std::process::ExitStatus>> {
         match how {
             Stop::Control { socket, secret, fiscal_grace } => {
-                let ask = || async move { says_fiscal(&crate::control::call(socket, secret, "GET", "/status", STOP_LOOK_TIMEOUT).await) };
+                let ask = || async move { said(&crate::control::call(socket, secret, "GET", FISCAL_ASK, STOP_LOOK_TIMEOUT).await) };
                 wait_graced(self.child.wait(), grace, *fiscal_grace, Some(ask)).await
             }
-            _ => wait_graced(self.child.wait(), grace, grace, None::<fn() -> std::future::Ready<Option<bool>>>).await,
+            _ => wait_graced(self.child.wait(), grace, grace, None::<fn() -> std::future::Ready<Said>>).await,
         }
     }
 
@@ -390,14 +440,15 @@ mod tests {
     const fn secs(s: u64) -> Duration {
         Duration::from_secs(s)
     }
+    const NOT_ASKED: Option<fn() -> std::future::Ready<Said>> = None;
 
-    /// An API's status that says fiscal work is in flight until `until` into the wait, and none after.
-    fn fiscal_until(start: Instant, until: Duration) -> impl FnMut() -> std::future::Ready<Option<bool>> {
-        move || std::future::ready(Some(start.elapsed() < until))
+    /// An API that says fiscal work is in flight until `until` into the wait, and none after.
+    fn fiscal_until(start: Instant, until: Duration) -> impl FnMut() -> std::future::Ready<Said> {
+        move || std::future::ready(if start.elapsed() < until { Said::Fiscal } else { Said::Idle })
     }
 
-    /// B44, on tokio's paused clock: the supervisor keeps the long grace for the API only while its
-    /// status says fiscal work is in flight. A stop that waits five minutes for a fiscal operation is
+    /// B44, on tokio's paused clock: the supervisor keeps the long grace for the API only while it
+    /// says fiscal work is in flight. A stop that waits five minutes for a fiscal operation is
     /// waited for; one that hangs once the operation has ended is ended today's grace after the last
     /// answer that said so; one that never ends, at the long grace.
     #[tokio::test(start_paused = true)]
@@ -422,29 +473,172 @@ mod tests {
         let out = wait_graced(std::future::pending::<()>(), SHORT, LONG, Some(fiscal_until(start, Duration::ZERO))).await;
         assert_eq!((out, start.elapsed()), (None, SHORT), "nothing fiscal in flight");
         let start = Instant::now();
-        let out = wait_graced(std::future::pending::<()>(), SHORT, LONG, Some(|| std::future::ready(None))).await;
+        let out = wait_graced(std::future::pending::<()>(), SHORT, LONG, Some(|| std::future::ready(Said::NoAnswer))).await;
         assert_eq!((out, start.elapsed()), (None, SHORT), "no answer");
         let start = Instant::now();
-        let out = wait_graced(std::future::pending::<()>(), SHORT, LONG, None::<fn() -> std::future::Ready<Option<bool>>>).await;
+        let out = wait_graced(std::future::pending::<()>(), SHORT, LONG, NOT_ASKED).await;
         assert_eq!((out, start.elapsed()), (None, SHORT), "not asked");
         // An answer that says fiscal work, then none, then fiscal work again: each extends it.
         let mut g = StopGrace::new(SHORT, LONG);
-        g.saw(secs(10), Some(true));
-        g.saw(secs(20), None);
+        g.saw(secs(10), Said::Fiscal);
+        g.saw(secs(20), Said::NoAnswer);
         assert_eq!(g.deadline(), secs(50));
-        g.saw(secs(45), Some(true));
+        g.saw(secs(45), Said::Fiscal);
         assert_eq!(g.deadline(), secs(85));
         assert_eq!(StopGrace::new(SHORT, LONG).deadline(), SHORT);
     }
 
-    /// The API's status is read as fiscal work in flight only when it says so.
-    #[test]
-    fn the_status_says_fiscal_work_only_by_its_count() {
+    /// B44 (the fresh review of #1370, point 5): a slow answer while the last answer said fiscal
+    /// work keeps the long grace: a Z does not end because the API was slow to say so. A slow answer
+    /// after one that said none, or after no answer, keeps nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_answer_after_fiscal_work_keeps_the_long_grace() {
+        // Fiscal work said for 10 s, then every ask answers 5 s late (cut at 2 s: slow).
+        let start = Instant::now();
+        let late = move || async move {
+            if start.elapsed() < secs(10) {
+                Said::Fiscal
+            } else {
+                tokio::time::sleep(secs(5)).await;
+                Said::Fiscal
+            }
+        };
+        let out = wait_graced(tokio::time::sleep(secs(300)), SHORT, LONG, Some(late)).await;
+        assert_eq!((out, start.elapsed()), (Some(()), secs(300)), "a Z whose API answers late is waited for");
+        let mut g = StopGrace::new(SHORT, LONG);
+        g.saw(secs(10), Said::Fiscal);
+        g.saw(secs(100), Said::Slow);
+        assert_eq!(g.deadline(), secs(140), "slow after fiscal work: as fiscal work");
+        g.saw(secs(110), Said::Idle);
+        g.saw(secs(200), Said::Slow);
+        assert_eq!(g.deadline(), secs(140), "slow after none: nothing kept");
+        let mut g = StopGrace::new(SHORT, LONG);
+        g.saw(secs(5), Said::Slow);
+        assert_eq!(g.deadline(), SHORT, "slow from the first ask: today's grace");
+    }
+
+    /// B44 (the fresh review of #1370, F6): each wait ends at the grace it states, never an ask's
+    /// time past it: an ask that answers late is cut at the deadline, and one that never answers too.
+    #[tokio::test(start_paused = true)]
+    async fn each_wait_ends_at_its_grace_whatever_the_asks_take() {
+        let start = Instant::now();
+        let slow = || async {
+            tokio::time::sleep(Duration::from_millis(1700)).await;
+            Said::Idle
+        };
+        let out = wait_graced(std::future::pending::<()>(), SHORT, LONG, Some(slow)).await;
+        assert_eq!((out, start.elapsed()), (None, SHORT), "an ask of 1.7 s, whose last would end 0.5 s past the grace");
+        let start = Instant::now();
+        let out = wait_graced(std::future::pending::<()>(), SHORT, LONG, Some(std::future::pending::<Said>)).await;
+        assert_eq!((out, start.elapsed()), (None, SHORT), "an ask that never answers");
+    }
+
+    /// The API's answer is read as fiscal work in flight only when it says so; a socket that is not
+    /// there is no answer, on this OS's own error.
+    #[tokio::test]
+    async fn the_fiscal_ask_reads_the_count_and_a_missing_socket_is_no_answer() {
         let ok = |body: &str| Ok((200u16, body.to_string()));
-        assert_eq!(says_fiscal(&ok(r#"{"ok":false,"fiscalInFlight":2}"#)), Some(true));
-        assert_eq!(says_fiscal(&ok(r#"{"ok":false,"fiscalInFlight":0}"#)), Some(false));
-        assert_eq!(says_fiscal(&ok(r#"{"ok":true}"#)), None);
-        assert_eq!(says_fiscal(&Ok((403, String::new()))), None);
-        assert_eq!(says_fiscal(&Err(anyhow::anyhow!("no answer"))), None);
+        assert_eq!(said(&ok(r#"{"fiscalInFlight":2}"#)), Said::Fiscal);
+        assert_eq!(said(&ok(r#"{"fiscalInFlight":0}"#)), Said::Idle);
+        assert_eq!(said(&ok(r#"{"ok":true}"#)), Said::NoAnswer);
+        assert_eq!(said(&Ok((404, String::new()))), Said::NoAnswer);
+        assert_eq!(said(&Err(anyhow::anyhow!("the API's control socket did not answer within 2s"))), Said::Slow);
+        let dir = tempfile::tempdir().unwrap();
+        let gone = crate::control::call(&dir.path().join("api.sock"), "secret", "GET", FISCAL_ASK, STOP_LOOK_TIMEOUT).await;
+        assert_eq!(said(&gone), Said::NoAnswer, "{gone:?}");
+    }
+
+    /// A child for the stop tests, not a test: this binary, re-run, exits 0 after
+    /// `LGR_SERVER_TEST_EXIT_AFTER_MS`, and on Unix ignores SIGTERM.
+    #[test]
+    #[ignore = "a child process for the stop tests, not a test"]
+    fn child_exits_after_a_while() {
+        let Some(ms) = std::env::var("LGR_SERVER_TEST_EXIT_AFTER_MS").ok().and_then(|v| v.parse::<u64>().ok()) else { return };
+        #[cfg(unix)]
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        }
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+
+    fn exits_after(ms: u64, stop: Stop, grace: Duration) -> ChildSpec {
+        let mut env = std::collections::BTreeMap::new();
+        for key in ["PATH", "SystemRoot"] {
+            if let Ok(v) = std::env::var(key) {
+                env.insert(key.to_string(), v);
+            }
+        }
+        env.insert("LGR_SERVER_TEST_EXIT_AFTER_MS".into(), ms.to_string());
+        let args = ["--exact", "child::tests::child_exits_after_a_while", "--ignored", "--quiet"].map(String::from).to_vec();
+        ChildSpec { name: "api".into(), program: std::env::current_exe().unwrap(), args, cwd: std::env::temp_dir(), env, log: None, stop, grace }
+    }
+
+    /// A fake API control socket: `POST /stop` answered `stop_code`, `GET /fiscal` that fiscal work
+    /// is in flight, anything else 404. What was asked, in order.
+    fn fake_api(path: &std::path::Path, stop_code: u16) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        use std::io::{Read, Write};
+        #[cfg(unix)]
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        #[cfg(windows)]
+        let listener = uds_windows::UnixListener::bind(path).unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = listener.accept() {
+                let (mut got, mut chunk) = (Vec::new(), [0u8; 1024]);
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let line = String::from_utf8_lossy(&got).lines().next().unwrap_or("").split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+                let (code, body) = match line.as_str() {
+                    "POST /stop" => (stop_code, r#"{"ok":true,"stopping":true}"#),
+                    "GET /fiscal" => (200, r#"{"fiscalInFlight":1}"#),
+                    _ => (404, "{}"),
+                };
+                seen.lock().unwrap().push(line);
+                let _ = s.write_all(format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        asked
+    }
+
+    /// B44 (the fresh review of #1370, point 10a): `Running::stop` of the API asks its fiscal count on
+    /// the real control socket while it waits after the stop it asked, and keeps the long grace while
+    /// it says fiscal work: an API that takes 5 s to finish, with a grace of 2 s, exits by itself.
+    #[tokio::test]
+    async fn the_apis_stop_asks_its_fiscal_count_after_the_stop_it_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("api.sock");
+        let asked = fake_api(&socket, 202);
+        let stop = Stop::Control { socket, secret: "secret".into(), fiscal_grace: secs(30) };
+        let spec = exits_after(5000, stop.clone(), secs(2));
+        let started = std::time::Instant::now();
+        let code = spawn(&spec).unwrap().stop(&stop, spec.grace).await;
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(code, Some(0), "ended, not waited for: {asked:?}");
+        assert!(started.elapsed() >= Duration::from_millis(4500), "{:?}", started.elapsed());
+        assert_eq!(asked.first().map(String::as_str), Some("POST /stop"), "{asked:?}");
+        assert!(asked.iter().skip(1).all(|a| a == "GET /fiscal") && asked.len() > 1, "{asked:?}");
+    }
+
+    /// B44 (the fresh review of #1370, point 10a): the same after the signal, when the control socket
+    /// did not take the stop (Unix: a SIGTERM the child does not die of; under Windows' SCM there is
+    /// no wait after the signal).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_apis_stop_asks_its_fiscal_count_after_its_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("api.sock");
+        let asked = fake_api(&socket, 503);
+        let stop = Stop::Control { socket, secret: "secret".into(), fiscal_grace: secs(30) };
+        let spec = exits_after(5000, stop.clone(), secs(2));
+        let code = spawn(&spec).unwrap().stop(&stop, spec.grace).await;
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(code, Some(0), "killed, not waited for: {asked:?}");
+        assert_eq!(asked.first().map(String::as_str), Some("POST /stop"), "{asked:?}");
+        assert!(asked.iter().skip(1).all(|a| a == "GET /fiscal") && asked.len() > 1, "{asked:?}");
     }
 }
