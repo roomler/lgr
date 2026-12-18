@@ -23,6 +23,7 @@ import { ISSUE_IN_PROGRESS, draftTaken, receiptPrinting, ruleSettles } from './d
 import { inactivePartyRefusal } from '../inactive-contact.js'
 import { logger } from '../../logger/logger.js'
 import { carryDocumentParty } from './movement-party.js'
+import { documentStockRefusal, followDocumentStock } from './document-stock.js'
 import { correctsAnother, foreignCurrencyRefusal, orderLinkRefusal, round2, validateRelatedInvoiceRef, validateReservationLineRefs } from './document-checks.js'
 import { refuse } from './refused.js'
 
@@ -202,6 +203,13 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   delete body.status
   delete body.draftNumber
   delete body.numberHistory
+  // #1365: an issued document's stock follows its lines, below. Lines it could not book are refused here, before
+  // anything is written: the document would say one thing and the warehouse another.
+  const linesEdited = Array.isArray(body.lines) && existing.status !== 'draft'
+  if (linesEdited) {
+    const stockRefused = await documentStockRefusal(orgId, existing, { ...existing, ...body })
+    if (stockRefused) return refuse(422, stockRefused)
+  }
   if (body.paymentMethod === 'cash_on_delivery' && await owedByMovingToDelivery(orgId, existing)) {
     body.deliveryReceiptOwed = true
   }
@@ -267,6 +275,12 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
 
   createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'invoicing', entityType: 'invoice', entityId: id, entityName: updated?.invoiceNumber || existing?.invoiceNumber, changes: diffChanges(existing, updated) })
 
+  // #1365: the movements the document booked itself are booked again as its lines say now. The document is saved by now,
+  // and what could refuse was refused above: a failure here is logged, and the next save of its lines puts it right.
+  if (linesEdited && updated) {
+    await followDocumentStock(orgId, existing, updated, user.id)
+      .catch(e => logger.error({ orgId, documentId: id, err: e?.message }, 'document-stock: the edited document\'s stock was not booked again'))
+  }
   // Quantity edits on ORD-linked documents shift the derived reservation/receipt state.
   await syncOrderForInvoice(orgId, updated || existing, user.id)
   // The movements and register receipts the document holds name its party (owner, 2026-12-08). The document is saved

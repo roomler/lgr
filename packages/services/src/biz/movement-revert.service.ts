@@ -182,7 +182,11 @@ export interface MovementRevertResult {
  * Revert a booked movement. Null when there is no such movement in the organization; a `MovementRevertError` when
  * it may not be reverted; a `StockBookingRefusedError` when the booking refuses (named, as a confirm's is).
  */
-export async function revertMovement(orgId: string, movementId: string, userId: string, repos?: RepositoryRegistry): Promise<MovementRevertResult | null> {
+export async function revertMovement(
+  orgId: string, movementId: string, userId: string, repos?: RepositoryRegistry,
+  /** #1365: the id of the document that booked it, whose edit no longer names its warehouse: its holding is no refusal. */
+  opts: { forDocument?: string } = {},
+): Promise<MovementRevertResult | null> {
   const r = repos ?? getRepos()
   const original = await r.stockMovements.findOne({ id: movementId, orgId })
   if (!original) return null
@@ -207,7 +211,8 @@ export async function revertMovement(orgId: string, movementId: string, userId: 
   if (!shape) {
     throw new MovementRevertError(409, 'revert_nothing_booked', `${movementNumber} names no warehouse: it moved no stock to put back`, { movementNumber })
   }
-  const holder = await movementHolderOf(orgId, original)
+  const itsDocument = !!opts.forDocument && !!original.invoiceId && String(original.invoiceId) === opts.forDocument
+  const holder = itsDocument ? null : await movementHolderOf(orgId, original)
   if (holder) {
     throw new MovementRevertError(409, 'revert_referenced', `${movementNumber} belongs to ${holder}: undo it there, with its document`, { movementNumber, document: holder })
   }

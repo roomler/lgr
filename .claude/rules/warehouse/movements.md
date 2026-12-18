@@ -221,7 +221,8 @@ under its own number: no mirror document, no event, no journal entry. The audit 
 - ⚠ **`revision` is the lock, for edits and reverts alike.** The edit claims with `updateInOrg(…, { status:
   'completed', reversedBy: { $exists: false }, revision: <the one it read> })` and a revert claims on the same
   revision, so neither books on lines the other changed. The page sends the revision it loaded (`movement_changed`).
-- ⚠ **What it refuses, and why**: held by a document (`movementHolderOf`, the revert's list); an import's marker in
+- ⚠ **What it refuses, and why**: held by a document (`movementHolderOf`, the revert's list), except by the document that
+  booked it re-booking it to follow its own edit (`forDocument`, #1365: `invoicing/stock-links.md`); an import's marker in
   `notes` (`stokrazp:` …: the import's idempotency key, and the books pair receipts by it); a journal entry posted or
   owed (a `PostingJob` not `done`, or `done` with an entry: revert it instead, which takes the entry back); layered
   costing; a reversal, a reverted movement, `recordOnly`; no lines (revert instead); a count-linked correction's
