@@ -3,6 +3,7 @@ import { withVisibleTrails } from 'services/biz/access/price-trails'
 import { getRepos } from 'services/context'
 import { resolvePrice } from 'services/biz/pricing.service'
 import { loadAllocationSupply } from 'services/biz/reservation.service'
+import { orgToday } from 'services/biz/org-day'
 import { InternalOrder, Org, defaultVatRateOf } from 'db/models'
 import { pinnedPriceOf } from 'config/order-line-price'
 import { getNextDraftInvoiceNumber } from '../controllers/invoice.controller.js'
@@ -216,8 +217,10 @@ export async function buildConversionInvoice(
   const total = round2(round2(subtotal) + round2(taxTotal))
 
   const billing = (contact.addresses || []).find((a: any) => a.isDefault) || (contact.addresses || [])[0]
-  const dueDate = new Date()
-  dueDate.setMonth(dueDate.getMonth() + 1)
+  // Both dates are days, as every document keeps them (#1355): the due date a month after the issue.
+  const issueDate = await orgToday(orgId)
+  const dueDate = new Date(issueDate)
+  dueDate.setUTCMonth(dueDate.getUTCMonth() + 1)
 
   let invoice: any
   let lastErr: any
@@ -233,7 +236,7 @@ export async function buildConversionInvoice(
         invoiceNumber,
         numberHistory: [{ number: invoiceNumber, allocatedAt: new Date(), status: 'draft' }],
         contactId,
-        issueDate: new Date(),
+        issueDate,
         dueDate,
         currency: meta.currency || 'EUR',
         exchangeRate: meta.exchangeRate || 1,

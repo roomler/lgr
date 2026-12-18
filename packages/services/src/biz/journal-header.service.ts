@@ -10,6 +10,7 @@ import {
   NOTICE_REGISTER_VARIANTS, docNumberVariants, paymentCodeOf, pickLinkedEntry, pickRegisterEntry, type EntryCandidate,
 } from 'config/journal-header'
 import { buildSearchFilter } from './search.utils'
+import { endOfDate } from './local-day.js'
 
 /**
  * What the journal grid shows of an entry. Never its lines: an entry of the books carries a line per operation, and a
@@ -63,7 +64,7 @@ export function journalListFilter(orgId: string, q: JournalListQuery): Record<st
   if (q.startDate || q.endDate) {
     filter.date = {}
     if (q.startDate) filter.date.$gte = new Date(String(q.startDate))
-    if (q.endDate) filter.date.$lte = new Date(String(q.endDate))
+    if (q.endDate) filter.date.$lte = endOfDate(String(q.endDate))
   }
 
   const exprs: Record<string, unknown>[] = []

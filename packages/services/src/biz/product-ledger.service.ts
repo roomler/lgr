@@ -1,5 +1,6 @@
 import { StockMovement, InventoryCount, Warehouse, Invoice } from 'db/models'
 import { NOT_UNPROVED_STORNO, saleScopeFilter } from './sale-counting.js'
+import { endOfDate } from './local-day.js'
 import { mongoose } from 'db/connection'
 const { Types } = mongoose
 
@@ -468,7 +469,7 @@ async function computeSalesSummary(
   if (dateFrom || dateTo) {
     matchStage.issueDate = {} as any
     if (dateFrom) matchStage.issueDate.$gte = new Date(dateFrom)
-    if (dateTo) matchStage.issueDate.$lte = new Date(dateTo)
+    if (dateTo) matchStage.issueDate.$lte = endOfDate(dateTo)
   }
 
   const pipeline: any[] = [

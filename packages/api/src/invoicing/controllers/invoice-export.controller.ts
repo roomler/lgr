@@ -32,7 +32,7 @@ import { sendEmail } from 'services/biz/email.service'
 import { buildEmailHtml } from 'services/biz/doc-email/body'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { EmailLog } from 'db/models'
-import { BULGARIAN_TIME_ZONE, localDayWindow } from 'services/biz/local-day'
+import { BULGARIAN_TIME_ZONE, endOfDate, localDayWindow } from 'services/biz/local-day'
 import { NOT_UNPROVED_STORNO } from 'services/biz/sale-counting'
 
 const MAX_ROWS = 1000
@@ -128,7 +128,7 @@ function buildFilter(orgId: string, q: Record<string, any>): Record<string, any>
   if (q.startDate || q.endDate) {
     f.issueDate = {} as any
     if (q.startDate) f.issueDate.$gte = new Date(q.startDate)
-    if (q.endDate) f.issueDate.$lte = new Date(q.endDate)
+    if (q.endDate) f.issueDate.$lte = endOfDate(String(q.endDate))
   }
   return f
 }
@@ -573,7 +573,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         else {
           filter.issueDate = {} as any
           if (b.startDate) filter.issueDate.$gte = new Date(b.startDate)
-          if (b.endDate) filter.issueDate.$lte = new Date(b.endDate)
+          if (b.endDate) filter.issueDate.$lte = endOfDate(String(b.endDate))
         }
       }
       if (b.status) {

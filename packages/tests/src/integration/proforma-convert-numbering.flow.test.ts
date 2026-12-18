@@ -8,6 +8,7 @@ import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { resolveDocPrefix } from 'services/biz/invoice-numbering.service'
 import { getCurrentNumber, setDisplayPrefix } from 'services/biz/sequence.service'
 import { Invoice } from 'db/models'
+import { localDayOf } from 'services/biz/local-day'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 // The form's own payload builder, reached by path (`web/src/modules/invoicing` is not a workspace package): the
@@ -84,6 +85,16 @@ async function world() {
     return sent.json.invoice.invoiceNumber
   }
 
+  /** The same, its id. */
+  async function issuedInvoiceId(): Promise<string> {
+    const created = await call('POST', '', buildPayload({
+      contactId, issueDate: '2026-12-15', dueDate: '2027-01-14', currency: 'EUR', exchangeRate: 1, tags: [], lines,
+    }, DOCUMENT_CONFIGS.invoice))
+    expect(created.status).toBe(200)
+    expect((await call('POST', `/${created.json.invoice.id}/send`, {})).status).toBe(200)
+    return String(created.json.invoice.id)
+  }
+
   async function proforma(validUntil = '2026-11-30'): Promise<string> {
     const res = await call('POST', '', buildPayload({
       contactId, issueDate: '2026-10-20', validUntil, paymentMethod: 'card', currency: 'EUR', exchangeRate: 1,
@@ -94,7 +105,7 @@ async function world() {
   }
 
   const load = async (id: string) => (await Invoice.findById(id).lean().exec()) as any
-  return { orgId, call, issuedInvoice, proforma, load }
+  return { orgId, call, issuedInvoice, issuedInvoiceId, proforma, load }
 }
 
 describe('converting a proforma burns no invoice number (FR-22.3)', () => {
@@ -172,5 +183,37 @@ describe("a proforma's validity is stored (FR-22.9)", () => {
     const w = await world()
     const conv = await w.call('POST', `/${await w.proforma('2026-11-30')}/convert`, {})
     expect(new Date((await w.load(conv.json.invoice.id)).dueDate).toISOString().slice(0, 10)).toBe('2026-11-30')
+  })
+})
+
+describe('a converted document is listed on its issue day (#1355)', () => {
+  it("its issueDate is the org's day, and a list filtered from and to that day shows it", async () => {
+    const w = await world()
+    const conv = await w.call('POST', `/${await w.proforma()}/convert`, {})
+    expect(conv.status).toBe(200)
+    const id = conv.json.invoice.id
+    const sent = await w.call('POST', `/${id}/send`, {})
+    expect(sent.status).toBe(200)
+
+    // Today in Sofia, kept as a day: 00:00 UTC. It was the moment (13:47 UTC), past the day's end bound.
+    const today = localDayOf(new Date(), 'Europe/Sofia')
+    expect(new Date((await w.load(id)).issueDate).toISOString()).toBe(`${today}T00:00:00.000Z`)
+
+    const listed = await w.call('GET', `?type=invoice&direction=outgoing&startDate=${today}&endDate=${today}`)
+    expect(listed.status).toBe(200)
+    expect(listed.json.invoices.map((i: any) => String(i._id ?? i.id))).toContain(id)
+  })
+
+  it('a document stamped with a time of its day is in the list filtered to that day: `to` runs to 23:59:59.999', async () => {
+    const w = await world()
+    const id = await w.issuedInvoiceId()
+    // As INV-2000130766 was stored before the fix.
+    await Invoice.updateOne({ _id: id }, { $set: { issueDate: new Date('2026-12-15T13:47:03.945Z') } }).exec()
+
+    const ids = async (from: string, to: string) =>
+      (await w.call('GET', `?type=invoice&direction=outgoing&startDate=${from}&endDate=${to}`)).json.invoices.map((i: any) => String(i._id ?? i.id))
+    expect(await ids('2026-12-15', '2026-12-15')).toContain(id)
+    expect(await ids('2026-12-14', '2026-12-14')).not.toContain(id)
+    expect(await ids('2026-12-16', '2026-12-16')).not.toContain(id)
   })
 })

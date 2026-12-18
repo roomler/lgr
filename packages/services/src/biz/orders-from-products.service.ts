@@ -9,6 +9,7 @@ import { getNextInternalOrderNumber, getNextOrderNumber } from './order-numberin
 import { productIdsMatching } from './product-list-filter.js'
 import { resolveProductListFilter, type ProductListQuery } from './product-list-query.js'
 import { getProductsSupplyTotals } from './product-supply.service.js'
+import { orgToday } from './org-day.js'
 import { getRecordedSupplierNames } from './recorded-suppliers.service.js'
 import {
   SUPPLIER_FACTS_PER_PRODUCT,
@@ -410,7 +411,7 @@ export async function createSupplierOrderFromProducts(
       status: 'draft',
       statusHistory: [{ status: 'draft', changedAt: new Date(), changedBy: userId, reason: 'created_from_products' }],
       numberHistory: [{ number: orderNumber, allocatedAt: new Date(), status: 'draft' }],
-      issueDate: new Date(),
+      issueDate: await orgToday(orgId),
       currency,
       exchangeRate: 1,
       supplierGroups: [],
