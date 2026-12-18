@@ -70,6 +70,11 @@ export interface EditedLine {
   totalCost?: number
   batchNumber?: string
   serialNumbers?: string[]
+  /**
+   * What the goods are worth where they arrive, apart from `unitCost` (a customer's return, valued at what it left at,
+   * never its price). Kept only for the document that holds the movement (`forDocument`); a page's line never sends it.
+   */
+  resolvedUnitCost?: number
 }
 
 /** What an edit may change. Left out, a field stays; `null` clears a warehouse or the partner. */
@@ -92,23 +97,36 @@ export interface BookedMovementEditOptions {
    * movement had for its article, and an article it adds costs what it costs in the warehouse now (`costsAt`).
    */
   keepCosts?: boolean
+  /**
+   * #1365: the id of the document that booked this movement, re-booking it to follow an edit of its own lines
+   * (`document/document-stock.ts`). It may change what it holds, so its holding is no refusal; and its journal entry
+   * stays as posted, as the document's own does after an edit (`invoicing.md`, Draft+Issued Invoice Numbering).
+   */
+  forDocument?: string
 }
 
 /** The marker an import writes into `notes` (`doc-import`), which is also what keeps it from booking a document twice. */
-const IMPORT_MARKER = /\b((?:stokrazp|sklrazp|sklisk|corr|storeOperations):[^\s()]+)/
+export const IMPORT_MARKER = /\b((?:stokrazp|sklrazp|sklisk|corr|storeOperations):[^\s()]+)/
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 const fmtQty = (n: number) => formatQtyText(n)
 const idText = (v: unknown) => (v == null || v === '' ? '' : String(v))
 
 function cleanLine(l: EditedLine | IStockMovementLine): IStockMovementLine {
+  return lineOf(l, false)
+}
+
+/** A line as it is booked; `keepResolved` keeps what the goods are worth where they arrive (the document's own, #1365). */
+function lineOf(l: EditedLine | IStockMovementLine, keepResolved: boolean): IStockMovementLine {
   const quantity = Number(l.quantity) || 0
   const unitCost = Number(l.unitCost) || 0
+  const resolved = keepResolved ? Number(l.resolvedUnitCost) : Number.NaN
   return {
     productId: String(l.productId),
     quantity,
     unitCost,
     totalCost: round2(quantity * unitCost),
+    ...(Number.isFinite(resolved) ? { resolvedUnitCost: resolved } : {}),
     ...(l.batchNumber ? { batchNumber: l.batchNumber } : {}),
     ...((l as IStockMovementLine).expiryDate ? { expiryDate: (l as IStockMovementLine).expiryDate } : {}),
     ...(l.serialNumbers?.length ? { serialNumbers: l.serialNumbers } : {}),
@@ -130,7 +148,9 @@ async function nameOfArticle(orgId: string, productId: string): Promise<{ produc
 }
 
 /** Every refusal that does not depend on what the edit changes. */
-async function refusalOf(orgId: string, m: IStockMovement, r: RepositoryRegistry, session: ClientSession): Promise<MovementEditError | null> {
+async function refusalOf(orgId: string, m: IStockMovement, r: RepositoryRegistry, session: ClientSession, forDocument?: string): Promise<MovementEditError | null> {
+  // The document that booked it, re-booking it to follow its own edit (#1365).
+  const itsDocument = !!forDocument && !!m.invoiceId && String(m.invoiceId) === forDocument
   const movementNumber = m.movementNumber
   const numberOf = async (id: unknown) => (id ? (await r.stockMovements.findById(String(id), { select: ['movementNumber'], session }))?.movementNumber ?? '' : '')
   if (m.status !== 'completed') {
@@ -147,7 +167,7 @@ async function refusalOf(orgId: string, m: IStockMovement, r: RepositoryRegistry
   if (m.recordOnly) {
     return new MovementEditError(409, 'edit_record_only', `${movementNumber} records goods another movement moved: there is nothing of its own to change`, { movementNumber })
   }
-  const holder = await movementHolderOf(orgId, m)
+  const holder = itsDocument ? null : await movementHolderOf(orgId, m)
   if (holder) {
     return new MovementEditError(409, 'edit_referenced', `${movementNumber} belongs to ${holder}: change it there, with its document`, { movementNumber, document: holder })
   }
@@ -156,7 +176,9 @@ async function refusalOf(orgId: string, m: IStockMovement, r: RepositoryRegistry
     return new MovementEditError(409, 'edit_imported', `${movementNumber} was booked from the imported document ${marker}: correct it at its source`, { movementNumber, document: marker })
   }
   // Its entry posted, or still owed (queued, failed): only a job that ran and posted nothing leaves nothing to undo.
-  // Transfers and corrections never have one (`posting-rules#postsEvent`, `VALUED_MOVEMENT_TYPES`).
+  // Transfers and corrections never have one (`posting-rules#postsEvent`, `VALUED_MOVEMENT_TYPES`). The document's own
+  // re-booking is not refused: its entry stays as posted, as the document's does.
+  if (itsDocument) return null
   const job: any = await PostingJob.findOne(
     { orgId, postingKey: postingKeyOf({ event: 'stock.movement.confirmed', movementId: String(m.id) }) }, { state: 1, journalEntryId: 1 }, { session },
   ).lean().exec()
@@ -269,7 +291,7 @@ export async function editBookedMovement(
     const original = await r.stockMovements.findOne({ id: movementId, orgId }, { session })
     if (!original) return null
     const movementNumber = original.movementNumber
-    const refused = await refusalOf(orgId, original, r, session)
+    const refused = await refusalOf(orgId, original, r, session, opts.forDocument)
     if (refused) throw refused
     if (edit.revision !== undefined && (original.revision ?? 0) !== Number(edit.revision)) {
       throw new MovementEditError(409, 'movement_changed', `${movementNumber} was changed since it was opened: open it again`, { movementNumber })
@@ -282,7 +304,7 @@ export async function editBookedMovement(
     const to = edit.toWarehouseId === undefined ? bookedTo : (edit.toWarehouseId || undefined)
     const sidesChanged = idText(from) !== idText(bookedFrom) || idText(to) !== idText(bookedTo)
 
-    const lines = (edit.lines ?? original.lines).map(cleanLine)
+    const lines = (edit.lines ?? original.lines).map(l => lineOf(l, !!opts.forDocument))
     if (!lines.length) {
       throw new MovementEditError(422, 'edit_no_lines', `${movementNumber} would move nothing: revert it instead`, { movementNumber })
     }

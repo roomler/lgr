@@ -491,7 +491,7 @@ export async function returnedUnitCost(orgId: string, productId: string, warehou
  * line resolved to its own price (`confirmMovement`). Goods sold before their delivery was booked leave so, and that
  * line says nothing of what they cost.
  */
-async function returnCostOf(invoice: IInvoice, r: RepositoryRegistry): Promise<(productId: string, warehouseId: string) => Promise<number>> {
+export async function returnCostOf(invoice: IInvoice, r: RepositoryRegistry): Promise<(productId: string, warehouseId: string) => Promise<number>> {
   const relatedId = (invoice as any).relatedInvoiceId
   const related: any = relatedId ? await r.invoices.findOne({ id: String(relatedId), orgId: invoice.orgId } as any) : null
   const documents = [related?.id, related?.cashSaleRef?.cashSaleId].filter(Boolean).map(String)
@@ -511,6 +511,43 @@ async function returnCostOf(invoice: IInvoice, r: RepositoryRegistry): Promise<(
     if (left?.qty) return left.cost / left.qty
     return costNoDispatchSays(invoice.orgId, productId, warehouseId, r)
   }
+}
+
+/**
+ * The movement a document books and the side whose stock it moves. Credit notes are returns on both sides: an outgoing
+ * one restocks (the customer returns the goods), an incoming one de-stocks (we return the goods to the supplier).
+ */
+export function stockKindOf(invoice: Pick<IInvoice, 'type' | 'direction'>): { type: 'dispatch' | 'receipt' | 'return'; side: 'from' | 'to' } {
+  if (invoice.type === 'credit_note') return { type: 'return', side: invoice.direction === 'incoming' ? 'from' : 'to' }
+  if (invoice.direction === 'outgoing') return { type: 'dispatch', side: 'from' }
+  return { type: 'receipt', side: 'to' }
+}
+
+/**
+ * Lines grouped by their warehouse, one movement each. `String()` is load-bearing: a caller handing over a raw/lean
+ * invoice carries ObjectId warehouseIds, and a Map keys those by REFERENCE — so one 50-line invoice silently became 50
+ * single-line movements instead of one.
+ */
+function byWarehouseOf(lines: IInvoice['lines']): Map<string, IInvoice['lines']> {
+  const byWarehouse = new Map<string, IInvoice['lines']>()
+  for (const line of lines) {
+    const whId = String(line.warehouseId!)
+    if (!byWarehouse.has(whId)) byWarehouse.set(whId, [])
+    byWarehouse.get(whId)!.push(line)
+  }
+  return byWarehouse
+}
+
+/**
+ * What a document books as it stands, per warehouse, or why booking it is refused; null for one that moves no stock (a
+ * quote, a document made from stock notes or receipts, an invoice for a till sale). An edit of an issued document's
+ * lines re-books its movements to this (#1365, `document/document-stock.ts`).
+ */
+export async function documentStockLines(invoice: IInvoice): Promise<null | { refusal: StockBookingRefusal } | { refusal: null; byWarehouse: Map<string, IInvoice['lines']> }> {
+  if (movesNoStock(invoice, 'book')) return null
+  const booking = await stockBooking(invoice)
+  if (booking.refusal) return { refusal: booking.refusal }
+  return { refusal: null, byWarehouse: byWarehouseOf(booking.lines) }
 }
 
 export interface InvoiceStockOptions {
@@ -549,31 +586,8 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
 
   const orgId = invoice.orgId
 
-  // Group lines by warehouseId. `String()` is load-bearing: a caller handing over a raw/lean
-  // invoice carries ObjectId warehouseIds, and a Map keys those by REFERENCE — so one 50-line
-  // invoice silently became 50 single-line movements instead of one.
-  const byWarehouse = new Map<string, typeof productLines>()
-  for (const line of productLines) {
-    const whId = String(line.warehouseId!)
-    if (!byWarehouse.has(whId)) byWarehouse.set(whId, [])
-    byWarehouse.get(whId)!.push(line)
-  }
-
-  // Determine movement type + direction based on invoice type and direction.
-  // Credit notes are returns on both sides: an outgoing CN restocks (customer returns the
-  // goods), an incoming CN de-stocks (we return the goods to the supplier).
-  let movementType: string
-  let stockSide: 'from' | 'to'
-  if (invoice.type === 'credit_note') {
-    movementType = 'return'
-    stockSide = invoice.direction === 'incoming' ? 'from' : 'to'
-  } else if (invoice.direction === 'outgoing') {
-    movementType = 'dispatch'
-    stockSide = 'from'
-  } else {
-    movementType = 'receipt'
-    stockSide = 'to'
-  }
+  const byWarehouse = byWarehouseOf(productLines)
+  const { type: movementType, side: stockSide } = stockKindOf(invoice)
 
   // FR-29.9: what an earlier attempt left. A booked movement stands for its warehouse; a draft is never
   // skipped (its goods did not move, and confirmed later from the movements list they would move twice).

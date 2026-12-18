@@ -1222,3 +1222,29 @@ the list read `to` as: `new Date('2026-12-15')`, the day's first instant. "To da
   `payment_storno`) keep the moment of sale.
 - Tests: `unit/local-day.test.ts`, `integration/proforma-convert-numbering.flow.test.ts`,
   `integration/issue-date-is-a-day.migration.test.ts`.
+
+## An issued document's stock follows an edit of its lines (2026-12-18, #1365)
+
+regal-pz's INV-3000102361 was issued with 100 × „ОЧИЛА - PW 20 - СВЕТЛИ" and its line edited to 1 two minutes later: the
+invoice said 1, its dispatch SM-2026-03535 kept taking 100. A document is editable in every status, and the edit never
+reached its stock; a void then gave back the document's lines (1), not what had left (100). Since the two stores went
+live on LGR, 12 documents had it (10 in regal-pz, 2 in regal-sf: a quantity typed wrong and corrected, an article
+swapped, a line added). The owner: the invoice is right, so their movements were booked again to what the documents say
+(`scripts/follow-document-stock.ts`). The PlusMinus import's older mismatches stay: that stock was trued up to
+PlusMinus each day.
+
+- ⚠ **An edit of an issued document's lines re-books the movements it booked itself** (`document/document-stock.ts`,
+  from `updateDocument`), in place under their own numbers: `editBookedMovement` with `forDocument`, which lifts the
+  holder refusal and the posted one (its valuation entry stays as posted, as the document's own entry does after an
+  edit). A warehouse the document names no more gets its movement reverted (`revertMovement`, `forDocument`), one it
+  names for the first time gets a movement booked. A dispatch or a return is compared by its quantities per article, a
+  receipt by its costs too: a price changed on an invoice books nothing again.
+- ⚠ **Only a document whose own movements are its booking and nothing else** follows: every movement with its id of
+  the type its issue books (`stockKindOf`), booked, no reversal, no import's marker, one per warehouse. A draft, a voided
+  document, one that moves no stock (`movesNoStock`: a quote, an invoice made from notes or for a till sale), the
+  PlusMinus import's documents and one that booked nothing are edited alone, as before.
+- ⚠ **What could refuse is refused before the document is written** (`documentStockRefusal`, 422): lines the booking
+  would refuse, and, where the org allows no negative stock, goods a warehouse does not hold (`edit_short_stock`). A
+  failure after the write is logged (`document-stock:`), and the next save of the lines puts it right. A document
+  edited before this is followed by `scripts/follow-document-stock.ts` (dry run first).
+- Tests: `integration/document-edit-stock.flow.test.ts`.

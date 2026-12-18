@@ -58,7 +58,8 @@ describe('a line sent without its amounts', () => {
   })
 
   it('on an issued document too, and on each of eleven lines', async () => {
-    const w = await tillWorld(app, { device: false })
+    // 66 of the article: an issued invoice's stock follows its lines (#1365), and this org sells nothing it does not hold.
+    const w = await tillWorld(app, { device: false, stock: 100 })
     const d = await issuedInvoice(w)
     const lines = Array.from({ length: 11 }, (_, i) => bare(w, i + 1))
     const total = lines.reduce((s, l) => s + l.quantity * 12, 0)

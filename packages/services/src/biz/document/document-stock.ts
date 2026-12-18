@@ -1,0 +1,210 @@
+import type { IInvoice, IStockMovement } from 'dal/entities'
+import { StockMovement } from 'db/models'
+import { getRepos } from '../../context.js'
+import { documentStockLines, orgAllowsNegativeStock, returnCostOf, stockKindOf, validateStockAvailability, createInvoiceStockMovement } from '../invoicing.service.js'
+import { IMPORT_MARKER, editBookedMovement, type EditedLine } from '../movement-edit.service.js'
+import { revertMovement } from '../movement-revert.service.js'
+import { logger } from '../../logger/logger.js'
+
+/**
+ * #1365: an issued document's stock follows an edit of its lines.
+ *
+ * A document is editable in every status (`invoicing.md`), and until this an edit of an issued one changed the document
+ * and never the stock it had booked: regal-pz's INV-3000102361 was issued with 100 × an article, edited to 1, and its
+ * dispatch kept taking 100. Now the movements the document booked itself are booked again, in place under their own
+ * numbers (`movement-edit.service`, `forDocument`): a warehouse it still names gets its new lines, one it names no more
+ * gets its movement reverted, and one it names for the first time gets a movement of its own.
+ *
+ * - **Only what the document booked itself, as its booking left it.** Every movement that carries its id is of the type
+ *   its issue books (`stockKindOf`), booked, no reversal, no import's marker, one per warehouse. Anything else (a void's
+ *   reversal, an invoice for a till sale, a document of the PlusMinus import, one that booked nothing) is a story this
+ *   does not retell: such a document's edit changes the document alone, as before.
+ * - **Refused before the document is written** (`documentStockRefusal`): lines the booking would refuse (a product line
+ *   without a warehouse, an external warehouse, an imported line without an article) and, where the org does not allow
+ *   negative stock, goods the warehouse does not hold.
+ * - **What is compared.** A dispatch's or return's quantities by article; a receipt's quantities and costs, which are its
+ *   prices. A price changed on an invoice moves no goods and books nothing again.
+ */
+
+/** Statuses whose stock is not the document's any more, or never was. */
+const FOLLOWS_NOT = new Set(['draft', 'voided', 'cancelled', 'converted'])
+
+type Lines = IInvoice['lines']
+interface Plan {
+  kind: ReturnType<typeof stockKindOf>
+  /** What the document books now, per warehouse. */
+  target: Map<string, Lines>
+  /** The movement it booked, per warehouse. */
+  booked: Map<string, IStockMovement>
+}
+
+const r4 = (n: unknown) => Math.round((Number(n) || 0) * 1e4) / 1e4
+
+/** The warehouse whose stock a movement of this kind moves. */
+const sideOf = (m: IStockMovement, side: 'from' | 'to') => String((side === 'from' ? m.fromWarehouseId : m.toWarehouseId) ?? '')
+
+/** The movements this document booked itself, by warehouse, or null when its stock is not one this follows. */
+async function bookedBy(orgId: string, doc: IInvoice, kind: Plan['kind']): Promise<Map<string, IStockMovement> | null> {
+  const own = await StockMovement.find({ orgId, invoiceId: doc.id }).lean<IStockMovement[]>().exec()
+  if (!own.length) return null
+  const booked = new Map<string, IStockMovement>()
+  for (const m of own) {
+    // Reverted by an earlier follow (its warehouse left the document): its reversal carries no document id.
+    if (m.reversedBy) continue
+    const its = m.type === kind.type && m.status === 'completed' && !m.reversalOf && !m.recordOnly && !IMPORT_MARKER.test(String(m.notes ?? ''))
+    const warehouseId = sideOf(m, kind.side)
+    if (!its || !warehouseId || booked.has(warehouseId)) {
+      logger.info({ orgId, documentId: doc.id, movement: m.movementNumber }, 'document-stock: a movement this does not retell, the stock stays as it is')
+      return null
+    }
+    booked.set(warehouseId, { ...m, id: String((m as { _id?: unknown })._id ?? m.id) })
+  }
+  return booked.size ? booked : null
+}
+
+/** What re-booking the edited document would do, why it is refused, or null when its stock does not follow. */
+async function planOf(orgId: string, before: IInvoice, after: IInvoice): Promise<{ refusal: { code: string; message: string } } | { plan: Plan } | null> {
+  if (FOLLOWS_NOT.has(String(before.status)) || FOLLOWS_NOT.has(String(after.status))) return null
+  const kind = stockKindOf(after)
+  const booked = await bookedBy(orgId, before, kind)
+  if (!booked) return null
+  const now = await documentStockLines(after)
+  if (!now) return null
+  if (now.refusal) return { refusal: now.refusal }
+  return { plan: { kind, target: now.byWarehouse, booked } }
+}
+
+/** A line set as it is compared: by article, summed, in a stable order. Costs only where they are what moves (a receipt). */
+function keyOf(lines: { productId?: unknown; quantity: number; unitCost?: number; unitPrice?: number }[], withCost: boolean): string {
+  const by = new Map<string, { qty: number; value: number }>()
+  for (const l of lines) {
+    const id = String(l.productId)
+    const was = by.get(id) ?? { qty: 0, value: 0 }
+    const cost = Number(l.unitCost ?? l.unitPrice) || 0
+    by.set(id, { qty: was.qty + (Number(l.quantity) || 0), value: was.value + (Number(l.quantity) || 0) * cost })
+  }
+  return JSON.stringify([...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, v]) => [id, r4(v.qty), withCost ? r4(v.value) : 0]))
+}
+
+/** How much more each article the edit takes out of each warehouse, as availability lines. */
+function takenMore(plan: Plan): { productId: string; warehouseId: string; quantity: number; description?: string }[] {
+  const sign = plan.kind.side === 'from' ? -1 : 1
+  const delta = new Map<string, { productId: string; warehouseId: string; quantity: number; description?: string }>()
+  const add = (warehouseId: string, productId: string, quantity: number, description?: string) => {
+    const key = `${warehouseId}|${productId}`
+    const was = delta.get(key) ?? { productId, warehouseId, quantity: 0, description }
+    delta.set(key, { ...was, quantity: was.quantity + quantity })
+  }
+  for (const [warehouseId, lines] of plan.target) for (const l of lines) add(warehouseId, String(l.productId), sign * Number(l.quantity), l.description)
+  for (const [warehouseId, m] of plan.booked) for (const l of m.lines) add(warehouseId, String(l.productId), -sign * Number(l.quantity))
+  return [...delta.values()].filter(d => d.quantity < -1e-9).map(d => ({ ...d, quantity: -d.quantity }))
+}
+
+/**
+ * Why an edit to an issued document's lines is refused, for its stock: its new lines would not book, or, where the org
+ * does not allow negative stock, they take out goods a warehouse does not hold. Null when the edit may be written.
+ */
+export async function documentStockRefusal(orgId: string, before: IInvoice, after: IInvoice): Promise<{ code: string; message: string } | null> {
+  const planned = await planOf(orgId, before, after)
+  if (!planned) return null
+  if ('refusal' in planned) return planned.refusal
+  const more = takenMore(planned.plan)
+  if (!more.length || await orgAllowsNegativeStock(orgId)) return null
+  try {
+    await validateStockAvailability(orgId, more)
+    return null
+  } catch (e) {
+    return { code: 'edit_short_stock', message: `${after.invoiceNumber}: ${e instanceof Error ? e.message : String(e)}. Nothing was changed.` }
+  }
+}
+
+/** One warehouse's change, as `followDocumentStock` would make it: quantities by article id, before and after. */
+export interface StockFollowStep {
+  warehouseId: string
+  /** The movement it edits or reverts; none for one it books. */
+  movementNumber?: string
+  action: 'edit' | 'revert' | 'book'
+  was: Record<string, number>
+  now: Record<string, number>
+}
+
+const quantitiesOf = (lines: { productId?: unknown; quantity: number }[]) => {
+  const out: Record<string, number> = {}
+  for (const l of lines) out[String(l.productId)] = r4((out[String(l.productId)] ?? 0) + Number(l.quantity))
+  return out
+}
+
+/**
+ * What following the document's lines would change, writing nothing (a script's dry run): null when its stock does not
+ * follow, a refusal when its lines would not book, otherwise each warehouse whose movement would change.
+ */
+export async function stockFollowSteps(orgId: string, before: IInvoice, after: IInvoice): Promise<StockFollowStep[] | { refusal: { code: string; message: string } } | null> {
+  const planned = await planOf(orgId, before, after)
+  if (!planned || 'refusal' in planned) return planned
+  const { kind, target, booked } = planned.plan
+  const withCost = kind.type === 'receipt'
+  const steps: StockFollowStep[] = []
+  for (const [warehouseId, m] of booked) {
+    const lines = target.get(warehouseId)
+    if (!lines?.length) steps.push({ warehouseId, movementNumber: m.movementNumber, action: 'revert', was: quantitiesOf(m.lines), now: {} })
+    else if (keyOf(lines, withCost) !== keyOf(m.lines, withCost)) steps.push({ warehouseId, movementNumber: m.movementNumber, action: 'edit', was: quantitiesOf(m.lines), now: quantitiesOf(lines) })
+  }
+  for (const [warehouseId, lines] of target) if (!booked.has(warehouseId)) steps.push({ warehouseId, action: 'book', was: {}, now: quantitiesOf(lines) })
+  return steps
+}
+
+export interface StockFollowed {
+  /** Movements booked again with the document's new lines. */
+  edited: string[]
+  /** Movements of a warehouse the document names no more, reverted. */
+  reverted: string[]
+  /** Movements booked for a warehouse the document names for the first time. */
+  booked: string[]
+}
+
+/**
+ * Book the document's stock again as its edited lines say (after the document is written). Null when its stock does
+ * not follow; what it did otherwise, each movement by its number.
+ */
+export async function followDocumentStock(orgId: string, before: IInvoice, after: IInvoice, userId: string): Promise<StockFollowed | null> {
+  const planned = await planOf(orgId, before, after)
+  if (!planned) return null
+  if ('refusal' in planned) {
+    logger.warn({ orgId, documentId: after.id, code: planned.refusal.code }, 'document-stock: the edited lines would not book, the stock stays as it is')
+    return null
+  }
+  const { kind, target, booked } = planned.plan
+  const r = getRepos()
+  const done: StockFollowed = { edited: [], reverted: [], booked: [] }
+  // A return into our stock arrives at what the goods left at, never at its price (`returnCostOf`).
+  const comesBackAt = kind.type === 'return' && kind.side === 'to' ? await returnCostOf(after, r) : null
+  const withCost = kind.type === 'receipt'
+
+  for (const [warehouseId, m] of booked) {
+    const lines = target.get(warehouseId)
+    if (!lines?.length) {
+      const reverted = await revertMovement(orgId, String(m.id), userId, r, { forDocument: String(after.id) })
+      if (reverted) done.reverted.push(m.movementNumber)
+      continue
+    }
+    if (keyOf(lines, withCost) === keyOf(m.lines, withCost)) continue
+    const edited: EditedLine[] = await Promise.all(lines.map(async l => ({
+      productId: String(l.productId),
+      quantity: Number(l.quantity),
+      unitCost: Number(l.unitPrice) || 0,
+      ...(comesBackAt ? { resolvedUnitCost: await comesBackAt(String(l.productId), warehouseId) } : {}),
+    })))
+    const saved = await editBookedMovement(orgId, String(m.id), { lines: edited }, userId, { forDocument: String(after.id) }, r)
+    if (saved) done.edited.push(m.movementNumber)
+  }
+  for (const [warehouseId, lines] of target) {
+    if (booked.has(warehouseId)) continue
+    // Checked before the document was written (`documentStockRefusal`); what a warehouse lacks now is let below zero.
+    const made = await createInvoiceStockMovement({ ...after, lines }, userId, r, { allowNegative: true })
+    done.booked.push(...made.map(x => x.movementNumber))
+  }
+  if (done.edited.length || done.reverted.length || done.booked.length) {
+    logger.info({ orgId, documentId: after.id, ...done }, 'document-stock: the stock follows the edited document')
+  }
+  return done
+}

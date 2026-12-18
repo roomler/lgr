@@ -166,3 +166,20 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   weighted over the invoice's lines of it), on the note's own day; read at its own figures, a sale
   through a note had no sale value and no profit. A note nobody has invoiced, or one a draft holds,
   keeps its own figures. FR-08 reads documents and needed nothing.
+
+## An issued document's stock follows an edit of its lines (2026-12-18, #1365)
+
+- ⚠ **An edit of an issued document's lines re-books the movements it booked itself** (`document/document-stock.ts`,
+  from `updateDocument`), in place under their own numbers: `editBookedMovement` with `forDocument`, which lifts the
+  holder refusal and the posted one (its valuation entry stays as posted, as the document's own entry does after an
+  edit). A warehouse the document names no more gets its movement reverted (`revertMovement`, `forDocument`), one it
+  names for the first time gets a movement booked. A dispatch or a return is compared by its quantities per article, a
+  receipt by its costs too: a price changed on an invoice books nothing again.
+- ⚠ **Only a document whose own movements are its booking and nothing else** follows: every movement with its id of
+  the type its issue books (`stockKindOf`), booked, no reversal, no import's marker, one per warehouse. A draft, a voided
+  document, one that moves no stock (`movesNoStock`: a quote, an invoice made from notes or for a till sale), the
+  PlusMinus import's documents and one that booked nothing are edited alone, as before.
+- ⚠ **What could refuse is refused before the document is written** (`documentStockRefusal`, 422): lines the booking
+  would refuse, and, where the org allows no negative stock, goods a warehouse does not hold (`edit_short_stock`). A
+  failure after the write is logged (`document-stock:`), and the next save of the lines puts it right. A document
+  edited before this is followed by `scripts/follow-document-stock.ts` (dry run first).
