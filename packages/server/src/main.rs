@@ -42,6 +42,7 @@ mod service_env;
 mod setup;
 mod signatures;
 mod status_file;
+mod stop_limit;
 mod supervisor;
 mod supto;
 mod tunnel;
@@ -501,6 +502,12 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             match night_settings {
                 Ok(settings) => sup.add_service(tokio::spawn(night_restart::run(sup.clone(), settings, install::Root::here(), paths.data.join("state").join("night-restart.json")))),
                 Err(e) => tracing::error!(error = %format!("{e:#}"), "no night restart: its settings are wrong"),
+            }
+            // B44 W6: the unit's stop limit from the first start of a version that writes it, not
+            // from its helper's first run: the helper is woken for it once this version is the known good.
+            #[cfg(target_os = "linux")]
+            if let Some(root) = install::Root::here() {
+                sup.add_service(tokio::spawn(stop_limit::run(root, updates::running_version(&paths), paths.data.clone())));
             }
             // #356 (RFC 5227): another machine claiming this server's LAN address, on Linux. With the
             // LAN ingress open or not: a copy of this disk at this address is a second home either way.

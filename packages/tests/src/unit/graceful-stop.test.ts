@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TURN_WAIT_MS } from 'fiscal/device-turn'
 import { REPORT_MAX_MS, SERVICE_CASH_MAX_MS } from 'fiscal/eltrade'
-import { FISCAL_STOP_WAIT_MS, gracefulStop, isStopping, resetGracefulStopForTests, waitForWork } from '../../../api/src/front/graceful-stop'
+import { FISCAL_STOP_WAIT_MS, fiscalAnswer, gracefulStop, isStopping, resetGracefulStopForTests, waitForWork } from '../../../api/src/front/graceful-stop'
 
 afterEach(() => {
   resetGracefulStopForTests()
@@ -192,5 +192,44 @@ describe('the stop waits for each fiscal operation (B44)', () => {
     const left = await waitForWork(deps(clock, Number.POSITIVE_INFINITY, 1))
     expect(left).toEqual({ fiscal: 1, requests: 1 })
     expect(clock.t).toBe(FISCAL_STOP_WAIT_MS)
+  })
+})
+
+/**
+ * B44 W6: what nothing proved before. The stop's own start is the one its wait counts from (the time it spent before
+ * the wait, the listener's stop and the leases, is inside the wait, not added to it), and the control socket's
+ * `GET /fiscal` reads the count of fiscal operations in flight, not a constant.
+ */
+describe('the stop\'s start and the fiscal answer (B44 W6)', () => {
+  const S = 1000
+
+  test('the stop waits from its own start: what it spent before the wait is inside the wait', async () => {
+    const clock = { t: 0, now: () => clock.t, sleep: async (ms: number) => { clock.t += ms } }
+    let exited: number | undefined
+    await gracefulStop('test', {
+      // The listener's stop takes 20 s of the stop's 25 (on the stop's clock), and a request never ends.
+      server: { stop: () => { clock.t += 20 * S }, pendingRequests: 1 },
+      waitMs: 25 * S,
+      fiscal: () => 0,
+      clock,
+      closeBridges: async () => {},
+      disconnectDevices: async () => {},
+      stopCapture: async () => {},
+      exit: code => { exited = code },
+    })
+    expect(exited).toBe(0)
+    expect(clock.t).toBe(25 * S)
+  })
+
+  test('GET /fiscal answers the count in flight, and unified.ts serves it', async () => {
+    expect(fiscalAnswer()).toEqual({ fiscalInFlight: 0 })
+    let end!: () => void
+    const op = fiscalOperation(() => new Promise<void>(r => { end = r }))
+    expect(fiscalAnswer()).toEqual({ fiscalInFlight: 1 })
+    end()
+    await op
+    expect(fiscalAnswer()).toEqual({ fiscalInFlight: 0 })
+    const unified = readFileSync(join(import.meta.dir, '../../../api/src/unified.ts'), 'utf8')
+    expect(unified).toContain('    fiscal: fiscalAnswer,')
   })
 })

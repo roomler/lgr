@@ -81,12 +81,12 @@ fn watched(s: &UpdateState, version: &str) -> bool {
 }
 
 /// This version ran cleanly through its confirmation.
-fn confirmed(s: &UpdateState, version: &str) -> bool {
+pub(crate) fn confirmed(s: &UpdateState, version: &str) -> bool {
     !watched(s, version) && s.last_known_good == version
 }
 
 /// Gone back from: the helper stops this server for the switch.
-fn gone_back(s: &UpdateState, version: &str) -> bool {
+pub(crate) fn gone_back(s: &UpdateState, version: &str) -> bool {
     !watched(s, version) && s.failed.iter().any(|f| f.version == version)
 }
 

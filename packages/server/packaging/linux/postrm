@@ -1,6 +1,13 @@
 #!/bin/sh
 # LGR Server: after the package's files are gone, systemd forgets its units.
 set -e
+# B44: the stop limit the update helper writes beside the unit (`service::STOP_LIMIT_DROPIN`), and its
+# folder when nothing else is in it (an operator's drop-ins stay), as `service uninstall` does. Before
+# the reload below. Not on an upgrade (as below): the helper of the version it installs keeps it.
+if [ "$1" = remove ] || [ "$1" = purge ] || [ "$1" = 0 ]; then
+  rm -f /etc/systemd/system/lgr-server.service.d/stop-limit.conf
+  rmdir /etc/systemd/system/lgr-server.service.d 2>/dev/null || true
+fi
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || true
 fi

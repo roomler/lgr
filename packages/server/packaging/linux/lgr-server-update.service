@@ -25,6 +25,12 @@ Environment=LGR_SERVER_DATA=/var/lib/lgr
 # which have no limit of their own: 10 hours leave room for those. The download, the backups and the
 # watches stop at their own limits; this one stops a helper stuck past them. It was 45 minutes, sized
 # for the watch alone, which stopped any start whose steps together ran past it.
+# B44: since a stop waits for each fiscal operation in flight, the sum leaves out what a stop adds. The
+# way back waits up to 5 minutes for fiscal work to end, and each watch stands still while the service
+# stops, up to the unit's stop limit (an hour, lgr-server.service's TimeoutStopSec): three stops
+# (the switch's, the late restart's, the way back's), each at that limit, make it about 11 hours, past
+# this one. systemd then ends the helper; the next run (the service's next start) takes up what the
+# update state marks: the attempt, or a way back marked and not yet made (helper.rs, LONGEST_STOP_SECS).
 # Note: a unit reaches a machine only with its package. An automatic update unpacks a version and moves
 # the `current` and `lkg` links, and runs no package script: a master that has only updated itself
 # keeps the limit its last package installed.

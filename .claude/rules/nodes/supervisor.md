@@ -169,7 +169,8 @@ everything at once let `mongod` go first, under the API's last writes.
   - ⚠ The watch counts nothing while the service is stopping (`Observed::stopping`: `deactivating`,
     STOP_PENDING), up to `LONGEST_STOP_SECS`, which must stay above every limit of a whole stop
     (`helper::whole_stop`, tested): a longer grace for the API raises it. On Windows, sooner: up to
-    the wait hint the service reports, from its checkpoint's last move (`Watch::within_hint`, B44 W5).
+    the wait hint the service reports, from its checkpoint's last move, keyed on the process that
+    stops too (`Watch::within_hint`, B44 W5, W6).
     An asked stop of the API child (`restart api`, a reload, the service's stop) stands
     `notServingSecs` still until the API serves again or exits unasked (`stopAskedSecs`): while the
     stop runs, the child's `longest_stop` of its `longest_grace` at most; once `Running::stop` returned
@@ -199,10 +200,17 @@ everything at once let `mongod` go first, under the API's last writes.
     `pointer::HELPER_STOP_WAIT` 1860 s < 3660 s. ⚠ A unit reaches a master only with its package:
     the helper writes `TimeoutStopSec` at each of its starts in
     `/etc/systemd/system/lgr-server.service.d/stop-limit.conf` and runs `daemon-reload` when the file
-    says otherwise (`service::keep_stop_limit`). ⚠ The operator's `LGR_STOP_WAIT_MS` is counted up to
-    1710 s at most (`config.rs#api_stop_wait`): the limits are fixed. ⚠ The first update INTO a W5
-    version is governed by the old helper's limits (2 minutes on Windows, the old unit's 30 s on
-    Ubuntu): confirm a W5 build first, then switch to a second.
+    says otherwise (`service::keep_stop_limit`, from `helper::begin`). It sorts after an operator's
+    `override.conf` and so wins over it: a master has no operator, and the limit protects a fiscal
+    operation. The service runs as `lgr` and cannot write it: at its start on Linux it wakes the
+    helper (`stop_limit::run`), up to 10 times a minute apart, while the file says otherwise and its
+    version is the known good one, so the drop-in is there from the confirmation of the first W5
+    version, not from its helper's next run (B44 W6). `service uninstall` and the package's `postrm`
+    take it away (an operator's drop-ins stay). ⚠ The operator's `LGR_STOP_WAIT_MS` is counted up to
+    1710 s at most (`config.rs#api_stop_wait`), and the API is given that counted value, never the
+    raw one (`config::api_spec`): the limits are fixed. ⚠ The first update INTO a W5 version is
+    governed by the old helper's limits (2 minutes on Windows, the old unit's 30 s on Ubuntu):
+    confirm a W5 build first, then switch to a second.
   - A run of the helper ended after it marked a way back and before it made it (its wait for what is
     in flight) is followed by a run whose `reconcile` makes it and which watches the version gone
     back to (`helper::resumed_watch`, B44 W5). One ended inside the watch AFTER a way back leaves

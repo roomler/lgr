@@ -425,10 +425,15 @@ pub fn operator_env(paths: &Paths) -> Result<BTreeMap<String, String>> {
 /// unit's `TimeoutStopSec`, the Windows wait hint, the helper's own waits, `service.rs`,
 /// `helper.rs#LONGEST_STOP_SECS`) and clear the whole stop of the long grace alone: a longer wait an
 /// operator writes would make a stop they cut.
+/// B44 W6: the API child is given the wait counted here in this variable, over the operator's
+/// (`api_spec`), so the API's `config.stop.waitMs` is the same capped value.
 fn api_stop_wait(operator: &BTreeMap<String, String>) -> std::time::Duration {
-    let ms = operator.get("LGR_STOP_WAIT_MS").and_then(|v| v.parse::<u64>().ok()).filter(|&ms| ms > 0);
+    let ms = operator.get(STOP_WAIT_ENV).and_then(|v| v.parse::<u64>().ok()).filter(|&ms| ms > 0);
     ms.map_or(API_STOP_WAIT, std::time::Duration::from_millis).min(API_FISCAL_WAIT)
 }
+
+/// The variable of the API's wait once asked to stop (`packages/config`'s `stop.waitMs`).
+const STOP_WAIT_ENV: &str = "LGR_STOP_WAIT_MS";
 
 /// The API's own wait once asked to stop when the operator sets none (`graceful-stop.ts`'s default).
 pub const API_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
@@ -518,6 +523,10 @@ pub fn api_spec(paths: &Paths, mongo_uri: Option<&str>, front: Option<&crate::fr
         env.insert("PUPPETEER_EXECUTABLE_PATH".to_string(), chrome.to_string_lossy().into_owned());
     }
     env.extend(operator);
+    // B44 W6: the API waits what the supervisor counted (`api_stop_wait`: capped, and its default
+    // for a value it cannot read), never the operator's raw text, so its stop stays inside the
+    // grace and the limits outside it.
+    env.insert(STOP_WAIT_ENV.to_string(), wait.as_millis().to_string());
     if let Some(v) = pdf_sandbox {
         env.insert(PDF_NO_SANDBOX.to_string(), v);
     }
@@ -990,6 +999,22 @@ mod tests {
         assert_eq!(wait("0"), API_STOP_WAIT);
         assert_eq!(wait("7200000"), API_FISCAL_WAIT);
         assert_eq!(api_grace(wait("7200000")), api_fiscal_grace(wait("7200000")));
+    }
+
+    /// B44 W6: the API child waits the value the supervisor counted, not the operator's raw text: a
+    /// wait past the cap reaches it capped, one the supervisor cannot read reaches it as the default.
+    #[test]
+    fn the_api_is_given_the_stop_wait_the_supervisor_counted() {
+        let (_dir, paths) = layout();
+        std::fs::create_dir_all(paths.data.join("config")).unwrap();
+        let api_env = paths.data.join("config").join("api.env");
+        for (written, given) in [("40000", "40000"), ("7200000", "1710000"), ("1.5e6", "25000"), ("-5", "25000"), ("0", "25000")] {
+            std::fs::write(&api_env, format!("LGR_STOP_WAIT_MS={written}\n")).unwrap();
+            let spec = api_spec(&paths, None, None).unwrap();
+            assert_eq!(spec.env["LGR_STOP_WAIT_MS"], given, "the operator wrote {written}");
+        }
+        std::fs::remove_file(&api_env).unwrap();
+        assert_eq!(api_spec(&paths, None, None).unwrap().env["LGR_STOP_WAIT_MS"], "25000");
     }
 
     #[test]

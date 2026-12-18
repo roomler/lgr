@@ -59,6 +59,20 @@ pub struct Observed {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const HELPER_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(1860);
 
+/// B44 W6: the helper's wait for a stop it asked on Windows (`stop_and_wait`): `stopped` asked every
+/// half second, for [`HELPER_STOP_WAIT`] at most. Whether it stopped. Here, on `clock`, so the tests
+/// run on every OS.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn wait_for_stop(clock: &mut dyn crate::helper::Clock, stopped: &mut dyn FnMut() -> Result<bool>) -> Result<bool> {
+    while clock.elapsed() < HELPER_STOP_WAIT {
+        clock.sleep(std::time::Duration::from_millis(500));
+        if stopped()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `systemctl show`'s answer, read (Linux; here so the tests run on every OS).
 ///
 /// `NRestarts` exists since systemd 235 (2017). An older one leaves it out, and the helper then
@@ -309,15 +323,7 @@ mod windows {
             // B44 W5: the API's stop waits for each fiscal operation in flight (a Z report owing its
             // float, up to 1710 s), then the database shuts down cleanly: up to 1765 s under the SCM.
             // The helper waits HELPER_STOP_WAIT, above the limit the service itself reports.
-            let began = std::time::Instant::now();
-            let mut stopped = false;
-            while began.elapsed() < HELPER_STOP_WAIT {
-                std::thread::sleep(Duration::from_millis(500));
-                if s.query_status()?.current_state == ServiceState::Stopped {
-                    stopped = true;
-                    break;
-                }
-            }
+            let stopped = super::wait_for_stop(&mut crate::helper::Wall(std::time::Instant::now()), &mut || Ok(s.query_status()?.current_state == ServiceState::Stopped))?;
             if !stopped {
                 if let Some(pid) = s.query_status()?.process_id {
                     tracing::warn!(pid, secs = HELPER_STOP_WAIT.as_secs(), "the service did not stop within the helper's wait: ending it");
@@ -473,6 +479,35 @@ mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B44 W6: the helper's wait for a stop it asked is [`HELPER_STOP_WAIT`]: a stop of 1800 s (the
+    /// limit the service reports) is waited for; one that never ends is given up on at 1860 s, not
+    /// sooner, and `stop_and_wait` then ends the process (a fake clock).
+    #[test]
+    fn the_helper_waits_helper_stop_wait_for_a_stop_it_asked() {
+        use std::time::Duration;
+        #[derive(Clone, Default)]
+        struct Fake(std::rc::Rc<std::cell::Cell<Duration>>);
+        impl crate::helper::Clock for Fake {
+            fn elapsed(&self) -> Duration {
+                self.0.get()
+            }
+            fn sleep(&mut self, d: Duration) {
+                self.0.set(self.0.get() + d);
+            }
+        }
+        // A stop that ends at the limit the service reports: waited for.
+        let limit = crate::service::SCM_STOP_LIMIT;
+        let clock = Fake::default();
+        let now = clock.clone();
+        assert!(wait_for_stop(&mut clock.clone(), &mut || Ok(now.0.get() >= limit)).unwrap());
+        assert_eq!(clock.0.get(), limit);
+        // A stop that never ends: given up on at HELPER_STOP_WAIT, and not before.
+        let clock = Fake::default();
+        assert!(!wait_for_stop(&mut clock.clone(), &mut || Ok(false)).unwrap());
+        assert_eq!(clock.0.get(), HELPER_STOP_WAIT);
+        assert_eq!(HELPER_STOP_WAIT, Duration::from_secs(1860));
+    }
 
     /// B44 (the fresh review's 5a): a service that is stopping is read as stopping, on both service
     /// managers, and as neither running nor crashed: systemd's `deactivating`, the SCM's STOP_PENDING.

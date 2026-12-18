@@ -112,7 +112,9 @@ async function stopMasterCapture(): Promise<void> {
 const giveLeasesBack = () => within(releaseSchedulerLeases(), STEP_MS)
 
 async function run(reason: string, deps: StopDeps): Promise<void> {
-  const started = Date.now()
+  // B44 W6: on the wait's own clock, so the start it is counted from is this one (a test's clock too).
+  const clock = deps.clock ?? { now: Date.now, sleep }
+  const started = clock.now()
   logger.info({ reason }, 'Stopping gracefully')
   try {
     void deps.server?.stop(false)
@@ -125,7 +127,7 @@ async function run(reason: string, deps: StopDeps): Promise<void> {
   // B44 (the fresh review of #1370, F7): counted from the stop's start, the leases' 2 s inside it.
   const left = await waitForWork(deps, started)
   if (left.fiscal > 0 || left.requests > 0) {
-    logger.warn({ ...left, waitedMs: Date.now() - started }, 'Stopping with work still in flight: the wait ran out')
+    logger.warn({ ...left, waitedMs: clock.now() - started }, 'Stopping with work still in flight: the wait ran out')
   }
   // Writes made while it stops are not lost: the next process tails from the point the capture saved.
   await within(Promise.resolve().then(deps.stopCapture ?? stopMasterCapture).catch((e: any) => {
@@ -146,7 +148,7 @@ async function run(reason: string, deps: StopDeps): Promise<void> {
   try {
     if (deps.disconnect) await Promise.race([deps.disconnect(), sleep(STEP_MS)])
   } catch { /* the process is going anyway */ }
-  logger.info({ reason, ms: Date.now() - started }, 'Stopped')
+  logger.info({ reason, ms: clock.now() - started }, 'Stopped')
   ;(deps.exit ?? (code => process.exit(code)))(0)
 }
 
@@ -173,6 +175,14 @@ export async function waitForWork(deps: StopDeps, started?: number): Promise<{ f
     if (now >= deadline) return left
     await clock.sleep(100)
   }
+}
+
+/**
+ * B44: the control socket's `GET /fiscal`, the supervisor's ask each second while the API stops (`unified.ts`): the
+ * count of fiscal operations in flight in this process, read from memory only, never the database.
+ */
+export function fiscalAnswer(): { fiscalInFlight: number } {
+  return { fiscalInFlight: fiscalInFlight() }
 }
 
 /** Tests only: forget a stop that has run. */
