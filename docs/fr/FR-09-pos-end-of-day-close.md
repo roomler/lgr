@@ -50,8 +50,21 @@ requirements added since.
 7. **A Z that printed is never undone.** Whatever fails after it (the record, the journal entry's job) puts the session
    back `open` with the Z's answer kept on it (`zReportNumber`, `zReport`, `fiscalClosedAt`), `fiscalStatus: 'failed'`,
    and `zInDoubtAt`, so no pass prints another; a person closes it without a fiscal report.
-8. **A person's close is untouched**: same code, same answers. The automatic close never reopens, edits or repeats a
-   close a person made.
+8. **A person's close changes in three ways, on purpose**; otherwise it is the same code with the same answers. A device
+   that owes an earlier session's Z which does not print answers 409 `z_owed` (FR-9.12), never `receipt_open`; a
+   close whose Z got no answer marks the session `zInDoubtAt`; and a Z that printed before its close could not be
+   recorded keeps its answer on the reopened session, with `fiscalError` `Z_NOT_RECORDED`. A close the device clearly
+   refused is marked `zNotRun` (its error), which is what leaves it to the automatic close. A person closing a session
+   the automatic close holds or closed is told so (400 `session_closed_automatically`, in the org's language). The
+   automatic close never reopens, edits or repeats a close a person made.
+9. **A failed close is a person's.** An open session with `fiscalStatus: 'failed'` is skipped unless its `zNotRun.error`
+   is its `fiscalError`: a failure an older release left (a timeout, a bridge that dropped, a Z that printed and was
+   not recorded) says nothing of whether the Z ran. An automatic close's Z that got no answer, then a close that could
+   not be recorded, is `zInDoubtAt` as well, never `open` owing nothing.
+10. **The automatic close's own close that died in its Z** (its process died; `autoCloseClaimedAt` on the claim) is put
+   back by the pass once its lease is past, `zInDoubtAt`, at any hour: left `closing_control` it kept a master's update
+   gate shut until somebody pressed. Nobody was told, so the first person to press Close is (`closeInterruptedUntold`,
+   409 `close_interrupted`), and it is theirs from then on. A person's dead close is still reopened only by a press.
 
 ## FR-9.12 — an owed Z prints once, when its device is back, before its next receipt
 
@@ -62,12 +75,17 @@ requirements added since.
    `fiscalStatus: 'closed'`, `zOwed.state: 'printed'`). One Z closes the device's day, so it settles every session
    owing on that device.
 3. **When the device is held again** (its bridge registered, its TCP connected), in a turn of its own, so a device
-   that comes back while nobody sells does not stay owing. And **before a sale** at each door that prints (the till's
-   sale, a back-office sale, a receipt, a refund): a Z that does not print refuses the sale with 409 `z_owed`, its
-   `reason` (`failed`, `unknown`, `away`) and the owing `sessions`, before anything of it is written. The screens say it
-   in the org's language by the code and the reason (`receipt-refusal.ts#receiptRefusalKey`). A Z that turns up owed
-   only inside the sale's own turn refuses the same way: the sale, not started, is removed (`printInTurn`,
-   `refuseOwedZ`), never kept as a sale with no receipt.
+   that comes back while nobody sells does not stay owing. And **at each door that prints a document** (the till's
+   sale, a back-office sale, a counter receipt, a counter refund, both storno doors, `stornoDoor`): a Z that does not
+   print refuses it with 409 `z_owed`, its `reason` (`failed`, `unknown`, `away`) and the owing `sessions`, before
+   anything of it is written or claimed. The screens say it in the org's language by the code and the reason
+   (`receipt-refusal.ts#receiptRefusalKey`). A Z that turns up owed only inside the document's own turn refuses the
+   same way (`owed-z-sale.ts#givesWayToOwedZ`): a sale, a storno or a payment receipt not started is removed with what
+   it held (a storno's claim on its sale, a receipt's hold), never voided. A storno and a receipt that print draw
+   their number (and a storno its УНП) in the turn, after the owed Z (`numberInTurn`), so they spend none; a keyless
+   storno drew its number at its insert, after the door's look. An X report or another device report refused for it
+   answers 409 `z_owed` too (`fiscal/device-command.ts#onDevice`). The opening float stays owed and goes first with
+   the next document.
 4. **Never twice.** Before the Z goes out, what the device says is recorded with the attempt: its cash registers
    (cash + ServIn + ServOut, which a Z zeroes) and its document counter. An attempt whose answer was lost is judged at
    the next look (`judgeLostZ`): registers that held something and now hold nothing, or a counter that moved, say it

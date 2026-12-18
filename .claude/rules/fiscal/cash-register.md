@@ -70,9 +70,12 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
   zeros: a counted 0 is a shortage of the whole drawer.
 - ⚠ **An owed Z goes first in every turn on its device** (`fiscal/device-turn.ts#setTurnOpener`, installed on import by
   `invoicing/lib/owed-z.ts`). A turn whose owed Z does not print throws `ZOwedError`, which is a `device_busy` (nothing
-  of the turn's own document was sent): a sale nobody started is removed and refused 409 `z_owed`, a float stays owed,
-  a close answers 409 `z_owed`. The doors that print ask first (`assertSaleMayOpen` → `printOwedZOfWarehouse`), so a sale is refused before
-  it is written rather than written without its receipt.
+  of the turn's own document was sent): a sale, a storno or a payment receipt nobody started is removed with what it
+  held and refused 409 `z_owed` (`owed-z-sale.ts#givesWayToOwedZ`, never voided), a float stays owed, a close and a
+  device report answer 409 `z_owed`. Every door that prints asks first (`printOwedZOfWarehouse`: `assertSaleMayOpen` at
+  the sale, the back-office sale, the counter receipt and refund; `stornoDoor` for both storno routes), so a document is
+  refused before it is written or claimed. A storno and a receipt that print draw their number, and a storno its УНП,
+  in the turn after the owed Z (`numberInTurn`): one that gives way spends none.
 - ⚠ **An owed Z is never printed twice**: what the device said before it (registers, counter) is on the attempt, and a
   lost answer is judged by `judgeLostZ`. A device that cannot say leaves it `unknown`, and only a manager's word in POS
   Sessions settles it. A dropped bridge mid-Z is NOT `not_connected` for this (`zMayHavePrinted`): it may have run.
@@ -89,8 +92,18 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
   nothing until that night. A device nothing holds is not owed a Z in the 30 s after its bridge dropped nor in a
   process's first two minutes (`awayTooRecently`, asked again inside `closeSession`).
 - ⚠ **A refusal of an owed Z is `z_owed` with a `reason` and `sessions`** (`ZOwedError.refusal`); the screens map it
-  (`receiptRefusalKey`), never its English. Inside a sale's turn it is still `device_busy` for every other door; the sale
-  refuses it (`printInTurn` `refuseOwedZ`), removing the sale nobody started.
+  (`receiptRefusalKey`), never its English. Inside a turn it is still `device_busy`; the sale, the storno and the payment
+  receipt refuse it (`printInTurn` `refuseOwedZ`, `printReceiptStep`), removing the document nobody started, and a
+  device report says `z_owed` (`fiscal/device-command.ts#onDevice`), never "busy with another document".
+- ⚠ **An automatic close's Z that got no answer is a Z that may have printed** (`zOwed.attemptedAt`): when its close
+  cannot be recorded, the session is `zInDoubtAt` and a person's, never put back plainly with `release()`.
+- ⚠ **A failed close is a person's unless this release marked its Z as never run**: the pass skips an open session with
+  `fiscalStatus: 'failed'` unless `zNotRun.error` is its `fiscalError` (a clear refusal of a person's close). What an
+  older release left says nothing, and a plain `release()` after a Z that printed left no trace at all: that history
+  cannot be told apart, the same risk as a person pressing Close on it.
+- ⚠ **The automatic close's own dead close goes back by itself** (`autoCloseClaimedAt` on its claim): past the lease the
+  pass reopens it `zInDoubtAt`, and the first person to press Close is told (`closeInterruptedUntold`). A person's dead
+  close is still reopened only by a press: put back silently, their next press ran a Z unwarned.
 
 ## FR-21 — one cash register (#171; R1–R5 on production 2026-10-27)
 

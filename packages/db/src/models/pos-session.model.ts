@@ -70,6 +70,20 @@ export interface IPOSSession extends Document {
    */
   zInDoubtAt?: Date
   /**
+   * FR-9.11 (#1349): the last close of this session failed, and its Z clearly never ran (the device refused it, or it was
+   * never sent): `error` is the `fiscalError` it left. The automatic close skips every open session with
+   * `fiscalStatus: 'failed'` unless this mark names that very error: one an older release left, or one whose Z may have
+   * run, is a person's.
+   */
+  zNotRun?: { at: Date; error: string }
+  /** FR-9.11 (#1349): the automatic close holds this session's claim (`closing_control`) since then. */
+  autoCloseClaimedAt?: Date
+  /**
+   * FR-9.11 (#1349): the automatic close died in its Z, and a pass put the session back (`zInDoubtAt`). The next person to
+   * press Close is told first, as one pressing on a dead close is (`CLOSE_INTERRUPTED`), then it is cleared.
+   */
+  closeInterruptedUntold?: boolean
+  /**
    * FR-9.12 (#1349): the Z this session's close could not run, because its device did not answer then
    * (`fiscalStatus: 'owed'`). It runs once, first in the device's next turn, and its answer lands here as a close's
    * does (`zReport`, `zReportNumber`, `fiscalClosedAt`, `fiscalStatus: 'closed'`). `attemptedAt`: an attempt went
@@ -169,6 +183,9 @@ const posSessionSchema = new Schema<IPOSSession>(
     fiscalError: String,
     autoClosedAt: Date,
     zInDoubtAt: Date,
+    zNotRun: { type: new Schema({ at: Date, error: String }, { _id: false }), default: undefined },
+    autoCloseClaimedAt: Date,
+    closeInterruptedUntold: Boolean,
     zOwed: {
       type: new Schema(
         {

@@ -807,6 +807,9 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
     // #467: a sale that printed a slip is reversed by one, on its device, as a refund's storno is. With the device
     // away nothing prints, as before: a slip has no legal weight, and nothing on the device holds the sale.
     const printsSlip = !printsReceipt && !!c.printer?.printsText && printedAsText(original)
+    // FR-9.12: a Z the device owes prints first, or the storno is refused before its claim, with nothing written or drawn.
+    const owed = (printsReceipt || printsSlip) && session ? await printOwedZOfWarehouse(orgId, session.warehouseId) : undefined
+    if (owed) throw new RegisterRefusal(409, owed)
 
     /**
      * What this request takes of the sale as it stands, and how it goes back. All before the claim: a refused

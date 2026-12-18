@@ -1398,6 +1398,7 @@
       "deadSalesBooked": "Die Verkäufe {numbers} wurden vor ihrem Abschluss unterbrochen. Ihr Geld zählt hier zum Erwartungswert: Der Abschluss bucht es.",
       "deadDocuments": "{numbers} wurden vor ihrem Abschluss unterbrochen. Der Abschluss stellt sie zuerst fertig: Was sie eingenommen oder zurückgegeben haben, zählt hier zum Erwartungswert. Ein Dokument, das nichts beweisen kann, hält den Abschluss an, bis eine Person es klärt.",
       "interruptedTitle": "Der letzte Abschluss wurde während des Z-Berichts unterbrochen",
+      "closedAutomatically": "Diese Sitzung wurde zur Abschlusszeit der Organisation automatisch geschlossen. Es gibt nichts mehr abzuschließen: Öffnen Sie eine neue Sitzung, um weiter zu verkaufen.",
       "interrupted": "Der Z-Bericht wurde möglicherweise gedruckt, und die Sitzung ist wieder offen. Prüfen Sie das Gerät. Wurde der Z-Bericht gedruckt, schließen Sie ohne Fiskalbericht ab (das kann ein Manager). Wenn nicht, schließen Sie erneut ab.",
       "closeAgain": "Diese Sitzung erneut abschließen",
       "outcomeUnknownTitle": "Es kam keine Antwort, daher weiß noch niemand, wie dieser Abschluss ausgegangen ist",

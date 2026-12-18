@@ -214,7 +214,19 @@ async function printedWith(owing: any[], z: ZReportResult | null, actor: OwedZAc
         $unset: { fiscalError: 1, 'zOwed.error': 1 },
       },
     ).exec()
-    if (done) audit(s, z ? 'z_report' : 'z_report_found', actor, num ?? s.sessionNumber)
+    if (done) {
+      audit(s, z ? 'z_report' : 'z_report_found', actor, num ?? s.sessionNumber)
+      continue
+    }
+    // A manager settled it by hand while this Z was printing (`settleOwedZByHand`): it stays settled, and the device's
+    // answer, kept nowhere else, is kept on it.
+    if (num || answer) {
+      const kept = await POSSession.findOneAndUpdate(
+        { _id: s._id, fiscalStatus: 'closed', 'zOwed.state': 'settled', zReport: { $exists: false }, zReportNumber: { $exists: false } },
+        { $set: { ...(num ? { zReportNumber: num } : {}), ...(answer ? { zReport: answer } : {}) } },
+      ).exec()
+      if (kept) audit(s, 'z_report', actor, num ?? s.sessionNumber)
+    }
   }
 }
 
@@ -382,7 +394,8 @@ export const RECONNECT_DELAY_MS = 1_000
  * the session owes nothing any more.
  */
 export async function owedZDoor(orgId: string, sessionId: string, printed: boolean | undefined, actor: NonNullable<OwedZActor>): Promise<{ ok: true } | { refused: 404 | 409; body: Record<string, unknown> }> {
-  const session: any = await POSSession.findOne({ _id: sessionId, orgId }).lean().exec()
+  // An id that is no session's id is no session: 404, never a cast error's 500.
+  const session: any = /^[0-9a-f]{24}$/i.test(sessionId) ? await POSSession.findOne({ _id: sessionId, orgId }).lean().exec() : null
   if (!session) return { refused: 404, body: { message: 'POS session not found' } }
   if (session.fiscalStatus !== 'owed' || !session.zOwed) return { refused: 409, body: { code: 'z_not_owed', message: 'This session owes no Z-report.' } }
   if (session.zOwed.state === 'unknown') {

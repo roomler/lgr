@@ -73,24 +73,49 @@ export const CLOSE_INTERRUPTED_ERROR = 'A close stopped during its Z-report, whi
  * have printed is there by the time the cashier is told to check the device. Written in the background, it could
  * land after the answer.
  */
-export async function reopenDeadClose(orgId: string, session: any, user: { id: string; operatorCode?: string }): Promise<void> {
+export async function reopenDeadClose(orgId: string, session: any, user: { id: string; operatorCode?: string } | null): Promise<boolean> {
   const id = String(session._id ?? session.id)
   const before = new Date(Date.now() - CLOSE_LEASE_MS)
   const reopened = await POSSession.findOneAndUpdate(
-    { _id: id, orgId, status: 'closing_control', $or: [{ closeLeaseUntil: { $lt: new Date() } }, { closeLeaseUntil: null, updatedAt: { $lt: before } }] },
+    {
+      _id: id, orgId, status: 'closing_control', $or: [{ closeLeaseUntil: { $lt: new Date() } }, { closeLeaseUntil: null, updatedAt: { $lt: before } }],
+      // FR-9.11: the automatic close puts back only its own dead close; a person's is told to the person who presses.
+      ...(user ? {} : { autoCloseClaimedAt: { $exists: true } }),
+    },
     {
       // `zInDoubtAt` (FR-9.11): its Z may have printed, so only a person who looked at the device closes it, never the
-      // automatic close.
-      $set: { status: 'open', fiscalStatus: 'failed', fiscalError: CLOSE_INTERRUPTED_ERROR, zInDoubtAt: new Date() },
-      $unset: { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1 },
+      // automatic close. Put back by a pass, nobody was told: the next person to press Close is (`closeInterruptedUntold`).
+      $set: { status: 'open', fiscalStatus: 'failed', fiscalError: CLOSE_INTERRUPTED_ERROR, zInDoubtAt: new Date(), ...(user ? {} : { closeInterruptedUntold: true }) },
+      $unset: { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, zNotRun: 1 },
     },
   ).exec()
   if (reopened) {
     await recordAuditEntry({
-      orgId, userId: user.id, operatorCode: user.operatorCode, action: 'close_interrupted',
+      orgId, ...(user ? { userId: user.id, operatorCode: user.operatorCode } : { actor: systemActor(AUTO_CLOSE_ACTOR) }), action: 'close_interrupted',
       module: 'pos', entityType: 'pos_session', entityId: id, entityName: session.sessionNumber,
     })
   }
+  return !!reopened
+}
+
+/**
+ * FR-9.11: a session the automatic close put back after its close died in the Z (`closeInterruptedUntold`): the person who
+ * presses Close first is told, as one who presses on a dead close is, and the mark goes. True when they must be told.
+ */
+export async function tellInterruptedOnce(orgId: string, session: any): Promise<boolean> {
+  if (!session?.closeInterruptedUntold) return false
+  await POSSession.updateOne({ _id: String(session._id ?? session.id), orgId }, { $unset: { closeInterruptedUntold: 1 } }).exec()
+  return true
+}
+
+/**
+ * FR-9.11: what a person closing a session the automatic close has (it holds the claim, or closed it) is told, in the
+ * org's language by its code. Null when it is not the automatic close's.
+ */
+export async function closedAutomatically(orgId: string, id: string): Promise<{ code: 'session_closed_automatically'; message: string } | null> {
+  const s: any = await POSSession.findOne({ _id: id, orgId }, { autoCloseClaimedAt: 1, autoClosedAt: 1, status: 1 }).lean().exec()
+  if (!s || !(s.autoCloseClaimedAt || (s.status === 'closed' && s.autoClosedAt))) return null
+  return { code: 'session_closed_automatically', message: 'This session was closed automatically at the organization\'s closing time.' }
 }
 
 /** Nobody knows whether its Z printed, and only the device can say. */
@@ -295,7 +320,10 @@ export async function closeSession(input: CloseInput): Promise<any> {
   const closeLeaseUntil = new Date(Date.now() + CLOSE_LEASE_MS)
   const claimed = await POSSession.findOneAndUpdate(
     { _id: id, orgId, status: 'open' },
-    { $set: { status: 'closing_control', closeLeaseUntil, ...(key ? { closeClientKey: key, closeRequestHash: hash } : {}) } },
+    {
+      $set: { status: 'closing_control', closeLeaseUntil, ...(key ? { closeClientKey: key, closeRequestHash: hash } : {}), ...(auto ? { autoCloseClaimedAt: new Date() } : {}) },
+      ...(auto ? {} : { $unset: { closeInterruptedUntold: 1 } }),
+    },
     { new: true },
   ).exec()
   if (!claimed) {
@@ -304,7 +332,9 @@ export async function closeSession(input: CloseInput): Promise<any> {
       const replayed = await replayClose()
       if (replayed) return replayed
     }
-    return status(400, { message: 'Session is already being closed' })
+    // FR-9.11: the automatic close won: said so, in the org's language by its code.
+    const byItself = auto ? null : await closedAutomatically(orgId, id)
+    return status(400, byItself ?? { message: 'Session is already being closed' })
   }
 
   /**
@@ -319,7 +349,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
       holdsIt,
       {
         $set: { status: 'open', ...(fiscalStatus ? { fiscalStatus, fiscalError } : {}), ...also },
-        $unset: { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1 },
+        $unset: { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, ...(also.zNotRun ? {} : { zNotRun: 1 }) },
       },
     ).exec()
   }
@@ -409,7 +439,10 @@ export async function closeSession(input: CloseInput): Promise<any> {
         const away = deviceAway(e)
         // A Z that may have printed (no answer, a bridge that dropped mid-command) leaves the session to the person:
         // the automatic close never runs a second one over it (`zInDoubtAt`).
-        await release('failed', message.slice(0, 300), zMayHavePrinted(e) ? { zInDoubtAt: new Date() } : {})
+        // One that clearly never ran is marked so (`zNotRun`, with the very error it left): only such a failure leaves the
+        // session to the automatic close (FR-9.11), and a failure an older release left, which says nothing, does not.
+        const error = message.slice(0, 300)
+        await release('failed', error, zMayHavePrinted(e) ? { zInDoubtAt: new Date() } : { zNotRun: { at: new Date(), error } })
         // Mirror the sale path: a device that just refused is marked so the next operation does not walk
         // into it blind. ⚠ Not one that is only away (#454): `error` outlives the line coming back, and
         // with the printer gate off the till then answered 503 until somebody reconnected it by hand.
@@ -471,7 +504,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
             ...(auto ? { autoClosedAt: closedAt } : {}),
             ...(zOwed ? { zOwed } : {}),
           },
-          $unset: { fiscalError: 1, closeLeaseUntil: 1 },
+          $unset: { fiscalError: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, zNotRun: 1 },
         },
         { new: true, session: txn },
       ).exec()
@@ -490,12 +523,21 @@ export async function closeSession(input: CloseInput): Promise<any> {
       { orgId, sessionId: id, err: lost, zReport, zPrinted },
       'Z-report succeeded but the session update failed — retry the close with closeWithoutFiscal',
     )
-    if (zPrinted) {
+    // ⚠ An automatic close's Z that got no answer (`zOwed.attemptedAt`) may have printed: whatever kept its close from
+    // being recorded, the session is a person's from now on, as one whose Z printed is. Released plainly it was `open`,
+    // owing nothing, and the next pass ran another Z.
+    // Nobody was there to be told: the next person to press Close is (`closeInterruptedUntold`).
+    const untold = auto ? { closeInterruptedUntold: true } : {}
+    if (!zPrinted && zOwed?.attemptedAt) {
+      const kept = { zInDoubtAt: new Date(), fiscalDeviceId: device.id, ...untold }
+      await release('failed', CLOSE_INTERRUPTED_ERROR, kept)
+      await POSSession.updateOne({ _id: id, orgId, status: { $ne: 'closed' } }, { $set: kept }).exec()
+    } else if (zPrinted) {
       // ⚠ The Z printed and the session is open again: its answer is kept on it, and it is marked so that no pass of
       // the automatic close runs another Z over it (`zInDoubtAt`). Whoever holds it now gets the answer too, unless
       // it is closed: the device's word is kept nowhere else.
       const kept = {
-        zInDoubtAt: new Date(), fiscalDeviceId: device.id,
+        zInDoubtAt: new Date(), fiscalDeviceId: device.id, ...untold,
         ...(fiscalClosedAt ? { fiscalClosedAt } : {}), ...(zReportNumber ? { zReportNumber } : {}), ...(zReport ? { zReport } : {}),
       }
       await release('failed', Z_NOT_RECORDED, kept)

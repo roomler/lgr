@@ -17,8 +17,14 @@
  *  - **Never under a sale.** A device whose turn is taken (a sale, a storno, a report printing), one whose bridge has
  *    only just dropped, a session with a document nobody finished (the close's own refusal), or a Z that does not get
  *    the device's turn within `AUTO_CLOSE_TURN_WAIT_MS`: the session stays open, and the next pass tries again.
- *  - A session being closed (`closing_control`) is not touched: a live close is somebody's, and a dead one goes back
- *    to `open` only when a person presses (`reopenDeadClose`), marked `zInDoubtAt`, and stays theirs (above).
+ *  - **Never over a failed close that does not say its Z never ran.** An open session with `fiscalStatus: 'failed'` is
+ *    left alone unless its `zNotRun` names the very error it carries (a clear refusal this release recorded): a failure
+ *    an older release left (a timeout, a bridge that dropped, a Z that printed and was not recorded) is a person's.
+ *  - A session being closed (`closing_control`) is not touched: a live close is somebody's, and a person's dead one goes
+ *    back to `open` only when a person presses (`reopenDeadClose`). The automatic close's own dead close (its process
+ *    died in the Z) is put back by the pass, past the same lease, marked `zInDoubtAt`: a person's from then on, and the
+ *    first one to press Close is told (`closeInterruptedUntold`). Left `closing_control`, it kept a master's update gate
+ *    shut until somebody pressed.
  *  - **The close is the person's** (`session-close.ts#closeSession`), with `auto`: nobody counted, the system is the
  *    actor, and a Z the device does not run is owed on it (`owed-z.ts`).
  */
@@ -30,7 +36,7 @@ import { BULGARIAN_TIME_ZONE, knownTimeZone, localDayOf, localInstant } from 'se
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { deviceTurnTaken } from 'fiscal/device-turn'
 import { fiscalSelf } from 'fiscal/fiscal-route'
-import { CLOSE_INTERRUPTED_ERROR, awayTooRecently, closeSession } from './session-close.js'
+import { CLOSE_INTERRUPTED_ERROR, awayTooRecently, closeIsDead, closeSession, reopenDeadClose } from './session-close.js'
 
 export { RECENTLY_LOST_MS } from './session-close.js'
 
@@ -122,6 +128,14 @@ export async function autoCloseTick(now = new Date()): Promise<{ orgs: number; o
   for (const org of orgs) {
     const orgId = String(org._id)
     try {
+      // FR-9.11: the automatic close's own close that died in its Z goes back, a person's, at any hour: a session left
+      // `closing_control` keeps a master's update gate shut.
+      const dying: any[] = await POSSession.find({ orgId: org._id, status: 'closing_control', autoCloseClaimedAt: { $exists: true } }).lean().exec()
+      for (const s of dying) {
+        if (closeIsDead(s) && await reopenDeadClose(orgId, s, null)) {
+          logger.warn({ orgId, sessionId: String(s._id) }, 'The automatic close of a till session died in its Z: put back for a person, its Z may have printed')
+        }
+      }
       const zone = knownTimeZone(org.settings?.timezone) ?? BULGARIAN_TIME_ZONE
       const moment = closeMomentInWindow(now, org.settings?.cashRegister?.autoClose?.time, zone)
       if (!moment) continue
@@ -130,6 +144,8 @@ export async function autoCloseTick(now = new Date()): Promise<{ orgs: number; o
         // A Z of its close may have printed: a person's to close, never this (FR-9.11). The second is the mark a close
         // interrupted before `zInDoubtAt` existed left.
         zInDoubtAt: { $exists: false }, fiscalError: { $ne: CLOSE_INTERRUPTED_ERROR },
+        // A failed close is a person's unless this release marked its Z as never run, for the very error it left.
+        $or: [{ fiscalStatus: { $ne: 'failed' } }, { 'zNotRun.error': { $type: 'string' }, $expr: { $eq: ['$zNotRun.error', '$fiscalError'] } }],
       }).lean().exec()
       for (const session of open) {
         try {

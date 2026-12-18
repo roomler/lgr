@@ -19,7 +19,7 @@ import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, type SessionReport } from 'services/biz/cash-register/session-report'
 import { owedZDoor } from '../lib/owed-z.js'
 import {
-  CLOSE_INTERRUPTED, closeIsDead, closeSession, expectedTotals, printSessionReport, reopenDeadClose, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
+  CLOSE_INTERRUPTED, closeIsDead, closeSession, closedAutomatically, expectedTotals, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
 } from '../lib/session-close.js'
 import { fiscalCapabilities } from 'fiscal/capabilities'
 import { accessRefusal, can, grantOf } from 'services/biz/access/evaluate'
@@ -572,12 +572,16 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
         await reopenDeadClose(orgId, session, user)
         return status(409, { ...CLOSE_INTERRUPTED })
       }
+      // FR-9.11: the automatic close died in its Z, or could not record it, and nobody was there: the first press is told.
+      if (mayClose && session.status === 'open' && await tellInterruptedOnce(orgId, session)) {
+        return status(409, { ...CLOSE_INTERRUPTED })
+      }
 
       if (key && session.closeClientKey === key) {
         const replayed = await replayClose()
         if (replayed) return replayed
       }
-      if (session.status === 'closed') return status(400, { message: 'Session already closed' })
+      if (session.status === 'closed') return status(400, (await closedAutomatically(orgId, id)) ?? { message: 'Session already closed' })
       if (!mayClose) return status(403, { message: 'Only the session owner or a manager can close it' })
 
       return closeSession({ orgId, id, session, user, body: b, isManager, key, hash, replayClose, status })

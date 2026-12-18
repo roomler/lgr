@@ -406,9 +406,9 @@ async function submit() {
     result.value = refused?.code === 'receipt_open'
       // Not a failure: a sale is printing on the device, and closing again after it works.
       ? { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: t('pos.close.receiptOpen') }
-      : refused?.code === 'receipts_unfinished' || refused?.code === 'z_owed'
+      : refused?.code === 'receipts_unfinished' || refused?.code === 'z_owed' || refused?.code === 'session_closed_automatically'
         // FR-23: nothing failed and no Z printed. It says which receipts stand in the way. FR-9.12: the device owes an
-        // earlier session's Z, which did not print, and says why in the org's language.
+        // earlier session's Z, which did not print, and says why in the org's language. FR-9.11: the automatic close won.
         ? { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
         : { kind: 'error', title: t('pos.close.fiscalFailed'), detail: refused?.message || t('common.operationFailed') }
   } finally {
