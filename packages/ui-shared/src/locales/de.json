@@ -1649,7 +1649,18 @@
         "open": "offen",
         "closed": "geschlossen",
         "closing_control": "wird abgeschlossen"
-      }
+      },
+      "autoClosed": "Automatisch geschlossen",
+      "autoClosedTitle": "Niemand hat sie geschlossen, daher schloss sie sich um {at} von selbst. Niemand hat die Kasse gezählt.",
+      "zOwed": "Z-Bericht ausstehend",
+      "zOwedTitle": "Das Fiskalgerät hat beim Schließen nicht geantwortet. Der Z-Bericht wird zuerst gedruckt, sobald das Gerät wieder da ist. Letzter Fehler: {error}",
+      "zOwedUnknownTitle": "Ein Versuch, den Z-Bericht zu drucken, wurde vielleicht gedruckt, und das Gerät kann es nicht sagen. Ein Manager prüft das Gerät.",
+      "printOwedZ": "Ausstehenden Z-Bericht drucken",
+      "owedZPrinted": "Der ausstehende Z-Bericht wurde gedruckt",
+      "owedZSettled": "Der Z-Bericht ist als gedruckt erfasst",
+      "zOwedUnknownAsk": "Ein Versuch, den Z-Bericht der Sitzung {number} zu drucken, wurde vielleicht gedruckt, und das Gerät kann es nicht sagen. Prüfen Sie den letzten Z-Bericht auf dem Gerät: Ist es der dieser Sitzung?",
+      "zOwedNotPrinted": "Nein, drucken",
+      "zOwedWasPrinted": "Ja, er wurde gedruckt"
     }
   },
   "cashRegister": {
@@ -2063,7 +2074,12 @@
     "cashRegister": {
       "title": "Kasse",
       "requireConnectedDevice": "Verkauf nur mit verbundenem Fiskaldrucker",
-      "requireConnectedDeviceHint": "Ein: Ein Verkauf und eine Bar- oder Kartenrechnung brauchen eine offene Sitzung und einen verbundenen Fiskaldrucker, und LGR druckt den Fiskalbeleg. Aus: LGR druckt nichts, Bar- und Kartenrechnungen gelten bei der Ausstellung als bezahlt, ohne Beleg. Eine neue Organisation beginnt mit Aus."
+      "requireConnectedDeviceHint": "Ein: Ein Verkauf und eine Bar- oder Kartenrechnung brauchen eine offene Sitzung und einen verbundenen Fiskaldrucker, und LGR druckt den Fiskalbeleg. Aus: LGR druckt nichts, Bar- und Kartenrechnungen gelten bei der Ausstellung als bezahlt, ohne Beleg. Eine neue Organisation beginnt mit Aus.",
+      "autoClose": "Vergessene Sitzung automatisch schließen",
+      "autoCloseHint": "Für eine Sitzung, die jemand zu schließen vergessen hat. Zur unten angegebenen Uhrzeit schließt sich eine noch offene Sitzung (vor dieser Uhrzeit geöffnet) von selbst, mit Z-Bericht, wenn das Fiskalgerät antwortet. Antwortet es nicht, schließt sie ohne ihn, und der Z-Bericht wird zuerst gedruckt, sobald das Gerät wieder da ist. Niemand hat die Kasse gezählt, daher wird keine Differenz gebucht. Personen schließen ihre Sitzungen wie bisher.",
+      "autoCloseTime": "Schließt um",
+      "autoCloseTimeHint": "Uhrzeit in der Zeitzone der Organisation ({zone})",
+      "autoCloseTimeInvalid": "Eine Uhrzeit, HH:MM"
     }
   },
   "admin": {

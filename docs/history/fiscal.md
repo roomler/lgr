@@ -1223,3 +1223,33 @@ only a manager's „Приключване без фискален отчет" g
   catch; a row missing while frozen at the heartbeat and the sign in, one missing where the org is written, a
   revoked row at the sign in; a row found again by the check, frozen and home, acknowledged; a token whose org is not
   its row's revoked), `unit/socket-handlers-catch.test.ts` (3: a catch that does not log is found).
+
+## A till session somebody forgot closes by itself, and a Z its device missed prints when it is back (2026-12-17, #1349)
+
+The owner answered FR-20's question 8 (a shop closes at night, its sessions every evening) and then ruled the
+automatic close: an org setting, the close at a time of the org's day, and where the fiscal device is not online the
+close without its Z, which prints when the device is back. People still close their own sessions; this is the
+fallback for one they forgot. It matters beyond the till: a session `open` or `closing_control` keeps an on-prem
+master's nightly update gate shut (`packages/server/src/updates.rs#gate`). Spec: FR-9.11 and FR-9.12 in
+[`docs/fr/FR-09-pos-end-of-day-close.md`](../fr/FR-09-pos-end-of-day-close.md).
+
+- `settings.cashRegister.autoClose` (`enabled`, `time`), on Settings → Organization → Cash register. The scheduler
+  `session-auto-close` (`every-pod`, 5 min) closes on the org's home the sessions opened before the org's latest
+  closing moment, through the person's close, moved whole out of `pos.controller.ts` into `invoicing/lib/session-close.ts#closeSession`. Nothing is counted, the system is
+  the actor (`auto_close`, `z_owed`), and POS Sessions marks the session „Closed by itself" and „Z-report owed".
+- An owed Z (`fiscalStatus: 'owed'`, `zOwed`) prints first in the device's next turn, on its reconnect, before the
+  next sale at any door that prints, or by a manager's press; its answer lands on the session as a close's does.
+- ⚠ **The close is one function, `session-close.ts#closeSession`**, for a person's close and the automatic one
+  (`auto`). The route keeps only who may close and its key's replay. A change to the close changes both: the claim and
+  its lease are the automatic close's lock too, which is why two processes never both close one session.
+- ⚠ **Nobody counted an automatic close**: `closingBreakdown` holds `expected` only (`uncountedBreakdown`), and
+  `closingBalance` / `difference` stay unset, so the JE handler books no overage or shortage. Never fill them with
+  zeros: a counted 0 is a shortage of the whole drawer.
+- ⚠ **An owed Z goes first in every turn on its device** (`fiscal/device-turn.ts#setTurnOpener`, installed on import by
+  `invoicing/lib/owed-z.ts`). A turn whose owed Z does not print throws `ZOwedError`, which is a `device_busy` (nothing
+  of the turn's own document was sent): a sale reads it as not printed, a float stays owed, a close answers 409
+  `z_owed`. The doors that print ask first (`assertSaleMayOpen` → `printOwedZOfWarehouse`), so a sale is refused before
+  it is written rather than written without its receipt.
+- ⚠ **An owed Z is never printed twice**: what the device said before it (registers, counter) is on the attempt, and a
+  lost answer is judged by `judgeLostZ`. A device that cannot say leaves it `unknown`, and only a manager's word in POS
+  Sessions settles it. A dropped bridge mid-Z is NOT `not_connected` for this (`zMayHavePrinted`): it may have run.

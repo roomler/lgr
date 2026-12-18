@@ -199,7 +199,8 @@ export function buildSessionReport(
     drawer: {
       opening: cents(session.openingBalance),
       ...(session.deviceFloat ? { onDevice: session.deviceFloat.state === 'registered' } : {}),
-      ...(cash ? { expected: cents(cash.expected), counted: cents(cash.counted ?? 0), difference: cents(cash.difference ?? 0) } : {}),
+      // FR-9.11: a session closed by itself was counted by nobody: expected only, and no counted figure invented.
+      ...(cash ? { expected: cents(cash.expected), ...(cash.counted !== undefined ? { counted: cents(cash.counted), difference: cents(cash.difference ?? 0) } : {}) } : {}),
     },
     ...(numbers.length ? { documents: { first: numbers[0], last: numbers[numbers.length - 1] } } : {}),
     ...(receipts.length ? { receipts: { first: receipts[0], last: receipts[receipts.length - 1] } } : {}),

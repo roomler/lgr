@@ -8,6 +8,7 @@ paths:
   - "packages/api/src/invoicing/controllers/invoice.controller.ts"
   - "packages/api/src/invoicing/lib/cash-register-*"
   - "packages/api/src/invoicing/lib/counter-*"
+  - "packages/api/src/invoicing/lib/{session-close,session-auto-close,owed-z}.ts"
   - "packages/services/src/biz/document/**"
   - "packages/config/src/pos-*"
   - "packages/db/src/models/pos-*"
@@ -54,6 +55,27 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   (mobile/voucher were accepted per transaction but never summed, so the close screen had no
   expected value for them). `closingBalance`/`expectedBalance`/`difference` keep their
   cash-only meaning — the JE overage/shortage handler reads them.
+
+## FR-9.11 / FR-9.12 — a session somebody forgot closes by itself; its Z owed (#1349, 2026-12-17)
+
+Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-of-day-close.md). Code: `invoicing/lib/session-close.ts`
+(the close, moved whole out of `pos.controller.ts`), `session-auto-close.ts`, `owed-z.ts`. Tests:
+`integration/till-session-auto-close.flow.test.ts`.
+
+- ⚠ **The close is one function, `session-close.ts#closeSession`**, for a person's close and the automatic one
+  (`auto`). The route keeps only who may close and its key's replay. A change to the close changes both: the claim and
+  its lease are the automatic close's lock too, which is why two processes never both close one session.
+- ⚠ **Nobody counted an automatic close**: `closingBreakdown` holds `expected` only (`uncountedBreakdown`), and
+  `closingBalance` / `difference` stay unset, so the JE handler books no overage or shortage. Never fill them with
+  zeros: a counted 0 is a shortage of the whole drawer.
+- ⚠ **An owed Z goes first in every turn on its device** (`fiscal/device-turn.ts#setTurnOpener`, installed on import by
+  `invoicing/lib/owed-z.ts`). A turn whose owed Z does not print throws `ZOwedError`, which is a `device_busy` (nothing
+  of the turn's own document was sent): a sale reads it as not printed, a float stays owed, a close answers 409
+  `z_owed`. The doors that print ask first (`assertSaleMayOpen` → `printOwedZOfWarehouse`), so a sale is refused before
+  it is written rather than written without its receipt.
+- ⚠ **An owed Z is never printed twice**: what the device said before it (registers, counter) is on the attempt, and a
+  lost answer is judged by `judgeLostZ`. A device that cannot say leaves it `unknown`, and only a manager's word in POS
+  Sessions settles it. A dropped bridge mid-Z is NOT `not_connected` for this (`zMayHavePrinted`): it may have run.
 
 ## FR-21 — one cash register (#171; R1–R5 on production 2026-10-27)
 

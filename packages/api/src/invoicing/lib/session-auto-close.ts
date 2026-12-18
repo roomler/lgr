@@ -1,0 +1,126 @@
+/**
+ * FR-9.11 (#1349): a till session somebody forgot closes by itself, at the org's time.
+ *
+ * People close their own sessions and print their own Z, as before. This is the fallback for a session still open
+ * once the org's time (`settings.cashRegister.autoClose`, a time of the org's own day, `settings.timezone`) has
+ * passed: one opened before that moment. A session opened after it is somebody working, and is left for the next.
+ *
+ *  - **On the org's home only** (`homeScope`): the close is a write.
+ *  - **Every pod looks** (`every-pod`), and the close's own claim (`open` → `closing_control`, with its lease) is the
+ *    lock, so two processes never both close a session. A device another pod holds is that pod's to close on, where
+ *    its turn is; one nobody holds is closed by whichever claims first.
+ *  - **Never under a sale.** A device whose turn is taken (a sale, a storno, a report printing), one whose bridge has
+ *    only just dropped, a session with a document nobody finished (the close's own refusal), or a Z that does not get
+ *    the device's turn within `AUTO_CLOSE_TURN_WAIT_MS`: the session stays open, and the next pass tries again.
+ *  - A session being closed (`closing_control`) is not touched: a live close is somebody's, and a dead one goes back
+ *    to `open` by the path that reopens it (`reopenDeadClose`), after which a pass closes it.
+ *  - **The close is the person's** (`session-close.ts#closeSession`), with `auto`: nobody counted, the system is the
+ *    actor, and a Z the device does not run is owed on it (`owed-z.ts`).
+ */
+import { FiscalDevice, Org, POSSession, User } from 'db/models'
+import { homeScope } from 'db/home/home'
+import { logger } from 'services/logger'
+import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { BULGARIAN_TIME_ZONE, knownTimeZone, localDayOf, localInstant } from 'services/biz/local-day'
+import { isDeviceConnected, lostHereAt } from 'fiscal/fiscal-device.service'
+import { deviceTurnTaken } from 'fiscal/device-turn'
+import { fiscalSelf } from 'fiscal/fiscal-route'
+import { closeSession } from './session-close.js'
+
+/** The time an org that turned the close on without choosing one closes at: before the update window opens at 22:00. */
+export const AUTO_CLOSE_DEFAULT_TIME = '21:00'
+
+/** How long the automatic close waits for the device's turn: a sale in it, and the next pass tries again. */
+export const AUTO_CLOSE_TURN_WAIT_MS = 5_000
+
+/** A bridge lost this recently may be coming back (#869): its device is looked at again on the next pass. */
+export const RECENTLY_LOST_MS = 30_000
+
+const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/
+
+/** The org's time as a moment: the latest one, today's or yesterday's, that is not after `now`, in `timeZone`. */
+export function lastCloseMoment(now: Date, time: string | undefined, timeZone: string): Date {
+  const [, h, m] = TIME.exec(time ?? '') ?? TIME.exec(AUTO_CLOSE_DEFAULT_TIME)!
+  const today = localDayOf(now, timeZone)
+  const at = localInstant(today, Number(h), Number(m), 0, 0, timeZone)
+  if (at.getTime() <= now.getTime()) return at
+  const [y, mo, d] = today.split('-').map(Number)
+  const yesterday = new Date(Date.UTC(y, mo - 1, d - 1)).toISOString().slice(0, 10)
+  return localInstant(yesterday, Number(h), Number(m), 0, 0, timeZone)
+}
+
+export type AutoCloseOutcome =
+  | { sessionId: string; closed: true; fiscalStatus: string }
+  | { sessionId: string; closed: false; reason: string }
+
+/** Why a session's device keeps it open this pass, or null when the close may go ahead here. */
+async function deviceWait(orgId: string, warehouseId: string): Promise<string | null> {
+  const devices = await FiscalDevice.find({ orgId, warehouseId, isActive: true }, { _id: 1, deviceNumber: 1 }).lean().exec()
+  for (const d of devices) {
+    const id = String(d._id)
+    if (deviceTurnTaken(id)) return 'device_busy'
+    const lost = lostHereAt(id)
+    if (lost !== undefined && Date.now() - lost < RECENTLY_LOST_MS) return 'bridge_just_lost'
+  }
+  if (devices.some(d => isDeviceConnected(String(d._id)))) return null
+  // Held by another process: its turn is there, and so is its close.
+  for (const d of devices) {
+    const row: any = await livePresence({ orgId, deviceNumber: String(d.deviceNumber) })
+    if (row && row.podId !== POD_ID && !(fiscalSelf() && row.podAddr === fiscalSelf())) return 'held_elsewhere'
+  }
+  return null
+}
+
+/** One session, closed by itself if nothing keeps it open this pass. */
+export async function autoCloseSession(orgId: string, session: any): Promise<AutoCloseOutcome> {
+  const sessionId = String(session._id)
+  const wait = await deviceWait(orgId, String(session.warehouseId))
+  if (wait) return { sessionId, closed: false, reason: wait }
+
+  // The bookings and the documents the close finishes carry the session's cashier; the trail says the system closed it.
+  const cashier: any = await User.findOne({ _id: session.cashierId, orgId }, { operatorCode: 1, firstName: 1, lastName: 1 }).lean().exec()
+  const user = { id: String(session.cashierId), operatorCode: cashier?.operatorCode, firstName: cashier?.firstName, lastName: cashier?.lastName }
+  const refused = (code: number, body: any) => ({ refused: code, body })
+  const answer = await closeSession({
+    orgId, id: sessionId, session, user, body: {}, isManager: false, status: refused,
+    auto: { waitMs: AUTO_CLOSE_TURN_WAIT_MS },
+  })
+  if (answer?.refused) {
+    return { sessionId, closed: false, reason: String(answer.body?.code ?? answer.body?.message ?? answer.refused) }
+  }
+  return { sessionId, closed: true, fiscalStatus: answer.fiscalStatus }
+}
+
+/**
+ * One pass: every org homed here that turned the close on, and in each the sessions still open that were opened before
+ * its latest closing moment. One org's or one session's failure stops nothing else.
+ */
+export async function autoCloseTick(now = new Date()): Promise<{ orgs: number; outcomes: AutoCloseOutcome[] }> {
+  const orgs: any[] = await Org.find(
+    { 'settings.cashRegister.autoClose.enabled': true, ...(await homeScope('_id')) },
+    { 'settings.cashRegister.autoClose': 1, 'settings.timezone': 1 },
+  ).lean().exec()
+  const outcomes: AutoCloseOutcome[] = []
+  for (const org of orgs) {
+    const orgId = String(org._id)
+    try {
+      const zone = knownTimeZone(org.settings?.timezone) ?? BULGARIAN_TIME_ZONE
+      const moment = lastCloseMoment(now, org.settings?.cashRegister?.autoClose?.time, zone)
+      const open: any[] = await POSSession.find({ orgId: org._id, status: 'open', openedAt: { $lt: moment } }).lean().exec()
+      for (const session of open) {
+        try {
+          const outcome = await autoCloseSession(orgId, session)
+          outcomes.push(outcome)
+          if (outcome.closed) logger.info({ orgId, sessionId: outcome.sessionId, fiscalStatus: outcome.fiscalStatus }, 'Till session closed by itself (FR-9.11)')
+          else logger.info({ orgId, sessionId: outcome.sessionId, reason: outcome.reason }, 'Till session left open this pass: the next one tries again')
+        } catch (e: any) {
+          outcomes.push({ sessionId: String(session._id), closed: false, reason: 'error' })
+          logger.error({ orgId, sessionId: String(session._id), err: e?.message }, 'Automatic close of a till session failed')
+        }
+      }
+    } catch (e: any) {
+      logger.error({ orgId, err: e?.message }, 'Automatic close pass failed for org')
+    }
+  }
+  return { orgs: orgs.length, outcomes }
+}

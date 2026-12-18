@@ -37,6 +37,8 @@ import { receiptMode } from 'services/biz/cash-register/receipt-mode'
 import { mapTaxRateToVatGroup } from 'fiscal/vat-groups'
 import { fiscalOperation } from 'fiscal/in-flight'
 import { deviceTurn, inDeviceTurn } from 'fiscal/device-turn'
+// FR-9.12: a Z a session's close owes its device goes first in each turn on it (installed on import).
+import { printOwedZOfWarehouse, readZEvidence, type ZEvidence } from './owed-z.js'
 import { printerForOperation } from 'fiscal/bridge-hold'
 import { fiscalSelf } from 'fiscal/fiscal-route'
 import { stagedPrint } from 'fiscal/print-stage'
@@ -370,12 +372,18 @@ export async function floatInItsOwnTurn(deviceId: string, deviceNumber: string, 
  * that lost its answer is settled by the second look's read of `ServIn`, before the Z clears it. A float that
  * does not get there never stops the Z, and the session's report says so.
  */
-export function zReportOwingFloat(deviceId: string, deviceNumber: string, sessionId: string): Promise<ZReportResult> {
+export function zReportOwingFloat(
+  deviceId: string, deviceNumber: string, sessionId: string,
+  opts: { waitMs?: number; evidence?: (e: ZEvidence) => void } = {},
+): Promise<ZReportResult> {
   const p = getPrinter(deviceId)
   return fiscalOperation(() => deviceTurn(deviceId, async () => {
     for (let look = 0; look < 2; look++) await registerOpeningFloat(floatPrinterOf(p, deviceNumber), sessionId, { closing: true })
+    // FR-9.11: a close nobody waits for keeps what the device says before its Z, read in the Z's turn, so a Z whose
+    // answer is lost and is owed from then on is not printed twice (`owed-z.ts#judgeLostZ`).
+    if (opts.evidence) opts.evidence(await readZEvidence(p))
     return p.printDailyZReport()
-  }))
+  }, opts.waitMs ? { waitMs: opts.waitMs } : {}))
 }
 
 /**
@@ -469,6 +477,10 @@ function assertStornoTender(refund: { method: string; amount: number }[] | undef
  * production mode only). For a NEW document only: a retry of one that already opened must finish.
  */
 export async function assertSaleMayOpen(orgId: string, warehouseId: unknown): Promise<void> {
+  // FR-9.12: a Z a session closed by itself owes a device held here prints first. One that does not print refuses the
+  // sale before anything of it is written, in the words of why.
+  const owed = await printOwedZOfWarehouse(orgId, warehouseId)
+  if (owed) throw new RegisterRefusal(409, { code: 'z_owed', message: owed })
   const verdict = await maySaleOpen(orgId, warehouseId as any)
   if (verdict.ok) return
   throw new RegisterRefusal(409, {

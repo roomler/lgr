@@ -66,14 +66,17 @@ async function settled(session: any, deviceNumber: string): Promise<void> {
 
 /**
  * Register what `sessionId` still owes, in this turn on the device. Nothing owed, nothing sent.
- * `closing`: from the close itself, in the Z's turn. Otherwise only an open session's: a document that
+ * `closing`: from the close itself, in the Z's turn; `owedZ`: from a Z a closed session owes, in its turn. Otherwise only an open session's: a document that
  * outlives its session's claim prints after the Z, on the next day.
  */
-export async function registerOpeningFloat(printer: FloatPrinter, sessionId: unknown, opts: { closing?: boolean } = {}): Promise<void> {
+export async function registerOpeningFloat(printer: FloatPrinter, sessionId: unknown, opts: { closing?: boolean; owedZ?: boolean } = {}): Promise<void> {
   if (!sessionId || !printer.readServiceCash || !printer.moveServiceCash) return
   let session: any
   try {
-    session = await POSSession.findOne({ _id: sessionId, 'deviceFloat.state': 'pending', status: opts.closing ? 'closing_control' : 'open' }).lean().exec()
+    // `owedZ` (FR-9.12): a session closed by itself with its Z owed, whose Z now runs. Its float goes first, as a
+    // close's does: the Z is the last document that can show it.
+    const where = opts.owedZ ? { status: 'closed', fiscalStatus: 'owed' } : { status: opts.closing ? 'closing_control' : 'open' }
+    session = await POSSession.findOne({ _id: sessionId, 'deviceFloat.state': 'pending', ...where }).lean().exec()
     if (!session) return
 
     const { deviceNumber } = printer

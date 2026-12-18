@@ -22,7 +22,7 @@ function form(over: Partial<OrgSaveForm> = {}): OrgSaveForm {
     baseCurrency: 'EUR', defaultLocale: 'en',
     vatEnabled: true, vatRates: vatRowsOf(ROWS, 20),
     defaultCostingMethod: 'wac', allowNegativeStock: false,
-    cashRegister: {}, requireConnectedDevice: true,
+    cashRegister: {}, requireConnectedDevice: true, autoCloseEnabled: false, autoCloseTime: '21:00',
     digestEnabled: false, digestHour: 7, digestLocale: '', digestRecipients: [], digestSections: {},
     ...over,
   }

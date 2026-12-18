@@ -306,6 +306,9 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   // #1248: the receipt another system printed for an imported invoice, which a refund's storno cites. Its storno's right.
   ['POST invoices/:id/foreign-receipt', any('cash-sales.storno')],
   ['POST trade/pos/session/:id/device-report', self('devices.report, as the device page (pos.controller)', ['devices.report'])],
+  // FR-9.12 (#1349): the Z a session closed by itself owes its device, printed by hand from POS Sessions, or a manager's
+  // word on one that may have printed. A manager's: the close's own `till.manage-sessions`.
+  ['POST trade/pos/session/:id/owed-z', any('till.manage-sessions')],
   ['POST doc-import/extract', any('doc-import.extract')],
   ['POST doc-import/analyze', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],
   ['POST doc-import/commit', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],

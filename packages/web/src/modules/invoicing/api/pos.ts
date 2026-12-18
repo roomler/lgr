@@ -189,6 +189,15 @@ export async function printSessionReport(sessionId: string): Promise<{ printed: 
   return data
 }
 
+/**
+ * FR-9.12 (#1349): the Z a session closed by itself owes its device, printed now (a manager). `printed`: the manager's
+ * word on an attempt that may have printed, after looking at the device.
+ */
+export async function printOwedZ(sessionId: string, printed?: boolean): Promise<{ session: any }> {
+  const { data } = await httpClient.post(orgPath(`${BASE}/${sessionId}/owed-z`), printed === undefined ? {} : { printed })
+  return data
+}
+
 /** The device a session's reports print on, and what of the session they leave out (its text receipts). */
 export interface SessionDeviceReport {
   notOnDevice: { receipts: number; amount: number | null; currency: string } | null

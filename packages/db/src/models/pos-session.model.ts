@@ -55,8 +55,33 @@ export interface IPOSSession extends Document {
    * admin explicitly bypassed. `failed` = the device was reachable-but-broken; the session
    * is NOT closed in that case.
    */
-  fiscalStatus?: 'closed' | 'skipped' | 'failed'
+  fiscalStatus?: 'closed' | 'skipped' | 'failed' | 'owed'
   fiscalError?: string
+  /**
+   * FR-9.11 (#1349): the session was closed by itself, at the org's time (`settings.cashRegister.autoClose`), because
+   * nobody had. Nothing was counted: `closingBreakdown` holds `expected` only, and no difference is booked.
+   */
+  autoClosedAt?: Date
+  /**
+   * FR-9.12 (#1349): the Z this session's close could not run, because its device did not answer then
+   * (`fiscalStatus: 'owed'`). It runs once, first in the device's next turn, and its answer lands here as a close's
+   * does (`zReport`, `zReportNumber`, `fiscalClosedAt`, `fiscalStatus: 'closed'`). `attemptedAt`: an attempt went
+   * out, and what the device said before it (`counterBefore`, `registersBefore`) says later whether it printed.
+   * `unknown`: it may have printed and the device cannot say: a manager settles it in POS Sessions.
+   */
+  zOwed?: {
+    deviceId: Types.ObjectId
+    deviceNumber?: string
+    state: 'owed' | 'unknown' | 'printed' | 'settled'
+    since: Date
+    counterBefore?: number
+    /** What the device's cash registers held before the attempt (cash + ServIn + ServOut): a Z zeroes them. */
+    registersBefore?: number
+    attemptedAt?: Date
+    error?: string
+    printedAt?: Date
+    settledBy?: Types.ObjectId
+  }
   zReportNumber?: string
   /**
    * The Z's own answer, as its driver returned it: the raw text and what it read of it. The device's words,
@@ -133,8 +158,27 @@ const posSessionSchema = new Schema<IPOSSession>(
       counted: Number,
       difference: Number,
     }],
-    fiscalStatus: { type: String, enum: ['closed', 'skipped', 'failed'] },
+    fiscalStatus: { type: String, enum: ['closed', 'skipped', 'failed', 'owed'] },
     fiscalError: String,
+    autoClosedAt: Date,
+    zOwed: {
+      type: new Schema(
+        {
+          deviceId: { type: Schema.Types.ObjectId, ref: 'FiscalDevice', required: true },
+          deviceNumber: String,
+          state: { type: String, enum: ['owed', 'unknown', 'printed', 'settled'], required: true },
+          since: { type: Date, required: true },
+          counterBefore: Number,
+          registersBefore: Number,
+          attemptedAt: Date,
+          error: String,
+          printedAt: Date,
+          settledBy: { type: Schema.Types.ObjectId, ref: 'User' },
+        },
+        { _id: false },
+      ),
+      required: false,
+    },
     zReportNumber: String,
     zReport: {
       type: new Schema(
@@ -176,6 +220,8 @@ posSessionSchema.index({ orgId: 1, sessionNumber: 1 })
 // FR-23: every `/send`, `/payments` and `/receipt` asks for whoever's open session, and with none open
 // the index above fetches every session they ever had, each with its stored report.
 posSessionSchema.index({ orgId: 1, cashierId: 1, openedAt: -1 }, { name: 'open_session_of_cashier', partialFilterExpression: { status: 'open' } })
+// FR-9.12: every turn on a device asks whether a Z is owed on it, so the question is an index's.
+posSessionSchema.index({ 'zOwed.deviceId': 1 }, { name: 'z_owed_on_device', partialFilterExpression: { fiscalStatus: 'owed' } })
 posSessionSchema.index(
   { orgId: 1, clientKey: 1 },
   { unique: true, partialFilterExpression: { clientKey: { $type: 'string' } } },

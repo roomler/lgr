@@ -385,6 +385,13 @@ setTimeout(async () => {
       name: 'daily-digest', where: 'every-pod', intervalMs: config.digest.checkIntervalMs, immediate: true,
       ...lazy(() => import('services/biz/digest/digest-runner.service'), m => m.digestTick()),
     },
+    // FR-9.11 (#1349) — a till session somebody forgot closes by itself at its org's time, on the org's home. Every
+    // pod: each closes on the devices it holds, and the close's own claim is the lock. The immediate pass catches up a
+    // time a restart missed.
+    {
+      name: 'session-auto-close', where: 'every-pod', intervalMs: config.sessionAutoClose.checkIntervalMs, immediate: true,
+      ...lazy(() => import('./invoicing/lib/session-auto-close.js'), m => m.autoCloseTick()),
+    },
     // FR-25 R3 — the shadow ledger posted each night after the import (04:00 Sofia), for every org homed here whose
     // shadow a person started. `one`: it writes, so one process at a time. No immediate pass: the hour decides, and a
     // night a restart missed is caught up by the next, whose window is the whole shadow.

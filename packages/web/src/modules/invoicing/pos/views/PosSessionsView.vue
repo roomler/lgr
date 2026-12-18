@@ -72,6 +72,31 @@
         >
           <template #item.status="{ item }">
             <StatusPipeline :steps="[$t('pos.sessions.states.open'), $t('pos.sessions.states.closed')]" :current="$t(`pos.sessions.states.${item.status}`)" />
+            <!-- FR-9.11/9.14 (#1349): what a manager sees the next morning: closed by itself, nobody counted, and a Z still owed. -->
+            <div v-if="item.autoClosedAt || item.fiscalStatus === 'owed'" class="d-flex flex-wrap ga-1 mt-1">
+              <v-chip
+                v-if="item.autoClosedAt"
+                size="x-small"
+                color="info"
+                variant="tonal"
+                prepend-icon="mdi-clock-check-outline"
+                :title="$t('pos.sessions.autoClosedTitle', { at: formatDateTime(item.autoClosedAt) })"
+                data-testid="session-auto-closed"
+              >
+                {{ $t('pos.sessions.autoClosed') }}
+              </v-chip>
+              <v-chip
+                v-if="item.fiscalStatus === 'owed'"
+                size="x-small"
+                color="warning"
+                variant="tonal"
+                prepend-icon="mdi-printer-alert"
+                :title="item.zOwed?.state === 'unknown' ? $t('pos.sessions.zOwedUnknownTitle') : $t('pos.sessions.zOwedTitle', { error: item.zOwed?.error || '-' })"
+                data-testid="session-z-owed"
+              >
+                {{ $t('pos.sessions.zOwed') }}
+              </v-chip>
+            </div>
           </template>
           <template #item.openingBalance="{ item }">
             {{ fmtCurrency(item.openingBalance) }}
@@ -122,6 +147,20 @@
                 data-testid="session-close-again"
                 @click="closeAgain(item)"
               />
+              <!-- FR-9.12: the Z a session closed by itself owes its device, printed by hand by a manager, in case the
+                   device came back while nobody sells. One that may have printed asks the manager's word instead. -->
+              <v-btn
+                v-if="item.fiscalStatus === 'owed' && canSkipFiscal"
+                icon="mdi-printer-check"
+                size="small"
+                variant="text"
+                color="warning"
+                :loading="owedPrinting === item._id"
+                :title="$t('pos.sessions.printOwedZ')"
+                :aria-label="$t('pos.sessions.printOwedZ')"
+                data-testid="session-print-owed-z"
+                @click="onPrintOwedZ(item)"
+              />
               <!-- The device's own reports, for whoever runs the devices. No Z: it runs only through
                    a session's close, and one printed here would make that close print zeros. -->
               <v-menu v-if="runsDevices" @update:model-value="(open: boolean) => open && loadReportDevice(item)">
@@ -162,6 +201,20 @@
         </v-data-table-server>
       </v-card-text>
     </v-card>
+
+    <!-- FR-9.12: an attempt at the owed Z that may have printed. Only a person looking at the device can say. -->
+    <v-dialog :model-value="!!owedAsk" max-width="480" @update:model-value="(v: boolean) => { if (!v) owedAsk = null }">
+      <v-card v-if="owedAsk" data-testid="owed-z-ask">
+        <v-card-title>{{ $t('pos.sessions.printOwedZ') }}</v-card-title>
+        <v-card-text>{{ $t('pos.sessions.zOwedUnknownAsk', { number: owedAsk.sessionNumber }) }}</v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="owedAsk = null">{{ $t('common.cancel') }}</v-btn>
+          <v-btn variant="text" data-testid="owed-z-not-printed" @click="onPrintOwedZ(owedAsk, false)">{{ $t('pos.sessions.zOwedNotPrinted') }}</v-btn>
+          <v-btn color="primary" variant="flat" data-testid="owed-z-printed" @click="onPrintOwedZ(owedAsk, true)">{{ $t('pos.sessions.zOwedWasPrinted') }}</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
 
     <v-dialog v-model="reportOpen" max-width="520">
       <v-card>
@@ -248,7 +301,7 @@ import { useListQueryState } from 'ui-shared/composables/useListQueryState'
 import ChartView from 'ui-shared/components/ChartView.vue'
 import EntityLink from 'ui-shared/components/EntityLink'
 import {
-  getSessionDeviceReport, getSessionReport, printSessionDeviceReport, printSessionReport, type SessionDeviceReportBody,
+  getSessionDeviceReport, getSessionReport, printOwedZ, printSessionDeviceReport, printSessionReport, type SessionDeviceReportBody,
 } from '../../api/pos'
 import { listFiscalDevices } from '../../api/fiscal-devices'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -282,6 +335,26 @@ const closeDied = (item: any) => item.status === 'closing_control' && (!item.clo
 function closeAgain(item: any) {
   closing.value = item
   closeOpen.value = true
+}
+// FR-9.12: the owed Z by hand. An attempt that may have printed: the manager looked at the device, and says.
+const owedPrinting = ref('')
+const owedAsk = ref<any>(null)
+async function onPrintOwedZ(item: any, printed?: boolean) {
+  if (item.zOwed?.state === 'unknown' && printed === undefined) {
+    owedAsk.value = item
+    return
+  }
+  owedAsk.value = null
+  owedPrinting.value = item._id
+  try {
+    await printOwedZ(item._id, printed)
+    showSuccess(t(printed ? 'pos.sessions.owedZSettled' : 'pos.sessions.owedZPrinted'))
+    void fetchItems()
+  } catch (e: any) {
+    showError(e?.response?.data?.message || t('common.operationFailed'))
+  } finally {
+    owedPrinting.value = ''
+  }
 }
 function onClosedAgain() {
   closing.value = null

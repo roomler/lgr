@@ -245,6 +245,28 @@
             persistent-hint
             color="primary"
           />
+          <!-- FR-9.11 (#1349): a session somebody forgot closes by itself at this time of the org's day. -->
+          <v-switch
+            v-model="form.autoCloseEnabled"
+            class="mt-4"
+            :label="$t('settings.cashRegister.autoClose')"
+            :hint="$t('settings.cashRegister.autoCloseHint')"
+            persistent-hint
+            color="primary"
+            data-testid="auto-close-enabled"
+          />
+          <v-text-field
+            v-if="form.autoCloseEnabled"
+            v-model="form.autoCloseTime"
+            type="time"
+            class="mt-4"
+            style="max-width: 220px"
+            :label="$t('settings.cashRegister.autoCloseTime')"
+            :hint="$t('settings.cashRegister.autoCloseTimeHint', { zone: orgTimezone })"
+            persistent-hint
+            :rules="[(v: string) => /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(v || '') || $t('settings.cashRegister.autoCloseTimeInvalid')]"
+            data-testid="auto-close-time"
+          />
         </v-card-text>
       </v-card>
 
@@ -517,6 +539,8 @@ const form = reactive({
   // The cash register block as loaded, so a save keeps what this page does not edit.
   cashRegister: {} as Record<string, unknown>,
   requireConnectedDevice: true,
+  autoCloseEnabled: false,
+  autoCloseTime: '21:00',
   subscription: null as any,
   // FR-11 (#21) — daily digest.
   digestEnabled: false,
@@ -648,6 +672,8 @@ onMounted(async () => {
     form.cashRegister = { ...(org.settings?.cashRegister || {}) }
     // Unset means required (the server's rule).
     form.requireConnectedDevice = org.settings?.cashRegister?.requireConnectedDevice !== false
+    form.autoCloseEnabled = org.settings?.cashRegister?.autoClose?.enabled === true
+    form.autoCloseTime = org.settings?.cashRegister?.autoClose?.time || '21:00'
     form.subscription = org.subscription || null
 
     // FR-11 (#21) — daily digest. Sections default ON: a digest nobody tuned should be the

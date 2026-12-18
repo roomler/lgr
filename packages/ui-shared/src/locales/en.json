@@ -1461,7 +1461,12 @@
     "cashRegister": {
       "title": "Cash register",
       "requireConnectedDevice": "A sale needs a connected fiscal printer",
-      "requireConnectedDeviceHint": "On, a sale and a cash or card invoice need an open session and a connected fiscal printer, and LGR prints the fiscal receipt. Off, LGR prints nothing: cash and card invoices are paid as they are issued, with no receipt. A new organization starts off."
+      "requireConnectedDeviceHint": "On, a sale and a cash or card invoice need an open session and a connected fiscal printer, and LGR prints the fiscal receipt. Off, LGR prints nothing: cash and card invoices are paid as they are issued, with no receipt. A new organization starts off.",
+      "autoClose": "Close a session left open by itself",
+      "autoCloseHint": "For a session somebody forgot to close. At the time below, a session still open (opened before that time) closes by itself, with its Z-report when the fiscal device answers. When it does not, the session closes without one, and the Z-report prints first when the device is back. Nobody counted the drawer, so no difference is booked. People close their sessions as before.",
+      "autoCloseTime": "Closes at",
+      "autoCloseTimeHint": "Time of day in the organization's time zone ({zone})",
+      "autoCloseTimeInvalid": "A time of day, HH:MM"
     }
   },
   "admin": {
@@ -3356,7 +3361,18 @@
         "open": "open",
         "closed": "closed",
         "closing_control": "closing"
-      }
+      },
+      "autoClosed": "Closed by itself",
+      "autoClosedTitle": "Nobody closed it, so it closed by itself at {at}. Nobody counted the drawer.",
+      "zOwed": "Z-report owed",
+      "zOwedTitle": "The fiscal device did not answer at the close. Its Z-report prints first when the device is back. Last error: {error}",
+      "zOwedUnknownTitle": "An attempt to print the Z-report may have printed, and the device cannot say. A manager checks the device.",
+      "printOwedZ": "Print the owed Z-report",
+      "owedZPrinted": "The owed Z-report printed",
+      "owedZSettled": "The Z-report is recorded as printed",
+      "zOwedUnknownAsk": "An attempt to print the Z-report of session {number} may have printed, and the device cannot say. Check the last Z-report on the device: is it this session's?",
+      "zOwedNotPrinted": "No, print it",
+      "zOwedWasPrinted": "Yes, it printed"
     }
   },
   "cashRegister": {

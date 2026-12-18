@@ -66,6 +66,9 @@ export interface OrgSaveForm {
   allowNegativeStock: boolean
   cashRegister: Record<string, unknown>
   requireConnectedDevice: boolean
+  /** FR-9.11 (#1349): the close of a session somebody forgot, at `autoCloseTime` (`HH:MM`) of the org's day. */
+  autoCloseEnabled: boolean
+  autoCloseTime: string
   digestEnabled: boolean
   digestHour: number
   digestLocale: string
@@ -127,6 +130,7 @@ export function orgSavePayload(form: OrgSaveForm) {
       cashRegister: {
         ...form.cashRegister,
         requireConnectedDevice: form.requireConnectedDevice,
+        autoClose: { enabled: form.autoCloseEnabled, time: form.autoCloseTime },
       },
       // FR-11.1 (#21). The route writes each value sent to its own path, so the sections this page has no
       // switch for (Backups, the server's own) stay as they are stored.
