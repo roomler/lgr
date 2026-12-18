@@ -153,7 +153,7 @@ export async function prepareRefund(orgId: string, user: RegisterUser & { role?:
   await assertPrinterConnected(orgId, String(session.warehouseId), context)
   const printer = context.printer!
   assertTillTender([tender], tender.amount, printer)
-  await assertSaleMayOpen(orgId, session.warehouseId)
+  await assertSaleMayOpen(orgId, session.warehouseId, printer)
   // The device says how it prints (`receiptMode`). A device that cannot say counts as fiscal here and
   // is asked again in the storno's turn, where it decides.
   const mode = await receiptMode(printer).catch((): ReceiptMode => 'fiscal')

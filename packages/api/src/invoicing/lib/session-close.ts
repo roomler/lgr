@@ -14,6 +14,8 @@ import { Invoice, Org, POSSession } from 'db/models'
 import { loadPosRows } from 'services/biz/cash-register/pos-union'
 import { bookedOnItsSession, releaseOrphanClaimsOfSession } from 'services/biz/cash-register/register.service'
 import { isDeviceConnected, getPrinter, lostHereAt } from 'fiscal/fiscal-device.service'
+import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { fiscalSelf } from 'fiscal/fiscal-route'
 import { config } from 'config'
 import type { ZReportResult } from 'fiscal/types'
 import { buildSessionReport, formatSessionReport, type SessionReport } from 'services/biz/cash-register/session-report'
@@ -208,6 +210,17 @@ export async function autoCloseDevice(orgId: string, session: any): Promise<{ de
   return device ? { device } : { ambiguous: true }
 }
 
+/**
+ * FR-9.11 (#1349, fourth review): who holds the device now, read from this process and from the presence rows of every
+ * pod: `held_here`, `held_elsewhere` (another process holds it, and its turn is there), or null when nothing does.
+ */
+export async function deviceHeldNow(orgId: string, device: { id: string; deviceNumber?: string }): Promise<'held_here' | 'held_elsewhere' | null> {
+  if (isDeviceConnected(device.id)) return 'held_here'
+  const row: any = await livePresence({ orgId, deviceNumber: String(device.deviceNumber) })
+  if (row && row.podId !== POD_ID && !(fiscalSelf() && row.podAddr === fiscalSelf())) return 'held_elsewhere'
+  return null
+}
+
 /** FR-9.11: what an automatic close answers for a session whose device is not one device (`autoCloseDevice`). */
 export const DEVICE_AMBIGUOUS = {
   code: 'device_ambiguous',
@@ -301,6 +314,27 @@ export function uncountedBreakdown(expected: Omit<ExpectedTotals, 'cashOnDeliver
 /** What an owed Z first in a close's turn adds to its lease: the Z, and a float it may still owe, looked at twice. */
 export const OWED_Z_LEASE_MS = 2 * SERVICE_CASH_MAX_MS + REPORT_MAX_MS
 
+/**
+ * A close whose hold on the session went before its Z (its lease lapsed while it waited for the device's turn, and
+ * another press put the session back, or took it): nothing of its Z was sent, and somebody else has the session now.
+ * Said in the org's language by its code (`receiptRefusalKey`), never "already being closed" over an open session.
+ */
+export const CLOSE_TAKEN_OVER = {
+  code: 'close_taken_over',
+  message: 'This close waited for the fiscal device for too long, and another close of the session took over meanwhile. Nothing was printed for this one. Look at the session: if it is still open, close it again.',
+} as const
+
+/**
+ * FR-9.11 (#1349, fourth review): what an automatic close answers when the device answered and refused its Z (locked, not
+ * fiscalized, a refusal that is neither "busy" nor one with a paper or printer state). As a person's close: the session
+ * stays open, marked for a person (`autoCloseLeft`), and the till keeps selling. Only a device that is not online owes
+ * its Z (the owner's ruling).
+ */
+export const DEVICE_REFUSED_Z = {
+  code: 'device_refused',
+  message: 'The fiscal device refused the Z-report: the session stays open, for a person to close once the device is put right.',
+} as const
+
 /** A close whose lease went while it waited for its turn: nothing of its Z was sent. */
 class CloseLapsedError extends Error {
   constructor() {
@@ -387,13 +421,15 @@ export async function closeSession(input: CloseInput): Promise<any> {
    * closing" instead. The automatic close takes the same claim, so it never closes a session a person is closing.
    */
   const closeLeaseUntil = new Date(Date.now() + CLOSE_LEASE_MS)
+  /** The automatic close's mark on its claim: what it writes later is conditional on it too (`holdsIt`). */
+  const autoCloseClaimedAt = auto ? new Date() : undefined
   // ⚠ The automatic close's claim carries every exclusion its pass read with (`autoClosable`): what the pass read may
   // be minutes old by now. And it reads the session as it was (the pre-image): the mark it unsets for a person's close
   // (`closeInterruptedUntold`) may have landed since that person's route read the session.
   const claimed = await POSSession.findOneAndUpdate(
     { _id: id, orgId, status: 'open', ...(auto ? autoClosable() : {}) },
     {
-      $set: { status: 'closing_control', closeLeaseUntil, ...(key ? { closeClientKey: key, closeRequestHash: hash } : {}), ...(auto ? { autoCloseClaimedAt: new Date() } : {}) },
+      $set: { status: 'closing_control', closeLeaseUntil, ...(key ? { closeClientKey: key, closeRequestHash: hash } : {}), ...(autoCloseClaimedAt ? { autoCloseClaimedAt } : {}) },
       ...(auto ? {} : { $unset: { closeInterruptedUntold: 1 } }),
     },
     { new: false },
@@ -412,9 +448,10 @@ export async function closeSession(input: CloseInput): Promise<any> {
   /**
    * What this close holds. ⚠ Every write from here on is conditional on it: past its lease somebody may
    * have put the session back, or closed it, and a close that comes back then must not undo that. Its lease is
-   * renewed when an owed Z goes first in its turn (`renewLease`), and this follows it.
+   * renewed when an owed Z goes first in its turn (`renewLease`), and this follows it. An automatic close's carries its
+   * own claim's mark (`autoCloseClaimedAt`) as well.
    */
-  const holdsIt = { _id: id, orgId, status: 'closing_control', closeLeaseUntil }
+  const holdsIt: Record<string, unknown> = { _id: id, orgId, status: 'closing_control', closeLeaseUntil, ...(autoCloseClaimedAt ? { autoCloseClaimedAt } : {}) }
 
   /** Put the session back the way we found it — a failed close must not strand it. */
   const release = async (fiscalStatus?: 'failed', fiscalError?: string, also: Record<string, unknown> = {}) => {
@@ -513,7 +550,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
     let report: ZReportResult | undefined
     // FR-9.12 (#1349, third review): a Z the device owes goes first in this close's turn, and takes as long as this one's.
     if (await deviceOwesZ(device.id) && !(await renewLease(CLOSE_LEASE_MS + OWED_Z_LEASE_MS))) {
-      return status(400, { message: 'Session is already being closed' })
+      return status(400, { ...CLOSE_TAKEN_OVER })
     }
     try {
       // #473: with the float the session still owes, which goes first in the Z's own turn. The lease is renewed in the
@@ -524,7 +561,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
     } catch (e: any) {
       const code = fiscalFailure(e).code
       // Its lease went while it waited for the turn: somebody else has the session now, and nothing of this Z was sent.
-      if (e instanceof CloseLapsedError) return status(400, { message: 'Session is already being closed' })
+      if (e instanceof CloseLapsedError) return status(400, { ...CLOSE_TAKEN_OVER })
       // FR-9.12: the device owes an earlier session's Z, and it did not print. Nothing was sent for this one.
       if (e instanceof ZOwedError) {
         await release()
@@ -540,9 +577,23 @@ export async function closeSession(input: CloseInput): Promise<any> {
       }
       const message = e?.message || 'Fiscal device error'
       if (auto) {
-        // FR-9.11: nobody is there to press Close again. The session closes and the Z is owed: one that cannot have
-        // printed simply prints later; one that may have is judged by the counter read before it, or by a manager.
         const maybe = zMayHavePrinted(e)
+        // FR-9.11 (#1349, fourth review): the device answered and refused the Z, which never ran (locked, not fiscalized,
+        // a refusal that is not "busy" and has no paper or printer state). Only a device that is not online owes its Z
+        // (the owner's ruling): this one is like a person's refused close. The session stays open, marked for a person
+        // (`autoCloseLeft`, shown on POS Sessions; not `zNotRun`, so no pass tries it again), and the till keeps selling.
+        if (!maybe && code !== 'not_connected') {
+          const error = String(message).slice(0, 300)
+          await release('failed', error, { autoCloseLeft: { reason: DEVICE_REFUSED_Z.code, at: new Date(), error } })
+          logger.warn({ orgId, sessionId: id, deviceId: device.id, err: message }, 'Automatic close: the device refused the Z-report, the session is left open for a person')
+          createAuditEntry({
+            orgId, ...who, action: 'auto_close_left',
+            module: 'pos', entityType: 'pos_session', entityId: id, entityName: session.sessionNumber,
+          })
+          return status(409, { ...DEVICE_REFUSED_Z })
+        }
+        // FR-9.11: the device is not online, or did not answer. The session closes and the Z is owed: one that cannot have
+        // printed simply prints later; one that may have is judged by the counter read before it, or by a manager.
         owe({
           error: String(message).slice(0, 300),
           // A refusal with a paper or printer state may have closed the day, and nothing the device says can tell: a
@@ -592,6 +643,21 @@ export async function closeSession(input: CloseInput): Promise<any> {
     }
   }
   // device === null → no active device on this warehouse; close proceeds as 'skipped'.
+
+  // FR-9.11 (#1349, fourth review): a Z owed with no attempt (nothing holds the device, or it went before the Z was sent)
+  // asks who holds the device once more, here, right before the close commits it as owed. `deviceWait` read the presence
+  // before the claim, and `awayTooRecently` knows only this process: a bridge that registered on another pod meanwhile
+  // holds the device now, and the session is left for the next pass, which closes it with its Z. ⚠ This narrows the
+  // window between pods; it does not close it: a bridge registering between this read and the commit is still owed.
+  // Held here now counts only for a device nothing held when the close began: one held here whose Z could not be sent
+  // is the same holder failing, and it is owed.
+  if (auto && zOwed && !zOwed.attemptedAt) {
+    const heldNow = await deviceHeldNow(orgId, device)
+    if (heldNow === 'held_elsewhere' || (heldNow === 'held_here' && !held)) {
+      await release()
+      return status(409, { code: heldNow, message: 'The fiscal device is held again: the next pass closes the session with its Z-report.' })
+    }
+  }
   const closedAt = new Date()
 
   let updated: any
@@ -619,7 +685,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
             ...(auto ? { autoClosedAt: closedAt } : {}),
             ...(zOwed ? { zOwed } : {}),
           },
-          $unset: { fiscalError: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, zNotRun: 1 },
+          $unset: { fiscalError: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, zNotRun: 1, autoCloseLeft: 1 },
         },
         { new: true, session: txn },
       ).exec()
@@ -644,13 +710,16 @@ export async function closeSession(input: CloseInput): Promise<any> {
     // Nobody was there to be told: the next person to press Close is (`closeInterruptedUntold`).
     const untold = auto ? { closeInterruptedUntold: true } : {}
     if (!zPrinted && zOwed?.attemptedAt) {
-      const kept = { zInDoubtAt: new Date(), fiscalDeviceId: device.id, ...untold }
-      await release('failed', CLOSE_INTERRUPTED_ERROR, kept)
-      await POSSession.updateOne({ _id: id, orgId, status: { $ne: 'closed' } }, { $set: kept }).exec()
+      // ⚠ Written only while this close still holds the session (`holdsIt`, with its claim's `autoCloseClaimedAt`), never
+      // over whoever holds it now (#1349, fourth review): a hold that lapsed went to `reopenDeadClose` (a press or a pass),
+      // which marks the session `zInDoubtAt` itself, and a person's close may hold it since.
+      await release('failed', CLOSE_INTERRUPTED_ERROR, { zInDoubtAt: new Date(), fiscalDeviceId: device.id, ...untold })
     } else if (zPrinted) {
       // ⚠ The Z printed and the session is open again: its answer is kept on it, and it is marked so that no pass of
       // the automatic close runs another Z over it (`zInDoubtAt`). Whoever holds it now gets the answer too, unless
-      // it is closed: the device's word is kept nowhere else.
+      // it is closed: the device's word is kept nowhere else. This is the one write a close makes on a session it no
+      // longer holds, a person's close in progress included: the Z's answer and the marks (`zInDoubtAt`,
+      // `fiscalDeviceId`, `closeInterruptedUntold` for an automatic close).
       const kept = {
         zInDoubtAt: new Date(), fiscalDeviceId: device.id, ...untold,
         ...(fiscalClosedAt ? { fiscalClosedAt } : {}), ...(zReportNumber ? { zReportNumber } : {}), ...(zReport ? { zReport } : {}),

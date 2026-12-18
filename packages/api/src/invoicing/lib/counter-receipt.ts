@@ -105,7 +105,7 @@ export async function prepareReceipt(orgId: string, user: RegisterUser, doc: any
   await assertPrinterConnected(orgId, String(session.warehouseId), context)
   await assertOperatorFor(user, context.printer)
   assertTillTender([tender], tender.amount, context.printer)
-  await assertSaleMayOpen(orgId, session.warehouseId)
+  await assertSaleMayOpen(orgId, session.warehouseId, context.printer)
 
   const currency = session.currency || settings.baseCurrency
   if (doc.currency && currency && doc.currency !== currency) {

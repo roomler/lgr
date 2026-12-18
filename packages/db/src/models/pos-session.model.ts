@@ -84,6 +84,12 @@ export interface IPOSSession extends Document {
    */
   closeInterruptedUntold?: boolean
   /**
+   * FR-9.11 (#1349, fourth review): the automatic close left this session open for a person, and why (`reason`:
+   * `device_refused`, the device answered and refused the Z; `error`, its words). POS Sessions shows it on an open
+   * session; a close that completes clears it.
+   */
+  autoCloseLeft?: { reason: string; at: Date; error?: string }
+  /**
    * FR-9.12 (#1349): the Z this session's close could not run, because its device did not answer then
    * (`fiscalStatus: 'owed'`). It runs once, first in the device's next turn, and its answer lands here as a close's
    * does (`zReport`, `zReportNumber`, `fiscalClosedAt`, `fiscalStatus: 'closed'`). `attemptedAt`: an attempt went
@@ -186,6 +192,7 @@ const posSessionSchema = new Schema<IPOSSession>(
     zNotRun: { type: new Schema({ at: Date, error: String }, { _id: false }), default: undefined },
     autoCloseClaimedAt: Date,
     closeInterruptedUntold: Boolean,
+    autoCloseLeft: { type: new Schema({ reason: String, at: Date, error: String }, { _id: false }), default: undefined },
     zOwed: {
       type: new Schema(
         {

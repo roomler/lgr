@@ -1573,7 +1573,8 @@
         "z_owed": "Z-report owed",
         "z_report_found": "Z-report found printed",
         "z_owed_not_printed": "Owed Z-report: not printed",
-        "z_owed_settled": "Owed Z-report recorded as printed by hand"
+        "z_owed_settled": "Owed Z-report recorded as printed by hand",
+        "auto_close_left": "Left open by the automatic close"
       },
       "module": {
         "accounting": "Accounting",
@@ -3124,6 +3125,8 @@
       "closedAutomaticallyTitle": "Closed automatically",
       "closingAutomaticallyTitle": "Being closed automatically",
       "closingAutomatically": "This session is being closed automatically at the organization's closing time. Look again in a moment: it closes, or, if something kept it open, it stays open and you can close it.",
+      "takenOverTitle": "Another close took over",
+      "takenOver": "This close waited for the fiscal device for too long, and another close of the session took over meanwhile. Nothing was printed for this one. Look at the session: if it is still open, close it again.",
       "closedAutomatically": "This session was closed automatically at the organization's closing time. Nothing more to close: open a new session to go on selling.",
       "interrupted": "The Z-report may have printed, and the session is open again. Check the device. If the Z-report printed, close without a fiscal report (a manager can). If it did not, close again.",
       "closeAgain": "Close this session again",
@@ -3383,6 +3386,8 @@
       "autoClosedTitle": "Nobody closed it, so it closed by itself at {at}. Nobody counted the drawer.",
       "zOwed": "Z-report owed",
       "zOwedTitle": "The fiscal device did not answer at the close. Its Z-report prints first when the device is back. Last error: {error}",
+      "autoCloseLeft": "Left open for a person",
+      "autoCloseLeftTitle": "The automatic close did not close this session: the fiscal device answered and refused its Z-report (locked, not fiscalized). The till goes on selling. Put the device right, then close the session. Device error: {error}",
       "zOwedUnknownTitle": "An attempt to print the Z-report may have printed, and the device cannot say. A manager checks the device.",
       "printOwedZ": "Print the owed Z-report",
       "owedZPrinted": "The owed Z-report printed",

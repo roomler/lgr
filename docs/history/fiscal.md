@@ -1311,3 +1311,19 @@ refused for no paper was read as never run; and a counter that did not move was 
 - **Only a sale can spend a CS number** (it draws it before its turn); a keyless storno now waits under a placeholder
   and draws in its turn. No УНП is ever spent.
 - **A paper or printer state in a Z's refusal, or a counter that did not move, is `unknown`**, for a manager.
+
+The fourth fresh review (2026-12-18) held at the merge (#1360, `f42468193`), the automatic close off in every org; its
+follow-ups landed before any org turned it on: an owed Z on D1 refused the sales, refunds and stornos of the till on D2;
+a device that answered and refused the Z (locked, not fiscalized) owed it, where the owner's ruling covered only a
+device not online; the presence read before the claim was not read again before owing; the owed session's stored report
+had no Z number; a close whose lease another press took answered "already being closed" over an open session; and the
+write after an automatic close's Z got no answer could land on a session a person held.
+
+- ⚠ **Only the owed Z of the device the document prints on refuses it** (`printOwedZOfDevice`).
+- ⚠ **A Z is owed only on a device that is not online**; one that answers and refuses it leaves the session a person's
+  (`autoCloseLeft`, `device_refused`), and the till keeps selling.
+- ⚠ **The device's presence is read again right before a close owes its Z** (`deviceHeldNow`): it narrows the window
+  between pods, and does not close it.
+- ⚠ **A close that lost its hold says so** (`close_taken_over`), and writes over whoever holds the session only a Z's
+  answer that printed.
+- ⚠ **`judgeLostZ` reads what a person on the keypad can change**: documented, with what a manager does; no guard.

@@ -38,7 +38,10 @@ requirements added since.
    close's own refusal), or a Z that does not get the device's turn within 5 s: the session stays open, and the next
    pass tries again. Nor is a Z owed on a device nothing holds whose bridge dropped in the last 30 s, or in a process
    started less than two minutes ago (`SESSION_AUTO_CLOSE_BRIDGE_GRACE_MS`), while its bridges re-register: both
-   are asked before the claim and again at the close itself (`session-close.ts#awayTooRecently`).
+   are asked before the claim and again at the close itself (`session-close.ts#awayTooRecently`). Who holds the device
+   is read once more, from every process's presence rows, right before a close commits a Z as owed
+   (`session-close.ts#deviceHeldNow`): a bridge that registered on another process since the pass looked holds the
+   device, and the session waits for the next pass. This narrows the window between processes; it does not close it.
 6. **The close is a person's** (`invoicing/lib/session-close.ts#closeSession`), with three differences:
    - nobody counted: `closingBreakdown` holds `expected` only, `closingBalance` and `difference` stay unset, so no
      overage or shortage is booked; every other booking (the journal entry, the batch) is the person's close's;
@@ -47,10 +50,16 @@ requirements added since.
      entry's actor is the system;
    - the device: **the one the session's documents printed on** (`register.fiscalDeviceNumber`, and its float's), and
      with nothing printed the warehouse's only device (`session-close.ts#autoCloseDevice`). A session whose documents
-     are on two devices, or a warehouse of two devices and nothing printed, is left for a person (`device_ambiguous`):
-     a Z owed on the wrong device closes another till's day;
-   - the Z: when the device is held here, it runs as a person's close runs it. When nothing holds it, or the Z
-     fails, the session closes without it and **the Z is owed** on that device (FR-9.12). With the printer gate off
+     are on two devices, or a warehouse of two devices and nothing printed, or on a device deactivated since, is left for
+     a person (`device_ambiguous`): a Z owed on the wrong device closes another till's day. Its Z closes the device's
+     day, sales of a session opened after the closing moment on the same device included, as a person's close does;
+   - the Z: when the device is held here, it runs as a person's close runs it. When **the device is not online**
+     (nothing holds it, it went before the Z was sent, or it gave no answer), the session closes without it and **the Z
+     is owed** on that device (FR-9.12). A device that answers and **refuses** the Z (locked, not fiscalized, a Tremol
+     NAK; not "busy", no paper or printer state) leaves the session open as a person's refused close does
+     (`fiscalStatus: 'failed'`), marked for a person (`autoCloseLeft`, `device_refused`; POS Sessions shows „Left open
+     for a person" with the device's words, the trail `auto_close_left`); no pass tries it again, and the till keeps
+     selling. With the printer gate off
      and nothing holding the device (#1266) it closes as a person's close does then, `skipped`, owing nothing. A Z the
      driver clearly refused (a Tremol NAK, a command refused before it was written, an Eltrade "not allowed now") is owed
      plainly; one that may have run is owed with what the device said before it, or `unknown` when it said nothing. An
@@ -69,7 +78,11 @@ requirements added since.
    whose page read the session while the automatic close held it, and pressed after that close put it back in doubt, is
    told `close_interrupted` (the claim reads the session as it was). An owed Z that goes first in a close's turn extends
    the close's lease by its own length (`OWED_Z_LEASE_MS`), renewed in the turn once it printed, so a long double-Z turn
-   never reads as a dead close. The automatic close never reopens, edits or repeats a close a person made.
+   never reads as a dead close. A close whose hold lapsed while it waited for the device's turn, and which another press
+   put back or took, answers 400 `close_taken_over` (nothing printed for it; look at the session, close again), in the
+   org's language. The automatic close never repeats a close a person made, and reopens only its own dead close (10.).
+   What a close writes on a session it no longer holds is only the answer of a Z that printed (7.), whoever holds it
+   now; an automatic close's Z that got no answer marks the session `zInDoubtAt` only while that close still holds it.
 9. **A failed close is a person's.** An open session with `fiscalStatus: 'failed'` is skipped unless its `zNotRun.error`
    is its `fiscalError`: a failure an older release left (a timeout, a bridge that dropped, a Z that printed and was
    not recorded) says nothing of whether the Z ran. An automatic close's Z that got no answer, then a close that could
@@ -85,7 +98,8 @@ requirements added since.
 2. **First in every turn on the device** (`fiscal/device-turn.ts#setTurnOpener`, installed by `owed-z.ts`): a sale, a
    storno, a receipt, a session's opening float, another close's Z, a report. The owed sessions' pending floats go
    first, then the Z, and its answer is kept on each session it closes (`zReport`, `zReportNumber`, `fiscalClosedAt`,
-   `fiscalStatus: 'closed'`, `zOwed.state: 'printed'`). One Z closes the device's day, so it settles every session
+   `fiscalStatus: 'closed'`, `zOwed.state: 'printed'`), and its number in the session's stored report
+   (`report.zReportNumber`), which a reprint and the report's page read. One Z closes the device's day, so it settles every session
    owing on that device.
 3. **When the device is held again** (its bridge registered, its TCP connected), in a turn of its own, so a device
    that comes back while nobody sells does not stay owing. And **at each door that prints a document** (the till's
@@ -96,7 +110,8 @@ requirements added since.
    same way (`owed-z-sale.ts#givesWayToOwedZ`): a sale, a storno or a payment receipt not started is removed with what
    it held (a storno's claim on its sale, a receipt's hold), never voided. A storno and a receipt that print draw
    their number (and a storno its УНП) in the turn, after the owed Z (`numberInTurn`), so they spend none, a keyless
-   storno too (`register.service.ts#printingStorno`). **Only a sale can spend a CS number**: it draws it before its
+   storno too (`register.service.ts#printingStorno`). Only the owed Z of **the device the document prints on** refuses it
+   (`owed-z.ts#printOwedZOfDevice`): another device's owed Z, refused or `unknown`, stops nothing of this one. **Only a sale can spend a CS number**: it draws it before its
    turn (its receipt needs it), so one that gives way inside its turn leaves a gap of one, as a sale giving way to a
    close always has (accepted under Н-18); **no УНП is ever spent**. A receipt at issue that meets it answers the
    issue with `receiptCode: 'z_owed'` and its `receiptRefusal`, said in the org's language. An X report or another device report refused for it
@@ -111,6 +126,12 @@ requirements added since.
    held nothing before (a card-only day, no float) the attempt is `unknown`. A device that cannot say leaves it
    `unknown`, and nothing prints on the device until a manager looks at it and says. A driver with no reads at all (a
    Datecs, a Tremol) can never say: an attempt a restart cut off is `unknown` at once, never asked again on every turn.
+   ⚠ The judging reads what the keypad can change, and nothing guards it: registers refilled by hand after a Z that
+   printed read "not printed" (a second, empty Z prints, and the session keeps it), and after a card-only day a receipt
+   printed by hand moves the counter, so a Z that did not print reads "printed" (the day's totals land in the next Z).
+   While a Z is owed nobody prints on its device by hand. A manager who sees either compares the device's last Z (its
+   number, its time, the journal) with the session: two Zs need nothing more; a day with no Z of its own gets a Z from
+   the device page at once, before the next sale.
 5. **By hand** from POS Sessions (`POST /trade/pos/session/:id/owed-z`: the till's rule, `till.sell`, then
    `till.manage-sessions` in the controller): print it now, or the manager's word (`printed`). On an `unknown` attempt:
    printed (closed without its answer) or not (it prints). On a plain owed Z, `printed: true`: **the Z was printed on

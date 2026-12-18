@@ -678,7 +678,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
         // production mode only). ⚠ Here, for a NEW sale only: a keyed retry above is a sale that
         // already opened, and refusing it now would strand its receipt. A stale device is asked first,
         // so what this refuses cannot print a slip either.
-        await assertSaleMayOpen(orgId, session.warehouseId)
+        await assertSaleMayOpen(orgId, session.warehouseId, c.printer)
 
         const settings = await tillSettings(orgId)
         // FR-21.16: refused before a receipt can print, when the org does not let the till sell what
