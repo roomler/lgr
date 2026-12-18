@@ -37,8 +37,9 @@ pub struct Observed {
     /// starts a crashed service again (`service.rs`), so a crash is always seen.
     pub crashed: Option<bool>,
     /// B44: the service is stopping (systemd's `deactivating`, the SCM's STOP_PENDING): not running,
-    /// and never a failing version. A stop may wait minutes for a receipt, and the update helper's
-    /// watch counts nothing until it has ended (`helper.rs#Watch`). ⚠ Never the evidence of an
+    /// and never a failing version. A stop waits for a receipt (25 s today, minutes once B44's next
+    /// step, W4, waits for each fiscal operation), and the update helper's watch counts nothing until
+    /// it has ended (`helper.rs#Watch`). ⚠ Never the evidence of an
     /// orderly stop either: systemd passes `deactivating` too while it clears a crashed process's
     /// children, and a crash is counted by `auto_restarts` and `crashed`, never by this.
     pub stopping: bool,
@@ -253,11 +254,15 @@ mod windows {
     pub fn observe() -> Result<Observed> {
         let m = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
         let s = m.open_service(crate::service::NAME, ServiceAccess::QUERY_STATUS)?;
-        let st = s.query_status()?;
+        Ok(observed_from_scm(&s.query_status()?))
+    }
+
+    /// The SCM's answer, read.
+    pub fn observed_from_scm(st: &windows_service::service::ServiceStatus) -> Observed {
         // Our own stop reports STOPPED with no error (`service::exit_code(0)`); a process that died
         // leaves the SCM's error (1067), and a refusal its own code.
         let crashed = st.current_state == ServiceState::Stopped && st.exit_code != windows_service::service::ServiceExitCode::Win32(0);
-        Ok(Observed { running: st.current_state == ServiceState::Running, pid: st.process_id, auto_restarts: None, crashed: Some(crashed), stopping: st.current_state == ServiceState::StopPending })
+        Observed { running: st.current_state == ServiceState::Running, pid: st.process_id, auto_restarts: None, crashed: Some(crashed), stopping: st.current_state == ServiceState::StopPending }
     }
 
     /// Stop the service, and start it again: what makes a pointer change take effect.
@@ -449,6 +454,38 @@ mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B44 (the fresh review's 5a): a service that is stopping is read as stopping, on both service
+    /// managers, and as neither running nor crashed: systemd's `deactivating`, the SCM's STOP_PENDING.
+    #[test]
+    fn a_stopping_service_is_read_as_stopping() {
+        let show = |state: &str, sub: &str| observed_from_show(&format!("ActiveState={state}\nSubState={sub}\nMainPID=42\nNRestarts=0\n"));
+        let o = show("deactivating", "stop-sigterm");
+        assert!(o.stopping && !o.running, "{o:?}");
+        assert!(!show("active", "running").stopping);
+        assert!(!show("inactive", "dead").stopping);
+        #[cfg(windows)]
+        {
+            use windows_service::service::{ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType};
+            let scm = |state, code: u32| {
+                observed_from_scm(&ServiceStatus {
+                    service_type: ServiceType::OWN_PROCESS,
+                    current_state: state,
+                    controls_accepted: ServiceControlAccept::empty(),
+                    exit_code: ServiceExitCode::Win32(code),
+                    checkpoint: 1,
+                    wait_hint: std::time::Duration::from_secs(180),
+                    process_id: Some(42),
+                })
+            };
+            let o = scm(ServiceState::StopPending, 0);
+            assert_eq!((o.stopping, o.running, o.crashed), (true, false, Some(false)), "{o:?}");
+            for state in [ServiceState::Running, ServiceState::Stopped, ServiceState::StartPending] {
+                assert!(!scm(state, 0).stopping, "{state:?}");
+            }
+            assert_eq!(scm(ServiceState::Stopped, 1067).crashed, Some(true));
+        }
+    }
 
     #[test]
     fn a_running_servers_rule_is_never_moved_out_from_under_it() {

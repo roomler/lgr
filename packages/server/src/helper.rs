@@ -166,13 +166,27 @@ pub struct Watch {
     stopping_since: Option<u64>,
 }
 
-/// B44: the longest stop of the service the watch counts nothing for. A stop waits for each fiscal
-/// operation in flight (`graceful-stop.ts`): the device's turn, up to 330 s, and then a driver's
-/// longest operation, a Z report of up to 990 s, so a stop of 22 minutes is one the shop needs. Past
-/// this the service reads as not running, and a stop that hangs fails the version as before.
-/// ⚠ Keep it above every limit of a whole stop: the helper's own wait for a stop it asked on Windows
-/// (`pointer.rs`) and the unit's `TimeoutStopSec` on Ubuntu, which end the stop first.
+/// B44: the longest stop of the service the watch counts nothing for. Past this the service reads as
+/// not running, and a stop that hangs fails the version as before.
+///
+/// At this head a whole stop is its children's stops, one after the other ([`whole_stop`]): the
+/// API's (the ask of up to 5 s, its grace of `LGR_STOP_WAIT_MS` (25 s by default) and 15 s, the
+/// grace again after the signal on Ubuntu), then mongod's (the ask, its 30 s grace, again after the
+/// signal): 150 s at most. The unit's `TimeoutStopSec` (30 s) and the helper's own wait on Windows
+/// (`pointer.rs`, two minutes) end it sooner today. ⚠ W4, the next step of B44, makes the API's stop
+/// wait for each fiscal operation in flight (`graceful-stop.ts`: the device's turn, up to 330 s, then
+/// a driver's longest operation, a Z report of up to 990 s) and raises the grace to it, and the three
+/// limits with it: W4 must keep this above every limit of a whole stop, those three included, and
+/// `the_longest_stop_is_above_every_limit_of_a_whole_stop` goes red when the stop outgrows it.
 pub const LONGEST_STOP_SECS: u64 = 30 * 60;
+
+/// B44: the longest whole stop of the service with these graces, as the supervisor makes it
+/// (`Supervisor::shutdown`): the API's stop, then mongod's, each the child's longest
+/// (`child::longest_stop`). Only the test of the bound needs it today.
+#[cfg(test)]
+pub const fn whole_stop(api_grace: Duration, mongod_grace: Duration) -> Duration {
+    crate::child::longest_stop(api_grace).saturating_add(crate::child::longest_stop(mongod_grace))
+}
 
 /// The first version whose helper confirms only a supervisor that runs the version watched (#1062).
 /// A helper is the last known good version's binary, so a switch from an older one is still watched
@@ -228,8 +242,8 @@ impl Watch {
     ///
     /// B44: the watch counts nothing while the service is stopping (`Observed::stopping`), in the
     /// watch of an update and in the one after every way back: its minutes, the deadline's too, begin
-    /// when the stop has ended. A stop that waits minutes for a receipt is not a version that does not
-    /// run. On Windows the helper waits for its own stop before the start; on Ubuntu its restart is
+    /// when the stop has ended. A stop that waits for a receipt (25 s today, minutes once W4's stop
+    /// waits for each fiscal operation) is not a version that does not run. On Windows the helper waits for its own stop before the start; on Ubuntu its restart is
     /// one job it does not wait for, and the stop is seen here.
     pub fn step(&mut self, now: u64, observed: pointer::Observed, health: Option<Health>, t: &Tuning) -> Verdict {
         let (now, stopping) = self.clock(now, observed.stopping);
@@ -457,7 +471,13 @@ pub fn in_flight_from(status: &serde_json::Value) -> InFlight {
 /// B44: ask the supervisor what its API has in flight ([`in_flight_from`]), as the gate of an update
 /// asks it: over the supervisor's channel, which asks the API's control socket.
 fn ask_in_flight(rt: &tokio::runtime::Runtime) -> InFlight {
-    match rt.block_on(async { tokio::time::timeout(IN_FLIGHT_ASK, crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::Status)).await }) {
+    rt.block_on(in_flight_of(crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::Status)))
+}
+
+/// B44: what a status request answers of what is in flight: [`in_flight_from`] the supervisor's
+/// status, and no answer when it fails, says no status, or takes longer than [`IN_FLIGHT_ASK`].
+async fn in_flight_of(request: impl std::future::Future<Output = std::io::Result<crate::ipc::Response>>) -> InFlight {
+    match tokio::time::timeout(IN_FLIGHT_ASK, request).await {
         Ok(Ok(answer)) => answer.status.as_ref().map_or(InFlight::NoAnswer, in_flight_from),
         _ => InFlight::NoAnswer,
     }
@@ -518,16 +538,26 @@ pub fn wait_for_quiet(ask: &mut dyn FnMut() -> InFlight, clock: &mut dyn Clock, 
     }
 }
 
-/// B44: the helper's own wait before a way back by a restart ([`wait_for_quiet`]), on this machine.
-fn quiet_before_a_restart(limit: Duration) -> Quiet {
-    let quiet = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(rt) => wait_for_quiet(&mut || ask_in_flight(&rt), &mut Wall(Instant::now()), limit, &|| STOP.load(Ordering::SeqCst)),
+/// B44: the helper's own wait before a way back by a restart, on this machine: the supervisor asked
+/// on the wall clock, until the helper is stopped ([`own_way_back_wait`]).
+fn quiet_before_a_restart() -> Quiet {
+    match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => own_way_back_wait(&mut || ask_in_flight(&rt), &mut Wall(Instant::now()), &|| STOP.load(Ordering::SeqCst)),
         Err(_) => Quiet::NoAnswer,
-    };
+    }
+}
+
+/// B44: the wait of the helper's own way back, after a version failed its watch: [`wait_for_quiet`]
+/// for [`OWN_WAY_BACK_WAITS`] at most, and what it ended in, logged.
+fn own_way_back_wait(ask: &mut dyn FnMut() -> InFlight, clock: &mut dyn Clock, stop: &dyn Fn() -> bool) -> Quiet {
+    let limit = OWN_WAY_BACK_WAITS;
+    let quiet = wait_for_quiet(ask, clock, limit, stop);
     match quiet {
         Quiet::Idle => tracing::info!("nothing fiscal and no background task in flight: the way back goes on"),
         Quiet::NoAnswer => tracing::info!("the API gives no answer, so nothing in flight can be waited for: the way back goes on at once"),
-        Quiet::GaveUp { fiscal, tasks } => tracing::warn!(fiscal, tasks, secs = limit.as_secs(), "still in flight after the wait's limit: the way back goes on, and the API's stop waits for its fiscal work"),
+        // Today the API's stop waits up to its `LGR_STOP_WAIT_MS` (25 s by default) for a receipt;
+        // W4, the next step of B44, makes it wait for each fiscal operation in flight.
+        Quiet::GaveUp { fiscal, tasks } => tracing::warn!(fiscal, tasks, secs = limit.as_secs(), "still in flight after the wait's limit: the way back goes on, and the API's stop waits up to its LGR_STOP_WAIT_MS (25 s by default) for a receipt"),
         Quiet::Stopped => tracing::info!("the helper is being stopped: the way back goes on without waiting"),
     }
     quiet
@@ -611,7 +641,7 @@ impl World for Live {
         backup_now(&rt)
     }
     fn quiet(&self) -> Quiet {
-        quiet_before_a_restart(OWN_WAY_BACK_WAITS)
+        quiet_before_a_restart()
     }
 }
 
@@ -1240,13 +1270,15 @@ fn restart_lost(root: &Root, attempt: &Attempt, decided: &UpdateState, lock: Loc
 /// watched, so the data is still what the version gone back to opens.
 fn go_back(root: &Root, state: &UpdateState, attempt: &Attempt, reason: &str, world: &dyn World) -> Result<UpdateState> {
     install::verify_home(&root.version_dir(&attempt.from)).with_context(|| format!("{} cannot be gone back to", attempt.from))?;
+    // Marked before it is made: a crash from here on is finished by `reconcile`. ⚠ Before the wait
+    // too (B44): a helper stopped during it (the unit's limit on Ubuntu, a shutdown) keeps its
+    // verdict, and `reconcile`, which waits again, finishes the way back.
+    let next = install::rolled_back(state, attempt, reason);
+    next.save(root)?;
     // B44: a way back by a restart waits for fiscal work and background tasks to end, five minutes at
     // most, and not at all when the API gives no answer. Asked right before the stop: a command that
     // begins after the question is the API's stop's to wait for.
     world.quiet();
-    // Marked before it is made: a crash from here on is finished by `reconcile`.
-    let next = install::rolled_back(state, attempt, reason);
-    next.save(root)?;
     world.stop_for_switch()?;
     world.point_service(root, &next.current, &data_dir()?, false)?;
     world.point_helper(root, &next.last_known_good)?;
@@ -2143,6 +2175,51 @@ mod tests {
         assert_eq!(in_flight_from(&status(serde_json::json!({ "ok": true, "fiscalInFlight": 0 }))), InFlight::Idle, "an API that counts no tasks says fiscal work alone");
         assert_eq!(in_flight_from(&status(serde_json::json!({ "error": "connection refused" }))), InFlight::NoAnswer);
         assert_eq!(in_flight_from(&serde_json::json!({ "uptimeSecs": 9 })), InFlight::NoAnswer, "no API started yet");
+    }
+
+    /// B44 (the fresh review's 5b): the ask the real helper makes ([`in_flight_of`], under
+    /// `ask_in_flight`) waits 5 s for the supervisor and no more, and reads its status; and the wait
+    /// its own way back makes ([`own_way_back_wait`], under `Live::quiet`) is the five minutes.
+    #[tokio::test(start_paused = true)]
+    async fn the_real_ask_waits_five_seconds_and_the_real_way_back_five_minutes() {
+        let answer = |status: Option<serde_json::Value>| crate::ipc::Response { ok: true, status, error: None };
+        let after = |secs: f64, r: std::io::Result<crate::ipc::Response>| async move {
+            tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+            r
+        };
+        let busy = serde_json::json!({ "api": { "fiscalInFlight": 1, "backgroundTasks": 2 } });
+        // An answer within the 5 s is read; one that comes later is no answer, at 5 s.
+        assert_eq!(in_flight_of(after(4.9, Ok(answer(Some(busy.clone()))))).await, InFlight::Busy { fiscal: 1, tasks: 2 });
+        let t0 = tokio::time::Instant::now();
+        assert_eq!(in_flight_of(after(5.1, Ok(answer(Some(busy))))).await, InFlight::NoAnswer);
+        assert_eq!(t0.elapsed(), IN_FLIGHT_ASK, "the ask gives up at 5 s");
+        let t0 = tokio::time::Instant::now();
+        assert_eq!(in_flight_of(std::future::pending()).await, InFlight::NoAnswer);
+        assert_eq!(t0.elapsed(), Duration::from_secs(5));
+        // A supervisor that says no status, or a channel that fails, is no answer.
+        assert_eq!(in_flight_of(after(0.0, Ok(answer(None)))).await, InFlight::NoAnswer);
+        assert_eq!(in_flight_of(after(0.0, Err(std::io::Error::other("refused")))).await, InFlight::NoAnswer);
+        assert_eq!(in_flight_of(after(0.0, Ok(answer(Some(serde_json::json!({ "api": { "fiscalInFlight": 0, "backgroundTasks": 0 } })))))).await, InFlight::Idle);
+
+        // The helper's own way back: still in flight, on at five minutes, asked each second.
+        let clock = FakeClock::default();
+        let mut asks = 0;
+        let quiet = own_way_back_wait(&mut || { asks += 1; InFlight::Busy { fiscal: 1, tasks: 0 } }, &mut clock.clone(), &|| false);
+        assert_eq!((quiet, clock.0.get(), asks), (Quiet::GaveUp { fiscal: 1, tasks: 0 }, Duration::from_secs(300), 301));
+    }
+
+    /// B44 (the fresh review's 2): the watch's pause for a stop, [`LONGEST_STOP_SECS`], stays above
+    /// the longest whole stop the constants make of it: the API's ask, its grace (the default wait
+    /// and 15 s), the grace again after the signal, then mongod's ask and 30 s grace, twice. ⚠ W4
+    /// raises the API's grace to the longest fiscal operation and 15 s (~1335 s, a whole stop of
+    /// 2775 s): it gives that grace through `config::api_grace` (or adds its own here), and this goes
+    /// red until the bound is raised above it.
+    #[test]
+    fn the_longest_stop_is_above_every_limit_of_a_whole_stop() {
+        let api = crate::config::api_grace(crate::config::API_STOP_WAIT);
+        let stop = whole_stop(api, crate::mongod::GRACE);
+        assert_eq!(stop, Duration::from_secs(5 + 40 + 40 + 5 + 30 + 30), "today's whole stop");
+        assert!(Duration::from_secs(LONGEST_STOP_SECS) > stop, "LONGEST_STOP_SECS ({LONGEST_STOP_SECS} s) must stay above a whole stop ({stop:?})");
     }
 
     #[test]
@@ -3115,8 +3192,9 @@ mod tests {
         let (_dir, root) = installed(&homes, &watched);
         let world = Recorded::on(&root);
         let next = go_back(&root, &watched, &attempt, "it never ran cleanly", &world).unwrap();
-        // B44: the wait for fiscal work and background tasks before anything else is changed.
-        assert_eq!(world.asked(), ["quiet", "state: 1.0.0 runs", "stop", "point-service 1.0.0", "point-helper 1.0.0", "restart"]);
+        // B44: the verdict marked first, then the wait for fiscal work and background tasks, before
+        // the service is touched: a helper stopped during the wait keeps the verdict.
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "quiet", "stop", "point-service 1.0.0", "point-helper 1.0.0", "restart"]);
         assert!(next.current == "1.0.0" && next.attempting.is_none() && next.has_failed("1.2.0"), "{next:?}");
         assert_eq!(UpdateState::load(&root).unwrap(), next);
         // A version that is not whole on disk is not gone back to, and nothing is touched.

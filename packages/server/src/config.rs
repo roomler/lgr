@@ -421,8 +421,17 @@ pub fn operator_env(paths: &Paths) -> Result<BTreeMap<String, String>> {
 /// How long the API waits, once asked to stop, for a receipt and the requests in flight (its own
 /// `LGR_STOP_WAIT_MS`, 25 s by default): the supervisor's grace for it must be longer.
 fn api_stop_wait(operator: &BTreeMap<String, String>) -> std::time::Duration {
-    let ms = operator.get("LGR_STOP_WAIT_MS").and_then(|v| v.parse::<u64>().ok()).filter(|&ms| ms > 0).unwrap_or(25_000);
-    std::time::Duration::from_millis(ms)
+    let ms = operator.get("LGR_STOP_WAIT_MS").and_then(|v| v.parse::<u64>().ok()).filter(|&ms| ms > 0);
+    ms.map_or(API_STOP_WAIT, std::time::Duration::from_millis)
+}
+
+/// The API's own wait once asked to stop when the operator sets none (`graceful-stop.ts`'s default).
+pub const API_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// The supervisor's grace for an API that waits `wait`: its own wait, and the time to disconnect the
+/// devices and close the database after it.
+pub const fn api_grace(wait: std::time::Duration) -> std::time::Duration {
+    wait.saturating_add(std::time::Duration::from_secs(15))
 }
 
 /// #980: what the API's migrations need of an update, and nobody else may say. The version it runs in,
@@ -545,8 +554,7 @@ pub fn api_spec(paths: &Paths, mongo_uri: Option<&str>, front: Option<&crate::fr
         env,
         log: Some(paths.data.join("logs").join("api.log")),
         stop,
-        // Its own wait, and the time to disconnect the devices and close the database after it.
-        grace: wait + std::time::Duration::from_secs(15),
+        grace: api_grace(wait),
     })
 }
 

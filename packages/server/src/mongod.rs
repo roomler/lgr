@@ -30,6 +30,9 @@ use std::time::Duration;
 use crate::child::ChildSpec;
 use crate::config::{parse_env, Paths};
 
+/// mongod's grace once asked to stop: its last checkpoint writes out what the cache holds (up to 2 GB).
+pub const GRACE: Duration = Duration::from_secs(30);
+
 pub const REPLICA_SET: &str = "rs0";
 /// Not 27017: a master may share the machine with another MongoDB, and must not answer for it.
 pub const DEFAULT_PORT: u16 = 27118;
@@ -200,8 +203,7 @@ pub fn spec(plan: &Plan) -> Result<ChildSpec> {
         // A clean stop on every OS, console or not (FR-20.23). The password exists before the user
         // does (bootstrap step 1); until the user does, the command fails and a signal stops it.
         stop: crate::child::Stop::Mongo { port: plan.port, user: ADMIN_USER.to_string(), password: secrets(plan)?.admin },
-        // Its last checkpoint writes out what the cache holds (up to 2 GB): give it the time.
-        grace: Duration::from_secs(30),
+        grace: GRACE,
     })
 }
 

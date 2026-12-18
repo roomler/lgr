@@ -23,6 +23,29 @@ let scratch: string
 let socket: string
 let node: Node
 
+/**
+ * B44: an OCR sidecar that holds each draft it is asked for until the test lets it go, so a document's analysis runs
+ * as a background task for as long as the test needs one running.
+ */
+function heldOcr() {
+  let asked!: () => void
+  let release!: () => void
+  const seen = new Promise<void>(r => { asked = r })
+  const released = new Promise<void>(r => { release = r })
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: async (req) => {
+      if (new URL(req.url).pathname !== '/draft') return new Response('not here', { status: 404 })
+      asked()
+      await released
+      return new Response('let go', { status: 503 })
+    },
+  })
+  return { url: `http://127.0.0.1:${server.port}`, seen, release, stop: () => { release(); server.stop(true) } }
+}
+const ocr = heldOcr()
+
 /** As the supervisor would send it: the secret, a source, and the client's own Host. */
 function front(path: string, source: 'lan' | 'tunnel' | 'console', init: RequestInit & { headers?: Record<string, string> } = {}) {
   return fetch(`${node.url}${path}`, {
@@ -76,6 +99,8 @@ beforeAll(async () => {
       LGR_CONTROL_SOCKET: socket,
       DESKTOP_TOKEN_SECRET: DESKTOP_KEY,
       LGR_STOP_WAIT_MS: '3000',
+      // B44: the sidecar a document's analysis waits on, held by the test.
+      OCR_SERVER_URL: ocr.url,
       // What lgr-server gives every master (`state/node.json`): without it an org founded in setup
       // could not be homed here.
       LGR_NODE_ID: 'master-frontflowtest234',
@@ -85,6 +110,7 @@ beforeAll(async () => {
 }, 180_000)
 
 afterAll(async () => {
+  ocr.stop()
   await node?.stop()
   rmSync(scratch, { recursive: true, force: true })
 })
@@ -274,6 +300,43 @@ describe('the control socket (FR-20.16, FR-20.23)', () => {
     const viaConsole = await front('/setup', 'console')
     expect(await viaConsole.text()).not.toContain('"desktops"')
   })
+
+  // B44: after setup (an org and its owner), before stop.
+  test('status: a background task that runs is counted with its age, and leaves the count when it ends', async () => {
+    const login = await front('/api/auth/login', 'console', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: owner.email, password: owner.password }),
+    })
+    const { token, org } = await login.json()
+    // A document's analysis is a background task, and it waits for the held sidecar.
+    const r = await front(`/api/org/${org.id}/doc-import/analyze`, 'console', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ target: 'bill', items: [{ fileId: 'b44-task', filename: 'b44.pdf', text: 'ФАКТУРА № 0000000001' }] }),
+    })
+    expect(r.status).toBe(200)
+    let during: any
+    try {
+      const reached = await Promise.race([ocr.seen.then(() => true), Bun.sleep(20_000).then(() => false)])
+      expect(reached).toBe(true)
+      await Bun.sleep(1_100)
+      during = await (await control('/status')).json()
+    } finally {
+      // The sidecar lets go, the analysis ends, and the count with it (the stop that follows waits for none).
+      ocr.release()
+    }
+    expect(during.backgroundTasks).toBe(1)
+    expect(during.backgroundTaskSecs).toHaveLength(1)
+    expect(during.backgroundTaskSecs[0]).toBeGreaterThanOrEqual(1)
+    let after: any
+    for (let i = 0; i < 100; i++) {
+      after = await (await control('/status')).json()
+      if (after.backgroundTasks === 0) break
+      await Bun.sleep(100)
+    }
+    expect(after).toMatchObject({ backgroundTasks: 0, backgroundTaskSecs: [] })
+  }, 60_000)
 
   test('stop: answered at once, then the API stops cleanly, exits 0 and removes its socket', async () => {
     const r = await control('/stop', { method: 'POST' })

@@ -203,8 +203,39 @@ pub fn window_open_secs(date: time::Date, minutes: u32, night: time::Date, (star
 /// B44: the background tasks that keep the restart out tonight. A task that has run since before the
 /// last window opened held a whole window, and is not counted in the next: a task that hangs, or one
 /// that never ends, must not keep the libraries out for good.
+///
+/// Judged by its age alone, so this reads the design's row 60 as the coordinator ruled (2026-12-18):
+/// "a task running since before the last window opened is left out". A task begun in the afternoon
+/// before last night's window counts as one that held that window, even if it began after the
+/// window had closed; nothing remembers which windows a task saw.
 pub fn tasks_counted(task_secs: &[u64], window_open_secs: u64) -> usize {
     task_secs.iter().filter(|&&secs| secs < window_open_secs + 24 * 3600).count()
+}
+
+/// B44: tonight's window by the local `date` and `minutes`: the night it began on, and how long it
+/// has been open ([`window_open_secs`]); `None` outside it. What the gate is given as `window_open_secs`.
+pub fn night_of(date: time::Date, minutes: u32, window: (u32, u32)) -> Option<(time::Date, u64)> {
+    crate::updates::window_day(date, minutes, window).map(|night| (night, window_open_secs(date, minutes, night, window)))
+}
+
+/// What the API's own `/status` says for the gate: its tills open (`posOpen`), its fiscal commands
+/// in flight (`fiscalInFlight`), each `None` where it does not say, and how long each of its
+/// background tasks has run (`backgroundTaskSecs`, B44; none from an API that does not say them).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ApiFacts {
+    pub pos_open: Option<u64>,
+    pub fiscal_in_flight: Option<u64>,
+    pub background_task_secs: Vec<u64>,
+}
+
+/// [`ApiFacts`] out of the API's `/status` body; an unreadable body says nothing.
+pub fn api_facts_from(body: &str) -> ApiFacts {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    ApiFacts {
+        pos_open: v["posOpen"].as_u64(),
+        fiscal_in_flight: v["fiscalInFlight"].as_u64(),
+        background_task_secs: v["backgroundTaskSecs"].as_array().into_iter().flatten().filter_map(|s| s.as_u64()).collect(),
+    }
 }
 
 pub fn decide(f: &Facts) -> Decision {
@@ -382,15 +413,11 @@ mod linux {
     /// The API's tills and fiscal commands, by its own account; `None` when it cannot say in 2 s. B44:
     /// and how long each of its background tasks has run (none from an API that cannot say, which
     /// the tills keep out already).
-    async fn api_facts(api: Option<(PathBuf, String)>) -> (Option<u64>, Option<u64>, Vec<u64>) {
-        let Some((socket, secret)) = api else { return (None, None, vec![]) };
+    async fn api_facts(api: Option<(PathBuf, String)>) -> ApiFacts {
+        let Some((socket, secret)) = api else { return ApiFacts::default() };
         match crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await {
-            Ok((200, body)) => {
-                let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                let tasks = v["backgroundTaskSecs"].as_array().into_iter().flatten().filter_map(|s| s.as_u64()).collect();
-                (v["posOpen"].as_u64(), v["fiscalInFlight"].as_u64(), tasks)
-            }
-            _ => (None, None, vec![]),
+            Ok((200, body)) => api_facts_from(&body),
+            _ => ApiFacts::default(),
         }
     }
 
@@ -421,13 +448,12 @@ mod linux {
                 }
                 seen = found.libraries.clone();
             }
-            let local = crate::updates::local_now();
-            let night = local.and_then(|(date, minutes)| crate::updates::window_day(date, minutes, settings.window).map(|night| (night, window_open_secs(date, minutes, night, settings.window))));
+            let night = crate::updates::local_now().and_then(|(date, minutes)| night_of(date, minutes, settings.window));
             let tonight = night.map(|(d, _)| d.to_string());
             // The API is asked only when its answer can matter.
-            let (pos_open, fiscal_in_flight, background_task_secs) = match (&tonight, found.libraries.is_empty()) {
+            let api = match (&tonight, found.libraries.is_empty()) {
                 (Some(_), false) => api_facts(sup.api_control()).await,
-                _ => (None, None, vec![]),
+                _ => ApiFacts::default(),
             };
             let watching = root.as_ref().and_then(|r| UpdateState::load(r).ok()).and_then(|s| s.attempting).map(|a| a.version);
             let said = sup.status();
@@ -442,9 +468,9 @@ mod linux {
                 // #952: an update that fails every night (`failing`) never holds it.
                 update_installing: crate::updates::holds_night_restart(&said["update"]),
                 binary_gone: binary_gone(),
-                pos_open,
-                fiscal_in_flight,
-                background_task_secs: &background_task_secs,
+                pos_open: api.pos_open,
+                fiscal_in_flight: api.fiscal_in_flight,
+                background_task_secs: &api.background_task_secs,
                 window_open_secs: night.map_or(0, |(_, secs)| secs),
             });
             if blocked.note(&decision, tonight.as_deref()) {
@@ -651,6 +677,25 @@ mod tests {
         assert_eq!(window_open_secs(d(29), 22 * 60 + 30, d(29), w), 30 * 60);
         assert_eq!(window_open_secs(d(30), 60, d(29), w), 3 * 3600);
         assert_eq!(window_open_secs(d(29), 90, d(29), (60, 240)), 30 * 60);
+    }
+
+    /// B44 (the fresh review's 5c): the gate reads the API's own words, `backgroundTaskSecs` among
+    /// them, and is given how long tonight's window has been open. A key spelt otherwise says nothing.
+    #[test]
+    fn the_gate_reads_the_apis_background_tasks_and_the_windows_age() {
+        let said = api_facts_from(r#"{"ok":true,"posOpen":0,"fiscalInFlight":0,"backgroundTasks":2,"backgroundTaskSecs":[4000,30]}"#);
+        assert_eq!(said, ApiFacts { pos_open: Some(0), fiscal_in_flight: Some(0), background_task_secs: vec![4000, 30] });
+        assert!(api_facts_from(r#"{"posOpen":0,"fiscalInFlight":0,"backgroundTasksSecs":[30]}"#).background_task_secs.is_empty(), "another key is not the API's");
+        assert_eq!(api_facts_from("not json"), ApiFacts::default());
+        assert_eq!(api_facts_from(r#"{"posOpen":1}"#), ApiFacts { pos_open: Some(1), ..ApiFacts::default() }, "an API from before B44 says no tasks");
+        let libs = vec!["/usr/lib/x86_64-linux-gnu/libssl.so.3".to_string()];
+        assert!(matches!(decide(&Facts { background_task_secs: &said.background_task_secs, ..facts(&libs) }), Decision::Wait(_)));
+        // Tonight's window and its age, as `run` gives them to the gate.
+        let d = |day: u8| time::Date::from_calendar_date(2026, time::Month::October, day).unwrap();
+        let w = (22 * 60, 6 * 60);
+        assert_eq!(night_of(d(30), 2 * 60, w), Some((d(29), 4 * 3600)));
+        assert_eq!(night_of(d(29), 23 * 60, w), Some((d(29), 3600)));
+        assert_eq!(night_of(d(29), 12 * 60, w), None, "outside the window");
     }
 
     #[test]
