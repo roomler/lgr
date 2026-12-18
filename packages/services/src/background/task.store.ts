@@ -26,6 +26,18 @@ class BackgroundTaskStore extends EventEmitter {
     return gone
   }
 
+  /**
+   * B44 (FR-20.20): the tasks this process runs now, the count the drain reads: how long each has run, in whole
+   * seconds, the oldest first. The API's status says them (`backgroundTasks`, `backgroundTaskSecs`), and a way back
+   * by a restart and the night's restart wait while one runs.
+   */
+  runningSecs(now = Date.now()): number[] {
+    return [...this.tasks.values()]
+      .filter(t => !FINISHED.has(String(t.status)))
+      .map(t => Math.max(0, Math.floor((now - new Date(t.startedAt ?? t.createdAt).getTime()) / 1000)))
+      .sort((a, b) => b - a)
+  }
+
   /** How many tasks the store holds (health, tests). */
   get size(): number {
     return this.tasks.size

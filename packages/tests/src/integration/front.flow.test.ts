@@ -201,6 +201,8 @@ describe('the control socket (FR-20.16, FR-20.23)', () => {
     expect(r.status).toBe(200)
     const s = await r.json()
     expect(s).toMatchObject({ ok: true, stopping: false, role: 'master', fiscalInFlight: 0, posOpen: 0 })
+    // B44: the background tasks this process runs, which a way back by a restart waits for.
+    expect(s).toMatchObject({ backgroundTasks: 0, backgroundTaskSecs: [] })
     expect(Array.isArray(s.schedulers)).toBe(true)
   })
 

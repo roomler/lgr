@@ -11,8 +11,9 @@
 //!   files (the locale archive, fonts) are not code.
 //! - **When:** inside `UPDATE_WINDOW` (22:00–06:00 by default, the machine's own clock and zone), with
 //!   no till session open and no fiscal command in flight by the API's own account (the update gate's
-//!   rule), not while the update helper watches a switch to the version that runs or an update
-//!   installs, and once a night at most.
+//!   rule), and no background task running (B44, [`tasks_counted`]: one that held a whole window is
+//!   not counted in the next), not while the update helper watches a switch to the version that runs
+//!   or an update installs, and once a night at most.
 //! - **How:** with no privilege, because the unit runs as `lgr`, which may not ask systemd for a
 //!   restart. The children stop exactly as a service stop stops them (the API finishes a receipt in
 //!   flight), and the supervisor re-executes ITSELF, in place: `/proc/self/exe`, the version that
@@ -187,6 +188,23 @@ pub struct Facts<'a> {
     /// By the API's own account; `None` when it cannot say.
     pub pos_open: Option<u64>,
     pub fiscal_in_flight: Option<u64>,
+    /// B44: how long each background task the API runs has run (`backgroundTaskSecs`), and how long
+    /// tonight's window has been open ([`window_open_secs`]).
+    pub background_task_secs: &'a [u64],
+    pub window_open_secs: u64,
+}
+
+/// B44: how long the window that began on `night` has been open at the local `date` and `minutes`.
+pub fn window_open_secs(date: time::Date, minutes: u32, night: time::Date, (start, _): (u32, u32)) -> u64 {
+    let days = u64::try_from((date - night).whole_days()).unwrap_or(0);
+    (days * 1440 + u64::from(minutes)).saturating_sub(u64::from(start)) * 60
+}
+
+/// B44: the background tasks that keep the restart out tonight. A task that has run since before the
+/// last window opened held a whole window, and is not counted in the next: a task that hangs, or one
+/// that never ends, must not keep the libraries out for good.
+pub fn tasks_counted(task_secs: &[u64], window_open_secs: u64) -> usize {
+    task_secs.iter().filter(|&&secs| secs < window_open_secs + 24 * 3600).count()
 }
 
 pub fn decide(f: &Facts) -> Decision {
@@ -226,7 +244,12 @@ pub fn decide(f: &Facts) -> Decision {
     match f.fiscal_in_flight {
         None => busy("waits: the API cannot say whether a fiscal command is in flight"),
         Some(n) if n > 0 => busy("waits: a fiscal command is in flight"),
-        _ => Decision::Restart,
+        // B44: a background task in mid-run, an import's commit or a backup, which a stop would cut.
+        // Not a till: it keeps the night out, and counts nothing toward the alarm.
+        _ => match tasks_counted(f.background_task_secs, f.window_open_secs) {
+            0 => Decision::Restart,
+            n => Decision::Wait(format!("waits: {n} background task(s) running")),
+        },
     }
 }
 
@@ -356,15 +379,18 @@ mod linux {
         std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok())
     }
 
-    /// The API's tills and fiscal commands, by its own account; `None` when it cannot say in 2 s.
-    async fn api_facts(api: Option<(PathBuf, String)>) -> (Option<u64>, Option<u64>) {
-        let Some((socket, secret)) = api else { return (None, None) };
+    /// The API's tills and fiscal commands, by its own account; `None` when it cannot say in 2 s. B44:
+    /// and how long each of its background tasks has run (none from an API that cannot say, which
+    /// the tills keep out already).
+    async fn api_facts(api: Option<(PathBuf, String)>) -> (Option<u64>, Option<u64>, Vec<u64>) {
+        let Some((socket, secret)) = api else { return (None, None, vec![]) };
         match crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await {
             Ok((200, body)) => {
                 let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                (v["posOpen"].as_u64(), v["fiscalInFlight"].as_u64())
+                let tasks = v["backgroundTaskSecs"].as_array().into_iter().flatten().filter_map(|s| s.as_u64()).collect();
+                (v["posOpen"].as_u64(), v["fiscalInFlight"].as_u64(), tasks)
             }
-            _ => (None, None),
+            _ => (None, None, vec![]),
         }
     }
 
@@ -395,11 +421,13 @@ mod linux {
                 }
                 seen = found.libraries.clone();
             }
-            let tonight = crate::updates::local_now().and_then(|(date, minutes)| crate::updates::window_day(date, minutes, settings.window)).map(|d| d.to_string());
+            let local = crate::updates::local_now();
+            let night = local.and_then(|(date, minutes)| crate::updates::window_day(date, minutes, settings.window).map(|night| (night, window_open_secs(date, minutes, night, settings.window))));
+            let tonight = night.map(|(d, _)| d.to_string());
             // The API is asked only when its answer can matter.
-            let (pos_open, fiscal_in_flight) = match (&tonight, found.libraries.is_empty()) {
+            let (pos_open, fiscal_in_flight, background_task_secs) = match (&tonight, found.libraries.is_empty()) {
                 (Some(_), false) => api_facts(sup.api_control()).await,
-                _ => (None, None),
+                _ => (None, None, vec![]),
             };
             let watching = root.as_ref().and_then(|r| UpdateState::load(r).ok()).and_then(|s| s.attempting).map(|a| a.version);
             let said = sup.status();
@@ -416,6 +444,8 @@ mod linux {
                 binary_gone: binary_gone(),
                 pos_open,
                 fiscal_in_flight,
+                background_task_secs: &background_task_secs,
+                window_open_secs: night.map_or(0, |(_, secs)| secs),
             });
             if blocked.note(&decision, tonight.as_deref()) {
                 tracing::warn!(
@@ -544,6 +574,8 @@ mod tests {
             binary_gone: false,
             pos_open: Some(0),
             fiscal_in_flight: Some(0),
+            background_task_secs: &[],
+            window_open_secs: 3600,
         }
     }
 
@@ -587,6 +619,38 @@ mod tests {
                 other => panic!("{other:?} where a till should keep it out: {why}"),
             }
         }
+    }
+
+    /// B44: the restart's gate stays shut while a background task runs (an import's commit, a backup,
+    /// which a stop would cut), and a task that held a whole window, running since before the last
+    /// window opened, is not counted in the next. Not a till: no night of the alarm.
+    #[test]
+    fn the_gate_is_shut_while_a_task_runs_and_one_that_held_a_whole_window_is_left_out() {
+        let libs = vec!["/usr/lib/x86_64-linux-gnu/libssl.so.3".to_string()];
+        // Tonight's window opened an hour ago: a task of ten minutes, or one begun before last night's
+        // window and ended in it, keeps it shut.
+        for secs in [600, 3600 + 24 * 3600 - 1] {
+            match decide(&Facts { background_task_secs: &[secs], ..facts(&libs) }) {
+                Decision::Wait(w) => assert!(w.contains("1 background task(s) running"), "{w:?}"),
+                other => panic!("{other:?}: a task of {secs} s keeps the restart out"),
+            }
+        }
+        // Running since before last night's window opened: it held the whole of it, and is left out.
+        assert_eq!(decide(&Facts { background_task_secs: &[3600 + 24 * 3600], ..facts(&libs) }), Decision::Restart);
+        match decide(&Facts { background_task_secs: &[90_000, 30, 100_000], ..facts(&libs) }) {
+            Decision::Wait(w) => assert!(w.contains("1 background task(s) running"), "only the new one counts: {w:?}"),
+            other => panic!("{other:?}"),
+        }
+        // A task keeps the night out without counting toward the alarm.
+        let mut b = Blocked::default();
+        assert!(!b.note(&decide(&Facts { background_task_secs: &[600], ..facts(&libs) }), Some("2026-10-29")));
+        assert_eq!(b.nights(), 0);
+        // How long the window has been open: over midnight, and on the night it began.
+        let d = |day: u8| time::Date::from_calendar_date(2026, time::Month::October, day).unwrap();
+        let w = (22 * 60, 6 * 60);
+        assert_eq!(window_open_secs(d(29), 22 * 60 + 30, d(29), w), 30 * 60);
+        assert_eq!(window_open_secs(d(30), 60, d(29), w), 3 * 3600);
+        assert_eq!(window_open_secs(d(29), 90, d(29), (60, 240)), 30 * 60);
     }
 
     #[test]

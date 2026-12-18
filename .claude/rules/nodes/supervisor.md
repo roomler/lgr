@@ -161,6 +161,14 @@ everything at once let `mongod` go first, under the API's last writes.
   - ⚠ The helper that watches a switch is the last known good version's (`pointer::point_helper`):
     the first switch to a B44 build is watched by a helper that ignores `apiWatch`. B44 protects a
     switch only once a B44 version is the known good one.
+  - A way back by a restart (`go_back`, `reconcile`) first waits, five minutes at most, until the
+    API says no `fiscalInFlight` and no `backgroundTasks` (`helper::wait_for_quiet`, asked over
+    `Status` each second). ⚠ No answer within 5 s is NOTHING in flight there, the opposite of the
+    update's gate, which reads it as busy: keep both.
+  - ⚠ The watch counts nothing while the service is stopping (`Observed::stopping`: `deactivating`,
+    STOP_PENDING), up to `LONGEST_STOP_SECS`, which must stay above every limit of a whole stop.
+    An asked stop of the API child (`restart api`, a reload, the service's stop) stands
+    `notServingSecs` still until the API serves again or exits unasked (`stopAskedSecs`).
 
 - ⚠ A switch back to a version from before FR-20.15 gives up the oplog's thirty days: that version
   starts mongod without `--oplogMinRetentionHours`, and its first writes cut the oplog back to its
