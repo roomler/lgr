@@ -13,7 +13,8 @@ import { nodeRole } from 'config'
  *   till's row, in the database, where every process reads it: on the row of the till whose credential it carried
  *   (the loopback proxy adds it behind a shop's server), or, with none, of the till that carries the device it
  *   names. The latest of each load is kept, and an older one, delayed on its way, is acknowledged and not acted on
- *   (row 93). An idle word needs no signed-in person, only the till's credential (`POST /api/till-word`).
+ *   (row 93). A word in hand keeps every device its load's words in hand named, until its "done": the till's route
+ *   names none, and must never undo what the person's route named. An idle word needs no signed-in person, only the till's credential (`POST /api/till-word`).
  * - **The till's window.** Whether it is open, and since when, as the shell says it in its report and heartbeat. A
  *   shell that says nothing has its window open from its connection to the presence socket, for as long as it stays
  *   connected, across a reconnect within 90 s (`connectionSince`). A till its presence reads as gone (not seen for
@@ -62,8 +63,10 @@ import { nodeRole } from 'config'
  *   one that has not reached this server since its window opened (frozen, or its link away).
  * - **The reload list** (`waitingForReload: 'unheard'`) names a till whose page has not spoken only once one idle
  *   period of the page's word (`UNHEARD_LISTED_AFTER_MS`) has passed since its window opened and since the hub's start:
- *   a page's word that landed just before its shell's reconnect, or before the hub's start, is said again within it.
- *   The till holds all along (`page_unheard`).
+ *   a page's word that landed just before its shell's reconnect, or before the hub's start, is said again within it,
+ *   and since its org's thaw when the hub started after its page's last word and before the thaw (its words were
+ *   refused in between). The till holds all along (`page_unheard`). Within that period a page whose build the row
+ *   knows, and which is not the one served, is listed `other_build` at once: only a page of no known build waits.
  *
  * ⚠ Everything here is node state on the till's row (`lastPresence`, replicated `node`): what a till's page and
  * shell say is the knowledge of the node they talk to, as its presence is.
@@ -395,13 +398,20 @@ export async function takePageWord(
     if (same && same.seq >= input.seq) return { taken: false, till: byToken }
 
     const loadedAt = ms(input.loadedAt)
+    // ⚠ A word in hand keeps the devices its load's last word named: in a till's window each word goes on the till's
+    // route first (naming none) and then on the person's (naming the device), so a word that replaced them would free,
+    // whenever the person's route fails (a lapsed session, a 5xx, a 403), the till that carries the device it prints
+    // on. Its "done" (idle) clears them.
+    const deviceIds = input.state === 'idle'
+      ? who.deviceIds
+      : [...new Set([...who.deviceIds, ...(same && same.state !== 'idle' ? (same.deviceIds ?? []).map(String) : [])])]
     const word: ITillWord = {
       load: input.load,
       seq: input.seq,
       state: input.state,
       ...(input.build ? { build: input.build } : {}),
       ...(loadedAt !== undefined ? { loadedAt: new Date(loadedAt) } : {}),
-      deviceIds: who.deviceIds,
+      deviceIds,
       byToken,
       at: new Date(now),
       expiresAt: new Date(now + WORD_LIFE_MS),
@@ -664,7 +674,8 @@ export function decideTillSells(
   // ⚠ While its org writes nothing here, and after it does again until its shell's first beat since (90 s at most),
   // the window listed is the one as it stood at its last beat written (`lastSeenAt`): the beats refused meanwhile would
   // close it, and drop from the list a till that is there. A hub's start after that beat is not counted against its
-  // page either: its words were refused since.
+  // page either: its words were refused since. ⚠ So a till switched off during the freeze stays listed for the whole
+  // freeze, as it stood: the safe direction (a list that waits for a till that is gone), never one dropped that is there.
   const lastBeat = ms(row.lastSeenAt)
   const beatsRefused = lastBeat !== undefined
     && (!!ctx.frozen || (ctx.writableSince != null && now - ctx.writableSince < WORD_LIFE_MS && lastBeat < ctx.writableSince))
@@ -674,9 +685,19 @@ export function decideTillSells(
   if (listWin.open && !ctx.cloud) {
     // Unheard, listed once one idle period of its page's word has passed since its window opened and since the
     // hub's start: a word that landed just before either is said again within it (the till holds meanwhile).
-    const listFrom = Math.max(listWin.firstAt ?? now, listHubSince ?? 0)
-    if (!listSpoke) waitingForReload = now - listFrom >= UNHEARD_LISTED_AFTER_MS ? 'unheard' : null
-    else if (ctx.servedBuild && page?.build !== ctx.servedBuild) waitingForReload = 'other_build'
+    // ⚠ A hub that started (or whose clock stepped) after its page's last word and before its org's thaw: the page's
+    // words were refused in between, so it is not listed until one idle period after the thaw (its first word since
+    // ends it), or an idle page would be listed the moment its shell's first beat since is written.
+    const refusedSinceHub = ctx.writableSince != null && ctx.hubSince != null && ctx.hubSince <= ctx.writableSince
+      && spokeAt !== undefined && spokeAt < ctx.hubSince
+    const listFrom = Math.max(listWin.firstAt ?? now, listHubSince ?? 0, refusedSinceHub ? ctx.writableSince! : 0)
+    const otherBuild = !!ctx.servedBuild && page?.build !== ctx.servedBuild
+    if (!listSpoke) {
+      // Within that period, a page whose build the row knows and which is not the one served is listed at once (a
+      // hub's start, a step of its clock, a reconnect after more than 90 s): only a page whose build is not known waits.
+      if (now - listFrom >= UNHEARD_LISTED_AFTER_MS) waitingForReload = 'unheard'
+      else if (otherBuild && typeof page?.build === 'string') waitingForReload = 'other_build'
+    } else if (otherBuild) waitingForReload = 'other_build'
   }
   return {
     desktopId: String(row._id),

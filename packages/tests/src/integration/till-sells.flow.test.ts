@@ -1378,19 +1378,21 @@ describe('the fourth review: a thaw, a home elsewhere, the reload list, the hub\
   })
 })
 
+/** The org frozen for a move now, writable again now, and with no home record (as before). */
+const freeze = async (orgId: unknown) => {
+  await OrgHome.collection.insertOne({ orgId, home: 'global', epoch: 1, state: 'frozen', since: new Date(clock) } as any)
+  forgetAllHomes()
+}
+const thaw = async (orgId: unknown) => {
+  await OrgHome.collection.updateOne({ orgId }, { $set: { state: 'active', since: new Date(clock) } })
+  forgetAllHomes()
+}
+const unhome = async (orgId: unknown) => {
+  await OrgHome.collection.deleteMany({ orgId })
+  forgetAllHomes()
+}
+
 describe('the fifth review: a device after the hub\'s start or a thaw, the reload list through a freeze, a step of the clock', () => {
-  const freeze = async (orgId: unknown) => {
-    await OrgHome.collection.insertOne({ orgId, home: 'global', epoch: 1, state: 'frozen', since: new Date(clock) } as any)
-    forgetAllHomes()
-  }
-  const thaw = async (orgId: unknown) => {
-    await OrgHome.collection.updateOne({ orgId }, { $set: { state: 'active', since: new Date(clock) } })
-    forgetAllHomes()
-  }
-  const unhome = async (orgId: unknown) => {
-    await OrgHome.collection.deleteMany({ orgId })
-    forgetAllHomes()
-  }
   /** The first answer since the hub's start, in a timer of its own (a request's context stays with its async chain). */
   const firstAnswer = <T>(run: () => Promise<T>) => new Promise<T>(resolve => setTimeout(() => resolve(run()), 0))
 
@@ -1542,5 +1544,112 @@ describe('the fifth review: a device after the hub\'s start or a thaw, the reloa
     await sayWord(w.orgId, w.sellerToken, pb.word('idle'), w.tillB.token)
     await sayWord(w.orgId, w.sellerToken, page().word('idle'), w.tillA.token)
     for (const id of [w.tillA.desktopId, w.tillB.desktopId]) expect((await answer(w.orgId, id))!.sells).toBe(false)
+  })
+})
+
+describe('the sixth review: the till\'s route keeps the device, the reload list after a thaw and after a start', () => {
+  it('till B\'s sale on till A\'s device, the person\'s route then failing for good: the till\'s route keeps the device, and till A stays held', async () => {
+    const w = await world()
+    const a = await connect(w.tillA.token)
+    const b = await connect(w.tillB.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await a.heartbeat()
+    await b.heartbeat()
+    await sayWindowWord(page().word('idle'), w.tillA.token)
+    // The order of a till's window: the till's route first, then the person's, which names the device.
+    const pb = page()
+    expect((await sayWindowWord(pb.word('sale', { sessionId: w.session }), w.tillB.token)).body).toMatchObject({ taken: true })
+    expect((await sayWord(w.orgId, w.sellerToken, pb.word('sale', { sessionId: w.session }), w.tillB.token)).body).toMatchObject({ taken: true })
+    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['sale_in_hand'])
+    // The seller's session lapses: their route fails for good, the till's route says the sale on, every 30 s.
+    for (let t = 30_000; t <= 3 * WORD_LIFE_MS; t += 30_000) {
+      await at(WORD_LIFE_MS + 1_000 + t)
+      await a.heartbeat()
+      await b.heartbeat()
+      expect((await sayWindowWord(pb.word('sale', { sessionId: w.session }), w.tillB.token)).body).toMatchObject({ taken: true })
+      expect((await sayWord(w.orgId, 'not.a.bearer', pb.word('sale', { sessionId: w.session }), w.tillB.token)).status).toBe(401)
+      expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['sale_in_hand'])
+    }
+    // Its "done" on the till's route clears the device: till A is free.
+    await sayWindowWord(pb.word('idle'), w.tillB.token)
+    const kept: any = await Desktop.findById(w.tillB.desktopId).lean()
+    expect(kept.lastPresence.words.find((x: any) => x.load === pb.load)).toMatchObject({ state: 'idle', deviceIds: [] })
+    expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+  })
+
+  it('an idle page that spoke before a freeze, the hub started during it: right after the first beat since the thaw it is not listed, until one idle period after the thaw', async () => {
+    const w = await world()
+    const a = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await a.heartbeat()
+    const pa = page()
+    await sayWindowWord(pa.word('idle'), w.tillA.token)
+    const listed = async () => (await answer(w.orgId, w.tillA.desktopId))!.waitingForReload
+    expect(await listed()).toBeNull()
+    await freeze(w.org._id)
+    try {
+      // Frozen 5 minutes, the hub starting again in the middle: its page's words are refused meanwhile.
+      for (let t = 30_000; t <= 5 * 60_000; t += 30_000) {
+        await at(WORD_LIFE_MS + 1_000 + t)
+        if (t === 150_000) setHubAnsweringSince(clock)
+        await a.heartbeat()
+      }
+      expect(await listed()).toBeNull()
+      await at(WORD_LIFE_MS + 1_000 + 5 * 60_000 + 5_000)
+      const thawed = clock
+      await thaw(w.org._id)
+      // The first beat since the thaw, its page's word not yet said again: not listed.
+      await at(thawed - T0 + 1_000)
+      await a.heartbeat()
+      expect(await listed()).toBeNull()
+      await at(thawed - T0 + 31_000)
+      await a.heartbeat()
+      await at(thawed - T0 + 61_000)
+      await a.heartbeat()
+      await at(thawed - T0 + UNHEARD_LISTED_AFTER_MS - 1)
+      expect(await listed()).toBeNull()
+      // A page that has not spoken one idle period after the thaw is listed; its word ends it.
+      await at(thawed - T0 + UNHEARD_LISTED_AFTER_MS)
+      expect(await listed()).toBe('unheard')
+      await sayWindowWord(pa.word('idle'), w.tillA.token)
+      expect(await listed()).toBeNull()
+    } finally {
+      await unhome(w.org._id)
+    }
+  })
+
+  it('after the hub\'s start or a reconnect after more than 90 s, a page whose known build is not the one served is listed at once; only an unheard one waits', async () => {
+    const w = await world()
+    let a = await connect(w.tillA.token)
+    let b = await connect(w.tillB.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await a.heartbeat()
+    await b.heartbeat()
+    await sayWindowWord(page('build-old').word('idle'), w.tillA.token)
+    await sayWindowWord(page().word('idle'), w.tillB.token)
+    const listed = async () => [(await answer(w.orgId, w.tillA.desktopId))!.waitingForReload, (await answer(w.orgId, w.tillB.desktopId))!.waitingForReload]
+    expect(await listed()).toEqual(['other_build', null])
+    // The hub starts again: neither page has spoken since. Till A's is of another build, by what the row knows.
+    await at(WORD_LIFE_MS + 2_000)
+    setHubAnsweringSince(clock)
+    expect(await listed()).toEqual(['other_build', null])
+    // One idle period on and neither has spoken: both unheard.
+    await at(WORD_LIFE_MS + 2_000 + 30_000)
+    await a.heartbeat()
+    await b.heartbeat()
+    await at(WORD_LIFE_MS + 2_000 + UNHEARD_LISTED_AFTER_MS)
+    expect(await listed()).toEqual(['unheard', 'unheard'])
+    // Their pages speak; then both shells are away 5 minutes and reconnect: their windows open anew.
+    await sayWindowWord(page('build-old').word('idle'), w.tillA.token)
+    await sayWindowWord(page().word('idle'), w.tillB.token)
+    expect(await listed()).toEqual(['other_build', null])
+    await a.close()
+    await b.close()
+    await at(WORD_LIFE_MS + 2_000 + UNHEARD_LISTED_AFTER_MS + 5 * 60_000)
+    a = await connect(w.tillA.token)
+    b = await connect(w.tillB.token)
+    await a.heartbeat()
+    await b.heartbeat()
+    expect(await listed()).toEqual(['other_build', null])
   })
 })
