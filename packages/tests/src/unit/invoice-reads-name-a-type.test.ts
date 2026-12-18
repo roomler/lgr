@@ -18,6 +18,8 @@ const PACKAGES = resolve(import.meta.dir, '../../..')
 /** `file method first-argument`, as this test prints it, and why it is safe. */
 const SAYS_SO: Record<string, string> = {
   'api/src/invoicing/controllers/invoice-export.controller.ts find filter': 'its callers set `type`, or a kind',
+  // FR-9.11 (#1349): the automatic close's device is the one the session's documents printed on, whatever their type.
+  'api/src/invoicing/lib/session-close.ts distinct \'register.fiscalDeviceNumber\'': 'the devices a session printed on: no money read',
   // #1296: the export follows the list, the drafts first: each part is that filter with its status.
   'api/src/invoicing/controllers/invoice-export.controller.ts find part': 'the same filter, the drafts or the rest of it',
   // The list route's page read, moved out of the controller with the contact sort (2026-12-12): `listFilter` built it.

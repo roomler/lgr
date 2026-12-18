@@ -324,9 +324,16 @@ describe('a close that dies in its Z (the third read of FR-23, finding 6)', () =
   it('and closed since by someone else, it does not reopen it', async () => {
     const w = await tillWorld(app)
     const held = gate()
-    w.sim!.beforeCommand = cmd => (cmd === Z ? held.closed : undefined)
+    let inZ = false
+    w.sim!.beforeCommand = cmd => {
+      if (cmd !== Z) return undefined
+      inZ = true
+      return held.closed
+    }
     const first = close(w, { counted: { cash: 100 } })
-    await until(async () => (await session(w)).status === 'closing_control', 'the claim')
+    // In its Z, as the title says (#1349: a close renews its lease as its turn begins, and one whose lease went before
+    // that prints no Z at all).
+    await until(() => inZ, 'the Z reached the device')
     await POSSession.updateOne({ _id: w.sessionId }, { $set: { closeLeaseUntil: new Date(Date.now() - 1000) } })
     expect((await close(w, { counted: { cash: 100 } })).json.code).toBe('close_interrupted')
 
