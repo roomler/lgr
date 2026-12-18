@@ -64,6 +64,7 @@
     <template #item.status="{ item }">
       <StatusChip :status="item.status" :history="item.statusHistory" :color-fn="statusColor" />
     </template>
+    <template #item.subtotal="{ item }">{{ fmtCurrency(item.subtotal, item.currency) }}</template>
     <template #item.total="{ item }">{{ fmtCurrency(item.total, item.currency) }}</template>
     <!-- What the offer became: a proforma or an invoice, each opened in its own form. -->
     <template #item.convertedInvoiceNumber="{ item }">
@@ -279,6 +280,8 @@ const headers = computed(() => [
   { title: t('invoicing.validUntil'), key: 'dueDate', sortable: true },
   // FR-22.23: every amount is printed with its currency, so this column is offered on the cog.
   { title: t('common.currency'), key: 'currency', defaultHidden: true },
+  // #1357 (owner, 2026-12-18): the net amount, offered on the cog, hidden by default.
+  { title: t('invoicing.subtotal'), key: 'subtotal', align: 'end' as const, sortable: true, defaultHidden: true },
   { title: t('common.total'), key: 'total', align: 'end' as const },
   { title: t('common.status'), key: 'status' },
   { title: t('invoicing.convertedInto'), key: 'convertedInvoiceNumber' },

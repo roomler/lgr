@@ -1,3 +1,4 @@
+import { closeColumnPicker } from './helpers/table'
 import { test, expect, type Page, type Download } from '@playwright/test'
 import { appears } from './helpers/vuetify'
 import { loginForApp } from './helpers/login'
@@ -307,10 +308,12 @@ const GROUPED_LISTS = [
   { name: 'proformas', path: '/invoicing/proforma' },
   { name: 'offers', path: '/invoicing/offer' },
   { name: 'bills', path: '/invoicing/bills' },
+  // #1357 (owner, 2026-12-18): the cash sales too, once the per-product pivot (on by default there) is off.
+  { name: 'cash sales', path: '/invoicing/cash-sales', aggregate: true },
 ]
 
 test.describe('Export — the Print dialog\'s columns, and the contact\'s (#1348)', () => {
-  for (const { name, path, form } of GROUPED_LISTS) {
+  for (const { name, path, form, aggregate } of GROUPED_LISTS) {
     test(`${name}: document, contact and line groups; detailed sends the grid's columns`, async ({ page }) => {
       await loginForApp(page)
       await page.goto(path)
@@ -321,6 +324,11 @@ test.describe('Export — the Print dialog\'s columns, and the contact\'s (#1348
 
       await openExportDialog(page)
       const dialog = page.locator('.v-overlay--active')
+      if (aggregate) {
+        // The pivot has no document fields; its columns are its own.
+        await expect(dialog.getByTestId('export-contact-columns')).toHaveCount(0)
+        await dialog.getByRole('checkbox', { name: /aggregate by product/i }).uncheck()
+      }
       // Compact: the document's fields and the contact's, no line items.
       await expect(dialog.getByTestId('export-header-columns')).toBeVisible()
       const contact = dialog.getByTestId('export-contact-columns')
@@ -354,3 +362,46 @@ test.describe('Export — the Print dialog\'s columns, and the contact\'s (#1348
     })
   }
 })
+
+/**
+ * #1357 (owner, 2026-12-18): the Sales list holds the credit and debit notes, and each note type keeps its own line grid
+ * choice. Filtered to credit notes, the Export's line items are the credit note grid's: a column ticked there is in a new
+ * credit note's grid, and not in a new invoice's.
+ */
+test('sales list filtered to credit notes: the Export edits and sends the credit note grid\'s columns (#1357)', async ({ page }) => {
+  await loginForApp(page)
+  await page.goto('/invoicing/invoices?type=credit_note')
+  await expect(page.locator('.v-data-table').first()).toBeVisible({ timeout: 15000 })
+  await page.route('**/invoicing/export/list', (route) => route.fulfill({
+    status: 200, contentType: 'application/pdf', headers: { 'content-disposition': 'attachment; filename="x.pdf"' }, body: '%PDF-1.4\n',
+  }))
+  await openExportDialog(page)
+  const dialog = page.locator('.v-overlay--active')
+  await dialog.getByRole('radio', { name: /detailed/i }).click()
+  await dialog.getByTestId('line-column-tariffCode').getByRole('checkbox').check()
+  const asked = page.waitForRequest((r) => r.url().includes('/invoicing/export/list') && r.method() === 'POST')
+  await dialog.getByRole('button', { name: /^download$/i }).click()
+  expect((await asked).postDataJSON().lineColumns).toContain('tariffCode')
+
+  await page.goto('/invoicing/invoices/new?type=credit_note')
+  await expect(page.getByRole('columnheader', { name: 'Tariff Code', exact: true })).toHaveCount(1, { timeout: 15000 })
+  await page.goto('/invoicing/invoices/new')
+  await expect(page.getByRole('columnheader', { name: 'Description', exact: true }).first()).toBeVisible({ timeout: 15000 })
+  await expect(page.getByRole('columnheader', { name: 'Tariff Code', exact: true })).toHaveCount(0)
+})
+
+/** #1357 (owner, 2026-12-18): every document list offers the net amount on its cog, hidden by default. */
+for (const { name, path } of GROUPED_LISTS.filter((l) => !l.aggregate)) {
+  test(`${name}: a Subtotal column on the cog, hidden by default (#1357)`, async ({ page }) => {
+    await loginForApp(page)
+    await page.goto(path)
+    const table = page.locator('.v-data-table').first()
+    await expect(table).toBeVisible({ timeout: 15000 })
+    await expect(table.getByRole('columnheader', { name: 'Subtotal', exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Columns', exact: true }).first().click()
+    const picker = page.getByRole('dialog').filter({ has: page.getByTestId('column-picker-close') })
+    await picker.locator('.v-list-item').filter({ hasText: /^Subtotal$/ }).getByRole('checkbox').check()
+    await closeColumnPicker(picker)
+    await expect(table.getByRole('columnheader', { name: 'Subtotal', exact: true })).toHaveCount(1)
+  })
+}

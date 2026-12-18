@@ -33,7 +33,7 @@ import { buildEmailHtml } from 'services/biz/doc-email/body'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { EmailLog } from 'db/models'
 import { BULGARIAN_TIME_ZONE, endOfDate, localDayWindow } from 'services/biz/local-day'
-import { NOT_UNPROVED_STORNO } from 'services/biz/sale-counting'
+import { NOT_UNPROVED_STORNO, printsHere } from 'services/biz/sale-counting'
 
 const MAX_ROWS = 1000
 
@@ -456,7 +456,8 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       const lineColumns = lineColumnsAsked(body.lineColumns)
       if (lineColumns.refused) return status(422, lineColumns.refused)
       const lineSpec = mode === 'detailed' ? await listLineSpec(orgId, invoices, lineColumns.keys, grantOf(user)) : undefined
-      const rows = await toExportRows(invoices, { wholeLines: !!lineSpec })
+      // #1357: the summary splits a sales document's whole total by method, as the sales register does.
+      const rows = await toExportRows(invoices, { wholeLines: !!lineSpec, salesSplit: { prints: await printsHere(orgId) } })
       const filename = `${docType}-${mode}-${new Date().toISOString().split('T')[0]}.${format}`
 
       if (format === 'xlsx') {

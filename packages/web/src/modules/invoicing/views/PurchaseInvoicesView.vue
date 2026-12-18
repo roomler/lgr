@@ -93,6 +93,7 @@
     <template #item.status="{ item }">
       <StatusChip :status="item.status" :history="item.statusHistory" :color-fn="statusColor" />
     </template>
+    <template #item.subtotal="{ item }">{{ fmtAmount(item, item.subtotal) }}</template>
     <template #item.taxTotal="{ item }">{{ fmtAmount(item, item.taxTotal) }}</template>
     <template #item.total="{ item }">{{ fmtAmount(item, item.total) }}</template>
     <template #item.actions="{ item }">
@@ -219,7 +220,7 @@ import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import type { StatCardDef } from 'ui-shared/components/StatCard.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
-import { useListExportLines } from '../composables/list-export-lines'
+import { listExportDocType, useListExportLines } from '../composables/list-export-lines'
 import RecordPaymentDialog from '../components/RecordPaymentDialog.vue'
 import ReceiptOverlapDialog from '../components/ReceiptOverlapDialog.vue'
 import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
@@ -441,6 +442,8 @@ const headers = computed(() => sortableHeaders('invoices', [
   { title: t('invoicing.dueDate'), key: 'dueDate', sortable: true },
   // FR-22.23: every amount is printed with its currency, so this column is offered on the cog.
   { title: t('common.currency'), key: 'currency', defaultHidden: true },
+  // #1357 (owner, 2026-12-18): the net amount, offered on the cog, hidden by default.
+  { title: t('invoicing.subtotal'), key: 'subtotal', align: 'end' as const, sortable: true, defaultHidden: true },
   { title: t('invoicing.tax'), key: 'taxTotal', align: 'end' as const, sortable: true },
   { title: t('common.total'), key: 'total', align: 'end' as const },
   { title: t('common.status'), key: 'status' },
@@ -607,7 +610,10 @@ function onImported(results: any[]) {
 }
 const { loading: exportLoading, exportList } = useInvoicingExport(() => appStore.orgUrl())
 // #1348: the Export chooses its line columns as a document's Print dialog does: the line grid's own choice.
-const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('purchase_invoice')
+const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('purchase_invoice', {
+  types: ['purchase_credit_note', 'purchase_debit_note'],
+  pick: () => listExportDocType(allTypesSelected.value ? [] : typeFilter.value, 'purchase_invoice'),
+})
 
 async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[] }) {
   try {
