@@ -23,8 +23,11 @@ Restart=always
 RestartSec=5
 # 7: the configuration is wrong. 8: it refused to start on purpose. Neither is fixed by a retry.
 RestartPreventExitStatus=7 8
+# SIGTERM to the supervisor alone, which stops its children in turn; at the limit, SIGKILL to all.
 KillMode=mixed
-TimeoutStopSec=30
+# B44: a whole stop waits for each fiscal operation in flight, then stops the database: up to
+# 3520 s. The update helper writes this limit in a drop-in too, for a unit an older package laid.
+TimeoutStopSec=3600
 
 [Install]
 WantedBy=multi-user.target

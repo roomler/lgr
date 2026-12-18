@@ -15,9 +15,104 @@
 //! service in place. Uninstalling leaves the data where it is: the database and the keys outlive a
 //! reinstall. The Linux packages carry `packaging/linux/lgr-server.service`, the unit
 //! `systemd_unit` writes, and never start anything themselves.
+//!
+//! B44 W5: the service manager's limit for a whole stop clears the longest stop the supervisor
+//! makes, a stop that waits for each fiscal operation in flight (a Z report owing its float, up to
+//! 1710 s) and then stops the database: on Linux the unit's `TimeoutStopSec` ([`UNIT_STOP_LIMIT`]),
+//! which the update helper also writes in a drop-in for a master whose unit an older package laid
+//! ([`keep_stop_limit`]); on Windows the wait hint the stopping service reports, with a checkpoint
+//! that moves every [`STOP_REPORT_EVERY`] ([`report_stop`], [`SCM_STOP_LIMIT`]).
 
 use anyhow::Result;
 use std::path::Path;
+use std::time::Duration;
+
+/// B44 W5: systemd's limit for the whole stop of `lgr-server.service` (`TimeoutStopSec`). At it,
+/// `KillMode=mixed` sends SIGKILL to every process of the service at once: the API mid-command,
+/// `mongod` never asked to stop. Above the longest whole stop the supervisor makes on Linux,
+/// `helper::whole_stop(config::api_fiscal_grace, mongod::GRACE)` = (5 + 1725 + 1725) + (5 + 30 + 30)
+/// = 3520 s, with 80 s for what the supervisor does around its children (the ingresses, the last
+/// kills, its own exit). `helper::LONGEST_STOP_SECS` stays above it; `helper.rs` tests the order.
+/// 30 s until B44, which cut a stop that waited for a receipt.
+pub const UNIT_STOP_LIMIT: Duration = Duration::from_secs(3600);
+
+/// B44 W5: on Windows, how long the service says its stop may take, from the stop's control: the
+/// wait hint it reports while STOP_PENDING is the time left to this. Above the longest whole stop the
+/// supervisor makes under the SCM, where a child is ended at once after its grace (no console to
+/// signal, `child.rs#stop`): (5 + 1725) + (5 + 30) = 1765 s, with 35 s to spare. Past it the service
+/// reports nothing more, and a controller may judge the stop hung (the update helper's watch does,
+/// `helper.rs#Watch`); the helper's own wait for a stop it asked, `pointer::HELPER_STOP_WAIT`, is above
+/// it. 180 s with one checkpoint until B44.
+pub const SCM_STOP_LIMIT: Duration = Duration::from_secs(1800);
+
+/// B44 W5: how often a stopping service on Windows reports again, with the next checkpoint. The SCM
+/// asks for a new checkpoint before the wait hint last given has passed: the hint is the time left to
+/// [`SCM_STOP_LIMIT`], never shorter than this but at its very end.
+pub const STOP_REPORT_EVERY: Duration = Duration::from_secs(5);
+
+/// B44 W5: what a stopping service reports on Windows, from its stop's control until the stop ends
+/// or [`SCM_STOP_LIMIT`] has passed: STOP_PENDING with checkpoints 1, 2, 3, ... every
+/// [`STOP_REPORT_EVERY`], each with the time left to the limit as its wait hint. `report` says it
+/// with a checkpoint and a wait hint, and answers `false` once the stop has ended (STOPPED was said):
+/// nothing is reported after it. `clock` counts from the stop's control.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn report_stop(report: &mut dyn FnMut(u32, Duration) -> bool, clock: &mut dyn crate::helper::Clock) {
+    let mut checkpoint = 0u32;
+    loop {
+        let Some(left) = SCM_STOP_LIMIT.checked_sub(clock.elapsed()).filter(|left| !left.is_zero()) else {
+            tracing::warn!(secs = SCM_STOP_LIMIT.as_secs(), "the stop has run past its own limit: no further checkpoint");
+            return;
+        };
+        checkpoint = checkpoint.saturating_add(1);
+        if !report(checkpoint, left) {
+            return;
+        }
+        clock.sleep(STOP_REPORT_EVERY.min(left));
+    }
+}
+
+/// B44 W5: where the update helper writes the unit's stop limit on Linux, beside the unit (a drop-in
+/// applies to the package's unit in `/lib/systemd/system` and to the one `service install` writes in
+/// `/etc/systemd/system`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const STOP_LIMIT_DROPIN: &str = "/etc/systemd/system/lgr-server.service.d/stop-limit.conf";
+
+/// B44 W5: the drop-in's text: [`UNIT_STOP_LIMIT`], as the unit says it.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub fn stop_limit_dropin() -> String {
+    format!(
+        "# Written by the LGR Server update helper at each of its starts (B44): the limit of a whole stop,\n\
+         # which waits for each fiscal operation in flight, for a unit an older package laid.\n\
+         [Service]\n\
+         TimeoutStopSec={}\n",
+        UNIT_STOP_LIMIT.as_secs()
+    )
+}
+
+/// B44 W5: the unit's stop limit for a master updated by a bundle, whose `lgr-server.service` is the
+/// one its last package laid (an update moves the links and runs no package script): `file` written
+/// with [`stop_limit_dropin`] and systemd made to read it again (`reload`, `daemon-reload`) when it
+/// says otherwise or is missing, and left alone when it says the same. `true` when it was written. A
+/// reload that fails takes the file away again, so the next start writes and reloads once more.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub fn keep_stop_limit(file: &Path, reload: &mut dyn FnMut() -> Result<()>) -> Result<bool> {
+    use anyhow::Context;
+    let wanted = stop_limit_dropin();
+    if std::fs::read_to_string(file).is_ok_and(|said| said == wanted) {
+        return Ok(false);
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let incoming = file.with_extension("conf.incoming");
+    std::fs::write(&incoming, &wanted).with_context(|| format!("writing {}", incoming.display()))?;
+    std::fs::rename(&incoming, file).with_context(|| format!("writing {}", file.display()))?;
+    if let Err(e) = reload() {
+        let _ = std::fs::remove_file(file);
+        return Err(e.context("systemd did not read the unit again"));
+    }
+    Ok(true)
+}
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const NAME: &str = "LGRServer";
@@ -54,13 +149,17 @@ pub fn systemd_unit(exe: &Path, user: &str, data: &Path) -> String {
          RestartSec=5\n\
          # 7: the configuration is wrong. 8: it refused to start on purpose. Neither is fixed by a retry.\n\
          RestartPreventExitStatus=7 8\n\
+         # SIGTERM to the supervisor alone, which stops its children in turn; at the limit, SIGKILL to all.\n\
          KillMode=mixed\n\
-         TimeoutStopSec=30\n\
+         # B44: a whole stop waits for each fiscal operation in flight, then stops the database: up to\n\
+         # 3520 s. The update helper writes this limit in a drop-in too, for a unit an older package laid.\n\
+         TimeoutStopSec={stop}\n\
          \n\
          [Install]\n\
          WantedBy=multi-user.target\n",
         exe = exe.display(),
         data = data.display(),
+        stop = UNIT_STOP_LIMIT.as_secs(),
     )
 }
 
@@ -275,19 +374,17 @@ pub mod platform {
         }
     }
 
-    /// How long a stop may take before a controller may call it hung: every child stops in turn,
-    /// the API finishing a receipt and mongod stopping cleanly (FR-20.23).
-    const STOP_WAIT: Duration = Duration::from_secs(180);
-
-    /// What the service tells the SCM. A pending state carries a checkpoint, as the SCM asks.
-    fn status(state: ServiceState, code: u32, wait: Duration) -> ServiceStatus {
+    /// What the service tells the SCM. A pending state carries a checkpoint, as the SCM asks; the
+    /// others carry none.
+    fn status(state: ServiceState, code: u32, checkpoint: u32, wait: Duration) -> ServiceStatus {
+        let pending = state == ServiceState::StopPending;
         ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
             current_state: state,
             controls_accepted: if state == ServiceState::Running { ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN } else { ServiceControlAccept::empty() },
             exit_code: exit_code(code),
-            checkpoint: if state == ServiceState::StopPending { 1 } else { 0 },
-            wait_hint: wait,
+            checkpoint: if pending { checkpoint.max(1) } else { 0 },
+            wait_hint: if pending { wait } else { Duration::ZERO },
             process_id: None,
         }
     }
@@ -305,31 +402,56 @@ pub mod platform {
             ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
             _ => ServiceControlHandlerResult::NotImplemented,
         })?;
-        handle.set_service_status(status(ServiceState::Running, 0, Duration::ZERO))?;
+        handle.set_service_status(status(ServiceState::Running, 0, 0, Duration::ZERO))?;
+        // B44 W5: set once STOPPED is said; no STOP_PENDING is reported after it.
+        let stopped = std::sync::Arc::new(std::sync::Mutex::new(false));
+        let reporter_stopped = stopped.clone();
         let code = crate::run_supervisor_blocking(async move {
             let _ = stop_rx.await;
             // lgr#556: the stop is under way, said before the children stop. It went unsaid, so the
             // service stayed RUNNING through a stop of several seconds, and a controller that waited
             // 2 s (Restart-Service) called that "stop failed" and never started the service again.
-            if let Err(e) = handle.set_service_status(status(ServiceState::StopPending, 0, STOP_WAIT)) {
-                tracing::warn!(error = %e, "could not tell the service manager the stop is under way");
-            }
+            // B44 W5: and said again with the next checkpoint every 5 s, its wait hint the time left
+            // to SCM_STOP_LIMIT, from a thread of its own: a stop that waits for a Z report is never
+            // judged hung, and one that runs past its own limit is.
+            let (said, first) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                let mut report = |checkpoint: u32, wait: Duration| {
+                    let ended = reporter_stopped.lock().unwrap_or_else(|e| e.into_inner());
+                    if *ended {
+                        return false;
+                    }
+                    if let Err(e) = handle.set_service_status(status(ServiceState::StopPending, 0, checkpoint, wait)) {
+                        tracing::warn!(error = %e, checkpoint, "could not tell the service manager the stop is under way");
+                    }
+                    let _ = said.send(());
+                    true
+                };
+                super::report_stop(&mut report, &mut crate::helper::Wall(std::time::Instant::now()));
+            });
+            // The first report before the children stop (lgr#556).
+            let _ = first.recv_timeout(Duration::from_secs(2));
         });
-        handle.set_service_status(status(ServiceState::Stopped, code as u32, Duration::ZERO))?;
+        let ended = {
+            let mut ended = stopped.lock().unwrap_or_else(|e| e.into_inner());
+            *ended = true;
+            handle.set_service_status(status(ServiceState::Stopped, code as u32, 0, Duration::ZERO))
+        };
+        ended?;
         Ok(())
     }
 
     #[cfg(test)]
     #[test]
     fn a_stop_says_it_is_under_way() {
-        let pending = status(ServiceState::StopPending, 0, STOP_WAIT);
+        let pending = status(ServiceState::StopPending, 0, 7, super::SCM_STOP_LIMIT);
         assert_eq!(pending.current_state, ServiceState::StopPending);
         assert!(pending.controls_accepted.is_empty(), "no control while it stops");
-        assert!(pending.checkpoint > 0 && pending.wait_hint >= Duration::from_secs(60));
-        let running = status(ServiceState::Running, 0, Duration::ZERO);
+        assert_eq!((pending.checkpoint, pending.wait_hint), (7, super::SCM_STOP_LIMIT));
+        let running = status(ServiceState::Running, 0, 0, Duration::ZERO);
         assert!(running.controls_accepted.contains(ServiceControlAccept::STOP));
         assert_eq!((running.checkpoint, running.wait_hint), (0, Duration::ZERO));
-        assert_eq!(status(ServiceState::Stopped, 0, Duration::ZERO).checkpoint, 0);
+        assert_eq!(status(ServiceState::Stopped, 0, 3, Duration::from_secs(5)).checkpoint, 0);
     }
 }
 
@@ -401,6 +523,11 @@ pub mod platform {
         {
             let _ = sh("systemctl", &["disable", "--now", "lgr-server.service"]);
             let _ = std::fs::remove_file("/etc/systemd/system/lgr-server.service");
+            // B44 W5: the stop limit the update helper wrote beside it; an operator's drop-ins stay.
+            let _ = std::fs::remove_file(STOP_LIMIT_DROPIN);
+            if let Some(dir) = Path::new(STOP_LIMIT_DROPIN).parent() {
+                let _ = std::fs::remove_dir(dir);
+            }
             let _ = sh("systemctl", &["daemon-reload"]);
         }
         Ok(())
@@ -446,6 +573,94 @@ mod tests {
         assert!(unit.contains("RestartPreventExitStatus=7 8\n"));
         assert!(unit.contains("Environment=LGR_SERVER_DATA=/var/lib/lgr\n"));
         assert!(!unit.contains("User=root"));
+        // B44 W5: SIGTERM to the supervisor alone, which stops its children in turn, and a limit above
+        // its whole stop (`helper.rs` tests the order).
+        assert!(unit.contains("KillMode=mixed\n"));
+        assert!(unit.contains("TimeoutStopSec=3600\n"));
+    }
+
+    /// B44 W5: the unit's stop limit reaches a master updated by a bundle: written beside the unit
+    /// when the drop-in is missing or says otherwise, systemd made to read it again, and left alone
+    /// when it says the same (a fake systemd).
+    #[test]
+    fn the_units_stop_limit_is_written_beside_it_when_it_says_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lgr-server.service.d").join("stop-limit.conf");
+        let reloads = std::cell::Cell::new(0);
+        let mut systemd = || {
+            reloads.set(reloads.get() + 1);
+            Ok(())
+        };
+        assert!(stop_limit_dropin().contains("\n[Service]\nTimeoutStopSec=3600\n"), "{}", stop_limit_dropin());
+        // None yet: written, and read again.
+        assert!(keep_stop_limit(&file, &mut systemd).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), stop_limit_dropin());
+        assert_eq!(reloads.get(), 1);
+        // The same: left alone, and systemd is not asked.
+        assert!(!keep_stop_limit(&file, &mut systemd).unwrap());
+        assert_eq!(reloads.get(), 1);
+        // Otherwise (an older limit, an operator's edit): written again, and read again.
+        std::fs::write(&file, "[Service]\nTimeoutStopSec=30\n").unwrap();
+        assert!(keep_stop_limit(&file, &mut systemd).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), stop_limit_dropin());
+        assert_eq!(reloads.get(), 2);
+        // systemd does not read it (its bus away): the file is taken away, and the next start tries again.
+        std::fs::write(&file, "[Service]\nTimeoutStopSec=30\n").unwrap();
+        let failed = keep_stop_limit(&file, &mut || anyhow::bail!("the bus is away"));
+        assert!(failed.is_err() && !file.exists(), "{failed:?}");
+        assert!(keep_stop_limit(&file, &mut systemd).unwrap());
+        assert_eq!(reloads.get(), 3);
+        assert!(!dir.path().join("lgr-server.service.d").join("stop-limit.conf.incoming").exists());
+    }
+
+    /// B44 W5: a stopping service on Windows says so again every 5 s with the next checkpoint, its
+    /// wait hint the time left to its limit, so no controller judges a stop that waits for a Z report
+    /// hung; it says nothing past its limit, nor once STOPPED was said (a fake SCM reporter).
+    #[test]
+    fn a_long_stop_is_reported_with_rising_checkpoints_until_its_limit() {
+        use crate::helper::Clock;
+        #[derive(Clone, Default)]
+        struct Fake(std::rc::Rc<std::cell::Cell<Duration>>);
+        impl Clock for Fake {
+            fn elapsed(&self) -> Duration {
+                self.0.get()
+            }
+            fn sleep(&mut self, d: Duration) {
+                self.0.set(self.0.get() + d);
+            }
+        }
+        // A stop that never ends (it deadlocked): reported until its limit, then no more.
+        let clock = Fake::default();
+        let mut said: Vec<(Duration, u32, Duration)> = Vec::new();
+        report_stop(&mut |checkpoint, hint| {
+            said.push((clock.elapsed(), checkpoint, hint));
+            true
+        }, &mut clock.clone());
+        let limit = SCM_STOP_LIMIT;
+        assert_eq!(said.first(), Some(&(Duration::ZERO, 1, limit)), "said at once, with the whole limit");
+        assert_eq!(said.len() as u64, limit.as_secs() / STOP_REPORT_EVERY.as_secs());
+        for (i, pair) in said.windows(2).enumerate() {
+            let ((at, checkpoint, hint), (next_at, next_checkpoint, next_hint)) = (pair[0], pair[1]);
+            assert_eq!(next_checkpoint, checkpoint + 1, "a new checkpoint each time ({i})");
+            assert!(next_at - at < hint, "said again before its hint ran out ({i})");
+            assert_eq!(at + hint, limit, "each hint is the time left to the limit ({i})");
+            assert_eq!(next_at + next_hint, limit);
+        }
+        let (last_at, _, last_hint) = *said.last().unwrap();
+        assert_eq!(last_at + last_hint, limit, "the last hint runs out at the limit");
+        assert!(clock.elapsed() >= limit);
+
+        // A stop that ends at 12 s: nothing said after STOPPED.
+        let clock = Fake::default();
+        let mut checkpoints = Vec::new();
+        report_stop(&mut |checkpoint, _| {
+            if clock.elapsed() >= Duration::from_secs(12) {
+                return false;
+            }
+            checkpoints.push(checkpoint);
+            true
+        }, &mut clock.clone());
+        assert_eq!(checkpoints, [1, 2, 3]);
     }
 
     #[test]

@@ -420,9 +420,14 @@ pub fn operator_env(paths: &Paths) -> Result<BTreeMap<String, String>> {
 
 /// How long the API waits, once asked to stop, for a receipt and the requests in flight (its own
 /// `LGR_STOP_WAIT_MS`, 25 s by default): the supervisor's grace for it must be longer.
+///
+/// B44 W5: never counted past [`API_FISCAL_WAIT`]. The limits outside the supervisor are fixed (the
+/// unit's `TimeoutStopSec`, the Windows wait hint, the helper's own waits, `service.rs`,
+/// `helper.rs#LONGEST_STOP_SECS`) and clear the whole stop of the long grace alone: a longer wait an
+/// operator writes would make a stop they cut.
 fn api_stop_wait(operator: &BTreeMap<String, String>) -> std::time::Duration {
     let ms = operator.get("LGR_STOP_WAIT_MS").and_then(|v| v.parse::<u64>().ok()).filter(|&ms| ms > 0);
-    ms.map_or(API_STOP_WAIT, std::time::Duration::from_millis)
+    ms.map_or(API_STOP_WAIT, std::time::Duration::from_millis).min(API_FISCAL_WAIT)
 }
 
 /// The API's own wait once asked to stop when the operator sets none (`graceful-stop.ts`'s default).
@@ -432,6 +437,30 @@ pub const API_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(25
 /// devices and close the database after it.
 pub const fn api_grace(wait: std::time::Duration) -> std::time::Duration {
     wait.saturating_add(std::time::Duration::from_secs(15))
+}
+
+/// B44: how long the API's stop waits for a fiscal operation in flight, from the stop's start
+/// (`graceful-stop.ts#FISCAL_STOP_WAIT_MS`, which `unit/graceful-stop.test.ts` holds equal to this
+/// and to the close's lease, `pos.controller.ts#CLOSE_LEASE_MS`): a CAP, not the longest a turn can
+/// hold. Under it fits a close's Z on an Eltrade on USB or the LAN with the float it owes looked at
+/// twice: the device's turn (`device-turn.ts#TURN_WAIT_MS`, 330 s), 2 x 195 s and 990 s
+/// (`eltrade.ts#SERVICE_CASH_MAX_MS`, `REPORT_MAX_MS`). Past it can go: the same over a fiscal
+/// bridge, whose 15 s margin per attempt (`fiscal-bridge.ts#COMMAND_TIMEOUT_MARGIN_MS`) makes it
+/// 1980 s; a report's priming read (up to 90 s) and the void of a receipt left open
+/// (`clearOpenReceipt`, up to 540 s); a long sale, each line a command of up to 3 x 60 s; Datecs
+/// and Tremol over a bridge, 60 s a command (`COMMAND_TIMEOUT_MS`). Those are cut at the cap, as the
+/// close's lease already judges a close that old dead, and the API no longer counts an operation
+/// older than it (`fiscal/in-flight.ts`). Not tuned by the operator: it is the API's own bound,
+/// never `LGR_STOP_WAIT_MS`.
+pub const API_FISCAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1710);
+
+/// B44: the supervisor's long grace for an API whose requests wait `wait`: its wait for a fiscal
+/// operation ([`API_FISCAL_WAIT`], or `wait` when that is longer) and 15 s, 1725 s by default. It
+/// is kept only while the API's status says fiscal work is in flight (`child::StopGrace`). The
+/// limits outside the supervisor (the unit's, the Windows wait hint, the helper's own wait in
+/// `pointer.rs`) must clear `child::longest_stop` of it.
+pub fn api_fiscal_grace(wait: std::time::Duration) -> std::time::Duration {
+    api_grace(wait.max(API_FISCAL_WAIT))
 }
 
 /// #980: what the API's migrations need of an update, and nobody else may say. The version it runs in,
@@ -542,7 +571,7 @@ pub fn api_spec(paths: &Paths, mongo_uri: Option<&str>, front: Option<&crate::fr
                     env.insert("LGR_LAN_STATE_FILE".to_string(), state.to_string_lossy().into_owned());
                 }
             }
-            crate::child::Stop::Control { socket: f.socket.clone(), secret: f.secret.clone() }
+            crate::child::Stop::Control { socket: f.socket.clone(), secret: f.secret.clone(), fiscal_grace: api_fiscal_grace(wait) }
         }
         None => crate::child::Stop::Signal,
     };
@@ -951,6 +980,18 @@ mod tests {
         assert_ne!(spec.env.get(CONTRACT_ENV).map(String::as_str), Some("apply"));
     }
 
+    /// B44 W5: the operator's wait sets the grace, and never one past the long grace, which the limits
+    /// outside the supervisor clear.
+    #[test]
+    fn the_operators_stop_wait_never_passes_the_fiscal_wait() {
+        let wait = |ms: &str| api_stop_wait(&BTreeMap::from([("LGR_STOP_WAIT_MS".to_string(), ms.to_string())]));
+        assert_eq!(api_stop_wait(&BTreeMap::new()), API_STOP_WAIT);
+        assert_eq!(wait("40000"), std::time::Duration::from_secs(40));
+        assert_eq!(wait("0"), API_STOP_WAIT);
+        assert_eq!(wait("7200000"), API_FISCAL_WAIT);
+        assert_eq!(api_grace(wait("7200000")), api_fiscal_grace(wait("7200000")));
+    }
+
     #[test]
     fn behind_the_front_the_api_listens_on_loopback_on_its_port_whatever_the_operator_writes() {
         let (_dir, paths) = layout();
@@ -981,7 +1022,8 @@ mod tests {
         assert_eq!(spec.env["LGR_LAN_URL"], "https://192.168.1.10:4443");
         assert!(spec.env["LGR_LAN_STATE_FILE"].ends_with("lan.json"), "{}", spec.env["LGR_LAN_STATE_FILE"]);
         assert_eq!(spec.env["LGR_LAN_CA_FINGERPRINT"], "sha256:J4_WvnqzMeCTJR5MsUknM6BG3BhVB2WJ7UdM0ERAY5k");
-        assert_eq!(spec.stop, crate::child::Stop::Control { socket: front.socket.clone(), secret: front.secret.clone() });
+        assert_eq!(spec.stop, crate::child::Stop::Control { socket: front.socket.clone(), secret: front.secret.clone(), fiscal_grace: std::time::Duration::from_secs(1725) });
+        assert_eq!(spec.longest_grace(), std::time::Duration::from_secs(1725), "B44: the long grace, kept while fiscal work is in flight");
         // The operator's longer wait for a receipt, plus the time to close down after it.
         assert_eq!(spec.grace, std::time::Duration::from_secs(55));
         // Without a front (`run-script`) there is nothing to answer, so none of it.

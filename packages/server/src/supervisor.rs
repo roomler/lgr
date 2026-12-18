@@ -110,14 +110,27 @@ pub struct ApiWatch {
     /// What a start after an asked stop is given before the pause ends: the update helper's down
     /// rule (`Tuning::down_secs`), as `update/helper.json` tunes it.
     start_secs: u64,
+    /// B44 (the fresh review's F3): how many times a stop was asked or ended. A look whose ask began
+    /// before the latest of them ([`ApiWatch::look_ticket`]) says nothing of the API that runs now.
+    stop_marks: u64,
 }
 
-/// B44: a stop of the API the supervisor asked for: since when, and until when at most the time not
-/// served stands still for it ([`ApiWatch::pause_secs`]).
+/// B44: a stop of the API the supervisor asked for: since when, until when at most the stop itself
+/// may run (the child's longest stop), when it really ended, and the start given after it.
 #[derive(Debug, Clone, Copy)]
 struct Asked {
     since: u64,
-    until: u64,
+    stop_until: u64,
+    stopped: Option<u64>,
+    start_secs: u64,
+}
+
+impl Asked {
+    /// Until when the time not served stands still for it: the stop's real end, or its bound while it
+    /// runs, and the start the down rule gives after it (the fresh review of #1367, F1).
+    fn until(&self) -> u64 {
+        self.stopped.unwrap_or(self.stop_until).min(self.stop_until).saturating_add(self.start_secs)
+    }
 }
 
 impl Default for ApiWatch {
@@ -140,6 +153,7 @@ impl ApiWatch {
             last_look: None,
             asked: None,
             start_secs: crate::helper::Tuning::default().down_secs,
+            stop_marks: 0,
         }
     }
 
@@ -161,24 +175,56 @@ impl ApiWatch {
 
     /// B44 (the step-1 review's F4): the supervisor asks the API to stop: `lgr-server restart api`, a
     /// reload in place (setup), the service's own stop. Its stop and its start are no time not served:
-    /// today the stop waits up to `LGR_STOP_WAIT_MS` (25 s by default) for a receipt, within the
-    /// child's grace; the next step of B44 (W4) makes it wait for each fiscal operation in flight,
-    /// minutes, which counted would fail a good version at the three minutes. The count stands still
-    /// from here until the API serves again, or exits unasked (a crash, or a start that failed, counts
-    /// as before), and for [`ApiWatch::pause_secs`] of the child's `grace` at most: an API that never
-    /// serves again after an asked restart (a start that hangs before it listens) is counted from the
-    /// ask once the pause has run out, and the helper's down rule judges it.
+    /// the stop waits up to `LGR_STOP_WAIT_MS` (25 s by default) for a request, and for each fiscal
+    /// operation in flight until it ends (`graceful-stop.ts`, up to 1710 s), which counted would fail a
+    /// good version at the three minutes. The count stands still from here until the API serves again
+    /// after the stop has ended, or exits unasked (a crash, or a start that failed, counts as before).
+    /// `grace` is the child's longest grace (`ChildSpec::longest_grace`): the pause lasts as long as
+    /// the stop really takes ([`ApiWatch::stop_ended`]), its longest stop at most, and then the start
+    /// the down rule gives (the fresh review of #1367, F1). An API that never serves again after an
+    /// asked restart (a start that hangs before it listens) is counted from the ask once the pause has
+    /// run out, and the helper's down rule judges it.
+    ///
+    /// A second ask while the pause of the first still runs (a restart asked again before the API
+    /// served) keeps the first ask's time, from which a start that never serves is counted, and
+    /// pauses for the new stop as for the first: its end is not yet known, and the start after it has
+    /// its full time (the fresh review of #1370, F4).
     pub fn asked_to_stop(&mut self, now: u64, grace: Duration) {
-        if self.asked.is_none() {
-            self.asked = Some(Asked { since: now, until: now.saturating_add(self.pause_secs(grace)) });
+        self.stop_marks = self.stop_marks.wrapping_add(1);
+        // A pause that already ran out counts from its ask before this one begins.
+        self.settle(now);
+        let stop_until = now.saturating_add(crate::child::longest_stop(grace).as_secs());
+        match self.asked.as_mut() {
+            Some(asked) => {
+                asked.stop_until = stop_until;
+                asked.stopped = None;
+                asked.start_secs = self.start_secs;
+            }
+            None => self.asked = Some(Asked { since: now, stop_until, stopped: None, start_secs: self.start_secs }),
         }
     }
 
-    /// B44: how long an asked stop of a child with this `grace` stands the count still at most: its
-    /// longest stop (`child::longest_stop`: the ask, the grace, the grace again after the signal),
-    /// and then the start the helper's down rule gives an API that stopped serving
-    /// (`Tuning::down_secs`, [`ApiWatch::set_start_secs`]). With today's defaults 5 + 40 + 40 + 180 =
-    /// 265 s. It follows the grace: W4's longer grace lengthens it, and nothing else need change.
+    /// B44: the asked stop has ended (`Running::stop` returned): from now the start has the down
+    /// rule's time, and a look that began before now says nothing of the API that starts.
+    pub fn stop_ended(&mut self, now: u64) {
+        self.stop_marks = self.stop_marks.wrapping_add(1);
+        if let Some(asked) = self.asked.as_mut() {
+            asked.stopped.get_or_insert(now);
+        }
+    }
+
+    /// B44: what a look takes before it asks the API, and gives [`ApiWatch::looked_since`].
+    pub fn look_ticket(&self) -> u64 {
+        self.stop_marks
+    }
+
+    /// B44: how long an asked stop of a child with this `grace` stands the count still at most, when
+    /// its stop takes all it may: its longest stop (`child::longest_stop`: the ask, the grace, the
+    /// grace again after the signal), and then the start the helper's down rule gives an API that
+    /// stopped serving (`Tuning::down_secs`, [`ApiWatch::set_start_secs`]). With today's grace
+    /// 5 + 40 + 40 + 180 = 265 s; with the API's long grace 5 + 1725 + 1725 + 180 = 3635 s. A stop that ends
+    /// sooner ends the pause sooner ([`ApiWatch::stop_ended`]).
+    #[cfg(test)]
     pub fn pause_secs(&self, grace: Duration) -> u64 {
         crate::child::longest_stop(grace).as_secs().saturating_add(self.start_secs)
     }
@@ -186,7 +232,7 @@ impl ApiWatch {
     /// An asked stop whose pause has run out by `at` ends: the count resumes FROM THE ASK, the time of
     /// the stop and the start that never served counted, and so does any time not served before it.
     fn settle(&mut self, at: u64) {
-        if let Some(asked) = self.asked.filter(|a| at >= a.until) {
+        if let Some(asked) = self.asked.filter(|a| at >= a.until()) {
             self.asked = None;
             if self.served {
                 self.not_serving_since = Some(self.not_serving_since.map_or(asked.since, |since| since.min(asked.since)));
@@ -220,8 +266,21 @@ impl ApiWatch {
         }
     }
 
-    /// What one ask of the API's status said: whether it serves.
+    /// What one ask of the API's status said, the ask begun now: whether it serves. The tests' look.
+    #[cfg(test)]
     pub fn looked(&mut self, now: u64, serving: bool) {
+        self.looked_since(self.stop_marks, now, serving);
+    }
+
+    /// What one ask of the API's status said, whose `ticket` ([`ApiWatch::look_ticket`]) was taken
+    /// before it asked. B44 (the fresh review of #1367, F3): an ask begun before the latest stop asked
+    /// or ended is dropped, since the API that answered it may be the one stopped since; and while an
+    /// asked stop runs, an answer that says it serves is the API being stopped, which clears nothing.
+    pub fn looked_since(&mut self, ticket: u64, now: u64, serving: bool) {
+        if ticket != self.stop_marks {
+            return;
+        }
+        let serving = serving && self.asked.is_none_or(|a| a.stopped.is_some());
         self.last_look = Some(now);
         if serving {
             // An API asked to stop serves again: the stop and the start are over.
@@ -269,7 +328,10 @@ impl ApiWatch {
     /// - `stopAskedSecs`: how long ago the supervisor asked the API to stop, a restart or a reload,
     ///   `null` once it serves again, exited unasked since, or the pause ran out
     ///   ([`ApiWatch::asked_to_stop`]);
-    /// - `stopAskedLimitSecs`: how long that pause may last ([`ApiWatch::pause_secs`]), `null` with it;
+    /// - `stopAskedLimitSecs`: how long that pause may last, from the ask: while the stop runs, to its
+    ///   longest end (`child::longest_stop` of the child's longest grace), once it ended
+    ///   ([`ApiWatch::stop_ended`]), to its real end; then the start the down rule gives
+    ///   (`Asked::until` less `since`), `null` with it;
     /// - `underWatch`: the version that runs is still under watch, its API has not yet served
     ///   `cleanSecs` with no exit. A status with no `apiWatch` (a supervisor from before it) is
     ///   unknown, never clean.
@@ -289,7 +351,7 @@ impl ApiWatch {
             "underWatch": self.under_watch(),
             "cleanSecs": self.clean_secs,
             "stopAskedSecs": me.asked.map(|asked| now.saturating_sub(asked.since)),
-            "stopAskedLimitSecs": me.asked.map(|asked| asked.until - asked.since),
+            "stopAskedLimitSecs": me.asked.map(|asked| asked.until() - asked.since),
         })
     }
 }
@@ -350,10 +412,11 @@ async fn look_at_api(sup: Arc<Supervisor>) {
             continue;
         }
         let Some((socket, secret)) = sup.api_control() else { continue };
+        let ticket = sup.api_watch.lock().unwrap().look_ticket();
         let answer = crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await;
         let mut w = sup.api_watch.lock().unwrap();
         let now = w.now();
-        w.looked(now, says_it_serves(&answer));
+        w.looked_since(ticket, now, says_it_serves(&answer));
     }
 }
 
@@ -425,14 +488,19 @@ async fn keep(spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mpsc::R
                     }
                     cmd = ctl.recv() => {
                         // B44: a stop asked for, a restart's or a shutdown's (a reload's too): its time,
-                        // and the start's after it, is no time not served, for as long as this grace lets
-                        // the stop take and a start is given ([`ApiWatch::pause_secs`]).
+                        // and the start's after it, is no time not served, for as long as the stop really
+                        // takes (the child's longest stop at most) and then the start the down rule gives.
                         if let Some(w) = &api {
                             let mut w = w.lock().unwrap();
                             let now = w.now();
-                            w.asked_to_stop(now, spec.grace);
+                            w.asked_to_stop(now, spec.longest_grace());
                         }
                         let code = running.stop(&spec.stop, spec.grace).await;
+                        if let Some(w) = &api {
+                            let mut w = w.lock().unwrap();
+                            let now = w.now();
+                            w.stop_ended(now);
+                        }
                         tracing::info!(child = %spec.name, ?code, "stopped");
                         set(&|s| { s.pid = None; s.last_exit = code; });
                         match cmd {
@@ -743,6 +811,7 @@ impl Supervisor {
     pub async fn status_with_api(&self) -> serde_json::Value {
         let control = self.api_control.lock().unwrap().clone();
         let Some((socket, secret)) = control else { return self.status() };
+        let ticket = self.api_watch.lock().unwrap().look_ticket();
         let answer = crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await;
         // B44: every ask counts as a look of the watch, so the helper's do not double the supervisor's,
         // and once it is clean these asks are the only ones. Counted before the status is read, so
@@ -750,7 +819,7 @@ impl Supervisor {
         {
             let mut w = self.api_watch.lock().unwrap();
             let now = w.now();
-            w.looked(now, says_it_serves(&answer));
+            w.looked_since(ticket, now, says_it_serves(&answer));
         }
         let mut status = self.status();
         status["api"] = match answer {
@@ -1049,6 +1118,13 @@ mod tests {
     /// The API's grace with the operator's default wait: 25 s and 15 s to close down.
     const API_GRACE: Duration = crate::config::api_grace(crate::config::API_STOP_WAIT);
 
+    /// B44: the API as the keeper holds it, its long grace kept while fiscal work is in flight.
+    fn api_spec() -> ChildSpec {
+        let fiscal_grace = crate::config::api_fiscal_grace(crate::config::API_STOP_WAIT);
+        let stop = crate::child::Stop::Control { socket: PathBuf::from("nowhere"), secret: "secret".into(), fiscal_grace };
+        ChildSpec { name: API_CHILD.into(), program: PathBuf::from("bun"), args: vec![], cwd: std::env::temp_dir(), env: Default::default(), log: None, stop, grace: API_GRACE }
+    }
+
     /// A child that runs `script` in the platform's shell.
     fn shell(name: &str, script: &str) -> ChildSpec {
         let mut env = BTreeMap::new();
@@ -1156,9 +1232,12 @@ mod tests {
         for at in 0..=100 {
             w.looked(at, true);
         }
-        w.asked_to_stop(100, API_GRACE);
+        w.asked_to_stop(100, api_spec().longest_grace());
         // The stop waits four minutes, the supervisor asking each second, then the start.
         for at in 101..=350 {
+            if at == 340 {
+                w.stop_ended(at);
+            }
             w.looked(at, false);
             assert!(w.json(at)["notServingSecs"].is_null(), "no time not served at {at} s: {}", w.json(at));
         }
@@ -1235,6 +1314,108 @@ mod tests {
         assert_eq!(w.pause_secs(API_GRACE), 5 + 40 + 40 + 20);
     }
 
+    /// B44 (the fresh review of #1367, F1): the pause of an asked stop follows the stop's real end. A
+    /// fast stop then a start that hangs is counted the down rule's 180 s after the stop's end, not
+    /// after the child's longest stop (with the long grace, an hour), and from the ask, as before.
+    #[test]
+    fn a_fast_stop_then_a_hung_start_is_counted_the_start_time_after_the_stops_end() {
+        let mut w = ApiWatch::new();
+        for at in 0..=100 {
+            w.looked(at, true);
+        }
+        w.asked_to_stop(100, api_spec().longest_grace());
+        assert_eq!(w.json(101)["stopAskedLimitSecs"], 5 + 1725 + 1725 + 180, "while the stop runs, its longest");
+        w.looked(101, false);
+        w.stop_ended(103);
+        assert_eq!(w.json(104)["stopAskedLimitSecs"], 3 + 180, "once it ended, its end and the start");
+        for at in 104..103 + 180 {
+            w.looked(at, false);
+            assert!(w.json(at)["notServingSecs"].is_null(), "the start's time at {at} s: {}", w.json(at));
+        }
+        w.looked(103 + 180, false);
+        let j = w.json(103 + 180);
+        assert_eq!((j["notServingSecs"].as_u64(), j["stopAskedSecs"].is_null()), (Some(183), true), "counted from the ask: {j}");
+    }
+
+    /// B44 (the fresh review of #1367, F1): an asked stop that waits five minutes for a fiscal
+    /// operation, then a start that serves in 20 s, counts no time not served: a good version fails
+    /// no watch for the minutes of a Z report.
+    #[test]
+    fn a_stop_that_waits_five_minutes_for_a_fiscal_operation_then_starts_fails_no_version() {
+        let mut w = ApiWatch::new();
+        for at in 0..=100 {
+            w.looked(at, true);
+        }
+        w.asked_to_stop(100, api_spec().longest_grace());
+        for at in 101..=420 {
+            if at == 400 {
+                w.stop_ended(at);
+            }
+            w.looked(at, false);
+            assert!(w.json(at)["notServingSecs"].is_null(), "no time not served at {at} s: {}", w.json(at));
+        }
+        w.looked(421, true);
+        let j = w.json(421);
+        assert_eq!((j["exits"].as_u64(), j["stopAskedSecs"].is_null(), j["notServingSecs"].is_null()), (Some(0), true, true), "{j}");
+    }
+
+    /// B44 (the fresh review of #1367, F3): a look whose ask began before the stop was asked, answered
+    /// "serving" by the API about to stop and applied after the ask, does not clear the pause; nor does
+    /// one answered while the stop runs, nor one begun before the stop ended. A look begun after the
+    /// stop ended does, and a start that hangs is still counted after the start's time.
+    #[test]
+    fn a_look_begun_before_the_stop_does_not_clear_its_pause() {
+        let mut w = ApiWatch::new();
+        for at in 0..=100 {
+            w.looked(at, true);
+        }
+        let before_the_ask = w.look_ticket();
+        w.asked_to_stop(100, api_spec().longest_grace());
+        w.looked_since(before_the_ask, 101, true);
+        assert_eq!(w.json(101)["stopAskedSecs"], 1, "the late look cleared the pause: {}", w.json(101));
+        w.looked(102, true);
+        assert_eq!(w.json(102)["stopAskedSecs"], 2, "an ok while the stop runs is the API being stopped: {}", w.json(102));
+        let before_the_end = w.look_ticket();
+        w.stop_ended(110);
+        w.looked_since(before_the_end, 111, true);
+        assert_eq!(w.json(111)["stopAskedSecs"], 11, "a look begun before the stop ended: {}", w.json(111));
+        // The start hangs: counted the start's time after the stop's end, from the ask.
+        w.looked(110 + 180, false);
+        assert_eq!(w.json(110 + 180)["notServingSecs"], 190);
+        // A look begun after the stop ended, of an API that serves, clears it as before.
+        let mut w = ApiWatch::new();
+        w.looked(0, true);
+        w.asked_to_stop(10, api_spec().longest_grace());
+        w.stop_ended(20);
+        w.looked(25, true);
+        let j = w.json(25);
+        assert_eq!((j["stopAskedSecs"].is_null(), j["notServingSecs"].is_null()), (true, true), "{j}");
+    }
+
+    /// B44 (the fresh review of #1370, F4): a second restart asked before the API served again pauses
+    /// for its own stop and gives the start after it its full time, never the first stop's end. The
+    /// count, once that runs out, is still from the first ask.
+    #[test]
+    fn a_second_asked_stop_does_not_reuse_the_first_stops_end() {
+        let mut w = ApiWatch::new();
+        for at in 0..=100 {
+            w.looked(at, true);
+        }
+        w.asked_to_stop(100, api_spec().longest_grace());
+        w.stop_ended(101);
+        w.looked(150, false);
+        w.asked_to_stop(200, api_spec().longest_grace());
+        assert_eq!(w.json(201)["stopAskedLimitSecs"], 100 + 5 + 1725 + 1725 + 180, "while the second stop runs, its longest: {}", w.json(201));
+        w.stop_ended(210);
+        for at in 211..210 + 180 {
+            w.looked(at, false);
+            assert!(w.json(at)["notServingSecs"].is_null(), "the second start's time at {at} s: {}", w.json(at));
+        }
+        w.looked(210 + 180, false);
+        let j = w.json(210 + 180);
+        assert_eq!((j["notServingSecs"].as_u64(), j["stopAskedSecs"].is_null()), (Some(290), true), "counted from the first ask: {j}");
+    }
+
     /// B44 (the fresh review's 5d): the service's own stop and a reload in place (setup, FR-20.18)
     /// are stops the supervisor asked for, as `restart api` is: no exit, and no time not served.
     #[tokio::test]
@@ -1250,6 +1431,10 @@ mod tests {
         sup.shutdown().await;
         let j = sup.status()["apiWatch"].clone();
         assert!(j["stopAskedSecs"].is_u64() && j["exits"] == 0, "the service's stop: {j}");
+        // B44 (the fresh review of #1370, 10b): the keeper marked the stop's end, so the pause is the
+        // stop's real time and the start's, never the child's longest stop (5 + 15 + 15 s) and it.
+        let start = crate::helper::Tuning::default().down_secs;
+        assert!(j["stopAskedLimitSecs"].as_u64().is_some_and(|l| l <= 2 + start), "the stop's end, as the keeper saw it: {j}");
 
         // A reload: `run`'s round ends with RELOAD, and its supervisor stops every child.
         let _one = PROCESS_WATCH.lock().await;
@@ -1444,6 +1629,36 @@ mod tests {
         std::fs::write(root.update().join("helper.json"), r#"{"cleanSecs": 45}"#).unwrap();
         sup.set_home("1.0.2".into(), Some(root));
         assert_eq!(sup.status()["apiWatch"]["cleanSecs"], 45);
+    }
+
+    /// B44 W5 (a claim nothing caught): the start an asked stop of the API is given is the helper's
+    /// down rule as `update/helper.json` tunes it, read when the supervisor learns its home
+    /// (`set_home`), and said as the pause's limit (`stopAskedLimitSecs`); 180 s with no such file.
+    #[test]
+    fn the_start_after_an_asked_stop_is_the_helpers_tuned_down_rule() {
+        use crate::install::Root;
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        std::fs::create_dir_all(root.update()).unwrap();
+        let grace = crate::config::api_fiscal_grace(crate::config::API_STOP_WAIT);
+        let longest = crate::child::longest_stop(grace).as_secs();
+        let limit_after_an_ask = |sup: &Supervisor| {
+            {
+                let mut w = sup.api_watch.lock().unwrap();
+                let now = w.now();
+                w.asked_to_stop(now, grace);
+            }
+            sup.status()["apiWatch"]["stopAskedLimitSecs"].as_u64()
+        };
+        let sup = Supervisor::new(FAST);
+        sup.set_api_control(PathBuf::from("nowhere"), "secret".into());
+        sup.set_home("1.0.2".into(), Some(root.clone()));
+        assert_eq!(limit_after_an_ask(&sup), Some(longest + 180), "no tuning: the three minutes");
+        std::fs::write(root.update().join("helper.json"), r#"{"downSecs": 45}"#).unwrap();
+        let sup = Supervisor::new(FAST);
+        sup.set_api_control(PathBuf::from("nowhere"), "secret".into());
+        sup.set_home("1.0.2".into(), Some(root));
+        assert_eq!(limit_after_an_ask(&sup), Some(longest + 45));
     }
 
     /// B44: a reload in place (setup, FR-20.18) is another round of the supervisor in the same

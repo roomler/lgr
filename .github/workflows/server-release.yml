@@ -504,6 +504,14 @@ jobs:
           & $exe update install-bundle $b3 --start
           if ($LASTEXITCODE) { Fail "installing $v3 failed" }
           Until "$v3 rolled back" 600 { $s = State; $s.current -eq $v2 -and -not $s.attempting -and ($s.failed | Where-Object { $_.version -eq $v3 }) }
+          # B44: since #1367 the way back is marked in the state BEFORE the service is stopped (`helper.rs#go_back`),
+          # so the state says it while the service still runs the broken version. Wait (no failure here, up to
+          # 300 s) for the service and the firewall rule to name the version gone back to: the checks below judge.
+          for ($i = 0; $i -lt 60; $i++) {
+            $rule = (Get-NetFirewallRule -DisplayName 'LGR Server (LAN)' -ErrorAction SilentlyContinue | Get-NetFirewallApplicationFilter).Program
+            if ((Image LGRServer) -like "*\versions\$v2\*" -and $rule -like "*\versions\$v2\lgr-server.exe") { break }
+            Start-Sleep 5
+          }
           if ((Image LGRServer) -notlike "*\versions\$v2\*") { Fail "after the rollback the service runs $(Image LGRServer)" }
           if ((RuleProgram) -notlike "*\versions\$v2\lgr-server.exe") { Fail "after the rollback the firewall rule names $(RuleProgram)" }
           Until 'the API back up' 300 { ApiUp 3 }
@@ -872,6 +880,9 @@ jobs:
           b3=$(bundle "$v3" broken)
           sudo $root/installer/lgr-server update install-bundle "$b3" --start
           until_ "$v3 rolled back" 600 sh -c "sudo cat $root/update/state.json | jq -e '.current == \"$v2\" and .attempting == null and any(.failed[]; .version == \"$v3\")' >/dev/null"
+          # B44: since #1367 the way back is marked in the state before the service is stopped (helper.rs#go_back):
+          # wait (no failure here, up to 300 s) for the current pointer to name the version gone back to; the check below judges.
+          for i in $(seq 1 60); do [ "$(readlink $root/current)" = "versions/$v2" ] && break; sleep 5; done
           test "$(readlink $root/current)" = "versions/$v2" || fail "after the rollback current is $(readlink $root/current)"
           until_ "the API back up" 300 api_up 3
           sudo $root/installer/lgr-server update install-bundle "$b3"

@@ -37,13 +37,27 @@ pub struct Observed {
     /// starts a crashed service again (`service.rs`), so a crash is always seen.
     pub crashed: Option<bool>,
     /// B44: the service is stopping (systemd's `deactivating`, the SCM's STOP_PENDING): not running,
-    /// and never a failing version. A stop waits for a receipt (25 s today, minutes once B44's next
-    /// step, W4, waits for each fiscal operation), and the update helper's watch counts nothing until
+    /// and never a failing version. A stop waits for each fiscal operation in flight (up to 1710 s,
+    /// `graceful-stop.ts`), and the update helper's watch counts nothing until
     /// it has ended (`helper.rs#Watch`). ⚠ Never the evidence of an
     /// orderly stop either: systemd passes `deactivating` too while it clears a crashed process's
     /// children, and a crash is counted by `auto_restarts` and `crashed`, never by this.
     pub stopping: bool,
+    /// B44 W5: while the SCM says STOP_PENDING (Windows), the service's checkpoint and its wait hint
+    /// in seconds: how long its stop may still take from the time the checkpoint last moved. A stop
+    /// that is not ours (an operator's `Stop-Service`, a version whose own stop hangs) is bounded by
+    /// it in the helper's watch (`helper.rs#Watch`), never only by `LONGEST_STOP_SECS`. `None` on
+    /// Linux, and whenever the service is not stopping.
+    pub stop_hint: Option<(u32, u64)>,
 }
+
+/// B44 W5: the helper's own wait for a stop of the service it asked on Windows (`stop_for_switch`,
+/// `restart`), after which it ends the service's process. Above the service's own limit,
+/// `service::SCM_STOP_LIMIT` (1800 s), which is above the whole stop the supervisor makes under the
+/// SCM (1765 s): a stop that waits for a Z report is never cut by the helper. Two minutes until B44,
+/// which cut such a stop at 120 s.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const HELPER_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(1860);
 
 /// `systemctl show`'s answer, read (Linux; here so the tests run on every OS).
 ///
@@ -55,7 +69,7 @@ pub fn observed_from_show(text: &str) -> Observed {
     let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).unwrap_or("").trim().to_string();
     let pid = get("MainPID").parse::<u32>().ok().filter(|&p| p != 0);
     let running = get("ActiveState") == "active" && get("SubState") == "running";
-    Observed { running, pid, auto_restarts: get("NRestarts").parse::<u32>().ok(), crashed: None, stopping: get("ActiveState") == "deactivating" }
+    Observed { running, pid, auto_restarts: get("NRestarts").parse::<u32>().ok(), crashed: None, stopping: get("ActiveState") == "deactivating", stop_hint: None }
 }
 
 /// The service SID Windows gives `NT SERVICE\<name>`: `S-1-5-80-` and the SHA-1 of the upper-case
@@ -262,7 +276,9 @@ mod windows {
         // Our own stop reports STOPPED with no error (`service::exit_code(0)`); a process that died
         // leaves the SCM's error (1067), and a refusal its own code.
         let crashed = st.current_state == ServiceState::Stopped && st.exit_code != windows_service::service::ServiceExitCode::Win32(0);
-        Observed { running: st.current_state == ServiceState::Running, pid: st.process_id, auto_restarts: None, crashed: Some(crashed), stopping: st.current_state == ServiceState::StopPending }
+        let stopping = st.current_state == ServiceState::StopPending;
+        let stop_hint = stopping.then_some((st.checkpoint, st.wait_hint.as_secs()));
+        Observed { running: st.current_state == ServiceState::Running, pid: st.process_id, auto_restarts: None, crashed: Some(crashed), stopping, stop_hint }
     }
 
     /// Stop the service, and start it again: what makes a pointer change take effect.
@@ -290,9 +306,12 @@ mod windows {
         let status = s.query_status()?;
         if status.current_state != ServiceState::Stopped {
             let _ = s.stop();
-            // The API's own stop waits up to 25 s for a receipt; the database then shuts down cleanly.
+            // B44 W5: the API's stop waits for each fiscal operation in flight (a Z report owing its
+            // float, up to 1710 s), then the database shuts down cleanly: up to 1765 s under the SCM.
+            // The helper waits HELPER_STOP_WAIT, above the limit the service itself reports.
+            let began = std::time::Instant::now();
             let mut stopped = false;
-            for _ in 0..240 {
+            while began.elapsed() < HELPER_STOP_WAIT {
                 std::thread::sleep(Duration::from_millis(500));
                 if s.query_status()?.current_state == ServiceState::Stopped {
                     stopped = true;
@@ -301,7 +320,7 @@ mod windows {
             }
             if !stopped {
                 if let Some(pid) = s.query_status()?.process_id {
-                    tracing::warn!(pid, "the service did not stop in two minutes: ending it");
+                    tracing::warn!(pid, secs = HELPER_STOP_WAIT.as_secs(), "the service did not stop within the helper's wait: ending it");
                     terminate(pid);
                     std::thread::sleep(Duration::from_secs(2));
                 }
