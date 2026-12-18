@@ -18,6 +18,15 @@
 //! `apiWatch`, and is judged as before. B44 protects a switch only once a version with it is the
 //! known good one: from the switch after that.
 //!
+//! ⚠ So for B44's W5, the limits of a whole stop (the unit's `TimeoutStopSec`, which this helper
+//! writes in a drop-in at its start, `service::keep_stop_limit`; the Windows wait hint, which the
+//! service itself reports; the helper's own wait for a stop it asked on Windows,
+//! `pointer::HELPER_STOP_WAIT`; [`LONGEST_STOP_SECS`]): the first update INTO a W5 version is still
+//! governed by the old helper's limits (on Windows its two minutes before it ends the service, on
+//! Ubuntu the unit's 30 s the last package laid, with no drop-in), and a stop that waits for a Z
+//! report longer than those is cut. W5's limits protect a switch once a W5 version is the known
+//! good one, whose helper then runs. A node lane confirms a W5 build first, then switches to a second.
+//!
 //! When it runs: after the package switched (the MSI starts it; on Linux the service's unit pulls it
 //! in on every start), at boot, which finishes a watch a power cut interrupted, and when the
 //! supervisor wakes it (P1-8c).
@@ -168,31 +177,57 @@ pub struct Watch {
     /// the stop now seen began (on the caller's clock).
     stopped_secs: u64,
     stopping_since: Option<u64>,
+    /// B44 W5 (F7): the checkpoint of the stop the SCM reports, and until when (on the caller's
+    /// clock) its wait hint holds the watch still: from the time that checkpoint was first seen.
+    stop_hint: Option<(u32, u64)>,
 }
 
-/// B44: the longest stop of the service the watch counts nothing for. Past this the service reads as
-/// not running, and a stop that hangs fails the version as before.
+/// B44: the longest stop of the service the watch counts nothing for, the ceiling of every pause for
+/// a stop. Past this the service reads as not running, and a stop that hangs fails the version as
+/// before. On Windows a stop is bounded sooner by the wait hint the service itself reports (W5, F7 of
+/// the review of #1367: `Watch::within_hint`), so a stop the helper did not ask (an operator's
+/// `Stop-Service`, a version whose own stop hangs) fails its version within the stop's own limit
+/// and the down rule; a service that says no hint (Linux) is bounded by this alone.
 ///
-/// At this head a whole stop is its children's stops, one after the other ([`whole_stop`]): the
-/// API's (the ask of up to 5 s, its grace of `LGR_STOP_WAIT_MS` (25 s by default) and 15 s, the
-/// grace again after the signal on Ubuntu), then mongod's (the ask, its 30 s grace, again after the
-/// signal): 150 s at most. The unit's `TimeoutStopSec` (30 s) and the helper's own wait on Windows
-/// (`pointer.rs`, two minutes) end it sooner today. ⚠ Since B44's W4 the API's stop waits for each
-/// fiscal operation in flight (`graceful-stop.ts#FISCAL_STOP_WAIT_MS`: the device's turn, up to
-/// 330 s, then a close's Z owing its float, up to 1380 s), and the supervisor keeps a long grace for
-/// it while the API says fiscal work is in flight (`config::api_fiscal_grace`, 1725 s; a whole stop
-/// of `whole_stop(api_fiscal_grace, mongod::GRACE)` = 3520 s at most). The next step, W5, raises the
-/// three limits above it and this with them: it must stay above every limit of a whole stop, those
-/// three included, and `the_longest_stop_is_above_every_limit_of_a_whole_stop` goes red when the
-/// stop outgrows it.
-pub const LONGEST_STOP_SECS: u64 = 30 * 60;
+/// A whole stop is its children's stops, one after the other: the API's (the ask of up to 5 s, its
+/// grace, the grace again after the signal on Ubuntu), then mongod's (the ask, its 30 s grace, again
+/// after the signal). Since W4 the supervisor keeps the API a long grace while fiscal work is in
+/// flight (`config::api_fiscal_grace`, 1725 s: a Z report owing its float, up to 1710 s, and 15 s).
+/// The order of the limits (W5), each above the one before, `the_longest_stop_is_above_every_limit_of_a_whole_stop`:
+/// - Ubuntu: the whole stop ([`whole_stop`], 3520 s) < the unit's `TimeoutStopSec`
+///   (`service::UNIT_STOP_LIMIT`, 3600 s) < this. The helper does not wait for a stop on Ubuntu (its
+///   restart is one job, `--no-block`), and the watch after it sees `deactivating`.
+/// - Windows: the whole stop under the SCM ([`whole_stop_under_scm`], 1765 s, no grace after a signal
+///   that cannot be sent) < the limit the service reports (`service::SCM_STOP_LIMIT`, 1800 s) < the
+///   helper's own wait for a stop it asked (`pointer::HELPER_STOP_WAIT`, 1860 s) < this.
+/// - And the supervisor's own pause for an asked stop of the API (`stopAskedLimitSecs`, 5 + 1725 +
+///   1725 + 180 = 3635 s at most) < this, so the watch's pause for it (F8) is the supervisor's.
+///
+/// ⚠ The helper's own unit on Ubuntu (`lgr-server-update.service`, written only by a package:
+/// `TimeoutStartSec=10h` since #1072, 45 minutes on a master whose last package is older) can be
+/// passed by a run that watches, waits before its way back (up to 5 minutes), sees the stop (up to
+/// this) and watches again. systemd then ends the helper. The next run (the service's next start, a
+/// boot) takes up what the update state marks (row 21): the attempt still watched, or, when the way
+/// back was marked and not yet made, the way back, which `reconcile` makes and the run then watches
+/// ([`resumed_watch`]). A run ended inside the watch AFTER a way back leaves nothing marked: that
+/// watch is not taken up again until the mark of a way back (row 21's block) is built.
+pub const LONGEST_STOP_SECS: u64 = 3660;
 
-/// B44: the longest whole stop of the service with these graces, as the supervisor makes it
-/// (`Supervisor::shutdown`): the API's stop, then mongod's, each the child's longest
-/// (`child::longest_stop`). Only the test of the bound needs it today.
+/// B44: the longest whole stop of the service with these graces, as the supervisor makes it on
+/// Linux (`Supervisor::shutdown`): the API's stop, then mongod's, each the child's longest
+/// (`child::longest_stop`: the ask, the grace, the grace again after the signal). Only the test of
+/// the bound needs it.
 #[cfg(test)]
 pub const fn whole_stop(api_grace: Duration, mongod_grace: Duration) -> Duration {
     crate::child::longest_stop(api_grace).saturating_add(crate::child::longest_stop(mongod_grace))
+}
+
+/// B44 W5: the same under the SCM (Windows): a child is ended at once after its grace, since the
+/// service has no console to send its signal from (`child.rs#stop`), so each child's stop is the ask
+/// and the grace.
+#[cfg(test)]
+pub const fn whole_stop_under_scm(api_grace: Duration, mongod_grace: Duration) -> Duration {
+    crate::child::STOP_ASK.saturating_add(api_grace).saturating_add(crate::child::STOP_ASK).saturating_add(mongod_grace)
 }
 
 /// The first version whose helper confirms only a supervisor that runs the version watched (#1062).
@@ -226,7 +261,25 @@ impl Watch {
             elsewhere: None,
             stopped_secs: 0,
             stopping_since: None,
+            stop_hint: None,
         }
+    }
+
+    /// B44 W5 (F7 of the review of #1367): whether the service's stop is still within the wait hint
+    /// it reports (Windows): the hint counted from the time its checkpoint last moved, as the SCM
+    /// reads it. A W5 service reports the time left to its own limit (`service::report_stop`), so a
+    /// stop that deadlocks, ours or an operator's `Stop-Service`, holds the watch still only until
+    /// that limit, never for [`LONGEST_STOP_SECS`]. A service that says no hint (Linux) is within it.
+    fn within_hint(&mut self, now: u64, hint: Option<(u32, u64)>) -> bool {
+        let Some((checkpoint, secs)) = hint else {
+            self.stop_hint = None;
+            return true;
+        };
+        match self.stop_hint {
+            Some((seen, _)) if seen == checkpoint => {}
+            _ => self.stop_hint = Some((checkpoint, now.saturating_add(secs))),
+        }
+        self.stop_hint.is_some_and(|(_, until)| now < until)
     }
 
     /// B44: the watch's own clock, which stands still while the service is stopping, for
@@ -267,7 +320,9 @@ impl Watch {
                 .and_then(|h| h.api.as_ref())
                 .and_then(|a| a.stop_asked)
                 .is_some_and(|(secs, limit)| secs < limit);
-        let (now, stopping) = self.clock(now, observed.stopping || api_stop_asked);
+        let within_hint = self.within_hint(now, observed.stop_hint);
+        let service_stopping = observed.stopping && within_hint;
+        let (now, stopping) = self.clock(now, service_stopping || api_stop_asked);
         if stopping {
             // Whatever answers next is another process (#1062).
             self.elsewhere = None;
@@ -525,7 +580,7 @@ pub trait Clock {
 }
 
 /// The real one.
-struct Wall(Instant);
+pub(crate) struct Wall(pub Instant);
 
 impl Clock for Wall {
     fn elapsed(&self) -> Duration {
@@ -667,15 +722,17 @@ impl World for Live {
 }
 
 /// Make the pointers say what the state says: a crash between saving the state and moving one
-/// leaves them apart, and the state is what was decided.
+/// leaves them apart, and the state is what was decided. `true` when it moved the service's pointer,
+/// which finishes a switch or a way back that was marked and not made ([`resumed_watch`]).
 ///
 /// ⚠ Never judged against the data (`fcv.rs`): it decides nothing. A version is judged where the
 /// state is about to name it, and this only moves the pointers to what the state names already.
-fn reconcile(root: &Root, state: &UpdateState, world: &dyn World) -> Result<()> {
+fn reconcile(root: &Root, state: &UpdateState, world: &dyn World) -> Result<bool> {
     if state.current.is_empty() || !root.version_dir(&state.current).is_dir() {
-        return Ok(());
+        return Ok(false);
     }
-    if world.service_version(root).as_deref() != Some(state.current.as_str()) {
+    let moved = world.service_version(root).as_deref() != Some(state.current.as_str());
+    if moved {
         tracing::warn!(current = %state.current, "the service was not pointed where the update state says: pointing it there");
         // #590: a running server is stopped before its pointer and firewall rule move. B44: and only
         // once nothing fiscal and no background task is in flight, five minutes at most: this
@@ -693,7 +750,41 @@ fn reconcile(root: &Root, state: &UpdateState, world: &dyn World) -> Result<()> 
     if !state.last_known_good.is_empty() && root.version_dir(&state.last_known_good).is_dir() {
         world.point_helper(root, &state.last_known_good)?;
     }
-    Ok(())
+    Ok(moved)
+}
+
+/// B44 W5: what a run of the helper watches, from the update state and what [`reconcile`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Resumed {
+    /// The attempt the state marks: a switch not yet confirmed, whose watch a run ended inside (its
+    /// unit's limit, a shutdown, a power cut) left marked. Watched by the update's numbers.
+    Attempt(Attempt),
+    /// The version a way back went to, made by `reconcile` from the state's mark: the run before was
+    /// ended after it marked the way back and before it made it (in its wait for what is in flight,
+    /// F4 of the review of #1367). Watched as after any way back (row 65: "takes the watch up again").
+    WayBack(String),
+    /// Nothing to watch: an update, if one is due.
+    Nothing,
+}
+
+/// B44 W5: [`Resumed`] for a run that found `state` and whose [`reconcile`] `moved` the service.
+fn resumed_watch(state: &UpdateState, moved: bool) -> Resumed {
+    match &state.attempting {
+        Some(a) => Resumed::Attempt(a.clone()),
+        None if moved => Resumed::WayBack(state.current.clone()),
+        None => Resumed::Nothing,
+    }
+}
+
+/// The watch after a way back: the version gone back to confirmed running, or said loudly: there is
+/// nothing further to go back to.
+fn watch_after_a_way_back(t: &Tuning, version: &str) {
+    match watch(&Tuning { clean_secs: t.clean_secs.min(120), ..*t }, version) {
+        Verdict::Confirmed => tracing::info!(version = %version, "switched back: the previous version runs"),
+        Verdict::Failed(r) => tracing::error!(version = %version, reason = %r, "switched back, and the previous version does not run either"),
+        Verdict::AwaitsRestart { runs } => tracing::error!(version = %version, %runs, "switched back, and the service still runs another version"),
+        Verdict::Wait => {}
+    }
 }
 
 /// Remove what the state does not keep, and what an interrupted install left beside the versions.
@@ -1122,6 +1213,15 @@ pub fn run(root: &Root) -> Result<()> {
         tracing::warn!("no systemd: the update helper cannot watch the service here");
         return Ok(());
     }
+    // B44 W5: the unit's limit of a whole stop, for a master whose unit an older package laid (an
+    // update runs no package script). Before anything is watched or switched: a stop this run asks
+    // for is then judged by it.
+    #[cfg(target_os = "linux")]
+    match crate::service::keep_stop_limit(Path::new(crate::service::STOP_LIMIT_DROPIN), &mut || pointer::systemctl(&["daemon-reload"]).map(|_| ())) {
+        Ok(true) => tracing::info!(file = crate::service::STOP_LIMIT_DROPIN, secs = crate::service::UNIT_STOP_LIMIT.as_secs(), "the service's stop limit was written beside its unit, and systemd read it again"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %format!("{e:#}"), "the service's stop limit could not be written: a stop that waits for a fiscal operation may be cut at the unit's own limit"),
+    }
     let t = Tuning::load(root);
     // #1062: a switch's lost restart is tried once a run ([`restart_lost`]).
     let mut restart_tried = false;
@@ -1129,9 +1229,17 @@ pub fn run(root: &Root) -> Result<()> {
         let attempt: Attempt = {
             let _lock = Lock::take(root, Duration::from_secs(300))?;
             let state = UpdateState::load(root)?;
-            reconcile(root, &state, &Live)?;
-            match state.attempting.clone() {
-                None => {
+            let moved = reconcile(root, &state, &Live)?;
+            match resumed_watch(&state, moved) {
+                Resumed::WayBack(version) => {
+                    drop(_lock);
+                    tracing::warn!(%version, "a way back the run before marked was made now: watching the version gone back to");
+                    watch_after_a_way_back(&t, &version);
+                    let _lock = Lock::take(root, Duration::from_secs(300))?;
+                    prune(root, &UpdateState::load(root)?);
+                    return Ok(());
+                }
+                Resumed::Nothing => {
                     prune(root, &state);
                     drop(_lock);
                     // Nothing to watch: an update, if one is due (P1-8c). A switch made here, one
@@ -1152,7 +1260,7 @@ pub fn run(root: &Root) -> Result<()> {
                     }
                     return Ok(());
                 }
-                Some(a) => a,
+                Resumed::Attempt(a) => a,
             }
         };
         tracing::info!(version = %attempt.version, from = %attempt.from, by = %attempt.by, "watching an update");
@@ -1198,12 +1306,7 @@ pub fn run(root: &Root) -> Result<()> {
                 let next = go_back(root, &state, &attempt, &reason, &Live)?;
                 drop(_lock);
                 // Confirmed running again, or said loudly: there is nothing further to go back to.
-                match watch(&Tuning { clean_secs: t.clean_secs.min(120), ..t }, &next.current) {
-                    Verdict::Confirmed => tracing::info!(version = %next.current, "switched back: the previous version runs"),
-                    Verdict::Failed(r) => tracing::error!(version = %next.current, reason = %r, "switched back, and the previous version does not run either"),
-                    Verdict::AwaitsRestart { runs } => tracing::error!(version = %next.current, %runs, "switched back, and the service still runs another version"),
-                    Verdict::Wait => {}
-                }
+                watch_after_a_way_back(&t, &next.current);
                 let _lock = Lock::take(root, Duration::from_secs(300))?;
                 prune(root, &UpdateState::load(root)?);
                 return Ok(());
@@ -1292,8 +1395,9 @@ fn restart_lost(root: &Root, attempt: &Attempt, decided: &UpdateState, lock: Loc
 fn go_back(root: &Root, state: &UpdateState, attempt: &Attempt, reason: &str, world: &dyn World) -> Result<UpdateState> {
     install::verify_home(&root.version_dir(&attempt.from)).with_context(|| format!("{} cannot be gone back to", attempt.from))?;
     // Marked before it is made: a crash from here on is finished by `reconcile`. ⚠ Before the wait
-    // too (B44): a helper stopped during it (the unit's limit on Ubuntu, a shutdown) keeps its
-    // verdict, and `reconcile`, which waits again, finishes the way back.
+    // too (B44): a helper stopped during it (the unit's limit on Ubuntu, a shutdown, a SIGKILL, a
+    // power cut) keeps its verdict; `reconcile`, which waits again, finishes the way back, and that
+    // run watches the version gone back to (W5, `resumed_watch`).
     let next = install::rolled_back(state, attempt, reason);
     next.save(root)?;
     // B44: a way back by a restart waits for fiscal work and background tasks to end, five minutes at
@@ -1764,21 +1868,21 @@ mod tests {
     /// Running, from an OS that says nothing about why a process ended (a systemd older than 235):
     /// every new process counts.
     fn up(pid: u32) -> Observed {
-        Observed { running: true, pid: Some(pid), auto_restarts: None, crashed: None, stopping: false }
+        Observed { running: true, pid: Some(pid), auto_restarts: None, crashed: None, stopping: false, stop_hint: None }
     }
     /// Running, as systemd reports it: `NRestarts` beside the PID.
     fn up_linux(pid: u32, n_restarts: u32) -> Observed {
-        Observed { running: true, pid: Some(pid), auto_restarts: Some(n_restarts), crashed: None, stopping: false }
+        Observed { running: true, pid: Some(pid), auto_restarts: Some(n_restarts), crashed: None, stopping: false, stop_hint: None }
     }
     /// Running, as the SCM reports it.
     fn up_win(pid: u32) -> Observed {
-        Observed { running: true, pid: Some(pid), auto_restarts: None, crashed: Some(false), stopping: false }
+        Observed { running: true, pid: Some(pid), auto_restarts: None, crashed: Some(false), stopping: false, stop_hint: None }
     }
-    const DOWN: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: None, stopping: false };
+    const DOWN: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: None, stopping: false, stop_hint: None };
     /// Windows: STOPPED with an error, which the SCM's recovery holds for at least 5 s.
-    const WIN_CRASHED: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: Some(true), stopping: false };
+    const WIN_CRASHED: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: Some(true), stopping: false, stop_hint: None };
     /// Windows: STOP_PENDING, STOPPED with no error, START_PENDING: no crash.
-    const WIN_BETWEEN: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: Some(false), stopping: false };
+    const WIN_BETWEEN: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: Some(false), stopping: false, stop_hint: None };
     fn healthy(secs: u64) -> Option<Health> {
         Some(Health { uptime_secs: secs, api_serving_secs: Some(secs), version: Some(V.into()), api: None })
     }
@@ -1973,7 +2077,7 @@ mod tests {
     fn the_old_process_seen_stopping_after_the_switch_is_not_a_crash() {
         let mut w = Watch::new(V);
         // A systemd too old to count, right after `restart --no-block`: the old PID still there, not running.
-        assert_eq!(w.step(0, Observed { running: false, pid: Some(41), auto_restarts: None, crashed: None, stopping: false }, None, &T), Verdict::Wait);
+        assert_eq!(w.step(0, Observed { running: false, pid: Some(41), auto_restarts: None, crashed: None, stopping: false, stop_hint: None }, None, &T), Verdict::Wait);
         assert_eq!(w.step(2, up(42), None, &T), Verdict::Wait);
         assert_eq!(w.restarts.len(), 0);
     }
@@ -2001,7 +2105,7 @@ mod tests {
         let mut w = Watch::new(V);
         assert_eq!(w.step(0, up_linux(100, 0), None, &T), Verdict::Wait);
         // The process dies and systemd starts it again: `NRestarts` moves, between two looks too.
-        assert_eq!(w.step(60, Observed { running: false, pid: None, auto_restarts: Some(1), crashed: None, stopping: false }, None, &T), Verdict::Wait);
+        assert_eq!(w.step(60, Observed { running: false, pid: None, auto_restarts: Some(1), crashed: None, stopping: false, stop_hint: None }, None, &T), Verdict::Wait);
         assert_eq!(w.step(66, up_linux(101, 1), None, &T), Verdict::Wait);
         // Two at once (a look missed one): both count.
         assert!(matches!(w.step(130, up_linux(103, 3), None, &T), Verdict::Failed(r) if r.contains("restarted 3 times")));
@@ -2063,19 +2167,19 @@ mod tests {
     #[test]
     fn systemctl_show_is_read() {
         let show = "ActiveState=active\nSubState=running\nMainPID=4321\nNRestarts=2\n";
-        assert_eq!(pointer::observed_from_show(show), Observed { running: true, pid: Some(4321), auto_restarts: Some(2), crashed: None, stopping: false });
+        assert_eq!(pointer::observed_from_show(show), Observed { running: true, pid: Some(4321), auto_restarts: Some(2), crashed: None, stopping: false, stop_hint: None });
         // A systemd older than 235 has no NRestarts; a stopped unit's MainPID is 0. And
         // `deactivating` is never "in order": systemd passes it clearing a crashed one's children. B44:
         // it is a stop, which the watch counts nothing for, and no crash either way.
         let old = "ActiveState=deactivating\nSubState=stop-sigterm\nMainPID=0\n";
-        assert_eq!(pointer::observed_from_show(old), Observed { running: false, pid: None, auto_restarts: None, crashed: None, stopping: true });
+        assert_eq!(pointer::observed_from_show(old), Observed { running: false, pid: None, auto_restarts: None, crashed: None, stopping: true, stop_hint: None });
         let restarting = "ActiveState=activating\nSubState=auto-restart\nMainPID=0\nNRestarts=1\n";
-        assert_eq!(pointer::observed_from_show(restarting), Observed { running: false, pid: None, auto_restarts: Some(1), crashed: None, stopping: false }, "a start is no stop");
+        assert_eq!(pointer::observed_from_show(restarting), Observed { running: false, pid: None, auto_restarts: Some(1), crashed: None, stopping: false, stop_hint: None }, "a start is no stop");
     }
 
     /// Stopping, as systemd (`deactivating`) and the SCM (STOP_PENDING) report it.
-    const STOPPING: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: None, stopping: true };
-    const WIN_STOPPING: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: Some(false), stopping: true };
+    const STOPPING: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: None, stopping: true, stop_hint: None };
+    const WIN_STOPPING: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: Some(false), stopping: true, stop_hint: None };
 
     /// B44: the watch counts nothing while the service is stopping, in the watch of an update and in
     /// the shorter one after a way back. A stop of four minutes that waits for a receipt, then the
@@ -2229,18 +2333,90 @@ mod tests {
         assert_eq!((quiet, clock.0.get(), asks), (Quiet::GaveUp { fiscal: 1, tasks: 0 }, Duration::from_secs(300), 301));
     }
 
-    /// B44 (the fresh review's 2): the watch's pause for a stop, [`LONGEST_STOP_SECS`], stays above
-    /// the longest whole stop the constants make of it: the API's ask, its grace (the default wait
-    /// and 15 s), the grace again after the signal, then mongod's ask and 30 s grace, twice. ⚠ W4 gave
-    /// the API a long grace while fiscal work is in flight (`config::api_fiscal_grace`, 1725 s, a
-    /// whole stop of 3520 s) and left this on today's grace: W5 raises the bound above the long one and
-    /// measures this with `api_fiscal_grace`.
+    /// B44 (the fresh review's 2, W5): every limit of a whole stop clears the whole stop the
+    /// supervisor makes with its long grace (`config::api_fiscal_grace`, kept while fiscal work is in
+    /// flight), and the watch's pause for a stop, [`LONGEST_STOP_SECS`], clears every limit, in this
+    /// order: the whole stop < the service manager's limit < the helper's own wait for a stop it
+    /// asked (Windows; on Ubuntu it waits for none) < `LONGEST_STOP_SECS`. Each limit read from what
+    /// the OS is given: the unit's text and the drop-in's, the constants the service reports and
+    /// the helper waits by.
     #[test]
     fn the_longest_stop_is_above_every_limit_of_a_whole_stop() {
-        let api = crate::config::api_grace(crate::config::API_STOP_WAIT);
+        let api = crate::config::api_fiscal_grace(crate::config::API_STOP_WAIT);
+        assert_eq!(api, Duration::from_secs(1725), "the long grace: the fiscal wait and 15 s");
+        let longest = Duration::from_secs(LONGEST_STOP_SECS);
+        let limit_in = |text: &str| text.lines().find_map(|l| l.strip_prefix("TimeoutStopSec=")).and_then(|s| s.trim().parse::<u64>().ok()).map(Duration::from_secs);
+
+        // Ubuntu: the stop, the unit's limit (as the package's unit and the helper's drop-in say it).
         let stop = whole_stop(api, crate::mongod::GRACE);
-        assert_eq!(stop, Duration::from_secs(5 + 40 + 40 + 5 + 30 + 30), "today's whole stop");
-        assert!(Duration::from_secs(LONGEST_STOP_SECS) > stop, "LONGEST_STOP_SECS ({LONGEST_STOP_SECS} s) must stay above a whole stop ({stop:?})");
+        assert_eq!(stop, Duration::from_secs((5 + 1725 + 1725) + (5 + 30 + 30)), "the whole stop on Ubuntu");
+        let unit = crate::service::systemd_unit(Path::new("/opt/lgr-server/current/lgr-server"), "lgr", Path::new("/var/lib/lgr"));
+        let unit_limit = limit_in(&unit).expect("the unit says its stop limit");
+        assert_eq!(limit_in(&crate::service::stop_limit_dropin()), Some(unit_limit), "the drop-in says what the unit says");
+        assert!(stop < unit_limit, "the unit's TimeoutStopSec ({unit_limit:?}) must stay above the whole stop ({stop:?})");
+        assert!(unit_limit < longest, "LONGEST_STOP_SECS ({longest:?}) must stay above the unit's limit ({unit_limit:?})");
+
+        // Windows: the stop under the SCM, the limit the service reports, the helper's own wait.
+        let scm_stop = whole_stop_under_scm(api, crate::mongod::GRACE);
+        assert_eq!(scm_stop, Duration::from_secs((5 + 1725) + (5 + 30)), "the whole stop under the SCM");
+        let reported = crate::service::SCM_STOP_LIMIT;
+        let helper_waits = pointer::HELPER_STOP_WAIT;
+        assert!(scm_stop < reported, "the limit the service reports ({reported:?}) must stay above its whole stop ({scm_stop:?})");
+        assert!(reported < helper_waits, "the helper's own wait ({helper_waits:?}) must stay above the limit the service reports ({reported:?})");
+        assert!(helper_waits < longest, "LONGEST_STOP_SECS ({longest:?}) must stay above the helper's own wait ({helper_waits:?})");
+
+        // The supervisor's own pause for an asked stop of the API, which the watch's pause follows (F8).
+        let asked = crate::child::longest_stop(api) + Duration::from_secs(Tuning::default().down_secs);
+        assert_eq!(asked, Duration::from_secs(3635));
+        assert!(asked < longest, "LONGEST_STOP_SECS ({longest:?}) must stay above the supervisor's pause ({asked:?})");
+    }
+
+    /// B44 W5 (F7 of the review of #1367): a stop the SCM reports holds the watch still for as long as
+    /// the service's own wait hint says, counted from its checkpoint's last move, never for
+    /// [`LONGEST_STOP_SECS`]. A stop that deadlocks (an operator's `Stop-Service`, a version whose own
+    /// stop hangs) fails its version at its own limit and the down rule; a long stop that ends inside
+    /// its limit fails nothing.
+    #[test]
+    fn a_stop_past_the_limit_the_service_reports_fails_its_version() {
+        let limit = crate::service::SCM_STOP_LIMIT.as_secs();
+        let every = crate::service::STOP_REPORT_EVERY.as_secs();
+        // What a W5 service reports `at` seconds into its stop: the checkpoint, the time left.
+        let pending = |at: u64| {
+            let reported = (at / every * every).min(limit - every);
+            Observed { stop_hint: Some((1 + (reported / every) as u32, limit - reported)), ..WIN_STOPPING }
+        };
+        // A stop that never ends: still STOP_PENDING with its last checkpoint, past its limit.
+        let mut w = Watch::new(V);
+        let mut at = 0;
+        let verdict = loop {
+            match w.step(at, pending(at), None, &T) {
+                Verdict::Wait if at < 10 * 3600 => at += 1,
+                v => break v,
+            }
+        };
+        assert!(matches!(&verdict, Verdict::Failed(r) if r == "it has not been running for 180 seconds"), "{verdict:?}");
+        assert_eq!(at, limit + T.down_secs, "the stop's own limit, then the down rule");
+
+        // A service from before W5: one checkpoint, 180 s, whatever its stop takes.
+        let mut w = Watch::new(V);
+        let old = Observed { stop_hint: Some((1, 180)), ..WIN_STOPPING };
+        let at = (0..10 * 3600).find(|&at| w.step(at, old, None, &T) != Verdict::Wait);
+        assert_eq!(at, Some(180 + T.down_secs));
+
+        // A stop of 1700 s for a Z report, inside its limit, then the start: confirmed, never failed.
+        let mut w = Watch::new(V);
+        for at in 0..1700 {
+            assert_eq!(w.step(at, pending(at), None, &T), Verdict::Wait, "stopping at {at} s");
+        }
+        let mut verdict = Verdict::Wait;
+        for at in 1700..=1700 + T.clean_secs + 5 {
+            verdict = w.step(at, up_win(9), healthy(at - 1700), &T);
+            assert!(!matches!(verdict, Verdict::Failed(_)), "{verdict:?} at {at} s");
+            if verdict == Verdict::Confirmed {
+                break;
+            }
+        }
+        assert_eq!(verdict, Verdict::Confirmed);
     }
 
     #[test]
@@ -2343,7 +2519,8 @@ mod tests {
         let fails = 60 + LONGEST_STOP_SECS + (T.deadline_secs - 60);
         let mut at = 60;
         let verdict = loop {
-            match w.step(at, up(7), stop_asked(at, 60, 5 + 1725 + 1725 + 180), &T) {
+            // A limit past LONGEST_STOP_SECS (a supervisor's today is 3635 s at most, below it).
+            match w.step(at, up(7), stop_asked(at, 60, LONGEST_STOP_SECS + 600), &T) {
                 Verdict::Wait if at < 10 * 3600 => at += 10,
                 v => break v,
             }
@@ -2882,6 +3059,41 @@ mod tests {
             self.note("quiet");
             Quiet::Idle
         }
+    }
+
+    /// B44 W5 (F4 of the review of #1367, row 65; the helper's own unit): a run ended inside an
+    /// update's watch, or after it marked a way back and before it made it (in the wait for what is
+    /// in flight, by its unit's limit, a SIGKILL or a power cut), is followed by a run that takes the
+    /// watch up again: the attempt still marked, or the way back `reconcile` makes, then watched.
+    #[test]
+    fn a_run_ended_inside_its_watch_or_before_its_way_back_is_taken_up_by_the_next() {
+        let homes = [HOMES[0], HOMES[3]];
+        let attempt = Attempt { version: "1.2.0".into(), from: "1.0.0".into(), at: 1, by: "helper".into() };
+        let watched = UpdateState { current: "1.2.0".into(), last_known_good: "1.0.0".into(), attempting: Some(attempt.clone()), ..Default::default() };
+
+        // Ended inside the update's watch: the attempt is still marked, and the next run watches it.
+        let (_dir, root) = installed(&homes, &watched);
+        let world = Recorded { service: Some("1.2.0".into()), ..Recorded::on(&root) };
+        let moved = reconcile(&root, &watched, &world).unwrap();
+        assert_eq!(resumed_watch(&watched, moved), Resumed::Attempt(attempt.clone()));
+
+        // Ended in the wait before the way back: the verdict marked, the service still on 1.2.0. The
+        // next run makes the way back, the wait first, and watches the version gone back to.
+        let marked = install::rolled_back(&watched, &attempt, "its API exited 3 times within 10 minutes");
+        let (_dir, root) = installed(&homes, &marked);
+        let world = Recorded { service: Some("1.2.0".into()), ..Recorded::on(&root) };
+        let moved = reconcile(&root, &marked, &world).unwrap();
+        assert_eq!(world.asked(), ["quiet", "stop", "point-service 1.0.0", "restart", "point-helper 1.0.0"]);
+        assert_eq!(resumed_watch(&marked, moved), Resumed::WayBack("1.0.0".into()));
+        // A power cut that left the service stopped: pointed, not started, and watched all the same.
+        let world = Recorded { service: Some("1.2.0".into()), running: false, ..Recorded::on(&root) };
+        let moved = reconcile(&root, &marked, &world).unwrap();
+        assert_eq!(resumed_watch(&marked, moved), Resumed::WayBack("1.0.0".into()));
+
+        // A way back already made, or nothing marked: nothing to take up.
+        let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        let moved = reconcile(&root, &marked, &world).unwrap();
+        assert_eq!(resumed_watch(&marked, moved), Resumed::Nothing);
     }
 
     /// A version, the mongod its home carries, and the compatibility versions that mongod opens.

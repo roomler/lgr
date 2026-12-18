@@ -420,9 +420,14 @@ pub fn operator_env(paths: &Paths) -> Result<BTreeMap<String, String>> {
 
 /// How long the API waits, once asked to stop, for a receipt and the requests in flight (its own
 /// `LGR_STOP_WAIT_MS`, 25 s by default): the supervisor's grace for it must be longer.
+///
+/// B44 W5: never counted past [`API_FISCAL_WAIT`]. The limits outside the supervisor are fixed (the
+/// unit's `TimeoutStopSec`, the Windows wait hint, the helper's own waits, `service.rs`,
+/// `helper.rs#LONGEST_STOP_SECS`) and clear the whole stop of the long grace alone: a longer wait an
+/// operator writes would make a stop they cut.
 fn api_stop_wait(operator: &BTreeMap<String, String>) -> std::time::Duration {
     let ms = operator.get("LGR_STOP_WAIT_MS").and_then(|v| v.parse::<u64>().ok()).filter(|&ms| ms > 0);
-    ms.map_or(API_STOP_WAIT, std::time::Duration::from_millis)
+    ms.map_or(API_STOP_WAIT, std::time::Duration::from_millis).min(API_FISCAL_WAIT)
 }
 
 /// The API's own wait once asked to stop when the operator sets none (`graceful-stop.ts`'s default).
@@ -973,6 +978,18 @@ mod tests {
         let spec = api_spec(&paths, None, None).unwrap();
         assert_eq!(spec.env["LGR_SERVER_VERSION"], v);
         assert_ne!(spec.env.get(CONTRACT_ENV).map(String::as_str), Some("apply"));
+    }
+
+    /// B44 W5: the operator's wait sets the grace, and never one past the long grace, which the limits
+    /// outside the supervisor clear.
+    #[test]
+    fn the_operators_stop_wait_never_passes_the_fiscal_wait() {
+        let wait = |ms: &str| api_stop_wait(&BTreeMap::from([("LGR_STOP_WAIT_MS".to_string(), ms.to_string())]));
+        assert_eq!(api_stop_wait(&BTreeMap::new()), API_STOP_WAIT);
+        assert_eq!(wait("40000"), std::time::Duration::from_secs(40));
+        assert_eq!(wait("0"), API_STOP_WAIT);
+        assert_eq!(wait("7200000"), API_FISCAL_WAIT);
+        assert_eq!(api_grace(wait("7200000")), api_fiscal_grace(wait("7200000")));
     }
 
     #[test]

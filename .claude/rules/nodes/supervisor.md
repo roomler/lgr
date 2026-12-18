@@ -168,7 +168,8 @@ everything at once let `mongod` go first, under the API's last writes.
     BEFORE the wait: a helper stopped during it keeps the verdict.
   - ⚠ The watch counts nothing while the service is stopping (`Observed::stopping`: `deactivating`,
     STOP_PENDING), up to `LONGEST_STOP_SECS`, which must stay above every limit of a whole stop
-    (`helper::whole_stop`, tested): a longer grace for the API raises it.
+    (`helper::whole_stop`, tested): a longer grace for the API raises it. On Windows, sooner: up to
+    the wait hint the service reports, from its checkpoint's last move (`Watch::within_hint`, B44 W5).
     An asked stop of the API child (`restart api`, a reload, the service's stop) stands
     `notServingSecs` still until the API serves again or exits unasked (`stopAskedSecs`): while the
     stop runs, the child's `longest_stop` of its `longest_grace` at most; once `Running::stop` returned
@@ -189,6 +190,23 @@ everything at once let `mongod` go first, under the API's last writes.
     stop (`ApiWatch::asked_to_stop`). The update helper's watch stands still for an asked stop of the
     API alone as for a service's stop, while `stopAskedSecs` < `stopAskedLimitSecs`, up to
     `LONGEST_STOP_SECS` (`helper.rs#Watch::step`, the fresh review of #1370, F8).
+  - B44 W5: the limits of a whole stop, each above the one before (`helper.rs`'s
+    `the_longest_stop_is_above_every_limit_of_a_whole_stop`). Ubuntu: the whole stop 3520 s < the
+    unit's `TimeoutStopSec` 3600 s (`service::UNIT_STOP_LIMIT`) < `LONGEST_STOP_SECS` 3660 s. Windows:
+    the whole stop under the SCM 1765 s (no grace after a signal it cannot send) < the limit the
+    service reports, `service::SCM_STOP_LIMIT` 1800 s (STOP_PENDING with a new checkpoint every 5 s,
+    its wait hint the time left, `service::report_stop`) < the helper's own wait for a stop it asked,
+    `pointer::HELPER_STOP_WAIT` 1860 s < 3660 s. ⚠ A unit reaches a master only with its package:
+    the helper writes `TimeoutStopSec` at each of its starts in
+    `/etc/systemd/system/lgr-server.service.d/stop-limit.conf` and runs `daemon-reload` when the file
+    says otherwise (`service::keep_stop_limit`). ⚠ The operator's `LGR_STOP_WAIT_MS` is counted up to
+    1710 s at most (`config.rs#api_stop_wait`): the limits are fixed. ⚠ The first update INTO a W5
+    version is governed by the old helper's limits (2 minutes on Windows, the old unit's 30 s on
+    Ubuntu): confirm a W5 build first, then switch to a second.
+  - A run of the helper ended after it marked a way back and before it made it (its wait for what is
+    in flight) is followed by a run whose `reconcile` makes it and which watches the version gone
+    back to (`helper::resumed_watch`, B44 W5). One ended inside the watch AFTER a way back leaves
+    nothing marked, and that watch is not taken up again (row 21's mark, a later block).
 
 - ⚠ A switch back to a version from before FR-20.15 gives up the oplog's thirty days: that version
   starts mongod without `--oplogMinRetentionHours`, and its first writes cut the oplog back to its

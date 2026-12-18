@@ -1631,6 +1631,36 @@ mod tests {
         assert_eq!(sup.status()["apiWatch"]["cleanSecs"], 45);
     }
 
+    /// B44 W5 (a claim nothing caught): the start an asked stop of the API is given is the helper's
+    /// down rule as `update/helper.json` tunes it, read when the supervisor learns its home
+    /// (`set_home`), and said as the pause's limit (`stopAskedLimitSecs`); 180 s with no such file.
+    #[test]
+    fn the_start_after_an_asked_stop_is_the_helpers_tuned_down_rule() {
+        use crate::install::Root;
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        std::fs::create_dir_all(root.update()).unwrap();
+        let grace = crate::config::api_fiscal_grace(crate::config::API_STOP_WAIT);
+        let longest = crate::child::longest_stop(grace).as_secs();
+        let limit_after_an_ask = |sup: &Supervisor| {
+            {
+                let mut w = sup.api_watch.lock().unwrap();
+                let now = w.now();
+                w.asked_to_stop(now, grace);
+            }
+            sup.status()["apiWatch"]["stopAskedLimitSecs"].as_u64()
+        };
+        let sup = Supervisor::new(FAST);
+        sup.set_api_control(PathBuf::from("nowhere"), "secret".into());
+        sup.set_home("1.0.2".into(), Some(root.clone()));
+        assert_eq!(limit_after_an_ask(&sup), Some(longest + 180), "no tuning: the three minutes");
+        std::fs::write(root.update().join("helper.json"), r#"{"downSecs": 45}"#).unwrap();
+        let sup = Supervisor::new(FAST);
+        sup.set_api_control(PathBuf::from("nowhere"), "secret".into());
+        sup.set_home("1.0.2".into(), Some(root));
+        assert_eq!(limit_after_an_ask(&sup), Some(longest + 45));
+    }
+
     /// B44: a reload in place (setup, FR-20.18) is another round of the supervisor in the same
     /// process, and keeps the process's count; a supervisor of its own counts from nothing.
     #[test]
