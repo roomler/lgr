@@ -153,6 +153,12 @@ export interface IOrg extends Document {
        * connected. `false` is for an org with no device at all — a demo or a test org.
        */
       requireConnectedDevice?: boolean
+      /**
+       * FR-9.11 (#1349): a session somebody forgot to close closes by itself at `time` (`HH:MM`, the org's own
+       * `timezone`), on the org's home. Off unless the org turns it on. People close their own sessions as before:
+       * this touches only one still open at that time, opened before it.
+       */
+      autoClose?: { enabled?: boolean; time?: string }
     }
     /**
      * FR-27 (#529): which model decided access, as last switched (`legacy`, `shadow`, `roles`). Read by nothing since
@@ -340,6 +346,10 @@ const orgSchema = new Schema<IOrg>(
       cashRegister: {
         allowNegativeStock: Boolean,
         requireConnectedDevice: Boolean,
+        autoClose: {
+          enabled: Boolean,
+          time: { type: String, match: /^([01]\d|2[0-3]):[0-5]\d$/ },
+        },
       },
       // FR-27: unset is `legacy`.
       access: {

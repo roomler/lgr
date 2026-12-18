@@ -54,6 +54,7 @@ import { budgetClaims, fitsBudget, printedByRate } from './refund-budget.js'
 import { asPlanRead, stornoLine, type StornoPlan } from './storno-lines.js'
 import { deviceTotals } from './receipt-lines.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
+import { givesWayToOwedZ, notStarted, numberInTurn } from './owed-z-sale.js'
 
 export { PENDING_NUMBER, isPendingNumber }
 
@@ -67,8 +68,10 @@ export { PENDING_NUMBER, isPendingNumber }
 const numbersAfterStock = (doc: any) => doc?.type === 'cash_sale' && !doc?.register?.sessionId
 /** The money of a document on the device: a payment's receipt, or a refund's storno (FR-23). */
 const isMoneyDocument = (doc: any) => doc?.type === 'payment_receipt' || doc?.type === 'payment_storno'
+/** FR-9.12 (#1349): a printing storno, keyless too, draws its number in its turn after an owed Z: no gap in CS. */
+const printingStorno = (doc: any) => doc?.type === 'cash_storno' && doc?.register?.fiscal?.state === 'pending'
 /** A receipt waits the same way, for the hold on its invoice (FR-23): one that gives way draws none. */
-const numbersLater = (doc: any) => numbersAfterStock(doc) || isMoneyDocument(doc)
+const numbersLater = (doc: any) => numbersAfterStock(doc) || isMoneyDocument(doc) || printingStorno(doc)
 
 type ObjectId = InstanceType<typeof Invoice.base.Types.ObjectId>
 const oid = (v: unknown): ObjectId => new Invoice.base.Types.ObjectId(String(v))
@@ -383,12 +386,6 @@ export const SESSION_CLOSING = {
 export const sessionIsOpen = async (doc: any): Promise<boolean> =>
   !doc.register?.sessionId || !!(await POSSession.exists({ _id: doc.register.sessionId, status: 'open' }).exec())
 
-/** Nothing of it has happened: not a print, nor the drawer, nor the stock. */
-function notStarted(doc: any): boolean {
-  const reg = doc.register
-  return (reg?.fiscal?.state === 'pending' || reg?.fiscal?.state === 'none') && !reg.fiscal.attemptedAt && !reg.sessionTotalsApplied
-}
-
 /** What a receipt in doubt says: nothing was booked, and who does what next. */
 const IN_DOUBT = 'The receipt was interrupted and nothing can prove whether it printed, so nothing was booked. Check the device, then settle it in the cash-register journal.'
 
@@ -455,12 +452,12 @@ export async function inTurn(printer: RegisterPrinter, doc: any, step: (fresh: a
   }
 }
 
-/** A device that never came free printed nothing. A resume could not ask it, so that one is unknown. */
-async function printInTurn(printer: RegisterPrinter, doc: any, step: (fresh: any) => Promise<any>): Promise<any> {
+/** A device that never came free printed nothing. A resume could not ask it, so that one is unknown. An owed Z: `owed-z-sale.ts`. */
+async function printInTurn(printer: RegisterPrinter, doc: any, step: (fresh: any) => Promise<any>, opts: { refuseOwedZ?: true | (() => Promise<unknown>) } = {}): Promise<any> {
   try {
     return await inTurn(printer, doc, step)
   } catch (e: any) {
-    if (e?.code !== 'device_busy') throw e
+    if (e?.code !== 'device_busy' || (opts.refuseOwedZ && await givesWayToOwedZ(doc, e, opts.refuseOwedZ === true ? undefined : opts.refuseOwedZ))) throw e
     const state = doc.register?.fiscal?.attemptedAt ? 'unknown' : 'failed'
     return setRegister(doc._id, { 'fiscal.state': state, 'fiscal.error': e.message, receiptError: e.message })
   }
@@ -777,7 +774,7 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
         if (notStarted(fresh) && !(await sessionIsOpen(fresh))) await giveWayToTheClose(fresh)
         const decided = await decideSaleMode(c, printer, fresh)
         return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
-      })
+      }, { refuseOwedZ: true })
       : await printSaleStep(c, doc)
   }
 
@@ -1389,8 +1386,9 @@ export async function finishInterruptedStorno(c: RegisterContext, doc: any): Pro
  * booked as one of a text sale always was (`none`). A slip that fails gives the sale back, as a sale's does: it has
  * no legal weight, and the next press prints it again.
  */
-async function printStornoSlip(printer: RegisterPrinter, doc: any): Promise<any> {
+async function printStornoSlip(printer: RegisterPrinter, doc: any, giveBack: () => Promise<unknown>): Promise<any> {
   return printInTurn(printer, doc, async (fresh) => {
+    fresh = await numberInTurn(String(fresh.orgId), fresh, giveBack)
     if (fresh.register?.sessionId && !(await POSSession.exists({ _id: fresh.register.sessionId, status: 'open' }).exec())) {
       return couldNotPrint(fresh, 'The session closed before this storno could print.')
     }
@@ -1412,7 +1410,7 @@ async function printStornoSlip(printer: RegisterPrinter, doc: any): Promise<any>
       await printer.failed().catch(() => {})
       return setRegister(fresh._id, { 'fiscal.state': 'failed', 'fiscal.error': e?.message, receiptError: e?.message })
     }
-  })
+  }, { refuseOwedZ: giveBack })
 }
 
 /**
@@ -1444,8 +1442,9 @@ export async function runStornoSteps(c: RegisterContext, id: string): Promise<an
   if (!original) throw new RegisterRefusal(404, { message: 'Original transaction not found' })
   // A person's to settle: nothing more happens to it here, whoever comes back to it.
   if (doc.register?.fiscal?.inDoubt) return doc
-
-  if (isPendingNumber(doc.invoiceNumber)) {
+  // FR-9.12: one that prints gives way to an owed Z in its turn with nothing drawn: its number and УНП come after it.
+  const giveBack = () => releaseStornoClaim(original, doc._id)
+  if (isPendingNumber(doc.invoiceNumber) && !(c.printer && doc.register?.fiscal?.state === 'pending')) {
     const numbered = await numberPending(c.orgId, doc)
     if (!numbered) {
       // Past its print it stands, under its placeholder, for the next touch. Before it, it never was.
@@ -1466,34 +1465,34 @@ export async function runStornoSteps(c: RegisterContext, id: string): Promise<an
 
   if (doc.register?.fiscal?.state === 'pending' && doc.register.fiscal.mode === 'text') {
     doc = c.printer
-      ? await printStornoSlip(c.printer, doc)
+      ? await printStornoSlip(c.printer, doc, giveBack)
       : await couldNotPrint(doc, 'The fiscal device is no longer connected, so the storno was not printed.')
   } else if (doc.register?.fiscal?.state === 'pending') {
-    if (c.printer && !doc.register?.unp) {
-      doc = await setRegister(doc._id, { unp: await generateUNP(c.orgId, c.printer.deviceNumber, c.user.operatorCode as string) })
-    }
     if (!c.printer) {
       doc = await couldNotPrint(doc, 'The fiscal device is no longer connected, so the storno was not printed.')
     } else {
       const printer = c.printer
       doc = await printInTurn(printer, doc, async (fresh) => {
+        fresh = await numberInTurn(c.orgId, fresh, giveBack)
         // In the turn, as a receipt does: a close finds this storno, or this storno finds the close.
         // A refund that prints after the Z leaves a drawer that was already counted.
         if (fresh.register?.sessionId && !(await POSSession.exists({ _id: fresh.register.sessionId, status: 'open' }).exec())) {
           return couldNotPrint(fresh, 'The session closed before this storno could print.')
         }
+        if (!fresh.register?.unp) fresh = await setRegister(fresh._id, { unp: await generateUNP(c.orgId, printer.deviceNumber, c.user.operatorCode as string) })
         return printOnce(printer, fresh, async () => {
           const receiptNo = await printer.printStorno(fresh, original)
           await printer.reached()
           logger.info({ documentId: id, unp: fresh.register?.unp, receiptNo }, 'Storno fiscal receipt printed')
           return receiptNo
         })
-      })
+      }, { refuseOwedZ: giveBack })
     }
   }
 
   if (doc.register?.fiscal?.state === 'unknown') return holdInDoubt(doc)
   if (doc.register?.fiscal?.state === 'failed') {
+    if (isPendingNumber(doc.invoiceNumber)) doc = (await numberPending(c.orgId, doc)) ?? doc // a turn that never came
     await releaseStornoClaim(original, doc._id)
     const now = new Date()
     const voided: any = await Invoice.findOneAndUpdate(

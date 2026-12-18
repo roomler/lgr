@@ -1398,6 +1398,10 @@
       "deadSalesBooked": "Die Verkäufe {numbers} wurden vor ihrem Abschluss unterbrochen. Ihr Geld zählt hier zum Erwartungswert: Der Abschluss bucht es.",
       "deadDocuments": "{numbers} wurden vor ihrem Abschluss unterbrochen. Der Abschluss stellt sie zuerst fertig: Was sie eingenommen oder zurückgegeben haben, zählt hier zum Erwartungswert. Ein Dokument, das nichts beweisen kann, hält den Abschluss an, bis eine Person es klärt.",
       "interruptedTitle": "Der letzte Abschluss wurde während des Z-Berichts unterbrochen",
+      "closedAutomaticallyTitle": "Automatisch geschlossen",
+      "closingAutomaticallyTitle": "Wird automatisch geschlossen",
+      "closingAutomatically": "Diese Sitzung wird gerade zur Abschlusszeit der Organisation automatisch geschlossen. Sehen Sie gleich noch einmal nach: Sie wird geschlossen, oder, falls etwas sie aufhält, bleibt sie geöffnet und Sie können sie schließen.",
+      "closedAutomatically": "Diese Sitzung wurde zur Abschlusszeit der Organisation automatisch geschlossen. Es gibt nichts mehr abzuschließen: Öffnen Sie eine neue Sitzung, um weiter zu verkaufen.",
       "interrupted": "Der Z-Bericht wurde möglicherweise gedruckt, und die Sitzung ist wieder offen. Prüfen Sie das Gerät. Wurde der Z-Bericht gedruckt, schließen Sie ohne Fiskalbericht ab (das kann ein Manager). Wenn nicht, schließen Sie erneut ab.",
       "closeAgain": "Diese Sitzung erneut abschließen",
       "outcomeUnknownTitle": "Es kam keine Antwort, daher weiß noch niemand, wie dieser Abschluss ausgegangen ist",
@@ -1623,6 +1627,8 @@
         "ej": "Elektronisches Journal (KLEN)",
         "xPrinted": "X-Bericht gedruckt",
         "xFailed": "X-Bericht konnte nicht gedruckt werden",
+        "zOwedSettled": "Der Z-Bericht wurde gedruckt. Es war der, den die Sitzung {sessions} schuldete, und er ist erledigt: ein Z-Bericht, kein zweiter.",
+        "zOwedFound": "Der Z-Bericht, den die Sitzung {sessions} schuldete, war bereits gedruckt. Er ist erledigt, und jetzt wurde nichts gedruckt.",
         "zPrinted": "Z-Bericht gedruckt",
         "zFailed": "Z-Bericht konnte nicht gedruckt werden",
         "zSessionsOpenTitle": "Im Lager dieses Geräts sind Sitzungen offen",
@@ -1649,7 +1655,23 @@
         "open": "offen",
         "closed": "geschlossen",
         "closing_control": "wird abgeschlossen"
-      }
+      },
+      "autoClosed": "Automatisch geschlossen",
+      "autoClosedTitle": "Niemand hat sie geschlossen, daher schloss sie sich um {at} von selbst. Niemand hat die Kasse gezählt.",
+      "zOwed": "Z-Bericht ausstehend",
+      "zOwedTitle": "Das Fiskalgerät hat beim Schließen nicht geantwortet. Der Z-Bericht wird zuerst gedruckt, sobald das Gerät wieder da ist. Letzter Fehler: {error}",
+      "zOwedUnknownTitle": "Ein Versuch, den Z-Bericht zu drucken, wurde vielleicht gedruckt, und das Gerät kann es nicht sagen. Ein Manager prüft das Gerät.",
+      "printOwedZ": "Ausstehenden Z-Bericht drucken",
+      "owedZPrinted": "Der ausstehende Z-Bericht wurde gedruckt",
+      "owedZSettled": "Der Z-Bericht ist als gedruckt erfasst",
+      "zOwedUnknownAsk": "Ein Versuch, den Z-Bericht der Sitzung {number} zu drucken, wurde vielleicht gedruckt, und das Gerät kann es nicht sagen. Prüfen Sie den letzten Z-Bericht auf dem Gerät: Ist es der dieser Sitzung?",
+      "zOwedNotPrinted": "Nein, drucken",
+      "zOwedWasPrinted": "Ja, er wurde gedruckt",
+      "zNotOwed": "Diese Sitzung schuldet keinen Z-Bericht mehr.",
+      "zOwedUnknownRefused": "Ein Versuch, diesen Z-Bericht zu drucken, wurde vielleicht gedruckt. Prüfen Sie den letzten Z-Bericht auf dem Gerät und sagen Sie dann, ob es der dieser Sitzung ist.",
+      "zOwedAsk": "Die Sitzung {number} schuldet ihren Z-Bericht auf dem Fiskalgerät. Drucken Sie ihn jetzt, oder erfassen Sie ihn als gedruckt, wenn er am Gerät von Hand gedruckt wurde (oder das Gerät nicht mehr verwendet wird).",
+      "zOwedPrintNow": "Jetzt drucken",
+      "zOwedSettleByHand": "Von Hand gedruckt"
     }
   },
   "cashRegister": {
@@ -1763,6 +1785,9 @@
       "openOnDevice": "Auf dem Fiskalgerät ist noch ein Beleg offen, daher ist noch nichts endgültig. Drucken Sie auf der Geräteseite einen X-Bericht, der ihn bereinigt, und prüfen Sie das Gerät erneut: Was dann gedruckt wurde, ist gedruckt.",
       "deviceAway": "Das Fiskalgerät, auf dem dieses Dokument gedruckt wurde, antwortet nicht, und was es enthält, entscheidet darüber. Nichts wurde geändert. Verbinden Sie es und prüfen Sie es erneut. Ein endgültig verlorenes Gerät wird auf seiner Seite deaktiviert, danach gilt Ihre Angabe.",
       "deviceBusy": "Das Fiskalgerät ist mit einem anderen Dokument beschäftigt und konnte nicht gefragt werden. Nichts wurde geändert. Versuchen Sie es gleich noch einmal.",
+      "zOwedFailed": "Dieses Fiskalgerät schuldet noch den Z-Bericht der Sitzung {sessions}, die sich von selbst geschlossen hat, und er wurde nicht gedruckt. Bis dahin wird auf dem Gerät nichts anderes gedruckt. Prüfen Sie das Gerät (Papier, Verbindung) und versuchen Sie es erneut.",
+      "zOwedUnknown": "Dieses Fiskalgerät schuldet den Z-Bericht der Sitzung {sessions}, und ein Versuch, ihn zu drucken, wurde möglicherweise gedruckt. Bis ein Manager den letzten Z-Bericht des Geräts prüft und ihn unter Kassensitzungen klärt, wird darauf nichts gedruckt.",
+      "zOwedAway": "Dieses Fiskalgerät schuldet noch den Z-Bericht der Sitzung {sessions}, die sich von selbst geschlossen hat, und es antwortet nicht. Prüfen Sie, ob es eingeschaltet und verbunden ist: Zuerst wird der Z-Bericht gedruckt, dann der Rest.",
       "holderUnreachable": "Das Fiskalgerät wird von einem anderen Serverprozess gehalten, der gerade nicht erreichbar ist. Nichts wurde geändert. Versuchen Sie es gleich noch einmal.",
       "holderMoved": "Das Fiskalgerät ist zu einem anderen Serverprozess gewechselt, während diese Anfrage unterwegs war. Es wurde nichts ausgeführt. Drücken Sie noch einmal.",
       "saleInDoubt": "Nichts kann belegen, ob der Fiskalbeleg dieses Verkaufs gedruckt wurde. Sein Geld bleibt, und sein Storno wartet, bis jemand das Gerät prüft und angibt, was zutrifft.",
@@ -2063,7 +2088,12 @@
     "cashRegister": {
       "title": "Kasse",
       "requireConnectedDevice": "Verkauf nur mit verbundenem Fiskaldrucker",
-      "requireConnectedDeviceHint": "Ein: Ein Verkauf und eine Bar- oder Kartenrechnung brauchen eine offene Sitzung und einen verbundenen Fiskaldrucker, und LGR druckt den Fiskalbeleg. Aus: LGR druckt nichts, Bar- und Kartenrechnungen gelten bei der Ausstellung als bezahlt, ohne Beleg. Eine neue Organisation beginnt mit Aus."
+      "requireConnectedDeviceHint": "Ein: Ein Verkauf und eine Bar- oder Kartenrechnung brauchen eine offene Sitzung und einen verbundenen Fiskaldrucker, und LGR druckt den Fiskalbeleg. Aus: LGR druckt nichts, Bar- und Kartenrechnungen gelten bei der Ausstellung als bezahlt, ohne Beleg. Eine neue Organisation beginnt mit Aus.",
+      "autoClose": "Vergessene Sitzung automatisch schließen",
+      "autoCloseHint": "Für eine Sitzung, die jemand zu schließen vergessen hat. Zur unten angegebenen Uhrzeit schließt sich eine noch offene Sitzung (vor dieser Uhrzeit geöffnet) von selbst, mit Z-Bericht, wenn das Fiskalgerät antwortet. Antwortet es nicht, schließt sie ohne ihn, und der Z-Bericht wird zuerst gedruckt, sobald das Gerät wieder da ist. Niemand hat die Kasse gezählt, daher wird keine Differenz gebucht. Personen schließen ihre Sitzungen wie bisher.",
+      "autoCloseTime": "Schließt um",
+      "autoCloseTimeHint": "Uhrzeit in der Zeitzone der Organisation ({zone})",
+      "autoCloseTimeInvalid": "Eine Uhrzeit, HH:MM"
     }
   },
   "admin": {
@@ -2165,7 +2195,12 @@
         "void": "Annulliert",
         "x_report": "X-Bericht",
         "z_report": "Z-Bericht",
-        "z_report_failed": "Z-Bericht fehlgeschlagen"
+        "z_report_failed": "Z-Bericht fehlgeschlagen",
+        "auto_close": "Automatisch geschlossen",
+        "z_owed": "Z-Bericht ausstehend",
+        "z_report_found": "Z-Bericht als gedruckt erkannt",
+        "z_owed_not_printed": "Geschuldeter Z-Bericht: nicht gedruckt",
+        "z_owed_settled": "Geschuldeter Z-Bericht als von Hand gedruckt erfasst"
       },
       "module": {
         "accounting": "Buchhaltung",
@@ -2778,7 +2813,13 @@
         "written": "Geschrieben",
         "yearToDate": "Seit Jahresbeginn",
         "zReport": "Z-Bericht",
-        "zReportNumber": "Z-Bericht Nr."
+        "zReportNumber": "Z-Bericht Nr.",
+        "autoClosedAt": "Automatisch geschlossen um",
+        "zInDoubtAt": "Z-Bericht unklar seit",
+        "autoCloseClaimedAt": "Automatischer Abschluss hält sie seit",
+        "closeInterruptedUntold": "Unterbrochener Abschluss noch nicht gemeldet",
+        "zNotRun": "Z-Bericht nachweislich nicht gelaufen",
+        "zOwed": "Ausstehender Z-Bericht"
       }
     }
   },

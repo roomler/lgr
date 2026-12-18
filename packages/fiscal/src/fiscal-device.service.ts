@@ -29,9 +29,19 @@ const activeConnections = new Map<string, IFiscalPrinter>()
 const lostAt = new Map<string, number>()
 const waiters = new Map<string, Set<() => void>>()
 
+/** FR-9.12 (#1349): told each time this process comes to hold a device (a TCP connect, a bridge registered). */
+const heldListeners = new Set<(deviceId: string) => void>()
+export function onDeviceHeld(fn: (deviceId: string) => void): () => void {
+  heldListeners.add(fn)
+  return () => { heldListeners.delete(fn) }
+}
+
 function setActive(deviceId: string, printer: IFiscalPrinter): void {
   activeConnections.set(deviceId, printer)
   lostAt.delete(deviceId)
+  for (const fn of heldListeners) {
+    try { fn(deviceId) } catch { /* a listener never stops the device being held */ }
+  }
   const waiting = waiters.get(deviceId)
   if (!waiting) return
   waiters.delete(deviceId)

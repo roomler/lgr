@@ -22,7 +22,7 @@ function form(over: Partial<OrgSaveForm> = {}): OrgSaveForm {
     baseCurrency: 'EUR', defaultLocale: 'en',
     vatEnabled: true, vatRates: vatRowsOf(ROWS, 20),
     defaultCostingMethod: 'wac', allowNegativeStock: false,
-    cashRegister: {}, requireConnectedDevice: true,
+    cashRegister: {}, requireConnectedDevice: true, autoCloseEnabled: false, autoCloseTime: '21:00',
     digestEnabled: false, digestHour: 7, digestLocale: '', digestRecipients: [], digestSections: {},
     ...over,
   }
@@ -101,5 +101,12 @@ describe('the body of the save', () => {
     expect(orgSavePayload(form({ representative: '  Ivan Petrov ', placeOfIssue: '   ', activityCode: ' 47.52' }))).toMatchObject({
       representative: 'Ivan Petrov', placeOfIssue: '', activityCode: '47.52',
     })
+  })
+
+  it('sends the automatic close\'s time only when it is one (FR-9.11): a cleared field never fails the whole save', () => {
+    expect(orgSavePayload(form({ autoCloseEnabled: true, autoCloseTime: '22:15' })).settings.cashRegister.autoClose).toEqual({ enabled: true, time: '22:15' })
+    for (const cleared of ['', '7:5', '24:00', undefined as unknown as string]) {
+      expect(orgSavePayload(form({ autoCloseEnabled: false, autoCloseTime: cleared })).settings.cashRegister.autoClose).toEqual({ enabled: false })
+    }
   })
 })

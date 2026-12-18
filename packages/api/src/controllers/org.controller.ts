@@ -124,10 +124,15 @@ export const orgController = new Elysia({ prefix: '/org/:orgId' })
             defaultCostingMethod: t.Optional(t.String()),
             allowNegativeStock: t.Optional(t.Boolean()),
           })),
-          // The cash register: selling below zero (FR-21.16) and selling with no printer connected.
+          // The cash register: selling below zero (FR-21.16), selling with no printer connected, and the close of a
+          // session somebody forgot (FR-9.11): on or off, at a time of the org's own day.
           cashRegister: t.Optional(t.Object({
             allowNegativeStock: t.Optional(t.Boolean()),
             requireConnectedDevice: t.Optional(t.Boolean()),
+            autoClose: t.Optional(t.Object({
+              enabled: t.Optional(t.Boolean()),
+              time: t.Optional(t.String({ pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' })),
+            })),
           })),
           payroll: t.Optional(t.Object({
             payFrequency: t.Optional(t.String()),

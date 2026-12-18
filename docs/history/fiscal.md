@@ -1223,3 +1223,91 @@ only a manager's „Приключване без фискален отчет" g
   catch; a row missing while frozen at the heartbeat and the sign in, one missing where the org is written, a
   revoked row at the sign in; a row found again by the check, frozen and home, acknowledged; a token whose org is not
   its row's revoked), `unit/socket-handlers-catch.test.ts` (3: a catch that does not log is found).
+
+## A till session somebody forgot closes by itself, and a Z its device missed prints when it is back (2026-12-17, #1349)
+
+The owner answered FR-20's question 8 (a shop closes at night, its sessions every evening) and then ruled the
+automatic close: an org setting, the close at a time of the org's day, and where the fiscal device is not online the
+close without its Z, which prints when the device is back. People still close their own sessions; this is the
+fallback for one they forgot. It matters beyond the till: a session `open` or `closing_control` keeps an on-prem
+master's nightly update gate shut (`packages/server/src/updates.rs#gate`). Spec: FR-9.11 and FR-9.12 in
+[`docs/fr/FR-09-pos-end-of-day-close.md`](../fr/FR-09-pos-end-of-day-close.md).
+
+- `settings.cashRegister.autoClose` (`enabled`, `time`), on Settings → Organization → Cash register. The scheduler
+  `session-auto-close` (`every-pod`, 5 min) closes on the org's home the sessions opened before the org's latest
+  closing moment, through the person's close, moved whole out of `pos.controller.ts` into `invoicing/lib/session-close.ts#closeSession`. Nothing is counted, the system is
+  the actor (`auto_close`, `z_owed`), and POS Sessions marks the session „Closed by itself" and „Z-report owed".
+- An owed Z (`fiscalStatus: 'owed'`, `zOwed`) prints first in the device's next turn, on its reconnect, before the
+  next sale at any door that prints, or by a manager's press; its answer lands on the session as a close's does.
+- ⚠ **The close is one function, `session-close.ts#closeSession`**, for a person's close and the automatic one
+  (`auto`). The route keeps only who may close and its key's replay. A change to the close changes both: the claim and
+  its lease are the automatic close's lock too, which is why two processes never both close one session.
+- ⚠ **Nobody counted an automatic close**: `closingBreakdown` holds `expected` only (`uncountedBreakdown`), and
+  `closingBalance` / `difference` stay unset, so the JE handler books no overage or shortage. Never fill them with
+  zeros: a counted 0 is a shortage of the whole drawer.
+- ⚠ **An owed Z goes first in every turn on its device** (`fiscal/device-turn.ts#setTurnOpener`, installed on import by
+  `invoicing/lib/owed-z.ts`). A turn whose owed Z does not print throws `ZOwedError`, which is a `device_busy` (nothing
+  of the turn's own document was sent): a sale, a storno or a payment receipt nobody started is removed with what it
+  held and refused 409 `z_owed` (`owed-z-sale.ts#givesWayToOwedZ`, never voided), a float stays owed, a close and a
+  device report answer 409 `z_owed`. Every door that prints asks first (`printOwedZOfWarehouse`: `assertSaleMayOpen` at
+  the sale, the back-office sale, the counter receipt and refund; `stornoDoor` for both storno routes), so a document is
+  refused before it is written or claimed. A storno and a receipt that print draw their number, and a storno its УНП,
+  in the turn after the owed Z (`numberInTurn`): one that gives way spends none.
+- ⚠ **An owed Z is never printed twice**: what the device said before it (registers, counter) is on the attempt, and a
+  lost answer is judged by `judgeLostZ`. A device that cannot say leaves it `unknown`, and only a manager's word in POS
+  Sessions settles it. A dropped bridge mid-Z is NOT `not_connected` for this (`zMayHavePrinted`): it may have run.
+
+A fresh review of the pull request (2026-12-18) found what could still print a Z twice, and it was mended before the
+merge: an automatic close passed `'system'` as the posting job's `userId`, an ObjectId, so in an org that posts the
+session's entry the close's transaction threw after the Z, the session went back to `open`, and each pass printed
+another Z; a session reopened after an interrupted close was closed by the next pass. The coordinator ruled the
+closing time a window of six hours. A manager now records an owed Z printed on the device by hand, or owed on a device
+since deactivated (`settled`); a driver with no reads (Datecs, Tremol) leaves a cut-off attempt `unknown` at once; a
+Tremol NAK is a Z that did not run; and the refusal reaches the cashier in four languages by its code.
+
+- ⚠ **The automatic close never runs a Z over one that may have printed**: `reopenDeadClose`, a person's close whose Z got
+  no answer, and a close whose record failed after its Z set `zInDoubtAt` (never cleared), and the pass skips it (and
+  the words `CLOSE_INTERRUPTED_ERROR` of one reopened before the mark). A Z that printed is never undone: what throws
+  after it keeps the Z's answer on the reopened session. Nothing after the Z may throw before the record: compute
+  before it.
+- ⚠ **No `'system'` into an ObjectId**: an automatic close passes no `userId` to `enqueuePosting` or the
+  `pos.session.closed` event (`PostingJob.userId` is an ObjectId; the posting falls back to the system). It threw a
+  CastError in the close's transaction after the Z printed, the session went back to `open`, and every pass printed
+  another Z.
+- ⚠ **The closing time is a window of 6 hours** (`closeMomentInWindow`): an org turning the close on mid-day closes
+  nothing until that night. A device nothing holds is not owed a Z in the 30 s after its bridge dropped nor in a
+  process's first two minutes (`awayTooRecently`, asked again inside `closeSession`).
+- ⚠ **A refusal of an owed Z is `z_owed` with a `reason` and `sessions`** (`ZOwedError.refusal`); the screens map it
+  (`receiptRefusalKey`), never its English. Inside a turn it is still `device_busy`; the sale, the storno and the payment
+  receipt refuse it (`printInTurn` `refuseOwedZ`, `printReceiptStep`), removing the document nobody started, and a
+  device report or a session report's reprint says `z_owed` (`fiscal/device-command.ts#onDevice`,
+  `printSessionReport`'s `zOwed`), never "busy with another document"; its page says it by the code (`zOwedMessage`).
+
+A second fresh review (2026-12-18) found more before the merge: a storno refused for an owed Z inside its turn was voided
+with its number and УНП spent and answered in English, and no storno door looked first; an automatic close whose Z lost
+its answer and whose record then failed went back `open` owing nothing, for the next pass to Z again; a failed close an
+older release left was closed by the pass; and the automatic close's own dead close stayed `closing_control` until
+somebody pressed, keeping a master's update gate shut.
+
+- ⚠ **An automatic close's Z that got no answer is a Z that may have printed** (`zOwed.attemptedAt`): when its close
+  cannot be recorded, the session is `zInDoubtAt` and a person's, never put back plainly with `release()`.
+- ⚠ **A failed close is a person's unless this release marked its Z as never run**: the pass skips an open session with
+  `fiscalStatus: 'failed'` unless `zNotRun.error` is its `fiscalError` (a clear refusal of a person's close). What an
+  older release left says nothing, and a plain `release()` after a Z that printed left no trace at all: that history
+  cannot be told apart, the same risk as a person pressing Close on it.
+- ⚠ **The automatic close's own dead close goes back by itself** (`autoCloseClaimedAt` on its claim): past the lease the
+  pass reopens it `zInDoubtAt`, and the first person to press Close is told (`closeInterruptedUntold`). A person's dead
+  close is still reopened only by a press: put back silently, their next press ran a Z unwarned.
+
+
+A third fresh review (2026-12-18) found the last ways to a second Z: the pass claimed a session on `status: 'open'` alone,
+from a list read minutes before, so one a person's close had put back in doubt meanwhile was closed with another Z; the Z
+was owed on the warehouse's first device, not the one the session printed on; the device page's Z on a device that owed
+one printed the owed Z, then an empty second; a long turn with an owed Z first lapsed the close's lease; an Eltrade Z
+refused for no paper was read as never run; and a counter that did not move was read as "not printed".
+
+- **The claim carries the read's filter** (`autoClosable`): the pass's list is stale by its claim.
+- **The session's device, or a person's** (`autoCloseDevice`, `device_ambiguous`).
+- **Only a sale can spend a CS number** (it draws it before its turn); a keyless storno now waits under a placeholder
+  and draws in its turn. No УНП is ever spent.
+- **A paper or printer state in a Z's refusal, or a counter that did not move, is `unknown`**, for a manager.

@@ -46,7 +46,8 @@ export interface POSSessionClosedEvent {
   payload: {
     sessionId: string
     orgId: string
-    userId: string
+    /** Who closed it; none for a session that closed by itself (FR-9.11): the posting's actor is then the system. */
+    userId?: string
   }
 }
 

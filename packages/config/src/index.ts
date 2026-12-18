@@ -575,6 +575,7 @@ export const config = {
       ? Number(process.env.DIGEST_CHECK_INTERVAL_MS)
       : 10 * 60 * 1000, // 10 minutes
   },
+  sessionAutoClose: { checkIntervalMs: numEnv(process.env.SESSION_AUTO_CLOSE_INTERVAL_MS, 5 * 60 * 1000), bridgeGraceMs: numEnv(process.env.SESSION_AUTO_CLOSE_BRIDGE_GRACE_MS, 2 * 60 * 1000) }, // FR-9.11 (#1349), session-auto-close.ts: how often each process looks for till sessions past their org's time (0 disables it, as .env.test does), and how long after a process starts it owes no Z on a device it does not hold, while its bridges re-register (0 in .env.test)
   // #994, invoice-number-check.service.ts: the nightly check of the invoices' running numbers. The tick (0 disables it, as .env.test does) and the hour in Sofia
   invoiceNumberCheck: { checkIntervalMs: numEnv(process.env.INVOICE_NUMBER_CHECK_INTERVAL_MS, 10 * 60 * 1000), hour: numEnv(process.env.INVOICE_NUMBER_CHECK_HOUR, 2) },
   shadowSales: { checkIntervalMs: numEnv(process.env.SHADOW_SALES_CHECK_INTERVAL_MS, 10 * 60 * 1000), hour: numEnv(process.env.SHADOW_SALES_HOUR, 4) }, // FR-25 R3, shadow-nightly.service.ts: the tick (0 disables it, as .env.test does) and the hour in Sofia

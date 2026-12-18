@@ -307,6 +307,6 @@ export async function sendIssue(
   const { data } = await client.post(`${orgUrl}/invoices/${id}/send`, body, { headers })
   // FR-23: issued, and its receipt did not print. The issue stands; the caller says so.
   return data?.receiptError
-    ? { ...data.invoice, receiptError: data.receiptError, receiptCode: data.receiptCode, receipt: data.receipt, refunded: data.refunded, stornos: data.stornos }
+    ? { ...data.invoice, receiptError: data.receiptError, receiptCode: data.receiptCode, receiptRefusal: data.receiptRefusal, receipt: data.receipt, refunded: data.refunded, stornos: data.stornos }
     : data?.invoice
 }

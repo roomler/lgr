@@ -66,6 +66,11 @@ export async function onDevice(
     }
     return await run(printer)
   } catch (e) {
+    // FR-9.12 (#1349): the device owes a session's Z, which went first in this command's turn and did not print. Nothing
+    // of this one was sent: the refusal says so by its code (`z_owed`, its `reason`, `sessions`), which a page maps,
+    // never as a device "busy with another document".
+    const owed = e as { zOwed?: boolean; refusal?: Record<string, unknown>; message?: string } | null
+    if (owed?.zOwed && owed.refusal) return status(409, { ...owed.refusal, message: `${what}: ${owed.message}` })
     const failure = fiscalFailure(e)
     return status(failure.status, { code: failure.code, message: `${what} failed: ${failure.message}` })
   }

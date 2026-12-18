@@ -245,6 +245,28 @@
             persistent-hint
             color="primary"
           />
+          <!-- FR-9.11 (#1349): a session somebody forgot closes by itself at this time of the org's day. -->
+          <v-switch
+            v-model="form.autoCloseEnabled"
+            class="mt-4"
+            :label="$t('settings.cashRegister.autoClose')"
+            :hint="$t('settings.cashRegister.autoCloseHint')"
+            persistent-hint
+            color="primary"
+            data-testid="auto-close-enabled"
+          />
+          <v-text-field
+            v-if="form.autoCloseEnabled"
+            v-model="form.autoCloseTime"
+            type="time"
+            class="mt-4"
+            style="max-width: 220px"
+            :label="$t('settings.cashRegister.autoCloseTime')"
+            :hint="$t('settings.cashRegister.autoCloseTimeHint', { zone: autoCloseZone })"
+            persistent-hint
+            :rules="[(v: string) => /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(v || '') || $t('settings.cashRegister.autoCloseTimeInvalid')]"
+            data-testid="auto-close-time"
+          />
         </v-card-text>
       </v-card>
 
@@ -380,6 +402,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { knownTimeZone } from 'ui-shared/format'
 import { useSettingsStore } from '../../store/settings.store'
 import { useAppStore } from '../../store/app.store'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -517,6 +540,8 @@ const form = reactive({
   // The cash register block as loaded, so a save keeps what this page does not edit.
   cashRegister: {} as Record<string, unknown>,
   requireConnectedDevice: true,
+  autoCloseEnabled: false,
+  autoCloseTime: '21:00',
   subscription: null as any,
   // FR-11 (#21) — daily digest.
   digestEnabled: false,
@@ -550,6 +575,9 @@ const digestTesting = ref(false)
 const lastRun = ref<any>(null)
 /** The hour is meaningless without saying which clock it is on (edge case 9). */
 const orgTimezone = ref('')
+// FR-9.11: the zone the automatic close counts its time in, as the server reads it (`session-auto-close.ts`): the org's,
+// else Bulgarian time. Not the digest's fallback (UTC).
+const autoCloseZone = ref('Europe/Sofia')
 
 const lastRunColor = computed(() => ({
   sent: 'success', queued: 'info', partial: 'warning', failed: 'error', skipped: 'grey', running: 'info',
@@ -648,6 +676,8 @@ onMounted(async () => {
     form.cashRegister = { ...(org.settings?.cashRegister || {}) }
     // Unset means required (the server's rule).
     form.requireConnectedDevice = org.settings?.cashRegister?.requireConnectedDevice !== false
+    form.autoCloseEnabled = org.settings?.cashRegister?.autoClose?.enabled === true
+    form.autoCloseTime = org.settings?.cashRegister?.autoClose?.time || '21:00'
     form.subscription = org.subscription || null
 
     // FR-11 (#21) — daily digest. Sections default ON: a digest nobody tuned should be the
@@ -659,6 +689,7 @@ onMounted(async () => {
     form.digestRecipients = (dg.recipients || []).map((r: any) => String(r.userId)).filter(Boolean)
     for (const s of digestSections) form.digestSections[s] = dg.sections?.[s] ?? true
     orgTimezone.value = org.settings?.timezone || 'UTC'
+    autoCloseZone.value = knownTimeZone(org.settings?.timezone) ?? 'Europe/Sofia'
   }
 
   await Promise.all([loadDigestUsers(), loadLastRun()])

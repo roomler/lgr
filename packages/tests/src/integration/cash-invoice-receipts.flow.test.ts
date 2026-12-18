@@ -4571,9 +4571,10 @@ describe('the ledger', () => {
       const { id, invoice } = await issuedPaid(w)
       await settled(w, 2)
 
+      // Two postings run by their own handlers, in whichever order they finish: the set is what is asserted.
       const entries: any[] = await JournalEntry.find({ orgId: w.oid }).sort({ _id: 1 }).lean().exec()
-      expect(entries.map(e => e.description)).toEqual([`Sales invoice: ${invoice.invoiceNumber}`, `Payment received: ${invoice.invoiceNumber} (cash)`])
-      const payment = entries[1]
+      expect(entries.map(e => e.description).sort()).toEqual([`Payment received: ${invoice.invoiceNumber} (cash)`, `Sales invoice: ${invoice.invoiceNumber}`])
+      const payment = entries.find(e => e.description.startsWith('Payment received'))
       expect(payment.lines.map((l: any) => [String(l.accountId), l.debit, l.credit])).toEqual([
         [String(a.cash._id), 24, 0],
         [String(a.receivable._id), 0, 24],

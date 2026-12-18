@@ -53,6 +53,18 @@ export const PRINTING_COMMANDS: ReadonlySet<string> = new Set([
   'printEJReport',
 ])
 
+/**
+ * FR-9.12 (#1349): what goes first in every outermost turn on a device, before what the turn was taken for. The till
+ * installs it (`api/src/invoicing/lib/owed-z.ts`): a Z a session's close owes the device prints before the device's
+ * next document, so that document lands in the next day and the Z keeps its session's totals. It runs inside the turn,
+ * so what it prints takes no turn of its own, and a throw from it refuses the turn's own work with nothing sent.
+ */
+export type TurnOpener = (deviceId: string) => Promise<void>
+let opener: TurnOpener | null = null
+export function setTurnOpener(fn: TurnOpener | null): void {
+  opener = fn
+}
+
 const tails = new Map<string, Promise<unknown>>()
 const holding = new AsyncLocalStorage<ReadonlySet<string>>()
 
@@ -70,7 +82,7 @@ export function deviceTurnTaken(deviceId: string): boolean {
 }
 
 /** Run `run` in the device's turn: when every turn asked for before it has ended, and nothing else meanwhile. */
-export async function deviceTurn<T>(deviceId: string, run: () => Promise<T>, opts: { waitMs?: number } = {}): Promise<T> {
+export async function deviceTurn<T>(deviceId: string, run: () => Promise<T>, opts: { waitMs?: number; noOpener?: boolean } = {}): Promise<T> {
   if (inDeviceTurn(deviceId)) return run()
 
   const ahead = tails.get(deviceId) ?? Promise.resolve()
@@ -86,7 +98,11 @@ export async function deviceTurn<T>(deviceId: string, run: () => Promise<T>, opt
       new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), opts.waitMs ?? TURN_WAIT_MS) }),
     ])
     if (!came) throw new DeviceBusyError(deviceId)
-    return await holding.run(new Set([...(holding.getStore() ?? []), deviceId]), run)
+    return await holding.run(new Set([...(holding.getStore() ?? []), deviceId]), async () => {
+      // `noOpener`: the turn IS the opener's work, run by its own caller (`owed-z.ts#printOwedZ`).
+      if (opener && !opts.noOpener) await opener(deviceId)
+      return run()
+    })
   } finally {
     clearTimeout(timer)
     finish()

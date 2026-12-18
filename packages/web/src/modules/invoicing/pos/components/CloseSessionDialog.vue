@@ -231,7 +231,7 @@ import { useI18n } from 'vue-i18n'
 import { closePosSession, getClosePreview, printSessionReport, type ClosePreview } from '../../api/pos'
 import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/idempotency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
-import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { receiptRefusalMessage, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { useAppStore } from '../../store/app.store'
 import SessionReportCard, { type SessionReportData } from './SessionReportCard.vue'
 
@@ -403,11 +403,22 @@ async function submit() {
       interrupted.value = receiptRefusalMessage(t, e, refused.message)
       return
     }
+    // FR-9.11: the automatic close closed it, or holds its close now: under its own title, never "still open".
+    if (refused?.code === 'session_closed_automatically' || refused?.code === 'session_closing_automatically') {
+      const closed = refused.code === 'session_closed_automatically'
+      result.value = {
+        kind: closed ? 'skipped' : 'unknown',
+        title: t(closed ? 'pos.close.closedAutomaticallyTitle' : 'pos.close.closingAutomaticallyTitle'),
+        detail: receiptRefusalMessage(t, e, refused.message),
+      }
+      return
+    }
     result.value = refused?.code === 'receipt_open'
       // Not a failure: a sale is printing on the device, and closing again after it works.
       ? { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: t('pos.close.receiptOpen') }
-      : refused?.code === 'receipts_unfinished'
-        // FR-23: nothing failed and no Z printed. It says which receipts stand in the way.
+      : refused?.code === 'receipts_unfinished' || refused?.code === 'z_owed'
+        // FR-23: nothing failed and no Z printed. It says which receipts stand in the way. FR-9.12: the device owes an
+        // earlier session's Z, which did not print, and says why in the org's language.
         ? { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
         : { kind: 'error', title: t('pos.close.fiscalFailed'), detail: refused?.message || t('common.operationFailed') }
   } finally {
@@ -424,7 +435,7 @@ async function reprint() {
     if (result.value) result.value = { ...result.value, reportError: undefined }
     showSuccess(t('pos.sessionReport.printed'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('common.operationFailed')))
   } finally {
     reprinting.value = false
   }

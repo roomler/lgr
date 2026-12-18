@@ -1461,7 +1461,12 @@
     "cashRegister": {
       "title": "Cash register",
       "requireConnectedDevice": "A sale needs a connected fiscal printer",
-      "requireConnectedDeviceHint": "On, a sale and a cash or card invoice need an open session and a connected fiscal printer, and LGR prints the fiscal receipt. Off, LGR prints nothing: cash and card invoices are paid as they are issued, with no receipt. A new organization starts off."
+      "requireConnectedDeviceHint": "On, a sale and a cash or card invoice need an open session and a connected fiscal printer, and LGR prints the fiscal receipt. Off, LGR prints nothing: cash and card invoices are paid as they are issued, with no receipt. A new organization starts off.",
+      "autoClose": "Close a session left open by itself",
+      "autoCloseHint": "For a session somebody forgot to close. At the time below, a session still open (opened before that time) closes by itself, with its Z-report when the fiscal device answers. When it does not, the session closes without one, and the Z-report prints first when the device is back. Nobody counted the drawer, so no difference is booked. People close their sessions as before.",
+      "autoCloseTime": "Closes at",
+      "autoCloseTimeHint": "Time of day in the organization's time zone ({zone})",
+      "autoCloseTimeInvalid": "A time of day, HH:MM"
     }
   },
   "admin": {
@@ -1563,7 +1568,12 @@
         "void": "Voided",
         "x_report": "X report",
         "z_report": "Z report",
-        "z_report_failed": "Z report failed"
+        "z_report_failed": "Z report failed",
+        "auto_close": "Closed by itself",
+        "z_owed": "Z-report owed",
+        "z_report_found": "Z-report found printed",
+        "z_owed_not_printed": "Owed Z-report: not printed",
+        "z_owed_settled": "Owed Z-report recorded as printed by hand"
       },
       "module": {
         "accounting": "Accounting",
@@ -2176,7 +2186,13 @@
         "written": "Written",
         "yearToDate": "Year to date",
         "zReport": "Z-report",
-        "zReportNumber": "Z-report No."
+        "zReportNumber": "Z-report No.",
+        "autoClosedAt": "Closed by itself at",
+        "zInDoubtAt": "Z-report in doubt since",
+        "autoCloseClaimedAt": "Automatic close holding it since",
+        "closeInterruptedUntold": "Interrupted close not yet told",
+        "zNotRun": "Z-report clearly not run",
+        "zOwed": "Z-report owed"
       }
     }
   },
@@ -3105,6 +3121,10 @@
       "deadSalesBooked": "Sales {numbers} stopped before they finished. Their money counts in what is expected here: the close books it.",
       "deadDocuments": "{numbers} stopped before they finished. The close finishes them first: what they took or gave back counts in what is expected here. One that nothing can prove stops the close, for a person to settle.",
       "interruptedTitle": "The last close stopped during its Z-report",
+      "closedAutomaticallyTitle": "Closed automatically",
+      "closingAutomaticallyTitle": "Being closed automatically",
+      "closingAutomatically": "This session is being closed automatically at the organization's closing time. Look again in a moment: it closes, or, if something kept it open, it stays open and you can close it.",
+      "closedAutomatically": "This session was closed automatically at the organization's closing time. Nothing more to close: open a new session to go on selling.",
       "interrupted": "The Z-report may have printed, and the session is open again. Check the device. If the Z-report printed, close without a fiscal report (a manager can). If it did not, close again.",
       "closeAgain": "Close this session again",
       "outcomeUnknownTitle": "No answer came, so nobody knows yet how this close ended",
@@ -3330,6 +3350,8 @@
         "ej": "Electronic Journal (KLEN)",
         "xPrinted": "X-Report printed",
         "xFailed": "Failed to print X-Report",
+        "zOwedSettled": "The Z-report printed. It was the one session {sessions} owed, and it is settled: one Z-report, no second.",
+        "zOwedFound": "The Z-report session {sessions} owed had already printed. It is settled, and nothing printed now.",
         "zPrinted": "Z-Report printed",
         "zFailed": "Failed to print Z-Report",
         "zSessionsOpenTitle": "Sessions are open on this device's warehouse",
@@ -3356,7 +3378,23 @@
         "open": "open",
         "closed": "closed",
         "closing_control": "closing"
-      }
+      },
+      "autoClosed": "Closed by itself",
+      "autoClosedTitle": "Nobody closed it, so it closed by itself at {at}. Nobody counted the drawer.",
+      "zOwed": "Z-report owed",
+      "zOwedTitle": "The fiscal device did not answer at the close. Its Z-report prints first when the device is back. Last error: {error}",
+      "zOwedUnknownTitle": "An attempt to print the Z-report may have printed, and the device cannot say. A manager checks the device.",
+      "printOwedZ": "Print the owed Z-report",
+      "owedZPrinted": "The owed Z-report printed",
+      "owedZSettled": "The Z-report is recorded as printed",
+      "zOwedUnknownAsk": "An attempt to print the Z-report of session {number} may have printed, and the device cannot say. Check the last Z-report on the device: is it this session's?",
+      "zOwedNotPrinted": "No, print it",
+      "zOwedWasPrinted": "Yes, it printed",
+      "zNotOwed": "This session owes no Z-report any more.",
+      "zOwedUnknownRefused": "An attempt to print this Z-report may have printed. Check the device's last Z-report, then say whether it is this session's.",
+      "zOwedAsk": "Session {number} owes its Z-report on the fiscal device. Print it now, or, if it was printed on the device by hand (or the device is no longer in use), record it as printed.",
+      "zOwedPrintNow": "Print it now",
+      "zOwedSettleByHand": "It was printed by hand"
     }
   },
   "cashRegister": {
@@ -3470,6 +3508,9 @@
       "openOnDevice": "A receipt is still open on the fiscal device, so nothing is final yet. Print an X report on the device page, which clears it, then look at the device again: whatever printed then, printed.",
       "deviceAway": "The fiscal device this document printed on is not answering, and what it holds decides this. Nothing was changed. Connect it, then look at it again. A device gone for good is deactivated on its page, after which your word stands.",
       "deviceBusy": "The fiscal device is busy with another document, so it could not be asked. Nothing was changed. Try again in a moment.",
+      "zOwedFailed": "This fiscal device still owes the Z-report of session {sessions}, which closed by itself, and it did not print. Nothing else prints on the device until it does. Check the device (paper, connection), then try again.",
+      "zOwedUnknown": "This fiscal device owes the Z-report of session {sessions}, and an attempt to print it may have printed. Nothing prints on it until a manager checks the device's last Z-report and settles it in CR Sessions.",
+      "zOwedAway": "This fiscal device still owes the Z-report of session {sessions}, which closed by itself, and it does not answer. Check that it is on and connected: the Z-report prints first, then the rest.",
       "holderUnreachable": "The fiscal device is held by another server process that cannot be reached right now. Nothing was changed. Try again in a moment.",
       "holderMoved": "The fiscal device moved to another server process while this was on its way. Nothing was done. Press again.",
       "saleInDoubt": "Nothing can prove whether this sale's fiscal receipt printed. Its money stands, and its storno waits until someone checks the device and says which.",

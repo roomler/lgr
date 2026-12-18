@@ -20,8 +20,8 @@ import { join, resolve } from 'node:path'
 const ROOT = resolve(import.meta.dir, '..', '..', '..', '..')
 const PACKAGES = join(ROOT, 'packages')
 
-const CONTROLLER_MODEL_CALLS = 247
-const AS_ANY = 1921
+const CONTROLLER_MODEL_CALLS = 239
+const AS_ANY = 1915
 
 const COPY = 'copies, compares or replays documents as they are stored, which Mongoose would cast, default and hook'
 const HOME = "writes the org's home or legal-series state below the home guard, on purpose (home-write-guard's RAW_WRITE_SITES)"
@@ -79,7 +79,6 @@ const LARGE_FILES: Record<string, number> = {
   'web/src/modules/inventory/views/MovementFormView.vue': 1228,
   'services/src/biz/cash-sale-invoice.service.ts': 1379,
   'fiscal/src/eltrade.ts': 1351,
-  'api/src/invoicing/controllers/pos.controller.ts': 1136,
   'services/src/biz/oauth.service.ts': 1162,
   'services/src/biz/backup/backup-restore.service.ts': 1158,
   'services/src/biz/reservation-ops.service.ts': 1133,

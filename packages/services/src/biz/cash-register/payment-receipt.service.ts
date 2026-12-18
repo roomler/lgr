@@ -76,6 +76,7 @@ import {
   RegisterRefusal, applySessionTotals, asFiscal, bookedOnItsSession, couldNotPrint, decideInterrupted, holdInDoubt, inTurn, isPendingNumber, numberPending, printSaleStep, rollBack,
   saleInDoubtRefusal, setRegister, type RegisterContext, type RegisterSession, type RegisterUser,
 } from './register.service.js'
+import { givesWayToOwedZ, numberInTurn } from './owed-z-sale.js'
 
 type ObjectId = InstanceType<typeof Invoice.base.Types.ObjectId>
 const oid = (v: unknown): ObjectId => new Invoice.base.Types.ObjectId(String(v))
@@ -574,8 +575,11 @@ class NotCiteable extends Error {
 async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
   const printer = c.printer
   if (!printer) return couldNotPrint(doc, 'The fiscal device is no longer connected, so the receipt was not printed.')
+  // FR-9.12: what it holds, given back when it gives way to an owed Z, which went first in its turn: then it has no number.
+  const giveBack = async () => { await releaseHold(doc); await giveBackCited(doc) }
   try {
     return await inTurn(printer, doc, async (fresh) => {
+      fresh = await numberInTurn(c.orgId, fresh, giveBack)
       // In the turn, so that a close finds this receipt or this receipt finds the close: money that
       // lands after the day was counted is in no session's drawer (`pos.controller.ts`, the close).
       const open = await POSSession.exists({ _id: fresh.register?.sessionId, status: 'open' }).exec()
@@ -591,7 +595,9 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
       return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
     })
   } catch (e: any) {
-    if (e?.code !== 'device_busy') throw e
+    if (e?.code !== 'device_busy' || await givesWayToOwedZ(doc, e, giveBack)) throw e
+    // A turn that never came: numbered, as it was before its turn, and given up.
+    if (isPendingNumber(doc.invoiceNumber)) doc = (await numberPending(c.orgId, doc)) ?? doc
     return couldNotPrint(doc, e.message)
   }
 }
@@ -621,14 +627,17 @@ export async function runReceiptSteps(c: RegisterContext, id: string, opts: { ne
       await rollBack(doc)
       throw refused
     }
-    const numbered = await numberPending(c.orgId, doc)
-    if (!numbered) {
-      await releaseHold(doc)
-      await giveBackCited(doc)
-      await rollBack(doc)
-      throw new RegisterRefusal(409, { message: 'Could not allocate the cash-register number after 3 attempts' })
+    // One that prints is numbered in its turn (`printReceiptStep`), after an owed Z went first.
+    if (!c.printer) {
+      const numbered = await numberPending(c.orgId, doc)
+      if (!numbered) {
+        await releaseHold(doc)
+        await giveBackCited(doc)
+        await rollBack(doc)
+        throw new RegisterRefusal(409, { message: 'Could not allocate the cash-register number after 3 attempts' })
+      }
+      doc = numbered
     }
-    doc = numbered
   }
 
   if (doc.register?.fiscal?.state === 'pending') doc = await printReceiptStep(c, doc)
