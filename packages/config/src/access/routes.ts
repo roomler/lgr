@@ -173,6 +173,8 @@ export const EXACT_READS: ReadonlyMap<string, AccessRule> = new Map([
   // is (FR-27.6). The bills among them go by the caller's own partition, in the controller.
   ['invoicing/contact/:id/unpaid', any('sales-docs.view')],
   ['trade/pos/session/:id/device-report', self('devices.report, as the device page (pos.controller)')],
+  // #1286: whether each till sells, beside its row on the Desktops page: the `desktops` rule, said here by name.
+  ['desktops/till-states', self(ADMIN_OR_SETTINGS)],
   // A filing's files name a person: they go to who files them and who audits them (FR-25 D10).
   ['accounting/vat/:period/file/:name', any('vat.file', 'audit-log.lookup')],
 ])
@@ -303,6 +305,9 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   // FR-21.18, FR-23: the journal's storno and its settle. The route also requires a storno role.
   ['POST cash-register/documents/:id/storno', any('till.sell', 'sales-docs.edit')],
   ['POST cash-register/documents/:id/settle', any('till.sell', 'sales-docs.edit')],
+  // #1286: the sale page's word about what it holds, said by whoever sells or reverses a sale (the storno's right).
+  // It writes no document: the hub keeps it 90 s on the till's row.
+  ['POST trade/pos/till-word', any('till.sell', 'sales-docs.edit')],
   // #1248: the receipt another system printed for an imported invoice, which a refund's storno cites. Its storno's right.
   ['POST invoices/:id/foreign-receipt', any('cash-sales.storno')],
   ['POST trade/pos/session/:id/device-report', self('devices.report, as the device page (pos.controller)', ['devices.report'])],

@@ -12,6 +12,7 @@ import { Desktop, FiscalDevice } from 'db/models'
 import { config, nodeRole } from 'config'
 import { cachedRelease } from 'services/biz/desktop/release-cache'
 import { currentLan } from 'services/biz/desktop/desktop.service'
+import { takeWindowWord } from 'services/biz/desktop/till-sells.service'
 import { logger } from 'services/logger'
 import { parseVersion } from 'services/biz/desktop/version'
 import {
@@ -380,10 +381,21 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
    */
   .put(
     '/self',
-    async ({ body, desktop, headers }: any) => {
-      const { recoveryReceived } = await reportSelf(desktop, { ...body, ip: clientIp(headers) })
+    async ({ body, desktop, headers, set, status }: any) => {
+      const { window, ...report } = body
+      const { recoveryReceived, older, lost } = await reportSelf(desktop, { ...report, ip: clientIp(headers) })
+      if (lost) {
+        // #1286: its row taken by other processes every time, so nothing was kept: never answered as an older report.
+        set.headers['retry-after'] = '10'
+        return status(503, { code: 'report_not_kept', message: 'The report could not be kept just now. Send it again.' })
+      }
+      // #1286: whether the till's window is open, and since when, kept by its own moment (row 93) whatever the
+      // report's own order: a report says it as it stood when the report was made.
+      if (window) await takeWindowWord(String(desktop.orgId), String(desktop._id), window)
       return {
         ok: true,
+        // Row 93: an older report, delayed on its way, is acknowledged and not acted on.
+        ...(older ? { older: true } : {}),
         serverTime: new Date().toISOString(),
         assignment: {
           fiscalDeviceIds: (desktop.fiscalDeviceIds ?? []).map(String),
@@ -410,6 +422,10 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
           }),
         ),
         clientTime: t.Optional(t.String({ maxLength: 40 })),
+        // #1286, row 93: the number the shell counts its reports with, kept across its starts ("The turn").
+        seq: t.Optional(t.Integer({ minimum: 0 })),
+        // #1286, row 40: whether the till's window is open, and since when by the till's clock.
+        window: t.Optional(t.Object({ open: t.Boolean(), since: t.String({ maxLength: 40 }) })),
         // lgr#999 — loose on purpose: a value this hub does not understand is left unstored by
         // `normalizeUpdateRecovery` rather than refused here, which would refuse the whole report.
         updateRecovery: t.Optional(

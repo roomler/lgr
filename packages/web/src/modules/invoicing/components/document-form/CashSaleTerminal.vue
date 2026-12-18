@@ -355,6 +355,8 @@ import CashSaleInvoiceDialog from '../CashSaleInvoiceDialog.vue'
 import { joinedSaleReceipt } from '../../composables/document-issue'
 import { useRouter } from 'vue-router'
 import { useDocumentForm, type UseDocumentFormOptions } from '../../composables/document-form/useDocumentForm'
+import { cashSaleHoldOfForm } from 'ui-shared/cash-register/till-word'
+import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
 import type { DocumentTypeConfig } from '../../composables/document-form/types'
 
 // FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
@@ -518,6 +520,13 @@ async function loadOpenSession() {
   }
 }
 onMounted(loadOpenSession)
+
+/**
+ * #1286: a new sale's cart, open in a till's window, holds that till as the sale page's does, through the same wiring
+ * (`ui-shared/cash-register/till-word.ts#cashSaleHoldOfForm`): an update installed over it would close the window and
+ * lose its lines. It names the open session the sale joins, whose device prints it. A saved sale holds nothing.
+ */
+useTillWordHold(() => cashSaleHoldOfForm({ readonly: readonly.value, lines: form.lines, loading: loading.value, openSession: openSession.value }))
 
 
 defineExpose({ submitCreate, doc })

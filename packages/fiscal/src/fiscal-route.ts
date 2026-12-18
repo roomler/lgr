@@ -62,6 +62,11 @@ export function setFiscalForwarding(f: FiscalForwarding | null): void {
   forwarding = f
 }
 
+/** The forwarding `unified.ts` handed in, or null: how a question about a device is asked of its holder (#1286). */
+export function fiscalForwarding(): FiscalForwarding | null {
+  return forwarding
+}
+
 /** This process's own address as its presence rows record it, when the forwarding knows it (#869's waits). */
 export function fiscalSelf(): string | null {
   return forwarding?.self?.() ?? null

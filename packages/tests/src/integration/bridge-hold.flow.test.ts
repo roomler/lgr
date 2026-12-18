@@ -19,6 +19,7 @@ import { getPrinter, isDeviceConnected, lostHereAt, registerPrinter, unregisterP
 import { deviceForWarehouse, setFiscalForwarding } from 'fiscal/fiscal-route'
 import { BRIDGE_HOLD_MS, BRIDGE_LOST_RECENT_MS, justLost } from 'fiscal/bridge-hold'
 import { deviceTurn } from 'fiscal/device-turn'
+import { receiptLeft } from 'fiscal/receipt-left'
 import { fiscalDeviceController } from '../../../api/src/controllers/fiscal-device.controller'
 import { handleClose, handleMessage, stopDesktopBridges } from '../../../api/src/websocket/fiscal-bridge'
 import { posController } from 'api/src/invoicing/controllers/pos.controller'
@@ -315,6 +316,9 @@ describe('#869: the hub says when a bridge went away by itself', () => {
     await handleClose(first)
     const err = await inFlight
     expect(String(err?.message)).toBe('Fiscal bridge disconnected')
+    // #1286: the dropped socket settled the command, so the receipt it was opening may be open: its till holds
+    // (`fiscal/receipt-left.ts`) until a later document ends cleanly or a read says none is open.
+    expect(receiptLeft(b.deviceId)).toBe('unknown')
 
     const second = fakeWs()
     await b.registerOn(second)

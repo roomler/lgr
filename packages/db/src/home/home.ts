@@ -22,6 +22,12 @@ export interface OrgHomeInfo {
   state: OrgHomeState
   /** Why the state was derived rather than read, when it was. */
   reason?: 'row_missing_after_move' | 'epoch_disagrees'
+  /**
+   * Since when the record says what it says (ms): its last change (`since`, which a move, a freeze and a thaw set), or
+   * the release of a hold (`released.at`), whichever is later. None without a row. #1286 holds an org's tills for a
+   * while after it becomes writable here again.
+   */
+  since?: number
 }
 
 /** Five seconds: a move freezes the org first, so a stale "active" can only outlive the freeze by this. */
@@ -50,7 +56,7 @@ export async function homeOf(orgId: unknown, { fresh = false }: { fresh?: boolea
   if (!fresh && hit && Date.now() - hit.at < HOME_CACHE_MS) return hit.info
 
   const [row, org] = await Promise.all([
-    OrgHome.findOne({ orgId: key }, { home: 1, epoch: 1, state: 1 }).lean().exec(),
+    OrgHome.findOne({ orgId: key }, { home: 1, epoch: 1, state: 1, since: 1, 'released.at': 1 }).lean().exec(),
     Org.findById(key, { homeEpochHighWater: 1 }).lean().exec(),
   ])
   const highWater = (org as any)?.homeEpochHighWater as number | undefined
@@ -62,7 +68,8 @@ export async function homeOf(orgId: unknown, { fresh = false }: { fresh?: boolea
       : { home: 'global', epoch: 0, state: 'active' }
   } else {
     const r = row as any
-    info = { home: r.home, epoch: r.epoch ?? 0, state: r.state }
+    const since = Math.max(...[r.since, r.released?.at].map(d => (d ? new Date(d).getTime() : Number.NaN)).filter(Number.isFinite))
+    info = { home: r.home, epoch: r.epoch ?? 0, state: r.state, ...(Number.isFinite(since) ? { since } : {}) }
     // Global keeps the second record; it must agree with the row.
     if (nodeRole() === 'global' && highWater !== undefined && highWater !== info.epoch) {
       info = { ...info, state: 'hold', reason: 'epoch_disagrees' }

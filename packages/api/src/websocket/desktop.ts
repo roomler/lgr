@@ -7,6 +7,7 @@ import {
   verifyDesktopToken,
 } from 'services/biz/desktop/desktop.service'
 import { movedFor, type Moved } from 'services/biz/desktop/repoint.service'
+import { connectionSince, marksOfAnotherVersion, seenNow, takeWindowWord } from 'services/biz/desktop/till-sells.service'
 import { logger } from 'services/logger'
 import { goneWhileAway } from './fiscal-bridge-device.js'
 
@@ -16,7 +17,9 @@ import { goneWhileAway } from './fiscal-bridge-device.js'
  * Protocol:
  *   Desktop → Server:
  *     { type: 'desktop:auth', token }              first message, within 10 s
- *     { type: 'desktop:heartbeat', clientTime }    every 30 s
+ *     { type: 'desktop:heartbeat', clientTime, window? }   every 30 s; `window: { open, since }` is
+ *                                                  whether the till's window is open (#1286), which
+ *                                                  a shell from before "The turn" does not say
  *   Server → Desktop:
  *     { type: 'desktop:authenticated', desktopId, serverTime }
  *     { type: 'desktop:error', code, message }
@@ -168,19 +171,26 @@ function deliverPendingUpdate(ws: any, requestedAt: Date | string | undefined, n
 async function heartbeatRow(st: SocketState, clientTime: unknown): Promise<any> {
   const where = { _id: st.desktopId, orgId: st.orgId, status: 'active' }
   try {
-    return await Desktop.findOneAndUpdate(
+    // The row as it was before this write (`findOneAndUpdate`'s default): what it says of the version that wrote it.
+    const before: any = await Desktop.findOneAndUpdate(
       where,
       {
         $set: {
-          lastSeenAt: new Date(),
+          // #1286: `heardAt` with it, so that a version without the till's marks shows when it writes in between.
+          ...seenNow(new Date()),
           // Recorded, never used to correct anything server-side: a wrong clock on a till is worth
           // SHOWING an admin, because it breaks fiscal device time sync.
           'lastPresence.clockSkewMs': clockSkewMs(clientTime),
           'lastPresence.connId': st.connId,
         },
       },
-      { projection: { updateRequestedAt: 1 } },
+      { projection: { updateRequestedAt: 1, lastSeenAt: 1, 'lastPresence.heardAt': 1 } },
     ).lean()
+    // #1286, rows 5 and 76: a version that keeps none of the till's marks wrote it since this one last did. ⚠ After this
+    // write, which hides it: what its page and window said before is cleared, and its page must speak again.
+    const forget = marksOfAnotherVersion(before)
+    if (forget) await Desktop.updateOne({ _id: st.desktopId, orgId: st.orgId }, { $unset: forget }).exec()
+    return before
   } catch (e) {
     if (!(e instanceof HomeElsewhereError)) throw e
     return Desktop.findOne(where, { updateRequestedAt: 1 }).lean()
@@ -235,7 +245,20 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
       if (!sockets.has(id)) sockets.set(id, new Set())
       sockets.get(id)!.add(ws)
       // #1222: while its organisation is freezing or frozen here the write is refused, and the read above answers.
-      await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, { $set: { lastSeenAt: new Date(), 'lastPresence.connId': connId } }).exec()
+      // #1286, row 40: `connectedAt` is the shell's reconnect, from which its till counts as selling until its
+      // page's first word since; `connectedSince` the run of connections it continues, the window of a shell that says
+      // nothing of it (a reconnect within 90 s goes on with the page that spoke before it).
+      // Rows 5 and 76: after a version that keeps none of these marks (`marksOfAnotherVersion`), the run does not go on
+      // and what its page and window said before is cleared.
+      const now = new Date()
+      const since = connectionSince(desktop, now.getTime())
+      const forget = marksOfAnotherVersion(desktop)
+      // The run is set anew here, never cleared with the rest.
+      if (forget) delete forget['lastPresence.connectedSince']
+      await Desktop.updateOne(
+        { _id: desktop._id, orgId: desktop.orgId },
+        { $set: { ...seenNow(now), 'lastPresence.connId': connId, 'lastPresence.connectedAt': now, 'lastPresence.connectedSince': since }, ...(forget ? { $unset: forget } : {}) },
+      ).exec()
         .catch((e: unknown) => { if (!(e instanceof HomeElsewhereError)) throw e })
       send(ws, { type: 'desktop:authenticated', desktopId: id, serverTime: new Date().toISOString() })
       // A request made while it was reconnecting, on whichever pod.
@@ -273,6 +296,8 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
       sendRevoked(ws, await orgName(st.orgId))
       return
     }
+    // #1286: the till's window as the shell says it ("The turn" makes it say), kept by its own moment (row 93).
+    if (row && msg.window) await takeWindowWord(String(st.orgId), st.desktopId, msg.window)
     send(ws, { type: 'desktop:heartbeat:ack', serverTime: new Date().toISOString() })
     deliverPendingUpdate(ws, row?.updateRequestedAt)
     return

@@ -16,6 +16,7 @@ import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
 import { endDesktopFamilies } from '../identity/refresh-scope.js'
 import { isUpgrade, meetsMinimum, parseVersion } from './version.js'
+import { marksOfAnotherVersion, seenNow, takeReport } from './till-sells.service.js'
 import { fingerprintWords } from './fingerprint-words.js'
 import {
   generateEnrollmentCode,
@@ -324,6 +325,8 @@ async function upsertDesktop(credential: Credential, input: EnrollInput): Promis
   }).sort({ createdAt: -1 })
 
   const ephemeral = credential.kind === 'key'
+  // #1286: seen with `heardAt` the same moment (`seenNow`), as every write of this version that says a till was seen.
+  const seen = new Date()
   const common = {
     machineId: input.machineId,
     os: {
@@ -343,11 +346,15 @@ async function upsertDesktop(credential: Credential, input: EnrollInput): Promis
     revokedAt: undefined,
     revokedBy: undefined,
     revokeReason: undefined,
-    lastSeenAt: new Date(),
+    lastSeenAt: seen,
   }
 
   if (existing) {
+    // #1286, rows 5 and 76: a version that keeps none of the till's marks wrote the row since this one last did; this
+    // write would hide it, so what its page and window said before goes with it, and its page must speak again.
+    for (const path of Object.keys(marksOfAnotherVersion(existing.toObject()) ?? {})) existing.set(path, undefined)
     Object.assign(existing, common)
+    existing.set('lastPresence.heardAt', seen)
     // A rotation, because the machine generated a fresh keypair to re-enroll.
     existing.keyEpoch = (existing.keyEpoch ?? 1) + 1
     existing.keyRotatedAt = new Date()
@@ -365,6 +372,7 @@ async function upsertDesktop(credential: Credential, input: EnrollInput): Promis
     name: input.name,
     installationId: input.installationId,
     ...common,
+    lastPresence: { heardAt: seen },
   })
   logger.info(
     { orgId: String(credential.orgId), desktopId: String(created._id), ephemeral },
@@ -651,25 +659,37 @@ export async function reportSelf(
     capabilities?: { fiscalBridge?: boolean; serialPorts?: string[] }
     hostname?: string
     clientTime?: string
+    /** The number the shell counts its reports with ("The turn"); an older shell sends none. */
+    seq?: number
     ip?: string
     updateRecovery?: UpdateRecoveryInput
   },
-): Promise<{ recoveryReceived: boolean }> {
-  const set: Record<string, unknown> = { lastSeenAt: new Date() }
-  const unset: Record<string, ''> = {}
-  if (input.appVersion) set.appVersion = input.appVersion
-  if (input.hostname) set.hostname = input.hostname
-  if (input.os) set.os = { platform: input.os.platform ?? '', version: input.os.version ?? '', arch: input.os.arch ?? '' }
-  if (input.capabilities) set.capabilities = input.capabilities
+): Promise<{ recoveryReceived: boolean; older: boolean; lost?: true }> {
+  // #1286: `heardAt` with `lastSeenAt` (`seenNow`), and, when a version that keeps none of the till's marks wrote the
+  // row since this one last did, those marks cleared in the same write, which would otherwise hide it.
+  const set: Record<string, unknown> = { ...seenNow(new Date()) }
+  const unset: Record<string, ''> = { ...marksOfAnotherVersion(desktop) }
+  const versionSet: Record<string, unknown> = {}
+  if (input.appVersion) versionSet.appVersion = input.appVersion
+  if (input.hostname) versionSet.hostname = input.hostname
+  if (input.os) versionSet.os = { platform: input.os.platform ?? '', version: input.os.version ?? '', arch: input.os.arch ?? '' }
+  if (input.capabilities) versionSet.capabilities = input.capabilities
+  // #1286, row 93: only the latest report names the till's version, written in one step with the mark of the report
+  // kept. An older one, delayed on its way, is acknowledged and not acted on: as the till's version it would name
+  // one the till has left, which the token exchange reads against the hub's minimum.
+  const taken = await takeReport(desktop, { seq: input.seq, clientTime: input.clientTime }, versionSet)
+  // Its row taken by other processes every time: nothing written, and the shell is told to send it again (503).
+  if (taken === 'lost') return { recoveryReceived: false, older: false, lost: true }
+  const newer = taken === 'taken'
   // ⚠ Field by field, never `lastPresence` whole: that would drop `connId`, which the socket's pod
   // owns, and the desktop would read `stale` everywhere else until its next heartbeat (#565).
   if (input.ip !== undefined) set['lastPresence.ip'] = input.ip
-  const skew = clockSkewMs(input.clientTime)
+  const skew = newer ? clockSkewMs(input.clientTime) : undefined
   if (skew !== undefined) set['lastPresence.clockSkewMs'] = skew
 
   // lgr#999 — sent once by the desktop and kept until the hub says it has it. A report the version
   // it arrives with has already made moot is taken (so the desktop forgets it) and not shown.
-  const running = input.appVersion ?? desktop.appVersion
+  const running = (newer ? input.appVersion : undefined) ?? desktop.appVersion
   const report = normalizeUpdateRecovery(input.updateRecovery)
   if (report) {
     const current = updateRecoveryIsCurrent(report, running)
@@ -683,8 +703,8 @@ export async function reportSelf(
     unset.updateRecovery = ''
   }
 
-  await Desktop.updateOne({ _id: desktop._id }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set })
-  return { recoveryReceived: !!report }
+  await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set })
+  return { recoveryReceived: !!report, older: !newer }
 }
 
 /**

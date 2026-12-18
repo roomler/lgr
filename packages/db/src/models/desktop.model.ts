@@ -22,6 +22,42 @@ export interface IDesktopUpdateRecovery {
 }
 
 /**
+ * A sale page's word about what it holds (#1286, "The server knows which till sells"), kept on the row of the till
+ * whose token it carried, or, without one, of the till that carries its device. Node state, under `lastPresence`.
+ */
+export interface ITillWord {
+  /** The page's load, and its count within it: the hub keeps the latest of each load. */
+  load: string
+  seq: number
+  state: 'idle' | 'sale' | 'storno'
+  build?: string
+  /** When the page loaded, by the till's clock. */
+  loadedAt?: Date
+  /** The fiscal devices the sale or the storno will print on. */
+  deviceIds: string[]
+  /** The word carried the till's own token. */
+  byToken: boolean
+  /** When the hub took it, and until when it holds (90 s). */
+  at: Date
+  expiresAt: Date
+}
+
+const tillWordSchema = new Schema<ITillWord>(
+  {
+    load: { type: String, required: true },
+    seq: { type: Number, required: true },
+    state: { type: String, enum: ['idle', 'sale', 'storno'], required: true },
+    build: String,
+    loadedAt: Date,
+    deviceIds: { type: [String], default: [] },
+    byToken: { type: Boolean, default: false },
+    at: { type: Date, required: true },
+    expiresAt: { type: Date, required: true },
+  },
+  { _id: false },
+)
+
+/**
  * A registered LGR Desktop: one installation of the desktop client, belonging to one org
  * (FR-14.18).
  *
@@ -99,6 +135,37 @@ export interface IDesktop extends Document {
      * its old socket's late close.
      */
     connId?: string
+    /**
+     * #1286: `lastSeenAt` as this version wrote it, in the same write. A version from before #1286 writes `lastSeenAt`
+     * alone, and keeps none of the marks below: a `lastSeenAt` that is not this means such a version ran since, and
+     * the marks of the till's page and window are not trusted (`till-sells.service.ts#marksTrusted`).
+     */
+    heardAt?: Date
+    /** When its presence socket last authenticated, by the hub's clock: a shell's reconnect (#1286, row 40). */
+    connectedAt?: Date
+    /**
+     * Since when its shell has been connected without a break longer than 90 s (#1286, row 40): the window of a shell
+     * that says nothing of it, across a short reconnect (`till-sells.service.ts#connectionSince`).
+     */
+    connectedSince?: Date
+    /**
+     * Whether the till's window is open and since when, as its shell says it in its report and its heartbeat
+     * (#1286). `since` is the till's clock, `firstAt` when the hub first took this `since`, `takenAt` when it last
+     * took the word. A shell that says nothing leaves it unset: its window is then its connection.
+     */
+    window?: { open?: boolean; since?: Date; firstAt?: Date; takenAt?: Date }
+    /** The report the hub keeps (row 93): the shell's counter, or its `clientTime` for a shell that counts none. */
+    report?: { seq?: number; clientTime?: Date; takenAt?: Date }
+    /**
+     * This till's own page, from its last word that carried the till's credential: its build and load, when the hub took
+     * that load (`takenAt`, row 93), when it last spoke, whichever load spoke (`at`), and the loads it replaced (`left`),
+     * whose late words never take it back.
+     */
+    page?: { load?: string; build?: string; loadedAt?: Date | null; takenAt?: Date; at?: Date; left?: string[] }
+    /** The page words kept on this till, the latest of each load (`till-sells.service.ts`). */
+    words?: ITillWord[]
+    /** Counts every write of `words`, so two processes never write over each other's. */
+    wordsRev?: number
   }
 
   // ── What an admin assigns to it ───────────────────────────────────────────────────────────
@@ -162,6 +229,14 @@ const desktopSchema = new Schema<IDesktop>(
       ip: String,
       clockSkewMs: Number,
       connId: String,
+      heardAt: Date,
+      connectedAt: Date,
+      connectedSince: Date,
+      window: { open: Boolean, since: Date, firstAt: Date, takenAt: Date },
+      report: { seq: Number, clientTime: Date, takenAt: Date },
+      page: { load: String, build: String, loadedAt: Date, takenAt: Date, at: Date, left: { type: [String], default: undefined } },
+      words: { type: [tillWordSchema], default: undefined },
+      wordsRev: Number,
     },
 
     fiscalDeviceIds: { type: [{ type: Schema.Types.ObjectId, ref: 'FiscalDevice' }], default: [] },

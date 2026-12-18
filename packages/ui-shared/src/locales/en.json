@@ -6221,6 +6221,27 @@
         "invalid": "The installer of the previous version failed its signature check.",
         "cannot_store": "The installer of the previous version could not be saved on this machine."
       }
+    },
+    "till": {
+      "sells": "Selling",
+      "waitingForReload": "Waits for a reload of its page",
+      "unheard": "Its page has said nothing since its window opened: a page from before this version, or one that has not reached this server since. The till gets no update until its page is reloaded or speaks.",
+      "otherBuild": "Its page is of another version than the one this server serves. Reload it between two sales.",
+      "cloudWindow": "Window open",
+      "cloudWindowHint": "A till registered to the cloud counts as selling while its window is open: its page cannot name its till. It takes an update at its start, before its window opens.",
+      "why": {
+        "receipt_open": "A receipt is open on its fiscal device",
+        "receipt_unknown": "The server process that holds its fiscal device did not answer",
+        "sale_in_hand": "A sale is in hand",
+        "storno_in_hand": "A storno is in hand",
+        "page_unheard": "Its page has said nothing since its window opened",
+        "hub_started": "The server has just started or its clock jumped ahead: it holds until its page speaks again, and a till with a fiscal device holds the full 90 seconds",
+        "shell_reconnected": "It has just reconnected, and its page has said nothing since",
+        "cloud_window_open": "Its window is open (a till registered to the cloud)",
+        "home_frozen": "Its organization is not written on this server just now (being moved, or homed on another server)",
+        "home_thawed": "Its organization has just become writable on this server again: it holds until its page speaks again, and a till with a fiscal device holds the full 90 seconds",
+        "key_rotated": "Its key was renewed since its page last spoke: its page is heard again once its app renews its access"
+      }
     }
   },
   "identity": {
