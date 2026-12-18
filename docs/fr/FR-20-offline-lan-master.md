@@ -1890,6 +1890,20 @@ Two details decide whether the impairments test the product or the host:
 - **The skill** `.claude/skills/lgr-vmtest/` is written once the lanes are green, as roomler's P8
   was.
 
+### 5.15 Updates without a gap (the blocks of the design `docs/architecture/updates-without-a-gap.md`)
+
+**FR-20.117 — The watch sees the API.** The supervisor's status says how often the API exited since
+the process started and for how long it has not served, and whether the version that runs is still
+under watch: its API has not yet served five clean minutes. The update helper fails a version on 3
+exits of the API in 10 minutes, or 3 minutes with no API that serves, under a supervisor that runs,
+as it fails a service that crashes, and goes back. It does so once the known good version's helper
+has this rule: the first switch to a version that brings it is still watched by the helper before it.
+
+**FR-20.118 — A crashed service starts again in seconds on every system.** On Windows the service
+manager starts the server's service again 5 seconds after every failure, as systemd does on Linux
+(`RestartSec=5`), where it waited 5, 30 and then 60 seconds; an uninstall takes those actions away
+before it stops the service. The owner's ruling of 2026-12-17.
+
 ---
 
 ## 6. Edge cases and traps
