@@ -3396,10 +3396,12 @@ describe('print-once, the receipt\'s own (#155): a storno on a device', () => {
     const taken = gate()
     const holder = deviceTurn(w.deviceId, () => taken.closed)
     const refunding = pay(w, note.id, 24)
+    // Its claim on the receipt is the last thing it takes before its turn: it draws its number in the turn (#1349, after
+    // a Z the device owes).
     await until(async () => {
       const [storno] = await stornosOf(note.id)
-      return !!storno && !String(storno.invoiceNumber).startsWith('~')
-    }, 'the storno to hold its claim and its number')
+      return !!storno && ((await fresh(inv.receipt._id)).register.refundClaims?.length ?? 0) > 0
+    }, 'the storno to hold its claim')
     await POSSession.updateOne({ _id: w.sessionId }, { $set: { status: 'closing_control', closeLeaseUntil: new Date(Date.now() + 60_000) } })
     taken.open()
     await holder
