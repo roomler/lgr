@@ -452,15 +452,21 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
   in 10 minutes, on 3 minutes down, or with nothing clean by 20 minutes. It runs after every switch
   (the MSI starts it; the Linux unit pulls it in at every start) and at boot, and `reconcile` makes the
   pointers agree with the state after a crash.
-- **The watch sees the API** (B44). The supervisor counts its API since its process started, which is
-  since the switch, and its status says it as `apiWatch` (`supervisor.rs#ApiWatch`; `null` with no
-  control socket to ask):
+- **The watch sees the API** (B44). The supervisor counts its API since its process started, and its
+  status says it as `apiWatch` (`supervisor.rs#ApiWatch`; `null` with no control socket to ask).
+  Every start of the process starts the counts and `underWatch` again: a switch, and also a reboot,
+  a restart after a crash, an operator's restart of the service, and on Linux the night's re-exec in
+  place (#370). A reload in place (setup) keeps them.
   - `exits`, each exit of the API the supervisor did not ask for and each start that failed (a
     restart or a stop it was asked for is none), and `exitSecsAgo`, how long ago the latest 32 were;
-  - `served`, and `notServingSecs`: how long since the API last said it serves (its `ok`, asked
-    each second on its control socket while it is under watch, every five after), `null` while it
-    serves. ⚠ Never before it first served in this process: that start runs the migrations of every
-    release skipped, and only the 20 minutes may judge how long those take;
+  - `served`, and `notServingSecs`: how long the API has not served (its `ok` on its control socket),
+    `null` while it serves. Under watch the supervisor asks each second and counts from the exit or
+    the first ask that found it not serving. Once clean it asks nothing more (each ask is about seven
+    reads of the database): the time is then what the asks of others saw (the helper's watch,
+    `lgr-server status`, the uplink's health, each of which asks just before it reads), from the
+    first ask that found it not serving to the latest, and never "down since it went clean" for an
+    API nobody asked. ⚠ Never before it first served in this process: that start runs the
+    migrations of every release skipped, and only the 20 minutes may judge how long those take;
   - `underWatch`, the word the tills' turn reads (B56): the version that runs is still under watch,
     its API has not yet served `cleanSecs` (the helper's 5 clean minutes, as `update/helper.json`
     tunes them) with no exit. Then it is `false` for the rest of the process. A status without it, a
@@ -472,6 +478,11 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
   counts from its own. A supervisor of another version, or one that says nothing of it, is watched as
   before. `lgr-server status` prints `api      serving, 0 exits since the start; under watch until it
   serves 300 s with no exit`.
+
+  ⚠ The helper that watches a switch is the last known good version's (the helper's pointer,
+  `pointer::point_helper`), never the version switched to. So the first switch to a B44 build is
+  watched by a helper from before B44, which ignores `apiWatch`: B44 protects a switch only once a
+  B44 version is the known good one, from the switch after that.
 - **Only the version watched confirms itself** (#1062). The supervisor's status carries
   `homeVersion`, the version its home's `HOME.json` says it is. That is never `version`, the
   binary's: a bundle is one binary, and its home says which version it is. The watch counts the

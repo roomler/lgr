@@ -152,6 +152,15 @@ everything at once let `mongod` go first, under the API's last writes.
   - ⚠ No `apiWatch` (a supervisor from before B44) is unknown, never clean: read it with
     `helper::under_watch`, and never count an exit twice (the helper keeps the count it has seen
     per supervisor PID).
+  - ⚠ The counts and `underWatch` start again at every start of the process, not only at a switch:
+    a reboot, a crash's or an operator's restart, and on Linux the night's re-exec in place. A
+    reload in place (setup) keeps them (`process_api_watch`).
+  - ⚠ Once clean the supervisor asks the API nothing more (each `/status` is about seven reads of
+    the database): `notServingSecs` is then what the asks of others saw, from the first that found
+    it not serving to the latest. `status_with_api` counts its ask before it reads the status.
+  - ⚠ The helper that watches a switch is the last known good version's (`pointer::point_helper`):
+    the first switch to a B44 build is watched by a helper that ignores `apiWatch`. B44 protects a
+    switch only once a B44 version is the known good one.
 
 - ⚠ A switch back to a version from before FR-20.15 gives up the oplog's thirty days: that version
   starts mongod without `--oplogMinRetentionHours`, and its first writes cut the oplog back to its

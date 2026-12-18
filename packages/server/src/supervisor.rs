@@ -65,13 +65,18 @@ pub const API_CHILD: &str = "api";
 /// How many of the API's latest exits the status lists the age of. More than any crash window holds.
 const EXITS_LISTED: usize = 32;
 
-/// How often the supervisor asks the API whether it serves while the API is still under watch, and
-/// after that, when the status's own asks (the update helper's, once a second) are not enough.
+/// How often the supervisor asks the API whether it serves while the API is still under watch. Once
+/// it is clean the supervisor asks nothing more: each ask is a `/status` of the API, about seven
+/// reads of its database, and from then on the asks others make (the update helper's watch, `lgr-server
+/// status`, the uplink's health) are the only looks ([`ApiWatch::json`] says what that means).
 const LOOK_EVERY: Duration = Duration::from_secs(1);
-const LOOK_EVERY_CLEAN: Duration = Duration::from_secs(5);
 
-/// B44 (FR-20.20): what the supervisor counts of its API since this process started, which is since
-/// the switch to the version that runs. The status says it as `apiWatch` ([`ApiWatch::json`]), and
+/// B44 (FR-20.20): what the supervisor counts of its API since this process started. A switch to
+/// another version starts the process, and so does every other start of it: a reboot, a restart
+/// after a crash, an operator's restart of the service, and on Linux the night's re-exec in place
+/// (#370, `night_restart.rs#reexec`), which is a new image in the same process. Each of those starts
+/// the counts and `underWatch` again. A reload in place (setup, FR-20.18) is no start of the process
+/// and keeps them ([`process_api_watch`]). The status says it as `apiWatch` ([`ApiWatch::json`]), and
 /// the update helper fails a version by it (`helper.rs#Watch`): an API that exits again and again
 /// under a supervisor that runs is no longer confirmed by the service's own uptime.
 ///
@@ -80,7 +85,8 @@ const LOOK_EVERY_CLEAN: Duration = Duration::from_secs(5);
 /// - The time with no API that serves, since it last said it serves: the API's own `ok` on its
 ///   control socket, asked each second while it is under watch. ⚠ Not before it first served in
 ///   this process: the first start runs the migrations of every release skipped, and only the
-///   deadline of the watch, 20 minutes, may judge how long those take.
+///   deadline of the watch, 20 minutes, may judge how long those take. Once clean nothing asks on
+///   the supervisor's own account: the time is then only what the asks of others saw (`json`).
 /// - Whether it is still under watch: until the API has served `clean_secs` (the helper's five clean
 ///   minutes, as `update/helper.json` tunes them) with no exit in between. Then it is not, for the
 ///   rest of this process. The tills' turn reads that word (B56).
@@ -131,7 +137,10 @@ impl ApiWatch {
         }
         // A clean stretch is one with no exit in it.
         self.serving_since = None;
-        if self.served && self.not_serving_since.is_none() {
+        // Under watch the supervisor asks each second, so the exit is when it stopped serving. Once
+        // clean nothing asks for it: an exit then says nothing of how long it stays down (a restart
+        // 5 s later may serve again), and the next ask that finds it not serving starts the time.
+        if self.served && !self.clean && self.not_serving_since.is_none() {
             self.not_serving_since = Some(now);
         }
     }
@@ -154,11 +163,10 @@ impl ApiWatch {
         }
     }
 
-    /// Whether it is time to ask the API again: every second while it is under watch, then every
-    /// five, and never when the status asked it within that time.
+    /// Whether it is time for the supervisor to ask the API: every second while it is under watch,
+    /// never when the status asked it within that second, and never again once clean.
     fn due(&self, now: u64) -> bool {
-        let every = if self.clean { LOOK_EVERY_CLEAN } else { LOOK_EVERY }.as_secs();
-        self.last_look.is_none_or(|at| now.saturating_sub(at) >= every)
+        !self.clean && self.last_look.is_none_or(|at| now.saturating_sub(at) >= LOOK_EVERY.as_secs())
     }
 
     /// Still under watch: the API has not yet served its clean time with no exit.
@@ -170,17 +178,24 @@ impl ApiWatch {
     /// - `exits`: the API's exits since this process started, the switch;
     /// - `exitSecsAgo`: how long ago the latest of them were, at most 32, oldest first;
     /// - `served`: whether it has served at all since then;
-    /// - `notServingSecs`: how long since it last served, `null` while it serves and before it first
-    ///   served;
+    /// - `notServingSecs`: how long it has not served, `null` while it serves and before it first
+    ///   served. Under watch, since its exit or the first ask that found it not serving (the
+    ///   supervisor asks each second). Once clean the supervisor asks nothing more, so it is what the
+    ///   asks of others saw (the update helper's watch, `lgr-server status`, the uplink's health,
+    ///   each of which asks the API just before it reads this): from the first ask that found it not
+    ///   serving to the latest ask, `null` until an ask found it so, and never "down since it went
+    ///   clean" for an API nobody asked. An exit once clean starts nothing by itself;
     /// - `underWatch`: the version that runs is still under watch, its API has not yet served
     ///   `cleanSecs` with no exit. A status with no `apiWatch` (a supervisor from before it) is
     ///   unknown, never clean.
     pub fn json(&self, now: u64) -> serde_json::Value {
+        // Once clean, as far as the latest ask saw: no ask, no time.
+        let seen = if self.clean { self.last_look.unwrap_or(now).min(now) } else { now };
         serde_json::json!({
             "exits": self.exits,
             "exitSecsAgo": self.exit_at.iter().map(|at| now.saturating_sub(*at)).collect::<Vec<_>>(),
             "served": self.served,
-            "notServingSecs": self.not_serving_since.map(|since| now.saturating_sub(since)),
+            "notServingSecs": self.not_serving_since.map(|since| seen.saturating_sub(since)),
             "underWatch": self.under_watch(),
             "cleanSecs": self.clean_secs,
         })
@@ -188,7 +203,9 @@ impl ApiWatch {
 }
 
 /// The one [`ApiWatch`] of this process: a reload (setup, FR-20.18) starts another round of the
-/// supervisor in the same process, and the version, so its count, stays the same.
+/// supervisor in the same process, and the version, so its count, stays the same. Every start of
+/// the process (a switch, a reboot, a crash's or an operator's restart, the night's re-exec in place
+/// on Linux) begins a new one.
 pub fn process_api_watch() -> Arc<Mutex<ApiWatch>> {
     static WATCH: std::sync::OnceLock<Arc<Mutex<ApiWatch>>> = std::sync::OnceLock::new();
     WATCH.get_or_init(|| Arc::new(Mutex::new(ApiWatch::new()))).clone()
@@ -220,15 +237,18 @@ fn says_it_serves(answer: &anyhow::Result<(u16, String)>) -> bool {
     }
 }
 
-/// Ask the API whether it serves, each second while it is under watch, for as long as the
-/// supervisor runs ([`ApiWatch`]).
+/// Ask the API whether it serves, each second while it is under watch, and end once it is clean:
+/// clean is for the rest of the process, and a reload's round ends here at once ([`ApiWatch`]).
 async fn look_at_api(sup: Arc<Supervisor>) {
     loop {
         tokio::time::sleep(LOOK_EVERY).await;
-        let due = {
+        let (clean, due) = {
             let w = sup.api_watch.lock().unwrap();
-            w.due(w.now())
+            (!w.under_watch(), w.due(w.now()))
         };
+        if clean {
+            return;
+        }
         if !due {
             continue;
         }
@@ -439,6 +459,12 @@ impl Supervisor {
         Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), api_control: Mutex::new(None), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), api_watch: Arc::new(Mutex::new(ApiWatch::new())), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
     }
 
+    /// The supervisor of one round of [`run`]: each round of this process, a reload's too, shares the
+    /// process's one [`ApiWatch`] ([`process_api_watch`]).
+    fn of_process(policy: Policy) -> Self {
+        Self { api_watch: process_api_watch(), ..Self::new(policy) }
+    }
+
     /// Stop everything and start again in this process, with what the configuration says now
     /// (FR-20.18): what setup chose takes effect as it would at a start. The service manager sees
     /// no exit and no restart, so the update helper counts none (#369).
@@ -606,22 +632,23 @@ impl Supervisor {
     /// The status, with the API's own account of itself (schedulers, a receipt in flight, open POS
     /// sessions) when it can give one within 2 s.
     pub async fn status_with_api(&self) -> serde_json::Value {
-        let mut status = self.status();
         let control = self.api_control.lock().unwrap().clone();
-        if let Some((socket, secret)) = control {
-            let answer = crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await;
-            // B44: every ask counts as a look of the watch, so the helper's do not double the supervisor's.
-            {
-                let mut w = self.api_watch.lock().unwrap();
-                let now = w.now();
-                w.looked(now, says_it_serves(&answer));
-            }
-            status["api"] = match answer {
-                Ok((200, body)) => serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
-                Ok((code, _)) => serde_json::json!({ "error": format!("its control socket answered {code}") }),
-                Err(e) => serde_json::json!({ "error": format!("{e:#}") }),
-            };
+        let Some((socket, secret)) = control else { return self.status() };
+        let answer = crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await;
+        // B44: every ask counts as a look of the watch, so the helper's do not double the supervisor's,
+        // and once it is clean these asks are the only ones. Counted before the status is read, so
+        // `apiWatch` says what this very ask saw.
+        {
+            let mut w = self.api_watch.lock().unwrap();
+            let now = w.now();
+            w.looked(now, says_it_serves(&answer));
         }
+        let mut status = self.status();
+        status["api"] = match answer {
+            Ok((200, body)) => serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
+            Ok((code, _)) => serde_json::json!({ "error": format!("its control socket answered {code}") }),
+            Err(e) => serde_json::json!({ "error": format!("{e:#}") }),
+        };
         status
     }
 
@@ -866,9 +893,7 @@ where
         tokio::time::sleep(Duration::from_millis(500)).await;
     };
     drop(calls_tx);
-    let mut supervisor = Supervisor::new(policy);
-    supervisor.api_watch = process_api_watch();
-    let supervisor = Arc::new(supervisor);
+    let supervisor = Arc::new(Supervisor::of_process(policy));
     let looking = tokio::spawn(look_at_api(supervisor.clone()));
     let mut starting = tokio::spawn(start(supervisor.clone()));
     let mut shutdown = std::pin::pin!(shutdown);
@@ -1077,8 +1102,8 @@ mod tests {
         assert_eq!(w.json(30)["underWatch"], false);
     }
 
-    /// B44: the supervisor asks every second while the API is under watch, every five after, and not
-    /// when the status asked within that time; an answer is serving only when the API says `ok`.
+    /// B44: the supervisor asks every second while the API is under watch, not when the status asked
+    /// within that second, and never once it is clean; an answer is serving only when the API says `ok`.
     #[test]
     fn the_supervisor_asks_the_api_each_second_while_it_is_under_watch() {
         let mut w = ApiWatch::new();
@@ -1086,12 +1111,140 @@ mod tests {
         w.looked(0, true);
         assert!(!w.due(0) && w.due(1));
         w.looked(300, true);
-        assert!(!w.under_watch(), "clean now: it asks every five seconds");
-        assert!(!w.due(304) && w.due(305));
+        assert!(!w.under_watch(), "clean now");
+        for now in [300, 301, 305, 3_600, 86_400] {
+            assert!(!w.due(now), "once clean no look is due, at {now} s");
+        }
         assert!(says_it_serves(&Ok((200, r#"{"ok":true,"uptimeSecs":3}"#.into()))));
         assert!(!says_it_serves(&Ok((200, r#"{"ok":false,"stopping":true}"#.into()))));
         assert!(!says_it_serves(&Ok((503, r#"{"ok":true}"#.into()))));
         assert!(!says_it_serves(&Err(anyhow::anyhow!("connection refused"))));
+    }
+
+    /// B44: once clean the supervisor's own looks end, and the time not served is only what the asks
+    /// of others saw: never "down since it went clean" for an API nobody asked, an exit alone starts
+    /// nothing, and the time runs from the first ask that found it not serving to the latest ask.
+    #[test]
+    fn once_clean_the_time_not_served_is_what_the_asks_of_others_saw() {
+        let mut w = ApiWatch::new();
+        w.looked(0, true);
+        w.looked(300, true);
+        assert!(!w.under_watch());
+        assert!(w.json(5_000)["notServingSecs"].is_null(), "nobody asked: nothing said");
+        w.exited(800);
+        assert!(w.json(5_000)["notServingSecs"].is_null(), "an exit once clean says nothing of how long it stays down");
+        w.looked(5_000, false);
+        assert_eq!(w.json(5_000)["notServingSecs"], 0);
+        w.looked(5_060, false);
+        assert_eq!(w.json(9_000)["notServingSecs"], 60, "as far as the latest ask saw, not to now");
+        w.looked(5_070, true);
+        assert!(w.json(9_000)["notServingSecs"].is_null());
+        // Under watch the exit itself starts it: the supervisor asks each second then.
+        let mut w = ApiWatch::new();
+        w.looked(0, true);
+        w.exited(10);
+        assert_eq!(w.json(12)["notServingSecs"], 2);
+    }
+
+    /// B44: the supervisor's own look ends once the API is clean (for the rest of the process, a
+    /// reload's round too), and goes on while it is under watch.
+    #[tokio::test(start_paused = true)]
+    async fn the_supervisors_look_ends_once_the_api_is_clean() {
+        let sup = Arc::new(Supervisor::new(FAST));
+        assert!(tokio::time::timeout(Duration::from_secs(30), look_at_api(sup.clone())).await.is_err(), "under watch it goes on");
+        {
+            let mut w = sup.api_watch.lock().unwrap();
+            w.set_clean_secs(0);
+            w.looked(0, true);
+        }
+        assert!(tokio::time::timeout(Duration::from_secs(30), look_at_api(sup)).await.is_ok(), "clean: it ends");
+    }
+
+    /// B44: the word ends at the clean time `update/helper.json` tunes the helper to (a lane's
+    /// minutes), read when the supervisor learns its home; the default with no such file.
+    #[test]
+    fn the_clean_time_of_the_word_is_the_helpers_tuning() {
+        use crate::install::Root;
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        std::fs::create_dir_all(root.update()).unwrap();
+        let sup = Supervisor::new(FAST);
+        sup.set_api_control(PathBuf::from("nowhere"), "secret".into());
+        sup.set_home("1.0.2".into(), Some(root.clone()));
+        assert_eq!(sup.status()["apiWatch"]["cleanSecs"], 300, "no tuning: the five minutes");
+        std::fs::write(root.update().join("helper.json"), r#"{"cleanSecs": 45}"#).unwrap();
+        sup.set_home("1.0.2".into(), Some(root));
+        assert_eq!(sup.status()["apiWatch"]["cleanSecs"], 45);
+    }
+
+    /// B44: a reload in place (setup, FR-20.18) is another round of the supervisor in the same
+    /// process, and keeps the process's count; a supervisor of its own counts from nothing.
+    #[test]
+    fn a_reload_in_place_keeps_the_count() {
+        let first = Supervisor::of_process(FAST);
+        let before = first.api_watch.lock().unwrap().exits;
+        {
+            let mut w = first.api_watch.lock().unwrap();
+            let now = w.now();
+            w.exited(now);
+        }
+        drop(first);
+        let reloaded = Supervisor::of_process(FAST);
+        assert!(reloaded.api_watch.lock().unwrap().exits > before, "the round after a reload still counts the exit before it");
+        assert_eq!(Supervisor::new(FAST).api_watch.lock().unwrap().exits, 0);
+    }
+
+    /// B44: a start of the API that failed (its program gone) is an exit, as a crash is.
+    #[tokio::test]
+    async fn a_start_that_failed_counts_as_an_exit() {
+        let mut missing = shell(API_CHILD, "");
+        missing.program = std::env::temp_dir().join("fr20-b44-no-such-program").join(if cfg!(windows) { "lgr-api.exe" } else { "lgr-api" });
+        let sup = Supervisor::start(vec![missing], FAST);
+        sup.set_api_control(PathBuf::from("nowhere"), "secret".into());
+        let s = wait_for(&sup, |s| s["apiWatch"]["exits"].as_u64() >= Some(2)).await;
+        assert!(s["children"][0]["reason"].as_str().is_some_and(|r| r.starts_with("could not start")), "{s}");
+        sup.shutdown().await;
+    }
+
+    /// An API's control socket that answers one ask with `body`.
+    fn api_answers_once(path: &std::path::Path, body: &'static str) -> std::thread::JoinHandle<()> {
+        #[cfg(unix)]
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        #[cfg(windows)]
+        let listener = uds_windows::UnixListener::bind(path).unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut s, _) = listener.accept().unwrap();
+            let (mut got, mut chunk) = (Vec::new(), [0u8; 1024]);
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&chunk[..n]);
+            }
+            s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+        })
+    }
+
+    /// B44: every ask of the status with the API's is a look of the watch, and the `apiWatch` it
+    /// answers already says what that ask saw: once clean these asks are the only looks.
+    #[tokio::test]
+    async fn the_status_with_the_apis_counts_its_own_ask_as_a_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("api.sock");
+        let sup = Supervisor::new(FAST);
+        sup.set_api_control(socket.clone(), "secret".into());
+        assert_eq!(sup.status()["apiWatch"]["served"], false);
+        let api = api_answers_once(&socket, r#"{"ok":true,"uptimeSecs":3}"#);
+        let s = sup.status_with_api().await;
+        api.join().unwrap();
+        assert_eq!(s["api"]["ok"], true, "{s}");
+        assert_eq!(s["apiWatch"]["served"], true, "this ask saw it serve: {s}");
+        // Nothing answers now: this ask saw it not serving.
+        std::fs::remove_file(&socket).ok();
+        let s = sup.status_with_api().await;
+        assert!(matches!(s["apiWatch"]["notServingSecs"].as_u64(), Some(0 | 1)), "{s}");
     }
 
     /// #1062: a package moved the pointer and restarted nothing. The status says which version this

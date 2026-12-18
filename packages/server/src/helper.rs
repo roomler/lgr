@@ -12,6 +12,12 @@
 //!   The failure is recorded first, the version is never switched to again, and the helper confirms
 //!   the version it went back to runs.
 //!
+//! ⚠ The helper that watches a switch is the last known good version's: the helper service runs
+//! that version's binary (`pointer::point_helper`), never the one switched to. So the first switch
+//! to a build with B44 is watched by a helper from before it, whose `health_from` ignores
+//! `apiWatch`, and is judged as before. B44 protects a switch only once a version with it is the
+//! known good one: from the switch after that.
+//!
 //! When it runs: after the package switched (the MSI starts it; on Linux the service's unit pulls it
 //! in on every start), at boot, which finishes a watch a power cut interrupted, and when the
 //! supervisor wakes it (P1-8c).
