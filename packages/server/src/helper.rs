@@ -173,11 +173,14 @@ pub struct Watch {
 /// API's (the ask of up to 5 s, its grace of `LGR_STOP_WAIT_MS` (25 s by default) and 15 s, the
 /// grace again after the signal on Ubuntu), then mongod's (the ask, its 30 s grace, again after the
 /// signal): 150 s at most. The unit's `TimeoutStopSec` (30 s) and the helper's own wait on Windows
-/// (`pointer.rs`, two minutes) end it sooner today. ⚠ W4, the next step of B44, makes the API's stop
-/// wait for each fiscal operation in flight (`graceful-stop.ts`: the device's turn, up to 330 s, then
-/// a driver's longest operation, a Z report of up to 990 s) and raises the grace to it, and the three
-/// limits with it: W4 must keep this above every limit of a whole stop, those three included, and
-/// `the_longest_stop_is_above_every_limit_of_a_whole_stop` goes red when the stop outgrows it.
+/// (`pointer.rs`, two minutes) end it sooner today. ⚠ Since B44's W4 the API's stop waits for each
+/// fiscal operation in flight (`graceful-stop.ts#FISCAL_STOP_WAIT_MS`: the device's turn, up to
+/// 330 s, then a close's Z owing its float, up to 1380 s), and the supervisor keeps a long grace for
+/// it while the API says fiscal work is in flight (`config::api_fiscal_grace`, 1725 s; a whole stop
+/// of `whole_stop(api_fiscal_grace, mongod::GRACE)` = 3520 s at most). The next step, W5, raises the
+/// three limits above it and this with them: it must stay above every limit of a whole stop, those
+/// three included, and `the_longest_stop_is_above_every_limit_of_a_whole_stop` goes red when the
+/// stop outgrows it.
 pub const LONGEST_STOP_SECS: u64 = 30 * 60;
 
 /// B44: the longest whole stop of the service with these graces, as the supervisor makes it
@@ -242,8 +245,8 @@ impl Watch {
     ///
     /// B44: the watch counts nothing while the service is stopping (`Observed::stopping`), in the
     /// watch of an update and in the one after every way back: its minutes, the deadline's too, begin
-    /// when the stop has ended. A stop that waits for a receipt (25 s today, minutes once W4's stop
-    /// waits for each fiscal operation) is not a version that does not run. On Windows the helper waits for its own stop before the start; on Ubuntu its restart is
+    /// when the stop has ended. A stop that waits for a receipt (for each fiscal operation in flight
+    /// since W4, up to 1710 s) is not a version that does not run. On Windows the helper waits for its own stop before the start; on Ubuntu its restart is
     /// one job it does not wait for, and the stop is seen here.
     pub fn step(&mut self, now: u64, observed: pointer::Observed, health: Option<Health>, t: &Tuning) -> Verdict {
         let (now, stopping) = self.clock(now, observed.stopping);
@@ -555,9 +558,8 @@ fn own_way_back_wait(ask: &mut dyn FnMut() -> InFlight, clock: &mut dyn Clock, s
     match quiet {
         Quiet::Idle => tracing::info!("nothing fiscal and no background task in flight: the way back goes on"),
         Quiet::NoAnswer => tracing::info!("the API gives no answer, so nothing in flight can be waited for: the way back goes on at once"),
-        // Today the API's stop waits up to its `LGR_STOP_WAIT_MS` (25 s by default) for a receipt;
-        // W4, the next step of B44, makes it wait for each fiscal operation in flight.
-        Quiet::GaveUp { fiscal, tasks } => tracing::warn!(fiscal, tasks, secs = limit.as_secs(), "still in flight after the wait's limit: the way back goes on, and the API's stop waits up to its LGR_STOP_WAIT_MS (25 s by default) for a receipt"),
+        // The API's stop waits for each fiscal operation in flight (`graceful-stop.ts`, up to 1710 s).
+        Quiet::GaveUp { fiscal, tasks } => tracing::warn!(fiscal, tasks, secs = limit.as_secs(), "still in flight after the wait's limit: the way back goes on, and the API's stop waits for each fiscal operation in flight"),
         Quiet::Stopped => tracing::info!("the helper is being stopped: the way back goes on without waiting"),
     }
     quiet
@@ -2210,10 +2212,10 @@ mod tests {
 
     /// B44 (the fresh review's 2): the watch's pause for a stop, [`LONGEST_STOP_SECS`], stays above
     /// the longest whole stop the constants make of it: the API's ask, its grace (the default wait
-    /// and 15 s), the grace again after the signal, then mongod's ask and 30 s grace, twice. ⚠ W4
-    /// raises the API's grace to the longest fiscal operation and 15 s (~1335 s, a whole stop of
-    /// 2775 s): it gives that grace through `config::api_grace` (or adds its own here), and this goes
-    /// red until the bound is raised above it.
+    /// and 15 s), the grace again after the signal, then mongod's ask and 30 s grace, twice. ⚠ W4 gave
+    /// the API a long grace while fiscal work is in flight (`config::api_fiscal_grace`, 1725 s, a
+    /// whole stop of 3520 s) and left this on today's grace: W5 raises the bound above the long one and
+    /// measures this with `api_fiscal_grace`.
     #[test]
     fn the_longest_stop_is_above_every_limit_of_a_whole_stop() {
         let api = crate::config::api_grace(crate::config::API_STOP_WAIT);

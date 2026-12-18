@@ -170,9 +170,16 @@ everything at once let `mongod` go first, under the API's last writes.
     STOP_PENDING), up to `LONGEST_STOP_SECS`, which must stay above every limit of a whole stop
     (`helper::whole_stop`, tested): a longer grace for the API raises it.
     An asked stop of the API child (`restart api`, a reload, the service's stop) stands
-    `notServingSecs` still until the API serves again or exits unasked (`stopAskedSecs`), for
-    `ApiWatch::pause_secs` at most (the child's `longest_stop` and the down rule, 265 s by default,
-    `stopAskedLimitSecs`); then it counts from the ask.
+    `notServingSecs` still until the API serves again or exits unasked (`stopAskedSecs`): while the
+    stop runs, the child's `longest_stop` of its `longest_grace` at most; once `Running::stop` returned
+    (`ApiWatch::stop_ended`), the down rule's time after that end (`stopAskedLimitSecs`); then it
+    counts from the ask. A look whose ask began before the latest stop asked or ended is dropped, and
+    an ok while the stop runs clears nothing (`ApiWatch::looked_since`, B44 W4).
+  - B44 W4: the API's stop waits for each fiscal operation in flight, up to 1710 s from its start
+    (`graceful-stop.ts#FISCAL_STOP_WAIT_MS` = `config.rs#API_FISCAL_WAIT`, a unit test holds them
+    equal). The supervisor keeps its long grace for it (`api_fiscal_grace`, 1725 s) only while the
+    status says `fiscalInFlight` (`child::StopGrace`, asked each second): else today's grace, counted
+    from the wait's start or the last answer that said fiscal work, whichever is later.
 
 - ⚠ A switch back to a version from before FR-20.15 gives up the oplog's thirty days: that version
   starts mongod without `--oplogMinRetentionHours`, and its first writes cut the oplog back to its

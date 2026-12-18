@@ -37,8 +37,8 @@ pub struct Observed {
     /// starts a crashed service again (`service.rs`), so a crash is always seen.
     pub crashed: Option<bool>,
     /// B44: the service is stopping (systemd's `deactivating`, the SCM's STOP_PENDING): not running,
-    /// and never a failing version. A stop waits for a receipt (25 s today, minutes once B44's next
-    /// step, W4, waits for each fiscal operation), and the update helper's watch counts nothing until
+    /// and never a failing version. A stop waits for each fiscal operation in flight (up to 1710 s,
+    /// `graceful-stop.ts`), and the update helper's watch counts nothing until
     /// it has ended (`helper.rs#Watch`). ⚠ Never the evidence of an
     /// orderly stop either: systemd passes `deactivating` too while it clears a crashed process's
     /// children, and a crash is counted by `auto_restarts` and `crashed`, never by this.

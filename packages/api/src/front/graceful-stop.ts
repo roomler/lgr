@@ -8,8 +8,11 @@
  *    receipt printing through a fiscal bridge needs its socket to finish.
  * 2. The schedulers stop ticking, and give back the leases of their `one` jobs that are not mid-tick (FR-29.27): the
  *    next process takes each at its first tick.
- * 3. Wait, up to `LGR_STOP_WAIT_MS`, until no fiscal operation and no request is in flight. Then a master's capture
- *    stops and gives its lease back (FR-20.61), and so does a tick that was still running at step 2.
+ * 3. Wait until no fiscal operation and no request is in flight. A request that is not fiscal is waited for up to
+ *    `LGR_STOP_WAIT_MS` (25 s); a fiscal operation until it ends, up to {@link FISCAL_STOP_WAIT_MS} from the stop's start
+ *    (B44: its wait for the device's turn and the longest a driver gives an operation), and the requests then keep
+ *    their `LGR_STOP_WAIT_MS` after the last one ended, within that bound. Then a master's capture stops and gives its
+ *    lease back (FR-20.61), and so does a tick that was still running at step 2.
  * 4. Close the fiscal bridges with 1012, releasing their presence rows (FR-24.44): the tills
  *    reconnect at once, to a pod that takes connections. Then disconnect the fiscal devices, close the
  *    control socket and the database.
@@ -20,14 +23,34 @@
  */
 import { disconnectAll } from 'fiscal/fiscal-device.service'
 import { fiscalInFlight } from 'fiscal/in-flight'
+import { TURN_WAIT_MS } from 'fiscal/device-turn'
+import { REPORT_MAX_MS, SERVICE_CASH_MAX_MS } from 'fiscal/eltrade'
 import { nodeRole } from 'config'
 import { haltSchedulers, releaseSchedulerLeases } from 'services/scheduler/registry'
 import { logger } from 'services/logger'
 
+/**
+ * B44: the longest a fiscal operation in flight can take, so the longest the stop waits for one, counted from the stop's
+ * start: its wait for the device's turn (`device-turn.ts#TURN_WAIT_MS`, 330 s), then the longest operation a driver
+ * gives a turn, a close's Z on the Eltrade with the float it still owes looked at twice (`cash-register-till.ts
+ * #zReportOwingFloat`: 2 x 195 s and 990 s, each with its retransmits). 1710 s, the close's own lease
+ * (`pos.controller.ts#CLOSE_LEASE_MS`), past which the close is judged dead anyway. Datecs and Tremol give a command
+ * 10 s. ⚠ The supervisor's long grace for the API is this and 15 s (`packages/server/src/config.rs#API_FISCAL_WAIT`,
+ * which `unit/graceful-stop.test.ts` holds equal to it), and the limits outside it are set above that.
+ */
+export const FISCAL_STOP_WAIT_MS = TURN_WAIT_MS + 2 * SERVICE_CASH_MAX_MS + REPORT_MAX_MS
+
 export interface StopDeps {
   /** The HTTP server, so it stops listening and its requests in flight can be counted. */
   server?: { stop: (closeActiveConnections?: boolean) => unknown; pendingRequests?: number } | null
+  /** How long a request that is not fiscal is waited for (`LGR_STOP_WAIT_MS`, 25 s). */
   waitMs: number
+  /** How long a fiscal operation in flight is waited for, from the stop's start: {@link FISCAL_STOP_WAIT_MS} unless a test says otherwise. */
+  fiscalWaitMs?: number
+  /** How many fiscal operations are in flight: `fiscalInFlight` unless a test says otherwise. */
+  fiscal?: () => number
+  /** The clock the wait runs on: the real one unless a test says otherwise. */
+  clock?: { now: () => number; sleep: (ms: number) => Promise<unknown> }
   closeControl?: () => void
   /** FR-24.44: closes the fiscal bridges with 1012 once nothing fiscal is in flight. */
   closeBridges?: () => Promise<unknown>
@@ -84,13 +107,7 @@ async function run(reason: string, deps: StopDeps): Promise<void> {
   haltSchedulers()
   await giveLeasesBack()
 
-  const busy = () => ({ fiscal: fiscalInFlight(), requests: Math.max(0, deps.server?.pendingRequests ?? 0) })
-  const deadline = started + deps.waitMs
-  let left = busy()
-  while ((left.fiscal > 0 || left.requests > 0) && Date.now() < deadline) {
-    await sleep(100)
-    left = busy()
-  }
+  const left = await waitForWork(deps)
   if (left.fiscal > 0 || left.requests > 0) {
     logger.warn({ ...left, waitedMs: Date.now() - started }, 'Stopping with work still in flight: the wait ran out')
   }
@@ -118,6 +135,31 @@ async function run(reason: string, deps: StopDeps): Promise<void> {
   } catch { /* the process is going anyway */ }
   logger.info({ reason, ms: Date.now() - started }, 'Stopped')
   ;(deps.exit ?? (code => process.exit(code)))(0)
+}
+
+/**
+ * B44: step 3's wait, on `deps.clock`. It ends when nothing is in flight, or at its deadline: while a fiscal operation
+ * is in flight, the stop's start and `fiscalWaitMs`; with none, the stop's start and `waitMs`, or the end of the last
+ * fiscal operation it saw and `waitMs` when that is later (the request that carried it still writes its result), never
+ * past the fiscal bound. What is left in flight when it ends.
+ */
+export async function waitForWork(deps: StopDeps): Promise<{ fiscal: number; requests: number }> {
+  const clock = deps.clock ?? { now: Date.now, sleep }
+  const fiscal = deps.fiscal ?? fiscalInFlight
+  const started = clock.now()
+  const fiscalLimit = started + Math.max(deps.waitMs, deps.fiscalWaitMs ?? FISCAL_STOP_WAIT_MS)
+  let lastFiscal: number | undefined
+  for (;;) {
+    const now = clock.now()
+    const left = { fiscal: fiscal(), requests: Math.max(0, deps.server?.pendingRequests ?? 0) }
+    if (left.fiscal > 0) lastFiscal = now
+    if (left.fiscal === 0 && left.requests === 0) return left
+    const deadline = left.fiscal > 0
+      ? fiscalLimit
+      : Math.min(fiscalLimit, Math.max(started, lastFiscal ?? started) + deps.waitMs)
+    if (now >= deadline) return left
+    await clock.sleep(100)
+  }
 }
 
 /** Tests only: forget a stop that has run. */
