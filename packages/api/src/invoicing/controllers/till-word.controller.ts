@@ -16,9 +16,12 @@ import { DESKTOP_TOKEN_HEADER } from '../../front/front-guard.js'
  *   credential, so its word names a device only. Its access rule is `POST trade/pos/till-word` in
  *   `config/access/routes.ts`: whoever sells or reverses a sale.
  * - `POST /till-word`, said by every page of the web app in a till's window at its load and every 60 s, signed in or
- *   not (the PIN pad, the journal, a `startPath`): "idle, this load, this build", and nothing else. Its credential is
- *   the till's own (`X-LGR-Desktop-Token`, its signature and its active row, as the LAN ingress checks it), and it
- *   is kept on that till's row alone. A public route for that reason (`public-routes.ts`).
+ *   not (the PIN pad, the journal, a `startPath`): "idle, this load, this build"; and a sale or a storno in hand and
+ *   its "done", said there TOO by a page in a till's window, so that a person's route that refuses or fails never
+ *   leaves the till free while something is in hand. Its credential is the till's own (`X-LGR-Desktop-Token`, its
+ *   signature and its active row, as the LAN ingress checks it), and the word is kept on that till's row alone,
+ *   naming no device: it can only hold that one till, never another, and its "done" ends its own load's word only.
+ *   A public route for that reason (`public-routes.ts`).
  *
  * The page's side: `ui-shared/cash-register/till-word.ts`. A word the hub could not keep, its row taken by other
  * processes every time it tried, is answered 503: the page says it again 10 s later.
@@ -51,10 +54,18 @@ function answer(kept: PageWordTaken, status: any) {
 }
 
 const wordFields = {
-  load: t.String({ minLength: 8, maxLength: 64 }),
+  // A page's own id for its load (a UUID). ⚠ Never one the hub names itself (`~folded-…`, `till-sells.service.ts`).
+  load: t.String({ minLength: 8, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' }),
   seq: t.Integer({ minimum: 1 }),
   build: t.Optional(t.String({ maxLength: 64 })),
   loadedAt: t.Optional(t.String({ maxLength: 40 })),
+}
+
+const wordBody = {
+  ...wordFields,
+  state: t.Union([t.Literal('idle'), t.Literal('sale'), t.Literal('storno')]),
+  sessionId: t.Optional(t.String({ maxLength: 24 })),
+  documentId: t.Optional(t.String({ maxLength: 24 })),
 }
 
 export const tillWordController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
@@ -69,30 +80,30 @@ export const tillWordController = new Elysia({ prefix: '/org/:orgId/trade/pos' }
       if (kept.lost) set.headers['retry-after'] = '10'
       return answer(kept, status)
     },
-    {
-      isSignIn: true,
-      body: t.Object({
-        ...wordFields,
-        state: t.Union([t.Literal('idle'), t.Literal('sale'), t.Literal('storno')]),
-        sessionId: t.Optional(t.String({ maxLength: 24 })),
-        documentId: t.Optional(t.String({ maxLength: 24 })),
-      }),
-    },
+    { isSignIn: true, body: t.Object(wordBody) },
   )
 
+/**
+ * No till's credential at all: no shell's proxy stands behind the page (it adds one to every request, or answers
+ * 503 itself), so the page stops saying its till's word. A credential that does not verify is another answer
+ * (`till_token_refused`), which the page tries again after a back-off: a key rotated is not a page without a till.
+ */
 const NO_TILL = { code: 'till_required', message: 'Only a till\'s own window says this word.' }
+const TOKEN_REFUSED = { code: 'till_token_refused', message: 'This till\'s credential was not accepted just now.' }
 
 /**
- * The word of a page in a till's window, with no signed-in person. ⚠ Idle only, by its schema: with the till's
- * credential and no person, a page may say that it is loaded and holds nothing, never that a sale or a storno is
- * in hand, and it is kept on the row of the till the credential names, never another's. It ends a word of its own
- * load only (a load is the page's own, never shown to anyone), so it ends no other page's sale.
+ * The word of a page in a till's window, by the till's credential alone, signed in or not. ⚠ It is kept on the row
+ * of the till the credential names, never another's, and names no device: a word in hand here can only hold that
+ * one till (the safe direction), and its "done" ends a word of its own load only (a load is the page's own, never
+ * shown to anyone), so it ends no other page's sale. The device a sale prints on goes by the person's route.
  */
 export const tillWindowWordController = new Elysia().post(
   '/till-word',
   async ({ body, request, set, status }: any) => {
-    const claims = verifyDesktopToken(request.headers.get(DESKTOP_TOKEN_HEADER) ?? undefined)
-    if (!claims) return status(401, NO_TILL)
+    const header = request.headers.get(DESKTOP_TOKEN_HEADER)
+    if (!header) return status(401, NO_TILL)
+    const claims = verifyDesktopToken(header)
+    if (!claims) return status(401, TOKEN_REFUSED)
     try {
       // The row is the revocation list, here as on every desktop route.
       await loadActiveDesktop(claims)
@@ -100,9 +111,10 @@ export const tillWindowWordController = new Elysia().post(
       if (e instanceof DesktopError) return status(e.statusCode, { code: e.code, message: e.message })
       throw e
     }
-    const kept = await takePageWord(String(claims.orgId), { ...body, state: 'idle' }, { desktopId: claims.desktopId, deviceIds: [] })
+    const { load, seq, build, loadedAt, state } = body
+    const kept = await takePageWord(String(claims.orgId), { load, seq, build, loadedAt, state }, { desktopId: claims.desktopId, deviceIds: [] })
     if (kept.lost) set.headers['retry-after'] = '10'
     return answer(kept, status)
   },
-  { body: t.Object({ ...wordFields, state: t.Literal('idle') }) },
+  { body: t.Object(wordBody) },
 )

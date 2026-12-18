@@ -657,7 +657,7 @@ export async function reportSelf(
     ip?: string
     updateRecovery?: UpdateRecoveryInput
   },
-): Promise<{ recoveryReceived: boolean; older: boolean }> {
+): Promise<{ recoveryReceived: boolean; older: boolean; lost?: true }> {
   const set: Record<string, unknown> = { lastSeenAt: new Date() }
   const unset: Record<string, ''> = {}
   const versionSet: Record<string, unknown> = {}
@@ -668,7 +668,10 @@ export async function reportSelf(
   // #1286, row 93: only the latest report names the till's version, written in one step with the mark of the report
   // kept. An older one, delayed on its way, is acknowledged and not acted on: as the till's version it would name
   // one the till has left, which the token exchange reads against the hub's minimum.
-  const newer = await takeReport(desktop, { seq: input.seq, clientTime: input.clientTime }, versionSet)
+  const taken = await takeReport(desktop, { seq: input.seq, clientTime: input.clientTime }, versionSet)
+  // Its row taken by other processes every time: nothing written, and the shell is told to send it again (503).
+  if (taken === 'lost') return { recoveryReceived: false, older: false, lost: true }
+  const newer = taken === 'taken'
   // ⚠ Field by field, never `lastPresence` whole: that would drop `connId`, which the socket's pod
   // owns, and the desktop would read `stale` everywhere else until its next heartbeat (#565).
   if (input.ip !== undefined) set['lastPresence.ip'] = input.ip

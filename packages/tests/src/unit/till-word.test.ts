@@ -1,36 +1,48 @@
 import { describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
-  IDLE_MS, IN_HAND_MS, RETRY_MS, TICK_MS, createTillWord, saleHold, stornoHold, type TillWordEnv,
+  IDLE_MS, IN_HAND_MS, RETRY_MS, TICK_MS, TILL_BACKOFF_MAX_MS, createTillWord, pageEnv, saleHold, startTillWord, stornoHold,
+  type TillHold, type TillWordEnv,
 } from 'ui-shared/cash-register/till-word'
+import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
+import { Vue, settle, withSetup } from '../helpers/vue-harness'
 
 /**
  * #1286: the page's side of "the server knows which till sells" (`ui-shared/cash-register/till-word.ts`), on a fake
- * clock and a fake `fetch`: the word at the app's load in a till's window, signed in or not; the words in hand and
- * their re-say timings; a word not heard said again every 10 s (a 503 is not heard); a browser outside a till's
- * window, which says only words in hand and their "done"; and the holds of the sale page and the storno's dialog.
+ * clock and a fake `fetch`: the word at the app's load in a till's window, signed in or not; the words in hand on the
+ * till's own route and the person's, and their re-say timings; a word not heard said again every 10 s (a 503 is not
+ * heard); a refusal of the person's route that holds for that person only, and a refusal of the till's route that is
+ * tried again after a back-off, never given up unless the request carried no till's credential at all; a browser
+ * outside a till's window, which says only words in hand and their "done"; the app's start (`web/src/main.ts`); and
+ * the holds of the sale page and the storno's dialog, through their one wiring (`useTillWordHold`).
  */
 
 interface Sent { url: string; body: any; auth: boolean }
+type Answer = number | 'down' | { status: number; body: unknown }
 
-function world(opts: { tillWindow?: boolean; org?: string | undefined } = {}) {
+function world(opts: { tillWindow?: boolean; org?: string | undefined; person?: string; respond?: (url: string) => Answer | undefined } = {}) {
   let clock = 1_000_000
   const sent: Sent[] = []
-  /** What the next answers are: a status, or 'down' for a network failure. */
-  const answers: Array<number | 'down'> = []
+  /** What the next answers are, in order, unless `respond` answers: a status, a body, or 'down' for a network failure. */
+  const answers: Answer[] = []
   let org: string | undefined = 'org' in opts ? opts.org : 'org-1'
+  let person = opts.person ?? (org ? 'user:seller' : '')
   let beat: (() => void) | null = null
   let online: (() => void) | null = null
   const env: TillWordEnv = {
     now: () => clock,
     async fetch(url, init) {
       sent.push({ url, body: JSON.parse(String(init.body)), auth: !!(init.headers as any)?.authorization })
-      const a = answers.shift() ?? 200
+      const a = opts.respond?.(url) ?? answers.shift() ?? 200
       if (a === 'down') throw new TypeError('network')
+      if (typeof a === 'object') return new Response(JSON.stringify(a.body), { status: a.status, headers: { 'content-type': 'application/json' } })
       const till = url === '/api/till-word' || opts.tillWindow === true
       return new Response(JSON.stringify(a === 200 ? { ok: true, taken: true, till } : { message: 'no' }), { status: a })
     },
     orgId: () => org,
     token: async () => (org ? 'bearer' : null),
+    person: () => person,
     build: () => 'build-1',
     tillWindow: () => opts.tillWindow ?? false,
     every: (fn, ms) => { expect(ms).toBe(TICK_MS); beat = fn },
@@ -42,7 +54,7 @@ function world(opts: { tillWindow?: boolean; org?: string | undefined } = {}) {
     word,
     sent,
     answers,
-    signIn: () => { org = 'org-1' },
+    signIn: (who = 'user:seller') => { org = 'org-1'; person = who },
     /** Move the clock, beating the timer every 5 s as the browser would, and let every word on its way land. */
     async pass(ms: number) {
       const end = clock + ms
@@ -58,13 +70,16 @@ function world(opts: { tillWindow?: boolean; org?: string | undefined } = {}) {
   }
 }
 
+const PERSON_ROUTE = '/api/org/org-1/trade/pos/till-word'
+const TILL_ROUTE = '/api/till-word'
+
 describe('a till\'s window: the word at the app\'s load, signed in or not', () => {
   it('says "idle" at its load on the till\'s own route, with no person\'s session, and again every 60 s', async () => {
     const w = world({ tillWindow: true, org: undefined })
     w.word.start()
     await w.word.idle()
     expect(w.sent).toHaveLength(1)
-    expect(w.sent[0]).toMatchObject({ url: '/api/till-word', auth: false, body: { load: 'load-0001', seq: 1, state: 'idle', build: 'build-1' } })
+    expect(w.sent[0]).toMatchObject({ url: TILL_ROUTE, auth: false, body: { load: 'load-0001', seq: 1, state: 'idle', build: 'build-1' } })
     await w.pass(IDLE_MS - TICK_MS)
     expect(w.sent).toHaveLength(1)
     await w.pass(TICK_MS)
@@ -99,29 +114,121 @@ describe('a till\'s window: the word at the app\'s load, signed in or not', () =
     expect(w.sent.map(s => s.body.seq)).toEqual([1, 2, 3, 4, 5])
   })
 
-  it('a sale in hand goes with the person\'s session, again every 30 s, and its "done" on the till\'s route', async () => {
+  it('a sale in hand goes on the till\'s route and the person\'s, again every 30 s, and its "done" on both', async () => {
     const w = world({ tillWindow: true })
     w.word.start()
     await w.word.idle()
     const hold = w.word.hold()
     hold.set({ state: 'sale', sessionId: 's-1' })
     await w.word.idle()
-    expect(w.sent[1]).toMatchObject({ url: '/api/org/org-1/trade/pos/till-word', auth: true, body: { seq: 2, state: 'sale', sessionId: 's-1' } })
+    // The till's route first; the person's after it, with a higher count, names the device it prints on.
+    expect(w.sent.slice(1)).toMatchObject([
+      { url: TILL_ROUTE, auth: false, body: { seq: 2, state: 'sale', sessionId: 's-1' } },
+      { url: PERSON_ROUTE, auth: true, body: { seq: 3, state: 'sale', sessionId: 's-1' } },
+    ])
     await w.pass(IN_HAND_MS)
-    expect(w.sent).toHaveLength(3)
-    expect(w.sent[2].body).toMatchObject({ seq: 3, state: 'sale' })
+    expect(w.sent.slice(3).map(s => [s.url, s.body.seq, s.body.state])).toEqual([[TILL_ROUTE, 4, 'sale'], [PERSON_ROUTE, 5, 'sale']])
     hold.set(null)
     await w.word.idle()
-    expect(w.sent[3]).toMatchObject({ url: '/api/till-word', body: { seq: 4, state: 'idle' } })
+    expect(w.sent.slice(5).map(s => [s.url, s.body.seq, s.body.state])).toEqual([[TILL_ROUTE, 6, 'idle'], [PERSON_ROUTE, 7, 'idle']])
+    // Then idle words on the till's route alone.
+    await w.pass(IDLE_MS)
+    expect(w.sent.slice(7).map(s => [s.url, s.body.state])).toEqual([[TILL_ROUTE, 'idle']])
   })
 
-  it('a refusal of the till\'s credential ends the idle words: a loopback page that is no till\'s', async () => {
+  it('a member who may not sell touches the cart, a seller signs in by PIN: the till is held all along, and the seller\'s word goes at once', async () => {
+    const refused = new Set(['user:member'])
+    let who = 'user:member'
+    const w = world({ tillWindow: true, person: who, respond: url => (url === PERSON_ROUTE && refused.has(who) ? 403 : undefined) })
+    w.word.start()
+    await w.word.idle()
+    const hold = w.word.hold()
+    hold.set({ state: 'sale', sessionId: 's-1' })
+    await w.word.idle()
+    expect(w.sent.slice(1).map(s => [s.url, s.body.state])).toEqual([[TILL_ROUTE, 'sale'], [PERSON_ROUTE, 'sale']])
+    // Refused for the member: the person's route is not asked again for them, and the till's route goes on holding.
+    await w.pass(IN_HAND_MS)
+    expect(w.sent.slice(3).map(s => [s.url, s.body.state])).toEqual([[TILL_ROUTE, 'sale']])
+    // A PIN sign-in changes the person without a reload: the seller's word goes at the timer's next beat.
+    who = 'user:seller'
+    w.signIn(who)
+    await w.pass(TICK_MS)
+    expect(w.sent.slice(4).map(s => [s.url, s.body.state])).toEqual([[TILL_ROUTE, 'sale'], [PERSON_ROUTE, 'sale']])
+    // The cart rung up: its "done" on both routes.
+    hold.set(null)
+    await w.word.idle()
+    expect(w.sent.slice(6).map(s => [s.url, s.body.state])).toEqual([[TILL_ROUTE, 'idle'], [PERSON_ROUTE, 'idle']])
+  })
+
+  it('the person\'s route failing for good while a cart is open: the till\'s route holds the till, every 10 s', async () => {
+    const w = world({ tillWindow: true, respond: url => (url === PERSON_ROUTE ? 409 : undefined) })
+    w.word.start()
+    await w.word.idle()
+    w.word.hold().set({ state: 'sale', sessionId: 's-1' })
+    await w.word.idle()
+    await w.pass(5 * RETRY_MS)
+    const tillWords = w.sent.slice(1).filter(s => s.url === TILL_ROUTE)
+    expect(tillWords.length).toBeGreaterThanOrEqual(5)
+    expect(tillWords.every(s => s.body.state === 'sale')).toBe(true)
+    // Never an idle word while the cart is open.
+    expect(w.sent.slice(1).some(s => s.body.state === 'idle')).toBe(false)
+  })
+
+  it('a refusal of the till\'s route is tried again after a back-off, 10 s doubling up to 5 minutes, never given up', async () => {
+    // A key rotated: the front answers 401 `key_rotated` through the shell's proxy, for a while.
+    let refusing = true
+    const w = world({ tillWindow: true, respond: url => (url === TILL_ROUTE && refusing ? { status: 401, body: { code: 'key_rotated' } } : undefined) })
+    w.word.start()
+    await w.word.idle()
+    const tries = () => w.sent.filter(s => s.url === TILL_ROUTE).length
+    expect(tries()).toBe(1)
+    await w.pass(RETRY_MS)
+    expect(tries()).toBe(2)
+    await w.pass(2 * RETRY_MS)
+    expect(tries()).toBe(3)
+    await w.pass(4 * RETRY_MS)
+    expect(tries()).toBe(4)
+    // At most 5 minutes apart, for as long as it is refused.
+    await w.pass(60 * 60_000)
+    const apart = tries()
+    expect(apart).toBeGreaterThanOrEqual(4 + Math.floor((60 * 60_000) / TILL_BACKOFF_MAX_MS) - 1)
+    // A 403 and a 404 are tried again too.
+    for (const status of [403, 404]) {
+      const x = world({ tillWindow: true })
+      x.answers.push(status)
+      x.word.start()
+      await x.word.idle()
+      await x.pass(RETRY_MS)
+      expect(x.sent).toHaveLength(2)
+    }
+    // Accepted again: heard, and back to its 60 s.
+    refusing = false
+    await w.pass(TILL_BACKOFF_MAX_MS + RETRY_MS)
+    const heardAt = tries()
+    await w.pass(IDLE_MS)
+    expect(tries()).toBe(heardAt + 1)
+  })
+
+  it('a word in hand while the till\'s route backs off still goes on the person\'s route', async () => {
+    const w = world({ tillWindow: true, respond: url => (url === TILL_ROUTE ? { status: 401, body: { code: 'till_token_refused' } } : undefined) })
+    w.word.start()
+    await w.word.idle()
+    w.word.hold().set({ state: 'storno', documentId: 'd-1', sessionId: 's-1' })
+    await w.word.idle()
+    expect(w.sent.filter(s => s.url === PERSON_ROUTE).map(s => s.body.state)).toEqual(['storno'])
+  })
+
+  it('only a request that carried no till\'s credential at all ends the till\'s route: a loopback page that is no shell\'s', async () => {
     const w = world({ tillWindow: true })
-    w.answers.push(401)
+    w.answers.push({ status: 401, body: { code: 'till_required' } })
     w.word.start()
     await w.word.idle()
     await w.pass(5 * IDLE_MS)
     expect(w.sent).toHaveLength(1)
+    // Its words in hand go on the person's route alone, as a browser's do.
+    w.word.hold().set({ state: 'sale', sessionId: 's-1' })
+    await w.word.idle()
+    expect(w.sent.slice(1).map(s => s.url)).toEqual([PERSON_ROUTE])
   })
 })
 
@@ -134,7 +241,7 @@ describe('outside a till\'s window', () => {
     const hold = w.word.hold()
     hold.set({ state: 'storno', documentId: 'd-1', sessionId: 's-1' })
     await w.word.idle()
-    expect(w.sent[0]).toMatchObject({ url: '/api/org/org-1/trade/pos/till-word', body: { state: 'storno', documentId: 'd-1' } })
+    expect(w.sent[0]).toMatchObject({ url: PERSON_ROUTE, body: { state: 'storno', documentId: 'd-1' } })
     hold.release()
     await w.word.idle()
     expect(w.sent[1].body).toMatchObject({ state: 'idle' })
@@ -153,17 +260,74 @@ describe('outside a till\'s window', () => {
     expect(w.sent.map(x => x.body.state)).toEqual(['sale'])
   })
 
-  it('a person who may not say it (403) is not asked again', async () => {
-    const w = world({ tillWindow: false })
+  it('a person who may not say it (403) is not asked again; another person is, at once', async () => {
+    const w = world({ tillWindow: false, person: 'user:member' })
     w.answers.push(403)
     w.word.start()
     const hold = w.word.hold()
     hold.set({ state: 'sale' })
     await w.word.idle()
     await w.pass(3 * IN_HAND_MS)
-    hold.set(null)
-    await w.pass(IDLE_MS)
     expect(w.sent).toHaveLength(1)
+    w.signIn('user:seller')
+    await w.pass(TICK_MS)
+    expect(w.sent.map(s => s.body.state)).toEqual(['sale', 'sale'])
+    hold.set(null)
+    await w.word.idle()
+    expect(w.sent.map(s => s.body.state)).toEqual(['sale', 'sale', 'idle'])
+  })
+})
+
+describe('the app\'s start (`web/src/main.ts`)', () => {
+  function globals(hostname: string) {
+    const sent: string[] = []
+    return {
+      sent,
+      g: {
+        location: { hostname },
+        document: { querySelector: (s: string) => (s === 'meta[name="lgr-build"]' ? { getAttribute: () => 'build-7' } : null) },
+        fetch: async (url: string, init: RequestInit) => {
+          sent.push(`${url} ${String(init.body)}`)
+          return new Response(JSON.stringify({ ok: true, taken: true, till: true }), { status: 200 })
+        },
+        setInterval: () => 0,
+      },
+    }
+  }
+  const nobody = { orgId: () => undefined, token: async () => null, person: () => '' }
+
+  it('in a till\'s window (the shell\'s loopback proxy) the page says its idle word with its build, signed in or not', async () => {
+    const { g, sent } = globals('127.0.0.1')
+    const word = createTillWord(pageEnv(g, nobody))
+    word.start()
+    await word.idle()
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toStartWith(`${TILL_ROUTE} `)
+    expect(JSON.parse(sent[0].slice(TILL_ROUTE.length + 1))).toMatchObject({ state: 'idle', build: 'build-7', seq: 1 })
+  })
+
+  it('anywhere else (lgrai.app, a browser) the page says nothing at its load', async () => {
+    for (const host of ['lgrai.app', 'localhost', 'shop.example']) {
+      const { g, sent } = globals(host)
+      const word = createTillWord(pageEnv(g, nobody))
+      word.start()
+      await word.idle()
+      expect(sent).toEqual([])
+    }
+  })
+
+  it('outside a browser it does nothing', () => {
+    expect((globalThis as any).window).toBeUndefined()
+    expect(() => startTillWord()).not.toThrow()
+  })
+
+  it('the app starts it at its load, before anything else can fail, whatever page it opens on', () => {
+    const main = readFileSync(join(import.meta.dir, '../../../web/src/main.ts'), 'utf8')
+    expect(main).toContain('import { startTillWord } from \'ui-shared/cash-register/till-word\'')
+    // At the top level, unconditioned: never inside a callback, a branch or a route's component.
+    const call = main.split(/\r?\n/).find(l => l.includes('startTillWord()'))
+    expect(call).toBe('startTillWord()')
+    expect(main.indexOf('startTillWord()')).toBeLessThan(main.indexOf('app.mount('))
   })
 })
 
@@ -182,5 +346,44 @@ describe('the holds of the sale page and the storno\'s dialog', () => {
     expect(stornoHold({ ...base, open: false })).toBeNull()
     expect(stornoHold({ ...base, printsOnTill: false })).toBeNull()
     expect(stornoHold({ ...base, saleId: null })).toBeNull()
+  })
+
+  it('their one wiring (`useTillWordHold`): each change is said at once, a same hold is no change, and the hold goes with the part', async () => {
+    const calls: Array<TillHold | null | 'release'> = []
+    const fake = { set: (h: TillHold | null) => { calls.push(h) }, release: () => { calls.push('release') } }
+    const { result, unmount } = await withSetup(() => {
+      const cart = Vue.ref(0)
+      const selling = Vue.ref(false)
+      useTillWordHold(() => saleHold({ lines: cart.value, selling: selling.value, answerLost: false, sessionId: 's-1' }), fake)
+      return { cart, selling }
+    })
+    expect(calls).toEqual([null])
+    result.cart.value = 2
+    await settle()
+    expect(calls).toEqual([null, { state: 'sale', sessionId: 's-1' }])
+    result.cart.value = 3
+    result.selling.value = true
+    await settle()
+    expect(calls).toHaveLength(2)
+    result.cart.value = 0
+    result.selling.value = false
+    await settle()
+    expect(calls).toEqual([null, { state: 'sale', sessionId: 's-1' }, null])
+    unmount()
+    expect(calls.at(-1)).toBe('release')
+
+    // The storno's dialog, through the same wiring.
+    const stornoCalls: Array<TillHold | null | 'release'> = []
+    const stornoFake = { set: (h: TillHold | null) => { stornoCalls.push(h) }, release: () => { stornoCalls.push('release') } }
+    const dialog = await withSetup(() => {
+      const open = Vue.ref(false)
+      useTillWordHold(() => stornoHold({ open: open.value, submitting: false, saleId: 'd-1', printsOnTill: true, sessionId: 's-1' }), stornoFake)
+      return open
+    })
+    dialog.result.value = true
+    await settle()
+    expect(stornoCalls).toEqual([null, { state: 'storno', documentId: 'd-1', sessionId: 's-1' }])
+    dialog.unmount()
+    expect(stornoCalls.at(-1)).toBe('release')
   })
 })

@@ -160,11 +160,11 @@ const PUBLIC_ROUTES = new Set<string>([
   // whether a receipt is open.
   'GET /api/fiscal-hop/receipt-open/:deviceId',
 
-  // #1286: a page in a till's window says it is loaded and holds nothing, at its load and every 60 s, before anyone
-  // signs in (the PIN pad) as after. Its credential is the till's own, which the shell's loopback proxy adds to every
-  // request of its window (`X-LGR-Desktop-Token`): its signature and its active row are checked, 401 without them.
-  // It says "idle" only, by its schema, and only of the till the credential names
-  // (`api/src/invoicing/controllers/till-word.controller.ts`).
+  // #1286: a page in a till's window says what it holds (idle at its load and every 60 s, before anyone signs in, the
+  // PIN pad, as after; a sale or a storno in hand, and its "done"). Its credential is the till's own, which the shell's
+  // loopback proxy adds to every request of its window (`X-LGR-Desktop-Token`): its signature and its active row are
+  // checked, 401 without them. It is kept on the row of the till the credential names alone and names no device, so
+  // it can only hold that one till (`api/src/invoicing/controllers/till-word.controller.ts`).
   'POST /api/till-word',
 ])
 

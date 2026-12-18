@@ -16,14 +16,21 @@ import { nodeRole } from 'config'
  *   (row 93). An idle word needs no signed-in person, only the till's credential (`POST /api/till-word`).
  * - **The till's window.** Whether it is open, and since when, as the shell says it in its report and heartbeat. A
  *   shell that says nothing has its window open from its connection to the presence socket, for as long as it stays
- *   connected, across a reconnect within 90 s (`connectionSince`). A word placed by the till's clock is kept by that
- *   moment, but one that arrives more than 30 s after the one kept is taken whatever it says: no report is on its way
- *   that long, so that clock was set back (row 93).
+ *   connected, across a reconnect within 90 s (`connectionSince`). A till its presence reads as gone (not seen for
+ *   90 s, `PRESENCE_STALE_MS`) has no window open, whatever its shell said last: the hub cannot reach it and it sells
+ *   nothing through it. A word placed by the till's clock is kept by that moment, but one that arrives more than 30 s
+ *   after the one kept is taken whatever it says: no report is on its way that long, so that clock was set back
+ *   (row 93). A report counted by the shell (`seq`) is kept by its count, with an escape for a count set back: one
+ *   placed more than 30 s after the one kept, or the first on a connection newer than the one kept.
  * - **The answer** (`tillSells`): a receipt open on a device the till carries, asked of the process that holds it;
  *   a sale or a storno in hand in a page whose word names this till or a device it carries; and, while its window
  *   is open, a page that has said nothing since that window opened, the 90 s after the hub's first answer since its
  *   start and after its shell's reconnect until its page's first word since (row 40), and a till registered to the
- *   cloud, whose page's word can name no till (`cloud_window_open`, never listed as waiting for a reload).
+ *   cloud, whose page's word can name no till: by the coordinator's ruling (row 40 of the design), such a till counts
+ *   as selling whenever its window is open (`cloud_window_open`), and is never listed as waiting for a reload.
+ * - **The words kept** on a till's row: the latest of each load, the expired dropped first, then the idle ones; a live
+ *   word in hand is never dropped. Beyond `MAX_IN_HAND` of them the oldest are folded into one word per state that
+ *   holds every device they named until the last of them expires: a bound that can only hold the till.
  *   Since every page of this version speaks at its load, one that has not is a page from before this version, or
  *   one that has not reached this server since its window opened (frozen, or its link away).
  *
@@ -37,8 +44,12 @@ export const WORD_LIFE_MS = 90_000
 export const CLOCK_SET_BACK_MS = 30_000
 /** A page loaded up to this long before its window's `since` by the same clock is still that window's page. */
 const SAME_CLOCK_SLACK_MS = 2_000
-/** The words a till's row keeps at most: the live ones, the latest of each load. */
-const MAX_WORDS = 8
+/** The words a till's row keeps, the live words in hand among them, when the idle ones fill it. */
+export const MAX_WORDS = 8
+/** Live words in hand kept one by one; beyond them the oldest are folded (`boundWords`), never dropped. */
+export const MAX_IN_HAND = 32
+/** The load of a folded word: no page names it (a page's load is a UUID, by the routes' schema). */
+export const FOLDED_LOAD = '~folded'
 /** A compare-and-set that lost to another process reads again, this many times at most. */
 const TRIES = 4
 /**
@@ -120,32 +131,52 @@ export function clockWordIsNewer(kept: { placed?: number; takenAt?: number } | n
 /**
  * Whether a report is the latest: by the number the shell counts its reports with when both carry one, else by
  * `clientTime` under the 30 s rule. A report with neither is taken, as every report was before.
+ *
+ * ⚠ No counter without an escape: a count set back (the shell's file lost, a reinstall) would refuse every report
+ * after it for good. A report counted lower than the one kept is still taken when it is placed more than 30 s after
+ * it by the till's clock, or when it comes on a connection newer than the one kept (`connectedAt`, the shell's last
+ * connection to the presence socket, later than the moment the kept one was taken: the shell has restarted or
+ * reconnected since).
  */
 export function reportIsNewer(
   kept: { seq?: number; clientTime?: Date | string; takenAt?: Date | string } | null | undefined,
   input: { seq?: number; clientTime?: string },
   now: number,
+  connectedAt?: Date | string | null,
 ): boolean {
   if (!kept) return true
-  if (typeof input.seq === 'number' && typeof kept.seq === 'number') return input.seq > kept.seq
   const placed = ms(input.clientTime)
+  if (typeof input.seq === 'number' && typeof kept.seq === 'number') {
+    if (input.seq > kept.seq) return true
+    const keptPlaced = ms(kept.clientTime)
+    if (placed !== undefined && keptPlaced !== undefined && placed - keptPlaced > CLOCK_SET_BACK_MS) return true
+    const connected = ms(connectedAt)
+    const keptTaken = ms(kept.takenAt)
+    return connected !== undefined && keptTaken !== undefined && keptTaken < connected
+  }
   if (placed === undefined) return true
   return clockWordIsNewer({ placed: ms(kept.clientTime), takenAt: ms(kept.takenAt) }, placed, now)
 }
 
+/** What became of a report: the latest, kept; an older one, acknowledged and not acted on; or not kept (503). */
+export type ReportTaken = 'taken' | 'older' | 'lost'
+
 /**
  * A report's ordering, and what only the latest report may write (`versionSet`: its version, OS, capabilities),
- * written in one step with the mark of the report kept. False: an older report, acknowledged and not acted on.
+ * written in one step with the mark of the report kept. 'older': acknowledged and not acted on. 'lost': the row's
+ * compare-and-set lost to other processes every time, so nothing was written; the route answers 503 with
+ * `Retry-After`, as the page's word does, never as an older report.
  */
 export async function takeReport(
   desktop: { _id: unknown; orgId: unknown; lastPresence?: any },
   input: { seq?: number; clientTime?: string },
   versionSet: Record<string, unknown>,
   now = Date.now(),
-): Promise<boolean> {
+): Promise<ReportTaken> {
   let kept = desktop.lastPresence?.report
+  let connectedAt = desktop.lastPresence?.connectedAt
   for (let i = 0; i < TRIES; i++) {
-    if (!reportIsNewer(kept, input, now)) return false
+    if (!reportIsNewer(kept, input, now, connectedAt)) return 'older'
     const mark = {
       ...(typeof input.seq === 'number' ? { seq: input.seq } : {}),
       ...(ms(input.clientTime) !== undefined ? { clientTime: new Date(ms(input.clientTime)!) } : {}),
@@ -155,12 +186,13 @@ export async function takeReport(
       { _id: desktop._id, orgId: desktop.orgId, 'lastPresence.report.takenAt': kept?.takenAt ?? null },
       { $set: { ...versionSet, 'lastPresence.report': mark } },
     )
-    if (res.matchedCount) return true
-    const row: any = await Desktop.findOne({ _id: desktop._id, orgId: desktop.orgId }, { 'lastPresence.report': 1 }).lean()
-    if (!row) return false
+    if (res.matchedCount) return 'taken'
+    const row: any = await Desktop.findOne({ _id: desktop._id, orgId: desktop.orgId }, { 'lastPresence.report': 1, 'lastPresence.connectedAt': 1 }).lean()
+    if (!row) return 'older'
     kept = row.lastPresence?.report
+    connectedAt = row.lastPresence?.connectedAt
   }
-  return false
+  return 'lost'
 }
 
 /**
@@ -273,9 +305,7 @@ async function takePageWordOnce(
       at: new Date(now),
       expiresAt: new Date(now + WORD_LIFE_MS),
     }
-    const next = [word, ...words.filter(w => w.load !== input.load && ms(w.expiresAt)! > now)]
-      .sort((a, b) => ms(b.at)! - ms(a.at)!)
-      .slice(0, MAX_WORDS)
+    const next = boundWords([word, ...words.filter(w => w.load !== input.load)], now)
     const set: Record<string, unknown> = { 'lastPresence.words': next, 'lastPresence.wordsRev': (row.lastPresence?.wordsRev ?? 0) + 1 }
     if (byToken) {
       // The till's own page: the build of its newest load, and when it last spoke, whichever load spoke.
@@ -295,6 +325,40 @@ async function takePageWordOnce(
     if (res.matchedCount) return { taken: true, till: byToken }
   }
   return { taken: false, till: byToken, lost: true }
+}
+
+const newestFirst = (a: ITillWord, b: ITillWord) => (ms(b.at) ?? 0) - (ms(a.at) ?? 0)
+
+/**
+ * The words a till's row keeps (exported for the tests). The expired go first, then the idle ones, oldest first, to
+ * keep `MAX_WORDS`; ⚠ a live word in hand is never dropped, since dropping it would free a till with a sale or a storno
+ * in hand. Beyond `MAX_IN_HAND` of them, the oldest are folded into one word per state (`FOLDED_LOAD`), which names
+ * every device they named and lasts until the last of them expires: it can only hold, and no page's "done" ends it.
+ */
+export function boundWords(words: ITillWord[], now: number): ITillWord[] {
+  const live = words.filter(w => (ms(w.expiresAt) ?? 0) > now).sort(newestFirst)
+  let inHand = live.filter(w => w.state !== 'idle')
+  const idle = live.filter(w => w.state === 'idle')
+  if (inHand.length > MAX_IN_HAND) {
+    // Two places kept for the folded words, one per state, so the bound holds whatever it folds.
+    const folded = inHand.slice(MAX_IN_HAND - 2)
+    inHand = [...inHand.slice(0, MAX_IN_HAND - 2), ...(['sale', 'storno'] as const).flatMap(state => foldWords(folded.filter(w => w.state === state), state))]
+  }
+  return [...inHand, ...idle.slice(0, Math.max(0, MAX_WORDS - inHand.length))].sort(newestFirst)
+}
+
+function foldWords(words: ITillWord[], state: 'sale' | 'storno'): ITillWord[] {
+  if (!words.length) return []
+  const latest = (pick: (w: ITillWord) => Date | string | undefined) => new Date(Math.max(...words.map(w => ms(pick(w)) ?? 0)))
+  return [{
+    load: `${FOLDED_LOAD}-${state}`,
+    seq: 0,
+    state,
+    deviceIds: [...new Set(words.flatMap(w => (w.deviceIds ?? []).map(String)))],
+    byToken: words.some(w => w.byToken),
+    at: latest(w => w.at),
+    expiresAt: latest(w => w.expiresAt),
+  }]
 }
 
 /**
@@ -347,10 +411,14 @@ export function windowOf(row: any, now: number): Window {
   const lp = row?.lastPresence ?? {}
   const connectedAt = ms(lp.connectedAt) ?? null
   const w = lp.window
+  // Seen within the presence's own limit: a connected shell beats every 30 s, so this never closes its window.
+  const seen = now - (ms(row?.lastSeenAt) ?? 0) <= CONNECTED_SEEN_MS
   if (w && ms(w.takenAt) !== undefined && (connectedAt === null || ms(w.takenAt)! >= connectedAt)) {
-    return { open: !!w.open, since: ms(w.since) ?? null, firstAt: ms(w.firstAt) ?? ms(w.takenAt) ?? null, from: 'shell' }
+    // A till switched off with its window open, or cut off for good: the hub cannot reach it, and it sells nothing
+    // through that window. Its presence reads it as gone, and so does its window.
+    return { open: !!w.open && seen, since: ms(w.since) ?? null, firstAt: ms(w.firstAt) ?? ms(w.takenAt) ?? null, from: 'shell' }
   }
-  const connected = !!lp.connId && now - (ms(row?.lastSeenAt) ?? 0) <= CONNECTED_SEEN_MS
+  const connected = !!lp.connId && seen
   const run = ms(lp.connectedSince) ?? connectedAt
   // A run kept from an earlier connection never starts after this one.
   const since = run !== null && connectedAt !== null ? Math.min(run, connectedAt) : run ?? connectedAt

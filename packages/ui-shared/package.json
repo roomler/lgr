@@ -223,6 +223,7 @@
     "./cash-register/receipt-refusal": "./src/cash-register/receipt-refusal.ts",
     "./cash-register/journal-kind": "./src/cash-register/journal-kind.ts",
     "./cash-register/till-word": "./src/cash-register/till-word.ts",
+    "./cash-register/use-till-word-hold": "./src/cash-register/use-till-word-hold.ts",
     "./components/cash-register/CashRegisterJournal.vue": "./src/components/cash-register/CashRegisterJournal.vue",
     "./components/cash-register/CashRegisterDocument.vue": "./src/components/cash-register/CashRegisterDocument.vue",
     "./components/cash-register/StornoDialog.vue": "./src/components/cash-register/StornoDialog.vue",

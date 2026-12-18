@@ -11,7 +11,9 @@ import { createApiApp } from '../../../api/src/api.js'
 import { fiscalHopController, receiptOpenOn } from '../../../api/src/lib/till-receipts.js'
 import { handleDesktopClose, handleDesktopMessage, handleDesktopOpen } from '../../../api/src/websocket/desktop.js'
 import { enrollDesktop, issueDesktopToken, mintEnrollmentCode } from 'services/biz/desktop/desktop.service'
-import { CLOCK_SET_BACK_MS, WORD_LIFE_MS, setHubAnsweringSince, tillSells } from 'services/biz/desktop/till-sells.service'
+import {
+  CLOCK_SET_BACK_MS, FOLDED_LOAD, MAX_IN_HAND, MAX_WORDS, WORD_LIFE_MS, boundWords, setHubAnsweringSince, tillSells,
+} from 'services/biz/desktop/till-sells.service'
 import { POD_ID } from 'services/biz/fiscal-presence.service'
 import { EXACT_WRITES, accessRuleFor } from 'config/access'
 import { setFiscalForwarding } from 'fiscal/fiscal-route'
@@ -288,17 +290,29 @@ describe('a till\'s window with no one signed in: the PIN pad, the journal, a st
     expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
   })
 
-  it('a word without the till\'s credential is refused, and with it the word says "idle" of its own load and nothing more', async () => {
+  it('a word without the till\'s credential is refused; with it a word holds its own till alone and ends its own load\'s word only', async () => {
     const w = await world()
     const shell = await connect(w.tillA.token)
+    const shellB = await connect(w.tillB.token)
     await at(WORD_LIFE_MS + 1_000)
     await shell.heartbeat()
+    await shellB.heartbeat()
     const p = page()
-    expect((await sayWindowWord(p.word('idle'))).status).toBe(401)
-    expect((await sayWindowWord(p.word('idle'), 'not.a.token')).status).toBe(401)
-    // Never "a sale is in hand" without a person.
-    expect((await sayWindowWord(p.word('sale', { sessionId: w.session }), w.tillA.token)).status).toBe(422)
+    // No credential at all: no shell's proxy behind the page, which stops saying it. One that does not verify: a
+    // refusal the page tries again (a key rotated).
+    expect(await sayWindowWord(p.word('idle'))).toMatchObject({ status: 401, body: { code: 'till_required' } })
+    expect(await sayWindowWord(p.word('idle'), 'not.a.token')).toMatchObject({ status: 401, body: { code: 'till_token_refused' } })
+    // A load the hub names itself is no page's.
+    expect((await sayWindowWord({ ...p.word('idle'), load: `${FOLDED_LOAD}-sale` }, w.tillA.token)).status).toBe(422)
     expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['page_unheard'])
+    // A sale in hand said by the till's credential holds that till, and names no device: till B's word, with the
+    // session whose device till A carries, holds till B alone.
+    const onB = page()
+    expect((await sayWindowWord(onB.word('sale', { sessionId: w.session }), w.tillB.token)).body).toMatchObject({ taken: true, till: true })
+    expect((await answer(w.orgId, w.tillB.desktopId))!.why).toEqual(['sale_in_hand'])
+    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['page_unheard'])
+    await sayWindowWord(onB.word('idle'), w.tillB.token)
+    expect((await answer(w.orgId, w.tillB.desktopId))!.sells).toBe(false)
     // A sale in hand on another page's load is not ended by an idle word of this one.
     const seller = page()
     await sayWord(w.orgId, w.sellerToken, seller.word('sale', { sessionId: w.session }), w.tillA.token)
@@ -307,6 +321,59 @@ describe('a till\'s window with no one signed in: the PIN pad, the journal, a st
     // A till removed from the org says no more.
     await Desktop.updateOne({ _id: w.tillA.desktopId }, { $set: { status: 'revoked' } })
     expect((await sayWindowWord(page().word('idle'), w.tillA.token)).status).toBe(401)
+  })
+})
+
+describe('a word in hand on the till\'s own route too: a person\'s route that refuses or fails never frees the till', () => {
+  it('a member who may not sell touches the cart, then a seller signs in by PIN: the till is held all along', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    const p = page()
+    await sayWindowWord(p.word('idle'), w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+    // The member's cart: the person's route refuses them, the till's route holds the till.
+    expect((await sayWindowWord(p.word('sale', { sessionId: w.session }), w.tillA.token)).body).toMatchObject({ taken: true })
+    expect((await sayWord(w.orgId, w.hrToken, p.word('sale', { sessionId: w.session }), w.tillA.token)).status).toBe(403)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['sale_in_hand'])
+    // 60 s on, the page has said it again on the till's route only: still held past the first word's 90 s.
+    await at(WORD_LIFE_MS + 31_000)
+    await shell.heartbeat()
+    await sayWindowWord(p.word('sale', { sessionId: w.session }), w.tillA.token)
+    await at(WORD_LIFE_MS + 61_000)
+    await shell.heartbeat()
+    await sayWindowWord(p.word('sale', { sessionId: w.session }), w.tillA.token)
+    await at(2 * WORD_LIFE_MS + 5_000)
+    await shell.heartbeat()
+    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['sale_in_hand'])
+    // The seller signs in by PIN, the same load: their word names the device too.
+    await sayWindowWord(p.word('sale', { sessionId: w.session }), w.tillA.token)
+    expect((await sayWord(w.orgId, w.sellerToken, p.word('sale', { sessionId: w.session }), w.tillA.token)).body).toMatchObject({ taken: true, till: true })
+    const kept: any = await Desktop.findById(w.tillA.desktopId).lean()
+    expect(kept.lastPresence.words.find((x: any) => x.load === p.load)).toMatchObject({ state: 'sale', deviceIds: [w.deviceId] })
+    // Rung up: its "done" on the till's route, then the person's.
+    await sayWindowWord(p.word('idle'), w.tillA.token)
+    await sayWord(w.orgId, w.sellerToken, p.word('idle'), w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+  })
+
+  it('the person\'s route failing for good while a cart is open (its session lapsed, its org moved): the till\'s route holds it', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    const p = page()
+    // A person's bearer that no longer signs in: refused for good.
+    expect((await sayWord(w.orgId, 'not.a.bearer', p.word('sale', { sessionId: w.session }), w.tillA.token)).status).toBe(401)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['page_unheard'])
+    // The page says it on the till's route too, every 10 s while the person's route fails: held for as long.
+    for (let t = 0; t <= 3 * WORD_LIFE_MS; t += 10_000) {
+      await at(WORD_LIFE_MS + 1_000 + t)
+      await shell.heartbeat()
+      expect((await sayWindowWord(p.word('sale', { sessionId: w.session }), w.tillA.token)).body).toMatchObject({ taken: true })
+      expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['sale_in_hand'])
+    }
   })
 })
 
@@ -467,6 +534,47 @@ describe('a page from before this block, a page of another build, and the window
     expect(refused.status).toBe(403)
   })
 
+  it('on a master, the Desktops page lists a page of another build than the one this hub serves (`x-lgr-build`)', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    await sayWindowWord(page('build-old').word('idle'), w.tillA.token)
+    await sayWindowWord(page(SERVED).word('idle'), w.tillB.token)
+    const saved = config.node.role
+    config.node.role = 'master'
+    try {
+      const res = await app.handle(new Request(`http://localhost/api/org/${w.orgId}/desktops/till-states`, { headers: { authorization: `Bearer ${w.adminToken}` } }))
+      expect(res.status).toBe(200)
+      const tills = ((await res.json()) as any).tills
+      expect(tills.find((t: any) => t.desktopId === w.tillA.desktopId)).toMatchObject({ sells: false, why: [], waitingForReload: 'other_build', page: { build: 'build-old' } })
+      // Till B's window is not open (its shell never connected): nothing to reload.
+      expect(tills.find((t: any) => t.desktopId === w.tillB.desktopId)).toMatchObject({ waitingForReload: null, window: { open: false } })
+    } finally {
+      config.node.role = saved
+    }
+  })
+
+  it('a till switched off with its window open: once its presence reads it gone, its window is closed and nothing waits', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat({ window: { open: true, since: new Date(clock - 60_000).toISOString() } })
+    await sayWindowWord(page('build-old').word('idle'), w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!).toMatchObject({ window: { open: true, from: 'shell' }, waitingForReload: 'other_build' })
+    // Connected, it stays open for as long as it beats, past the word's life.
+    await at(WORD_LIFE_MS + 61_000)
+    await shell.heartbeat()
+    await at(WORD_LIFE_MS + 121_000)
+    await shell.heartbeat()
+    expect((await answer(w.orgId, w.tillA.desktopId))!.window.open).toBe(true)
+    // Switched off: no close of its socket reaches the hub, and its heartbeat stops.
+    await at(WORD_LIFE_MS + 121_000 + 90_000)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.window.open).toBe(true)
+    await at(WORD_LIFE_MS + 121_000 + 91_000)
+    expect((await answer(w.orgId, w.tillA.desktopId))!).toMatchObject({ sells: false, window: { open: false, from: 'shell' }, waitingForReload: null })
+  })
+
   it('the window as the shell says it in its heartbeat and its report, over its connection', async () => {
     const w = await world()
     const shell = await connect(w.tillA.token)
@@ -593,6 +701,111 @@ describe('row 93: the latest word of each kind', () => {
     // Said again, it is kept.
     expect((await sayWord(w.orgId, w.sellerToken, p.word('sale', { sessionId: w.session }), w.tillA.token)).body).toMatchObject({ taken: true })
     expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['sale_in_hand'])
+  })
+
+  it('nine loads with a sale in hand: none of their words is cut; idle ones go first, and beyond the bound the oldest are folded', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    const loads = Array.from({ length: MAX_WORDS + 1 }, () => page())
+    for (const [i, p] of loads.entries()) {
+      await at(WORD_LIFE_MS + 1_000 + i * 1_000)
+      await sayWindowWord(p.word('idle'), w.tillA.token)
+      await sayWord(w.orgId, w.sellerToken, p.word('sale', { sessionId: w.session }), w.tillA.token)
+    }
+    // An idle page after them: it does not push out a sale.
+    await sayWindowWord(page().word('idle'), w.tillA.token)
+    let row: any = await Desktop.findById(w.tillA.desktopId).lean()
+    const inHand = (row.lastPresence.words as any[]).filter(x => x.state === 'sale').map(x => x.load).sort()
+    expect(inHand).toEqual(loads.map(p => p.load).sort())
+    // Eight of them say "done": the ninth, the first to have spoken, still holds its till.
+    for (const p of loads.slice(1)) await sayWindowWord(p.word('idle'), w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['sale_in_hand'])
+    await sayWindowWord(loads[0].word('idle'), w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+    row = await Desktop.findById(w.tillA.desktopId).lean()
+    expect(row.lastPresence.words.length).toBeLessThanOrEqual(MAX_WORDS)
+
+    // The bound of words in hand: beyond it the oldest are folded into one word per state, which holds every device
+    // they named until the last of them expires, and is never dropped for an idle one.
+    const now = clock
+    const word = (i: number, state: 'idle' | 'sale' | 'storno', deviceIds: string[] = []) => ({
+      load: `load-x-${i}`, seq: 1, state, deviceIds, byToken: false, at: new Date(now - i * 100), expiresAt: new Date(now + WORD_LIFE_MS - i * 100),
+    })
+    const many = [
+      ...Array.from({ length: MAX_IN_HAND + 3 }, (_, i) => word(i, i % 2 ? 'storno' : 'sale', [`dev-${i}`])),
+      ...Array.from({ length: 5 }, (_, i) => word(100 + i, 'idle')),
+    ]
+    const bounded = boundWords(many as any, now)
+    expect(bounded.filter(x => x.state === 'idle')).toEqual([])
+    expect(bounded.length).toBeLessThanOrEqual(MAX_IN_HAND)
+    expect(new Set(bounded.flatMap(x => x.deviceIds))).toEqual(new Set(many.filter(x => x.state !== 'idle').flatMap(x => x.deviceIds)))
+    const folded = bounded.filter(x => x.load.startsWith(FOLDED_LOAD))
+    expect(folded.map(x => x.state).sort()).toEqual(['sale', 'storno'])
+    expect(Math.max(...folded.map(x => x.expiresAt.getTime()))).toBe(now + WORD_LIFE_MS - (MAX_IN_HAND - 2) * 100)
+    // Expired words go first of all.
+    expect(boundWords([word(1, 'sale'), { ...word(2, 'sale'), expiresAt: new Date(now - 1) }] as any, now).map(x => x.load)).toEqual(['load-x-1'])
+  })
+
+  it('a report whose row other processes took every time is answered 503 with Retry-After, its version not written', async () => {
+    const w = await world()
+    const put = (body: Record<string, unknown>) => app.handle(new Request('http://localhost/api/desktop/v1/self', {
+      method: 'PUT', headers: { authorization: `Bearer ${w.tillA.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }))
+    expect((await put({ seq: 1, appVersion: '0.2.0' })).status).toBe(200)
+    const updateOne = Desktop.updateOne.bind(Desktop)
+    let lost = 0
+    ;(Desktop as any).updateOne = (filter: any, ...rest: any[]) => {
+      if (filter && 'lastPresence.report.takenAt' in filter) {
+        lost++
+        return Promise.resolve({ matchedCount: 0, modifiedCount: 0 })
+      }
+      return (updateOne as any)(filter, ...rest)
+    }
+    try {
+      const res = await put({ seq: 2, appVersion: '0.3.0' })
+      expect(res.status).toBe(503)
+      expect(res.headers.get('retry-after')).toBe('10')
+      expect(((await res.json()) as any).older).toBeUndefined()
+      expect(lost).toBe(4)
+    } finally {
+      ;(Desktop as any).updateOne = updateOne
+    }
+    expect(((await Desktop.findById(w.tillA.desktopId).lean()) as any).appVersion).toBe('0.2.0')
+    // Sent again, it is kept.
+    expect((await put({ seq: 2, appVersion: '0.3.0' })).status).toBe(200)
+    expect(((await Desktop.findById(w.tillA.desktopId).lean()) as any).appVersion).toBe('0.3.0')
+  })
+
+  it('a report counter set back has its escapes: placed more than 30 s after the one kept, or on a newer connection', async () => {
+    const w = await world()
+    const put = (body: Record<string, unknown>) => app.handle(new Request('http://localhost/api/desktop/v1/self', {
+      method: 'PUT', headers: { authorization: `Bearer ${w.tillA.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })).then((r: Response) => r.json() as any)
+    const version = async () => ((await Desktop.findById(w.tillA.desktopId).lean()) as any).appVersion
+    const shell = await connect(w.tillA.token)
+    await at(1_000)
+    await put({ seq: 50, appVersion: '0.3.0', clientTime: new Date(clock).toISOString() })
+    // Lower, placed within 30 s of it, on the same connection: an older report.
+    await at(2_000)
+    expect((await put({ seq: 3, appVersion: '0.2.0', clientTime: new Date(clock).toISOString() })).older).toBe(true)
+    expect(await version()).toBe('0.3.0')
+    // Placed more than 30 s after the one kept: the shell's counter was set back.
+    await at(1_000 + CLOCK_SET_BACK_MS + 1_000)
+    expect((await put({ seq: 4, appVersion: '0.3.1', clientTime: new Date(clock).toISOString() })).older).toBeUndefined()
+    expect(await version()).toBe('0.3.1')
+    // Its clock set back too, after a restart: the first report on the new connection is taken.
+    await at(1_000 + CLOCK_SET_BACK_MS + 5_000)
+    await shell.close()
+    await connect(w.tillA.token)
+    await at(1_000 + CLOCK_SET_BACK_MS + 6_000)
+    expect((await put({ seq: 1, appVersion: '0.3.2', clientTime: new Date(T0 - 60 * 60_000).toISOString() })).older).toBeUndefined()
+    expect(await version()).toBe('0.3.2')
+    // And counted on from there.
+    expect((await put({ seq: 2, appVersion: '0.3.3', clientTime: new Date(T0 - 60 * 60_000 + 1_000).toISOString() })).older).toBeUndefined()
+    expect((await put({ seq: 1, appVersion: '0.3.2', clientTime: new Date(T0 - 60 * 60_000).toISOString() })).older).toBe(true)
+    expect(await version()).toBe('0.3.3')
   })
 
   it('a report placed by the till\'s clock: older within 30 s is refused, and taken after them (a clock set back)', async () => {

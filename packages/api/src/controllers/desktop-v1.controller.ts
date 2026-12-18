@@ -381,9 +381,14 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
    */
   .put(
     '/self',
-    async ({ body, desktop, headers }: any) => {
+    async ({ body, desktop, headers, set, status }: any) => {
       const { window, ...report } = body
-      const { recoveryReceived, older } = await reportSelf(desktop, { ...report, ip: clientIp(headers) })
+      const { recoveryReceived, older, lost } = await reportSelf(desktop, { ...report, ip: clientIp(headers) })
+      if (lost) {
+        // #1286: its row taken by other processes every time, so nothing was kept: never answered as an older report.
+        set.headers['retry-after'] = '10'
+        return status(503, { code: 'report_not_kept', message: 'The report could not be kept just now. Send it again.' })
+      }
       // #1286: whether the till's window is open, and since when, kept by its own moment (row 93) whatever the
       // report's own order: a report says it as it stood when the report was made.
       if (window) await takeWindowWord(String(desktop.orgId), String(desktop._id), window)

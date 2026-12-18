@@ -625,6 +625,7 @@ paths = [
   "lgr:packages/api/src/invoicing/controllers/till-word.controller.ts",
   "lgr:packages/api/src/controllers/desktop-tills.controller.ts",
   "lgr:packages/ui-shared/src/cash-register/till-word.ts",
+  "lgr:packages/ui-shared/src/cash-register/use-till-word-hold.ts",
   "lgr:packages/tests/src/integration/till-sells.flow.test.ts",
   "lgr:packages/tests/src/unit/till-word.test.ts",
 ]

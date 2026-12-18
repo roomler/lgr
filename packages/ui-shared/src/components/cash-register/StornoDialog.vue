@@ -134,7 +134,7 @@ import { intlLocale } from '../../format/format'
  * (`config/pos-totals#partOfLine`), and the refund goes by the method the operator picks, or as the sale was paid.
  * The journal and a sale's page both open this dialog, on the till's sale and on a back-office one.
  */
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { partOfLine } from 'config/pos-totals'
 import { httpClient } from '../../composables/useHttpClient'
@@ -143,7 +143,8 @@ import { useCurrency } from '../../composables/useCurrency'
 import { receiptRefusalMessage } from '../../cash-register/receipt-refusal'
 import { canPickPart } from '../../cash-register/storno'
 import { paymentMethodKey } from '../../composables/usePaymentMethods'
-import { stornoHold, tillWordHold } from '../../cash-register/till-word'
+import { stornoHold } from '../../cash-register/till-word'
+import { useTillWordHold } from '../../cash-register/use-till-word-hold'
 
 export interface StornoTarget {
   id: string
@@ -281,19 +282,13 @@ watch(() => (props.modelValue ? props.sale?.id : null), (id) => {
  * whose device would print it (`cash-register/till-word.ts#stornoHold`). A back-office sale's storno prints nothing
  * (`needsSession`), so it holds no till.
  */
-const tillHold = tillWordHold()
-watch(
-  () => JSON.stringify(stornoHold({
-    open: !!props.modelValue,
-    submitting: submitting.value,
-    saleId: props.sale?.id,
-    printsOnTill: needsSession.value,
-    sessionId: targetSession.value?.id ?? targetSession.value?._id ?? props.sale?.sessionId,
-  })),
-  held => tillHold.set(JSON.parse(held)),
-  { immediate: true },
-)
-onBeforeUnmount(() => tillHold.release())
+useTillWordHold(() => stornoHold({
+  open: !!props.modelValue,
+  submitting: submitting.value,
+  saleId: props.sale?.id,
+  printsOnTill: needsSession.value,
+  sessionId: targetSession.value?.id ?? targetSession.value?._id ?? props.sale?.sessionId,
+}))
 
 // #155: one Idempotency-Key per storno attempt (see ui-shared/composables/idempotency).
 const attempt = createIdempotentAction()

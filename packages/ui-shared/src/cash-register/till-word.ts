@@ -1,4 +1,4 @@
-import { getOrg } from '../session/session'
+import { claims, getOrg, personKey } from '../session/session'
 import { freshToken } from '../session/refresh'
 
 /**
@@ -10,12 +10,20 @@ import { freshToken } from '../session/refresh'
  *   `startPath`), signed in or not: "idle", and again every 60 s (`web/src/main.ts` starts it). A till's window is
  *   the shell's loopback proxy, `http://127.0.0.1:<port>` (`desktop/src-tauri/src/proxy.rs`), which adds the till's
  *   own credential to every request: the word goes to `POST /api/till-word`, which needs no signed-in person and
- *   takes "idle" only. Its answer confirms the window is a till's (`till: true`); a refusal ends these words.
- * - **A sale or a storno in hand** (`tillWordHold`), from the sale page and the storno's dialog: said at once with
- *   the person's session (`POST /org/:orgId/trade/pos/till-word`), again every 30 s while it is, and "done" when it
- *   ends. Outside a till's window (a browser, a desktop registered to the cloud) only these are said.
+ *   holds the credential's own till only. Its answer confirms the window is a till's (`till: true`).
+ * - **A sale or a storno in hand** (`tillWordHold`), from the sale page and the storno's dialog: said at once, again
+ *   every 30 s while it is, and "done" when it ends. With the person's session (`POST /org/:orgId/trade/pos/till-word`),
+ *   which names the device it prints on; and in a till's window ALSO on the till's own route, by its credential, so
+ *   that a person who may not say it (a 403), a session that has lapsed or a person's route that fails for good never
+ *   leaves the till free while something is in hand. Outside a till's window (a browser, a desktop registered to the
+ *   cloud) only these words are said, on the person's route alone.
+ * - **The person** is read at every word: a refusal (403) silences the person's route for that person only, and a
+ *   new person (a PIN sign-in, which changes the person without a reload) is asked again at once.
  * - Every word not answered is said again every 10 s, so the page says it as soon as it reaches the hub after the
- *   hub or its own shell was away; a 503 (its row taken by others every time) is not an answer.
+ *   hub or its own shell was away; a 503 (its row taken by others every time) is not an answer. A refusal of the
+ *   till's route (a key rotated, a credential refused for a while) is tried again after a back-off, 10 s doubling up
+ *   to 5 minutes, never given up: only an answer that the request carried no till's credential at all
+ *   (`till_required`, a loopback page that is no shell's proxy) ends the till's route for the page's life.
  * - Each word names this page's load and counts on within it, and names its build (`<meta name="lgr-build">`).
  *
  * ⚠ Its own `fetch`, never the app's HTTP client: that one shows a snackbar for every network failure, and a word
@@ -26,6 +34,8 @@ export const IN_HAND_MS = 30_000
 export const IDLE_MS = 60_000
 export const RETRY_MS = 10_000
 export const TICK_MS = 5_000
+/** The till's route, refused, is tried again after 10 s, doubling, at most this long apart. */
+export const TILL_BACKOFF_MAX_MS = 5 * 60_000
 const ANSWER_MS = 10_000
 
 export type TillWordState = 'idle' | 'sale' | 'storno'
@@ -45,6 +55,8 @@ export interface TillWordEnv {
   orgId: () => string | undefined
   /** The person's bearer, fresh. */
   token: () => Promise<string | null | undefined>
+  /** Who is signed in now ('' for nobody): a PIN sign-in changes it without a reload. */
+  person: () => string
   build: () => string
   /** Whether this page runs in a till's window behind a shop's server: the shell's loopback origin. */
   tillWindow: () => boolean
@@ -79,29 +91,37 @@ export interface TillWord {
   readonly load: string
 }
 
-const IDLE_KEY = JSON.stringify({ state: 'idle' })
+type Route = 'till' | 'person'
+type Word = { state: TillWordState; sessionId?: string; documentId?: string }
+/** What became of a word on one route: kept, refused for good (said no more there), or to be said again. */
+type Outcome = 'ok' | 'refused' | 'retry'
 
 export function createTillWord(env: TillWordEnv): TillWord {
   const load = env.randomId()
   const loadedAt = new Date(env.now()).toISOString()
   let seq = 0
   let started = false
-  /** In a till's window, until the hub says it is not (its credential refused). */
+  /** In a till's window: until the hub answers that the request carried no till's credential at all. */
   let tillWindow = false
   /** The hub tied this page's word to its till. */
   let tied = false
-  /** This person may not say a word in hand (403): said no more. */
-  let personRefused = false
+  /** The till's route, refused: how many times in a row, and not before when it is tried again. */
+  let tillRefusals = 0
+  let tillNextAt = 0
+  /** The person whose word in hand the hub refused (403): their route is said no more, until another signs in. */
+  let refusedPerson: string | null = null
+  /** A word in hand the person's route kept, which its "done" ends there too. */
+  let personHolds = false
   let inFlight: Promise<void> | null = null
   let pending = false
   let answeredAt = 0
   let triedAt = 0
-  /** The last word the hub heard, '' before any. */
-  let lastAnswered = ''
+  /** The last word heard, the routes it went by and the person it went as; null before any. */
+  let heard: { word: string; routes: Route[]; person: string } | null = null
   const holds = new Map<symbol, TillHold>()
 
   /** What the page holds now: a storno before a sale, since it names the sale it reverses. */
-  function current(): { state: TillWordState; sessionId?: string; documentId?: string } {
+  function current(): Word {
     const all = [...holds.values()]
     const storno = all.find(h => h.state === 'storno')
     const sale = all.find(h => h.state === 'sale')
@@ -114,18 +134,38 @@ export function createTillWord(env: TillWordEnv): TillWord {
     }
   }
 
-  /** Where a word goes: the till's own route, the person's, nowhere (nothing to say), or later (no session yet). */
-  function routeOf(word: { state: TillWordState }): 'till' | 'person' | 'nothing' | 'later' {
-    if (word.state === 'idle') {
-      if (tillWindow) return 'till'
-      // Outside a till's window an idle word names no till: said only as the "done" of a word in hand.
-      return lastAnswered && lastAnswered !== IDLE_KEY && env.orgId() && !personRefused ? 'person' : 'nothing'
-    }
-    if (personRefused) return 'nothing'
-    return env.orgId() ? 'person' : 'later'
+  function personMaySay(): boolean {
+    return !!env.orgId() && refusedPerson !== env.person()
   }
 
-  async function send(word: ReturnType<typeof current>, via: 'till' | 'person'): Promise<Response> {
+  /**
+   * Where a word goes. A word in hand: the till's own route in a till's window, and the person's whenever there is
+   * one who may say it. Idle: the till's route in a till's window, and the person's as the "done" of a word in hand
+   * it kept. 'later': a word in hand with nobody signed in outside a till's window, said once someone is.
+   */
+  function routesOf(word: Word): Route[] | 'later' {
+    const routes: Route[] = []
+    if (tillWindow) routes.push('till')
+    if (word.state === 'idle') {
+      if (personHolds && personMaySay()) routes.push('person')
+      return routes
+    }
+    if (personMaySay()) routes.push('person')
+    if (!routes.length && !env.orgId()) return 'later'
+    return routes
+  }
+
+  /** Whether what the page holds, or who may say it, changed since the last word heard. */
+  function needsSay(): boolean {
+    const word = current()
+    if (!heard || JSON.stringify(word) !== heard.word) return true
+    const routes = routesOf(word)
+    if (routes === 'later') return false
+    // A person who may say it now and did not then: a PIN sign-in after a refusal, or after nobody.
+    return routes.includes('person') && (!heard.routes.includes('person') || heard.person !== env.person())
+  }
+
+  async function send(word: Word, via: Route): Promise<Response> {
     const body = JSON.stringify({ load, seq: ++seq, build: env.build(), loadedAt, ...word })
     if (via === 'till') {
       return env.fetch('/api/till-word', {
@@ -145,54 +185,79 @@ export function createTillWord(env: TillWordEnv): TillWord {
     })
   }
 
+  async function sayOn(word: Word, via: Route): Promise<Outcome> {
+    const person = env.person()
+    let res: Response
+    try {
+      res = await send(word, via)
+    } catch {
+      return 'retry'
+    }
+    if (via === 'till') {
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        const data: any = await res.json().catch(() => /* a refusal with no body of ours: not a proof, tried again */ null)
+        if (res.status === 401 && data?.code === 'till_required') {
+          // The request carried no till's credential: no shell's proxy stands behind this page (a loopback page of
+          // a developer's). Proven, so the till's route ends for the page's life.
+          tillWindow = false
+          tied = false
+          return 'refused'
+        }
+        // A credential refused for a while (a key rotated, a token being renewed): tried again, later each time.
+        tillRefusals++
+        tillNextAt = env.now() + Math.min(RETRY_MS * 2 ** (tillRefusals - 1), TILL_BACKOFF_MAX_MS)
+        return 'retry'
+      }
+      if (!res.ok) return 'retry'
+      const data: any = await res.json().catch(() => /* a body that is not JSON: the word was heard, the tie is unknown */ null)
+      tied = !!data?.till
+      tillRefusals = 0
+      tillNextAt = 0
+      return 'ok'
+    }
+    if (res.status === 403) {
+      refusedPerson = person
+      return 'refused'
+    }
+    if (!res.ok) return 'retry'
+    personHolds = word.state !== 'idle'
+    return 'ok'
+  }
+
   async function sayNow(): Promise<void> {
     const word = current()
-    const key = JSON.stringify(word)
-    const via = routeOf(word)
-    if (via === 'nothing') {
-      pending = false
-      lastAnswered = key
-      return
-    }
-    if (via === 'later') {
-      pending = true
-      triedAt = env.now()
-      return
-    }
+    const routes = routesOf(word)
     triedAt = env.now()
-    try {
-      const res = await send(word, via)
-      if (via === 'till' && (res.status === 401 || res.status === 403 || res.status === 404)) {
-        // Not a till's window after all (a loopback address that is no shell's proxy): only words in hand, then.
-        tillWindow = false
-        tied = false
-        pending = false
-        lastAnswered = ''
-        return
-      }
-      if (via === 'person' && res.status === 403) {
-        personRefused = true
-        pending = false
-        lastAnswered = key
-        return
-      }
-      if (!res.ok) throw new Error(String(res.status))
-      const data: any = await res.json().catch(() => /* a body that is not JSON: the word was heard, the tie is unknown */ null)
-      if (via === 'till') tied = !!data?.till
-      pending = false
-      answeredAt = env.now()
-      lastAnswered = key
-    } catch {
+    if (routes === 'later') {
       pending = true
+      return
     }
+    const person = env.person()
+    let again = false
+    const said: Route[] = []
+    // The till's route first: a word in hand the person's route keeps after it (a higher count) names its device.
+    for (const via of routes) {
+      if (via === 'till' && env.now() < tillNextAt) {
+        again = true
+        continue
+      }
+      const outcome = await sayOn(word, via)
+      if (outcome === 'retry') again = true
+      if (outcome === 'ok') said.push(via)
+    }
+    if (word.state === 'idle' && !routes.includes('person')) personHolds = false
+    pending = again
+    if (again) return
+    answeredAt = env.now()
+    heard = { word: JSON.stringify(word), routes: said, person }
   }
 
   function say(): void {
     if (inFlight) return
     inFlight = sayNow().finally(() => {
       inFlight = null
-      // What it holds changed while the word was on its way: say the new one now.
-      if (!pending && JSON.stringify(current()) !== lastAnswered) say()
+      // What it holds, or who may say it, changed while the word was on its way: say it now.
+      if (!pending && needsSay()) say()
     })
   }
 
@@ -202,9 +267,8 @@ export function createTillWord(env: TillWordEnv): TillWord {
       if (now - triedAt >= RETRY_MS) say()
       return
     }
-    const word = current()
-    if (JSON.stringify(word) !== lastAnswered) say()
-    else if (word.state !== 'idle' ? now - answeredAt >= IN_HAND_MS : tied && now - answeredAt >= IDLE_MS) say()
+    if (needsSay()) say()
+    else if (current().state !== 'idle' ? now - answeredAt >= IN_HAND_MS : tied && now - answeredAt >= IDLE_MS) say()
   }
 
   function start(): void {
@@ -223,7 +287,7 @@ export function createTillWord(env: TillWordEnv): TillWord {
       const me = Symbol('till-hold')
       const changed = () => {
         if (!started) start()
-        else if (JSON.stringify(current()) !== lastAnswered) say()
+        else if (needsSay()) say()
       }
       return {
         set(hold) {
@@ -249,23 +313,51 @@ function randomId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
 }
 
+/** The globals a page's word reads: the browser's, or a test's. */
+export interface PageGlobals {
+  location?: { hostname: string }
+  document?: { querySelector: (selector: string) => { getAttribute: (name: string) => string | null } | null }
+  fetch: (url: string, init: RequestInit) => Promise<Response>
+  setInterval: (fn: () => void, ms: number) => unknown
+  addEventListener?: (type: string, fn: () => void) => void
+}
+
+/** The session's side of the word: the browser's session, or a test's. */
+export type PageSession = Pick<TillWordEnv, 'orgId' | 'token' | 'person'>
+
+const browserSession: PageSession = {
+  orgId: () => getOrg()?.id,
+  token: () => freshToken(30_000),
+  person: () => personKey(claims()),
+}
+
+/**
+ * The page's world from its globals. A till's window is the shell's loopback proxy (`127.0.0.1`); its build is the
+ * one `index.html` names.
+ */
+export function pageEnv(g: PageGlobals, session: PageSession = browserSession): TillWordEnv {
+  return {
+    now: () => Date.now(),
+    fetch: (url, init) => g.fetch(url, init),
+    ...session,
+    build: () => g.document?.querySelector('meta[name="lgr-build"]')?.getAttribute('content') ?? '',
+    tillWindow: () => g.location?.hostname === '127.0.0.1',
+    every: (fn, ms) => { g.setInterval(fn, ms) },
+    onOnline: fn => g.addEventListener?.('online', () => fn()),
+    randomId,
+  }
+}
+
 let page: TillWord | null = null
 function thisPage(): TillWord {
-  page ??= createTillWord({
-    now: () => Date.now(),
-    fetch: (url, init) => fetch(url, init),
-    orgId: () => getOrg()?.id,
-    token: () => freshToken(30_000),
-    build: () => (typeof document !== 'undefined' ? document.querySelector('meta[name="lgr-build"]')?.getAttribute('content') ?? '' : ''),
-    tillWindow: () => typeof location !== 'undefined' && location.hostname === '127.0.0.1',
-    every: (fn, ms) => { setInterval(fn, ms) },
-    onOnline: fn => window.addEventListener('online', () => fn()),
-    randomId,
-  })
+  page ??= createTillWord(pageEnv(window as unknown as PageGlobals))
   return page
 }
 
-/** The page has loaded: say so, and keep saying what it holds. Once per load; the app calls it at its start. */
+/**
+ * The page has loaded: say so, and keep saying what it holds. Once per load; the app calls it at its start
+ * (`web/src/main.ts`), before anything else can fail, whatever page it opens on. Nothing outside a browser.
+ */
 export function startTillWord(): void {
   if (typeof window === 'undefined') return
   thisPage().start()
