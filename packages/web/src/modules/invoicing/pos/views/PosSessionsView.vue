@@ -79,7 +79,7 @@
                 size="x-small"
                 color="info"
                 variant="tonal"
-                prepend-icon="mdi-clock-check-outline"
+                prepend-icon="mdi-clock-outline"
                 :title="$t('pos.sessions.autoClosedTitle', { at: formatDateTime(item.autoClosedAt) })"
                 data-testid="session-auto-closed"
               >

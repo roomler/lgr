@@ -54,5 +54,5 @@ requirements added since.
    the next look (`judgeLostZ`): registers that held something and now hold nothing, or a counter that moved, say it
    printed, and it is recorded without its answer and not printed again. A device that cannot say leaves it
    `unknown`, and nothing prints on the device until a manager looks at it and says.
-5. **By hand** from POS Sessions (`POST /trade/pos/session/:id/owed-z`, `till.manage-sessions`): print it now, or, on
+5. **By hand** from POS Sessions (`POST /trade/pos/session/:id/owed-z`: the till's rule, `till.sell`, then `till.manage-sessions` in the controller): print it now, or, on
    an `unknown` attempt, the manager's word: printed (closed without its answer) or not (it prints).

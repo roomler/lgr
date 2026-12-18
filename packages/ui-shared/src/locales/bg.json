@@ -1568,7 +1568,10 @@
         "void": "Анулиране",
         "x_report": "X отчет",
         "z_report": "Z отчет",
-        "z_report_failed": "Неуспешен Z отчет"
+        "z_report_failed": "Неуспешен Z отчет",
+        "auto_close": "Затворена автоматично",
+        "z_owed": "Дължим Z-отчет",
+        "z_report_found": "Z-отчетът се оказа отпечатан"
       },
       "module": {
         "accounting": "Счетоводство",
@@ -2181,7 +2184,9 @@
         "written": "Записани",
         "yearToDate": "От началото на годината",
         "zReport": "Z-отчет",
-        "zReportNumber": "Z-отчет №"
+        "zReportNumber": "Z-отчет №",
+        "autoClosedAt": "Затворена автоматично в",
+        "zOwed": "Дължим Z-отчет"
       }
     }
   },

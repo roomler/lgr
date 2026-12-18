@@ -1568,7 +1568,10 @@
         "void": "Voided",
         "x_report": "X report",
         "z_report": "Z report",
-        "z_report_failed": "Z report failed"
+        "z_report_failed": "Z report failed",
+        "auto_close": "Closed by itself",
+        "z_owed": "Z-report owed",
+        "z_report_found": "Z-report found printed"
       },
       "module": {
         "accounting": "Accounting",
@@ -2181,7 +2184,9 @@
         "written": "Written",
         "yearToDate": "Year to date",
         "zReport": "Z-report",
-        "zReportNumber": "Z-report No."
+        "zReportNumber": "Z-report No.",
+        "autoClosedAt": "Closed by itself at",
+        "zOwed": "Z-report owed"
       }
     }
   },

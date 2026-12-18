@@ -143,7 +143,8 @@ function mayHavePrinted(owing: any[]): ZOwedError {
   )
 }
 
-const owingOn = (deviceId: string): Promise<any[]> =>
+/** The sessions owing a Z on the device, oldest first. An id that is no device's (a test's name) owes nothing. */
+const owingOn = (deviceId: string): Promise<any[]> => !/^[0-9a-f]{24}$/i.test(deviceId) ? Promise.resolve([]) :
   POSSession.find({ 'zOwed.deviceId': deviceId, fiscalStatus: 'owed' }).sort({ closedAt: 1, _id: 1 }).lean().exec() as Promise<any[]>
 
 function audit(s: any, action: string, actor: OwedZActor, entityName?: string) {
@@ -197,7 +198,13 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
   const attempted = owing.find(s => s.zOwed?.attemptedAt)
   if (attempted) {
     const before: ZEvidence = { counterBefore: attempted.zOwed.counterBefore, registersBefore: attempted.zOwed.registersBefore }
-    const verdict = judgeLostZ(before, await readZEvidence(p))
+    const now = await readZEvidence(p)
+    // A device that answers neither read is not there to ask (its bridge dropped and is not yet unregistered): the
+    // next look asks again. Only a device that answers and still cannot tell makes the attempt `unknown`.
+    if (now.counterBefore === undefined && now.registersBefore === undefined) {
+      throw new ZOwedError(`This fiscal device still owes the Z-report of session ${numbersOf(owing)}, which closed by itself, and it does not answer. Check that it is on and connected: the Z-report prints first, then the rest.`, 'away')
+    }
+    const verdict = judgeLostZ(before, now)
     if (verdict === 'unknown') {
       await POSSession.updateMany({ _id: { $in: owing.map(s => s._id) }, fiscalStatus: 'owed' }, { $set: { 'zOwed.state': 'unknown' } }).exec()
       throw mayHavePrinted(owing)

@@ -2181,7 +2181,10 @@
         "void": "Annulliert",
         "x_report": "X-Bericht",
         "z_report": "Z-Bericht",
-        "z_report_failed": "Z-Bericht fehlgeschlagen"
+        "z_report_failed": "Z-Bericht fehlgeschlagen",
+        "auto_close": "Automatisch geschlossen",
+        "z_owed": "Z-Bericht ausstehend",
+        "z_report_found": "Z-Bericht als gedruckt erkannt"
       },
       "module": {
         "accounting": "Buchhaltung",
@@ -2794,7 +2797,9 @@
         "written": "Geschrieben",
         "yearToDate": "Seit Jahresbeginn",
         "zReport": "Z-Bericht",
-        "zReportNumber": "Z-Bericht Nr."
+        "zReportNumber": "Z-Bericht Nr.",
+        "autoClosedAt": "Automatisch geschlossen um",
+        "zOwed": "Ausstehender Z-Bericht"
       }
     }
   },
