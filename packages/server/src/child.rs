@@ -67,6 +67,19 @@ pub struct Running {
     job: job::Job,
 }
 
+/// How long a child's own stop command may take to be taken: the API's `POST /stop` on its control
+/// socket, mongod's `shutdown` command. No answer within it, and the child is signalled.
+pub const STOP_ASK: Duration = Duration::from_secs(5);
+
+/// B44: the longest [`Running::stop`] of a child with this grace: the ask ([`STOP_ASK`]), the grace
+/// after it, and the grace again after the signal (on Unix a SIGTERM; on Windows a CTRL_BREAK, which
+/// under the SCM cannot be sent, and the child is ended at once). What the supervisor's pause of the
+/// API's time not served (`supervisor.rs#ApiWatch::asked_to_stop`) and the update helper's
+/// `LONGEST_STOP_SECS` are derived from: a stop that may take longer is one they would misjudge.
+pub const fn longest_stop(grace: Duration) -> Duration {
+    STOP_ASK.saturating_add(grace).saturating_add(grace)
+}
+
 /// A child's grace when nothing says otherwise: the tests' children. The real ones each carry
 /// their own (`ChildSpec::grace`): the API's covers its wait for a receipt, mongod's its checkpoint.
 #[cfg(test)]
@@ -123,7 +136,7 @@ impl Running {
             return self.child.wait().await.ok().and_then(|s| s.code());
         };
         if let Stop::Mongo { port, user, password } = how {
-            let asked = tokio::time::timeout(Duration::from_secs(5), crate::mongod::request_shutdown(*port, user, password)).await;
+            let asked = tokio::time::timeout(STOP_ASK, crate::mongod::request_shutdown(*port, user, password)).await;
             if matches!(asked, Ok(Ok(()))) {
                 if let Ok(Ok(status)) = tokio::time::timeout(grace, self.child.wait()).await {
                     self.kill_group(pid);
@@ -133,7 +146,7 @@ impl Running {
             tracing::warn!(?asked, "mongod did not stop on its shutdown command: signalling it");
         }
         if let Stop::Control { socket, secret } = how {
-            match crate::control::call(socket, secret, "POST", "/stop", Duration::from_secs(5)).await {
+            match crate::control::call(socket, secret, "POST", "/stop", STOP_ASK).await {
                 Ok((202, _)) => {
                     if let Ok(Ok(status)) = tokio::time::timeout(grace, self.child.wait()).await {
                         self.kill_group(pid);

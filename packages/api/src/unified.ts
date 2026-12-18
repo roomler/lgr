@@ -202,6 +202,8 @@ if (config.front.controlSocket && config.front.secret) {
       // What the updater defers on (FR-20.20): a till mid-session, a receipt mid-print.
       const posOpen = await POSSession.countDocuments({ status: { $in: ['open', 'closing_control'] }, ...(await homeScope()) })
         .exec().catch(() => null)
+      // B44: the background tasks this process runs, the count the drain reads, and how long each has run.
+      const taskSecs = (await import('services/background/task.store')).taskStore.runningSecs()
       return {
         ok: !isStopping(),
         stopping: isStopping(),
@@ -210,6 +212,8 @@ if (config.front.controlSocket && config.front.secret) {
         uptimeSecs: Math.round((Date.now() - startedAt) / 1000),
         fiscalInFlight: fiscalInFlight(),
         posOpen,
+        backgroundTasks: taskSecs.length,
+        backgroundTaskSecs: taskSecs,
         pendingRequests: app.server?.pendingRequests ?? 0,
         pendingWebSockets: app.server?.pendingWebSockets ?? 0,
         schedulers: schedulerHealth(),

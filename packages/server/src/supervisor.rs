@@ -92,7 +92,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 ///   rest of this process. The tills' turn reads that word (B56).
 ///
 /// Every method takes `now`, seconds on this watch's own clock, so the tests run on a fake one.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ApiWatch {
     base: Instant,
     exits: u32,
@@ -104,6 +104,20 @@ pub struct ApiWatch {
     clean: bool,
     clean_secs: u64,
     last_look: Option<u64>,
+    /// The stop of the API the supervisor asked for ([`ApiWatch::asked_to_stop`]): the time not
+    /// served stands still from then until it serves again, exits unasked, or the pause's bound.
+    asked: Option<Asked>,
+    /// What a start after an asked stop is given before the pause ends: the update helper's down
+    /// rule (`Tuning::down_secs`), as `update/helper.json` tunes it.
+    start_secs: u64,
+}
+
+/// B44: a stop of the API the supervisor asked for: since when, and until when at most the time not
+/// served stands still for it ([`ApiWatch::pause_secs`]).
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    since: u64,
+    until: u64,
 }
 
 impl Default for ApiWatch {
@@ -114,7 +128,19 @@ impl Default for ApiWatch {
 
 impl ApiWatch {
     pub fn new() -> Self {
-        Self { base: Instant::now(), exits: 0, exit_at: Default::default(), served: false, serving_since: None, not_serving_since: None, clean: false, clean_secs: crate::helper::Tuning::default().clean_secs, last_look: None }
+        Self {
+            base: Instant::now(),
+            exits: 0,
+            exit_at: Default::default(),
+            served: false,
+            serving_since: None,
+            not_serving_since: None,
+            clean: false,
+            clean_secs: crate::helper::Tuning::default().clean_secs,
+            last_look: None,
+            asked: None,
+            start_secs: crate::helper::Tuning::default().down_secs,
+        }
     }
 
     /// Seconds on this watch's clock.
@@ -128,8 +154,57 @@ impl ApiWatch {
         self.clean_secs = secs;
     }
 
+    /// The time a start after an asked stop is given (the helper's down rule, `update/helper.json`).
+    pub fn set_start_secs(&mut self, secs: u64) {
+        self.start_secs = secs;
+    }
+
+    /// B44 (the step-1 review's F4): the supervisor asks the API to stop: `lgr-server restart api`, a
+    /// reload in place (setup), the service's own stop. Its stop and its start are no time not served:
+    /// today the stop waits up to `LGR_STOP_WAIT_MS` (25 s by default) for a receipt, within the
+    /// child's grace; the next step of B44 (W4) makes it wait for each fiscal operation in flight,
+    /// minutes, which counted would fail a good version at the three minutes. The count stands still
+    /// from here until the API serves again, or exits unasked (a crash, or a start that failed, counts
+    /// as before), and for [`ApiWatch::pause_secs`] of the child's `grace` at most: an API that never
+    /// serves again after an asked restart (a start that hangs before it listens) is counted from the
+    /// ask once the pause has run out, and the helper's down rule judges it.
+    pub fn asked_to_stop(&mut self, now: u64, grace: Duration) {
+        if self.asked.is_none() {
+            self.asked = Some(Asked { since: now, until: now.saturating_add(self.pause_secs(grace)) });
+        }
+    }
+
+    /// B44: how long an asked stop of a child with this `grace` stands the count still at most: its
+    /// longest stop (`child::longest_stop`: the ask, the grace, the grace again after the signal),
+    /// and then the start the helper's down rule gives an API that stopped serving
+    /// (`Tuning::down_secs`, [`ApiWatch::set_start_secs`]). With today's defaults 5 + 40 + 40 + 180 =
+    /// 265 s. It follows the grace: W4's longer grace lengthens it, and nothing else need change.
+    pub fn pause_secs(&self, grace: Duration) -> u64 {
+        crate::child::longest_stop(grace).as_secs().saturating_add(self.start_secs)
+    }
+
+    /// An asked stop whose pause has run out by `at` ends: the count resumes FROM THE ASK, the time of
+    /// the stop and the start that never served counted, and so does any time not served before it.
+    fn settle(&mut self, at: u64) {
+        if let Some(asked) = self.asked.filter(|a| at >= a.until) {
+            self.asked = None;
+            if self.served {
+                self.not_serving_since = Some(self.not_serving_since.map_or(asked.since, |since| since.min(asked.since)));
+            }
+        }
+    }
+
+    /// The count goes on from where it stood when the stop was asked, with the time since left out.
+    fn resume(&mut self, now: u64) {
+        if let Some(asked) = self.asked.take() {
+            self.not_serving_since = self.not_serving_since.map(|since| since + now.saturating_sub(asked.since));
+        }
+    }
+
     /// The API exited, or did not start, and the supervisor had not asked it to.
     pub fn exited(&mut self, now: u64) {
+        self.settle(now);
+        self.resume(now);
         self.exits = self.exits.saturating_add(1);
         self.exit_at.push_back(now);
         while self.exit_at.len() > EXITS_LISTED {
@@ -149,6 +224,8 @@ impl ApiWatch {
     pub fn looked(&mut self, now: u64, serving: bool) {
         self.last_look = Some(now);
         if serving {
+            // An API asked to stop serves again: the stop and the start are over.
+            self.asked = None;
             self.served = true;
             self.not_serving_since = None;
             let since = *self.serving_since.get_or_insert(now);
@@ -156,8 +233,10 @@ impl ApiWatch {
                 self.clean = true;
             }
         } else {
+            self.settle(now);
             self.serving_since = None;
-            if self.served && self.not_serving_since.is_none() {
+            // Not while it stops and starts again because it was asked to.
+            if self.served && self.not_serving_since.is_none() && self.asked.is_none() {
                 self.not_serving_since = Some(now);
             }
         }
@@ -184,20 +263,33 @@ impl ApiWatch {
     ///   asks of others saw (the update helper's watch, `lgr-server status`, the uplink's health,
     ///   each of which asks the API just before it reads this): from the first ask that found it not
     ///   serving to the latest ask, `null` until an ask found it so, and never "down since it went
-    ///   clean" for an API nobody asked. An exit once clean starts nothing by itself;
+    ///   clean" for an API nobody asked. An exit once clean starts nothing by itself. It stands
+    ///   still while the API stops and starts again because it was asked to (`stopAskedSecs`), for
+    ///   `stopAskedLimitSecs` at most, and is then counted from the ask;
+    /// - `stopAskedSecs`: how long ago the supervisor asked the API to stop, a restart or a reload,
+    ///   `null` once it serves again, exited unasked since, or the pause ran out
+    ///   ([`ApiWatch::asked_to_stop`]);
+    /// - `stopAskedLimitSecs`: how long that pause may last ([`ApiWatch::pause_secs`]), `null` with it;
     /// - `underWatch`: the version that runs is still under watch, its API has not yet served
     ///   `cleanSecs` with no exit. A status with no `apiWatch` (a supervisor from before it) is
     ///   unknown, never clean.
     pub fn json(&self, now: u64) -> serde_json::Value {
         // Once clean, as far as the latest ask saw: no ask, no time.
         let seen = if self.clean { self.last_look.unwrap_or(now).min(now) } else { now };
+        // An asked stop whose pause ran out, as far as that time was seen.
+        let mut me = self.clone();
+        me.settle(seen);
+        // Still asked to stop: as far as the ask.
+        let seen = me.asked.map_or(seen, |asked| seen.min(asked.since));
         serde_json::json!({
             "exits": self.exits,
             "exitSecsAgo": self.exit_at.iter().map(|at| now.saturating_sub(*at)).collect::<Vec<_>>(),
             "served": self.served,
-            "notServingSecs": self.not_serving_since.map(|since| seen.saturating_sub(since)),
+            "notServingSecs": me.not_serving_since.map(|since| seen.saturating_sub(since)),
             "underWatch": self.under_watch(),
             "cleanSecs": self.clean_secs,
+            "stopAskedSecs": me.asked.map(|asked| now.saturating_sub(asked.since)),
+            "stopAskedLimitSecs": me.asked.map(|asked| asked.until - asked.since),
         })
     }
 }
@@ -216,9 +308,14 @@ pub fn process_api_watch() -> Arc<Mutex<ApiWatch>> {
 pub fn api_watch_line(status: &serde_json::Value) -> Option<String> {
     let api = &status["apiWatch"];
     let exits = api["exits"].as_u64()?;
-    let serving = match (api["notServingSecs"].as_u64(), api["served"].as_bool()) {
-        (Some(secs), _) => format!("not serving for {secs} s"),
-        (None, Some(true)) => "serving".to_string(),
+    let serving = match (api["stopAskedSecs"].as_u64(), api["notServingSecs"].as_u64(), api["served"].as_bool()) {
+        // B44: an asked stop and start is neither serving nor counted as not serving.
+        (Some(asked), _, _) => match api["stopAskedLimitSecs"].as_u64() {
+            Some(limit) => format!("restarting on request for {asked} s (counted as not serving after {limit} s)"),
+            None => format!("restarting on request for {asked} s"),
+        },
+        (None, Some(secs), _) => format!("not serving for {secs} s"),
+        (None, None, Some(true)) => "serving".to_string(),
         _ => "not served yet".to_string(),
     };
     let watched = match crate::helper::under_watch(status) {
@@ -327,6 +424,14 @@ async fn keep(spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mpsc::R
                         reaction
                     }
                     cmd = ctl.recv() => {
+                        // B44: a stop asked for, a restart's or a shutdown's (a reload's too): its time,
+                        // and the start's after it, is no time not served, for as long as this grace lets
+                        // the stop take and a start is given ([`ApiWatch::pause_secs`]).
+                        if let Some(w) = &api {
+                            let mut w = w.lock().unwrap();
+                            let now = w.now();
+                            w.asked_to_stop(now, spec.grace);
+                        }
                         let code = running.stop(&spec.stop, spec.grace).await;
                         tracing::info!(child = %spec.name, ?code, "stopped");
                         set(&|s| { s.pid = None; s.last_exit = code; });
@@ -601,7 +706,11 @@ impl Supervisor {
     pub fn set_home(&self, version: String, root: Option<crate::install::Root>) {
         // B44: the word `underWatch` ends at the clean time the update helper confirms by.
         if let Some(r) = &root {
-            self.api_watch.lock().unwrap().set_clean_secs(crate::helper::Tuning::load(r).clean_secs);
+            let tuning = crate::helper::Tuning::load(r);
+            let mut w = self.api_watch.lock().unwrap();
+            w.set_clean_secs(tuning.clean_secs);
+            // B44: and a start after an asked stop is given the helper's down rule.
+            w.set_start_secs(tuning.down_secs);
         }
         *self.home.lock().unwrap() = Some((version, root));
     }
@@ -934,6 +1043,12 @@ mod tests {
 
     const FAST: Policy = Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: Duration::from_secs(30) };
 
+    /// The tests that use the process's one [`ApiWatch`] (each round of `run`), one at a time.
+    static PROCESS_WATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// The API's grace with the operator's default wait: 25 s and 15 s to close down.
+    const API_GRACE: Duration = crate::config::api_grace(crate::config::API_STOP_WAIT);
+
     /// A child that runs `script` in the platform's shell.
     fn shell(name: &str, script: &str) -> ChildSpec {
         let mut env = BTreeMap::new();
@@ -1013,10 +1128,158 @@ mod tests {
         sup.set_api_control(PathBuf::from("nowhere"), "secret".into());
         let first = wait_for(&sup, |s| s["children"][0]["state"] == "running").await;
         let pid = first["children"][0]["pid"].as_u64().unwrap();
+        {
+            let mut w = sup.api_watch.lock().unwrap();
+            let now = w.now();
+            w.looked(now, true);
+        }
         assert!(sup.restart(API_CHILD).await.ok);
         let again = wait_for(&sup, |s| s["children"][0]["state"] == "running" && s["children"][0]["pid"].as_u64() != Some(pid)).await;
         assert_eq!(again["apiWatch"]["exits"], 0);
+        // B44 (F4): its stop and its start are no time not served until it serves again.
+        assert!(again["apiWatch"]["stopAskedSecs"].is_u64(), "the keeper says the stop was asked: {again}");
+        {
+            let mut w = sup.api_watch.lock().unwrap();
+            let now = w.now();
+            w.looked(now, false);
+        }
+        assert!(sup.status()["apiWatch"]["notServingSecs"].is_null(), "{}", sup.status());
         sup.shutdown().await;
+    }
+
+    /// B44 (the step-1 review's F4), on a fake clock: a restart of the API the supervisor was asked
+    /// for, whose stop waits four minutes for a receipt, counts no time not served and no exit; a
+    /// real crash still counts as before, and so does a start after the asked stop that fails.
+    #[test]
+    fn an_asked_restart_of_four_minutes_counts_nothing_and_a_crash_still_counts() {
+        let mut w = ApiWatch::new();
+        for at in 0..=100 {
+            w.looked(at, true);
+        }
+        w.asked_to_stop(100, API_GRACE);
+        // The stop waits four minutes, the supervisor asking each second, then the start.
+        for at in 101..=350 {
+            w.looked(at, false);
+            assert!(w.json(at)["notServingSecs"].is_null(), "no time not served at {at} s: {}", w.json(at));
+        }
+        assert_eq!(w.json(350)["stopAskedSecs"], 250);
+        w.looked(351, true);
+        let j = w.json(351);
+        assert_eq!((j["exits"].as_u64(), j["stopAskedSecs"].is_null(), j["notServingSecs"].is_null()), (Some(0), true, true), "{j}");
+        // A real crash counts as before: from its exit.
+        w.exited(400);
+        assert_eq!(w.json(600)["notServingSecs"], 200);
+        w.looked(610, false);
+        assert_eq!(w.json(620)["notServingSecs"], 220);
+        // A start after an asked stop that fails is an exit, and the time runs from it.
+        w.looked(700, true);
+        w.asked_to_stop(800, API_GRACE);
+        for at in 801..1000 {
+            w.looked(at, false);
+        }
+        w.exited(1000);
+        let j = w.json(1100);
+        assert_eq!((j["exits"].as_u64(), j["notServingSecs"].as_u64()), (Some(2), Some(100)), "{j}");
+        // Time not served before the ask stands still through the stop, and goes on after it.
+        let mut w = ApiWatch::new();
+        w.looked(0, true);
+        w.looked(10, false);
+        w.asked_to_stop(50, API_GRACE);
+        w.looked(200, false);
+        assert_eq!(w.json(300)["notServingSecs"], 40, "as far as the ask");
+        w.exited(300);
+        assert_eq!(w.json(310)["notServingSecs"], 50, "the 40 s before the ask and the 10 s since the crash");
+    }
+
+    /// B44 (the fresh review's 1): an asked restart whose API never serves again (a start that hangs
+    /// before it listens, never serving and never exiting) is counted once the pause has run out: the
+    /// child's longest stop and the start the down rule gives, 265 s with the defaults, and then FROM
+    /// THE ASK, so the helper's three minutes fail it at once. Under watch and once clean alike.
+    #[test]
+    fn an_asked_restart_that_never_serves_again_is_counted_from_the_ask_after_the_pause() {
+        let mut w = ApiWatch::new();
+        let bound = w.pause_secs(API_GRACE);
+        assert_eq!(bound, 5 + 40 + 40 + 180, "the ask, the grace, the grace after the signal, the down rule");
+        for at in 0..=100 {
+            w.looked(at, true);
+        }
+        w.asked_to_stop(100, API_GRACE);
+        for at in 101..100 + bound {
+            w.looked(at, false);
+            assert!(w.json(at)["notServingSecs"].is_null(), "paused at {at} s: {}", w.json(at));
+        }
+        assert_eq!(w.json(100 + bound - 1)["stopAskedLimitSecs"], bound);
+        w.looked(100 + bound, false);
+        let j = w.json(100 + bound);
+        assert_eq!((j["notServingSecs"].as_u64(), j["stopAskedSecs"].is_null()), (Some(bound), true), "{j}");
+        assert_eq!(w.json(100 + bound + 10)["notServingSecs"], bound + 10);
+        assert_eq!(w.json(100 + bound + 10)["exits"], 0, "a start that hangs is no exit");
+        // The status read alone says it too, under watch.
+        let mut w = ApiWatch::new();
+        w.looked(0, true);
+        w.asked_to_stop(10, API_GRACE);
+        assert_eq!(w.json(10 + bound + 5)["notServingSecs"], bound + 5);
+        // Once clean the supervisor asks nothing: the ask of another (the helper's, a status) sees it.
+        let mut w = ApiWatch::new();
+        w.set_clean_secs(10);
+        w.looked(0, true);
+        w.looked(20, true);
+        w.asked_to_stop(30, API_GRACE);
+        w.looked(40, false);
+        assert!(w.json(10_000)["notServingSecs"].is_null(), "no ask since the pause ran out: nothing seen");
+        w.looked(30 + bound + 1, false);
+        assert_eq!(w.json(30 + bound + 1)["notServingSecs"], bound + 1);
+        // A down rule tuned shorter shortens the pause with it.
+        let mut w = ApiWatch::new();
+        w.set_start_secs(20);
+        assert_eq!(w.pause_secs(API_GRACE), 5 + 40 + 40 + 20);
+    }
+
+    /// B44 (the fresh review's 5d): the service's own stop and a reload in place (setup, FR-20.18)
+    /// are stops the supervisor asked for, as `restart api` is: no exit, and no time not served.
+    #[tokio::test]
+    async fn a_shutdown_and_a_reload_are_asked_stops_too() {
+        let sup = Supervisor::start(vec![sleeper(API_CHILD)], FAST);
+        sup.set_api_control(PathBuf::from("nowhere"), "secret".into());
+        wait_for(&sup, |s| s["children"][0]["state"] == "running").await;
+        {
+            let mut w = sup.api_watch.lock().unwrap();
+            let now = w.now();
+            w.looked(now, true);
+        }
+        sup.shutdown().await;
+        let j = sup.status()["apiWatch"].clone();
+        assert!(j["stopAskedSecs"].is_u64() && j["exits"] == 0, "the service's stop: {j}");
+
+        // A reload: `run`'s round ends with RELOAD, and its supervisor stops every child.
+        let _one = PROCESS_WATCH.lock().await;
+        #[cfg(windows)]
+        let endpoint = format!(r"\\.\pipe\lgr-server-test-reload-{}", std::process::id());
+        #[cfg(unix)]
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let endpoint = dir.path().join("control.sock").display().to_string();
+        let kept: Arc<Mutex<Option<Arc<Supervisor>>>> = Arc::new(Mutex::new(None));
+        let keep = kept.clone();
+        let code = run(endpoint, FAST, std::future::pending::<()>(), move |sup| async move {
+            sup.set_api_control(PathBuf::from("nowhere"), "secret".into());
+            sup.add(sleeper(API_CHILD));
+            wait_for(&sup, |s| s["children"][0]["state"] == "running").await;
+            {
+                // Serving, and no stop asked before this one.
+                let mut w = sup.api_watch.lock().unwrap();
+                let now = w.now();
+                w.looked(now, true);
+            }
+            *keep.lock().unwrap() = Some(sup.clone());
+            sup.request_reload();
+            Ok(())
+        })
+        .await;
+        assert_eq!(code, RELOAD);
+        let sup = kept.lock().unwrap().clone().unwrap();
+        let j = sup.status()["apiWatch"].clone();
+        assert!(j["stopAskedSecs"].is_u64(), "the reload's stop: {j}");
     }
 
     /// B44, on a fake clock: three exits, how long ago each was, and the time not served counted from
@@ -1066,6 +1329,12 @@ mod tests {
         w.looked(60, true);
         w.looked(360, true);
         assert_eq!(line(&w, 360).as_deref(), Some("  api      serving, 1 exits since the start"));
+        // B44: an asked stop and start says so, never "serving", and is then counted from the ask.
+        w.asked_to_stop(400, API_GRACE);
+        w.looked(401, false);
+        assert_eq!(line(&w, 412).as_deref(), Some("  api      restarting on request for 12 s (counted as not serving after 265 s), 1 exits since the start"));
+        w.looked(665, false);
+        assert_eq!(line(&w, 665).as_deref(), Some("  api      not serving for 265 s, 1 exits since the start"));
         assert_eq!(api_watch_line(&serde_json::json!({ "apiWatch": { "exits": 0 } })).as_deref(), Some("  api      not served yet, 0 exits since the start; under watch: unknown"));
         assert_eq!(api_watch_line(&serde_json::json!({ "apiWatch": null })), None);
         assert_eq!(api_watch_line(&serde_json::json!({})), None);
@@ -1181,6 +1450,7 @@ mod tests {
     /// process, and keeps the process's count; a supervisor of its own counts from nothing.
     #[test]
     fn a_reload_in_place_keeps_the_count() {
+        let _one = PROCESS_WATCH.blocking_lock();
         let first = Supervisor::of_process(FAST);
         let before = first.api_watch.lock().unwrap().exits;
         {
@@ -1320,6 +1590,7 @@ mod tests {
     /// says it stopped to start again in place, never with an exit code.
     #[tokio::test]
     async fn a_request_to_start_again_in_place_stops_everything_first() {
+        let _one = PROCESS_WATCH.lock().await;
         #[cfg(windows)]
         let endpoint = format!(r"\\.\pipe\lgr-server-test-reexec-{}", std::process::id());
         #[cfg(unix)]
@@ -1346,6 +1617,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_stop_asked_for_while_restarting_in_place_wins() {
+        let _one = PROCESS_WATCH.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let endpoint = dir.path().join("control.sock").display().to_string();
         let stop = Arc::new(tokio::sync::Notify::new());
