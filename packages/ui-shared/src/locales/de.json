@@ -2809,6 +2809,9 @@
         "zReportNumber": "Z-Bericht Nr.",
         "autoClosedAt": "Automatisch geschlossen um",
         "zInDoubtAt": "Z-Bericht unklar seit",
+        "autoCloseClaimedAt": "Automatischer Abschluss hält sie seit",
+        "closeInterruptedUntold": "Unterbrochener Abschluss noch nicht gemeldet",
+        "zNotRun": "Z-Bericht nachweislich nicht gelaufen",
         "zOwed": "Ausstehender Z-Bericht"
       }
     }

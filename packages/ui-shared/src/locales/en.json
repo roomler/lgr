@@ -2189,6 +2189,9 @@
         "zReportNumber": "Z-report No.",
         "autoClosedAt": "Closed by itself at",
         "zInDoubtAt": "Z-report in doubt since",
+        "autoCloseClaimedAt": "Automatic close holding it since",
+        "closeInterruptedUntold": "Interrupted close not yet told",
+        "zNotRun": "Z-report clearly not run",
         "zOwed": "Z-report owed"
       }
     }
