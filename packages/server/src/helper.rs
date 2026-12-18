@@ -177,9 +177,10 @@ pub struct Watch {
     /// the stop now seen began (on the caller's clock).
     stopped_secs: u64,
     stopping_since: Option<u64>,
-    /// B44 W5 (F7): the checkpoint of the stop the SCM reports, and until when (on the caller's
-    /// clock) its wait hint holds the watch still: from the time that checkpoint was first seen.
-    stop_hint: Option<(u32, u64)>,
+    /// B44 W5 (F7): the stop the SCM reports (the process stopping, B44 W6, and its checkpoint), and
+    /// until when (on the caller's clock) its wait hint holds the watch still: from the time that
+    /// checkpoint of that process was first seen.
+    stop_hint: Option<((Option<u32>, u32), u64)>,
 }
 
 /// B44: the longest stop of the service the watch counts nothing for, the ceiling of every pause for
@@ -201,7 +202,11 @@ pub struct Watch {
 ///   that cannot be sent) < the limit the service reports (`service::SCM_STOP_LIMIT`, 1800 s) < the
 ///   helper's own wait for a stop it asked (`pointer::HELPER_STOP_WAIT`, 1860 s) < this.
 /// - And the supervisor's own pause for an asked stop of the API (`stopAskedLimitSecs`, 5 + 1725 +
-///   1725 + 180 = 3635 s at most) < this, so the watch's pause for it (F8) is the supervisor's.
+///   1725 + 180 = 3635 s at most with the default `downSecs`) < this, so the watch's pause for it
+///   (F8) is the supervisor's. ⚠ With a `downSecs` tuned past 205 s (`helper.json`; the supervisor
+///   pauses `longest_stop` + `downSecs`, `Supervisor::set_home`) it is not: the watch stands still
+///   for this, then counts on its own clock (its deadline and its clean minutes run) for the rest of
+///   the supervisor's pause (B44 W6).
 ///
 /// ⚠ The helper's own unit on Ubuntu (`lgr-server-update.service`, written only by a package:
 /// `TimeoutStartSec=10h` since #1072, 45 minutes on a master whose last package is older) can be
@@ -270,14 +275,19 @@ impl Watch {
     /// reads it. A W5 service reports the time left to its own limit (`service::report_stop`), so a
     /// stop that deadlocks, ours or an operator's `Stop-Service`, holds the watch still only until
     /// that limit, never for [`LONGEST_STOP_SECS`]. A service that says no hint (Linux) is within it.
-    fn within_hint(&mut self, now: u64, hint: Option<(u32, u64)>) -> bool {
+    ///
+    /// B44 W6: keyed on the process that stops as well as on its checkpoint. Any look that is not a
+    /// stop forgets the hint; but a start and a second stop can both fall between two looks, and
+    /// that stop's checkpoint 1 is then not the first's: its own deadline, not the first's.
+    fn within_hint(&mut self, now: u64, pid: Option<u32>, hint: Option<(u32, u64)>) -> bool {
         let Some((checkpoint, secs)) = hint else {
             self.stop_hint = None;
             return true;
         };
+        let stop = (pid, checkpoint);
         match self.stop_hint {
-            Some((seen, _)) if seen == checkpoint => {}
-            _ => self.stop_hint = Some((checkpoint, now.saturating_add(secs))),
+            Some((seen, _)) if seen == stop => {}
+            _ => self.stop_hint = Some((stop, now.saturating_add(secs))),
         }
         self.stop_hint.is_some_and(|(_, until)| now < until)
     }
@@ -320,7 +330,7 @@ impl Watch {
                 .and_then(|h| h.api.as_ref())
                 .and_then(|a| a.stop_asked)
                 .is_some_and(|(secs, limit)| secs < limit);
-        let within_hint = self.within_hint(now, observed.stop_hint);
+        let within_hint = self.within_hint(now, observed.pid, observed.stop_hint);
         let service_stopping = observed.stopping && within_hint;
         let (now, stopping) = self.clock(now, service_stopping || api_stop_asked);
         if stopping {
@@ -1205,43 +1215,83 @@ fn marked_meanwhile(root: &Root) -> bool {
     UpdateState::load(root).is_ok_and(|s| s.attempting.is_some())
 }
 
-/// The helper's work: watch the switch in flight, if there is one, to its end.
-pub fn run(root: &Root) -> Result<()> {
-    #[cfg(unix)]
-    if !pointer::has_systemd() {
-        // A container with no init to ask: nothing here can see the service, so nothing is decided.
+/// The start of each run of the helper ([`run`]): whether it goes on, having kept the unit's stop
+/// limit (`keep`, [`keep_unit_stop_limit`]) first. A container with no init to ask (`systemd`
+/// false): nothing here can see the service, so nothing is decided, and nothing is kept.
+fn begin(systemd: bool, keep: &mut dyn FnMut()) -> bool {
+    if !systemd {
         tracing::warn!("no systemd: the update helper cannot watch the service here");
-        return Ok(());
+        return false;
     }
-    // B44 W5: the unit's limit of a whole stop, for a master whose unit an older package laid (an
-    // update runs no package script). Before anything is watched or switched: a stop this run asks
-    // for is then judged by it.
+    keep();
+    true
+}
+
+/// B44 W5: the unit's limit of a whole stop, for a master whose unit an older package laid (an
+/// update runs no package script), at the start of each run. Before anything is watched or
+/// switched: a stop this run asks for is then judged by it. Linux only (no unit elsewhere).
+fn keep_unit_stop_limit() {
     #[cfg(target_os = "linux")]
     match crate::service::keep_stop_limit(Path::new(crate::service::STOP_LIMIT_DROPIN), &mut || pointer::systemctl(&["daemon-reload"]).map(|_| ())) {
         Ok(true) => tracing::info!(file = crate::service::STOP_LIMIT_DROPIN, secs = crate::service::UNIT_STOP_LIMIT.as_secs(), "the service's stop limit was written beside its unit, and systemd read it again"),
         Ok(false) => {}
         Err(e) => tracing::warn!(error = %format!("{e:#}"), "the service's stop limit could not be written: a stop that waits for a fiscal operation may be cut at the unit's own limit"),
     }
+}
+
+/// How a turn of [`run`] begins ([`turn`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Turn {
+    /// A way back the run before marked was made, and the version gone back to watched: the run ends.
+    Done,
+    /// Nothing to watch: an update, if one is due.
+    Nothing,
+    /// The attempt to watch.
+    Attempt(Attempt),
+}
+
+/// The start of each turn of [`run`], under the update lock: the state made true ([`reconcile`] on
+/// `world`), then what is watched ([`resumed_watch`]). A way back made now (F4, B44 W5) is watched by
+/// `after_way_back` with the version gone back to, outside the lock, and its leftovers pruned under
+/// it; nothing to watch prunes too.
+fn turn(root: &Root, world: &dyn World, after_way_back: &mut dyn FnMut(&str)) -> Result<Turn> {
+    let lock = Lock::take(root, Duration::from_secs(300))?;
+    let state = UpdateState::load(root)?;
+    let moved = reconcile(root, &state, world)?;
+    match resumed_watch(&state, moved) {
+        Resumed::WayBack(version) => {
+            drop(lock);
+            tracing::warn!(%version, "a way back the run before marked was made now: watching the version gone back to");
+            after_way_back(&version);
+            let _lock = Lock::take(root, Duration::from_secs(300))?;
+            prune(root, &UpdateState::load(root)?);
+            Ok(Turn::Done)
+        }
+        Resumed::Nothing => {
+            prune(root, &state);
+            Ok(Turn::Nothing)
+        }
+        Resumed::Attempt(a) => Ok(Turn::Attempt(a)),
+    }
+}
+
+/// The helper's work: watch the switch in flight, if there is one, to its end.
+pub fn run(root: &Root) -> Result<()> {
+    #[cfg(unix)]
+    let systemd = pointer::has_systemd();
+    #[cfg(not(unix))]
+    let systemd = true;
+    if !begin(systemd, &mut keep_unit_stop_limit) {
+        return Ok(());
+    }
     let t = Tuning::load(root);
     // #1062: a switch's lost restart is tried once a run ([`restart_lost`]).
     let mut restart_tried = false;
     loop {
         let attempt: Attempt = {
-            let _lock = Lock::take(root, Duration::from_secs(300))?;
-            let state = UpdateState::load(root)?;
-            let moved = reconcile(root, &state, &Live)?;
-            match resumed_watch(&state, moved) {
-                Resumed::WayBack(version) => {
-                    drop(_lock);
-                    tracing::warn!(%version, "a way back the run before marked was made now: watching the version gone back to");
-                    watch_after_a_way_back(&t, &version);
-                    let _lock = Lock::take(root, Duration::from_secs(300))?;
-                    prune(root, &UpdateState::load(root)?);
-                    return Ok(());
-                }
-                Resumed::Nothing => {
-                    prune(root, &state);
-                    drop(_lock);
+            match turn(root, &Live, &mut |version| watch_after_a_way_back(&t, version))? {
+                Turn::Done => return Ok(()),
+                Turn::Nothing => {
                     // Nothing to watch: an update, if one is due (P1-8c). A switch made here, one
                     // another install made during its backup, or an attempt a package marked while
                     // nothing was switched to ([`marked_meanwhile`]) is watched on the next turn of
@@ -1260,7 +1310,7 @@ pub fn run(root: &Root) -> Result<()> {
                     }
                     return Ok(());
                 }
-                Resumed::Attempt(a) => a,
+                Turn::Attempt(a) => a,
             }
         };
         tracing::info!(version = %attempt.version, from = %attempt.from, by = %attempt.by, "watching an update");
@@ -2369,6 +2419,10 @@ mod tests {
         let asked = crate::child::longest_stop(api) + Duration::from_secs(Tuning::default().down_secs);
         assert_eq!(asked, Duration::from_secs(3635));
         assert!(asked < longest, "LONGEST_STOP_SECS ({longest:?}) must stay above the supervisor's pause ({asked:?})");
+        // B44 W6: with the default `downSecs` only; past 205 s of it the watch's pause ends first, as
+        // `LONGEST_STOP_SECS`'s doc says.
+        let tuned = |down: u64| crate::child::longest_stop(api) + Duration::from_secs(down) < longest;
+        assert!(tuned(204) && !tuned(205), "the doc of LONGEST_STOP_SECS names 205 s");
     }
 
     /// B44 W5 (F7 of the review of #1367): a stop the SCM reports holds the watch still for as long as
@@ -3094,6 +3148,82 @@ mod tests {
         let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
         let moved = reconcile(&root, &marked, &world).unwrap();
         assert_eq!(resumed_watch(&marked, moved), Resumed::Nothing);
+    }
+
+    /// B44 W6: the turn of `run` that finds a way back marked and not made makes it, watches the
+    /// version gone back to (once, outside the lock: the watch can take the lock's holder's time) and
+    /// ends the run; one that finds the attempt still marked watches it; one with nothing marked
+    /// watches nothing.
+    #[test]
+    fn a_turn_makes_the_way_back_marked_and_watches_the_version_gone_back_to() {
+        let homes = [HOMES[0], HOMES[3]];
+        let attempt = Attempt { version: "1.2.0".into(), from: "1.0.0".into(), at: 1, by: "helper".into() };
+        let watched = UpdateState { current: "1.2.0".into(), last_known_good: "1.0.0".into(), attempting: Some(attempt.clone()), ..Default::default() };
+        let marked = install::rolled_back(&watched, &attempt, "its API exited 3 times within 10 minutes");
+
+        let (_dir, root) = installed(&homes, &marked);
+        let world = Recorded { service: Some("1.2.0".into()), ..Recorded::on(&root) };
+        let mut after = Vec::new();
+        let ended = turn(&root, &world, &mut |v| {
+            // Outside the lock: another install may take it meanwhile.
+            assert!(Lock::take(&root, Duration::from_secs(1)).is_ok(), "the watch runs outside the update lock");
+            after.push(v.to_string());
+        });
+        assert_eq!(ended.unwrap(), Turn::Done);
+        assert_eq!(after, ["1.0.0"]);
+        assert_eq!(world.asked(), ["quiet", "stop", "point-service 1.0.0", "restart", "point-helper 1.0.0"]);
+
+        // The way back made: nothing to watch.
+        let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        let mut after = Vec::new();
+        assert_eq!(turn(&root, &world, &mut |v| after.push(v.to_string())).unwrap(), Turn::Nothing);
+        assert!(after.is_empty());
+
+        // The attempt still marked: watched.
+        let (_dir, root) = installed(&homes, &watched);
+        let world = Recorded { service: Some("1.2.0".into()), ..Recorded::on(&root) };
+        let mut after = Vec::new();
+        assert_eq!(turn(&root, &world, &mut |v| after.push(v.to_string())).unwrap(), Turn::Attempt(attempt));
+        assert!(after.is_empty());
+    }
+
+    /// B44 W5/W6: each run of the helper keeps the unit's stop limit first, before anything is
+    /// watched or switched, wherever it can see the service (`run` gives `begin` the real keep,
+    /// `keep_unit_stop_limit`, which calls `service::keep_stop_limit` on Linux); a run with no
+    /// systemd to ask keeps nothing and ends.
+    #[test]
+    fn each_run_keeps_the_stop_limit_before_anything_else() {
+        let mut kept = 0;
+        assert!(begin(true, &mut || kept += 1));
+        assert_eq!(kept, 1);
+        assert!(!begin(false, &mut || kept += 1));
+        assert_eq!(kept, 1);
+        // The seam: `run` begins with the real keep, and that keep is the drop-in's on Linux.
+        let source = include_str!("helper.rs").replace("\r\n", "\n");
+        let run = &source[source.find("\npub fn run(root: &Root) -> Result<()> {\n").expect("run")..];
+        let run = &run[..run.find("\n    let t = Tuning::load(root);").expect("its start")];
+        assert!(run.contains("if !begin(systemd, &mut keep_unit_stop_limit) {"), "{run}");
+        let keep = &source[source.find("\nfn keep_unit_stop_limit() {\n").expect("the keep")..];
+        let keep = &keep[..keep.find("\n}\n").unwrap()];
+        assert!(keep.contains("#[cfg(target_os = \"linux\")]\n    match crate::service::keep_stop_limit(Path::new(crate::service::STOP_LIMIT_DROPIN)"), "{keep}");
+    }
+
+    /// B44 W6: a start and a second stop between two looks of the watch: that stop's checkpoint 1 has
+    /// its own hint, not the first stop's (keyed on the process that stops); the same process at the
+    /// same checkpoint keeps the hint from when it was first seen.
+    #[test]
+    fn a_second_stop_seen_with_no_start_between_has_its_own_hint() {
+        let mut w = Watch::new(V);
+        assert!(w.within_hint(0, Some(41), Some((1, 180))));
+        assert!(w.within_hint(170, Some(41), Some((1, 180))));
+        // Missed: 41 stopped, 42 started, ran, and is stopping at its own checkpoint 1.
+        assert!(w.within_hint(200, Some(42), Some((1, 180))), "the second stop's own hint");
+        assert!(w.within_hint(379, Some(42), Some((1, 180))));
+        assert!(!w.within_hint(380, Some(42), Some((1, 180))), "and its own end");
+        // A look that is no stop forgets it; a stop after it begins again.
+        assert!(w.within_hint(400, Some(43), None));
+        assert!(w.within_hint(500, Some(43), Some((1, 180))));
+        assert!(!w.within_hint(680, Some(43), Some((1, 180))));
     }
 
     /// A version, the mongod its home carries, and the compatibility versions that mongod opens.

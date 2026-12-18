@@ -32,8 +32,7 @@ import { setupUplinkWS } from './websocket/uplink.js'
 import { frontRefusal } from './front/front-guard.js'
 import { tunnelRouter } from './tunnel/router.js'
 import { startControlSocket } from './front/control-socket.js'
-import { gracefulStop, isStopping } from './front/graceful-stop.js'
-import { fiscalInFlight as fiscalCountNow } from 'fiscal/in-flight'
+import { fiscalAnswer, gracefulStop, isStopping } from './front/graceful-stop.js'
 
 // --- Connect to MongoDB once ---
 await connectDB()
@@ -241,7 +240,7 @@ if (config.front.controlSocket && config.front.secret) {
       }
     },
     // B44: the supervisor's ask each second while the API stops: the count in memory, nothing else.
-    fiscal: () => ({ fiscalInFlight: fiscalCountNow() }),
+    fiscal: fiscalAnswer,
     stop: stopNow,
     // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
     replication: {

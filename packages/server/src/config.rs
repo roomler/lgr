@@ -425,10 +425,15 @@ pub fn operator_env(paths: &Paths) -> Result<BTreeMap<String, String>> {
 /// unit's `TimeoutStopSec`, the Windows wait hint, the helper's own waits, `service.rs`,
 /// `helper.rs#LONGEST_STOP_SECS`) and clear the whole stop of the long grace alone: a longer wait an
 /// operator writes would make a stop they cut.
+/// B44 W6: the API child is given the wait counted here in this variable, over the operator's
+/// (`api_spec`), so the API's `config.stop.waitMs` is the same capped value.
 fn api_stop_wait(operator: &BTreeMap<String, String>) -> std::time::Duration {
-    let ms = operator.get("LGR_STOP_WAIT_MS").and_then(|v| v.parse::<u64>().ok()).filter(|&ms| ms > 0);
+    let ms = operator.get(STOP_WAIT_ENV).and_then(|v| v.parse::<u64>().ok()).filter(|&ms| ms > 0);
     ms.map_or(API_STOP_WAIT, std::time::Duration::from_millis).min(API_FISCAL_WAIT)
 }
+
+/// The variable of the API's wait once asked to stop (`packages/config`'s `stop.waitMs`).
+const STOP_WAIT_ENV: &str = "LGR_STOP_WAIT_MS";
 
 /// The API's own wait once asked to stop when the operator sets none (`graceful-stop.ts`'s default).
 pub const API_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
@@ -463,6 +468,41 @@ pub fn api_fiscal_grace(wait: std::time::Duration) -> std::time::Duration {
     api_grace(wait.max(API_FISCAL_WAIT))
 }
 
+/// B44 W6m (the fresh review of #1375, F1): the variable that gives the API its long wait for a
+/// fiscal operation ([`API_FISCAL_WAIT`], `packages/config`'s `stop.fiscalWaitMs`,
+/// `graceful-stop.ts#fiscalStopWaitMs`). Set by the supervisor only when a service manager whose
+/// limits clear the long stop runs it ([`service_manager_runs_this`]); never the operator's.
+pub const FISCAL_WAIT_ENV: &str = "LGR_FISCAL_STOP_WAIT_MS";
+
+/// B44 W6m (F1): whether a service manager whose limits B44 raised runs this supervisor: systemd
+/// (`lgr-server.service`, its `TimeoutStopSec` and the drop-in, `service.rs#UNIT_STOP_LIMIT`) or the
+/// Windows SCM (the wait hint the service reports, `service.rs#SCM_STOP_LIMIT`). Only there does the
+/// API wait [`API_FISCAL_WAIT`] for a fiscal operation and the supervisor keep its long grace
+/// ([`api_fiscal_grace`]). Elsewhere (the image, whose runtime SIGKILLs the container at its own 30 s,
+/// `packaging/docker/compose.yaml`, `k8s.yaml`; a Linux with no systemd; a console's `run`) both are
+/// the stop's own wait, as before B44. On Linux the test the update helper and the update status make
+/// (`pointer::has_systemd`, `updates.rs#Elsewhere`, `helper.rs#begin`).
+#[cfg(unix)]
+pub fn service_manager_runs_this() -> bool {
+    crate::pointer::has_systemd()
+}
+
+/// B44 W6m (F1): on Windows, set by the service's own start (`service.rs#run_service`) before the
+/// supervisor runs: what the SCM started.
+#[cfg(windows)]
+static UNDER_SCM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// B44 W6m (F1): the SCM started this process (`service.rs#run_service`).
+#[cfg(windows)]
+pub fn started_by_scm() {
+    UNDER_SCM.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(windows)]
+pub fn service_manager_runs_this() -> bool {
+    UNDER_SCM.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// #980: what the API's migrations need of an update, and nobody else may say. The version it runs in,
 /// which every step it applies is recorded under, and, on an installed server, what the update
 /// helper's state says of this start (`migration_hold.rs`): hold the contract steps while it is the
@@ -495,6 +535,13 @@ fn update_env(env: &mut BTreeMap<String, String>, paths: &Paths, root: Option<&c
 /// the front secret only, and stops through its control socket. Without one (`run-script`, which
 /// borrows the environment and serves nothing) it gets none of them.
 pub fn api_spec(paths: &Paths, mongo_uri: Option<&str>, front: Option<&crate::front::Front>) -> Result<ChildSpec> {
+    api_spec_managed(paths, mongo_uri, front, service_manager_runs_this())
+}
+
+/// [`api_spec`], with whether a service manager runs this supervisor ([`service_manager_runs_this`])
+/// passed in: then the API is given its long fiscal wait ([`FISCAL_WAIT_ENV`]) and the supervisor
+/// keeps its long grace while fiscal work is in flight; else neither, the stop's own wait for both.
+pub fn api_spec_managed(paths: &Paths, mongo_uri: Option<&str>, front: Option<&crate::front::Front>, managed: bool) -> Result<ChildSpec> {
     let entry = paths.package.join("app").join("server.js");
     if !entry.exists() {
         anyhow::bail!("no server package at {} (expected app/server.js; `bun run build:server` makes one)", paths.package.display());
@@ -518,6 +565,17 @@ pub fn api_spec(paths: &Paths, mongo_uri: Option<&str>, front: Option<&crate::fr
         env.insert("PUPPETEER_EXECUTABLE_PATH".to_string(), chrome.to_string_lossy().into_owned());
     }
     env.extend(operator);
+    // B44 W6: the API waits what the supervisor counted (`api_stop_wait`: capped, and its default
+    // for a value it cannot read), never the operator's raw text, so its stop stays inside the
+    // grace and the limits outside it.
+    env.insert(STOP_WAIT_ENV.to_string(), wait.as_millis().to_string());
+    // B44 W6m (F1): the long fiscal wait only under a service manager whose limits clear it; never
+    // the operator's, nor the machine's.
+    if managed {
+        env.insert(FISCAL_WAIT_ENV.to_string(), API_FISCAL_WAIT.as_millis().to_string());
+    } else {
+        env.remove(FISCAL_WAIT_ENV);
+    }
     if let Some(v) = pdf_sandbox {
         env.insert(PDF_NO_SANDBOX.to_string(), v);
     }
@@ -571,7 +629,10 @@ pub fn api_spec(paths: &Paths, mongo_uri: Option<&str>, front: Option<&crate::fr
                     env.insert("LGR_LAN_STATE_FILE".to_string(), state.to_string_lossy().into_owned());
                 }
             }
-            crate::child::Stop::Control { socket: f.socket.clone(), secret: f.secret.clone(), fiscal_grace: api_fiscal_grace(wait) }
+            // B44 W6m (F1): the long grace while fiscal work is in flight under a service manager only;
+            // elsewhere the grace of the stop's own wait, whatever the API answers.
+            let fiscal_grace = if managed { api_fiscal_grace(wait) } else { api_grace(wait) };
+            crate::child::Stop::Control { socket: f.socket.clone(), secret: f.secret.clone(), fiscal_grace }
         }
         None => crate::child::Stop::Signal,
     };
@@ -992,6 +1053,22 @@ mod tests {
         assert_eq!(api_grace(wait("7200000")), api_fiscal_grace(wait("7200000")));
     }
 
+    /// B44 W6: the API child waits the value the supervisor counted, not the operator's raw text: a
+    /// wait past the cap reaches it capped, one the supervisor cannot read reaches it as the default.
+    #[test]
+    fn the_api_is_given_the_stop_wait_the_supervisor_counted() {
+        let (_dir, paths) = layout();
+        std::fs::create_dir_all(paths.data.join("config")).unwrap();
+        let api_env = paths.data.join("config").join("api.env");
+        for (written, given) in [("40000", "40000"), ("7200000", "1710000"), ("1.5e6", "25000"), ("-5", "25000"), ("0", "25000")] {
+            std::fs::write(&api_env, format!("LGR_STOP_WAIT_MS={written}\n")).unwrap();
+            let spec = api_spec(&paths, None, None).unwrap();
+            assert_eq!(spec.env["LGR_STOP_WAIT_MS"], given, "the operator wrote {written}");
+        }
+        std::fs::remove_file(&api_env).unwrap();
+        assert_eq!(api_spec(&paths, None, None).unwrap().env["LGR_STOP_WAIT_MS"], "25000");
+    }
+
     #[test]
     fn behind_the_front_the_api_listens_on_loopback_on_its_port_whatever_the_operator_writes() {
         let (_dir, paths) = layout();
@@ -1010,7 +1087,8 @@ mod tests {
             lan_fingerprint: Some("sha256:J4_WvnqzMeCTJR5MsUknM6BG3BhVB2WJ7UdM0ERAY5k".into()),
             lan_state: Some(paths.data.join("state").join("lan.json")),
         };
-        let spec = api_spec(&paths, None, Some(&front)).unwrap();
+        // Under a service manager (B44 W6m: the long fiscal grace is kept only there).
+        let spec = api_spec_managed(&paths, None, Some(&front), true).unwrap();
         assert_eq!(spec.env["HOST"], "127.0.0.1");
         assert_eq!(spec.env["PORT"], "51234");
         assert_eq!(spec.env["LGR_FRONT_SECRET"], "the-front-secret");
@@ -1031,6 +1109,55 @@ mod tests {
         assert_eq!(bare.stop, crate::child::Stop::Signal);
         assert!(!bare.env.contains_key("HTTPS_PROXY"));
         assert_eq!(bare.env["PORT"], "4100");
+    }
+
+    fn a_front(paths: &Paths) -> crate::front::Front {
+        crate::front::Front {
+            secret: "the-front-secret".into(),
+            port: 51234,
+            socket: paths.data.join("run").join("api.sock"),
+            hosts: vec!["kasa-1".into()],
+            setup_port: 4480,
+            egress_port: 51235,
+            egress_secret: "the-egress-secret".into(),
+            roots: None,
+            lan_url: None,
+            lan_fingerprint: None,
+            lan_state: None,
+        }
+    }
+
+    /// B44 W6m (the fresh review of #1375, F1): the API waits [`API_FISCAL_WAIT`] for a fiscal
+    /// operation, and the supervisor keeps its long grace for it, only under systemd or the SCM, whose
+    /// limits B44 raised. In the image (its runtime SIGKILLs the container at 30 s) and without a
+    /// service manager both are the stop's own wait, as before B44: the variable is not given (an
+    /// operator's or the machine's is taken away), and the grace kept while fiscal work is in flight
+    /// is the stop's own.
+    #[test]
+    fn the_long_fiscal_wait_is_given_only_under_a_service_manager() {
+        let (_dir, paths) = layout();
+        std::fs::create_dir_all(paths.data.join("config")).unwrap();
+        std::fs::write(paths.data.join("config").join("api.env"), "LGR_FISCAL_STOP_WAIT_MS=9000000
+").unwrap();
+        let front = a_front(&paths);
+        let managed = api_spec_managed(&paths, None, Some(&front), true).unwrap();
+        assert_eq!(managed.env[FISCAL_WAIT_ENV], "1710000", "the cap, never the operator's");
+        assert_eq!(managed.longest_grace(), std::time::Duration::from_secs(1725));
+        assert_eq!(managed.grace, std::time::Duration::from_secs(40));
+        let image = api_spec_managed(&paths, None, Some(&front), false).unwrap();
+        assert!(!image.env.contains_key(FISCAL_WAIT_ENV), "{:?}", image.env.get(FISCAL_WAIT_ENV));
+        assert_eq!(image.stop, crate::child::Stop::Control { socket: front.socket.clone(), secret: front.secret.clone(), fiscal_grace: std::time::Duration::from_secs(40) });
+        assert_eq!(image.longest_grace(), std::time::Duration::from_secs(40), "the stop's own: 25 s and 15");
+        assert!(!api_spec_managed(&paths, None, None, false).unwrap().env.contains_key(FISCAL_WAIT_ENV));
+
+        // The seams: `api_spec` asks [`service_manager_runs_this`], which on Unix is the test the
+        // update helper makes, and on Windows what the service's start said before the supervisor ran.
+        let source = include_str!("config.rs").replace("\r\n", "\n");
+        assert!(source.contains("-> Result<ChildSpec> {\n    api_spec_managed(paths, mongo_uri, front, service_manager_runs_this())\n}"));
+        assert!(source.contains("#[cfg(unix)]\npub fn service_manager_runs_this() -> bool {\n    crate::pointer::has_systemd()\n}"));
+        let service = include_str!("service.rs").replace("\r\n", "\n");
+        let started = service.find("        crate::config::started_by_scm();\n").expect("the service's start says the SCM started it");
+        assert!(started < service.find("let code = crate::run_supervisor_blocking(").unwrap(), "before the supervisor runs");
     }
 
     #[test]

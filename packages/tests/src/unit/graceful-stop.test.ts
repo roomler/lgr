@@ -6,10 +6,11 @@ import { FISCAL_OPERATION_MAX_MS, fiscalOperation } from 'fiscal/in-flight'
 import { CLOSE_LEASE_MS } from 'api/src/invoicing/controllers/pos.controller'
 import { newSchedulerHealth, runTick, stopSchedulers, useLeaseReleaser, useLeaseTaker, type SchedulerDef } from 'services/scheduler/registry'
 import { readFileSync } from 'node:fs'
+import { config, nodeRole } from 'config'
 import { join } from 'node:path'
 import { TURN_WAIT_MS } from 'fiscal/device-turn'
 import { REPORT_MAX_MS, SERVICE_CASH_MAX_MS } from 'fiscal/eltrade'
-import { FISCAL_STOP_WAIT_MS, gracefulStop, isStopping, resetGracefulStopForTests, waitForWork } from '../../../api/src/front/graceful-stop'
+import { FISCAL_STOP_WAIT_MS, fiscalAnswer, fiscalStopWaitMs, gracefulStop, isStopping, resetGracefulStopForTests, waitForWork } from '../../../api/src/front/graceful-stop'
 
 afterEach(() => {
   resetGracefulStopForTests()
@@ -138,6 +139,9 @@ describe('the stop waits for each fiscal operation (B44)', () => {
     waitMs: 25 * S,
     fiscal: () => (clock.t < fiscalUntil ? 1 : 0),
     clock,
+    // B44 W6, W6m: the long fiscal wait is a master's whose supervisor gave it (under systemd or the SCM).
+    role: 'master' as const,
+    fiscalWaitMs: FISCAL_STOP_WAIT_MS,
   })
 
   test('the cap is the turn wait and the Z of a close owing its float, the close\'s lease, and the long grace of the supervisor is built on it', () => {
@@ -192,5 +196,106 @@ describe('the stop waits for each fiscal operation (B44)', () => {
     const left = await waitForWork(deps(clock, Number.POSITIVE_INFINITY, 1))
     expect(left).toEqual({ fiscal: 1, requests: 1 })
     expect(clock.t).toBe(FISCAL_STOP_WAIT_MS)
+  })
+})
+
+/**
+ * B44 W6: what nothing proved before. The stop's own start is the one its wait counts from (the time it spent before
+ * the wait, the listener's stop and the leases, is inside the wait, not added to it), and the control socket's
+ * `GET /fiscal` reads the count of fiscal operations in flight, not a constant.
+ */
+describe('the stop\'s start and the fiscal answer (B44 W6)', () => {
+  const S = 1000
+
+  test('the stop waits from its own start: what it spent before the wait is inside the wait', async () => {
+    const clock = { t: 0, now: () => clock.t, sleep: async (ms: number) => { clock.t += ms } }
+    let exited: number | undefined
+    await gracefulStop('test', {
+      // The listener's stop takes 20 s of the stop's 25 (on the stop's clock), and a request never ends.
+      server: { stop: () => { clock.t += 20 * S }, pendingRequests: 1 },
+      waitMs: 25 * S,
+      fiscal: () => 0,
+      clock,
+      closeBridges: async () => {},
+      disconnectDevices: async () => {},
+      stopCapture: async () => {},
+      exit: code => { exited = code },
+    })
+    expect(exited).toBe(0)
+    expect(clock.t).toBe(25 * S)
+  })
+
+  /**
+   * B44 W6: off a master (global's pods: `terminationGracePeriodSeconds` 200, `LGR_STOP_WAIT_MS` 180 s, a 5 s preStop)
+   * a fiscal operation in flight is waited for `waitMs` at most, as before B44: a 1710 s wait would be SIGKILLed
+   * before the bridges close with 1012.
+   */
+  test('off a master, a fiscal operation in flight is waited for at most waitMs', async () => {
+    const clock = { t: 0, now: () => clock.t, sleep: async (ms: number) => { clock.t += ms } }
+    const left = await waitForWork({ server: { stop: () => {}, pendingRequests: 1 }, waitMs: 180 * S, fiscal: () => 1, clock, role: 'global', fiscalWaitMs: FISCAL_STOP_WAIT_MS })
+    expect(left).toEqual({ fiscal: 1, requests: 1 })
+    expect(clock.t).toBe(180 * S)
+    expect(fiscalStopWaitMs('global', 180 * S, FISCAL_STOP_WAIT_MS)).toBe(180 * S)
+    expect(fiscalStopWaitMs('master', 25 * S, FISCAL_STOP_WAIT_MS)).toBe(FISCAL_STOP_WAIT_MS)
+    expect(fiscalStopWaitMs('master', 2000 * S, FISCAL_STOP_WAIT_MS)).toBe(2000 * S)
+    // Never past the cap, whatever is given.
+    expect(fiscalStopWaitMs('master', 25 * S, 9000 * S)).toBe(FISCAL_STOP_WAIT_MS)
+  })
+
+  /**
+   * B44 W6m (the fresh review of #1375, F2): through the real wiring. `unified.ts` sets neither `role` nor
+   * `fiscalWaitMs`, so the cloud's wait is decided by `nodeRole()` (global in this suite, as on global's pods) and
+   * `config.stop.fiscalWaitMs` (unset: no supervisor gives it). Waited `waitMs` at most: a default that said master,
+   * or a stopDeps that set either field, would bring back a 1710 s wait on a pod SIGKILLed at 200 s.
+   */
+  test('the cloud: with no role and nothing given, a fiscal operation in flight is waited for at most waitMs', async () => {
+    expect(nodeRole()).toBe('global')
+    expect(config.stop.fiscalWaitMs).toBeUndefined()
+    const look = async (more: { fiscalWaitMs?: number }) => {
+      const clock = { t: 0, now: () => clock.t, sleep: async (ms: number) => { clock.t += ms } }
+      const left = await waitForWork({ server: { stop: () => {}, pendingRequests: 1 }, waitMs: 180 * S, fiscal: () => 1, clock, ...more })
+      expect(left).toEqual({ fiscal: 1, requests: 1 })
+      return clock.t
+    }
+    expect(await look({})).toBe(180 * S)
+    // Even with the long wait given (a variable that should not be there): no role is global's here, not a master's.
+    expect(await look({ fiscalWaitMs: FISCAL_STOP_WAIT_MS })).toBe(180 * S)
+  })
+
+  /**
+   * B44 W6m (F1): a master whose supervisor gives nothing (the server image, whose runtime SIGKILLs the container at
+   * 30 s; a supervisor no service manager runs) waits `waitMs`, as before B44: a role alone is not the long wait.
+   */
+  test('a master whose supervisor gives no long wait (the image) waits waitMs for a fiscal operation', async () => {
+    const clock = { t: 0, now: () => clock.t, sleep: async (ms: number) => { clock.t += ms } }
+    const left = await waitForWork({ server: { stop: () => {}, pendingRequests: 0 }, waitMs: 25 * S, fiscal: () => 1, clock, role: 'master' })
+    expect(left).toEqual({ fiscal: 1, requests: 0 })
+    expect(clock.t).toBe(25 * S)
+    expect(fiscalStopWaitMs('master', 25 * S, undefined)).toBe(25 * S)
+  })
+
+  /** B44 W6m (F2): the stop `unified.ts` builds sets neither field, so the defaults above decide on every node. */
+  test('the stop unified.ts builds sets neither role nor fiscalWaitMs', () => {
+    const unified = readFileSync(join(import.meta.dir, '../../../api/src/unified.ts'), 'utf8').replace(/\r\n/g, '\n')
+    const at = unified.indexOf('\nconst stopDeps = {\n')
+    expect(at).toBeGreaterThan(0)
+    const block = unified.slice(at, unified.indexOf('\n}\n', at) + 3)
+    expect(block).toContain('  waitMs: config.stop.waitMs,\n')
+    expect(block).not.toMatch(/^\s*(role|fiscalWaitMs)\b/m)
+    expect(block).not.toContain('...')
+    // And nothing added to it later.
+    expect(unified).not.toMatch(/stopDeps\.(role|fiscalWaitMs)\b|stopDeps,\s*(role|fiscalWaitMs)\b/)
+  })
+
+  test('GET /fiscal answers the count in flight, and unified.ts serves it', async () => {
+    expect(fiscalAnswer()).toEqual({ fiscalInFlight: 0 })
+    let end!: () => void
+    const op = fiscalOperation(() => new Promise<void>(r => { end = r }))
+    expect(fiscalAnswer()).toEqual({ fiscalInFlight: 1 })
+    end()
+    await op
+    expect(fiscalAnswer()).toEqual({ fiscalInFlight: 0 })
+    const unified = readFileSync(join(import.meta.dir, '../../../api/src/unified.ts'), 'utf8')
+    expect(unified).toContain('    fiscal: fiscalAnswer,')
   })
 })

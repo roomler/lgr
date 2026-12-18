@@ -9,8 +9,10 @@
  * 2. The schedulers stop ticking, and give back the leases of their `one` jobs that are not mid-tick (FR-29.27): the
  *    next process takes each at its first tick.
  * 3. Wait until no fiscal operation and no request is in flight. A request that is not fiscal is waited for up to
- *    `LGR_STOP_WAIT_MS` (25 s); a fiscal operation until it ends, up to {@link FISCAL_STOP_WAIT_MS} (B44, a cap), and
- *    the requests then keep their `LGR_STOP_WAIT_MS` after the last one ended, within that cap. Both counted from the
+ *    `LGR_STOP_WAIT_MS` (25 s); a fiscal operation until it ends, up to {@link FISCAL_STOP_WAIT_MS} (B44, a cap) on a
+ *    master whose supervisor gives it (under systemd or the SCM), and `LGR_STOP_WAIT_MS` elsewhere
+ *    ({@link fiscalStopWaitMs}: a pod's or a container's grace is shorter), and the requests then keep their
+ *    `LGR_STOP_WAIT_MS` after the last one ended, within that cap. Both counted from the
  *    stop's start, step 1, as the supervisor counts its grace from the stop it asked. Then a master's capture stops and
  *    gives its lease back (FR-20.61), and so does a tick that was still running at step 2.
  * 4. Close the fiscal bridges with 1012, releasing their presence rows (FR-24.44): the tills
@@ -30,7 +32,7 @@
  */
 import { disconnectAll } from 'fiscal/fiscal-device.service'
 import { FISCAL_OPERATION_MAX_MS, fiscalInFlight } from 'fiscal/in-flight'
-import { nodeRole } from 'config'
+import { config, nodeRole, type NodeRole } from 'config'
 import { haltSchedulers, releaseSchedulerLeases } from 'services/scheduler/registry'
 import { logger } from 'services/logger'
 
@@ -50,6 +52,24 @@ import { logger } from 'services/logger'
  */
 export const FISCAL_STOP_WAIT_MS = FISCAL_OPERATION_MAX_MS
 
+/**
+ * B44 W6, W6m: the fiscal wait of a node of `role` whose requests wait `waitMs`, given `givenMs` by its supervisor
+ * (`LGR_FISCAL_STOP_WAIT_MS`, `config.stop.fiscalWaitMs`). The long wait, `givenMs` capped at
+ * {@link FISCAL_STOP_WAIT_MS}, only on a master whose supervisor gives it: it gives it only when systemd or the
+ * Windows SCM runs it (`packages/server/src/config.rs#service_manager_runs_this`), whose limits clear the long stop,
+ * and keeps the API the long grace for it there (`config.rs#api_fiscal_grace`). Everywhere else it is `waitMs`, as
+ * before B44:
+ * - global's pods (no supervisor, `nodeRole()` global): the pod's grace (`terminationGracePeriodSeconds` 200,
+ *   `LGR_STOP_WAIT_MS` 180 s, a 5 s preStop) would SIGKILL a 1710 s wait before the bridges close with 1012;
+ * - the server image (a master, its supervisor not run by systemd: nothing given): the runtime SIGKILLs the container
+ *   at its 30 s (`packaging/docker/compose.yaml` `stop_grace_period`, `k8s.yaml` `terminationGracePeriodSeconds`).
+ * Both are needed: a role alone, or a variable alone, is not the long wait.
+ */
+export function fiscalStopWaitMs(role: NodeRole, waitMs: number, givenMs: number | undefined): number {
+  if (role !== 'master' || !(givenMs !== undefined && givenMs > 0)) return waitMs
+  return Math.max(waitMs, Math.min(givenMs, FISCAL_STOP_WAIT_MS))
+}
+
 /** B44: each step of the stop after its wait for work, at most (the head of this file: 10 s of the supervisor's 15). */
 export const STEP_MS = 2000
 
@@ -58,8 +78,14 @@ export interface StopDeps {
   server?: { stop: (closeActiveConnections?: boolean) => unknown; pendingRequests?: number } | null
   /** How long a request that is not fiscal is waited for (`LGR_STOP_WAIT_MS`, 25 s). */
   waitMs: number
-  /** How long a fiscal operation in flight is waited for, from the stop's start: {@link FISCAL_STOP_WAIT_MS} unless a test says otherwise. */
+  /**
+   * The long wait for a fiscal operation the supervisor gave (`LGR_FISCAL_STOP_WAIT_MS`): `config.stop.fiscalWaitMs`
+   * unless a test says otherwise. Taken on a master only ({@link fiscalStopWaitMs}). ⚠ A test's only: `unified.ts`
+   * sets neither this nor `role` (`unit/graceful-stop.test.ts` holds it).
+   */
   fiscalWaitMs?: number
+  /** The node's role: `nodeRole()` unless a test says otherwise. */
+  role?: NodeRole
   /** How many fiscal operations are in flight: `fiscalInFlight` unless a test says otherwise. */
   fiscal?: () => number
   /** The clock the wait runs on: the real one unless a test says otherwise. */
@@ -112,7 +138,9 @@ async function stopMasterCapture(): Promise<void> {
 const giveLeasesBack = () => within(releaseSchedulerLeases(), STEP_MS)
 
 async function run(reason: string, deps: StopDeps): Promise<void> {
-  const started = Date.now()
+  // B44 W6: on the wait's own clock, so the start it is counted from is this one (a test's clock too).
+  const clock = deps.clock ?? { now: Date.now, sleep }
+  const started = clock.now()
   logger.info({ reason }, 'Stopping gracefully')
   try {
     void deps.server?.stop(false)
@@ -125,7 +153,7 @@ async function run(reason: string, deps: StopDeps): Promise<void> {
   // B44 (the fresh review of #1370, F7): counted from the stop's start, the leases' 2 s inside it.
   const left = await waitForWork(deps, started)
   if (left.fiscal > 0 || left.requests > 0) {
-    logger.warn({ ...left, waitedMs: Date.now() - started }, 'Stopping with work still in flight: the wait ran out')
+    logger.warn({ ...left, waitedMs: clock.now() - started }, 'Stopping with work still in flight: the wait ran out')
   }
   // Writes made while it stops are not lost: the next process tails from the point the capture saved.
   await within(Promise.resolve().then(deps.stopCapture ?? stopMasterCapture).catch((e: any) => {
@@ -146,7 +174,7 @@ async function run(reason: string, deps: StopDeps): Promise<void> {
   try {
     if (deps.disconnect) await Promise.race([deps.disconnect(), sleep(STEP_MS)])
   } catch { /* the process is going anyway */ }
-  logger.info({ reason, ms: Date.now() - started }, 'Stopped')
+  logger.info({ reason, ms: clock.now() - started }, 'Stopped')
   ;(deps.exit ?? (code => process.exit(code)))(0)
 }
 
@@ -160,7 +188,7 @@ export async function waitForWork(deps: StopDeps, started?: number): Promise<{ f
   const clock = deps.clock ?? { now: Date.now, sleep }
   const fiscal = deps.fiscal ?? fiscalInFlight
   started ??= clock.now()
-  const fiscalLimit = started + Math.max(deps.waitMs, deps.fiscalWaitMs ?? FISCAL_STOP_WAIT_MS)
+  const fiscalLimit = started + fiscalStopWaitMs(deps.role ?? nodeRole(), deps.waitMs, deps.fiscalWaitMs ?? config.stop.fiscalWaitMs)
   let lastFiscal: number | undefined
   for (;;) {
     const now = clock.now()
@@ -173,6 +201,14 @@ export async function waitForWork(deps: StopDeps, started?: number): Promise<{ f
     if (now >= deadline) return left
     await clock.sleep(100)
   }
+}
+
+/**
+ * B44: the control socket's `GET /fiscal`, the supervisor's ask each second while the API stops (`unified.ts`): the
+ * count of fiscal operations in flight in this process, read from memory only, never the database.
+ */
+export function fiscalAnswer(): { fiscalInFlight: number } {
+  return { fiscalInFlight: fiscalInFlight() }
 }
 
 /** Tests only: forget a stop that has run. */

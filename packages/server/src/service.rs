@@ -89,6 +89,13 @@ pub fn stop_limit_dropin() -> String {
     )
 }
 
+/// B44 W6: whether `file` says the stop limit as [`keep_stop_limit`] writes it: what it compares
+/// before it writes, and what the service reads at its start (`stop_limit.rs`), which may not write.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub fn stop_limit_kept(file: &Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|said| said == stop_limit_dropin())
+}
+
 /// B44 W5: the unit's stop limit for a master updated by a bundle, whose `lgr-server.service` is the
 /// one its last package laid (an update moves the links and runs no package script): `file` written
 /// with [`stop_limit_dropin`] and systemd made to read it again (`reload`, `daemon-reload`) when it
@@ -97,10 +104,10 @@ pub fn stop_limit_dropin() -> String {
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub fn keep_stop_limit(file: &Path, reload: &mut dyn FnMut() -> Result<()>) -> Result<bool> {
     use anyhow::Context;
-    let wanted = stop_limit_dropin();
-    if std::fs::read_to_string(file).is_ok_and(|said| said == wanted) {
+    if stop_limit_kept(file) {
         return Ok(false);
     }
+    let wanted = stop_limit_dropin();
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -112,6 +119,17 @@ pub fn keep_stop_limit(file: &Path, reload: &mut dyn FnMut() -> Result<()>) -> R
         return Err(e.context("systemd did not read the unit again"));
     }
     Ok(true)
+}
+
+/// B44 W5: what `service uninstall` takes away of the stop limit (the package's `postrm` does the
+/// same): `file`, then its folder when nothing else is in it, so an operator's drop-ins stay (an
+/// `override.conf` beside ours). What is not there is no error.
+#[cfg_attr(not(any(all(unix, not(target_os = "macos")), test)), allow(dead_code))]
+pub fn remove_stop_limit(file: &Path) {
+    let _ = std::fs::remove_file(file);
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::remove_dir(dir);
+    }
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -406,6 +424,9 @@ pub mod platform {
         // B44 W5: set once STOPPED is said; no STOP_PENDING is reported after it.
         let stopped = std::sync::Arc::new(std::sync::Mutex::new(false));
         let reporter_stopped = stopped.clone();
+        // B44 W6m (F1): the SCM runs this supervisor, whose wait hint clears the long stop: the API is
+        // given its long fiscal wait (`config::service_manager_runs_this`).
+        crate::config::started_by_scm();
         let code = crate::run_supervisor_blocking(async move {
             let _ = stop_rx.await;
             // lgr#556: the stop is under way, said before the children stop. It went unsaid, so the
@@ -524,10 +545,7 @@ pub mod platform {
             let _ = sh("systemctl", &["disable", "--now", "lgr-server.service"]);
             let _ = std::fs::remove_file("/etc/systemd/system/lgr-server.service");
             // B44 W5: the stop limit the update helper wrote beside it; an operator's drop-ins stay.
-            let _ = std::fs::remove_file(STOP_LIMIT_DROPIN);
-            if let Some(dir) = Path::new(STOP_LIMIT_DROPIN).parent() {
-                let _ = std::fs::remove_dir(dir);
-            }
+            super::remove_stop_limit(Path::new(STOP_LIMIT_DROPIN));
             let _ = sh("systemctl", &["daemon-reload"]);
         }
         Ok(())
@@ -611,6 +629,42 @@ mod tests {
         assert!(keep_stop_limit(&file, &mut systemd).unwrap());
         assert_eq!(reloads.get(), 3);
         assert!(!dir.path().join("lgr-server.service.d").join("stop-limit.conf.incoming").exists());
+    }
+
+    /// B44 W6: `service uninstall` and the package's removal take our stop limit away, and its folder
+    /// with it when it is ours alone; an operator's `override.conf` beside it stays, folder and all.
+    #[test]
+    fn the_removal_takes_the_stop_limit_away_and_leaves_an_operators_drop_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("lgr-server.service.d");
+        let file = folder.join("stop-limit.conf");
+        assert!(keep_stop_limit(&file, &mut || Ok(())).unwrap());
+        remove_stop_limit(&file);
+        assert!(!file.exists() && !folder.exists());
+        remove_stop_limit(&file); // Nothing there: no error.
+
+        assert!(keep_stop_limit(&file, &mut || Ok(())).unwrap());
+        std::fs::write(folder.join("override.conf"), "[Service]\nTimeoutStopSec=90\n").unwrap();
+        remove_stop_limit(&file);
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_to_string(folder.join("override.conf")).unwrap(), "[Service]\nTimeoutStopSec=90\n");
+
+        // The seams: `service uninstall` (Linux) calls it on the drop-in, and the package's postrm
+        // removes the same file and folder on a removal, then reloads systemd.
+        let source = include_str!("service.rs").replace("\r\n", "\n");
+        let uninstall = &source[source.find("    pub fn uninstall() -> Result<()> {\n        #[cfg(target_os = \"macos\")]").expect("the Unix uninstall")..];
+        let uninstall = &uninstall[..uninstall.find("\n    }\n").unwrap()];
+        assert!(uninstall.contains("super::remove_stop_limit(Path::new(STOP_LIMIT_DROPIN));"), "{uninstall}");
+        let postrm = include_str!("../packaging/linux/postrm").replace("\r\n", "\n");
+        // B44 W6m (F5): on a removal only (`remove`/`purge`, rpm's 0), never on an upgrade, whose
+        // helper keeps the drop-in: the gate and the two lines are one block.
+        let block = format!(
+            "if [ \"$1\" = remove ] || [ \"$1\" = purge ] || [ \"$1\" = 0 ]; then\n  rm -f {STOP_LIMIT_DROPIN}\n  rmdir {} 2>/dev/null || true\nfi\n",
+            Path::new(STOP_LIMIT_DROPIN).parent().unwrap().display()
+        );
+        let removal = postrm.find(&block).unwrap_or_else(|| panic!("postrm removes the drop-in on a removal only:\n{block}\nin\n{postrm}"));
+        assert_eq!(postrm.matches(&format!("rm -f {STOP_LIMIT_DROPIN}")).count(), 1, "nowhere else");
+        assert!(removal < postrm.find("systemctl daemon-reload").unwrap(), "before the reload");
     }
 
     /// B44 W5: a stopping service on Windows says so again every 5 s with the next checkpoint, its
