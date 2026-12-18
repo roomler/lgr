@@ -1904,6 +1904,33 @@ manager starts the server's service again 5 seconds after every failure, as syst
 (`RestartSec=5`), where it waited 5, 30 and then 60 seconds; an uninstall takes those actions away
 before it stops the service. The owner's ruling of 2026-12-17.
 
+**FR-20.119 — The server knows which till sells.** Every page of the web app in a till's window says, at its
+load and every 60 s, that it holds nothing, signed in or not, by the till's own credential; the sale page, the
+storno's dialog and the back-office cash-sale form say when a sale or a storno is in hand, every 30 s while it
+is, and when it is done, on the person's route and, in a till's window, also on the till's own route, which
+can only hold that till; a word in hand keeps every fiscal device its load's words named until its done. The
+person's route ties a word to a till only if that till's row accepts the token, and a refusal of it holds for
+that person only; a refusal of the till's route is retried with a bounded back-off, at most 20 s apart while a
+word is in hand. The hub keeps each word 90 s by till and by fiscal device, never drops a word in hand, and
+answers "does this till sell" from them and from the devices' open receipts, asked of the process that holds
+each device: a receipt counts as open from a document that did not end cleanly until a later document, or a Z
+or X report, ends cleanly or a read shows none open, and an answer from a process that does not hold the
+device counts as open. A till whose window is open counts as selling until its page's first word since its
+window opened and since the hub's first answer after its start, and for 90 s at most after the hub's first
+answer, after its shell's reconnect and after its org becomes writable here again; a till that carries a
+fiscal device counts as selling for those full 90 s. A step of the hub's clock forward by more than 10 s
+counts as its start. A till not seen for 90 s has no window open. While its org is not written on this node,
+every till of that org counts as selling and a page's word is refused, never answered as heard. A till whose
+page last spoke at or before its key was rotated counts as selling while its window is open. A mark written
+before a version that did not keep it ran (a way back across this one) is not trusted. A till registered to
+the cloud counts as selling whenever its window is open and is never listed as waiting for a reload. The
+Desktops page lists a till as waiting for a reload of its page when its page is of a known build other than
+the one served, at once, or unheard for 75 s since its window opened, the hub's start or a thaw; while its org
+is not written here, by its window as it stood at its last heartbeat. A word or a report older than the one
+kept is acknowledged and not acted on, except one placed by the till's clock more than 30 s after it, one on a
+new connection not older than it, or any once the kept one is more than 30 s old; a report not kept is
+answered 503 with Retry-After. (B55)
+
 **FR-20.120 — A way back by a restart waits for fiscal work and background tasks, and the watch waits for
 a stop.** Before a way back that restarts the service, the update helper asks the API, through the
 supervisor, every second whether fiscal work is in flight and how many background tasks run, and waits
