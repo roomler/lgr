@@ -32,9 +32,9 @@ export async function receiptOpenOn(orgId: string, deviceId: string): Promise<bo
   if (!row || row.podId === POD_ID || (!!self && row.podAddr === self)) return deviceTurnTaken(deviceId)
   if (!forwarding || !row.podAddr) return null
   const question = new Request(`${row.podAddr}${RECEIPT_OPEN_PATH}/${encodeURIComponent(deviceId)}`, { signal: AbortSignal.timeout(ASK_MS) })
-  const answer = await forwarding.forward(row.podAddr, question, null).catch(() => null)
+  const answer = await forwarding.forward(row.podAddr, question, null).catch(() => /* the holder did not answer: unknown, so the till sells */ null)
   if (!answer?.ok) return null
-  const body: any = await answer.json().catch(() => null)
+  const body: any = await answer.json().catch(() => /* not the holder's answer: unknown, as above */ null)
   return typeof body?.open === 'boolean' ? body.open : null
 }
 

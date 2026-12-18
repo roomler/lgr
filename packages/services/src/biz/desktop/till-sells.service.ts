@@ -312,7 +312,7 @@ export async function tillSells(
   const others: any[] = devices.size
     ? await Desktop.find({ orgId, _id: { $ne: row._id }, 'lastPresence.words.deviceIds': { $in: [...devices] } }, { 'lastPresence.words': 1 }).lean()
     : []
-  const receipts = await Promise.all([...devices].map(d => opts.receiptOpen(orgId, d).catch(() => null)))
+  const receipts = await Promise.all([...devices].map(d => opts.receiptOpen(orgId, d).catch(() => /* unknown, which `receipt_unknown` counts as selling */ null)))
   return decideTillSells(row, others, receipts, { now, cloud: opts.cloud ?? nodeRole() === 'global', servedBuild: opts.servedBuild ?? null, hubSince: hubAnsweringSince })
 }
 

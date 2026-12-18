@@ -87,7 +87,7 @@ async function say(): Promise<void> {
     })
     if (res.status === 403) refused = true
     if (!res.ok) throw new Error(String(res.status))
-    const data = await res.json().catch(() => null)
+    const data = await res.json().catch(() => /* a body that is not JSON: the word was heard, the tie is unknown */ null)
     tied = !!data?.till
     pending = false
     answeredAt = Date.now()

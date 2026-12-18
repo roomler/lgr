@@ -337,9 +337,9 @@ export function createApiApp() {
     // LGR Desktop (FR-14): the admin side under /org/:orgId/desktops, and the desktop's own
     // routes under /desktop/v1 behind their own deny-by-default DesktopAuth plugin.
     // #1286: whether each till sells: the sale page's word, the Desktops page's read, and the question a pod asks
-    // of the pod that holds a device (a fiscal hop only). One `.use` for the three: the chain is that deep.
-    .use(new Elysia().use(tillWordController).use(desktopTillsController).use(fiscalHopController))
-    .use(desktopController)
+    // of the pod that holds a device (a fiscal hop only). In one `.use` with the desktops' own: the chain is as long
+    // as the type checker follows.
+    .use(new Elysia().use(desktopController).use(tillWordController).use(desktopTillsController).use(fiscalHopController))
     .use(desktopV1Controller)
     // The installers, streamed from the private repo's releases (public: see public-routes.ts).
     .use(desktopDownloadController)
