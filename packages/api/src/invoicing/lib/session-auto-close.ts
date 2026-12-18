@@ -22,7 +22,8 @@
  *    an older release left (a timeout, a bridge that dropped, a Z that printed and was not recorded) is a person's.
  *  - **A Z is owed only on a device that is not online** (the owner's ruling): one that answers and refuses the Z
  *    (locked, not fiscalized) leaves the session open, a person's, marked `autoCloseLeft` (`device_refused`) for POS
- *    Sessions, and the till keeps selling (#1349, fourth review).
+ *    Sessions, and the till keeps selling (#1349, fourth review); so does a Z that never ran on an online device the
+ *    device did not refuse (`z_not_run`: `bad_input`, `unsupported`, a Tremol NAK; fifth review).
  *  - A session being closed (`closing_control`) is not touched: a live close is somebody's, and a person's dead one goes
  *    back to `open` only when a person presses (`reopenDeadClose`). The automatic close's own dead close (its process
  *    died in the Z) is put back by the pass, past the same lease, marked `zInDoubtAt`: a person's from then on, and the

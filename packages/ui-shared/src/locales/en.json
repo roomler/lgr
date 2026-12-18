@@ -3389,6 +3389,7 @@
       "zOwedTitle": "The fiscal device did not answer at the close. Its Z-report prints first when the device is back. Last error: {error}",
       "autoCloseLeft": "Left open for a person",
       "autoCloseLeftTitle": "The automatic close did not close this session: the fiscal device answered and refused its Z-report (locked, not fiscalized). The till goes on selling. Put the device right, then close the session. Device error: {error}",
+      "autoCloseLeftNotRunTitle": "The automatic close did not close this session: its Z-report was not run on the fiscal device, which is online (the driver cannot run it, or the device did not take the command). The till goes on selling. Look at the device, then close the session. Error: {error}",
       "zOwedUnknownTitle": "An attempt to print the Z-report may have printed, and the device cannot say. A manager checks the device.",
       "printOwedZ": "Print the owed Z-report",
       "owedZPrinted": "The owed Z-report printed",

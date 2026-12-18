@@ -39,8 +39,8 @@ requirements added since.
    pass tries again. Nor is a Z owed on a device nothing holds whose bridge dropped in the last 30 s, or in a process
    started less than two minutes ago (`SESSION_AUTO_CLOSE_BRIDGE_GRACE_MS`), while its bridges re-register: both
    are asked before the claim and again at the close itself (`session-close.ts#awayTooRecently`). Who holds the device
-   is read once more, from every process's presence rows, right before a close commits a Z as owed
-   (`session-close.ts#deviceHeldNow`): a bridge that registered on another process since the pass looked holds the
+   is read once more, from every process's presence rows, before a close commits as owed a Z it has not yet tried
+   (no attempt went out, `!zOwed.attemptedAt`; `session-close.ts#deviceHeldNow`; a read that fails is a wait too): a bridge that registered on another process since the pass looked holds the
    device, and the session waits for the next pass. This narrows the window between processes; it does not close it.
 6. **The close is a person's** (`invoicing/lib/session-close.ts#closeSession`), with three differences:
    - nobody counted: `closingBreakdown` holds `expected` only, `closingBalance` and `difference` stay unset, so no
@@ -55,14 +55,15 @@ requirements added since.
      day, sales of a session opened after the closing moment on the same device included, as a person's close does;
    - the Z: when the device is held here, it runs as a person's close runs it. When **the device is not online**
      (nothing holds it, it went before the Z was sent, or it gave no answer), the session closes without it and **the Z
-     is owed** on that device (FR-9.12). A device that answers and **refuses** the Z (locked, not fiscalized, a Tremol
-     NAK; not "busy", no paper or printer state) leaves the session open as a person's refused close does
-     (`fiscalStatus: 'failed'`), marked for a person (`autoCloseLeft`, `device_refused`; POS Sessions shows „Left open
-     for a person" with the device's words, the trail `auto_close_left`); no pass tries it again, and the till keeps
-     selling. With the printer gate off
-     and nothing holding the device (#1266) it closes as a person's close does then, `skipped`, owing nothing. A Z the
-     driver clearly refused (a Tremol NAK, a command refused before it was written, an Eltrade "not allowed now") is owed
-     plainly; one that may have run is owed with what the device said before it, or `unknown` when it said nothing. An
+     is owed** on that device (FR-9.12). A device that answers and **refuses** the Z (locked, not fiscalized, an
+     Eltrade "not allowed now"; not "busy", no paper or printer state) leaves the session open as a person's refused
+     close does (`fiscalStatus: 'failed'`), marked for a person (`autoCloseLeft`, `device_refused`; POS Sessions shows
+     „Left open for a person" with the device's words, the trail `auto_close_left`); no pass tries it again, and the
+     till keeps selling. So does a Z that never ran on a device that is online without the device refusing it (the
+     driver cannot run it, `unsupported`; it refused the command before sending it, `bad_input`; a Tremol NAK, the
+     frame not taken), under its own reason, `z_not_run`. With the printer gate off
+     and nothing holding the device (#1266) it closes as a person's close does then, `skipped`, owing nothing. A Z
+     refused before it was written (no socket, a bridge that would not take it) is owed plainly; one that may have run is owed with what the device said before it, or `unknown` when it said nothing. An
      Eltrade refusal with a paper or printer state (`noPaper`, `printerFailure`) may have closed the day before the
      print failed: `unknown`, for a manager (`owed-z.ts#zRefusedMidPrint`).
 7. **A Z that printed is never undone.** Whatever fails after it (the record, the journal entry's job) puts the session

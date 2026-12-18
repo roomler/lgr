@@ -96,14 +96,14 @@
               >
                 {{ $t('pos.sessions.zOwed') }}
               </v-chip>
-              <!-- #1349 (fourth review): the automatic close left it open for a person: the device refused its Z. -->
+              <!-- #1349 (fourth, fifth review): the automatic close left it open for a person: the device refused its Z (device_refused), or it never ran on a device that is online (z_not_run). -->
               <v-chip
                 v-if="item.status === 'open' && item.autoCloseLeft"
                 size="x-small"
                 color="warning"
                 variant="tonal"
                 prepend-icon="mdi-printer-alert"
-                :title="$t('pos.sessions.autoCloseLeftTitle', { error: item.autoCloseLeft.error || '-' })"
+                :title="$t(item.autoCloseLeft.reason === 'z_not_run' ? 'pos.sessions.autoCloseLeftNotRunTitle' : 'pos.sessions.autoCloseLeftTitle', { error: item.autoCloseLeft.error || '-' })"
                 data-testid="session-auto-close-left"
               >
                 {{ $t('pos.sessions.autoCloseLeft') }}

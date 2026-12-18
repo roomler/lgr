@@ -1664,6 +1664,7 @@
       "zOwedTitle": "Das Fiskalgerät hat beim Schließen nicht geantwortet. Der Z-Bericht wird zuerst gedruckt, sobald das Gerät wieder da ist. Letzter Fehler: {error}",
       "autoCloseLeft": "Für eine Person offen gelassen",
       "autoCloseLeftTitle": "Der automatische Abschluss hat diese Sitzung nicht geschlossen: Das Fiskalgerät hat geantwortet und den Z-Bericht abgelehnt (gesperrt, nicht fiskalisiert). Die Kasse verkauft weiter. Bringen Sie das Gerät in Ordnung und schließen Sie dann die Sitzung. Gerätefehler: {error}",
+      "autoCloseLeftNotRunTitle": "Der automatische Abschluss hat diese Sitzung nicht geschlossen: Der Z-Bericht wurde auf dem Fiskalgerät, das online ist, nicht ausgeführt (der Treiber kann ihn nicht ausführen, oder das Gerät hat den Befehl nicht angenommen). Die Kasse verkauft weiter. Prüfen Sie das Gerät und schließen Sie dann die Sitzung. Fehler: {error}",
       "zOwedUnknownTitle": "Ein Versuch, den Z-Bericht zu drucken, wurde vielleicht gedruckt, und das Gerät kann es nicht sagen. Ein Manager prüft das Gerät.",
       "printOwedZ": "Ausstehenden Z-Bericht drucken",
       "owedZPrinted": "Der ausstehende Z-Bericht wurde gedruckt",

@@ -127,13 +127,20 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
   cannot be told apart, the same risk as a person pressing Close on it.
 - ⚠ **A Z is owed only on a device that is not online** (the owner's ruling, fourth review): nothing holds it, or it went
   before the Z was sent (`not_connected`), or it gave no answer (may have printed). A device that answers and refuses the
-  Z (locked, not fiscalized, a Tremol NAK; not busy, not `zRefusedMidPrint`) leaves the session open as a person's close
-  does: `fiscalStatus: 'failed'` with no `zNotRun` (no pass tries it again), `autoCloseLeft` (`device_refused`) for POS
-  Sessions, `auto_close_left` on the trail, and the till keeps selling.
-- ⚠ **The device's presence is read again right before a close owes its Z** (`deviceHeldNow`, every pod's rows): a bridge
-  that registered on another pod since the pass looked holds the device, and the session waits for the next pass. This
-  narrows the window between pods; it does not close it: a bridge registering between that read and the commit is still
-  owed a Z, which then prints first in its next turn.
+  Z (locked, not fiscalized; code `device_refused`, not busy, not `zRefusedMidPrint`) leaves the session open as a
+  person's close does: `fiscalStatus: 'failed'` with no `zNotRun` (no pass tries it again), `autoCloseLeft`
+  (`device_refused`) for POS Sessions, `auto_close_left` on the trail, and the till keeps selling. A Z that never ran on
+  an online device the device did not refuse (`bad_input`, `unsupported`, a Tremol NAK) is left the same way under its
+  own reason, `z_not_run` (fifth review): never "the device refused" for what the driver said.
+- ⚠ **A close that only waits puts the session back as its claim found it** (`release()` with no failure): `zNotRun`
+  and the failure it names stay (fifth review). Unset there, a session a person's refused close had left to the
+  automatic close was skipped by every later pass (`autoClosable`), with no chip. Only a close that records a failure
+  of its own replaces the mark.
+- ⚠ **The device's presence is read again before a close owes a Z it has not yet tried** (`!zOwed.attemptedAt`;
+  `deviceHeldNow`, every pod's rows): a bridge that registered on another pod since the pass looked holds the device,
+  and the session waits for the next pass; a read that fails is a wait too (`presence_unread`), never a throw that
+  leaves the session `closing_control` to be reopened in doubt. This narrows the window between pods; it does not close
+  it: a bridge registering between that read and the commit is still owed a Z, which then prints first in its next turn.
 - ⚠ **A close that lost its hold says so** (`close_taken_over`, en/bg/de/mk): its lease lapsed while it waited for the
   device, and another press put the session back or took it. Never "already being closed" over an open session. What a
   close writes after it lost its hold is only a Z's answer that printed (`Z_NOT_RECORDED`), whoever holds it now; an
