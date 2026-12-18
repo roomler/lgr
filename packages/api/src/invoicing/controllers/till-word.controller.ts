@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia'
 import { mongoose } from 'db/connection'
+import { HomeElsewhereError } from 'db/home/home'
 import { deviceFromJournalDocument, deviceFromSession } from 'fiscal/fiscal-route'
 import { DesktopError, loadActiveDesktop, verifyDesktopToken } from 'services/biz/desktop/desktop.service'
 import { WORD_LIFE_MS, takePageWord, type PageWordTaken } from 'services/biz/desktop/till-sells.service'
@@ -24,10 +25,29 @@ import { DESKTOP_TOKEN_HEADER } from '../../front/front-guard.js'
  *   A public route for that reason (`public-routes.ts`).
  *
  * The page's side: `ui-shared/cash-register/till-word.ts`. A word the hub could not keep, its row taken by other
- * processes every time it tried, is answered 503: the page says it again 10 s later.
+ * processes every time it tried, is answered 503: the page says it again 10 s later. One its org's home refuses (freezing
+ * or frozen for a move) is answered 409 `org_home_elsewhere` (`takePageWord` throws it, `keepWord` answers it), never as heard: the page says
+ * it again too, and the till holds meanwhile (`home_frozen`).
  */
 
 const oid = (id: unknown) => typeof id === 'string' && mongoose.Types.ObjectId.isValid(id)
+
+/**
+ * The till a credential names, when it is this org's and its row takes it now: active, its key not rotated since
+ * (`loadActiveDesktop`, `keyEpoch`), as the till's own route and every desktop route check it. Else none: the word is
+ * then kept by its device alone, never tied to a till by a token its row no longer takes.
+ */
+async function tillOf(header: string | null, orgId: string): Promise<string | undefined> {
+  const claims = verifyDesktopToken(header ?? undefined)
+  if (!claims || String(claims.orgId) !== String(orgId)) return undefined
+  try {
+    await loadActiveDesktop(claims)
+    return claims.desktopId
+  } catch (e) {
+    if (e instanceof DesktopError) return undefined
+    throw e
+  }
+}
 
 /** The devices a word in hand will print on: its session's, and its storno's document's. */
 async function wordDevices(orgId: string, body: { state: string; sessionId?: string; documentId?: string }, user: unknown): Promise<string[]> {
@@ -53,6 +73,22 @@ function answer(kept: PageWordTaken, status: any) {
   return { ok: true, taken: kept.taken, till: kept.till, holdsMs: WORD_LIFE_MS }
 }
 
+/**
+ * Keep the word; a refusal of its org's home (freezing or frozen for a move) answered 409 `org_home_elsewhere` here,
+ * as the app's error handler would, so that no route ever answers it as heard (`takePageWord`).
+ */
+async function keepWord(keep: () => Promise<PageWordTaken>, set: any, status: any) {
+  let kept: PageWordTaken
+  try {
+    kept = await keep()
+  } catch (e) {
+    if (e instanceof HomeElsewhereError) return status(409, { code: 'org_home_elsewhere', message: e.message })
+    throw e
+  }
+  if (kept.lost) set.headers['retry-after'] = '10'
+  return answer(kept, status)
+}
+
 const wordFields = {
   // A page's own id for its load (a UUID). ⚠ Never one the hub names itself (`~folded-…`, `till-sells.service.ts`).
   load: t.String({ minLength: 8, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' }),
@@ -73,12 +109,9 @@ export const tillWordController = new Elysia({ prefix: '/org/:orgId/trade/pos' }
   .post(
     '/till-word',
     async ({ params: { orgId }, body, request, user, set, status }: any) => {
-      const claims = verifyDesktopToken(request.headers.get(DESKTOP_TOKEN_HEADER) ?? undefined)
-      const desktopId = claims && String(claims.orgId) === String(orgId) ? claims.desktopId : undefined
+      const desktopId = await tillOf(request.headers.get(DESKTOP_TOKEN_HEADER), orgId)
       const deviceIds = await wordDevices(orgId, body, user)
-      const kept = await takePageWord(orgId, body, { desktopId, deviceIds })
-      if (kept.lost) set.headers['retry-after'] = '10'
-      return answer(kept, status)
+      return keepWord(() => takePageWord(orgId, body, { desktopId, deviceIds }), set, status)
     },
     { isSignIn: true, body: t.Object(wordBody) },
   )
@@ -96,6 +129,9 @@ const TOKEN_REFUSED = { code: 'till_token_refused', message: 'This till\'s crede
  * of the till the credential names, never another's, and names no device: a word in hand here can only hold that
  * one till (the safe direction), and its "done" ends a word of its own load only (a load is the page's own, never
  * shown to anyone), so it ends no other page's sale. The device a sale prints on goes by the person's route.
+ *
+ * Accepted (the third review's ruling): a request captured off the till's window, sent again, can say "done" for its
+ * own load's word and so free its own till. Whoever holds the till's credential is the till: it can do that and more.
  */
 export const tillWindowWordController = new Elysia().post(
   '/till-word',
@@ -112,9 +148,7 @@ export const tillWindowWordController = new Elysia().post(
       throw e
     }
     const { load, seq, build, loadedAt, state } = body
-    const kept = await takePageWord(String(claims.orgId), { load, seq, build, loadedAt, state }, { desktopId: claims.desktopId, deviceIds: [] })
-    if (kept.lost) set.headers['retry-after'] = '10'
-    return answer(kept, status)
+    return keepWord(() => takePageWord(String(claims.orgId), { load, seq, build, loadedAt, state }, { desktopId: claims.desktopId, deviceIds: [] }), set, status)
   },
   { body: t.Object(wordBody) },
 )

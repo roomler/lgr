@@ -2,7 +2,8 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  IDLE_MS, IN_HAND_MS, RETRY_MS, TICK_MS, TILL_BACKOFF_MAX_MS, createTillWord, pageEnv, saleHold, startTillWord, stornoHold,
+  IDLE_MS, IN_HAND_MS, RETRY_MS, TICK_MS, TILL_BACKOFF_IN_HAND_MS, TILL_BACKOFF_MAX_MS, createTillWord, pageEnv,
+  saleHold, saleHoldOfPage, startTillWord, stornoHold, stornoHoldOfDialog,
   type TillHold, type TillWordEnv,
 } from 'ui-shared/cash-register/till-word'
 import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
@@ -209,6 +210,34 @@ describe('a till\'s window: the word at the app\'s load, signed in or not', () =
     expect(tries()).toBe(heardAt + 1)
   })
 
+  it('while a sale or a storno is in hand the till\'s route is tried again at most 20 s apart, whenever it backed off', async () => {
+    // Refused for an hour while the page held nothing: its back-off reached 5 minutes.
+    const w = world({ tillWindow: true, org: undefined, respond: url => (url === TILL_ROUTE ? { status: 401, body: { code: 'key_rotated' } } : undefined) })
+    w.word.start()
+    await w.word.idle()
+    await w.pass(60 * 60_000)
+    const tries = () => w.sent.filter(s => s.url === TILL_ROUTE)
+    // A member's cart, nobody signed in who may say it: the till's route is its only way, and its word must be heard
+    // again well within the 90 s a word holds.
+    const cart = w.word.hold()
+    cart.set({ state: 'sale', sessionId: 's-1' })
+    await w.word.idle()
+    const before = tries().length
+    await w.pass(10 * 60_000)
+    const inHand = tries().slice(before)
+    expect(inHand.every(s => s.body.state === 'sale')).toBe(true)
+    // About every 20 s, the timer's beat of 10 s between tries allowed for: well within a word's 90 s.
+    expect(inHand.length).toBeGreaterThanOrEqual(Math.floor((10 * 60_000) / (TILL_BACKOFF_IN_HAND_MS + RETRY_MS)))
+    expect(TILL_BACKOFF_IN_HAND_MS + RETRY_MS).toBeLessThan(90_000 / 2)
+    // Idle again: back to the long back-off.
+    cart.set(null)
+    await w.word.idle()
+    await w.pass(RETRY_MS)
+    const idleFrom = tries().length
+    await w.pass(10 * 60_000)
+    expect(tries().length - idleFrom).toBeLessThanOrEqual(Math.ceil((10 * 60_000) / TILL_BACKOFF_MAX_MS) + 1)
+  })
+
   it('a word in hand while the till\'s route backs off still goes on the person\'s route', async () => {
     const w = world({ tillWindow: true, respond: url => (url === TILL_ROUTE ? { status: 401, body: { code: 'till_token_refused' } } : undefined) })
     w.word.start()
@@ -346,6 +375,45 @@ describe('the holds of the sale page and the storno\'s dialog', () => {
     expect(stornoHold({ ...base, open: false })).toBeNull()
     expect(stornoHold({ ...base, printsOnTill: false })).toBeNull()
     expect(stornoHold({ ...base, saleId: null })).toBeNull()
+  })
+
+  it('the sale page\'s own state feeds its hold: its cart, its payment, its lost answer and its open session\'s `_id`', () => {
+    const session = { _id: 's-9', sessionNumber: '7', warehouseId: 'w-1', openedAt: '', status: 'open', currency: 'EUR', totalSales: 0 }
+    expect(saleHoldOfPage({ cart: [], selling: false, answerLost: false, activeSession: session })).toBeNull()
+    expect(saleHoldOfPage({ cart: [{ id: 'p-1' }], selling: false, answerLost: false, activeSession: session })).toEqual({ state: 'sale', sessionId: 's-9' })
+    expect(saleHoldOfPage({ cart: [], selling: true, answerLost: false, activeSession: session })).toEqual({ state: 'sale', sessionId: 's-9' })
+    expect(saleHoldOfPage({ cart: [], selling: false, answerLost: true, activeSession: null })).toEqual({ state: 'sale' })
+  })
+
+  it('the storno dialog\'s own state feeds its hold: open, its request, its sale, a till\'s sale only, and its session', () => {
+    const sale = { id: 'd-1', number: '0000001', total: 5, sessionId: 's-sale', origin: 'pos' }
+    const open = { modelValue: true, submitting: false, sale, needsSession: true }
+    // The session the storno is reversed into, as its read gives it: `id`, or `_id`; else the sale's own.
+    expect(stornoHoldOfDialog({ ...open, targetSession: { id: 's-1' } })).toEqual({ state: 'storno', documentId: 'd-1', sessionId: 's-1' })
+    expect(stornoHoldOfDialog({ ...open, targetSession: { _id: 's-2' } })).toEqual({ state: 'storno', documentId: 'd-1', sessionId: 's-2' })
+    expect(stornoHoldOfDialog({ ...open, targetSession: null })).toEqual({ state: 'storno', documentId: 'd-1', sessionId: 's-sale' })
+    expect(stornoHoldOfDialog({ ...open, modelValue: false, submitting: true })).toEqual({ state: 'storno', documentId: 'd-1', sessionId: 's-sale' })
+    expect(stornoHoldOfDialog({ ...open, modelValue: false })).toBeNull()
+    expect(stornoHoldOfDialog({ ...open, needsSession: false })).toBeNull()
+    expect(stornoHoldOfDialog({ ...open, sale: null })).toBeNull()
+  })
+
+  it('each part feeds its hold its own refs, as it names them, and sets them where it sells and reverses', () => {
+    const root = join(import.meta.dir, '..', '..', '..')
+    const view = readFileSync(join(root, 'web/src/modules/invoicing/pos/views/PosTerminalView.vue'), 'utf8')
+    expect(view).toContain('useTillWordHold(() => saleHoldOfPage({ cart: cart.value, selling: selling.value, answerLost: answerLost.value, activeSession: activeSession.value }))')
+    // The refs it feeds are the ones the sale sets: a payment under way, and an answer lost.
+    const sale = view.slice(view.indexOf('async function completeSale()'))
+    expect(sale.indexOf('selling.value = true')).toBeGreaterThan(-1)
+    expect(sale).toContain('answerLost.value = isOutcomeUnknown(e)')
+    expect(sale).toContain('ringUpSale(activeSession.value._id')
+    const dialog = readFileSync(join(root, 'ui-shared/src/components/cash-register/StornoDialog.vue'), 'utf8')
+    const hold = dialog.slice(dialog.indexOf('useTillWordHold(() => stornoHoldOfDialog({'), dialog.indexOf('}))', dialog.indexOf('useTillWordHold(')))
+    for (const field of ['modelValue: !!props.modelValue', 'submitting: submitting.value', 'sale: props.sale', 'needsSession: needsSession.value', 'targetSession: targetSession.value']) {
+      expect(hold).toContain(field)
+    }
+    expect(dialog).toContain('submitting.value = true')
+    expect(dialog).toContain("const needsSession = computed(() => props.sale?.origin !== 'backoffice')")
   })
 
   it('their one wiring (`useTillWordHold`): each change is said at once, a same hold is no change, and the hold goes with the part', async () => {

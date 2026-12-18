@@ -135,6 +135,12 @@ export interface IDesktop extends Document {
      * its old socket's late close.
      */
     connId?: string
+    /**
+     * #1286: `lastSeenAt` as this version wrote it, in the same write. A version from before #1286 writes `lastSeenAt`
+     * alone, and keeps none of the marks below: a `lastSeenAt` that is not this means such a version ran since, and
+     * the marks of the till's page and window are not trusted (`till-sells.service.ts#marksTrusted`).
+     */
+    heardAt?: Date
     /** When its presence socket last authenticated, by the hub's clock: a shell's reconnect (#1286, row 40). */
     connectedAt?: Date
     /**
@@ -223,6 +229,7 @@ const desktopSchema = new Schema<IDesktop>(
       ip: String,
       clockSkewMs: Number,
       connId: String,
+      heardAt: Date,
       connectedAt: Date,
       connectedSince: Date,
       window: { open: Boolean, since: Date, firstAt: Date, takenAt: Date },

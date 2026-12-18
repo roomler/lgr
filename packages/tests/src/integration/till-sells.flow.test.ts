@@ -3,17 +3,20 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { Desktop, FiscalPresence } from 'db/models'
+import { Desktop, FiscalPresence, OrgHome } from 'db/models'
+import { forgetAllHomes } from 'db/home/home'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestWarehouse, createTestFiscalDevice, createTestPOSSession } from '../helpers/factories'
 import { makeDesktopStub, enrollBody } from '../helpers/desktop-stub'
 import { createApiApp } from '../../../api/src/api.js'
 import { fiscalHopController, receiptOpenOn } from '../../../api/src/lib/till-receipts.js'
 import { handleDesktopClose, handleDesktopMessage, handleDesktopOpen } from '../../../api/src/websocket/desktop.js'
-import { enrollDesktop, issueDesktopToken, mintEnrollmentCode } from 'services/biz/desktop/desktop.service'
+import { enrollDesktop, issueDesktopToken, mintEnrollmentCode, rotateDesktopKey, signDesktopToken } from 'services/biz/desktop/desktop.service'
 import {
-  CLOCK_SET_BACK_MS, FOLDED_LOAD, MAX_IN_HAND, MAX_WORDS, WORD_LIFE_MS, boundWords, setHubAnsweringSince, tillSells,
+  CLOCK_SET_BACK_MS, FOLDED_LOAD, MAX_IN_HAND, MAX_WORDS, WORD_LIFE_MS, boundWords, hubAnswering, setHubAnsweringSince, tillSells,
 } from 'services/biz/desktop/till-sells.service'
+import { getPrinter, registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
+import { noteReceiptCommand, receiptAfter, receiptLeft } from 'fiscal/receipt-left'
 import { POD_ID } from 'services/biz/fiscal-presence.service'
 import { EXACT_WRITES, accessRuleFor } from 'config/access'
 import { setFiscalForwarding } from 'fiscal/fiscal-route'
@@ -612,6 +615,199 @@ describe('a page from before this block, a page of another build, and the window
   })
 })
 
+describe('the third review: marks a version did not keep, a receipt left open, a frozen org, a key rotated', () => {
+  /** A beat of a version from before #1286: `lastSeenAt` alone, as its heartbeat and its sign-in write it. */
+  const oldBeat = (desktopId: string) => Desktop.collection.updateOne(
+    { _id: new mongoose.Types.ObjectId(desktopId) },
+    { $set: { lastSeenAt: new Date(clock), 'lastPresence.connId': 'conn-of-the-old-version' } },
+  )
+
+  for (const says of ['nothing of its window', 'its window (`firstAt` kept)'] as const) {
+    it(`back to a version from before and forward within 90 s, a shell that says ${says}: the page must speak again`, async () => {
+      const w = await world()
+      const since = new Date(T0 + 500).toISOString()
+      const beat = (sh: { heartbeat: (extra?: Record<string, unknown>) => Promise<void> }) =>
+        sh.heartbeat(says === 'nothing of its window' ? {} : { window: { open: true, since } })
+      let shell = await connect(w.tillA.token)
+      await beat(shell)
+      await at(WORD_LIFE_MS + 1_000)
+      await beat(shell)
+      await sayWindowWord(page().word('idle'), w.tillA.token)
+      expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+      // Row 76: the master goes back to a version from before #1286. Its page reloads into the old build, which says
+      // nothing, a cart in hand perhaps; the old API keeps the till seen, and touches none of the marks.
+      for (let t = WORD_LIFE_MS + 30_000; t <= WORD_LIFE_MS + 5 * 60_000; t += 30_000) {
+        await at(t)
+        await oldBeat(w.tillA.desktopId)
+      }
+      // Row 5: forward to this version again; the shell reconnects within 90 s of the old version's last beat, its
+      // window the same.
+      await at(WORD_LIFE_MS + 5 * 60_000 + 20_000)
+      shell = await connect(w.tillA.token)
+      for (const t of [30_000, 60_000, 90_000, 100_000]) {
+        await at(WORD_LIFE_MS + 5 * 60_000 + 20_000 + t)
+        await beat(shell)
+      }
+      const a = (await answer(w.orgId, w.tillA.desktopId))!
+      expect(a).toMatchObject({ sells: true, waitingForReload: 'unheard' })
+      expect(a.why).toContain('page_unheard')
+      // Its page speaks again (a reload into this build): free.
+      await sayWindowWord(page().word('idle'), w.tillA.token)
+      expect((await answer(w.orgId, w.tillA.desktopId))!).toMatchObject({ sells: false, waitingForReload: null })
+    })
+  }
+
+  it('a version from before writing in between is seen at once, before this version writes again', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    await sayWindowWord(page().word('idle'), w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+    await at(WORD_LIFE_MS + 2_000)
+    await oldBeat(w.tillA.desktopId)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toContain('page_unheard')
+    // This version's next beat clears the marks it hides: still unheard after it.
+    await at(WORD_LIFE_MS + 3_000)
+    await shell.heartbeat()
+    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toContain('page_unheard')
+    const row: any = await Desktop.findById(w.tillA.desktopId).lean()
+    expect(row.lastPresence.page.at).toBeUndefined()
+  })
+
+  it('a document that did not end cleanly on its device holds the till until a later one does, or a read says none is open', async () => {
+    const w = await world()
+    let lineFails = false
+    let openOnDevice = false
+    const driver: any = {
+      openFiscalReceipt: async () => {},
+      printSaleLine: async () => { if (lineFails) throw new Error('No answer from the device') },
+      closeFiscalReceipt: async () => ({ receiptNumber: '0000001' }),
+      cancelFiscalReceipt: async () => undefined,
+      isReceiptOpen: async () => openOnDevice,
+    }
+    registerPrinter(w.deviceId, driver)
+    try {
+      const p = getPrinter(w.deviceId)
+      const why = async () => (await answer(w.orgId, w.tillA.desktopId))!.why
+      // A receipt opened and not closed: open on the device, after its turn.
+      await p.openFiscalReceipt('1', 'Op', 'UNP')
+      expect(await why()).toEqual(['receipt_open'])
+      // Its line's answer lost: it may be open; its cancel's answer proves nothing.
+      lineFails = true
+      expect(await p.printSaleLine('A', 1, 1, 'B' as any).then(() => null, (e: Error) => e.message)).toBe('No answer from the device')
+      await p.cancelFiscalReceipt!()
+      expect(receiptLeft(w.deviceId)).toBe('unknown')
+      expect(await why()).toEqual(['receipt_open'])
+      // A read that says one is open holds it; one that says none frees it.
+      openOnDevice = true
+      await p.isReceiptOpen!()
+      expect(await why()).toEqual(['receipt_open'])
+      openOnDevice = false
+      await p.isReceiptOpen!()
+      expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+      // Failed again, then a later document ends cleanly: free.
+      await p.openFiscalReceipt('1', 'Op', 'UNP')
+      await p.printSaleLine('A', 1, 1, 'B' as any).catch(() => null)
+      expect(await why()).toEqual(['receipt_open'])
+      lineFails = false
+      await p.openFiscalReceipt('1', 'Op', 'UNP')
+      await p.printSaleLine('A', 1, 1, 'B' as any)
+      await p.closeFiscalReceipt()
+      expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+      // Asked of the process that holds it, over the fiscal hop.
+      await p.openFiscalReceipt('1', 'Op', 'UNP')
+      await FiscalPresence.updateMany({ orgId: w.org._id }, { $set: { podId: 'pod-b', podAddr: 'http://pod-b:4001' } })
+      unregisterPrinter(w.deviceId)
+      expect(await why()).toEqual(['receipt_open'])
+      expect(forwarded).toEqual([`/api/fiscal-hop/receipt-open/${w.deviceId}`])
+    } finally {
+      unregisterPrinter(w.deviceId)
+      // What this process saw of the device goes with the test: a read that says none is open.
+      noteReceiptCommand(w.deviceId, 'isReceiptOpen', true, false)
+    }
+    // The rules: a command refused before it was sent, or that never had the device's turn, changes nothing.
+    expect(receiptAfter('closed', 'printSaleLine', false, undefined, { printStage: 'refused' })).toBe('closed')
+    expect(receiptAfter('closed', 'printStornoReceipt', false, undefined, { code: 'device_busy' })).toBe('closed')
+    expect(receiptAfter('closed', 'printStornoReceipt', false, undefined, new Error('lost'))).toBe('unknown')
+    expect(receiptAfter('unknown', 'printStornoReceipt', true, {})).toBe('closed')
+    expect(receiptAfter('unknown', 'isReceiptOpen', false)).toBe('unknown')
+    expect(receiptAfter('unknown', 'printDailyXReport', true, {})).toBe('unknown')
+  })
+
+  it('a frozen org: a word is refused 409, never answered as heard, and its tills read as holding', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    await sayWindowWord(page().word('idle'), w.tillA.token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+    await OrgHome.collection.insertOne({ orgId: w.org._id, home: 'global', epoch: 1, state: 'freezing', since: new Date(clock) } as any)
+    forgetAllHomes()
+    try {
+      const said = await sayWindowWord(page().word('sale'), w.tillA.token)
+      expect(said).toMatchObject({ status: 409, body: { code: 'org_home_elsewhere' } })
+      // Its heartbeats cannot write: long after them, still held.
+      await at(WORD_LIFE_MS + 10 * 60_000)
+      await shell.heartbeat()
+      for (const id of [w.tillA.desktopId, w.tillB.desktopId]) {
+        const a = (await answer(w.orgId, id))!
+        expect(a.sells).toBe(true)
+        expect(a.why).toContain('home_frozen')
+      }
+    } finally {
+      await OrgHome.collection.deleteMany({ orgId: w.org._id })
+      forgetAllHomes()
+    }
+  })
+
+  it('the person\'s route ties a word to a till only when its row takes the token: a rotated one, unexpired, does not', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    await rotateDesktopKey(w.orgId, w.tillA.desktopId)
+    const said = await sayWord(w.orgId, w.sellerToken, page().word('sale', { sessionId: w.session }), w.tillA.token)
+    expect(said.body).toMatchObject({ taken: true, till: false })
+    const row: any = await Desktop.findById(w.tillA.desktopId).lean()
+    expect(row.lastPresence.page).toBeUndefined()
+    // Kept by its device all the same: the till that carries it holds.
+    expect((await answer(w.orgId, w.tillA.desktopId))!.why).toContain('sale_in_hand')
+  })
+
+  it('a key rotated while a sale is in hand: the till holds until its page is heard again, past the word\'s 90 s', async () => {
+    const w = await world()
+    const shell = await connect(w.tillA.token)
+    await at(WORD_LIFE_MS + 1_000)
+    await shell.heartbeat()
+    const p = page()
+    await sayWindowWord(p.word('sale'), w.tillA.token)
+    await at(WORD_LIFE_MS + 2_000)
+    await rotateDesktopKey(w.orgId, w.tillA.desktopId)
+    // Every request of its window is refused with the old token until its proxy renews it (up to 10 minutes).
+    expect(await sayWindowWord(p.word('sale'), w.tillA.token)).toMatchObject({ status: 401, body: { code: 'key_rotated' } })
+    for (let t = 30_000; t <= 9 * 60_000; t += 30_000) {
+      await at(WORD_LIFE_MS + 1_000 + t)
+      await shell.heartbeat()
+    }
+    const a = (await answer(w.orgId, w.tillA.desktopId))!
+    expect(a).toMatchObject({ sells: true, why: ['key_rotated'], waitingForReload: null })
+    // Renewed: its page's word is heard again.
+    const { token } = signDesktopToken({ desktopId: w.tillA.desktopId, orgId: w.orgId, keyEpoch: 2 })
+    await sayWindowWord(p.word('idle'), token)
+    expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
+  })
+
+  it('the hub\'s first answer is marked by a request to any route, not only the fiscal hop\'s own group', async () => {
+    setHubAnsweringSince(null)
+    await at(0)
+    // In a timer of its own: a request's context (`request-context.ts`) stays with the async chain that handled it.
+    const res: Response = await new Promise(resolve => setTimeout(() => resolve(app.handle(new Request('http://localhost/api/health'))), 0))
+    expect(res.status).toBe(200)
+    expect(hubAnswering()).toBe(clock)
+  })
+})
+
 describe('row 93: the latest word of each kind', () => {
   it('a page\'s older word, delayed on its way, is acknowledged and not acted on: a late "done" never frees a cart', async () => {
     const w = await world()
@@ -778,7 +974,7 @@ describe('row 93: the latest word of each kind', () => {
     expect(((await Desktop.findById(w.tillA.desktopId).lean()) as any).appVersion).toBe('0.3.0')
   })
 
-  it('a report counter set back has its escapes: placed more than 30 s after the one kept, or on a newer connection', async () => {
+  it('a report counter set back has its escapes: placed more than 30 s after the one kept, or on a newer connection placed no earlier', async () => {
     const w = await world()
     const put = (body: Record<string, unknown>) => app.handle(new Request('http://localhost/api/desktop/v1/self', {
       method: 'PUT', headers: { authorization: `Bearer ${w.tillA.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -795,16 +991,20 @@ describe('row 93: the latest word of each kind', () => {
     await at(1_000 + CLOCK_SET_BACK_MS + 1_000)
     expect((await put({ seq: 4, appVersion: '0.3.1', clientTime: new Date(clock).toISOString() })).older).toBeUndefined()
     expect(await version()).toBe('0.3.1')
-    // Its clock set back too, after a restart: the first report on the new connection is taken.
+    // The shell reconnects. A report of the old connection still on its way, lower and placed before the one kept, is
+    // an older report: never taken for the new connection's.
     await at(1_000 + CLOCK_SET_BACK_MS + 5_000)
     await shell.close()
     await connect(w.tillA.token)
     await at(1_000 + CLOCK_SET_BACK_MS + 6_000)
-    expect((await put({ seq: 1, appVersion: '0.3.2', clientTime: new Date(T0 - 60 * 60_000).toISOString() })).older).toBeUndefined()
+    expect((await put({ seq: 3, appVersion: '0.2.9', clientTime: new Date(T0 + 2_000).toISOString() })).older).toBe(true)
+    expect(await version()).toBe('0.3.1')
+    // Its counter set back by a restart, its clock not: the first report on the new connection is taken.
+    expect((await put({ seq: 1, appVersion: '0.3.2', clientTime: new Date(clock).toISOString() })).older).toBeUndefined()
     expect(await version()).toBe('0.3.2')
     // And counted on from there.
-    expect((await put({ seq: 2, appVersion: '0.3.3', clientTime: new Date(T0 - 60 * 60_000 + 1_000).toISOString() })).older).toBeUndefined()
-    expect((await put({ seq: 1, appVersion: '0.3.2', clientTime: new Date(T0 - 60 * 60_000).toISOString() })).older).toBe(true)
+    expect((await put({ seq: 2, appVersion: '0.3.3', clientTime: new Date(clock + 1_000).toISOString() })).older).toBeUndefined()
+    expect((await put({ seq: 1, appVersion: '0.3.2', clientTime: new Date(clock).toISOString() })).older).toBe(true)
     expect(await version()).toBe('0.3.3')
   })
 

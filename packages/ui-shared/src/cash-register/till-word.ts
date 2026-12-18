@@ -22,7 +22,8 @@ import { freshToken } from '../session/refresh'
  * - Every word not answered is said again every 10 s, so the page says it as soon as it reaches the hub after the
  *   hub or its own shell was away; a 503 (its row taken by others every time) is not an answer. A refusal of the
  *   till's route (a key rotated, a credential refused for a while) is tried again after a back-off, 10 s doubling up
- *   to 5 minutes, never given up: only an answer that the request carried no till's credential at all
+ *   to 5 minutes while the page holds nothing, and to 20 s while a sale or a storno is in hand (well within the 90 s a
+ *   word holds), never given up: only an answer that the request carried no till's credential at all
  *   (`till_required`, a loopback page that is no shell's proxy) ends the till's route for the page's life.
  * - Each word names this page's load and counts on within it, and names its build (`<meta name="lgr-build">`).
  *
@@ -34,8 +35,10 @@ export const IN_HAND_MS = 30_000
 export const IDLE_MS = 60_000
 export const RETRY_MS = 10_000
 export const TICK_MS = 5_000
-/** The till's route, refused, is tried again after 10 s, doubling, at most this long apart. */
+/** The till's route, refused, is tried again after 10 s, doubling, at most this long apart while nothing is in hand. */
 export const TILL_BACKOFF_MAX_MS = 5 * 60_000
+/** ...and at most this long apart while a sale or a storno is in hand: well within the 90 s a word holds. */
+export const TILL_BACKOFF_IN_HAND_MS = 20_000
 const ANSWER_MS = 10_000
 
 export type TillWordState = 'idle' | 'sale' | 'storno'
@@ -80,6 +83,36 @@ export function stornoHold(p: { open: boolean; submitting: boolean; saleId?: str
   return { state: 'storno', documentId: p.saleId, ...(p.sessionId ? { sessionId: p.sessionId } : {}) }
 }
 
+/**
+ * The sale page's hold from its own state, named as `PosTerminalView.vue` names it: its cart, its payment under way
+ * (`selling`), its answer lost, and its open session, whose `_id` the sale is rung into (`ringUpSale`).
+ */
+export function saleHoldOfPage(page: { cart: readonly unknown[]; selling: boolean; answerLost: boolean; activeSession: { _id: string } | null }): TillHold | null {
+  return saleHold({ lines: page.cart.length, selling: page.selling, answerLost: page.answerLost, sessionId: page.activeSession?._id })
+}
+
+/**
+ * The storno dialog's hold from its own state, named as `StornoDialog.vue` names it: open (`modelValue`), its request
+ * on its way (`submitting`), the sale it reverses, whether that sale prints on a till (`needsSession`: one rung in the
+ * back office prints nothing), and the session it is reversed into (`targetSession`, by `id` or `_id` as its read gives
+ * it), else the sale's own.
+ */
+export function stornoHoldOfDialog(dialog: {
+  modelValue: boolean
+  submitting: boolean
+  sale?: { id?: string; sessionId?: string } | null
+  needsSession: boolean
+  targetSession?: { id?: string; _id?: string } | null
+}): TillHold | null {
+  return stornoHold({
+    open: dialog.modelValue,
+    submitting: dialog.submitting,
+    saleId: dialog.sale?.id,
+    printsOnTill: dialog.needsSession,
+    sessionId: dialog.targetSession?.id ?? dialog.targetSession?._id ?? dialog.sale?.sessionId,
+  })
+}
+
 export interface TillWord {
   /** The page has loaded: say so, and keep saying what it holds. Once per load. */
   start: () => void
@@ -105,9 +138,9 @@ export function createTillWord(env: TillWordEnv): TillWord {
   let tillWindow = false
   /** The hub tied this page's word to its till. */
   let tied = false
-  /** The till's route, refused: how many times in a row, and not before when it is tried again. */
+  /** The till's route, refused: how many times in a row, and when last. */
   let tillRefusals = 0
-  let tillNextAt = 0
+  let tillRefusedAt = 0
   /** The person whose word in hand the hub refused (403): their route is said no more, until another signs in. */
   let refusedPerson: string | null = null
   /** A word in hand the person's route kept, which its "done" ends there too. */
@@ -132,6 +165,16 @@ export function createTillWord(env: TillWordEnv): TillWord {
       ...(sessionId ? { sessionId } : {}),
       ...(storno?.documentId ? { documentId: storno.documentId } : {}),
     }
+  }
+
+  /**
+   * Not before when the till's route is tried again after its refusals: 10 s doubling, up to 5 minutes while the page
+   * holds nothing, and up to 20 s while it holds a sale or a storno, whenever it took it in hand.
+   */
+  function tillNextAt(word: Word): number {
+    if (!tillRefusals) return 0
+    const cap = word.state === 'idle' ? TILL_BACKOFF_MAX_MS : TILL_BACKOFF_IN_HAND_MS
+    return tillRefusedAt + Math.min(RETRY_MS * 2 ** (tillRefusals - 1), cap)
   }
 
   function personMaySay(): boolean {
@@ -205,14 +248,13 @@ export function createTillWord(env: TillWordEnv): TillWord {
         }
         // A credential refused for a while (a key rotated, a token being renewed): tried again, later each time.
         tillRefusals++
-        tillNextAt = env.now() + Math.min(RETRY_MS * 2 ** (tillRefusals - 1), TILL_BACKOFF_MAX_MS)
+        tillRefusedAt = env.now()
         return 'retry'
       }
       if (!res.ok) return 'retry'
       const data: any = await res.json().catch(() => /* a body that is not JSON: the word was heard, the tie is unknown */ null)
       tied = !!data?.till
       tillRefusals = 0
-      tillNextAt = 0
       return 'ok'
     }
     if (res.status === 403) {
@@ -237,7 +279,7 @@ export function createTillWord(env: TillWordEnv): TillWord {
     const said: Route[] = []
     // The till's route first: a word in hand the person's route keeps after it (a higher count) names its device.
     for (const via of routes) {
-      if (via === 'till' && env.now() < tillNextAt) {
+      if (via === 'till' && env.now() < tillNextAt(word)) {
         again = true
         continue
       }

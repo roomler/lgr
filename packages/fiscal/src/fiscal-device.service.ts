@@ -11,6 +11,7 @@ import { EltradeFiscalPrinter } from './eltrade.js'
 import { IslTcpTransport } from './isl-tcp.js'
 import { tracked } from './in-flight.js'
 import { PRINTING_COMMANDS, deviceTurn } from './device-turn.js'
+import { watchReceipt } from './receipt-left.js'
 import { noteAnswered } from './device-reach.js'
 import { FiscalNotConnectedError } from './errors.js'
 import { resolveFiscalTcpTarget, fiscalTcpPolicy, type FiscalTcpPolicy } from './tcp-target.js'
@@ -141,7 +142,8 @@ export function getPrinter(deviceId: string): IFiscalPrinter {
     view = tracked(
       printer,
       (method, result) => noteAnswered(deviceId, method, result),
-      (method, run) => (PRINTING_COMMANDS.has(method) ? deviceTurn(deviceId, async () => run()) : run()),
+      // #1286: each command's outcome says whether a receipt may be left open on the device (`receipt-left.ts`).
+      (method, run) => watchReceipt(deviceId, method, PRINTING_COMMANDS.has(method) ? deviceTurn(deviceId, async () => run()) : run()),
     )
     trackedPrinters.set(printer, view)
   }

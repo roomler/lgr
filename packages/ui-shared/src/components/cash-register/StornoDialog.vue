@@ -143,7 +143,7 @@ import { useCurrency } from '../../composables/useCurrency'
 import { receiptRefusalMessage } from '../../cash-register/receipt-refusal'
 import { canPickPart } from '../../cash-register/storno'
 import { paymentMethodKey } from '../../composables/usePaymentMethods'
-import { stornoHold } from '../../cash-register/till-word'
+import { stornoHoldOfDialog } from '../../cash-register/till-word'
 import { useTillWordHold } from '../../cash-register/use-till-word-hold'
 
 export interface StornoTarget {
@@ -279,15 +279,15 @@ watch(() => (props.modelValue ? props.sale?.id : null), (id) => {
 /**
  * #1286: a storno in hand holds its till, from the dialog's opening until it closes, its request on its way and an
  * answer that was lost among it (the dialog stays open on either): the hub then gives no update the turn on the till
- * whose device would print it (`cash-register/till-word.ts#stornoHold`). A back-office sale's storno prints nothing
+ * whose device would print it (`cash-register/till-word.ts#stornoHoldOfDialog`). A back-office sale's storno prints nothing
  * (`needsSession`), so it holds no till.
  */
-useTillWordHold(() => stornoHold({
-  open: !!props.modelValue,
+useTillWordHold(() => stornoHoldOfDialog({
+  modelValue: !!props.modelValue,
   submitting: submitting.value,
-  saleId: props.sale?.id,
-  printsOnTill: needsSession.value,
-  sessionId: targetSession.value?.id ?? targetSession.value?._id ?? props.sale?.sessionId,
+  sale: props.sale,
+  needsSession: needsSession.value,
+  targetSession: targetSession.value,
 }))
 
 // #155: one Idempotency-Key per storno attempt (see ui-shared/composables/idempotency).

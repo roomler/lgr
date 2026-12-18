@@ -16,7 +16,7 @@ import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
 import { endDesktopFamilies } from '../identity/refresh-scope.js'
 import { isUpgrade, meetsMinimum, parseVersion } from './version.js'
-import { takeReport } from './till-sells.service.js'
+import { marksOfAnotherVersion, seenNow, takeReport } from './till-sells.service.js'
 import { fingerprintWords } from './fingerprint-words.js'
 import {
   generateEnrollmentCode,
@@ -658,8 +658,10 @@ export async function reportSelf(
     updateRecovery?: UpdateRecoveryInput
   },
 ): Promise<{ recoveryReceived: boolean; older: boolean; lost?: true }> {
-  const set: Record<string, unknown> = { lastSeenAt: new Date() }
-  const unset: Record<string, ''> = {}
+  // #1286: `heardAt` with `lastSeenAt` (`seenNow`), and, when a version that keeps none of the till's marks wrote the
+  // row since this one last did, those marks cleared in the same write, which would otherwise hide it.
+  const set: Record<string, unknown> = { ...seenNow(new Date()) }
+  const unset: Record<string, ''> = { ...marksOfAnotherVersion(desktop) }
   const versionSet: Record<string, unknown> = {}
   if (input.appVersion) versionSet.appVersion = input.appVersion
   if (input.hostname) versionSet.hostname = input.hostname

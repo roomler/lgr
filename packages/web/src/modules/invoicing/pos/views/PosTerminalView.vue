@@ -244,7 +244,7 @@ import RegisterTerminal from 'ui-shared/components/cash-register/RegisterTermina
 import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared/composables/usePriceOptions'
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
-import { saleHold } from 'ui-shared/cash-register/till-word'
+import { saleHoldOfPage } from 'ui-shared/cash-register/till-word'
 import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
 
 // FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
@@ -747,10 +747,10 @@ let unregisterUnsaved: (() => void) | null = null
 /**
  * #1286: the hub knows whether this till sells. The app says at its load that the page holds nothing (`main.ts`),
  * and this page holds its till while a cart has lines, a payment is under way or its answer was lost
- * (`ui-shared/cash-register/till-word.ts#saleHold`): an update installed over it would close the window and lose
+ * (`ui-shared/cash-register/till-word.ts#saleHoldOfPage`): an update installed over it would close the window and lose
  * the lines. Its cart goes with the view, and so does its hold; the word itself goes on for the page's load.
  */
-useTillWordHold(() => saleHold({ lines: cart.value.length, selling: selling.value, answerLost: answerLost.value, sessionId: activeSession.value?._id }))
+useTillWordHold(() => saleHoldOfPage({ cart: cart.value, selling: selling.value, answerLost: answerLost.value, activeSession: activeSession.value }))
 
 onMounted(async () => {
   // A sale in progress would be lost (or, mid-completion, half-done) if the org menu reloaded
