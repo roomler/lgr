@@ -1571,7 +1571,7 @@
         "z_report_failed": "Z report failed",
         "auto_close": "Closed by itself",
         "z_owed": "Z-report owed",
-        "z_report_found": "Z-report found printed",
+        "z_report_found": "Z-report found printed",
         "z_owed_not_printed": "Owed Z-report: not printed",
         "z_owed_settled": "Owed Z-report recorded as printed by hand"
       },
@@ -3121,6 +3121,9 @@
       "deadSalesBooked": "Sales {numbers} stopped before they finished. Their money counts in what is expected here: the close books it.",
       "deadDocuments": "{numbers} stopped before they finished. The close finishes them first: what they took or gave back counts in what is expected here. One that nothing can prove stops the close, for a person to settle.",
       "interruptedTitle": "The last close stopped during its Z-report",
+      "closedAutomaticallyTitle": "Closed automatically",
+      "closingAutomaticallyTitle": "Being closed automatically",
+      "closingAutomatically": "This session is being closed automatically at the organization's closing time. Look again in a moment: it closes, or, if something kept it open, it stays open and you can close it.",
       "closedAutomatically": "This session was closed automatically at the organization's closing time. Nothing more to close: open a new session to go on selling.",
       "interrupted": "The Z-report may have printed, and the session is open again. Check the device. If the Z-report printed, close without a fiscal report (a manager can). If it did not, close again.",
       "closeAgain": "Close this session again",
@@ -3347,6 +3350,8 @@
         "ej": "Electronic Journal (KLEN)",
         "xPrinted": "X-Report printed",
         "xFailed": "Failed to print X-Report",
+        "zOwedSettled": "The Z-report printed. It was the one session {sessions} owed, and it is settled: one Z-report, no second.",
+        "zOwedFound": "The Z-report session {sessions} owed had already printed. It is settled, and nothing printed now.",
         "zPrinted": "Z-Report printed",
         "zFailed": "Failed to print Z-Report",
         "zSessionsOpenTitle": "Sessions are open on this device's warehouse",
@@ -3384,7 +3389,9 @@
       "owedZSettled": "The Z-report is recorded as printed",
       "zOwedUnknownAsk": "An attempt to print the Z-report of session {number} may have printed, and the device cannot say. Check the last Z-report on the device: is it this session's?",
       "zOwedNotPrinted": "No, print it",
-      "zOwedWasPrinted": "Yes, it printed",
+      "zOwedWasPrinted": "Yes, it printed",
+      "zNotOwed": "This session owes no Z-report any more.",
+      "zOwedUnknownRefused": "An attempt to print this Z-report may have printed. Check the device's last Z-report, then say whether it is this session's.",
       "zOwedAsk": "Session {number} owes its Z-report on the fiscal device. Print it now, or, if it was printed on the device by hand (or the device is no longer in use), record it as printed.",
       "zOwedPrintNow": "Print it now",
       "zOwedSettleByHand": "It was printed by hand"

@@ -114,9 +114,13 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'delivery_receipt_owed': return 'cashRegister.receipt.deliveryOwed'
     case 'receipts_unfinished': return 'cashRegister.receipt.unfinished'
     case 'close_interrupted': return 'pos.close.interrupted'
-    // FR-9.11: the automatic close holds the session's close, or closed it.
+    // FR-9.11: the automatic close closed it, or holds its close now (it may yet give way, and the session be open).
     case 'session_closed_automatically': return 'pos.close.closedAutomatically'
+    case 'session_closing_automatically': return 'pos.close.closingAutomatically'
     case 'z_owed': return Z_OWED_KEYS[String(data.reason)] ?? Z_OWED_KEYS.failed
+    // FR-9.12: the owed Z by hand (POS Sessions): it is owed no more, or an attempt may have printed and a manager says.
+    case 'z_not_owed': return 'pos.sessions.zNotOwed'
+    case 'z_owed_unknown': return 'pos.sessions.zOwedUnknownRefused'
     // FR-23 R2: a refund on a credit note. #1247: with no receipt in LGR, what the invoice says of its money.
     case 'no_receipt_to_storno':
       return NO_RECEIPT_KEYS[String(data.reason)] ?? 'cashRegister.receipt.noReceiptToStorno'

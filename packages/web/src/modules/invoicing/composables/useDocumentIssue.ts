@@ -164,7 +164,9 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
     lastShortages.value = []
     lastRefusal.value = null
     const notice = issuedReceiptNotice(invoice)
-    lastReceiptError.value = notice ? t(notice.key, { reason: invoice.receiptError, amount: (Number(invoice.refunded) || 0).toFixed(2) }) : ''
+    // FR-9.12: a Z the device owes, met in the receipt's turn, is said by its code in the org's language.
+    const reason = invoice?.receiptCode === 'z_owed' ? receiptRefusalMessage(t, { response: { data: invoice.receiptRefusal } }, invoice.receiptError) : invoice?.receiptError
+    lastReceiptError.value = notice ? t(notice.key, { reason, amount: (Number(invoice.refunded) || 0).toFixed(2) }) : ''
     lastReceiptTakesPayment.value = !!notice?.takesPayment
     if (lastReceiptError.value) showError(lastReceiptError.value)
     await opts.onIssued?.(invoice, type)

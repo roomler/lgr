@@ -74,11 +74,24 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
   held and refused 409 `z_owed` (`owed-z-sale.ts#givesWayToOwedZ`, never voided), a float stays owed, a close and a
   device report answer 409 `z_owed`. Every door that prints asks first (`printOwedZOfWarehouse`: `assertSaleMayOpen` at
   the sale, the back-office sale, the counter receipt and refund; `stornoDoor` for both storno routes), so a document is
-  refused before it is written or claimed. A storno and a receipt that print draw their number, and a storno its УНП,
-  in the turn after the owed Z (`numberInTurn`): one that gives way spends none.
+  refused before it is written or claimed. A storno (keyed or keyless, `printingStorno`) and a receipt that print draw
+  their number, and a storno its УНП, in the turn after the owed Z (`numberInTurn`): one that gives way spends none.
+  ⚠ **Only a sale can spend a CS number** (the till's sale, and a back-office sale joined to a session): it draws its
+  number before its turn (its receipt needs it), so one that gives way to an owed Z met inside its turn (the device came
+  back between the door and the turn) leaves a gap of one in CS, as a sale giving way to a close always has. Accepted
+  under Н-18 (#1349, third review). **No УНП is ever spent**: every document draws it inside its turn, after the owed Z.
 - ⚠ **An owed Z is never printed twice**: what the device said before it (registers, counter) is on the attempt, and a
   lost answer is judged by `judgeLostZ`. A device that cannot say leaves it `unknown`, and only a manager's word in POS
-  Sessions settles it. A dropped bridge mid-Z is NOT `not_connected` for this (`zMayHavePrinted`): it may have run.
+  Sessions settles it. A dropped bridge mid-Z is NOT `not_connected` for this (`zMayHavePrinted`): it may have run. ⚠ The
+  counter proves only a Z that printed: one that did not move (a card-only day, registers at 0) is `unknown`, never
+  "not printed". ⚠ An Eltrade refusal with `noPaper` / `printerFailure` in its answer is NOT a Z that never ran
+  (`zRefusedMidPrint`): it may have closed the day, so it is `unknown` for a manager, its attempt kept.
+- ⚠ **The automatic close claims with the filter its pass read with** (`autoClosable`, in both): a claim on
+  `status: 'open'` alone took a session a person's close had put back `zInDoubtAt` since the read, and printed a second
+  Z. It closes on the device the session's documents printed on (`autoCloseDevice`), and a session on two devices, or
+  on none of two, is a person's (`device_ambiguous`). An owed Z first in a close's turn extends its lease
+  (`OWED_Z_LEASE_MS`), renewed in the turn after it. The device page's Z on a device that owes one IS that Z
+  (`fiscal-device.controller.ts`, `settleOwedZInTurn` in one turn), never a second, empty one.
 - ⚠ **The automatic close never runs a Z over one that may have printed**: `reopenDeadClose`, a person's close whose Z got
   no answer, and a close whose record failed after its Z set `zInDoubtAt` (never cleared), and the pass skips it (and
   the words `CLOSE_INTERRUPTED_ERROR` of one reopened before the mark). A Z that printed is never undone: what throws

@@ -68,8 +68,10 @@ export { PENDING_NUMBER, isPendingNumber }
 const numbersAfterStock = (doc: any) => doc?.type === 'cash_sale' && !doc?.register?.sessionId
 /** The money of a document on the device: a payment's receipt, or a refund's storno (FR-23). */
 const isMoneyDocument = (doc: any) => doc?.type === 'payment_receipt' || doc?.type === 'payment_storno'
+/** FR-9.12 (#1349): a printing storno, keyless too, draws its number in its turn after an owed Z: no gap in CS. */
+const printingStorno = (doc: any) => doc?.type === 'cash_storno' && doc?.register?.fiscal?.state === 'pending'
 /** A receipt waits the same way, for the hold on its invoice (FR-23): one that gives way draws none. */
-const numbersLater = (doc: any) => numbersAfterStock(doc) || isMoneyDocument(doc)
+const numbersLater = (doc: any) => numbersAfterStock(doc) || isMoneyDocument(doc) || printingStorno(doc)
 
 type ObjectId = InstanceType<typeof Invoice.base.Types.ObjectId>
 const oid = (v: unknown): ObjectId => new Invoice.base.Types.ObjectId(String(v))

@@ -20,6 +20,10 @@ import { nodeRole } from 'config'
 import { rebindBridgePrinter } from '../websocket/fiscal-bridge.js'
 import { holdServerDevice, releaseServerDevice } from '../websocket/fiscal-server-holds.js'
 import { holderOf, livePresenceByDevice } from 'services/biz/fiscal-presence.service'
+import { deviceTurn } from 'fiscal/device-turn'
+import { fiscalOperation } from 'fiscal/in-flight'
+import type { ZReportResult } from 'fiscal/types'
+import { settleOwedZInTurn } from '../invoicing/lib/owed-z.js'
 
 /** A report from the device page, audited on the device (POS Sessions audits on the session). */
 function deviceReport(status: Status, orgId: string, userId: string, device: DeviceRow, report: DeviceReportRequest) {
@@ -372,7 +376,18 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
           })
         }
       }
-      const result = await printer.printDailyZReport()
+      // FR-9.12 (#1349, third review): a device that owes a session's Z prints that one, once: the page's Z IS the owed Z,
+      // and settles it. Its own after it printed a second, empty one. In one turn, so nothing prints between the look and
+      // the Z, and the owed Z is no turn's opener here.
+      const done = await fiscalOperation(() => deviceTurn(id, async () => {
+        const owed = await settleOwedZInTurn(id, { userId: String(user.id), operatorCode: user.operatorCode })
+        return owed ? { owed } : { result: await printer.printDailyZReport() }
+      }, { noOpener: true }))
+      if ('owed' in done && done.owed) {
+        // The trail is the sessions' (`z_report`, or `z_report_found` for an attempt found to have printed).
+        return { ...(done.owed.z ? { zReport: done.owed.z } : {}), owedZ: { sessions: done.owed.sessions, found: !done.owed.z } }
+      }
+      const result = (done as { result: ZReportResult }).result
 
       createAuditEntry({ orgId, userId: user.id, action: 'z_report', module: 'fiscal', entityType: 'fiscal_device', entityId: id, entityName: `Z-Report #${result.reportNumber}` })
 

@@ -852,8 +852,12 @@ async function printZReport(confirmed: boolean) {
   sessionsUnderZ.value = []
   reportLoading.zReport = true
   try {
-    await zReportOn(deviceId.value, confirmed ? { confirmed: true } : {})
-    showSuccess(t('pos.device.reports.zPrinted'))
+    const done = await zReportOn(deviceId.value, confirmed ? { confirmed: true } : {})
+    // FR-9.12: the device owed a session's Z, and this was it: one Z, which settled theirs.
+    const owed = done?.owedZ
+    showSuccess(owed
+      ? t(owed.found ? 'pos.device.reports.zOwedFound' : 'pos.device.reports.zOwedSettled', { sessions: owed.sessions.join(', ') })
+      : t('pos.device.reports.zPrinted'))
   } catch (e: any) {
     if (e?.response?.data?.code === 'sessions_open') sessionsUnderZ.value = e.response.data.sessions
     else showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('pos.device.reports.zFailed')))

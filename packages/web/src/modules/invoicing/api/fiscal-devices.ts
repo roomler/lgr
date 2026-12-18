@@ -153,7 +153,11 @@ export async function printXReport(id: string): Promise<{ message: string }> {
 }
 
 /** A Z-report. With sessions open on its warehouse, a 409 `sessions_open` names them until `confirmed`. */
-export async function printZReport(id: string, body: { confirmed?: boolean }): Promise<{ zReport: unknown }> {
+/**
+ * The device's Z. FR-9.12: on a device that owes a session's Z it is that Z (`owedZ`: the sessions it settled; `found`: an
+ * attempt whose answer was lost was found to have printed, and nothing printed now).
+ */
+export async function printZReport(id: string, body: { confirmed?: boolean }): Promise<{ zReport?: unknown; owedZ?: { sessions: string[]; found: boolean } }> {
   const { data } = await httpClient.post(orgPath(`${BASE}/${id}/z-report`), body)
   return data
 }

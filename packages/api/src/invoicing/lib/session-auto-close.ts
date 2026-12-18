@@ -28,7 +28,7 @@
  *  - **The close is the person's** (`session-close.ts#closeSession`), with `auto`: nobody counted, the system is the
  *    actor, and a Z the device does not run is owed on it (`owed-z.ts`).
  */
-import { FiscalDevice, Org, POSSession, User } from 'db/models'
+import { Org, POSSession, User } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { logger } from 'services/logger'
 import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
@@ -36,7 +36,7 @@ import { BULGARIAN_TIME_ZONE, knownTimeZone, localDayOf, localInstant } from 'se
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { deviceTurnTaken } from 'fiscal/device-turn'
 import { fiscalSelf } from 'fiscal/fiscal-route'
-import { CLOSE_INTERRUPTED_ERROR, awayTooRecently, closeIsDead, closeSession, reopenDeadClose } from './session-close.js'
+import { DEVICE_AMBIGUOUS, autoClosable, autoCloseDevice, awayTooRecently, closeIsDead, closeSession, reopenDeadClose } from './session-close.js'
 
 export { RECENTLY_LOST_MS } from './session-close.js'
 
@@ -75,30 +75,24 @@ export type AutoCloseOutcome =
   | { sessionId: string; closed: true; fiscalStatus: string }
   | { sessionId: string; closed: false; reason: string }
 
-/** Why a session's device keeps it open this pass, or null when the close may go ahead here. */
-async function deviceWait(orgId: string, warehouseId: string): Promise<string | null> {
-  const devices = await FiscalDevice.find({ orgId, warehouseId, isActive: true }, { _id: 1, deviceNumber: 1 }).lean().exec()
-  for (const d of devices) {
-    if (deviceTurnTaken(String(d._id))) return 'device_busy'
-  }
-  if (devices.some(d => isDeviceConnected(String(d._id)))) return null
+/** Why the session's device keeps it open this pass, or null when the close may go ahead here. */
+async function deviceWait(orgId: string, device: { id: string; deviceNumber?: string }): Promise<string | null> {
+  if (deviceTurnTaken(device.id)) return 'device_busy'
+  if (isDeviceConnected(device.id)) return null
   // Held by another process: its turn is there, and so is its close.
-  for (const d of devices) {
-    const row: any = await livePresence({ orgId, deviceNumber: String(d.deviceNumber) })
-    if (row && row.podId !== POD_ID && !(fiscalSelf() && row.podAddr === fiscalSelf())) return 'held_elsewhere'
-  }
+  const row: any = await livePresence({ orgId, deviceNumber: String(device.deviceNumber) })
+  if (row && row.podId !== POD_ID && !(fiscalSelf() && row.podAddr === fiscalSelf())) return 'held_elsewhere'
   // Nothing holds it: owed, unless its bridge only just dropped or this process only just started (the close asks again).
-  for (const d of devices) {
-    const wait = awayTooRecently(String(d._id))
-    if (wait) return wait
-  }
-  return null
+  return awayTooRecently(device.id)
 }
 
 /** One session, closed by itself if nothing keeps it open this pass. */
 export async function autoCloseSession(orgId: string, session: any): Promise<AutoCloseOutcome> {
   const sessionId = String(session._id)
-  const wait = await deviceWait(orgId, String(session.warehouseId))
+  // The device its documents printed on; not one device, a person's (the close asks again once it holds the session).
+  const which = await autoCloseDevice(orgId, session)
+  if ('ambiguous' in which) return { sessionId, closed: false, reason: DEVICE_AMBIGUOUS.code }
+  const wait = which.device ? await deviceWait(orgId, which.device) : null
   if (wait) return { sessionId, closed: false, reason: wait }
 
   // The bookings and the documents the close finishes carry the session's cashier; the trail says the system closed it.
@@ -116,10 +110,34 @@ export async function autoCloseSession(orgId: string, session: any): Promise<Aut
 }
 
 /**
+ * FR-9.11: the automatic close's own close that died in its Z goes back, a person's, at any hour, and in every org homed
+ * here, whether it has the close on or not (#1349, third review): an org that turned the setting off while its close was
+ * in the Z kept a session `closing_control`, which keeps a master's update gate shut, until somebody pressed.
+ */
+async function reopenDyingCloses(): Promise<void> {
+  try {
+    const dying: any[] = await POSSession.find({ status: 'closing_control', autoCloseClaimedAt: { $exists: true }, ...(await homeScope()) }).lean().exec()
+    for (const s of dying) {
+      const orgId = String(s.orgId)
+      try {
+        if (closeIsDead(s) && await reopenDeadClose(orgId, s, null)) {
+          logger.warn({ orgId, sessionId: String(s._id) }, 'The automatic close of a till session died in its Z: put back for a person, its Z may have printed')
+        }
+      } catch (e: any) {
+        logger.error({ orgId, sessionId: String(s._id), err: e?.message }, 'Could not put back an automatic close that died')
+      }
+    }
+  } catch (e: any) {
+    logger.error({ err: e?.message }, 'The look for automatic closes that died failed')
+  }
+}
+
+/**
  * One pass: every org homed here that turned the close on, and in each the sessions still open that were opened before
  * its latest closing moment. One org's or one session's failure stops nothing else.
  */
 export async function autoCloseTick(now = new Date()): Promise<{ orgs: number; outcomes: AutoCloseOutcome[] }> {
+  await reopenDyingCloses()
   const orgs: any[] = await Org.find(
     { 'settings.cashRegister.autoClose.enabled': true, ...(await homeScope('_id')) },
     { 'settings.cashRegister.autoClose': 1, 'settings.timezone': 1 },
@@ -128,25 +146,11 @@ export async function autoCloseTick(now = new Date()): Promise<{ orgs: number; o
   for (const org of orgs) {
     const orgId = String(org._id)
     try {
-      // FR-9.11: the automatic close's own close that died in its Z goes back, a person's, at any hour: a session left
-      // `closing_control` keeps a master's update gate shut.
-      const dying: any[] = await POSSession.find({ orgId: org._id, status: 'closing_control', autoCloseClaimedAt: { $exists: true } }).lean().exec()
-      for (const s of dying) {
-        if (closeIsDead(s) && await reopenDeadClose(orgId, s, null)) {
-          logger.warn({ orgId, sessionId: String(s._id) }, 'The automatic close of a till session died in its Z: put back for a person, its Z may have printed')
-        }
-      }
       const zone = knownTimeZone(org.settings?.timezone) ?? BULGARIAN_TIME_ZONE
       const moment = closeMomentInWindow(now, org.settings?.cashRegister?.autoClose?.time, zone)
       if (!moment) continue
-      const open: any[] = await POSSession.find({
-        orgId: org._id, status: 'open', openedAt: { $lt: moment },
-        // A Z of its close may have printed: a person's to close, never this (FR-9.11). The second is the mark a close
-        // interrupted before `zInDoubtAt` existed left.
-        zInDoubtAt: { $exists: false }, fiscalError: { $ne: CLOSE_INTERRUPTED_ERROR },
-        // A failed close is a person's unless this release marked its Z as never run, for the very error it left.
-        $or: [{ fiscalStatus: { $ne: 'failed' } }, { 'zNotRun.error': { $type: 'string' }, $expr: { $eq: ['$zNotRun.error', '$fiscalError'] } }],
-      }).lean().exec()
+      // What the close may take (`autoClosable`): its claim carries the same filter, as this read is stale by its turn.
+      const open: any[] = await POSSession.find({ orgId: org._id, status: 'open', openedAt: { $lt: moment }, ...autoClosable() }).lean().exec()
       for (const session of open) {
         try {
           const outcome = await autoCloseSession(orgId, session)

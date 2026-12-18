@@ -1398,6 +1398,9 @@
       "deadSalesBooked": "Die Verkäufe {numbers} wurden vor ihrem Abschluss unterbrochen. Ihr Geld zählt hier zum Erwartungswert: Der Abschluss bucht es.",
       "deadDocuments": "{numbers} wurden vor ihrem Abschluss unterbrochen. Der Abschluss stellt sie zuerst fertig: Was sie eingenommen oder zurückgegeben haben, zählt hier zum Erwartungswert. Ein Dokument, das nichts beweisen kann, hält den Abschluss an, bis eine Person es klärt.",
       "interruptedTitle": "Der letzte Abschluss wurde während des Z-Berichts unterbrochen",
+      "closedAutomaticallyTitle": "Automatisch geschlossen",
+      "closingAutomaticallyTitle": "Wird automatisch geschlossen",
+      "closingAutomatically": "Diese Sitzung wird gerade zur Abschlusszeit der Organisation automatisch geschlossen. Sehen Sie gleich noch einmal nach: Sie wird geschlossen, oder, falls etwas sie aufhält, bleibt sie geöffnet und Sie können sie schließen.",
       "closedAutomatically": "Diese Sitzung wurde zur Abschlusszeit der Organisation automatisch geschlossen. Es gibt nichts mehr abzuschließen: Öffnen Sie eine neue Sitzung, um weiter zu verkaufen.",
       "interrupted": "Der Z-Bericht wurde möglicherweise gedruckt, und die Sitzung ist wieder offen. Prüfen Sie das Gerät. Wurde der Z-Bericht gedruckt, schließen Sie ohne Fiskalbericht ab (das kann ein Manager). Wenn nicht, schließen Sie erneut ab.",
       "closeAgain": "Diese Sitzung erneut abschließen",
@@ -1624,6 +1627,8 @@
         "ej": "Elektronisches Journal (KLEN)",
         "xPrinted": "X-Bericht gedruckt",
         "xFailed": "X-Bericht konnte nicht gedruckt werden",
+        "zOwedSettled": "Der Z-Bericht wurde gedruckt. Es war der, den die Sitzung {sessions} schuldete, und er ist erledigt: ein Z-Bericht, kein zweiter.",
+        "zOwedFound": "Der Z-Bericht, den die Sitzung {sessions} schuldete, war bereits gedruckt. Er ist erledigt, und jetzt wurde nichts gedruckt.",
         "zPrinted": "Z-Bericht gedruckt",
         "zFailed": "Z-Bericht konnte nicht gedruckt werden",
         "zSessionsOpenTitle": "Im Lager dieses Geräts sind Sitzungen offen",
@@ -1661,7 +1666,9 @@
       "owedZSettled": "Der Z-Bericht ist als gedruckt erfasst",
       "zOwedUnknownAsk": "Ein Versuch, den Z-Bericht der Sitzung {number} zu drucken, wurde vielleicht gedruckt, und das Gerät kann es nicht sagen. Prüfen Sie den letzten Z-Bericht auf dem Gerät: Ist es der dieser Sitzung?",
       "zOwedNotPrinted": "Nein, drucken",
-      "zOwedWasPrinted": "Ja, er wurde gedruckt",
+      "zOwedWasPrinted": "Ja, er wurde gedruckt",
+      "zNotOwed": "Diese Sitzung schuldet keinen Z-Bericht mehr.",
+      "zOwedUnknownRefused": "Ein Versuch, diesen Z-Bericht zu drucken, wurde vielleicht gedruckt. Prüfen Sie den letzten Z-Bericht auf dem Gerät und sagen Sie dann, ob es der dieser Sitzung ist.",
       "zOwedAsk": "Die Sitzung {number} schuldet ihren Z-Bericht auf dem Fiskalgerät. Drucken Sie ihn jetzt, oder erfassen Sie ihn als gedruckt, wenn er am Gerät von Hand gedruckt wurde (oder das Gerät nicht mehr verwendet wird).",
       "zOwedPrintNow": "Jetzt drucken",
       "zOwedSettleByHand": "Von Hand gedruckt"
@@ -2191,7 +2198,7 @@
         "z_report_failed": "Z-Bericht fehlgeschlagen",
         "auto_close": "Automatisch geschlossen",
         "z_owed": "Z-Bericht ausstehend",
-        "z_report_found": "Z-Bericht als gedruckt erkannt",
+        "z_report_found": "Z-Bericht als gedruckt erkannt",
         "z_owed_not_printed": "Geschuldeter Z-Bericht: nicht gedruckt",
         "z_owed_settled": "Geschuldeter Z-Bericht als von Hand gedruckt erfasst"
       },

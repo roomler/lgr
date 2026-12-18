@@ -1299,3 +1299,15 @@ somebody pressed, keeping a master's update gate shut.
   pass reopens it `zInDoubtAt`, and the first person to press Close is told (`closeInterruptedUntold`). A person's dead
   close is still reopened only by a press: put back silently, their next press ran a Z unwarned.
 
+
+A third fresh review (2026-12-18) found the last ways to a second Z: the pass claimed a session on `status: 'open'` alone,
+from a list read minutes before, so one a person's close had put back in doubt meanwhile was closed with another Z; the Z
+was owed on the warehouse's first device, not the one the session printed on; the device page's Z on a device that owed
+one printed the owed Z, then an empty second; a long turn with an owed Z first lapsed the close's lease; an Eltrade Z
+refused for no paper was read as never run; and a counter that did not move was read as "not printed".
+
+- **The claim carries the read's filter** (`autoClosable`): the pass's list is stale by its claim.
+- **The session's device, or a person's** (`autoCloseDevice`, `device_ambiguous`).
+- **Only a sale can spend a CS number** (it draws it before its turn); a keyless storno now waits under a placeholder
+  and draws in its turn. No УНП is ever spent.
+- **A paper or printer state in a Z's refusal, or a counter that did not move, is `unknown`**, for a manager.
