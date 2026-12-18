@@ -405,7 +405,9 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
     if (!device) return status(409, { code: 'fiscal_device_not_connected', message: 'No fiscal printer is set up for this warehouse' })
 
     const report: SessionReport = session.report ?? buildSessionReport(session, await loadPosRows({ orgId, sessionId: id, withReceipts: true }))
-    const error = await printSessionReport(orgId, device.id, report, user.operatorCode)
+    let owed: Record<string, unknown> | undefined
+    const error = await printSessionReport(orgId, device.id, report, user.operatorCode, { zOwed: (refusal) => { owed = refusal } })
+    if (owed) return status(409, owed)
     if (error) return status(409, { code: 'report_not_printed', message: error })
     await POSSession.updateOne({ _id: id, orgId }, { $set: { reportPrintedAt: new Date() }, $unset: { reportError: 1 } }).exec()
     createAuditEntry({

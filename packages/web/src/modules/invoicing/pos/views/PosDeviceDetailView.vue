@@ -432,6 +432,7 @@ import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { grantOfViewer, runsDevices } from 'ui-shared/nav/page-registry'
 import { can } from 'config/access'
+import { zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { clockOffsetKind, formatClockStep, type ClockHeld } from 'config/fiscal-clock'
 
 const { t, te } = useI18n()
@@ -838,7 +839,7 @@ async function printXReport() {
     await xReportOn(deviceId.value)
     showSuccess(t('pos.device.reports.xPrinted'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('pos.device.reports.xFailed'))
+    showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('pos.device.reports.xFailed')))
   } finally {
     reportLoading.xReport = false
   }
@@ -855,7 +856,7 @@ async function printZReport(confirmed: boolean) {
     showSuccess(t('pos.device.reports.zPrinted'))
   } catch (e: any) {
     if (e?.response?.data?.code === 'sessions_open') sessionsUnderZ.value = e.response.data.sessions
-    else showError(e?.response?.data?.message || t('pos.device.reports.zFailed'))
+    else showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('pos.device.reports.zFailed')))
   } finally {
     reportLoading.zReport = false
   }
@@ -869,7 +870,7 @@ async function printOperatorReport() {
     })
     showSuccess(t('pos.device.reports.operatorPrinted'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('pos.device.reports.operatorFailed'))
+    showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('pos.device.reports.operatorFailed')))
   } finally {
     reportLoading.operatorReport = false
   }
@@ -886,7 +887,7 @@ async function printFmReportByDate() {
     })
     showSuccess(t('pos.device.reports.fmPrinted'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('pos.device.reports.fmFailed'))
+    showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('pos.device.reports.fmFailed')))
   } finally {
     reportLoading.fmReportDate = false
   }
@@ -903,7 +904,7 @@ async function printFmReportByNumber() {
     })
     showSuccess(t('pos.device.reports.fmPrinted'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('pos.device.reports.fmFailed'))
+    showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('pos.device.reports.fmFailed')))
   } finally {
     reportLoading.fmReportNumber = false
   }
@@ -918,7 +919,7 @@ async function printEjReport() {
     })
     showSuccess(t('pos.device.reports.ejPrinted'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('pos.device.reports.ejFailed'))
+    showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('pos.device.reports.ejFailed')))
   } finally {
     reportLoading.ejReport = false
   }

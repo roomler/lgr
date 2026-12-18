@@ -300,7 +300,7 @@
 import { dayInZone, formatDateTime as dateTime, intlLocale } from 'ui-shared/format'
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { receiptRefusalMessage, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { useAppStore } from '../../store/app.store'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
@@ -435,7 +435,7 @@ async function printReport() {
     reportError.value = ''
     showSuccess(t('pos.sessionReport.printed'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('common.operationFailed')))
   } finally {
     reportPrinting.value = false
   }
@@ -555,7 +555,7 @@ async function printDeviceReport() {
     paramsOpen.value = false
     showSuccess(t('pos.deviceReport.printed'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('common.operationFailed')))
   } finally {
     deviceReportPrinting.value = false
   }

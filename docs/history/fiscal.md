@@ -1280,7 +1280,8 @@ Tremol NAK is a Z that did not run; and the refusal reaches the cashier in four 
 - ⚠ **A refusal of an owed Z is `z_owed` with a `reason` and `sessions`** (`ZOwedError.refusal`); the screens map it
   (`receiptRefusalKey`), never its English. Inside a turn it is still `device_busy`; the sale, the storno and the payment
   receipt refuse it (`printInTurn` `refuseOwedZ`, `printReceiptStep`), removing the document nobody started, and a
-  device report says `z_owed` (`fiscal/device-command.ts#onDevice`), never "busy with another document".
+  device report or a session report's reprint says `z_owed` (`fiscal/device-command.ts#onDevice`,
+  `printSessionReport`'s `zOwed`), never "busy with another document"; its page says it by the code (`zOwedMessage`).
 
 A second fresh review (2026-12-18) found more before the merge: a storno refused for an owed Z inside its turn was voided
 with its number and УНП spent and answered in English, and no storno door looked first; an automatic close whose Z lost

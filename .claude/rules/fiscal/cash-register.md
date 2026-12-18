@@ -94,7 +94,8 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
 - ⚠ **A refusal of an owed Z is `z_owed` with a `reason` and `sessions`** (`ZOwedError.refusal`); the screens map it
   (`receiptRefusalKey`), never its English. Inside a turn it is still `device_busy`; the sale, the storno and the payment
   receipt refuse it (`printInTurn` `refuseOwedZ`, `printReceiptStep`), removing the document nobody started, and a
-  device report says `z_owed` (`fiscal/device-command.ts#onDevice`), never "busy with another document".
+  device report or a session report's reprint says `z_owed` (`fiscal/device-command.ts#onDevice`,
+  `printSessionReport`'s `zOwed`), never "busy with another document"; its page says it by the code (`zOwedMessage`).
 - ⚠ **An automatic close's Z that got no answer is a Z that may have printed** (`zOwed.attemptedAt`): when its close
   cannot be recorded, the session is `zInDoubtAt` and a person's, never put back plainly with `release()`.
 - ⚠ **A failed close is a person's unless this release marked its Z as never run**: the pass skips an open session with

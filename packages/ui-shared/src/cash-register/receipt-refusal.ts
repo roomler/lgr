@@ -157,6 +157,15 @@ export function receiptRefusalParams(data: { receipt?: { number?: string }; docu
   return { number: data?.receipt?.number ?? data?.document ?? '', numbers, left: (Number(data?.left) || 0).toFixed(2), devices: (data?.deviceNumbers ?? []).join(', '), last: data?.last === undefined ? '' : String(data.last), lines, invoice: data?.invoice?.number ?? '', sessions }
 }
 
+/**
+ * FR-9.12 (#1349): a report or a reprint on a device that owes a session's Z, which did not print first, said in the
+ * org's language by its code (`z_owed`); null for any other answer, which its page says as before.
+ */
+export function zOwedMessage(t: (key: string, params?: Record<string, unknown>) => string, e: any): string | null {
+  const data = e?.response?.data
+  return data?.code === 'z_owed' ? t(receiptRefusalKey(data)!, receiptRefusalParams(data)) : null
+}
+
 /** The message for a refused request: the receipt's own, the server's, or `fallback`. */
 export function receiptRefusalMessage(t: (key: string, params?: Record<string, unknown>) => string, e: any, fallback: string): string {
   const data = e?.response?.data

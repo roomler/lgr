@@ -84,8 +84,9 @@ requirements added since.
    it held (a storno's claim on its sale, a receipt's hold), never voided. A storno and a receipt that print draw
    their number (and a storno its УНП) in the turn, after the owed Z (`numberInTurn`), so they spend none; a keyless
    storno drew its number at its insert, after the door's look. An X report or another device report refused for it
-   answers 409 `z_owed` too (`fiscal/device-command.ts#onDevice`). The opening float stays owed and goes first with
-   the next document.
+   answers 409 `z_owed` too (`fiscal/device-command.ts#onDevice`), and so does a session report's reprint
+   (`printSessionReport`); the pages say it by the code (`zOwedMessage`). The opening float stays owed and goes first
+   with the next document.
 4. **Never twice.** Before the Z goes out, what the device says is recorded with the attempt: its cash registers
    (cash + ServIn + ServOut, which a Z zeroes) and its document counter. An attempt whose answer was lost is judged at
    the next look (`judgeLostZ`): registers that held something and now hold nothing, or a counter that moved, say it

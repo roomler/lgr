@@ -182,7 +182,10 @@ export async function sessionReportDevice(orgId: string, session: any): Promise<
  * and on its clock. Answers why it could not, rather than throwing: a report that did not print
  * never undoes the close it reports on.
  */
-export async function printSessionReport(orgId: string, deviceId: string, report: SessionReport, operatorCode?: string): Promise<string | undefined> {
+export async function printSessionReport(
+  orgId: string, deviceId: string, report: SessionReport, operatorCode?: string,
+  opts: { zOwed?: (refusal: Record<string, unknown>) => void } = {},
+): Promise<string | undefined> {
   let printer: any
   let opened = false
   try {
@@ -206,6 +209,9 @@ export async function printSessionReport(orgId: string, deviceId: string, report
     // A failed line leaves the receipt open on the device, and every later sale would have to clear
     // it first. Closed here, best effort: the failure to report is the line's.
     if (opened) await printer.closeNonFiscalReceipt().catch(() => { /* best effort: the failure to report is the line's, above */ })
+    // FR-9.12 (#1349): the device owes a session's Z, which went first in this turn and did not print. Nothing of the
+    // report was sent: its caller says so by the code (`z_owed`), never as the English of a failed print.
+    if (e?.zOwed && e.refusal) opts.zOwed?.({ ...e.refusal, message: e.message })
     return String(e?.message || 'The session report did not print').slice(0, 300)
   }
 }

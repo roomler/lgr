@@ -231,7 +231,7 @@ import { useI18n } from 'vue-i18n'
 import { closePosSession, getClosePreview, printSessionReport, type ClosePreview } from '../../api/pos'
 import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/idempotency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
-import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { receiptRefusalMessage, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { useAppStore } from '../../store/app.store'
 import SessionReportCard, { type SessionReportData } from './SessionReportCard.vue'
 
@@ -425,7 +425,7 @@ async function reprint() {
     if (result.value) result.value = { ...result.value, reportError: undefined }
     showSuccess(t('pos.sessionReport.printed'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('common.operationFailed')))
   } finally {
     reprinting.value = false
   }

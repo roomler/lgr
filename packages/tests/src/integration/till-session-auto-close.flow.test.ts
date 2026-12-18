@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { forgetDevices, reconnect, tillApp, tillWorld, type TillWorld } from '../helpers/till-world'
-import { gate, until } from '../helpers/receipt-world'
+import { draftOf, gate, pay, send, until } from '../helpers/receipt-world'
 import { createTestAccount, createTestContact } from '../helpers/factories'
 import { autoCloseTick, closeMomentInWindow, lastCloseMoment } from 'api/src/invoicing/lib/session-auto-close'
 import { closeSession, CLOSE_INTERRUPTED_ERROR } from 'api/src/invoicing/lib/session-close'
@@ -13,7 +13,7 @@ import { deviceTurn } from 'fiscal/device-turn'
 import { drainPostings } from 'services/biz/postings/posting.service'
 import { receiptRefusalKey } from 'ui-shared/cash-register/receipt-refusal'
 import { config } from 'config'
-import { AuditLog, FiscalDevice, FiscalPresence, Invoice, Journal, Org, OrgHome, POSSession, PostingJob } from 'db/models'
+import { AuditLog, FiscalDevice, FiscalPresence, Invoice, Journal, Org, OrgHome, POSSession, PostingJob, Sequence } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import type { Elysia } from 'elysia'
 import { mongoose } from 'db/connection'
@@ -47,6 +47,8 @@ const audits = (w: TillWorld, action: string | string[]) =>
 /** The entity id as the trail stores it: `entityId` is Mixed, and a writer may store either. */
 const idOf = (w: TillWorld) => [w.sessionId, new mongoose.Types.ObjectId(w.sessionId)]
 const zs = (w: TillWorld) => w.sim!.reports.filter(r => r.cmd === Z && (r.data === '' || r.data.startsWith('0'))).length
+/** The Z the device was asked for, refused or not: a door that refuses asks once, and the document has no turn. */
+const zAsked = (w: TillWorld) => w.sim!.asked.filter(c => c.cmd === Z).length
 
 /** A world whose org closes forgotten sessions at `time`, and whose session opened at `OPENED`. */
 async function world(opts: Parameters<typeof tillWorld>[1] & { time?: string; timezone?: string; enabled?: boolean } = {}) {
@@ -643,9 +645,23 @@ describe('an owed Z prints once, when its device is back, before its next receip
 
 describe('every door that prints gives way to an owed Z, with nothing written or drawn (FR-9.12, second review)', () => {
   const YEAR = new Date().getFullYear()
+  /** What a refused document must leave as it was: the documents, and every number and УНП counter. */
+  async function footprint(w: TillWorld) {
+    return {
+      documents: await Invoice.countDocuments({ orgId: w.org._id }).exec(),
+      counters: (await Sequence.find({ orgId: w.org._id }).lean().exec() as any[]).map(s => `${s.prefix}:${s.year}:${s.lastNumber}`).sort(),
+    }
+  }
+  /** The door's own look finds nothing owed (the device came back between the door and the turn): the turn meets it. */
+  function doorSeesNothing() {
+    const exists = POSSession.exists.bind(POSSession)
+    return spyOn(POSSession, 'exists').mockImplementation(((filter: any, ...rest: any[]) =>
+      filter?.['zOwed.deviceId'] ? { exec: async () => null } : (exists as any)(filter, ...rest)) as any)
+  }
   /** Closed by itself owing its Z; the device back, refusing it (no paper); a new session open on the warehouse. */
-  async function refusing() {
+  async function refusing(first?: (w: TillWorld) => Promise<void>) {
     const w = await world()
+    await first?.(w)
     // By card: the owed Z empties the device's cash, and a device refuses a cash refund above what it holds.
     const sold = await w.sell(2, { method: 'card' })
     expect(sold.status).toBe(200)
@@ -660,6 +676,7 @@ describe('every door that prints gives way to an owed Z, with nothing written or
     expect(opened.status).toBe(200)
     const next = String(opened.json.session.id ?? opened.json.session._id)
     w.sim!.executed.length = 0
+    w.sim!.asked.length = 0
     return { w, saleId, next }
   }
   /** Nothing of a storno: no document (voided or not), and the sale holds no claim. */
@@ -687,6 +704,7 @@ describe('every door that prints gives way to an owed Z, with nothing written or
     expect(r.json).toMatchObject({ code: 'z_owed', reason: 'failed' })
     expect(receiptRefusalKey(r.json)).toBe('cashRegister.receipt.zOwedFailed')
     await noStorno(w, saleId)
+    expect(zAsked(w)).toBe(1) // the door asked for the Z; nothing of the storno had a turn
     await nextNumbersAfter(w, () => w.call('POST', `/trade/pos/session/${next}/storno`, body, 'storno-door-2'))
   })
 
@@ -696,14 +714,12 @@ describe('every door that prints gives way to an owed Z, with nothing written or
     expect(r.status).toBe(409)
     expect(r.json.code).toBe('z_owed')
     await noStorno(w, saleId)
+    expect(zAsked(w)).toBe(1)
   })
 
   it('a storno whose own turn meets the owed Z gives way as z_owed: no voided storno, no number, no УНП', async () => {
     const { w, saleId, next } = await refusing()
-    // The door's own look finds nothing owed (the device came back between the door and the storno's turn).
-    const exists = POSSession.exists.bind(POSSession)
-    const door = spyOn(POSSession, 'exists').mockImplementation(((filter: any, ...rest: any[]) =>
-      filter?.['zOwed.deviceId'] ? { exec: async () => null } : (exists as any)(filter, ...rest)) as any)
+    const door = doorSeesNothing()
     let r: { status: number; json: any }
     try {
       r = await w.call('POST', `/trade/pos/session/${next}/storno`, { originalTransactionId: saleId, reason: 'customer_return' }, 'storno-turn')
@@ -737,6 +753,7 @@ describe('every door that prints gives way to an owed Z, with nothing written or
     const r = await w.cashierBackOfficeSale(1)
     expect(r.status).toBe(409)
     expect(r.json.code).toBe('z_owed')
+    expect(zAsked(w)).toBe(1) // the door asked for the Z; nothing of the sale had a turn
     expect(await Invoice.countDocuments({ orgId: w.org._id }).exec()).toBe(sales)
 
     const contact = await createTestContact(w.oid, { companyName: 'Клиент ООД', type: 'customer' } as any)
@@ -751,7 +768,55 @@ describe('every door that prints gives way to an owed Z, with nothing written or
     const paid = sent.status === 409 ? sent : await w.call('POST', `/invoices/${id}/payments`, { date: new Date().toISOString().slice(0, 10), amount: 12, method: 'cash' })
     expect(paid.status).toBe(409)
     expect(paid.json.code).toBe('z_owed')
+    expect(zAsked(w)).toBe(2)
     expect(await Invoice.countDocuments({ orgId: w.org._id, type: 'payment_receipt' }).exec()).toBe(0)
+  })
+
+  it('a counter refund is refused at its door as z_owed: no storno, no number, no УНП', async () => {
+    let note = ''
+    const { w } = await refusing(async (w) => {
+      // A cash invoice paid at the counter, its receipt printed, and a credit note of it: issuing the note refunds.
+      const inv = await draftOf(w)
+      expect((await send(w, inv.id)).status).toBe(200)
+      note = (await draftOf(w, { type: 'credit_note', extra: { relatedInvoiceId: inv.id, contactId: inv.contactId } })).id
+    })
+    const before = await footprint(w)
+    const r = await send(w, note)
+    expect(r.status).toBe(409)
+    expect(r.json).toMatchObject({ code: 'z_owed', reason: 'failed' })
+    expect(await Invoice.countDocuments({ orgId: w.org._id, type: 'payment_storno' }).exec()).toBe(0)
+    expect(await footprint(w)).toEqual(before)
+    expect(zAsked(w)).toBe(1)
+  })
+
+  it('a payment receipt whose own turn meets the owed Z gives way as z_owed: no receipt, no number, nothing held', async () => {
+    const { w } = await refusing()
+    const inv = await draftOf(w, { method: 'bank_transfer' })
+    expect((await send(w, inv.id)).status).toBe(200)
+    const before = await footprint(w)
+    const door = doorSeesNothing()
+    let r: { status: number; json: any }
+    try {
+      r = await pay(w, inv.id, 24)
+    } finally {
+      door.mockRestore()
+    }
+    expect(r.status).toBe(409)
+    expect(r.json).toMatchObject({ code: 'z_owed', reason: 'failed' })
+    expect(await footprint(w)).toEqual(before)
+    // Nothing holds the invoice: once the Z prints, the receipt takes it.
+    w.sim!.paper = true
+    expect((await pay(w, inv.id, 24)).status).toBe(200)
+    expect(await Invoice.countDocuments({ orgId: w.org._id, type: 'payment_receipt' }).exec()).toBe(1)
+    expect(zs(w)).toBe(1)
+  })
+
+  it('a session report reprinted on a device that owes a Z says z_owed, not the English of a failed print', async () => {
+    const { w, next } = await refusing()
+    const r = await w.call('POST', `/trade/pos/session/${next}/report/print`, {})
+    expect(r.status).toBe(409)
+    expect(r.json).toMatchObject({ code: 'z_owed', reason: 'failed' })
+    expect(receiptRefusalKey(r.json)).toBe('cashRegister.receipt.zOwedFailed')
   })
 })
 

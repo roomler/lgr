@@ -168,6 +168,8 @@ export class EltradeSimulator {
   reports: { cmd: number; data: string }[] = []
   /** Every command EXECUTED (replays are not). */
   executed: { cmd: number; data: string }[] = []
+  /** Every command it was asked to run, refused ones included (no paper); replays are not. */
+  asked: { cmd: number; data: string }[] = []
   /** Every frame received, replays and rejected ones included. */
   frames = 0
   /** 66h: operator 1–16 → its name and the password that authenticates the next change. */
@@ -251,6 +253,7 @@ export class EltradeSimulator {
 
   private execute(seq: number, cmd: number, raw: Uint8Array): Uint8Array {
     const text = decodeCp1251(raw)
+    this.asked.push({ cmd, data: text })
     const flags: Flags = { syntax: false, invalid: false, notAllowed: false, noPaper: false, overflow: false, refused: false }
     let out = ''
     const prints = printsSomething(cmd, text)
