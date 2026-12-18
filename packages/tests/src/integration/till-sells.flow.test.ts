@@ -80,12 +80,17 @@ beforeAll(async () => {
       if (!podBReachable) return null
       const deviceId = decodeURIComponent(path.split('/').pop()!)
       if (podBHolds) registerPrinter(deviceId, {} as any)
-      let release: (() => void) | undefined
-      const printing = podBPrinting ? deviceTurn(deviceId, () => new Promise<void>(r => { release = r })) : null
+      // ⚠ The document's end is made before its turn starts, and ended in `finally` whether or not the turn has run it by
+      // then. A turn starts its work only after the device's opener (#1349: the owed-Z read, a query), so a `release`
+      // assigned inside the work was still unset when the hop had answered: never called, the turn never ended, and the
+      // test hung for its 120 s.
+      let release!: () => void
+      const ended = new Promise<void>(r => { release = r })
+      const printing = podBPrinting ? deviceTurn(deviceId, () => ended) : null
       try {
         return await podB.handle(new Request(`http://pod-b${path}`, { headers: { 'x-test-hop': '1' } }))
       } finally {
-        release?.()
+        release()
         await printing
         if (podBHolds) unregisterPrinter(deviceId)
       }
