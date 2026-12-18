@@ -16,25 +16,41 @@ requirements added since.
 1. **A setting of the org**, `settings.cashRegister.autoClose`: `enabled` (off unless the org turns it on) and `time`
    (`HH:MM`, a time of the org's own day, `settings.timezone`; 21:00 when none is chosen). An admin sets it on
    Settings → Organization → Cash register.
-2. **Which session.** One still `open` once the org's latest closing moment has passed, that was opened before that
-   moment (`session-auto-close.ts#lastCloseMoment`). A session opened after it is somebody working, and is left for
-   the next day's. A session being closed is not touched: a live close is somebody's, a dead one goes back to `open`
-   by the path that reopens it, and the next pass closes it.
-3. **Where.** On the org's home only (`homeScope`). Every process looks (`every-pod`, every 5 minutes,
+2. **When: a window.** The automatic close acts on the latest closing moment only while now is less than **6 hours
+   after** it (`session-auto-close.ts#closeMomentInWindow`, `AUTO_CLOSE_WINDOW_MS`; the coordinator's reading of the
+   owner's "at certain time", 2026-12-18). Outside it nothing is closed: an org that turns the close on at 14:00 closes
+   nothing until its time that night, and a session that could not close in the window closes at the next night's.
+   The six hours are real hours, on the nights the clocks change too.
+3. **Which session.** One still `open` in the window, that was opened before the moment
+   (`session-auto-close.ts#lastCloseMoment`). A session opened after it is somebody working, and is left for the next
+   day's. A session being closed is not touched: a live close is somebody's. **A session a Z of whose close may have
+   printed is a person's** (`zInDoubtAt`): one a dead close left and a person reopened (`reopenDeadClose`, which says
+   `CLOSE_INTERRUPTED`), one whose person's close got no answer from its Z, and one whose Z printed and whose close
+   could not be recorded. The automatic close never runs a second Z over it, and never closes it; one reopened before
+   the mark existed is known by its words (`CLOSE_INTERRUPTED_ERROR`).
+4. **Where.** On the org's home only (`homeScope`). Every process looks (`every-pod`, every 5 minutes,
    `SESSION_AUTO_CLOSE_INTERVAL_MS`); a device another process holds is that process's to close on, and the close's
    own claim (`open` → `closing_control`, with its lease) is the lock, so a session is closed once.
-4. **Never under a sale.** A device whose turn is taken, a bridge lost in the last 30 s, a document of the session
-   nobody finished (the close's own refusal), or a Z that does not get the device's turn within 5 s: the session stays
-   open, and the next pass tries again.
-5. **The close is a person's** (`invoicing/lib/session-close.ts#closeSession`), with three differences:
+5. **Never under a sale, never too soon.** A device whose turn is taken, a document of the session nobody finished (the
+   close's own refusal), or a Z that does not get the device's turn within 5 s: the session stays open, and the next
+   pass tries again. Nor is a Z owed on a device nothing holds whose bridge dropped in the last 30 s, or in a process
+   started less than two minutes ago (`SESSION_AUTO_CLOSE_BRIDGE_GRACE_MS`), while its bridges re-register: both
+   are asked before the claim and again at the close itself (`session-close.ts#awayTooRecently`).
+6. **The close is a person's** (`invoicing/lib/session-close.ts#closeSession`), with three differences:
    - nobody counted: `closingBreakdown` holds `expected` only, `closingBalance` and `difference` stay unset, so no
      overage or shortage is booked; every other booking (the journal entry, the batch) is the person's close's;
    - the trail's actor is the system (`session-auto-close`), and the session says `autoClosedAt`, which POS Sessions
-     shows as „Closed by itself";
+     shows as „Closed by itself". The posting job and the event carry no person (`userId` is an ObjectId): the
+     entry's actor is the system;
    - the Z: when the device is held here, it runs as a person's close runs it. When nothing holds it, or the Z
      fails, the session closes without it and **the Z is owed** on that device (FR-9.12). With the printer gate off
-     and nothing holding the device (#1266) it closes as a person's close does then, `skipped`, owing nothing.
-6. **A person's close is untouched**: same code, same answers. The automatic close never reopens, edits or repeats a
+     and nothing holding the device (#1266) it closes as a person's close does then, `skipped`, owing nothing. A Z the
+     driver clearly refused (a Tremol NAK, a command refused before it was written) is owed plainly; one that may have
+     run is owed with what the device said before it, or `unknown` when it said nothing.
+7. **A Z that printed is never undone.** Whatever fails after it (the record, the journal entry's job) puts the session
+   back `open` with the Z's answer kept on it (`zReportNumber`, `zReport`, `fiscalClosedAt`), `fiscalStatus: 'failed'`,
+   and `zInDoubtAt`, so no pass prints another; a person closes it without a fiscal report.
+8. **A person's close is untouched**: same code, same answers. The automatic close never reopens, edits or repeats a
    close a person made.
 
 ## FR-9.12 — an owed Z prints once, when its device is back, before its next receipt
@@ -47,12 +63,20 @@ requirements added since.
    owing on that device.
 3. **When the device is held again** (its bridge registered, its TCP connected), in a turn of its own, so a device
    that comes back while nobody sells does not stay owing. And **before a sale** at each door that prints (the till's
-   sale, a back-office sale, a receipt, a refund): a Z that does not print refuses the sale with 409 `z_owed` and the
-   reason, before anything of it is written.
+   sale, a back-office sale, a receipt, a refund): a Z that does not print refuses the sale with 409 `z_owed`, its
+   `reason` (`failed`, `unknown`, `away`) and the owing `sessions`, before anything of it is written. The screens say it
+   in the org's language by the code and the reason (`receipt-refusal.ts#receiptRefusalKey`). A Z that turns up owed
+   only inside the sale's own turn refuses the same way: the sale, not started, is removed (`printInTurn`,
+   `refuseOwedZ`), never kept as a sale with no receipt.
 4. **Never twice.** Before the Z goes out, what the device says is recorded with the attempt: its cash registers
    (cash + ServIn + ServOut, which a Z zeroes) and its document counter. An attempt whose answer was lost is judged at
    the next look (`judgeLostZ`): registers that held something and now hold nothing, or a counter that moved, say it
    printed, and it is recorded without its answer and not printed again. A device that cannot say leaves it
-   `unknown`, and nothing prints on the device until a manager looks at it and says.
-5. **By hand** from POS Sessions (`POST /trade/pos/session/:id/owed-z`: the till's rule, `till.sell`, then `till.manage-sessions` in the controller): print it now, or, on
-   an `unknown` attempt, the manager's word: printed (closed without its answer) or not (it prints).
+   `unknown`, and nothing prints on the device until a manager looks at it and says. A driver with no reads at all (a
+   Datecs, a Tremol) can never say: an attempt a restart cut off is `unknown` at once, never asked again on every turn.
+5. **By hand** from POS Sessions (`POST /trade/pos/session/:id/owed-z`: the till's rule, `till.sell`, then
+   `till.manage-sessions` in the controller): print it now, or the manager's word (`printed`). On an `unknown` attempt:
+   printed (closed without its answer) or not (it prints). On a plain owed Z, `printed: true`: **the Z was printed on
+   the device by hand**, or the device it is owed on was deactivated or replaced and its day closed there
+   (`owed-z.ts#settleOwedZByHand`): every session owing on that device is `zOwed.state: 'settled'`, `fiscalStatus:
+   'closed'`, with `settledBy` and the trail's `z_owed_settled` naming the manager, and nothing prints on it after.

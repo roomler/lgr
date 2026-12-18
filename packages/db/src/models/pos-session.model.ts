@@ -63,6 +63,13 @@ export interface IPOSSession extends Document {
    */
   autoClosedAt?: Date
   /**
+   * FR-9.11 (#1349): a close of this session ran a Z that may have printed (or did, and the close could not be recorded),
+   * and the session is open again. Only a person who looked at the device closes it: the automatic close never runs a
+   * second Z over it. Set by `reopenDeadClose`, a close whose Z got no answer, and a close whose record failed after its
+   * Z; never cleared.
+   */
+  zInDoubtAt?: Date
+  /**
    * FR-9.12 (#1349): the Z this session's close could not run, because its device did not answer then
    * (`fiscalStatus: 'owed'`). It runs once, first in the device's next turn, and its answer lands here as a close's
    * does (`zReport`, `zReportNumber`, `fiscalClosedAt`, `fiscalStatus: 'closed'`). `attemptedAt`: an attempt went
@@ -161,6 +168,7 @@ const posSessionSchema = new Schema<IPOSSession>(
     fiscalStatus: { type: String, enum: ['closed', 'skipped', 'failed', 'owed'] },
     fiscalError: String,
     autoClosedAt: Date,
+    zInDoubtAt: Date,
     zOwed: {
       type: new Schema(
         {

@@ -1571,7 +1571,9 @@
         "z_report_failed": "Z report failed",
         "auto_close": "Closed by itself",
         "z_owed": "Z-report owed",
-        "z_report_found": "Z-report found printed"
+        "z_report_found": "Z-report found printed",
+        "z_owed_not_printed": "Owed Z-report: not printed",
+        "z_owed_settled": "Owed Z-report recorded as printed by hand"
       },
       "module": {
         "accounting": "Accounting",
@@ -3377,7 +3379,10 @@
       "owedZSettled": "The Z-report is recorded as printed",
       "zOwedUnknownAsk": "An attempt to print the Z-report of session {number} may have printed, and the device cannot say. Check the last Z-report on the device: is it this session's?",
       "zOwedNotPrinted": "No, print it",
-      "zOwedWasPrinted": "Yes, it printed"
+      "zOwedWasPrinted": "Yes, it printed",
+      "zOwedAsk": "Session {number} owes its Z-report on the fiscal device. Print it now, or, if it was printed on the device by hand (or the device is no longer in use), record it as printed.",
+      "zOwedPrintNow": "Print it now",
+      "zOwedSettleByHand": "It was printed by hand"
     }
   },
   "cashRegister": {
@@ -3491,6 +3496,9 @@
       "openOnDevice": "A receipt is still open on the fiscal device, so nothing is final yet. Print an X report on the device page, which clears it, then look at the device again: whatever printed then, printed.",
       "deviceAway": "The fiscal device this document printed on is not answering, and what it holds decides this. Nothing was changed. Connect it, then look at it again. A device gone for good is deactivated on its page, after which your word stands.",
       "deviceBusy": "The fiscal device is busy with another document, so it could not be asked. Nothing was changed. Try again in a moment.",
+      "zOwedFailed": "This fiscal device still owes the Z-report of session {sessions}, which closed by itself, and it did not print. Nothing else prints on the device until it does. Check the device (paper, connection), then try again.",
+      "zOwedUnknown": "This fiscal device owes the Z-report of session {sessions}, and an attempt to print it may have printed. Nothing prints on it until a manager checks the device's last Z-report and settles it in CR Sessions.",
+      "zOwedAway": "This fiscal device still owes the Z-report of session {sessions}, which closed by itself, and it does not answer. Check that it is on and connected: the Z-report prints first, then the rest.",
       "holderUnreachable": "The fiscal device is held by another server process that cannot be reached right now. Nothing was changed. Try again in a moment.",
       "holderMoved": "The fiscal device moved to another server process while this was on its way. Nothing was done. Press again.",
       "saleInDoubt": "Nothing can prove whether this sale's fiscal receipt printed. Its money stands, and its storno waits until someone checks the device and says which.",

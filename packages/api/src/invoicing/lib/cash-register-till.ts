@@ -480,7 +480,7 @@ export async function assertSaleMayOpen(orgId: string, warehouseId: unknown): Pr
   // FR-9.12: a Z a session closed by itself owes a device held here prints first. One that does not print refuses the
   // sale before anything of it is written, in the words of why.
   const owed = await printOwedZOfWarehouse(orgId, warehouseId)
-  if (owed) throw new RegisterRefusal(409, { code: 'z_owed', message: owed })
+  if (owed) throw new RegisterRefusal(409, owed)
   const verdict = await maySaleOpen(orgId, warehouseId as any)
   if (verdict.ok) return
   throw new RegisterRefusal(409, {

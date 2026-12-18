@@ -1247,9 +1247,33 @@ master's nightly update gate shut (`packages/server/src/updates.rs#gate`). Spec:
   zeros: a counted 0 is a shortage of the whole drawer.
 - ⚠ **An owed Z goes first in every turn on its device** (`fiscal/device-turn.ts#setTurnOpener`, installed on import by
   `invoicing/lib/owed-z.ts`). A turn whose owed Z does not print throws `ZOwedError`, which is a `device_busy` (nothing
-  of the turn's own document was sent): a sale reads it as not printed, a float stays owed, a close answers 409
-  `z_owed`. The doors that print ask first (`assertSaleMayOpen` → `printOwedZOfWarehouse`), so a sale is refused before
+  of the turn's own document was sent): a sale nobody started is removed and refused 409 `z_owed`, a float stays owed,
+  a close answers 409 `z_owed`. The doors that print ask first (`assertSaleMayOpen` → `printOwedZOfWarehouse`), so a sale is refused before
   it is written rather than written without its receipt.
 - ⚠ **An owed Z is never printed twice**: what the device said before it (registers, counter) is on the attempt, and a
   lost answer is judged by `judgeLostZ`. A device that cannot say leaves it `unknown`, and only a manager's word in POS
   Sessions settles it. A dropped bridge mid-Z is NOT `not_connected` for this (`zMayHavePrinted`): it may have run.
+
+A fresh review of the pull request (2026-12-18) found what could still print a Z twice, and it was mended before the
+merge: an automatic close passed `'system'` as the posting job's `userId`, an ObjectId, so in an org that posts the
+session's entry the close's transaction threw after the Z, the session went back to `open`, and each pass printed
+another Z; a session reopened after an interrupted close was closed by the next pass. The coordinator ruled the
+closing time a window of six hours. A manager now records an owed Z printed on the device by hand, or owed on a device
+since deactivated (`settled`); a driver with no reads (Datecs, Tremol) leaves a cut-off attempt `unknown` at once; a
+Tremol NAK is a Z that did not run; and the refusal reaches the cashier in four languages by its code.
+
+- ⚠ **The automatic close never runs a Z over one that may have printed**: `reopenDeadClose`, a person's close whose Z got
+  no answer, and a close whose record failed after its Z set `zInDoubtAt` (never cleared), and the pass skips it (and
+  the words `CLOSE_INTERRUPTED_ERROR` of one reopened before the mark). A Z that printed is never undone: what throws
+  after it keeps the Z's answer on the reopened session. Nothing after the Z may throw before the record: compute
+  before it.
+- ⚠ **No `'system'` into an ObjectId**: an automatic close passes no `userId` to `enqueuePosting` or the
+  `pos.session.closed` event (`PostingJob.userId` is an ObjectId; the posting falls back to the system). It threw a
+  CastError in the close's transaction after the Z printed, the session went back to `open`, and every pass printed
+  another Z.
+- ⚠ **The closing time is a window of 6 hours** (`closeMomentInWindow`): an org turning the close on mid-day closes
+  nothing until that night. A device nothing holds is not owed a Z in the 30 s after its bridge dropped nor in a
+  process's first two minutes (`awayTooRecently`, asked again inside `closeSession`).
+- ⚠ **A refusal of an owed Z is `z_owed` with a `reason` and `sessions`** (`ZOwedError.refusal`); the screens map it
+  (`receiptRefusalKey`), never its English. Inside a sale's turn it is still `device_busy` for every other door; the sale
+  refuses it (`printInTurn` `refuseOwedZ`), removing the sale nobody started.

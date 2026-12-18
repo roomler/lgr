@@ -5,6 +5,11 @@
  * once the org's time (`settings.cashRegister.autoClose`, a time of the org's own day, `settings.timezone`) has
  * passed: one opened before that moment. A session opened after it is somebody working, and is left for the next.
  *
+ *  - **The time is a window** (`AUTO_CLOSE_WINDOW_MS`, 6 hours after the closing moment): outside it nothing is
+ *    closed, so an org that turns the close on at 14:00 closes nothing until its time that night, and a session that
+ *    could not close in the window closes at the next night's time.
+ *  - **Never over a Z that may have printed** (`zInDoubtAt`, and the mark of a close interrupted before it existed):
+ *    such a session is a person's to close, once they have looked at the device.
  *  - **On the org's home only** (`homeScope`): the close is a write.
  *  - **Every pod looks** (`every-pod`), and the close's own claim (`open` → `closing_control`, with its lease) is the
  *    lock, so two processes never both close a session. A device another pod holds is that pod's to close on, where
@@ -13,7 +18,7 @@
  *    only just dropped, a session with a document nobody finished (the close's own refusal), or a Z that does not get
  *    the device's turn within `AUTO_CLOSE_TURN_WAIT_MS`: the session stays open, and the next pass tries again.
  *  - A session being closed (`closing_control`) is not touched: a live close is somebody's, and a dead one goes back
- *    to `open` by the path that reopens it (`reopenDeadClose`), after which a pass closes it.
+ *    to `open` only when a person presses (`reopenDeadClose`), marked `zInDoubtAt`, and stays theirs (above).
  *  - **The close is the person's** (`session-close.ts#closeSession`), with `auto`: nobody counted, the system is the
  *    actor, and a Z the device does not run is owed on it (`owed-z.ts`).
  */
@@ -22,10 +27,12 @@ import { homeScope } from 'db/home/home'
 import { logger } from 'services/logger'
 import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
 import { BULGARIAN_TIME_ZONE, knownTimeZone, localDayOf, localInstant } from 'services/biz/local-day'
-import { isDeviceConnected, lostHereAt } from 'fiscal/fiscal-device.service'
+import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { deviceTurnTaken } from 'fiscal/device-turn'
 import { fiscalSelf } from 'fiscal/fiscal-route'
-import { closeSession } from './session-close.js'
+import { CLOSE_INTERRUPTED_ERROR, awayTooRecently, closeSession } from './session-close.js'
+
+export { RECENTLY_LOST_MS } from './session-close.js'
 
 /** The time an org that turned the close on without choosing one closes at: before the update window opens at 22:00. */
 export const AUTO_CLOSE_DEFAULT_TIME = '21:00'
@@ -33,8 +40,8 @@ export const AUTO_CLOSE_DEFAULT_TIME = '21:00'
 /** How long the automatic close waits for the device's turn: a sale in it, and the next pass tries again. */
 export const AUTO_CLOSE_TURN_WAIT_MS = 5_000
 
-/** A bridge lost this recently may be coming back (#869): its device is looked at again on the next pass. */
-export const RECENTLY_LOST_MS = 30_000
+/** How long after the closing moment the automatic close acts (the coordinator's ruling on #1349): then not until the next night's. */
+export const AUTO_CLOSE_WINDOW_MS = 6 * 3600_000
 
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/
 
@@ -49,6 +56,15 @@ export function lastCloseMoment(now: Date, time: string | undefined, timeZone: s
   return localInstant(yesterday, Number(h), Number(m), 0, 0, timeZone)
 }
 
+/**
+ * The closing moment the automatic close acts on at `now`: the latest one, while `now` is less than
+ * `AUTO_CLOSE_WINDOW_MS` after it, else null (nothing to do until the next one).
+ */
+export function closeMomentInWindow(now: Date, time: string | undefined, timeZone: string): Date | null {
+  const moment = lastCloseMoment(now, time, timeZone)
+  return now.getTime() - moment.getTime() < AUTO_CLOSE_WINDOW_MS ? moment : null
+}
+
 export type AutoCloseOutcome =
   | { sessionId: string; closed: true; fiscalStatus: string }
   | { sessionId: string; closed: false; reason: string }
@@ -57,16 +73,18 @@ export type AutoCloseOutcome =
 async function deviceWait(orgId: string, warehouseId: string): Promise<string | null> {
   const devices = await FiscalDevice.find({ orgId, warehouseId, isActive: true }, { _id: 1, deviceNumber: 1 }).lean().exec()
   for (const d of devices) {
-    const id = String(d._id)
-    if (deviceTurnTaken(id)) return 'device_busy'
-    const lost = lostHereAt(id)
-    if (lost !== undefined && Date.now() - lost < RECENTLY_LOST_MS) return 'bridge_just_lost'
+    if (deviceTurnTaken(String(d._id))) return 'device_busy'
   }
   if (devices.some(d => isDeviceConnected(String(d._id)))) return null
   // Held by another process: its turn is there, and so is its close.
   for (const d of devices) {
     const row: any = await livePresence({ orgId, deviceNumber: String(d.deviceNumber) })
     if (row && row.podId !== POD_ID && !(fiscalSelf() && row.podAddr === fiscalSelf())) return 'held_elsewhere'
+  }
+  // Nothing holds it: owed, unless its bridge only just dropped or this process only just started (the close asks again).
+  for (const d of devices) {
+    const wait = awayTooRecently(String(d._id))
+    if (wait) return wait
   }
   return null
 }
@@ -105,8 +123,14 @@ export async function autoCloseTick(now = new Date()): Promise<{ orgs: number; o
     const orgId = String(org._id)
     try {
       const zone = knownTimeZone(org.settings?.timezone) ?? BULGARIAN_TIME_ZONE
-      const moment = lastCloseMoment(now, org.settings?.cashRegister?.autoClose?.time, zone)
-      const open: any[] = await POSSession.find({ orgId: org._id, status: 'open', openedAt: { $lt: moment } }).lean().exec()
+      const moment = closeMomentInWindow(now, org.settings?.cashRegister?.autoClose?.time, zone)
+      if (!moment) continue
+      const open: any[] = await POSSession.find({
+        orgId: org._id, status: 'open', openedAt: { $lt: moment },
+        // A Z of its close may have printed: a person's to close, never this (FR-9.11). The second is the mark a close
+        // interrupted before `zInDoubtAt` existed left.
+        zInDoubtAt: { $exists: false }, fiscalError: { $ne: CLOSE_INTERRUPTED_ERROR },
+      }).lean().exec()
       for (const session of open) {
         try {
           const outcome = await autoCloseSession(orgId, session)

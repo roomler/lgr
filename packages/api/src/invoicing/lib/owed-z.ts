@@ -56,23 +56,42 @@ export function zAnswerOf(z: ZReportResult) {
  */
 export interface ZEvidence { counterBefore?: number; registersBefore?: number }
 
-async function registersOf(p: IFiscalPrinter): Promise<number | undefined> {
-  if (!p.readServiceCash) return undefined
+/** A read of the device: what it said, or why not. `silent`: no line or no answer, so the device is not there to ask. */
+type Read<T> = { value?: T; silent?: boolean }
+
+async function read<T>(fn: (() => Promise<T>) | undefined): Promise<Read<T> | null> {
+  if (!fn) return null
   try {
-    const t = await p.readServiceCash()
-    return Math.round((Math.abs(t.cash) + Math.abs(t.serviceIn) + Math.abs(t.serviceOut)) * 100) / 100
-  } catch {
-    return undefined
+    return { value: await fn() }
+  } catch (e) {
+    const code = fiscalFailure(e).code
+    return { silent: code === 'not_connected' || code === 'device_timeout' }
   }
 }
 
-const counterOf = async (p: IFiscalPrinter): Promise<number | undefined> =>
-  (p.getLastReceiptNumber ? p.getLastReceiptNumber().catch(() => { /* a counter that cannot be read proves nothing */ return undefined }) : undefined)
+/**
+ * What the device says before a Z, and whether it can say anything at all: `noReads` for a driver with neither read (a
+ * Datecs, a Tremol), `silent` for a device whose every read went unanswered.
+ */
+async function askDevice(p: IFiscalPrinter): Promise<{ evidence: ZEvidence; noReads: boolean; silent: boolean }> {
+  const counter = await read(p.getLastReceiptNumber ? () => p.getLastReceiptNumber!() : undefined)
+  const registers = await read(p.readServiceCash ? () => p.readServiceCash!() : undefined)
+  const counterBefore = typeof counter?.value === 'number' ? counter.value : undefined
+  const t = registers?.value
+  const registersBefore = t ? Math.round((Math.abs(t.cash) + Math.abs(t.serviceIn) + Math.abs(t.serviceOut)) * 100) / 100 : undefined
+  const tried: Array<{ silent?: boolean }> = []
+  if (counter) tried.push(counter)
+  if (registers) tried.push(registers)
+  return {
+    evidence: { ...(counterBefore !== undefined ? { counterBefore } : {}), ...(registersBefore !== undefined ? { registersBefore } : {}) },
+    noReads: tried.length === 0,
+    silent: tried.length > 0 && tried.every(r => r.silent),
+  }
+}
 
 /** Read in the Z's turn, before it goes out. */
 export async function readZEvidence(p: IFiscalPrinter): Promise<ZEvidence> {
-  const [counterBefore, registersBefore] = [await counterOf(p), await registersOf(p)]
-  return { ...(counterBefore !== undefined ? { counterBefore } : {}), ...(registersBefore !== undefined ? { registersBefore } : {}) }
+  return (await askDevice(p)).evidence
 }
 
 /**
@@ -104,12 +123,20 @@ export const evidenceKnown = (e: ZEvidence): boolean => e.counterBefore !== unde
 const NEVER_RAN = new Set(['bad_input', 'unsupported', 'receipt_open', 'device_busy', 'device_refused'])
 
 /**
+ * The older drivers' plain errors that say as clearly that the Z never ran (#1349 review): a Tremol's NAK (the device
+ * refused the frame), and a command refused before it was written (no socket: Datecs, Tremol, the ISL TCP line; a
+ * bridge socket that would not take it). Read by their words: these drivers throw nothing else.
+ */
+const NEVER_SENT = /Tremol NAK|^Not connected to (fiscal|Tremol) device|^Fiscal device not connected|^Failed to send fiscal command/
+
+/**
  * Whether a Z that threw this can have printed. ⚠ Not every `not_connected`: a device nothing held never got it
  * (`FiscalNotConnectedError`), but a bridge that dropped mid-command may have run it before it went.
  */
 export function zMayHavePrinted(e: unknown): boolean {
-  const err = e as { zOwed?: boolean; name?: string } | null | undefined
+  const err = e as { zOwed?: boolean; name?: string; message?: string } | null | undefined
   if (err?.zOwed || err?.name === 'FiscalNotConnectedError') return false
+  if (NEVER_SENT.test(String(err?.message ?? ''))) return false
   return !NEVER_RAN.has(fiscalFailure(e).code)
 }
 
@@ -120,26 +147,41 @@ export function zMayHavePrinted(e: unknown): boolean {
 export class ZOwedError extends Error {
   readonly code = 'device_busy'
   readonly zOwed = true
-  constructor(message: string, readonly reason: 'failed' | 'unknown' | 'away') {
+  /**
+   * What a door answers for it (409): `z_owed`, why (`reason`), and the sessions whose Z it is. The screens say it in the
+   * org's language by the code and the reason (`ui-shared/cash-register/receipt-refusal.ts#receiptRefusalKey`); the
+   * message is the English fallback.
+   */
+  readonly refusal: { code: 'z_owed'; reason: 'failed' | 'unknown' | 'away'; sessions: string[] }
+  constructor(message: string, readonly reason: 'failed' | 'unknown' | 'away', sessions: string[] = []) {
     super(message)
     this.name = 'DeviceBusyError'
+    this.refusal = { code: 'z_owed', reason, sessions }
   }
 }
 
-const numbersOf = (owing: any[]) => owing.map(s => s.sessionNumber).filter(Boolean).join(', ')
+const sessionsOf = (owing: any[]): string[] => owing.map(s => s.sessionNumber).filter(Boolean)
+const numbersOf = (owing: any[]) => sessionsOf(owing).join(', ')
 
 /** The owed Z did not print, said for the cashier whose sale waits for it. */
 function notPrinted(owing: any[], why: string): ZOwedError {
   return new ZOwedError(
     `This fiscal device still owes the Z-report of session ${numbersOf(owing)}, which closed by itself, and the Z-report did not print: ${why}. Nothing else prints on the device until it does. Check the device (paper, connection), then try again.`,
-    'failed',
+    'failed', sessionsOf(owing),
   )
 }
 
 function mayHavePrinted(owing: any[]): ZOwedError {
   return new ZOwedError(
     `This fiscal device owes the Z-report of session ${numbersOf(owing)}, and an attempt to print it may have printed; the device cannot say. Nothing else prints on it until a manager checks the device's last Z-report and settles it in POS Sessions.`,
-    'unknown',
+    'unknown', sessionsOf(owing),
+  )
+}
+
+function away(owing: any[]): ZOwedError {
+  return new ZOwedError(
+    `This fiscal device still owes the Z-report of session ${numbersOf(owing)}, which closed by itself, and it does not answer. Check that it is on and connected: the Z-report prints first, then the rest.`,
+    'away', sessionsOf(owing),
   )
 }
 
@@ -189,7 +231,7 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
   try {
     p = getPrinter(deviceId)
   } catch {
-    throw new ZOwedError(`This fiscal device still owes the Z-report of session ${numbersOf(owing)}, which closed by itself, and it is not connected. Connect it: the Z-report prints first, then the rest.`, 'away')
+    throw away(owing)
   }
   const deviceNumber = owing[0].zOwed?.deviceNumber ?? ''
 
@@ -198,13 +240,13 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
   const attempted = owing.find(s => s.zOwed?.attemptedAt)
   if (attempted) {
     const before: ZEvidence = { counterBefore: attempted.zOwed.counterBefore, registersBefore: attempted.zOwed.registersBefore }
-    const now = await readZEvidence(p)
-    // A device that answers neither read is not there to ask (its bridge dropped and is not yet unregistered): the
-    // next look asks again. Only a device that answers and still cannot tell makes the attempt `unknown`.
-    if (now.counterBefore === undefined && now.registersBefore === undefined) {
-      throw new ZOwedError(`This fiscal device still owes the Z-report of session ${numbersOf(owing)}, which closed by itself, and it does not answer. Check that it is on and connected: the Z-report prints first, then the rest.`, 'away')
-    }
-    const verdict = judgeLostZ(before, now)
+    const asked = await askDevice(p)
+    // A device whose every read goes unanswered is not there to ask (its bridge dropped and is not yet unregistered):
+    // the next look asks again. ⚠ A driver with no reads at all (a Datecs, a Tremol) can never say: the attempt is
+    // `unknown` at once, for a manager, rather than asked again on every turn for ever.
+    if (asked.silent) throw away(owing)
+    const now = asked.evidence
+    const verdict = asked.noReads ? 'unknown' : judgeLostZ(before, now)
     if (verdict === 'unknown') {
       await POSSession.updateMany({ _id: { $in: owing.map(s => s._id) }, fiscalStatus: 'owed' }, { $set: { 'zOwed.state': 'unknown' } }).exec()
       throw mayHavePrinted(owing)
@@ -258,29 +300,31 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
 }
 
 /** The owed Z of a device this process holds, in a turn of its own. False when nothing was owed or it did not print. */
-export async function printOwedZ(deviceId: string, actor: OwedZActor = null): Promise<{ printed: boolean; error?: string }> {
+export async function printOwedZ(deviceId: string, actor: OwedZActor = null): Promise<{ printed: boolean; error?: string; refusal?: Record<string, unknown> }> {
   if (!(await POSSession.exists({ 'zOwed.deviceId': deviceId, fiscalStatus: 'owed' }).exec())) return { printed: false }
   try {
     // The turn's own work, so a manager's press names them as who settled it.
     await fiscalOperation(() => deviceTurn(deviceId, () => settleOwedZInTurn(deviceId, actor), { noOpener: true }))
     return { printed: true }
   } catch (e: any) {
-    return { printed: false, error: String(e?.message || e) }
+    const error = String(e?.message || e)
+    return { printed: false, error, refusal: { ...(e instanceof ZOwedError ? e.refusal : { code: 'z_owed', reason: 'failed', sessions: [] }), message: error } }
   }
 }
 
 /**
  * Before a sale, a receipt or a refund at a warehouse's device: the Z it owes, printed now on a device held here. What it
- * answers is why it did not print, said for the cashier; undefined when nothing is owed or it printed.
+ * answers is the refusal when it did not print (409 `z_owed`, its `reason` and `sessions`, which the till says in the
+ * org's language); undefined when nothing is owed or it printed.
  */
-export async function printOwedZOfWarehouse(orgId: string, warehouseId: unknown): Promise<string | undefined> {
+export async function printOwedZOfWarehouse(orgId: string, warehouseId: unknown): Promise<Record<string, unknown> | undefined> {
   if (!warehouseId) return undefined
   const devices = await FiscalDevice.find({ orgId, warehouseId, isActive: true }, { _id: 1 }).lean().exec()
   for (const d of devices) {
     const deviceId = String(d._id)
     if (!isDeviceConnected(deviceId)) continue
     const done = await printOwedZ(deviceId)
-    if (done.error) return done.error
+    if (done.refusal) return done.refusal
   }
   return undefined
 }
@@ -305,12 +349,37 @@ export async function settleUnknownOwedZ(orgId: string, sessionId: string, print
   return true
 }
 
+/**
+ * A manager's word that the owed Z was printed on the device by hand (`zOwed.state: 'settled'`), or that the device it
+ * is owed on is gone (deactivated, replaced) and its day was closed there. Every session owing on that device is
+ * settled with it, as one Z settles them all; nothing prints, and the trail names the manager (`z_owed_settled`).
+ */
+export async function settleOwedZByHand(orgId: string, sessionId: string, actor: NonNullable<OwedZActor>): Promise<boolean> {
+  const s: any = await POSSession.findOne({ _id: sessionId, orgId, fiscalStatus: 'owed' }).lean().exec()
+  if (!s?.zOwed) return false
+  const owing: any[] = await POSSession.find({ orgId, 'zOwed.deviceId': s.zOwed.deviceId, fiscalStatus: 'owed' }).lean().exec()
+  const now = new Date()
+  for (const o of owing) {
+    const done = await POSSession.findOneAndUpdate(
+      { _id: o._id, orgId, fiscalStatus: 'owed' },
+      {
+        $set: { fiscalStatus: 'closed', fiscalClosedAt: now, 'zOwed.state': 'settled', 'zOwed.printedAt': now, 'zOwed.settledBy': actor.userId },
+        $unset: { fiscalError: 1 },
+      },
+    ).exec()
+    if (done) audit(o, 'z_owed_settled', actor)
+  }
+  return true
+}
+
 /** How long after a device is held again its owed Z is looked for: after its bridge's own start-up. */
 export const RECONNECT_DELAY_MS = 1_000
 
 /**
- * `POST /trade/pos/session/:id/owed-z` (a manager): the session's owed Z, printed now, or on an attempt that may have
- * printed the manager's word (`printed`). What it refuses, and why; `{ ok }` when the session owes nothing any more.
+ * `POST /trade/pos/session/:id/owed-z` (a manager): the session's owed Z, printed now, or the manager's word
+ * (`printed`): on an attempt that may have printed, whether it did; on a plain owed Z, `printed: true` says it was
+ * printed on the device by hand, or its device is gone (`settleOwedZByHand`). What it refuses, and why; `{ ok }` when
+ * the session owes nothing any more.
  */
 export async function owedZDoor(orgId: string, sessionId: string, printed: boolean | undefined, actor: NonNullable<OwedZActor>): Promise<{ ok: true } | { refused: 404 | 409; body: Record<string, unknown> }> {
   const session: any = await POSSession.findOne({ _id: sessionId, orgId }).lean().exec()
@@ -325,13 +394,16 @@ export async function owedZDoor(orgId: string, sessionId: string, printed: boole
     }
     await settleUnknownOwedZ(orgId, sessionId, printed, actor)
     if (printed) return { ok: true }
+  } else if (printed === true) {
+    await settleOwedZByHand(orgId, sessionId, actor)
+    return { ok: true }
   }
   const deviceId = String(session.zOwed.deviceId)
   if (!isDeviceConnected(deviceId)) {
     return { refused: 409, body: { code: 'fiscal_device_not_connected', message: 'The fiscal device this Z-report is owed on is not connected. Connect it, and the Z-report prints first.' } }
   }
   const done = await printOwedZ(deviceId, actor)
-  if (done.error) return { refused: 409, body: { code: 'z_owed', message: done.error } }
+  if (done.refusal) return { refused: 409, body: done.refusal }
   return { ok: true }
 }
 

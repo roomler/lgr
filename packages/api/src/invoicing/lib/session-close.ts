@@ -13,7 +13,9 @@ import { logger } from 'services/logger'
 import { Org, POSSession } from 'db/models'
 import { loadPosRows } from 'services/biz/cash-register/pos-union'
 import { bookedOnItsSession, releaseOrphanClaimsOfSession } from 'services/biz/cash-register/register.service'
-import { isDeviceConnected, getPrinter } from 'fiscal/fiscal-device.service'
+import { isDeviceConnected, getPrinter, lostHereAt } from 'fiscal/fiscal-device.service'
+import { config } from 'config'
+import type { ZReportResult } from 'fiscal/types'
 import { buildSessionReport, formatSessionReport, type SessionReport } from 'services/biz/cash-register/session-report'
 import { fiscalFailure } from 'fiscal/errors'
 import { unfinishedReceipts, unfinishedRefusal } from 'services/biz/cash-register/payment-receipt.service'
@@ -60,6 +62,9 @@ export function closeIsDead(session: any, now = Date.now()): boolean {
     : new Date(session.updatedAt ?? 0).getTime() < now - CLOSE_LEASE_MS
 }
 
+/** What a close that died in its Z leaves on the session it reopens (and all one before #1349 left: no `zInDoubtAt`). */
+export const CLOSE_INTERRUPTED_ERROR = 'A close stopped during its Z-report, which may have printed.'
+
 /**
  * A close that died in its Z goes back to `open`. Conditional on it still being that dead close, so two presses
  * reopen it once and audit it once. Whoever pressed is told either way (`CLOSE_INTERRUPTED`).
@@ -74,7 +79,9 @@ export async function reopenDeadClose(orgId: string, session: any, user: { id: s
   const reopened = await POSSession.findOneAndUpdate(
     { _id: id, orgId, status: 'closing_control', $or: [{ closeLeaseUntil: { $lt: new Date() } }, { closeLeaseUntil: null, updatedAt: { $lt: before } }] },
     {
-      $set: { status: 'open', fiscalStatus: 'failed', fiscalError: 'A close stopped during its Z-report, which may have printed.' },
+      // `zInDoubtAt` (FR-9.11): its Z may have printed, so only a person who looked at the device closes it, never the
+      // automatic close.
+      $set: { status: 'open', fiscalStatus: 'failed', fiscalError: CLOSE_INTERRUPTED_ERROR, zInDoubtAt: new Date() },
       $unset: { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1 },
     },
   ).exec()
@@ -213,8 +220,26 @@ export function uncountedBreakdown(expected: Omit<ExpectedTotals, 'cashOnDeliver
   return buildClosingBreakdown(expected, {}).map(l => ({ method: l.method, expected: l.expected }))
 }
 
+/** What a session whose Z printed and whose close could not be recorded says: it is open again, and its day closed. */
+export const Z_NOT_RECORDED = 'The Z-report printed, but the close could not be recorded. Close the session without a fiscal report.'
+
 /** FR-9.11: the actor of what a session closed by itself writes to the trail. */
 export const AUTO_CLOSE_ACTOR = 'session-auto-close'
+
+/** A bridge lost this recently may be coming back (#869): its device is looked at again on the next pass. */
+export const RECENTLY_LOST_MS = 30_000
+
+/**
+ * FR-9.11: why a device nothing holds here must not be owed a Z yet, or null. A bridge lost in the last 30 s may be
+ * coming back, and in a process that has only just started the bridges have not re-registered yet
+ * (`config.sessionAutoClose.bridgeGraceMs`): owing the Z then would leave it for later seconds before it could print.
+ */
+export function awayTooRecently(deviceId: string, now = Date.now()): 'bridge_just_lost' | 'bridges_returning' | null {
+  const lost = lostHereAt(deviceId)
+  if (lost !== undefined && now - lost < RECENTLY_LOST_MS) return 'bridge_just_lost'
+  if (process.uptime() * 1000 < config.sessionAutoClose.bridgeGraceMs) return 'bridges_returning'
+  return null
+}
 
 export interface CloseInput {
   orgId: string
@@ -289,11 +314,11 @@ export async function closeSession(input: CloseInput): Promise<any> {
   const holdsIt = { _id: id, orgId, status: 'closing_control', closeLeaseUntil }
 
   /** Put the session back the way we found it — a failed close must not strand it. */
-  const release = async (fiscalStatus?: 'failed', fiscalError?: string) => {
+  const release = async (fiscalStatus?: 'failed', fiscalError?: string, also: Record<string, unknown> = {}) => {
     await POSSession.updateOne(
       holdsIt,
       {
-        $set: { status: 'open', ...(fiscalStatus ? { fiscalStatus, fiscalError } : {}) },
+        $set: { status: 'open', ...(fiscalStatus ? { fiscalStatus, fiscalError } : {}), ...also },
         $unset: { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1 },
       },
     ).exec()
@@ -309,6 +334,10 @@ export async function closeSession(input: CloseInput): Promise<any> {
   // ⚠ The session as it stands after that look, not as claimed: one that finished between the two is
   // found by neither, and what it booked is here. Nothing can land after this.
   const expected = expectedTotals((await POSSession.findOne({ _id: id, orgId }).lean().exec()) ?? claimed)
+  // FR-9.11: nobody counted an automatic close: expected only, no difference, nothing over or short to book. Read
+  // before the Z: after it, nothing may throw before the close is recorded.
+  const breakdown = counted ? buildClosingBreakdown(expected, counted) : uncountedBreakdown(expected)
+  const cashLine = breakdown.find(l => l.method === 'cash')!
 
   const device = await resolveFiscalDeviceForClose(orgId, String(session.warehouseId))
   const held = !!device && isDeviceConnected(device.id)
@@ -317,6 +346,8 @@ export async function closeSession(input: CloseInput): Promise<any> {
   let fiscalStatus = 'skipped' as 'closed' | 'skipped' | 'owed'
   let zReportNumber: string | undefined
   let zReport: ReturnType<typeof zAnswerOf>
+  /** This close's Z printed: from here on nothing may leave the session for a second one (FR-9.11). */
+  let zPrinted = false
   let fiscalClosedAt: Date | undefined
   /** FR-9.11: the Z an automatic close could not run, owed on its device from now on (`owed-z.ts`). */
   let zOwed: Record<string, unknown> | undefined
@@ -334,26 +365,27 @@ export async function closeSession(input: CloseInput): Promise<any> {
     }
   } else if (device && !zOnDevice && auto && !held) {
     // FR-9.11: nothing holds the device tonight (its till's shell is off, its line is down). The session closes, and
-    // its Z prints first when the device is back.
+    // its Z prints first when the device is back. ⚠ Unless its bridge dropped only now, or this process has only just
+    // started: the device may be back in seconds, and the next pass closes with the Z.
+    const wait = awayTooRecently(device.id)
+    if (wait) {
+      await release()
+      return status(409, { code: wait, message: 'The fiscal device may be back in a moment: the next pass looks again.' })
+    }
     owe()
   } else if (device && !zOnDevice) {
     let evidence: ZEvidence = {}
+    let report: ZReportResult | undefined
     try {
       // #473: with the float the session still owes, which goes first in the Z's own turn.
-      const report = await zReportOwingFloat(device.id, device.deviceNumber, id, auto ? { waitMs: auto.waitMs, evidence: e => { evidence = e } } : {})
-      fiscalStatus = 'closed'
-      fiscalClosedAt = new Date()
-      // Tremol reports 'unknown' — store nothing rather than that literal, so the UI
-      // can say "the fiscal day is closed" without printing a bogus number.
-      const num = report?.reportNumber
-      if (num && num !== 'unknown') zReportNumber = String(num)
-      zReport = zAnswerOf(report)
+      report = await zReportOwingFloat(device.id, device.deviceNumber, id, auto ? { waitMs: auto.waitMs, evidence: e => { evidence = e } } : {})
+      zPrinted = true
     } catch (e: any) {
       const code = fiscalFailure(e).code
       // FR-9.12: the device owes an earlier session's Z, and it did not print. Nothing was sent for this one.
       if (e instanceof ZOwedError) {
         await release()
-        return status(409, { code: 'z_owed', message: e.message })
+        return status(409, { ...e.refusal, message: e.message })
       }
       // #394: the driver refused the Z because a sale is printing on it right now. Nothing
       // failed: the device stays as it is, the session goes back to open and keeps no failure,
@@ -375,7 +407,9 @@ export async function closeSession(input: CloseInput): Promise<any> {
         logger.warn({ orgId, sessionId: id, deviceId: device.id, err: message, mayHavePrinted: maybe }, 'Automatic close: the Z-report did not print, and is owed on the device')
       } else {
         const away = deviceAway(e)
-        await release('failed', message.slice(0, 300))
+        // A Z that may have printed (no answer, a bridge that dropped mid-command) leaves the session to the person:
+        // the automatic close never runs a second one over it (`zInDoubtAt`).
+        await release('failed', message.slice(0, 300), zMayHavePrinted(e) ? { zInDoubtAt: new Date() } : {})
         // Mirror the sale path: a device that just refused is marked so the next operation does not walk
         // into it blind. ⚠ Not one that is only away (#454): `error` outlives the line coming back, and
         // with the printer gate off the till then answered 503 until somebody reconnected it by hand.
@@ -394,12 +428,22 @@ export async function closeSession(input: CloseInput): Promise<any> {
         return status(503, { code: 'fiscal_error', ...(away ? { away: true } : {}), message: fiscalErrorMessage(message, away, locale) })
       }
     }
+    if (zPrinted) {
+      fiscalStatus = 'closed'
+      fiscalClosedAt = new Date()
+      // Tremol reports 'unknown' — store nothing rather than that literal, so the UI
+      // can say "the fiscal day is closed" without printing a bogus number. An answer that cannot be read is not kept:
+      // the Z printed all the same, and nothing here may throw past it.
+      try {
+        const num = report?.reportNumber
+        if (num && num !== 'unknown') zReportNumber = String(num)
+        zReport = report ? zAnswerOf(report) : undefined
+      } catch (e: any) {
+        logger.error({ orgId, sessionId: id, err: e?.message }, 'The Z-report printed, and its answer could not be read')
+      }
+    }
   }
   // device === null → no active device on this warehouse; close proceeds as 'skipped'.
-
-  // FR-9.11: nobody counted an automatic close: expected only, no difference, nothing over or short to book.
-  const breakdown = counted ? buildClosingBreakdown(expected, counted) : uncountedBreakdown(expected)
-  const cashLine = breakdown.find(l => l.method === 'cash')!
   const closedAt = new Date()
 
   let updated: any
@@ -431,7 +475,8 @@ export async function closeSession(input: CloseInput): Promise<any> {
         },
         { new: true, session: txn },
       ).exec()
-      if (closed) await enqueuePosting(orgId, { event: 'pos.session.closed', sessionId: id, userId: auto ? 'system' : user.id }, { session: txn })
+      // ⚠ No user for an automatic close: the job's `userId` is an ObjectId, and the posting's own fallback is the system.
+      if (closed) await enqueuePosting(orgId, { event: 'pos.session.closed', sessionId: id, ...(auto ? {} : { userId: user.id }) }, { session: txn })
       return closed
     })
     if (!updated) lost = 'its lease lapsed, and somebody else has the session now'
@@ -442,10 +487,22 @@ export async function closeSession(input: CloseInput): Promise<any> {
     // FR-9 edge case 5: the fiscal day IS closed on the device but we could not record
     // it. Say so loudly — the recovery is a retry with closeWithoutFiscal.
     logger.error(
-      { orgId, sessionId: id, err: lost, zReport },
+      { orgId, sessionId: id, err: lost, zReport, zPrinted },
       'Z-report succeeded but the session update failed — retry the close with closeWithoutFiscal',
     )
-    await release()
+    if (zPrinted) {
+      // ⚠ The Z printed and the session is open again: its answer is kept on it, and it is marked so that no pass of
+      // the automatic close runs another Z over it (`zInDoubtAt`). Whoever holds it now gets the answer too, unless
+      // it is closed: the device's word is kept nowhere else.
+      const kept = {
+        zInDoubtAt: new Date(), fiscalDeviceId: device.id,
+        ...(fiscalClosedAt ? { fiscalClosedAt } : {}), ...(zReportNumber ? { zReportNumber } : {}), ...(zReport ? { zReport } : {}),
+      }
+      await release('failed', Z_NOT_RECORDED, kept)
+      await POSSession.updateOne({ _id: id, orgId, status: { $ne: 'closed' } }, { $set: kept }).exec()
+    } else {
+      await release()
+    }
     return status(500, {
       message: 'The fiscal day was closed on the device, but the session could not be updated. Retry the close without a fiscal report.',
     })
@@ -475,7 +532,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
 
   // Emit for cross-module batch movement + journal entry creation (unchanged: async,
   // fire-and-forget — a JE failure must not un-close a fiscally closed day).
-  eventBus.emit('pos.session.closed', { sessionId: id, orgId, userId: auto ? 'system' : user.id })
+  eventBus.emit('pos.session.closed', { sessionId: id, orgId, ...(auto ? {} : { userId: user.id }) })
 
   // The session's own figures, printed after the Z-report: a device's Z counts only its fiscal
   // receipts, so a till printing text receipts closed on a report of zeros. Kept on the

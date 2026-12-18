@@ -78,6 +78,9 @@ export interface OrgSaveForm {
 
 const isRate = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
+/** FR-9.11: a time of day the route takes for the automatic close (`org.controller.ts`, the same pattern). */
+const AUTO_CLOSE_TIME = /^([01][0-9]|2[0-3]):[0-5][0-9]$/
+
 /** The rows as loaded, each a copy, with the Default tick on the first row whose rate is the stored default. */
 export function vatRowsOf(stored: ReadonlyArray<{ name?: string; rate?: number }> | null | undefined, defaultVatRate: unknown): VatRateRow[] {
   const rows: VatRateRow[] = (stored ?? []).map(r => ({ name: r.name ?? '', rate: r.rate ?? 0, default: false }))
@@ -130,7 +133,9 @@ export function orgSavePayload(form: OrgSaveForm) {
       cashRegister: {
         ...form.cashRegister,
         requireConnectedDevice: form.requireConnectedDevice,
-        autoClose: { enabled: form.autoCloseEnabled, time: form.autoCloseTime },
+        // A cleared or half-typed time is not sent (the route refuses one that is no HH:MM, and the whole save with it):
+        // the stored time stays, and the server's default stands where there is none.
+        autoClose: { enabled: form.autoCloseEnabled, ...(AUTO_CLOSE_TIME.test(form.autoCloseTime ?? '') ? { time: form.autoCloseTime } : {}) },
       },
       // FR-11.1 (#21). The route writes each value sent to its own path, so the sections this page has no
       // switch for (Backups, the server's own) stay as they are stored.

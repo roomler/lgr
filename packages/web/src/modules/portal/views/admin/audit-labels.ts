@@ -13,7 +13,7 @@ export const AUDIT_ACTIONS = [
   'mismatch', 'note', 'ocr', 'overwrite', 'post', 'preempt', 'print_session_report', 'program_operator', 'program_payment_name',
   'receive', 'receive_overlap_acknowledged', 'reconcile', 'record_payment', 'release', 'release_reservation', 'retry', 'reveal',
   'revert', 'revoke', 'send', 'sent', 'service_cash_in', 'settle_receipt', 'storno', 'supersede', 'update', 'upload', 'view', 'void',
-  'x_report', 'z_owed', 'z_report', 'z_report_failed', 'z_report_found',
+  'x_report', 'z_owed', 'z_owed_not_printed', 'z_owed_settled', 'z_report', 'z_report_failed', 'z_report_found',
 ] as const
 
 /** The modules an entry is filed under. */

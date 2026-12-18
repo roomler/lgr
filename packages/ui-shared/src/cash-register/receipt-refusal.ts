@@ -69,6 +69,16 @@ export function unpInNotes(notes: unknown): string {
   return m ? m[1].toUpperCase() : ''
 }
 
+/**
+ * FR-9.12 (#1349): the device owes the Z of a session that closed by itself, and it did not print, by the refusal's
+ * `reason`: it refused (`failed`), it may have printed and a manager must say (`unknown`), it does not answer (`away`).
+ */
+const Z_OWED_KEYS: Record<string, string> = {
+  failed: 'cashRegister.receipt.zOwedFailed',
+  unknown: 'cashRegister.receipt.zOwedUnknown',
+  away: 'cashRegister.receipt.zOwedAway',
+}
+
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
 export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean } | null | undefined): string | null {
   switch (data?.code) {
@@ -104,6 +114,7 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'delivery_receipt_owed': return 'cashRegister.receipt.deliveryOwed'
     case 'receipts_unfinished': return 'cashRegister.receipt.unfinished'
     case 'close_interrupted': return 'pos.close.interrupted'
+    case 'z_owed': return Z_OWED_KEYS[String(data.reason)] ?? Z_OWED_KEYS.failed
     // FR-23 R2: a refund on a credit note. #1247: with no receipt in LGR, what the invoice says of its money.
     case 'no_receipt_to_storno':
       return NO_RECEIPT_KEYS[String(data.reason)] ?? 'cashRegister.receipt.noReceiptToStorno'
@@ -137,10 +148,11 @@ export function isFailedPrint(data: { code?: string } | null | undefined): boole
  * The receipts a refusal names: the one in doubt, or the ones a session cannot close over; the lines a price refusal
  * names; the invoice a credit note's refund has no receipt of (#1247).
  */
-export function receiptRefusalParams(data: { receipt?: { number?: string }; document?: string; receipts?: Array<{ id?: string; number?: string | null; invoice?: string }>; left?: number; deviceNumbers?: string[]; last?: number; lines?: Array<{ line?: number }>; invoice?: { number?: string } } | null | undefined): { number: string; numbers: string; left: string; devices: string; last: string; lines: string; invoice: string } {
+export function receiptRefusalParams(data: { receipt?: { number?: string }; document?: string; receipts?: Array<{ id?: string; number?: string | null; invoice?: string }>; left?: number; deviceNumbers?: string[]; last?: number; lines?: Array<{ line?: number }>; invoice?: { number?: string }; sessions?: string[] } | null | undefined): { number: string; numbers: string; left: string; devices: string; last: string; lines: string; invoice: string; sessions: string } {
   const numbers = (data?.receipts ?? []).map(r => r.number ?? r.invoice ?? r.id ?? '').filter(Boolean).join(', ')
   const lines = (Array.isArray(data?.lines) ? data!.lines : []).map(l => l?.line).filter(n => n !== undefined && n !== null).join(', ')
-  return { number: data?.receipt?.number ?? data?.document ?? '', numbers, left: (Number(data?.left) || 0).toFixed(2), devices: (data?.deviceNumbers ?? []).join(', '), last: data?.last === undefined ? '' : String(data.last), lines, invoice: data?.invoice?.number ?? '' }
+  const sessions = (Array.isArray(data?.sessions) ? data!.sessions : []).filter(Boolean).join(', ')
+  return { number: data?.receipt?.number ?? data?.document ?? '', numbers, left: (Number(data?.left) || 0).toFixed(2), devices: (data?.deviceNumbers ?? []).join(', '), last: data?.last === undefined ? '' : String(data.last), lines, invoice: data?.invoice?.number ?? '', sessions }
 }
 
 /** The message for a refused request: the receipt's own, the server's, or `fallback`. */

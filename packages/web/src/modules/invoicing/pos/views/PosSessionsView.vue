@@ -72,7 +72,7 @@
         >
           <template #item.status="{ item }">
             <StatusPipeline :steps="[$t('pos.sessions.states.open'), $t('pos.sessions.states.closed')]" :current="$t(`pos.sessions.states.${item.status}`)" />
-            <!-- FR-9.11/9.14 (#1349): what a manager sees the next morning: closed by itself, nobody counted, and a Z still owed. -->
+            <!-- FR-9.11/9.12 (#1349): what a manager sees the next morning: closed by itself, nobody counted, and a Z still owed. -->
             <div v-if="item.autoClosedAt || item.fiscalStatus === 'owed'" class="d-flex flex-wrap ga-1 mt-1">
               <v-chip
                 v-if="item.autoClosedAt"
@@ -147,8 +147,9 @@
                 data-testid="session-close-again"
                 @click="closeAgain(item)"
               />
-              <!-- FR-9.12: the Z a session closed by itself owes its device, printed by hand by a manager, in case the
-                   device came back while nobody sells. One that may have printed asks the manager's word instead. -->
+              <!-- FR-9.12: the Z a session closed by itself owes its device, printed by a manager, in case the device came
+                   back while nobody sells, or recorded as printed on the device by hand (its device gone too). One that
+                   may have printed asks the manager's word instead. -->
               <v-btn
                 v-if="item.fiscalStatus === 'owed' && canSkipFiscal"
                 icon="mdi-printer-check"
@@ -202,16 +203,21 @@
       </v-card-text>
     </v-card>
 
-    <!-- FR-9.12: an attempt at the owed Z that may have printed. Only a person looking at the device can say. -->
+    <!-- FR-9.12: the owed Z. Printed now, or the manager's word: an attempt that may have printed did or did not, or
+         the Z was printed on the device by hand (or the device is gone). Only a person looking at the device can say. -->
     <v-dialog :model-value="!!owedAsk" max-width="480" @update:model-value="(v: boolean) => { if (!v) owedAsk = null }">
       <v-card v-if="owedAsk" data-testid="owed-z-ask">
         <v-card-title>{{ $t('pos.sessions.printOwedZ') }}</v-card-title>
-        <v-card-text>{{ $t('pos.sessions.zOwedUnknownAsk', { number: owedAsk.sessionNumber }) }}</v-card-text>
+        <v-card-text>{{ $t(owedAsk.zOwed?.state === 'unknown' ? 'pos.sessions.zOwedUnknownAsk' : 'pos.sessions.zOwedAsk', { number: owedAsk.sessionNumber }) }}</v-card-text>
         <v-card-actions>
           <v-spacer />
           <v-btn variant="text" @click="owedAsk = null">{{ $t('common.cancel') }}</v-btn>
-          <v-btn variant="text" data-testid="owed-z-not-printed" @click="onPrintOwedZ(owedAsk, false)">{{ $t('pos.sessions.zOwedNotPrinted') }}</v-btn>
-          <v-btn color="primary" variant="flat" data-testid="owed-z-printed" @click="onPrintOwedZ(owedAsk, true)">{{ $t('pos.sessions.zOwedWasPrinted') }}</v-btn>
+          <v-btn variant="text" data-testid="owed-z-not-printed" @click="onPrintOwedZ(owedAsk, owedAsk.zOwed?.state === 'unknown' ? false : undefined)">
+            {{ $t(owedAsk.zOwed?.state === 'unknown' ? 'pos.sessions.zOwedNotPrinted' : 'pos.sessions.zOwedPrintNow') }}
+          </v-btn>
+          <v-btn color="primary" variant="flat" data-testid="owed-z-printed" @click="onPrintOwedZ(owedAsk, true)">
+            {{ $t(owedAsk.zOwed?.state === 'unknown' ? 'pos.sessions.zOwedWasPrinted' : 'pos.sessions.zOwedSettleByHand') }}
+          </v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -294,6 +300,7 @@
 import { dayInZone, formatDateTime as dateTime, intlLocale } from 'ui-shared/format'
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { useAppStore } from '../../store/app.store'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
@@ -340,7 +347,8 @@ function closeAgain(item: any) {
 const owedPrinting = ref('')
 const owedAsk = ref<any>(null)
 async function onPrintOwedZ(item: any, printed?: boolean) {
-  if (item.zOwed?.state === 'unknown' && printed === undefined) {
+  // The button asks first; the dialog's answer comes back here with the item it asked about.
+  if (owedAsk.value !== item) {
     owedAsk.value = item
     return
   }
@@ -351,7 +359,7 @@ async function onPrintOwedZ(item: any, printed?: boolean) {
     showSuccess(t(printed ? 'pos.sessions.owedZSettled' : 'pos.sessions.owedZPrinted'))
     void fetchItems()
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
   } finally {
     owedPrinting.value = ''
   }

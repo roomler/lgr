@@ -54,6 +54,7 @@ import { budgetClaims, fitsBudget, printedByRate } from './refund-budget.js'
 import { asPlanRead, stornoLine, type StornoPlan } from './storno-lines.js'
 import { deviceTotals } from './receipt-lines.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
+import { givesWayToOwedZ, notStarted } from './owed-z-sale.js'
 
 export { PENDING_NUMBER, isPendingNumber }
 
@@ -383,12 +384,6 @@ export const SESSION_CLOSING = {
 export const sessionIsOpen = async (doc: any): Promise<boolean> =>
   !doc.register?.sessionId || !!(await POSSession.exists({ _id: doc.register.sessionId, status: 'open' }).exec())
 
-/** Nothing of it has happened: not a print, nor the drawer, nor the stock. */
-function notStarted(doc: any): boolean {
-  const reg = doc.register
-  return (reg?.fiscal?.state === 'pending' || reg?.fiscal?.state === 'none') && !reg.fiscal.attemptedAt && !reg.sessionTotalsApplied
-}
-
 /** What a receipt in doubt says: nothing was booked, and who does what next. */
 const IN_DOUBT = 'The receipt was interrupted and nothing can prove whether it printed, so nothing was booked. Check the device, then settle it in the cash-register journal.'
 
@@ -455,12 +450,12 @@ export async function inTurn(printer: RegisterPrinter, doc: any, step: (fresh: a
   }
 }
 
-/** A device that never came free printed nothing. A resume could not ask it, so that one is unknown. */
-async function printInTurn(printer: RegisterPrinter, doc: any, step: (fresh: any) => Promise<any>): Promise<any> {
+/** A device that never came free printed nothing. A resume could not ask it, so that one is unknown. An owed Z: `owed-z-sale.ts`. */
+async function printInTurn(printer: RegisterPrinter, doc: any, step: (fresh: any) => Promise<any>, opts: { refuseOwedZ?: boolean } = {}): Promise<any> {
   try {
     return await inTurn(printer, doc, step)
   } catch (e: any) {
-    if (e?.code !== 'device_busy') throw e
+    if (e?.code !== 'device_busy' || (opts.refuseOwedZ && await givesWayToOwedZ(doc, e))) throw e
     const state = doc.register?.fiscal?.attemptedAt ? 'unknown' : 'failed'
     return setRegister(doc._id, { 'fiscal.state': state, 'fiscal.error': e.message, receiptError: e.message })
   }
@@ -777,7 +772,7 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
         if (notStarted(fresh) && !(await sessionIsOpen(fresh))) await giveWayToTheClose(fresh)
         const decided = await decideSaleMode(c, printer, fresh)
         return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
-      })
+      }, { refuseOwedZ: true })
       : await printSaleStep(c, doc)
   }
 

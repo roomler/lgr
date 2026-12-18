@@ -102,4 +102,11 @@ describe('the body of the save', () => {
       representative: 'Ivan Petrov', placeOfIssue: '', activityCode: '47.52',
     })
   })
+
+  it('sends the automatic close\'s time only when it is one (FR-9.11): a cleared field never fails the whole save', () => {
+    expect(orgSavePayload(form({ autoCloseEnabled: true, autoCloseTime: '22:15' })).settings.cashRegister.autoClose).toEqual({ enabled: true, time: '22:15' })
+    for (const cleared of ['', '7:5', '24:00', undefined as unknown as string]) {
+      expect(orgSavePayload(form({ autoCloseEnabled: false, autoCloseTime: cleared })).settings.cashRegister.autoClose).toEqual({ enabled: false })
+    }
+  })
 })
