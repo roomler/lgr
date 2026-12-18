@@ -5,6 +5,7 @@ import { getRepos } from '../../context.js'
 import { grantOf } from '../access/evaluate.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber } from '../invoice-numbering.service.js'
+import { orgToday } from '../org-day.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { statusEntry } from './document-checks.js'
 import { refuse } from './refused.js'
@@ -70,7 +71,8 @@ export async function convertQuote(orgId: string, id: string, user: any, request
     contactId: quote.contactId,
     invoiceNumber: number,
     numberHistory: [{ number, allocatedAt: new Date(), status: 'draft' }],
-    issueDate: new Date(),
+    // The day, as every document keeps it: the moment fell out of a list filtered to that day (#1355).
+    issueDate: await orgToday(orgId),
     // A quote keeps its validity as its dueDate (B-11): the invoice's due date, the proforma's validity.
     dueDate: quote.dueDate,
     currency: quote.currency,

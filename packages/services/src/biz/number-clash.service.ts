@@ -26,6 +26,7 @@ import { Contact, Invoice } from 'db/models'
 import { getRepos } from '../context.js'
 import { recordAuditEntry } from './audit-log.service.js'
 import { getNextDraftInvoiceNumber } from './invoice-numbering.service.js'
+import { orgToday } from './org-day.js'
 
 type Doc = Record<string, any>
 
@@ -130,6 +131,8 @@ export async function prepareClashCorrection(orgId: string, invoiceId: string, b
   }
   const number = String(target.invoiceNumber)
   const now = new Date()
+  // The drafts' day, as every document keeps it (#1355): `now` is the moment, for the history and the marker.
+  const today = await orgToday(orgId, now)
   const r = getRepos()
   const marker = { marker: `number_clash:${String(target._id)}`, docNumber: number, movementIds: [], detectedBy: 'number_clash', linkedAt: now }
   const history = (reason: string) => [{ status: 'draft', changedAt: now, changedBy: by.id, reason }]
@@ -137,8 +140,8 @@ export async function prepareClashCorrection(orgId: string, invoiceId: string, b
     orgId,
     direction: 'outgoing',
     contactId: target.contactId,
-    issueDate: now,
-    dueDate: target.dueDate ?? now,
+    issueDate: today,
+    dueDate: target.dueDate ?? today,
     currency: target.currency,
     exchangeRate: target.exchangeRate ?? 1,
     // Without the order links: the annulled document still holds its reservations, and a person moves them.

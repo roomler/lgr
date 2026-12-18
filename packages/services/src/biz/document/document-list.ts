@@ -10,7 +10,7 @@ import { invoicedCashSaleIds, invoicingByCashSale } from '../cash-sale-invoice.s
 import { printsOnPayment } from '../cash-register/payment-receipt.service.js'
 import { REGISTER_TYPES } from '../cash-register/pos-union.js'
 import { listContactId } from '../list-contact-filter.js'
-import { BULGARIAN_TIME_ZONE, localDayWindow } from '../local-day.js'
+import { BULGARIAN_TIME_ZONE, endOfDate, localDayWindow } from '../local-day.js'
 import { productIdsForList } from '../product-list-filter.js'
 import { NOT_PAYMENT_RECEIPT } from '../sale-counting.js'
 import { buildSearchFilter } from '../search.utils.js'
@@ -162,7 +162,8 @@ export async function listFilter(orgId: string, query: any, user: any): Promise<
     else {
       filter.issueDate = {}
       if (query.startDate) filter.issueDate.$gte = new Date(query.startDate as string)
-      if (query.endDate) filter.issueDate.$lte = new Date(query.endDate as string)
+      // The last day whole (#1355): `new Date(endDate)` is its first instant.
+      if (query.endDate) filter.issueDate.$lte = endOfDate(String(query.endDate))
     }
   }
   // Cash sales list: `invoiced=yes` keeps the cash sales an invoice was issued for, `no` the rest.

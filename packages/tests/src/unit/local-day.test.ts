@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { isDateOnly, localDayEnd, localDayOf, localDayStart } from 'services/biz/local-day'
+import { calendarDate, endOfDate, isDateOnly, localDayEnd, localDayOf, localDayStart } from 'services/biz/local-day'
 import { suptoPeriod } from 'services/biz/supto-export.service'
 
 /**
@@ -90,5 +90,21 @@ describe('suptoPeriod', () => {
     const p = suptoPeriod('2026-10-21T08:00:00.000Z', '2026-10-21T09:00:00.000Z')
     expect(p.dateFrom.toISOString()).toBe('2026-10-21T08:00:00.000Z')
     expect(p.dateTo.toISOString()).toBe('2026-10-21T09:00:00.000Z')
+  })
+})
+
+describe('a list\'s to bound and a document\'s day (#1355)', () => {
+  it('a calendar date as `to` runs to 23:59:59.999 of that day; a timestamp bounds where it says', () => {
+    expect(endOfDate('2026-12-15').toISOString()).toBe('2026-12-15T23:59:59.999Z')
+    // INV-2000130766's issueDate, which `new Date('2026-12-15')` as the bound left out.
+    expect(new Date('2026-12-15T13:47:03.945Z') <= endOfDate('2026-12-15')).toBe(true)
+    expect(endOfDate('2026-12-15T10:00:00.000Z').toISOString()).toBe('2026-12-15T10:00:00.000Z')
+  })
+
+  it("calendarDate is the day an instant falls on in the zone, kept as 00:00 UTC", () => {
+    expect(calendarDate('2026-12-15T13:47:03.945Z').toISOString()).toBe('2026-12-15T00:00:00.000Z')
+    // 00:30 in Sofia on the 16th.
+    expect(calendarDate('2026-12-15T22:30:00.000Z').toISOString()).toBe('2026-12-16T00:00:00.000Z')
+    expect(calendarDate('2026-12-15T22:30:00.000Z', 'UTC').toISOString()).toBe('2026-12-15T00:00:00.000Z')
   })
 })

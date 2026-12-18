@@ -32,6 +32,7 @@ import { productSearchWithoutCategory } from './migrations/0028-product-search-w
 import { movementPriceSnapshot } from './migrations/0029-movement-price-snapshot.js'
 import { stockLevelCrumbs } from './migrations/0030-stock-level-crumbs.js'
 import { reportCapabilities } from './migrations/0031-report-capabilities.js'
+import { issueDateIsADay } from './migrations/0032-issue-date-is-a-day.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -82,6 +83,7 @@ export const RELEASED: Migration[] = [
   movementPriceSnapshot,
   stockLevelCrumbs,
   reportCapabilities,
+  issueDateIsADay,
 ]
 
 /**

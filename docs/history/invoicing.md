@@ -1203,3 +1203,22 @@ where: everywhere a note is shown, the printed PDF and the Excel exports include
 - Tests: `unit/note-signs` (the rule; the PDF, the grid's columns and the sheet of a credit and a debit note, both
   directions; the payload; the screens), and `unit/print-party-identity`'s credit note, re-taken: its ten figures carry
   the minus, and with it taken out it hashes as before.
+
+## A list's last day is whole, and a document's issue date is a day (2026-12-18, #1355)
+
+Owner: in regal-sf the sales list filtered 15.12–15.12 did not show INV-2000130766, issued 15.12; 15.12–16.12 did.
+It was converted from a proforma, and `convertQuote` stamped `issueDate` with the moment (13:47 UTC), past the bound
+the list read `to` as: `new Date('2026-12-15')`, the day's first instant. "To date should always have 23:59:59.999."
+
+- ⚠ **A `to` date bounds the whole day: `local-day.ts#endOfDate`** (a calendar date runs to its 23:59:59.999 UTC,
+  a timestamp bounds where it says). Every list read through it: the documents list, its totals strip and exports,
+  the product ledger's sales, the journal, the stock movements. A till document's list keeps `localDayWindow`, the org's
+  day. Never `$lte: new Date(endDate)` in a new filter.
+- ⚠ **A document the server makes keeps its `issueDate` as a day** (`org-day.ts#orgToday`: the org's calendar day as
+  00:00 UTC, as the forms send it), never `new Date()`: a quote's conversion, an invoice from a reservation, a number
+  clash's drafts, a supplier order from products or from an internal order. Migration `0032-issue-date-is-a-day`
+  brought the stamped ones to their day in the org's zone (3 in regal-pz and regal-sf, their test copies, acme-corp's
+  seeded ones at Sofia midnight); the till's documents (`cash_sale`, `cash_storno`, `payment_receipt`,
+  `payment_storno`) keep the moment of sale.
+- Tests: `unit/local-day.test.ts`, `integration/proforma-convert-numbering.flow.test.ts`,
+  `integration/issue-date-is-a-day.migration.test.ts`.

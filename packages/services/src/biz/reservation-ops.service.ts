@@ -1,16 +1,13 @@
 import { mongoose } from 'db/connection'
 import { Order, InternalOrder, Invoice, Reservation, StockLevel, Contact, Product, Warehouse } from 'db/models'
 import { getNextNumber } from './sequence.service.js'
+import { orgToday } from './org-day.js'
 import { loadNewParty, refuseInactiveContacts } from './inactive-contact.js'
 import { getDefaultSuppliers } from './product-suppliers.service.js'
 import { addLineToSupplierGroup } from './order-builder.js'
 import { sequenceDefFor, resolveSequencePrefix } from './sequence-registry.js'
 import {
-  reservationReleasable,
-  applyReservationCancel,
-  syncReservationsByIds,
-  recomputeInternalOrder,
-  ORDER_HOLDING_STATUSES,
+  reservationReleasable, applyReservationCancel, syncReservationsByIds, recomputeInternalOrder, ORDER_HOLDING_STATUSES,
 } from './reservation.service.js'
 
 /**
@@ -1050,7 +1047,7 @@ export async function generateExternalOrder(
       status: 'draft',
       statusHistory: [{ status: 'draft', changedAt: new Date(), changedBy: userId, reason: `generated_from_internal_order ${ordi.orderNumber}` }],
       numberHistory: [{ number: input.draftOrderNumber, allocatedAt: new Date(), status: 'draft' }],
-      issueDate: new Date(),
+      issueDate: await orgToday(orgId),
       expectedDate: ordi.requestedDeliveryDate,
       currency: ordi.currency || 'EUR',
       exchangeRate: ordi.exchangeRate || 1,

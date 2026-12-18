@@ -29,6 +29,7 @@ import { billingByMovement, receiptBillingFor } from 'services/biz/receipt-bill.
 import { dispatchInvoicingFor, invoicingByMovement } from 'services/biz/dispatch-invoice.service'
 import { movementExternalSides } from 'services/biz/external-warehouses'
 import { movementPrint } from 'services/biz/stock-movement-print.service'
+import { endOfDate } from 'services/biz/local-day'
 
 /** FR-22.61: the live sales invoice that holds a dispatch, as a list row and the movement page name it. */
 function saleOf(holder: { id: string; number: string; status: string; type: string; direction: string } | undefined): { id: string; number: string } | undefined {
@@ -186,7 +187,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     if (query.dateFrom || query.dateTo) {
       filter.date = {} as any
       if (query.dateFrom) filter.date.$gte = new Date(query.dateFrom as string)
-      if (query.dateTo) filter.date.$lte = new Date(query.dateTo as string)
+      if (query.dateTo) filter.date.$lte = endOfDate(String(query.dateTo))
     }
 
     const page = Math.max(0, Number(query.page) || 0)
