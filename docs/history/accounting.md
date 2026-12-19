@@ -477,3 +477,15 @@ on a missing key (`personal_data_locked`, with the KEK's words). Now each border
   - A take-over refused for personal data says `personal_data_stays` in its first report and each later one; a passing
     `personal_data_stays` check carries no text; a foreign org's URL on a master's payroll route still gets the tenant
     guard's 403, and no session a 401, before the 409. Each has its test, seen red.
+- **The fourth round (the third review).** The employee number is kept in clear in every payroll entry and names each
+  employee entry, but it was free text; a run's entries were named by its `name`, which a person types. Production held
+  no employee number of ten digits and no payroll entry but a reveal with changes, so no migration.
+  - **The employee number is never an ЕГН**: `payroll/employee-number.ts#employeeNumberIsNationalId` is refused, 422
+    `employee_number_is_national_id` (the shell's words in en/bg/de/mk, `payroll.employeeNumberNationalId`), on a
+    create, an update (which now takes `employeeNumber`: the form sent it and the server dropped it) and every import,
+    whose numbers are checked before anything is written. `plainPayrollValue` withholds one from before the rule.
+  - **A payroll entry's `entityName` is never free text**: a run's is `runAuditName` (its period and kind).
+  - The 401/403-before-409 test walks a write of each of the eight guarded controllers; the flow test reads every entry
+    of payroll by module and by its eight entity types, changes a timesheet and an absence, and writes one payroll
+    entry under another module. Each seen red: the check off on each path, a run named by its name, the rule matching
+    the module only, the guard ahead of the auth plugin in the payslip controller.

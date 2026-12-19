@@ -40,6 +40,21 @@ const MonthInputBody = t.Object({
   paidCash: t.Optional(t.Number({ minimum: 0 })),
 })
 
+const isoDay = (d: unknown): string => {
+  const at = new Date(d as any)
+  return Number.isNaN(at.getTime()) ? '?' : at.toISOString().slice(0, 10)
+}
+
+/**
+ * FR-25 §3.11 (#1387): what a run's payroll entries are named by (`entityName`): a label made of its period and its
+ * kind (`2026-12 salary`, `2026-12-01..2026-12-31`), never its `name`, which a person typed and may name a person.
+ */
+function runAuditName(run: any): string {
+  const code = String(run?.periodCode ?? '')
+  const period = /^\d{6}$/.test(code) ? `${code.slice(0, 4)}-${code.slice(4)}` : `${isoDay(run?.period?.from)}..${isoDay(run?.period?.to)}`
+  return run?.kind === 'advance' || run?.kind === 'salary' ? `${period} ${run.kind}` : period
+}
+
 export const payrollRunController = new Elysia({ prefix: '/org/:orgId/payroll/run' })
   .use(AppAuthService)
   // FR-25 §3.11 (#1387): on a store's server every write here is refused, before anything else.
@@ -78,7 +93,7 @@ export const payrollRunController = new Elysia({ prefix: '/org/:orgId/payroll/ru
         totals: { grossPay: 0, totalDeductions: 0, netPay: 0, totalEmployerCost: 0, employeeCount: 0 },
       } as any)
 
-      createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'payroll', entityType: 'payroll_run', entityId: run.id, entityName: (run as any).name })
+      createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'payroll', entityType: 'payroll_run', entityId: run.id, entityName: runAuditName(run) })
 
       return { payrollRun: runView(run, can(user, 'payroll-people.view')) }
     },
@@ -116,7 +131,7 @@ export const payrollRunController = new Elysia({ prefix: '/org/:orgId/payroll/ru
 
       const updated = await r.payrollRuns.updateInOrg(id, orgId, body as any)
 
-      createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: (updated as any).name, changes: diffChanges(existing as any, updated as any) })
+      createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: runAuditName(updated), changes: diffChanges(existing as any, updated as any) })
 
       return { payrollRun: runView(updated, can(user, 'payroll-people.view')) }
     },
@@ -142,7 +157,7 @@ export const payrollRunController = new Elysia({ prefix: '/org/:orgId/payroll/ru
 
     await r.payrollRuns.deleteInOrg(id, orgId)
 
-    createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: (run as any).name })
+    createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: runAuditName(run) })
 
     return { message: 'Payroll run deleted' }
   }, { isSignIn: true })
@@ -167,7 +182,7 @@ export const payrollRunController = new Elysia({ prefix: '/org/:orgId/payroll/ru
       return payrollAnswer(status, err)
     }
 
-    createAuditEntry({ orgId, userId: user.id, action: 'calculate', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: (run as any).name })
+    createAuditEntry({ orgId, userId: user.id, action: 'calculate', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: runAuditName(run) })
 
     return { payrollRun: runView(updatedRun, can(user, 'payroll-people.view')) }
   }, { isSignIn: true, body: t.Optional(t.Object({ inputs: t.Optional(t.Array(MonthInputBody)) })) })
@@ -188,7 +203,7 @@ export const payrollRunController = new Elysia({ prefix: '/org/:orgId/payroll/ru
       return payrollAnswer(status, err)
     }
 
-    createAuditEntry({ orgId, userId: user.id, action: 'approve', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: (run as any).name })
+    createAuditEntry({ orgId, userId: user.id, action: 'approve', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: runAuditName(run) })
 
     return { payrollRun: runView(updatedRun, can(user, 'payroll-people.view')) }
   }, { isSignIn: true })
@@ -209,7 +224,7 @@ export const payrollRunController = new Elysia({ prefix: '/org/:orgId/payroll/ru
       }
 
       const logged = await recordAuditEntry({
-        orgId, userId: user.id, action: 'reveal', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: run.name,
+        orgId, userId: user.id, action: 'reveal', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: runAuditName(run),
         changes: items.map((item: any) => ({ field: `items.${item.employeeId}`, oldValue: body.reason, newValue: '[REDACTED]' })),
       })
       if (!logged) return status(503, RECORD_REFUSAL)
@@ -240,7 +255,7 @@ export const payrollRunController = new Elysia({ prefix: '/org/:orgId/payroll/ru
       }
 
       const logged = await recordAuditEntry({
-        orgId, userId: user.id, action: 'reveal', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: run.name,
+        orgId, userId: user.id, action: 'reveal', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: runAuditName(run),
         changes: [{ field: `declaration.${body.form}`, oldValue: body.reason, newValue: '[REDACTED]' }],
       })
       if (!logged) return status(503, RECORD_REFUSAL)

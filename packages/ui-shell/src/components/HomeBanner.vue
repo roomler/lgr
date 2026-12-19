@@ -83,6 +83,8 @@ const REFUSALS: Record<string, string> = {
   series_frozen: 'home.seriesFrozen',
   // FR-25 §3.11 (#1387): payroll and people's personal data on a store's server.
   personal_data_on_lgrai_only: 'home.personalDataOnLgraiOnly',
+  // FR-25 §3.11 (#1387): an employee number is kept in clear in the audit trail, so it is never an ЕГН.
+  employee_number_is_national_id: 'payroll.employeeNumberNationalId',
   // FR-29.23, FR-29.26: "try again", never a sign-out.
   session_check_unavailable: 'common.sessionCheckUnavailable',
   query_timeout: 'common.queryTimeout',

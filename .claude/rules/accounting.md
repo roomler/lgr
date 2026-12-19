@@ -48,10 +48,20 @@ Why each one exists, and what was built around it: [`docs/history/accounting.md`
 
 - ⚠ **An audit entry of payroll keeps field names only** (FR-25 §3.11, #1387): `audit-log.service.ts#storedChanges`,
   where every entry is stored, writes each change's old and new values as `[REDACTED]` for `module: 'payroll'` or a
-  payroll entity type, a create's looked-up values included. It keeps only an id (a `…Id` field holding one), a status
-  word, the employee number and a reveal's reason (`PAYROLL_REVEAL_REASONS`, which `REVEAL_REASON` is built from). A
-  field that is provably not a person's joins `plainPayrollValue` there, never a caller's own diff: a caller cannot
-  opt out.
+  payroll entity type, a create's looked-up values included. It keeps exactly an id (a `…Id` field holding one), a
+  status word, the employee number and a reveal's reason from its closed set (`PAYROLL_REVEAL_REASONS`, which
+  `REVEAL_REASON` is built from). A field that is not a person's joins `plainPayrollValue` there, never a caller's own
+  diff: a caller cannot opt out.
+
+- ⚠ **The employee number is never an ЕГН** (#1387): it is kept in clear in every payroll entry and names each
+  employee entry. `payroll/employee-number.ts#employeeNumberIsNationalId` (ten digits whose checksum holds, with or
+  without separators, or as a run inside the number) is refused, 422 `employee_number_is_national_id`, on the
+  employee's create and update and in every import, before anything is written (the import checks each number it
+  would give first). A new path that writes `employeeNumber` asks it too.
+
+- ⚠ **A payroll entry's `entityName` is never free text** (#1387): the record's number (an employee's) or a label the
+  code makes (a run's `runAuditName`: its period and kind, never its `name`; an import's counts or month). A field a
+  person typed (a run's name, a contract's number, a timesheet's description) never names an entry.
 
 ## Bulgarian payroll (FR-25 P1, P2)
 
