@@ -18,19 +18,25 @@ import { refuse, type Refused } from './refused.js'
  * - a quote (offer, proforma) → the document it became (`convertedInvoiceId`) and every document that names it
  *   (`offerId`, `proformaId`): offer → proforma → invoice;
  * - an invoice or a note → its credit and debit notes (`relatedInvoiceId`);
- * - a cash sale → its invoices (`cashSaleRef.cashSaleId`) and its `cash_storno`s (`relatedInvoiceId`). ⚠ An invoice of
- *   a cash sale is made out to whom the buyer asked, not always the sale's customer (owner's ruling, review of #1395):
- *   it follows ONLY if it named the sale's OLD customer; one made out to another buyer, or the invoice of a sale that
- *   named nobody, keeps its party, and only `cashSaleRef.contactId` (whom it records as the sale's customer) moves;
+ * - a cash sale → its invoices (`cashSaleRef.cashSaleId`) and its `cash_storno`s (`relatedInvoiceId`); an invoice of
+ *   a sale keeps `cashSaleRef.contactId` (whom it records as the sale's customer) in step either way;
  * - an outgoing invoice → the re-issue a number clash prepared from it (`numberClash.correction.reissueId`; its credit
  *   note names it by `relatedInvoiceId`);
  * - each of them → its stock movements and register receipts (`carryDocumentParty`).
+ *
+ * ⚠ A document made from another follows ONLY if it named that one's OLD party (the owner's ruling for a cash sale's
+ * invoice on #1395, made general on #1397): an invoice made out to another buyer, a document re-pointed to a third
+ * party since, or one naming nobody where its parent named someone keeps its party. A sale that named nobody is
+ * followed by what named nobody too (its till storno, which never moves alone). One already naming the new party is
+ * walked on. A note always names its invoice's party (`validateRelatedInvoiceRef`), so a note follows its invoice.
  *
  * Every write is a compare-and-set on the party it read, with its own audit entry correlated by the document that
  * started the change. Only a document that now names the new party is walked further: one another write moved
  * meanwhile (its compare-and-set lost) keeps its party, and neither what it holds nor what it made is carried. A
  * document already naming the new party is not written, and what it made is still walked: called again with the same
- * contact, a carry an older change left half done is finished. A document is visited once (`seen`), so a cycle ends.
+ * contact, the movements and receipts of what names it are carried. ⚠ A document an older change left on the OLD party
+ * is not: it no longer names its parent's old party. Change it itself. A document is visited once (`seen`), so a
+ * cycle ends.
  *
  * A downstream document takes the root's billing address with its party: the buyer block of what it made names the
  * same business. Lines, totals, payments, numbers and every fiscal field stay as they were.
@@ -80,7 +86,7 @@ export interface PartyChangeOptions {
   rootSaved?: boolean
   /**
    * The party the root named before the change, when the root as read here already names the new one (`rootSaved`).
-   * An invoice of a cash sale follows the sale only if it named this one. Left out: the root's party as read.
+   * A document made from the root follows it only if it named this one. Left out: the root's party as read.
    */
   previousContactId?: string | null
 }
@@ -134,7 +140,7 @@ export async function changeDocumentParty(
   const correlationId = opts.correlationId ?? String(root._id)
   const out: PartyChanged = { documents: [], movements: 0, receipts: 0 }
   const given = givenAddress(opts.billingAddress)
-  // Whom the root named before the change: what an invoice of a cash sale must have named to follow it.
+  // Whom the root named before the change: what a document made from it must have named to follow it.
   const was = opts.previousContactId !== undefined ? idText(opts.previousContactId) : idText(root.contactId)
   const changed = () => refuse(409, { code: 'party_changed', message: `${number} was changed a moment ago: open it again` })
 
@@ -250,10 +256,15 @@ async function follow(
 ): Promise<boolean> {
   const party = String(contactId)
   const before = idText(child.contactId)
-  // An invoice of a cash sale records whom the sale names (`cashSaleRef.contactId`), kept in step. Its own party
-  // follows only if it named the sale's old customer: one made out to another buyer keeps that buyer (owner's ruling).
+  // A document made from another follows it only if it named that one's OLD party (coordinator's ruling on #1397, the
+  // owner's for a cash sale's invoice on #1395): one re-pointed to a third party since, or naming nobody where its
+  // parent named someone, keeps its party. "Nobody" is the old party of a sale that named nobody: its till storno,
+  // which never moves alone, follows it. One already naming the new party is walked on (a repeat call finishes its
+  // movements and receipts).
+  const partyMoves = before !== party && before === parentWas
+  // An invoice of a cash sale records whom the sale names (`cashSaleRef.contactId`), kept in step whether or not its
+  // own party follows.
   const ofSale = idText(child.cashSaleRef?.cashSaleId) === String(parent._id)
-  const partyMoves = before !== party && (!ofSale || (!!before && before === parentWas))
   const saleMoves = ofSale && idText(child.cashSaleRef?.contactId) !== party
   if (!partyMoves && !saleMoves) return before === party
   const set: Record<string, unknown> = {}

@@ -40,23 +40,29 @@ import { buildOrderSheetCtx, nameMaps, withoutExpectedPrices } from '../lib/orde
 import { lineColumnsAsked } from '../lib/print-line-columns.js'
 import { ORDER_SHEET_LINE_COLUMN_KEYS } from 'config/print-line-columns'
 import { conversionAnswer } from '../lib/reservation-convert.js'
-import { answered } from 'services/biz/document/refused'
+import { answered, Refused } from 'services/biz/document/refused'
 import {
-  carrySupplierGroupParty, changeSupplierGroupParty, documentsRefusal, supplierGroupBills,
+  carrySupplierGroupParty, changeSupplierGroupParty, documentsRefusal, sharedSupplierRefusal, supplierGroupBills,
 } from 'services/biz/order-party-change'
 
 /**
  * #1391: the groups whose supplier this save changes (same `_id`, another supplier), each with the bills that follow it,
- * read before the save so a bill the person may not change refuses the save before anything is written.
+ * read before the save so a bill the person may not change refuses the save before anything is written. A group moved
+ * to the supplier of another group as the save leaves them (a swap passes) is refused, 422. An id in capitals is the
+ * same id.
  */
 async function supplierMoves(orgId: string, existing: any, groups: ReadonlyArray<{ _id?: string; supplierId?: string }> | undefined) {
   const stored = new Map<string, any>((existing.supplierGroups ?? []).map((g: any) => [String(g._id), g]))
   const moves: Array<{ groupId: string; supplierId: string; bills: any[] }> = []
   for (const g of groups ?? []) {
-    const was = g?._id ? stored.get(String(g._id)) : undefined
-    if (!was || !g.supplierId || String(was.supplierId) === String(g.supplierId)) continue
-    const bills = await supplierGroupBills(orgId, existing, String(g._id), [String(was.supplierId), String(g.supplierId)])
-    moves.push({ groupId: String(g._id), supplierId: String(g.supplierId), bills })
+    const groupId = String(g?._id ?? '').toLowerCase()
+    const was = groupId ? stored.get(groupId) : undefined
+    const supplierId = String(g?.supplierId ?? '').toLowerCase()
+    if (!was || !supplierId || String(was.supplierId ?? '') === supplierId) continue
+    const shared = await sharedSupplierRefusal(orgId, groups ?? [], groupId, supplierId)
+    if (shared) return shared
+    const bills = await supplierGroupBills(orgId, existing, groupId, [String(was.supplierId ?? ''), supplierId])
+    moves.push({ groupId, supplierId, bills })
   }
   return moves
 }
@@ -521,6 +527,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       // held is left alone: an article deactivated since must not lock the order out of its own notes and dates.
       try { await checkOrderReferences(orgId, supplierOrderRefs(body.supplierGroups as any[], existing)) } catch (e) { return fromProductsRefusal(status, e) }
       const moves = await supplierMoves(orgId, existing, body.supplierGroups)
+      if (moves instanceof Refused) return answered(status, moves)
       const cannot = documentsRefusal(user, moves.flatMap((m) => m.bills))
       if (cannot) return answered(status, cannot)
       const carrySuppliers = async () => {

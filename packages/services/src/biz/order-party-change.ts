@@ -1,5 +1,5 @@
 import { mongoose } from 'db/connection'
-import { InternalOrder, Invoice, Order, Reservation } from 'db/models'
+import { Contact, InternalOrder, Invoice, Order, Reservation } from 'db/models'
 import { kindOfDocument, writesKind } from 'config/access'
 import { logger } from '../logger/logger.js'
 import { grantOf, type AccessCaller } from './access/evaluate.js'
@@ -19,14 +19,21 @@ import { OrdersFromProductsError, checkOrderReferences, customerOrderRefs, type 
  *   reservation of it on a line) goes through `changeDocumentParty`, which carries it on to that document's movements,
  *   receipts and notes.
  * - A supplier order (ORDO): one supplier group's `supplierId`. The bills of THAT group (`orderGroupId`, or a line's
- *   `orderRef.groupId`; a bill of the order that names no group of it, by the supplier it names) go through
- *   `changeDocumentParty`. The other groups and their bills are untouched, and so are the sales invoices the order's
- *   reservations made (they are the clients').
+ *   `orderRef.groupId`; a bill of the order that names no group of it, by the supplier it names, when no other group
+ *   of the order names that supplier) go through `changeDocumentParty`. The other groups and their bills are
+ *   untouched, and so are the sales invoices the order's reservations made (they are the clients'). Two groups of one
+ *   order never take one supplier by a change (422).
+ *
+ * ⚠ A document follows ONLY if it named the order's OLD party, or already names the new one (coordinator's ruling on
+ * #1397): one made out to a third party since, or naming nobody, keeps its party, and the 403 for a document the
+ * person may not change counts only the documents that move. The same rule holds below them (`changeDocumentParty`).
  *
  * Every write is a compare-and-set on what it read, audited, and correlated by the order. A change already made is not
- * written again, and what the order made is still walked: a carry an earlier change left half done is finished by a
- * second one. A document the walk could not move (another write moved it meanwhile, a note that may not leave its
- * invoice's contact) stays as it was and is named in `kept`.
+ * written again, and what still names the new party is walked again (its movements and receipts). ⚠ A later save does
+ * NOT repair a walk left half done: a document the walk left still names the OLD party, which the order no longer
+ * names, so a second change with the same party passes it by. Change that document itself. A document the walk could
+ * not move (another write moved it meanwhile, a note that may not leave its invoice's contact) stays as it was and is
+ * named in `kept`.
  */
 
 /** What an order's party change wrote: the documents and what they carried, the reservations, and what it could not move. */
@@ -57,21 +64,26 @@ async function referencesRefusal(orgId: string, refs: OrderRefs): Promise<Refuse
 }
 
 /**
- * The documents a customer order made, the head documents only: a receipt, a till storno and a payment follow their
- * document. Its notes are among them when they name it; `changeDocumentParty` reaches the rest from their invoice.
+ * The documents a customer order made that follow its client, the head documents only: a receipt, a till storno and a
+ * payment follow their document. Only one naming one of `parties` (the order's client before and after the change)
+ * follows: one made out to a third client since keeps its party. Its notes are among them when they name the order;
+ * `changeDocumentParty` reaches the rest from their invoice.
  */
-export async function customerOrderDocuments(orgId: string, ordiId: string): Promise<any[]> {
+export async function customerOrderDocuments(orgId: string, ordiId: string, parties: string[]): Promise<any[]> {
   const reservationIds = (await Reservation.find({ orgId, internalOrderId: ordiId }, { _id: 1 }).lean().exec())
     .map((r: any) => r._id)
   const or: Record<string, unknown>[] = [{ internalOrderId: ordiId }, { 'lines.orderRef.internalOrderId': ordiId }]
   if (reservationIds.length) or.push({ 'lines.orderRef.reservationId': { $in: reservationIds } })
   const docs = await Invoice.find({ orgId, direction: 'outgoing', $or: or }, DOC_FIELDS).lean().exec()
-  return docs.filter(partyMovesAlone)
+  const named = parties.filter(Boolean)
+  return docs.filter((d: any) => partyMovesAlone(d) && named.includes(idStr(d.contactId)))
 }
 
 /**
- * The bills of one supplier group of an order: those that name the group (on the head or on a line), and those of the
- * order that name no group of it, when they name one of `parties` (the group's supplier before and after).
+ * The bills of one supplier group of an order that follow its supplier: those naming one of `parties` (the group's
+ * supplier before and after the change) that name the group (on the head or on a line), and those of the order that
+ * name no group of it, when no OTHER group of the order (`order`, as stored before the change) names their supplier:
+ * such a bill is that group's as much as this one's, and keeps its party.
  */
 export async function supplierGroupBills(orgId: string, order: any, groupId: string, parties: string[]): Promise<any[]> {
   const orderId = idStr(order._id)
@@ -79,9 +91,14 @@ export async function supplierGroupBills(orgId: string, order: any, groupId: str
     { orgId, direction: 'incoming', $or: [{ orderId: order._id }, { 'lines.orderRef.orderId': order._id }] },
     DOC_FIELDS,
   ).lean().exec()
-  const groupIds = new Set((order.supplierGroups ?? []).map((g: any) => idStr(g._id)))
+  const groups: any[] = order.supplierGroups ?? []
+  const groupIds = new Set(groups.map((g: any) => idStr(g._id)))
+  const othersSuppliers = new Set(groups.filter((g: any) => idStr(g._id) !== groupId).map((g: any) => idStr(g.supplierId)))
+  const named = parties.filter(Boolean)
   return docs.filter((d: any) => {
     if (!partyMovesAlone(d)) return false
+    const contact = idStr(d.contactId)
+    if (!named.includes(contact)) return false
     const marks = new Set<string>()
     if (d.orderGroupId) marks.add(idStr(d.orderGroupId))
     for (const l of d.lines ?? []) {
@@ -90,8 +107,26 @@ export async function supplierGroupBills(orgId: string, order: any, groupId: str
     }
     if (marks.has(groupId)) return true
     if ([...marks].some((m) => groupIds.has(m))) return false
-    return parties.includes(idStr(d.contactId))
+    return !othersSuppliers.has(contact)
   })
+}
+
+/**
+ * 422 when `supplierId` is the supplier of another group of the order than `groupId`, `groups` being the groups as
+ * they will stand (a full save's body: a swap of two groups' suppliers passes). Two groups of one supplier would
+ * leave a bill naming no group of the order without a group to follow.
+ */
+export async function sharedSupplierRefusal(
+  orgId: string, groups: ReadonlyArray<{ _id?: unknown; supplierId?: unknown }>, groupId: string, supplierId: string,
+): Promise<Refused | null> {
+  const at = groups.findIndex((g) => idStr(g?._id).toLowerCase() !== groupId && idStr(g?.supplierId).toLowerCase() === supplierId)
+  if (at < 0) return null
+  const c: any = await Contact.findOne({ _id: supplierId, orgId }, { companyName: 1, firstName: 1, lastName: 1 }).lean().exec()
+  const name = c?.companyName || [c?.firstName, c?.lastName].filter(Boolean).join(' ') || 'This supplier'
+  return refuse(422, {
+    code: 'supplier_in_another_group',
+    message: `${name} is already the supplier of group ${at + 1} of this order: pick another supplier, or change that group`,
+  }) as Refused
 }
 
 /**
@@ -191,16 +226,19 @@ export async function changeCustomerOrderParty(
 ): Promise<{ internalOrder: any; changed: OrderPartyChanged } | Refused> {
   const audit = opts.audit ?? createAuditEntry
   if (!validId(ordiId)) return refuse(404, { message: 'Incoming order not found' }) as Refused
+  // An id in capitals is the same id: compared as stored (lower case), it is no change.
+  ordiId = ordiId.toLowerCase()
   const ordi: any = await InternalOrder.findOne({ _id: ordiId, orgId }, { orderNumber: 1, contactId: 1 }).lean().exec()
   if (!ordi) return refuse(404, { message: 'Incoming order not found' }) as Refused
   if (!validId(contactId)) return refuse(404, { code: 'client_not_found', message: 'Client not found' }) as Refused
+  contactId = contactId.toLowerCase()
   const refused = await referencesRefusal(orgId, customerOrderRefs({ contactId }, ordi))
   if (refused) return refused
-  const docs = await customerOrderDocuments(orgId, ordiId)
+  const from = idStr(ordi.contactId)
+  const docs = await customerOrderDocuments(orgId, ordiId, [from, contactId])
   const cannot = documentsRefusal(user, docs)
   if (cannot) return cannot
 
-  const from = idStr(ordi.contactId)
   if (from !== contactId) {
     const res = await InternalOrder.updateOne(
       { _id: ordi._id, orgId, contactId: ordi.contactId },
@@ -229,18 +267,26 @@ export async function changeSupplierGroupParty(
 ): Promise<{ order: any; changed: OrderPartyChanged } | Refused> {
   const audit = opts.audit ?? createAuditEntry
   if (!validId(orderId)) return refuse(404, { message: 'Order not found' }) as Refused
+  // An id in capitals is the same id: compared as stored (lower case).
+  orderId = orderId.toLowerCase()
+  groupId = String(groupId ?? '').toLowerCase()
   const order: any = await Order.findOne({ _id: orderId, orgId }, { orderNumber: 1, supplierGroups: 1 }).lean().exec()
   if (!order) return refuse(404, { message: 'Order not found' }) as Refused
   const gi = (order.supplierGroups ?? []).findIndex((g: any) => idStr(g._id) === groupId)
   if (gi < 0) return refuse(404, { message: 'Supplier group not found' }) as Refused
   const group = order.supplierGroups[gi]
   if (!validId(supplierId)) return refuse(404, { code: 'supplier_not_found', message: 'Supplier not found' }) as Refused
+  supplierId = supplierId.toLowerCase()
   const from = idStr(group.supplierId)
   const refused = await referencesRefusal(orgId, {
-    suppliers: [{ id: supplierId.toLowerCase(), at: `Group ${gi + 1}`, fresh: from !== supplierId }],
+    suppliers: [{ id: supplierId, at: `Group ${gi + 1}`, fresh: from !== supplierId }],
     clients: [], products: [], warehouses: [],
   })
   if (refused) return refused
+  if (from !== supplierId) {
+    const shared = await sharedSupplierRefusal(orgId, order.supplierGroups, groupId, supplierId)
+    if (shared) return shared
+  }
   const docs = await supplierGroupBills(orgId, order, groupId, [from, supplierId])
   const cannot = documentsRefusal(user, docs)
   if (cannot) return cannot

@@ -42,10 +42,19 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   An ORDI's reservations (`internalOrderId`, every status) take the new client, so the "a reservation names its ORDI's
   client" rule holds; its sales documents (`internalOrderId`, a line's `orderRef.internalOrderId` or a reservation of
   it) and an ORDO group's bills (`orderGroupId` / a line's `orderRef.groupId`; an ungrouped bill of the order by the
-  supplier it names) each go through `changeDocumentParty` (`correlationId` = the order), which carries their
-  movements, receipts and notes. The sales invoices an ORDO's reservations made are the clients', never the
-  supplier's. A document the person's role may not edit refuses the whole change first (403); one the walk could not
-  move comes back in `changed.kept`. Only the party moves: no line, price, quantity or total.
+  supplier it names, only when no OTHER group of the order, as stored, names that supplier) each go through
+  `changeDocumentParty` (`correlationId` = the order), which carries their movements, receipts and notes. ⚠ **A
+  document follows ONLY if it named the order's OLD party** (or already names the new one: a repeat call finishes its
+  movements and receipts); one made out to a third party since, or naming nobody, keeps its party (coordinator's
+  ruling, #1397), and the same holds below it. Two groups of one order never take one supplier by a change (422
+  `supplier_in_another_group`, the route and the full PUT; a swap in one PUT passes). The sales invoices an ORDO's
+  reservations made are the clients', never the supplier's. A document the person's role may not edit, among those
+  that move, refuses the whole change first (403); one the walk could not move comes back in `changed.kept`. Only
+  the party moves: no line, price, quantity or total. ⚠ **A later save does NOT repair a walk left half done**: a
+  document the walk left still names the old party, which the order no longer names, so a second change passes it
+  by; change that document itself. A document made from two orders (a line of each) moves whole with whichever
+  order's change reaches it first. The web form of a partly delivered ORDI locks its own fields (the full PUT is
+  refused past `confirmed`) and keeps its reservations open.
 
 ## Orders: the customer order prints (2026-11-16)
 

@@ -54,16 +54,16 @@
             </div>
           </v-col>
           <v-col cols="6" sm="3" md="2">
-            <v-text-field v-model="form.issueDate" :label="$t('invoicing.issueDate')" type="date" :readonly="readonly" />
+            <v-text-field v-model="form.issueDate" :label="$t('invoicing.issueDate')" type="date" :readonly="fieldsLocked" />
           </v-col>
           <v-col cols="6" sm="3" md="2">
-            <v-text-field v-model="form.requestedDeliveryDate" :label="$t('invoicing.requestedDeliveryDate')" type="date" :rules="[rules.required]" :readonly="readonly" />
+            <v-text-field v-model="form.requestedDeliveryDate" :label="$t('invoicing.requestedDeliveryDate')" type="date" :rules="[rules.required]" :readonly="fieldsLocked" />
           </v-col>
           <v-col cols="6" sm="3" md="2">
-            <v-select v-model="form.priority" :label="$t('invoicing.priority.label')" :items="priorityOptions" item-title="title" item-value="value" :readonly="readonly" />
+            <v-select v-model="form.priority" :label="$t('invoicing.priority.label')" :items="priorityOptions" item-title="title" item-value="value" :readonly="fieldsLocked" />
           </v-col>
           <v-col cols="6" sm="3" md="2">
-            <v-autocomplete v-model="form.warehouseId" :items="warehouses" item-title="name" item-value="_id" :label="$t('warehouse.warehouse')" clearable :readonly="readonly" />
+            <v-autocomplete v-model="form.warehouseId" :items="warehouses" item-title="name" item-value="_id" :label="$t('warehouse.warehouse')" clearable :readonly="fieldsLocked" />
           </v-col>
         </v-row>
 
@@ -105,7 +105,7 @@
                       @details="openProductPicker(node.source.lineIndex!, $event)"
                     />
                     <ProductDetailsButton @click="openProductPicker(node.source.lineIndex!)" />
-                    <NewProductButton v-if="!readonly" :org-url="orgUrl()" :name="lineOf(node).productId ? '' : lineOf(node).description" @created="takeNewProduct(lineOf(node), $event)" />
+                    <NewProductButton v-if="!fieldsLocked" :org-url="orgUrl()" :name="lineOf(node).productId ? '' : lineOf(node).description" @created="takeNewProduct(lineOf(node), $event)" />
                   </div>
                   <!-- A reservation of the line (#203): its number, where the goods come from, and the warehouse. -->
                   <div v-else-if="node.kind === 'reservation' && node.reservation" class="d-flex align-center flex-wrap text-body-2" style="min-width: 0; column-gap: 8px">
@@ -149,7 +149,7 @@
                         variant="underlined"
                         :aria-label="$t('invoicing.qty')"
                         :data-line-qty="node.id"
-                        :readonly="readonly"
+                        :readonly="fieldsLocked"
                       />
                       <span v-else class="d-block text-end" :class="node.status === 'cancelled' ? 'text-decoration-line-through text-medium-emphasis' : ''">{{ node.figures.quantity }}</span>
                     </td>
@@ -159,7 +159,7 @@
                         v-model="lineOf(node).unit"
                         :items="uomOptions"
                         :aria-label="$t('invoicing.unit')"
-                        :readonly="readonly"
+                        :readonly="fieldsLocked"
                       />
                     </td>
                     <td data-col="price">
@@ -197,7 +197,7 @@
                           hide-details
                           variant="underlined"
                           :aria-label="$t('invoicing.expectedPrice')"
-                          :readonly="readonly || !typesPrice"
+                          :readonly="fieldsLocked || !typesPrice"
                           :title="typesPrice ? undefined : $t('invoicing.pricePickOnly')"
                           data-testid="order-line-price"
                           @update:model-value="typeLinePrice(lineOf(node), $event)"
@@ -254,7 +254,7 @@
                 </template>
               </OrderTree>
             </div>
-            <v-btn v-if="!readonly" color="primary" variant="text" size="small" prepend-icon="mdi-plus" class="mt-1" @click="form.lines.push(emptyLine())">
+            <v-btn v-if="!fieldsLocked" color="primary" variant="text" size="small" prepend-icon="mdi-plus" class="mt-1" @click="form.lines.push(emptyLine())">
               {{ $t('invoicing.addLine') }}
             </v-btn>
           </v-card-text>
@@ -300,7 +300,7 @@
           v-model:tags="form.tags"
           tag-type="internal_order"
           :org-url="orgUrl()"
-          :readonly="readonly"
+          :readonly="fieldsLocked"
           :is-edit="isEdit"
           :saving="saving"
           :ordered="totalOrdered"
@@ -438,6 +438,12 @@ const {
   reload: () => loadOrder(),
 })
 const canReserve = computed(() => ['confirmed', 'partially_delivered'].includes(orderStatus.value))
+/**
+ * The order's own fields (dates, warehouse, lines, notes): open only where its full save is, a draft or a confirmed
+ * order, as the server's PUT holds it (#1397). A partly delivered order is still served, so `readonly` (its
+ * reservations) stays open there; its client alone is saved through `saveParty`.
+ */
+const fieldsLocked = computed(() => readonly.value || (isEdit.value && !['draft', 'confirmed'].includes(orderStatus.value)))
 
 const form = reactive({
   contactId: '',
@@ -618,12 +624,13 @@ const shortages = ref<{ openCoverDialog(): void; openCoverFor(lineId: string, se
 
 const tree = computed(() => buildCustomerOrderTree(form.lines, reservations.value, {
   readonly: readonly.value,
+  linesLocked: fieldsLocked.value,
   canReserve: canReserve.value,
   requestedDeliveryDate: form.requestedDeliveryDate,
   server: lineFigures.value,
 }))
 /** A closed order shows no blank line waiting for an article. */
-const shownNodes = computed(() => readonly.value
+const shownNodes = computed(() => fieldsLocked.value
   ? tree.value.nodes.filter((n) => { const l = form.lines[n.source.lineIndex!]; return !!(l?.productId || l?.description) })
   : tree.value.nodes)
 function lineOf(node: TreeNode): LineRow { return form.lines[node.source.lineIndex!] }

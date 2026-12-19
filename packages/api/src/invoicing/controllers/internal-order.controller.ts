@@ -389,9 +389,12 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       const typed = await pinnedPriceRefusal(orgId, user as any, { contactId: body.contactId, lines: body.lines as any[] }, existing.lines)
       if (typed) return status(403, typed)
       // #1391: a new client carries down to what the order made, read now so a document the person may not change
-      // refuses the save before anything is written.
-      const partyMoves = String(existing.contactId ?? '') !== String(body.contactId)
-      const partyDocs = partyMoves ? await customerOrderDocuments(orgId, id) : []
+      // refuses the save before anything is written. Only what named the old client moves. An id in capitals is the
+      // same id.
+      const partyFrom = String(existing.contactId ?? '')
+      const partyTo = String(body.contactId ?? '').toLowerCase()
+      const partyMoves = partyFrom !== partyTo
+      const partyDocs = partyMoves ? await customerOrderDocuments(orgId, id, [partyFrom, partyTo]) : []
       const cannot = documentsRefusal(user, partyDocs)
       if (cannot) return answered(status, cannot)
 
@@ -432,7 +435,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       existing.tags = body.tags || []
       existing.lines = sanitizeLines(body.lines as any[], before.lines)
       await existing.save()
-      if (partyMoves) await carryCustomerOrderParty(orgId, existing, String(body.contactId), user.id, partyDocs)
+      if (partyMoves) await carryCustomerOrderParty(orgId, existing, partyTo, user.id, partyDocs)
 
       const synced = await syncInternalOrderDerivedState(orgId, id, user.id)
       await upsertTags(orgId, 'internal_order', body.tags)

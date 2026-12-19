@@ -162,6 +162,23 @@ describe('a document\'s contact changes after its receipt printed, and what it m
     expect(await partyOf(offer.id)).toBe(String(to._id))
   }, 60_000)
 
+  it('a document made from a quote and re-pointed to a third party keeps its party when the quote moves (coordinator ruling, #1397)', async () => {
+    const w = await tillWorld(app)
+    const offer = await draftOf(w, { type: 'offer' })
+    const made = await w.call('POST', `/invoices/${offer.id}/convert`, {})
+    expect(made.status).toBe(200)
+    const invoiceId = String(made.json.invoice?.id ?? made.json.invoice?._id)
+    expect(await partyOf(invoiceId)).toBe(await partyOf(offer.id))
+    // The invoice was made out to another business since: it no longer names the offer's party.
+    const third = await someoneElse(w, 'Трети ООД')
+    expect((await moveTo(w, invoiceId, third)).status).toBe(200)
+
+    const to = await someoneElse(w)
+    expect((await moveTo(w, offer.id, to)).status).toBe(200)
+    expect(await partyOf(offer.id)).toBe(String(to._id))
+    expect(await partyOf(invoiceId)).toBe(String(third._id))
+  }, 60_000)
+
   it('a till sale takes a contact alone, which its movement, its storno and its invoice follow; anything more stays refused', async () => {
     const w = await tillWorld(app)
     const sold = await w.sell(2)

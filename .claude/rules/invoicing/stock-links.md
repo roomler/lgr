@@ -60,14 +60,16 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   sale's till stornos (`relatedInvoiceId`), a cash sale's invoices (`cashSaleRef.cashSaleId`, `cashSaleRef.contactId`
   kept in step), an invoice's number-clash re-issue (`numberClash.correction.reissueId`), each with its movements and
   receipts, every status, voided too, each write conditional and audited (`correlationId` the document that started
-  it). Never UP: the source stays. ⚠ **A cash sale's invoice follows ONLY if it named the sale's OLD customer**
-  (owner's ruling): one made out to another buyer, or the invoice of a sale that named nobody, keeps its party, and
-  only its `cashSaleRef.contactId` moves. ⚠ A document whose compare-and-set lost (another write moved it) keeps its
+  it). Never UP: the source stays. ⚠ **A document made from another follows ONLY if it named that one's OLD party**
+  (the owner's ruling for a cash sale's invoice on #1395, made general on #1397): a quote's invoice re-pointed to a
+  third party since, a cash sale's invoice made out to another buyer, or one naming nobody where its parent named
+  someone, keeps its party (a cash sale's invoice still takes `cashSaleRef.contactId`); a sale that named nobody is
+  followed by its till storno, which named nobody too. Notes always name their invoice's party. ⚠ A document whose compare-and-set lost (another write moved it) keeps its
   party and is not walked further: what it holds and made are not carried. `updateDocument` passes `rootSaved`: the
   root is never written by the walk, and one moved since stops it. ⚠ **A later save does NOT repair a walk left half
   done**: a save with the same contact runs only `carryDocumentParty` (the document's own movements and receipts); a
-  document the walk left (logged `party-change:`) keeps its old party until it is changed itself or the root's contact
-  is changed again. A note alone still may not leave its invoice's contact (`validateRelatedInvoiceRef`). What it made
+  document the walk left (logged `party-change:`) keeps its old party until it is changed itself (another
+  change of the root passes it by: it no longer names the root's old party). A note alone still may not leave its invoice's contact (`validateRelatedInvoiceRef`). What it made
   takes the root's `billingAddress` too; lines, totals and fiscal fields never move. The orders builder calls the same
   function for what an order made. A completed
   hand-made movement takes a party alone through `PUT warehouse/movement/:id` (`movement-party-change.ts`); one a
