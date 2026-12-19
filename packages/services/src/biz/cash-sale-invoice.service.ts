@@ -493,7 +493,7 @@ export interface InvoiceForCashSaleInput {
 interface Actor { id: string; firstName?: string; lastName?: string }
 
 /** The billing address an invoice copies from a contact, the way the invoice form picks it. */
-function billingAddressOf(contact: any): Record<string, string> {
+export function billingAddressOf(contact: any): Record<string, string> {
   const list: any[] = contact?.addresses || []
   const a = list.find(x => x.type === 'billing' && x.isDefault) || list.find(x => x.type === 'billing') || list.find(x => x.isDefault) || list[0]
   if (!a) return { street: '-', city: '-', postalCode: '-', country: '-' }

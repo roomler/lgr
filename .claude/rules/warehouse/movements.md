@@ -241,6 +241,15 @@ under its own number: no mirror document, no event, no journal entry. The audit 
 - **Access**: `movements.edit-booked`, an extra in no level (`EXTRAS`). `PUT warehouse/movement/:id` has an exact rule
   admitting it alone; the handler keeps drafts to the movements work (`DRAFT_WORK`). FR-26.7 still holds: a role
   without `movements.create` (a Seller) edits booked TRANSFERS only.
+- ⚠ **A party alone is no booked edit** (#1391, owner 2026-12-19, `movement-party-change.ts`). A body that is a
+  `contactId` (an id, or `null`, which takes the partner off) and at most the `revision` goes there, before the edit-booked check: the movements work
+  (`movements.create`, `movements.edit`) or `movements.edit-booked` moves it, and none of a booked edit's refusals but
+  the holder apply (an import's marker, a posted entry, a reversal move no stock). A movement a document holds is 409
+  `movement_party_follows_document`, naming it: it follows its document (`invoicing/stock-links.md`); one a Files
+  import or a production order holds is refused with the same code, saying its partner is fixed by that import or
+  order (`holder: 'file' | 'production_order'`: they have no contact to change). It raises
+  `revision`, writes on the party and revision it read, and carries to its reversal if that named the same party.
+  Anything else beside it makes the body a booked edit.
 - A correction's inventory count follows (`followCount`): a count made first keeps every article it counted (one no
   longer moved, at no difference); a count the correction made lists what the correction moves.
 

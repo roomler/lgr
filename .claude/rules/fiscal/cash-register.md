@@ -125,10 +125,16 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
 
 - ⚠ **Till documents and stornos are immutable** (D-8, `cash-register/immutability.ts`): `PUT`,
   `DELETE`, `/void` answer 409 `register_document_immutable`, and the Files rollback skips them.
-  Back-office cash sales behave as before. The one field that moves: a payment receipt's or payment
-  storno's `contactId` follows its document's party when the invoice or note moves to another contact
-  (owner, 2026-12-08, `document/movement-party.ts`). The slip prints no contact and SUPTO reads none
-  from it; each change is audit-logged.
+  Back-office cash sales behave as before. The one field that moves is the party (`contactId`): the slip
+  prints no contact and SUPTO reads none from it; each change is audit-logged. A till sale, a joined
+  back-office sale and a stornoed sale take one through `PUT /invoices/:id` whose body is `{ contactId }`
+  (and `billingAddress` beside it, nothing else: `party-change.ts#isPartyOnlyBody`), which goes through
+  `changeDocumentParty` and carries it to the sale's movement, its `cash_storno`s and its invoices (#1391,
+  owner 2026-12-19); any other field is still 409. An invoice of the sale follows only if it named the sale's old
+  customer: one made out to another buyer keeps it (only `cashSaleRef.contactId` moves). `billingAddress: {}` is no
+  address; a new one with the same contact is written on the sale alone. A `cash_storno`, a payment receipt and a payment storno
+  never move by themselves, a party-only body included: each follows its document's party
+  (`immutability.ts#partyMovesAlone`; owner, 2026-12-08, `document/movement-party.ts`).
 
 - ⚠ **`exchangeRate` is the base-currency value of ONE unit of the document's currency**
   (`totalBase = total × exchangeRate`): a BGN till session in an EUR org maps to 1/1.95583, not

@@ -6,7 +6,7 @@ import { keepStoredTrails } from '../access/price-trails.js'
 import { createAuditEntry, diffChanges } from '../audit-log.service.js'
 import { CashSaleInvoiceError, checkInvoiceForCashSaleEdit, liveInvoiceNumbersFor } from '../cash-sale-invoice.service.js'
 import { settlesOnIssue, syncCashSettlement } from '../cash-settlement.service.js'
-import { isImmutableRegisterDocument, REGISTER_DOCUMENT_IMMUTABLE } from '../cash-register/immutability.js'
+import { isImmutableRegisterDocument, partyMovesAlone, REGISTER_DOCUMENT_IMMUTABLE } from '../cash-register/immutability.js'
 import { DOCUMENT_CHANGED, DOCUMENT_CLAIMED, freezeRefusal, owedByMovingToDelivery } from '../cash-register/payment-receipt.service.js'
 import { movesPrintedMoney } from '../cash-register/receipt-lines.js'
 import { originOf } from '../cash-register/register.service.js'
@@ -25,7 +25,8 @@ import { logger } from '../../logger/logger.js'
 import { carryDocumentParty } from './movement-party.js'
 import { documentStockRefusal, followDocumentStock } from './document-stock.js'
 import { correctsAnother, foreignCurrencyRefusal, orderLinkRefusal, round2, validateRelatedInvoiceRef, validateReservationLineRefs } from './document-checks.js'
-import { refuse } from './refused.js'
+import { changeDocumentParty, givenAddress, isPartyOnlyBody } from './party-change.js'
+import { refuse, Refused } from './refused.js'
 
 /**
  * FR-32.21 (#797): updating a document, `PUT /invoices/:id`. Moved whole from the route: what an edit may change, the
@@ -56,8 +57,15 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
 
   const existing: any = await r.invoices.findOne({ id, orgId })
   if (!existing) return refuse(404, { message: 'Invoice not found' })
-  // FR-21.11: a till document or a storno is corrected by a storno, never edited.
-  if (isImmutableRegisterDocument(existing)) return refuse(409, { ...REGISTER_DOCUMENT_IMMUTABLE })
+  // FR-21.11: a till document or a storno is corrected by a storno, never edited. Its party alone moves (#1391): a sale
+  // takes a body that is the party and nothing else, and carries it to what it made; a storno or a receipt follows.
+  // A new `billingAddress` with the same contact is written on the sale alone; `{}` is no address.
+  if (isImmutableRegisterDocument(existing)) {
+    if (!partyMovesAlone(existing) || !isPartyOnlyBody(body)) return refuse(409, { ...REGISTER_DOCUMENT_IMMUTABLE })
+    const moved = await changeDocumentParty(orgId, id, body.contactId, user.id, { billingAddress: givenAddress(body.billingAddress) })
+    if (moved instanceof Refused) return moved
+    return { invoice: await r.invoices.findOne({ id, orgId }) }
+  }
   // FR-26.6: the order links it has are kept; without `orders` none is added or changed.
   const unlinked = orderLinkRefusal(user, body, existing)
   if (unlinked) return refuse(403, unlinked)
@@ -283,10 +291,23 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   }
   // Quantity edits on ORD-linked documents shift the derived reservation/receipt state.
   await syncOrderForInvoice(orgId, updated || existing, user.id)
-  // The movements and register receipts the document holds name its party (owner, 2026-12-08). The document is saved
-  // by now: a failure here is put right by its next save, never a refused edit.
-  await carryDocumentParty(orgId, updated || existing, user.id)
-    .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-party: the movements and receipts kept their party'))
+  // The movements and register receipts the document holds name its party (owner, 2026-12-08), and so does what it made
+  // when the party moved (#1391, `changeDocumentParty`, which carries the document's own too). The document is saved
+  // by now: a failure here is logged, never a refused edit. Its own movements and receipts are put right by its next
+  // save (`carryDocumentParty` runs on every save); what it made is NOT: a save with the same contact walks nothing
+  // downstream, so a document the walk left (logged `party-change:`) keeps its old party until it is changed itself
+  // (a note to its invoice's contact) or this document's contact is changed again. The root is saved: the walk never
+  // writes it, and stops if another write moved it since (`rootSaved`), so that write is not reverted.
+  const party = String(updated?.contactId?._id ?? updated?.contactId ?? '')
+  const previous = String(existing.contactId?._id ?? existing.contactId ?? '')
+  if (updated && party && party !== previous) {
+    await changeDocumentParty(orgId, id, party, user.id, { rootSaved: true, previousContactId: previous || null })
+      .then(moved => { if (moved instanceof Refused) logger.warn({ orgId, documentId: id, refused: moved.body }, 'party-change: what the document made kept its party') })
+      .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'party-change: what the document made kept its party'))
+  } else {
+    await carryDocumentParty(orgId, updated || existing, user.id)
+      .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-party: the movements and receipts kept their party'))
+  }
   // So do their articles' prices, taken again where they changed (owner, 2026-12-10, `movement-prices.service`).
   await retakeDocumentPrices(orgId, updated || existing, user.id)
     .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-prices: the movements kept the prices they had'))
