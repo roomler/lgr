@@ -106,8 +106,9 @@ requirements added since.
    Whatever the opener throws is never this close's device failure: the home guard's refusal (an org freezing for a
    move) puts the session back plainly and answers 409 `org_home_elsewhere`, and so does the guard's refusal of this
    close's own writes before its Z (the lease's renewal, the record's removal below); anything else is the 503 above. In a real
-   freeze the guard refuses the put-back too: the session waits out its lease, and then goes back plainly (10.), as its
-   Z was never sent. Nor at any other door: whatever the opener throws but the device's refusal (a `TypeError`, a plain
+   freeze the guard refuses the put-back too: the 409 is answered with the session still `closing_control`, which waits
+   out its lease and then goes back plainly (10.), as its Z was never sent: its record of a Z not sent and its lease stay
+   equal. Nor at any other door: whatever the opener throws but the device's refusal (a `TypeError`, a plain
    `Error` of ours) is the server's, a 500 by its ref with no raw text, the device untouched (an X, the device page's Z,
    a sale's owed Z, a report's reprint); the home guard's refusal is 409 `org_home_elsewhere`. A driver's error stays the
    device's.
@@ -141,7 +142,8 @@ requirements added since.
    lease alone (its claim, its renewal) and never removes the record, so a record it left behind never says "not sent":
    that close is in doubt, as every close was before. Of two presses at once on such a dead close, the one that loses
    the reopen reads the session again: told "may have printed" only when the other put it back in doubt; otherwise it
-   closes the session as any press does, or is told it is already being closed.
+   closes the session as any press does, or is told it is already being closed (`session_closing`, in the org's
+   language).
 
 ## FR-9.12 — an owed Z prints once, when its device is back, before its next receipt
 

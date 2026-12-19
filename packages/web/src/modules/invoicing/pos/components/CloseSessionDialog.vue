@@ -462,7 +462,8 @@ async function submit() {
     }
     // #1349 (fourth review): another close took this one's hold on the session while it waited for the device. Nothing
     // printed for this one, and the session may be open or closed by now: under its own title, never "still open".
-    if (refused?.code === 'close_taken_over') {
+    // Twentieth review: another press is closing it (`session_closing`): the same, in the org's language by its code.
+    if (refused?.code === 'close_taken_over' || refused?.code === 'session_closing') {
       result.value = { kind: 'unknown', title: t('pos.close.takenOverTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
       return
     }

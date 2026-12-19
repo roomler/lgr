@@ -3738,9 +3738,76 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
       closing.restore()
     }
     expect(closing.seen()).toBe(1)
-    expect({ status: r.status, code: r.json.code, message: r.json.message }).toEqual({ status: 400, code: undefined, message: 'Session is already being closed' })
+    // Twentieth review: by its code (`session_closing`, as the open route), in the org's language.
+    expect({ status: r.status, code: r.json.code }).toEqual({ status: 400, code: 'session_closing' })
+    const key = receiptRefusalKey(r.json)
+    expect(key).toBe('cashRegister.receipt.sessionClosing')
+    for (const loc of LOCALES) expect(typeof textOf(catalogue(loc), key!)).toBe('string')
     expect(zAsked(v)).toBe(0)
     expect(await audits(w, 'close_interrupted') + await audits(v, 'close_interrupted')).toBe(0)
+  })
+
+  // ── The twentieth review: the open route's lost reopen (`afterLostReopen` in `POST /trade/pos/session`) ─────────────
+  /** The cashier opens a session over their dead close, and another press wins its reopen at that moment (`winner`). */
+  async function opensLosingTheReopen(w: TillWorld, winner: () => Promise<void>) {
+    await deadBeforeItsZ(w)
+    const lost = losesTheReopen(w, winner)
+    try {
+      return await w.call('POST', '/trade/pos/session', { warehouseId: String(w.warehouse._id), openingBalance: 0, currency: 'EUR' })
+    } finally {
+      lost.restore()
+      expect(lost.seen()).toBe(1)
+    }
+  }
+  const userOf = (w: TillWorld) => ({ id: String(w.user._id), operatorCode: '0001' })
+  const openSessions = (w: TillWorld) => POSSession.countDocuments({ orgId: w.org._id, status: { $ne: 'closed' } }).exec()
+
+  it('an open that lost the reopen to a press that left it in doubt: 409 close_interrupted, nothing new opened', async () => {
+    const w = await world()
+    const opened = await opensLosingTheReopen(w, async () => {
+      await POSSession.collection.updateOne({ _id: new mongoose.Types.ObjectId(w.sessionId) }, {
+        $set: { status: 'open', fiscalStatus: 'failed', zInDoubtAt: new Date(), fiscalError: CLOSE_INTERRUPTED_ERROR },
+        $unset: { closeLeaseUntil: '', closeZUnsent: '' },
+      })
+    })
+    expect({ status: opened.status, code: opened.json.code, sessionNumber: opened.json.sessionNumber })
+      .toEqual({ status: 409, code: 'close_interrupted', sessionNumber: (await sessionOf(w.sessionId)).sessionNumber })
+    expect(await openSessions(w)).toBe(1)
+    expect(zAsked(w)).toBe(0)
+  })
+
+  it('an open that lost the reopen to a press that put it back plainly: 400 session_put_back, nothing new opened', async () => {
+    const w = await world()
+    const opened = await opensLosingTheReopen(w, async () => {
+      expect(await reopenDeadClose(String(w.org._id), await sessionOf(w.sessionId), userOf(w))).toBe('not_sent')
+    })
+    expect({ status: opened.status, code: opened.json.code }).toEqual({ status: 400, code: 'session_put_back' })
+    const s = await sessionOf(w.sessionId)
+    expect({ status: s.status, inDoubt: !!s.zInDoubtAt }).toEqual({ status: 'open', inDoubt: false })
+    expect(await openSessions(w)).toBe(1)
+  })
+
+  it('an open that lost the reopen to a press that is closing it now: 409 session_closing, nothing new opened', async () => {
+    const w = await world()
+    const opened = await opensLosingTheReopen(w, async () => {
+      expect(await reopenDeadClose(String(w.org._id), await sessionOf(w.sessionId), userOf(w))).toBe('not_sent')
+      await POSSession.collection.updateOne({ _id: new mongoose.Types.ObjectId(w.sessionId) }, { $set: { status: 'closing_control', closeLeaseUntil: new Date(Date.now() + CLOSE_LEASE_MS) } })
+    })
+    expect({ status: opened.status, code: opened.json.code }).toEqual({ status: 409, code: 'session_closing' })
+    expect(await openSessions(w)).toBe(1)
+    expect(zAsked(w)).toBe(0)
+  })
+
+  it('an open that lost the reopen to a press that closed it meanwhile: nothing of the cashier\'s is open, and a new session opens', async () => {
+    const w = await world()
+    const opened = await opensLosingTheReopen(w, async () => {
+      expect(await reopenDeadClose(String(w.org._id), await sessionOf(w.sessionId), userOf(w))).toBe('not_sent')
+      await POSSession.collection.updateOne({ _id: new mongoose.Types.ObjectId(w.sessionId) }, { $set: { status: 'closed', closedAt: new Date() } })
+    })
+    expect(opened.status).toBe(200)
+    expect(String(opened.json.session.id ?? opened.json.session._id)).not.toBe(w.sessionId)
+    expect((await sessionOf(w.sessionId)).status).toBe('closed')
+    expect(await openSessions(w)).toBe(1)
   })
 
   it('a person\'s refused close the pass took over, dead before its Z: put back keeping its zNotRun, and the pass closes it', async () => {

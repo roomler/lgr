@@ -12,7 +12,7 @@ import { enqueuePosting } from 'services/biz/postings/posting.service'
 import { logger } from 'services/logger'
 import { Invoice, Org, POSSession } from 'db/models'
 import { loadPosRows } from 'services/biz/cash-register/pos-union'
-import { bookedOnItsSession, releaseOrphanClaimsOfSession } from 'services/biz/cash-register/register.service'
+import { SESSION_CLOSING, bookedOnItsSession, releaseOrphanClaimsOfSession } from 'services/biz/cash-register/register.service'
 import { isDeviceConnected, lostHereAt } from 'fiscal/fiscal-device.service'
 import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
 import { fiscalSelf } from 'fiscal/fiscal-route'
@@ -404,9 +404,10 @@ export async function closeSession(input: CloseInput): Promise<any> {
       const replayed = await replayClose()
       if (replayed) return replayed
     }
-    // FR-9.11: the automatic close won, or holds the claim: said so, in the org's language by its code.
+    // FR-9.11: the automatic close won, or holds the claim: said so, in the org's language by its code. Another press holds
+    // it: `session_closing`, as the open route says it (#1349, twentieth review), never English words with no code.
     const byItself = auto ? null : await closedAutomatically(orgId, id)
-    return status(400, byItself ?? { message: 'Session is already being closed' })
+    return status(400, byItself ?? { ...SESSION_CLOSING })
   }
 
   /**
@@ -494,8 +495,10 @@ export async function closeSession(input: CloseInput): Promise<any> {
    * that refuses the write leaves nothing better to write. `owedZ` (fourteenth review): the turn's opener went to the
    * device for a Z it owed for an earlier session, which may have printed: never "nothing was printed" (`CLOSE_NOT_RUN_OWED_Z`).
    * Nineteenth review: the home guard's refusal (an org frozen for a move: the record's removal by hand or before the Z,
-   * the lease's renewal, the opener's write) is rethrown once the session is back, 409 `org_home_elsewhere`
-   * (`spa-fallback.ts`; the automatic close's pass logs it), as the opener's always was: never "could not be read".
+   * the lease's renewal, the opener's write) is rethrown, 409 `org_home_elsewhere` (`spa-fallback.ts`; the automatic
+   * close's pass logs it), as the opener's always was: never "could not be read". Twentieth review: ⚠ in a real freeze the
+   * guard refuses the put-back too (`release()`, the same home), so the error is rethrown with the session still
+   * `closing_control`; it goes back plainly once its lease lapses, because its record of a Z not sent and its lease stay equal.
    */
   const unread = async (e: any, owedZ = false) => {
     logger.warn({ orgId, sessionId: id, err: e?.message, owedZ, home: isHomeElsewhere(e) }, 'A read or a write before this Z-report failed: it did not run, the session is put back')

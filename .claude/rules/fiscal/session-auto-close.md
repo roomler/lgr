@@ -169,8 +169,10 @@ session carries). Tests:
   `device_error` ("may have printed"), the device went `status: 'error'` and the raw database text reached the session
   and the screen. A `release()` that throws too is logged and the answer is the same 503: the session then waits out its
   lease, and goes back plainly (`closeZUnsent`, below). The home guard's refusal there (an org freezing for a move: the
-  renewal, the record's removal before the Z or by hand) is `unread` too, and rethrown once the session is back: 409
-  `org_home_elsewhere`, as the opener's (nineteenth review), never 503 "could not be read". ⚠ **The turn's opener too** (fourteenth review): `owed-z.ts#openTurn`
+  renewal, the record's removal before the Z or by hand) is `unread` too, and rethrown: 409 `org_home_elsewhere`, as
+  the opener's (nineteenth review), never 503 "could not be read". ⚠ In a real freeze the guard refuses the put-back
+  too (`release()`, the same home; twentieth review): the error is rethrown with the session still `closing_control`,
+  and it goes back plainly once its lease lapses, because its record (`closeZUnsent`) and its lease stay equal. ⚠ **The turn's opener too** (fourteenth review): `owed-z.ts#openTurn`
   turns a throw of `settleOwedZInTurn` into `OwedZOpenerError` (`onDevice`: after its first command to the device). Before it,
   `close_session_unread`; after it (an owed Z of an earlier session printed, or may have, and its record failed; or the
   renewal in the turn threw after the opener printed one, `CloseUnreadError.afterOwedZ`: only an answer with a `z`, never
@@ -234,8 +236,10 @@ session carries). Tests:
   close that still carries it never sent its Z, and `reopenDeadClose` puts it back plainly (`not_sent`): no `zInDoubtAt`,
   not failed, its `zNotRun` kept, nobody told, and the automatic close may take it again; a person's press then closes
   it, and the cashier's open (#454) finds it open (400 `session_put_back`, in the org's language; the terminal loads that
-  session). In a real freeze the guard refuses the opener's write and the put-back alike, and the session waited out its
-  lease to be reopened "may have printed", a person's for good. Without the mark (sent, by hand, without a fiscal
+  session). In a real freeze the guard refuses the opener's write and the put-back alike: before this, the session
+  waited out its lease to be reopened "may have printed", a person's for good; now the error is rethrown with the
+  session still `closing_control`, and once its lease lapses it goes back plainly, its record and its lease being
+  equal. Without the mark (sent, by hand, without a fiscal
   report, or an older pod's close) it is in doubt as before.
   ⚠ **The record is the claim's own** (nineteenth review): `closeZUnsent` holds the claim's lease (the value of
   `closeLeaseUntil`, written by the claim and by `renewLease` alike), and `reopenDeadClose` puts back plainly only when
@@ -247,6 +251,11 @@ session carries). Tests:
   (`true`) proves nothing. ⚠ **Two presses at once on such a dead close**: the one that loses the reopen
   (`reopenDeadClose` false) reads the session again and answers by it (`afterLostReopen`): "may have printed" only when
   the winner put it back in doubt; open again, it closes as any press does (one claim wins); being closed by the winner,
-  "already being closed" (the cashier's open: `session_put_back`, or `session_closing`).
+  400 `session_closing` (twentieth review: by its code, as the open route, never English words with no code). The
+  cashier's open answers the same way: 409 `close_interrupted`, 400 `session_put_back`, or 409 `session_closing`; closed
+  by the winner meanwhile, a new session opens. ⚠ **A rolled-back removal of the record** (the `beforeZ` unset lost to a
+  failover, the record then saying "not sent" over a Z that was sent) cannot happen on production's MongoDB, a
+  single-member replica set with the implicit `w: majority`, nor on a master's, which its supervisor starts as the
+  single-member replica set `rs0` on 127.0.0.1 (`packages/server/src/mongod.rs`, `replSetInitiate` with one member).
 - The owed Z's answer reaches the session's stored report too (`report.zReportNumber`, `owed-z.ts#reportHasZ`): its
   close stored the report before the Z printed.
