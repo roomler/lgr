@@ -92,12 +92,15 @@ requirements added since.
    `fiscalStatus: 'failed'` with no `zNotRun`, `zInDoubtAt` where there is a device): its Z may be on the device by hand.
    A session that carries LGR's Z from an earlier close says so again when a later close fails to record
    (`z_not_recorded`), and each answer says how to close again; a Z that printed and could not be recorded is marked so
-   from its first failure on (`closeNotRecorded.zPrinted`), and no later failure drops it. A Tremol that refuses the Z
+   from its first failure on (`closeNotRecorded.zPrinted`), and no later failure drops it. A close that would print or
+   owe a Z on a session that carries LGR's Z prints nothing: it puts the session back as it was and answers
+   `z_not_recorded` (a manager closes it without a fiscal report; the dialog offers no Retry). A Tremol that refuses the Z
    with a receipt open never says whose the receipt is, nor tells anyone to cancel it: a sale of LGR's cut by a dropped
-   bridge or a restart may have left it. With a receipt seen left open there, or a sale or storno on that device in
-   doubt, it answers `device_receipt_open_in_doubt` (maybe that sale: settle it under Cash Register Sales, then close
-   again); otherwise `device_receipt_open` (a manager finishes it on the device, then closes again). Never "a sale is
-   printing".
+   bridge or a restart may have left it. With a receipt seen left open there, or a document on that device in that org
+   not proven (`pending` or `unknown`, every receipt type), it answers `device_receipt_open_in_doubt` (maybe that sale:
+   settle it under Cash Register Sales, then close again; with none named, a manager finishes the receipt on the device
+   if nothing there is in doubt); otherwise, and always for 36h (a non-fiscal receipt open), `device_receipt_open` (a
+   manager finishes it on the device, then closes again). Never "a sale is printing".
 10. **The automatic close's own close that died in its Z** (its process died; `autoCloseClaimedAt` on the claim) is put
    back by the pass once its lease is past, `zInDoubtAt`, at any hour: left `closing_control` it kept a master's update
    gate shut until somebody pressed. Nobody was told, so the first person to press Close is (`closeInterruptedUntold`,
