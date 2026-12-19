@@ -961,6 +961,11 @@ fn extra_cas(own: Option<crate::https::ExtraCa>, configured: Result<Option<crate
 /// another install made while this one's backup was taken (#1069). `tried` names the version once
 /// there is one to try (#952: what the last attempt says it was about).
 fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
+    // B46: no newer version while the way back is open, and so nothing asked of global for one.
+    if let Some(why) = UpdateState::load(root)?.way_back_open() {
+        tracing::info!(reason = %why, "no update now");
+        return Ok(false);
+    }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let Some(ctx) = ask_context(&rt) else { return Ok(false) };
     if !ctx.open {
@@ -1292,6 +1297,10 @@ pub fn run(root: &Root) -> Result<()> {
             match turn(root, &Live, &mut |version| watch_after_a_way_back(&t, version))? {
                 Turn::Done => return Ok(()),
                 Turn::Nothing => {
+                    // B46: today, as a day the confirmed version ran on, before anything else.
+                    if let Err(e) = count_today(root, serving_version().as_deref(), crate::updates::local_now().map(|(d, _)| d), install::now_secs()) {
+                        tracing::warn!(error = %format!("{e:#}"), "today could not be counted as a day the version ran on: counted at a later run");
+                    }
                     // Nothing to watch: an update, if one is due (P1-8c). A switch made here, one
                     // another install made during its backup, or an attempt a package marked while
                     // nothing was switched to ([`marked_meanwhile`]) is watched on the next turn of
@@ -1344,7 +1353,9 @@ pub fn run(root: &Root) -> Result<()> {
                 return Ok(());
             }
             Verdict::Confirmed => {
-                let next = install::confirmed(&state, &attempt);
+                // B46: confirmed, not settled; the day of the confirmation is the first counted: its
+                // API has just served five clean minutes.
+                let next = confirmed_today(&state, &attempt, crate::updates::local_now().map(|(d, _)| d), install::now_secs());
                 next.save(root)?;
                 Live.point_helper(root, &next.last_known_good)?;
                 tracing::info!(version = %attempt.version, "the update ran cleanly: it is the last known good version");
@@ -1459,6 +1470,84 @@ fn go_back(root: &Root, state: &UpdateState, attempt: &Attempt, reason: &str, wo
     world.point_helper(root, &next.last_known_good)?;
     world.restart()?;
     Ok(next)
+}
+
+/// B46: the state once `attempt` is confirmed, with `today` counted as the first day it ran on.
+fn confirmed_today(state: &UpdateState, attempt: &Attempt, today: Option<time::Date>, now: i64) -> UpdateState {
+    let mut next = install::confirmed(state, attempt);
+    if let Some(today) = today {
+        next.count_day(&attempt.version, today, now);
+    }
+    next
+}
+
+/// B46: the version whose API serves now, by the supervisor's own account (`homeVersion` beside an
+/// API that answers ok). None when nothing answers, or the API does not serve. ⚠ Until a handover
+/// makes two (B52, the design's row 87) that is the supervisor's own version.
+fn serving_version() -> Option<String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    let h = health(&rt, &crate::ipc::default_endpoint())?;
+    h.api_serving_secs.and(h.version)
+}
+
+/// B46: count `today` as a day the confirmed version ran on, when its API is the one that serves
+/// (`serving`), once a date, and settle it on the last day ([`install::SETTLE_DAYS`]). Under the
+/// update lock. The supervisor wakes the helper for each date not yet counted (`updates.rs`).
+fn count_today(root: &Root, serving: Option<&str>, today: Option<time::Date>, now: i64) -> Result<install::Counted> {
+    let _lock = Lock::take(root, Duration::from_secs(300))?;
+    let mut state = UpdateState::load(root)?;
+    let version = state.last_known_good.clone();
+    if state.attempting.is_some() || !matches!(state.way_back(&version), install::WayBack::Open { .. }) {
+        return Ok(install::Counted::Nothing);
+    }
+    if serving != Some(version.as_str()) {
+        tracing::info!(%version, serving = serving.unwrap_or("nothing"), "today is not counted as a day the version ran on: its API does not serve now");
+        return Ok(install::Counted::Nothing);
+    }
+    let Some(today) = today else {
+        tracing::warn!(%version, "the machine's local date cannot be read: today is not counted");
+        return Ok(install::Counted::Nothing);
+    };
+    let counted = state.count_day(&version, today, now);
+    match &counted {
+        install::Counted::Day(n) => {
+            state.save(root)?;
+            tracing::info!(%version, day = %today, counted = n, of = install::SETTLE_DAYS, "a day the confirmed version ran on is counted: the way back stays open");
+        }
+        install::Counted::Settled => {
+            state.save(root)?;
+            tracing::info!(%version, day = %today, "the last day is counted: the version is settled, its contract steps run and the way back to the version before is closed");
+        }
+        install::Counted::Nothing | install::Counted::Already(_) => {}
+    }
+    Ok(counted)
+}
+
+/// `update settle`: the way back from the version that runs ends now, on a person's word. Refused,
+/// with the reason, while it is not confirmed (B46, the design's row 66).
+pub fn settle() -> Result<i32> {
+    let root = Root::here().context("this lgr-server is not part of an installed server")?;
+    println!("{}", settle_at(&root, install::now_secs())?);
+    Ok(0)
+}
+
+/// What `update settle` does under the update lock, and what it says.
+fn settle_at(root: &Root, now: i64) -> Result<String> {
+    let _lock = Lock::take(root, Duration::from_secs(600))?;
+    let mut state = UpdateState::load(root)?;
+    match state.settle(now) {
+        Err(why) => anyhow::bail!("{why}"),
+        Ok(install::Settle::Already) => Ok(format!("{} is settled already: the way back to the version before is closed.", state.current)),
+        Ok(install::Settle::Now) => {
+            state.save(root)?;
+            tracing::info!(version = %state.current, "settled by a person: the way back to the version before is closed");
+            Ok(format!(
+                "Settled {}. The way back to {} is closed: the server runs the contract steps it held within seconds, raises the database's compatibility version, and a newer version installs at the next open gate.",
+                state.current,
+                if state.previous.is_empty() { "the version before" } else { &state.previous }
+            ))
+        }
+    }
 }
 
 /// FR-20 P1-2: what the running server says its data is compatible with, over its control channel.
@@ -1816,6 +1905,12 @@ pub fn status(json: bool) -> Result<i32> {
     }
     for f in &state.failed {
         println!("failed         {} ({})", f.version, f.reason);
+    }
+    // B46: whether the way back from the version known good is still open.
+    match state.way_back(&state.last_known_good) {
+        install::WayBack::Settled => println!("settled        yes"),
+        install::WayBack::Open { days } => println!("settled        no: {} of {} days counted (`lgr-server update settle` ends it sooner)", days.len(), install::SETTLE_DAYS),
+        install::WayBack::NotConfirmed(_) => {}
     }
     println!("pointed at     {} (what the service starts; `lgr-server status` says what runs)", service.as_deref().unwrap_or("?"));
     println!("on disk        {}", root.installed().join(", "));
@@ -3690,5 +3785,76 @@ mod tests {
         assert_eq!(undo_package(&root, &world).unwrap(), 0);
         assert_eq!(world.asked(), ["unregister", "state: none"]);
         assert!(!root.versions().exists() && !root.update().exists());
+    }
+
+    /// B46: a day of the fake clock, in December 2026.
+    fn dec(day: u8) -> time::Date {
+        time::Date::from_calendar_date(2026, time::Month::December, day).unwrap()
+    }
+
+    /// B46: 1.1.0 confirmed over 1.0.0 by this helper, on disk.
+    fn confirmed_on_disk(root: &Root, today: Option<time::Date>) -> UpdateState {
+        let good = runs("1.0.0");
+        let applied = install::apply(&good, "1.1.0", &Plan::Attempt { from: "1.0.0".into() }, "helper");
+        let s = confirmed_today(&applied, applied.attempting.as_ref().unwrap(), today, 5);
+        s.save(root).unwrap();
+        s
+    }
+
+    #[test]
+    fn the_confirmation_opens_the_way_back_and_counts_its_own_day() {
+        let t = tempfile::tempdir().unwrap();
+        let root = Root(t.path().to_path_buf());
+        let s = confirmed_on_disk(&root, Some(dec(1)));
+        assert_eq!(s.last_known_good, "1.1.0");
+        assert_eq!(s.way_back("1.1.0"), install::WayBack::Open { days: vec!["2026-12-01".into()] });
+        // No local date: confirmed all the same, with no day counted.
+        let s = confirmed_on_disk(&root, None);
+        assert_eq!(s.way_back("1.1.0"), install::WayBack::Open { days: vec![] });
+    }
+
+    #[test]
+    fn a_day_counts_only_for_the_version_whose_api_serves_and_the_last_settles() {
+        let t = tempfile::tempdir().unwrap();
+        let root = Root(t.path().to_path_buf());
+        confirmed_on_disk(&root, Some(dec(1)));
+        // Nothing serves, or another version's API does: not counted.
+        assert_eq!(count_today(&root, None, Some(dec(2)), 10).unwrap(), install::Counted::Nothing);
+        assert_eq!(count_today(&root, Some("1.0.0"), Some(dec(2)), 10).unwrap(), install::Counted::Nothing);
+        // No local date: not counted.
+        assert_eq!(count_today(&root, Some("1.1.0"), None, 10).unwrap(), install::Counted::Nothing);
+        // Its API serves: counted, once a date, and saved.
+        assert_eq!(count_today(&root, Some("1.1.0"), Some(dec(2)), 10).unwrap(), install::Counted::Day(2));
+        assert_eq!(count_today(&root, Some("1.1.0"), Some(dec(2)), 11).unwrap(), install::Counted::Already(2));
+        for day in 3..=6 {
+            count_today(&root, Some("1.1.0"), Some(dec(day)), 10).unwrap();
+        }
+        // The day before the last: open still, by the state on disk.
+        assert!(matches!(UpdateState::load(&root).unwrap().way_back("1.1.0"), install::WayBack::Open { days } if days.len() == 6));
+        assert_eq!(count_today(&root, Some("1.1.0"), Some(dec(7)), 12).unwrap(), install::Counted::Settled);
+        assert_eq!(UpdateState::load(&root).unwrap().way_back("1.1.0"), install::WayBack::Settled);
+        // A state from before B46 is never touched.
+        runs("1.1.0").save(&root).unwrap();
+        assert_eq!(count_today(&root, Some("1.1.0"), Some(dec(8)), 13).unwrap(), install::Counted::Nothing);
+        assert_eq!(UpdateState::load(&root).unwrap(), runs("1.1.0"));
+    }
+
+    #[test]
+    fn update_settle_is_refused_before_the_confirmation_and_settles_after_it() {
+        let t = tempfile::tempdir().unwrap();
+        let root = Root(t.path().to_path_buf());
+        // Watched: refused with the reason, and the state on disk is as it was.
+        let watched = install::apply(&runs("1.0.0"), "1.1.0", &Plan::Attempt { from: "1.0.0".into() }, "helper");
+        watched.save(&root).unwrap();
+        let refused = settle_at(&root, 10).unwrap_err().to_string();
+        assert!(refused.contains("1.1.0 is not confirmed yet"), "{refused}");
+        assert_eq!(UpdateState::load(&root).unwrap(), watched);
+        // Confirmed: settled, and said so.
+        confirmed_on_disk(&root, Some(dec(1)));
+        let said = settle_at(&root, 20).unwrap();
+        assert!(said.starts_with("Settled 1.1.0. The way back to 1.0.0 is closed"), "{said}");
+        let c = UpdateState::load(&root).unwrap().confirmation.unwrap();
+        assert_eq!((c.settled_at, c.settled_by.as_deref()), (Some(20), Some("person")));
+        assert!(settle_at(&root, 30).unwrap().contains("settled already"));
     }
 }

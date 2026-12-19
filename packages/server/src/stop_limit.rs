@@ -174,6 +174,7 @@ mod tests {
             previous: String::new(),
             attempting: attempting.map(|v| Attempt { version: v.into(), from: lkg.into(), at: 1, by: "helper".into() }),
             failed: vec![],
+            ..Default::default()
         }
     }
 

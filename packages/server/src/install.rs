@@ -469,6 +469,69 @@ pub struct UpdateState {
     pub attempting: Option<Attempt>,
     /// Versions that failed their confirmation, newest last: never switched to again.
     pub failed: Vec<Failure>,
+    /// B46 (FR-20.123): since when the last known good version is confirmed, the days it has run on
+    /// since, and whether it is settled. Written in the same save that makes a version the last
+    /// known good one. ⚠ None (a state a helper from before B46 wrote) is settled, as every confirmed
+    /// version was before B46: B46 protects a switch once a B46 version is the known good one, whose
+    /// helper writes it ([`UpdateState::way_back`]).
+    pub confirmation: Option<Confirmation>,
+}
+
+/// B46 (FR-20.123): the way back from a confirmed version stays open for [`SETTLE_DAYS`] days on
+/// which it ran, or until a person settles it (`lgr-server update settle`), and never before its
+/// confirmation. While it is open the contract steps stay held (`migration_hold.rs`), the database's
+/// compatibility version is not raised (`fcv.rs`), a unique index that waits is not built
+/// (`packages/db/src/indexes/verify.ts`), and no newer version is switched to ([`plan`]).
+pub const SETTLE_DAYS: usize = 7;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Confirmation {
+    /// The version it speaks for: only the last known good one's is read.
+    pub version: String,
+    /// Unix seconds: when it was confirmed.
+    pub at: i64,
+    /// The dates it ran on (`YYYY-MM-DD`, the machine's own clock and zone), each once: a clock that
+    /// jumps, forwards or backwards, adds the one date it jumped to, one day at most.
+    pub days: Vec<String>,
+    /// Unix seconds: when it was settled. None while the way back is open.
+    pub settled_at: Option<i64>,
+    /// `days` (the last day counted), `person` (`update settle`) or `install` (a first install, which
+    /// has nothing to go back to).
+    pub settled_by: Option<String>,
+}
+
+/// B46: where a version stands after its confirmation ([`UpdateState::way_back`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WayBack {
+    /// It is not the confirmed version: watched, or not the one the state names (why).
+    NotConfirmed(String),
+    /// Confirmed, and the way back to the version before is still open: these days are counted.
+    Open { days: Vec<String> },
+    /// Confirmed and settled: the version before can no longer be gone back to.
+    Settled,
+}
+
+/// What counting a day did ([`UpdateState::count_day`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Counted {
+    /// Nothing to count: the version is not confirmed, or it is settled already.
+    Nothing,
+    /// The date was counted before: a day is counted once.
+    Already(usize),
+    /// A new day: this many are counted now.
+    Day(usize),
+    /// The last day counted: the version is settled now.
+    Settled,
+}
+
+/// What `update settle` did ([`UpdateState::settle`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settle {
+    /// Settled now.
+    Now,
+    /// It was settled already (by its days, a person, or before B46).
+    Already,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -522,6 +585,86 @@ impl UpdateState {
         self.failed.push(Failure { version: v.to_string(), at: now_secs(), reason: reason.to_string() });
         let excess = self.failed.len().saturating_sub(FAILED_KEPT);
         self.failed.drain(..excess);
+    }
+
+    /// B46: where `version` stands after its confirmation. A record for another version (a state
+    /// someone wrote by hand) is an open way back whose days start again: never settled by default.
+    pub fn way_back(&self, version: &str) -> WayBack {
+        if let Some(a) = self.attempting.as_ref().filter(|a| a.version == version) {
+            return WayBack::NotConfirmed(format!("{} is not confirmed yet: the watch of the update confirms it after five clean minutes", a.version));
+        }
+        if version.is_empty() || self.last_known_good != version {
+            return WayBack::NotConfirmed(format!("the update state does not name {version} as the version known good"));
+        }
+        match &self.confirmation {
+            None => WayBack::Settled,
+            Some(c) if c.version == version && c.settled_at.is_some() => WayBack::Settled,
+            Some(c) if c.version == version => WayBack::Open { days: c.days.clone() },
+            Some(_) => WayBack::Open { days: vec![] },
+        }
+    }
+
+    /// B46: why no newer version is switched to now, while the way back from the last known good
+    /// version is open; None once it is settled.
+    pub fn way_back_open(&self) -> Option<String> {
+        let WayBack::Open { days } = self.way_back(&self.last_known_good) else { return None };
+        let to = if self.previous.is_empty() { "the version before".to_string() } else { self.previous.clone() };
+        Some(format!(
+            "the way back from {} to {to} stays open for {} more day(s) on which it runs ({} of {SETTLE_DAYS} counted): `lgr-server update settle` ends it sooner",
+            self.last_known_good,
+            SETTLE_DAYS.saturating_sub(days.len()),
+            days.len()
+        ))
+    }
+
+    /// B46: count `today` as a day `version` ran on, once a date, and settle it on the last
+    /// ([`SETTLE_DAYS`]). Only for the confirmed version whose way back is open.
+    pub fn count_day(&mut self, version: &str, today: time::Date, now: i64) -> Counted {
+        if !matches!(self.way_back(version), WayBack::Open { .. }) {
+            return Counted::Nothing;
+        }
+        let c = self.confirmation.get_or_insert_with(Confirmation::default);
+        if c.version != version {
+            *c = Confirmation { version: version.to_string(), at: now, ..Default::default() };
+        }
+        let day = today.to_string();
+        if c.days.contains(&day) {
+            return Counted::Already(c.days.len());
+        }
+        c.days.push(day);
+        if c.days.len() >= SETTLE_DAYS {
+            c.settled_at = Some(now);
+            c.settled_by = Some("days".into());
+            return Counted::Settled;
+        }
+        Counted::Day(c.days.len())
+    }
+
+    /// B46: `lgr-server update settle`: the version that runs settled now, on a person's word.
+    /// Refused, with the reason, while it is not confirmed: it may still be gone back from by itself,
+    /// and once settled its contract steps run, after which the version before could not read the
+    /// data (the design's row 66).
+    pub fn settle(&mut self, now: i64) -> std::result::Result<Settle, String> {
+        let version = self.current.clone();
+        if version.is_empty() {
+            return Err("no version is installed here: there is nothing to settle".into());
+        }
+        if let Some(a) = &self.attempting {
+            return Err(format!("{} is not confirmed yet, and is not settled: the watch of the update confirms it after five clean minutes of running, and it may be settled after that", a.version));
+        }
+        match self.way_back(&version) {
+            WayBack::NotConfirmed(why) => Err(format!("{version} is not settled: {why}")),
+            WayBack::Settled => Ok(Settle::Already),
+            WayBack::Open { .. } => {
+                let c = self.confirmation.get_or_insert_with(Confirmation::default);
+                if c.version != version {
+                    *c = Confirmation { version: version.clone(), at: now, ..Default::default() };
+                }
+                c.settled_at = Some(now);
+                c.settled_by = Some("person".into());
+                Ok(Settle::Now)
+            }
+        }
     }
 
     /// The versions that must stay on disk: what runs, what it goes back to, and the one before.
@@ -634,6 +777,11 @@ pub fn plan(state: &UpdateState, candidate: &str, current_exists: bool) -> Plan 
     if !version::is_upgrade(floor, candidate) {
         return Plan::Refused(format!("{candidate} is not newer than {floor}: an update is never a downgrade"));
     }
+    // B46: two versions are kept, and a newer one would take the place of the version before while
+    // the way back to it is open. Never ended by a newer offer by itself: a person settles first.
+    if let Some(why) = state.way_back_open() {
+        return Plan::Refused(format!("{candidate} is not switched to while {why}"));
+    }
     Plan::Attempt {
         // ⚠ Back to the last version KNOWN good, not to an attempt still being watched.
         from: if state.last_known_good.is_empty() { state.current.clone() } else { state.last_known_good.clone() },
@@ -648,6 +796,9 @@ pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> Upd
             s.current = candidate.to_string();
             s.last_known_good = candidate.to_string();
             s.attempting = None;
+            // B46: nothing to go back to, so nothing to keep open.
+            let now = now_secs();
+            s.confirmation = Some(Confirmation { version: candidate.to_string(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("install".into()) });
         }
         Plan::Attempt { from } => {
             s.attempting = Some(Attempt { version: candidate.to_string(), from: from.clone(), at: now_secs(), by: by.to_string() });
@@ -659,13 +810,15 @@ pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> Upd
 }
 
 /// The attempt ran cleanly: it is the known good version now, and the one it replaced is kept as
-/// the previous.
+/// the previous. B46: confirmed now, and not settled: the way back to the previous stays open, and
+/// its days are counted from here ([`UpdateState::count_day`]), in the same save.
 pub fn confirmed(state: &UpdateState, attempt: &Attempt) -> UpdateState {
     let mut s = state.clone();
     if s.attempting.as_ref() == Some(attempt) {
         s.previous = attempt.from.clone();
         s.last_known_good = attempt.version.clone();
         s.attempting = None;
+        s.confirmation = Some(Confirmation { version: attempt.version.clone(), at: now_secs(), ..Default::default() });
     }
     s
 }
@@ -857,6 +1010,113 @@ mod tests {
         let s = confirmed(&s, &s.attempting.clone().unwrap());
         assert_eq!(to_prune(&installed, &s), ["0.4.0", "0.1.5", "0.1.0"]);
         assert!(to_prune(&installed, &UpdateState::default()).is_empty(), "a lost state prunes nothing");
+    }
+
+    /// B46: a day of the fake clock, in December 2026.
+    fn dec(day: u8) -> time::Date {
+        time::Date::from_calendar_date(2026, time::Month::December, day).unwrap()
+    }
+
+    /// 0.2.0 confirmed over 0.1.0 by this helper: the way back is open, and no day is counted yet.
+    fn just_confirmed() -> UpdateState {
+        let s = apply(&state("0.1.0", "0.1.0"), "0.2.0", &Plan::Attempt { from: "0.1.0".into() }, "helper");
+        confirmed(&s, &s.attempting.clone().unwrap())
+    }
+
+    #[test]
+    fn the_days_are_counted_by_date_once_each_and_the_seventh_settles() {
+        let mut s = just_confirmed();
+        assert_eq!(s.way_back("0.2.0"), WayBack::Open { days: vec![] });
+        assert_eq!(s.count_day("0.2.0", dec(1), 10), Counted::Day(1));
+        // The same date again, at any hour: counted once.
+        assert_eq!(s.count_day("0.2.0", dec(1), 11), Counted::Already(1));
+        for day in 2..=6 {
+            assert_eq!(s.count_day("0.2.0", dec(day), 10), Counted::Day(day as usize));
+        }
+        // The day before the last: still open.
+        assert!(matches!(s.way_back("0.2.0"), WayBack::Open { days } if days.len() == 6));
+        assert!(s.way_back_open().unwrap().contains("1 more day(s)"));
+        // A day the machine was off is not counted: the last is the seventh day it RAN on.
+        assert_eq!(s.count_day("0.2.0", dec(9), 12), Counted::Settled);
+        assert_eq!(s.way_back("0.2.0"), WayBack::Settled);
+        let c = s.confirmation.clone().unwrap();
+        assert_eq!((c.settled_at, c.settled_by.as_deref(), c.days.len()), (Some(12), Some("days"), 7));
+        assert_eq!(s.way_back_open(), None);
+        // Settled: nothing more is counted.
+        assert_eq!(s.count_day("0.2.0", dec(10), 13), Counted::Nothing);
+    }
+
+    #[test]
+    fn a_clock_that_jumps_adds_one_day_at_most() {
+        let mut s = just_confirmed();
+        s.count_day("0.2.0", dec(1), 10);
+        // Forwards a year, then back to the right date: the jump counted one day, the return none.
+        let next_year = time::Date::from_calendar_date(2027, time::Month::December, 1).unwrap();
+        assert_eq!(s.count_day("0.2.0", next_year, 11), Counted::Day(2));
+        assert_eq!(s.count_day("0.2.0", dec(1), 12), Counted::Already(2));
+        // Backwards a month, and back: one day again.
+        assert_eq!(s.count_day("0.2.0", time::Date::from_calendar_date(2026, time::Month::November, 1).unwrap(), 13), Counted::Day(3));
+        assert_eq!(s.count_day("0.2.0", dec(1), 14), Counted::Already(3));
+    }
+
+    #[test]
+    fn settle_is_refused_before_the_confirmation_and_ends_the_days_sooner_after_it() {
+        // Watched: refused, with the reason, and nothing changes.
+        let watched = apply(&state("0.1.0", "0.1.0"), "0.2.0", &Plan::Attempt { from: "0.1.0".into() }, "helper");
+        let mut s = watched.clone();
+        assert!(matches!(s.settle(10), Err(why) if why.contains("0.2.0 is not confirmed yet") && why.contains("it may be settled after that")));
+        assert_eq!(s, watched);
+        // Nothing installed: refused.
+        assert!(UpdateState::default().settle(10).is_err());
+        // Running and not the version known good (a state someone repaired by hand): refused.
+        let mut repaired = state("0.2.0", "0.1.0");
+        assert!(matches!(repaired.settle(10), Err(why) if why.contains("does not name 0.2.0 as the version known good")));
+        assert_eq!(repaired, state("0.2.0", "0.1.0"));
+        // Confirmed, two days counted: settled now, on a person's word.
+        let mut s = just_confirmed();
+        s.count_day("0.2.0", dec(1), 10);
+        s.count_day("0.2.0", dec(2), 10);
+        assert_eq!(s.settle(20), Ok(Settle::Now));
+        assert_eq!(s.way_back("0.2.0"), WayBack::Settled);
+        assert_eq!(s.confirmation.as_ref().and_then(|c| c.settled_by.clone()).as_deref(), Some("person"));
+        assert_eq!(s.settle(21), Ok(Settle::Already));
+        // A state from before B46 (no record) is settled already.
+        assert_eq!(state("0.2.0", "0.2.0").settle(10), Ok(Settle::Already));
+    }
+
+    #[test]
+    fn no_newer_version_is_switched_to_while_the_way_back_is_open() {
+        let mut s = just_confirmed();
+        s.count_day("0.2.0", dec(1), 10);
+        // Whoever asks: the helper, an operator's `update apply`, a package. All plan through here.
+        assert!(matches!(plan(&s, "0.3.0", true), Plan::Refused(why) if why.contains("way back from 0.2.0 to 0.1.0 stays open") && why.contains("update settle")));
+        // Still a repair of what runs.
+        assert_eq!(plan(&s, "0.2.0", true), Plan::Same);
+        // Settled: the newer version is an attempt again.
+        s.settle(20).unwrap();
+        assert_eq!(plan(&s, "0.3.0", true), Plan::Attempt { from: "0.2.0".into() });
+    }
+
+    #[test]
+    fn a_first_install_is_settled_at_once_and_a_state_from_before_b46_is_settled() {
+        let s = apply(&UpdateState::default(), "0.1.0", &Plan::First, "package");
+        assert_eq!(s.way_back("0.1.0"), WayBack::Settled);
+        assert_eq!(s.confirmation.as_ref().and_then(|c| c.settled_by.clone()).as_deref(), Some("install"));
+        // A state.json a helper from before B46 wrote: no record, read as settled (the known limit:
+        // B46 protects a switch once a B46 version is the known good one).
+        let old: UpdateState = serde_json::from_str(r#"{ "current": "0.1.0", "lastKnownGood": "0.1.0", "previous": "", "attempting": null, "failed": [] }"#).unwrap();
+        assert_eq!(old.way_back("0.1.0"), WayBack::Settled);
+        // A record of another version: open, and its days start again.
+        let mut other = just_confirmed();
+        other.confirmation.as_mut().unwrap().version = "0.1.0".into();
+        assert_eq!(other.way_back("0.2.0"), WayBack::Open { days: vec![] });
+        assert_eq!(other.count_day("0.2.0", dec(3), 30), Counted::Day(1));
+        assert_eq!(other.confirmation.as_ref().map(|c| (c.version.as_str(), c.at)), Some(("0.2.0", 30)));
+        // The record goes with the state, whole.
+        let t = tempfile::tempdir().unwrap();
+        let root = Root(t.path().to_path_buf());
+        other.save(&root).unwrap();
+        assert_eq!(UpdateState::load(&root).unwrap(), other);
     }
 
     #[test]

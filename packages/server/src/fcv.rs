@@ -9,7 +9,9 @@
 //! Three rules, each with one place:
 //! - **never raised while an update could still go back**: [`standing`] reads the update helper's
 //!   state, which only root or SYSTEM writes, and never changes it;
-//! - **raised once the version that runs is confirmed** ([`pass`]), by the supervisor: the only
+//! - **raised once the version that runs is confirmed and settled** ([`pass`]; settled is B46,
+//!   FR-20.123: seven days on which it ran after its confirmation, or a person's `update settle`,
+//!   `install.rs#WayBack`), by the supervisor: the only
 //!   process that holds the administrator's credentials and can tell whether an update is watched.
 //!   Confirmed is the helper's word in the state AND five clean minutes of this very start
 //!   ([`settled`]): a version nothing watched (a first install put over older data) has only those;
@@ -115,7 +117,13 @@ pub fn standing(state: &Result<UpdateState>, version: &str) -> Standing {
         return Standing::Unconfirmed(format!("the update to {} is not confirmed yet", a.version));
     }
     if s.current == version && s.last_known_good == version {
-        return Standing::Confirmed;
+        // B46: confirmed is not enough. While the way back is open the version before must still open
+        // the data (the design's rows 14 and 15). Judged by the supervisor's own version, rightly: the
+        // `mongod` raised for is the supervisor's, and a handover never changes it.
+        return match s.way_back(version) {
+            crate::install::WayBack::Settled => Standing::Confirmed,
+            _ => Standing::Unconfirmed(s.way_back_open().unwrap_or_else(|| format!("{version} is not settled"))),
+        };
     }
     Standing::Unconfirmed(format!("the update state does not name {version} as the version that runs and is known good"))
 }
@@ -600,6 +608,13 @@ mod tests {
         // No state at all, and one that cannot be read.
         assert!(matches!(standing(&Ok(UpdateState::default()), "1.1.0"), Standing::Unconfirmed(_)));
         assert!(matches!(standing(&Err(anyhow::anyhow!("access denied")), "1.1.0"), Standing::Unconfirmed(why) if why.contains("access denied")));
+        // B46: confirmed by a helper that writes the record, and the way back still open: not yet.
+        let record = |v: &str, settled: bool| crate::install::Confirmation { version: v.into(), at: 1, days: vec!["2026-12-01".into()], settled_at: settled.then_some(2), settled_by: settled.then(|| "person".into()) };
+        let with = |c| Ok(UpdateState { previous: "1.0.0".into(), confirmation: Some(c), ..state("1.1.0", "1.1.0", None).unwrap() });
+        assert!(matches!(standing(&with(record("1.1.0", false)), "1.1.0"), Standing::Unconfirmed(why) if why.contains("way back from 1.1.0 to 1.0.0 stays open") && why.contains("1 of 7")));
+        assert_eq!(standing(&with(record("1.1.0", true)), "1.1.0"), Standing::Confirmed);
+        // A record of another version says nothing of this one.
+        assert!(matches!(standing(&with(record("1.0.0", true)), "1.1.0"), Standing::Unconfirmed(_)));
     }
 
     /// The helper's word is not enough: this start has to have run cleanly for as long as a watch lasts.
@@ -788,8 +803,22 @@ mod tests {
         assert_eq!(old.raises(), Vec::<String>::new());
 
         // The other end: the watch is clean, and the helper writes `last_known_good`.
-        crate::install::confirmed(&applied, &attempt).save(&root).unwrap();
-        // ⚠ A crash right here, between the confirmation and the raise, loses nothing: nothing was
+        let confirmed = crate::install::confirmed(&applied, &attempt);
+        confirmed.save(&root).unwrap();
+        // B46: confirmed, and the way back to 1.0.0 open: never written, on the day before the last.
+        let mut open = confirmed.clone();
+        for day in 1..=6u8 {
+            open.count_day("1.1.0", time::Date::from_calendar_date(2026, time::Month::December, day).unwrap(), 10);
+        }
+        open.save(&root).unwrap();
+        let waiting = Fake::says("8.0.4", "7.0");
+        assert!(matches!(pass_within(&waiting, here("1.1.0"), QUICK, QUICK).await.outcome, Outcome::Waiting(why) if why.contains("way back from 1.1.0 to 1.0.0 stays open")));
+        assert_eq!((waiting.raises(), waiting.compatibility()), (vec![], "7.0".into()), "confirmed and not settled: never written");
+        // The last day counted: settled.
+        let mut settled = open.clone();
+        assert_eq!(settled.count_day("1.1.0", time::Date::from_calendar_date(2026, time::Month::December, 7).unwrap(), 11), crate::install::Counted::Settled);
+        settled.save(&root).unwrap();
+        // ⚠ A crash right here, between the settlement and the raise, loses nothing: nothing was
         // remembered, so the next start's first pass reads the same two facts and raises. Not before
         // that start has run cleanly for five minutes itself: the helper's word alone raises nothing.
         let after_restart = Fake::says("8.0.4", "7.0");
@@ -800,7 +829,73 @@ mod tests {
         assert_eq!(pass_within(&after_restart, here("1.1.0"), QUICK, QUICK).await.outcome, Outcome::Current);
         assert_eq!(after_restart.raises().len(), 1, "and never twice");
         // The state was only ever read: it is what the helper wrote.
-        assert_eq!(UpdateState::load(&root).unwrap(), crate::install::confirmed(&applied, &attempt));
+        assert_eq!(UpdateState::load(&root).unwrap(), settled);
+    }
+
+    /// B46 (FR-20.123) against a real mongod (`LGR_SERVER_TEST_MONGOD`): data one release behind its
+    /// binaries is not raised while the version that runs is confirmed and its way back is open, on
+    /// the day before the last too, by the helper's own state on disk; it is raised once a person
+    /// settles it.
+    #[tokio::test]
+    async fn the_compatibility_version_waits_for_settled_against_a_real_mongod() {
+        use crate::mongod::{bootstrap, spec, Admin, Plan};
+        let Some(binary) = std::env::var_os("LGR_SERVER_TEST_MONGOD").filter(|v| !v.is_empty()).map(std::path::PathBuf::from) else {
+            eprintln!("LGR_SERVER_TEST_MONGOD not set: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let plan = Plan {
+            binary,
+            port,
+            dbpath: dir.path().join("db"),
+            keyfile: dir.path().join("keys").join("mongo.keyfile"),
+            secrets: dir.path().join("keys").join("mongo.env"),
+            log: dir.path().join("logs").join("mongod.log"),
+            cache_gb: 0.25,
+            oplog_mb: 64,
+        };
+        let spec = spec(&plan).unwrap();
+        let child = crate::child::spawn(&spec).unwrap();
+        bootstrap(&plan).await.unwrap();
+        let db = Admin::new(plan.clone());
+        let said = db.read().await.unwrap();
+        let binaries = Series::of_version(&said.version).unwrap();
+        if binaries != Series(7, 0) {
+            eprintln!("mongod {}: the wait for settled is proven on 7.0 only", said.version);
+            drop(db);
+            child.stop(&spec.stop, Duration::from_secs(10)).await;
+            return;
+        }
+        // The data one release behind, as an update to the next mongod starts on it.
+        db.raise(Series(6, 0)).await.unwrap();
+        assert_eq!(db.read().await.unwrap().compatibility, "6.0");
+
+        let root = Root(dir.path().join("root"));
+        std::fs::create_dir_all(root.update()).unwrap();
+        let here = || {
+            let root = root.clone();
+            move || standing_now(std::future::ready(serde_json::json!({ "uptimeSecs": 4000, "api": { "ok": true, "uptimeSecs": 4000 } })), move || standing_of(Some(&root), true, "1.1.0"), CLEAN)
+        };
+        // 1.1.0 confirmed, six days counted: the day before the last. Never written.
+        let good = UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() };
+        let applied = crate::install::apply(&good, "1.1.0", &crate::install::plan(&good, "1.1.0", true), "helper");
+        let mut s = crate::install::confirmed(&applied, applied.attempting.as_ref().unwrap());
+        for day in 1..=6u8 {
+            s.count_day("1.1.0", time::Date::from_calendar_date(2026, time::Month::December, day).unwrap(), 10);
+        }
+        s.save(&root).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(pass(&db, here()).await.outcome, Outcome::Waiting(why) if why.contains("stays open")));
+        }
+        assert_eq!(db.read().await.unwrap().compatibility, "6.0", "confirmed and not settled: never raised");
+        // `update settle`: raised at the next pass, to the binaries' release.
+        assert_eq!(s.settle(20), Ok(crate::install::Settle::Now));
+        s.save(&root).unwrap();
+        assert_eq!(pass(&db, here()).await.outcome, Outcome::Raised { from: Series(6, 0) });
+        assert_eq!(db.read().await.unwrap().compatibility, "7.0");
+        drop(db);
+        child.stop(&spec.stop, Duration::from_secs(10)).await;
     }
 
     #[test]

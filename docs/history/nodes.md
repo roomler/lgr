@@ -1920,3 +1920,16 @@ row's path is the master's to choose.
 - Tests: `integration/personal-data-on-master.flow.test.ts` (the end-to-end refused move: nothing of the org left on
   the server in any collection the copy carried, lgrai.app aborted and unfrozen, the code kept and read back),
   `integration/reseed.flow.test.ts` (a re-seed and an aborted one of an org whose copy holds an employee).
+
+## Settled: the way back stays open for days (2026-12-19, FR-20.123, B46)
+
+A confirmed version used to be final at once: within seconds the supervisor released the contract steps and the
+compatibility routine raised the database, so a fault seen in the next morning's trade met a version that could not
+be left. The owner ruled seven days (2026-12-15). `UpdateState.confirmation` now says since when the known good
+version is confirmed, the dates it ran on and whether it is settled; the helper counts a date when the supervisor
+wakes it and the API of that version serves, and settles it on the seventh, or on `lgr-server update settle`. While
+the way back is open the contract steps stay held, the compatibility version is not raised, a unique index that
+waits is not built, and no newer version is switched to; the status's `update.wayBack` and its `reason` say until
+when, and ride in the health frame. Every new unique index is declared as one of three
+(`packages/db/src/indexes/unique-indexes.ts`), against the 106 the models declared before. The coordinator granted
+B46 one test line each in `config.rs` and `stop_limit.rs` and the `update settle` lines in `main.rs`.

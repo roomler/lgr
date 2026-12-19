@@ -1025,6 +1025,7 @@ mod tests {
             previous: String::new(),
             attempting: Some(Attempt { version: v.into(), from: "0.1.12".into(), at: 1, by: "helper".into() }),
             failed: vec![Failure { version: "0.0.9".into(), at: 1, reason: "it did not run cleanly".into() }],
+            ..Default::default()
         }
         .save(&root)
         .unwrap();

@@ -201,6 +201,8 @@ pub fn health_frame(status: &serde_json::Value, machine: Machine, lan: Option<&s
             "outboxQueued": status["api"]["outboxQueued"],
         },
         // FR-20.20: what runs, what is available, and an update kept out by open tills (the alarm).
+        // B46 (FR-20.123): with the way back from the version that runs (`wayBack`), and while it is
+        // open, `reason` says until when, which global keeps today (`sanitizeUpdate`).
         "update": status["update"],
         // #356/#380: the address watch, and another machine claiming this server's address (an alarm on
         // lgrai.app, "probably a clone" when an advert named this server there from another start).
@@ -778,6 +780,17 @@ mod tests {
         // Nothing said yet, or a supervisor from before the routine.
         assert!(health_frame(&serde_json::json!({ "database": null }), Machine::default(), None)["database"].is_null());
         assert!(health_frame(&serde_json::json!({}), Machine::default(), None)["database"].is_null());
+    }
+
+    /// B46: the frame to the cloud says whether the version that runs is settled, and until when the
+    /// way back stays open.
+    #[test]
+    fn the_health_frame_says_until_when_the_way_back_stays_open() {
+        let way_back = serde_json::json!({ "version": "0.1.913", "confirmed": true, "settled": false, "to": "0.1.912", "daysCounted": 6, "daysNeeded": 7, "until": "2026-12-07" });
+        let status = serde_json::json!({ "update": { "state": "deferred", "running": "0.1.913", "available": "0.1.914", "reason": "the way back to 0.1.912 stays open until 2026-12-07: `lgr-server update settle` ends it sooner", "wayBack": way_back } });
+        let frame = health_frame(&status, Machine::default(), None);
+        assert_eq!(frame["update"]["wayBack"], way_back);
+        assert!(frame["update"]["reason"].as_str().unwrap().contains("until 2026-12-07"));
     }
 
     #[tokio::test]

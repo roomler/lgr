@@ -23,6 +23,11 @@
 //!   (`update/last-attempt.json`), and while it failed for the version offered, and the helper has
 //!   not been woken for it since, the state is `failing`, with the error and the next try. Never
 //!   `installing`, which holds the night's restart for libraries (`night_restart.rs`).
+//! - **Settled** (B46, FR-20.123): a confirmed version keeps the way back to the version before open
+//!   for seven days on which it ran (`install.rs#WayBack`). The supervisor wakes the helper once for
+//!   each date not yet counted ([`day_to_count`]), and the helper counts it and settles the version on
+//!   the last. Meanwhile no newer version is woken for, and the status (`wayBack`, beside `reason`)
+//!   and the frame to the cloud say until when.
 
 use crate::install::{self, LastAttempt, Root, UpdateState};
 use crate::supervisor::{Registrar, Supervisor};
@@ -305,6 +310,67 @@ pub fn installed_by_package_waiting(state: Option<&UpdateState>, running: &str) 
     (a.by == "package" && a.version != running).then(|| a.version.clone())
 }
 
+/// B46: the date the helper is woken to count as a day the version that runs ran on: today, when the
+/// version that runs is the confirmed one, its way back is open and today is not counted yet.
+pub fn day_to_count(state: Option<&UpdateState>, running: &str, today: Option<time::Date>) -> Option<time::Date> {
+    let (s, today) = (state?, today?);
+    if s.attempting.is_some() || s.current != running {
+        return None;
+    }
+    match s.way_back(running) {
+        install::WayBack::Open { days } if !days.contains(&today.to_string()) => Some(today),
+        _ => None,
+    }
+}
+
+/// B46: the day the way back closes at the earliest, if the version runs every day from `today` on.
+pub fn open_until(days: &[String], today: time::Date) -> time::Date {
+    let left = install::SETTLE_DAYS.saturating_sub(days.len()).max(1);
+    let ahead = if days.contains(&today.to_string()) { left } else { left - 1 };
+    today.checked_add(time::Duration::days(ahead as i64)).unwrap_or(today)
+}
+
+/// B46: what the status says of the way back from the version that runs (`wayBack`): whether it is
+/// confirmed and settled, and while it is open, the days counted and until when. Null where there is
+/// no update state (an install nothing versions, or a state that cannot be read).
+pub fn way_back_of(state: Option<&UpdateState>, running: &str, today: Option<time::Date>) -> serde_json::Value {
+    let Some(s) = state else { return serde_json::Value::Null };
+    let c = s.confirmation.as_ref().filter(|c| c.version == running);
+    match s.way_back(running) {
+        install::WayBack::NotConfirmed(_) => serde_json::json!({ "version": running, "confirmed": false, "settled": false }),
+        install::WayBack::Settled => serde_json::json!({
+            "version": running,
+            "confirmed": true,
+            "settled": true,
+            "settledAt": c.and_then(|c| c.settled_at).and_then(rfc3339),
+            "settledBy": c.and_then(|c| c.settled_by.clone()),
+        }),
+        install::WayBack::Open { days } => serde_json::json!({
+            "version": running,
+            "confirmed": true,
+            "settled": false,
+            "to": s.previous,
+            "confirmedAt": c.and_then(|c| rfc3339(c.at)),
+            "daysCounted": days.len(),
+            "daysNeeded": install::SETTLE_DAYS,
+            "until": today.map(|t| open_until(&days, t).to_string()),
+        }),
+    }
+}
+
+/// B46: the reason the status gives while the way back is open: short enough for what global keeps
+/// of it (160 characters).
+fn open_reason(way_back: &serde_json::Value) -> Option<String> {
+    if way_back["confirmed"] != true || way_back["settled"] != false {
+        return None;
+    }
+    let to = way_back["to"].as_str().filter(|t| !t.is_empty()).unwrap_or("the version before");
+    Some(match way_back["until"].as_str() {
+        Some(until) => format!("the way back to {to} stays open until {until}: `lgr-server update settle` ends it sooner"),
+        None => format!("the way back to {to} stays open: `lgr-server update settle` ends it sooner"),
+    })
+}
+
 /// What one look found, for the status.
 pub struct Look<'a> {
     pub running: &'a str,
@@ -320,10 +386,21 @@ pub struct Look<'a> {
     /// Unix seconds (`next_try`).
     pub next_try: Option<i64>,
     pub checked_at: &'a str,
+    /// B46: [`way_back_of`].
+    pub way_back: &'a serde_json::Value,
 }
 
-/// The update status (`update` in the supervisor's status, and the health frame global keeps).
+/// The update status (`update` in the supervisor's status, and the health frame global keeps), with
+/// the way back from the version that runs (B46, `wayBack`) whatever else it says.
 pub fn status_of(l: &Look) -> serde_json::Value {
+    let mut v = update_status(l);
+    if !l.way_back.is_null() {
+        v["wayBack"] = l.way_back.clone();
+    }
+    v
+}
+
+fn update_status(l: &Look) -> serde_json::Value {
     // #1062: an update that waits, in the words every reader of the status knows (global keeps no
     // state it does not know). Never `installing`: nothing installs before that start, and the night
     // restart would wait for it in vain (`holds_night_restart`).
@@ -339,10 +416,28 @@ pub fn status_of(l: &Look) -> serde_json::Value {
             "checkedAt": l.checked_at,
         });
     }
+    let open = open_reason(l.way_back);
     let Some(c) = l.candidate else {
-        return serde_json::json!({ "state": "up-to-date", "running": l.running, "supto": l.supto, "auto": l.auto, "checkedAt": l.checked_at });
+        let mut v = serde_json::json!({ "state": "up-to-date", "running": l.running, "supto": l.supto, "auto": l.auto, "checkedAt": l.checked_at });
+        if let Some(reason) = open {
+            v["reason"] = reason.into();
+        }
+        return v;
     };
     let v = &c.version;
+    // B46: no newer version while the way back is open, and nothing counted against the tills.
+    if let Some(reason) = open {
+        return serde_json::json!({
+            "state": "deferred",
+            "running": l.running,
+            "supto": l.supto,
+            "available": v,
+            "reason": reason,
+            "blockedWindows": 0,
+            "alarm": false,
+            "checkedAt": l.checked_at,
+        });
+    }
     // FR-20.20: the windows open tills kept it out, counted whatever else is said.
     let blocked = if l.deferrals.version == *v { l.deferrals.windows.len() } else { 0 };
     let reason = match l.gate {
@@ -552,6 +647,8 @@ impl Updates {
         let mut last_wake: Option<(String, Instant, i64)> = None;
         // The failed attempt last logged: once each, not every five minutes.
         let mut last_failure_said: Option<(String, i64)> = None;
+        // B46: the date the helper was last woken to count, and when.
+        let mut last_day_wake: Option<(time::Date, Instant)> = None;
         // A minute after start: the API first, and a crash loop never asks global on every start.
         tokio::time::sleep(Duration::from_secs(60)).await;
         loop {
@@ -573,11 +670,26 @@ impl Updates {
                 continue;
             }
             let (gate, day) = self.gate_now(sup.api_control()).await;
+            let state = self.root.as_ref().and_then(|r| UpdateState::load(r).ok());
             // #1062: a version a package installed, waiting for the service's next start. The helper
             // is not woken for it, nor for anything newer, and no window is counted against the tills.
-            let waiting = installed_by_package_waiting(self.root.as_ref().and_then(|r| UpdateState::load(r).ok()).as_ref(), &self.running);
+            let waiting = installed_by_package_waiting(state.as_ref(), &self.running);
+            // B46: the way back from the version that runs. While it is open the helper is woken once
+            // for each date not yet counted, and never for a newer version.
+            let today = local_now().map(|(d, _)| d);
+            let way_back = way_back_of(state.as_ref(), &self.running, today);
+            let open = open_reason(&way_back).is_some();
+            if let Some(date) = day_to_count(state.as_ref(), &self.running, today) {
+                if last_day_wake.as_ref().is_none_or(|(d, at)| *d != date || at.elapsed() >= WAKE_EVERY) {
+                    tracing::info!(version = %self.running, %date, "a day the confirmed version runs on, not yet counted: waking the update helper");
+                    match crate::pointer::wake_helper(&self.registrar.data) {
+                        Ok(()) => last_day_wake = Some((date, Instant::now())),
+                        Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken"),
+                    }
+                }
+            }
             match (&candidate, &gate) {
-                _ if waiting.is_some() => {}
+                _ if waiting.is_some() || open => {}
                 // FR-20.50: not before its declaration, whatever the gate says; nothing is counted.
                 (None, _) | (Some(Candidate { supto_waiting: Some(_), .. }), _) => {}
                 (Some(Candidate { version: v, .. }), Gate::Open) => {
@@ -629,6 +741,7 @@ impl Updates {
                 failure,
                 next_try: next,
                 checked_at: &now,
+                way_back: &way_back,
             }));
             tokio::time::sleep(TICK).await;
         }
@@ -711,7 +824,7 @@ mod tests {
     }
 
     fn look<'a>(c: Option<&'a Candidate>, gate: &'a Gate, deferrals: &'a Deferrals, failure: Option<&'a LastAttempt>, next_try: Option<i64>) -> Look<'a> {
-        Look { running: "0.1.912", supto: "1", auto: true, waiting: None, candidate: c, gate, deferrals, failure, next_try, checked_at: "t" }
+        Look { running: "0.1.912", supto: "1", auto: true, waiting: None, candidate: c, gate, deferrals, failure, next_try, checked_at: "t", way_back: &serde_json::Value::Null }
     }
 
     /// #1062: a version a package installed and the service does not run yet waits, with or without
@@ -835,6 +948,71 @@ mod tests {
         let waiting = Candidate { version: "0.1.913".into(), supto_waiting: Some("2".into()) };
         let s = status_of(&look(Some(&waiting), &Gate::Open, &d, Some(&failed), None));
         assert_eq!((s["state"].as_str(), s["suptoWaiting"].as_str()), (Some("deferred"), Some("2")));
+    }
+
+    /// B46: 0.1.913 confirmed over 0.1.912, with `days` of December 2026 counted.
+    fn confirmed_with(days: &[u8]) -> UpdateState {
+        let good = UpdateState { current: "0.1.912".into(), last_known_good: "0.1.912".into(), ..Default::default() };
+        let applied = install::apply(&good, "0.1.913", &install::Plan::Attempt { from: "0.1.912".into() }, "helper");
+        let mut s = install::confirmed(&applied, applied.attempting.as_ref().unwrap());
+        for d in days {
+            s.count_day("0.1.913", date(2026, 12, *d), 10);
+        }
+        s
+    }
+
+    #[test]
+    fn the_helper_is_woken_for_each_day_not_yet_counted_while_the_way_back_is_open() {
+        let s = confirmed_with(&[1, 2]);
+        assert_eq!(day_to_count(Some(&s), "0.1.913", Some(date(2026, 12, 3))), Some(date(2026, 12, 3)));
+        // Counted already, no clock, another version running, an attempt in flight: not woken.
+        assert_eq!(day_to_count(Some(&s), "0.1.913", Some(date(2026, 12, 2))), None);
+        assert_eq!(day_to_count(Some(&s), "0.1.913", None), None);
+        assert_eq!(day_to_count(Some(&s), "0.1.912", Some(date(2026, 12, 3))), None);
+        let watched = UpdateState { attempting: Some(install::Attempt { version: "0.1.914".into(), from: "0.1.913".into(), at: 1, by: "package".into() }), ..s.clone() };
+        assert_eq!(day_to_count(Some(&watched), "0.1.913", Some(date(2026, 12, 3))), None);
+        // Settled, or a state from before B46: never woken for a day.
+        let mut settled = s.clone();
+        settled.settle(20).unwrap();
+        assert_eq!(day_to_count(Some(&settled), "0.1.913", Some(date(2026, 12, 3))), None);
+        let old = UpdateState { current: "0.1.913".into(), last_known_good: "0.1.913".into(), ..Default::default() };
+        assert_eq!(day_to_count(Some(&old), "0.1.913", Some(date(2026, 12, 3))), None);
+    }
+
+    #[test]
+    fn the_status_says_until_when_the_way_back_stays_open() {
+        // Confirmed today, today counted: the seventh day from today, at the earliest.
+        assert_eq!(open_until(&["2026-12-01".into()], date(2026, 12, 1)), date(2026, 12, 7));
+        // Two days counted, today not yet: five more, today the first of them.
+        assert_eq!(open_until(&["2026-12-01".into(), "2026-12-02".into()], date(2026, 12, 4)), date(2026, 12, 8));
+        let s = confirmed_with(&[1, 2, 3, 4, 5, 6]);
+        let w = way_back_of(Some(&s), "0.1.913", Some(date(2026, 12, 6)));
+        assert_eq!((w["confirmed"].as_bool(), w["settled"].as_bool(), w["daysCounted"].as_u64(), w["daysNeeded"].as_u64()), (Some(true), Some(false), Some(6), Some(7)));
+        assert_eq!((w["to"].as_str(), w["until"].as_str()), (Some("0.1.912"), Some("2026-12-07")));
+        // A newer version on offer, the gate open: deferred, never installing, nothing counted against
+        // the tills, and the reason says until when, within what global keeps of it.
+        let (c, d) = (candidate("0.1.914"), Deferrals::default());
+        let s2 = status_of(&Look { way_back: &w, running: "0.1.913", ..look(Some(&c), &Gate::Open, &d, None, None) });
+        assert_eq!((s2["state"].as_str(), s2["blockedWindows"].as_u64()), (Some("deferred"), Some(0)));
+        let reason = s2["reason"].as_str().unwrap();
+        assert_eq!(reason, "the way back to 0.1.912 stays open until 2026-12-07: `lgr-server update settle` ends it sooner");
+        assert!(reason.chars().count() <= 160);
+        assert_eq!(s2["wayBack"], w);
+        assert!(!holds_night_restart(&s2));
+        // Nothing on offer: up to date, and it says so all the same.
+        let s3 = status_of(&Look { way_back: &w, ..look(None, &Gate::Open, &d, None, None) });
+        assert_eq!((s3["state"].as_str(), s3["reason"].as_str()), (Some("up-to-date"), Some(reason)));
+        // Settled: the way back says so, and a newer version installs at an open gate.
+        let mut settled = s.clone();
+        settled.settle(1_764_100_000).unwrap();
+        let w = way_back_of(Some(&settled), "0.1.913", Some(date(2026, 12, 6)));
+        assert_eq!((w["settled"].as_bool(), w["settledBy"].as_str(), w["settledAt"].as_str()), (Some(true), Some("person"), Some("2025-11-25T19:46:40Z")));
+        let s4 = status_of(&Look { way_back: &w, ..look(Some(&c), &Gate::Open, &d, None, None) });
+        assert_eq!(s4["state"], "installing");
+        // Watched, or nothing versioned.
+        let watched = install::apply(&settled, "0.1.914", &install::Plan::Attempt { from: "0.1.913".into() }, "helper");
+        assert_eq!(way_back_of(Some(&watched), "0.1.914", None), serde_json::json!({ "version": "0.1.914", "confirmed": false, "settled": false }));
+        assert!(way_back_of(None, "0.1.913", None).is_null());
     }
 
     #[test]

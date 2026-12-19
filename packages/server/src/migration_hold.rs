@@ -1,4 +1,6 @@
 //! #980: the contract migrations a master's API holds while its update is watched, and their release.
+//! B46 (FR-20.123): and after its confirmation, until the version is settled (`install.rs#WayBack`):
+//! seven days on which it ran, or sooner on a person's word (`lgr-server update settle`).
 //!
 //! A master's update runs, in one start, every migration of the releases the master skipped, and goes
 //! back to the version before if the update fails its confirmation. A contract step
@@ -11,9 +13,11 @@
 //! delete), decides:
 //!
 //! - at the API's spec ([`decide`], `config.rs#update_env`): hold while this version is the attempt,
-//!   or while the state cannot be read; otherwise run them, and one that fails waits (`try`). Either
-//!   way the API applies again what a version that failed its confirmation applied;
-//! - here ([`run`]), once the update is confirmed: ask the API to run what it holds
+//!   while it is confirmed and not settled (B46), or while the state cannot be read; otherwise run
+//!   them, and one that fails waits (`try`). Either way the API applies again what a version that
+//!   failed its confirmation applied. `try` is also the API's word that the version is settled, by
+//!   which it builds a unique index that waits (`packages/db/src/indexes/verify.ts`);
+//! - here ([`run`]), once the update is confirmed and settled: ask the API to run what it holds
 //!   (`POST /migrations/release`, `migrations/start.ts#releaseHeld`), once for each start of the API,
 //!   because a respawned API is given the same environment and holds again.
 
@@ -58,11 +62,16 @@ impl Decision {
 
 /// What a start of `version` does, by the helper's state. A state that cannot be read holds: a held
 /// contract step costs nothing the new code reads, and one applied under a watch is what this prevents.
+/// B46: so does a confirmed version that is not settled: the way back to the version before is open,
+/// and a contract step would leave it data it cannot read (the design's rows 14 and 15).
+///
+/// ⚠ `version` is the supervisor's own (`config.rs#update_env`), which is the API's it starts until a
+/// handover makes them two: B52 judges it by the API's (the design's row 87).
 pub fn decide(state: &anyhow::Result<UpdateState>, version: &str) -> Decision {
     match state {
         Err(_) => Decision { hold: true, failed: vec![] },
         Ok(s) => Decision {
-            hold: watched(s, version),
+            hold: watched(s, version) || open(s, version),
             // A version that runs is not one gone back from, whatever an old record says: its own steps
             // would otherwise be applied again at every start.
             failed: s.failed.iter().map(|f| f.version.clone()).filter(|v| !v.is_empty() && v != version).collect(),
@@ -85,6 +94,16 @@ pub(crate) fn confirmed(s: &UpdateState, version: &str) -> bool {
     !watched(s, version) && s.last_known_good == version
 }
 
+/// B46: this version is confirmed and the way back from it is still open.
+fn open(s: &UpdateState, version: &str) -> bool {
+    matches!(s.way_back(version), crate::install::WayBack::Open { .. })
+}
+
+/// B46: confirmed AND settled: what the release of the contract steps waits for.
+pub(crate) fn settled(s: &UpdateState, version: &str) -> bool {
+    confirmed(s, version) && s.way_back(version) == crate::install::WayBack::Settled
+}
+
 /// Gone back from: the helper stops this server for the switch.
 pub(crate) fn gone_back(s: &UpdateState, version: &str) -> bool {
     !watched(s, version) && s.failed.iter().any(|f| f.version == version)
@@ -98,8 +117,8 @@ fn answer(body: &str) -> Option<(bool, Vec<String>)> {
     Some((v["released"].as_bool()?, held))
 }
 
-/// Once `version` is confirmed, asks the API to run what it held, once for each of its starts. Gone
-/// back from, it never asks. Kept for the round, as a service is (`Supervisor::add_service`).
+/// Once `version` is confirmed and settled (B46), asks the API to run what it held, once for each of
+/// its starts. Gone back from, it never asks. Kept for the round, as a service is (`Supervisor::add_service`).
 pub async fn run(sup: Arc<crate::supervisor::Supervisor>, root: Root, version: String) {
     let control = sup.clone();
     release_when_confirmed(&root, &version, EVERY, move || sup.starts("api"), move || {
@@ -120,9 +139,16 @@ where
     F: Future<Output = anyhow::Result<(u16, String)>>,
 {
     let mut said: Option<String> = None;
+    let mut open_said = false;
     loop {
         match UpdateState::load(root) {
-            Ok(s) if confirmed(&s, version) => break,
+            Ok(s) if settled(&s, version) => break,
+            Ok(s) if confirmed(&s, version) => {
+                if !open_said {
+                    tracing::info!(%version, reason = %s.way_back_open().unwrap_or_default(), "the update is confirmed and not settled: the contract migrations stay held");
+                    open_said = true;
+                }
+            }
             Ok(s) if gone_back(&s, version) => {
                 tracing::warn!(%version, "the update was gone back from: the contract migrations it held never run in this version");
                 return;
@@ -138,7 +164,7 @@ where
         }
         tokio::time::sleep(every).await;
     }
-    tracing::info!(%version, "the update is confirmed: the API runs the contract migrations it held");
+    tracing::info!(%version, "the update is confirmed and settled: the API runs the contract migrations it held");
     let mut done: Option<u32> = None;
     let mut said: Option<String> = None;
     loop {
@@ -187,7 +213,62 @@ mod tests {
             previous: String::new(),
             attempting: attempting.map(|v| Attempt { version: v.into(), from: lkg.into(), at: 1, by: "helper".into() }),
             failed: failed.iter().map(|v| Failure { version: (*v).into(), at: 1, reason: "it did not run cleanly".into() }).collect(),
+            // A state from before B46: a confirmed version is settled.
+            confirmation: None,
         }
+    }
+
+    /// B46: confirmed by a helper that writes the record, on `days` days, and settled or not.
+    fn confirmed_on(version: &str, days: usize, settled_by: Option<&str>) -> UpdateState {
+        UpdateState {
+            previous: "0.1.12".into(),
+            confirmation: Some(crate::install::Confirmation {
+                version: version.into(),
+                at: 1,
+                days: (1..=days).map(|d| format!("2026-12-{d:02}")).collect(),
+                settled_at: settled_by.map(|_| 2),
+                settled_by: settled_by.map(str::to_string),
+            }),
+            ..state(version, version, None, &[])
+        }
+    }
+
+    #[test]
+    fn a_confirmed_version_holds_its_contract_steps_until_it_is_settled() {
+        // Confirmed, the way back open: held, on the first day and on the sixth.
+        for days in [1, 6] {
+            let d = decide(&Ok(confirmed_on("0.1.14", days, None)), "0.1.14");
+            assert_eq!((d.hold, d.contract()), (true, "hold"), "{days} days");
+        }
+        // Settled by its days, or by a person: run.
+        assert!(!decide(&Ok(confirmed_on("0.1.14", 7, Some("days"))), "0.1.14").hold);
+        assert!(!decide(&Ok(confirmed_on("0.1.14", 2, Some("person"))), "0.1.14").hold);
+        // A record that speaks for another version is no word that this one is settled.
+        let other = UpdateState { confirmation: confirmed_on("0.1.13", 7, Some("days")).confirmation, ..state("0.1.14", "0.1.14", None, &[]) };
+        assert!(decide(&Ok(other), "0.1.14").hold);
+        // The days counted on the fake clock, and a person's word, through the state's own steps.
+        let mut s = confirmed_on("0.1.14", 0, None);
+        for day in 1..=7u8 {
+            assert!(decide(&Ok(s.clone()), "0.1.14").hold, "day {day}");
+            s.count_day("0.1.14", time::Date::from_calendar_date(2026, time::Month::December, day).unwrap(), 10);
+        }
+        assert!(!decide(&Ok(s), "0.1.14").hold);
+    }
+
+    #[tokio::test]
+    async fn the_release_waits_for_settled_and_not_only_for_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        confirmed_on("0.1.14", 6, None).save(&root).unwrap();
+        let fake = Arc::new(Fake { starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
+        let task = spawn_loop(&root, "0.1.14", fake.clone());
+        // Confirmed, the day before the last: nothing is asked.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(fake.asked.lock().unwrap().is_empty());
+        // The last day counted: released.
+        confirmed_on("0.1.14", 7, Some("days")).save(&root).unwrap();
+        until("released once settled", || fake.asked.lock().unwrap().len() == 1).await;
+        task.abort();
     }
 
     #[test]

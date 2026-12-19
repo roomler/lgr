@@ -183,6 +183,9 @@ enum UpdateAction {
     /// Windows Installer's install is final. Not for people.
     #[command(hide = true)]
     Commit,
+    /// B46: end the way back from the version that runs now, sooner than its seven days. Refused
+    /// while it is not confirmed.
+    Settle,
     /// The version that runs, the last known good one, what is kept and what failed.
     Status {
         #[arg(long)]
@@ -1155,6 +1158,7 @@ fn real_main(cli: Cli) -> Result<i32> {
         }
         Command::Update { action: UpdateAction::Undo } => helper::undo(),
         Command::Update { action: UpdateAction::Commit } => helper::commit(),
+        Command::Update { action: UpdateAction::Settle } => helper::settle(),
         Command::Update { action: UpdateAction::Status { json } } => helper::status(json),
         Command::UpdateHelper => helper::entry(),
     }

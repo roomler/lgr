@@ -398,6 +398,16 @@ authentication, and PAC off Windows.
     as known good at once), to the release of the binaries that run. ANY attempt in flight withholds
     it, the next version's too; so does a state that cannot be read, and an install nothing watches
     (an image, a home that is not versioned) is never raised by itself.
+  - ⚠ **Confirmed is not settled** (B46, FR-20.123): the raise, the release of the contract steps
+    (`migration_hold.rs#settled`) and a unique index that waits (`db/indexes/unique-indexes.ts`) all wait
+    for `UpdateState::way_back` to say `Settled`: seven dates the version ran on (`confirmation.days`,
+    counted by the helper's `count_today` when the supervisor wakes it, `updates.rs#day_to_count`), or
+    `lgr-server update settle`, refused before the confirmation. `install::plan` refuses a newer version
+    while the way back is open, for all three apply paths. ⚠ A state with no `confirmation` (written by a
+    helper from before B46) reads as settled: B46 protects a switch once a B46 version is the known good
+    one. ⚠ A record of another version is open, never settled. ⚠ `LGR_MIGRATIONS_CONTRACT=hold` is also the
+    API's word that its version is not settled (`verify.ts#toldSettled`); a waiting index is built at a
+    start told `try`, not at the release (B51 adds that), and no code may rely on one.
   - ⚠ Nothing is remembered between passes: that is what makes a raise safe to repeat and heals a
     crash between `last_known_good` and the raise. `state/compatibility.json` is for the status
     page's "since when", and no decision may read it.
