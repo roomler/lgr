@@ -80,7 +80,7 @@ const Z_OWED_KEYS: Record<string, string> = {
 }
 
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
-export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
+export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
   switch (data?.code) {
     case 'fiscal_device_not_connected':
       if (data.noSession) return 'cashRegister.receipt.noSession'
@@ -118,17 +118,22 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'session_closed_automatically': return 'pos.close.closedAutomatically'
     case 'session_closing_automatically': return 'pos.close.closingAutomatically'
     // #1349 (fourth review): this close lost its hold on the session while it waited for the device: another took over.
-    case 'close_taken_over': return 'pos.close.takenOver'
+    // #1349 (fifteenth review): `owedZ`: a Z the device owed for an earlier session printed first in this close's turn.
+    case 'close_taken_over': return data.owedZ ? 'pos.close.takenOverOwedZ' : 'pos.close.takenOver'
     // #1349 (seventh review): a close that could not be recorded, by what happened on the device: only a Z LGR printed
     // says the fiscal day was closed.
     case 'close_not_recorded': return 'pos.close.notRecorded'
     // #1349 (ninth review): with the printer gate off its cashier closes it again themselves, no manager needed.
     case 'close_not_recorded_without_fiscal': return data.zOnDevice ? 'pos.close.notRecordedZOnDevice' : 'pos.close.notRecordedWithoutFiscal'
     // #1349 (twelfth review): with the printer gate off, a session whose day LGR's Z closed: its cashier closes it again.
-    case 'z_not_recorded': return data.gateOff ? 'pos.close.zNotRecordedGateOff' : 'pos.close.zNotRecorded'
+    // #1349 (thirteenth review): LGR's Z on another device (`elsewhere`): never "print no Z" of this device's own day.
+    case 'z_not_recorded': return data.gateOff ? data.elsewhere ? 'pos.close.zNotRecordedGateOffElsewhere' : 'pos.close.zNotRecordedGateOff' : 'pos.close.zNotRecorded'
     case 'z_in_doubt_not_recorded': return 'pos.close.zInDoubtNotRecorded'
     // #1349 (eleventh review): the close could not read the session afresh before its Z: nothing printed, open again.
     case 'close_session_unread': return 'pos.close.sessionUnread'
+    // #1349 (fourteenth review): the same once an owed Z of an earlier session went to the device first: it may have
+    // printed, so never "nothing was printed".
+    case 'close_not_run_owed_z': return 'pos.close.notRunOwedZ'
     // #1349 (eighth and ninth reviews): a Tremol refused the Z with a receipt open on it. Maybe a sale of LGR's still in
     // doubt (named when the server found it), to settle first; otherwise a manager finishes it on the device.
     // #1349 (eleventh review): a document only waiting for the device's turn is named apart (`waiting`), never in doubt.
@@ -159,6 +164,9 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'storno_line_unknown': return 'cashRegister.receipt.stornoLineUnknown'
     case 'storno_quantity_invalid': return 'cashRegister.receipt.stornoQuantityInvalid'
     case 'storno_not_splittable': return 'cashRegister.receipt.stornoNotSplittable'
+    // #1349 (sixteenth review): a session's report the server could not print (it could not read its data): its own
+    // sentence, never a database's text. The device's own failure is said in its words, as before.
+    case 'report_not_printed': return data.reason === 'unreadable' ? 'pos.sessionReport.unreadable' : null
     // #724: a line price the role may not type (FR-27 `sales-docs.manual-price`), on a document or at the till.
     case 'price_not_offered': return 'invoicing.priceNotOffered'
     default: return null
@@ -192,9 +200,26 @@ export function zOwedMessage(t: (key: string, params?: Record<string, unknown>) 
   return data?.code === 'z_owed' ? t(receiptRefusalKey(data)!, receiptRefusalParams(data)) : null
 }
 
+/**
+ * #1349 (sixteenth review): why a session's report did not print, as its close and its read answer it (`error`, and
+ * `code` `unreadable` when the server failed, not the device), in the org's language; undefined when it printed.
+ * Seventeenth review: with the ref of the server's log line (`ref`), for a person to quote.
+ */
+export function sessionReportError(t: (key: string, params?: Record<string, unknown>) => string, error: string | null | undefined, code?: string | null, ref?: string | null): string | undefined {
+  if (!error) return undefined
+  return code === 'unreadable' ? withRef(t('pos.sessionReport.unreadable'), ref) : t('pos.sessionReport.notPrinted', { error })
+}
+
+/** A sentence of ours with the ref of the server's log line, as a 500 carries it: "… (ref 0123456789)". */
+function withRef(said: string, ref: unknown): string {
+  return typeof ref === 'string' && ref ? `${said} (ref ${ref})` : said
+}
+
 /** The message for a refused request: the receipt's own, the server's, or `fallback`. */
 export function receiptRefusalMessage(t: (key: string, params?: Record<string, unknown>) => string, e: any, fallback: string): string {
   const data = e?.response?.data
   const key = receiptRefusalKey(data)
-  return key ? t(key, receiptRefusalParams(data)) : data?.message || fallback
+  // #1349 (seventeenth review): a refusal that carries the ref of the server's log line (a session report it could not
+  // read) says it too.
+  return key ? withRef(t(key, receiptRefusalParams(data)), data?.ref) : data?.message || fallback
 }

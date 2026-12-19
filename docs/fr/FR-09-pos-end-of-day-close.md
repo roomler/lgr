@@ -81,7 +81,8 @@ requirements added since.
    told `close_interrupted` (the claim reads the session as it was). An owed Z that goes first in a close's turn extends
    the close's lease by its own length (`OWED_Z_LEASE_MS`), renewed in the turn once it printed, so a long double-Z turn
    never reads as a dead close. A close whose hold lapsed while it waited for the device's turn, and which another press
-   put back or took, answers 400 `close_taken_over` (nothing printed for it; look at the session, close again), in the
+   put back or took, answers 400 `close_taken_over` (nothing printed for it; look at the session, close again; after an
+   owed Z of an earlier session printed first in its turn, `owedZ: true`, keep that slip for that session), in the
    org's language. The automatic close never repeats a close a person made, and reopens only its own dead close (10.).
    What a close writes on a session it no longer holds is only the answer of a Z that printed (7.), whoever holds it
    now; an automatic close's Z that got no answer marks the session `zInDoubtAt` only while that close still holds it.
@@ -96,12 +97,21 @@ requirements added since.
    from its first failure on (`closeNotRecorded.zPrinted`), and no later failure drops it. A close that would print or
    owe a Z on a session that carries LGR's Z prints nothing: it puts the session back as it was and answers
    `z_not_recorded` (a manager closes it without a fiscal report; the dialog offers no Retry), the automatic close too,
-   its device held or not; any read between the claim and the device's first command that fails puts the session back
-   plainly, 503 `close_session_unread`. With the printer gate off such a session, its Z printed on the device the close
-   resolves, closes as without a fiscal report (`skipped`, LGR's Z kept), and the dialog says its day was closed by
-   LGR's Z No. …, never "print the Z on the device" (a second Z by hand); LGR's Z on another device changes nothing, and
-   no close writes its device over the one LGR's Z printed on. A cashier's preview says a manager must close it when
-   their press would be refused. The device page's Z names it apart, to close without a fiscal report, and asks
+   its device held or not; any read or write between the claim and the device's first command that fails (the lease's
+   renewal too, in the Z's turn, and the read of the Z the device owes in the turn's opener) puts the session back
+   plainly, 503 `close_session_unread`, never a device failure. Once the opener went to the device for a Z owed for an
+   earlier session, a database failure after it (that Z's record, the renewal after it) is no device failure either:
+   this session's Z did not run and it is put back plainly, 503 `close_not_run_owed_z` (an owed Z may have printed:
+   keep that slip for its session), never "nothing was printed", never `zInDoubtAt`, the device never `error`.
+   Whatever the opener throws is never this close's device failure: the home guard's refusal (an org freezing for a
+   move) puts the session back plainly and answers 409 `org_home_elsewhere`; anything else is the 503 above.
+   With the printer gate off such a session, its Z printed on the device the close resolves, closes as without a fiscal
+   report (`skipped`, LGR's Z kept), and the dialog says its day was closed by LGR's Z No. …, never "print the Z on the
+   device" (a second Z by hand); LGR's Z on another device A, closing on B, closes as with the gate off before, in
+   words that say LGR's Z No. … on A closed this session's day and B's day, if it has this session's sales, is closed on
+   B by hand (its unrecorded answer a Retry for its cashier), and no close writes its device over the one LGR's Z
+   printed on. A preview says what this person's press does: a manager must close it without a fiscal report when the
+   press would be refused, LGR's Z on any device, naming the device it printed on; a manager's dialog pre-ticks it. The device page's Z names it apart, to close without a fiscal report, and asks
    (`closed_by_lgrs_z`): that Z closes the device's NEXT fiscal day. A Tremol that refuses the Z
    with a receipt open never says whose the receipt is, nor tells anyone to cancel it: a sale of LGR's cut by a dropped
    bridge or a restart may have left it. With a receipt seen left open there, or a document on that device in that org

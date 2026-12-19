@@ -1,8 +1,10 @@
 /**
  * #1349 (seventh to eleventh reviews): what a till session's close says when it could not be recorded, by what happened
  * on the device, and LGR's Z a session carries (an earlier close's, which printed and was not recorded). Moved whole out
- * of `session-close.ts`, which is at its size limit (FR-32.26); that file re-exports them. Nothing here reads or writes.
+ * of `session-close.ts`, which is at its size limit (FR-32.26); that file re-exports them. Nothing here writes; one read,
+ * the name of the device LGR's Z printed on (`lgrsZDevice`).
  */
+import { FiscalDevice } from 'db/models'
 
 /** What a session whose Z printed and whose close could not be recorded says: it is open again, and its day closed. */
 export const Z_NOT_RECORDED = 'The Z-report printed, but the close could not be recorded. Close the session without a fiscal report.'
@@ -46,6 +48,17 @@ export const CLOSE_NOT_RECORDED = {
     gateOff: true,
     message: 'The fiscal day was closed on the device by LGR\'s Z-report, but the session could not be updated. Close it again: it closes without a fiscal report. Print no Z-report on the device.',
   },
+  /**
+   * The same on a session whose day LGR's Z closed on ANOTHER device, with the printer gate off and nothing holding this
+   * one (#1349, thirteenth review): its cashier closes it again, a Retry (`gateOff`), and prints no Z on the device LGR's
+   * printed on; this device's day, if it has sales of this session, is closed on it by hand.
+   */
+  zPrintedElsewhereGateOff: {
+    code: 'z_not_recorded',
+    gateOff: true,
+    elsewhere: true,
+    message: 'LGR\'s Z-report on another fiscal device closed this session\'s fiscal day, but the session could not be updated. Close it again. Print no Z-report on the device LGR\'s Z-report printed on; if this device has sales of this session, close its day on it by hand.',
+  },
   /** An automatic close's Z got no answer and may have printed: the session is a person's (`zInDoubtAt`). */
   zInDoubt: {
     code: 'z_in_doubt_not_recorded',
@@ -85,6 +98,61 @@ export const SESSION_UNREAD = {
   message: 'The session could not be read before its Z-report: nothing was printed, and the session is open again. Close it again in a moment.',
 } as const
 
+/**
+ * #1349 (fourteenth review): the same, once the turn's opener went to the device for a Z it owed for an earlier session
+ * (it printed, or may have, and its record or this close's read after it failed): never "nothing was printed". This
+ * session's Z was not run, and the session is open again, as it was: nothing of it is in doubt, the device is not at
+ * fault. Said in the org's language by its code (`receiptRefusalKey`).
+ */
+export const CLOSE_NOT_RUN_OWED_Z = {
+  code: 'close_not_run_owed_z',
+  message: 'This session\'s Z-report was not run, and the session is open again. A Z-report the device owed for an earlier session may have printed: keep that slip for that session. Close this one again in a moment.',
+} as const
+
+// What a close answers when its device did not run the Z, or it lost its hold: moved whole out of `session-close.ts`
+// (its size limit, FR-32.26; #1349, thirteenth review).
+
+/**
+ * A close whose hold on the session went before its Z (its lease lapsed while it waited for the device's turn, and
+ * another press put the session back, or took it): nothing of its Z was sent, and somebody else has the session now.
+ * Said in the org's language by its code (`receiptRefusalKey`), never "already being closed" over an open session.
+ */
+export const CLOSE_TAKEN_OVER = {
+  code: 'close_taken_over',
+  message: 'This close waited for the fiscal device for too long, and another close of the session took over meanwhile. Nothing was printed for this one. Look at the session: if it is still open, close it again.',
+} as const
+
+/**
+ * #1349 (fifteenth review): the same, once the turn's opener printed a Z the device owed for an earlier session before
+ * this close lost its hold: that slip is the earlier session's. Its own code, said by `owedZ` (`receiptRefusalKey`).
+ */
+export const CLOSE_TAKEN_OVER_AFTER_OWED_Z = {
+  code: 'close_taken_over',
+  owedZ: true,
+  message: 'This close waited for the fiscal device for too long, and another close of the session took over meanwhile. Nothing was printed for this one. A Z-report the device owed for an earlier session printed first: keep that slip for that session. Look at the session: if it is still open, close it again.',
+} as const
+
+/**
+ * FR-9.11 (#1349, fourth review): what an automatic close answers when the device answered and refused its Z (locked, not
+ * fiscalized, a refusal that is neither "busy" nor one with a paper or printer state). As a person's close: the session
+ * stays open, marked for a person (`autoCloseLeft`), and the till keeps selling. Only a device that is not online owes
+ * its Z (the owner's ruling).
+ */
+export const DEVICE_REFUSED_Z = {
+  code: 'device_refused',
+  message: 'The fiscal device refused the Z-report: the session stays open, for a person to close once the device is put right.',
+} as const
+
+/**
+ * FR-9.11 (#1349, fifth review): what an automatic close answers when its Z never ran and the device did not refuse it
+ * either: the driver cannot run it (`unsupported`), refused the command before sending it (`bad_input`), or an older
+ * driver's plain error says it never ran (a Tremol NAK: the frame was not taken). Left for a person as a refusal is.
+ */
+export const Z_NOT_RUN = {
+  code: 'z_not_run',
+  message: 'The Z-report was not run on the fiscal device (the driver could not run it, or the command was not taken): the session stays open, for a person to close.',
+} as const
+
 /** Whether a session carries a Z of LGR's, printed by an earlier close whose record failed (`Z_NOT_RECORDED`). */
 export const carriesLgrsZ = (s: any): boolean => !!(s?.zReportNumber || s?.zReport || s?.fiscalClosedAt)
 /**
@@ -104,3 +172,19 @@ export function lgrsZOf(s: any): { zReportNumber?: string } {
 }
 /** The same as a filter, for a write that asks it of the session as it stands (`reopenDeadClose`). */
 export const CARRIES_LGRS_Z = { $or: [{ zReportNumber: { $nin: [null, ''] } }, { zReport: { $ne: null } }, { fiscalClosedAt: { $ne: null } }] }
+
+/** A device as the words of a screen name it. */
+export interface DeviceName { name: string; deviceNumber?: string }
+export const deviceName = (d: { name?: unknown; deviceNumber?: unknown }): DeviceName =>
+  ({ name: String(d.name ?? ''), ...(d.deviceNumber ? { deviceNumber: String(d.deviceNumber) } : {}) })
+/**
+ * #1349 (thirteenth review): LGR's Z a session carries, printed on another device than the close's (`printedOn`), and,
+ * for a gate-off close, the device its own day is closed on by hand (`byHandOn`). The screens name both; a cashier whose
+ * press would be refused is told to ask a manager (`askManager`).
+ */
+export interface LgrsZElsewhere { zReportNumber?: string; printedOn: DeviceName; byHandOn?: DeviceName; askManager?: true }
+/** The device LGR's Z a session carries printed on (its `fiscalDeviceId`), by name; one gone since, by its id. */
+export async function lgrsZDevice(orgId: string, s: { fiscalDeviceId?: unknown }): Promise<DeviceName> {
+  const d = await FiscalDevice.findOne({ _id: s.fiscalDeviceId, orgId }, { name: 1, deviceNumber: 1 }).lean<{ name?: string; deviceNumber?: string }>().exec()
+  return d ? deviceName(d) : { name: String(s.fiscalDeviceId) }
+}

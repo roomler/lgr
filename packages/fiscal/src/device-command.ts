@@ -12,7 +12,7 @@
  */
 import { getPrinter, isDeviceConnected } from './fiscal-device.service.js'
 import { FEATURE_METHODS, fiscalCapabilities, unsupportedReason, type FiscalFeature } from './capabilities.js'
-import { fiscalFailure } from './errors.js'
+import { fiscalFailure, notTheDevices } from './errors.js'
 import type { IFiscalPrinter } from './types.js'
 
 
@@ -71,6 +71,9 @@ export async function onDevice(
     // never as a device "busy with another document".
     const owed = e as { zOwed?: boolean; refusal?: Record<string, unknown>; message?: string } | null
     if (owed?.zOwed && owed.refusal) return status(409, { ...owed.refusal, message: `${what}: ${owed.message}` })
+    // #1349 (sixteenth review): the server's own failure (the turn's opener on the database, a database read of the
+    // command's own): rethrown, so its 500 carries a ref and no driver's text, never the device's `device_error`.
+    if (notTheDevices(e)) throw e
     const failure = fiscalFailure(e)
     return status(failure.status, { code: failure.code, message: `${what} failed: ${failure.message}` })
   }

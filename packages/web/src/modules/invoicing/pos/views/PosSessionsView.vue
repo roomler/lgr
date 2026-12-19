@@ -252,7 +252,7 @@
         <v-card-text>
           <v-progress-linear v-if="reportLoading" indeterminate class="mb-2" />
           <v-alert v-if="reportError" type="warning" variant="tonal" density="compact" class="mb-2">
-            {{ $t('pos.sessionReport.notPrinted', { error: reportError }) }}
+            {{ reportError }}
           </v-alert>
           <SessionReportCard v-if="report" :report="report" />
         </v-card-text>
@@ -324,7 +324,7 @@
 import { dayInZone, formatDateTime as dateTime, intlLocale } from 'ui-shared/format'
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { receiptRefusalMessage, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { receiptRefusalMessage, sessionReportError, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { useAppStore } from '../../store/app.store'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
@@ -444,7 +444,7 @@ async function openReport(item: any) {
   try {
     const data = await getSessionReport(reportSessionId.value)
     report.value = data.report
-    reportError.value = data.error || ''
+    reportError.value = sessionReportError(t, data.error, data.errorCode, data.errorRef) ?? ''
   } catch (e: any) {
     showError(e?.response?.data?.message || t('common.operationFailed'))
   } finally {
@@ -459,7 +459,7 @@ async function printReport() {
     reportError.value = ''
     showSuccess(t('pos.sessionReport.printed'))
   } catch (e: any) {
-    showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('common.operationFailed')))
+    showError(zOwedMessage(t, e) ?? receiptRefusalMessage(t, e, t('common.operationFailed')))
   } finally {
     reportPrinting.value = false
   }

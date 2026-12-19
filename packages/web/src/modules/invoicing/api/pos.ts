@@ -145,9 +145,21 @@ export interface ClosePreview {
   zOnDevice?: boolean
   /**
    * #1349 (eleventh review): the session carries LGR's Z (an earlier close's, not recorded): its fiscal day is closed, and
-   * it closes without a fiscal report. Never with `zOnDevice`.
+   * it closes without a fiscal report. With `zOnDevice` only when that Z printed on another device (`byHandOn`).
    */
-  lgrsZ?: { zReportNumber?: string; askManager?: boolean }
+  lgrsZ?: LgrsZ
+}
+
+/**
+ * #1349: LGR's Z a session carries, by its number when the device gave one. Thirteenth review: printed on another device
+ * than the close's (`printedOn`); with the printer gate off, the device this close runs no Z on (`byHandOn`), whose day
+ * is closed on it by hand if it has the session's sales. `askManager`: this person's press would be refused.
+ */
+export interface LgrsZ {
+  zReportNumber?: string
+  askManager?: boolean
+  printedOn?: { name: string; deviceNumber?: string }
+  byHandOn?: { name: string; deviceNumber?: string }
 }
 
 export async function getClosePreview(sessionId: string): Promise<ClosePreview> {
@@ -173,10 +185,14 @@ export interface PosSessionClosed {
   zReportNumber?: string
   report: SessionReport
   reportError?: string
+  /** #1349 (sixteenth review): `unreadable`: the server failed, not the device; said in the org's language. */
+  reportErrorCode?: 'unreadable'
+  /** #1349 (seventeenth review): the ref of the server's log line for `unreadable`, for a person to quote. */
+  reportErrorRef?: string
   /** #1266: closed with no Z, which is printed on the device itself. */
   zOnDevice?: boolean
   /** #1349 (eleventh review): closed with no Z, its fiscal day closed by LGR's Z an earlier close printed: none by hand. */
-  lgrsZ?: { zReportNumber?: string }
+  lgrsZ?: LgrsZ
 }
 
 export async function closePosSession(sessionId: string, body: PosSessionCloseBody, headers: Headers): Promise<PosSessionClosed> {
@@ -185,7 +201,7 @@ export async function closePosSession(sessionId: string, body: PosSessionCloseBo
 }
 
 /** The report its close printed, or, while it is open, its figures so far. */
-export async function getSessionReport(sessionId: string): Promise<{ report: SessionReport; printedAt: string | null; error: string | null }> {
+export async function getSessionReport(sessionId: string): Promise<{ report: SessionReport; printedAt: string | null; error: string | null; errorCode?: 'unreadable'; errorRef?: string }> {
   const { data } = await httpClient.get(orgPath(`${BASE}/${sessionId}/report`))
   return data
 }

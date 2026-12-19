@@ -57,9 +57,11 @@ export const PRINTING_COMMANDS: ReadonlySet<string> = new Set([
  * FR-9.12 (#1349): what goes first in every outermost turn on a device, before what the turn was taken for. The till
  * installs it (`api/src/invoicing/lib/owed-z.ts`): a Z a session's close owes the device prints before the device's
  * next document, so that document lands in the next day and the Z keeps its session's totals. It runs inside the turn,
- * so what it prints takes no turn of its own, and a throw from it refuses the turn's own work with nothing sent.
+ * so what it prints takes no turn of its own, and a throw from it refuses the turn's own work with nothing sent. What it
+ * answers is handed to the turn's work (`run`): a close then knows an owed Z printed before its own (#1349, fourteenth
+ * review).
  */
-export type TurnOpener = (deviceId: string) => Promise<void>
+export type TurnOpener = (deviceId: string) => Promise<unknown>
 let opener: TurnOpener | null = null
 export function setTurnOpener(fn: TurnOpener | null): void {
   opener = fn
@@ -82,7 +84,7 @@ export function deviceTurnTaken(deviceId: string): boolean {
 }
 
 /** Run `run` in the device's turn: when every turn asked for before it has ended, and nothing else meanwhile. */
-export async function deviceTurn<T>(deviceId: string, run: () => Promise<T>, opts: { waitMs?: number; noOpener?: boolean } = {}): Promise<T> {
+export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) => Promise<T>, opts: { waitMs?: number; noOpener?: boolean } = {}): Promise<T> {
   if (inDeviceTurn(deviceId)) return run()
 
   const ahead = tails.get(deviceId) ?? Promise.resolve()
@@ -100,8 +102,8 @@ export async function deviceTurn<T>(deviceId: string, run: () => Promise<T>, opt
     if (!came) throw new DeviceBusyError(deviceId)
     return await holding.run(new Set([...(holding.getStore() ?? []), deviceId]), async () => {
       // `noOpener`: the turn IS the opener's work, run by its own caller (`owed-z.ts#printOwedZ`).
-      if (opener && !opts.noOpener) await opener(deviceId)
-      return run()
+      const opened = opener && !opts.noOpener ? await opener(deviceId) : undefined
+      return run(opened)
     })
   } finally {
     clearTimeout(timer)

@@ -16,10 +16,10 @@ import {
 } from 'services/biz/cash-register/register.service'
 import { saleInDoubt, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
-import { buildSessionReport, type SessionReport } from 'services/biz/cash-register/session-report'
+import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
 import { owedZDoor } from '../lib/owed-z.js'
 import {
-  closeIsDead, closeSession, closedAutomatically, lgrsZOf, lgrsZOn, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
+  carriesLgrsZ, closeIsDead, closeSession, closedAutomatically, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
 } from '../lib/session-close.js'
 import { fiscalCapabilities } from 'fiscal/capabilities'
 import { accessRefusal, can, grantOf } from 'services/biz/access/evaluate'
@@ -369,12 +369,20 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
      * this device (`lgrsZOn`, the close's own test): its day is closed, and it closes without a fiscal report, never "print
      * the Z on the device" (a second Z by hand). With the printer gate off and nothing holding the device anybody's press
      * does that; otherwise only a manager's close without a fiscal report does, and a cashier is told to ask one
-     * (`askManager`). LGR's Z on another device: like every other session (#1266's `zOnDevice` when the close runs no Z).
+     * (`askManager`). Thirteenth review: LGR's Z on ANOTHER device A, printed there by an earlier close. A press that runs
+     * no Z (the gate off, nothing holding this device) closes as #1266's (`zOnDevice`), and its words name A, whose Z closed
+     * the session's day, and this device, whose day is closed by hand if it has the session's sales (`byHandOn`). Any other
+     * press is refused (the guard asks of any device): said so, A named (`printedOn`), and a manager's dialog pre-ticks.
      */
     const closesHow = async () => {
       const byHand = await zIsTheDevices(orgId, device, connected)
-      if (device && lgrsZOn(session, device.id)) return { lgrsZ: { ...lgrsZOf(session), ...(byHand || can(user, 'till.manage-sessions') ? {} : { askManager: true }) } }
-      return byHand ? { zOnDevice: true } : {} // #1266: the close runs no Z
+      if (!device || !carriesLgrsZ(session)) return byHand ? { zOnDevice: true } : {} // #1266: the close runs no Z
+      const ask = byHand || can(user, 'till.manage-sessions') ? {} : { askManager: true as const }
+      if (lgrsZOn(session, device.id)) return { lgrsZ: { ...lgrsZOf(session), ...ask } }
+      const printedOn = await lgrsZDevice(orgId, session)
+      return byHand
+        ? { zOnDevice: true, lgrsZ: { ...lgrsZOf(session), printedOn, byHandOn: deviceName(device) } }
+        : { lgrsZ: { ...lgrsZOf(session), printedOn, ...ask } }
     }
 
     return {
@@ -403,6 +411,9 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       report: session.report ?? buildSessionReport(session, await loadPosRows({ orgId, sessionId: id, withReceipts: true })),
       printedAt: session.reportPrintedAt ?? null,
       error: session.reportError ?? null,
+      // #1349 (sixteenth review): the server's own failure, which a page says in the org's language.
+      // Seventeenth review: with the ref of its log line, for a person to quote.
+      ...(reportErrorCode(session.reportError) ? { errorCode: reportErrorCode(session.reportError), errorRef: reportErrorRef(session.reportError) } : {}),
     }
   }, { isSignIn: true })
   /** Print the session's report again, on its warehouse's connected device. */
@@ -419,9 +430,10 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
 
     const report: SessionReport = session.report ?? buildSessionReport(session, await loadPosRows({ orgId, sessionId: id, withReceipts: true }))
     let owed: Record<string, unknown> | undefined
-    const error = await printSessionReport(orgId, device.id, report, user.operatorCode, { zOwed: (refusal) => { owed = refusal } })
+    // #1349 (seventeenth review): the home guard's refusal (an org moving) answers 409 `org_home_elsewhere`, as itself.
+    const error = await printSessionReport(orgId, device.id, report, user.operatorCode, { zOwed: (refusal) => { owed = refusal }, homeElsewhereThrows: true })
     if (owed) return status(409, owed)
-    if (error) return status(409, { code: 'report_not_printed', message: error })
+    if (error) return status(409, { code: 'report_not_printed', ...(reportErrorCode(error) ? { reason: reportErrorCode(error), ref: reportErrorRef(error) } : {}), message: error })
     await POSSession.updateOne({ _id: id, orgId }, { $set: { reportPrintedAt: new Date() }, $unset: { reportError: 1 } }).exec()
     createAuditEntry({
       orgId, userId: user.id, operatorCode: user.operatorCode, action: 'print_session_report',

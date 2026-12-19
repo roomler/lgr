@@ -127,6 +127,33 @@ function deviceZOf(z: any): SessionReport['deviceZ'] {
 }
 
 /**
+ * #1349 (sixteenth review): why a session's report did not print when the server failed, not the device (the turn's
+ * opener on the database, the org's read): one fixed sentence, stored as the session's `reportError` and answered by
+ * the close, the report's read and a reprint (`reason: 'unreadable'`), which a page says in the org's language. The
+ * database's own text, its host and port, go to the log under a ref, never to a person (S-12).
+ */
+export const REPORT_UNREADABLE = 'The session report could not be printed: the server could not read its data. Print it again later.'
+
+/**
+ * #1349 (seventeenth review): `REPORT_UNREADABLE` as it is stored and answered, with the ref its log line carries, so a
+ * person can quote it: "… Print it again later. (ref 0123456789)".
+ */
+export function reportUnreadable(ref: string): string {
+  return `${REPORT_UNREADABLE} (ref ${ref})`
+}
+
+/** The code of a session report's failure a page says in its own words (`REPORT_UNREADABLE`), or undefined. */
+export function reportErrorCode(error: unknown): 'unreadable' | undefined {
+  return typeof error === 'string' && error.startsWith(REPORT_UNREADABLE) ? 'unreadable' : undefined
+}
+
+/** The ref of an unreadable report's failure (`reportUnreadable`), answered beside its code; undefined for any other. */
+export function reportErrorRef(error: unknown): string | undefined {
+  if (!reportErrorCode(error)) return undefined
+  return /\(ref ([0-9a-f]+)\)$/.exec(String(error))?.[1]
+}
+
+/**
  * The report of a session from its till rows, oldest first. Its closing lines and its Z are the session's
  * where it has them, so that one closed before it kept a report rebuilds like any other.
  */
