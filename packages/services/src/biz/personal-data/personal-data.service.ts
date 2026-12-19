@@ -1,6 +1,7 @@
-import { config } from 'config'
+import { config, nodeRole } from 'config'
 import { PersonalDataKey } from 'db/models'
 import { logger } from '../../logger/logger.js'
+import { sealedValueHeldIn } from './sealed-paths.js'
 import {
   aadFor, blindIndex, CANARY, generateKey, generateKeyId, keyIdOf, kekIdOf, open, parseKek, seal, unwrapKey, wrapKey,
 } from './crypto.js'
@@ -22,6 +23,30 @@ export class PersonalDataLockedError extends Error {
     super(`Personal data is locked: ${reason}`)
     this.name = 'PersonalDataLockedError'
   }
+}
+
+/**
+ * FR-25 §3.11 (owner, 2026-11-20; #1387): payroll and employees' personal data stay on lgrai.app. A store's server (a
+ * master) never makes a key row, never seals and never opens a person's value: it says so in words a person reads,
+ * never the KEK's. A 409 named `personal_data_on_lgrai_only` (`spaErrorHandler`, the shell's words in four languages).
+ */
+export const PERSONAL_DATA_ON_LGRAI_ONLY = {
+  code: 'personal_data_on_lgrai_only',
+  message: "Payroll and employees' personal data are kept on lgrai.app, never on a store's server.",
+} as const
+
+export class PersonalDataOffMasterError extends Error {
+  readonly code = PERSONAL_DATA_ON_LGRAI_ONLY.code
+  readonly statusCode = 409
+  constructor() {
+    super(PERSONAL_DATA_ON_LGRAI_ONLY.message)
+    this.name = 'PersonalDataOffMasterError'
+  }
+}
+
+/** Throws `PersonalDataOffMasterError` on a store's server (FR-25 §3.11): where a person acts, before anything else. */
+export function refusePersonalDataOnMaster(): void {
+  if (nodeRole() === 'master') throw new PersonalDataOffMasterError()
 }
 
 export interface OrgVault {
@@ -119,14 +144,25 @@ function vaultOver(keys: OpenedKeys): OrgVault {
 /**
  * The org's vault. Creates its keys on first use, so an org with no employees has no key row and an
  * org cannot exist half-keyed. `PersonalDataLockedError` when this server cannot open them.
+ *
+ * ⚠ The one door to personal data, so the two refusals that hold everywhere are here:
+ * - on a store's server (a master) nothing: `PersonalDataOffMasterError` (FR-25 §3.11);
+ * - a fresh key row is never made for an org that already holds sealed values (#1387). Its row was lost or set
+ *   aside, and a new key would orphan every value sealed under the old one for good: the org stays locked, by name,
+ *   until its row is restored.
  */
 export async function forOrg(orgId: unknown): Promise<OrgVault> {
+  refusePersonalDataOnMaster()
   const id = String(orgId)
   const cached = vaults.get(id)
   if (cached && Date.now() - cached.at < VAULT_TTL_MS) return cached.vault
 
   let row: any = await PersonalDataKey.findOne({ orgId: id }).lean().exec()
   if (!row) {
+    const holder = await sealedValueHeldIn(id)
+    if (holder) {
+      throw new PersonalDataLockedError(`org ${id} holds sealed values (${holder}) but no key row. A new key would orphan them: restore the org's key row (docs/guides/personal-data-key.md)`)
+    }
     const fresh = newKeyRow(id, currentKek())
     try {
       await PersonalDataKey.create(fresh)

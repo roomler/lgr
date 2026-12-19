@@ -36,7 +36,8 @@ Why each one exists, and what was built around it: [`docs/history/accounting.md`
 
 - ⚠ **A value opens only on the document and field it was sealed for.** That is what stops someone with
   database write access copying their own sealed IBAN onto a colleague's row. It also means a remapped
-  restore must re-seal: a new sealed model joins `SEALED_PATHS` in `personal-data/restore.ts`.
+  restore must re-seal: a new sealed model joins `SEALED_PATHS` in `personal-data/sealed-paths.ts` (which
+  `restore.ts` re-exports), and so becomes what a store's server refuses (#1387).
 
 - ⚠ **Routes send `employeeView`, an allow-list.** A new `Employee` field stays out of every response until
   someone adds it. Forms keep sealed values apart from their own state, which `usePendingChanges` writes to
@@ -370,3 +371,15 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 
 - **By hand:** `scripts/post-shadow-sales.ts --org <slug> --nightly [--execute]` is the same night, its window and its
   bound: a dry run says whether the bound would hold it, and `--execute` exits 3 when it does.
+
+## Personal data stays off a store's server (2026-12-19, FR-25 §3.11, #1387 S1)
+
+- ⚠ **`forOrg` never makes a fresh key row for an org that already holds sealed values.** Its row was lost or set
+  aside, and a new key would orphan every value sealed under the old one: the org is locked by name
+  (`PersonalDataLockedError` naming the org and the model) until the row is restored.
+- ⚠ **A master holds no `PERSONAL_DATA_KEK`, and its supervisor makes none** (`config.rs#api_secrets`). The custody
+  design (a KEK per node, keys sealed across a move) and the review that set it aside are in #1387's comments: if the
+  owner ever lets a master hold personal data, the recovery key (S2) comes first.
+- On a master `forOrg` refuses first, 409 `personal_data_on_lgrai_only` (`PersonalDataOffMasterError`), never the
+  KEK's words; a move's preflight (`personal_data_stays`), the master's import and a restore on a master refuse
+  personal data too (`personal-data/sealed-paths.ts`).

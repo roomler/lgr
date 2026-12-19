@@ -1657,6 +1657,18 @@ a server linked at Full). lgrai.app runs the move (`services/biz/move/move.servi
   is connected on both sockets, reported healthy in the last 3 minutes and has 1 GB free; no till
   session is open, no fiscal device printing, no job running; and every member has set a local
   password for the server, or the admin names each one who may arrive without it.
+- **What never moves to a store's server** (FR-25 §3.11): a company's books (`not_books`, an org whose
+  `settings.accounting.books.mode` is `books`), and payroll and people's personal data in an org of any
+  mode (`personal_data_stays`, #1387): a `PersonalDataKey` row, or any document of the models that seal a
+  person's data (`personal-data/sealed-paths.ts`: employees, contracts, absences, payroll runs, payslips),
+  sealed or not. The server refuses them too, whatever lgrai.app sent: its import stops on the first such
+  document (`PersonalDataStaysError`, code `personal_data_stays`), and what it wrote goes as any failed
+  import's does. A restore on a server refuses a bundle that holds any (`personal_data_on_lgrai_only`).
+  - ⚠ A server holds no `PERSONAL_DATA_KEK` and never makes one: its API refuses every key row, seal
+    and reveal by name (`forOrg`, 409 `personal_data_on_lgrai_only`), never with the KEK's words. If the
+    owner ever lets a server hold personal data, the design of its own KEK and of the keys travelling
+    sealed across a move, and the review that set it aside, are in roomler/lgr#1387's comments: the
+    recovery key (its slice S2) must come first.
 - **The freeze**: the org's home record on lgrai.app goes to `freezing`, so the home gate and the
   write guard refuse every write of its data. The copy waits twice the home cache's lifetime (10 s),
   so no process still acts on a cached "home is here", then revokes the org's desktop enrollment codes

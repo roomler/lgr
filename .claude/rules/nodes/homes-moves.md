@@ -299,3 +299,9 @@ mirror holds ALL of it. Global: `services/biz/move/move-back.service.ts`; the ma
 
 - The org's own address (P3-4) shows a static notice while its server is offline, never a sign-in
   (`api/src/tunnel/notice.ts`).
+
+## A store's server refuses personal data at the move's borders (2026-12-19, FR-20.79, FR-25 §3.11, #1387 S1)
+
+- ⚠ **The server's import refuses a copy that carries personal data, whatever lgrai.app's preflight said**
+  (`move-bundle.ts#PersonalDataStaysError`, code `personal_data_stays`). It stops on the first such document, so what
+  it wrote before goes as any failed import's does (`removeHalfImport`).

@@ -48,6 +48,7 @@ import { logger } from '../../logger/logger.js'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { buildFilesSidecar } from '../backup/backup-files.service.js'
 import { isSealPublicKey } from '../crypto/node-seal.js'
+import { personalDataHeldIn } from '../personal-data/sealed-paths.js'
 import { sealedCredentialsForMove } from '../identity/onprem-credentials.service.js'
 import { presenceOfNodes } from '../node/node.service.js'
 import { collectionDigests, digestMismatch, writeMoveBundle, type Digests } from './move-bundle.js'
@@ -113,6 +114,10 @@ export async function preflightMove(
   // FR-25 §3.11: a legal entity's books and payroll stay off the stores' servers.
   const row: any = await Org.findById(org, { 'settings.accounting.books.mode': 1 }).lean()
   add('not_books', row?.settings?.accounting?.books?.mode !== 'books', 'this organisation holds a company\'s books: they stay on lgrai.app')
+  // FR-25 §3.11 (#1387): and payroll and people's personal data stay too, in an org of any mode: its key row, or any
+  // employee, contract, absence, run or payslip. The master's import refuses them as well (`move-bundle.ts`).
+  const personal = await personalDataHeldIn(org)
+  add('personal_data_stays', !personal, `this organisation holds payroll or employees' personal data (${personal}): it stays on lgrai.app, never on a store's server`)
 
   const node: any = await ServerNode.findById(nodeId).lean()
   const registered = !!node && node.status === 'active' && (node.orgIds ?? []).some((id: unknown) => String(id) === orgId)

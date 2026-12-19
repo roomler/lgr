@@ -5731,6 +5731,7 @@
         "home": "The organization is written on lgrai.app",
         "no_move": "No other move is under way",
         "not_books": "This is not a company's books organization",
+        "personal_data_stays": "The organization holds no payroll or employees' personal data (they stay on lgrai.app)",
         "registered": "The server is registered for this organization",
         "full": "The server is linked at Full",
         "version": "The server runs a version that reads everything the organisation holds",
@@ -6530,6 +6531,7 @@
     "moving": "This organization is moving: nothing can be written until the move ends.",
     "movingBack": "This organization is moving back to lgrai.app: nothing can be written until the move ends. lgrai.app has been waiting for {what} since {since}{detail}.",
     "writeRefused": "Read-only here: this organization is written on its server.",
+    "personalDataOnLgraiOnly": "Payroll and employees' personal data are kept on lgrai.app, never on a store's server.",
     "unknown": "an unknown time",
     "seriesFrozen": "Legal numbering waits: record the last numbers issued at the site, on the Servers page.",
     "fenced": "This server was replaced as the organization's home: it writes nothing more of it."

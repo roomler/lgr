@@ -5731,6 +5731,7 @@
         "home": "Die Organisation wird auf lgrai.app geschrieben",
         "no_move": "Kein anderer Umzug läuft",
         "not_books": "Die Organisation führt nicht die Bücher einer Firma",
+        "personal_data_stays": "Die Organisation hält keine Lohnabrechnung und keine personenbezogenen Daten von Mitarbeitern (sie bleiben auf lgrai.app)",
         "registered": "Der Server ist für diese Organisation registriert",
         "full": "Der Server ist mit der Stufe Full verbunden",
         "version": "Die Version des Servers liest alles, was die Organisation enthält",
@@ -6530,6 +6531,7 @@
     "moving": "Diese Organisation zieht um: Bis der Umzug endet, kann nichts geschrieben werden.",
     "movingBack": "Diese Organisation zieht zurück zu lgrai.app: Bis der Umzug endet, kann nichts geschrieben werden. lgrai.app wartet seit {since} auf {what}{detail}.",
     "writeRefused": "Hier nur lesbar: Diese Organisation wird auf ihrem Server geschrieben.",
+    "personalDataOnLgraiOnly": "Lohnabrechnung und personenbezogene Daten der Mitarbeiter werden auf lgrai.app geführt, nie auf dem Server eines Geschäfts.",
     "unknown": "unbekannt",
     "seriesFrozen": "Die gesetzliche Nummerierung wartet: Erfassen Sie die letzten am Standort vergebenen Nummern auf der Seite Server.",
     "fenced": "Dieser Server ist nicht mehr das Zuhause der Organisation: Er schreibt nichts mehr von ihr."

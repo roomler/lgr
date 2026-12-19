@@ -245,6 +245,11 @@ export function spaErrorHandler(given?: OneSpaShell | Record<string, never> | nu
       set.status = 409
       return { code: 'series_frozen', message: err.message }
     }
+    // FR-25 §3.11 (#1387): personal data on a store's server, wherever a route reached the vault or a restore met it.
+    if (err?.name === 'PersonalDataOffMasterError') {
+      set.status = 409
+      return { code: err.code, message: err.message }
+    }
     // FR-29.23: the session could not be checked (its lookup failed): try again, never a sign-out (a 401 would be).
     if (err?.name === 'SessionCheckUnavailableError') {
       set.status = 503

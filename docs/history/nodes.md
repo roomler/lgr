@@ -1900,3 +1900,12 @@ row's path is the master's to choose.
 - Not yet: the server's import of these sales into its own books.
 - Tests: `move-back.flow` (36), among them the route's refusals and pages, the end at once and the
   wait it keeps, what a reconcile keeps, and one read of the stores for a page that deletes four.
+
+## A store's server refuses personal data at the move's borders (2026-12-19, FR-20.79, FR-25 §3.11, #1387 S1)
+
+- A move's preflight gains `personal_data_stays`: an org of any mode holding a `PersonalDataKey` row or any document
+  of the models that seal a person's data (`personal-data/sealed-paths.ts`) stays on lgrai.app, as a books org does.
+- ⚠ **The server's import refuses a copy that carries personal data, whatever lgrai.app's preflight said**
+  (`move-bundle.ts#PersonalDataStaysError`, code `personal_data_stays`). It stops on the first such document, so what
+  it wrote before goes as any failed import's does (`removeHalfImport`).
+- Tests: `integration/personal-data-on-master.flow.test.ts`.

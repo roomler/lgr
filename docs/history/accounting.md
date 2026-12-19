@@ -19,7 +19,8 @@ wrapped by `PERSONAL_DATA_KEK`, which is in no database and no backup. Runbook:
   person, which needs `payroll.personal` and writes its audit row before answering.
 - ⚠ **A value opens only on the document and field it was sealed for.** That is what stops someone with
   database write access copying their own sealed IBAN onto a colleague's row. It also means a remapped
-  restore must re-seal: a new sealed model joins `SEALED_PATHS` in `personal-data/restore.ts`.
+  restore must re-seal: a new sealed model joins `SEALED_PATHS` in `personal-data/sealed-paths.ts` (which
+  `restore.ts` re-exports), and so becomes what a store's server refuses (#1387).
 - ⚠ **Routes send `employeeView`, an allow-list.** A new `Employee` field stays out of every response until
   someone adds it. Forms keep sealed values apart from their own state, which `usePendingChanges` writes to
   browser storage (`useEmployeePersonal`).
@@ -50,7 +51,7 @@ import-pure.
   the contract (`runItemPath`), so swapping two people's lines does not open. It holds no id: a restore
   rewrites ids and must not have to look inside. Totals stay in clear, as `ЗАП` carries them anyway.
   `items` stays empty on such a run.
-- A new sealed place joins `SEALED_PATHS` in `personal-data/restore.ts` and `views.ts`, which is an allow-list:
+- A new sealed place joins `SEALED_PATHS` (in `personal-data/sealed-paths.ts` since #1387) and `views.ts`, which is an allow-list:
   no route sends a model as it is. A person's amounts come out through `POST …/reveal`, which writes its
   audit row first.
 - **Import** (§5.1): `scripts/import-payroll.ts` opens the sealed files in memory and posts to
@@ -424,3 +425,26 @@ off); `scripts/post-shadow-sales.ts --org <slug> --nightly [--execute]` is the s
 - **Tests:** `integration/shadow-sales.flow.test.ts` (its hour and once a day, no shadow started by it, what changed
   anywhere in the window, the audit rows, a held night and the bound, a refusal while another org runs, the script's
   `--nightly`).
+
+## Personal data stays off a store's server, at every border (2026-12-19, FR-25 §3.11, #1387 S1)
+
+The owner's ruling of 2026-11-20 stands: payroll and employees' personal data are kept on lgrai.app, never on a
+store's on-prem master. Until now only a move's `not_books` check held it, and a master that met personal data failed
+on a missing key (`personal_data_locked`, with the KEK's words). Now each border refuses it by name.
+
+- **On a master** (`nodeRole()`), `forOrg` refuses first (`PersonalDataOffMasterError`, 409
+  `personal_data_on_lgrai_only`, answered by `spaErrorHandler`, the shell's words in en/bg/de/mk under
+  `home.personalDataOnLgraiOnly`): no key row, seal or reveal. The org settings route refuses `settings.payroll.engine`,
+  and the payroll import refuses, before the org is read.
+- **A move's preflight** refuses an org of any mode holding a key row or any document of the sealed models
+  (`personal_data_stays`, `personal-data/sealed-paths.ts#personalDataHeldIn`), and **the master's import** refuses a
+  copy carrying one (`move-bundle.ts#PersonalDataStaysError`). **A restore on a master** refuses a bundle with one
+  (`restore.ts#planPersonalDataRestore`), before anything is written.
+- ⚠ **`forOrg` never makes a fresh key row for an org that already holds sealed values.** Its row was lost or set
+  aside, and a new key would orphan every value sealed under the old one: the org is locked by name
+  (`PersonalDataLockedError` naming the org and the model) until the row is restored.
+- ⚠ **A master holds no `PERSONAL_DATA_KEK`, and its supervisor makes none** (`config.rs#api_secrets`). The custody
+  design (a KEK per node, keys sealed across a move) and the review that set it aside are in #1387's comments: if the
+  owner ever lets a master hold personal data, the recovery key (S2) comes first.
+- Not yet: the web app on a master still offers the payroll pages; a person meets the refusal's words there.
+- Tests: `integration/personal-data-on-master.flow.test.ts` (8), each seen red against the refusal taken out.
