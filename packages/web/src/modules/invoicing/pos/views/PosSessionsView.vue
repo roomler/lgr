@@ -108,14 +108,14 @@
               >
                 {{ $t('pos.sessions.autoCloseLeft') }}
               </v-chip>
-              <!-- #1349 (seventh, eighth review): a person's close could not be recorded: the session is open, a person's (the automatic close leaves it). Its title says what happened and how to close again: a Z LGR printed earlier, a close without a fiscal report (or the Z by hand), or no device. No raw error. -->
+              <!-- #1349 (seventh to ninth reviews): a close could not be recorded: the session is open, a person's (the automatic close leaves it). Its title says what happened and how to close again: a Z LGR printed (on the first failure too), a manager's close without a fiscal report, the Z by hand with the printer gate off (its cashier closes again), or no device. No raw error. -->
               <v-chip
                 v-if="item.status === 'open' && item.closeNotRecorded"
                 size="x-small"
                 color="warning"
                 variant="tonal"
                 prepend-icon="mdi-alert-circle-outline"
-                :title="$t(item.closeNotRecorded.zPrinted ? 'pos.sessions.closeNotRecordedZPrintedTitle' : item.closeNotRecorded.withoutFiscal || item.closeNotRecorded.zOnDevice ? 'pos.sessions.closeNotRecordedWithoutFiscalTitle' : 'pos.sessions.closeNotRecordedTitle')"
+                :title="$t(item.closeNotRecorded.zPrinted ? 'pos.sessions.closeNotRecordedZPrintedTitle' : item.closeNotRecorded.withoutFiscal ? 'pos.sessions.closeNotRecordedWithoutFiscalTitle' : item.closeNotRecorded.zOnDevice ? 'pos.sessions.closeNotRecordedZOnDeviceTitle' : 'pos.sessions.closeNotRecordedTitle')"
                 data-testid="session-close-not-recorded"
               >
                 {{ $t('pos.sessions.closeNotRecorded') }}

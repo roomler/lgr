@@ -575,7 +575,8 @@ async function doOpenSession() {
     // #454: an earlier session still being closed, or one whose close died and is open again: said in the
     // org's language, and a reopened one is loaded so the terminal shows it.
     showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
-    if (e?.response?.data?.code === 'close_interrupted') {
+    // #1349 (ninth review): one that carries LGR's Z is told `z_not_recorded`, and is loaded the same way.
+    if (['close_interrupted', 'z_not_recorded'].includes(e?.response?.data?.code)) {
       openSessionDialog.value = false
       await fetchSessions()
     }

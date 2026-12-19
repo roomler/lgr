@@ -425,9 +425,10 @@ async function submit() {
       result.value = { kind: 'error', title: t('pos.close.notRecordedTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
       return
     }
-    // #1349 (eighth review): a receipt open on the device that LGR is not printing: finished or cancelled there by a
-    // person, never "a sale is printing" (that is LGR's own turn in flight).
-    if (refused?.code === 'receipt_open_not_lgrs') {
+    // #1349 (eighth and ninth reviews): a Tremol refused the Z with a receipt open on it: maybe a sale of LGR's still in
+    // doubt, to settle first, or one a manager finishes on the device. Never "a sale is printing" (that is LGR's own turn
+    // in flight), and never "cancel".
+    if (refused?.code === 'device_receipt_open' || refused?.code === 'device_receipt_open_in_doubt') {
       result.value = { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
       return
     }

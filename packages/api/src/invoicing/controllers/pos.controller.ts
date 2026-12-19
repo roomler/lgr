@@ -19,7 +19,7 @@ import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, type SessionReport } from 'services/biz/cash-register/session-report'
 import { owedZDoor } from '../lib/owed-z.js'
 import {
-  CLOSE_INTERRUPTED, closeIsDead, closeSession, closedAutomatically, expectedTotals, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
+  closeIsDead, closeSession, closedAutomatically, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
 } from '../lib/session-close.js'
 import { fiscalCapabilities } from 'fiscal/capabilities'
 import { accessRefusal, can, grantOf } from 'services/biz/access/evaluate'
@@ -251,7 +251,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       if (closing) {
         if (!closeIsDead(closing)) return status(409, { ...SESSION_CLOSING, sessionNumber: closing.sessionNumber })
         await reopenDeadClose(orgId, closing, user)
-        return status(409, { ...CLOSE_INTERRUPTED, sessionNumber: closing.sessionNumber })
+        // One that carries LGR's Z is told so, never "may have printed" (#1349, ninth review).
+        return status(409, { ...interruptedAnswer(closing), sessionNumber: closing.sessionNumber })
       }
 
       let fiscal: Awaited<ReturnType<typeof getFiscalContext>>
@@ -572,11 +573,14 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       // which way on, so neither may run a second Z unasked.
       if (mayClose && closeIsDead(session)) {
         await reopenDeadClose(orgId, session, user)
-        return status(409, { ...CLOSE_INTERRUPTED })
+        return status(409, interruptedAnswer(session))
       }
       // FR-9.11: the automatic close died in its Z, or could not record it, and nobody was there: the first press is told.
+      // ⚠ Its Z printed and could not be recorded: the session carries LGR's Z, and the person is told the fiscal day is
+      // closed, to close again without a fiscal report (`z_not_recorded`), never "if it did not print, close again"
+      // (#1349, ninth review).
       if (mayClose && session.status === 'open' && await tellInterruptedOnce(orgId, session)) {
-        return status(409, { ...CLOSE_INTERRUPTED })
+        return status(409, interruptedAnswer(session))
       }
 
       if (key && session.closeClientKey === key) {

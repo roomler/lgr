@@ -567,10 +567,11 @@ export class TremolFiscalPrinter implements IFiscalPrinter {
 
   async printDailyZReport(): Promise<ZReportResult> {
     // Command 7Ch with 'Z' = zeroing (daily fiscal close)
-    // ⚠ Refused with a receipt open (34h, 36h, 37h: `receipt_open`), the receipt is none of LGR's: a Z runs in the
-    // device's turn, so nothing else of LGR's prints meanwhile (`device-turn.ts`). The close says so, for a person to
-    // finish or cancel it on the device (`session-close.ts#RECEIPT_OPEN_NOT_LGRS`). LGR never cancels a Tremol receipt
-    // by itself here: nothing on a physical Tremol proves what that does (#1349, eighth review).
+    // ⚠ Refused with a receipt open (34h, 36h, 37h: `receipt_open`). The Z's turn proves only that this process has no
+    // command out now: a sale of LGR's cut by a dropped bridge, a restart or a holder that moved pods leaves its receipt
+    // open here, its sale in doubt. So the close never says whose it is, and never tells anyone to cancel it
+    // (`session-close.ts#DEVICE_RECEIPT_OPEN_IN_DOUBT`, `DEVICE_RECEIPT_OPEN`). LGR never cancels a Tremol receipt by
+    // itself here: nothing on a physical Tremol proves what that does (#1349, eighth and ninth reviews).
     await this.transport.sendCommand(TREMOL_CMD.DAILY_REPORT, 'Z')
     return { reportNumber: 'unknown', dateTime: new Date(), totalSales: 0, totalReturns: 0, receiptCount: 0 }
   }

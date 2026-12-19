@@ -11,9 +11,11 @@ import { inTransaction } from 'services/biz/transaction'
 import { enqueuePosting } from 'services/biz/postings/posting.service'
 import { logger } from 'services/logger'
 import { Invoice, Org, POSSession } from 'db/models'
-import { loadPosRows } from 'services/biz/cash-register/pos-union'
+import { PAYMENT_RECEIPT, PAYMENT_STORNO, loadPosRows } from 'services/biz/cash-register/pos-union'
+import { saleInDoubtFilter } from 'services/biz/cash-register/in-doubt'
 import { bookedOnItsSession, releaseOrphanClaimsOfSession } from 'services/biz/cash-register/register.service'
 import { isDeviceConnected, getPrinter, lostHereAt } from 'fiscal/fiscal-device.service'
+import { receiptLeftOpen } from 'fiscal/receipt-left'
 import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
 import { fiscalSelf } from 'fiscal/fiscal-route'
 import { config } from 'config'
@@ -151,6 +153,16 @@ export const CLOSE_INTERRUPTED = {
   code: 'close_interrupted',
   message: 'The last close of this session stopped during its Z-report, which may have printed, and the session is open again. Check the device. If the Z-report printed, close without a fiscal report (a manager can). If it did not, close again.',
 } as const
+
+/**
+ * What a person who presses Close on a session put back after an interrupted close is told (#1349, ninth review): a
+ * session that carries LGR's Z (`carriesLgrsZ`: an automatic close's Z printed, and its record failed) is told that the
+ * fiscal day was closed on the device, to close again without a fiscal report (`z_not_recorded`), never "may have
+ * printed … if it did not, close again", which a person follows into a second Z.
+ */
+export function interruptedAnswer(session: any): { code: string; message: string } {
+  return carriesLgrsZ(session) ? { ...CLOSE_NOT_RECORDED.zPrinted } : { ...CLOSE_INTERRUPTED }
+}
 
 /** The session's drawer as the close will read it: what it finishes first books, before it reads `expected`. */
 export function withWhatTheCloseBooks(session: any, finishing: any[]): any {
@@ -365,12 +377,15 @@ export const Z_NOT_RECORDED = 'The Z-report printed, but the close could not be 
  * not be recorded. Its `fiscalStatus: 'failed'` with no `zNotRun`, and its `closeNotRecorded`, are marks the automatic
  * close skips (`autoClosable`): the Z may be on the device by hand. Each says how to close again: with no device, the
  * same way (`CLOSE_NOT_RECORDED_ERROR`); without a fiscal report, or with the Z on the device by hand (the printer gate
- * off), without a fiscal report (`CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR`): a close as usual could print a Z over it.
+ * off), without a fiscal report (`CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR`, or `…_Z_ON_DEVICE_ERROR` with the gate off, whose
+ * cashier closes it again: no manager): a close as usual could print a Z over it.
  * A session that carries a Z of LGR's says that instead (`Z_NOT_RECORDED`). Fixed sentences: what the database threw
  * goes to the log only.
  */
 export const CLOSE_NOT_RECORDED_ERROR = 'The close could not be recorded, and LGR printed no Z-report for it. The session is open again: close it again the same way.'
 export const CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR = 'The close could not be recorded, and LGR printed no Z-report for it. The session is open again: close it again without a fiscal report (a manager can).'
+/** The same with the printer gate off: its cashier closes it again themselves (#1266), so no "(a manager can)" (#1349, ninth review). */
+export const CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR = 'The close could not be recorded, and LGR printed no Z-report for it. The session is open again: close it again without a fiscal report.'
 
 /**
  * #1349 (seventh and eighth reviews): what a close that could not be recorded answers (500), by what happened on the
@@ -396,6 +411,12 @@ export const CLOSE_NOT_RECORDED = {
     code: 'close_not_recorded_without_fiscal',
     message: 'The close could not be recorded, and LGR printed no Z-report for it. Look at the session: if it is open, close it again without a fiscal report (a manager can).',
   },
+  /** The same with the printer gate off (`zOnDevice`): the cashier closes it again themselves (#1266), no manager needed. */
+  zOnDevice: {
+    code: 'close_not_recorded_without_fiscal',
+    zOnDevice: true,
+    message: 'The close could not be recorded, and LGR printed no Z-report for it. Look at the session: if it is open, close it again without a fiscal report.',
+  },
   /**
    * LGR printed no Z for it, and closed no fiscal day (no device, or an automatic close that owes its Z). The session is
    * open again, unless the close had lost its hold on it meanwhile (another close holds it now).
@@ -407,21 +428,53 @@ export const CLOSE_NOT_RECORDED = {
 } as const
 
 /**
- * #1349 (eighth review): a Tremol refused the Z with a receipt open on it (34h, 36h, 37h). The Z held the device's turn
- * (`zReportOwingFloat`), so nothing else of LGR's was printing on it: the receipt is none of LGR's, and waiting for "a
- * sale" would wait for nothing. A person finishes or cancels it on the device; LGR never cancels a Tremol receipt by
- * itself (nothing on a physical Tremol proves what that does). "A sale is printing" stays for LGR's own turn in flight
- * (`device_busy`) and an Eltrade's own receipt, which only its driver knows.
+ * #1349 (eighth and ninth reviews): a Tremol refused the Z with a receipt open on it (34h, 36h, 37h). The Z holds the
+ * device's turn (`zReportOwingFloat`), which proves only that THIS process has no command of LGR's out now: a sale of
+ * LGR's cut by a dropped bridge, a pod that restarted or a holder that moved pods leaves its receipt open on a Tremol
+ * (its driver has no `cancelFiscalReceipt`; `abandonReceipt` falls back to a close), its sale `unknown` with its money
+ * counted. So nothing says whose the receipt is, and nobody is told to cancel it: a Z without a sale the session has.
+ *  - `DEVICE_RECEIPT_OPEN_IN_DOUBT` when this process saw a receipt left open there (`receiptLeftOpen`), or a sale or a
+ *    storno printed on that device is in doubt (any session, `documentsInDoubtOn`): it may be that one, settled where
+ *    sales in doubt are (Cash Register Sales) before the session closes. The documents are named.
+ *  - `DEVICE_RECEIPT_OPEN` otherwise: a manager finishes the receipt on the device, then closes again.
+ * LGR never cancels a Tremol receipt by itself (nothing on a physical Tremol proves what that does). "A sale is
+ * printing" stays for LGR's own turn in flight (`device_busy`) and an Eltrade's own receipt, which only its driver knows.
  */
-export const RECEIPT_OPEN_NOT_LGRS = {
-  code: 'receipt_open_not_lgrs',
-  message: 'The fiscal device has a receipt open that LGR is not printing, so the Z-report did not run. Finish or cancel that receipt on the device, then close again.',
+export const DEVICE_RECEIPT_OPEN = {
+  code: 'device_receipt_open',
+  message: 'The fiscal device has a receipt open, so the Z-report did not run. A manager finishes that receipt on the device, then closes the session again.',
+} as const
+export const DEVICE_RECEIPT_OPEN_IN_DOUBT = {
+  code: 'device_receipt_open_in_doubt',
+  message: 'The fiscal device has a receipt open, so the Z-report did not run. It may be a sale of LGR\'s still in doubt: settle the sales in doubt under Cash Register Sales, then close the session again.',
 } as const
 
-/** Whether a Z's refusal is a Tremol's answer that a receipt is open on it, which LGR's own turn cannot be (`RECEIPT_OPEN_NOT_LGRS`). */
-function receiptOpenNotLgrs(e: unknown): boolean {
+/** Whether a Z's refusal is a Tremol's answer that a receipt is open on it (`DEVICE_RECEIPT_OPEN`). */
+function receiptOpenOnDevice(e: unknown): boolean {
   const err = e as { name?: string; kind?: string } | null | undefined
   return err?.name === 'TremolRefusedError' && err.kind === 'busy'
+}
+
+/**
+ * The documents printed on a device that nothing proves (any session): a till sale in doubt (`saleInDoubtFilter`), a
+ * storno or a payment's receipt or storno held `unknown` (`holdInDoubt`). Each is settled at the settle door (Cash
+ * Register Sales). Read for what a Z refused with a receipt open says (`DEVICE_RECEIPT_OPEN_IN_DOUBT`); a read that
+ * fails names none.
+ */
+async function documentsInDoubtOn(orgId: string, deviceNumber: string | undefined): Promise<Array<{ id: string; number: string }>> {
+  if (!deviceNumber) return []
+  try {
+    const docs: any[] = await Invoice.find(
+      {
+        orgId, 'register.fiscalDeviceNumber': deviceNumber, status: { $ne: 'voided' },
+        $or: [saleInDoubtFilter(), { type: { $in: ['cash_storno', PAYMENT_STORNO, PAYMENT_RECEIPT] }, 'register.fiscal.state': 'unknown' }],
+      },
+      { invoiceNumber: 1 },
+    ).sort({ _id: 1 }).limit(20).lean().exec()
+    return docs.map(d => ({ id: String(d._id), number: String(d.invoiceNumber ?? d._id) }))
+  } catch {
+    return []
+  }
 }
 
 /** Whether a session carries a Z of LGR's, printed by an earlier close whose record failed (`Z_NOT_RECORDED`). */
@@ -558,6 +611,18 @@ export async function closeSession(input: CloseInput): Promise<any> {
   }
   const release = async (fiscalStatus?: 'failed', fiscalError?: string, also: Record<string, unknown> = {}) => {
     if (!fiscalStatus) return putBack({}, {})
+    // ⚠ A session that carries LGR's Z (an earlier close's, whose record failed) keeps saying so through any later
+    // failure (#1349, ninth review): a close with a fiscal report the device then refuses replaced `fiscalError` with the
+    // device's words and dropped the mark, and the session forgot that its fiscal day is closed. Its words stay
+    // `Z_NOT_RECORDED` and its mark `zPrinted`; never `zNotRun` (a Z of LGR's did run). Read afresh: the Z's answer may
+    // have landed after this close's claim (`kept`, below).
+    if (fiscalError !== Z_NOT_RECORDED && (carriesLgrsZ(claimed) || carriesLgrsZ(await POSSession.findOne(
+      { _id: id, orgId }, { zReportNumber: 1, zReport: 1, fiscalClosedAt: 1 },
+    ).lean().exec().catch(() => /* the read failed: the claim's copy said what it could */ null)))) {
+      const { zNotRun: _never, ...rest } = also
+      fiscalError = Z_NOT_RECORDED
+      also = { ...rest, closeNotRecorded: { at: new Date(), error: Z_NOT_RECORDED, zPrinted: true } }
+    }
     return putBack(
       { fiscalStatus, fiscalError, ...also },
       {
@@ -582,9 +647,10 @@ export async function closeSession(input: CloseInput): Promise<any> {
 
   // FR-9.11: the automatic close put this session back, its Z in doubt, after this person's route read it: they are
   // told, as the first press after it is, and nothing closes.
+  // A session that carries LGR's Z is told so (`interruptedAnswer`, #1349, ninth review).
   if (!auto && claimed.closeInterruptedUntold) {
     await release()
-    return status(409, { ...CLOSE_INTERRUPTED })
+    return status(409, interruptedAnswer(claimed))
   }
 
   // Again, now that nothing new can join it: a sale, a receipt and a storno each look at the session
@@ -675,11 +741,21 @@ export async function closeSession(input: CloseInput): Promise<any> {
       // and closing again once the sale has finished works. An automatic close tries again on its next pass.
       if (['receipt_open', 'device_busy'].includes(code)) {
         await release()
-        // #1349 (eighth review): a Tremol's receipt open under the Z's own turn is none of LGR's: said so, for a person to
-        // finish or cancel on the device. The automatic close leaves it like every other wait: nothing printed, the next pass looks.
-        if (receiptOpenNotLgrs(e)) {
-          logger.info({ orgId, sessionId: id, deviceId: device.id, err: e?.message }, 'Z-report refused: a receipt LGR is not printing is open on the device — session left open')
-          return status(409, { ...RECEIPT_OPEN_NOT_LGRS })
+        // #1349 (eighth and ninth reviews): a Tremol's receipt open under the Z's own turn. Whose it is nothing proves: a
+        // sale of LGR's cut by a dropped bridge or a restart may have left it. Seen left open here, or with a document on
+        // the device in doubt, it is said to be maybe that one, to settle first; otherwise a manager finishes it on the
+        // device. Never "cancel". The automatic close leaves it like every other wait: nothing printed, the next pass looks.
+        if (receiptOpenOnDevice(e)) {
+          const inDoubt = await documentsInDoubtOn(orgId, device.deviceNumber)
+          const maybeLgrs = receiptLeftOpen(String(device.id)) || inDoubt.length > 0
+          logger.info({ orgId, sessionId: id, deviceId: device.id, err: e?.message, inDoubt: inDoubt.map(d => d.number), maybeLgrs }, 'Z-report refused: a receipt is open on the device — session left open')
+          if (!maybeLgrs) return status(409, { ...DEVICE_RECEIPT_OPEN })
+          const numbers = inDoubt.map(d => d.number).join(', ')
+          return status(409, {
+            ...DEVICE_RECEIPT_OPEN_IN_DOUBT,
+            receipts: inDoubt,
+            ...(numbers ? { message: `The fiscal device has a receipt open, so the Z-report did not run. It may be a sale of LGR's still in doubt (${numbers}): settle it under Cash Register Sales, then close the session again.` } : {}),
+          })
         }
         logger.info({ orgId, sessionId: id, deviceId: device.id }, 'Z-report waits for a sale printing on the device — session left open')
         return status(409, { code: 'receipt_open', message: 'A sale is printing on this device. Wait for it to finish, then close again.' })
@@ -851,9 +927,12 @@ export async function closeSession(input: CloseInput): Promise<any> {
       // it is closed: the device's word is kept nowhere else. This is the one write a close makes on a session it no
       // longer holds, a person's close in progress included: the Z's answer and the marks (`zInDoubtAt`,
       // `fiscalDeviceId`, `closeInterruptedUntold` for an automatic close).
+      // Its mark (`closeNotRecorded.zPrinted`) on the FIRST failure too (#1349, ninth review): POS Sessions says LGR printed
+      // this session's Z, the most important case of all.
       const kept = {
         zInDoubtAt: new Date(), fiscalDeviceId: device.id, ...untold,
         ...(fiscalClosedAt ? { fiscalClosedAt } : {}), ...(zReportNumber ? { zReportNumber } : {}), ...(zReport ? { zReport } : {}),
+        closeNotRecorded: { at: new Date(), error: Z_NOT_RECORDED, zPrinted: true },
       }
       await release('failed', Z_NOT_RECORDED, kept)
       await POSSession.updateOne({ _id: id, orgId, status: { $ne: 'closed' } }, { $set: kept }).exec()
@@ -874,8 +953,8 @@ export async function closeSession(input: CloseInput): Promise<any> {
       // never a wait, on any session (#1349, seventh review). Put back with no mark it was the pass's (`autoClosable`),
       // which could run a Z over the one printed by hand. `zInDoubtAt` where there is a device: its Z may be on it by
       // hand; with none, nothing can print, and only `closeNotRecorded` marks it. Its words say how to close again.
-      const withoutFiscal = !!b.closeWithoutFiscal || zOnDevice
-      const error = withoutFiscal ? CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR : CLOSE_NOT_RECORDED_ERROR
+      // With the printer gate off (`zOnDevice`) the cashier closes it again themselves (#1266): no "(a manager can)".
+      const error = zOnDevice ? CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR : b.closeWithoutFiscal ? CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR : CLOSE_NOT_RECORDED_ERROR
       await release('failed', error, {
         closeNotRecorded: { at: new Date(), error, ...(zOnDevice ? { zOnDevice: true } : {}), ...(b.closeWithoutFiscal ? { withoutFiscal: true } : {}) },
         ...(device ? { zInDoubtAt: new Date() } : {}),
@@ -887,7 +966,8 @@ export async function closeSession(input: CloseInput): Promise<any> {
       ? CLOSE_NOT_RECORDED.zPrinted
       : zOwed?.attemptedAt
         ? CLOSE_NOT_RECORDED.zInDoubt
-        : !auto && (b.closeWithoutFiscal || zOnDevice) ? CLOSE_NOT_RECORDED.withoutFiscal : CLOSE_NOT_RECORDED.nothingPrinted
+        : !auto && zOnDevice ? CLOSE_NOT_RECORDED.zOnDevice
+          : !auto && b.closeWithoutFiscal ? CLOSE_NOT_RECORDED.withoutFiscal : CLOSE_NOT_RECORDED.nothingPrinted
     return status(500, { ...said })
   }
 

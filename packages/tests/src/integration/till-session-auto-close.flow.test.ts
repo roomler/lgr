@@ -7,8 +7,10 @@ import { draftOf, gate, pay, send, until } from '../helpers/receipt-world'
 import { createTestAccount, createTestContact, createTestFiscalDevice } from '../helpers/factories'
 import { AUTO_CLOSE_TURN_WAIT_MS, autoCloseTick, closeMomentInWindow, lastCloseMoment } from 'api/src/invoicing/lib/session-auto-close'
 import {
-  closeSession, autoClosable, CLOSE_INTERRUPTED_ERROR, CLOSE_LEASE_MS, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, OWED_Z_LEASE_MS, Z_NOT_RECORDED,
+  closeSession, autoClosable, CLOSE_INTERRUPTED_ERROR, CLOSE_LEASE_MS, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR,
+  OWED_Z_LEASE_MS, Z_NOT_RECORDED,
 } from 'api/src/invoicing/lib/session-close'
+import { noteReceiptCommand } from 'fiscal/receipt-left'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
 import { RECONNECT_DELAY_MS, judgeLostZ, printOwedZ, printOwedZOfDevice, zMayHavePrinted, zRefusedMidPrint } from 'api/src/invoicing/lib/owed-z'
 import { fiscalDeviceController } from 'api/src/controllers/fiscal-device.controller'
@@ -1957,12 +1959,14 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
    */
   async function leftForAPerson(w: TillWorld, zOnDevice: boolean) {
     const s = await sessionOf(w.sessionId)
+    // With the printer gate off its cashier closes it again: no "(a manager can)" (ninth review).
+    const error = zOnDevice ? CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR : CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR
     expect(s.status).toBe('open')
     expect(s.fiscalStatus).toBe('failed')
-    expect(s.fiscalError).toBe(CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR)
+    expect(s.fiscalError).toBe(error)
     expect(s.zNotRun).toBeUndefined()
     expect(s.zInDoubtAt).toBeTruthy()
-    expect(s.closeNotRecorded).toMatchObject({ error: CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR })
+    expect(s.closeNotRecorded).toMatchObject({ error })
     expect(!!s.closeNotRecorded.zOnDevice).toBe(zOnDevice)
     expect(!!s.closeNotRecorded.withoutFiscal).toBe(!zOnDevice)
   }
@@ -2000,7 +2004,21 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.cashRegister.requireConnectedDevice': false } }).exec()
     away(w)
     // The gate off and nothing holding the device: the Z is the device's, printed there by hand (#1266).
-    expect((await notRecorded(() => press(w, {}))).status).toBe(500)
+    const r = await notRecorded(() => press(w, {}))
+    expect(r.status).toBe(500)
+    // Its code, and words its cashier follows: close again without a fiscal report, no manager needed (ninth review).
+    expect(r.json.code).toBe('close_not_recorded_without_fiscal')
+    expect(r.json.zOnDevice).toBe(true)
+    expect(r.json.message).toContain('close it again without a fiscal report')
+    expect(r.json.message).not.toContain('manager')
+    expect(receiptRefusalKey(r.json)).toBe('pos.close.notRecordedZOnDevice')
+    for (const loc of LOCALES) {
+      for (const key of ['pos.close.notRecordedZOnDevice', 'pos.sessions.closeNotRecordedZOnDeviceTitle']) {
+        expect({ loc, key, text: typeof textOf(catalogue(loc), key) }).toEqual({ loc, key, text: 'string' })
+      }
+    }
+    expect(textOf(catalogue('en'), 'pos.close.notRecordedZOnDevice')).not.toContain('manager')
+    expect(textOf(catalogue('en'), 'pos.sessions.closeNotRecordedZOnDeviceTitle')).not.toContain('manager')
     await leftForAPerson(w, true)
     // The device is held again by the night's pass: a Z would print over the one by hand.
     reconnect(w)
@@ -2035,7 +2053,8 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     expect(r.status).toBe(500)
     expect(r.json.code).toBe('close_not_recorded_without_fiscal')
     expect(r.json.message).not.toContain('fiscal day was closed')
-    expect(r.json.message).toContain('close it again without a fiscal report')
+    expect(r.json.message).toContain('close it again without a fiscal report (a manager can)')
+    expect(r.json.zOnDevice).toBeUndefined()
     expect(receiptRefusalKey(r.json)).toBe('pos.close.notRecordedWithoutFiscal')
     // The automatic close's Z printed, and its close could not be recorded.
     const v = await world()
@@ -2057,13 +2076,14 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
       for (const key of [
         'pos.close.notRecorded', 'pos.close.notRecordedWithoutFiscal', 'pos.close.zNotRecorded', 'pos.close.zInDoubtNotRecorded', 'pos.close.notRecordedTitle',
         'pos.sessions.closeNotRecorded', 'pos.sessions.closeNotRecordedTitle', 'pos.sessions.closeNotRecordedWithoutFiscalTitle', 'pos.sessions.closeNotRecordedZPrintedTitle',
+        'pos.close.notRecordedZOnDevice', 'pos.sessions.closeNotRecordedZOnDeviceTitle',
       ]) {
         expect({ loc, key, text: typeof textOf(catalogue(loc), key) }).toEqual({ loc, key, text: 'string' })
       }
     }
   })
 
-  it('a Tremol Z refused with a receipt open that LGR is not printing says so, for a person to finish or cancel on the device; the pass prints nothing', async () => {
+  it('a Tremol Z refused with a receipt open, nothing of LGR\'s in doubt: a manager finishes it on the device, never "cancel"; the pass prints nothing', async () => {
     // A person presses Close: the device answers the Z, which holds its turn, that a receipt is open (34h).
     const w = await world()
     unregisterPrinter(w.deviceId)
@@ -2071,17 +2091,18 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     registerPrinter(w.deviceId, noReadsDriver(async () => { asked++; throw tremolRefusal(0x34) }))
     const r = await press(w, {})
     expect(r.status).toBe(409)
-    expect(r.json.code).toBe('receipt_open_not_lgrs')
+    expect(r.json.code).toBe('device_receipt_open')
     expect(r.json.message).not.toContain('A sale is printing')
-    expect(r.json.message).toContain('Finish or cancel that receipt on the device')
-    expect(receiptRefusalKey(r.json)).toBe('pos.close.receiptOpenNotLgrs')
-    for (const loc of LOCALES) expect({ loc, text: typeof textOf(catalogue(loc), 'pos.close.receiptOpenNotLgrs') }).toEqual({ loc, text: 'string' })
+    expect(r.json.message).toContain('A manager finishes that receipt on the device')
+    expect(r.json.message).not.toMatch(/cancel|not printing|not LGR/i)
+    expect(receiptRefusalKey(r.json)).toBe('pos.close.deviceReceiptOpen')
+    for (const loc of LOCALES) expect({ loc, text: typeof textOf(catalogue(loc), 'pos.close.deviceReceiptOpen') }).toEqual({ loc, text: 'string' })
     let s = await sessionOf(w.sessionId)
     expect(s.status).toBe('open')
     expect(s.fiscalStatus).toBeUndefined()
     // The pass, as it does today: it leaves the session, owes nothing, and prints nothing; the next pass asks again.
     for (let pass = 0; pass < 2; pass++) {
-      expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'receipt_open_not_lgrs' }])
+      expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'device_receipt_open' }])
     }
     s = await sessionOf(w.sessionId)
     expect(s.status).toBe('open')
@@ -2126,14 +2147,15 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
   it('what the database threw never reaches the session or the answer: only the log', async () => {
     const w = await world()
     await postingOn(w)
-    const host = 'connect ECONNREFUSED mongo-0.mongo.lgr.svc.cluster.local:27017 (10.42.0.17)'
+    // Reserved example values (RFC 6761 `.invalid`, RFC 5737 TEST-NET-1), never a host of ours.
+    const host = 'connect ECONNREFUSED db.example.invalid:27017 (192.0.2.17)'
     const r = await notRecorded(() => press(w, { closeWithoutFiscal: true }), host)
     expect(r.status).toBe(500)
     const s = await sessionOf(w.sessionId)
     expect(s.closeNotRecorded).toBeTruthy()
     for (const said of [JSON.stringify(r.json), JSON.stringify(s)]) {
-      expect(said).not.toContain('mongo-0')
-      expect(said).not.toContain('10.42.0.17')
+      expect(said).not.toContain('db.example.invalid')
+      expect(said).not.toContain('192.0.2.17')
       expect(said).not.toContain('ECONNREFUSED')
     }
   })
@@ -2181,6 +2203,159 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     expect(s.zInDoubtAt).toBeUndefined()
     expect(s.zNotRun).toBeUndefined()
     expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([])
+  })
+
+  // ── The ninth review ──────────────────────────────────────────────────────────────────────────────────────────
+
+  it('a Tremol Z refused with a receipt open, while a sale or a storno on that device is in doubt: the words name it, point to settling it, never "cancel"', async () => {
+    const w = await world()
+    const sold = await w.sell(2)
+    expect(sold.status).toBe(200)
+    const saleId = String(sold.json.transaction.id)
+    const done = await w.storno(saleId)
+    expect(done.status).toBe(200)
+    const stornoId = String(done.json.transaction?.id ?? done.json.document?.id)
+    const sale: any = await Invoice.findById(saleId).lean().exec()
+    const storno: any = await Invoice.findById(stornoId).lean().exec()
+    expect(sale.register.fiscalDeviceNumber).toBe('ED123456')
+    expect(storno.register.fiscalDeviceNumber).toBe('ED123456')
+    // The sale was cut on the device (a dropped bridge, a pod that restarted): `unknown`, its money counted. Nothing in
+    // this process saw it (another pod's, or before the restart).
+    await Invoice.updateOne({ _id: saleId }, { $set: { 'register.fiscal.state': 'unknown' } }).exec()
+    // The device is a Tremol now, and it answers the Z that a receipt is open (34h).
+    unregisterPrinter(w.deviceId)
+    registerPrinter(w.deviceId, noReadsDriver(async () => { throw tremolRefusal(0x34) }))
+    const r = await press(w, {})
+    expect(r.status).toBe(409)
+    expect(r.json.code).toBe('device_receipt_open_in_doubt')
+    expect(r.json.receipts).toEqual([{ id: saleId, number: sale.invoiceNumber }])
+    expect(r.json.message).toContain(sale.invoiceNumber)
+    expect(r.json.message).toContain('Cash Register Sales')
+    expect(r.json.message).not.toMatch(/cancel|not printing|not LGR|none of LGR/i)
+    expect(receiptRefusalKey(r.json)).toBe('pos.close.deviceReceiptOpenInDoubt')
+    for (const loc of LOCALES) {
+      for (const key of ['pos.close.deviceReceiptOpenInDoubt', 'pos.close.deviceReceiptOpenMaybeInDoubt', 'pos.close.deviceReceiptOpen']) {
+        expect({ loc, key, text: typeof textOf(catalogue(loc), key) }).toEqual({ loc, key, text: 'string' })
+      }
+      expect({ loc, numbers: String(textOf(catalogue(loc), 'pos.close.deviceReceiptOpenInDoubt')).includes('{numbers}') }).toEqual({ loc, numbers: true })
+    }
+    for (const key of ['pos.close.deviceReceiptOpenInDoubt', 'pos.close.deviceReceiptOpenMaybeInDoubt', 'pos.close.deviceReceiptOpen']) {
+      expect(String(textOf(catalogue('en'), key))).not.toMatch(/cancel/i)
+    }
+    let s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.fiscalStatus).toBeUndefined()
+    // The pass waits the same way, and prints nothing.
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'device_receipt_open_in_doubt' }])
+    s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.zOwed).toBeUndefined()
+    // A storno in doubt on that device is named the same way.
+    await Invoice.updateOne({ _id: saleId }, { $set: { 'register.fiscal.state': 'printed' } }).exec()
+    await Invoice.updateOne({ _id: stornoId }, { $set: { 'register.fiscal.state': 'unknown' } }).exec()
+    const st = await press(w, {})
+    expect(st.json.code).toBe('device_receipt_open_in_doubt')
+    expect(st.json.receipts).toEqual([{ id: stornoId, number: storno.invoiceNumber }])
+    // Both settled: nothing of LGR's in doubt, and nothing seen left open here: a manager finishes it on the device.
+    await Invoice.updateOne({ _id: stornoId }, { $set: { 'register.fiscal.state': 'printed' } }).exec()
+    expect((await press(w, {})).json.code).toBe('device_receipt_open')
+    // This process saw a receipt of LGR's left open on the device, and nothing in doubt names it: maybe that one still.
+    noteReceiptCommand(w.deviceId, 'openFiscalReceipt', true)
+    try {
+      const seen = await press(w, {})
+      expect(seen.json.code).toBe('device_receipt_open_in_doubt')
+      expect(seen.json.receipts).toEqual([])
+      expect(seen.json.message).not.toMatch(/cancel/i)
+      expect(receiptRefusalKey(seen.json)).toBe('pos.close.deviceReceiptOpenMaybeInDoubt')
+    } finally {
+      // What this process saw of the device goes with the test: a read that says none is open.
+      noteReceiptCommand(w.deviceId, 'isReceiptOpen', true, false)
+    }
+  })
+
+  it('a session that carries LGR\'s Z, put back after the automatic close could not record it, is told z_not_recorded, never close_interrupted', async () => {
+    const w = await world()
+    await postingOn(w)
+    // The automatic close's Z prints, and its close cannot be recorded: nobody was there to be told.
+    expect((await notRecorded(() => autoCloseTick(AFTER_TIME))).outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'z_not_recorded' }])
+    expect(zs(w)).toBe(1)
+    const left = await sessionOf(w.sessionId)
+    expect(left.closeInterruptedUntold).toBe(true)
+    expect(left.fiscalClosedAt).toBeTruthy()
+    // The close itself, reached with the session as a route read it before the mark (the claim's pre-image says it).
+    const told = await closeSession({
+      orgId: w.orgId, id: w.sessionId, session: { ...left, closeInterruptedUntold: undefined }, user: { id: String(w.user._id) },
+      body: { counted: { cash: 100 } }, isManager: true, status: (code: number, body: any) => ({ status: code, ...body }),
+    })
+    expect(told).toMatchObject({ status: 409, code: 'z_not_recorded' })
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { closeInterruptedUntold: true } }).exec()
+    // The first press, at the route.
+    const r = await press(w, {})
+    expect(r.status).toBe(409)
+    expect(r.json.code).toBe('z_not_recorded')
+    expect(r.json.message).toContain('The fiscal day was closed on the device')
+    expect(r.json.message).toContain('without a fiscal report')
+    expect(receiptRefusalKey(r.json)).toBe('pos.close.zNotRecorded')
+    // Closed as it says, without a fiscal report: no second Z.
+    expect((await press(w, { closeWithoutFiscal: true })).status).toBe(200)
+    expect(zs(w)).toBe(1)
+  })
+
+  it('a Z that printed and could not be recorded marks the session zPrinted on its first failure, and a later refusal never drops it', async () => {
+    // The automatic close's Z prints, and its record fails: the chip's mark from the first failure.
+    const v = await world()
+    await postingOn(v)
+    await notRecorded(() => autoCloseTick(AFTER_TIME))
+    expect(zs(v)).toBe(1)
+    expect((await sessionOf(v.sessionId)).closeNotRecorded).toMatchObject({ error: Z_NOT_RECORDED, zPrinted: true })
+    unregisterPrinter(v.deviceId)
+    // A person's close: the same.
+    const w = await world()
+    await postingOn(w)
+    expect((await notRecorded(() => press(w, {}))).json.code).toBe('z_not_recorded')
+    expect(zs(w)).toBe(1)
+    let s = await sessionOf(w.sessionId)
+    expect(s.closeNotRecorded).toMatchObject({ error: Z_NOT_RECORDED, zPrinted: true })
+    expect(s.fiscalError).toBe(Z_NOT_RECORDED)
+    // A close with a fiscal report, which the device refuses: the session still says LGR printed its Z.
+    w.sim!.refuseZ = true
+    expect((await press(w, {})).status).toBe(503)
+    s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.fiscalError).toBe(Z_NOT_RECORDED)
+    expect(s.closeNotRecorded).toMatchObject({ error: Z_NOT_RECORDED, zPrinted: true })
+    expect(s.zNotRun).toBeUndefined()
+    expect(s.zInDoubtAt).toBeTruthy()
+    expect((await autoCloseTick(AFTER_TIME)).outcomes.filter(o => o.sessionId === w.sessionId)).toEqual([])
+  })
+
+  it('a Z of LGR\'s that landed after this close\'s claim is read afresh when its record fails: z_not_recorded', async () => {
+    const w = await world()
+    await postingOn(w)
+    // Right after this close claims the session, an earlier close's Z answer lands on it (`kept`, written to whoever
+    // holds the session): the claim's pre-image does not carry it.
+    const claim = POSSession.findOneAndUpdate.bind(POSSession)
+    const lands = spyOn(POSSession, 'findOneAndUpdate').mockImplementation(((filter: any, update: any, opts: any) => {
+      const q: any = claim(filter, update, opts)
+      if (update?.$set?.status !== 'closing_control') return q
+      return { exec: async () => {
+        const pre = await q.exec()
+        await POSSession.updateOne({ _id: w.sessionId }, { $set: { fiscalClosedAt: new Date(), zReportNumber: '0000042' } }).exec()
+        return pre
+      } }
+    }) as any)
+    let r: Awaited<ReturnType<typeof press>>
+    try {
+      r = await notRecorded(() => press(w, { closeWithoutFiscal: true }))
+    } finally {
+      lands.mockRestore()
+    }
+    expect(r.status).toBe(500)
+    expect(r.json.code).toBe('z_not_recorded')
+    const s = await sessionOf(w.sessionId)
+    expect(s.fiscalError).toBe(Z_NOT_RECORDED)
+    expect(s.closeNotRecorded).toMatchObject({ zPrinted: true })
+    expect(zs(w)).toBe(0)
   })
 })
 

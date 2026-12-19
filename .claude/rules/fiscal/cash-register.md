@@ -38,11 +38,17 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   a message distinguishing a connection failure from a device error. The day is never closed
   on a fiscal error. The one exception is a Z the driver refused because a sale is printing on
   it: nothing failed, so 409 `receipt_open`, the device untouched, and no failure on the session.
-  ⚠ "A sale is printing" only while LGR's own turn is in flight (`device_busy`, an Eltrade's own receipt): a Tremol
-  that refuses the Z with a receipt open (34h, 36h, 37h) answers a Z that holds the device's turn, so the receipt is
-  none of LGR's, and the close says so (409 `receipt_open_not_lgrs`: finish or cancel it on the device, then close
-  again; #1349, eighth review). LGR never cancels a Tremol receipt by itself: nothing on a physical one proves what
-  that does. The automatic close leaves such a session as any wait (no print, the next pass looks again).
+  ⚠ "A sale is printing" only while LGR's own turn is in flight (`device_busy`, an Eltrade's own receipt). A Tremol
+  that refuses the Z with a receipt open (34h, 36h, 37h) answers a Z that holds the device's turn, which proves only
+  that this process has no command out now: a sale of LGR's cut by a dropped bridge, a pod restart or a holder that
+  moved pods leaves its receipt open (Tremol has no `cancelFiscalReceipt`), its sale `unknown` with its money counted.
+  ⚠ **So the close never says the receipt is not LGR's, and never tells anyone to cancel it**: a cancelled sale of LGR's
+  is a Z without a sale the session has (#1349, ninth review). When this process saw a receipt left open there
+  (`receiptLeftOpen`) or a sale or storno printed on that device is in doubt (any session), it answers 409
+  `device_receipt_open_in_doubt` (it may be a sale of LGR's still in doubt, named: settle it under Cash Register Sales,
+  then close again); otherwise 409 `device_receipt_open` (a manager finishes the receipt on the device, then closes
+  again). LGR never cancels a Tremol receipt by itself: nothing on a physical one proves what that does. The automatic
+  close leaves such a session as any wait (no print, the next pass looks again).
 
 - `fiscalStatus: 'skipped'` when the warehouse has **no** active device (regal may run without
   one). A device that exists but fails is never silently skipped — only `closeWithoutFiscal`
@@ -152,7 +158,7 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
   not this one). ⚠ **A person's close that could not be recorded is a failure of its own, never a wait, on ANY
   session** (sixth and seventh reviews): without a fiscal report, with the gate off or with no device, LGR printed no Z
   and the Z may be on the device by hand. It leaves a mark the pass skips: `fiscalStatus: 'failed'` with
-  `CLOSE_NOT_RECORDED_ERROR` (or `…_WITHOUT_FISCAL_ERROR`) and no `zNotRun`, `closeNotRecorded` (in `autoClosable`;
+  `CLOSE_NOT_RECORDED_ERROR` (or `…_WITHOUT_FISCAL_ERROR`, `…_Z_ON_DEVICE_ERROR`) and no `zNotRun`, `closeNotRecorded` (in `autoClosable`;
   POS Sessions shows it, "Close not recorded"), and `zInDoubtAt` where there is a device (none without one: nothing
   can print). Put back with no mark, a session with no earlier failure was the pass's, and it ran a Z over the one by
   hand. Only the automatic close's own failure to record with nothing printed keeps `zNotRun` (`release()`: the next
@@ -162,8 +168,15 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
   when LGR printed the Z, in this close or an earlier one the session still carries (`zReportNumber`, `zReport`,
   `fiscalClosedAt`): a later close that fails to record never hides it. `z_in_doubt_not_recorded` when an automatic
   close's Z got no answer; `close_not_recorded_without_fiscal` (close again without a fiscal report) after a close
-  without one or with the Z on the device by hand; `close_not_recorded` (close again the same way) otherwise. Each says
-  HOW to close again. The screens say each by its code, in en, bg, de, mk (`receiptRefusalKey`), never its English.
+  without one or with the Z on the device by hand (`zOnDevice: true`, and no "(a manager can)": with the printer gate
+  off its cashier closes it again, #1266); `close_not_recorded` (close again the same way) otherwise. Each says HOW to
+  close again. The screens say each by its code, in en, bg, de, mk (`receiptRefusalKey`), never its English.
+- ⚠ **A session that carries LGR's Z keeps saying so** (ninth review): a Z that printed and could not be recorded marks
+  `closeNotRecorded.zPrinted` on the FIRST failure too (POS Sessions: "LGR printed this session's Z-report"), and while
+  the session carries it (`zReportNumber`, `zReport`, `fiscalClosedAt`) no later failure (a close with a fiscal report
+  the device refuses) drops that mark or puts other words in `fiscalError` (`release`, read afresh). A press on a session
+  put back after an interrupted close that carries LGR's Z is told `z_not_recorded`, never `close_interrupted` ("if it
+  did not print, close again", which runs a second Z): `interruptedAnswer`, at the close and at the session's open.
 - ⚠ **No raw database text on the session or the screen** (eighth review, the 500 rule of `platform/tenancy.md`):
   `closeNotRecorded.error` and `fiscalError` of a close that could not be recorded are fixed sentences; what the
   database threw goes to the log only.

@@ -95,10 +95,11 @@ export interface IPOSSession extends Document {
    * `fiscalStatus: 'failed'` with no `zNotRun`, so the automatic close never takes it (`autoClosable`). Either LGR
    * printed no Z for it (`withoutFiscal`: a manager's close without a fiscal report; `zOnDevice`: the printer gate off,
    * the Z on the device by hand; neither: a session with no device, where nothing prints), or the session carries a Z
-   * LGR printed in an earlier close whose record failed too (`zPrinted`: the fiscal day is closed on the device).
-   * `error` is the fixed sentence the session says (never what the database threw: that is logged). POS Sessions shows
-   * it on an open session, by those flags; a close that completes clears it, and so does a close that records a failure
-   * of its own.
+   * LGR printed, in this close or an earlier one, that could not be recorded (`zPrinted`: the fiscal day is closed on
+   * the device; set on the first failure too, ninth review). `error` is the fixed sentence the session says (never what
+   * the database threw: that is logged). POS Sessions shows it on an open session, by those flags; a close that
+   * completes clears it, and so does a close that records a failure of its own, unless the session carries LGR's Z
+   * (`zPrinted` stays, `session-close.ts#release`).
    */
   closeNotRecorded?: { at: Date; error?: string; zOnDevice?: boolean; withoutFiscal?: boolean; zPrinted?: boolean }
   /**
