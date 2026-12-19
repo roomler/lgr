@@ -459,3 +459,43 @@ Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
 - A connection kept from before the switch, or a TLS session resumed from one, still carries the
   old certificate, legitimately: only that master holds the session. A probe of the old CA must
   make a full handshake (a fresh client) to see it refused.
+
+## The ingresses hold a request while the API is away (2026-12-19, FR-20.124, B49)
+
+- Every ingress reaches the API through `ingress::Way`: `forward` (the LAN and the console) by its steps
+  (`Way::enter`, `Held::now`, `Held::read_whole`, `Held::wait`), the tunnel's `http_stream` and `ws_stream` by
+  `Way::dial`. A refused port or a hold keeps the request waiting, unsent, up to 10 s from `Way::enter`, then 503
+  with `Retry-After`; over the cap (256, of which the tunnel takes 192 at most, so the LAN and the console always keep
+  64) at once. A request the port took keeps the 502 of today. Never dial the API's port elsewhere for a request.
+- ⚠ **Every connect to the API's port is bounded (`ingress::CONNECT_BOUND`, 250 ms: longer is a refusal), and a
+  request is counted against the cap before its first connect (`Way::enter`)**: on Windows a refused connect to
+  loopback takes about 2 s, and a request counted only after it let a full cap answer 2 s late.
+- ⚠ **The way is found by the API's first port and secret** (`ingress::ways`), never kept in `Upstream`: `main.rs`
+  builds one `Upstream` for the LAN and the console and another for the tunnel, so only a shared key gives them one
+  hold and one cap. Read where a request goes from `way().place()`, never from `Upstream.port` or `.secret`.
+- ⚠ **A held request's body is read whole on the LAN and the console (`Held::read_whole`, at most 256 KiB, within the
+  budget), or a client that goes is not seen**: hyper (1.12) watches a connection for its client's close only once it
+  has reached the end of the request's body, and it reads a body only as it is taken (one piece in its body channel
+  after a first read of 8 KB; a chunked body's last chunk and an `Expect: 100-continue` body not at all). Left unread,
+  a held sale of about 12 KB whose page closed could go to the API after the hold (measured before the fix: 6 of a
+  declared 100 000 bytes sent, and 300 000 of 400 000, each went on cut short). Read whole, the close ends the
+  connection (`half_close(false)`) and the request waiting in it. A body over 256 KiB is answered 503 at once, one
+  that does not end within the budget 503 at its end, neither sent. `Expect: 100-continue` is let continue during the
+  hold, so the client is seen as any other. A request that is not held (the API there, no hold on) streams its body
+  as before.
+  While it is collected a held body takes about twice its size in memory: about 2 × 256 KiB at most, per request.
+- ⚠ **A known limit: a client that sends anything after a held request's body is not watched: its close is seen only
+  when the request is sent.** hyper (1.12, `conn.rs` `mid_message_detect_eof`) looks for the close only while its read
+  buffer is empty, and a pipelined request or a stray CRLF stays in it, so the held request goes to the API at the
+  release. Left so in B49: no LGR client pipelines (browsers do not, the desktop's proxy is a hyper client), and the
+  sale's `Idempotency-Key` backs the rest. `ingress.rs#pipelined_client_close_is_not_seen_known_limit` pins it as it
+  is (the request behind it never reached the API, on Windows and Linux); a fix (a watcher of the raw socket's FIN)
+  flips that test.
+- ⚠ **The log line the node lane reads is `ingress::DROPPED_WORDS`, at info**: "a held request was dropped, never
+  sent: its client went". `ingress.rs#the_log_says_at_info_that_a_held_request_was_dropped_never_sent` pins both;
+  change neither without the lane. ⚠ It is logged for more than a client gone: for a chunked body that is malformed,
+  and for every request still held when a round ends (`Connections::close` ends their connections). The lane reads
+  it only from a window that excludes a round's end.
+- Through the tunnel the body waits unread (global sends no more than the stream's window), global's `tun-cancel`
+  aborts the stream's task, and a `tun-ws-close` read while an upgrade is held (`tunnel.rs#gone`) ends it. A held
+  WebSocket answered 503 reaches the browser as a close with code 1011: lgrai.app answered its upgrade 101 already.
