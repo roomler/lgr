@@ -273,9 +273,13 @@ moment").
 ## A booked movement's partner, changed alone (owner, 2026-12-19, #1391)
 
 - **A completed movement no document holds (no `invoiceId`) keeps its partner field open** on its page, without Edit
-  (`movement-actions#movesParty`: `movements.edit` or `movements.edit-booked`; a transfer-only session its transfers).
-  Once the field names another partner the bar offers „Запази контрагента" (`party-save`), which sends
+  (`movement-actions#movesParty`: `movements.edit-booked` alone, as the server's PUT on a completed movement asks, 403
+  `edit_booked_forbidden`; a transfer-only session its transfers).
+  Once the field names another partner the bar offers „Запази контрагента" (`party-save`, Ctrl+S too), which sends
   `PUT /warehouse/movement/:id` with `{ contactId }` ALONE: no lines, no revision, nothing booked again. A movement a
   document holds keeps the field closed and says it follows its document (`partyFollowsDocument`): the document's
   save carries its party there (`document/movement-party.ts`). What the page holds of its read is
   `composables/movement-state.ts` (`movementStateOf`), moved out of the view to pay for this.
+- ⚠ **A restore from Pending Changes (`?restore=`) reads the movement's state first** (`fetchItem({ stateOnly: true })`
+  before `tryRestore()`): the restore brings back the fields alone, and the page kept `{ status: 'draft' }`, so a
+  restored completed movement offered Save and Save and confirm with a full body.

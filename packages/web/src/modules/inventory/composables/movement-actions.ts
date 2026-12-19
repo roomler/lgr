@@ -71,11 +71,12 @@ export function editsBooked(
  * #1391 (owner, 2026-12-19): a completed movement made by hand (no document holds it) changes its partner alone, without
  * Edit: the field stays open, and its save sends `{ contactId }` and nothing else (`PUT /warehouse/movement/:id`). A
  * movement a document holds follows its document's party (`partyFollowsDocument`): it changes there. The server has
- * the last word.
+ * the last word: a PUT on a completed movement needs `movements.edit-booked` (403 `edit_booked_forbidden`), so
+ * `movements.edit` alone does not open the field.
  */
 export function movesParty(m: Pick<StockMovementDetail, 'status' | 'invoiceId' | 'type'>, who: MovementViewer): boolean {
   return m.status === 'completed' && !m.invoiceId && (!who.transferOnly || m.type === 'transfer')
-    && (who.can('movements.edit') || who.can('movements.edit-booked'))
+    && who.can('movements.edit-booked')
 }
 
 /** #1391: a completed movement a document holds names that document's party, and changes with it. */
@@ -182,6 +183,8 @@ interface ActionLook {
   titleKey?: string
   /** Ctrl+Enter runs it (FR-22.52). */
   primary?: boolean
+  /** Ctrl+S runs it (FR-22.52): an action that saves under another word than „Запази" („Запази контрагента"). */
+  save?: boolean
 }
 
 export const MOVEMENT_ACTION_LOOKS: Record<MovementActionKey, ActionLook> = {
@@ -198,7 +201,7 @@ export const MOVEMENT_ACTION_LOOKS: Record<MovementActionKey, ActionLook> = {
   'booked-cancel': { labelKey: 'common.cancel', icon: 'mdi-close', color: '', variant: 'outlined', key: 'booked-cancel', testId: 'movement-booked-cancel' },
   'revert': { labelKey: 'warehouse.revert.action', icon: 'mdi-undo-variant', color: 'error', variant: 'outlined', key: 'revert', testId: 'movement-revert' },
   'print': { labelKey: 'warehouse.printMovement', icon: 'mdi-printer', color: '', variant: 'outlined', key: 'print', testId: 'movement-print' },
-  'party-save': { labelKey: 'warehouse.partyEdit.save', icon: 'mdi-content-save', color: 'primary', key: 'party-save', testId: 'movement-party-save', primary: true },
+  'party-save': { labelKey: 'warehouse.partyEdit.save', icon: 'mdi-content-save', color: 'primary', key: 'party-save', testId: 'movement-party-save', primary: true, save: true },
 }
 
 type Translate = (key: string) => string

@@ -284,3 +284,6 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   re-prices on a change of party asks the same helper. A saved cash sale counts as issued whatever its status: its
   terminal keeps the party field open (a storno or a payment receipt does not), and its Save sends `{ contactId }`
   ALONE (`parts/saving.ts#onSaveParty`): a till's sale refuses any other field `409 register_document_immutable`.
+  ⚠ A restore from Pending Changes (`?restore=`) brings back the fields alone: on a stored document `load.ts#mountForm`
+  reads its state first (`readRecordState`: status, number, the read), while the form still takes no typing, and then
+  restores; without it the status stayed 'draft' and a restored issued document re-priced on a party change.

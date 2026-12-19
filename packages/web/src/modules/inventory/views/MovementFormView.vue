@@ -726,8 +726,10 @@ function syncGrWithUpdateFromLines() {
   if (any) grWithUpdate.value = true
 }
 
-async function fetchItem() {
-  if (!isEdit.value) return
+/** Read the movement; true when read. #1391: `stateOnly` (a restore from Pending Changes) leaves the form's fields:
+ *  without it a restored completed movement kept `{ status: 'draft' }` and offered Save with a full body. */
+async function fetchItem(opts?: { stateOnly?: boolean }): Promise<boolean> {
+  if (!isEdit.value) return false
   loading.value = true
   loadStarted()
   try {
@@ -735,6 +737,7 @@ async function fetchItem() {
     // The page names the movement by its SM- number (FR-22.29): the one read sends it as `number` too.
     movement.value = movementStateOf(detail, viewer)
     bookedLoaded(detail)
+    if (opts?.stateOnly) return true
     // ⚠ A booked movement names an external side in `externalFromWarehouseId` / `externalToWarehouseId`:
     // its stock fields name only the warehouses whose stock it moved. The page shows the side either way.
     await markLoaded(async () => {
@@ -753,8 +756,10 @@ async function fetchItem() {
       // (its watcher), and that is awaited here: seeding is part of the load, not an edit.
       if ((wasOn && !readonly.value) || (!wasOn && grWithUpdate.value)) await seedUnseededLines()
     })
+    return true
   } catch (e: any) {
     loadFailed(e)
+    return false
   } finally {
     loading.value = false
   }
@@ -1174,6 +1179,8 @@ async function prefillFromProduct(id: string) {
 
 onMounted(async () => {
   await Promise.all([fetchWarehouses(), partners.search(), fetchCategories()])
+  // #1391: a stored movement restored from the panel reads its state first, while the form takes no typing.
+  if (isEdit.value && route.query.restore && !(await fetchItem({ stateOnly: true }))) return
   if (tryRestore()) return
   if (isEdit.value) {
     await fetchItem()

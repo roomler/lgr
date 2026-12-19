@@ -17,6 +17,15 @@ export function repricesOnContactChange(doc: { isNew: boolean; status: string; d
 }
 
 /**
+ * #1391: the stored document's own state, which the form reads beside its fields (`load.ts`). A restore from Pending
+ * Changes (`?restore=`) brings back the fields alone: without this read the form kept its default 'draft', and a
+ * contact change on a restored issued document re-priced its lines (`409 fiscally_paid`).
+ */
+export function recordStateOf(doc: { status?: string | null; invoiceNumber?: string | null }): { status: string; number: string } {
+  return { status: doc.status || 'draft', number: doc.invoiceNumber || '' }
+}
+
+/**
  * #1391: whether a saved document on the cash-sale terminal may change its party. A sale may (a till's too: the server
  * takes a body of `{ contactId }` alone for it, and refuses any other field `409 register_document_immutable`); a
  * storno, a payment receipt or a payment storno opened there changes nothing.

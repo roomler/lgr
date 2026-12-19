@@ -1,11 +1,13 @@
 import { describe, it, expect, afterAll } from 'bun:test'
+import { readFileSync } from 'fs'
+import { join, resolve } from 'path'
 import { Vue, memoryStorage } from '../helpers/vue-harness'
 
 // The form's modules read the stored theme as they load (`plugins/vuetify.ts`): storage first, then the part.
 const storage = memoryStorage()
 afterAll(() => storage.restore())
 const { useFormParty } = await import('../../../web/src/modules/invoicing/composables/document-form/parts/party')
-const { repricesOnContactChange, cashSalePartyMovable, storedPartyId } = await import(
+const { repricesOnContactChange, cashSalePartyMovable, storedPartyId, recordStateOf } = await import(
   '../../../web/src/modules/invoicing/composables/document-form/contact-change'
 )
 
@@ -141,5 +143,31 @@ describe('parts/party.ts#onContactChange', () => {
     const draft = formOf({ isEdit: true, status: 'draft' })
     draft.party.onContactPicked({ _id: 'c2' })
     expect(draft.repriced.count).toBe(1)
+  })
+})
+
+describe('a stored document restored from Pending Changes reads its state first (#1391)', () => {
+  // `?restore=` brings back the person's fields and read no document: the form kept its default 'draft', and a contact
+  // change on a restored issued document re-priced its lines (409 fiscally_paid).
+  const PACKAGES = resolve(import.meta.dir, '../../..')
+  const read = (rel: string) => readFileSync(join(PACKAGES, rel), 'utf8').replace(/\r\n/g, '\n')
+
+  it('the state a read gives is the stored one, and an issued one is not priced again', () => {
+    expect(recordStateOf({ status: 'sent', invoiceNumber: 'INV-1' })).toEqual({ status: 'sent', number: 'INV-1' })
+    expect(recordStateOf({})).toEqual({ status: 'draft', number: '' })
+    const restored = recordStateOf({ status: 'paid', invoiceNumber: 'INV-3000102352' })
+    expect(repricesOnContactChange({ isNew: false, status: restored.status, docType: 'invoice' })).toBe(false)
+  })
+
+  it('the form reads the state of a stored document before it restores, and the restore keeps its fields', () => {
+    const load = read('web/src/modules/invoicing/composables/document-form/parts/load.ts')
+    const mount = load.slice(load.indexOf('function mountForm('))
+    const reads = mount.indexOf('if (isEdit.value && route.query.restore && !(await readRecordState())) return')
+    expect(reads).toBeGreaterThan(-1)
+    expect(reads).toBeLessThan(mount.indexOf('tryRestore()'))
+    // The read of the state assigns no field of the form.
+    const state = load.slice(load.indexOf('async function readRecordState('), load.indexOf('async function loadDocument('))
+    expect(state).toContain('takeRecordState(data.invoice)')
+    expect(state).not.toMatch(/\bform\.\w/)
   })
 })
