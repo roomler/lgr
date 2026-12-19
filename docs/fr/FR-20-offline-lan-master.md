@@ -2012,19 +2012,24 @@ request that the port refuses, the API being away between two of its starts unde
 finds the supervisor's hold on, waits, unsent, up to 10 s from when the ingress first tries the API for it, and then
 goes to the API the supervisor names at that moment; a connect to the API's port that takes longer than 250 ms counts
 as refused. A request still waiting at 10 s is answered 503 with `Retry-After: 5`, and one that would make more than
-256 wait at once, on the master's ingresses together, is answered so at once; requests through lgrai.app take at most
-192 of the 256, so the shop's network and the console always keep 64: none of these reached the API, so sending it
-again books nothing twice. On the shop's network and the console a waiting request's body is read whole into the
-master's memory while it waits, up to 256 KiB, an `Expect: 100-continue` body too (its `100 Continue` is answered
-during the wait), and a body over 256 KiB, or one that does not end within the 10 s, is answered 503 the same way,
-never sent; through lgrai.app the body waits unread, as lgrai.app sends no more of it than the stream's window. A
+256 in the hold or in their first connect, on the master's ingresses together, is answered so at once; requests
+through lgrai.app take at most 192 of the 256, so the shop's network and the console always keep 64: none of these
+reached the API, so sending it again books nothing twice. A burst of more than 256 while the API is up but slow to
+accept them is answered 503 at once too. On the shop's network and the console a waiting request's body is read whole
+into the master's memory while it waits, up to 256 KiB, an `Expect: 100-continue` body too (its `100 Continue` is
+answered during the wait), and a body over 256 KiB, or one that does not end within the 10 s, is answered 503 the same
+way, never sent; through lgrai.app the body waits unread, as lgrai.app sends no more of it than the stream's window. A
 WebSocket upgrade waits as a request does; through lgrai.app, which has answered the browser's upgrade already, one
 answered 503 reaches the browser as a close with code 1011. A request whose client goes while it waits is dropped and
-never sent: on the shop's network and the console the client that closes its connection, its body sent whole or not;
-through lgrai.app the browser whose request lgrai.app cancels or whose socket it closes. A request that does not wait,
+never sent: on the shop's network and the console the client that closes its connection, its body sent whole or not,
+but for the limit that follows; through lgrai.app the browser whose request lgrai.app cancels or whose socket it
+closes. A known limit: on the shop's network and the console a client that sends anything after a waiting request's
+body (a request pipelined behind it, a stray line end) is not watched: its close is seen only when the request is
+sent, so that request goes to the API when the wait ends. No LGR client pipelines (browsers do not, LGR Desktop's
+proxy does not), and a sale sent again with its `Idempotency-Key` is not booked twice. A request that does not wait,
 the API being there and no hold on, goes to it at once, its body as it arrives. A request the API's port took and
-never answered keeps the 502 of before: its outcome is unknown. The supervisor turns the hold on and names another
-API around a handover (the block "The supervisor hands over"); until then a restart of the API alone is held by the
+never answered keeps the 502 of before: its outcome is unknown. The supervisor turns the hold on and names another API
+around a handover (the block "The supervisor hands over"); until then a restart of the API alone is held by the
 refusal of its port. (B49)
 
 ---
