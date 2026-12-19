@@ -119,6 +119,11 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'session_closing_automatically': return 'pos.close.closingAutomatically'
     // #1349 (fourth review): this close lost its hold on the session while it waited for the device: another took over.
     case 'close_taken_over': return 'pos.close.takenOver'
+    // #1349 (seventh review): a close that could not be recorded, by what happened on the device: only a Z LGR printed
+    // says the fiscal day was closed.
+    case 'close_not_recorded': return 'pos.close.notRecorded'
+    case 'z_not_recorded': return 'pos.close.zNotRecorded'
+    case 'z_in_doubt_not_recorded': return 'pos.close.zInDoubtNotRecorded'
     case 'z_owed': return Z_OWED_KEYS[String(data.reason)] ?? Z_OWED_KEYS.failed
     // FR-9.12: the owed Z by hand (POS Sessions): it is owed no more, or an attempt may have printed and a manager says.
     case 'z_not_owed': return 'pos.sessions.zNotOwed'

@@ -87,9 +87,12 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
   counter proves only a Z that printed: one that did not move (a card-only day, registers at 0) is `unknown`, never
   "not printed". ⚠ An Eltrade refusal with `noPaper` / `printerFailure` in its answer is NOT a Z that never ran
   (`zRefusedMidPrint`): it may have closed the day, so it is `unknown` for a manager, its attempt kept. A Tremol's
-  "Out of paper, printer failure", "Overheated printer thermal head" and "Interrupted power supply in fiscal receipt"
-  (`tremol.ts#TREMOL_MID_PRINT`) are the same (sixth review). ⚠ The Tremol status table comes from ErpNet.FP's source
-  and was never read against a physical Tremol: what a real one answers on a Z that stops mid-print is unproven.
+  "Out of paper, printer failure" (31h) and "Overheated printer thermal head" (3Ch) (`tremol.ts#TREMOL_MID_PRINT`) are
+  the same (sixth review). ⚠ **A Tremol's "Interrupted power supply in fiscal receipt" (3Dh) is a receipt still
+  pending, not a Z that may have printed** (seventh review, the coordinator's ruling): an earlier receipt was cut by
+  the power, and the Z did not run. It is `busy` as an open receipt (34h, 36h, 37h; `TREMOL_RECEIPT_OPEN`,
+  `receipt_open`): the close waits and is tried again, nothing owed. ⚠ The Tremol status table comes from ErpNet.FP's
+  source and was never read against a physical Tremol: what a real one answers on a Z that stops mid-print is unproven.
   ⚠ **`judgeLostZ` reads what a person on the keypad can change** (fourth review, no guard): registers refilled by hand
   (a service-in) after a Z that printed read "not printed", and the owed Z prints a second, empty Z, which the session
   keeps as its own; after a card-only day (registers at 0) a receipt printed by hand on the keypad moves the counter, and
@@ -139,10 +142,17 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
   and the failure it names stay (fifth review). Unset there, a session a person's refused close had left to the
   automatic close was skipped by every later pass (`autoClosable`), with no chip. Only a close that records a failure
   of its own replaces the mark, and it clears `autoCloseLeft` too (the chip spoke of the automatic close's failure,
-  not this one). ⚠ **A person's close that could not be recorded is a failure of its own, never a wait**
-  (`releaseUnrecorded`, sixth review): without a fiscal report or with the gate off its Z is the person's, by hand, and a
-  `zNotRun` kept over it let the next pass run a Z over that one. Only the automatic close's own failure to record
-  with nothing printed keeps the mark (the next pass tries again).
+  not this one). ⚠ **A person's close that could not be recorded is a failure of its own, never a wait, on ANY
+  session** (sixth and seventh reviews): without a fiscal report, with the gate off or with no device, LGR printed no Z
+  and the Z may be on the device by hand. It leaves a mark the pass skips: `fiscalStatus: 'failed'` with
+  `CLOSE_NOT_RECORDED_ERROR` and no `zNotRun`, `closeNotRecorded` (in `autoClosable`; POS Sessions shows it, "Close not
+  recorded"), and `zInDoubtAt` where there is a device. Put back with no mark, a session with no earlier failure was the
+  pass's, and it ran a Z over the one by hand. Only the automatic close's own failure to record with nothing printed
+  keeps `zNotRun` (`release()`: the next pass tries again, and owes the Z).
+- ⚠ **A close that could not be recorded says what happened on the device** (500; seventh review): `z_not_recorded`
+  ("The fiscal day was closed on the device") only when LGR printed the Z; `z_in_doubt_not_recorded` when an automatic
+  close's Z got no answer; `close_not_recorded` when LGR printed none. The screens say each by its code, in en, bg, de,
+  mk (`receiptRefusalKey`), never its English.
 - ⚠ **The device's presence is read again before a close owes a Z it has not yet tried** (`!zOwed.attemptedAt`;
   `deviceHeldNow`, every pod's rows): a bridge that registered on another pod since the pass looked holds the device,
   and the session waits for the next pass; a read that fails is a wait too (`presence_unread`), never a throw that

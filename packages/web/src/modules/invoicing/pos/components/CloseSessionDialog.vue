@@ -419,6 +419,12 @@ async function submit() {
       result.value = { kind: 'unknown', title: t('pos.close.takenOverTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
       return
     }
+    // #1349 (seventh review): the close could not be recorded. What happened on the device, in the org's language: the
+    // fiscal day is said to be closed only when LGR printed the Z.
+    if (['close_not_recorded', 'z_not_recorded', 'z_in_doubt_not_recorded'].includes(refused?.code)) {
+      result.value = { kind: 'error', title: t('pos.close.notRecordedTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
+      return
+    }
     result.value = refused?.code === 'receipt_open'
       // Not a failure: a sale is printing on the device, and closing again after it works.
       ? { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: t('pos.close.receiptOpen') }

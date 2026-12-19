@@ -202,15 +202,20 @@ const TREMOL_COMMAND_ERRORS: readonly string[] = [
   'Input registers overflow', 'Zero input registers', 'Unavailable transaction for correction',
   'Insufficient amount on hand',
 ]
-/** STE1 codes that say a receipt is open on the device: the command waits for it, as Eltrade's `busy`. */
-const TREMOL_RECEIPT_OPEN = new Set([0x34, 0x36, 0x37])
+/**
+ * STE1 codes that say a receipt is open on the device: the command waits for it, as Eltrade's `busy`. 3Dh, "Interrupted
+ * power supply in fiscal receipt", is one too (#1349, seventh review, the coordinator's ruling): an earlier receipt was
+ * cut by the power and is still pending, and the command, a Z included, did not run. It waits and is tried again
+ * (`receipt_open`), never "may have printed". ⚠ Read from ErpNet.FP's table, never against a physical Tremol.
+ */
+const TREMOL_RECEIPT_OPEN: ReadonlySet<number> = new Set([0x34, 0x36, 0x37, 0x3D])
 /**
  * STE1 codes of a print that failed on its way (#1349, sixth review): "Out of paper, printer failure", "Overheated
- * printer thermal head", "Interrupted power supply in fiscal receipt". On a Z the device may have closed its day before
- * the print stopped, as an Eltrade's `noPaper` / `printerFailure`: such a refusal is a Z that may have printed
- * (`owed-z.ts#zRefusedMidPrint`). ⚠ Read from ErpNet.FP's table, never against a physical Tremol.
+ * printer thermal head". On a Z the device may have closed its day before the print stopped, as an Eltrade's `noPaper` /
+ * `printerFailure`: such a refusal is a Z that may have printed (`owed-z.ts#zRefusedMidPrint`). Not 3Dh, a receipt still
+ * pending (`TREMOL_RECEIPT_OPEN`). ⚠ Read from ErpNet.FP's table, never against a physical Tremol.
  */
-export const TREMOL_MID_PRINT: ReadonlySet<number> = new Set([0x31, 0x3C, 0x3D])
+export const TREMOL_MID_PRINT: ReadonlySet<number> = new Set([0x31, 0x3C])
 
 /**
  * A command the device answered and did not execute (#491). `kind: 'busy'` is a receipt left open on it

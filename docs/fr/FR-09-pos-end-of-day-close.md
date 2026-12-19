@@ -87,7 +87,9 @@ requirements added since.
 9. **A failed close is a person's.** An open session with `fiscalStatus: 'failed'` is skipped unless its `zNotRun.error`
    is its `fiscalError`: a failure an older release left (a timeout, a bridge that dropped, a Z that printed and was
    not recorded) says nothing of whether the Z ran. An automatic close's Z that got no answer, then a close that could
-   not be recorded, is `zInDoubtAt` as well, never `open` owing nothing.
+   not be recorded, is `zInDoubtAt` as well, never `open` owing nothing. A person's close that printed no Z of LGR's (without a fiscal report, the
+   printer gate off, no device) and could not be recorded is a person's too, on any session (`closeNotRecorded`,
+   `fiscalStatus: 'failed'` with no `zNotRun`, `zInDoubtAt` where there is a device): its Z may be on the device by hand.
 10. **The automatic close's own close that died in its Z** (its process died; `autoCloseClaimedAt` on the claim) is put
    back by the pass once its lease is past, `zInDoubtAt`, at any hour: left `closing_control` it kept a master's update
    gate shut until somebody pressed. Nobody was told, so the first person to press Close is (`closeInterruptedUntold`,

@@ -6,7 +6,7 @@ import { forgetDevices, reconnect, tillApp, tillWorld, type TillWorld } from '..
 import { draftOf, gate, pay, send, until } from '../helpers/receipt-world'
 import { createTestAccount, createTestContact, createTestFiscalDevice } from '../helpers/factories'
 import { AUTO_CLOSE_TURN_WAIT_MS, autoCloseTick, closeMomentInWindow, lastCloseMoment } from 'api/src/invoicing/lib/session-auto-close'
-import { closeSession, CLOSE_INTERRUPTED_ERROR, CLOSE_LEASE_MS, OWED_Z_LEASE_MS } from 'api/src/invoicing/lib/session-close'
+import { closeSession, CLOSE_INTERRUPTED_ERROR, CLOSE_LEASE_MS, CLOSE_NOT_RECORDED_ERROR, OWED_Z_LEASE_MS } from 'api/src/invoicing/lib/session-close'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
 import { RECONNECT_DELAY_MS, judgeLostZ, printOwedZ, printOwedZOfDevice, zMayHavePrinted, zRefusedMidPrint } from 'api/src/invoicing/lib/owed-z'
 import { fiscalDeviceController } from 'api/src/controllers/fiscal-device.controller'
@@ -15,6 +15,7 @@ import { TremolRefusedError, parseTremolResponse } from 'fiscal/tremol'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { deviceTurn } from 'fiscal/device-turn'
 import { drainPostings } from 'services/biz/postings/posting.service'
+import { fiscalFailure } from 'fiscal/errors'
 import { receiptRefusalKey } from 'ui-shared/cash-register/receipt-refusal'
 import { config } from 'config'
 import { AuditLog, FiscalDevice, FiscalPresence, Invoice, Journal, Org, OrgHome, POSSession, PostingJob, Sequence } from 'db/models'
@@ -1914,9 +1915,9 @@ describe('the automatic close after the sixth review (FR-9.11, FR-9.12)', () => 
     expect(s.autoCloseLeft).toBeUndefined()
   })
 
-  it('a Tremol Z refused for no paper, an overheated head or a power cut may have run: owed, unknown, for a manager', async () => {
+  it('a Tremol Z refused for no paper or an overheated head may have run: owed, unknown, for a manager', async () => {
     const said = (ste1: number) => new TremolRefusedError('Tremol refused the command', 'rejected', [ste1, 0x30])
-    for (const ste1 of [0x31, 0x3C, 0x3D]) {
+    for (const ste1 of [0x31, 0x3C]) {
       const v = await world()
       unregisterPrinter(v.deviceId)
       registerPrinter(v.deviceId, noReadsDriver(async () => { throw said(ste1) }))
@@ -1932,6 +1933,138 @@ describe('the automatic close after the sixth review (FR-9.11, FR-9.12)', () => 
         unregisterPrinter(v.deviceId)
       }
     }
+  })
+})
+
+describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () => {
+  /** A close whose record fails: the close's transaction throws (the posting it owes cannot be queued). */
+  async function notRecorded<T>(act: () => Promise<T>): Promise<T> {
+    const dies = spyOn(PostingJob, 'updateOne').mockImplementation((() => { throw new Error('the database went away') }) as any)
+    try {
+      return await act()
+    } finally {
+      dies.mockRestore()
+    }
+  }
+  const press = (w: TillWorld, body: Record<string, unknown>) => w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 }, ...body })
+  /** What a session a person's unrecorded close put back carries: a failure of its own, never `zNotRun`. */
+  async function leftForAPerson(w: TillWorld, zOnDevice: boolean) {
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.fiscalStatus).toBe('failed')
+    expect(s.fiscalError).toBe(CLOSE_NOT_RECORDED_ERROR)
+    expect(s.zNotRun).toBeUndefined()
+    expect(s.zInDoubtAt).toBeTruthy()
+    expect(s.closeNotRecorded).toMatchObject({ error: 'the database went away' })
+    expect(!!s.closeNotRecorded.zOnDevice).toBe(zOnDevice)
+  }
+  /** A Tremol's refusal as its driver throws it, read off the ACK frame's status bytes. */
+  const tremolRefusal = (ste1: number) => {
+    try {
+      parseTremolResponse(tremolAck(ste1, 0x30))
+    } catch (e) {
+      return e
+    }
+    throw new Error('the frame was accepted')
+  }
+
+  it('a manager\'s close without a fiscal report, on a session with no earlier failure, that could not be recorded: the pass leaves it', async () => {
+    const w = await world()
+    await postingOn(w)
+    const r = await notRecorded(() => press(w, { closeWithoutFiscal: true }))
+    expect(r.status).toBe(500)
+    await leftForAPerson(w, false)
+    // The device is held and answers: a pass that took the session would run a Z over the one printed by hand.
+    for (let pass = 0; pass < 2; pass++) expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([])
+    expect(zs(w)).toBe(0)
+    expect((await sessionOf(w.sessionId)).status).toBe('open')
+    // A person closes it: the marks go.
+    expect((await press(w, { closeWithoutFiscal: true })).status).toBe(200)
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('closed')
+    expect(s.closeNotRecorded).toBeUndefined()
+    expect(zs(w)).toBe(0)
+  })
+
+  it('a close with the printer gate off, on a session with no earlier failure, that could not be recorded: the pass leaves it', async () => {
+    const w = await world()
+    await postingOn(w)
+    await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.cashRegister.requireConnectedDevice': false } }).exec()
+    away(w)
+    // The gate off and nothing holding the device: the Z is the device's, printed there by hand (#1266).
+    expect((await notRecorded(() => press(w, {}))).status).toBe(500)
+    await leftForAPerson(w, true)
+    // The device is held again by the night's pass: a Z would print over the one by hand.
+    reconnect(w)
+    for (let pass = 0; pass < 2; pass++) expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([])
+    expect(zs(w)).toBe(0)
+  })
+
+  it('the automatic close\'s own failure to record, with nothing printed, keeps the zNotRun of a person\'s refusal: the next pass closes it, owed', async () => {
+    const w = await world()
+    await postingOn(w)
+    const error = 'The fiscal device refused: not allowed now'
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { fiscalStatus: 'failed', fiscalError: error, zNotRun: { at: new Date(), error } } }).exec()
+    away(w)
+    const first = await notRecorded(() => autoCloseTick(AFTER_TIME))
+    expect(first.outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'close_not_recorded' }])
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.fiscalStatus).toBe('failed')
+    expect(s.zNotRun?.error).toBe(error)
+    expect(s.closeNotRecorded).toBeUndefined()
+    expect(s.zInDoubtAt).toBeUndefined()
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'owed' }])
+    expect((await sessionOf(w.sessionId)).zOwed.state).toBe('owed')
+    expect(zs(w)).toBe(0)
+  })
+
+  it('a close that could not be recorded says the fiscal day was closed only when LGR printed the Z, in four languages', async () => {
+    // A person's close that printed nothing of LGR's.
+    const w = await world()
+    await postingOn(w)
+    const r = await notRecorded(() => press(w, { closeWithoutFiscal: true }))
+    expect(r.status).toBe(500)
+    expect(r.json.code).toBe('close_not_recorded')
+    expect(r.json.message).not.toContain('fiscal day was closed')
+    expect(receiptRefusalKey(r.json)).toBe('pos.close.notRecorded')
+    // The automatic close's Z printed, and its close could not be recorded.
+    const v = await world()
+    await postingOn(v)
+    expect((await notRecorded(() => autoCloseTick(AFTER_TIME))).outcomes.filter(o => o.sessionId === v.sessionId))
+      .toEqual([{ sessionId: v.sessionId, closed: false, reason: 'z_not_recorded' }])
+    expect(zs(v)).toBe(1)
+    unregisterPrinter(v.deviceId)
+    // The automatic close's Z got no answer, and its close could not be recorded.
+    const u = await world()
+    await postingOn(u)
+    u.sim!.dropAfter = Z
+    expect((await notRecorded(() => autoCloseTick(AFTER_TIME))).outcomes.filter(o => o.sessionId === u.sessionId))
+      .toEqual([{ sessionId: u.sessionId, closed: false, reason: 'z_in_doubt_not_recorded' }])
+    expect(receiptRefusalKey({ code: 'z_not_recorded' })).toBe('pos.close.zNotRecorded')
+    expect(receiptRefusalKey({ code: 'z_in_doubt_not_recorded' })).toBe('pos.close.zInDoubtNotRecorded')
+    for (const loc of LOCALES) {
+      for (const key of ['pos.close.notRecorded', 'pos.close.zNotRecorded', 'pos.close.zInDoubtNotRecorded', 'pos.close.notRecordedTitle', 'pos.sessions.closeNotRecorded', 'pos.sessions.closeNotRecordedTitle']) {
+        expect({ loc, key, text: typeof textOf(catalogue(loc), key) }).toEqual({ loc, key, text: 'string' })
+      }
+    }
+  })
+
+  it('a Tremol Z refused for a receipt the power cut (3Dh) did not run: the close waits, owes nothing, and the next pass closes with the Z', async () => {
+    const w = await world()
+    unregisterPrinter(w.deviceId)
+    registerPrinter(w.deviceId, noReadsDriver(async () => { throw tremolRefusal(0x3D) }))
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'receipt_open' }])
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.zOwed).toBeUndefined()
+    expect(s.fiscalStatus).toBeUndefined()
+    expect(s.autoCloseLeft).toBeUndefined()
+    // The pending receipt is finished on the device: the next pass closes with its Z.
+    unregisterPrinter(w.deviceId)
+    reconnect(w)
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'closed' }])
+    expect(zs(w)).toBe(1)
   })
 })
 
@@ -1952,7 +2085,7 @@ describe('what says a Z cannot have printed (FR-9.11)', () => {
     expect(zMayHavePrinted(refused({ notAllowed: true }))).toBe(false)
   })
 
-  it('a Tremol refusal with a paper, a print head or a power state may have run; a locked device did not (sixth review)', () => {
+  it('a Tremol refusal with a paper or a print head state may have run; a locked device, or a receipt the power cut, did not', () => {
     const tremol = (ste1: number, ste2 = 0x30) => {
       try {
         parseTremolResponse(tremolAck(ste1, ste2))
@@ -1961,8 +2094,15 @@ describe('what says a Z cannot have printed (FR-9.11)', () => {
       }
       throw new Error('the frame was accepted')
     }
-    for (const ste1 of [0x31, 0x3C, 0x3D]) {
+    for (const ste1 of [0x31, 0x3C]) {
       expect({ ste1, mid: zRefusedMidPrint(tremol(ste1)), may: zMayHavePrinted(tremol(ste1)) }).toEqual({ ste1, mid: true, may: true })
+    }
+    // 3Dh, "Interrupted power supply in fiscal receipt" (seventh review, the coordinator's ruling): an earlier receipt cut
+    // by the power is pending, and the Z did not run. Busy, as an open receipt (34h, 36h, 37h): waited for, tried again.
+    for (const ste1 of [0x3D, 0x34, 0x36, 0x37]) {
+      const e = tremol(ste1)
+      expect({ ste1, mid: zRefusedMidPrint(e), may: zMayHavePrinted(e), code: fiscalFailure(e).code })
+        .toEqual({ ste1, mid: false, may: false, code: 'receipt_open' })
     }
     // Incorrect password, the 24-hour block, a command error alone: the Z never ran.
     for (const [ste1, ste2] of [[0x39, 0x30], [0x3B, 0x30], [0x30, 0x32]]) {

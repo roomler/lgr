@@ -41,7 +41,8 @@ describe('a Tremol ACK frame\'s status bytes (#491)', () => {
   })
 
   it('a receipt left open on the device is `receipt_open`, as an Eltrade\'s', () => {
-    for (const ste1 of [0x34, 0x36, 0x37]) {
+    // 3Dh, "Interrupted power supply in fiscal receipt": an earlier receipt cut by the power, still pending (#1349).
+    for (const ste1 of [0x34, 0x36, 0x37, 0x3D]) {
       const e = thrown(() => parseTremolResponse(ack(ste1, 0x30)))
       expect(fiscalFailure(e)).toMatchObject({ status: 409, code: 'receipt_open' })
     }
