@@ -273,8 +273,8 @@ moment").
 ## A booked movement's partner, changed alone (owner, 2026-12-19, #1391)
 
 - **A completed movement no document holds (no `invoiceId`) keeps its partner field open** on its page, without Edit
-  (`movement-actions#movesParty`: `movements.edit-booked` alone, as the server's PUT on a completed movement asks, 403
-  `edit_booked_forbidden`; a transfer-only session its transfers).
+  (`movement-actions#movesParty`: `movements.edit-booked`, `movements.create` or `movements.edit`, the three the
+  server's PUT takes for a `contactId` alone, else 403 `edit_booked_forbidden`; a transfer-only session its transfers).
   Once the field names another partner the bar offers „Запази контрагента" (`party-save`, Ctrl+S too), which sends
   `PUT /warehouse/movement/:id` with `{ contactId }` ALONE: no lines, no revision, nothing booked again. A movement a
   document holds keeps the field closed and says it follows its document (`partyFollowsDocument`): the document's

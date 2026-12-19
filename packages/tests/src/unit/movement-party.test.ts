@@ -34,9 +34,12 @@ describe('movement-actions#movesParty: who changes a booked movement\'s partner'
     expect(movesParty(detail({ type: 'receipt' }), BOOKED_EDITOR)).toBe(true)
   })
 
-  it('not for a role that edits drafts alone: a PUT on a completed movement needs movements.edit-booked (403 edit_booked_forbidden)', () => {
-    expect(movesParty(detail(), EDITOR)).toBe(false)
-    expect(movementStateOf(detail(), EDITOR).movesParty).toBe(false)
+  it('for the movements work too: a party alone is no booked edit, and the server takes it with movements.create or movements.edit', () => {
+    expect(movesParty(detail(), EDITOR)).toBe(true)
+    expect(movementStateOf(detail(), EDITOR).movesParty).toBe(true)
+    expect(movesParty(detail(), { transferOnly: false, can: can('movements.create') })).toBe(true)
+    // Deleting is no party work: the server answers it 403 edit_booked_forbidden.
+    expect(movesParty(detail(), { transferOnly: false, can: can('movements.delete') })).toBe(false)
   })
 
   it('not one a document holds, a draft (its form is open anyway), or a role that only reads', () => {
@@ -70,7 +73,7 @@ describe('the page: the partner changed, and its save', () => {
     expect(partyChanged(state, 'c2')).toBe(true)
     expect(partyChanged(state, undefined)).toBe(true)
     expect(partyChanged(movementStateOf(detail({ invoiceId: 'i1' }), BOOKED_EDITOR), 'c2')).toBe(false)
-    expect(partyChanged(movementStateOf(detail(), EDITOR), 'c2')).toBe(false)
+    expect(partyChanged(movementStateOf(detail(), READER), 'c2')).toBe(false)
   })
 
   it('a changed partner puts its save first on the page; nothing else changes, and a list row never offers it', () => {

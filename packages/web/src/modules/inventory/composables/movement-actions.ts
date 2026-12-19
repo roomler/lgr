@@ -71,12 +71,14 @@ export function editsBooked(
  * #1391 (owner, 2026-12-19): a completed movement made by hand (no document holds it) changes its partner alone, without
  * Edit: the field stays open, and its save sends `{ contactId }` and nothing else (`PUT /warehouse/movement/:id`). A
  * movement a document holds follows its document's party (`partyFollowsDocument`): it changes there. The server has
- * the last word: a PUT on a completed movement needs `movements.edit-booked` (403 `edit_booked_forbidden`), so
- * `movements.edit` alone does not open the field.
+ * the last word, and opens it to the same three capabilities: a party alone is no booked edit, so a body of the
+ * `contactId` alone is taken with `movements.edit-booked`, `movements.create` or `movements.edit`
+ * (`movement.controller.ts#PARTY_WORK`; any of them else 403 `edit_booked_forbidden`).
  */
+const PARTY_WORK = ['movements.edit-booked', 'movements.create', 'movements.edit'] as const
 export function movesParty(m: Pick<StockMovementDetail, 'status' | 'invoiceId' | 'type'>, who: MovementViewer): boolean {
   return m.status === 'completed' && !m.invoiceId && (!who.transferOnly || m.type === 'transfer')
-    && who.can('movements.edit-booked')
+    && PARTY_WORK.some(c => who.can(c))
 }
 
 /** #1391: a completed movement a document holds names that document's party, and changes with it. */
