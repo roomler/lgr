@@ -1966,6 +1966,29 @@ fails its version within the stop's own limit and the down rule. A run of the he
 way back and before it made it is followed by a run that makes the way back and watches the version gone back
 to. The first update into a version with these limits is governed by the helper of the version before. (B44)
 
+**FR-20.123 — Settled: the way back stays open for seven days.** A confirmed version stays one that can be
+left for seven days on which it ran, or until a person settles it sooner with `lgr-server update settle`, and
+never before its confirmation, as the owner ruled on 2026-12-15. The update state says since when the version
+known good is confirmed, the dates it ran on and whether it is settled. A day is counted once, by its date on
+the machine's clock and zone, for the version whose API serves then; the day of the confirmation is the first,
+a day the machine does not run is not counted, and a clock that jumps, forwards or backwards, adds one day at
+most. The supervisor wakes the update helper for each date not yet counted, and the helper settles the version
+on the last day counted. Settle is refused, with the reason, while the version is not confirmed. A first
+install is settled at once, having nothing to go back to. While the way back is open: the contract steps stay
+held at every start of the API and are not released; the database's compatibility version is not raised; a
+unique index that waits is not built; the version before stays on disk; and no newer version is switched to,
+whether the helper, `update apply` or a package brings it. The supervisor's status says whether the version
+that runs is confirmed and settled, the days counted and until when the way back stays open at the earliest,
+and the frame to the cloud carries the same, with the reason. A newer offer never ends it by itself. Every
+new unique index says which of three it is: the version before keeps the same rule; a guard index on a field
+only the new version writes, holding only the documents where that field is set, built at once as a plain
+index is; or one that waits, built only when the API is told its version is settled. A guard index never
+waits, and no code relies on an index that waits. As built, the API is told so at a start; a start held for
+the confirmation and released later builds a waiting index at its next start told settled, and the build at
+the release is the block "An API that starts beside the one that runs" (B51)'s. A state written by a helper
+from before this has no record of the confirmation and reads as settled, so this protects a switch only once
+a version with it is the known good one, whose helper writes the record; no later block changes that. (B46)
+
 ---
 
 ## 6. Edge cases and traps
