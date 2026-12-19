@@ -498,6 +498,9 @@ jobs:
           if ((RuleProgram) -notlike "*\versions\$v2\lgr-server.exe") { Fail "the firewall rule names $(RuleProgram)" }
           if (-not (ApiUp 120)) { Fail "the API is not up on $v2" }
           "confirmed $v2"
+          # B46 (FR-20.123): the lane installs a newer version next, which B46 refuses until the way back is settled.
+          & $exe update settle
+          if ($LASTEXITCODE) { Fail "settling $v2 failed" }
 
           # 3. A broken update: the API's entry throws, so it never runs cleanly. The helper switches back.
           $b3 = Bundle $v3 { param($d) Set-Content -Encoding ascii "$d\package\app\server.js" "throw new Error('a broken release, on purpose')" }
@@ -901,6 +904,8 @@ jobs:
           [ "$(field .previous)" = "$v1" ] || fail "the previous version: $(field .previous)"
           api_up 120 || fail "the API is not up on $v2"
           echo "confirmed $v2"
+          # B46 (FR-20.123): the lane installs a newer version next, which B46 refuses until the way back is settled.
+          sudo $root/installer/lgr-server update settle || fail "settling $v2 failed"
 
           b3=$(bundle "$v3" broken)
           sudo $root/installer/lgr-server update install-bundle "$b3" --start
