@@ -499,11 +499,17 @@ export async function owedZDoor(orgId: string, sessionId: string, printed: boole
  * with its attempt on record, which the next look judges, `judgeLostZ`); before it, nothing printed. A close reads it as
  * neither its own Z's failure nor the device's (`session-close.ts`, 503). Every other door reads it by its message, as
  * the error it carries (`fiscalFailure` asks the name and the words: the database's error had neither of a device's).
+ * ⚠ The error is its `cause`, so a 500 says what it would have said of it (`isInternalError` looks through `cause`:
+ * the driver's text, its host and port, never reach a person; fifteenth review), and its `errorLabels` are copied, so
+ * a retry that asks them (a transaction's `TransientTransactionError`) still sees them.
  */
 export class OwedZOpenerError extends Error {
+  readonly errorLabels?: string[]
   constructor(readonly failure: unknown, readonly onDevice: boolean) {
-    super(String((failure as { message?: unknown } | null)?.message || failure))
+    super(String((failure as { message?: unknown } | null)?.message || failure), { cause: failure })
     this.name = 'OwedZOpenerError'
+    const labels = (failure as { errorLabels?: unknown } | null)?.errorLabels
+    if (Array.isArray(labels)) this.errorLabels = labels.map(String)
   }
 }
 

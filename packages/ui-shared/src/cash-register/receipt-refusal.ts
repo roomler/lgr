@@ -80,7 +80,7 @@ const Z_OWED_KEYS: Record<string, string> = {
 }
 
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
-export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; elsewhere?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
+export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
   switch (data?.code) {
     case 'fiscal_device_not_connected':
       if (data.noSession) return 'cashRegister.receipt.noSession'
@@ -118,7 +118,8 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'session_closed_automatically': return 'pos.close.closedAutomatically'
     case 'session_closing_automatically': return 'pos.close.closingAutomatically'
     // #1349 (fourth review): this close lost its hold on the session while it waited for the device: another took over.
-    case 'close_taken_over': return 'pos.close.takenOver'
+    // #1349 (fifteenth review): `owedZ`: a Z the device owed for an earlier session printed first in this close's turn.
+    case 'close_taken_over': return data.owedZ ? 'pos.close.takenOverOwedZ' : 'pos.close.takenOver'
     // #1349 (seventh review): a close that could not be recorded, by what happened on the device: only a Z LGR printed
     // says the fiscal day was closed.
     case 'close_not_recorded': return 'pos.close.notRecorded'

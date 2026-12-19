@@ -1423,6 +1423,7 @@
       "closingAutomatically": "Diese Sitzung wird gerade zur Abschlusszeit der Organisation automatisch geschlossen. Sehen Sie gleich noch einmal nach: Sie wird geschlossen, oder, falls etwas sie aufhält, bleibt sie geöffnet und Sie können sie schließen.",
       "takenOverTitle": "Ein anderer Abschluss hat übernommen",
       "takenOver": "Dieser Abschluss hat zu lange auf das Fiskalgerät gewartet, und inzwischen hat ein anderer Abschluss der Sitzung übernommen. Für diesen wurde nichts gedruckt. Sehen Sie sich die Sitzung an: Ist sie noch geöffnet, schließen Sie sie erneut.",
+      "takenOverOwedZ": "Dieser Abschluss hat zu lange auf das Fiskalgerät gewartet, und inzwischen hat ein anderer Abschluss der Sitzung übernommen. Für diesen wurde nichts gedruckt. Zuvor wurde ein Z-Bericht gedruckt, den das Gerät für eine frühere Sitzung schuldete: Bewahren Sie diesen Beleg für jene Sitzung auf. Sehen Sie sich die Sitzung an: Ist sie noch geöffnet, schließen Sie sie erneut.",
       "notRecordedTitle": "Der Abschluss wurde nicht gespeichert",
       "notRecorded": "Der Abschluss konnte nicht gespeichert werden, und LGR hat dafür keinen Z-Bericht gedruckt. Sehen Sie sich die Sitzung an: Ist sie geöffnet, schließen Sie sie auf dieselbe Weise erneut ab.",
       "notRecordedWithoutFiscal": "Der Abschluss konnte nicht gespeichert werden, und LGR hat dafür keinen Z-Bericht gedruckt. Sehen Sie sich die Sitzung an: Ist sie geöffnet, schließen Sie sie erneut ohne Fiskalbericht ab (das kann ein Manager).",

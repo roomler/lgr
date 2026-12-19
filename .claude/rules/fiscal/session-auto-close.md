@@ -171,11 +171,14 @@ session carries). Tests:
   lease as any dead close. ⚠ **The turn's opener too** (fourteenth review): `owed-z.ts#openTurn` turns a database throw
   of `settleOwedZInTurn` into `OwedZOpenerError` (`onDevice`: after its first command to the device). Before it,
   `close_session_unread`; after it (an owed Z of an earlier session printed, or may have, and its record failed; or the
-  renewal in the turn threw after the opener printed one, `CloseUnreadError.afterOwedZ`), 503 `close_not_run_owed_z`:
+  renewal in the turn threw after the opener printed one, `CloseUnreadError.afterOwedZ`: only an answer with a `z`, never
+  `{ z: null }`, an earlier attempt found printed with nothing sent now), 503 `close_not_run_owed_z`:
   this session's Z did not run, an owed Z may have printed (keep that slip for its session), never "nothing was
   printed". Either way put back plainly: never `zInDoubtAt`, never owed, the device never `error`. The owed Z whose
   record failed stays owed with its attempt on record, and the next look judges it (`judgeLostZ`). Other doors read
-  `OwedZOpenerError` by its message, as before. A close that could not be recorded keeps LGR's Z this close read (`lgrsZ`) when the read
+  `OwedZOpenerError` by its message, as before; it carries the error as its `cause` (and its `errorLabels`), so a 500
+  of a driver's error says only `Internal server error (ref …)` (`isInternalError` looks through `cause`, fifteenth
+  review). A close that could not be recorded keeps LGR's Z this close read (`lgrsZ`) when the read
   after it fails too (`zEarlier`).
 - ⚠ **No raw database text on the session or the screen** (eighth review, the 500 rule of `platform/tenancy.md`):
   `closeNotRecorded.error` and `fiscalError` of a close that could not be recorded are fixed sentences; what the
@@ -186,7 +189,9 @@ session carries). Tests:
   leaves the session `closing_control` to be reopened in doubt. This narrows the window between pods; it does not close
   it: a bridge registering between that read and the commit is still owed a Z, which then prints first in its next turn.
 - ⚠ **A close that lost its hold says so** (`close_taken_over`, en/bg/de/mk): its lease lapsed while it waited for the
-  device, and another press put the session back or took it. Never "already being closed" over an open session. What a
+  device, and another press put the session back or took it. Never "already being closed" over an open session. After
+  the turn's opener printed an owed Z (`owedZ: true`, fifteenth review) it says to keep that slip for the earlier
+  session. What a
   close writes after it lost its hold is only a Z's answer that printed (`Z_NOT_RECORDED`), whoever holds it now; an
   automatic close's Z that got no answer marks the session only while that close still holds it (`holdsIt`, with its
   `autoCloseClaimedAt`).

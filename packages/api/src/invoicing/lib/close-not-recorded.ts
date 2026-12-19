@@ -123,6 +123,16 @@ export const CLOSE_TAKEN_OVER = {
 } as const
 
 /**
+ * #1349 (fifteenth review): the same, once the turn's opener printed a Z the device owed for an earlier session before
+ * this close lost its hold: that slip is the earlier session's. Its own code, said by `owedZ` (`receiptRefusalKey`).
+ */
+export const CLOSE_TAKEN_OVER_AFTER_OWED_Z = {
+  code: 'close_taken_over',
+  owedZ: true,
+  message: 'This close waited for the fiscal device for too long, and another close of the session took over meanwhile. Nothing was printed for this one. A Z-report the device owed for an earlier session printed first: keep that slip for that session. Look at the session: if it is still open, close it again.',
+} as const
+
+/**
  * FR-9.11 (#1349, fourth review): what an automatic close answers when the device answered and refused its Z (locked, not
  * fiscalized, a refusal that is neither "busy" nor one with a paper or printer state). As a person's close: the session
  * stays open, marked for a person (`autoCloseLeft`), and the till keeps selling. Only a device that is not online owes

@@ -112,11 +112,19 @@ export function schemaRejection(err: unknown): { code: 'invalid_fields'; message
 
 /**
  * Is this the machinery's error rather than the server's own words? Anything that is not an
- * `Error` at all counts as one: nothing in this codebase throws a bare value on purpose.
+ * `Error` at all counts as one: nothing in this codebase throws a bare value on purpose. An error
+ * whose `cause` is the machinery's is the machinery's too: a wrapper that copies the message it
+ * was handed (`owed-z.ts#OwedZOpenerError`, #1349) passes no driver's text on.
  */
 export function isInternalError(err: unknown): boolean {
+  return internalAt(err, 0)
+}
+
+/** `isInternalError`, `depth` causes down (a cause that is its own cause ends at five). */
+function internalAt(err: unknown, depth: number): boolean {
   if (!(err instanceof Error)) return true
   const e = err as any
+  if (e.cause !== undefined && depth < 5 && internalAt(e.cause, depth + 1)) return true
   const name = String(e.name ?? '')
   if (RUNTIME_ERRORS.has(name) || MONGOOSE_ERRORS.has(name)) return true
   if (/^(Mongo|BSON)/.test(name)) return true

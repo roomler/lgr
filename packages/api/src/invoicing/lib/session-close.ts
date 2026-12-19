@@ -26,9 +26,9 @@ import { REPORT_MAX_MS, SERVICE_CASH_MAX_MS } from 'fiscal/eltrade'
 import { finishDeadSales, finishInterruptedDocuments, zIsTheDevices, zReportOwingFloat } from './cash-register-till.js'
 import { receiptOpenAnswer, receiptOpenOnDevice } from './z-receipt-open.js'
 import {
-  CARRIES_LGRS_Z, CLOSE_NOT_RECORDED, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR, SESSION_UNREAD, CLOSE_NOT_RUN_OWED_Z, Z_NOT_RECORDED, CLOSE_TAKEN_OVER, DEVICE_REFUSED_Z, Z_NOT_RUN, carriesLgrsZ, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, type LgrsZElsewhere,
+  CARRIES_LGRS_Z, CLOSE_NOT_RECORDED, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR, SESSION_UNREAD, CLOSE_NOT_RUN_OWED_Z, Z_NOT_RECORDED, CLOSE_TAKEN_OVER, CLOSE_TAKEN_OVER_AFTER_OWED_Z, DEVICE_REFUSED_Z, Z_NOT_RUN, carriesLgrsZ, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, type LgrsZElsewhere,
 } from './close-not-recorded.js'
-import { OwedZOpenerError, ZOwedError, deviceOwesZ, evidenceKnown, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
+import { OwedZOpenerError, ZOwedError, type OwedZSettled, deviceOwesZ, evidenceKnown, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
 
 
 // #1349 (eleventh review): what a close that could not be recorded says, and LGR's Z a session carries, live in
@@ -345,9 +345,12 @@ export function uncountedBreakdown(expected: Omit<ExpectedTotals, 'cashOnDeliver
 /** What an owed Z first in a close's turn adds to its lease: the Z, and a float it may still owe, looked at twice. */
 export const OWED_Z_LEASE_MS = 2 * SERVICE_CASH_MAX_MS + REPORT_MAX_MS
 
-/** A close whose lease went while it waited for its turn: nothing of its Z was sent. */
+/**
+ * A close whose lease went while it waited for its turn: nothing of its Z was sent. `afterOwedZ`: the turn's opener
+ * printed a Z the device owed for an earlier session before it (fifteenth review).
+ */
 class CloseLapsedError extends Error {
-  constructor() {
+  constructor(readonly afterOwedZ = false) {
     super('The close lost its hold on the session before its Z-report')
     this.name = 'CloseLapsedError'
   }
@@ -678,8 +681,11 @@ export async function closeSession(input: CloseInput): Promise<any> {
       // #473: with the float the session still owes, which goes first in the Z's own turn. The lease is renewed in the
       // turn, once its opener (an owed Z) is done: what is left is this close's float and Z. A renewal that throws is
       // `unread` (thirteenth review): read as the device's, it said "may have printed" and flipped the device to `error`.
+      // The opener printed an owed Z in this turn only when it answers one (`z`): `{ z: null }` found an earlier attempt
+      // printed, with nothing sent now (fifteenth review).
       const inTurn = async (opened: unknown) => {
-        if (!(await renewLease(CLOSE_LEASE_MS).catch(e => { throw new CloseUnreadError(e, opened !== undefined) }))) throw new CloseLapsedError()
+        const afterOwedZ = !!(opened as OwedZSettled | undefined)?.z
+        if (!(await renewLease(CLOSE_LEASE_MS).catch(e => { throw new CloseUnreadError(e, afterOwedZ) }))) throw new CloseLapsedError(afterOwedZ)
       }
       report = await zReportOwingFloat(device.id, device.deviceNumber, id, { inTurn, ...(auto ? { waitMs: auto.waitMs, evidence: (e: ZEvidence) => { evidence = e } } : {}) })
       zPrinted = true
@@ -690,7 +696,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
       if (e instanceof OwedZOpenerError) return unread(e.failure, e.onDevice)
       const code = fiscalFailure(e).code
       // Its lease went while it waited for the turn: somebody else has the session now, and nothing of this Z was sent.
-      if (e instanceof CloseLapsedError) return status(400, { ...CLOSE_TAKEN_OVER })
+      if (e instanceof CloseLapsedError) return status(400, e.afterOwedZ ? { ...CLOSE_TAKEN_OVER_AFTER_OWED_Z } : { ...CLOSE_TAKEN_OVER })
       // FR-9.12: the device owes an earlier session's Z, and it did not print. Nothing was sent for this one.
       if (e instanceof ZOwedError) {
         await release()

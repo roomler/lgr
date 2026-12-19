@@ -81,7 +81,8 @@ requirements added since.
    told `close_interrupted` (the claim reads the session as it was). An owed Z that goes first in a close's turn extends
    the close's lease by its own length (`OWED_Z_LEASE_MS`), renewed in the turn once it printed, so a long double-Z turn
    never reads as a dead close. A close whose hold lapsed while it waited for the device's turn, and which another press
-   put back or took, answers 400 `close_taken_over` (nothing printed for it; look at the session, close again), in the
+   put back or took, answers 400 `close_taken_over` (nothing printed for it; look at the session, close again; after an
+   owed Z of an earlier session printed first in its turn, `owedZ: true`, keep that slip for that session), in the
    org's language. The automatic close never repeats a close a person made, and reopens only its own dead close (10.).
    What a close writes on a session it no longer holds is only the answer of a Z that printed (7.), whoever holds it
    now; an automatic close's Z that got no answer marks the session `zInDoubtAt` only while that close still holds it.

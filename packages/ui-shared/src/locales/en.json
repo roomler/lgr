@@ -3149,6 +3149,7 @@
       "closingAutomatically": "This session is being closed automatically at the organization's closing time. Look again in a moment: it closes, or, if something kept it open, it stays open and you can close it.",
       "takenOverTitle": "Another close took over",
       "takenOver": "This close waited for the fiscal device for too long, and another close of the session took over meanwhile. Nothing was printed for this one. Look at the session: if it is still open, close it again.",
+      "takenOverOwedZ": "This close waited for the fiscal device for too long, and another close of the session took over meanwhile. Nothing was printed for this one. A Z-report the device owed for an earlier session printed first: keep that slip for that session. Look at the session: if it is still open, close it again.",
       "notRecordedTitle": "The close was not recorded",
       "notRecorded": "The close could not be recorded, and LGR printed no Z-report for it. Look at the session: if it is open, close it again the same way.",
       "notRecordedWithoutFiscal": "The close could not be recorded, and LGR printed no Z-report for it. Look at the session: if it is open, close it again without a fiscal report (a manager can).",

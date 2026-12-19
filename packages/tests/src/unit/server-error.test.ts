@@ -56,6 +56,20 @@ describe('S-12: what a 500 says', () => {
     }
   })
 
+  it('says only the reference for an error of ours that carries the machinery\'s as its cause (#1349)', () => {
+    const network = Object.assign(new Error('connection 7 to 192.0.2.10:27017 closed'), { name: 'MongoNetworkError' })
+    class Wrapper extends Error {}
+    const wrapped = new Wrapper(network.message, { cause: network })
+    expect(isInternalError(wrapped)).toBe(true)
+    expect(serverErrorMessage(wrapped, REF)).toBe(`${INTERNAL_MESSAGE} (ref ${REF})`)
+    expect(serverErrorMessage(new Wrapper('outer', { cause: new Wrapper('middle', { cause: new TypeError('x') }) }), REF)).toBe(`${INTERNAL_MESSAGE} (ref ${REF})`)
+    // Our own words over our own words still pass; a cause that is its own cause ends.
+    expect(serverErrorMessage(new Wrapper('The session is closed', { cause: new Error('it was closed by another till') }), REF)).toBe('The session is closed')
+    const loop: any = new Error('The session is closed')
+    loop.cause = loop
+    expect(serverErrorMessage(loop, REF)).toBe('The session is closed')
+  })
+
   it('says only the reference for a file or socket the server could not use', () => {
     const fileError = Object.assign(new Error("ENOENT: no such file or directory, open '/app/uploads/x.pdf'"), { code: 'ENOENT', errno: -2, syscall: 'open' })
     expect(serverErrorMessage(fileError, REF)).toBe(`${INTERNAL_MESSAGE} (ref ${REF})`)
