@@ -104,7 +104,13 @@ requirements added since.
    this session's Z did not run and it is put back plainly, 503 `close_not_run_owed_z` (an owed Z may have printed:
    keep that slip for its session), never "nothing was printed", never `zInDoubtAt`, the device never `error`.
    Whatever the opener throws is never this close's device failure: the home guard's refusal (an org freezing for a
-   move) puts the session back plainly and answers 409 `org_home_elsewhere`; anything else is the 503 above.
+   move) puts the session back plainly and answers 409 `org_home_elsewhere`, and so does the guard's refusal of this
+   close's own writes before its Z (the lease's renewal, the record's removal below); anything else is the 503 above. In a real
+   freeze the guard refuses the put-back too: the session waits out its lease, and then goes back plainly (10.), as its
+   Z was never sent. Nor at any other door: whatever the opener throws but the device's refusal (a `TypeError`, a plain
+   `Error` of ours) is the server's, a 500 by its ref with no raw text, the device untouched (an X, the device page's Z,
+   a sale's owed Z, a report's reprint); the home guard's refusal is 409 `org_home_elsewhere`. A driver's error stays the
+   device's.
    With the printer gate off such a session, its Z printed on the device the close resolves, closes as without a fiscal
    report (`skipped`, LGR's Z kept), and the dialog says its day was closed by LGR's Z No. …, never "print the Z on the
    device" (a second Z by hand); LGR's Z on another device A, closing on B, closes as with the gate off before, in
@@ -125,6 +131,17 @@ requirements added since.
    back by the pass once its lease is past, `zInDoubtAt`, at any hour: left `closing_control` it kept a master's update
    gate shut until somebody pressed. Nobody was told, so the first person to press Close is (`closeInterruptedUntold`,
    409 `close_interrupted`), and it is theirs from then on. A person's dead close is still reopened only by a press.
+   "May have printed" only when the dead close's Z was sent, or may have been: a close that may print LGR's Z claims the
+   session with `closeZUnsent`, which the last write before its Z command removes (as does a close whose Z is the
+   device's by hand; a close without a fiscal report never carries it). A dead close that still carries it never sent
+   its Z: it goes back plainly, no `zInDoubtAt`, not failed, nobody told, and the automatic close may take it again
+   (the pass reopens its own; a person's press closes a person's, and their next open finds it open, told so by the
+   code `session_put_back` in the org's language, and the terminal loads it). The record is that claim's own: it holds
+   the claim's lease, renewed with it, and counts only while the two are equal. A pod of an earlier release writes the
+   lease alone (its claim, its renewal) and never removes the record, so a record it left behind never says "not sent":
+   that close is in doubt, as every close was before. Of two presses at once on such a dead close, the one that loses
+   the reopen reads the session again: told "may have printed" only when the other put it back in doubt; otherwise it
+   closes the session as any press does, or is told it is already being closed.
 
 ## FR-9.12 — an owed Z prints once, when its device is back, before its next receipt
 

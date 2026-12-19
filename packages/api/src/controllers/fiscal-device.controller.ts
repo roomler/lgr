@@ -23,7 +23,7 @@ import { holderOf, livePresenceByDevice } from 'services/biz/fiscal-presence.ser
 import { deviceTurn } from 'fiscal/device-turn'
 import { fiscalOperation } from 'fiscal/in-flight'
 import type { ZReportResult } from 'fiscal/types'
-import { settleOwedZInTurn } from '../invoicing/lib/owed-z.js'
+import { settleAsOpener } from '../invoicing/lib/owed-z.js'
 import { lgrsZOf, lgrsZOn } from '../invoicing/lib/close-not-recorded.js'
 
 /** A report from the device page, audited on the device (POS Sessions audits on the session). */
@@ -408,9 +408,10 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
       }
       // FR-9.12 (#1349, third review): a device that owes a session's Z prints that one, once: the page's Z IS the owed Z,
       // and settles it. Its own after it printed a second, empty one. In one turn, so nothing prints between the look and
-      // the Z, and the owed Z is no turn's opener here.
+      // the Z, and the owed Z is no turn's opener here. Run as one (`settleAsOpener`, eighteenth review): what it throws but
+      // the device's refusal is the server's (a 500 by its ref, the device untouched); this Z's own driver errors stay the device's.
       const done = await fiscalOperation(() => deviceTurn(id, async () => {
-        const owed = await settleOwedZInTurn(id, { userId: String(user.id), operatorCode: user.operatorCode })
+        const owed = await settleAsOpener(id, { userId: String(user.id), operatorCode: user.operatorCode })
         return owed ? { owed } : { result: await printer.printDailyZReport() }
       }, { noOpener: true }))
       if ('owed' in done && done.owed) {

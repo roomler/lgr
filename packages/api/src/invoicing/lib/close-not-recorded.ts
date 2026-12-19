@@ -99,6 +99,16 @@ export const SESSION_UNREAD = {
 } as const
 
 /**
+ * #1349 (nineteenth review): what the cashier opening a session is told when their last session's close died before its Z
+ * was sent (`reopenDeadClose` `'not_sent'`, #454): nothing printed, that session is open again, and the terminal loads it.
+ * Said in the org's language by its code (`receiptRefusalKey`), never "You already have an open session" in English.
+ */
+export const SESSION_PUT_BACK = {
+  code: 'session_put_back',
+  message: 'Your last session\'s close stopped before its Z-report was sent: nothing was printed, and that session is open again. It is shown now: continue in it, or close it.',
+} as const
+
+/**
  * #1349 (fourteenth review): the same, once the turn's opener went to the device for a Z it owed for an earlier session
  * (it printed, or may have, and its record or this close's read after it failed): never "nothing was printed". This
  * session's Z was not run, and the session is open again, as it was: nothing of it is in doubt, the device is not at

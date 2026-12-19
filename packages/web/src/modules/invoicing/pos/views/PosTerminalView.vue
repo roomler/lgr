@@ -576,7 +576,8 @@ async function doOpenSession() {
     // org's language, and a reopened one is loaded so the terminal shows it.
     showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
     // #1349 (ninth review): one that carries LGR's Z is told `z_not_recorded`, and is loaded the same way.
-    if (['close_interrupted', 'z_not_recorded'].includes(e?.response?.data?.code)) {
+    // #1349 (nineteenth review): one whose close died before its Z was sent is open again (`session_put_back`): the same.
+    if (['close_interrupted', 'z_not_recorded', 'session_put_back'].includes(e?.response?.data?.code)) {
       openSessionDialog.value = false
       await fetchSessions()
     }

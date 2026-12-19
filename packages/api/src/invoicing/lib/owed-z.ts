@@ -384,12 +384,14 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
 export async function printOwedZ(deviceId: string, actor: OwedZActor = null): Promise<{ printed: boolean; error?: string; refusal?: Record<string, unknown> }> {
   if (!(await deviceOwesZ(deviceId))) return { printed: false }
   try {
-    // The turn's own work, so a manager's press names them as who settled it.
-    await fiscalOperation(() => deviceTurn(deviceId, () => settleOwedZInTurn(deviceId, actor), { noOpener: true }))
+    // The turn's own work, so a manager's press names them as who settled it. As an opener (`settleAsOpener`): what it
+    // throws that is not the device's refusal is the server's (eighteenth review).
+    await fiscalOperation(() => deviceTurn(deviceId, () => settleAsOpener(deviceId, actor), { noOpener: true }))
     return { printed: true }
   } catch (e: any) {
-    // #1349 (sixteenth review): the server's own failure (a read or a write of the database): rethrown, so its 500 carries
-    // a ref and no database's text, never `z_owed` `failed`, which a page says as the device refusing the Z.
+    // #1349 (sixteenth and eighteenth reviews): the server's own failure (the database's, a `TypeError` of ours, any throw
+    // of the opener but the device's refusal): rethrown, so its 500 carries a ref and no raw text, never `z_owed`
+    // `failed`, which a page says as the device refusing the Z. The home guard's refusal answers 409 `org_home_elsewhere`.
     if (notTheDevices(e)) throw e
     const error = String(e?.message || e)
     return { printed: false, error, refusal: { ...(e instanceof ZOwedError ? e.refusal : { code: 'z_owed', reason: 'failed', sessions: [] }), message: error } }
@@ -496,21 +498,21 @@ export async function owedZDoor(orgId: string, sessionId: string, printed: boole
 }
 
 /**
- * #1349 (fourteenth review): what the turn's opener threw that is not the device's refusal (`ZOwedError`): a read or a
- * write of the database in `settleOwedZInTurn` (the device's own failures it turns into `ZOwedError`, and a float's are
- * the float's). The turn's own work was not sent. Sixteenth and seventeenth reviews: only the database's (`isDatabaseError`,
- * by name, cause included) is wrapped; anything else (a `HomeElsewhereError`, a refusal written for a person, a driver's
- * error) passes as it is, so `spa-fallback.ts` and every check by name still see it, and a close still knows it was the
- * opener's (`openerThrew`). `onDevice`: it came after the opener's first command to the device, so
- * a Z the device owed for an earlier session may have printed (a Z that printed and could not be recorded stays owed
- * with its attempt on record, which the next look judges, `judgeLostZ`); before it, nothing printed. A close reads it as
- * neither its own Z's failure nor the device's (`session-close.ts`, 503). Every other door rethrows it (`notTheDevices`,
- * sixteenth review): a device's own command (`fiscal/device-command.ts#onDevice`), a sale, a session's report.
- * ⚠ The error is its `cause`, so a 500 says what it would have said of it (`isInternalError` looks through `cause`:
- * the driver's text, its host and port, never reach a person; fifteenth review). Its `errorLabels` are copied for a
- * check that reads them off the error it is handed (as `services/biz/replication/apply.ts` does; the driver's own retry of a
- * transaction never sees this wrapper, its callback's throw is the one it reads), and its `code` and `codeName`
- * (sixteenth review), so `isQueryTimeout` still answers a query past its limit 503 `query_timeout`.
+ * #1349 (fourteenth review): what the turn's opener threw that is not the device's refusal (`ZOwedError`) nor the home
+ * guard's (`HomeElsewhereError`): `settleOwedZInTurn` turns every failure of the device into `ZOwedError` (a float's are
+ * the float's, and never thrown), so anything else it throws is the server's: a read or a write of the database, a
+ * `TypeError` of ours, a plain `Error` (eighteenth review: only the database's was wrapped, and a `TypeError` or a plain
+ * `Error` reached a door as the device's, `z_owed` `failed` or `device_error` with its raw text). The turn's own work
+ * was not sent. `onDevice`: it came after the opener's first command to the device, so a Z the device owed for an
+ * earlier session may have printed (a Z that printed and could not be recorded stays owed with its attempt on record,
+ * which the next look judges, `judgeLostZ`); before it, nothing printed. A close reads it as neither its own Z's failure
+ * nor the device's (`session-close.ts`, 503). Every other door rethrows it (`notTheDevices`): a device's own command
+ * (`fiscal/device-command.ts#onDevice`), the device page's Z, a sale's owed Z (`printOwedZ`), a session's reprint.
+ * ⚠ A 500 of it says only `Internal server error (ref …)`, whatever its cause (`api/src/lib/server-error.ts` names it, by
+ * name: its message is a copy of what it wraps). The error is its `cause`, for the log; its `errorLabels` are copied
+ * for a check that reads them off the error it is handed (as `services/biz/replication/apply.ts` does; the driver's own
+ * retry of a transaction never sees this wrapper, its callback's throw is the one it reads), and its `code` and
+ * `codeName` (sixteenth review), so `isQueryTimeout` still answers a query past its limit 503 `query_timeout`.
  */
 export class OwedZOpenerError extends Error {
   readonly errorLabels?: string[]
@@ -529,8 +531,8 @@ export class OwedZOpenerError extends Error {
 }
 
 /**
- * #1349 (sixteenth and seventeenth reviews): whether a throw at a device's door is the server's failure, never the
- * device's, decided by name (and `cause`) alone: the opener's database failure (`OwedZOpenerError`), the home guard's
+ * #1349 (sixteenth to eighteenth reviews): whether a throw at a device's door is the server's failure, never the
+ * device's, decided by name (and `cause`) alone: anything the turn's opener threw (`OwedZOpenerError`), the home guard's
  * refusal (`HomeElsewhereError`, said by `spa-fallback.ts`), or the database's own (`isDatabaseError`: `Mongo…`,
  * `BSON…`, Mongoose's). Such a throw is rethrown, so it answers a 500 with a ref (or the guard's 409), never
  * `device_error`, `device_timeout` or `z_owed` with a database's host in it. ⚠ Everything else stays the device's, as it
@@ -552,9 +554,9 @@ export function isHomeElsewhere(e: unknown, depth = 0): boolean {
 }
 
 /**
- * #1349 (seventeenth review): what the turn's opener threw that it did not wrap (a `HomeElsewhereError`, a plain
- * `Error`, a driver's), and whether it had reached the device (`at.device`), kept beside the error so it passes on
- * unchanged: every door outside a close reads it as before, by its name. A close asks `openerThrew`.
+ * #1349 (seventeenth review): the home guard's refusal the turn's opener threw, which it does not wrap (so
+ * `spa-fallback.ts` answers it 409 `org_home_elsewhere` by its name), and whether it had reached the device (`at.device`),
+ * kept beside the error. A close asks `openerThrew`.
  */
 const OPENER_THREW = new WeakMap<object, boolean>()
 
@@ -570,21 +572,28 @@ export function openerThrew(e: unknown): { onDevice: boolean } | null {
   return null
 }
 
-/** The opener of every turn on a device: its owed Z, first (`settleOwedZInTurn`), answering what it settled. */
-export async function openTurn(deviceId: string): Promise<OwedZSettled | undefined> {
+/**
+ * `settleOwedZInTurn` as the opener of a turn, and wherever a door runs it as the turn's own work (`printOwedZ`, the device
+ * page's Z): the device's refusal (`ZOwedError`) and the home guard's (`HomeElsewhereError`, with `at.device` kept
+ * beside it) pass as they are; anything else is the server's, wrapped (`OwedZOpenerError`, eighteenth review: every
+ * throw, not the database's alone, so no door says a `TypeError` or a plain `Error` of ours as the device's).
+ */
+export async function settleAsOpener(deviceId: string, actor: OwedZActor = null): Promise<OwedZSettled | undefined> {
   const at = { device: false }
   try {
-    return await settleOwedZInTurn(deviceId, null, at)
+    return await settleOwedZInTurn(deviceId, actor, at)
   } catch (e) {
     if (e instanceof ZOwedError) throw e
-    // Only the database's is wrapped (by name, seventeenth review); anything else passes as it is, so every check by
-    // name still sees it (`spa-fallback.ts`, a device's door), with `at.device` kept beside it for a close.
-    if (isDatabaseError(e)) throw new OwedZOpenerError(e, at.device)
-    const thrown = e !== null && typeof e === 'object' ? e : new Error(String(e))
-    OPENER_THREW.set(thrown, at.device)
-    throw thrown
+    if (isHomeElsewhere(e)) {
+      OPENER_THREW.set(e as Error, at.device)
+      throw e
+    }
+    throw new OwedZOpenerError(e, at.device)
   }
 }
+
+/** The opener of every turn on a device: its owed Z, first (`settleOwedZInTurn`), answering what it settled. */
+export const openTurn = (deviceId: string): Promise<OwedZSettled | undefined> => settleAsOpener(deviceId)
 
 let installed = false
 /** Puts the owed Z first in every turn, and prints it when a device is held again. Once per process. */

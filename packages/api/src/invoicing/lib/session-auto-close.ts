@@ -28,7 +28,8 @@
  *    back to `open` only when a person presses (`reopenDeadClose`). The automatic close's own dead close (its process
  *    died in the Z) is put back by the pass, past the same lease, marked `zInDoubtAt`: a person's from then on, and the
  *    first one to press Close is told (`closeInterruptedUntold`). Left `closing_control`, it kept a master's update gate
- *    shut until somebody pressed.
+ *    shut until somebody pressed. A dead close that never sent its Z (`closeZUnsent`, eighteenth review) goes back
+ *    plainly instead, and the pass may take it again.
  *  - **The close is the person's** (`session-close.ts#closeSession`), with `auto`: nobody counted, the system is the
  *    actor, and a Z the device does not run is owed on it (`owed-z.ts`).
  */
@@ -121,7 +122,8 @@ async function reopenDyingCloses(): Promise<void> {
     for (const s of dying) {
       const orgId = String(s.orgId)
       try {
-        if (closeIsDead(s) && await reopenDeadClose(orgId, s, null)) {
+        // #1349 (eighteenth review): one that never sent its Z goes back plainly, and this pass may take it again.
+        if (closeIsDead(s) && await reopenDeadClose(orgId, s, null) === 'in_doubt') {
           logger.warn({ orgId, sessionId: String(s._id) }, 'The automatic close of a till session died in its Z: put back for a person, its Z may have printed')
         }
       } catch (e: any) {

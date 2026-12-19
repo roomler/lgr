@@ -131,6 +131,8 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'z_in_doubt_not_recorded': return 'pos.close.zInDoubtNotRecorded'
     // #1349 (eleventh review): the close could not read the session afresh before its Z: nothing printed, open again.
     case 'close_session_unread': return 'pos.close.sessionUnread'
+    // #1349 (nineteenth review): the cashier's open met their last session's close, dead before its Z was sent: open again.
+    case 'session_put_back': return 'pos.close.putBack'
     // #1349 (fourteenth review): the same once an owed Z of an earlier session went to the device first: it may have
     // printed, so never "nothing was printed".
     case 'close_not_run_owed_z': return 'pos.close.notRunOwedZ'
