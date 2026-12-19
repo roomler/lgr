@@ -694,6 +694,20 @@ jobs:
         with:
           name: linux
           path: out
+      # #1298: the .deb refuses a first install with under 20 GB free for /var/lib/lgr (its preinst, the
+      # floor of FR-20.13), and rightly. Since the repository went private (2026-12-10) its hosted runners
+      # are the smaller class, with ~10-12 GB free on /, so every install here was refused from 12-12 on:
+      # "11.8 GB free for /var/lib/lgr (at least 20.0 GB needed)". The machine is made to meet the floor,
+      # never the floor lowered: the runner's toolchains this job never runs go first.
+      - name: The free disk a master needs
+        run: |
+          set -euo pipefail
+          df -h /
+          for d in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium; do
+            sudo rm -rf "$d" &
+          done
+          wait
+          df -h /
       # The update lane builds its bundles from the home: the tarball IS that home, under its name.
       - name: The home, from the tarball
         run: |
@@ -735,7 +749,14 @@ jobs:
               # Without recommended packages: what the package DEPENDS on is all a minimal server, a
               # preseeded install or a container is promised, so that is what must be enough. (The
               # systemd lane below installs the usual way, with them.)
-              apt-get install -y -qq --no-install-recommends "$deb" >/dev/null
+              # #1298: the install says why it failed. Quiet when it works, its whole account when not: a
+              # maintainer script speaks through dpkg, into what apt writes and into /var/log/apt/term.log.
+              if ! apt-get install -y -qq --no-install-recommends "$deb" >/tmp/apt-install.log 2>&1; then
+                echo "::error::the .deb did not install on $(. /etc/os-release && echo "$VERSION_ID"); what apt said, then /var/log/apt/term.log:"
+                tail -n 60 /tmp/apt-install.log
+                tail -n 80 /var/log/apt/term.log || true
+                exit 1
+              fi
               # #901: the AppArmor profile of the PDF browser goes in where AppArmor 4 is, and the parser
               # reads it; nowhere else (an older AppArmor would fail on it at every boot). A container
               # loads no profile, so this proves the file, and the field lanes prove what it allows.
@@ -833,7 +854,10 @@ jobs:
 
           # The runner image's package lists go stale; the .deb's dependencies (poppler, tesseract) are fetched.
           sudo apt-get update -qq
-          sudo apt-get install -y -qq "./out/lgr-server_${VERSION}_amd64.deb" >/dev/null
+          # #1298: quiet when it works, what apt and the maintainer scripts said when not.
+          out="$RUNNER_TEMP/apt-install.log"
+          sudo apt-get install -y -qq "./out/lgr-server_${VERSION}_amd64.deb" >"$out" 2>&1 \
+            || { tail -n 60 "$out"; sudo tail -n 80 /var/log/apt/term.log || true; fail "the .deb did not install"; }
           test "$(readlink $root/current)" = "versions/$v1" || fail "current is $(readlink $root/current)"
           sudo systemctl start lgr-server
           api_up 240 || fail "the API did not come up under systemd"
@@ -911,6 +935,17 @@ jobs:
     runs-on: ubuntu-24.04
     # No checkout: it installs what `linux` made, and reads nothing else.
     steps:
+      # #1298, as in `linux-test`: the .deb refuses a first install with under 20 GB free, and this
+      # repository's hosted runners have ~10-12 GB.
+      - name: The free disk a master needs
+        run: |
+          set -euo pipefail
+          df -h /
+          for d in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium; do
+            sudo rm -rf "$d" &
+          done
+          wait
+          df -h /
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: linux
@@ -941,7 +976,10 @@ jobs:
           debs=(out/lgr-server_*_amd64.deb)
           [ "${#debs[@]}" = 1 ] && [ -f "${debs[0]}" ] || fail "not one .deb in the linux artifact: ${debs[*]}"
           sudo apt-get update -qq
-          sudo apt-get install -y -qq "./${debs[0]}" >/dev/null
+          # #1298: quiet when it works, what apt and the maintainer scripts said when not.
+          out="$RUNNER_TEMP/apt-install.log"
+          sudo apt-get install -y -qq "./${debs[0]}" >"$out" 2>&1 \
+            || { tail -n 60 "$out"; sudo tail -n 80 /var/log/apt/term.log || true; fail "the .deb did not install"; }
           test -f /etc/apparmor.d/lgr-server-chrome || fail "the postinst did not place the profile"
           loaded || fail "the postinst did not load the profile"
 

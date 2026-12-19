@@ -129,3 +129,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   loop after the install holds Liberation only: it cannot fail for DejaVu there, so it never stands
   in for the control-data read. The page read-back holds that a Cyrillic page prints with its text
   and one of the two faces embedded.
+
+- ⚠ **A hosted runner of this private repository has ~10-12 GB free on `/`, under the preinst's 20 GB**
+  (#1298). Every install of the .deb on one was refused from 2026-12-12 to 12-19 (`LGR Server cannot run
+  on this machine ... 11.8 GB free for /var/lib/lgr`), and `apt-get ... >/dev/null` hid it behind `dpkg
+  returned an error code (1)`. The release's install jobs free the runner's unused toolchains first and
+  print apt's output and `/var/log/apt/term.log` when an install fails. A new job that installs the .deb
+  does both, and never lowers the floor to fit the runner.
