@@ -187,6 +187,8 @@ export interface PosSessionClosed {
   reportError?: string
   /** #1349 (sixteenth review): `unreadable`: the server failed, not the device; said in the org's language. */
   reportErrorCode?: 'unreadable'
+  /** #1349 (seventeenth review): the ref of the server's log line for `unreadable`, for a person to quote. */
+  reportErrorRef?: string
   /** #1266: closed with no Z, which is printed on the device itself. */
   zOnDevice?: boolean
   /** #1349 (eleventh review): closed with no Z, its fiscal day closed by LGR's Z an earlier close printed: none by hand. */
@@ -199,7 +201,7 @@ export async function closePosSession(sessionId: string, body: PosSessionCloseBo
 }
 
 /** The report its close printed, or, while it is open, its figures so far. */
-export async function getSessionReport(sessionId: string): Promise<{ report: SessionReport; printedAt: string | null; error: string | null; errorCode?: 'unreadable' }> {
+export async function getSessionReport(sessionId: string): Promise<{ report: SessionReport; printedAt: string | null; error: string | null; errorCode?: 'unreadable'; errorRef?: string }> {
   const { data } = await httpClient.get(orgPath(`${BASE}/${sessionId}/report`))
   return data
 }

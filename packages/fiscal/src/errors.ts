@@ -72,11 +72,13 @@ export function fiscalFailure(e: unknown): FiscalFailure {
 }
 
 /**
- * #1349 (sixteenth review): whether what a device's door caught is the server's failure, never the device's: the turn's
- * opener failing on the database (`OwedZOpenerError`, by name: this module loads no till), or what the API says is its
- * machinery (`setNotTheDevices`, installed with the opener: a database error, a runtime error, cause included). Such an
- * error is rethrown, so its 500 says "Internal server error (ref …)" (S-12): never `device_error` with a database's host
- * and port in it, never `device_timeout` blaming a device on a database's "timed out".
+ * #1349 (sixteenth and seventeenth reviews): whether what a device's door caught is the server's failure, never the
+ * device's: the turn's opener failing on the database (`OwedZOpenerError`, by name: this module loads no till), or what
+ * the API names so (`setNotTheDevices`, installed with the opener, `owed-z.ts#notTheDevices`: the home guard's refusal and
+ * the database's errors, by name and cause only). Such an error is rethrown, so its 500 says "Internal server error (ref
+ * …)" (S-12): never `device_error` with a database's host and port in it, never `device_timeout` blaming a device on a
+ * database's "timed out". ⚠ Everything else stays the device's: a driver's error carries words with a path, an `errno`
+ * or a `TypeError` too, and a Z that may have printed must be answered as the device's.
  */
 let notTheDevicesTest: ((e: unknown) => boolean) | null = null
 export function setNotTheDevices(fn: ((e: unknown) => boolean) | null): void {

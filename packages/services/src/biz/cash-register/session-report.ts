@@ -134,9 +134,23 @@ function deviceZOf(z: any): SessionReport['deviceZ'] {
  */
 export const REPORT_UNREADABLE = 'The session report could not be printed: the server could not read its data. Print it again later.'
 
+/**
+ * #1349 (seventeenth review): `REPORT_UNREADABLE` as it is stored and answered, with the ref its log line carries, so a
+ * person can quote it: "… Print it again later. (ref 0123456789)".
+ */
+export function reportUnreadable(ref: string): string {
+  return `${REPORT_UNREADABLE} (ref ${ref})`
+}
+
 /** The code of a session report's failure a page says in its own words (`REPORT_UNREADABLE`), or undefined. */
 export function reportErrorCode(error: unknown): 'unreadable' | undefined {
-  return error === REPORT_UNREADABLE ? 'unreadable' : undefined
+  return typeof error === 'string' && error.startsWith(REPORT_UNREADABLE) ? 'unreadable' : undefined
+}
+
+/** The ref of an unreadable report's failure (`reportUnreadable`), answered beside its code; undefined for any other. */
+export function reportErrorRef(error: unknown): string | undefined {
+  if (!reportErrorCode(error)) return undefined
+  return /\(ref ([0-9a-f]+)\)$/.exec(String(error))?.[1]
 }
 
 /**

@@ -421,7 +421,7 @@ async function submit() {
         // Tremol reports no number; showing the literal "unknown" would be worse than nothing.
         detail: data.zReportNumber ? t('pos.close.zReportNumber', { n: data.zReportNumber }) : undefined,
         report: data.report,
-        reportError: sessionReportError(t, data.reportError, data.reportErrorCode),
+        reportError: sessionReportError(t, data.reportError, data.reportErrorCode, data.reportErrorRef),
       }
     } else {
       result.value = {
@@ -430,7 +430,7 @@ async function submit() {
         // #1349 (eleventh review): never "print it on the device" over LGR's Z: a second Z by hand.
         detail: data.lgrsZ ? lgrsZWords(data.lgrsZ, true) : data.zOnDevice ? t('pos.close.zOnDeviceDone') : undefined,
         report: data.report,
-        reportError: sessionReportError(t, data.reportError, data.reportErrorCode),
+        reportError: sessionReportError(t, data.reportError, data.reportErrorCode, data.reportErrorRef),
       }
     }
   } catch (e: any) {

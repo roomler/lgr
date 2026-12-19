@@ -16,7 +16,7 @@ import {
 } from 'services/biz/cash-register/register.service'
 import { saleInDoubt, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
-import { buildSessionReport, reportErrorCode, type SessionReport } from 'services/biz/cash-register/session-report'
+import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
 import { owedZDoor } from '../lib/owed-z.js'
 import {
   carriesLgrsZ, closeIsDead, closeSession, closedAutomatically, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
@@ -412,7 +412,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       printedAt: session.reportPrintedAt ?? null,
       error: session.reportError ?? null,
       // #1349 (sixteenth review): the server's own failure, which a page says in the org's language.
-      ...(reportErrorCode(session.reportError) ? { errorCode: reportErrorCode(session.reportError) } : {}),
+      // Seventeenth review: with the ref of its log line, for a person to quote.
+      ...(reportErrorCode(session.reportError) ? { errorCode: reportErrorCode(session.reportError), errorRef: reportErrorRef(session.reportError) } : {}),
     }
   }, { isSignIn: true })
   /** Print the session's report again, on its warehouse's connected device. */
@@ -429,9 +430,10 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
 
     const report: SessionReport = session.report ?? buildSessionReport(session, await loadPosRows({ orgId, sessionId: id, withReceipts: true }))
     let owed: Record<string, unknown> | undefined
-    const error = await printSessionReport(orgId, device.id, report, user.operatorCode, { zOwed: (refusal) => { owed = refusal } })
+    // #1349 (seventeenth review): the home guard's refusal (an org moving) answers 409 `org_home_elsewhere`, as itself.
+    const error = await printSessionReport(orgId, device.id, report, user.operatorCode, { zOwed: (refusal) => { owed = refusal }, homeElsewhereThrows: true })
     if (owed) return status(409, owed)
-    if (error) return status(409, { code: 'report_not_printed', ...(reportErrorCode(error) ? { reason: reportErrorCode(error) } : {}), message: error })
+    if (error) return status(409, { code: 'report_not_printed', ...(reportErrorCode(error) ? { reason: reportErrorCode(error), ref: reportErrorRef(error) } : {}), message: error })
     await POSSession.updateOne({ _id: id, orgId }, { $set: { reportPrintedAt: new Date() }, $unset: { reportError: 1 } }).exec()
     createAuditEntry({
       orgId, userId: user.id, operatorCode: user.operatorCode, action: 'print_session_report',

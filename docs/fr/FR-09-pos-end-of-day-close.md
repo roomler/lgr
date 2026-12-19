@@ -103,6 +103,8 @@ requirements added since.
    earlier session, a database failure after it (that Z's record, the renewal after it) is no device failure either:
    this session's Z did not run and it is put back plainly, 503 `close_not_run_owed_z` (an owed Z may have printed:
    keep that slip for its session), never "nothing was printed", never `zInDoubtAt`, the device never `error`.
+   Whatever the opener throws is never this close's device failure: the home guard's refusal (an org freezing for a
+   move) puts the session back plainly and answers 409 `org_home_elsewhere`; anything else is the 503 above.
    With the printer gate off such a session, its Z printed on the device the close resolves, closes as without a fiscal
    report (`skipped`, LGR's Z kept), and the dialog says its day was closed by LGR's Z No. …, never "print the Z on the
    device" (a second Z by hand); LGR's Z on another device A, closing on B, closes as with the gate off before, in

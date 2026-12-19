@@ -134,6 +134,19 @@ function internalAt(err: unknown, depth: number): boolean {
 }
 
 /**
+ * #1349 (seventeenth review): is this the database's error, by its name alone (the driver's `Mongo…`, `BSON…`, or
+ * Mongoose's), on the error or `depth` causes down? Never by its words, an `errno` or a system `code`: a device's
+ * driver throws those too (a bridge's text with a path in it, a socket's `ECONNREFUSED`), and they stay the device's.
+ */
+export function isDatabaseError(err: unknown, depth = 0): boolean {
+  if (!(err instanceof Error)) return false
+  const name = String((err as { name?: unknown }).name ?? '')
+  if (MONGOOSE_ERRORS.has(name) || /^(Mongo|BSON)/.test(name)) return true
+  const cause = (err as { cause?: unknown }).cause
+  return cause !== undefined && depth < 5 && isDatabaseError(cause, depth + 1)
+}
+
+/**
  * The message a 500 carries. A schema rejection and a duplicate key are said plainly (a person
  * can act on them); the server's own words pass as they are; anything else internal is the
  * generic message with the reference.

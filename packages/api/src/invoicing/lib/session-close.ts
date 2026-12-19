@@ -13,23 +13,23 @@ import { logger } from 'services/logger'
 import { Invoice, Org, POSSession } from 'db/models'
 import { loadPosRows } from 'services/biz/cash-register/pos-union'
 import { bookedOnItsSession, releaseOrphanClaimsOfSession } from 'services/biz/cash-register/register.service'
-import { isDeviceConnected, getPrinter, lostHereAt } from 'fiscal/fiscal-device.service'
+import { isDeviceConnected, lostHereAt } from 'fiscal/fiscal-device.service'
 import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
 import { fiscalSelf } from 'fiscal/fiscal-route'
 import { config } from 'config'
-import { errorRef } from '../../lib/server-error.js'
 import type { ZReportResult } from 'fiscal/types'
-import { REPORT_UNREADABLE, buildSessionReport, formatSessionReport, reportErrorCode, type SessionReport } from 'services/biz/cash-register/session-report'
+import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
+import { printSessionReport } from './session-report-print.js'
 import { fiscalFailure } from 'fiscal/errors'
 import { unfinishedReceipts, unfinishedRefusal } from 'services/biz/cash-register/payment-receipt.service'
-import { TURN_WAIT_MS, deviceTurn } from 'fiscal/device-turn'
+import { TURN_WAIT_MS } from 'fiscal/device-turn'
 import { REPORT_MAX_MS, SERVICE_CASH_MAX_MS } from 'fiscal/eltrade'
 import { finishDeadSales, finishInterruptedDocuments, zIsTheDevices, zReportOwingFloat } from './cash-register-till.js'
 import { receiptOpenAnswer, receiptOpenOnDevice } from './z-receipt-open.js'
 import {
   CARRIES_LGRS_Z, CLOSE_NOT_RECORDED, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR, SESSION_UNREAD, CLOSE_NOT_RUN_OWED_Z, Z_NOT_RECORDED, CLOSE_TAKEN_OVER, CLOSE_TAKEN_OVER_AFTER_OWED_Z, DEVICE_REFUSED_Z, Z_NOT_RUN, carriesLgrsZ, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, type LgrsZElsewhere,
 } from './close-not-recorded.js'
-import { OwedZOpenerError, ZOwedError, notTheDevices, type OwedZSettled, deviceOwesZ, evidenceKnown, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
+import { OwedZOpenerError, ZOwedError, isHomeElsewhere, openerThrew, type OwedZSettled, deviceOwesZ, evidenceKnown, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
 
 
 // #1349 (eleventh review): what a close that could not be recorded says, and LGR's Z a session carries, live in
@@ -38,6 +38,8 @@ export {
   CLOSE_NOT_RECORDED, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR, SESSION_UNREAD, Z_NOT_RECORDED,
   CLOSE_TAKEN_OVER, DEVICE_REFUSED_Z, Z_NOT_RUN, carriesLgrsZ, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, type LgrsZElsewhere,
 } from './close-not-recorded.js'
+// The session report's print lives in `session-report-print.ts` (seventeenth review, the same size limit); re-exported.
+export { printSessionReport } from './session-report-print.js'
 
 /** Payment buckets the close screen reconciles, in display order. */
 export const CLOSE_METHODS = ['cash', 'card', 'other'] as const
@@ -267,47 +269,6 @@ export async function sessionReportDevice(orgId: string, session: any): Promise<
   if (session.status !== 'closed') return resolveFiscalDeviceForClose(orgId, String(session.warehouseId))
   if (!session.fiscalDeviceId) return null
   return getRepos().fiscalDevices.findOne({ id: String(session.fiscalDeviceId), orgId })
-}
-
-/**
- * Print a session's report as a text receipt on its warehouse's device, in the org's language
- * and on its clock. Answers why it could not, rather than throwing: a report that did not print
- * never undoes the close it reports on.
- */
-export async function printSessionReport(
-  orgId: string, deviceId: string, report: SessionReport, operatorCode?: string,
-  opts: { zOwed?: (refusal: Record<string, unknown>) => void } = {},
-): Promise<string | undefined> {
-  let printer: any
-  let opened = false
-  try {
-    if (!isDeviceConnected(deviceId)) return 'The fiscal printer is not connected'
-    printer = getPrinter(deviceId)
-    if (!printer?.openNonFiscalReceipt || !printer?.printNonFiscalText || !printer?.closeNonFiscalReceipt) {
-      return 'This fiscal device cannot print a text receipt'
-    }
-    const org: any = await Org.findById(orgId, { 'settings.locale': 1, 'settings.timezone': 1 }).lean().exec()
-    // One turn on the device: a service receipt moves its counter, like any document.
-    await deviceTurn(deviceId, async () => {
-      await printer.openNonFiscalReceipt(operatorCode || '1')
-      opened = true
-      for (const line of formatSessionReport(report, org?.settings?.locale || 'en', org?.settings?.timezone || 'Europe/Sofia')) {
-        await printer.printNonFiscalText(line)
-      }
-      await printer.closeNonFiscalReceipt()
-    })
-    return undefined
-  } catch (e: any) {
-    // A failed line leaves the receipt open on the device, and every later sale would have to clear
-    // it first. Closed here, best effort: the failure to report is the line's.
-    if (opened) await printer.closeNonFiscalReceipt().catch(() => { /* best effort: the failure to report is the line's, above */ })
-    // FR-9.12 (#1349): the device owes a session's Z, which went first in this turn and did not print. Nothing of the
-    // report was sent: its caller says so by the code (`z_owed`), never as the English of a failed print.
-    if (e?.zOwed && e.refusal) opts.zOwed?.({ ...e.refusal, message: e.message })
-    // #1349 (sixteenth review): the server's failure, not the device's: our sentence; the database's text to the log.
-    if (notTheDevices(e)) return (logger.error({ ref: errorRef(), orgId, deviceId, err: e }, 'Session report: the server failed'), REPORT_UNREADABLE)
-    return String(e?.message || 'The session report did not print').slice(0, 300)
-  }
 }
 
 /**
@@ -568,7 +529,8 @@ export async function closeSession(input: CloseInput): Promise<any> {
   /** LGR's Z the session carries, printed on another device than this gate-off close's (thirteenth review). */
   let elsewhere: LgrsZElsewhere | undefined
   // ⚠ Every read from the claim to the first command to the device is in `unread` (twelfth review): this catch, the owed
-  // Z's read and renewal below, and in the Z's turn its opener's database failures (`OwedZOpenerError`, fourteenth review).
+  // Z's read and renewal below, and in the Z's turn anything its opener threw (`openerThrew`, fourteenth and seventeenth
+  // reviews: the database's error, a plain `Error`; the home guard's refusal puts the session back and answers 409).
   try {
     // Again, now that nothing new can join it: a sale, a receipt and a storno each look at the session
     // once they are written, so either it finds this claim and gives way, or this finds it.
@@ -694,9 +656,24 @@ export async function closeSession(input: CloseInput): Promise<any> {
       zPrinted = true
     } catch (e: any) {
       if (e instanceof CloseUnreadError) return unread(e.read, e.afterOwedZ)
-      // #1349 (fourteenth review): the opener (a Z the device owes) failed on the database. This close's Z never ran, and
-      // the device is not at fault: put back plainly, never `zInDoubtAt`, never owed, the device not `error`.
-      if (e instanceof OwedZOpenerError) return unread(e.failure, e.onDevice)
+      // #1349 (fourteenth and seventeenth reviews): the opener (a Z the device owes) threw, whatever it threw (the
+      // database's error, the home guard's refusal, a plain `Error`). This close's Z never ran, and it is not this close's
+      // device failure: put back plainly, never `zInDoubtAt`, never owed, the device not `error`, no `z_report_failed`.
+      // The home guard's refusal is rethrown once the session is back (409 `org_home_elsewhere`, `spa-fallback.ts`; the
+      // automatic close's pass logs it); anything else is `unread`, `close_not_run_owed_z` once the opener reached the device.
+      const opener = openerThrew(e)
+      if (opener) {
+        if (isHomeElsewhere(e)) {
+          logger.warn({ orgId, sessionId: id, deviceId: device.id, onDevice: opener.onDevice }, 'The owed Z before this Z-report met the home guard: it did not run, the session is put back')
+          try {
+            await release()
+          } catch (again: any) {
+            logger.error({ orgId, sessionId: id, err: again?.message }, 'The session could not be put back either: it stays closing until its lease lapses, then is reopened as a dead close')
+          }
+          throw e
+        }
+        return unread(e instanceof OwedZOpenerError ? e.failure : e, opener.onDevice)
+      }
       const code = fiscalFailure(e).code
       // Its lease went while it waited for the turn: somebody else has the session now, and nothing of this Z was sent.
       if (e instanceof CloseLapsedError) return status(400, e.afterOwedZ ? { ...CLOSE_TAKEN_OVER_AFTER_OWED_Z } : { ...CLOSE_TAKEN_OVER })
@@ -991,7 +968,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
   }
 
   return {
-    session: updated, fiscalStatus, zReportNumber, report, ...(reportError ? { reportError, ...(reportErrorCode(reportError) ? { reportErrorCode: reportErrorCode(reportError) } : {}) } : {}), ...(zOnDevice ? { zOnDevice: true } : {}),
+    session: updated, fiscalStatus, zReportNumber, report, ...(reportError ? { reportError, ...(reportErrorCode(reportError) ? { reportErrorCode: reportErrorCode(reportError), reportErrorRef: reportErrorRef(reportError) } : {}) } : {}), ...(zOnDevice ? { zOnDevice: true } : {}),
     // #1349 (eleventh review): the fiscal day was closed by LGR's Z No. …, printed by an earlier close: the dialog says so.
     // Thirteenth review: LGR's Z of another device, both devices named (`elsewhere`).
     ...(closedByLgrsZ ? { lgrsZ: lgrsZOf(lgrsZ) } : elsewhere ? { lgrsZ: elsewhere } : {}),

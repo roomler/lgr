@@ -203,15 +203,23 @@ export function zOwedMessage(t: (key: string, params?: Record<string, unknown>) 
 /**
  * #1349 (sixteenth review): why a session's report did not print, as its close and its read answer it (`error`, and
  * `code` `unreadable` when the server failed, not the device), in the org's language; undefined when it printed.
+ * Seventeenth review: with the ref of the server's log line (`ref`), for a person to quote.
  */
-export function sessionReportError(t: (key: string, params?: Record<string, unknown>) => string, error: string | null | undefined, code?: string | null): string | undefined {
+export function sessionReportError(t: (key: string, params?: Record<string, unknown>) => string, error: string | null | undefined, code?: string | null, ref?: string | null): string | undefined {
   if (!error) return undefined
-  return code === 'unreadable' ? t('pos.sessionReport.unreadable') : t('pos.sessionReport.notPrinted', { error })
+  return code === 'unreadable' ? withRef(t('pos.sessionReport.unreadable'), ref) : t('pos.sessionReport.notPrinted', { error })
+}
+
+/** A sentence of ours with the ref of the server's log line, as a 500 carries it: "… (ref 0123456789)". */
+function withRef(said: string, ref: unknown): string {
+  return typeof ref === 'string' && ref ? `${said} (ref ${ref})` : said
 }
 
 /** The message for a refused request: the receipt's own, the server's, or `fallback`. */
 export function receiptRefusalMessage(t: (key: string, params?: Record<string, unknown>) => string, e: any, fallback: string): string {
   const data = e?.response?.data
   const key = receiptRefusalKey(data)
-  return key ? t(key, receiptRefusalParams(data)) : data?.message || fallback
+  // #1349 (seventeenth review): a refusal that carries the ref of the server's log line (a session report it could not
+  // read) says it too.
+  return key ? withRef(t(key, receiptRefusalParams(data)), data?.ref) : data?.message || fallback
 }

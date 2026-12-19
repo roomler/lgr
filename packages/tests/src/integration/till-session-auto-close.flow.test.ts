@@ -21,7 +21,7 @@ import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service
 import { DeviceBusyError, deviceTurn } from 'fiscal/device-turn'
 import { drainPostings } from 'services/biz/postings/posting.service'
 import { fiscalFailure } from 'fiscal/errors'
-import { receiptRefusalKey } from 'ui-shared/cash-register/receipt-refusal'
+import { receiptRefusalKey, receiptRefusalMessage, sessionReportError } from 'ui-shared/cash-register/receipt-refusal'
 import { config } from 'config'
 import { AuditLog, FiscalDevice, FiscalPresence, Invoice, Journal, Org, OrgHome, POSSession, PostingJob, Sequence } from 'db/models'
 import { HomeElsewhereError, forgetAllHomes } from 'db/home/home'
@@ -3012,10 +3012,10 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
   /**
    * `model.method`, called with what `match` takes, throws once the close holds the session (`closing_control`): a read or
    * a write between the claim and the device's first command. Any other call, and every call before the claim, passes.
-   * ⚠ The error is the driver's by its name (sixteenth review): the opener wraps only the machinery's, and a plain
-   * `Error` is the server's own words, which pass as they are.
+   * A plain `Error` by default (seventeenth review): whatever the opener throws, a close reads it as the opener's, never as
+   * its own Z failing on the device.
    */
-  function afterClaimThrows(w: TillWorld, model: any, method: string, match: (...args: any[]) => boolean, error: () => unknown = () => Object.assign(new Error('the database went away'), { name: 'MongoNetworkError' })) {
+  function afterClaimThrows(w: TillWorld, model: any, method: string, match: (...args: any[]) => boolean, error: () => unknown = () => new Error('the database went away')) {
     const real = model[method].bind(model)
     const state = { thrown: 0 }
     const spy = spyOn(model, method).mockImplementation(((...args: any[]) => {
@@ -3352,6 +3352,94 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     expect(s.closeNotRecorded?.zPrinted).toBe(true)
     expect(zAsked(w)).toBe(0)
   })
+
+  // ── The seventeenth review ────────────────────────────────────────────────────────────────────────────────────
+
+  /** The home guard refuses the owed Z's attempt (`updateMany`, after the opener asked the device): an org freezing for a move. */
+  const guardRefusesAttempt = (w: TillWorld) => afterClaimThrows(w, POSSession, 'updateMany',
+    (f: any, u: any) => f?.fiscalStatus === 'owed' && !!u?.$set?.['zOwed.attemptedAt'],
+    () => new HomeElsewhereError(String(w.org._id), { home: 'global', state: 'active' } as any))
+  /** Put back as it was: open, no lease, nothing in doubt, nothing owed, the device untouched, no failed Z on the trail. */
+  async function putBackPlainly(w: TillWorld, earlier: string) {
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.closeLeaseUntil).toBeUndefined()
+    expect(s.zInDoubtAt).toBeUndefined()
+    expect(s.fiscalStatus).toBeUndefined()
+    expect(s.fiscalError).toBeUndefined()
+    expect(s.zNotRun).toBeUndefined()
+    expect(s.zOwed).toBeUndefined()
+    expect(s.autoCloseLeft).toBeUndefined()
+    expect((await FiscalDevice.findById(w.deviceId).lean<any>().exec()).status).not.toBe('error')
+    expect(await audits(w, 'z_report_failed')).toBe(0)
+    // The earlier session's Z went nowhere: still owed, with no attempt on record.
+    const left = await sessionOf(earlier)
+    expect(left.fiscalStatus).toBe('owed')
+    expect(left.zOwed.state).toBe('owed')
+    expect(left.zOwed.attemptedAt).toBeUndefined()
+    expect(zs(w)).toBe(0)
+  }
+
+  it('the home guard\'s refusal in the opener of a person\'s close: 409 org_home_elsewhere, put back plainly, never "may have printed"', async () => {
+    const w = await world()
+    const earlier = await earlierOwes(w)
+    const throws = guardRefusesAttempt(w)
+    let r: { status: number; json: any }
+    try {
+      r = await press(w, {})
+    } finally {
+      throws.restore()
+    }
+    expect(throws.state.thrown).toBe(1)
+    expect({ status: r.status, code: r.json.code }).toEqual({ status: 409, code: 'org_home_elsewhere' })
+    await putBackPlainly(w, earlier)
+    // The org is home again: the next press prints the owed Z, then this session's.
+    expect((await press(w, {})).status).toBe(200)
+    expect((await sessionOf(earlier)).fiscalStatus).toBe('closed')
+    expect(zs(w)).toBe(2)
+  })
+
+  it('the home guard\'s refusal in the opener of the automatic close: the pass logs it, the session is put back plainly, nothing owed', async () => {
+    const w = await world()
+    const earlier = await earlierOwes(w)
+    const throws = guardRefusesAttempt(w)
+    let pass: Awaited<ReturnType<typeof autoCloseTick>>
+    try {
+      pass = await autoCloseTick(AFTER_TIME)
+    } finally {
+      throws.restore()
+    }
+    expect(throws.state.thrown).toBe(1)
+    expect(pass.outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'error' }])
+    await putBackPlainly(w, earlier)
+    // The next pass closes it, the owed Z first.
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'closed' }])
+    expect((await sessionOf(earlier)).fiscalStatus).toBe('closed')
+    expect(zs(w)).toBe(2)
+  })
+
+  it('a plain Error the opener throws in a close is the opener\'s: 503 in our words, put back, never the device\'s failure', async () => {
+    const w = await world()
+    await unreadAndPutBack(w, () => press(w, {}), afterClaimThrows(w, POSSession, 'find', (filter: any) => !!filter?.['zOwed.deviceId'], () => new Error('something of ours broke')))
+    expect(await audits(w, 'z_report_failed')).toBe(0)
+    expect((await press(w, {})).status).toBe(200)
+    expect(zs(w)).toBe(1)
+  })
+
+  it('a plain Error the opener throws after it asked the device, in the automatic close: put back, never owed "unknown"', async () => {
+    const w = await world()
+    const earlier = await earlierOwes(w)
+    const throws = afterClaimThrows(w, POSSession, 'updateMany', (f: any, u: any) => f?.fiscalStatus === 'owed' && !!u?.$set?.['zOwed.attemptedAt'])
+    let pass: Awaited<ReturnType<typeof autoCloseTick>>
+    try {
+      pass = await autoCloseTick(AFTER_TIME)
+    } finally {
+      throws.restore()
+    }
+    expect(throws.state.thrown).toBe(1)
+    expect(pass.outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'close_not_run_owed_z' }])
+    await putBackPlainly(w, earlier)
+  })
 })
 
 describe('no database text through any door (FR-9.12, sixteenth review)', () => {
@@ -3433,11 +3521,14 @@ describe('no database text through any door (FR-9.12, sixteenth review)', () => 
   it('a session report the server could not print: one sentence of ours, stored, answered, and said in four languages', async () => {
     const w = await world()
     await pastTheWorldsLook()
-    // The reprint: the turn's opener fails on the database.
+    // The reprint: the turn's opener fails on the database. Seventeenth review: with the ref of its log line, in the
+    // stored words and beside them, for a person to quote.
     const reprint = await withThrow(driversFailure, () => w.call('POST', `/trade/pos/session/${w.sessionId}/report/print`, {}))
     expect(reprint.status).toBe(409)
-    expect(reprint.json).toEqual({ code: 'report_not_printed', reason: 'unreadable', message: REPORT_UNREADABLE })
+    expect(reprint.json).toEqual({ code: 'report_not_printed', reason: 'unreadable', ref: expect.stringMatching(/^[0-9a-f]{10}$/), message: `${REPORT_UNREADABLE} (ref ${reprint.json.ref})` })
     expect(receiptRefusalKey(reprint.json)).toBe('pos.sessionReport.unreadable')
+    const said = receiptRefusalMessage((key: string) => String(textOf(catalogue('en'), key)), { response: { data: reprint.json } }, '')
+    expect(said).toBe(`${textOf(catalogue('en'), 'pos.sessionReport.unreadable')} (ref ${reprint.json.ref})`)
     // The close: the org's read for the report's language fails (master's own case).
     const real = Org.findById.bind(Org)
     let thrown = 0
@@ -3453,10 +3544,14 @@ describe('no database text through any door (FR-9.12, sixteenth review)', () => 
     }
     expect(thrown).toBe(1)
     expect(closed.status).toBe(200)
-    expect({ reportError: closed.json.reportError, reportErrorCode: closed.json.reportErrorCode }).toEqual({ reportError: REPORT_UNREADABLE, reportErrorCode: 'unreadable' })
-    expect((await sessionOf(w.sessionId)).reportError).toBe(REPORT_UNREADABLE)
+    const ref = closed.json.reportErrorRef
+    expect(ref).toMatch(/^[0-9a-f]{10}$/)
+    expect({ reportError: closed.json.reportError, reportErrorCode: closed.json.reportErrorCode }).toEqual({ reportError: `${REPORT_UNREADABLE} (ref ${ref})`, reportErrorCode: 'unreadable' })
+    expect((await sessionOf(w.sessionId)).reportError).toBe(`${REPORT_UNREADABLE} (ref ${ref})`)
     const page = await w.call('GET', `/trade/pos/session/${w.sessionId}/report`)
-    expect({ error: page.json.error, errorCode: page.json.errorCode }).toEqual({ error: REPORT_UNREADABLE, errorCode: 'unreadable' })
+    expect({ error: page.json.error, errorCode: page.json.errorCode, errorRef: page.json.errorRef }).toEqual({ error: `${REPORT_UNREADABLE} (ref ${ref})`, errorCode: 'unreadable', errorRef: ref })
+    const t = (key: string) => String(textOf(catalogue('en'), key))
+    expect(sessionReportError(t, page.json.error, page.json.errorCode, page.json.errorRef)).toBe(`${t('pos.sessionReport.unreadable')} (ref ${ref})`)
     for (const loc of LOCALES) {
       const text = textOf(catalogue(loc), 'pos.sessionReport.unreadable')
       expect({ loc, ok: typeof text === 'string' && text.length > 20 && !String(text).includes('{') }).toEqual({ loc, ok: true })
@@ -3469,6 +3564,48 @@ describe('no database text through any door (FR-9.12, sixteenth review)', () => 
     const sold = await withThrow(() => new HomeElsewhereError(String(w.org._id), { home: 'global', state: 'active' } as any), () => w.sell(2))
     expect({ status: sold.status, code: sold.json.code }).toEqual({ status: 409, code: 'org_home_elsewhere' })
     expect(w.sim!.receipts.length).toBe(0)
+  })
+
+  it('the home guard\'s refusal in a session report\'s reprint answers 409 org_home_elsewhere, never unreadable (seventeenth review)', async () => {
+    const w = await world()
+    await pastTheWorldsLook()
+    const reprint = await withThrow(() => new HomeElsewhereError(String(w.org._id), { home: 'global', state: 'active' } as any), () => w.call('POST', `/trade/pos/session/${w.sessionId}/report/print`, {}))
+    expect({ status: reprint.status, code: reprint.json.code }).toEqual({ status: 409, code: 'org_home_elsewhere' })
+  })
+
+  // ── The seventeenth review: not the device's by name and cause only ──
+
+  /** The driver's own `method` throws `error`: its failure, at the device's own door (the world's device is an Eltrade). */
+  async function driverThrows<T>(method: 'printDailyXReport' | 'printDailyZReport', error: () => unknown, run: () => Promise<T>): Promise<T> {
+    const spy = spyOn(EltradeFiscalPrinter.prototype, method).mockImplementation((async () => { throw error() }) as any)
+    try {
+      return await run()
+    } finally {
+      spy.mockRestore()
+    }
+  }
+  /** The bridge's error as it reaches a door: a plain `Error` of its text, which may name a path on the till's disk. */
+  const bridgeError = () => new Error('bridge: write to /home/till/.lgr/com3.lock failed')
+  /** A driver's own bug while it parsed the device's answer. */
+  const driverTypeError = () => new TypeError('Cannot read properties of undefined (reading \'split\')')
+
+  it('a driver\'s error at the device page\'s X and Z is the device\'s, whatever its words: device_error, never a bare 500', async () => {
+    const w = await world()
+    await pastTheWorldsLook()
+    for (const [error, text] of [[bridgeError, '/home/till/.lgr/com3.lock'], [driverTypeError, 'reading \'split\'']] as const) {
+      const x = await driverThrows('printDailyXReport', error, () => w.call('POST', `/fiscal/device/${w.deviceId}/x-report`, {}))
+      expect({ status: x.status, code: x.json.code }).toEqual({ status: 500, code: 'device_error' })
+      expect(x.json.message).toContain(text)
+      const z = await driverThrows('printDailyZReport', error, () => w.call('POST', `/fiscal/device/${w.deviceId}/z-report`, { confirmed: true }))
+      expect({ status: z.status, code: z.json.code }).toEqual({ status: 500, code: 'device_error' })
+      expect(z.json.message).toContain(text)
+    }
+    // The database's own, by name, still answers 500 by its reference at the same doors.
+    for (const method of ['printDailyXReport', 'printDailyZReport'] as const) {
+      const [path, body] = method === 'printDailyXReport' ? ['x-report', {}] : ['z-report', { confirmed: true }]
+      internal(await driverThrows(method, driversFailure, () => w.call('POST', `/fiscal/device/${w.deviceId}/${path}`, body)))
+      internal(await driverThrows(method, () => Object.assign(new Error('wrapped', { cause: driversFailure() }), { name: 'SomeWrapper' }), () => w.call('POST', `/fiscal/device/${w.deviceId}/${path}`, body)))
+    }
   })
 
   it('a query past its time limit in the opener answers 503 query_timeout through the wrapper', async () => {

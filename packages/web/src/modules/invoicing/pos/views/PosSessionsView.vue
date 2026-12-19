@@ -444,7 +444,7 @@ async function openReport(item: any) {
   try {
     const data = await getSessionReport(reportSessionId.value)
     report.value = data.report
-    reportError.value = sessionReportError(t, data.error, data.errorCode) ?? ''
+    reportError.value = sessionReportError(t, data.error, data.errorCode, data.errorRef) ?? ''
   } catch (e: any) {
     showError(e?.response?.data?.message || t('common.operationFailed'))
   } finally {

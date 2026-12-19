@@ -30,7 +30,7 @@ import { getPrinter, isDeviceConnected, onDeviceHeld } from 'fiscal/fiscal-devic
 import { deviceTurn, setTurnOpener } from 'fiscal/device-turn'
 import { fiscalOperation } from 'fiscal/in-flight'
 import { fiscalFailure, setNotTheDevices } from 'fiscal/errors'
-import { isInternalError } from '../../lib/server-error.js'
+import { isDatabaseError } from '../../lib/server-error.js'
 import { TREMOL_MID_PRINT } from 'fiscal/tremol'
 import type { IFiscalPrinter, ZReportResult } from 'fiscal/types'
 
@@ -498,9 +498,10 @@ export async function owedZDoor(orgId: string, sessionId: string, printed: boole
 /**
  * #1349 (fourteenth review): what the turn's opener threw that is not the device's refusal (`ZOwedError`): a read or a
  * write of the database in `settleOwedZInTurn` (the device's own failures it turns into `ZOwedError`, and a float's are
- * the float's). The turn's own work was not sent. Sixteenth review: only the machinery's (`isInternalError`, cause
- * included) is wrapped; the server's own words (a `HomeElsewhereError`, a refusal written for a person) pass as they
- * are, so `spa-fallback.ts` and every check by name still see them. `onDevice`: it came after the opener's first command to the device, so
+ * the float's). The turn's own work was not sent. Sixteenth and seventeenth reviews: only the database's (`isDatabaseError`,
+ * by name, cause included) is wrapped; anything else (a `HomeElsewhereError`, a refusal written for a person, a driver's
+ * error) passes as it is, so `spa-fallback.ts` and every check by name still see it, and a close still knows it was the
+ * opener's (`openerThrew`). `onDevice`: it came after the opener's first command to the device, so
  * a Z the device owed for an earlier session may have printed (a Z that printed and could not be recorded stays owed
  * with its attempt on record, which the next look judges, `judgeLostZ`); before it, nothing printed. A close reads it as
  * neither its own Z's failure nor the device's (`session-close.ts`, 503). Every other door rethrows it (`notTheDevices`,
@@ -528,20 +529,45 @@ export class OwedZOpenerError extends Error {
 }
 
 /**
- * #1349 (sixteenth review): whether a throw at a device's door is the server's failure, never the device's: the
- * opener's (`OwedZOpenerError`), the home guard's refusal (`HomeElsewhereError`, said by `spa-fallback.ts`), or the
- * machinery's (`isInternalError`, cause included). Such a throw is rethrown, so it answers a 500 with a ref (or the
- * guard's 409), never `device_error`, `device_timeout` or `z_owed` with a database's host in it. ⚠ A socket's own error
- * (a TCP device refusing the connection: `syscall`, and a name not the database driver's) stays the device's, and so
- * does anything not an `Error` (an older bridge may reject with a string).
+ * #1349 (sixteenth and seventeenth reviews): whether a throw at a device's door is the server's failure, never the
+ * device's, decided by name (and `cause`) alone: the opener's database failure (`OwedZOpenerError`), the home guard's
+ * refusal (`HomeElsewhereError`, said by `spa-fallback.ts`), or the database's own (`isDatabaseError`: `Mongo…`,
+ * `BSON…`, Mongoose's). Such a throw is rethrown, so it answers a 500 with a ref (or the guard's 409), never
+ * `device_error`, `device_timeout` or `z_owed` with a database's host in it. ⚠ Everything else stays the device's, as it
+ * was before: never `isInternalError`, whose words, `errno` and system codes a driver's error carries too (the bridge's
+ * `new Error(<its text>)` with a path in it, Eltrade's or Tremol's `unexpected answer "…"`, a driver's `TypeError` while
+ * it parsed a Z's answer): a Z that may have printed was then answered 500, with nothing said of the device.
  */
 export function notTheDevices(e: unknown): boolean {
   if (e instanceof ZOwedError) return false
   if (e instanceof OwedZOpenerError) return true
+  return isHomeElsewhere(e) || isDatabaseError(e)
+}
+
+/** The home guard's refusal (`HomeElsewhereError`), by name, on the error or a cause of it. */
+export function isHomeElsewhere(e: unknown, depth = 0): boolean {
   if (!(e instanceof Error)) return false
   if (e.name === 'HomeElsewhereError') return true
-  if (typeof (e as { syscall?: unknown }).syscall === 'string' && !/^(Mongo|BSON)/.test(e.name)) return false
-  return isInternalError(e)
+  return e.cause !== undefined && depth < 5 && isHomeElsewhere(e.cause, depth + 1)
+}
+
+/**
+ * #1349 (seventeenth review): what the turn's opener threw that it did not wrap (a `HomeElsewhereError`, a plain
+ * `Error`, a driver's), and whether it had reached the device (`at.device`), kept beside the error so it passes on
+ * unchanged: every door outside a close reads it as before, by its name. A close asks `openerThrew`.
+ */
+const OPENER_THREW = new WeakMap<object, boolean>()
+
+/**
+ * #1349 (seventeenth review): whether the turn's opener threw `e`, and whether it had gone to the device first; null for
+ * anything else (the close's own Z, its float, `inTurn`). Whatever its class, an opener's throw is not the close's Z
+ * failing: that Z was never sent (`session-close.ts`). ⚠ Never a `ZOwedError`: the device's refusal of the owed Z, which
+ * a close answers as itself.
+ */
+export function openerThrew(e: unknown): { onDevice: boolean } | null {
+  if (e instanceof OwedZOpenerError) return { onDevice: e.onDevice }
+  if (e !== null && typeof e === 'object' && OPENER_THREW.has(e)) return { onDevice: OPENER_THREW.get(e)! }
+  return null
 }
 
 /** The opener of every turn on a device: its owed Z, first (`settleOwedZInTurn`), answering what it settled. */
@@ -550,9 +576,13 @@ export async function openTurn(deviceId: string): Promise<OwedZSettled | undefin
   try {
     return await settleOwedZInTurn(deviceId, null, at)
   } catch (e) {
-    // Only the machinery's (sixteenth review): the server's own words pass as they are.
-    if (e instanceof ZOwedError || !isInternalError(e)) throw e
-    throw new OwedZOpenerError(e, at.device)
+    if (e instanceof ZOwedError) throw e
+    // Only the database's is wrapped (by name, seventeenth review); anything else passes as it is, so every check by
+    // name still sees it (`spa-fallback.ts`, a device's door), with `at.device` kept beside it for a close.
+    if (isDatabaseError(e)) throw new OwedZOpenerError(e, at.device)
+    const thrown = e !== null && typeof e === 'object' ? e : new Error(String(e))
+    OPENER_THREW.set(thrown, at.device)
+    throw thrown
   }
 }
 
