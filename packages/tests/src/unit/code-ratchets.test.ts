@@ -43,6 +43,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/identity/member-join.service.ts': 'hands the mirror applier (bornMembership, FR-20.42) the database for the copy of a membership a join made: a write below the home guard on purpose, listed in home-write-guard under apply.ts',
   'services/src/biz/personal-data/employee-personal.ts': UNNAMED,
   'services/src/biz/personal-data/restore.ts': UNNAMED,
+  'services/src/biz/personal-data/sealed-paths.ts': 'reads only (FR-25 §3.11, #1387): whether an org holds a key row or a document of a model that seals a person\'s data, collection by collection, by the org\'s id, with no hook and no cast',
   'services/src/biz/org-clone/clone.service.ts': COPY,
   'services/src/biz/org-drop/org-drop.service.ts': 'deletes every row under an org id in every collection, with a model or without, and reads raw documents for its id (FR-25 §7)',
   'services/src/biz/move/fenced-import.service.ts': COPY,

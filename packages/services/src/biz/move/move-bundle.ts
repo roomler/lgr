@@ -39,6 +39,7 @@ import { REPLICATION_META } from 'db/replication/meta.generated'
 import type { MetaEntry } from 'db/replication/generate'
 import { splitLines } from '../backup/backup-files.service.js'
 import { isPlain } from '../replication/project.js'
+import { PERSONAL_DATA_WORDS, personalDataCollections } from '../personal-data/sealed-paths.js'
 
 type Db = mongo.Db
 type ObjectId = mongo.ObjectId
@@ -204,7 +205,16 @@ export async function fileSha256(path: string): Promise<string> {
 }
 
 export class MoveBundleError extends Error {
-  readonly code = 'move_bundle_invalid'
+  readonly code: string = 'move_bundle_invalid'
+}
+
+/**
+ * FR-25 §3.11 (#1387): a copy that carries personal data (any document of `PERSONAL_DATA_MODELS`) is refused by the
+ * server a move sends it to (`ImportOptions.refusePersonalData`, from `move-worker.service.ts#importCopy` only).
+ * lgrai.app's preflight refuses such an org already; this is the border.
+ */
+export class PersonalDataStaysError extends MoveBundleError {
+  override readonly code = 'personal_data_stays'
 }
 
 export type BundleItem =
@@ -306,6 +316,12 @@ export interface ImportOptions {
   onNewPeople?: (ids: ObjectId[]) => Promise<void>
   /** Keeps the delivered credentials (`applyCredentialChanges`), once the people are in. */
   applyCredentials?: (items: unknown[]) => Promise<{ live: string[]; unopened: number }>
+  /**
+   * FR-25 §3.11 (#1387): refuse a copy that carries any document of `PERSONAL_DATA_MODELS` (`PersonalDataStaysError`).
+   * ONLY a move's first import into a master asks it (`importCopy`). ⚠ Never a re-seed or its rollback: they put back
+   * what the server already held, and a refusal there would leave the org frozen, half replaced. Default: no refusal.
+   */
+  refusePersonalData?: boolean
 }
 
 export interface Imported {
@@ -336,6 +352,7 @@ export async function importMoveBundle(db: Db, orgId: ObjectId, path: string, op
     documents += batch.length
     batch = []
   }
+  const personal = opts.refusePersonalData ? personalDataCollections() : {}
   const it = readMoveBundle(path)
   for (;;) {
     const r = await it.next()
@@ -350,6 +367,9 @@ export async function importMoveBundle(db: Db, orgId: ObjectId, path: string, op
       continue
     }
     const { coll, doc } = item
+    // FR-25 §3.11: a store's server never holds personal data, whatever lgrai.app sent. What was written before this
+    // line goes as a failed import's does (`move-worker.service.ts#removeHalfImport`).
+    if (personal[coll]) throw new PersonalDataStaysError(`the copy carries ${PERSONAL_DATA_WORDS[personal[coll]]}: payroll and employees' personal data stay on lgrai.app, never on a store's server`)
     const docOrg = coll === 'orgs' ? doc._id : doc.orgId
     if (String(docOrg) !== String(orgId)) throw new MoveBundleError(`${coll} ${String(doc._id)} is not the org's`)
     if (coll !== batchColl || batch.length >= BATCH) {

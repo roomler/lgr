@@ -514,13 +514,14 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
     async ({ node, params, body, status }: any) => {
       if (!OBJECT_ID.test(params.id)) return status(404, { code: 'not_found' })
       try {
-        await copyFailed(node._id, params.id, body.reason)
+        await copyFailed(node._id, params.id, body.reason, body.code)
         return { ok: true }
       } catch (e) {
         return failMove(status, e)
       }
     },
-    { body: t.Object({ reason: t.String({ maxLength: 500 }) }) },
+    // #1387: `code`, why the server refused the copy (`personal_data_stays`); global keeps only the codes it words.
+    { body: t.Object({ reason: t.String({ maxLength: 500 }), code: t.Optional(t.String({ maxLength: 64, pattern: '^[a-z_]+$' })) }) },
   )
 
   /**

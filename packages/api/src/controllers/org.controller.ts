@@ -1,5 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { can } from 'services/biz/access/evaluate'
+import { nodeRole } from 'config'
+import { PERSONAL_DATA_ON_LGRAI_ONLY } from 'services/biz/personal-data/personal-data.service'
 import { AuthService } from '../auth/auth.service.js'
 import { orgDao } from 'services/dao/org.dao'
 import { createAuditEntry } from 'services/biz/audit-log.service'
@@ -48,6 +50,8 @@ export const orgController = new Elysia({ prefix: '/org/:orgId' })
       // does not show: the default VAT rate, the accounts stock entries post to, the digest's Backups
       // section, and payroll's `engine`, without which a Bulgarian org's next run is the generic one.
       const { settings, ...given } = body as any
+      // FR-25 §3.11 (#1387): the engine that seals payroll is never chosen on a store's server.
+      if (settings?.payroll?.engine !== undefined && nodeRole() === 'master') return status(409, PERSONAL_DATA_ON_LGRAI_ONLY)
       const written = orgSettingsUpdate(settings)
       // FR-25a: the company's three fields are stored trimmed, and one sent empty is cleared, so the company reads
       // exactly like one that never set it (its documents print as before). One not sent keeps what is stored.

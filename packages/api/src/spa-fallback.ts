@@ -5,6 +5,7 @@ import { APP_IDS } from 'config/constants'
 import { logger } from 'services/logger'
 import { posRedirect } from './lib/pos-redirect.js'
 import { errorRef, schemaRejection, serverErrorMessage } from './lib/server-error.js'
+import { personalDataLockedBody } from './lib/personal-data-answer.js'
 import { isQueryTimeout } from 'db/plugins/query-time-limit'
 
 /**
@@ -244,6 +245,17 @@ export function spaErrorHandler(given?: OneSpaShell | Record<string, never> | nu
     if (err?.name === 'SeriesFrozenError') {
       set.status = 409
       return { code: 'series_frozen', message: err.message }
+    }
+    // FR-25 §3.11 (#1387): personal data on a store's server, wherever a route reached the vault or a restore met it.
+    if (err?.name === 'PersonalDataOffMasterError') {
+      set.status = 409
+      return { code: err.code, message: err.message }
+    }
+    // FR-25 §3.12 (#1387): the org's personal data locked here, wherever a route let it through: a person's words and
+    // a reference; the reason (an org id, a model, a runbook) goes to the log only.
+    if (err?.name === 'PersonalDataLockedError') {
+      set.status = 503
+      return personalDataLockedBody(err, { method: request.method, path: pathOf(request) })
     }
     // FR-29.23: the session could not be checked (its lookup failed): try again, never a sign-out (a 401 would be).
     if (err?.name === 'SessionCheckUnavailableError') {

@@ -81,6 +81,8 @@ watch(() => props.orgId, id => {
 const REFUSALS: Record<string, string> = {
   org_home_elsewhere: 'home.writeRefused',
   series_frozen: 'home.seriesFrozen',
+  // FR-25 §3.11 (#1387): payroll and people's personal data on a store's server.
+  personal_data_on_lgrai_only: 'home.personalDataOnLgraiOnly',
   // FR-29.23, FR-29.26: "try again", never a sign-out.
   session_check_unavailable: 'common.sessionCheckUnavailable',
   query_timeout: 'common.queryTimeout',
@@ -92,6 +94,8 @@ const REFUSALS: Record<string, string> = {
  */
 const stopTranslating = setRefusalTranslator((code, data) => {
   if (REFUSALS[code]) return t(REFUSALS[code])
+  // #1387: the org's personal data locked here: a person's words, with the reference the log line carries.
+  if (code === 'personal_data_locked') return t('home.personalDataLocked', { ref: typeof data?.ref === 'string' ? data.ref : '' })
   if (code === UNEXPECTED_ERROR_CODE) return t('common.unexpectedError')
   if ((STOCK_REFUSAL_CODES as readonly string[]).includes(code)) return t(`warehouse.refusals.${code}`, data ?? {})
   // #1263: a document issued, or a bill received, without its customer or supplier: the party the refusal names.

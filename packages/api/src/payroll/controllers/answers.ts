@@ -1,12 +1,16 @@
 import { t } from 'elysia'
 import { PersonalDataLockedError } from 'services/biz/personal-data/personal-data.service'
+import { personalDataLockedBody } from '../../lib/personal-data-answer.js'
 import { UnsupportedPayrollCaseError } from 'services/biz/payroll/bg/engine'
 import { PayrollParameterMissingError } from 'services/biz/payroll/bg/parameters'
 import { DeveloperEikMissingError } from 'services/biz/payroll/bg/import.service'
 
-/** FR-25 §3.12: a missing or wrong key is a 503 with a name, never a blank. Anything else is a bug. */
+/**
+ * FR-25 §3.12: a missing or wrong key is a 503 with a name, never a blank. Anything else is a bug. #1387: in words a
+ * person reads, with a reference; the reason (an org id, a model, a runbook) goes to the log only.
+ */
 export function lockedAnswer(status: any, e: unknown) {
-  if (e instanceof PersonalDataLockedError) return status(e.statusCode, { message: e.message, code: e.code })
+  if (e instanceof PersonalDataLockedError) return status(e.statusCode, personalDataLockedBody(e))
   throw e
 }
 

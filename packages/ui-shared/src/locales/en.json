@@ -5731,6 +5731,7 @@
         "home": "The organization is written on lgrai.app",
         "no_move": "No other move is under way",
         "not_books": "This is not a company's books organization",
+        "personal_data_stays": "The organization holds no payroll or employees' personal data (they stay on lgrai.app)",
         "registered": "The server is registered for this organization",
         "full": "The server is linked at Full",
         "version": "The server runs a version that reads everything the organisation holds",
@@ -5749,6 +5750,9 @@
         "old_copy_tenure_open": "This server keeps an old copy of the organization that it cannot take over: the organization moved there again after its last move back, and lgrai.app has no record of that time ending. An administrator of the organization can remove the old copy on the server's own Server page (a server whose page does not offer that must be updated first), and a new move to this server is then a plain one.",
         "old_copy_version": "The server must be updated before it can take the organization again: its version cannot replace its old copy.",
         "credentials": "Everyone has a local password for the server"
+      },
+      "failure": {
+        "personal_data_stays": "The server refused the copy: it carried payroll or employees' personal data, which stay on lgrai.app. The organization is written on lgrai.app again."
       },
       "missingTitle": "People without a local password for the server",
       "missingHint": "Until they set one on lgrai.app, they cannot sign in at the shop while the internet is down. Tick each one who may arrive without it.",
@@ -6530,6 +6534,8 @@
     "moving": "This organization is moving: nothing can be written until the move ends.",
     "movingBack": "This organization is moving back to lgrai.app: nothing can be written until the move ends. lgrai.app has been waiting for {what} since {since}{detail}.",
     "writeRefused": "Read-only here: this organization is written on its server.",
+    "personalDataOnLgraiOnly": "Payroll and employees' personal data are kept on lgrai.app, never on a store's server.",
+    "personalDataLocked": "Employees' personal data cannot be opened on this server just now, so nothing was changed. Tell your administrator (ref {ref}).",
     "unknown": "an unknown time",
     "seriesFrozen": "Legal numbering waits: record the last numbers issued at the site, on the Servers page.",
     "fenced": "This server was replaced as the organization's home: it writes nothing more of it."

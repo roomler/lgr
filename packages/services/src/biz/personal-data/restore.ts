@@ -1,7 +1,8 @@
 import { mongoose } from 'db/connection'
 import { PersonalDataKey } from 'db/models'
-import { runItemPath } from './crypto.js'
-import { clearVaultCache, forOrg, keyRowOpens, PersonalDataLockedError, vaultFromRow, type OrgVault } from './personal-data.service.js'
+import { nodeRole } from 'config'
+import { clearVaultCache, forOrg, keyRowOpens, PersonalDataLockedError, PersonalDataOffMasterError, vaultFromRow, type OrgVault } from './personal-data.service.js'
+import { holdsValue, KEY_MODEL, PERSONAL_DATA_MODELS, SEALED_PATHS, type SealedLocation } from './sealed-paths.js'
 
 /**
  * FR-25 §3.12: what a restore must do about sealed values.
@@ -10,26 +11,8 @@ import { clearVaultCache, forOrg, keyRowOpens, PersonalDataLockedError, vaultFro
  * every document a new `_id`, so its values would stop opening. They are re-sealed here, from the
  * bundle's key row to the target's keys, rather than loosening what the binding protects.
  */
-const KEY_MODEL = 'PersonalDataKey'
-
-/** One sealed JSON on the document, or one on each entry of a list, under a path of its own. */
-type SealedLocation =
-  | { path: string }
-  | { list: string; value: string; pathOf: (entry: any) => string }
-
-/** Where a model keeps sealed values. New sealed models join here, or a remap breaks them. */
-export const SEALED_PATHS: Readonly<Record<string, readonly SealedLocation[]>> = {
-  Employee: [{ path: 'personal' }],
-  EmploymentContract: [{ path: 'pay' }],
-  AbsenceEntry: [{ path: 'detail' }],
-  Payslip: [{ path: 'sealed' }],
-  PayrollRun: [{ path: 'filed' }, { list: 'sealedItems', value: 'sealed', pathOf: runItemPath }],
-}
-
-function holdsValue(doc: any, location: SealedLocation): boolean {
-  if ('path' in location) return !!doc?.[location.path]
-  return (doc?.[location.list] ?? []).some((entry: any) => entry?.[location.value])
-}
+// The list lives in `sealed-paths.ts`, which the vault and a server's borders read too (FR-25 §3.11).
+export { SEALED_PATHS } from './sealed-paths.js'
 
 export interface PersonalDataRestore {
   /** The documents to write for this model, re-sealed when ids changed. */
@@ -64,6 +47,11 @@ export async function planPersonalDataRestore(
   /** The org the documents are being rewritten onto, or null when they keep their ids. */
   remapTo: string | null,
 ): Promise<PersonalDataRestore> {
+  // FR-25 §3.11 (#1387): a store's server never holds personal data, so a bundle that carries any document of
+  // `PERSONAL_DATA_MODELS` (a timesheet or a leave balance too) is refused before a single write, whatever key it has.
+  if (nodeRole() === 'master' && PERSONAL_DATA_MODELS.some(model => (byCollection.get(model) ?? []).length)) {
+    throw new PersonalDataOffMasterError()
+  }
   const bundleRow = (byCollection.get(KEY_MODEL) ?? [])[0]
   const holdsSealed = Object.entries(SEALED_PATHS).some(([model, locations]) =>
     (byCollection.get(model) ?? []).some(doc => locations.some(location => holdsValue(doc, location))))

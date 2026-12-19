@@ -59,7 +59,7 @@
             {{ $t('servers.move.done', { name: nodeName(move.to) }) }}
             <div class="text-caption mt-1">{{ $t('servers.move.desktopsNote') }}</div>
           </div>
-          <div v-else>{{ $t('servers.move.state.aborted') }}<span v-if="move.error"> · {{ move.error }}</span></div>
+          <div v-else>{{ $t('servers.move.state.aborted') }}<span v-if="move.errorCode && te(`servers.move.failure.${move.errorCode}`)" data-test="move-failure"> · {{ $t(`servers.move.failure.${move.errorCode}`) }}</span><span v-else-if="move.error"> · {{ move.error }}</span></div>
         </template>
         <template v-if="ABORTABLE.includes(move.state)" #append>
           <v-btn v-cap="'servers.manage'" size="small" variant="text" color="error" :loading="moveBusy" data-test="abort-move" @click="abortMove">{{ $t('servers.move.abort') }}</v-btn>
@@ -771,7 +771,7 @@ interface MoveRow {
   state: string
   to: string
   endedAt?: string | null
-  error?: string | null
+  error?: string | null; errorCode?: string | null // #1387: errorCode, the server's refusal by code (servers.move.failure.<code>)
   waiting?: { on: string } | null
   /** A re-seed (P3-7): what the server held before, and what of it lgrai.app's copy lacked. */
   replaced?: { documents: number; onlyThere: number; sales: number; salesNumbers: string[] } | null

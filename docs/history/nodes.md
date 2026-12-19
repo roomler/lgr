@@ -1900,3 +1900,23 @@ row's path is the master's to choose.
 - Not yet: the server's import of these sales into its own books.
 - Tests: `move-back.flow` (36), among them the route's refusals and pages, the end at once and the
   wait it keeps, what a reconcile keeps, and one read of the stores for a page that deletes four.
+
+## A store's server refuses personal data at the move's borders (2026-12-19, FR-20.79, FR-25 §3.11, #1387 S1)
+
+- A move's preflight gains `personal_data_stays`: an org of any mode holding a `PersonalDataKey` row or any document
+  of the models that seal a person's data (`personal-data/sealed-paths.ts`) stays on lgrai.app, as a books org does.
+- ⚠ **A move's first import into the server refuses a copy that carries personal data, whatever lgrai.app's
+  preflight said** (`move-bundle.ts#PersonalDataStaysError`, code `personal_data_stays`). It stops on the first such
+  document, so what it wrote before goes as any failed import's does (`removeHalfImport`).
+- The second round (the review): the border is one list, `PERSONAL_DATA_MODELS` (the key row, §3.11's models,
+  `LeaveBalance` and `Timesheet` among them), read by the preflight, the first import and a restore on a master. The
+  preflight's detail says what in words. The server reports `code: 'personal_data_stays'` with the failure
+  (`move-worker.service.ts#failureCode`, a take-over's too); lgrai.app's node route takes an optional `code`, keeps the
+  ones it words on the move (`OrgMove.errorCode`, `MOVE_FAILURE_CODES`), the move's view carries it, and the Servers
+  page says it in four languages.
+- ⚠ **A re-seed and its rollback never refuse**: only `importCopy` asks for the refusal
+  (`ImportOptions.refusePersonalData`, off by default). A re-seed puts back what the server held; refused, it would
+  have left the org frozen, half replaced.
+- Tests: `integration/personal-data-on-master.flow.test.ts` (the end-to-end refused move: nothing of the org left on
+  the server in any collection the copy carried, lgrai.app aborted and unfrozen, the code kept and read back),
+  `integration/reseed.flow.test.ts` (a re-seed and an aborted one of an org whose copy holds an employee).

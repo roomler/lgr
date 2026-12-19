@@ -292,6 +292,11 @@ fn random_key() -> String {
 ///
 /// ⚠ Made on first boot and NEVER rotated here: every session and desktop token is signed with
 /// them, and a new key signs everyone out and unpairs every till.
+///
+/// No `PERSONAL_DATA_KEK` is made here, on purpose: a store's server never holds payroll or employees'
+/// personal data (FR-25 §3.11, the owner's ruling of 2026-11-20), and its API refuses it without a key
+/// (#1387). A master's own KEK and the custody of keys across moves were designed in #1387's comments
+/// and set aside: they need the recovery key (its slice S2) first.
 pub fn api_secrets(data: &Path) -> Result<BTreeMap<String, String>> {
     let dir = data.join("keys");
     let file = dir.join("api-secrets.env");

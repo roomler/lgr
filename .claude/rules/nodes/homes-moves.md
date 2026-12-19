@@ -299,3 +299,16 @@ mirror holds ALL of it. Global: `services/biz/move/move-back.service.ts`; the ma
 
 - The org's own address (P3-4) shows a static notice while its server is offline, never a sign-in
   (`api/src/tunnel/notice.ts`).
+
+## A store's server refuses personal data at the move's borders (2026-12-19, FR-20.79, FR-25 §3.11, #1387 S1)
+
+- ⚠ **A move's first import into the server refuses a copy that carries personal data, whatever lgrai.app's
+  preflight said** (`move-bundle.ts#PersonalDataStaysError`, code `personal_data_stays`; the list is
+  `personal-data/sealed-paths.ts#PERSONAL_DATA_MODELS`). It stops on the first such document, so what it wrote before
+  goes as any failed import's does (`removeHalfImport`). The server reports the code with the failure
+  (`failureCode`), and lgrai.app keeps it on the move (`OrgMove.errorCode`, only the codes of `MOVE_FAILURE_CODES`),
+  which the Servers page words in four languages (`servers.move.failure.<code>`).
+- ⚠ **A re-seed and its rollback never refuse**: only `importCopy` asks for the refusal
+  (`ImportOptions.refusePersonalData`, off by default). A re-seed puts back what the server held; refused, it would
+  have left the org frozen, half replaced.
+- The preflight's detail names what the org holds in words (`PERSONAL_DATA_WORDS`), never a model's name.

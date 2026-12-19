@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
+import { payrollStaysOnLgrai } from '../stays-on-lgrai.js'
 import { getRepos } from 'services/context'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { clientCreate, clientUpdate } from 'services/biz/server-owned'
@@ -20,6 +21,8 @@ const approval = (status: unknown, was: unknown, userId: string) =>
 
 export const timesheetController = new Elysia({ prefix: '/org/:orgId/payroll/timesheet' })
   .use(AppAuthService)
+  // FR-25 §3.11 (#1387): on a store's server every write here is refused, before anything else.
+  .use(payrollStaysOnLgrai())
   .get('/', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()

@@ -1,6 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
 import { AppAuthService } from '../auth/app-auth.service.js'
+import { payrollStaysOnLgrai } from '../stays-on-lgrai.js'
 import { getRepos } from 'services/context'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { can } from 'services/biz/access/evaluate'
@@ -36,6 +37,8 @@ async function importRefusal(orgId: string) {
 
 export const payrollImportController = new Elysia({ prefix: '/org/:orgId/payroll/import' })
   .use(AppAuthService)
+  // FR-25 §3.11 (#1387): on a store's server every write here is refused, before anything else.
+  .use(payrollStaysOnLgrai())
   .post(
     '/employees',
     async ({ params: { orgId }, body, user, status }) => {
