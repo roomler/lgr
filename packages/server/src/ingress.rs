@@ -15,6 +15,10 @@
 //!
 //! The console (setup, FR-20.18) is [`Console`]: loopback only, its own address in `Host` only, and a
 //! session that only the one-time setup token opens.
+//!
+//! **The hold** (FR-20.124, B49) is [`Way`]: every ingress, the tunnel's two streams too, reaches the
+//! API through [`Way::dial`], which waits while the API is away between two of its starts or a hold
+//! is on, up to [`HOLD_BUDGET`], and sends nothing meanwhile.
 
 use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Empty, Full, Limited};
@@ -22,14 +26,17 @@ use hyper::body::Incoming;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue, CONNECTION, CONTENT_TYPE, COOKIE, HOST, SET_COOKIE, UPGRADE};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 pub type Body = BoxBody<Bytes, hyper::Error>;
 
@@ -52,9 +59,183 @@ impl Source {
 }
 
 /// Where every ingress sends what it accepts: the API's loopback port, and the secret it requires.
+///
+/// It names the API the round started with. Where a request goes now is its [`Way`]'s [`Place`],
+/// which can change (FR-20.124): read it through [`Upstream::way`], never from these fields.
 pub struct Upstream {
     pub port: u16,
     pub secret: String,
+}
+
+impl Upstream {
+    /// The way to the API, shared by every ingress of the round: the LAN, the console and the
+    /// tunnel. `main.rs` builds one `Upstream` for the first two and another for the tunnel, so the
+    /// way is found by what both carry, the API's first port and secret: a hold turned on for one is
+    /// on for all three, and their held requests are counted together against one cap.
+    pub fn way(&self) -> Arc<Way> {
+        let mut ways = ways().lock().unwrap_or_else(|p| p.into_inner());
+        ways.entry((self.port, self.secret.clone()))
+            .or_insert_with(|| Arc::new(Way::new(Place { port: self.port, secret: self.secret.as_str().into() }, HOLD_BUDGET, HOLD_CAP)))
+            .clone()
+    }
+}
+
+pub(crate) type Ways = HashMap<(u16, String), Arc<Way>>;
+
+/// The ways of this process, by the API's first port and secret: one per round, and a round is
+/// rare (a start, or setup's restart in place), so none is let go.
+pub(crate) fn ways() -> &'static Mutex<Ways> {
+    static WAYS: OnceLock<Mutex<Ways>> = OnceLock::new();
+    WAYS.get_or_init(Default::default)
+}
+
+/// How long a request waits for the API, from its arrival, before it is answered 503
+/// (the design's decision 3: the hold has a budget of ten seconds).
+pub const HOLD_BUDGET: Duration = Duration::from_secs(10);
+/// The most requests held at once, on every ingress together. One more is answered at once as one
+/// held to the end of the budget is (the design's row 79). As many as the tunnel's streams.
+pub const HOLD_CAP: usize = 256;
+/// The hold's 503 asks the client to wait this long before it sends again.
+pub const RETRY_AFTER_SECS: u64 = 5;
+/// The words of the hold's 503.
+pub const HOLD_WORDS: &str = "The server is restarting. Try again in a moment.";
+/// How often a held request tries the API's port again while it refuses.
+const REDIAL: Duration = Duration::from_millis(100);
+
+/// Where the ingresses send a request: the port of the API that serves, and its front secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub port: u16,
+    pub secret: Arc<str>,
+}
+
+/// Why a request was never sent: the hold's budget ran out, or it found the hold at its cap. Either
+/// way the API never saw it, so it is answered 503 with `Retry-After`, and sending it again is safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotSent {
+    Budget,
+    Cap,
+}
+
+/// The way from the ingresses to the API (FR-20.124): where it goes, and the hold.
+///
+/// A request is held when it finds a hold on, or when the API's port refuses it: the API is away
+/// between two of its starts. It waits, unsent and with its body unread, until the hold ends and the
+/// port takes it, for its budget at most, and then goes to the place the way names at that moment.
+/// A request the API's port took and never answered is not held: its outcome is unknown, and it
+/// keeps the 502 it gets today (the design's rows 34 and 51).
+///
+/// The supervisor turns the hold on and off ([`Way::hold`], [`Way::release`]) and changes the place
+/// ([`Way::send_to`]) around a handover: the block "The supervisor hands over" calls them, and until
+/// it is built only the tests do. Every restart of the API under a supervisor that runs is held
+/// already, by the refusal of its port.
+pub struct Way {
+    place: Mutex<Place>,
+    on: watch::Sender<bool>,
+    held: AtomicUsize,
+    budget: Duration,
+    cap: usize,
+}
+
+/// One held request, counted against the cap until it is dropped.
+struct Held<'a>(&'a Way);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.held.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Way {
+    pub fn new(place: Place, budget: Duration, cap: usize) -> Self {
+        Self { place: Mutex::new(place), on: watch::Sender::new(false), held: AtomicUsize::new(0), budget, cap }
+    }
+
+    /// Where a request goes now.
+    pub fn place(&self) -> Place {
+        self.place.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Send what comes next to another API: a request held now goes there when the hold ends.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn send_to(&self, port: u16, secret: &str) {
+        *self.place.lock().unwrap_or_else(|p| p.into_inner()) = Place { port, secret: secret.into() };
+    }
+
+    /// Hold every request from now on, until [`Way::release`].
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn hold(&self) {
+        self.on.send_replace(true);
+    }
+
+    /// End the hold: every held request goes on, to the place the way names now.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn release(&self) {
+        self.on.send_replace(false);
+    }
+
+    /// Requests held now.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn held(&self) -> usize {
+        self.held.load(Ordering::SeqCst)
+    }
+
+    fn enter(&self) -> Result<Held<'_>, NotSent> {
+        self.held.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < self.cap).then_some(n + 1)).map_err(|_| NotSent::Cap)?;
+        Ok(Held(self))
+    }
+
+    /// A connection to the API that serves, and the place it is: at once when the API is there and
+    /// no hold is on, else once the hold ends and the API's port takes it, within the budget, which
+    /// runs from the call. A connection that is not made by then is given up: on Windows a refused
+    /// connect to loopback takes about two seconds.
+    ///
+    /// Nothing is sent on the way, so a request whose client goes while it waits is dropped with
+    /// this future and never reaches the API.
+    pub async fn dial(&self) -> Result<(TcpStream, Place), NotSent> {
+        let until = Instant::now() + self.budget;
+        let mut on = self.on.subscribe();
+        let mut held: Option<Held<'_>> = None;
+        loop {
+            let holding = *on.borrow_and_update();
+            if !holding {
+                let place = self.place();
+                match tokio::time::timeout_at(until, TcpStream::connect(("127.0.0.1", place.port))).await {
+                    Ok(Ok(stream)) => return Ok((stream, place)),
+                    // Refused: the API is away between two of its starts.
+                    Ok(Err(_)) => {}
+                    Err(_) => return Err(NotSent::Budget),
+                }
+            }
+            if held.is_none() {
+                held = Some(self.enter()?);
+            }
+            if Instant::now() >= until {
+                return Err(NotSent::Budget);
+            }
+            if *on.borrow_and_update() {
+                // A hold is on: wait for its end.
+                let ended = tokio::time::timeout_at(until, on.wait_for(|on| !*on)).await.map(|_| ());
+                if ended.is_err() {
+                    return Err(NotSent::Budget);
+                }
+            } else {
+                // The port refused: try it again soon, or at once when a hold begins or ends.
+                tokio::select! {
+                    _ = tokio::time::sleep_until(until.min(Instant::now() + REDIAL)) => {}
+                    _ = on.changed() => {}
+                }
+            }
+        }
+    }
+}
+
+/// What the ingress answers for a request it never sent (FR-20.124): 503 with `Retry-After`.
+pub fn not_sent() -> Response<Body> {
+    let mut r = text(StatusCode::SERVICE_UNAVAILABLE, HOLD_WORDS);
+    r.headers_mut().insert("retry-after", HeaderValue::from(RETRY_AFTER_SECS));
+    r.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
+    r
 }
 
 pub const DESKTOP_TOKEN: &str = "x-lgr-desktop-token";
@@ -78,7 +259,7 @@ fn tokens(headers: &HeaderMap, name: HeaderName) -> impl Iterator<Item = String>
 }
 
 /// The headers a request carries on to the API: the client's, cleaned, then the ingress's stamps.
-pub fn stamp(client: &HeaderMap, source: Source, peer: IpAddr, upstream: &Upstream, tls: bool) -> HeaderMap {
+pub fn stamp(client: &HeaderMap, source: Source, peer: IpAddr, secret: &str, tls: bool) -> HeaderMap {
     // A header named in `Connection` is hop-by-hop too, whatever it is called (never `Host`).
     let named: HashSet<String> = tokens(client, CONNECTION).filter(|t| t != "host").collect();
     let mut out = HeaderMap::with_capacity(client.len() + 4);
@@ -94,7 +275,7 @@ pub fn stamp(client: &HeaderMap, source: Source, peer: IpAddr, upstream: &Upstre
             out.insert(HeaderName::from_static(DESKTOP_TOKEN), token.clone());
         }
     }
-    out.insert("x-lgr-front", HeaderValue::from_str(&upstream.secret).expect("the secret is base64url"));
+    out.insert("x-lgr-front", HeaderValue::from_str(secret).expect("the secret is base64url"));
     out.insert("x-lgr-source", HeaderValue::from_static(source.as_str()));
     out.insert("x-lgr-client-ip", HeaderValue::from_str(&peer.to_string()).expect("an address is ASCII"));
     out.insert("x-forwarded-proto", HeaderValue::from_static(if tls { "https" } else { "http" }));
@@ -128,9 +309,16 @@ fn empty() -> Body {
 
 /// Send `req` to the API and its answer back. A WebSocket upgrade becomes a byte pipe between the
 /// client and the API once the API has answered 101.
+///
+/// The hold first (FR-20.124): the request, an upgrade too, waits in [`Way::dial`] while the API is
+/// away or a hold is on, with nothing sent and its body unread, and is answered [`not_sent`] at the
+/// end of the budget or over the cap. A client that closes its connection meanwhile ends this
+/// future with it (`serve_connection`), so the request is never sent. Once the API's port took it,
+/// a failure is the 502 of today: the request may have reached the API.
 pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAddr, up: &Upstream, tls: bool) -> Response<Body> {
+    let Ok((stream, place)) = up.way().dial().await else { return not_sent() };
     let upgrade = is_websocket_upgrade(req.headers());
-    let mut headers = stamp(req.headers(), source, peer.ip(), up, tls);
+    let mut headers = stamp(req.headers(), source, peer.ip(), &place.secret, tls);
     if upgrade {
         headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
@@ -144,7 +332,6 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
     *outgoing.headers_mut() = headers;
 
     let unavailable = || text(StatusCode::BAD_GATEWAY, "The server is starting or restarting. Try again in a moment.");
-    let Ok(stream) = TcpStream::connect(("127.0.0.1", up.port)).await else { return unavailable() };
     let Ok((mut sender, conn)) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await else { return unavailable() };
     tokio::spawn(async move {
         let _ = conn.with_upgrades().await;
@@ -183,6 +370,10 @@ where
         .timer(TokioTimer::new())
         // A client that never finishes its headers must not hold a connection forever.
         .header_read_timeout(Duration::from_secs(30))
+        // ⚠ A client that closes its side ends the connection, and with it the request it waits on:
+        // that is how a held request whose client has gone is never sent (FR-20.124). hyper sees the
+        // close only once it has read the request's body, which it does by itself for a small one.
+        .half_close(false)
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades()
         .await;
@@ -530,10 +721,6 @@ impl Console {
 mod tests {
     use super::*;
 
-    fn up() -> Upstream {
-        Upstream { port: 1, secret: "the-front-secret".into() }
-    }
-
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();
         for (k, v) in pairs {
@@ -556,7 +743,7 @@ mod tests {
             ("cookie", "a=1"),
             ("authorization", "Bearer user-session"),
         ]);
-        let out = stamp(&client, Source::Tunnel, "93.152.1.2".parse().unwrap(), &up(), false);
+        let out = stamp(&client, Source::Tunnel, "93.152.1.2".parse().unwrap(), "the-front-secret", false);
         assert_eq!(out["x-lgr-front"], "the-front-secret");
         assert_eq!(out["x-lgr-source"], "tunnel");
         assert_eq!(out["x-lgr-client-ip"], "93.152.1.2");
@@ -575,16 +762,16 @@ mod tests {
     #[test]
     fn the_desktop_credential_crosses_the_lan_ingress_only() {
         let client = headers(&[("host", "kasa-1.local"), ("x-lgr-desktop-token", "a.b.c")]);
-        assert_eq!(stamp(&client, Source::Lan, "192.168.1.20".parse().unwrap(), &up(), true)["x-lgr-desktop-token"], "a.b.c");
-        assert!(stamp(&client, Source::Tunnel, "1.2.3.4".parse().unwrap(), &up(), false).get("x-lgr-desktop-token").is_none());
-        assert!(stamp(&client, Source::Console, "127.0.0.1".parse().unwrap(), &up(), false).get("x-lgr-desktop-token").is_none());
-        assert_eq!(stamp(&client, Source::Lan, "192.168.1.20".parse().unwrap(), &up(), true)["x-forwarded-proto"], "https");
+        assert_eq!(stamp(&client, Source::Lan, "192.168.1.20".parse().unwrap(), "the-front-secret", true)["x-lgr-desktop-token"], "a.b.c");
+        assert!(stamp(&client, Source::Tunnel, "1.2.3.4".parse().unwrap(), "the-front-secret", false).get("x-lgr-desktop-token").is_none());
+        assert!(stamp(&client, Source::Console, "127.0.0.1".parse().unwrap(), "the-front-secret", false).get("x-lgr-desktop-token").is_none());
+        assert_eq!(stamp(&client, Source::Lan, "192.168.1.20".parse().unwrap(), "the-front-secret", true)["x-forwarded-proto"], "https");
     }
 
     #[test]
     fn hop_by_hop_headers_stop_at_the_ingress_but_host_never_does() {
         let client = headers(&[("host", "kasa-1"), ("connection", "keep-alive, X-Secret-Hop, host"), ("keep-alive", "timeout=5"), ("x-secret-hop", "1"), ("te", "trailers")]);
-        let out = stamp(&client, Source::Lan, "192.168.1.2".parse().unwrap(), &up(), true);
+        let out = stamp(&client, Source::Lan, "192.168.1.2".parse().unwrap(), "the-front-secret", true);
         for gone in ["connection", "keep-alive", "x-secret-hop", "te"] {
             assert!(out.get(gone).is_none(), "{gone}");
         }
@@ -613,37 +800,52 @@ mod tests {
     /// An upstream standing in for the API: every request is answered with the headers and body it
     /// arrived with, as JSON; a WebSocket upgrade is answered 101 and then echoes raw bytes back.
     async fn echo_upstream() -> u16 {
+        echo_counting().await.0
+    }
+
+    /// [`echo_upstream`], and the count of the requests it heard.
+    async fn echo_counting() -> (u16, Arc<AtomicUsize>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        (listener.local_addr().unwrap().port(), echo_on(listener))
+    }
+
+    /// The stand-in API of [`echo_upstream`] on `listener`: the count of the requests it heard.
+    fn echo_on(listener: TcpListener) -> Arc<AtomicUsize> {
+        let heard = Arc::new(AtomicUsize::new(0));
+        let count = heard.clone();
         tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
+                let count = count.clone();
                 tokio::spawn(async move {
-                    let service = hyper::service::service_fn(|mut req: Request<Incoming>| async move {
-                        if is_websocket_upgrade(req.headers()) {
-                            let upgraded = hyper::upgrade::on(&mut req);
-                            tokio::spawn(async move {
-                                let mut io = TokioIo::new(upgraded.await.unwrap());
-                                let mut buf = [0u8; 64];
-                                let n = io.read(&mut buf).await.unwrap();
-                                io.write_all(&buf[..n]).await.unwrap();
-                            });
-                            let mut r = Response::new(empty());
-                            *r.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-                            r.headers_mut().insert(CONNECTION, HeaderValue::from_static("upgrade"));
-                            r.headers_mut().insert(UPGRADE, HeaderValue::from_static("websocket"));
-                            return Ok::<_, Infallible>(r);
+                    let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        async move {
+                            if is_websocket_upgrade(req.headers()) {
+                                let upgraded = hyper::upgrade::on(&mut req);
+                                tokio::spawn(async move {
+                                    let mut io = TokioIo::new(upgraded.await.unwrap());
+                                    let mut buf = [0u8; 64];
+                                    let n = io.read(&mut buf).await.unwrap();
+                                    io.write_all(&buf[..n]).await.unwrap();
+                                });
+                                let mut r = Response::new(empty());
+                                *r.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+                                r.headers_mut().insert(CONNECTION, HeaderValue::from_static("upgrade"));
+                                r.headers_mut().insert(UPGRADE, HeaderValue::from_static("websocket"));
+                                return Ok::<_, Infallible>(r);
+                            }
+                            let seen: serde_json::Map<String, serde_json::Value> =
+                                req.headers().iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").into())).collect();
+                            let body = req.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+                            Ok(text(StatusCode::OK, &serde_json::json!({ "headers": seen, "body": String::from_utf8_lossy(&body) }).to_string()))
                         }
-                        let seen: serde_json::Map<String, serde_json::Value> =
-                            req.headers().iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").into())).collect();
-                        let body = req.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
-                        Ok(text(StatusCode::OK, &serde_json::json!({ "headers": seen, "body": String::from_utf8_lossy(&body) }).to_string()))
                     });
                     let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service).with_upgrades().await;
                 });
             }
         });
-        port
+        heard
     }
 
     /// An ingress of `source` in front of `api`, on a port of its own.
@@ -714,15 +916,6 @@ mod tests {
         let mut echo = [0u8; 4];
         tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut echo)).await.unwrap().unwrap();
         assert_eq!(&echo, b"ping");
-    }
-
-    #[tokio::test]
-    async fn an_api_that_is_not_up_is_a_502_at_once() {
-        let nothing = TcpListener::bind(("127.0.0.1", 0)).await.unwrap().local_addr().unwrap().port();
-        let lan = ingress(Source::Lan, nothing).await;
-        let (status, _, body) = raw(lan, "GET / HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n").await;
-        assert_eq!(status, 502);
-        assert!(body.contains("starting"), "{body}");
     }
 
     #[tokio::test]
@@ -1006,5 +1199,192 @@ mod tests {
         // A name the certificate does not carry, and a client that does not trust the CA: no handshake.
         assert!(connect(pinned.clone(), "attacker.example").await.is_err());
         assert!(connect(rustls::RootCertStore::empty(), "kasa-1.local").await.is_err());
+    }
+
+    // ── The hold (FR-20.124, B49): a request waits for the API instead of a 502 ────────────────────
+
+    /// A port on loopback that nothing listens on, for now.
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+    }
+
+    /// An ingress in front of `api` whose way has this budget and cap. Each test names its own
+    /// secret, so no other test's way is its.
+    async fn held_ingress(api: u16, secret: &str, budget: Duration, cap: usize) -> (u16, Arc<Way>) {
+        let way = Arc::new(Way::new(Place { port: api, secret: secret.into() }, budget, cap));
+        ways().lock().unwrap().insert((api, secret.to_string()), way.clone());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let up = Arc::new(Upstream { port: api, secret: secret.into() });
+        tokio::spawn(serve(listener, Connections::default(), move |req, peer| {
+            let up = up.clone();
+            async move { forward(req, Source::Lan, peer, &up, true).await }
+        }));
+        (port, way)
+    }
+
+    fn get(path: &str) -> String {
+        format!("GET {path} HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n")
+    }
+
+    /// Until `cond` holds, two seconds at most.
+    async fn until(what: &str, cond: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if cond() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never: {what}");
+    }
+
+    #[tokio::test]
+    async fn a_request_waits_for_an_api_that_is_away_and_reaches_it_once_it_is_back() {
+        let api = free_port();
+        let (lan, way) = held_ingress(api, "s-away", Duration::from_secs(8), 8).await;
+        let ask = get("/api/x");
+        let asked = tokio::spawn(async move { raw(lan, &ask).await });
+        until("the request is held", || way.held() == 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!asked.is_finished(), "answered while the API was away");
+        // The API's next start takes the port, and the request that waited is its first.
+        let heard = echo_on(TcpListener::bind(("127.0.0.1", api)).await.unwrap());
+        let (status, _, body) = asked.await.unwrap();
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["headers"]["x-lgr-front"], "s-away");
+        assert_eq!((heard.load(Ordering::SeqCst), way.held()), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_request_held_to_the_end_of_its_budget_is_a_503_with_retry_after_and_never_sent() {
+        let api = free_port();
+        let (lan, way) = held_ingress(api, "s-budget", Duration::from_millis(700), 8).await;
+        let began = std::time::Instant::now();
+        let (status, head, body) = raw(lan, &get("/api/x")).await;
+        let waited = began.elapsed();
+        assert_eq!(status, 503, "{head}{body}");
+        assert!(head.to_ascii_lowercase().contains(&format!("retry-after: {RETRY_AFTER_SECS}")), "{head}");
+        assert_eq!(body, HOLD_WORDS);
+        // Its budget, and no more than one refused connect past it (about two seconds on Windows).
+        assert!(waited >= Duration::from_millis(650) && waited < Duration::from_millis(700 + 2500), "{waited:?}");
+        assert_eq!(way.held(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_hold_holds_every_request_until_it_ends_and_they_go_where_the_way_then_sends() {
+        let (before, heard_before) = echo_counting().await;
+        let (after, heard_after) = echo_counting().await;
+        let (lan, way) = held_ingress(before, "s-place", Duration::from_secs(8), 8).await;
+        way.hold();
+        let sale = "POST /api/sale HTTP/1.1\r\nHost: kasa-1\r\nContent-Length: 4\r\nConnection: close\r\n\r\nsale";
+        let asked = tokio::spawn(raw(lan, sale));
+        until("the sale is held", || way.held() == 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!asked.is_finished(), "answered during the hold");
+        // The handover: the next API, with its own secret, then the hold's end.
+        way.send_to(after, "the-next-secret");
+        way.release();
+        let (status, _, body) = asked.await.unwrap();
+        assert_eq!(status, 200, "{body}");
+        let seen: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((seen["headers"]["x-lgr-front"].as_str(), seen["body"].as_str()), (Some("the-next-secret"), Some("sale")));
+        assert_eq!((heard_before.load(Ordering::SeqCst), heard_after.load(Ordering::SeqCst)), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn over_the_cap_a_request_is_answered_503_at_once_and_the_held_one_goes_on() {
+        let (api, heard) = echo_counting().await;
+        let (lan, way) = held_ingress(api, "s-cap", Duration::from_secs(8), 1).await;
+        way.hold();
+        let ask = get("/api/first");
+        let first = tokio::spawn(async move { raw(lan, &ask).await });
+        until("the first is held", || way.held() == 1).await;
+        let began = std::time::Instant::now();
+        let (status, head, body) = raw(lan, &get("/api/second")).await;
+        assert_eq!(status, 503, "{head}{body}");
+        assert!(head.to_ascii_lowercase().contains(&format!("retry-after: {RETRY_AFTER_SECS}")), "{head}");
+        assert!(began.elapsed() < Duration::from_secs(1), "the one over the cap waited: {:?}", began.elapsed());
+        way.release();
+        assert_eq!(first.await.unwrap().0, 200);
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "only the held one reached the API");
+    }
+
+    #[tokio::test]
+    async fn a_websocket_upgrade_is_held_too() {
+        let (api, heard) = echo_counting().await;
+        let (lan, way) = held_ingress(api, "s-ws", Duration::from_secs(8), 8).await;
+        way.hold();
+        let mut s = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+        s.write_all(b"GET /ws/fiscal-bridge HTTP/1.1\r\nHost: kasa-1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").await.unwrap();
+        until("the upgrade is held", || way.held() == 1).await;
+        let mut byte = [0u8; 1];
+        assert!(tokio::time::timeout(Duration::from_millis(300), s.read(&mut byte)).await.is_err(), "answered during the hold");
+        assert_eq!(heard.load(Ordering::SeqCst), 0);
+        way.release();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut byte)).await.unwrap().unwrap();
+            head.push(byte[0]);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head));
+        s.write_all(b"ping").await.unwrap();
+        let mut echo = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut echo)).await.unwrap().unwrap();
+        assert_eq!(&echo, b"ping");
+    }
+
+    #[tokio::test]
+    async fn a_held_request_whose_client_has_gone_is_never_sent() {
+        let (api, heard) = echo_counting().await;
+        let (lan, way) = held_ingress(api, "s-gone", Duration::from_secs(8), 8).await;
+        way.hold();
+        for (request, what) in [
+            ("GET /api/presence HTTP/1.1\r\nHost: kasa-1\r\n\r\n", "a read"),
+            ("POST /api/sale HTTP/1.1\r\nHost: kasa-1\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"total\":120}", "a sale, its body whole"),
+            ("GET /ws/tasks HTTP/1.1\r\nHost: kasa-1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", "an upgrade"),
+        ] {
+            let mut s = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+            s.write_all(request.as_bytes()).await.unwrap();
+            until(&format!("{what} is held"), || way.held() == 1).await;
+            // The page closes: its connection with it.
+            drop(s);
+            until(&format!("{what} is dropped"), || way.held() == 0).await;
+        }
+        way.release();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(heard.load(Ordering::SeqCst), 0, "a request whose client had gone reached the API");
+    }
+
+    #[tokio::test]
+    async fn a_request_the_api_took_and_never_answered_is_a_502_at_once() {
+        // The API takes the request and dies under it: its outcome is unknown, so it is not held
+        // and not sent again (the design's rows 34 and 51).
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let api = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+            }
+        });
+        let (lan, way) = held_ingress(api, "s-taken", Duration::from_secs(8), 8).await;
+        let began = std::time::Instant::now();
+        let (status, _, body) = raw(lan, &get("/api/sale")).await;
+        assert_eq!(status, 502, "{body}");
+        assert!(body.contains("starting"), "{body}");
+        assert!(began.elapsed() < Duration::from_secs(2), "it was held: {:?}", began.elapsed());
+        assert_eq!(way.held(), 0);
+    }
+
+    #[test]
+    fn every_ingress_of_a_round_shares_one_way() {
+        let lan_and_console = Upstream { port: 41_234, secret: "s-shared".into() };
+        let tunnel = Upstream { port: 41_234, secret: "s-shared".into() };
+        assert!(Arc::ptr_eq(&lan_and_console.way(), &tunnel.way()));
+        // Another round (another port or another secret) has a way of its own.
+        assert!(!Arc::ptr_eq(&lan_and_console.way(), &Upstream { port: 41_234, secret: "s-next-round".into() }.way()));
+        assert!(!Arc::ptr_eq(&lan_and_console.way(), &Upstream { port: 41_235, secret: "s-shared".into() }.way()));
+        assert_eq!(lan_and_console.way().place(), Place { port: 41_234, secret: "s-shared".into() });
     }
 }
