@@ -1925,25 +1925,41 @@ row's path is the master's to choose.
 
 - Every way into a master reaches the API through one `ingress::Way` per round (`Upstream::way`): `forward` for the
   shop's network and the console, and the tunnel's `http_stream` and `ws_stream`, which dialled the API's port
-  themselves. `Way::dial` connects only when no hold is on; a refused port (the API away between two starts) or a hold
-  keeps the request waiting, unsent and its body unread, retried every 100 ms, up to `HOLD_BUDGET` (10 s from its
-  arrival, every connect bounded by it: a refused connect to loopback takes about 2 s on Windows). At the end, and at
-  once over `HOLD_CAP` (256, every ingress counted together), `not_sent`: 503, `Retry-After: 5`, `no-store`, through the
-  tunnel as `tun-head` 503 and the words as its body. A WebSocket upgrade waits as a request does; the tunnel keeps
-  what global sends before the upgrade and sends it after `tun-ws-open`.
+  themselves. A request enters the way's count before its first connect (`Way::enter`), and its budget runs from
+  there. It goes on at once when no hold is on and the port takes it (`Held::now`), its body streamed as before.
+  Otherwise it is held: on the LAN and the console its body is read whole into memory (`Held::read_whole`, at most
+  `HOLD_BODY_MAX`, 256 KiB), then it waits (`Held::wait`), unsent, the port tried again every 100 ms, each connect
+  bounded by `CONNECT_BOUND` (250 ms), up to `HOLD_BUDGET` (10 s). At the end of the budget, at once over `HOLD_CAP`
+  (256, every ingress counted together, the tunnel at most `HOLD_CAP_TUNNEL`, 192) or over the body's bound,
+  `not_sent`: 503, `Retry-After: 5`, `no-store`, through the tunnel as `tun-head` 503 and the words as its body. A
+  WebSocket upgrade waits as a request does; the tunnel keeps what global sends before the upgrade and sends it after
+  `tun-ws-open`.
 - A request the API's port took keeps today's 502 (`api_down` through the tunnel): its outcome is unknown (the design's
   rows 34 and 51).
 - `Way::hold`, `release` and `send_to` (another port and front secret) are for the handover (B52), which calls them;
   until then a restart of the API alone is held by the refusal of its port. `stamp` takes the secret of the place the
   request goes to, read after the hold.
+- ⚠ **Every connect to the API's port is bounded (`ingress::CONNECT_BOUND`, 250 ms: longer is a refusal), and a
+  request is counted against the cap before its first connect (`Way::enter`)**: on Windows a refused connect to
+  loopback takes about 2 s, and a request counted only after it let a full cap answer 2 s late.
 - ⚠ **The way is found by the API's first port and secret** (`ingress::ways`), never kept in `Upstream`: `main.rs`
   builds one `Upstream` for the LAN and the console and another for the tunnel, so only a shared key gives them one
   hold and one cap. Read where a request goes from `way().place()`, never from `Upstream.port` or `.secret`.
-- ⚠ **A held request whose client has gone is dropped by hyper, not by the hold**: `serve_connection` serves with
-  `half_close(false)`, so a client's close ends the connection's future and the request waiting in it. hyper sees the
-  close only once it holds the request's whole body, which it reads by itself for a small one (a sale). A client that
-  goes before its body has all arrived is not seen: after the hold its request goes on with the body cut short, so
-  nothing that reads the body gets it whole (measured: a declared 100 000 bytes, 6 or 300 000 sent). Through the tunnel, global's `tun-cancel` aborts the stream's task, and a
-  `tun-ws-close` read while an upgrade is held (`tunnel.rs#gone`) ends it.
-- Tests: `cargo test ingress:: tunnel::` (the hold's 8 in `ingress.rs`, 6 in `tunnel.rs`, each with its mutation in
+- ⚠ **A held request's body is read whole on the LAN and the console (`Held::read_whole`, at most 256 KiB, within the
+  budget), or a client that goes is not seen**: hyper (1.12) watches a connection for its client's close only once it
+  has reached the end of the request's body, and it reads a body only as it is taken (one piece in its body channel
+  after a first read of 8 KB; a chunked body's last chunk and an `Expect: 100-continue` body not at all). Left unread,
+  a held sale of about 12 KB whose page closed could go to the API after the hold (measured before the fix: 6 of a
+  declared 100 000 bytes sent, and 300 000 of 400 000, each went on cut short). Read whole, the close ends the
+  connection (`half_close(false)`) and the request waiting in it. A body over 256 KiB is answered 503 at once, one
+  that does not end within the budget 503 at its end, neither sent. `Expect: 100-continue` is let continue during the
+  hold, so the client is seen as any other. A request that is not held (the API there, no hold on) streams its body
+  as before.
+- ⚠ **The log line the node lane reads is `ingress::DROPPED_WORDS`, at info**: "a held request was dropped, never
+  sent: its client went". `ingress.rs#the_log_says_at_info_that_a_held_request_was_dropped_never_sent` pins both;
+  change neither without the lane.
+- Through the tunnel the body waits unread (global sends no more than the stream's window), global's `tun-cancel`
+  aborts the stream's task, and a `tun-ws-close` read while an upgrade is held (`tunnel.rs#gone`) ends it. A held
+  WebSocket answered 503 reaches the browser as a close with code 1011: lgrai.app answered its upgrade 101 already.
+- Tests: `cargo test ingress:: tunnel::` (the hold's 16 in `ingress.rs`, 7 in `tunnel.rs`, each with its mutation in
   the pull request).

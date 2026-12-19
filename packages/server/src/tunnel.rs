@@ -15,7 +15,8 @@
 //!   and never the desktop-credential gate's LAN rule (`front-guard.ts`).
 //! - **The hold** (FR-20.124): each stream reaches the API through the way every ingress shares
 //!   (`ingress::Way::dial`), so it waits while the API restarts or a hold is on, and is answered
-//!   `tun-head` 503 with `Retry-After` at the end of the budget or over the cap. Global's cancel (its
+//!   `tun-head` 503 with `Retry-After` at the end of the budget, or at once over the cap or over the
+//!   tunnel's share of it (`ingress::HOLD_CAP_TUNNEL`, 192 of 256). Global's cancel (its
 //!   browser gone) ends a held request, and its `tun-ws-close` a held upgrade: neither is sent.
 //! - ⚠ Nothing here waits on the socket's outbound channel from the session's own loop, which is what
 //!   drains it: an immediate answer from the loop goes through a spawned send.
@@ -301,7 +302,7 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
     // The hold (FR-20.124), as at every ingress: nothing is sent, and global's body frames wait unread
     // in `rx` (global sends no more than the window), until the API's port takes the request. A cancel
     // from global, its browser gone, drops this task and the request with it.
-    let Ok((tcp, place)) = up.way().dial().await else {
+    let Ok((tcp, place)) = up.way().dial(Source::Tunnel).await else {
         not_sent(sid, &out).await;
         return;
     };
@@ -443,7 +444,7 @@ async fn ws_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unboun
     // the upgrade, never sent.
     let (way, mut early) = (up.way(), VecDeque::new());
     let dialed = tokio::select! {
-        dialed = way.dial() => dialed,
+        dialed = way.dial(Source::Tunnel) => dialed,
         () = gone(&mut rx, &mut early) => return,
     };
     let Ok((tcp, place)) = dialed else {
@@ -838,10 +839,16 @@ mod tests {
 
     /// A tunnel in front of `api` whose way has this budget and cap: its own, by its secret.
     fn held_tunnel(api: u16, secret: &str, budget: Duration, cap: usize) -> (Tunnel, mpsc::Receiver<Message>, Arc<Way>) {
-        let way = Arc::new(Way::new(Place { port: api, secret: secret.into() }, budget, cap));
+        held_tunnel_on(Way::new(Place { port: api, secret: secret.into() }, budget, cap, cap))
+    }
+
+    /// A tunnel in front of `way`'s place, which is its way.
+    fn held_tunnel_on(way: Way) -> (Tunnel, mpsc::Receiver<Message>, Arc<Way>) {
+        let Place { port: api, secret } = way.place();
+        let way = Arc::new(way);
         crate::ingress::ways().lock().unwrap().insert((api, secret.to_string()), way.clone());
         let (tx, rx) = mpsc::channel(64);
-        (Tunnel::new(Arc::new(Upstream { port: api, secret: secret.into() }), tx), rx, way)
+        (Tunnel::new(Arc::new(Upstream { port: api, secret: secret.to_string() }), tx), rx, way)
     }
 
     async fn until(what: &str, cond: impl Fn() -> bool) {
@@ -1026,5 +1033,40 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(1), "over the cap it waited: {:?}", began.elapsed());
         way.release();
         assert_eq!(control_of(next_out(&mut rx).await)["status"], 200);
+    }
+
+    /// A LAN ingress in front of `api`, built as `main.rs` builds it: an `Upstream` of its own.
+    async fn lan_ingress(api: u16, secret: &str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lan = listener.local_addr().unwrap().port();
+        let up = Arc::new(Upstream { port: api, secret: secret.into() });
+        tokio::spawn(crate::ingress::serve(listener, crate::ingress::Connections::default(), move |req, peer| {
+            let up = up.clone();
+            async move { crate::ingress::forward(req, Source::Lan, peer, &up, true).await }
+        }));
+        lan
+    }
+
+    #[tokio::test]
+    async fn the_tunnel_takes_at_most_its_share_of_the_cap_and_the_lan_keeps_the_rest() {
+        // A cap of 3, of which the tunnel takes 2: as 256 and 192.
+        let (mut t, mut rx, way) = held_tunnel_on(Way::new(Place { port: free_port(), secret: "t-share".into() }, Duration::from_secs(8), 3, 2));
+        way.hold();
+        t.control(&open_frame(1, "GET", false));
+        let mut ws = open_frame(2, "GET", false);
+        ws["kind"] = "ws".into();
+        t.control(&ws);
+        until("the tunnel's two are held", || way.held() == 2).await;
+        // A third from lgrai.app is over the tunnel's share: answered at once.
+        let began = std::time::Instant::now();
+        t.control(&open_frame(3, "GET", false));
+        let head = control_of(next_out(&mut rx).await);
+        assert_eq!((head["t"].as_str(), head["sid"].as_u64(), head["status"].as_u64()), (Some("tun-head"), Some(3), Some(503)), "{head}");
+        assert!(began.elapsed() < Duration::from_secs(1), "over its share it waited: {:?}", began.elapsed());
+        // The till's request still finds its place in the hold.
+        let lan = lan_ingress(way.place().port, "t-share").await;
+        let mut till = tokio::net::TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+        till.write_all(b"GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n").await.unwrap();
+        until("the till's request is held", || way.held() == 3).await;
     }
 }

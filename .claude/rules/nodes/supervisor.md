@@ -462,15 +462,30 @@ Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
 
 ## The ingresses hold a request while the API is away (2026-12-19, FR-20.124, B49)
 
-- Every ingress reaches the API through `ingress::Way::dial` (`forward`, the tunnel's `http_stream` and `ws_stream`):
-  a refused port or a hold keeps the request waiting, unsent, up to 10 s, then 503 with `Retry-After`; over the cap
-  (256) at once. A request the port took keeps the 502 of today. Never dial the API's port elsewhere for a request.
+- Every ingress reaches the API through `ingress::Way`: `forward` (the LAN and the console) by its steps
+  (`Way::enter`, `Held::now`, `Held::read_whole`, `Held::wait`), the tunnel's `http_stream` and `ws_stream` by
+  `Way::dial`. A refused port or a hold keeps the request waiting, unsent, up to 10 s from `Way::enter`, then 503
+  with `Retry-After`; over the cap (256, of which the tunnel takes 192 at most, so the LAN and the console always keep
+  64) at once. A request the port took keeps the 502 of today. Never dial the API's port elsewhere for a request.
+- ⚠ **Every connect to the API's port is bounded (`ingress::CONNECT_BOUND`, 250 ms: longer is a refusal), and a
+  request is counted against the cap before its first connect (`Way::enter`)**: on Windows a refused connect to
+  loopback takes about 2 s, and a request counted only after it let a full cap answer 2 s late.
 - ⚠ **The way is found by the API's first port and secret** (`ingress::ways`), never kept in `Upstream`: `main.rs`
   builds one `Upstream` for the LAN and the console and another for the tunnel, so only a shared key gives them one
   hold and one cap. Read where a request goes from `way().place()`, never from `Upstream.port` or `.secret`.
-- ⚠ **A held request whose client has gone is dropped by hyper, not by the hold**: `serve_connection` serves with
-  `half_close(false)`, so a client's close ends the connection's future and the request waiting in it. hyper sees the
-  close only once it holds the request's whole body, which it reads by itself for a small one (a sale). A client that
-  goes before its body has all arrived is not seen: after the hold its request goes on with the body cut short, so
-  nothing that reads the body gets it whole (measured: a declared 100 000 bytes, 6 or 300 000 sent). Through the tunnel, global's `tun-cancel` aborts the stream's task, and a
-  `tun-ws-close` read while an upgrade is held (`tunnel.rs#gone`) ends it.
+- ⚠ **A held request's body is read whole on the LAN and the console (`Held::read_whole`, at most 256 KiB, within the
+  budget), or a client that goes is not seen**: hyper (1.12) watches a connection for its client's close only once it
+  has reached the end of the request's body, and it reads a body only as it is taken (one piece in its body channel
+  after a first read of 8 KB; a chunked body's last chunk and an `Expect: 100-continue` body not at all). Left unread,
+  a held sale of about 12 KB whose page closed could go to the API after the hold (measured before the fix: 6 of a
+  declared 100 000 bytes sent, and 300 000 of 400 000, each went on cut short). Read whole, the close ends the
+  connection (`half_close(false)`) and the request waiting in it. A body over 256 KiB is answered 503 at once, one
+  that does not end within the budget 503 at its end, neither sent. `Expect: 100-continue` is let continue during the
+  hold, so the client is seen as any other. A request that is not held (the API there, no hold on) streams its body
+  as before.
+- ⚠ **The log line the node lane reads is `ingress::DROPPED_WORDS`, at info**: "a held request was dropped, never
+  sent: its client went". `ingress.rs#the_log_says_at_info_that_a_held_request_was_dropped_never_sent` pins both;
+  change neither without the lane.
+- Through the tunnel the body waits unread (global sends no more than the stream's window), global's `tun-cancel`
+  aborts the stream's task, and a `tun-ws-close` read while an upgrade is held (`tunnel.rs#gone`) ends it. A held
+  WebSocket answered 503 reaches the browser as a close with code 1011: lgrai.app answered its upgrade 101 already.
