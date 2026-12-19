@@ -456,10 +456,8 @@ import { ref, reactive, computed, nextTick, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
-import { changeOrderGroupSupplier, createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../api/orders'
-import { useAccess } from 'ui-shared/access/useAccess'
+import { createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../api/orders'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
-import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
 import { triggerBlobDownload } from 'ui-shared/composables/useInvoicingExport'
 import { upsertAmountInWords } from 'config/amount-in-words'
 import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
@@ -490,7 +488,8 @@ import { internalOrderLineQuery } from '../composables/order-tree/links'
 import { buildSupplierOrderTree, createOrderFigures, lineNodeId } from '../composables/order-tree/supplier-order-tree'
 import type { TreeActionType, TreeNode } from '../composables/order-tree/types'
 import { useOrderFormBase } from '../composables/order-form/useOrderFormBase'
-import { fillPickedLines, orderStatusDef } from '../composables/order-form/shared'
+import { fillPickedLines, focusQuantityAfterPick, orderStatusDef } from '../composables/order-form/shared'
+import { useSupplierContactPicker, useSupplierOrderParty } from '../composables/order-form/order-party'
 import { emptyGroup, emptyLine, supplierGroupsFrom, supplierOrderBody, type AllocRow, type GroupRow, type LineRow } from '../composables/order-form/supplier-order'
 import { useStagedReservations } from '../composables/order-form/useStagedReservations'
 import { useAddingRow } from '../composables/order-form/useAddingRow'
@@ -571,32 +570,6 @@ function onProductsPicked(ps: any[]) {
   })
 }
 
-type ContactPickTarget = { kind: 'supplier'; gi: number } | { kind: 'client' } | { kind: 'draftClient' }
-const contactPickerOpen = ref(false)
-const contactPickerTarget = ref<ContactPickTarget | null>(null)
-function openContactPicker(target: ContactPickTarget) {
-  contactPickerTarget.value = target
-  contactPickerOpen.value = true
-}
-/** What the field the picker fills holds now: a deactivated contact stays choosable there, and nowhere else. */
-const contactPickerHeld = computed(() => {
-  const at = contactPickerTarget.value
-  if (!at) return null
-  if (at.kind === 'supplier') return form.supplierGroups[at.gi]?.supplierId ?? null
-  return at.kind === 'draftClient' ? draft.contactId : reserveDialog.contactId
-})
-function onContactPicked(c: any) {
-  const at = contactPickerTarget.value
-  if (!at) return
-  const id = adoptContact(c, at.kind === 'supplier' ? 'supplier' : 'client')
-  if (!id) return
-  if (at.kind === 'supplier') {
-    const group = form.supplierGroups[at.gi]
-    if (group) group.supplierId = id
-  } else if (at.kind === 'draftClient') draft.contactId = id
-  else reserveDialog.contactId = id
-}
-
 // ── line helpers ──
 /** Owner, 2026-12-14: the article made from the line (New Product beside its search) goes on it, as a picked one does. */
 function takeNewProduct(line: LineRow, p: any) { line.productId = p._id; line.description = p.name; onProductSelected(line, p) }
@@ -608,25 +581,12 @@ function onProductSelected(line: LineRow, product: any) {
   if (!line.quantity) line.quantity = 1
   focusLineQuantity(line)
 }
-/**
- * FR-28.27: after a pick the cursor goes to the line's quantity, deferred past the search closing (and a dialog
- * handing focus back). Only while the cursor is still where the pick left it (`ui-shared` `pick-cursor.ts`): on this
- * line's row, nowhere, or in Details while it leaves (#974). A user who has already moved on to another field keeps
- * it. The quantity field says which line it belongs to (`data-line-qty`).
- */
+/** FR-28.27: the cursor goes to the picked line's quantity (`shared.ts#focusQuantityAfterPick`). */
 function focusLineQuantity(line: LineRow) {
-  if (typeof document === 'undefined') return
-  setTimeout(() => {
+  focusQuantityAfterPick(() => {
     const gi = form.supplierGroups.findIndex((g) => g.lines.includes(line))
-    if (gi < 0) return
-    const id = lineNodeId(line, gi, form.supplierGroups[gi].lines.indexOf(line))
-    const input = document.querySelector<HTMLInputElement>(`[data-line-qty="${CSS.escape(id)}"] input`)
-    if (!input || input.disabled || input.readOnly) return
-    const row = input.closest('tr')
-    if (!cursorWherePickLeft(document.activeElement, document.body, (el) => !!row?.contains(el))) return
-    input.focus()
-    try { input.select() } catch { /* a number input may refuse select() */ }
-  }, 200)
+    return gi < 0 ? null : lineNodeId(line, gi, form.supplierGroups[gi].lines.indexOf(line))
+  }, () => document)
 }
 
 // ── #203: client reservations staged in the form, saved with the order (`reservationChanges`) ──
@@ -737,6 +697,14 @@ const { adding, draft, draftMessages, startAdding, commitAdding, cancelAdding, o
   t,
 })
 
+// ── the parties: the contact picker, and a saved group's supplier changed in every status (#1391, `order-party.ts`) ──
+const { contactPickerOpen, contactPickerTarget, openContactPicker, contactPickerHeld, onContactPicked } =
+  useSupplierContactPicker({ groups: () => form.supplierGroups, draft, reserveDialog, adoptContact })
+const { supplierLocked, movedGroups, rememberSuppliers, saveSuppliers } = useSupplierOrderParty({
+  base: { isEdit, readonly, saving, succeeded, refused, showSuccess, showError }, t, groups: () => form.supplierGroups,
+  orderId: () => route.params.id as string, markSaved: () => markSaved(),
+})
+
 // ── FR-28.46: a link can name the line, and the warehouse ──
 // `?line=<lineId>&allocation=<allocationId>` opens the card, the line (and the warehouse), scrolls to it and marks
 // it for a moment. An id that matches nothing opens the form as usual.
@@ -798,43 +766,6 @@ function buildPayload() {
 
 /** „Запази": the order as the form shows it, then the orders list (#1264, owner 2026-12-15; FR-22.16 kept it open). */
 async function onSave() { if (await save()) await backToList() }
-
-// ── #1391: a group's supplier changes in every status ──
-const access = useAccess()
-/** Each saved group's supplier as stored, by the group's id, to tell a changed one. */
-const storedSuppliers = ref<Record<string, string>>({})
-/** A group's supplier field: open where the order is, and on a saved group of a closed order to whoever may edit orders. */
-function supplierLocked(group: GroupRow): boolean {
-  return readonly.value && !(isEdit.value && !!group._id && access.can(['orders.create', 'orders.edit']))
-}
-/** The saved groups of a closed order whose supplier was changed: Save shows, and sends only those. */
-const movedGroups = computed(() => (readonly.value
-  ? form.supplierGroups.filter((g) => g._id && g.supplierId && g.supplierId !== storedSuppliers.value[g._id])
-  : []))
-
-/** „Запази" on a closed order: each changed group's supplier alone; that group's bills follow on the server. */
-async function saveSuppliers(): Promise<boolean> {
-  if (!movedGroups.value.length) return true
-  saving.value = true
-  const kept: string[] = []
-  try {
-    for (const g of movedGroups.value) {
-      const { changed } = await changeOrderGroupSupplier(route.params.id as string, g._id as string, g.supplierId)
-      storedSuppliers.value[g._id as string] = g.supplierId
-      kept.push(...(changed?.kept ?? []).map((k) => k.number))
-    }
-    succeeded()
-    if (kept.length) showError(t('invoicing.partyKept', { numbers: kept.join(', ') }))
-    else showSuccess(t('common.savedSuccessfully'))
-    markSaved()
-    return true
-  } catch (e: any) {
-    refused(reservationErrorMessage(e, t))
-    return false
-  } finally {
-    saving.value = false
-  }
-}
 
 /** Stored as the form shows it? `step` (Send saves first): quiet, the form stays, a reload drops what was staged. */
 async function save(step = false): Promise<boolean> {
@@ -905,7 +836,7 @@ async function loadOrder(id?: string, opts: { clearStaged?: boolean } = {}) {
     form.tags = o.tags || []
     // What the user opened or closed stays so across this reload: the tree keeps it, by the id of each row.
     form.supplierGroups = supplierGroupsFrom(o.supplierGroups)
-    storedSuppliers.value = Object.fromEntries((o.supplierGroups || []).map((g: any) => [String(g._id), String(g.supplierId || '')]))
+    rememberSuppliers(o.supplierGroups)
     // First-class reservations + names come with the response.
     reservations.value = data.reservations
     linkedInvoices.value = data.lookup.invoices

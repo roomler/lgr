@@ -363,12 +363,11 @@ import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
-  changeInternalOrderContact, convertInternalOrder, createInternalOrder, customerOrderRoutes, getInternalOrder, reserveAvailable as reserveAvailableOn,
+  convertInternalOrder, createInternalOrder, customerOrderRoutes, getInternalOrder, reserveAvailable as reserveAvailableOn,
   updateInternalOrder, type InternalOrderRead,
 } from '../api/internal-orders'
 import { repeatReservation } from '../api/reservations'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
-import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
 import { useAccess } from 'ui-shared/access/useAccess'
 import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
@@ -405,7 +404,8 @@ import { buildCustomerOrderTree, customerLineNodeId } from '../composables/order
 import { isLateReservation } from '../composables/order-tree/figures'
 import type { TreeActionType, TreeNode } from '../composables/order-tree/types'
 import { useOrderFormBase } from '../composables/order-form/useOrderFormBase'
-import { fillPickedLines, orderStatusDef } from '../composables/order-form/shared'
+import { fillPickedLines, focusQuantityAfterPick, orderStatusDef } from '../composables/order-form/shared'
+import { useCustomerOrderParty } from '../composables/order-form/order-party'
 import {
   NO_FIGURES, coverageColor, customerLinesFrom, customerOrderBody, emptyLine, figuresByLine, rowOrderLink, type LineFigures, type LineRow,
 } from '../composables/order-form/customer-order'
@@ -438,12 +438,6 @@ const {
   reload: () => loadOrder(),
 })
 const canReserve = computed(() => ['confirmed', 'partially_delivered'].includes(orderStatus.value))
-/**
- * The order's own fields (dates, warehouse, lines, notes): open only where its full save is, a draft or a confirmed
- * order, as the server's PUT holds it (#1397). A partly delivered order is still served, so `readonly` (its
- * reservations) stays open there; its client alone is saved through `saveParty`.
- */
-const fieldsLocked = computed(() => readonly.value || (isEdit.value && !['draft', 'confirmed'].includes(orderStatus.value)))
 
 const form = reactive({
   contactId: '',
@@ -457,6 +451,11 @@ const form = reactive({
   terms: '',
   tags: [] as string[],
   lines: [emptyLine()] as LineRow[],
+})
+// #1391: the client changes in every status; past `confirmed` the order's own fields are locked (`order-party.ts`).
+const { storedContactId, partyOnly, fieldsLocked, clientLocked, partyMoved, saveParty } = useCustomerOrderParty({
+  base: { isEdit, readonly, orderStatus, saving, succeeded, refused, showSuccess, showError }, t, form,
+  orderId: () => route.params.id as string, markSaved: () => markSaved(),
 })
 
 const priorityOptions = computed(() => (['low', 'normal', 'high', 'urgent'] as const).map((p) => ({ value: p, title: t(`invoicing.priority.${p}`) })))
@@ -591,25 +590,9 @@ function onProductSelected(line: LineRow, product: any) {
 const canAddLines = computed(() => !readonly.value && ['draft', 'confirmed'].includes(orderStatus.value))
 
 const linesRef = ref<HTMLElement>()
-/**
- * FR-28.27: after a pick the cursor goes to the line's quantity, deferred past the article search closing (and a
- * picker dialog handing focus back). Only while the cursor is still where the pick left it (`ui-shared`
- * `pick-cursor.ts`): on this line's row (its search field or Details button), nowhere, or in Details while it leaves.
- * A user who has already moved on to another field, the next blank line's search among them, keeps it (#995). The
- * quantity field says which line it belongs to (`data-line-qty`); its row in the tree is the line's.
- */
+/** FR-28.27: the cursor goes to the picked line's quantity in the lines' tree (`shared.ts#focusQuantityAfterPick`). */
 function focusLineQuantity(idx: number) {
-  if (typeof document === 'undefined') return
-  setTimeout(() => {
-    const line = form.lines[idx]
-    if (!line) return
-    const input = linesRef.value?.querySelector<HTMLInputElement>(`[data-line-qty="${CSS.escape(customerLineNodeId(line, idx))}"] input`)
-    if (!input || input.disabled || input.readOnly) return
-    const row = input.closest('tr')
-    if (!cursorWherePickLeft(document.activeElement, document.body, (el) => !!row?.contains(el))) return
-    input.focus()
-    try { input.select() } catch { /* a number input may refuse select() */ }
-  }, 200)
+  focusQuantityAfterPick(() => (form.lines[idx] ? customerLineNodeId(form.lines[idx], idx) : null), () => linesRef.value)
 }
 
 // ── the lines as a tree (FR-28.44) ──
@@ -774,37 +757,6 @@ async function save(quiet = false): Promise<boolean> {
 }
 
 const access = useAccess()
-
-// ── #1391: the client changes in every status ──
-/** The client as stored, to tell a changed one. */
-const storedContactId = ref('')
-/** Past `confirmed` the order is closed to edits: the client is all a save may change, and all it sends. */
-const partyOnly = computed(() => isEdit.value && !['draft', 'confirmed'].includes(orderStatus.value))
-/** The client field: open where the order is, and on a saved order in any status to whoever may edit orders. */
-const clientLocked = computed(() => readonly.value && !(isEdit.value && access.can(['orders.create', 'orders.edit'])))
-/** A closed order whose client was changed: Save shows, and sends only the client. */
-const partyMoved = computed(() => partyOnly.value && !!form.contactId && form.contactId !== storedContactId.value)
-
-/** „Запази" on a closed order: the client alone; its reservations and the documents it made follow on the server. */
-async function saveParty(): Promise<boolean> {
-  if (!partyMoved.value) return true
-  saving.value = true
-  try {
-    const { changed } = await changeInternalOrderContact(route.params.id as string, form.contactId)
-    succeeded()
-    if (changed?.kept?.length) showError(t('invoicing.partyKept', { numbers: changed.kept.map((k) => k.number).join(', ') }))
-    else showSuccess(t('common.savedSuccessfully'))
-    storedContactId.value = form.contactId
-    markSaved()
-    return true
-  } catch (e: any) {
-    refused(reservationErrorMessage(e, t))
-    return false
-  } finally {
-    saving.value = false
-  }
-}
-
 /** FR-27 `sales-docs.manual-price`: may this person TYPE a line's price (the invoice charges it, #695), or only pick one? */
 const typesPrice = computed(() => access.can('sales-docs.manual-price'))
 /** The order can still be saved, and by this person: the rule of the Save button (its status, and its capability). */
