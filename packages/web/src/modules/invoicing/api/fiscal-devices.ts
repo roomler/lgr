@@ -157,7 +157,10 @@ export async function printXReport(id: string): Promise<{ message: string }> {
  * The device's Z. FR-9.12: on a device that owes a session's Z it is that Z (`owedZ`: the sessions it settled; `found`: an
  * attempt whose answer was lost was found to have printed, and nothing printed now).
  */
-export async function printZReport(id: string, body: { confirmed?: boolean }): Promise<{ zReport?: unknown; owedZ?: { sessions: string[]; found: boolean } }> {
+/** #1349 (eleventh review): a session whose fiscal day LGR's Z closed, named apart from the open ones under a Z. */
+export interface SessionClosedByLgrsZ { id: string; number: string; cashier: string; zReportNumber?: string }
+
+export async function printZReport(id: string, body: { confirmed?: boolean }): Promise<{ zReport?: unknown; owedZ?: { sessions: string[]; found: boolean }; closedByLgrsZ?: SessionClosedByLgrsZ[] }> {
   const { data } = await httpClient.post(orgPath(`${BASE}/${id}/z-report`), body)
   return data
 }

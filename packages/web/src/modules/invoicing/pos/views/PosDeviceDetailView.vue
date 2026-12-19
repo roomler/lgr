@@ -369,19 +369,33 @@
       <div class="text-caption text-medium-emphasis pa-2">{{ t('pos.device.noNotes') }}</div>
     </template>
 
-    <!-- The server named them: a Z closes the device's day under every session of its warehouse. -->
-    <v-dialog :model-value="!!sessionsUnderZ.length" max-width="520" persistent data-testid="z-sessions-open">
+    <!-- The server named them: a Z closes the device's day under every session of its warehouse. #1349 (twelfth review): with only sessions whose day LGR's Z closed it asks too, in words of their own. -->
+    <v-dialog :model-value="!!sessionsUnderZ.length || !!closedByLgrsZ.length" max-width="520" persistent data-testid="z-sessions-open">
       <v-card>
-        <v-card-title>{{ t('pos.device.reports.zSessionsOpenTitle') }}</v-card-title>
+        <v-card-title>{{ t(sessionsUnderZ.length ? 'pos.device.reports.zSessionsOpenTitle' : 'pos.device.reports.zClosedByLgrsZTitle') }}</v-card-title>
         <v-card-text>
-          <p class="mb-2">{{ t('pos.device.reports.zSessionsOpenBody') }}</p>
-          <v-list density="compact">
+          <p v-if="sessionsUnderZ.length" class="mb-2">{{ t('pos.device.reports.zSessionsOpenBody') }}</p>
+          <v-list v-if="sessionsUnderZ.length" density="compact">
             <v-list-item v-for="s in sessionsUnderZ" :key="s.id" :title="s.number" :subtitle="s.cashier" prepend-icon="mdi-cash-register" data-testid="z-session" />
           </v-list>
+          <!-- #1349 (eleventh review): their day LGR's Z closed already: apart, closed without a fiscal report. -->
+          <template v-if="closedByLgrsZ.length">
+            <p class="mt-3 mb-2">{{ t('pos.device.reports.zClosedByLgrsZBody') }}</p>
+            <v-list density="compact">
+              <v-list-item
+                v-for="s in closedByLgrsZ"
+                :key="s.id"
+                :title="s.number"
+                :subtitle="lgrsZLine(s)"
+                prepend-icon="mdi-check-decagram-outline"
+                data-testid="z-session-closed-by-lgrs-z"
+              />
+            </v-list>
+          </template>
         </v-card-text>
         <v-card-actions>
           <v-spacer />
-          <v-btn data-testid="z-sessions-cancel" @click="sessionsUnderZ = []">{{ t('common.cancel') }}</v-btn>
+          <v-btn data-testid="z-sessions-cancel" @click="sessionsUnderZ = []; closedByLgrsZ = []">{{ t('common.cancel') }}</v-btn>
           <v-btn color="error" variant="flat" data-testid="z-sessions-confirm" @click="printZReport(true)">{{ t('pos.device.reports.zSessionsOpenConfirm') }}</v-btn>
         </v-card-actions>
       </v-card>
@@ -420,7 +434,7 @@ import {
   createFiscalDevice, getFiscalDevice, namePaymentSlot, printEjReport as ejReportOn, printFmReport as fmReportOn,
   printOperatorReport as operatorReportOn, printXReport as xReportOn, printZReport as zReportOn, programOperator as programOperatorOn, readFiscalDeviceStatus, readOperator as readOperatorOn,
   readPaymentNames as readPaymentNamesOf, recordFiscalDeviceStatus, syncFiscalDeviceTime, updateFiscalDevice,
-  type FiscalConnectionType, type FiscalDeviceCreateBody, type FiscalManufacturer,
+  type FiscalConnectionType, type FiscalDeviceCreateBody, type FiscalManufacturer, type SessionClosedByLgrsZ,
 } from '../../api/fiscal-devices'
 import { listWarehouses } from '../../api/warehouses'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -847,20 +861,37 @@ async function printXReport() {
 
 /** What the server named when a Z was pressed with sessions open: the person is asked over these. */
 const sessionsUnderZ = ref<{ id: string; number: string; cashier: string }[]>([])
+/**
+ * #1349 (eleventh review): the sessions whose fiscal day LGR's Z closed, named apart: no reason to confirm, and each is
+ * closed without a fiscal report.
+ */
+const closedByLgrsZ = ref<SessionClosedByLgrsZ[]>([])
+const lgrsZLine = (s: SessionClosedByLgrsZ) => s.zReportNumber
+  ? t('pos.device.reports.zClosedByLgrsZ', { n: s.zReportNumber })
+  : t('pos.device.reports.zClosedByLgrsZNoNumber')
 
 async function printZReport(confirmed: boolean) {
   sessionsUnderZ.value = []
+  closedByLgrsZ.value = []
   reportLoading.zReport = true
   try {
     const done = await zReportOn(deviceId.value, confirmed ? { confirmed: true } : {})
     // FR-9.12: the device owed a session's Z, and this was it: one Z, which settled theirs.
     const owed = done?.owedZ
-    showSuccess(owed
+    const printed = owed
       ? t(owed.found ? 'pos.device.reports.zOwedFound' : 'pos.device.reports.zOwedSettled', { sessions: owed.sessions.join(', ') })
-      : t('pos.device.reports.zPrinted'))
+      : t('pos.device.reports.zPrinted')
+    // #1349 (eleventh review): a session whose day LGR's Z closed stays open: it is closed without a fiscal report.
+    const apart = done?.closedByLgrsZ ?? []
+    showSuccess(apart.length
+      ? `${printed} ${t('pos.device.reports.zStillToCloseWithoutFiscal', { sessions: apart.map(s => s.number).join(', ') })}`
+      : printed)
   } catch (e: any) {
-    if (e?.response?.data?.code === 'sessions_open') sessionsUnderZ.value = e.response.data.sessions
-    else showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('pos.device.reports.zFailed')))
+    // #1349 (twelfth review): `closed_by_lgrs_z` asks the same way, with only sessions whose day LGR's Z closed.
+    if (e?.response?.data?.code === 'sessions_open' || e?.response?.data?.code === 'closed_by_lgrs_z') {
+      sessionsUnderZ.value = e.response.data.sessions
+      closedByLgrsZ.value = e.response.data.closedByLgrsZ ?? []
+    } else showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('pos.device.reports.zFailed')))
   } finally {
     reportLoading.zReport = false
   }

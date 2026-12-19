@@ -2,7 +2,7 @@
 
 <!-- Written by docs/tools/code-graph.cjs --write. Do not edit by hand: run it again. -->
 
-A picture taken at commit e8372150a of 2026-12-10, or at the change right after it. The tree moves on and this page does not: before you change a file, ask the tool, which reads the tree as it is.
+A picture taken at commit e6397d8a7 of 2026-12-19, or at the change right after it. The tree moves on and this page does not: before you change a file, ask the tool, which reads the tree as it is.
 
 To find the section that answers a question, do not walk this graph: `bun docs/tools/docs-find.cjs <words of the question>` prints the sections that match it best, and `--outline <doc>` prints a page's headings.
 
@@ -29,6 +29,7 @@ flowchart LR
   nCLAUDE_md --> n_claude_rules_warehouse_md["rules/warehouse.md"]
   nCLAUDE_md --> n_claude_rules_web_app_md["rules/web-app.md"]
   nCLAUDE_md --> ndocs_agents_architecture_md["agents/architecture.md"]
+  nCLAUDE_md --> ndocs_agents_code_graph_md["agents/code-graph.md"]
   nCLAUDE_md --> ndocs_agents_commands_md["agents/commands.md"]
   nCLAUDE_md --> ndocs_agents_issue_workflow_md["agents/issue-workflow.md"]
   n_claude_rules_fiscal_md --> n_claude_rules_fiscal_cash_register_md["rules/fiscal/cash-register.md"]
@@ -64,81 +65,85 @@ flowchart LR
 
 | Page | Size | Links to | Linked from |
 |---|---:|---:|---:|
-| `.claude/rules/invoicing.md` | 10.2 KB | 8 | 9 |
-| `docs/history/invoicing.md` | 88.3 KB | 1 | 9 |
-| `.claude/rules/nodes.md` | 5.3 KB | 7 | 8 |
-| `.claude/rules/platform.md` | 16.6 KB | 7 | 8 |
-| `docs/history/nodes.md` | 151.7 KB | 1 | 8 |
+| `.claude/rules/invoicing.md` | 12.8 KB | 8 | 10 |
+| `docs/history/invoicing.md` | 115.7 KB | 1 | 10 |
+| `.claude/rules/nodes.md` | 5.3 KB | 7 | 9 |
+| `.claude/rules/platform.md` | 16.6 KB | 7 | 9 |
+| `docs/history/nodes.md` | 152.9 KB | 1 | 8 |
+| `.claude/rules/fiscal.md` | 4.8 KB | 5 | 7 |
+| `.claude/rules/warehouse.md` | 3.7 KB | 5 | 7 |
 | `docs/architecture.md` | 6.8 KB | 3 | 7 |
-| `.claude/rules/fiscal.md` | 4.3 KB | 5 | 6 |
-| `.claude/rules/warehouse.md` | 3.6 KB | 5 | 6 |
+| `docs/history/fiscal.md` | 127.9 KB | 2 | 7 |
 | `docs/api.md` | 21.2 KB | 2 | 6 |
-| `docs/history/fiscal.md` | 96.1 KB | 1 | 6 |
-| `docs/history/warehouse.md` | 78.1 KB | 2 | 6 |
-| `.claude/rules/access.md` | 19.8 KB | 1 | 4 |
-| `docs/architecture/desktop.md` | 21.8 KB | 2 | 4 |
+| `docs/history/warehouse.md` | 97.7 KB | 3 | 6 |
+| `.claude/rules/access.md` | 22.8 KB | 1 | 5 |
+| `docs/architecture/desktop.md` | 22.0 KB | 3 | 5 |
+| `.claude/rules/fiscal/cash-register.md` | 25.3 KB | 2 | 4 |
 | `docs/data-model.md` | 19.9 KB | 2 | 4 |
-| `docs/fr/FR-25a-books-schema-reconciliation.md` | 39.8 KB | 1 | 4 |
+| `docs/fr/FR-25a-books-schema-reconciliation.md` | 40.0 KB | 1 | 4 |
 | `docs/fr/FR-29-atomic-bookings-records-runtime.md` | 52.8 KB | 4 | 4 |
 | `docs/fr/FR-30-speed-at-shop-volume.md` | 65.1 KB | 5 | 4 |
-| `docs/fr/FR-31-forms-and-lists-that-do-not-lose-or-mislead.md` | 54.3 KB | 5 | 4 |
-| `docs/fr/FR-32-code-health.md` | 61.2 KB | 4 | 4 |
-| `docs/fr/README.md` | 18.8 KB | 25 | 4 |
+| `docs/fr/FR-31-forms-and-lists-that-do-not-lose-or-mislead.md` | 60.9 KB | 5 | 4 |
+| `docs/fr/FR-32-code-health.md` | 61.3 KB | 4 | 4 |
+| `docs/fr/README.md` | 19.8 KB | 27 | 4 |
+| `.claude/rules/accounting.md` | 25.9 KB | 1 | 3 |
+| `.claude/rules/deployment.md` | 6.7 KB | 1 | 3 |
+| `.claude/rules/files.md` | 17.2 KB | 1 | 3 |
+| `.claude/rules/platform/agent-files.md` | 3.5 KB | 1 | 3 |
+| `.claude/rules/platform/environment.md` | 2.1 KB | 1 | 3 |
+| `.claude/rules/platform/home-writes.md` | 9.1 KB | 1 | 3 |
+| `.claude/rules/platform/server.md` | 7.4 KB | 2 | 3 |
+| `.claude/rules/platform/tenancy.md` | 11.7 KB | 1 | 3 |
+| `.claude/rules/platform/testing.md` | 4.3 KB | 1 | 3 |
+| `.claude/rules/reporting.md` | 35.1 KB | 1 | 3 |
+| `.claude/rules/web-app.md` | 35.9 KB | 2 | 3 |
+| `docs/architecture/nodes.md` | 134.3 KB | 3 | 3 |
 | `docs/fr/FR-14-lgr-desktop-app-server-mode.md` | 132.3 KB | 0 | 3 |
 | `docs/fr/FR-25-books-payroll-and-bg-filings.md` | 177.1 KB | 1 | 3 |
 | `docs/models/core/identity.md` | 12.8 KB | 1 | 3 |
 | `docs/models/warehouse/stock-movement.md` | 18.6 KB | 1 | 3 |
-| `.claude/rules/accounting.md` | 25.9 KB | 1 | 2 |
-| `.claude/rules/deployment.md` | 6.7 KB | 1 | 2 |
-| `.claude/rules/files.md` | 14.9 KB | 1 | 2 |
-| `.claude/rules/platform/agent-files.md` | 3.5 KB | 1 | 2 |
-| `.claude/rules/platform/environment.md` | 2.1 KB | 1 | 2 |
-| `.claude/rules/platform/home-writes.md` | 8.2 KB | 1 | 2 |
-| `.claude/rules/platform/server.md` | 6.5 KB | 2 | 2 |
-| `.claude/rules/platform/tenancy.md` | 11.7 KB | 1 | 2 |
-| `.claude/rules/platform/testing.md` | 3.3 KB | 1 | 2 |
-| `.claude/rules/reporting.md` | 20.9 KB | 1 | 2 |
-| `.claude/rules/web-app.md` | 26.4 KB | 2 | 2 |
-| `docs/architecture/nodes.md` | 126.6 KB | 2 | 2 |
+| `.claude/rules/fiscal/devices.md` | 27.1 KB | 2 | 2 |
+| `.claude/rules/fiscal/payment-receipts.md` | 27.5 KB | 3 | 2 |
+| `.claude/rules/fiscal/till-pages.md` | 8.8 KB | 2 | 2 |
+| `.claude/rules/invoicing/cash-sales.md` | 10.8 KB | 2 | 2 |
+| `.claude/rules/invoicing/contact-ledger.md` | 10.8 KB | 2 | 2 |
+| `.claude/rules/invoicing/document-form.md` | 25.1 KB | 2 | 2 |
+| `.claude/rules/invoicing/email.md` | 9.3 KB | 2 | 2 |
+| `.claude/rules/invoicing/numbering.md` | 5.2 KB | 2 | 2 |
+| `.claude/rules/invoicing/prints.md` | 7.8 KB | 2 | 2 |
+| `.claude/rules/invoicing/stock-links.md` | 14.5 KB | 2 | 2 |
+| `.claude/rules/nodes/homes-moves.md` | 21.6 KB | 2 | 2 |
+| `.claude/rules/nodes/master-services.md` | 11.7 KB | 2 | 2 |
+| `.claude/rules/nodes/mirror.md` | 13.1 KB | 2 | 2 |
+| `.claude/rules/nodes/packages.md` | 8.4 KB | 2 | 2 |
+| `.claude/rules/nodes/recovery.md` | 21.9 KB | 2 | 2 |
+| `.claude/rules/nodes/supervisor.md` | 34.2 KB | 2 | 2 |
+| `.claude/rules/warehouse/movements.md` | 22.1 KB | 2 | 2 |
+| `.claude/rules/warehouse/orders.md` | 13.4 KB | 2 | 2 |
+| `.claude/rules/warehouse/products.md` | 22.9 KB | 2 | 2 |
+| `.claude/rules/warehouse/suppliers.md` | 14.2 KB | 2 | 2 |
+| `docs/agents/code-graph.md` | 14.3 KB | 39 | 2 |
+| `docs/architecture/updates-without-a-gap.md` | 306.3 KB | 2 | 2 |
 | `docs/deployment.md` | 8.3 KB | 2 | 2 |
+| `docs/fr/FR-09-pos-end-of-day-close.md` | 17.4 KB | 2 | 2 |
 | `docs/fr/FR-21-cash-register-pos-and-cash-sales.md` | 64.6 KB | 0 | 2 |
 | `docs/fr/FR-28-supplier-facts-product-search-order-tree.md` | 178.2 KB | 0 | 2 |
 | `docs/fr/FR-33-stock-count-product-search.md` | 59.1 KB | 0 | 2 |
-| `docs/history/access.md` | 39.0 KB | 1 | 2 |
+| `docs/history/access.md` | 41.3 KB | 1 | 2 |
 | `docs/history/accounting.md` | 38.9 KB | 1 | 2 |
 | `docs/history/deployment.md` | 3.7 KB | 1 | 2 |
 | `docs/history/files.md` | 21.5 KB | 1 | 2 |
 | `docs/history/platform.md` | 14.3 KB | 1 | 2 |
-| `docs/history/reporting.md` | 26.9 KB | 1 | 2 |
-| `docs/history/web-app.md` | 28.4 KB | 1 | 2 |
+| `docs/history/reporting.md` | 44.0 KB | 1 | 2 |
+| `docs/history/web-app.md` | 36.5 KB | 1 | 2 |
 | `docs/models/core/user.md` | 3.3 KB | 2 | 2 |
 | `docs/models/warehouse/warehouse.md` | 4.7 KB | 1 | 2 |
 | `docs/testing.md` | 7.0 KB | 2 | 2 |
-| `docs/ui.md` | 15.1 KB | 2 | 2 |
-| `.claude/rules/fiscal/cash-register.md` | 18.1 KB | 2 | 1 |
-| `.claude/rules/fiscal/devices.md` | 23.9 KB | 2 | 1 |
-| `.claude/rules/fiscal/payment-receipts.md` | 26.7 KB | 2 | 1 |
-| `.claude/rules/fiscal/till-pages.md` | 8.8 KB | 2 | 1 |
-| `.claude/rules/invoicing/cash-sales.md` | 9.1 KB | 2 | 1 |
-| `.claude/rules/invoicing/contact-ledger.md` | 8.7 KB | 2 | 1 |
-| `.claude/rules/invoicing/document-form.md` | 16.5 KB | 2 | 1 |
-| `.claude/rules/invoicing/email.md` | 9.3 KB | 2 | 1 |
-| `.claude/rules/invoicing/numbering.md` | 5.2 KB | 2 | 1 |
-| `.claude/rules/invoicing/prints.md` | 7.8 KB | 2 | 1 |
-| `.claude/rules/invoicing/stock-links.md` | 12.9 KB | 2 | 1 |
-| `.claude/rules/nodes/homes-moves.md` | 21.2 KB | 2 | 1 |
-| `.claude/rules/nodes/master-services.md` | 11.7 KB | 2 | 1 |
-| `.claude/rules/nodes/mirror.md` | 11.9 KB | 2 | 1 |
-| `.claude/rules/nodes/packages.md` | 8.4 KB | 2 | 1 |
-| `.claude/rules/nodes/recovery.md` | 21.9 KB | 2 | 1 |
-| `.claude/rules/nodes/supervisor.md` | 26.4 KB | 2 | 1 |
-| `.claude/rules/warehouse/movements.md` | 19.9 KB | 2 | 1 |
-| `.claude/rules/warehouse/orders.md` | 13.0 KB | 2 | 1 |
-| `.claude/rules/warehouse/products.md` | 12.6 KB | 2 | 1 |
-| `.claude/rules/warehouse/suppliers.md` | 14.2 KB | 2 | 1 |
+| `docs/ui.md` | 15.5 KB | 2 | 2 |
 | `.claude/skills/pull-plusminus-api/SKILL.md` | 15.7 KB | 1 | 1 |
-| `docs/agents/architecture.md` | 6.5 KB | 0 | 1 |
+| `docs/agents/architecture.md` | 6.6 KB | 2 | 1 |
 | `docs/agents/commands.md` | 1.9 KB | 0 | 1 |
+| `docs/agents/docs-graph.md` | 17.8 KB | 0 | 1 |
 | `docs/agents/issue-workflow.md` | 0.8 KB | 0 | 1 |
 | `docs/architecture/dal.md` | 3.1 KB | 0 | 1 |
 | `docs/export.md` | 5.8 KB | 2 | 1 |
@@ -146,18 +151,19 @@ flowchart LR
 | `docs/fr/FR-02-export-dialog-defaults.md` | 6.2 KB | 0 | 1 |
 | `docs/fr/FR-03-cash-sales-outgoing-pos-layout-aggregated-export.md` | 15.1 KB | 0 | 1 |
 | `docs/fr/FR-04-product-tabs-movements-inventory-counts.md` | 15.0 KB | 0 | 1 |
-| `docs/fr/FR-05-grid-url-state-hover-menus-drag-drop-columns.md` | 12.4 KB | 0 | 1 |
+| `docs/fr/FR-05-grid-url-state-hover-menus-drag-drop-columns.md` | 12.8 KB | 0 | 1 |
 | `docs/fr/FR-06-reports-module.md` | 18.7 KB | 0 | 1 |
 | `docs/fr/FR-11-daily-digest-email.md` | 31.2 KB | 0 | 1 |
 | `docs/fr/FR-12-files-app-document-ingest.md` | 10.8 KB | 0 | 1 |
-| `docs/fr/FR-13-backup-archive.md` | 77.8 KB | 0 | 1 |
+| `docs/fr/FR-13-backup-archive.md` | 78.8 KB | 0 | 1 |
 | `docs/fr/FR-19-global-accounts-org-switcher.md` | 6.0 KB | 1 | 1 |
 | `docs/fr/FR-21-HANDOVER.md` | 42.7 KB | 1 | 1 |
-| `docs/fr/FR-22-daily-paths-ux.md` | 58.8 KB | 0 | 1 |
-| `docs/fr/FR-23-cash-invoice-receipts.md` | 98.7 KB | 0 | 1 |
+| `docs/fr/FR-22-daily-paths-ux.md` | 61.0 KB | 0 | 1 |
+| `docs/fr/FR-23-cash-invoice-receipts.md` | 100.5 KB | 0 | 1 |
 | `docs/fr/FR-24-one-app.md` | 37.3 KB | 0 | 1 |
 | `docs/fr/FR-26-seller-and-sales-consultant-roles.md` | 26.7 KB | 0 | 1 |
-| `docs/fr/FR-27-one-access-model.md` | 54.2 KB | 0 | 1 |
+| `docs/fr/FR-27-one-access-model.md` | 54.4 KB | 0 | 1 |
+| `docs/fr/FR-34-profitability-report-and-report-access.md` | 19.7 KB | 0 | 1 |
 | `docs/guides/desktop-signing.md` | 7.2 KB | 0 | 1 |
 | `docs/guides/server-install.md` | 44.4 KB | 0 | 1 |
 | `docs/models/accounting/account.md` | 3.3 KB | 0 | 1 |
@@ -241,7 +247,7 @@ flowchart LR
 | `.claude/skills/temp-admin/SKILL.md` | 3.4 KB | 0 | 0 |
 | `.claude/skills/transfer-stock/SKILL.md` | 5.9 KB | 0 | 0 |
 | `.claude/skills/whitelist-ip/SKILL.md` | 11.5 KB | 0 | 0 |
-| `CLAUDE.md` | 10.2 KB | 31 | 0 |
+| `CLAUDE.md` | 10.2 KB | 32 | 0 |
 | `README.md` | 7.8 KB | 8 | 0 |
 | `docs/api/cloud-api.md` | 5.3 KB | 0 | 0 |
 | `docs/architecture/overview.md` | 9.0 KB | 3 | 0 |
@@ -295,8 +301,8 @@ A page in this list is reached by a search or not at all.
 
 ## Links that lead to no file (5)
 
+- `.claude/rules/fiscal.md` → `fiscal/session-auto-close.md`
+- `.claude/rules/fiscal/cash-register.md` → `session-auto-close.md`
 - `.claude/skills/pull-plusminus-docs/SKILL.md` → `../email-plusminus-invoices/SKILL.md`
-- `CLAUDE.md` → `docs/agents/code-graph.md`
-- `docs/agents/architecture.md` → `code-graph.md`
-- `docs/agents/architecture.md` → `docs-graph.md`
+- `docs/fr/FR-09-pos-end-of-day-close.md` → `../../.claude/rules/fiscal/session-auto-close.md`
 - `docs/history/reporting.md` → `…`
