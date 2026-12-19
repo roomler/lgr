@@ -250,7 +250,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       const closing: any = await POSSession.findOne({ orgId, cashierId: user.id, status: 'closing_control' }).lean().exec()
       if (closing) {
         if (!closeIsDead(closing)) return status(409, { ...SESSION_CLOSING, sessionNumber: closing.sessionNumber })
-        await reopenDeadClose(orgId, closing, user)
+        // #1349 (eighteenth review): one whose Z was never sent is open again as it was, nothing in doubt: the cashier's session.
+        if (await reopenDeadClose(orgId, closing, user) === 'not_sent') return status(400, { message: 'You already have an open session' })
         // One that carries LGR's Z is told so, never "may have printed" (#1349, ninth review).
         return status(409, { ...interruptedAnswer(closing), sessionNumber: closing.sessionNumber })
       }
@@ -431,7 +432,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
     const report: SessionReport = session.report ?? buildSessionReport(session, await loadPosRows({ orgId, sessionId: id, withReceipts: true }))
     let owed: Record<string, unknown> | undefined
     // #1349 (seventeenth review): the home guard's refusal (an org moving) answers 409 `org_home_elsewhere`, as itself.
-    const error = await printSessionReport(orgId, device.id, report, user.operatorCode, { zOwed: (refusal) => { owed = refusal }, homeElsewhereThrows: true })
+    const error = await printSessionReport(orgId, device.id, report, user.operatorCode, { zOwed: (refusal) => { owed = refusal }, reprint: true })
     if (owed) return status(409, owed)
     if (error) return status(409, { code: 'report_not_printed', ...(reportErrorCode(error) ? { reason: reportErrorCode(error), ref: reportErrorRef(error) } : {}), message: error })
     await POSSession.updateOne({ _id: id, orgId }, { $set: { reportPrintedAt: new Date() }, $unset: { reportError: 1 } }).exec()
@@ -595,8 +596,9 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       // reads it: under its own key this waited for a close that was never coming. Both of two presses are
       // told, whichever won the write: the Z may have printed, and only a person looking at the device knows
       // which way on, so neither may run a second Z unasked.
-      if (mayClose && closeIsDead(session)) {
-        await reopenDeadClose(orgId, session, user)
+      // #1349 (eighteenth review): one whose Z was never sent (`closeZUnsent`) is put back plainly, nothing to tell, and this
+      // press closes it.
+      if (mayClose && closeIsDead(session) && await reopenDeadClose(orgId, session, user) !== 'not_sent') {
         return status(409, interruptedAnswer(session))
       }
       // FR-9.11: the automatic close died in its Z, or could not record it, and nobody was there: the first press is told.

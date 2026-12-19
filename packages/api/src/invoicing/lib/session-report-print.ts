@@ -6,9 +6,9 @@ import { logger } from 'services/logger'
 import { Org } from 'db/models'
 import { isDeviceConnected, getPrinter } from 'fiscal/fiscal-device.service'
 import { deviceTurn } from 'fiscal/device-turn'
-import { errorRef } from '../../lib/server-error.js'
+import { errorRef, isDatabaseError } from '../../lib/server-error.js'
 import { formatSessionReport, reportUnreadable, type SessionReport } from 'services/biz/cash-register/session-report'
-import { isHomeElsewhere, notTheDevices } from './owed-z.js'
+import { OwedZOpenerError, isHomeElsewhere, notTheDevices } from './owed-z.js'
 
 /**
  * Print a session's report as a text receipt on its warehouse's device, in the org's language
@@ -17,7 +17,7 @@ import { isHomeElsewhere, notTheDevices } from './owed-z.js'
  */
 export async function printSessionReport(
   orgId: string, deviceId: string, report: SessionReport, operatorCode?: string,
-  opts: { zOwed?: (refusal: Record<string, unknown>) => void; homeElsewhereThrows?: boolean } = {},
+  opts: { zOwed?: (refusal: Record<string, unknown>) => void; reprint?: boolean } = {},
 ): Promise<string | undefined> {
   let printer: any
   let opened = false
@@ -45,10 +45,11 @@ export async function printSessionReport(
     // FR-9.12 (#1349): the device owes a session's Z, which went first in this turn and did not print. Nothing of the
     // report was sent: its caller says so by the code (`z_owed`), never as the English of a failed print.
     if (e?.zOwed && e.refusal) opts.zOwed?.({ ...e.refusal, message: e.message })
-    // #1349 (seventeenth review): the home guard's refusal (an org moving) is said as itself where the caller asks it (a
-    // reprint: 409 `org_home_elsewhere`, `spa-fallback.ts`), never as data the server could not read. A close's report
-    // never throws past the close it reports on.
-    if (opts.homeElsewhereThrows && isHomeElsewhere(e)) throw e
+    // #1349 (seventeenth and eighteenth reviews): at a reprint, the home guard's refusal (an org moving) is said as itself
+    // (409 `org_home_elsewhere`, `spa-fallback.ts`), never as data the server could not read; and what the turn's opener
+    // threw that is not the database's (a `TypeError` of ours, a plain `Error`) is the server's, rethrown: a 500 with a
+    // ref and no raw text. A close's report never throws past the close it reports on.
+    if (opts.reprint && (isHomeElsewhere(e) || (e instanceof OwedZOpenerError && !isDatabaseError(e)))) throw e
     // #1349 (sixteenth and seventeenth reviews): the server's failure, not the device's: our sentence with the ref of its
     // log line, which a person can quote; the database's text to the log only.
     if (notTheDevices(e)) {

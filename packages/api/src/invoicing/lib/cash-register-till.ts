@@ -374,7 +374,7 @@ export async function floatInItsOwnTurn(deviceId: string, deviceNumber: string, 
  */
 export function zReportOwingFloat(
   deviceId: string, deviceNumber: string, sessionId: string,
-  opts: { waitMs?: number; evidence?: (e: ZEvidence) => void; inTurn?: (opened: unknown) => Promise<void> } = {},
+  opts: { waitMs?: number; evidence?: (e: ZEvidence) => void; inTurn?: (opened: unknown) => Promise<void>; beforeZ?: () => Promise<void> } = {},
 ): Promise<ZReportResult> {
   const p = getPrinter(deviceId)
   return fiscalOperation(() => deviceTurn(deviceId, async (opened) => {
@@ -385,6 +385,9 @@ export function zReportOwingFloat(
     // FR-9.11: a close nobody waits for keeps what the device says before its Z, read in the Z's turn, so a Z whose
     // answer is lost and is owed from then on is not printed twice (`owed-z.ts#judgeLostZ`).
     if (opts.evidence) opts.evidence(await readZEvidence(p))
+    // #1349 (eighteenth review): the close's record that its Z goes out, the last write before the command: one that
+    // throws sends nothing, and a close that died before it never sent its Z (`closeZUnsent`, `reopenDeadClose`).
+    await opts.beforeZ?.()
     return p.printDailyZReport()
   }, opts.waitMs ? { waitMs: opts.waitMs } : {}))
 }

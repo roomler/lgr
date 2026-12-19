@@ -31,7 +31,6 @@ import {
 } from './close-not-recorded.js'
 import { OwedZOpenerError, ZOwedError, isHomeElsewhere, openerThrew, type OwedZSettled, deviceOwesZ, evidenceKnown, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
 
-
 // #1349 (eleventh review): what a close that could not be recorded says, and LGR's Z a session carries, live in
 // `close-not-recorded.ts` (this file is at its size limit, FR-32.26); re-exported for what read them here.
 export {
@@ -40,27 +39,9 @@ export {
 } from './close-not-recorded.js'
 // The session report's print lives in `session-report-print.ts` (seventeenth review, the same size limit); re-exported.
 export { printSessionReport } from './session-report-print.js'
-
-/** Payment buckets the close screen reconciles, in display order. */
-export const CLOSE_METHODS = ['cash', 'card', 'other'] as const
-
-export interface ExpectedTotals { cash: number; card: number; other: number; cashOnDelivery: number }
-
-/**
- * What the register SHOULD hold, from the session's own accumulators.
- *
- * Cash includes the opening float; card and other do not — nobody starts the day with a
- * card balance. Note this reads the session totals rather than `expectedBalance`, which is
- * only written at close. Cash on delivery is what couriers owe: never part of expected cash.
- */
-export function expectedTotals(session: any): ExpectedTotals {
-  return {
-    cash: round2((session.openingBalance || 0) + (session.totalCash || 0)),
-    card: round2(session.totalCard || 0),
-    other: round2(session.totalOther || 0),
-    cashOnDelivery: round2(session.totalCashOnDelivery || 0),
-  }
-}
+// What a close counts and expects lives in `closing-lines.ts` (eighteenth review, the same size limit); re-exported.
+export { CLOSE_METHODS, buildClosingBreakdown, expectedTotals, uncountedBreakdown, type ClosingLine, type ExpectedTotals } from './closing-lines.js'
+import { buildClosingBreakdown, expectedTotals, uncountedBreakdown, type ClosingLine } from './closing-lines.js'
 
 /**
  * How long a close holds its session: the device's turn, which a slow report ahead of it can take all of,
@@ -105,11 +86,16 @@ export function autoClosable(): Record<string, unknown> {
  * A close that died in its Z goes back to `open`. Conditional on it still being that dead close, so two presses
  * reopen it once and audit it once. Whoever pressed is told either way (`CLOSE_INTERRUPTED`).
  *
+ * #1349 (eighteenth review): a dead close that never sent its Z (`closeZUnsent`, removed by the last write before the Z
+ * command) goes back plainly, as `release()` puts a session back: never `zInDoubtAt`, not failed, nobody to tell, and
+ * the automatic close may take it again (`'not_sent'`). An org frozen for a move refused the opener's write and the
+ * put-back too, and the session waited out its lease to be reopened "may have printed", a person's for good.
+ *
  * The entry is written before the answer (`recordAuditEntry`, which never throws), so the trail of a Z that may
  * have printed is there by the time the cashier is told to check the device. Written in the background, it could
  * land after the answer.
  */
-export async function reopenDeadClose(orgId: string, session: any, user: { id: string; operatorCode?: string } | null): Promise<boolean> {
+export async function reopenDeadClose(orgId: string, session: any, user: { id: string; operatorCode?: string } | null): Promise<false | 'in_doubt' | 'not_sent'> {
   const id = String(session._id ?? session.id)
   const before = new Date(Date.now() - CLOSE_LEASE_MS)
   const dead = {
@@ -120,14 +106,21 @@ export async function reopenDeadClose(orgId: string, session: any, user: { id: s
   // `zInDoubtAt` (FR-9.11): its Z may have printed, so only a person who looked at the device closes it, never the
   // automatic close. Put back by a pass, nobody was told: the next person to press Close is (`closeInterruptedUntold`).
   const back = { status: 'open', fiscalStatus: 'failed', zInDoubtAt: new Date(), ...(user ? {} : { closeInterruptedUntold: true }) }
-  const unset = { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, zNotRun: 1 } as const
+  const unset = { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, zNotRun: 1, closeZUnsent: 1 } as const
   // ⚠ A session that carries LGR's Z (an earlier close's, whose record failed) keeps saying so (#1349, tenth review): its
   // words stay `Z_NOT_RECORDED` and its mark `closeNotRecorded.zPrinted`, never `CLOSE_INTERRUPTED_ERROR` ("may have
   // printed"), which forgot that its fiscal day is closed. Asked of the session as it is now, in the same write.
-  const reopened = await POSSession.findOneAndUpdate(
+  const carrying = await POSSession.findOneAndUpdate(
     { $and: [dead, CARRIES_LGRS_Z] },
     { $set: { ...back, fiscalError: Z_NOT_RECORDED, closeNotRecorded: { at: new Date(), error: Z_NOT_RECORDED, zPrinted: true } }, $unset: unset },
-  ).exec() ?? await POSSession.findOneAndUpdate(
+  ).exec()
+  // Its Z never sent: put back as its claim found it (its `zNotRun` and failure kept), in the same conditional write.
+  const { zNotRun: _kept, ...plainly } = unset
+  if (!carrying && await POSSession.findOneAndUpdate({ ...dead, closeZUnsent: true }, { $set: { status: 'open' }, $unset: plainly }).exec()) {
+    logger.warn({ orgId, sessionId: id }, 'A close that died before its Z-report was sent: the session is put back plainly')
+    return 'not_sent'
+  }
+  const reopened = carrying ?? await POSSession.findOneAndUpdate(
     dead,
     { $set: { ...back, fiscalError: CLOSE_INTERRUPTED_ERROR }, $unset: unset },
   ).exec()
@@ -137,7 +130,7 @@ export async function reopenDeadClose(orgId: string, session: any, user: { id: s
       module: 'pos', entityType: 'pos_session', entityId: id, entityName: session.sessionNumber,
     })
   }
-  return !!reopened
+  return reopened ? 'in_doubt' : false
 }
 
 /**
@@ -189,27 +182,6 @@ export function withWhatTheCloseBooks(session: any, finishing: any[]): any {
     for (const [bucket, amount] of Object.entries(bookedOnItsSession(doc) ?? {})) out[bucket] = (Number(out[bucket]) || 0) + amount
   }
   return out
-}
-
-export interface ClosingLine { method: string; expected: number; counted?: number; difference?: number }
-
-/**
- * One line per method the till counts, and, when a courier owes the session something, a
- * `cash_on_delivery` line of what is expected. Never counted: that money is not at the till, so
- * there is nothing to enter and no difference to report.
- */
-export function buildClosingBreakdown(expected: Omit<ExpectedTotals, 'cashOnDelivery'> & { cashOnDelivery?: number }, counted: Record<string, number | undefined>): ClosingLine[] {
-  const lines: ClosingLine[] = CLOSE_METHODS.map(method => {
-    const exp = round2(expected[method] || 0)
-    const got = round2(Number(counted?.[method]) || 0)
-    return { method, expected: exp, counted: got, difference: round2(got - exp) }
-  })
-  const owed = round2(expected.cashOnDelivery || 0)
-  return owed ? [...lines, { method: 'cash_on_delivery', expected: owed }] : lines
-}
-
-function round2(n: number): number {
-  return Math.round((Number(n) || 0) * 100) / 100
 }
 
 /**
@@ -296,14 +268,6 @@ function deviceAway(e: unknown): boolean {
 function fiscalErrorMessage(raw: string, away: boolean, locale: string | undefined): string {
   const words = Z_FAILED[locale ?? ''] ?? Z_FAILED.en
   return `${away ? words.away : words.refused} (${raw})`
-}
-
-/**
- * FR-9.11: the close's lines when nobody counted (a session closed by itself): what was expected of each method, and
- * nothing counted, so no difference, and no overage or shortage to book.
- */
-export function uncountedBreakdown(expected: Omit<ExpectedTotals, 'cashOnDelivery'> & { cashOnDelivery?: number }): ClosingLine[] {
-  return buildClosingBreakdown(expected, {}).map(l => ({ method: l.method, expected: l.expected }))
 }
 
 /** What an owed Z first in a close's turn adds to its lease: the Z, and a float it may still owe, looked at twice. */
@@ -406,11 +370,12 @@ export async function closeSession(input: CloseInput): Promise<any> {
   const autoCloseClaimedAt = auto ? new Date() : undefined
   // ⚠ The automatic close's claim carries every exclusion its pass read with (`autoClosable`): what the pass read may
   // be minutes old by now. And it reads the session as it was (the pre-image): the mark it unsets for a person's close
-  // (`closeInterruptedUntold`) may have landed since that person's route read the session.
+  // (`closeInterruptedUntold`) may have landed since that person's route read the session. A close that may print LGR's Z
+  // claims it with `closeZUnsent` (eighteenth review): dead before its Z command, it goes back plainly (`reopenDeadClose`).
   const claimed = await POSSession.findOneAndUpdate(
     { _id: id, orgId, status: 'open', ...(auto ? autoClosable() : {}) },
     {
-      $set: { status: 'closing_control', closeLeaseUntil, ...(key ? { closeClientKey: key, closeRequestHash: hash } : {}), ...(autoCloseClaimedAt ? { autoCloseClaimedAt } : {}) },
+      $set: { status: 'closing_control', closeLeaseUntil, ...(key ? { closeClientKey: key, closeRequestHash: hash } : {}), ...(autoCloseClaimedAt ? { autoCloseClaimedAt } : {}), ...(b.closeWithoutFiscal ? {} : { closeZUnsent: true }) },
       ...(auto ? {} : { $unset: { closeInterruptedUntold: 1 } }),
     },
     { new: false },
@@ -453,7 +418,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
   const putBack = async (set: Record<string, unknown>, marks: Record<string, 1>) => {
     await POSSession.updateOne(
       holdsIt,
-      { $set: { status: 'open', ...set }, $unset: { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, ...marks } },
+      { $set: { status: 'open', ...set }, $unset: { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, closeZUnsent: 1, ...marks } },
     ).exec()
   }
   const release = async (fiscalStatus?: 'failed', fiscalError?: string, also: Record<string, unknown> = {}) => {
@@ -505,8 +470,8 @@ export async function closeSession(input: CloseInput): Promise<any> {
    * command to the device answers when it throws. Nothing was sent to the device: the session is put back plainly (`release()`) and the person is told 503
    * `close_session_unread` in our words. Uncaught, a throw left the session `closing_control`, reopened later as a close
    * whose Z may have printed, with no Z ever sent. ⚠ A `release()` that throws too is logged, and the answer is the same
-   * 503: the session then stays `closing_control` until its lease lapses and is put back as every dead close is today
-   * (`reopenDeadClose`, `zInDoubtAt`: a person's at their next press, the automatic close's by the pass). A database
+   * 503: the session then stays `closing_control` until its lease lapses, and is put back plainly, its Z never sent
+   * (`reopenDeadClose`, `closeZUnsent`, eighteenth review: at a person's next press, the automatic close's by the pass). A database
    * that refuses the write leaves nothing better to write. `owedZ` (fourteenth review): the turn's opener went to the
    * device for a Z it owed for an earlier session, which may have printed: never "nothing was printed" (`CLOSE_NOT_RUN_OWED_Z`).
    */
@@ -515,7 +480,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
     try {
       await release()
     } catch (again: any) {
-      logger.error({ orgId, sessionId: id, err: again?.message }, 'The session could not be put back either: it stays closing until its lease lapses, then is reopened as a dead close')
+      logger.error({ orgId, sessionId: id, err: again?.message }, 'The session could not be put back either: it stays closing until its lease lapses, then goes back plainly, its Z never sent')
     }
     return status(503, owedZ ? { ...CLOSE_NOT_RUN_OWED_Z } : { ...SESSION_UNREAD })
   }
@@ -561,6 +526,8 @@ export async function closeSession(input: CloseInput): Promise<any> {
     held = !!device && isDeviceConnected(device.id)
     /** #1266: the printer gate is off and nothing holds the device: the Z is the device's, printed there by hand. */
     zByHand = !b.closeWithoutFiscal && await zIsTheDevices(orgId, device, held)
+    // Its Z is the device's, by hand (eighteenth review): a dead close of it may have printed, as before.
+    if (zByHand) await POSSession.updateOne(holdsIt, { $unset: { closeZUnsent: 1 } }).exec()
 
     // ⚠ A session that carries LGR's Z (an earlier close's, which printed and could not be recorded) has its fiscal day
     // closed on the device already (#1349, tenth review). Read afresh, now that this close holds the session: the Z's
@@ -648,11 +615,18 @@ export async function closeSession(input: CloseInput): Promise<any> {
       // `unread` (thirteenth review): read as the device's, it said "may have printed" and flipped the device to `error`.
       // The opener printed an owed Z in this turn only when it answers one (`z`): `{ z: null }` found an earlier attempt
       // printed, with nothing sent now (fifteenth review).
+      let afterOwedZ = false
       const inTurn = async (opened: unknown) => {
-        const afterOwedZ = !!(opened as OwedZSettled | undefined)?.z
+        afterOwedZ = !!(opened as OwedZSettled | undefined)?.z
         if (!(await renewLease(CLOSE_LEASE_MS).catch(e => { throw new CloseUnreadError(e, afterOwedZ) }))) throw new CloseLapsedError(afterOwedZ)
       }
-      report = await zReportOwingFloat(device.id, device.deviceNumber, id, { inTurn, ...(auto ? { waitMs: auto.waitMs, evidence: (e: ZEvidence) => { evidence = e } } : {}) })
+      // #1349 (eighteenth review): the last write before the Z command, while this close holds the session: from here its
+      // Z may have printed (`closeZUnsent` gone). One that throws or finds the hold gone sends nothing, as the renewal.
+      const beforeZ = async () => {
+        const sent = await POSSession.updateOne(holdsIt, { $unset: { closeZUnsent: 1 } }).exec().catch(e => { throw new CloseUnreadError(e, afterOwedZ) })
+        if (!sent.matchedCount) throw new CloseLapsedError(afterOwedZ)
+      }
+      report = await zReportOwingFloat(device.id, device.deviceNumber, id, { inTurn, beforeZ, ...(auto ? { waitMs: auto.waitMs, evidence: (e: ZEvidence) => { evidence = e } } : {}) })
       zPrinted = true
     } catch (e: any) {
       if (e instanceof CloseUnreadError) return unread(e.read, e.afterOwedZ)
@@ -661,6 +635,8 @@ export async function closeSession(input: CloseInput): Promise<any> {
       // device failure: put back plainly, never `zInDoubtAt`, never owed, the device not `error`, no `z_report_failed`.
       // The home guard's refusal is rethrown once the session is back (409 `org_home_elsewhere`, `spa-fallback.ts`; the
       // automatic close's pass logs it); anything else is `unread`, `close_not_run_owed_z` once the opener reached the device.
+      // ⚠ In a real freeze the guard refuses the put-back too (eighteenth review): the session waits out its lease, and
+      // goes back plainly then, as it still carries `closeZUnsent` (`reopenDeadClose`): never "may have printed".
       const opener = openerThrew(e)
       if (opener) {
         if (isHomeElsewhere(e)) {
@@ -668,7 +644,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
           try {
             await release()
           } catch (again: any) {
-            logger.error({ orgId, sessionId: id, err: again?.message }, 'The session could not be put back either: it stays closing until its lease lapses, then is reopened as a dead close')
+            logger.error({ orgId, sessionId: id, err: again?.message }, 'The session could not be put back either: it stays closing until its lease lapses, then goes back plainly, its Z never sent')
           }
           throw e
         }
@@ -823,7 +799,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
             ...(auto ? { autoClosedAt: closedAt } : {}),
             ...(zOwed ? { zOwed } : {}),
           },
-          $unset: { fiscalError: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, zNotRun: 1, autoCloseLeft: 1, closeNotRecorded: 1 },
+          $unset: { fiscalError: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, zNotRun: 1, autoCloseLeft: 1, closeNotRecorded: 1, closeZUnsent: 1 },
         },
         { new: true, session: txn },
       ).exec()

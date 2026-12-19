@@ -126,6 +126,9 @@ function internalAt(err: unknown, depth: number): boolean {
   const e = err as any
   if (e.cause !== undefined && depth < 5 && internalAt(e.cause, depth + 1)) return true
   const name = String(e.name ?? '')
+  // #1349 (eighteenth review): what a till's turn opener threw that is not the device's, wrapped whatever it was (a plain
+  // `Error` of ours too): the server failing, whose message is a copy of the one it wraps.
+  if (name === 'OwedZOpenerError') return true
   if (RUNTIME_ERRORS.has(name) || MONGOOSE_ERRORS.has(name)) return true
   if (/^(Mongo|BSON)/.test(name)) return true
   if (typeof e.syscall === 'string' || typeof e.errno === 'number') return true

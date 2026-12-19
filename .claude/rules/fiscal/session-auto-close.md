@@ -168,8 +168,8 @@ session carries). Tests:
   failure is never the device's**: the renewal in the turn reached the Z's catch, `fiscalFailure` read it as
   `device_error` ("may have printed"), the device went `status: 'error'` and the raw database text reached the session
   and the screen. A `release()` that throws too is logged and the answer is the same 503: the session then waits out its
-  lease as any dead close. ⚠ **The turn's opener too** (fourteenth review): `owed-z.ts#openTurn` turns a database throw
-  of `settleOwedZInTurn` into `OwedZOpenerError` (`onDevice`: after its first command to the device). Before it,
+  lease, and goes back plainly (`closeZUnsent`, below). ⚠ **The turn's opener too** (fourteenth review): `owed-z.ts#openTurn`
+  turns a throw of `settleOwedZInTurn` into `OwedZOpenerError` (`onDevice`: after its first command to the device). Before it,
   `close_session_unread`; after it (an owed Z of an earlier session printed, or may have, and its record failed; or the
   renewal in the turn threw after the opener printed one, `CloseUnreadError.afterOwedZ`: only an answer with a `z`, never
   `{ z: null }`, an earlier attempt found printed with nothing sent now), 503 `close_not_run_owed_z`:
@@ -179,9 +179,14 @@ session carries). Tests:
   as its `cause`, so a 500 of a driver's error says only `Internal server error (ref …)` (`isInternalError` looks through
   `cause`, fifteenth review); its `errorLabels` (for a check that reads them off the error it is handed, as
   `replication/apply.ts` does), and its `code` and `codeName` (a query past its limit stays 503 `query_timeout`). ⚠ It
-  wraps only the database's, by name (`isDatabaseError`, seventeenth review): a `HomeElsewhereError`, a refusal written
-  for a person or a driver's error passes as it is, so every check by name sees it, with `at.device` kept beside it
-  (`openerThrew`). ⚠ **In a close, anything the opener threw, whatever its class, is not this close's device failure**
+  wraps everything but the device's refusal (`ZOwedError`) and the home guard's (`HomeElsewhereError`, which passes as it
+  is for `spa-fallback.ts`, `at.device` kept beside it, `openerThrew`; eighteenth review): `settleOwedZInTurn` turns every
+  failure of the device into `ZOwedError`, so anything else it throws is the server's, a `TypeError` or a plain `Error`
+  of ours too, and a 500 of `OwedZOpenerError` says only `Internal server error (ref …)` whatever it wraps
+  (`server-error.ts`, by its name). Wrapping only the database's, a `TypeError` or "This master has no node identity"
+  reached a door as the device's (`z_owed` `failed`, `device_error`, with its raw text). A door that runs it as its own
+  work runs it as an opener too (`settleAsOpener`: `printOwedZ`, the device page's Z).
+  ⚠ **In a close, anything the opener threw, whatever its class, is not this close's device failure**
   (seventeenth review: a `HomeElsewhereError` from a guarded `updateMany` of an org freezing for a move, or a plain
   `Error`, took the device-failure branch: "may have printed", `zInDoubtAt`, the device `error`, `z_report_failed`; the
   automatic close owed it `unknown`). The Z's catch asks `openerThrew` before `fiscalFailure`: a `HomeElsewhereError`
@@ -189,8 +194,8 @@ session carries). Tests:
   pass logs it); anything else is `unread` (`close_not_run_owed_z` when the opener reached the device). Never
   `zInDoubtAt`, never owed, never the device `error`. ⚠ **Every other door rethrows what is not the device's**
   (`owed-z.ts#notTheDevices`, installed into `fiscal/errors.ts`), **by name and cause only** (seventeenth review):
-  `OwedZOpenerError`, `HomeElsewhereError`, and the database's (`Mongo…`, `BSON…`, Mongoose's), on the error or its
-  cause chain. Never `isInternalError`: its message path pattern, `errno` and system codes call a driver's error the
+  `OwedZOpenerError` (anything the opener threw), `HomeElsewhereError`, and the database's (`Mongo…`, `BSON…`,
+  Mongoose's), on the error or its cause chain. Never `isInternalError`: its message path pattern, `errno` and system codes call a driver's error the
   server's (the bridge's `new Error(<its text>)` with a path in it, Eltrade's or Tremol's `unexpected answer "…"`, a
   driver's `TypeError` while it parsed a Z's answer), and a device page's Z that may have printed answered a bare 500.
   Everything else at a device door stays the device's. A device's command (`onDevice`: X, operator, fiscal-memory, EJ
@@ -198,8 +203,9 @@ session carries). Tests:
   `device_error`, `device_timeout` or `z_owed` `failed` with a database's host in it; a session's report stores and
   answers `REPORT_UNREADABLE` with the ref of its log line (`reportUnreadable`: "… (ref …)"; `reason` /
   `reportErrorCode` `unreadable`, and the ref beside it, `ref` / `reportErrorRef` / `errorRef`, four languages), the raw
-  text in the log under that ref. A reprint that meets the home guard answers 409 `org_home_elsewhere`
-  (`homeElsewhereThrows`), never `unreadable`. A close that could not be recorded keeps LGR's Z this close read (`lgrsZ`) when the read
+  text in the log under that ref. A reprint (`reprint`) that meets the home guard answers 409 `org_home_elsewhere`, never
+  `unreadable`, and one whose opener threw what is not the database's (a `TypeError`) a 500 by its ref (eighteenth
+  review); the close's own report never throws past the close, and stores `REPORT_UNREADABLE` for it. A close that could not be recorded keeps LGR's Z this close read (`lgrsZ`) when the read
   after it fails too (`zEarlier`).
 - ⚠ **No raw database text on the session or the screen** (eighth review, the 500 rule of `platform/tenancy.md`):
   `closeNotRecorded.error` and `fiscalError` of a close that could not be recorded are fixed sentences; what the
@@ -219,6 +225,14 @@ session carries). Tests:
 - ⚠ **The automatic close's own dead close goes back by itself** (`autoCloseClaimedAt` on its claim): past the lease the
   pass reopens it `zInDoubtAt`, and the first person to press Close is told (`closeInterruptedUntold`). A person's dead
   close is still reopened only by a press: put back silently, their next press ran a Z unwarned. Only in an org homed
-  here (`homeScope`).
+  here (`homeScope`). ⚠ **"May have printed" only when this close's Z was sent, or may have been** (eighteenth review):
+  a close that may print LGR's Z claims with `closeZUnsent`, removed by the last write before the Z command
+  (`zReportOwingFloat`'s `beforeZ`, conditional on `holdsIt`; one that throws or finds the hold gone sends nothing) and
+  by a close whose Z is the device's by hand (the gate off); a close without a fiscal report never carries it. A dead
+  close that still carries it never sent its Z, and `reopenDeadClose` puts it back plainly (`not_sent`): no `zInDoubtAt`,
+  not failed, its `zNotRun` kept, nobody told, and the automatic close may take it again; a person's press then closes
+  it, and the cashier's open (#454) finds it open. In a real freeze the guard refuses the opener's write and the
+  put-back alike, and the session waited out its lease to be reopened "may have printed", a person's for good. Without
+  the mark (sent, by hand, without a fiscal report, or an older pod's close) it is in doubt as before.
 - The owed Z's answer reaches the session's stored report too (`report.zReportNumber`, `owed-z.ts#reportHasZ`): its
   close stored the report before the Z printed.

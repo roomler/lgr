@@ -68,6 +68,10 @@ describe('S-12: what a 500 says', () => {
     const loop: any = new Error('The session is closed')
     loop.cause = loop
     expect(serverErrorMessage(loop, REF)).toBe('The session is closed')
+    // A till's turn opener that threw anything but the device's refusal (eighteenth review): the server's, whatever it
+    // wraps, our own words included.
+    const opener = Object.assign(new Error('This master has no node identity (LGR_NODE_ID): run it under lgr-server.', { cause: new Error('ours') }), { name: 'OwedZOpenerError' })
+    expect(serverErrorMessage(opener, REF)).toBe(`${INTERNAL_MESSAGE} (ref ${REF})`)
   })
 
   it('says only the reference for a file or socket the server could not use', () => {
